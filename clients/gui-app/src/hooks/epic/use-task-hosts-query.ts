@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useEffect, useMemo } from "react";
 import type { Query, QueryClient, UseQueryResult } from "@tanstack/react-query";
 import type {
   RequestContextProvider,
@@ -19,6 +19,7 @@ import { useHostQuery } from "@/hooks/host/use-host-query";
 import { cloudChatListCacheKeyIdentity } from "@/lib/chats/cloud-chat-list-cache";
 import { cloudVerdictPreflight } from "@/lib/host/cloud-verdict-preflight";
 import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
+import { recordEndedSandboxes } from "@/stores/sandboxes/listed-sandbox-states-store";
 
 /**
  * `epic.listTaskHosts`: the task's hosts with their
@@ -36,7 +37,7 @@ export function useTaskHosts(
   const viewerUserId = useCloudChatViewerId();
   const cloudAuthorized = useCloudChatHasCloudAuthorization();
   const params = useMemo(() => ({ taskId }), [taskId]);
-  return useHostQuery<HostRpcRegistry, "epic.listTaskHosts">({
+  const hosts = useHostQuery<HostRpcRegistry, "epic.listTaskHosts">({
     cacheKeyIdentity: cloudChatListCacheKeyIdentity(viewerUserId),
     client,
     method: "epic.listTaskHosts",
@@ -52,6 +53,12 @@ export function useTaskHosts(
       retry: (_failureCount, error) => isTransientHostRpcFailure(error),
     },
   });
+  const { data } = hosts;
+  // Archive and delete are routed outside a component, where no query is read.
+  useEffect(() => {
+    if (data !== undefined) recordEndedSandboxes(data.hosts);
+  }, [data]);
+  return hosts;
 }
 
 /**

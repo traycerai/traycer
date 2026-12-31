@@ -32,6 +32,7 @@ import type {
   ProvidersSetPackPolicyRequestV11,
   ProvidersUsePackVersionRequestV12,
 } from "@traycer/protocol/host/provider-schemas";
+import { chooseEnvOverrideRow } from "@traycer/protocol/host/environment/env-override-key";
 import { harnessIdOfProvider } from "@traycer/protocol/host/environment/item-identity";
 import type { HostOs } from "@traycer/protocol/host/environment/host-os";
 import {
@@ -156,6 +157,10 @@ export interface SettingsBaseRow {
   /** Null for a kind with no per-OS rows. */
   readonly os: EnvironmentOs | null;
   readonly value: SettingValue;
+  /** Stored item key when a kind can carry legacy key aliases (`env_override`). */
+  readonly key?: string;
+  /** Stored row revision used to choose between aliased rows at the same OS. */
+  readonly revision?: number | string | null;
 }
 
 /** The app passes rows it read from authn, never rows a host returned; when they differ nothing is applied silently. */
@@ -237,6 +242,35 @@ function perOsRow(base: SettingsSaveBase): EnvironmentOs | null {
 
 function singleRow(base: SettingsSaveBase): SettingsBaseRow | null {
   return base.rows.find((row) => row.os === null || row.os === "any") ?? null;
+}
+
+/**
+ * Resolves the stored `env_override` row an edit or remove targets: own OS
+ * beats `any`, then higher revision, then canonical `claude:NAME`. Creates
+ * a new variable under `canonicalKey` at `"any"` when no row applies.
+ */
+function envOverrideTargetRow(
+  canonicalKey: string,
+  base: SettingsSaveBase,
+): {
+  readonly key: string;
+  readonly os: EnvironmentOs;
+} | null {
+  const hostOs = base.hostOs;
+  if (hostOs === null) return null;
+  const winner = chooseEnvOverrideRow(
+    base.rows.map((row) => ({
+      key: row.key ?? canonicalKey,
+      os: row.os,
+      revision: row.revision ?? null,
+    })),
+    hostOs,
+  );
+  if (winner === null) return { key: canonicalKey, os: "any" };
+  return {
+    key: winner.key,
+    os: winner.os === null ? "any" : winner.os,
+  };
 }
 
 function perOsPut(
@@ -349,7 +383,7 @@ export function settingsSaveBaseAddress(
     case "providers.deleteEnvOverride":
       return {
         kind: "env_override",
-        key: `${save.request.providerId}:${save.request.key}`,
+        key: `${harnessIdOfProvider(save.request.providerId)}:${save.request.key}`,
       };
     case "providers.nativeMutate": {
       const mutation = save.request.mutation;
@@ -443,10 +477,15 @@ function mcpEdit(
 function rowAt(
   base: SettingsSaveBase,
   os: EnvironmentOs | null,
+  key: string | null,
 ): SettingsBaseRow | null {
+  const matchesKey = (row: SettingsBaseRow): boolean =>
+    key === null || row.key === undefined || row.key === key;
   return os === null
-    ? singleRow(base)
-    : (base.rows.find((row) => row.os === os) ?? null);
+    ? (base.rows.find(
+        (row) => (row.os === null || row.os === "any") && matchesKey(row),
+      ) ?? null)
+    : (base.rows.find((row) => row.os === os && matchesKey(row)) ?? null);
 }
 
 function unlessUnchanged(
@@ -455,7 +494,11 @@ function unlessUnchanged(
 ): SettingsSaveMapping {
   if (mapping.kind !== "proposal") return mapping;
   const edit = mapping.edit;
-  const row = rowAt(base, edit.os);
+  const row = rowAt(
+    base,
+    edit.os,
+    edit.kind === "env_override" ? edit.key : null,
+  );
   if (edit.operation === "delete") return row === null ? LOCAL_ONLY : mapping;
   return row !== null &&
     canonicalSettingValue(row.value) === edit.canonicalValue
@@ -590,25 +633,23 @@ function itemEditOf(
       });
     case "config.env.delete":
       return perOsRemove({ kind: "variable", key: save.request.key }, base);
-    case "providers.setEnvOverride":
-      return save.request.value === null
-        ? LOCAL_ONLY
-        : perOsPut(
-            {
-              kind: "env_override",
-              key: `${save.request.providerId}:${save.request.key}`,
-            },
-            base,
-            { value: save.request.value },
-          );
-    case "providers.deleteEnvOverride":
-      return perOsRemove(
-        {
-          kind: "env_override",
-          key: `${save.request.providerId}:${save.request.key}`,
-        },
-        base,
-      );
+    case "providers.setEnvOverride": {
+      if (save.request.value === null) return LOCAL_ONLY;
+      const canonicalKey = `${harnessIdOfProvider(save.request.providerId)}:${save.request.key}`;
+      const target = envOverrideTargetRow(canonicalKey, base);
+      return target === null
+        ? unmapped("host_os_unknown")
+        : put({ kind: "env_override", key: target.key }, target.os, {
+            value: save.request.value,
+          });
+    }
+    case "providers.deleteEnvOverride": {
+      const canonicalKey = `${harnessIdOfProvider(save.request.providerId)}:${save.request.key}`;
+      const target = envOverrideTargetRow(canonicalKey, base);
+      return target === null
+        ? unmapped("host_os_unknown")
+        : remove({ kind: "env_override", key: target.key }, target.os);
+    }
     case "config.browser.set":
       return put({ kind: "browser_agent_access", key: "browser" }, null, {
         enabled: save.request.agentAccess,

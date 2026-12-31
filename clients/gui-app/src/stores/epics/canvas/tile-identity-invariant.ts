@@ -54,7 +54,10 @@ function tileIdentityTuple(
     tileKind: node.type,
     contentId: node.id,
     epicId,
-    hostId: node.hostId,
+    // A `chat-draft` has no created chat or host-bound session yet; top-level
+    // new-bot drafts retarget computers in place before first Send and adopt a
+    // fresh `chat` tile with a new `instanceId` once confirmed.
+    hostId: node.type === "chat-draft" ? "" : node.hostId,
   };
 }
 

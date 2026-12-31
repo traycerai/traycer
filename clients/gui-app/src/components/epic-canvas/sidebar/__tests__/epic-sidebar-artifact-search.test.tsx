@@ -31,21 +31,12 @@ interface EpicNodeRefStub {
   readonly type: string;
 }
 
-interface ArtifactFilterStub {
-  statuses: ReadonlyArray<number>;
-  kinds: ReadonlyArray<string>;
-  read: "all" | "read" | "unread";
-}
-
 interface Harness {
   result: QueryResultStub | null;
   lastArgs: UseEpicSearchArtifactsArgs | null;
   hostId: string | null;
-  artifactFilter: ArtifactFilterStub;
   epicNodeRef: EpicNodeRefStub | null;
   openMock: Mock;
-  isUnreadMock: Mock<(args: { artifactId: string }) => boolean>;
-  artifactsById: Record<string, { updatedAt: number }>;
   /**
    * The Epic's artifact ids. Drives the availability gate: EMPTY withholds
    * search entirely (and closes an open one); any non-empty value offers it.
@@ -57,11 +48,8 @@ const harness = vi.hoisted<Harness>(() => ({
   result: null,
   lastArgs: null,
   hostId: "host-1",
-  artifactFilter: { statuses: [], kinds: [], read: "all" },
   epicNodeRef: null,
   openMock: vi.fn(),
-  isUnreadMock: vi.fn((_args: { artifactId: string }) => false),
-  artifactsById: {},
   artifactIds: [],
 }));
 
@@ -71,6 +59,14 @@ vi.mock("@/hooks/epic/use-epic-search-artifacts-query", () => ({
     return harness.result;
   },
 }));
+vi.mock(
+  "@/components/epic-canvas/sidebar/use-artifact-type-results",
+  async () => {
+    const { IDLE_ARTIFACT_TYPE_RESULTS } =
+      await import("@/components/epic-canvas/sidebar/test-support/idle-artifact-type-results");
+    return { useArtifactTypeResults: () => IDLE_ARTIFACT_TYPE_RESULTS };
+  },
+);
 // The two host reads this box makes, mocked as DISTINGUISHABLE pairs. The
 // search box is a sidebar - outside every tile `TabHostProvider` - and both of
 // its reads belong to the Epic SESSION: the client the search runs on, and the
@@ -112,28 +108,11 @@ vi.mock("@/hooks/use-epic-store", () => ({
   useEpicStore: (selector: (s: unknown) => unknown) =>
     selector({
       artifacts: {
-        byId: harness.artifactsById,
+        byId: {},
         allIds: harness.artifactIds,
       },
     }),
 }));
-vi.mock("@/stores/epics/left-panel-store", async (importOriginal) => ({
-  ...(await importOriginal<Record<string, unknown>>()),
-  useArtifactFilter: () => harness.artifactFilter,
-}));
-vi.mock("@/stores/epics/artifact-read-state-store", () => {
-  // Stable state object so the component's `useShallow` selector returns a
-  // stable reference across renders (a fresh object each call would churn the
-  // results memo and loop the render-time reset).
-  const READ_STATE = { seedAtByEpic: {}, lastSeenByArtifact: {} };
-  return {
-    isArtifactUnread: (args: { artifactId: string }) =>
-      harness.isUnreadMock(args),
-    useArtifactReadStateStore: (selector: (s: unknown) => unknown) =>
-      selector(READ_STATE),
-  };
-});
-
 import {
   ArtifactPanelSearchShell,
   ArtifactSearchBox,
@@ -344,11 +323,8 @@ beforeEach(() => {
   harness.result = loadingResult();
   harness.lastArgs = null;
   harness.hostId = "host-1";
-  harness.artifactFilter = { statuses: [], kinds: [], read: "all" };
   harness.epicNodeRef = null;
   harness.openMock = vi.fn();
-  harness.isUnreadMock = vi.fn(() => false);
-  harness.artifactsById = {};
   harness.artifactIds = [];
   resetHeaderSearchStore();
 });
@@ -433,57 +409,6 @@ describe("ArtifactSearchBox", () => {
     expect(screen.getByRole("status").textContent).toContain(
       "2 artifact results",
     );
-  });
-
-  it("composes the sidebar kind/status filters into the host request", () => {
-    harness.artifactFilter = { statuses: [1], kinds: ["ticket"], read: "all" };
-    harness.result = loadingResult();
-    renderBox({
-      tabId: DEFAULT_TAB_ID,
-      searchQuery: "auth",
-      debouncedQuery: "auth",
-      epicId: "epic-1",
-    });
-    expect(harness.lastArgs?.kinds).toEqual(["ticket"]);
-    expect(harness.lastArgs?.statuses).toEqual([1]);
-    expect(harness.lastArgs?.subtreePath).toBeNull();
-  });
-
-  it("asks for cancelled artifacts with Done, keeping that array while the filter is unchanged", () => {
-    harness.artifactFilter = { statuses: [2], kinds: [], read: "all" };
-    harness.result = loadingResult();
-    const view = renderBox({
-      tabId: DEFAULT_TAB_ID,
-      searchQuery: "auth",
-      debouncedQuery: "auth",
-      epicId: "epic-1",
-    });
-    const asked = harness.lastArgs?.statuses;
-    expect(asked).toEqual([2, 3]);
-
-    view.rerender(
-      <BoxHarness
-        epicId="epic-1"
-        tabId={DEFAULT_TAB_ID}
-        searchQuery="auth flow"
-        debouncedQuery="auth flow"
-      />,
-    );
-
-    expect(harness.lastArgs?.query).toBe("auth flow");
-    expect(harness.lastArgs?.statuses).toBe(asked);
-  });
-
-  it("passes null filter axes when no sidebar filter is set", () => {
-    harness.result = loadingResult();
-    renderBox({
-      tabId: DEFAULT_TAB_ID,
-      searchQuery: "auth",
-      debouncedQuery: "auth",
-      epicId: "epic-1",
-    });
-    expect(harness.lastArgs?.kinds).toBeNull();
-    expect(harness.lastArgs?.statuses).toBeNull();
   });
 
   it("moves the active option with arrow keys and opens it on Enter", () => {
@@ -744,8 +669,8 @@ describe("ArtifactSearchBox", () => {
       epicId: "epic-1",
     });
     const note = screen.getByText(/More matches exist/);
-    // The post-filter count must not leak into the note (would understate the
-    // host's truncated page after a renderer-only read filter).
+    // The shown count must not leak into the note (it would understate the
+    // host's truncated page).
     expect(note.textContent).not.toMatch(/\d/);
     expect(screen.getByRole("status").textContent).toContain(
       "More are available",
@@ -874,30 +799,44 @@ describe("ArtifactSearchBox", () => {
     expect(screen.getByText("Kept hit")).toBeTruthy();
   });
 
-  it("applies the renderer-only read filter to results", () => {
-    harness.artifactFilter = { statuses: [], kinds: [], read: "unread" };
-    harness.artifactsById = { a1: { updatedAt: 10 }, a2: { updatedAt: 20 } };
-    // Only a1 is unread.
-    harness.isUnreadMock = vi.fn(
-      (args: { artifactId: string }): boolean => args.artifactId === "a1",
-    );
+  it("hides a retained hit when the next query fails, so Enter cannot open it and Escape still leaves search", () => {
+    // A live projection ref: were the retained hit still active, Enter opens it.
+    harness.epicNodeRef = { id: "a1", type: "ticket" };
     harness.result = successResult(
-      ready(
-        [
-          hit({ artifactId: "a1", title: "Unread hit" }),
-          hit({ artifactId: "a2", title: "Read hit" }),
-        ],
-        false,
-      ),
+      ready([hit({ artifactId: "a1", title: "Kept hit" })], false),
     );
-    renderBox({
+    openArtifactsSearch(DEFAULT_TAB_ID, "auth");
+    const { rerender } = renderBox({
       tabId: DEFAULT_TAB_ID,
       searchQuery: "auth",
       debouncedQuery: "auth",
       epicId: "epic-1",
     });
-    expect(screen.getByText("Unread hit")).toBeTruthy();
-    expect(screen.queryByText("Read hit")).toBeNull();
+    expect(screen.getByText("Kept hit")).toBeTruthy();
+    expect(screen.getByRole("listbox")).toBeTruthy();
+
+    harness.result = errorResult("RPC_ERROR");
+    rerender(
+      <BoxHarness
+        epicId="epic-1"
+        tabId={DEFAULT_TAB_ID}
+        searchQuery="authz"
+        debouncedQuery="authz"
+      />,
+    );
+
+    expect(screen.getByTestId("epic-artifact-search-error")).toBeTruthy();
+    expect(screen.queryByText("Kept hit")).toBeNull();
+    expect(screen.queryByRole("listbox")).toBeNull();
+    const input = screen.getByLabelText("Search artifacts");
+    expect(input.getAttribute("aria-activedescendant")).toBeNull();
+
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(harness.openMock).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(searchOpenInStore(DEFAULT_TAB_ID)).toBe(false);
+    expect(searchQueryInStore(DEFAULT_TAB_ID)).toBe("");
   });
 });
 

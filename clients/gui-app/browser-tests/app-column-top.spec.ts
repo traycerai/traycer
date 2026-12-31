@@ -120,7 +120,13 @@ test("tabs at the top, under the mobile header of a narrow window, draw no sound
   page,
 }) => {
   await page.setViewportSize({ width: 700, height: 800 });
-  // This fixture is a development build, which offers a soundtrack.
+  // A staging desktop's source bridge, so the build offers a soundtrack.
+  await page.addInitScript(() => {
+    Reflect.set(window, "runnerHost", {
+      soundtrackSourceAvailable: true,
+      readSoundtrackSet: () => Promise.resolve({ kind: "unavailable" }),
+    });
+  });
   await open(page, "placement=top");
 
   await expect(page.getByTestId("mobile-nav-trigger")).toBeVisible();
@@ -315,7 +321,7 @@ test("choosing Environment in a list scrolled to its end keeps the last, selecte
   await page.getByTestId("task-list-view-options").click();
   await page.getByRole("menuitemradio", { name: "Environment" }).click();
   await expect(
-    page.getByRole("button", { name: "Personal, 12 open" }),
+    page.getByTestId("task-list-section-header-personal"),
   ).toBeVisible();
 
   await expect
@@ -537,11 +543,12 @@ test("side tabs in a browser window start the content at the top, and nothing co
   expect(drags).toBe(0);
 });
 
-// The task list's controls: back, forward, the bell, History and "Hide the
-// task list" last, at the end of one row; at the largest type size in the
-// narrowest list the arrows take a line of their own. Under a macOS title band
-// the band keeps its height and is never narrower than 314px, with 24px left
-// to drag by.
+// The task list's controls in one row: back and forward at its start, then the
+// bell, History and "Hide the task list" last, at its end; at the largest type
+// size in the narrowest list the arrows take a line of their own, above. Under
+// a macOS title band too narrow for all five, "Hide the task list" stays beside
+// the traffic lights and the rest take a line under it, with 24px or more left
+// to drag by either way.
 //
 // Pictures: each case attaches the task list's top.
 // TASK_LIST_TOP_SHOTS_DIR=<dir> also writes them into <dir>.
@@ -551,8 +558,11 @@ const TOP_SHOTS_DIR = process.env.TASK_LIST_TOP_SHOTS_DIR;
 /** The room the title band keeps free to drag the window by. */
 const TITLE_BAND_MIN_DRAG_PX = 24;
 
-/** The narrowest strip a title band draws, at the fixture's 82px inset. */
-const TITLE_BAND_MIN_STRIP_PX = 314;
+/** The narrowest the strip draws. */
+const MIN_STRIP_PX = 168;
+
+/** The narrowest strip whose title band holds all five, at the fixture's 82px inset. */
+const TITLE_BAND_ONE_ROW_STRIP_PX = 268;
 
 async function pictureTop(
   page: Page,
@@ -628,6 +638,24 @@ async function listControlBoxes(page: Page): Promise<{
   };
 }
 
+/** Where a row's content starts and ends on screen: its box less its padding. */
+async function contentEdges(
+  row: Locator,
+): Promise<{ readonly start: number; readonly end: number }> {
+  const box = await boxOf(row);
+  const padding = await row.evaluate((node) => {
+    const style = getComputedStyle(node);
+    return {
+      left: Number.parseFloat(style.paddingLeft) || 0,
+      right: Number.parseFloat(style.paddingRight) || 0,
+    };
+  });
+  return {
+    start: box.x + padding.left,
+    end: box.x + box.width - padding.right,
+  };
+}
+
 function overlapVertically(a: Box, b: Box): boolean {
   return a.y < b.y + b.height && b.y < a.y + a.height;
 }
@@ -689,36 +717,49 @@ interface TopCase {
   readonly name: string;
   readonly query: string;
   readonly band: boolean;
+  /** Whether only the toggle is in the band's first row. */
+  readonly twoRows: boolean;
   /** A stored width to set, or `null` for the default the fixture starts at. */
   readonly storedWidth: number | null;
 }
 
 // The strip's default width and its minimum expanded width, with the macOS
-// title band and without it. Under the band a stored 192 reads as 314.
+// title band and without it, and the narrowest one-row strip under the band.
 const TOP_CASES: ReadonlyArray<TopCase> = [
   {
     name: "band-default",
     query: "placement=left&wco=mac&account=1&history=1",
     band: true,
+    twoRows: false,
     storedWidth: null,
   },
   {
     name: "band-min",
     query: "placement=left&wco=mac&account=1&history=1",
     band: true,
-    storedWidth: 192,
+    twoRows: true,
+    storedWidth: MIN_STRIP_PX,
+  },
+  {
+    name: "band-one-row",
+    query: "placement=left&wco=mac&account=1&history=1",
+    band: true,
+    twoRows: false,
+    storedWidth: TITLE_BAND_ONE_ROW_STRIP_PX,
   },
   {
     name: "noband-default",
     query: "placement=left&account=1&history=1",
     band: false,
+    twoRows: false,
     storedWidth: null,
   },
   {
     name: "noband-min",
     query: "placement=left&account=1&history=1",
     band: false,
-    storedWidth: 192,
+    twoRows: false,
+    storedWidth: MIN_STRIP_PX,
   },
 ];
 
@@ -758,20 +799,41 @@ const NEEDS_YOU_BADGE = '[data-testid="notifications-needs-you-badge"]';
 
 for (const topCase of TOP_CASES) {
   test.describe(`task list top, ${topCase.name}`, () => {
-    test("bell and History sit directly before the collapse toggle in one row, in screen order and in tab order", async ({
+    test("back and forward start their row and bell and History end it, the collapse toggle last at the end of the first, in tab order", async ({
       page,
     }) => {
       await openTop(page, topCase);
       const controls = topControls(page);
       const { back, forward, bell, history, toggle } =
         await listControlBoxes(page);
-      for (const box of [back, forward, bell, history]) {
-        expect(overlapVertically(box, toggle)).toBe(true);
-      }
       expect(back.x + back.width).toBeLessThanOrEqual(forward.x);
       expect(forward.x + forward.width).toBeLessThanOrEqual(bell.x);
       expect(bell.x + bell.width).toBeLessThanOrEqual(history.x);
-      expect(history.x + history.width).toBeLessThanOrEqual(toggle.x);
+      // The arrows meet their row's start and the toggle its row's end.
+      const content = await contentEdges(
+        page.getByTestId(
+          topCase.band ? "side-strip-title-row" : "side-strip-list-controls",
+        ),
+      );
+      expect(Math.abs(toggle.x + toggle.width - content.end)).toBeLessThan(1);
+      if (topCase.twoRows) {
+        const strip = await boxOf(page.getByTestId("side-tab-strip"));
+        for (const box of [back, forward, bell, history]) {
+          expect(box.y).toBeGreaterThanOrEqual(toggle.y + toggle.height);
+          expect(overlapVertically(box, back)).toBe(true);
+        }
+        // From the list's own 8px inset, under the traffic lights.
+        expect(Math.abs(back.x - (strip.x + 8))).toBeLessThan(1);
+        expect(Math.abs(history.x + history.width - content.end)).toBeLessThan(
+          1,
+        );
+      } else {
+        for (const box of [back, forward, bell, history]) {
+          expect(overlapVertically(box, toggle)).toBe(true);
+        }
+        expect(history.x + history.width).toBeLessThanOrEqual(toggle.x);
+        expect(Math.abs(back.x - content.start)).toBeLessThan(1);
+      }
 
       // Back and forward are disabled while the fixture has nothing to go
       // back or forward to, so they take no Tab stop: their place in the tab
@@ -883,27 +945,43 @@ for (const topCase of TOP_CASES) {
     });
 
     if (topCase.band) {
-      test("the title band is 40px, a drag area with the bell, History and toggle inside it, clear of the traffic lights, no-drag, and 24px or more to drag by", async ({
+      test("the title band's first row is 40px, a drag area with the controls inside it, clear of the traffic lights, no-drag, and 24px or more to drag by", async ({
         page,
       }) => {
         await openTop(page, topCase);
         const controls = topControls(page);
         const bandLocator = page.getByTestId("side-strip-title-row");
         const band = await boxOf(bandLocator);
-        expect(band.height).toBe(40);
+        expect(band.height).toBe(topCase.twoRows ? 68 : 40);
         expect(await appRegionOf(bandLocator)).toBe("drag");
         const leadingInset = await bandLocator.evaluate(
           (node) => Number.parseFloat(getComputedStyle(node).paddingLeft) || 0,
         );
-        const { bell, history, toggle } = await listControlBoxes(page);
-        for (const box of [bell, history, toggle]) {
-          expect(box.x).toBeGreaterThanOrEqual(band.x + leadingInset);
+        const { back, forward, bell, history, toggle } =
+          await listControlBoxes(page);
+        for (const box of [back, forward, bell, history, toggle]) {
+          // Only the first row is beside the lights.
+          if (box.y < band.y + 40) {
+            expect(box.x).toBeGreaterThanOrEqual(band.x + leadingInset);
+          }
           expect(box.x + box.width).toBeLessThanOrEqual(band.x + band.width);
           expect(box.y).toBeGreaterThanOrEqual(band.y);
           expect(box.y + box.height).toBeLessThanOrEqual(band.y + band.height);
         }
-        expect(await effectiveAppRegionOf(controls.bell)).toBe("no-drag");
-        expect(await effectiveAppRegionOf(controls.history)).toBe("no-drag");
+        for (const control of [
+          controls.back,
+          controls.forward,
+          controls.bell,
+          controls.history,
+          controls.toggle,
+        ]) {
+          expect(await effectiveAppRegionOf(control)).toBe("no-drag");
+        }
+        expect(
+          await effectiveAppRegionOf(
+            page.getByTestId("side-strip-title-band-gap"),
+          ),
+        ).toBe("drag");
         expect(
           (await boxOf(page.getByTestId("side-strip-title-band-gap"))).width,
         ).toBeGreaterThanOrEqual(TITLE_BAND_MIN_DRAG_PX);
@@ -912,30 +990,52 @@ for (const topCase of TOP_CASES) {
   });
 }
 
-test("a strip stored at 192 under the title band draws 314 wide, and at its default width too; without a band 192 and 240 stand", async ({
+test("under the title band the strip draws every stored width down to the minimum, and all five controls share one row from 268", async ({
   page,
 }) => {
   await open(page, "placement=left&wco=mac&account=1&history=1");
   const strip = page.getByTestId("side-tab-strip");
-  await expect
-    .poll(async () => (await boxOf(strip)).width)
-    .toBe(TITLE_BAND_MIN_STRIP_PX);
-  await setStripWidth(page, 192);
-  await expect
-    .poll(async () => (await boxOf(strip)).width)
-    .toBe(TITLE_BAND_MIN_STRIP_PX);
-  await setStripWidth(page, 400);
-  await expect.poll(async () => (await boxOf(strip)).width).toBe(400);
+  // Nobody has resized it yet.
+  await expect.poll(async () => (await boxOf(strip)).width).toBe(314);
+  for (const width of [
+    MIN_STRIP_PX,
+    TITLE_BAND_ONE_ROW_STRIP_PX - 1,
+    TITLE_BAND_ONE_ROW_STRIP_PX,
+    400,
+  ]) {
+    await setStripWidth(page, width);
+    await expect.poll(async () => (await boxOf(strip)).width).toBe(width);
+    const { back, bell, toggle } = await listControlBoxes(page);
+    const oneRow = width >= TITLE_BAND_ONE_ROW_STRIP_PX;
+    expect(overlapVertically(back, toggle)).toBe(oneRow);
+    expect(overlapVertically(bell, toggle)).toBe(oneRow);
+  }
 });
 
-test("without a title band the strip keeps its 240px default and its 192px minimum", async ({
+test("without a title band the strip keeps its 240px default and its minimum", async ({
   page,
 }) => {
   await open(page, "placement=left&account=1&history=1");
   const strip = page.getByTestId("side-tab-strip");
   await expect.poll(async () => (await boxOf(strip)).width).toBe(240);
-  await setStripWidth(page, 192);
-  await expect.poll(async () => (await boxOf(strip)).width).toBe(192);
+  await setStripWidth(page, MIN_STRIP_PX);
+  await expect.poll(async () => (await boxOf(strip)).width).toBe(MIN_STRIP_PX);
+});
+
+test("the resize handle reads and steps the width a small window caps the strip at", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 800, height: 800 });
+  await open(page, "placement=left&wco=mac&account=1&history=1");
+  await setStripWidth(page, 400);
+  const strip = page.getByTestId("side-tab-strip");
+  const handle = page.getByTestId("side-tab-strip-resize-handle");
+  await expect.poll(async () => (await boxOf(strip)).width).toBe(320);
+  await expect(handle).toHaveAttribute("aria-valuenow", "320");
+  await handle.focus();
+  await handle.press("ArrowLeft");
+  await expect.poll(async () => (await boxOf(strip)).width).toBe(296);
+  await expect(handle).toHaveAttribute("aria-valuenow", "296");
 });
 
 test("the bell's mark stays clear of History beside it, a dot or a count", async ({
@@ -976,26 +1076,22 @@ test("the bell's mark stays clear of History beside it, a dot or a count", async
   }
 });
 
-test("at the narrowest width without a band the controls share one row at its end, Hide the task list still last", async ({
+test("at the narrowest width without a band the controls share one row, back at its start and Hide the task list last at its end", async ({
   page,
 }, testInfo) => {
   await open(page, "placement=left&account=1&history=1");
-  await setStripWidth(page, 192);
+  await setStripWidth(page, MIN_STRIP_PX);
   const { back, forward, bell, history, toggle } = await listControlBoxes(page);
   for (const box of [back, forward, bell, history]) {
     expect(overlapVertically(box, toggle)).toBe(true);
   }
   expect(forward.x + forward.width).toBeLessThanOrEqual(bell.x);
   expect(history.x + history.width).toBeLessThanOrEqual(toggle.x);
-  // At the end: the toggle's right edge meets the row's content edge.
-  const rowLocator = page.getByTestId("side-strip-list-controls");
-  const row = await boxOf(rowLocator);
-  const inset = await rowLocator.evaluate(
-    (node) => Number.parseFloat(getComputedStyle(node).paddingRight) || 0,
+  const content = await contentEdges(
+    page.getByTestId("side-strip-list-controls"),
   );
-  expect(
-    Math.abs(row.x + row.width - inset - (toggle.x + toggle.width)),
-  ).toBeLessThan(1);
+  expect(Math.abs(back.x - content.start)).toBeLessThan(1);
+  expect(Math.abs(toggle.x + toggle.width - content.end)).toBeLessThan(1);
   await pictureTop(page, testInfo, "task-list-top-narrow");
 });
 
@@ -1012,89 +1108,45 @@ async function setRootFontSize(page: Page, sizePx: number): Promise<void> {
   );
 }
 
-// The title band's floor follows the interface size: the leading inset plus
-// the controls' rem-derived width, and never under 232px.
-for (const fontPx of [15, 16, 20]) {
-  for (const stored of [192, null]) {
-    test(`under the title band at a ${String(fontPx)}px root font the strip keeps its floor (stored ${stored === null ? "default" : String(stored)}), 24px or more to drag, and the bell, History and toggle in the band`, async ({
+// The title band's rows follow the interface size, beside the traffic lights
+// and in full screen, where the row starts at the list's own inset.
+for (const layout of ["band", "fullscreen"] as const) {
+  for (const fontPx of [15, 16, 20]) {
+    test(`${layout} at a ${String(fontPx)}px root font and the minimum stored width keeps the strip at it, 24px or more to drag, and every control inside the strip and clear of the others`, async ({
       page,
     }) => {
-      await open(page, "placement=left&wco=mac&account=1&history=1");
+      await openLayout(page, layout, "", 3);
       await setRootFontSize(page, fontPx);
-      if (stored !== null) await setStripWidth(page, stored);
-      const bandLocator = page.getByTestId("side-strip-title-row");
-      const inset = await bandLocator.evaluate(
-        (node) => Number.parseFloat(getComputedStyle(node).paddingLeft) || 0,
-      );
-      const strip = page.getByTestId("side-tab-strip");
-      // The fixture's inset is 82px: 314 at 15 and 16px, 82 + 257.5 + 26
-      // at 20px, where the controls' rem-derived width outgrows 232.
-      const expected =
-        fontPx === 20 ? inset + 12.875 * fontPx + 26 : inset + 232;
-      await expect
-        .poll(async () => (await boxOf(strip)).width)
-        .toBeGreaterThanOrEqual(Math.floor(expected));
-      expect((await boxOf(strip)).width).toBeGreaterThanOrEqual(inset + 232);
-      if (stored === 192) {
-        expect(Math.abs((await boxOf(strip)).width - expected)).toBeLessThan(
-          1.5,
-        );
-      }
-      const band = await boxOf(bandLocator);
+      await setStripWidth(page, MIN_STRIP_PX);
+      const strip = await boxOf(page.getByTestId("side-tab-strip"));
+      expect(strip.width).toBe(MIN_STRIP_PX);
       expect(
         (await boxOf(page.getByTestId("side-strip-title-band-gap"))).width,
       ).toBeGreaterThanOrEqual(TITLE_BAND_MIN_DRAG_PX - 0.5);
-      const { bell, history, toggle } = await listControlBoxes(page);
-      for (const box of [bell, history, toggle]) {
-        expect(box.x).toBeGreaterThanOrEqual(band.x + inset);
-        expect(box.x + box.width).toBeLessThanOrEqual(band.x + band.width);
-        expect(box.y).toBeGreaterThanOrEqual(band.y);
-        expect(box.y + box.height).toBeLessThanOrEqual(band.y + band.height);
+      const boxes = Object.values(await listControlBoxes(page));
+      for (const [index, box] of boxes.entries()) {
+        expect(box.x).toBeGreaterThanOrEqual(strip.x);
+        expect(box.x + box.width).toBeLessThanOrEqual(
+          strip.x + strip.width + 0.5,
+        );
+        for (const other of boxes.slice(index + 1)) {
+          expect(intersects(box, other)).toBe(false);
+        }
       }
     });
   }
 }
 
-// In full screen the window's controls are hidden, so the strip's floor is the
-// row's own 0.5rem inset and the controls, not the traffic lights' inset.
-for (const fontPx of [16, 20] as const) {
-  test(`in full screen at a ${String(fontPx)}px root font a stored 192 draws at least the floor, with 24px or more to drag by and no control past the strip's right edge`, async ({
-    page,
-  }) => {
-    await openLayout(page, "fullscreen", "", 3);
-    await setRootFontSize(page, fontPx);
-    await setStripWidth(page, 192);
-    const floor = 8 + Math.max(232, 12.875 * fontPx + 26);
-    const strip = page.getByTestId("side-tab-strip");
-    await expect
-      .poll(async () => (await boxOf(strip)).width)
-      .toBeGreaterThanOrEqual(Math.floor(floor));
-    const stripBox = await boxOf(strip);
-    expect(
-      (await boxOf(page.getByTestId("side-strip-title-band-gap"))).width,
-    ).toBeGreaterThanOrEqual(TITLE_BAND_MIN_DRAG_PX - 0.5);
-    const rights = await page
-      .getByTestId("side-strip-top-block")
-      .locator("button, a")
-      .evaluateAll((nodes) =>
-        nodes.map((node) => node.getBoundingClientRect().right),
-      );
-    for (const right of rights) {
-      expect(right).toBeLessThanOrEqual(stripBox.x + stripBox.width + 0.5);
-    }
-  });
-}
-
 // With no band, at the largest interface size and the narrowest strip, the
-// five end controls may not fit one line: the arrows take one line and the
-// bell, History and toggle the line below, at the end, inside the strip.
+// five controls may not fit one line: the arrows take one line, at its start,
+// and the bell, History and toggle the line below, at its end, inside the strip.
 for (const placement of ["left", "right"]) {
-  test(`with no title band, a 20px root font and a stored 192, the controls stay inside the ${placement} strip, the toggle last at the end of its line, with the bell and History on its row`, async ({
+  test(`with no title band, a 20px root font and the minimum stored width, the controls stay inside the ${placement} strip, the toggle last at the end of its line, with the bell and History on its row`, async ({
     page,
   }) => {
     await open(page, `placement=${placement}&account=1&history=1`);
     await setRootFontSize(page, 20);
-    await setStripWidth(page, 192);
+    await setStripWidth(page, MIN_STRIP_PX);
     const strip = await boxOf(page.getByTestId("side-tab-strip"));
     const { back, forward, bell, history, toggle } =
       await listControlBoxes(page);
@@ -1115,11 +1167,16 @@ for (const placement of ["left", "right"]) {
         true,
       );
     }
-    // At the end of its line: the end group's right edge meets the row's.
-    const end = await boxOf(page.getByTestId("side-strip-list-controls-end"));
-    expect(
-      Math.abs(end.x + end.width - (toggle.x + toggle.width)),
-    ).toBeLessThan(1.5);
+    // The arrows' own line is above the others and starts the row; the toggle
+    // ends the line below.
+    const content = await contentEdges(
+      page.getByTestId("side-strip-list-controls"),
+    );
+    expect(overlapVertically(back, forward)).toBe(true);
+    expect(back.x + back.width).toBeLessThanOrEqual(forward.x);
+    expect(forward.y + forward.height).toBeLessThanOrEqual(toggle.y);
+    expect(Math.abs(back.x - content.start)).toBeLessThan(1);
+    expect(Math.abs(toggle.x + toggle.width - content.end)).toBeLessThan(1);
   });
 }
 
@@ -1146,17 +1203,6 @@ for (const [name, query, width] of [
     }
   });
 }
-
-test("under the title band the resize handle reads the strip's drawn width, not the stored 192", async ({
-  page,
-}) => {
-  await open(page, "placement=left&wco=mac&account=1&history=1");
-  await setStripWidth(page, 192);
-  const strip = await boxOf(page.getByTestId("side-tab-strip"));
-  await expect(
-    page.getByTestId("side-tab-strip-resize-handle"),
-  ).toHaveAttribute("aria-valuenow", String(Math.round(strip.width)));
-});
 
 // Pictures of the task list's top in the dark theme, for each strip width
 // with and without the title band.

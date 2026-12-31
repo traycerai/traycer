@@ -19,18 +19,27 @@
  * dagre resolves any cycle between the two sets itself (it reverses edges
  * internally for ranking), so a child messaging its own parent is fine.
  *
- * Positions are recomputed from the node and pair sets on every data change and
- * are never persisted: an agent created, archived, or reparented would strand a
- * stored coordinate. Only the viewport is remembered (see
+ * Positions are recomputed when a node or a pair is new, or a node has changed
+ * its parent. One that leaves keeps its place free, so the rest stay where they
+ * are. Positions are never persisted. Only the viewport is remembered (see
  * `CommGraphTileViewState`).
  *
  * Coordinates are React Flow FLOW-space units, not CSS layout - the canvas
  * surface itself stays fluid.
  */
-import dagre from "@dagrejs/dagre";
+import dagre, {
+  type EdgeLabel,
+  type GraphLabel,
+  type NodeLabel,
+} from "@dagrejs/dagre";
+import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 import {
+  commGraphAgentNodeId,
+  commGraphEventNodes,
   commGraphPairId,
   type CommGraphAgentNode,
+  type CommGraphForeignEndOf,
+  type CommGraphPeerTaskStub,
 } from "@/lib/comm-graph/comm-graph-model";
 
 export const COMM_GRAPH_NODE_WIDTH = 208;
@@ -60,6 +69,76 @@ export type CommGraphLayoutNode = Pick<
   "id" | "parentId" | "createdAt"
 >;
 
+/** Everything the layout is a function of, by the graph's node ids. */
+export interface CommGraphTopology {
+  readonly nodes: ReadonlyArray<CommGraphLayoutNode>;
+  /** One entry per pair that has talked, by `commGraphPairId`. */
+  readonly pairs: ReadonlyMap<string, CommGraphLayoutEdge>;
+}
+
+export function commGraphTopology(
+  agents: ReadonlyArray<CommGraphLayoutNode>,
+  standIns: ReadonlyArray<CommGraphPeerTaskStub>,
+  events: ReadonlyArray<CommGraphEvent>,
+  foreignEndOf: CommGraphForeignEndOf,
+): CommGraphTopology {
+  const nodes = [
+    ...agents.map(({ createdAt, id, parentId }): CommGraphLayoutNode => ({
+      id: commGraphAgentNodeId(id),
+      parentId: parentId === null ? null : commGraphAgentNodeId(parentId),
+      createdAt,
+    })),
+    ...standIns.map(({ nodeId }): CommGraphLayoutNode => ({
+      id: nodeId,
+      parentId: null,
+      // After every agent. Its first message is no date to order it by: which
+      // one that is changes as rows come and go.
+      createdAt: Number.POSITIVE_INFINITY,
+    })),
+  ];
+  const known = new Set(nodes.map((node) => node.id));
+  const pairs = new Map<string, CommGraphLayoutEdge>();
+  for (const event of events) {
+    const { receiverAgentId, senderAgentId } = commGraphEventNodes(
+      event,
+      foreignEndOf,
+    );
+    if (senderAgentId === null || receiverAgentId === null) continue;
+    if (!known.has(senderAgentId) || !known.has(receiverAgentId)) continue;
+    const id = commGraphPairId(senderAgentId, receiverAgentId);
+    if (pairs.has(id)) continue;
+    // The endpoints in the id's own order: dagre ranks by direction, and which
+    // side spoke first must not decide a position.
+    const inOrder = senderAgentId < receiverAgentId;
+    pairs.set(id, {
+      agentAId: inOrder ? senderAgentId : receiverAgentId,
+      agentBId: inOrder ? receiverAgentId : senderAgentId,
+    });
+  }
+  return { nodes, pairs };
+}
+
+/**
+ * Whether the layout of `held` has a place for all of `next`: every node with
+ * the parent and the date it was placed by, and every pair.
+ */
+export function commGraphLayoutCovers(
+  held: CommGraphTopology,
+  next: CommGraphTopology,
+): boolean {
+  const heldById = new Map(held.nodes.map((node) => [node.id, node]));
+  return (
+    next.nodes.every((node) => {
+      const previous = heldById.get(node.id);
+      return (
+        previous !== undefined &&
+        previous.parentId === node.parentId &&
+        previous.createdAt === node.createdAt
+      );
+    }) && Array.from(next.pairs.keys()).every((id) => held.pairs.has(id))
+  );
+}
+
 /**
  * Insertion order decides dagre's tie-breaks, so it is pinned to
  * `(createdAt, id)` rather than left to the projection's iteration order - two
@@ -83,7 +162,9 @@ export function layoutCommGraphNodes(
   const positions = new Map<string, CommGraphNodePosition>();
   if (nodes.length === 0) return positions;
 
-  const graph = new dagre.graphlib.Graph({ directed: true });
+  const graph = new dagre.graphlib.Graph<GraphLabel, NodeLabel, EdgeLabel>({
+    directed: true,
+  });
   graph.setGraph({
     rankdir: "TB",
     nodesep: NODE_SEPARATION,
@@ -131,11 +212,14 @@ export function layoutCommGraphNodes(
   dagre.layout(graph);
 
   for (const node of ordered) {
-    const laidOut = graph.node(node.id);
+    const { x, y } = graph.node(node.id);
+    if (x === undefined || y === undefined) {
+      throw new Error("Dagre did not position a communication graph node");
+    }
     // dagre reports CENTRES; React Flow positions from the top-left corner.
     positions.set(node.id, {
-      x: laidOut.x - COMM_GRAPH_NODE_WIDTH / 2,
-      y: laidOut.y - COMM_GRAPH_NODE_HEIGHT / 2,
+      x: x - COMM_GRAPH_NODE_WIDTH / 2,
+      y: y - COMM_GRAPH_NODE_HEIGHT / 2,
     });
   }
   return positions;

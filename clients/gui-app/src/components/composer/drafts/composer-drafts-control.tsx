@@ -21,10 +21,8 @@ import type { ComposerPickerStore } from "@/components/chat/composer/picker/comp
 import type { ComposerPromptEditorHandle } from "@/components/chat/composer/composer-prompt-editor";
 import { DraftsDialog } from "@/components/composer/drafts/drafts-dialog";
 import { isPoolDraftRow, type PoolDraftRow } from "@/lib/drafts/pool-drafts";
-import {
-  DRAFT_ROW_SELECTOR,
-  DraftRow,
-} from "@/components/composer/drafts/draft-row";
+import { DraftRow } from "@/components/composer/drafts/draft-row";
+import { findDraftRowElement } from "@/components/composer/drafts/draft-row-element";
 import { Button } from "@/components/ui/button";
 import { Command, CommandGroup, CommandList } from "@/components/ui/command";
 import {
@@ -90,6 +88,8 @@ function ComposerDraftsControlImpl(props: ComposerDraftsControlProps) {
   const [detail, setDetail] = useState<PoolDraftRow | null>(null);
   const openRef = useRef(open);
   const [highlightedId, setHighlightedId] = useState<string | null>(null);
+  // Set by the mouse moving over the rows, cleared by the list's own keys.
+  const [pointerLed, setPointerLed] = useState(false);
   const restoreEditorFocusRef = useRef(false);
   const listRef = useRef<HTMLDivElement | null>(null);
   const scrollFrameRef = useRef<number | null>(null);
@@ -117,6 +117,7 @@ function ComposerDraftsControlImpl(props: ComposerDraftsControlProps) {
         });
         restoreEditorFocusRef.current = editorRef.current?.hasFocus() ?? false;
         setHighlightedId(null);
+        setPointerLed(false);
       }
       openRef.current = nextOpen;
       setOpenState(nextOpen);
@@ -153,13 +154,10 @@ function ComposerDraftsControlImpl(props: ComposerDraftsControlProps) {
     }
     scrollFrameRef.current = window.requestAnimationFrame(() => {
       scrollFrameRef.current = null;
-      const elements =
-        listRef.current?.querySelectorAll<HTMLElement>(DRAFT_ROW_SELECTOR) ??
-        [];
-      const element = Array.from(elements).find(
-        (candidate) => candidate.dataset.draftRowId === rowId,
-      );
-      element?.scrollIntoView({ block: "nearest", inline: "nearest" });
+      findDraftRowElement(listRef.current, rowId)?.scrollIntoView({
+        block: "nearest",
+        inline: "nearest",
+      });
     });
   }, []);
   useEffect(
@@ -195,10 +193,12 @@ function ComposerDraftsControlImpl(props: ComposerDraftsControlProps) {
   // leave the projection), so a run of deletions needs one keystroke each.
   const handleDeleteRow = useCallback(
     (row: DraftInventoryRow, input: AnalyticsDraftInput) => {
-      setHighlightedId(neighbourRowId(rows, row.id));
+      const nextId = neighbourRowId(rows, row.id);
+      setHighlightedId(nextId);
+      if (nextId !== null) scrollRowIntoView(nextId);
       deleteRow(row, input);
     },
-    [deleteRow, rows],
+    [deleteRow, rows, scrollRowIntoView],
   );
 
   const claimCopyKey = useBareKeyClaimer("c", (event) => {
@@ -210,13 +210,16 @@ function ComposerDraftsControlImpl(props: ComposerDraftsControlProps) {
   const claimDeleteKey = useBareKeyClaimer("d", (event) => {
     event.preventDefault();
     event.stopPropagation();
+    setPointerLed(false);
+    // One press, one draft: a held key must not run through the list.
+    if (event.repeat) return;
     if (selectedRow === undefined || !canDeleteRow(selectedRow)) return;
     handleDeleteRow(selectedRow, "keyboard");
   });
   const rowHighlighted = selectedRow !== undefined;
   // `active` is the SURFACE's own focus, and it gates the keys as well as the
   // chord. `PopoverContent` un-presents its portal when the pane loses focus
-  // or is concealed while leaving the root open (`usePaneAwareContentGuard`),
+  // or is concealed while leaving the root open (`PaneFocusedContent`),
   // so a pane switch with the list open otherwise leaves an INVISIBLE control
   // still eating arrows and Enter and still holding `c`/`d` - and `d`
   // deletes a draft while the user is typing in the pane they moved to.
@@ -243,6 +246,9 @@ function ComposerDraftsControlImpl(props: ComposerDraftsControlProps) {
       // keyCode browsers report for a key an IME has swallowed.
       // eslint-disable-next-line @typescript-eslint/no-deprecated -- Safari reports the IME-confirming Enter with isComposing already false; only keyCode 229 marks it, and there is no non-deprecated spelling
       if (event.isComposing || event.keyCode === 229) return;
+      // A notice with the focus has its own keys: Enter there is its Undo, not
+      // the highlighted draft.
+      if (isInNotice(event.target)) return;
       if (event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();
@@ -262,6 +268,7 @@ function ComposerDraftsControlImpl(props: ComposerDraftsControlProps) {
           ),
         );
         if (nextRow === undefined) return;
+        setPointerLed(false);
         setHighlightedId(nextRow.id);
         scrollRowIntoView(nextRow.id);
         return;
@@ -304,6 +311,7 @@ function ComposerDraftsControlImpl(props: ComposerDraftsControlProps) {
     <Command
       loop
       variant="embedded"
+      rowHover={pointerLed ? "shown" : "hidden"}
       value={selectedId ?? ""}
       onValueChange={setHighlightedId}
       className="max-h-full min-h-0"
@@ -328,7 +336,10 @@ function ComposerDraftsControlImpl(props: ComposerDraftsControlProps) {
                   row={row}
                   sourceChip={null}
                   mobile={mobile}
-                  onHighlight={() => setHighlightedId(row.id)}
+                  onHighlight={() => {
+                    setPointerLed(true);
+                    setHighlightedId(row.id);
+                  }}
                   onOpen={(input) => handleOpenRow(row, input)}
                   onCopy={(input) => copyRow(row, input)}
                   onDelete={
@@ -407,10 +418,10 @@ function ComposerDraftsControlImpl(props: ComposerDraftsControlProps) {
           className="max-h-[min(70dvh,var(--radix-popover-content-available-height))] w-[calc(100vw-2rem)] max-w-lg overflow-hidden"
           onOpenAutoFocus={(event) => event.preventDefault()}
           // The editor is where this list keeps focus while it is open, so
-          // focus arriving there is not leaving. A toast returns focus to it
-          // when it goes (sonner refocuses whatever held focus before the
-          // toast took it), and that closed the list right after its Undo
-          // put the row back.
+          // focus arriving there is not leaving. A toast worked from the
+          // keyboard returns focus to it when it goes (sonner refocuses
+          // whatever held focus before), and that closed the list right after
+          // its Undo put the row back.
           onFocusOutside={(event) => {
             if (editorRef.current?.hasFocus() === true) event.preventDefault();
           }}
@@ -464,6 +475,13 @@ function nextRowIndex(
   return (
     ((currentIndex < 0 ? fallbackIndex : currentIndex) + offset + length) %
     length
+  );
+}
+
+function isInNotice(target: EventTarget | null): boolean {
+  return (
+    target instanceof Element &&
+    target.closest('[data-slot="toaster-branch"]') !== null
   );
 }
 

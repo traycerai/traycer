@@ -111,7 +111,11 @@ export function useTeamComputerWorkNow(args: {
   readonly read: TeamComputerWorkNowRead;
 }): TeamComputerWorkNow {
   const { environmentId, subject, read } = args;
-  const hostLists = useEnvironmentHostLists([environmentId], subject !== null);
+  const hostLists = useEnvironmentHostLists(
+    [environmentId],
+    subject !== null,
+    "listed",
+  );
   const teamHostIds = answeredTeamHostIds(
     hostLists.hostsByEnvironmentId.get(environmentId),
     hostLists.failedEnvironmentIds.has(environmentId),

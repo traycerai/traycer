@@ -149,7 +149,8 @@ const cdpDispatchMouseEventCommandSchema = lazySchema(() =>
  * The native capture frame a remote person's input was aimed at, as that
  * frame's capture, navigation and view generations; `null` for an input aimed
  * at no frame, a release among them. The desktop sends a non-null one only
- * while that capture's navigation generation is settled at the same value, and
+ * while that capture's navigation generation is settled at the same value, or,
+ * for a touch or a wheel turn, while no navigation has committed since, and
  * otherwise refuses it with {@link NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE}. A
  * non-null `viewGeneration` must also be the capture's newest frame's, or it is
  * refused with {@link NATIVE_POINTER_VIEW_CHANGED_MESSAGE}; `null` skips that
@@ -268,6 +269,91 @@ const cdpApplyTextEditCommandSchema = lazySchema(() =>
     .strict(),
 );
 
+export const BROWSER_CLIPBOARD_TEXT_MAX_LENGTH = 8 * 1024 * 1024;
+
+export const BROWSER_TOUCH_MENU_ACTIONS = [
+  "copy",
+  "cut",
+  "paste",
+  "selectAll",
+  "openInNewTab",
+  "copyLinkAddress",
+  "copyLinkText",
+  "openImageInNewTab",
+  "copyImageAddress",
+  "clearSelection",
+  "openLink",
+] as const;
+
+export const browserTouchMenuActionSchema = lazySchema(() =>
+  z.enum(BROWSER_TOUCH_MENU_ACTIONS),
+);
+export type BrowserTouchMenuAction = z.infer<
+  typeof browserTouchMenuActionSchema
+>;
+
+export const browserTouchMenuOutcomeSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    z
+      .object({
+        kind: z.literal("clipboard"),
+        text: z.string().min(1).max(BROWSER_CLIPBOARD_TEXT_MAX_LENGTH),
+      })
+      .strict(),
+    z
+      .object({
+        kind: z.literal("openTab"),
+        url: z.string(),
+      })
+      .strict(),
+  ]),
+);
+export type BrowserTouchMenuOutcome = z.infer<
+  typeof browserTouchMenuOutcomeSchema
+>;
+
+const cdpTouchSelectionHandleCommandSchema = lazySchema(() =>
+  z
+    .object({
+      kind: z.literal("cdpTouchSelectionHandle"),
+      frameDocument: nativeFrameDocumentSchema,
+      which: z.enum(["start", "end"]),
+      phase: z.enum(["start", "move", "end"]),
+      x: z.number(),
+      y: z.number(),
+      armEpoch: z.number().int().nonnegative(),
+      viewportEpoch: z.number().int().nonnegative(),
+    })
+    .strict(),
+);
+
+const cdpDropTouchSelectionHandleCommandSchema = lazySchema(() =>
+  z
+    .object({
+      kind: z.literal("cdpDropTouchSelectionHandle"),
+    })
+    .strict(),
+);
+
+const cdpRefreshTouchSelectionCommandSchema = lazySchema(() =>
+  z
+    .object({
+      kind: z.literal("cdpRefreshTouchSelection"),
+    })
+    .strict(),
+);
+
+const cdpTouchMenuActionCommandSchema = lazySchema(() =>
+  z
+    .object({
+      kind: z.literal("cdpTouchMenuAction"),
+      frameDocument: nativeFrameDocumentSchema,
+      action: browserTouchMenuActionSchema,
+      text: z.string().max(BROWSER_CLIPBOARD_TEXT_MAX_LENGTH).nullable(),
+    })
+    .strict(),
+);
+
 /**
  * The `cdp_error` message of a native pointer, key or text input the desktop
  * refused because the tab's document is no longer the one its frame showed.
@@ -355,6 +441,21 @@ const cdpDescribeNodeCommandSchema = lazySchema(() =>
     .strict(),
 );
 
+/**
+ * The closed shadow root an element hosts, which only the browser can name:
+ * inside a page its host looks like any other element. The root is an object
+ * in the world `executionContextId` names.
+ */
+const cdpResolveClosedRootCommandSchema = lazySchema(() =>
+  z
+    .object({
+      kind: z.literal("cdpResolveClosedRoot"),
+      objectId: z.string(),
+      executionContextId: z.number().int(),
+    })
+    .strict(),
+);
+
 const cdpGetNavigationHistoryCommandSchema = lazySchema(() =>
   z.object({ kind: z.literal("cdpGetNavigationHistory") }).strict(),
 );
@@ -427,14 +528,50 @@ export const browserCdpCommandV23Schema = lazySchema(() =>
     cdpReloadCommandSchema,
   ]),
 );
-export const browserCdpCommandSchema = lazySchema(() =>
+export const browserCdpCommandV29Schema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     ...browserCdpCommandV23Schema.options,
     cdpDispatchTouchEventCommandSchema,
     cdpApplyTextEditCommandSchema,
   ]),
 );
+export type BrowserCdpCommandV29 = z.infer<typeof browserCdpCommandV29Schema>;
+
+export const browserCdpCommandV211Schema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...browserCdpCommandV29Schema.options,
+    cdpTouchSelectionHandleCommandSchema,
+    cdpDropTouchSelectionHandleCommandSchema,
+    cdpRefreshTouchSelectionCommandSchema,
+    cdpTouchMenuActionCommandSchema,
+  ]),
+);
+export type BrowserCdpCommandV211 = z.infer<typeof browserCdpCommandV211Schema>;
+
+export const browserCdpCommandSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...browserCdpCommandV211Schema.options,
+    cdpResolveClosedRootCommandSchema,
+  ]),
+);
 export type BrowserCdpCommand = z.infer<typeof browserCdpCommandSchema>;
+
+/** The command kinds `browser.sessions@2.12` added; a 2.11 or older peer has none of them. */
+export const BROWSER_CDP_V212_COMMAND_KINDS = [
+  "cdpResolveClosedRoot",
+] as const satisfies readonly BrowserCdpCommand["kind"][];
+export type BrowserCdpV212CommandKind =
+  (typeof BROWSER_CDP_V212_COMMAND_KINDS)[number];
+
+/** The command kinds `browser.sessions@2.11` added; a 2.10 or older peer has none of them. */
+export const BROWSER_CDP_V211_COMMAND_KINDS = [
+  "cdpTouchSelectionHandle",
+  "cdpDropTouchSelectionHandle",
+  "cdpRefreshTouchSelection",
+  "cdpTouchMenuAction",
+] as const satisfies readonly BrowserCdpCommand["kind"][];
+export type BrowserCdpV211CommandKind =
+  (typeof BROWSER_CDP_V211_COMMAND_KINDS)[number];
 
 /** The command kinds `browser.sessions@2.3` added; a 2.2 peer has none of them. */
 export const BROWSER_CDP_V23_COMMAND_KINDS = [
@@ -448,7 +585,8 @@ export const BROWSER_CDP_V23_COMMAND_KINDS = [
 
 /**
  * Raw CDP methods for commands dispatched directly. Field edits require the
- * native reader's target check and are intercepted before this table.
+ * native reader's target check and are intercepted before this table, and
+ * `cdpResolveClosedRoot` takes two methods.
  */
 export const CURATED_CDP_METHOD_BY_KIND = {
   cdpNavigate: "Page.navigate",
@@ -471,7 +609,10 @@ export const CURATED_CDP_METHOD_BY_KIND = {
   cdpNavigateToHistoryEntry: "Page.navigateToHistoryEntry",
   cdpReload: "Page.reload",
 } as const satisfies Record<
-  Exclude<BrowserCdpCommand["kind"], "cdpApplyTextEdit">,
+  Exclude<
+    BrowserCdpCommand["kind"],
+    "cdpApplyTextEdit" | BrowserCdpV211CommandKind | BrowserCdpV212CommandKind
+  >,
   string
 >;
 
@@ -491,6 +632,14 @@ const browserCdpCommandKindSchema = lazySchema(() =>
   z.enum(
     browserCdpCommandSchema.def.options.map(
       (option): BrowserCdpCommand["kind"] => option.shape.kind.def.values[0],
+    ),
+  ),
+);
+const browserCdpCommandKindV211Schema = lazySchema(() =>
+  z.enum(
+    browserCdpCommandV211Schema.def.options.map(
+      (option): BrowserCdpCommandV211["kind"] =>
+        option.shape.kind.def.values[0],
     ),
   ),
 );
@@ -673,28 +822,114 @@ export const browserCdpResultV23Schema = lazySchema(() =>
       .strict(),
   ]),
 );
-export const browserCdpResultSchema = lazySchema(() =>
+const browserCdpCommandKindV29Schema = lazySchema(() =>
+  z.enum(
+    browserCdpCommandV29Schema.def.options.map(
+      (option): BrowserCdpCommandV29["kind"] => option.shape.kind.def.values[0],
+    ),
+  ),
+);
+const browserCdpApplyTextEditSuccessSchema = lazySchema(() =>
+  z
+    .object({
+      kind: z.literal("cdpApplyTextEdit"),
+      ok: z.literal(true),
+      outcome: z.enum(["applied", "target-changed"]),
+      sample: browserFieldReaderSampleSchema.nullable(),
+      compositionNotSent: z.literal(true).optional(),
+    })
+    .strict()
+    .refine(
+      (result) =>
+        result.compositionNotSent !== true ||
+        result.outcome === "target-changed",
+    ),
+);
+export const browserCdpResultV29Schema = lazySchema(() =>
   z.union([
     z.discriminatedUnion("kind", [
       ...browserCdpSuccessResultV23Schema.options,
-      z
-        .object({
-          kind: z.literal("cdpApplyTextEdit"),
-          ok: z.literal(true),
-          outcome: z.enum(["applied", "target-changed"]),
-          sample: browserFieldReaderSampleSchema.nullable(),
-          compositionNotSent: z.literal(true).optional(),
-        })
-        .strict()
-        .refine(
-          (result) =>
-            result.compositionNotSent !== true ||
-            result.outcome === "target-changed",
-        ),
+      browserCdpApplyTextEditSuccessSchema,
       z
         .object({
           kind: z.literal("cdpDispatchTouchEvent"),
           ok: z.literal(true),
+        })
+        .strict(),
+    ]),
+    z
+      .object({
+        kind: browserCdpCommandKindV29Schema,
+        ok: z.literal(false),
+        error: browserCdpErrorSchema,
+      })
+      .strict(),
+  ]),
+);
+export type BrowserCdpResultV29 = z.infer<typeof browserCdpResultV29Schema>;
+
+const browserCdpSuccessResultV211Schema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...browserCdpSuccessResultV23Schema.options,
+    browserCdpApplyTextEditSuccessSchema,
+    z
+      .object({
+        kind: z.literal("cdpDispatchTouchEvent"),
+        ok: z.literal(true),
+        pageScaleFactor: z.number().positive().optional(),
+        tapDelayed: z.boolean().optional(),
+      })
+      .strict(),
+    z
+      .object({
+        kind: z.literal("cdpTouchSelectionHandle"),
+        ok: z.literal(true),
+      })
+      .strict(),
+    z
+      .object({
+        kind: z.literal("cdpDropTouchSelectionHandle"),
+        ok: z.literal(true),
+      })
+      .strict(),
+    z
+      .object({
+        kind: z.literal("cdpRefreshTouchSelection"),
+        ok: z.literal(true),
+      })
+      .strict(),
+    z
+      .object({
+        kind: z.literal("cdpTouchMenuAction"),
+        ok: z.literal(true),
+        outcome: browserTouchMenuOutcomeSchema.nullable(),
+      })
+      .strict(),
+  ]),
+);
+export const browserCdpResultV211Schema = lazySchema(() =>
+  z.union([
+    browserCdpSuccessResultV211Schema,
+    z
+      .object({
+        kind: browserCdpCommandKindV211Schema,
+        ok: z.literal(false),
+        error: browserCdpErrorSchema,
+      })
+      .strict(),
+  ]),
+);
+
+export const browserCdpResultSchema = lazySchema(() =>
+  z.union([
+    z.discriminatedUnion("kind", [
+      ...browserCdpSuccessResultV211Schema.options,
+      z
+        .object({
+          kind: z.literal("cdpResolveClosedRoot"),
+          ok: z.literal(true),
+          /** The root itself, or `null` when the element hosts none that is closed. */
+          objectId: z.string().nullable(),
         })
         .strict(),
     ]),
@@ -712,6 +947,10 @@ export type BrowserCdpResult = z.infer<typeof browserCdpResultSchema>;
 const V23_COMMAND_KINDS: ReadonlySet<string> = new Set(
   BROWSER_CDP_V23_COMMAND_KINDS,
 );
+const V211_AND_LATER_COMMAND_KINDS: ReadonlySet<string> = new Set([
+  ...BROWSER_CDP_V211_COMMAND_KINDS,
+  ...BROWSER_CDP_V212_COMMAND_KINDS,
+]);
 
 /**
  * A 2.3 command as a 2.2 peer may receive it, or `null` for a command kind
@@ -721,6 +960,11 @@ export function projectBrowserCdpCommandToV20(
   command: BrowserCdpCommand,
 ): BrowserCdpCommandV20 | null {
   switch (command.kind) {
+    case "cdpResolveClosedRoot":
+    case "cdpTouchSelectionHandle":
+    case "cdpDropTouchSelectionHandle":
+    case "cdpRefreshTouchSelection":
+    case "cdpTouchMenuAction":
     case "cdpApplyTextEdit":
     case "cdpDispatchTouchEvent":
     case "cdpDispatchPointerEvent":
@@ -745,7 +989,8 @@ export function projectBrowserCdpResultToV20(
   if (
     result.kind === "cdpApplyTextEdit" ||
     result.kind === "cdpDispatchTouchEvent" ||
-    V23_COMMAND_KINDS.has(result.kind)
+    V23_COMMAND_KINDS.has(result.kind) ||
+    V211_AND_LATER_COMMAND_KINDS.has(result.kind)
   ) {
     return null;
   }

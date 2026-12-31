@@ -4,8 +4,10 @@ import { EMPTY_CHATS_SLICE } from "@/stores/epics/open-epic/types";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import type { TaskChatRow } from "./task-bots-model";
 
+export type PanelChatIdentity = Pick<TaskChatRow, "hostId" | "id">;
+
 /** The lane's set-aside membership, indexed once for a panel's row model. */
-export function usePanelSetAside(): (chat: TaskChatRow) => boolean {
+export function usePanelSetAside(): (chat: PanelChatIdentity) => boolean {
   const laneHostId = useEpicSessionHostId();
   const chats = useMaybeEpicStore(
     (state) => state.chats.byId,
@@ -23,7 +25,7 @@ export function usePanelSetAside(): (chat: TaskChatRow) => boolean {
     return index;
   }, [result]);
   return useCallback(
-    (chat: TaskChatRow) => {
+    (chat: PanelChatIdentity) => {
       if (chat.hostId === null || chat.hostId !== laneHostId) return false;
       const owners = ownersByChat.get(chat.id);
       if (owners === undefined) return false;

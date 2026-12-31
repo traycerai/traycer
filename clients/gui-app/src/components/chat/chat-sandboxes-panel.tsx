@@ -10,11 +10,11 @@ import { useChatDockSectionAttached } from "@/components/chat/chat-dock-compact-
 import { ChatDockAttachedPanelBody } from "@/components/chat/chat-dock-attached-panel";
 import { CHAT_DOCK_PANEL_LIST } from "@/components/chat/chat-dock-panel-row";
 import { SandboxStateDot } from "@/components/sandboxes/sandbox-status-row";
+import { SANDBOX_DOT_TONE } from "@/components/sandboxes/sandbox-tone";
 import {
   chatAgentSandboxStateCounts,
   type ChatAgentSandboxStateCount,
 } from "@/lib/sandboxes/chat-agent-sandboxes";
-import type { SandboxStatusTone } from "@/lib/sandboxes/sandbox-status-row";
 import { cn } from "@/lib/utils";
 
 /**
@@ -99,14 +99,6 @@ export function ChatSandboxesPanel(props: {
  */
 export const CHAT_SANDBOXES_ROW_CLASS = "rounded-md px-2 py-1.5";
 
-const STATE_TONE: Record<SandboxStatusTone, string> = {
-  success: "text-success-foreground",
-  info: "text-info-foreground",
-  warning: "text-warning-foreground",
-  destructive: "text-destructive",
-  muted: "text-muted-foreground",
-};
-
 /**
  * The full row's header: the member's glyph and name, and how many sandboxes
  * are in each state, `● 2 awake · ○ 1 suspended`. Each count has its state's
@@ -151,7 +143,7 @@ export function ChatSandboxesHeader(props: {
               data-testid="sandboxes-header-state"
               className={cn(
                 "flex min-w-0 items-center gap-1.5 text-ui-xs",
-                STATE_TONE[state.pill.tone],
+                SANDBOX_DOT_TONE[state.pill.tone],
               )}
             >
               <SandboxStateDot dot={state.pill.dot} />

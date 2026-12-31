@@ -1,3 +1,5 @@
+import { savedToolCall } from "@/__tests__/browser/saved-conversation-messages";
+import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import {
   cleanup,
   fireEvent,
@@ -206,6 +208,83 @@ const FORK_ACTION: ChatMessageAssistantActions = {
 };
 
 describe("Stopped-turn boundary row: hook -> ChatMessage -> AssistantMessageBody", () => {
+  it.each([
+    ["text", false, "Stopped"],
+    ["posted", true, "Stopped"],
+    ["no words", false, "Stopped before responding"],
+    ["different message", true, "Stopped before responding"],
+  ] as const)(
+    "labels a stop after an interrupted reply with %s",
+    (kind, hasRow, label) => {
+      const earlier = assistantMessage("cut", 2000);
+      if (kind === "posted") {
+        earlier.blocks.push(
+          savedToolCall("post", "traycer_reply", 2100, {
+            detail: "",
+            stamps: {
+              agentMessageSend: {
+                receiverAgentId: COURIER_PERSON_RECIPIENT,
+                message: "Received",
+                expectReply: false,
+                responseId: null,
+              },
+            },
+          }),
+        );
+      } else if (kind !== "no words") {
+        earlier.blocks.push(textBlock("answer", 2100, "First part"));
+      }
+      const stop = turnStoppedEvent("resume", 4000);
+      const { result } = renderHook(() =>
+        useRenderedMessages(
+          {
+            ...BINDING,
+            messages: [
+              userMessage(kind === "different message" ? "other" : "m1"),
+              earlier,
+              ...(kind === "different message"
+                ? [{ ...userMessage("m1"), timestamp: 2500 }]
+                : []),
+              ...(hasRow ? [assistantMessage("resume", 3000)] : []),
+            ],
+            events: [
+              {
+                ...stop,
+                eventId: "interrupted",
+                type: "turn.interrupted",
+                turnId: "cut",
+                messageId: null,
+                timestamp: 2200,
+                metadata: null,
+                message: null,
+              },
+              stop,
+            ],
+            rowContext: {},
+            pendingUserMessages: [],
+            withdrawnMessageId: null,
+            liveAssistantMessage: null,
+            activeTurn: null,
+            runStatus: "idle",
+            setupCardWindows: [],
+          },
+          displayContext,
+        ),
+      );
+      const row = result.current.find((item) => item.stopped);
+      if (!row) throw new Error("Missing stopped row");
+      render(
+        <ChatMessage
+          message={row}
+          actions={null}
+          backgroundToolBlockIds={new Set()}
+          nextStepActions={null}
+        />,
+      );
+      expect(screen.getByRole("status").textContent).toBe(label);
+    },
+  );
+
   it('renders "Stopped before responding" from a settled event with no assistant record', () => {
     const { result } = renderHook(() =>
       useRenderedMessages(

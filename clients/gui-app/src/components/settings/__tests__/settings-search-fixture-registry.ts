@@ -145,8 +145,8 @@ function notificationsHost(options: {
     phoneLayout: false,
     soundtrackOffered: false,
     soundtrackRecordingOffered: false,
-    soundtrackSetPiecesOffered: false,
     soundtrackOn: false,
+    tracyOn: true,
   };
 }
 
@@ -157,8 +157,8 @@ const NO_BRIDGES: SettingsAvailabilityContext = {
   phoneLayout: false,
   soundtrackOffered: false,
   soundtrackRecordingOffered: false,
-  soundtrackSetPiecesOffered: false,
   soundtrackOn: false,
+  tracyOn: true,
 };
 
 export const SETTINGS_SEARCH_FIXTURES = [
@@ -224,26 +224,9 @@ export const SETTINGS_SEARCH_FIXTURES = [
           runnerHost: createFakeRunnerHost({ zoom: DESKTOP_ZOOM }),
         },
       },
-    ],
-  },
-  // Layout's shell-level gates are two. The small-screen footer's switch
-  // (L-51) exists wherever the PHONE layout is drawn; and the rows only the
-  // desktop layout draws (the tab strip's rows, the sidebar's side, the
-  // reading width, a reading's Location, the minimap) are absent from the
-  // installed app, which draws the phone layout at every width, and kept in a
-  // browser tab that merely happens to be narrow. Every other region section
-  // renders in every shell, because a region the strip does not host is hosted
-  // by the header instead - so three shells are the whole question.
-  {
-    section: "layout",
-    hostScope: null,
-    // Every shell carries a runner host: the page's host-scoped provider list
-    // reads one to resolve the watched host, and no Layout gate turns on it.
-    shells: [
-      {
-        name: "a desktop build",
-        context: { ...NO_BRIDGES, runnerHost: createFakeRunnerHost({}) },
-      },
+      // The small-screen footer's switch exists wherever the phone layout is
+      // drawn. Desktop-only layout rows are absent there, including the
+      // installed app, which draws the phone layout at every width.
       {
         name: "a narrow browser tab",
         context: {
@@ -331,14 +314,6 @@ export const SETTINGS_SEARCH_FIXTURES = [
         },
       },
       {
-        name: "a staging desktop with the set pieces bridge",
-        context: {
-          ...NO_BRIDGES,
-          soundtrackOffered: true,
-          soundtrackSetPiecesOffered: true,
-        },
-      },
-      {
         name: "the installed app, in a build with something to play",
         context: {
           ...NO_BRIDGES,
@@ -374,6 +349,20 @@ export const SETTINGS_SEARCH_FIXTURES = [
   // its local-only doctor repairs, hence the one it is mounted with.
   {
     section: "host",
+    hostScope: "connecting",
+    shells: [
+      {
+        name: "a host still connecting",
+        context: { ...NO_BRIDGES, runnerHost: createFakeRunnerHost({}) },
+      },
+    ],
+  },
+  // All three of Sandboxes' tab triggers render in every state of the page's
+  // reads, so one shell is enough, and they land with no usable host. The page
+  // reads the runner host for the team's usage link, hence the one it is
+  // mounted with.
+  {
+    section: "sandboxes",
     hostScope: "connecting",
     shells: [
       {

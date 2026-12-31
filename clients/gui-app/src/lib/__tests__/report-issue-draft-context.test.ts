@@ -9,6 +9,8 @@ import {
   __resetSupportContextRegistryForTests,
   knownField,
   setSupportEnvironmentSection,
+  setSupportReportedEnvironment,
+  setSupportReportedRotations,
   staleField,
 } from "@/lib/support-context-registry";
 import type { SupportEnvironmentSection } from "@/lib/support-environment-section";
@@ -237,6 +239,44 @@ describe("createReportIssueDraftContext", () => {
         "registry",
         "stackFamily",
       ]);
+    });
+
+    it("attaches reported rotations only when both host and environment match the draft", () => {
+      setSupportEnvironmentSection(
+        knownField({ ...ENVIRONMENT_SECTION, rotations: null }),
+      );
+      setSupportReportedEnvironment({
+        hostId: ENVIRONMENT_SECTION.hostId,
+        environmentId: "env-captured",
+      });
+      const draft = createReportIssueDraftContext(NO_CAPTURE_INPUT);
+      const rotations = ENVIRONMENT_SECTION.rotations ?? [];
+
+      setSupportReportedRotations({
+        hostId: ENVIRONMENT_SECTION.hostId,
+        environmentId: "env-other",
+        rotations,
+      });
+      expect(
+        serializeReportIssuePrivateDiagnostics(draft.privateDiagnostics)
+          .environment,
+      ).toEqual({
+        status: "known",
+        value: { ...ENVIRONMENT_SECTION, rotations: null },
+      });
+
+      setSupportReportedRotations({
+        hostId: ENVIRONMENT_SECTION.hostId,
+        environmentId: "env-captured",
+        rotations,
+      });
+      expect(
+        serializeReportIssuePrivateDiagnostics(draft.privateDiagnostics)
+          .environment,
+      ).toEqual({
+        status: "known",
+        value: ENVIRONMENT_SECTION,
+      });
     });
   });
 });

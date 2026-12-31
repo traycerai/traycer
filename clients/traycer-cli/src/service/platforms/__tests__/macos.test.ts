@@ -1,3 +1,4 @@
+import { fixturePid } from "./fixture-pid";
 import { traycerDataRoot } from "@traycer/protocol/config/data-root";
 import {
   afterAll,
@@ -469,12 +470,60 @@ describe("macOS service lifecycle", () => {
   </array>`);
   });
 
-  it("starts both an N-1 CLI without --service-label and a current CLI with it, preserving leading invocation args", async () => {
+  async function writeOlderAdoptionCliStub(options: {
+    readonly path: string;
+    readonly argsFile: string;
+    readonly leadingArgs: readonly string[];
+    readonly nonce: string | null;
+  }): Promise<void> {
+    const leadingLines = options.leadingArgs
+      .map(
+        (arg) =>
+          `  if [ "$1" = ${JSON.stringify(arg)} ]; then shift; else return 0; fi`,
+      )
+      .join("\n");
+    const nonceLine =
+      options.nonce !== null
+        ? `printf '%s\\n' ${JSON.stringify(options.nonce)}; `
+        : "";
+    // Real older CLIs evaluate the LAST `--has` token and reject `host-start-finds-adoption`.
+    await writeFile(
+      options.path,
+      `#!/bin/sh
+match_capabilities() {
+  last=""
+  while [ "$#" -gt 0 ]; do
+    if [ "$1" = "--has" ] && [ "$#" -ge 2 ]; then
+      last="$2"
+      shift 2
+    else
+      shift
+    fi
+  done
+  [ "$last" = "service-label" ] || [ "$last" = "host-start-adoption-v2" ]
+}
+handle_call() {
+${leadingLines ? `${leadingLines}\n` : ""}  if [ "$1" = "host" ] && [ "$2" = "adoption-nonce" ]; then ${nonceLine}exit 0; fi
+  if [ "$1" = "host" ] && [ "$2" = "capabilities" ]; then
+    shift 2
+    match_capabilities "$@"
+    exit $?
+  fi
+}
+handle_call "$@"
+printf '%s\\n' "$@" > ${JSON.stringify(options.argsFile)}
+`,
+      "utf8",
+    );
+    await chmod(options.path, 0o700);
+  }
+
+  it("starts both an N-1 CLI without --service-label and an older adoption-v2 CLI with --adoption-nonce, preserving leading invocation args", async () => {
     const work = mkdtempSync(join(tmpdir(), "traycer-host-start-compat-"));
     const oldCli = join(work, "old-cli.sh");
-    const newCli = join(work, "new-cli.sh");
+    const olderCli = join(work, "older-cli.sh");
     const oldArgs = join(work, "old-args.txt");
-    const newArgs = join(work, "new-args.txt");
+    const olderArgs = join(work, "older-args.txt");
     const script = buildCompatibleHostStartScript("ai.traycer.host.compat");
     try {
       // An N-1 CLI has no `host capabilities` subcommand at all: commander
@@ -491,28 +540,24 @@ printf '%s\\n' "$@" > ${JSON.stringify(oldArgs)}
 `,
         "utf8",
       );
-      await writeFile(
-        newCli,
-        `#!/bin/sh
-if [ "$1" = "--entry=cli-entry.js" ] && [ "$2" = "host" ] && [ "$3" = "adoption-nonce" ]; then printf '%s\\n' '11111111-1111-4111-8111-111111111111'; exit 0; fi
-if [ "$1" = "--entry=cli-entry.js" ] && [ "$2" = "host" ] && [ "$3" = "capabilities" ] && [ "$4" = "--has" ] && { [ "$5" = "service-label" ] || [ "$5" = "host-start-adoption-v2" ]; }; then exit 0; fi
-printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
-`,
-        "utf8",
-      );
+      await writeOlderAdoptionCliStub({
+        path: olderCli,
+        argsFile: olderArgs,
+        leadingArgs: ["--entry=cli-entry.js"],
+        nonce: "11111111-1111-4111-8111-111111111111",
+      });
       await chmod(oldCli, 0o700);
-      await chmod(newCli, 0o700);
 
       await execFileAsync("/bin/sh", ["-c", script, oldCli]);
       await execFileAsync("/bin/sh", [
         "-c",
         script,
-        newCli,
+        olderCli,
         "--entry=cli-entry.js",
       ]);
 
       expect(await readFile(oldArgs, "utf8")).toBe("host\nstart\n");
-      expect(await readFile(newArgs, "utf8")).toBe(
+      expect(await readFile(olderArgs, "utf8")).toBe(
         "--entry=cli-entry.js\nhost\nstart\n--service-label\nai.traycer.host.compat\n--adoption-nonce\n11111111-1111-4111-8111-111111111111\n",
       );
     } finally {
@@ -520,22 +565,18 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
     }
   });
 
-  it("keeps the labelled compatibility arm when a current CLI has no adoption nonce", async () => {
+  it("keeps the labelled compatibility arm when an older adoption-v2 CLI has no adoption nonce", async () => {
     const work = mkdtempSync(join(tmpdir(), "traycer-host-start-no-nonce-"));
     const cli = join(work, "cli.sh");
     const args = join(work, "args.txt");
     const script = buildCompatibleHostStartScript("ai.traycer.host.compat");
     try {
-      await writeFile(
-        cli,
-        `#!/bin/sh
-if [ "$2" = "capabilities" ]; then exit 0; fi
-if [ "$2" = "adoption-nonce" ]; then exit 0; fi
-printf '%s\\n' "$@" > ${JSON.stringify(args)}
-`,
-        "utf8",
-      );
-      await chmod(cli, 0o700);
+      await writeOlderAdoptionCliStub({
+        path: cli,
+        argsFile: args,
+        leadingArgs: [],
+        nonce: null,
+      });
       await execFileAsync("/bin/sh", ["-c", script, cli]);
       await expect(readFile(args, "utf8")).resolves.toBe(
         "host\nstart\n--service-label\nai.traycer.host.compat\n",
@@ -548,14 +589,14 @@ printf '%s\\n' "$@" > ${JSON.stringify(args)}
   // Runs the emitted launcher through its own `#!/bin/sh` shebang rather than
   // naming an interpreter, which Windows does not honour.
   it.skipIf(process.platform === "win32")(
-    "launcher file: starts both an N-1 CLI without --service-label and a current CLI with it, preserving leading invocation args",
+    "launcher file: starts both an N-1 CLI without --service-label and an older adoption-v2 CLI with --adoption-nonce, preserving leading invocation args",
     async () => {
       const work = mkdtempSync(join(tmpdir(), "traycer-host-start-launcher-"));
       const launcher = join(work, "traycer-host-start");
       const oldCli = join(work, "old-cli.sh");
-      const newCli = join(work, "new-cli.sh");
+      const olderCli = join(work, "older-cli.sh");
       const oldArgs = join(work, "old-args.txt");
-      const newArgs = join(work, "new-args.txt");
+      const olderArgs = join(work, "older-args.txt");
       try {
         await writeFile(
           launcher,
@@ -574,23 +615,19 @@ printf '%s\\n' "$@" > ${JSON.stringify(oldArgs)}
 `,
           "utf8",
         );
-        await writeFile(
-          newCli,
-          `#!/bin/sh
-if [ "$1" = "--entry=cli-entry.js" ] && [ "$2" = "host" ] && [ "$3" = "adoption-nonce" ]; then printf '%s\\n' '11111111-1111-4111-8111-111111111111'; exit 0; fi
-if [ "$1" = "--entry=cli-entry.js" ] && [ "$2" = "host" ] && [ "$3" = "capabilities" ] && [ "$4" = "--has" ] && { [ "$5" = "service-label" ] || [ "$5" = "host-start-adoption-v2" ]; }; then exit 0; fi
-printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
-`,
-          "utf8",
-        );
+        await writeOlderAdoptionCliStub({
+          path: olderCli,
+          argsFile: olderArgs,
+          leadingArgs: ["--entry=cli-entry.js"],
+          nonce: "11111111-1111-4111-8111-111111111111",
+        });
         await chmod(oldCli, 0o700);
-        await chmod(newCli, 0o700);
 
         await execFileAsync(launcher, [oldCli]);
-        await execFileAsync(launcher, [newCli, "--entry=cli-entry.js"]);
+        await execFileAsync(launcher, [olderCli, "--entry=cli-entry.js"]);
 
         expect(await readFile(oldArgs, "utf8")).toBe("host\nstart\n");
-        expect(await readFile(newArgs, "utf8")).toBe(
+        expect(await readFile(olderArgs, "utf8")).toBe(
           "--entry=cli-entry.js\nhost\nstart\n--service-label\nai.traycer.host.compat\n--adoption-nonce\n11111111-1111-4111-8111-111111111111\n",
         );
       } finally {
@@ -2661,12 +2698,18 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
   // of the call awaits lock verification, and a host published during that
   // await has to be read.
   describe("a CLI-owned restart's stop confirmed for one host process", () => {
-    const CONFIRMED_HOST = { pid: 4242, startIdentity: "linux:boot-a 4242" };
+    const CONFIRMED_HOST = {
+      pid: fixturePid(4242),
+      startIdentity: "linux:boot-a 4242",
+    };
 
     // A record naming an instance that is neither the confirmed host nor
     // running. Classifying it takes a liveness probe, and a replacement can
     // publish while that probe runs.
-    const STALE_INSTANCE = { pid: 31337, startIdentity: "linux:boot-z 31337" };
+    const STALE_INSTANCE = {
+      pid: fixturePid(31337),
+      startIdentity: "linux:boot-z 31337",
+    };
 
     type Published = {
       readonly kind: "read";
@@ -4317,6 +4360,88 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
     });
   });
 
+  // The takeover fixtures below exercise job ownership and shutdown with
+  // the CLI label enabled. Leave their recordings specific to those calls.
+  function enabledTakeoverController(runner: ProcessRunner): ServiceController {
+    return createMacosController(async (command, args, options) =>
+      args[0] === "print-disabled"
+        ? { stdout: "disabled services = {\n}", stderr: "", exitCode: 0 }
+        : runner(command, args, options),
+    );
+  }
+
+  it.each([
+    ['"ai.traycer.host" => true', "E_HOST_FALLBACK_DISABLED"],
+    [
+      '"ai.traycer.host.agent" => disabled\n"ai.traycer.host" => enabled',
+      "E_SERVICE_INSTALL_FAILED",
+    ],
+    [
+      '"ai.traycer.host.agent" => disabled\n"ai.traycer.host" => disabled',
+      "E_SERVICE_INSTALL_FAILED",
+    ],
+    ['"ai.traycer.host" => maybe', "E_SERVICE_INSTALL_FAILED"],
+    [
+      '"ai.traycer.host" => false\n"ai.traycer.host" => true',
+      "E_SERVICE_INSTALL_FAILED",
+    ],
+  ])(
+    "refuses takeover before the cooperative claim for %s",
+    async (entry, code) => {
+      const calls: RecordedCall[] = [];
+      const runner: ProcessRunner = async (command, args) => {
+        calls.push({ command, args });
+        if (args[0] === "print-disabled")
+          return {
+            stdout: `disabled services = {\n${entry}\n}`,
+            stderr: "",
+            exitCode: 0,
+          };
+        if (args[0] === "print" && args[1]?.endsWith(".agent")) {
+          return {
+            stdout:
+              "path = /Applications/Traycer.app/Contents/Library/LaunchAgents/ai.traycer.host.agent.plist\npid = 777",
+            stderr: "",
+            exitCode: 0,
+          };
+        }
+        if (args[0] === "print")
+          return {
+            stdout: "",
+            stderr: "Could not find service",
+            exitCode: 113,
+          };
+        throw new Error("unexpected mutation");
+      };
+      await expect(
+        createMacosController(runner).takeoverDesktopRegistration(label),
+      ).rejects.toMatchObject({ code });
+      expect(calls.map(({ args }) => args[0])).toEqual(["print-disabled"]);
+      expect(MOCKS.requestCooperativeShutdown).not.toHaveBeenCalled();
+    },
+  );
+
+  it("checks the exact CLI label in the user's domain even with disabled neighbors", async () => {
+    const calls: RecordedCall[] = [];
+    const controller = createMacosController(async (command, args) => {
+      calls.push({ command, args });
+      if (args[0] === "print-disabled")
+        return {
+          stdout: `disabled services = {\n"${label.id}.agent.dev" => disabled\n"${label.id}.dev" => true\n"${label.id}" => false\n}`,
+          stderr: "",
+          exitCode: 0,
+        };
+      return { stdout: "", stderr: "Could not find service", exitCode: 113 };
+    });
+    await expect(
+      controller.takeoverDesktopRegistration(label),
+    ).resolves.toEqual({ kind: "not-applicable" });
+    expect(calls).toContainEqual({
+      command: "launchctl",
+      args: ["print-disabled", `gui/${process.getuid?.() ?? 0}`],
+    });
+  });
+
   describe("takeoverDesktopRegistration", () => {
     // `service install --takeover`: the explicit-consent path out of the
     // agent refusal. Contract under test: cooperative stop first (busy
@@ -4412,7 +4537,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
       };
       return {
         calls,
-        controller: createMacosController(drainingBootouts(runner)),
+        controller: enabledTakeoverController(drainingBootouts(runner)),
       };
     }
 
@@ -4544,7 +4669,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
       MOCKS.requestCooperativeShutdown.mockResolvedValue({ kind: "stopped" });
 
       await expect(
-        createMacosController(
+        enabledTakeoverController(
           drainingBootouts(runner),
         ).takeoverDesktopRegistration(label),
       ).rejects.toMatchObject({
@@ -4604,7 +4729,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
       };
 
       await expect(
-        createMacosController(
+        enabledTakeoverController(
           drainingBootouts(runner),
         ).takeoverDesktopRegistration(label),
       ).rejects.toMatchObject({
@@ -4639,7 +4764,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
           exitCode: 113,
         };
       };
-      const cleanController = createMacosController(notLoadedRunner);
+      const cleanController = enabledTakeoverController(notLoadedRunner);
 
       await expect(
         cleanController.takeoverDesktopRegistration(label),
@@ -4677,7 +4802,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
       MOCKS.getPublishedProcessIdentityVerdict.mockResolvedValue("current");
 
       await expect(
-        createMacosController(notLoadedRunner).takeoverDesktopRegistration(
+        enabledTakeoverController(notLoadedRunner).takeoverDesktopRegistration(
           label,
         ),
       ).rejects.toMatchObject({
@@ -4710,7 +4835,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
       MOCKS.getPublishedProcessIdentityVerdict.mockResolvedValue("mismatch");
 
       await expect(
-        createMacosController(notLoadedRunner).takeoverDesktopRegistration(
+        enabledTakeoverController(notLoadedRunner).takeoverDesktopRegistration(
           label,
         ),
       ).resolves.toEqual({ kind: "not-applicable" });
@@ -4748,7 +4873,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
       });
 
       await expect(
-        createMacosController(notLoadedRunner).takeoverDesktopRegistration(
+        enabledTakeoverController(notLoadedRunner).takeoverDesktopRegistration(
           label,
         ),
       ).resolves.toEqual({ kind: "not-applicable" });
@@ -4789,7 +4914,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
       });
 
       await expect(
-        createMacosController(notLoadedRunner).takeoverDesktopRegistration(
+        enabledTakeoverController(notLoadedRunner).takeoverDesktopRegistration(
           label,
         ),
       ).rejects.toMatchObject({
@@ -4830,7 +4955,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
       );
 
       await expect(
-        createMacosController(notLoadedRunner).takeoverDesktopRegistration(
+        enabledTakeoverController(notLoadedRunner).takeoverDesktopRegistration(
           label,
         ),
       ).rejects.toMatchObject({
@@ -4868,7 +4993,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
       });
 
       await expect(
-        createMacosController(notLoadedRunner).takeoverDesktopRegistration(
+        enabledTakeoverController(notLoadedRunner).takeoverDesktopRegistration(
           label,
         ),
       ).rejects.toMatchObject({
@@ -5204,7 +5329,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
       MOCKS.requestCooperativeShutdown.mockResolvedValue({ kind: "stopped" });
 
       await expect(
-        createMacosController(
+        enabledTakeoverController(
           drainingBootouts(runner),
         ).takeoverDesktopRegistration(label),
       ).resolves.toEqual({
@@ -5253,7 +5378,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
       };
 
       await expect(
-        createMacosController(
+        enabledTakeoverController(
           drainingBootouts(runner),
         ).takeoverDesktopRegistration(label),
       ).rejects.toMatchObject({
@@ -5298,7 +5423,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
       };
 
       await expect(
-        createMacosController(
+        enabledTakeoverController(
           drainingBootouts(runner),
         ).takeoverDesktopRegistration(label),
       ).rejects.toMatchObject({
@@ -5365,7 +5490,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
       MOCKS.isProcessAlive.mockImplementation((pid: number) => pid === 777);
 
       await expect(
-        createMacosController(
+        enabledTakeoverController(
           drainingBootouts(runner),
         ).takeoverDesktopRegistration(label),
       ).rejects.toMatchObject({
@@ -5388,7 +5513,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
       MOCKS.isProcessAlive.mockImplementation((pid: number) => pid === 777);
 
       await expect(
-        createMacosController(
+        enabledTakeoverController(
           drainingBootouts(runner),
         ).takeoverDesktopRegistration(label),
       ).resolves.toMatchObject({ kind: "took-over" });
@@ -5434,7 +5559,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
       });
 
       await expect(
-        createMacosController(
+        enabledTakeoverController(
           drainingBootouts(runner),
         ).takeoverDesktopRegistration(label),
       ).rejects.toMatchObject({
@@ -5501,7 +5626,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
       };
       return {
         calls,
-        controller: createMacosController(drainingBootouts(runner)),
+        controller: enabledTakeoverController(drainingBootouts(runner)),
       };
     }
 
@@ -5734,7 +5859,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
       };
       return {
         calls,
-        controller: createMacosController(drainingBootouts(runner)),
+        controller: enabledTakeoverController(drainingBootouts(runner)),
       };
     }
 
@@ -6224,7 +6349,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
         }
         return buildSuccessResult();
       };
-      const controller = createMacosController(drainingBootouts(runner));
+      const controller = enabledTakeoverController(drainingBootouts(runner));
 
       await expect(
         controller.takeoverDesktopRegistration(label),
@@ -6265,7 +6390,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
         }
         return buildSuccessResult();
       };
-      const controller = createMacosController(drainingBootouts(runner));
+      const controller = enabledTakeoverController(drainingBootouts(runner));
 
       await expect(
         controller.takeoverDesktopRegistration(label),
@@ -6302,7 +6427,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
         }
         return buildSuccessResult();
       };
-      const controller = createMacosController(drainingBootouts(runner));
+      const controller = enabledTakeoverController(drainingBootouts(runner));
 
       await expect(
         controller.takeoverDesktopRegistration(label),
@@ -6353,7 +6478,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
       };
       MOCKS.requestCooperativeShutdown.mockResolvedValue({ kind: "stopped" });
 
-      const takeover = createMacosController(
+      const takeover = enabledTakeoverController(
         drainingBootouts(runner),
       ).takeoverDesktopRegistration(label);
       await expect(takeover).rejects.toMatchObject({

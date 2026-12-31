@@ -7,6 +7,7 @@ import {
   useEffect,
   useEffectEvent,
   useState,
+  type CSSProperties,
   type ReactElement,
   type ReactNode,
 } from "react";
@@ -40,9 +41,10 @@ import { HOVER_PREVIEW_SURFACE_CLASS } from "@/components/ui/hover-preview-surfa
 import { useAnyMenuOpen } from "@/components/ui/open-menus";
 import { useOverlayAnchorHold } from "@/components/ui/overlay-anchor-hold";
 import { TooltipsSuppressedContext } from "@/components/ui/tooltip-wrapper";
+import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
 import { usePortalConcealed } from "@/components/ui/portal-concealment-context";
 import { useSafeAreaCollisionPadding } from "@/components/ui/safe-area-collision-padding";
-import { useMotionEnabled } from "@/lib/animation/use-motion-enabled";
+import { useMotionPreference } from "@/lib/animation/use-motion-enabled";
 import { cn } from "@/lib/utils";
 
 /**
@@ -274,6 +276,29 @@ function transitionOf(
   };
 }
 
+/**
+ * The card's fade, and whether it is still on the page. Only a card that is up
+ * asks whether its pane can be seen, to go without the fade if not: a closed
+ * one, of which a chat holds one a row and more, is then not drawn as its pane
+ * is hidden or shown.
+ */
+function useCardFade(
+  context: FloatingContext,
+  enteredByHandoff: boolean,
+  displaced: boolean,
+): { readonly isMounted: boolean; readonly styles: CSSProperties } {
+  const [wasMounted, setWasMounted] = useState(false);
+  const paneVisible =
+    context.open || wasMounted ? use(PaneVisibilityContext) : true;
+  const motionEnabled = useMotionPreference() && paneVisible;
+  const fade = useTransitionStyles(
+    context,
+    transitionOf(motionEnabled, enteredByHandoff, displaced),
+  );
+  if (fade.isMounted !== wasMounted) setWasMounted(fade.isMounted);
+  return fade;
+}
+
 /** The card scales out of the edge facing its trigger. */
 const TRANSFORM_ORIGIN: Record<Side, string> = {
   top: "bottom",
@@ -308,7 +333,6 @@ export function HoverCard(props: HoverCardProps): ReactNode {
     if (suppressed && controlledOpen) onOpenChange?.(false, "disabled");
   }, [suppressed, controlledOpen, onOpenChange]);
   const grouped = use(HoverCardGroupContext);
-  const motionEnabled = useMotionEnabled();
   // Concealed region (see `portal-concealment-context`): un-present with the
   // region - the anchor is display:none and cannot deliver the close events.
   const concealed = usePortalConcealed();
@@ -411,9 +435,10 @@ export function HoverCard(props: HoverCardProps): ReactNode {
     dismiss,
     role,
   ]);
-  const { isMounted, styles } = useTransitionStyles(
+  const { isMounted, styles } = useCardFade(
     context,
-    transitionOf(motionEnabled, enteredByHandoff, siblingCurrent),
+    enteredByHandoff,
+    siblingCurrent,
   );
   return (
     <>

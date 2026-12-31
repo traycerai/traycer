@@ -1,241 +1,241 @@
-import { createContext } from "react";
-import type { QueryClient } from "@tanstack/react-query";
-import type {
-  ConnectorBotPicturePending,
-  ConnectorBotPictureResponse,
-} from "@traycer/protocol/environment/connector-bot-picture";
+import { serviceUnread } from "@/hooks/bot-connectors/service-unread";
+import type { ConnectorBotPictureResponse } from "@traycer/protocol/environment/connector-bot-picture";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import { encodeBase64 } from "@traycer-clients/shared/cloud-chat/bytes";
 import { botPictureSourceOf } from "@traycer-clients/shared/host-client/bot-picture-source";
 import {
-  BotConnectorSettingsError,
-  botConnectorReadsOf,
-  refreshBotConnectorReads,
+  isBotConnectorStale,
   sendBotConnectorCall,
+  sendBotConnectorRead,
   type BotConnectorViewer,
 } from "@/hooks/bot-connectors/bot-connector-settings-read";
-import {
-  liveSignIn,
-  type BotConnectorSettingsClient,
-  type BotConnectorSignIn,
-} from "@/hooks/bot-connectors/bot-connector-settings-client";
-import { botConnectorQueryKeys } from "@/lib/query-keys";
-import type { MascotLook } from "@/lib/task-bots/mascot-mark";
+import { liveSignIn } from "@/hooks/bot-connectors/bot-connector-settings-client";
+import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
+import { readBotAppearance } from "@/lib/task-bots/bot-appearance";
+import { chatMascot, drawsSameMascot } from "@/lib/task-bots/mascot-mark";
 import { mascotPng } from "@/lib/task-bots/mascot-png";
 
-/**
- * Whether traycer-server serves the bot picture routes. False until they
- * are deployed to production: no picture is read or sent. The client change
- * that follows that deploy sets it true, and a later one removes it and the
- * context with it, so a picture is part of every look Save and Connect. It
- * is never a setting.
- */
-const PICTURE_ROUTES_SERVED = false;
+/** How long a Save or a Connect waits for its picture before it goes on. */
+const PICTURE_LIMIT_MS = 10_000;
 
-/** The picture routes switch; tests turn it on beneath a provider. */
-export const BotPictureRoutesContext = createContext(PICTURE_ROUTES_SERVED);
-
-/**
- * One action's picture, sent as part of that action and held by it alone:
- * `stage` uploads it, and `commit` names it in the bot's settings, once.
- * Nothing is sent again on its own: a write that lost to newer settings drops
- * the upload and reads them again, and the person acts again.
- */
-interface BotPictureUpload {
-  readonly stage: () => Promise<boolean>;
-  readonly commit: () => Promise<boolean>;
+/** A look as the host saved it. */
+export interface SavedBotLook {
+  readonly appearance: ChatAppearance | null;
 }
 
-function isStale(error: unknown): boolean {
-  return (
-    error instanceof BotConnectorSettingsError && error.failure.kind === "stale"
-  );
-}
-
-/** An answer that may have been lost: the write may have landed all the same. */
-function mayHaveLanded(error: unknown): boolean {
-  return (
-    !(error instanceof BotConnectorSettingsError) ||
-    error.failure.kind === "unavailable"
-  );
-}
-
-/**
- * The picture of `look`, drawn from the saved look `source` names, for an
- * action that read the bot's settings as `read`: it is uploaded against that
- * read's version, which the server binds to it, and named under the same
- * version, so a picture another writer named since is never replaced by this
- * one.
- */
-function botPictureUpload(args: {
-  readonly queryClient: QueryClient;
+interface BotPictureSend {
   readonly viewer: BotConnectorViewer;
   readonly bot: ConnectorBotKey;
-  readonly look: MascotLook;
-  readonly source: string;
-  readonly read: ConnectorBotPictureResponse;
-}): BotPictureUpload {
-  const { queryClient, viewer, bot } = args;
-  const { client } = viewer;
-  const scope = { client, signIn: viewer.signIn };
-  const refreshEveryRead = (): Promise<void> =>
-    refreshBotConnectorReads(queryClient, botConnectorReadsOf(scope, bot));
-  let origin: BotConnectorSignIn | null = null;
-  let staged: ConnectorBotPicturePending | null = null;
-  return {
-    stage: async () => {
-      origin = liveSignIn(client, viewer.signIn);
-      if (origin === null) return false;
-      try {
-        const answer = await sendBotConnectorCall(
-          client,
-          {
-            op: "picture.stage",
-            upload: {
-              ...bot,
-              pngBase64: encodeBase64(mascotPng(args.look)),
-              expectedUpdatedAt: args.read.updatedAt,
-              source: args.source,
-            },
-          },
-          origin,
-        );
-        staged = answer.pending;
-        return true;
-      } catch (error: unknown) {
-        if (isStale(error)) await refreshEveryRead();
-        return false;
-      }
-    },
-    commit: async () => {
-      const sending = staged;
-      staged = null;
-      if (origin === null || sending === null) return false;
-      try {
-        const answer = await sendBotConnectorCall(
-          client,
-          {
-            op: "picture.update",
-            write: {
-              ...bot,
-              pictureId: sending.pictureId,
-              expectedUpdatedAt: sending.expectedUpdatedAt,
-            },
-          },
-          origin,
-        );
-        queryClient.setQueryData(
-          botConnectorQueryKeys.picture(scope, bot),
-          answer.picture,
-        );
-        // The audience shares the settings version the write moved.
-        await refreshEveryRead();
-        return true;
-      } catch (error: unknown) {
-        const landed =
-          mayHaveLanded(error) &&
-          (await settingsName(client, origin, bot, sending.pictureId));
-        await refreshEveryRead();
-        return landed;
-      }
-    },
+  readonly saved: SavedBotLook;
+  /** Asked before each write; false leaves the bot's picture as it is. */
+  readonly wanted: () => boolean;
+}
+
+/**
+ * The settings versions, by bot, with a naming sent against them that may still
+ * land: its answer has not come, or was lost. A naming lands only on the
+ * version it was sent against, so none can once that version has moved.
+ */
+const mayStillLand = new Set<string>();
+
+function versionKey(
+  bot: ConnectorBotKey,
+  { updatedAt }: ConnectorBotPictureResponse,
+): string {
+  return JSON.stringify([
+    bot.taskId,
+    bot.botOwnerKey,
+    bot.botChatId,
+    updatedAt,
+  ]);
+}
+
+/** The look the bot's record shows; undefined while its task is not open. */
+function recordedLook(bot: ConnectorBotKey): ChatAppearance | null | undefined {
+  const chats = getOpenEpicRegistry().peek(bot.taskId)?.store.getState().chats;
+  const chat = chats?.byId[bot.botChatId];
+  return chat === undefined ? undefined : (chat.appearance ?? null);
+}
+
+/**
+ * Tells whether `saved` is still the bot's latest saved look. The record can
+ * show the look before it for a while; any other look was saved since.
+ */
+function latestLookCheck(
+  bot: ConnectorBotKey,
+  saved: ChatAppearance | null,
+): () => boolean {
+  const before = recordedLook(bot);
+  return () => {
+    const now = recordedLook(bot);
+    return (
+      now === undefined ||
+      drawsSameMascot(bot.botChatId, now, saved) ||
+      (before !== undefined && drawsSameMascot(bot.botChatId, now, before))
+    );
   };
 }
 
-/** Whether the bot's settings, read now, name `pictureId`. */
-async function settingsName(
-  client: BotConnectorSettingsClient,
-  origin: BotConnectorSignIn,
-  bot: ConnectorBotKey,
-  pictureId: string,
+/**
+ * Uploads the saved look's picture against the settings version `read` names,
+ * then names it under that same version, so a picture saved since is never
+ * replaced. Answers false when it is no longer wanted, and
+ * throws when either is refused.
+ */
+async function nameSavedLook(
+  args: BotPictureSend,
+  source: string,
+  read: ConnectorBotPictureResponse,
 ): Promise<boolean> {
+  const { viewer, bot } = args;
+  const origin = liveSignIn(viewer.client, viewer.signIn);
+  if (origin === null || !args.wanted()) return false;
+  const drawn = readBotAppearance(bot.taskId, args.saved.appearance);
+  const { pending } = await sendBotConnectorCall(
+    viewer.client,
+    {
+      op: "picture.stage",
+      upload: {
+        ...bot,
+        pngBase64: encodeBase64(mascotPng(chatMascot(bot.botChatId, drawn))),
+        expectedUpdatedAt: read.updatedAt,
+        source,
+      },
+    },
+    origin,
+  );
+  if (!args.wanted()) return false;
+  const naming = versionKey(bot, read);
+  mayStillLand.add(naming);
   try {
-    const answer = await sendBotConnectorCall(
-      client,
-      { op: "picture.get", bot },
+    await sendBotConnectorCall(
+      viewer.client,
+      {
+        op: "picture.update",
+        write: {
+          ...bot,
+          pictureId: pending.pictureId,
+          expectedUpdatedAt: pending.expectedUpdatedAt,
+        },
+      },
       origin,
     );
-    return answer.picture.pictureId === pictureId;
-  } catch {
-    return false;
+    mayStillLand.delete(naming);
+    return true;
+  } catch (error: unknown) {
+    if (isBotConnectorStale(error)) mayStillLand.delete(naming);
+    throw error;
   }
 }
 
-/** A look as the host saved it, and as it is drawn. */
-export interface SavedBotLook {
-  readonly appearance: ChatAppearance | null;
-  readonly look: MascotLook;
-}
-
 /**
- * Sends the picture of the saved look when the bot's stored picture, as
- * `read`, does not show it: there is none, or it was drawn from another
- * saved look (or from one it does not name). `wanted` is asked again once
- * the picture is uploaded, before it is named: false leaves the upload
- * unnamed with nothing owed, and null, for an unknown answer, fails the
- * action. Answers whether the action's picture step is done.
+ * Reads the bot's picture afresh and sends the saved look's when the stored
+ * one does not show it. An earlier naming that may still land would replace a
+ * picture that shows it, so one is sent then too, which moves the version.
  */
-export async function publishSavedLook(args: {
-  readonly queryClient: QueryClient;
-  readonly viewer: BotConnectorViewer;
-  readonly bot: ConnectorBotKey;
-  readonly saved: SavedBotLook;
-  readonly read: ConnectorBotPictureResponse;
-  readonly wanted: () => boolean | null;
-}): Promise<boolean> {
+async function showSavedLook(args: BotPictureSend): Promise<void> {
+  const { bot } = args;
   const source = await botPictureSourceOf(args.saved.appearance);
-  if (args.read.pictureId !== null && args.read.source === source) return true;
-  const upload = botPictureUpload({
-    queryClient: args.queryClient,
-    viewer: args.viewer,
-    bot: args.bot,
-    look: args.saved.look,
-    source,
-    read: args.read,
+  const { picture } = await sendBotConnectorRead(args.viewer, {
+    op: "picture.get",
+    bot,
   });
-  if (!(await upload.stage())) return false;
-  const wanted = args.wanted();
-  return wanted === true ? upload.commit() : wanted === false;
+  const shown = picture.pictureId !== null && picture.source === source;
+  if (shown && !mayStillLand.has(versionKey(bot, picture))) return;
+  await nameSavedLook(args, source, picture);
 }
 
 /**
- * A Connect's picture, run by the press before Slack is turned on: the bot's
- * settings are read afresh under the press's sign-in, and when the stored
- * picture does not show the saved look, its picture is sent against that
- * read. Answers false, for a Connect that enables nothing, when the read or
- * the picture does not land; nothing is read or sent again until the person
- * presses again.
+ * A Save's or a Connect's picture. It never fails either: a server without the
+ * picture routes, a refusal, an outage or a picture slower than the limit
+ * leaves the stored one, and the next Save sends it. One that lost to newer
+ * settings is sent once more against them. Nothing more is sent once the limit
+ * has passed or another look was saved.
  */
-export async function connectPicture(args: {
-  readonly queryClient: QueryClient;
-  readonly viewer: BotConnectorViewer;
-  readonly bot: ConnectorBotKey;
-  readonly saved: SavedBotLook;
-}): Promise<boolean> {
-  const { queryClient, viewer, bot } = args;
-  const origin = liveSignIn(viewer.client, viewer.signIn);
-  if (origin === null) return false;
-  let read: ConnectorBotPictureResponse;
+export async function sendBotPicture(args: BotPictureSend): Promise<void> {
+  const limit = Promise.withResolvers<void>();
+  let inTime = true;
+  const timer = setTimeout(() => {
+    inTime = false;
+    limit.resolve();
+  }, PICTURE_LIMIT_MS);
+  const isLatest = latestLookCheck(args.bot, args.saved.appearance);
+  const timed = {
+    ...args,
+    wanted: () => inTime && isLatest() && args.wanted(),
+  };
+  const sent = showSavedLook(timed)
+    .catch((error: unknown) =>
+      isBotConnectorStale(error) && timed.wanted()
+        ? showSavedLook(timed)
+        : undefined,
+    )
+    .catch(() => undefined);
+  await Promise.race([sent, limit.promise]);
+  clearTimeout(timer);
+}
+
+/**
+ * A Connect's picture, of the look the bot's record shows, like
+ * {@link sendBotPicture}. Sends none where its look is not known: the bot's
+ * task is not open and no list carried it.
+ */
+export async function sendRecordedPicture(
+  args: Omit<BotPictureSend, "saved"> & {
+    readonly listedLook: ChatAppearance | null | undefined;
+  },
+): Promise<void> {
+  const recorded = recordedLook(args.bot);
+  const appearance = recorded === undefined ? args.listedLook : recorded;
+  if (appearance === undefined) return;
+  await sendBotPicture({ ...args, saved: { appearance } });
+}
+
+/**
+ * Sends the picture of the look its record shows for a bot that has none
+ * stored, whether or not it is in a chat service yet: it can be connected
+ * outside the app. A stored picture is left as it is, whatever look it was
+ * drawn from, and a bot in Telegram gets its picture with its next Save.
+ * Nobody pressed for it, so a failure is not reported and nothing is sent
+ * again. Answers false when the picture was no longer wanted, so the bot may
+ * be asked about again.
+ */
+export async function sendMissingPicture(
+  args: Omit<BotPictureSend, "saved">,
+): Promise<boolean> {
+  const { viewer, bot } = args;
+  const appearance = recordedLook(bot);
+  if (appearance === undefined) return false;
+  const isLatest = latestLookCheck(bot, appearance);
   try {
-    read = (
-      await sendBotConnectorCall(
-        viewer.client,
-        { op: "picture.get", bot },
-        origin,
-      )
-    ).picture;
-  } catch {
-    return false;
-  }
-  queryClient.setQueryData(
-    botConnectorQueryKeys.picture(
-      { client: viewer.client, signIn: viewer.signIn },
+    const { picture } = await sendBotConnectorRead(viewer, {
+      op: "picture.get",
       bot,
-    ),
-    read,
-  );
-  // Slack is turned on only after the picture lands, so the press alone
-  // decides that it is wanted.
-  return publishSavedLook({ ...args, read, wanted: () => true });
+    });
+    if (picture.pictureId !== null) return true;
+    const answer = await sendBotConnectorRead(viewer, {
+      op: "channels.list",
+      bot,
+    });
+    if (serviceUnread(answer, "telegram")) return true;
+    const inTelegram = answer.channels.some(
+      (channel) =>
+        channel.provider === "telegram" && channel.state === "connected",
+    );
+    if (inTelegram) return true;
+    const source = await botPictureSourceOf(appearance);
+    return await nameSavedLook(
+      {
+        ...args,
+        saved: { appearance },
+        wanted: () => isLatest() && args.wanted(),
+      },
+      source,
+      picture,
+    );
+  } catch {
+    // An older server, no access or an outage: the services keep their own icon.
+    return true;
+  }
 }

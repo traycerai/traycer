@@ -14,7 +14,7 @@ import {
   openStoreForTestAtHost,
 } from "../test-support/open-store-for-test";
 import {
-  completeHandshake,
+  completeHandshakeServing,
   makeStubSocketFactory,
   makeStubSocketStreamClientAtEndpoint,
   type StubStreamWebSocket,
@@ -22,6 +22,9 @@ import {
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { resetStreamMethodSupportMemo } from "@traycer-clients/shared/host-transport/stream-method-support-registry";
 import { buildProxiedStreamFactories } from "../runtime/worker/epic-runtime-composition";
+
+/** The status line the upgraded host serves; `laneStatusSnapshot` builds its frames. */
+const STATUS_V13 = { major: 1, minor: 3 };
 
 const INCOMPATIBLE_STATUS_CLOSE: StreamCloseReason = {
   kind: "fatalError",
@@ -59,6 +62,150 @@ function openTask(
 }
 
 describe("required Epic lane refusal", () => {
+  it("drops a conversion failure when the converted task's epoch arrives", async () => {
+    const lanes = createLaneSessionDriver({
+      unaries: absentLaneUnaries(),
+      onLanesOpened: null,
+    });
+    const handle = openStoreForTest({
+      epicId: "epic-converted-later",
+      userId: "owner",
+      factories: lanes.factories,
+      writeCommand: null,
+    });
+    onTestFinished(() => handle.dispose());
+    const snapshotAt = (authorityEpoch: string) =>
+      laneStatusSnapshot({
+        authorityEpoch,
+        permissionRole: "owner",
+        deletion: { state: "unknown" },
+        chatMigrationGeneration: null,
+      });
+    const status = lanes.statusCallbacks();
+    status.onConnectionStatus("open", null, null, null);
+    status.onSnapshot(snapshotAt("unconverted"), true);
+    status.onTransition(
+      {
+        kind: "migrationFailed",
+        authorityEpoch: "unconverted",
+        hasBinaryPayload: false,
+        reason: "TOO_LARGE",
+      },
+      true,
+    );
+    await handle.flush();
+    expect(handle.store.getState().migration).toMatchObject({
+      status: "error",
+      failureCode: "TOO_LARGE",
+    });
+
+    status.onSnapshot(snapshotAt("converted"), true);
+    await handle.flush();
+
+    expect(handle.store.getState().migration.status).toBe("idle");
+  });
+
+  it.each([
+    "live-failure",
+    "snapshot-failure",
+    "live-progress",
+    "snapshot-progress",
+  ] as const)(
+    "keeps ERASURE on the Prepare screen and resumes with upload after %s",
+    async (delivery) => {
+      const retryMigration = vi.fn(() => Promise.resolve());
+      const lanes = createLaneSessionDriver({
+        unaries: { ...absentLaneUnaries(), retryMigration },
+        onLanesOpened: null,
+      });
+      const handle = openStoreForTest({
+        epicId: `epic-erasure-${delivery}`,
+        userId: "owner",
+        factories: lanes.factories,
+        writeCommand: null,
+      });
+      onTestFinished(() => handle.dispose());
+      const authorityEpoch = "migration-hold";
+      const held = {
+        phase: "prepare",
+        chunksDone: 0,
+        chunksTotal: 1,
+        waitingFor: "removal",
+      } as const;
+      const initial =
+        delivery === "snapshot-progress"
+          ? held
+          : ({ phase: "upload", chunksDone: 1, chunksTotal: 3 } as const);
+      const status = lanes.statusCallbacks();
+      status.onConnectionStatus("open", null, null, null);
+      status.onSnapshot(
+        {
+          ...laneStatusSnapshot({
+            authorityEpoch,
+            permissionRole: null,
+            deletion: { state: "unknown" },
+            chatMigrationGeneration: null,
+          }),
+          migration:
+            delivery === "snapshot-failure"
+              ? { state: "failed", reason: "ERASURE" }
+              : { state: "running", progress: initial },
+        },
+        true,
+      );
+      if (delivery === "live-progress")
+        status.onTransition(
+          {
+            kind: "migrationProgress",
+            authorityEpoch,
+            hasBinaryPayload: false,
+            ...held,
+          },
+          true,
+        );
+      if (delivery === "live-failure")
+        status.onTransition(
+          {
+            kind: "migrationFailed",
+            authorityEpoch,
+            hasBinaryPayload: false,
+            reason: "ERASURE",
+          },
+          true,
+        );
+      await handle.flush();
+      expect(handle.store.getState().migration).toMatchObject({
+        status: "running",
+        phase: "prepare",
+        waitingFor: "removal",
+      });
+      expect(handle.store.getState().migration.failureCode).toBeUndefined();
+      handle.store.getState().retryMigration();
+      expect(retryMigration).not.toHaveBeenCalled();
+
+      status.onTransition(
+        {
+          kind: "migrationProgress",
+          authorityEpoch,
+          hasBinaryPayload: false,
+          phase: "upload",
+          chunksDone: 1,
+          chunksTotal: 2,
+        },
+        true,
+      );
+      await handle.flush();
+      expect(handle.store.getState().migration).toMatchObject({
+        status: "running",
+        phase: "upload",
+        chunksDone: 1,
+        chunksTotal: 2,
+      });
+      expect(handle.store.getState().migration.waitingFor).toBeUndefined();
+      expect(retryMigration).not.toHaveBeenCalled();
+    },
+  );
+
   it("keeps migration Retry available while the known refusal still applies", async () => {
     let missingArtifact = false;
     const { handle, lanes } = openTask((name) =>
@@ -297,7 +444,7 @@ describe("required Epic lane refusal", () => {
         title: "Upgraded task",
         permissionRole: "editor",
       });
-      completeHandshake(sockets[2]);
+      completeHandshakeServing(sockets[2], "epic.status.subscribe", STATUS_V13);
       if (mode === "new endpoint") {
         sockets[2].fireText(
           laneStatusSnapshot({
@@ -316,9 +463,18 @@ describe("required Epic lane refusal", () => {
       expect(handle.store.getState().permissionRole).toBeNull();
       expect(handle.store.getState().snapshotFetchError).toBe(refusal);
 
-      if (statusIndex === 3) completeHandshake(sockets[statusIndex]);
+      if (statusIndex === 3) {
+        completeHandshakeServing(
+          sockets[statusIndex],
+          "epic.status.subscribe",
+          STATUS_V13,
+        );
+      }
       const records = sockets[statusIndex + 1];
-      completeHandshake(records);
+      completeHandshakeServing(records, "epic.state.subscribe", {
+        major: 1,
+        minor: 7,
+      });
       sockets[statusIndex].fireText(
         laneStatusSnapshot({
           authorityEpoch: task.authorityEpoch,

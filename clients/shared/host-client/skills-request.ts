@@ -16,13 +16,19 @@ export const SKILLS_ROUTES = [
   "version",
   "files",
   "write",
-  "new-skills",
+  "traycer-skill",
+  "traycer-files",
   "places",
-  "activity",
+  "log",
   "seen",
+  "settings",
+  "worker-changes",
   "repository/scan",
   "repository/import",
   "repository/check",
+  "repository/list",
+  "repository/follow",
+  "repository/stop",
 ] as const;
 
 export type SkillsRoute = (typeof SKILLS_ROUTES)[number];

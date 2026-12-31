@@ -8,6 +8,7 @@ import {
   isTerminalPhase,
   HOST_UPDATE_REFUSES_RPC_CODE,
   type HostUpdateAttemptPhase,
+  type HostUpdateTrigger,
 } from "@traycer/protocol/config/host-update-attempt";
 import type { LocalAttemptLiveness } from "@traycer-clients/shared/platform/runner-host";
 import type { LegacyUpdateFacts } from "@/lib/host/fleet-update/legacy-update-facts";
@@ -475,6 +476,8 @@ export interface FleetUpdateView {
   readonly errorMessage: string | null;
   /** Machine-readable failure code, when the attempt reported one. */
   readonly errorCode: string | null;
+  /** Who started the attempt, or `null` where no live attempt says so. */
+  readonly trigger: HostUpdateTrigger | null;
 }
 
 /**
@@ -500,6 +503,7 @@ export const UNKNOWN_FLEET_UPDATE_VIEW: FleetUpdateView = {
   blockingBreakdown: null,
   errorMessage: null,
   errorCode: null,
+  trigger: null,
 };
 
 export interface FleetUpdateViewInput {
@@ -976,6 +980,7 @@ function attemptOperationView(input: {
     blockingBreakdown: operation.busyBreakdown,
     errorMessage: operation.error?.message ?? null,
     errorCode: operation.error?.code ?? null,
+    trigger: operation.trigger,
   } satisfies Omit<
     FleetUpdateView,
     "kind" | "qualified" | "lastKnownKind" | "lastObservedAtMs"

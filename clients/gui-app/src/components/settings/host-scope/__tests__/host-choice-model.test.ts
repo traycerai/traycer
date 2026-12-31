@@ -334,10 +334,10 @@ describe("projectHostChoices shortlist", () => {
       recentIds: ["hidden-recent"],
     });
 
-    expect(result.rows.map((row) => row.hostId)).toEqual(["selected", "ready"]);
+    expect(result.rows.map((row) => row.hostId)).toEqual(["ready", "selected"]);
   });
 
-  it("orders task rows, recents, local, then neutral computers", () => {
+  it("orders task rows, local, then other computers by name, and lists a recent ahead of a neutral computer", () => {
     const result = project({
       choices: [
         computer({ hostId: "neutral-z", name: "Zulu" }),
@@ -365,8 +365,8 @@ describe("projectHostChoices shortlist", () => {
     expect(result.rows.map((row) => row.hostId)).toEqual([
       "task-second",
       "task-first",
-      "recent",
       "local",
+      "recent",
     ]);
     expect(result.hasMore).toBe(true);
     expect(
@@ -378,6 +378,36 @@ describe("projectHostChoices shortlist", () => {
         ],
       }).rows.map((row) => row.hostId),
     ).toEqual(["alpha", "bravo", "zulu"]);
+  });
+
+  it("keeps the same order whichever host is selected or was chosen recently", () => {
+    const choices = [
+      computer({ hostId: "tower", name: "Tower" }),
+      computer({ hostId: "mini", name: "Mini" }),
+      computer({
+        hostId: "pro",
+        name: "Pro",
+        option: { isLocalMachine: true },
+      }),
+    ];
+    for (const { hostId } of choices) {
+      expect(
+        project({
+          choices,
+          selectedId: hostId,
+          recentIds: [hostId, "tower"],
+        }).rows.map((row) => row.hostId),
+      ).toEqual(["pro", "mini", "tower"]);
+    }
+  });
+
+  it("gives a selected host from outside a full shortlist the last slot", () => {
+    const choices = ["a", "b", "c", "d", "e", "f"].map((id) =>
+      computer({ hostId: id, name: id }),
+    );
+    expect(
+      project({ choices, selectedId: "f" }).rows.map((row) => row.hostId),
+    ).toEqual(["a", "b", "c", "f"]);
   });
 
   it("offers only confirmed sleeping choices when no ready row or selection exists", () => {
@@ -413,6 +443,48 @@ describe("projectHostChoices shortlist", () => {
     expect(
       project({ choices: [sleeping, frozen], selectedId: frozen.hostId }).rows,
     ).toEqual([frozen]);
+  });
+
+  it("keeps an agent sandbox out of the opening rows, recents included, unless it is in the task or selected", () => {
+    const own = sandbox({ hostId: "own", name: "Own" });
+    const agent = sandbox({ hostId: "agent", name: "Agent", burst: true });
+    const taskAgent = sandbox({
+      hostId: "task-agent",
+      name: "Task agent",
+      burst: true,
+      flags: { inTask: true },
+    });
+    const rowsFor = (
+      choices: readonly HostChoice[],
+      selectedId: string | null,
+    ) =>
+      project({ choices, selectedId, recentIds: ["agent"] }).rows.map(
+        (row) => row.hostId,
+      );
+
+    expect(rowsFor([own, agent], null)).toEqual(["own"]);
+    expect(rowsFor([own, agent, taskAgent], null)).toEqual([
+      "task-agent",
+      "own",
+    ]);
+    expect(rowsFor([own, agent], "agent")).toEqual(["own", "agent"]);
+  });
+
+  it("does not offer a sleeping agent sandbox when nothing is ready or selected", () => {
+    const sleeping = (hostId: string, burst: boolean) =>
+      sandbox({
+        hostId,
+        name: hostId,
+        burst,
+        state: "suspended",
+        connectable: false,
+      });
+
+    expect(
+      project({
+        choices: [sleeping("agent", true), sleeping("own", false)],
+      }).rows.map((row) => row.hostId),
+    ).toEqual(["own"]);
   });
 
   it("deduplicates choices by stable host ID", () => {
@@ -475,7 +547,7 @@ describe("projectHostChoices search and filters", () => {
         browse: true,
         search: "  API   SMOKE   test ",
       }).rows.map((row) => row.hostId),
-    ).toEqual(["agent-sandbox", "regular-sandbox"]);
+    ).toEqual(["regular-sandbox", "agent-sandbox"]);
     expect(
       project({ choices, browse: true, search: "API absent" }).rows,
     ).toEqual([]);
@@ -483,7 +555,7 @@ describe("projectHostChoices search and filters", () => {
       project({ choices, browse: true, filter: "sandboxes" }).rows.map(
         (row) => row.hostId,
       ),
-    ).toEqual(["agent-sandbox", "regular-sandbox"]);
+    ).toEqual(["regular-sandbox", "agent-sandbox"]);
     expect(
       project({ choices, browse: true, filter: "agent-sandboxes" }).rows.map(
         (row) => row.hostId,
@@ -494,6 +566,54 @@ describe("projectHostChoices search and filters", () => {
         (row) => row.hostId,
       ),
     ).toEqual(["offline"]);
+  });
+
+  it("lists agent-created sandboxes after every other host, by name within each part", () => {
+    const mixed = [
+      sandbox({ hostId: "charlie-agent", name: "Charlie", burst: true }),
+      computer({ hostId: "delta-computer", name: "Delta" }),
+      sandbox({ hostId: "alpha-agent", name: "Alpha", burst: true }),
+      sandbox({ hostId: "bravo-sandbox", name: "Bravo" }),
+    ];
+    const rowsFor = (filter: ProjectionInput["filter"]) =>
+      project({ choices: mixed, browse: true, filter }).rows.map(
+        (row) => row.hostId,
+      );
+
+    expect(rowsFor("all")).toEqual([
+      "bravo-sandbox",
+      "delta-computer",
+      "alpha-agent",
+      "charlie-agent",
+    ]);
+    expect(rowsFor("sandboxes")).toEqual([
+      "bravo-sandbox",
+      "alpha-agent",
+      "charlie-agent",
+    ]);
+  });
+
+  it("ranks a search by name within each part, so an exact agent sandbox follows another host that only contains the word", () => {
+    const result = project({
+      choices: [
+        sandbox({
+          hostId: "agent-contains",
+          name: "Another build",
+          burst: true,
+        }),
+        sandbox({ hostId: "agent-exact", name: "Build", burst: true }),
+        computer({ hostId: "other-contains", name: "Alpha build" }),
+        computer({ hostId: "other-prefix", name: "Build rig" }),
+      ],
+      search: "build",
+    });
+
+    expect(result.rows.map((row) => row.hostId)).toEqual([
+      "other-prefix",
+      "other-contains",
+      "agent-exact",
+      "agent-contains",
+    ]);
   });
 
   it("keys same-name teams by ID while showing and searching human owner labels", () => {

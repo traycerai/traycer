@@ -4,12 +4,14 @@ import {
   highestSharedMajor,
   type MajorKeyedLineRegistry,
 } from "@traycer/protocol/framework/compat-helpers";
+import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
 import type {
   ConnectionManifest,
   ManifestMethodEntry,
 } from "@traycer/protocol/framework/ws-protocol";
 
 export type ManifestRegistry = Readonly<Record<string, MajorKeyedLineRegistry>>;
+const EPIC_STATE_STREAM = "epic.state.subscribe";
 
 /**
  * Per method, the majors THIS PEER can actually serve. A method absent from
@@ -31,8 +33,16 @@ export type ManifestRegistry = Readonly<Record<string, MajorKeyedLineRegistry>>;
  * restriction that lives beside the class it describes disappears when the
  * missing implementation lands, and cannot be forgotten the way a flag can.
  */
+export interface ServedStreamLines {
+  readonly latestMinorByMajor: Readonly<Record<number, number>>;
+}
+
 export type ServedMajorsByMethod = Readonly<
   Record<string, readonly number[] | undefined>
+>;
+
+export type ServedStreamVersionsByMethod = Readonly<
+  Record<string, readonly number[] | ServedStreamLines | undefined>
 >;
 
 /**
@@ -54,15 +64,21 @@ export const SERVES_EVERY_INSTALLED_MAJOR: ServedMajorsByMethod = {};
  */
 function restrictLineToServed(
   methodRegistry: MajorKeyedLineRegistry,
-  served: readonly number[] | undefined,
+  served: readonly number[] | ServedStreamLines | undefined,
 ): MajorKeyedLineRegistry {
   if (served === undefined) return methodRegistry;
   const restricted: Record<number, { readonly latestMinor: number }> = {};
   for (const key of Object.keys(methodRegistry)) {
     const major = Number(key);
     if (!Number.isInteger(major)) continue;
-    if (!served.includes(major)) continue;
-    restricted[major] = methodRegistry[major];
+    const line = methodRegistry[major];
+    if ("latestMinorByMajor" in served) {
+      const maximum = served.latestMinorByMajor[major];
+      if (maximum === undefined) continue;
+      restricted[major] = { latestMinor: Math.min(line.latestMinor, maximum) };
+    } else if (served.includes(major)) {
+      restricted[major] = line;
+    }
   }
   return Object.keys(restricted).length === 0 ? methodRegistry : restricted;
 }
@@ -74,7 +90,7 @@ export type SplitConnectionManifest = {
 
 export function buildConnectionManifest(
   registry: ManifestRegistry,
-  served: ServedMajorsByMethod,
+  served: ServedStreamVersionsByMethod,
 ): ConnectionManifest {
   const manifest: Record<string, ManifestMethodEntry> = {};
   for (const method of Object.keys(registry)) {
@@ -116,6 +132,25 @@ export function mergeConnectionManifests(
   return { ...manifest, ...optionalManifest };
 }
 
+/** The advertised maximum for an explicit line, with no inference from a major list. */
+export function offeredStreamVersion(
+  entry: ManifestMethodEntry,
+  major: number,
+): SchemaVersion | null {
+  const majors = advertisedMajors(entry);
+  if (!majors.includes(major)) return null;
+  if (entry.major === major) return { major, minor: entry.minor };
+  const versions = entry.nonCanonicalVersions;
+  if (
+    majors.length !== 2 ||
+    !majors.includes(entry.major) ||
+    versions?.length !== 1
+  )
+    return null;
+  const other = versions[0];
+  return other.major === major ? other : null;
+}
+
 /**
  * Selects the newest installed minor on the highest major both peers offer.
  *
@@ -147,8 +182,30 @@ export function selectConnectionManifestForPeer(
       selected[method] = hostCanonical;
       continue;
     }
+    if (
+      method === EPIC_STATE_STREAM &&
+      hostCanonical.nonCanonicalVersions !== undefined
+    ) {
+      const chosen = offeredStreamVersion(hostCanonical, sharedMajor);
+      if (chosen === null || sharedMajor === hostCanonical.major) {
+        selected[method] = hostCanonical;
+      } else {
+        selected[method] = {
+          ...withSupportedMajors(chosen, advertisedMajors(hostCanonical)),
+          nonCanonicalVersions: [
+            { major: hostCanonical.major, minor: hostCanonical.minor },
+          ],
+        };
+      }
+      continue;
+    }
     selected[method] = withSupportedMajors(
-      { major: sharedMajor, minor: line.latestMinor },
+      {
+        major: sharedMajor,
+        minor:
+          offeredStreamVersion(hostCanonical, sharedMajor)?.minor ??
+          line.latestMinor,
+      },
       advertisedMajors(hostCanonical),
     );
   }
@@ -165,7 +222,16 @@ function manifestEntryForMethodVersionLine(
     .map(Number)
     .filter(Number.isInteger)
     .sort((left, right) => left - right);
-  return withSupportedMajors(canonical, supportedMajors);
+  const entry = withSupportedMajors(canonical, supportedMajors);
+  if (method !== EPIC_STATE_STREAM || supportedMajors.length !== 2)
+    return entry;
+  const otherMajor = supportedMajors[0];
+  return {
+    ...entry,
+    nonCanonicalVersions: [
+      { major: otherMajor, minor: methodRegistry[otherMajor].latestMinor },
+    ],
+  };
 }
 
 /**

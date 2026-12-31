@@ -12,7 +12,10 @@
  * deterministically (`buildProtocolSurface` already stable-sorts keys; trailing
  * newline enforced).
  *
- * That fixture is the same artifact releases publish as `protocol-surface.json`.
+ * The fixture is written without indentation: the 2.0.0 surface is 46 MB that
+ * way and 257 MB indented, and GitHub refuses a file over 100 MB.
+ *
+ * That fixture holds the same surface releases publish as `protocol-surface.json`.
  * The companion unit test is a fast local tripwire; the authoritative gate is
  * the protocol-compat workflow whose baselines come from immutable remote tags,
  * so editing this fixture cannot fool CI.
@@ -20,8 +23,10 @@
 import { spawnSync } from "node:child_process";
 import { GIT_OUTPUT_MAX_BUFFER_BYTES } from "../../../scripts/git-output-limit.cjs";
 import {
+  closeSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -180,32 +185,26 @@ const repoRoot = join(import.meta.dirname, "../../..");
 const worktreeParent = mkdtempSync(join(tmpdir(), "released-baseline-"));
 const worktreePath = join(worktreeParent, `baseline-${label}`);
 
+/** `stdout` is where the command's output goes: this script's own, or an open file. */
 function run(
   command: string,
   args: readonly string[],
-  options: {
-    cwd: string | undefined;
-    stdio: "inherit" | "pipe";
-  },
-): string {
+  cwd: string,
+  stdout: "inherit" | number,
+): void {
   const result = spawnSync(command, [...args], {
-    cwd: options.cwd,
-    encoding: "utf8",
-    stdio: options.stdio === "inherit" ? "inherit" : ["ignore", "pipe", "pipe"],
-    maxBuffer: 64 * 1024 * 1024,
+    cwd,
+    stdio: ["ignore", stdout, "inherit"],
     timeout: 600_000,
   });
   if (result.error !== undefined) {
     throw new Error(`Failed to spawn '${command}': ${result.error.message}`);
   }
   if (result.status !== 0) {
-    const stderr =
-      typeof result.stderr === "string" ? result.stderr : String(result.stderr);
     throw new Error(
-      `'${command} ${args.join(" ")}' failed (exit ${result.status ?? 1}): ${stderr}`,
+      `'${command} ${args.join(" ")}' failed (exit ${result.status ?? 1})`,
     );
   }
-  return typeof result.stdout === "string" ? result.stdout : "";
 }
 
 function injectIfMissing(source: string, destination: string): void {
@@ -224,14 +223,18 @@ function injectIfMissing(source: string, destination: string): void {
 }
 
 try {
-  run("git", ["fetch", "--no-tags", remote, newest.sha], {
-    cwd: repoRoot,
-    stdio: "inherit",
-  });
-  run("git", ["worktree", "add", "--detach", worktreePath, newest.sha], {
-    cwd: repoRoot,
-    stdio: "inherit",
-  });
+  run(
+    "git",
+    ["fetch", "--no-tags", remote, newest.sha],
+    repoRoot,
+    "inherit",
+  );
+  run(
+    "git",
+    ["worktree", "add", "--detach", worktreePath, newest.sha],
+    repoRoot,
+    "inherit",
+  );
 
   mkdirSync(join(worktreePath, "protocol/scripts/compat"), { recursive: true });
   mkdirSync(join(worktreePath, "protocol/src/framework"), { recursive: true });
@@ -256,17 +259,25 @@ try {
   injectIfMissing(dumpScriptSrc, dumpScriptDest);
   injectIfMissing(surfaceBuildSrc, surfaceBuildDest);
 
-  run("bun", ["install"], { cwd: worktreePath, stdio: "inherit" });
-  const dump = run(
-    "bun",
-    ["run", "protocol/scripts/compat/dump-protocol-surface.ts"],
-    { cwd: worktreePath, stdio: "pipe" },
-  );
+  run("bun", ["install"], worktreePath, "inherit");
+  // Through a file: the dump is too large to hold in a child's output buffer.
+  const dumpPath = join(worktreeParent, "surface.json");
+  const dumpFile = openSync(dumpPath, "w");
+  try {
+    run(
+      "bun",
+      ["run", "protocol/scripts/compat/dump-protocol-surface.ts"],
+      worktreePath,
+      dumpFile,
+    );
+  } finally {
+    closeSync(dumpFile);
+  }
 
-  // Re-parse + pretty-print to guarantee valid JSON, stable dump formatting,
-  // and a trailing newline. Key order is already stable from buildProtocolSurface.
-  const parsed: unknown = JSON.parse(dump);
-  const stable = `${JSON.stringify(parsed, null, 2)}\n`;
+  // Re-parse and print again to guarantee valid JSON without indentation and a
+  // trailing newline. Key order is already stable from buildProtocolSurface.
+  const parsed: unknown = JSON.parse(readFileSync(dumpPath, "utf8"));
+  const stable = `${JSON.stringify(parsed)}\n`;
   mkdirSync(dirname(FIXTURE_PATH), { recursive: true });
   writeFileSync(FIXTURE_PATH, stable);
   console.error(`Wrote ${FIXTURE_PATH} (${stable.length} bytes) from ${label}`);

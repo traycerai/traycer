@@ -5,7 +5,10 @@ import { appLogger } from "@/lib/logger";
 import { resolveDesktopSupportBridge } from "@/lib/windows/desktop-capabilities";
 import { useRunnerHost } from "@/providers/use-runner-host";
 import { useActiveEpicId } from "@/stores/epics/canvas/canvas-selectors";
-import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
+import {
+  useDesktopDialogStore,
+  type DraftsDialogEntryPoint,
+} from "@/stores/dialogs/desktop-dialog-store";
 import { useDesktopAppUpdates } from "@/hooks/runner/use-desktop-app-updates";
 import { useEpicOpenInNewWindowFlow } from "@/components/layout/hooks/use-epic-open-in-new-window";
 import { UnsyncedEpicMoveDialog } from "@/components/layout/dialogs/unsynced-epic-move-dialog";
@@ -21,8 +24,6 @@ import { OpenEpicInNewWindowDialog } from "./desktop/open-epic-in-new-window-dia
 
 export function DesktopDialogHost(): ReactNode {
   const runnerHost = useRunnerHost();
-  const hostId = useEffectiveHostId();
-  const activeEpicId = useActiveEpicId();
   const support = useMemo(
     () => resolveDesktopSupportBridge(runnerHost),
     [runnerHost],
@@ -111,12 +112,7 @@ export function DesktopDialogHost(): ReactNode {
   return (
     <>
       {activeDialog === "drafts" ? (
-        <DraftsDialog
-          hostId={hostId}
-          entryPoint={draftsEntryPoint}
-          activeEpicId={activeEpicId}
-          onClose={close}
-        />
+        <OpenDraftsDialog entryPoint={draftsEntryPoint} onClose={close} />
       ) : null}
       <AboutDetailsDialog
         open={activeDialog === "about-details"}
@@ -200,6 +196,27 @@ export function DesktopDialogHost(): ReactNode {
       ) : null}
       <UnsyncedEpicMoveDialog flow={openEpicInNewWindowFlow} />
     </>
+  );
+}
+
+/**
+ * Reads the shown task and the computer only while the dialog is open. The host
+ * of all these dialogs is mounted for the window's life, and read there they
+ * would draw it at every task switch.
+ */
+function OpenDraftsDialog(props: {
+  readonly entryPoint: DraftsDialogEntryPoint;
+  readonly onClose: () => void;
+}): ReactNode {
+  const hostId = useEffectiveHostId();
+  const activeEpicId = useActiveEpicId();
+  return (
+    <DraftsDialog
+      hostId={hostId}
+      entryPoint={props.entryPoint}
+      activeEpicId={activeEpicId}
+      onClose={props.onClose}
+    />
   );
 }
 

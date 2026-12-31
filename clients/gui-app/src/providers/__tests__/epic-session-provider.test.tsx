@@ -264,6 +264,12 @@ import {
   TEST_EPIC_TAB_NAME,
 } from "@/lib/registries/test-support/epic-session-controller-test-support";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
+import {
+  beginChatLiveMove,
+  clearChatLiveMove,
+  readNumberedChatMove,
+  recordNumberedChatAnswer,
+} from "@/lib/chats/chat-live-move-state";
 import { TestEpicSessionTab } from "@/lib/registries/test-support/test-epic-session-tab";
 import {
   clearSessionCreatedEpics,
@@ -332,7 +338,6 @@ import {
   type ArtifactAttachmentScopeValue,
 } from "@/lib/attachments/artifact-attachment-scope-context";
 import { useEpicImageFetcher } from "@/lib/attachments/use-attachment-blob-src";
-import { readHeldEpicAttachmentBytes } from "@/lib/epic-replica-reads";
 import type { ScopedImageBytesFetcher } from "@/lib/attachments/image-blob-cache";
 
 /**
@@ -1251,6 +1256,7 @@ describe("<TestEpicSessionTab />", () => {
           </TestEpicSessionTab>,
         );
       });
+      await act(() => lanes.waitForStateStream(1));
       expect(lanes.stateStreams).toHaveLength(2);
       act(() => {
         lanes.openLaneStreams(1);
@@ -1277,14 +1283,7 @@ describe("<TestEpicSessionTab />", () => {
     const fixture = createEpicSessionFixture();
     const sourceHash = "c".repeat(64);
     const sourceTitle = "A2 source root";
-    const sourceBytes = Uint8Array.from([1, 2, 3]);
     fixture.sourceRoot.getMap("epic").set("title", sourceTitle);
-    fixture.sourceRoot
-      .getMap<Uint8Array>("attachments")
-      .set(sourceHash, sourceBytes);
-    expect(
-      fixture.sourceRoot.getMap<Uint8Array>("attachments").get(sourceHash),
-    ).toEqual(sourceBytes);
     const requests: Array<{
       readonly method: "epic.fetchArtifactAttachment";
       readonly params: {
@@ -1309,6 +1308,7 @@ describe("<TestEpicSessionTab />", () => {
       artifactId: "fixture-artifact",
       hostId: "host-a",
       hostVersion: "fixture-version",
+      imageWaitsFor: null,
       client: { requestWithSignal },
     };
     try {
@@ -1336,25 +1336,13 @@ describe("<TestEpicSessionTab />", () => {
           expect(seenHandles.at(-1)?.store.getState().snapshotLoaded).toBe(
             true,
           );
-          // Positive boundary control: the projected title came from this
-          // fixture's source root, so the attachment absence below is not a
-          // fresh, unrelated replica that never consumed that source.
           expect(seenHandles.at(-1)?.store.getState().epic.title).toBe(
             sourceTitle,
           );
           expect(seenFetchers.length).toBeGreaterThan(0);
         });
-        const handle = seenHandles.at(-1);
         const fetcher = seenFetchers.at(-1);
-        if (handle === undefined || fetcher === undefined) {
-          throw new Error("expected a loaded lane handle and image fetcher");
-        }
-        // The SOURCE root has the bytes, but lane state does not seed that
-        // root map into the worker's local replica.
-        await expect(
-          readHeldEpicAttachmentBytes(handle, sourceHash),
-        ).resolves.toBe(null);
-
+        if (fetcher === undefined) throw new Error("expected an image fetcher");
         const resolved = await fetcher.fetch(
           sourceHash,
           new AbortController().signal,
@@ -1992,6 +1980,7 @@ describe("<TestEpicSessionTab />", () => {
           </TestEpicSessionTab>,
         );
       });
+      await act(() => lanes.waitForStateStream(1));
       expect(lanes.stateStreams).toHaveLength(2);
 
       await act(async () => {
@@ -2382,6 +2371,200 @@ describe("<TestEpicSessionTab />", () => {
       if (mounted === undefined) throw new Error("expected a mounted session");
       await mounted.store.getState().readPendingChatCreations();
       expect(lanes.stateStreams[0]?.closeCount()).toBe(0);
+    });
+  });
+
+  describe("retained body carry source on identity discard", () => {
+    const OWNER_A = { kind: "user", id: "owner-a" } as const;
+    const OWNER_B = { kind: "user", id: "owner-b" } as const;
+
+    async function mountWithHostRow(
+      initial: RemoteHostDirectoryEntry,
+      floor: string,
+    ): Promise<{
+      readonly publishRow: (next: RemoteHostDirectoryEntry) => void;
+    }> {
+      minimumHostVersion.value = floor;
+      openLaneFixture();
+      hostBindingRef.value = { hostClient: buildOwnerIdentityHostClient() };
+      hostState.id = OWNER_IDENTITY_HOST_ID;
+      const emitRowChanged = installOwnerIdentityRowSource();
+      const publishRow = (next: RemoteHostDirectoryEntry): void => {
+        sessionHostRows.byHostId.set(OWNER_IDENTITY_HOST_ID, next);
+        emitRowChanged();
+      };
+      publishRow(initial);
+      const seenHandles: OpenEpicStoreHandle[] = [];
+      render(
+        <TestEpicSessionTab
+          epicId="epic-session-test"
+          tabId="epic-session-test"
+        >
+          <HandleProbe
+            onHandle={(mounted) => {
+              seenHandles.push(mounted);
+            }}
+          />
+        </TestEpicSessionTab>,
+      );
+      await waitFor(() => {
+        expect(seenHandles).toHaveLength(1);
+      });
+      return { publishRow };
+    }
+
+    afterEach(() => {
+      minimumHostVersion.value = "0.0.0";
+    });
+
+    it("completes a late hostOwner even when ownerIdentityKey was already filled and marks same-owner rotation as a carry source", async () => {
+      const base = ownerIdentityRemoteTarget("pubkey-a");
+      const { publishRow } = await mountWithHostRow(base, "0.0.0");
+      const release = vi.spyOn(
+        __getOpenEpicRegistryForTests(),
+        "releaseForRetryRebuild",
+      );
+      try {
+        // Complete hostOwner from null -> OWNER_A while publicKey stays unchanged.
+        act(() => {
+          publishRow({ ...base, owner: OWNER_A });
+        });
+        expect(release).not.toHaveBeenCalled();
+
+        // Rotate under the same completed owner: carries as a body source.
+        act(() => {
+          publishRow({
+            ...ownerIdentityRemoteTarget("pubkey-b"),
+            owner: OWNER_A,
+          });
+        });
+        await waitFor(() => {
+          expect(release).toHaveBeenCalledTimes(1);
+        });
+        expect(release.mock.calls[0]?.[2]?.keepsBodyCarrySource).toBe(true);
+      } finally {
+        release.mockRestore();
+      }
+    });
+
+    it("rejects carry source after late hostOwner completion when rotation changes owner", async () => {
+      const base = ownerIdentityRemoteTarget("pubkey-a");
+      const { publishRow } = await mountWithHostRow(base, "0.0.0");
+      const release = vi.spyOn(
+        __getOpenEpicRegistryForTests(),
+        "releaseForRetryRebuild",
+      );
+      try {
+        act(() => {
+          publishRow({ ...base, owner: OWNER_A });
+        });
+        expect(release).not.toHaveBeenCalled();
+
+        act(() => {
+          publishRow({
+            ...ownerIdentityRemoteTarget("pubkey-b"),
+            owner: OWNER_B,
+          });
+        });
+        await waitFor(() => {
+          expect(release).toHaveBeenCalledTimes(1);
+        });
+        expect(
+          release.mock.calls[0]?.[2]?.keepsBodyCarrySource,
+        ).toBeUndefined();
+      } finally {
+        release.mockRestore();
+      }
+    });
+
+    it("rejects null to non-null owner transition on key rotation", async () => {
+      const base = ownerIdentityRemoteTarget("pubkey-a");
+      const { publishRow } = await mountWithHostRow(base, "0.0.0");
+      const release = vi.spyOn(
+        __getOpenEpicRegistryForTests(),
+        "releaseForRetryRebuild",
+      );
+      try {
+        act(() => {
+          publishRow({
+            ...ownerIdentityRemoteTarget("pubkey-b"),
+            owner: OWNER_A,
+          });
+        });
+        await waitFor(() => {
+          expect(release).toHaveBeenCalledTimes(1);
+        });
+        expect(
+          release.mock.calls[0]?.[2]?.keepsBodyCarrySource,
+        ).toBeUndefined();
+      } finally {
+        release.mockRestore();
+      }
+    });
+
+    it("enforces strict hostOwner equality on below-version-floor discards", async () => {
+      const base = {
+        ...ownerIdentityRemoteTarget("pubkey-a"),
+        owner: null,
+        remoteStatus: {
+          ...ownerIdentityRemoteTarget("pubkey-a").remoteStatus,
+          appVersion: "2.0.0",
+        },
+      };
+      const { publishRow } = await mountWithHostRow(base, "2.0.0");
+      const release = vi.spyOn(
+        __getOpenEpicRegistryForTests(),
+        "releaseForRetryRebuild",
+      );
+      try {
+        // null -> non-null when dropping below floor must not mark carry source.
+        act(() => {
+          publishRow({
+            ...base,
+            owner: OWNER_A,
+            remoteStatus: { ...base.remoteStatus, appVersion: "1.5.4" },
+          });
+        });
+        await waitFor(() => {
+          expect(release).toHaveBeenCalledTimes(1);
+        });
+        expect(
+          release.mock.calls[0]?.[2]?.keepsBodyCarrySource,
+        ).toBeUndefined();
+      } finally {
+        release.mockRestore();
+      }
+    });
+
+    it("marks null to null owner as a carry source on below-version-floor discards", async () => {
+      const base = {
+        ...ownerIdentityRemoteTarget("pubkey-a"),
+        owner: null,
+        remoteStatus: {
+          ...ownerIdentityRemoteTarget("pubkey-a").remoteStatus,
+          appVersion: "2.0.0",
+        },
+      };
+      const { publishRow } = await mountWithHostRow(base, "2.0.0");
+      const release = vi.spyOn(
+        __getOpenEpicRegistryForTests(),
+        "releaseForRetryRebuild",
+      );
+      try {
+        act(() => {
+          publishRow({
+            ...base,
+            owner: null,
+            remoteStatus: { ...base.remoteStatus, appVersion: "1.5.4" },
+          });
+        });
+        await waitFor(() => {
+          expect(release).toHaveBeenCalledTimes(1);
+        });
+        expect(release.mock.calls[0]?.[2]?.keepsBodyCarrySource).toBe(true);
+      } finally {
+        release.mockRestore();
+      }
     });
   });
 
@@ -3982,6 +4165,7 @@ describe("<TestEpicSessionTab />", () => {
       act(() => {
         presentations.at(-1)?.retry();
       });
+      await act(() => lanes.waitForStateStream(1));
       expect(lanes.stateStreams).toHaveLength(2);
       expect(presentations.at(-1)?.kind).toBe("establishing");
       expect(presentations.at(-1)?.targetHostId).toBe("host-a");
@@ -4009,6 +4193,7 @@ describe("<TestEpicSessionTab />", () => {
       act(() => {
         failed.retry();
       });
+      await act(() => lanes.waitForStateStream(2));
       expect(lanes.stateStreams).toHaveLength(3);
       expect(lanes.stateStreams[1]?.closeCount()).toBe(1);
       act(() => {
@@ -4282,6 +4467,7 @@ describe("<TestEpicSessionTab />", () => {
   // already observable.
   const PARKING_TAB_CLEANUP_IDS = [
     "epic-parking-reacquire",
+    "epic-parking-move-close",
     "epic-parking-comments",
     "epic-parking-sync-clear",
   ];
@@ -4380,6 +4566,66 @@ describe("<TestEpicSessionTab />", () => {
     // a fence this store minted, never the disposed one's.
     expect(secondHandle.store).not.toBe(firstHandle.store);
     expect(lanes.stateStreams[1]?.closeCount()).toBe(0);
+  });
+
+  it("keeps a numbered stay while parked and discards it when the strip closes the last tab", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const epicId = "epic-parking-move-close";
+    const chatId = "moved-chat";
+    const operationId = "move-press";
+    const lanes = openLaneFixture();
+    const view = render(
+      <TestEpicSessionTab epicId={epicId} tabId={epicId}>
+        <HandleProbe onHandle={() => undefined} />
+      </TestEpicSessionTab>,
+    );
+    await waitFor(() => expect(lanes.stateStreams).toHaveLength(1));
+
+    act(() => {
+      const press = beginChatLiveMove({
+        epicId,
+        chatId,
+        operationId,
+        sourceHostId: "old-host",
+        targetHostId: "new-host",
+        targetLabel: null,
+        carriedMessages: null,
+        carriedTranscriptWindow: null,
+        retry: null,
+      });
+      recordNumberedChatAnswer({
+        epicId,
+        chatId,
+        operationId,
+        press,
+        stay: { ownerHostId: "new-host", ownerUserId: "viewer", ownerEpoch: 4 },
+        confirmed: true,
+      });
+      clearChatLiveMove(epicId, chatId);
+      __syncEpicParkingOpenTabsForTests();
+      setEpicSurfaceVisibility(epicId, epicId, false);
+    });
+    await act(async () =>
+      vi.advanceTimersByTimeAsync(PARK_HIDDEN_EPIC_AFTER_MS),
+    );
+    expect(isEpicParked(epicId)).toBe(true);
+    expect(__getOpenEpicRegistryForTests().peek(epicId)).toBeNull();
+    expect(readNumberedChatMove(epicId, chatId)?.confirmed?.ownerEpoch).toBe(4);
+
+    act(() => {
+      useEpicCanvasStore.getState().closeTab(epicId);
+      __syncEpicParkingOpenTabsForTests();
+    });
+    expect(readNumberedChatMove(epicId, chatId)).toBeUndefined();
+
+    view.unmount();
+    render(
+      <TestEpicSessionTab epicId={epicId} tabId={epicId}>
+        <HandleProbe onHandle={() => undefined} />
+      </TestEpicSessionTab>,
+    );
+    await waitFor(() => expect(lanes.stateStreams).toHaveLength(2));
+    expect(readNumberedChatMove(epicId, chatId)).toBeUndefined();
   });
 
   // The park effect's `setSession(null)` is now SYNCHRONOUS

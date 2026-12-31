@@ -1,3 +1,4 @@
+import { moveRow } from "@/lib/chats/__tests__/moving-row-fixture";
 import {
   act,
   cleanup,
@@ -23,6 +24,14 @@ import {
 } from "@/stores/epics/canvas/types";
 import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
 import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
+import {
+  setGivenPlaces,
+  useListeningAgentsStore,
+} from "@/stores/task-bots/listening-agents-store";
+import { givenPlace } from "@/stores/task-bots/__tests__/given-place-fixture";
+import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
+import { useLayoutStore } from "@/stores/layout/layout-store";
+import type { HighlightUnread } from "@/lib/layout/layout-arrangement";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { PanelRowRef } from "../../chat-rows";
 import { BotsRailFilter } from "../task-panel-bots-filter";
@@ -35,6 +44,7 @@ import {
   listChatRecordsResponseV115Schema,
 } from "@traycer/protocol/host/epic/chat-records";
 import { listedChatRecord } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import { UNREAD_NAME_CLASS } from "@/components/layout/tabs/side-strip/side-strip-tokens";
 import { drawnByTestId } from "./bot-marks-queries";
 import { taskPanelLayout } from "./task-panel-virtual-layout";
 import {
@@ -43,10 +53,12 @@ import {
   botRow,
   botRowIds,
   botsListState,
+  chatAhead,
   cleanupBotsListAfterEach,
   EPIC_ID,
   HOST,
   mountBotsList,
+  mountBotsListAhead,
   OWNER,
   PERSIST_KEY,
   resetBotsListBeforeEach,
@@ -129,14 +141,15 @@ vi.mock(
     useRecordWriteServingHostId: (ownerHostId: string | null) => ownerHostId,
   }),
 );
-const archiveChats = vi.hoisted(() => ({
+const archiveChat = vi.hoisted(() => ({
+  mutate: vi.fn<(input: unknown) => void>(),
   mutateAsync: vi.fn<(input: unknown) => Promise<unknown>>(),
 }));
 vi.mock("@/hooks/epic/use-epic-chat-mutations", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/hooks/epic/use-epic-chat-mutations")
   >()),
-  useEpicArchiveChats: () => ({ mutateAsync: archiveChats.mutateAsync }),
+  useEpicArchiveChat: () => ({ ...archiveChat, isPending: false }),
 }));
 vi.mock("@/hooks/epics/use-collaborator-display-name", () => ({
   useCollaboratorDisplayName: () => "Dana",
@@ -252,9 +265,9 @@ function noWorkerIsDrawn(): void {
   // A failed worker marks its bot's row, never a row of its own.
   expect(
     screen
-      .queryAllByTestId("side-tab-failed-chip")
+      .queryAllByTestId("bot-failed-ping")
       .filter(
-        (chip) => chip.closest('[data-testid="task-panel-bot-row"]') === null,
+        (ping) => ping.closest('[data-testid="task-panel-bot-row"]') === null,
       ),
   ).toEqual([]);
   expect(screen.queryByRole("tree", { hidden: true })).toBeNull();
@@ -262,8 +275,8 @@ function noWorkerIsDrawn(): void {
   expect(screen.queryByText(/^Worker w/)).toBeNull();
 }
 
-function failedChipsOn(row: HTMLElement): number {
-  return drawnByTestId(row, "side-tab-failed-chip").length;
+function failedPingsOn(row: HTMLElement): number {
+  return drawnByTestId(row, "bot-failed-ping").length;
 }
 
 /**
@@ -294,12 +307,13 @@ async function loadStoredBlob(stored: {
 beforeEach(() => {
   resetBotsListBeforeEach();
   tileNavigation.openTile.mockReset();
-  archiveChats.mutateAsync.mockReset();
-  archiveChats.mutateAsync.mockResolvedValue([{ status: "fulfilled" }]);
+  archiveChat.mutate.mockReset();
+  archiveChat.mutateAsync.mockReset();
 });
 
 afterEach(() => {
   cleanupBotsListAfterEach();
+  useListeningAgentsStore.setState({ given: new Map() });
 });
 
 /** Every stored state of the filter the Bots panel ever had, and what each shows. */
@@ -455,6 +469,49 @@ describe("the Bots panel lists bots and threads only", () => {
     return handle;
   }
 
+  it("shows Moving without lifting the restrictions on an updating bot and a set-aside thread", () => {
+    mountBotsList([
+      chatProjection("botA", { title: "Bot A", userId: OWNER, hostId: HOST }),
+      thread("th1", "botA", 760),
+    ]);
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error("Expected a mounted task");
+    act(() => {
+      handle.store.setState({
+        chatMigration: {
+          generation: "generation-1",
+          seq: 1,
+          result: {
+            runId: 1,
+            quiet: false,
+            outcome: "done",
+            reason: null,
+            kindlessAreUpdating: true,
+            chatCreateReadiness: "ready",
+            uncheckedChatIds: [],
+            setAsideChatIds: [{ ownerUserId: OWNER, chatId: "th1" }],
+            counts: { labelled: 0, unchecked: 0, setAside: 1, waiting: 1 },
+          },
+          lastFinished: null,
+        },
+      });
+    });
+    expect(botRow("botA").textContent).toContain("Read-only until updated");
+    expect(screen.getByTestId("task-panel-thread-row").textContent).toContain(
+      "Couldn't be updated",
+    );
+    moveRow(EPIC_ID, "botA");
+    moveRow(EPIC_ID, "th1");
+    const movingBot = botRow("botA");
+    expect(movingBot.dataset.chatPowers).toBe("updating");
+    expect(movingBot.textContent).toContain("Moving");
+    expect(movingBot.textContent).not.toContain("Read-only until updated");
+    const movingThread = screen.getByTestId("task-panel-thread-row");
+    expect(movingThread.dataset.chatPowers).toBe("set-aside");
+    expect(movingThread.textContent).toContain("Moving");
+    expect(movingThread.textContent).not.toContain("Couldn't be updated");
+  });
+
   it.each(["stream-first", "parsed-list-1.13-first"] as const)(
     "lists the same anchored thread after a %s load",
     (order) => {
@@ -462,11 +519,13 @@ describe("the Bots panel lists bots and threads only", () => {
       act(() => {
         if (order === "stream-first") {
           warm.getState().applyChatRecords([botRecord], null);
-          warm.getState().applyChatRecordDelta({
-            kind: "upsert",
-            epicId: EPIC_ID,
-            record: streamThread,
-          });
+          warm.getState().applyChatRecordDeltas([
+            {
+              kind: "upsert",
+              epicId: EPIC_ID,
+              record: streamThread,
+            },
+          ]);
         } else {
           if (list113.kind !== "snapshot")
             throw new Error("Expected a snapshot");
@@ -856,11 +915,54 @@ describe("the Bots panel lists bots and threads only", () => {
     expect(within(row).getByRole("img", { name: "Slack" })).toBeTruthy();
   });
 
-  it("omits a thread whose parent bot has a different known host or owner under All threads, while keeping a legacy null-authority thread", () => {
+  it("marks a thread that listens, once when it also came from that service", () => {
+    botsListState.starters = { "th-ext": OWNER, "th-given": OWNER };
+    setGivenPlaces(EPIC_ID, "botA", "slack", [
+      givenPlace("th-ext", {
+        name: "#eng",
+        level: "mentions",
+        posts: null,
+      }),
+      givenPlace("th-given", {
+        name: "#sentry-alerts",
+        level: "everything",
+        posts: null,
+      }),
+    ]);
     mountBotsList([
       bot("botA", 900),
-      chatProjection("th-wrong-host", {
-        title: "Thread th-wrong-host",
+      chatProjection("th-ext", {
+        title: "Thread th-ext",
+        userId: OWNER,
+        hostId: HOST,
+        chatKind: "thread",
+        threadOf: "botA",
+        parentId: "botA",
+        updatedAt: 800,
+        createdAt: 1,
+        external: {
+          provider: "slack",
+          conversationId: "C1",
+          title: "Release channel",
+          url: null,
+        },
+      }),
+      thread("th-given", "botA", 700),
+    ]);
+
+    const rows = screen.getAllByTestId("task-panel-thread-row");
+    expect(
+      rows.map(
+        (row) => within(row).queryAllByRole("img", { name: "Slack" }).length,
+      ),
+    ).toEqual([1, 1]);
+  });
+
+  it("omits a thread whose parent bot has a different known owner under All threads, while keeping one on another host and a legacy null-authority thread", () => {
+    mountBotsList([
+      bot("botA", 900),
+      chatProjection("th-moved", {
+        title: "Thread th-moved",
         userId: OWNER,
         hostId: "other-host",
         chatKind: "thread",
@@ -895,7 +997,10 @@ describe("the Bots panel lists bots and threads only", () => {
       useTaskPanelStore.getState().setThreadFilter(botsListState.tabId, "all");
     });
 
-    expect(threadTitles()).toEqual(["Thread th-legacy"]);
+    expect(threadTitles().sort()).toEqual([
+      "Thread th-legacy",
+      "Thread th-moved",
+    ]);
   });
 
   it("lights my thread row only for my own tile, not another owner's live or published tile sharing its id", () => {
@@ -963,7 +1068,7 @@ describe("Show archived", () => {
     archived(worker("zw", "botZ", 40)),
   ];
 
-  it("lists an archived bot under Archived with Restore, and no archived worker, only while it is on", async () => {
+  it("lists an archived bot under Archived, and no archived worker, only while it is on", () => {
     mountBotsList(ARCHIVED);
     expect(headings()).toEqual([]);
 
@@ -976,18 +1081,35 @@ describe("Show archived", () => {
     expect(archivedRow.textContent).not.toMatch(/worker/i);
     noWorkerIsDrawn();
 
-    await userEvent
-      .setup()
-      .click(within(archivedRow).getByRole("button", { name: "Restore" }));
-    expect(archiveChats.mutateAsync).toHaveBeenCalledWith(
-      expect.objectContaining({
-        archived: false,
-        chats: [expect.objectContaining({ chatId: "botZ" })],
-      }),
-    );
-
     setShowArchived(false);
     expect(headings()).toEqual([]);
+  });
+
+  it("opens an archived bot and an archived thread as they are, unarchiving neither", async () => {
+    mountBotsList([
+      ...SEED,
+      archived(thread("th-old", "botA", 60)),
+      archived(bot("botZ", 50)),
+    ]);
+    setShowArchived(true);
+    const openChatIds = () =>
+      Object.values(
+        useEpicCanvasStore.getState().canvasByTabId[botsListState.tabId]
+          ?.tilesByInstanceId ?? {},
+      ).map((tile) => tile?.id);
+    const user = userEvent.setup();
+    const botRowEl = screen.getByTestId("task-panel-archived-bot-row");
+
+    await user.click(
+      within(botRowEl).getByRole("button", { name: /^(?!Bot actions).*botZ/ }),
+    );
+    expect(openChatIds()).toContain("botZ");
+    expect(botRowEl.classList.contains("bg-foreground/6")).toBe(true);
+
+    await user.click(screen.getByTestId("task-panel-archived-thread-row"));
+    expect(openChatIds()).toContain("th-old");
+    expect(archiveChat.mutate).not.toHaveBeenCalled();
+    expect(archiveChat.mutateAsync).not.toHaveBeenCalled();
   });
 
   it("draws the Archived heading with its empty note while Show archived is on and none exist", () => {
@@ -1024,6 +1146,89 @@ describe("the Bots filter menu", () => {
     await user.click(trigger());
     return user;
   }
+
+  async function chooseStatus(
+    user: UserEvent,
+    status: "Needs you" | "Failed" | "Unread",
+  ): Promise<void> {
+    await user.click(
+      screen.getByRole("menuitemcheckbox", {
+        name: new RegExp(`^${status} ·`),
+      }),
+    );
+  }
+
+  it("shares one status selection between the filter badge and menu, leaving archive visibility alone", async () => {
+    botsListState.unreadReplies = new Set(["botA"]);
+    mountBotsList(SEED);
+    const filter = trigger();
+    expect(filter.getAttribute("aria-label")).toBe("Filter bots");
+    const user = await openMenu();
+    expect(
+      await screen.findByRole("menuitemcheckbox", {
+        name: "Unread · 1",
+        checked: false,
+      }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("menuitemcheckbox", {
+        name: "Show archived",
+        checked: false,
+      }),
+    ).toBeTruthy();
+    await chooseStatus(user, "Unread");
+    expect(botRowIds()).toEqual(["botA"]);
+    expect(filter.getAttribute("aria-label")).toBe(
+      "Filter bots, 1 filter active",
+    );
+    await chooseStatus(user, "Unread");
+    expect(botRowIds()).toContain("botB");
+    expect(filter.getAttribute("aria-label")).toBe("Filter bots");
+  });
+
+  it("counts a status with All threads and Show archived in the filter name and badge", async () => {
+    botsListState.unreadReplies = new Set(["botA"]);
+    mountBotsList(SEED);
+    const filter = trigger();
+    expect(filter.getAttribute("aria-label")).toBe("Filter bots");
+    expect(filter.textContent).toBe("");
+    const user = await openMenu();
+    await chooseStatus(user, "Unread");
+    expect(filter.textContent).toBe("1");
+    expect(filter.getAttribute("aria-label")).toBe(
+      "Filter bots, 1 filter active",
+    );
+    expect(
+      screen
+        .getByRole("menuitemradio", { name: "My threads" })
+        .getAttribute("aria-checked"),
+    ).toBe("true");
+    await user.click(
+      screen.getByRole("menuitemradio", { name: "All threads" }),
+    );
+    expect(filter.textContent).toBe("2");
+    expect(filter.getAttribute("aria-label")).toBe(
+      "Filter bots, 2 filters active",
+    );
+    await user.click(screen.getByRole("menuitemradio", { name: "My threads" }));
+    await user.click(
+      screen.getByRole("menuitemcheckbox", { name: "Show archived" }),
+    );
+    expect(filter.textContent).toBe("2");
+    expect(filter.getAttribute("aria-label")).toBe(
+      "Filter bots, 2 filters active",
+    );
+    await user.click(
+      screen.getByRole("menuitemcheckbox", { name: "Show archived" }),
+    );
+    await user.click(
+      screen.getByRole("menuitemradio", { name: "All threads" }),
+    );
+    expect(filter.textContent).toBe("2");
+    expect(filter.getAttribute("aria-label")).toBe(
+      "Filter bots, 2 filters active",
+    );
+  });
 
   it("returns focus to the filter, pressed without focus, when its menu closes on Escape", async () => {
     mountBotsList(SEED);
@@ -1183,6 +1388,24 @@ describe("the Bots panel in the phone's drawer", () => {
     const filter = screen.getByTestId("task-panel-bots-filter");
     const heading = screen.getByText("Bots", { exact: true });
     expect(heading.parentElement?.contains(filter)).toBe(true);
+  });
+
+  it("shows the same filter badge and name in the phone drawer", async () => {
+    botsListState.unreadReplies = new Set(["botA"]);
+    mountBotsList(SEED);
+    const filter = screen.getByTestId("task-panel-bots-filter");
+    expect(filter.textContent).toBe("");
+    expect(filter.getAttribute("aria-label")).toBe("Filter bots");
+    const user = userEvent.setup();
+    await user.click(filter);
+    await screen.findByRole("menu");
+    await user.click(
+      screen.getByRole("menuitemcheckbox", { name: "Unread · 1" }),
+    );
+    expect(filter.textContent).toBe("1");
+    expect(filter.getAttribute("aria-label")).toBe(
+      "Filter bots, 1 filter active",
+    );
   });
 
   it("draws no worker row in the drawer, with a failed worker in the task", () => {
@@ -1471,9 +1694,11 @@ describe("a bot's row reads what happens under it, with Show archived off and on
         within(botRow("botA")).getByTestId("bot-activity-word").textContent,
       ).toMatch(/^Idle/);
       const threadRow = screen.getByTestId("task-panel-thread-row");
+      const waitingDot = within(threadRow).getByTestId("thread-waiting-glyph");
+      expect(waitingDot.getAttribute("data-status-dot")).toBe("background");
       expect(
-        within(threadRow).getByTestId("thread-waiting-glyph"),
-      ).toBeTruthy();
+        within(threadRow).getByRole("status").getAttribute("aria-label"),
+      ).toBe("Waiting");
     });
 
     it("keeps a failed thread on the thread row, not on its working bot", () => {
@@ -1485,12 +1710,12 @@ describe("a bot's row reads what happens under it, with Show archived off and on
       expect(within(row).getByTestId("bot-activity-word").textContent).toBe(
         "Working",
       );
-      expect(failedChipsOn(row)).toBe(0);
+      expect(failedPingsOn(row)).toBe(0);
       const threadRow = screen.getByTestId("task-panel-thread-row");
       expect(within(threadRow).getByTestId("thread-failed-glyph")).toBeTruthy();
     });
 
-    it("shows a done glyph on an idle unread-done thread row, leaving the bot Idle", () => {
+    it("marks an idle thread with an unread reply by its bold name alone, leaving the bot Idle", () => {
       botsListState.unreadReplies = new Set(["th1"]);
       mountBotsList(SEED);
 
@@ -1498,10 +1723,10 @@ describe("a bot's row reads what happens under it, with Show archived off and on
         within(botRow("botA")).getByTestId("bot-activity-word").textContent,
       ).toMatch(/^Idle/);
       const threadRow = screen.getByTestId("task-panel-thread-row");
-      expect(within(threadRow).getByTestId("thread-done-glyph")).toBeTruthy();
-
-      setWorking(["th1"]);
-      expect(within(threadRow).queryByTestId("thread-done-glyph")).toBeNull();
+      expect(threadRow.className).toContain(UNREAD_NAME_CLASS);
+      expect(
+        threadRow.querySelector(".lucide-message-square-check"),
+      ).toBeNull();
     });
 
     it.each([
@@ -1513,8 +1738,8 @@ describe("a bot's row reads what happens under it, with Show archived off and on
         botsListState.unreadFailures = new Set([id]);
         mountBotsList(SEED);
 
-        expect(failedChipsOn(botRow("botA"))).toBe(1);
-        expect(failedChipsOn(botRow("botB"))).toBe(0);
+        expect(failedPingsOn(botRow("botA"))).toBe(1);
+        expect(failedPingsOn(botRow("botB"))).toBe(0);
       },
     );
 
@@ -1522,8 +1747,8 @@ describe("a bot's row reads what happens under it, with Show archived off and on
       botsListState.unreadFailures = new Set(["w3"]);
       mountBotsList(SEED);
 
-      expect(failedChipsOn(botRow("botA"))).toBe(0);
-      expect(failedChipsOn(botRow("botB"))).toBe(0);
+      expect(failedPingsOn(botRow("botA"))).toBe(0);
+      expect(failedPingsOn(botRow("botB"))).toBe(0);
       const threadRow = screen.getByTestId("task-panel-thread-row");
       expect(within(threadRow).getByTestId("thread-failed-glyph")).toBeTruthy();
     });
@@ -1532,20 +1757,53 @@ describe("a bot's row reads what happens under it, with Show archived off and on
       botsListState.unreadFailures = new Set(["aw"]);
       mountBotsList([...SEED, archived(worker("aw", "botA", 100))]);
 
-      expect(failedChipsOn(botRow("botA"))).toBe(0);
+      expect(failedPingsOn(botRow("botA"))).toBe(0);
       noWorkerIsDrawn();
     });
+  });
+
+  it("reads a skippable reply as Idle only while Important only is chosen, and a must-read one as Replied in both", () => {
+    botsListState.skippableReplies = new Set(["botA"]);
+    botsListState.unreadReplies = new Set(["botB"]);
+    mountBotsList(SEED);
+    const highlight = (highlightUnread: HighlightUnread) => {
+      act(() => {
+        const { arrangement, setArrangement } = useLayoutStore.getState();
+        setArrangement({ ...arrangement, highlightUnread });
+      });
+    };
+    const reading = (id: string) => {
+      const row = botRow(id);
+      return {
+        word: /^[A-Za-z]+/.exec(
+          within(row).getByTestId("bot-activity-word").textContent,
+        )?.[0],
+        bold: within(row)
+          .getByRole("button", { name: new RegExp(`^Bot ${id}`) })
+          .className.includes(UNREAD_NAME_CLASS),
+      };
+    };
+    const replied = { word: "Replied", bold: true };
+    const idle = { word: "Idle", bold: false };
+
+    expect(reading("botA")).toEqual(replied);
+    expect(reading("botB")).toEqual(replied);
+    highlight("worth-reading");
+    expect(reading("botA")).toEqual(idle);
+    expect(reading("botB")).toEqual(replied);
+    highlight("all");
+    expect(reading("botA")).toEqual(replied);
   });
 
   it("says no Failed on a bot's row once the worker's failure is read", () => {
     botsListState.unreadFailures = new Set(["w1"]);
     mountBotsList(SEED);
-    expect(failedChipsOn(botRow("botA"))).toBe(1);
+    expect(failedPingsOn(botRow("botA"))).toBe(1);
     cleanup();
 
     botsListState.unreadFailures = new Set();
     mountBotsList(SEED);
-    expect(failedChipsOn(botRow("botA"))).toBe(0);
+    expect(failedPingsOn(botRow("botA"))).toBe(0);
   });
 
   it("gives an archived bot's row its threads and no worker count", () => {
@@ -1561,5 +1819,164 @@ describe("a bot's row reads what happens under it, with Show archived off and on
     const row = screen.getByTestId("task-panel-archived-bot-row");
     expect(row.textContent).toContain("1 thread");
     expect(row.textContent).not.toMatch(/worker/i);
+  });
+});
+
+describe("compact last-active time on thread rows", () => {
+  it("shows compact last-active time on an idle thread, yields to the menu on desktop, and stays visible in the drawer", () => {
+    const tenMinutesAgo = Date.now() - 10 * 60_000;
+    mountBotsList([
+      bot("botA", tenMinutesAgo),
+      thread("th1", "botA", tenMinutesAgo),
+    ]);
+
+    const row = screen.getByTestId("task-panel-thread-row");
+    const time = within(row).getByTestId("chat-row-idle-time");
+    expect(time.textContent).toBe("10m");
+    expect(time.parentElement?.getAttribute("aria-hidden")).toBe("true");
+    expect(time.parentElement?.className).toContain(
+      "group-hover/tree-item:hidden",
+    );
+    expect(time.parentElement?.className).toContain(
+      "group-focus-within/tree-item:hidden",
+    );
+    expect(time.parentElement?.className).toContain(
+      "group-has-[[data-row-menu-trigger][aria-expanded=true]]/tree-item:hidden",
+    );
+
+    cleanup();
+    botsListState.inDrawer = true;
+    mountBotsList([
+      bot("botA", tenMinutesAgo),
+      thread("th1", "botA", tenMinutesAgo),
+    ]);
+
+    const drawerTime = within(
+      screen.getByTestId("task-panel-thread-row"),
+    ).getByTestId("chat-row-idle-time");
+    expect(drawerTime.textContent).toBe("10m");
+    expect(drawerTime.parentElement?.className).not.toContain(
+      "group-hover/tree-item:hidden",
+    );
+  });
+
+  it("hides the idle time while a thread is working or waiting, and omits an unknown timestamp", () => {
+    const threeHoursAgo = Date.now() - 3 * 3_600_000;
+    mountBotsList([
+      bot("botA", threeHoursAgo),
+      thread("th1", "botA", threeHoursAgo),
+    ]);
+    const row = screen.getByTestId("task-panel-thread-row");
+    expect(within(row).getByTestId("chat-row-idle-time").textContent).toBe(
+      "3h",
+    );
+
+    setWorking(["th1"]);
+    expect(within(row).queryByTestId("chat-row-idle-time")).toBeNull();
+    expect(within(row).getByTestId("thread-working-glyph")).toBeTruthy();
+
+    setWorking([]);
+    setBackground(["th1"]);
+    expect(within(row).queryByTestId("chat-row-idle-time")).toBeNull();
+    expect(within(row).getByTestId("thread-waiting-glyph")).toBeTruthy();
+
+    cleanup();
+    mountBotsList([bot("botA", threeHoursAgo), thread("th-zero", "botA", 0)]);
+    expect(
+      within(screen.getByTestId("task-panel-thread-row")).queryByTestId(
+        "chat-row-idle-time",
+      ),
+    ).toBeNull();
+  });
+
+  it("shows compact last-active time on teammate threads and archived threads", () => {
+    const twoDaysAgo = Date.now() - 2 * 86_400_000;
+    const threeHoursAgo = Date.now() - 3 * 3_600_000;
+    const tb = cloudRow({ chatId: "tb", kind: "bot", parentId: null });
+    const tt: CloudChatSummaryV13 = {
+      ...cloudRow({ chatId: "tt", kind: "thread", parentId: "tb" }),
+      threadOf: "tb",
+      publishedAt: twoDaysAgo,
+      metadataUpdatedAt: twoDaysAgo,
+    };
+    botsListState.teammates = [{ ...teammateBot(tb), threads: [tt] }];
+    setShowArchived(true);
+    mountBotsList([
+      bot("botA", threeHoursAgo),
+      archived(thread("th-arch", "botA", threeHoursAgo)),
+    ]);
+    act(() => {
+      useTaskPanelStore.getState().setThreadFilter(botsListState.tabId, "all");
+    });
+
+    const teammateRow = screen.getByTestId("task-panel-teammate-thread-row");
+    const teammateTime = within(teammateRow).getByTestId("chat-row-idle-time");
+    expect(teammateTime.textContent).toBe("2d");
+    expect(teammateTime.parentElement?.className).not.toContain(
+      "group-hover/tree-item:hidden",
+    );
+
+    const archivedRow = screen.getByTestId("task-panel-archived-thread-row");
+    expect(
+      within(archivedRow).getByTestId("chat-row-idle-time").textContent,
+    ).toBe("3h");
+  });
+});
+
+describe("the chats that came ahead of the task's own list of them", () => {
+  const ROWS = [
+    chatAhead("botA", { updatedAt: 40 }),
+    chatAhead("botB", { updatedAt: 30 }),
+    chatAhead("th1", {
+      title: "Thread th1",
+      chatKind: "thread",
+      threadOf: "botA",
+      parentChatId: "botA",
+      parentKind: "chat",
+      starterUserId: OWNER,
+    }),
+    chatAhead("botZ", { archived: true, archivedAt: 5 }),
+  ];
+
+  it("are listed as that list has them: nothing is drawn anew when it is in", () => {
+    setShowArchived(true);
+    const { view, answer } = mountBotsListAhead(ROWS);
+    expect(botRowIds()).toEqual(["botA", "botB"]);
+    expect(screen.getAllByTestId("task-panel-thread-row")).toHaveLength(1);
+    expect(screen.getAllByTestId("task-panel-archived-bot-row")).toHaveLength(
+      1,
+    );
+    const drawn = view.container.innerHTML;
+    const row = botRow("botA");
+
+    answer();
+
+    expect(view.container.innerHTML).toBe(drawn);
+    expect(botRow("botA")).toBe(row);
+  });
+
+  it("are not met before it is in", () => {
+    const { answer } = mountBotsListAhead(ROWS);
+    expect(useThreadReadStore.getState().byChatId).toEqual({});
+
+    answer();
+
+    expect(Object.keys(useThreadReadStore.getState().byChatId)).toContain(
+      "th1",
+    );
+  });
+
+  it("open at a press, in a tab that keeps none of their names", async () => {
+    mountBotsListAhead(ROWS);
+    await userEvent
+      .setup()
+      .click(within(botRow("botB")).getByRole("button", { name: "Bot botB" }));
+
+    const tiles = Object.values(
+      useEpicCanvasStore.getState().canvasByTabId[botsListState.tabId]
+        ?.tilesByInstanceId ?? {},
+    );
+    expect(tiles.map((tile) => tile?.id)).toEqual(["botB"]);
+    expect(JSON.stringify(tiles)).not.toContain("Bot botB");
   });
 });

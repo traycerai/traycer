@@ -3,6 +3,7 @@
 // the previous key's. `defineHeldEditPassCases` registers them for the sizes
 // a file runs: the push test at 20 and 100, the nightly measurement at 300.
 // The file that calls it registers the counting mocks first.
+import type { SessionRecords } from "../../session-records";
 import {
   afterEach,
   beforeEach,
@@ -111,7 +112,10 @@ interface Typing {
     readonly cut: RendererBodyCutRef;
   }[];
 }
-/** `prefixed`: a rebuilt copy that holds the first half of the held keys. */
+/**
+ * `prefixed`: a rebuilt copy that holds the first half of the held keys, on a
+ * host that says so.
+ */
 type Seed = "native" | "rebuilt" | "prefixed";
 
 function seedFor(kind: Seed, typing: Typing): Y.Doc {
@@ -123,6 +127,15 @@ function seedFor(kind: Seed, typing: Typing): Y.Doc {
         ).join("")
       : "";
   return withParagraph(doc(rebuiltSeedClient, null), baseText + landed);
+}
+
+/** What the host says of the document the keys were typed in. */
+function recordsFor(kind: Seed, typing: Typing): SessionRecords | undefined {
+  if (kind !== "prefixed") return undefined;
+  const saved = doc(502, typing.baseState);
+  for (const { update } of typing.edits.slice(0, typing.edits.length / 2))
+    Y.applyUpdate(saved, update);
+  return new Map([[guid, [Y.snapshot(saved)]]]);
 }
 
 function structIds(update: Uint8Array): string[] {
@@ -187,6 +200,7 @@ function install(
 ): Observed & { authority: Y.Doc; fresh: Y.Doc } {
   const authority = seedFor(kind, typing);
   const fresh = doc(401, Y.encodeStateAsUpdate(authority));
+  const records = recordsFor(kind, typing);
   const { value, counts: observed } = measure(() =>
     stageBodyObligation({
       key: artifactId,
@@ -198,6 +212,7 @@ function install(
       edits: typing.edits,
       target: { docGuid: guid, attachment: "fresh", hold: "fresh-hold" },
       previous: null,
+      records,
     }),
   );
   if (value === null) throw new Error("nothing staged");
@@ -221,6 +236,7 @@ function carries(
 function carry(typing: Typing, kind: Seed, retained: boolean) {
   const authority = seedFor(kind, typing);
   const fresh = doc(401, Y.encodeStateAsUpdate(authority));
+  const records = recordsFor(kind, typing);
   const work = new OwedBodyWork();
   const half = typing.edits.length / 2;
   const batches = retained
@@ -234,7 +250,12 @@ function carry(typing: Typing, kind: Seed, retained: boolean) {
     const { value, counts: observed } = measure(() =>
       stageBodyCarries(
         artifactId,
-        { candidate: fresh, authority: Y.snapshot(authority), attempt },
+        {
+          candidate: fresh,
+          authority: Y.snapshot(authority),
+          attempt,
+          records,
+        },
         batch,
       ),
     );

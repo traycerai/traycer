@@ -1,6 +1,6 @@
 import { rmSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os"; // home-use homedir read verify mocked home
 import { join } from "node:path";
 import {
   afterAll,
@@ -118,7 +118,7 @@ import type { SupervisorRelaunchWaitDeps } from "../service-supervisor-relaunch"
 
 beforeAll(() => {
   expect(osHome.current).not.toBe("");
-  expect(homedir()).toBe(osHome.current);
+  expect(homedir()).toBe(osHome.current); // home-use homedir read verify mocked home
 });
 
 afterAll(() => {
@@ -159,7 +159,7 @@ function sampleInstallRecord(version: string): HostInstallRecord {
     signatureVerifiedAt: "2026-01-01T00:00:00.000Z",
     signatureKeyId: "test-key",
     sizeBytes: 1,
-    executablePath: "/tmp/traycer-host",
+    executablePath: process.execPath,
     executableSha256: null,
   };
 }

@@ -5,13 +5,8 @@ import {
   type QueryKey,
   type UseQueryResult,
 } from "@tanstack/react-query";
-import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
+import { useEffect, useMemo } from "react";
 import { anyAbortSignal } from "@traycer-clients/shared/auth/request-abort";
-import { subscribeAnyHostRowChanged } from "@traycer-clients/shared/host-client/host-connection-registry";
-import {
-  hasBorrowableRemoteSession,
-  subscribeRemoteSessionReadiness,
-} from "@traycer-clients/shared/host-transport/remote/index";
 import {
   HostRpcError,
   RetryableTransportError,
@@ -24,6 +19,7 @@ import type {
   ProvidersListResponse,
 } from "@traycer/protocol/host/provider-schemas";
 import { environmentReadData } from "@/hooks/environment/environment-read-data";
+import { hostListKeyIdentity } from "@/hooks/environment/environment-host-list-key";
 import { environmentCloudQuery } from "@/hooks/environment/use-environment-cloud";
 import { useConnectableHostIds } from "@/hooks/host/use-connectable-host-ids";
 import { hostQueryOptions } from "@/hooks/host/use-host-queries";
@@ -38,7 +34,6 @@ import {
   type HostRpcRegistry,
 } from "@/lib/host";
 import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
-import { servesOverLocalSocket } from "@/lib/host/host-messenger";
 import {
   cloudReadRefusedWithoutVerdict,
   cloudVerdictPreflight,
@@ -157,49 +152,8 @@ function isMember(
   );
 }
 
-/**
- * The hosts among `hostIds` that answer without a new connection: one this
- * window serves over its local socket, or one with a remote session already
- * open to borrow.
- */
-function useReadableWithoutDialing(
-  hostIds: readonly string[],
-): ReadonlySet<string> {
-  const hostClient = useHostBinding()?.hostClient ?? null;
-  const idsKey = hostIds.join("\n");
-  const subscribe = useCallback((onStoreChange: () => void) => {
-    const unsubscribeSessions = subscribeRemoteSessionReadiness(onStoreChange);
-    const unsubscribeRows = subscribeAnyHostRowChanged(onStoreChange);
-    return () => {
-      unsubscribeSessions();
-      unsubscribeRows();
-    };
-  }, []);
-  // A string stamp: `useSyncExternalStore` compares with `Object.is`.
-  const getStamp = useCallback(
-    () =>
-      idsKey
-        .split("\n")
-        .filter((hostId) => {
-          if (hostId.length === 0) return false;
-          const entry =
-            hostClient === null ? null : hostClient.resolveHostById(hostId);
-          return (
-            (entry !== null && servesOverLocalSocket(entry)) ||
-            hasBorrowableRemoteSession(hostId)
-          );
-        })
-        .join("\n"),
-    [hostClient, idsKey],
-  );
-  const stamp = useSyncExternalStore(subscribe, getStamp, getStamp);
-  return useMemo(
-    () => new Set(stamp.split("\n").filter((id) => id.length > 0)),
-    [stamp],
-  );
-}
-
 export interface EnvironmentProviderComputer {
+  readonly platform: string | null;
   readonly hostId: string;
   readonly name: string;
   readonly offline: boolean;
@@ -223,6 +177,11 @@ export function useEnvironmentProviderComputers(
   inventory: UseQueryResult<EnvironmentHostSummaries, HostRpcError>,
   scope: CloudProviderKeyScope,
   personal: boolean,
+  /**
+   * One computer alone, and whether it may be asked now: unasked, it shows its
+   * last report. Null reads every computer of the environment.
+   */
+  only: { readonly hostId: string; readonly readable: boolean } | null,
 ): readonly EnvironmentProviderComputer[] {
   const binding = useHostBinding();
   const auth = useAuthService();
@@ -236,7 +195,7 @@ export function useEnvironmentProviderComputers(
         "environment.host.list",
         { environmentId: scope.environmentId },
         scope.viewerId,
-        [],
+        hostListKeyIdentity("left-out"),
       ).queryKey,
     [scope.environmentId, scope.viewerId],
   );
@@ -265,14 +224,8 @@ export function useEnvironmentProviderComputers(
       ? environmentReadData(inventory)
       : undefined;
   const routes = new Set(connectable.hostIds);
-  // A sandbox is never read here, and no other host is dialed for it: only a
-  // computer this window already reaches without a new connection.
   const members = (environment?.hosts ?? []).filter(
-    (host) =>
-      host.kind !== "sandbox" && (!personal || !keepsPersonalLocalRow(host)),
-  );
-  const reachable = useReadableWithoutDialing(
-    members.map((host) => host.hostId),
+    (host) => !personal || !keepsPersonalLocalRow(host),
   );
   const names = members.map((host) =>
     hostNameFromLabel(host.hostLabel, host.hostId),
@@ -283,13 +236,15 @@ export function useEnvironmentProviderComputers(
   const computers = members
     .map((host, index) => ({
       hostId: host.hostId,
+      platform: host.hostPlatform ?? null,
       name:
         (nameCounts.get(names[index]) ?? 0) > 1
           ? `${names[index]} (${host.hostId.slice(0, 8)})`
           : names[index],
       client: resolveNamedHostClient(binding, host.hostId),
-      routable: routes.has(host.hostId) && reachable.has(host.hostId),
+      routable: routes.has(host.hostId) && only?.readable !== false,
     }))
+    .filter((host) => only === null || host.hostId === only.hostId)
     .sort(
       (a, b) =>
         a.name.localeCompare(b.name) || a.hostId.localeCompare(b.hostId),
@@ -382,7 +337,8 @@ export function useEnvironmentProviderComputers(
     computers.filter((host) => host.routable).map((host) => host.hostId),
   );
 
-  return computers.map(({ hostId, name, routable, client }, index) => {
+  return computers.map((computer, index) => {
+    const { hostId, name, platform, routable, client } = computer;
     const query = queries[index];
     const queryKey = options[index].queryKey;
     const queryHash = queryClient.defaultQueryOptions({ queryKey }).queryHash;
@@ -409,6 +365,7 @@ export function useEnvironmentProviderComputers(
     return {
       hostId,
       name,
+      platform,
       offline: !routable || !readiness.canExecute || interrupted,
       list: refused ? undefined : report,
       query: {

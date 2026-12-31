@@ -7,7 +7,8 @@ import type {
 import { isAgentSession } from "../agent-worktree-create";
 import { runByDesktop } from "../host/update-contender";
 import { CLI_ERROR_CODES, CliError } from "../runner/errors";
-import { resolveHostAuth, type HostAuth } from "./host-auth";
+import type { HostAuth } from "./host-auth";
+import { signedOutCliError } from "./host-door-words";
 import {
   callHostRpc,
   callHostRpcAtResolvedEndpoint,
@@ -29,7 +30,8 @@ type ConfigWriteMethod =
 
 /**
  * Null selects the existing file road, only before any request is sent.
- * `signIn`: the sign-in to ask the host under, or null for the stored one.
+ * `signIn`: the sign-in to ask the host under; null only where the machine's
+ * own is managed.
  *
  * A machine whose sign-in is managed holds no person's: its running host takes
  * the save through the managed door, agent commands included, and this never
@@ -53,6 +55,7 @@ export async function writeConfigViaRunningHost<
       throw hostRpcToCliError(error);
     }
   }
+  if (signIn === null) throw signedOutCliError();
   return askRunningHost(method, params, signIn);
 }
 
@@ -169,18 +172,16 @@ async function askRunningHost<
 >(
   method: Method,
   params: RequestOfMethod<HostRpcRegistry, Method>,
-  signIn: HostAuth | null,
+  signIn: HostAuth,
 ): Promise<ResponseOfMethod<HostRpcRegistry, Method> | null> {
   // Desktop's local fallback and agent commands still edit the shared file,
   // unless authn could not say where this computer is placed: the host knows.
   if (
     (isAgentSession(process.env) || runByDesktop()) &&
-    (signIn === null || !placementUnread.has(signIn))
+    !placementUnread.has(signIn)
   )
     return null;
-  const auth = signIn ?? (await resolveHostAuth("optional"));
-  if (auth === null) return null;
-  return askHostAtEndpoint(method, params, auth);
+  return askHostAtEndpoint(method, params, signIn);
 }
 
 /** The running host's answer under `auth`, or null when no host is running. */

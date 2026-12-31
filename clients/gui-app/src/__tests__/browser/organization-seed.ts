@@ -28,7 +28,7 @@ export function useSeededTaskLabelsByTaskId(): Readonly<
 /**
  * Puts one custom label of each of `colors` on the task `ref` opens, owned by
  * the account the fixtures sign in as. Their names are numbered in `colors`
- * order, which is the order `compareLabels` lists the person's own labels in,
+ * order, which is the order `compareLabels` lists labels in,
  * so the strip draws the colours in the order they are given.
  */
 export function seedTaskLabelColors(

@@ -1,6 +1,14 @@
 import { act } from "@testing-library/react";
 import { Editor } from "@tiptap/core";
 
+/** What a close asks while the comment in the tile is being saved or sent. */
+export const STILL_BEING_SENT_QUESTION =
+  "This comment is still being sent. Close anyway? It may be lost.";
+
+/** What the end of a draft asks while a save of it was never answered. */
+export const UNANSWERED_SAVE_QUESTION =
+  "This comment may not have been saved. Discard it anyway?";
+
 export interface Deferred<T> {
   readonly promise: Promise<T>;
   readonly resolve: (value: T) => void;

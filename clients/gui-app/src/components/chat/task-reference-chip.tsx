@@ -1,5 +1,4 @@
 import { referenceIdAsWritten } from "@/components/chat/reference-id-as-written";
-import { ListTodo } from "lucide-react";
 import {
   useCallback,
   useContext,
@@ -16,6 +15,7 @@ import {
   findHeldTaskIdForPrefix,
 } from "@/components/chat/task-reference-resolution";
 import { useTaskReference } from "@/components/chat/use-task-reference";
+import { TaskIcon } from "@/components/epics/task-icon";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { subscribeToCachedTaskIds } from "@/lib/cloud-epic-tasks-query/cache";
 import { openEpicFromList } from "@/lib/commands/actions/open-epic-from-list";
@@ -194,7 +194,7 @@ function TaskReferenceButton(props: {
   const openTask = useCallback(
     (event: MouseEvent<HTMLButtonElement>) => {
       // Cmd/Ctrl-click and the middle button open the task in a background
-      // tab, as a task row in History or Home does.
+      // tab, as a task row in History does.
       if (event.metaKey || event.ctrlKey || event.button === 1) {
         openEpicInBackground(taskId, title, "message_task_chip");
         return;
@@ -212,12 +212,14 @@ function TaskReferenceButton(props: {
       onClick={openTask}
       onAuxClick={onMiddleClick(openTask)}
       className={REFERENCE_CHIP_BUTTON}
+      // Its name is a word of the reply it stands in.
+      data-find-include="true"
       data-task-reference={taskId}
       // Excluded from quote selection, as the agent chip is: a drag across it
       // must not append its title as quoted text.
       data-quote-exclude=""
     >
-      <ListTodo className="size-3 shrink-0" aria-hidden />
+      <TaskIcon taskId={taskId} unknown={null} className="size-3 shrink-0" />
       <span className="truncate">{title}</span>
     </button>
   );

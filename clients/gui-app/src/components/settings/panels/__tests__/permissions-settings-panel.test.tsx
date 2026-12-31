@@ -162,30 +162,6 @@ vi.mock(
   }),
 );
 
-// The real carry, observed: the mock records the call and forwards it, so the
-// scope store is what proves "carried" and "not carried".
-const carryMock = vi.hoisted(() => vi.fn<(hostId: string | null) => void>());
-const carryForwards = vi.hoisted((): { current: boolean } => ({
-  current: true,
-}));
-vi.mock(
-  "@/components/settings/host-scope/carry-viewed-host-into-settings",
-  async (importOriginal) => {
-    const original =
-      await importOriginal<
-        typeof import("@/components/settings/host-scope/carry-viewed-host-into-settings")
-      >();
-    return {
-      carryViewedHostIntoSettingsScope: (hostId: string | null) => {
-        carryMock(hostId);
-        if (carryForwards.current) {
-          original.carryViewedHostIntoSettingsScope(hostId);
-        }
-      },
-    };
-  },
-);
-
 // The three host-scoped tab bodies have their own suites; here they are
 // markers, so the panel's routing is what is under test.
 const rulesProps = vi.hoisted(
@@ -269,8 +245,6 @@ const initialInnerWidth = window.innerWidth;
 
 beforeEach(() => {
   scopeOverrides.current = {};
-  carryMock.mockReset();
-  carryForwards.current = true;
   useSettingsEnvironmentPickStore.setState({ pick: null, acts: 0 });
   judgeRenderedUnder.current = [];
   rulesProps.current = [];
@@ -606,7 +580,6 @@ describe("PermissionsSettingsPanel", () => {
       useSettingsEnvironmentPickStore.getState().setPick(PERSONAL_PICK);
       render(<PermissionsSettingsPanel />);
 
-      expect(carryMock).not.toHaveBeenCalledWith("host-b");
       expect(useSettingsHostScopeStore.getState().pendingHostId).toBeNull();
       expect(useSettingsOpenIntentStore.getState().intent).toBeNull();
       expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
@@ -623,7 +596,7 @@ describe("PermissionsSettingsPanel", () => {
       expect(useSettingsOpenIntentStore.getState().intent).toBeNull();
     });
 
-    it("waits for a named host's environment without carrying or mounting Judge", () => {
+    it("selects a named host immediately and waits for its environment before mounting Judge", () => {
       scopeOverrides.current = {
         host: null,
         hostId: null,
@@ -633,7 +606,7 @@ describe("PermissionsSettingsPanel", () => {
       armIntent({ tab: "judge", draft: null, hostId: "host-b" });
       render(<PermissionsSettingsPanel />);
 
-      expect(useSettingsHostScopeStore.getState().pendingHostId).toBeNull();
+      expect(useSettingsHostScopeStore.getState().pendingHostId).toBe("host-b");
       expect(shownConnectingNotices()).toHaveLength(1);
       expect(judgeRenderedUnder.current).toEqual([]);
       expect(useSettingsOpenIntentStore.getState().intent).not.toBeNull();
@@ -865,6 +838,7 @@ describe("PermissionsSettingsPanel", () => {
         bindingPlacement("host-a", "env-a", "organization"),
       );
       armIntent({ tab: "rules", draft: null, hostId: "host-a" });
+      expect(useSettingsHostScopeStore.getState().pendingHostId).toBe("host-a");
       renderPicked();
 
       expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
@@ -874,7 +848,6 @@ describe("PermissionsSettingsPanel", () => {
       expect(useSettingsOpenIntentStore.getState().intent).toBeNull();
       expect(screen.getByTestId("environment-policy")).not.toBeNull();
       expect(screen.queryByTestId("rules-body")).toBeNull();
-      expect(carryMock).toHaveBeenCalledWith("host-a");
     });
 
     it.each([null, "physical-host-a"] as const)(
@@ -911,13 +884,9 @@ describe("PermissionsSettingsPanel", () => {
 
   describe("a settings-search reveal", () => {
     it("switches to Rules for the Rules tab anchor", () => {
-      useSettingsSearchStore.setState({
-        pendingReveal: {
-          section: "permissions",
-          anchor: "permissions-tab-rules",
-          requestedAt: 1,
-        },
-      });
+      useSettingsSearchStore
+        .getState()
+        .requestReveal("permissions", "permissions-tab-rules");
       render(<PermissionsSettingsPanel />);
 
       expect(activeTabTestId()).toBe("permissions-tab-rules");
@@ -929,26 +898,18 @@ describe("PermissionsSettingsPanel", () => {
       expect(activeTabTestId()).toBe("permissions-tab-judge");
 
       act(() => {
-        useSettingsSearchStore.setState({
-          pendingReveal: {
-            section: "permissions",
-            anchor: "permissions-default-permission-mode",
-            requestedAt: 2,
-          },
-        });
+        useSettingsSearchStore
+          .getState()
+          .requestReveal("permissions", "permissions-default-permission-mode");
       });
 
       expect(activeTabTestId()).toBe("permissions-tab-modes");
     });
 
     it("ignores a reveal for another section", () => {
-      useSettingsSearchStore.setState({
-        pendingReveal: {
-          section: "general",
-          anchor: "permissions-tab-rules",
-          requestedAt: 1,
-        },
-      });
+      useSettingsSearchStore
+        .getState()
+        .requestReveal("general", "permissions-tab-rules");
       render(<PermissionsSettingsPanel />);
 
       expect(activeTabTestId()).toBe("permissions-tab-modes");

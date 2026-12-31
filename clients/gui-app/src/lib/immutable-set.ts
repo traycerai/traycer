@@ -47,3 +47,11 @@ export function withMembersAdded<T>(
   }
   return next ?? set;
 }
+
+export function withMembersKept<T>(
+  set: ReadonlySet<T>,
+  keep: (value: T) => boolean,
+): ReadonlySet<T> {
+  const next = new Set([...set].filter(keep));
+  return next.size === set.size ? set : next;
+}

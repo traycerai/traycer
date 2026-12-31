@@ -77,7 +77,7 @@ vi.mock("@/hooks/artifacts/use-artifact-image-paste", () => ({
   useArtifactImagePaste: () => ({ supported: false, paste: {} }),
 }));
 
-export const CURRENT_MINORS = { pool: 5, computer: 5 };
+export const CURRENT_MINORS = { pool: 7, computer: 7 };
 export const BASE = "published words";
 
 let restoreWorld: (() => void) | null = null;

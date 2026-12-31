@@ -1,8 +1,8 @@
 import { useSkillReviewRequests } from "@/stores/notifications/skill-review-requests-store";
 
 /**
- * The skills waiting for the viewer to decide, by environment: the number
- * beside each environment in the Skills picker, and summed, the sidebar's.
+ * The skills waiting for the viewer to decide, by environment, which the
+ * sidebar shows beside Skills.
  * Derived from the bell's requests, deduplicated by skill id per environment so
  * a skill with competing changes counts as one row, matching Needs approval. A
  * team's skill is counted once, in the team, though it is also listed in

@@ -1,5 +1,4 @@
 import type { ReactNode } from "react";
-import { QueryClient } from "@tanstack/react-query";
 import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { ChatExpansionTestProviders } from "@/components/chat/__tests__/chat-expansion-test-providers";
@@ -24,6 +23,7 @@ import {
 } from "./chat-tree-fixture-session";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * THE MARKS ON THE DETAILED VIEW'S AGENT-TO-AGENT CARDS, in real Chrome.
@@ -205,9 +205,7 @@ const FAILED: Delivery = {
   targetHostOffline: false,
 };
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 const runnerHost = createFixtureRunnerHost();
 const messengerFactory = createFixtureMessengerFactory({
   requestIdPrefix: "a2a-card-marks",

@@ -1,0 +1,456 @@
+import { useCallback, useState, type ReactNode } from "react";
+import { PanelsTopLeft, TextQuote } from "lucide-react";
+import {
+  useArtifactExpanded,
+  useArtifactExpansion,
+} from "@/components/artifacts/artifact-expanded-context";
+import { appendArtifactMentionToDraft } from "@/components/chat/quote/append-artifact-quote-to-draft";
+import { ArtifactExpansion } from "@/components/artifacts/artifact-expansion";
+import type { ToolCallArtifactStamp } from "@traycer/protocol/persistence/epic/content-blocks";
+import type { HtmlArtifactVersionSelection } from "@traycer/protocol/host/epic/html-artifact-versions";
+import type { ChatAttachmentScopeValue } from "@/components/chat/chat-attachment-scope-context";
+import { ArtifactPagesFrame } from "@/components/html-artifact/artifact-pages-frame";
+import { HtmlArtifactCommentSurface } from "@/components/html-artifact/html-artifact-comment-surface";
+import { SpriteSheetPreviewAction } from "@/components/html-artifact/sprite-sheet-preview-action";
+import { HtmlArtifactLinks } from "@/components/html-artifact/html-artifact-links";
+import { HtmlArtifactVersionPicker } from "@/components/html-artifact/html-artifact-version-picker";
+import { useChatCollapsibleTileInstanceId } from "@/stores/chats/chat-find-force-store-context";
+import { useArtifactDragSource } from "@/components/epic-canvas/dnd/use-artifact-drag-source";
+import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
+import { HtmlArtifactDownloadButton } from "@/components/html-artifact/html-artifact-download-button";
+import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
+import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
+import type { HtmlArtifactVersionState } from "@/hooks/epic/use-epic-html-artifact-version";
+import type { PagePlacement } from "@/hooks/epic/use-index-artifact-content";
+import type { CardPick } from "./artifact-row-state";
+import { useCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
+import { Button } from "@/components/ui/button";
+import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import type { SandboxStatus } from "@/lib/sandbox/bridge-host";
+import { useShortLandscape } from "@/hooks/ui/use-short-landscape";
+
+export type ArtifactFrameSource = Extract<SandboxSource, { kind: "artifact" }>;
+
+/** The page a card shows, and what its controls read. */
+export interface CardPageView {
+  readonly kind: "page";
+  readonly source: ArtifactFrameSource;
+  /** The version on show as the picker reads it: `null` is the current one. */
+  readonly selected: HtmlArtifactVersionSelection | null;
+  /** The capture's bytes are gone, so the card stands in the current version. */
+  readonly captureMissing: boolean;
+  /** Whether the artifact is an html artifact, whose history is listed. */
+  readonly html: boolean;
+  /** Where the page is held to be; see `HtmlArtifactLinks`. */
+  readonly pagePlacement: PagePlacement | null;
+  /** Whether the card may open the artifact in a tile now. */
+  readonly openable: boolean;
+}
+
+/** A chosen version that cannot be shown, with the picker to choose again. */
+export interface VersionUnavailableView {
+  readonly kind: "version-unavailable";
+}
+
+export type ArtifactRowView =
+  | { readonly kind: "deleted" | "loading" | "unavailable" }
+  | CardPageView
+  | VersionUnavailableView;
+
+/** What a card says where it has no page to show. */
+const CARD_NOTICES: Readonly<
+  Record<
+    Exclude<ArtifactRowView["kind"], "page" | "version-unavailable">,
+    string
+  >
+> = {
+  deleted: "This artifact was deleted.",
+  loading: "Loading artifact",
+  unavailable: "Artifact unavailable.",
+};
+
+function useCardHeight(): number | string {
+  const phone = useIsMobileViewport();
+  const sideways = useShortLandscape();
+  // The nearest size container is the chat pane, including the composer.
+  if (!phone) return "clamp(240px, 50cqh, 480px)";
+  return sideways ? 140 : 240;
+}
+
+/**
+ * A chat turn's artifact card: its page, or what stands in for it. Its size
+ * and a crashed page's reload are kept across whatever it shows.
+ */
+export function ArtifactRowBody(props: {
+  readonly toolCallId: string;
+  readonly stamp: ToolCallArtifactStamp;
+  readonly scope: ChatAttachmentScopeValue;
+  readonly view: ArtifactRowView;
+  readonly pick: CardPick;
+  /** The history around the version on show, which also decided `view`. */
+  readonly version: HtmlArtifactVersionState;
+}) {
+  const { view, toolCallId } = props;
+  const viewTabId = useEpicViewTabId();
+  const height = useCardHeight();
+  const [crashedSource, setCrashedSource] = useState<SandboxSource | null>(
+    null,
+  );
+  const [generation, setGeneration] = useState(0);
+  const source = view.kind === "page" ? view.source : null;
+  const handleStatus = useCallback(
+    (status: SandboxStatus): void => {
+      if (status === "crashed") setCrashedSource(source);
+    },
+    [source],
+  );
+  let content: ReactNode;
+  if (view.kind === "version-unavailable") {
+    content = (
+      <div className="flex flex-col items-start gap-2 overflow-y-auto p-4 text-ui-sm text-muted-foreground">
+        <span>This version can't be shown here.</span>
+        {viewTabId === null ? null : (
+          <HtmlArtifactVersionPicker version={props.version} />
+        )}
+      </div>
+    );
+  } else if (view.kind !== "page") {
+    content = (
+      <div className="overflow-y-auto p-4 text-ui-sm text-muted-foreground">
+        {CARD_NOTICES[view.kind]}
+      </div>
+    );
+  } else if (crashedSource === view.source) {
+    content = (
+      <div className="flex flex-col items-start gap-2 overflow-y-auto p-4 text-ui-sm text-muted-foreground">
+        <span>This artifact stopped responding.</span>
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => {
+            setCrashedSource(null);
+            setGeneration((value) => value + 1);
+          }}
+        >
+          Reload
+        </Button>
+      </div>
+    );
+  } else {
+    content = (
+      <CardPage
+        key={generation}
+        toolCallId={toolCallId}
+        stamp={props.stamp}
+        scope={props.scope}
+        viewTabId={viewTabId}
+        view={view}
+        pick={props.pick}
+        onStatus={handleStatus}
+        version={props.version}
+      />
+    );
+  }
+
+  return (
+    <figure
+      aria-label={`Artifact: ${props.stamp.title}`}
+      data-testid="artifact-row"
+      data-find-skip=""
+      data-quote-exclude=""
+      className="m-0 flex w-full shrink-0 flex-col"
+      style={{ height }}
+    >
+      {content}
+    </figure>
+  );
+}
+
+interface CardPageProps {
+  readonly toolCallId: string;
+  readonly stamp: ToolCallArtifactStamp;
+  readonly scope: ChatAttachmentScopeValue;
+  readonly viewTabId: string | null;
+  readonly view: CardPageView;
+  readonly pick: CardPick;
+  readonly onStatus: (status: SandboxStatus) => void;
+  readonly version: HtmlArtifactVersionState;
+}
+
+/**
+ * The page on show with the card's controls. In a task view the card carries
+ * the tile's version picker; outside one there is no version history and
+ * nowhere for a comment to go, so it is the plain page with its actions.
+ */
+function CardPage(props: CardPageProps) {
+  const { stamp, scope, viewTabId, view } = props;
+  const { source, selected } = view;
+  const tileInstanceId = useChatCollapsibleTileInstanceId();
+  const caption =
+    view.captureMissing && props.pick.kind === "capture" ? (
+      <figcaption className="mb-2 shrink-0 text-ui-xs text-muted-foreground">
+        Showing latest
+      </figcaption>
+    ) : null;
+  const phone = useIsMobileViewport();
+  const artifact: CardArtifact = {
+    id: source.artifactId,
+    type: "html",
+    name: stamp.title,
+    hostId: scope.hostId,
+  };
+  const openInTile = useOpenCardArtifact(scope.epicId, artifact, selected);
+  const open = (): void => {
+    if (view.openable) openInTile();
+  };
+  const preview = { open: view.openable ? open : null };
+  const openArtifact = (
+    <OpenArtifactButton
+      epicId={scope.epicId}
+      artifact={artifact}
+      htmlVersion={selected}
+      openable={view.openable}
+      onOpen={open}
+    />
+  );
+  // A phone's card is a preview: everything else is on the artifact's own tile.
+  const actions = phone ? (
+    openArtifact
+  ) : (
+    <>
+      {view.html && selected === null ? (
+        <SpriteSheetPreviewAction taskId={scope.epicId} source={source} />
+      ) : null}
+      <HtmlArtifactDownloadButton
+        source={source}
+        title={stamp.title}
+        hostId={scope.hostId}
+      />
+      {openArtifact}
+    </>
+  );
+  if (viewTabId !== null) {
+    // One surface whatever version is on show, so moving between versions,
+    // by a pick or by a save that leaves the capture behind, never takes down
+    // the raise or a draft. Comments anchor to the live page, as in the tile:
+    // only the version the artifact serves now takes one, and an older one
+    // keeps the toggle in its place, unavailable.
+    return (
+      <HtmlArtifactLinks
+        epicId={scope.epicId}
+        viewTabId={viewTabId}
+        pagePlacement={view.pagePlacement}
+      >
+        <HtmlArtifactCommentSurface
+          draftOwner={tileInstanceId}
+          commentCardId={props.toolCallId}
+          epicId={scope.epicId}
+          artifactId={stamp.artifactId}
+          artifactTitle={stamp.title}
+          hostId={scope.hostId}
+          viewTabId={viewTabId}
+          source={source}
+          caption={caption}
+          preview={preview}
+          onStatus={props.onStatus}
+          toolbarControls={
+            <>
+              {phone ? null : (
+                <CardVersionActions
+                  scope={scope}
+                  stamp={stamp}
+                  version={props.version}
+                />
+              )}
+              {actions}
+            </>
+          }
+          menuItems={undefined}
+          raiseToComment
+          commentable={selected === null}
+        />
+      </HtmlArtifactLinks>
+    );
+  }
+  return (
+    <ArtifactExpansion title={stamp.title} commentsInline>
+      {caption}
+      <HtmlArtifactLinks
+        epicId={scope.epicId}
+        viewTabId={null}
+        pagePlacement={view.pagePlacement}
+      >
+        <ArtifactPagesFrame
+          source={source}
+          title={stamp.title}
+          commenting={false}
+          onCommentPage={null}
+          preview={preview}
+          onStatus={props.onStatus}
+          onBridge={null}
+          onTextSelection={null}
+          onFrame={null}
+          overlay={null}
+          sourceEquivalent={undefined}
+          toolbarControls={actions}
+        />
+      </HtmlArtifactLinks>
+    </ArtifactExpansion>
+  );
+}
+
+function CardVersionActions(props: {
+  readonly scope: ChatAttachmentScopeValue;
+  readonly stamp: ToolCallArtifactStamp;
+  readonly version: HtmlArtifactVersionState;
+}) {
+  const { scope, stamp } = props;
+  const expansion = useArtifactExpansion();
+  const coarsePointer = useCoarsePointer();
+  function quoteInChat(): void {
+    if (expansion?.expanded) expansion.collapse();
+    appendArtifactMentionToDraft(
+      { epicId: scope.epicId, chatId: scope.chatId },
+      {
+        epicId: scope.epicId,
+        artifactId: stamp.artifactId,
+        artifactKind: "html",
+        artifactTitle: stamp.title,
+        artifactStatus: null,
+      },
+    );
+  }
+  return (
+    <>
+      <HtmlArtifactVersionPicker version={props.version} />
+      <TooltipWrapper
+        label="Quote in chat"
+        side="top"
+        sideOffset={undefined}
+        align={undefined}
+      >
+        <Button
+          type="button"
+          variant="ghost"
+          size={coarsePointer ? "icon-touch" : "icon-sm"}
+          aria-label="Quote in chat"
+          onClick={quoteInChat}
+        >
+          <TextQuote className="size-4" />
+        </Button>
+      </TooltipWrapper>
+    </>
+  );
+}
+
+/** The artifact a card shows, as the tile it opens names it. */
+interface CardArtifact {
+  readonly id: string;
+  readonly type: "html";
+  readonly name: string;
+  readonly hostId: string;
+}
+
+/**
+ * Opens the tile on `htmlVersion`: the version the card shows, or `null`
+ * (Latest) when that is the artifact's current version, so the tile reads as
+ * Latest and follows the next save instead of freezing on the bundle that
+ * happened to be current at the click.
+ */
+function useOpenCardArtifact(
+  epicId: string,
+  artifact: CardArtifact,
+  htmlVersion: HtmlArtifactVersionSelection | null,
+): () => void {
+  const { openTile } = useEpicTileNavigation();
+  return () =>
+    openTile(
+      {
+        node: {
+          ...artifact,
+          instanceId: crypto.randomUUID(),
+          ...(htmlVersion === null ? {} : { htmlVersion }),
+        },
+        target: { epicId },
+        gesture: "explicit",
+        modifiers: null,
+        placement: null,
+        // One tile per artifact, like every other opener. A tile that is
+        // already open adopts this card's version on the hit, Latest included
+        // (`executeTileOpen`), so it shows what the card shows.
+        dedupe: true,
+        source: "direct_ui",
+        adoptHtmlVersion: true,
+      },
+      "user",
+    );
+}
+
+function OpenArtifactButton(props: {
+  readonly epicId: string;
+  readonly artifact: CardArtifact;
+  /** The version the tile opens on when the button is dragged to a pane. */
+  readonly htmlVersion: HtmlArtifactVersionSelection | null;
+  readonly openable: boolean;
+  readonly onOpen: () => void;
+}) {
+  const { artifact } = props;
+  const look = useOpenButtonLook(artifact.name);
+  const viewTabId = useEpicViewTabId();
+  // The expanded view covers the panes, so a drag would have nowhere to land.
+  const expanded = useArtifactExpanded();
+  const { isDraggable, setNodeRef, listeners, isDragging } =
+    useArtifactDragSource({
+      epicId: props.epicId,
+      viewTabId,
+      identity: { ...artifact, shownHtmlVersion: props.htmlVersion },
+      enabled: !expanded && props.openable,
+    });
+  const grabCursor = isDragging ? "cursor-grabbing" : "cursor-grab";
+  return (
+    <TooltipWrapper
+      label="Open in panel"
+      side="top"
+      sideOffset={undefined}
+      align={undefined}
+    >
+      <Button
+        ref={setNodeRef}
+        {...listeners}
+        // Enter and Space open the tile. The root KeyboardSensor's listener
+        // would make them start a drag instead.
+        onKeyDown={undefined}
+        type="button"
+        variant={look.variant}
+        size={look.size}
+        className={isDraggable ? grabCursor : undefined}
+        aria-label={look.label}
+        disabled={!props.openable}
+        onClick={props.onOpen}
+      >
+        <PanelsTopLeft className="size-4" />
+        {look.text}
+      </Button>
+    </TooltipWrapper>
+  );
+}
+
+/** One of a row of icons, or on a phone the one button over the preview. */
+function useOpenButtonLook(title: string) {
+  const phone = useIsMobileViewport();
+  const coarsePointer = useCoarsePointer();
+  if (phone)
+    return {
+      variant: "outline",
+      size: "sm",
+      label: `Open ${title}`,
+      text: "Open",
+    } as const;
+  return {
+    variant: "ghost",
+    size: coarsePointer ? "icon-touch" : "icon-sm",
+    label: "Open in panel",
+    text: null,
+  } as const;
+}

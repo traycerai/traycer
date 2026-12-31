@@ -1,3 +1,5 @@
+import { z } from "zod";
+import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import { canCarryDeferredTrigger } from "@traycer/protocol/persistence/epic/connector-proposal";
 import type {
   InterviewErroredEvent,
@@ -31,6 +33,7 @@ import {
 } from "@traycer/protocol/host/agent/gui/interview-settlement";
 import { deriveToolInputDetail } from "@traycer/protocol/host/agent/gui/tool-input-detail";
 import { deriveToolInputSummary } from "@traycer/protocol/host/agent/gui/tool-input-summary";
+import { openContentBlockSchema } from "@traycer/protocol/persistence/epic/open-harness-records";
 import { typedCommand } from "@traycer/protocol/host/agent/gui/shell-invocation";
 import {
   isTaskTodoToolName,
@@ -248,6 +251,42 @@ function withSkillChange(change: ToolCallSkillChange | undefined): {
   return change === undefined ? {} : { skillChange: change };
 }
 
+type OutsideStamps = Pick<
+  Extract<RuntimeEvent, { type: "tool_call.completed" }>,
+  "connectorPost" | "connectorLine" | "answersEvent"
+>;
+
+/** The outside message a block answers, only when there is one. */
+function withAnswersEvent(
+  answersEvent: OutsideStamps["answersEvent"],
+): Pick<OutsideStamps, "answersEvent"> {
+  return answersEvent === undefined ? {} : { answersEvent };
+}
+
+/**
+ * What the call did in a conversation outside Traycer: each key only when there
+ * is one. A `checking` that arrives after its post was confirmed changes
+ * nothing.
+ */
+function withOutsideStamps(
+  stamps: OutsideStamps,
+  known: OutsideStamps["connectorPost"],
+): OutsideStamps {
+  const late =
+    known?.status === "posted" &&
+    stamps.connectorPost?.status === "checking" &&
+    known.sendId === stamps.connectorPost.sendId;
+  return {
+    ...(stamps.connectorPost === undefined || late
+      ? {}
+      : { connectorPost: stamps.connectorPost }),
+    ...(stamps.connectorLine === undefined
+      ? {}
+      : { connectorLine: stamps.connectorLine }),
+    ...withAnswersEvent(stamps.answersEvent),
+  };
+}
+
 // THE single rule for how a turn's terminal outcome maps to the status its
 // still-open action blocks adopt. Every layer that has to finalize in-flight
 // blocks (this accumulator, the host's `finishActiveTurn` belt, the GUI
@@ -398,11 +437,10 @@ export function reopenStreamingSubagentBlocks(
   if (finalized === before) return finalized;
   const streamingDetachedIds = streamingDetachedBlockIds(before);
   if (streamingDetachedIds.size === 0) return finalized;
-  const beforeById = new Map(before.map((block) => [block.blockId, block]));
-  return finalized.map((block) =>
-    streamingDetachedIds.has(block.blockId)
-      ? (beforeById.get(block.blockId) ?? block)
-      : block,
+  // By position: one id can name two blocks (see `replaceBlock`), and
+  // finalizing keeps every block in its place.
+  return finalized.map((block, index) =>
+    streamingDetachedIds.has(block.blockId) ? (before[index] ?? block) : block,
   );
 }
 
@@ -841,6 +879,51 @@ export function accumulateEvent(
   blocks: OpenContentBlock[],
   event: OpenRuntimeEvent,
 ): OpenContentBlock[] {
+  const next = reduceEvent(blocks, event);
+  if (next === blocks) return blocks;
+  return next.map((block, index) =>
+    block === blocks[index] ? block : inSchemaOrder(block),
+  );
+}
+
+let schemaKeysByBlockType: ReadonlyMap<string, readonly string[]> | null = null;
+
+function schemaKeys(type: OpenContentBlock["type"]): readonly string[] {
+  // The resume divider is a pipe, not an object, and no event builds one.
+  schemaKeysByBlockType ??= new Map(
+    openContentBlockSchema.options.flatMap((option) =>
+      option instanceof z.ZodObject
+        ? [[option.shape.type.value, Object.keys(option.shape)] as const]
+        : [],
+    ),
+  );
+  return schemaKeysByBlockType.get(type) ?? [];
+}
+
+/**
+ * The same block with its keys in the order a schema parse writes them.
+ *
+ * A row's `bodyDigest` is taken over the block's JSON encoding, so a live block
+ * and its stored copy share a digest only while their keys agree in order.
+ * Otherwise storing an unchanged block announces its row as rewritten.
+ */
+function inSchemaOrder(block: OpenContentBlock): OpenContentBlock {
+  const present = schemaKeys(block.type).filter((key) =>
+    Object.hasOwn(block, key),
+  );
+  const keys = Object.keys(block);
+  if (present.every((key, index) => keys[index] === key)) return block;
+  // A spread keeps the position of a key it has already seen.
+  return {
+    ...Object.fromEntries(present.map((key) => [key, undefined])),
+    ...block,
+  };
+}
+
+function reduceEvent(
+  blocks: OpenContentBlock[],
+  event: OpenRuntimeEvent,
+): OpenContentBlock[] {
   switch (event.type) {
     case "session.created":
     case "session.resumed":
@@ -888,6 +971,27 @@ export function accumulateEvent(
       }
       const next = [...blocks];
       next[at] = { ...block, request: event.request };
+      return next;
+    }
+
+    case "connector_line.stamped": {
+      const at = blocks.findIndex(
+        (block) =>
+          block.type === event.blockType && block.blockId === event.blockId,
+      );
+      const block = blocks[at];
+      if (
+        event.connectorLine === undefined ||
+        block === undefined ||
+        (block.type !== "tool_call" && block.type !== "approval") ||
+        (block.type === "tool_call" &&
+          block.deferredTriggerProposal !== undefined) ||
+        block.connectorLine !== undefined
+      ) {
+        return blocks;
+      }
+      const next = [...blocks];
+      next[at] = { ...block, connectorLine: event.connectorLine };
       return next;
     }
 
@@ -945,6 +1049,7 @@ export function accumulateEvent(
           ...(event.browserSession === undefined
             ? {}
             : { browserSession: event.browserSession }),
+          ...withAnswersEvent(event.answersEvent),
           timestamp: event.timestamp,
         };
         return replaceBlock(blocks, event.blockId, updated);
@@ -961,6 +1066,7 @@ export function accumulateEvent(
           ...(event.browserSession === undefined
             ? {}
             : { browserSession: event.browserSession }),
+          ...withAnswersEvent(event.answersEvent),
           providerNotice: null,
         },
       ];
@@ -1106,6 +1212,11 @@ export function accumulateEvent(
     }
 
     case "tool_call.completed": {
+      const reading =
+        event.reading !== undefined &&
+        event.agentMessageSend?.receiverAgentId === COURIER_PERSON_RECIPIENT
+          ? { reading: event.reading }
+          : {};
       // Host-built events can reach the accumulator before wire validation.
       const deferred =
         event.deferredTriggerProposal !== undefined &&
@@ -1166,6 +1277,7 @@ export function accumulateEvent(
           ...(deferred === undefined
             ? {}
             : { deferredTriggerProposal: deferred }),
+          ...(event.webhook === undefined ? {} : { webhook: event.webhook }),
           backgroundOutput: event.backgroundOutput ?? existing.backgroundOutput,
           startedAt: event.backgroundStartedAt ?? existing.startedAt,
           endedAt: event.timestamp,
@@ -1190,7 +1302,9 @@ export function accumulateEvent(
             event.personReaction ?? existing.personReaction,
           ),
           ...withNextSteps(event.nextSteps ?? existing.nextSteps),
+          ...reading,
           ...withSkillChange(event.skillChange ?? existing.skillChange),
+          ...withOutsideStamps(event, existing.connectorPost),
           ...(event.externalReply === undefined
             ? {}
             : {
@@ -1238,6 +1352,7 @@ export function accumulateEvent(
           ...(deferred === undefined
             ? {}
             : { deferredTriggerProposal: deferred }),
+          ...(event.webhook === undefined ? {} : { webhook: event.webhook }),
           feedbackDraft: null,
           progress: null,
           backgroundOutput: event.backgroundOutput ?? null,
@@ -1250,7 +1365,9 @@ export function accumulateEvent(
           ...withQuotedPersonMessage(event.quotedPersonMessage),
           ...withPersonReaction(event.personReaction),
           ...withNextSteps(event.nextSteps),
+          ...reading,
           ...withSkillChange(event.skillChange),
+          ...withOutsideStamps(event, undefined),
           ...(event.externalReply === undefined
             ? {}
             : { externalReply: event.externalReply }),
@@ -1718,10 +1835,9 @@ export function accumulateEvent(
         // A late or duplicate request never reopens a settled interview. Its
         // answer or Skip may already have reached a provider, so re-arming the
         // pending gate would ask the user to answer something the agent has
-        // already consumed. Only the explicit pending-fork transform may clear
-        // terminal facts (`clearInterviewSettlement`) and synthesize a fresh
-        // request. The predicate is the shared union rule, so this agrees with
-        // host hydration and notification reconciliation by construction.
+        // already consumed. The predicate is the shared union rule, so this
+        // agrees with host hydration and notification reconciliation by
+        // construction.
         if (isInterviewBlockSettled(existing)) {
           // A settlement can be observed before its request (resume/replay or
           // transport reordering), producing a terminal synthetic block with
@@ -1740,13 +1856,15 @@ export function accumulateEvent(
                 ? [...event.questions]
                 : existing.questions,
             metadata: existing.metadata ?? nullableMetadata(event.metadata),
+            ...withAnswersEvent(existing.answersEvent ?? event.answersEvent),
           };
           const framingUnchanged =
             enriched.toolName === existing.toolName &&
             enriched.title === existing.title &&
             enriched.description === existing.description &&
             enriched.questions === existing.questions &&
-            enriched.metadata === existing.metadata;
+            enriched.metadata === existing.metadata &&
+            enriched.answersEvent === existing.answersEvent;
           return framingUnchanged
             ? blocks
             : replaceBlock(blocks, event.blockId, enriched);
@@ -1760,6 +1878,7 @@ export function accumulateEvent(
           questions: [...event.questions],
           metadata: event.metadata ?? existing.metadata,
           timestamp: event.timestamp,
+          ...withAnswersEvent(event.answersEvent),
         };
         return replaceBlock(blocks, event.blockId, updated);
       }
@@ -1776,6 +1895,7 @@ export function accumulateEvent(
           description: nullableString(event.description),
           questions: [...event.questions],
           metadata: nullableMetadata(event.metadata),
+          ...withAnswersEvent(event.answersEvent),
         },
       ];
     }

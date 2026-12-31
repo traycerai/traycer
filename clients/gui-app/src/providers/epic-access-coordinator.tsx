@@ -1,3 +1,4 @@
+import { listenForOwnChatDeletions } from "@/hooks/chats/deleted-chat-tile-observer";
 import { refreshConnectorUsage } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import { use, useEffect, useRef } from "react";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
@@ -7,7 +8,24 @@ import {
   type Query,
   type QueryClient,
 } from "@tanstack/react-query";
+import { toast } from "sonner";
+import { v4 as uuidv4 } from "uuid";
+import {
+  GET_TASK_CONTEXTS_MAX_IDS,
+  isFoundTaskContext,
+  type TaskContextResult,
+} from "@traycer/protocol/host/epic/unary-schemas";
 import type { EpicDeletedAttribution } from "@traycer-clients/shared/epic/epic-status";
+import { readHostDirectoryEntry } from "@traycer-clients/shared/host-client/host-connection-registry";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import {
+  isMachineHostDirectoryEntry,
+  isTeamComputer,
+} from "@traycer-clients/shared/host-client/host-rpc-routing";
+import {
+  hasReadyRemoteSession,
+  subscribeRemoteSessionReadiness,
+} from "@traycer-clients/shared/host-transport/remote/active-remote-sessions";
 import {
   cloudEpicTasksQueryKeyMatchesScope,
   markCloudEpicTasksResettingInvalidationForScope,
@@ -15,6 +33,7 @@ import {
   removeDeletedEpicsFromCloudTaskCaches,
 } from "@/lib/cloud-epic-tasks-query/cache";
 import { recordAmbiguousHistoryDelete } from "@/lib/cloud-epic-tasks-query/history-read-fence";
+import { appLogger } from "@/lib/logger";
 import { epicAccessToast } from "@/lib/toast/channels";
 import {
   subscribeDeletedEpicNotifications,
@@ -24,7 +43,16 @@ import {
   clearDeletedEpicRunSettings,
   epicIdsLostInWindow,
 } from "@/lib/epics/deleted-epic-scope";
-import { activeHostIdOrNull } from "@/lib/host/runtime";
+import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
+import { readHostOwner } from "@/lib/host/host-owner";
+import { activeHostIdOrNull, getHostBindingSnapshot } from "@/lib/host/runtime";
+import { isEmptyLandingDraftContent } from "@/lib/composer/landing-draft-empty";
+import { chatDraftAddressFromKey } from "@/lib/drafts/chat-draft-address";
+import { notifyDraftTargetsGone } from "@/lib/drafts/draft-local-edits";
+import {
+  hasDraftMirrorSession,
+  readLandingAdoptionHostId,
+} from "@/lib/drafts/draft-mirror-coordinator";
 import { isUnavailableEpicCode } from "@/lib/epics/unavailable-epic";
 import {
   CREATED_EPIC_UNAVAILABLE_RETRY_DELAYS_MS,
@@ -33,20 +61,32 @@ import {
 import { liveEpicTitleFromHandle } from "@/lib/epic-selectors";
 import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
 import { epicMutationKeys } from "@/lib/query-keys/epic-mutation-keys";
+import { poolDraftListOptions } from "@/hooks/drafts/use-pool-drafts";
 import { readPendingDeleteEpicIds } from "@/hooks/epic/use-epic-batch-delete-mutation";
 import {
   getEpicSessionHandleHostId,
   getOpenEpicRegistry,
 } from "@/lib/registries/epic-session-registry";
+import { sessionKeyOf } from "@traycer-clients/shared/replica-runtime";
+import { taskMoveFor } from "@/stores/epics/open-epic/task-move";
+import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
+import { processReconnectEngine } from "@traycer-clients/shared/host-client/host-connection-reconnect-engine";
+import { getChatSessionRegistry } from "@/lib/registries/chat-session-registry";
 import { LANDING_ROUTE, readActiveEpicIdFromPath } from "@/lib/routes";
 import {
   collectOpenEpicIds,
   epicTabName,
   useEpicCanvasStore,
 } from "@/stores/epics/canvas/store";
-import { useAuthStore } from "@/stores/auth/auth-store";
-import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
+import {
+  authorizesCloudCapability,
+  useAuthStore,
+} from "@/stores/auth/auth-store";
+import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
+import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
+import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
+import { actingPermissionRole } from "@/stores/epics/open-epic/task-access";
 import { liveHandleHasUnsyncedEdits } from "@/stores/epics/open-epic/session-registry";
 import type {
   OpenEpicState,
@@ -59,7 +99,9 @@ import type {
  * one being viewed. It is the single reactor to three "this epic is gone"
  * signals:
  *
- *  - **Revoke** - `permissionChanged(null)` → `accessLost` on the session.
+ *  - **Revoke** - `permissionChanged(null)` → `accessLost` on the session. A
+ *    team computer also says so of a task its team cannot open, so there the
+ *    toast first asks whether the person can.
  *  - **Delete** - a remote `epicDeleted` frame → `epicDeleted` on the session.
  *  - **Unavailable on open** - a `snapshotFetchError` with the `NOT_FOUND`
  *    protocol code (deleted/removed room discovered when the
@@ -111,6 +153,21 @@ export function EpicAccessCoordinator() {
       string,
       { readonly handle: OpenEpicStoreHandle; readonly unsubscribe: () => void }
     >();
+    const moveOwnsAccess = (epicId: string) => {
+      const handle = registry.peek(epicId);
+      if (!handle) return false;
+      const task = taskMoveFor(handle);
+      const move = task.read();
+      if (!move) return false;
+      if (move.answer === "waiting" && task.ownsAccess()) return true;
+      // The old accessLost flag remains set until the host grants a role.
+      // Silence leaves Retry, not a second verdict on that old refusal.
+      return (
+        (move.answer === "refused" ||
+          (move.answer === "waiting" && move.returningFromRefusal)) &&
+        deadEpicReason(handle.store.getState())?.kind === "revoked"
+      );
+    };
     const handled = new Set<string>();
     // Set by the effect's cleanup. `evaluate` defers its verdict to a
     // microtask, so a signal that lands just before unmount can fire that
@@ -148,7 +205,12 @@ export function EpicAccessCoordinator() {
       forbiddenWatches.delete(epicId);
     };
     const armForbiddenRecovery = (epicId: string): void => {
-      if (queryClient === undefined || forbiddenWatches.has(epicId)) return;
+      if (
+        queryClient === undefined ||
+        forbiddenWatches.has(epicId) ||
+        moveOwnsAccess(epicId)
+      )
+        return;
       const cache = queryClient.getQueryCache();
       // Per query, whether it has failed since the error landed: a success
       // already in flight when access went away proves nothing.
@@ -178,7 +240,7 @@ export function EpicAccessCoordinator() {
         queueMicrotask(() => {
           if (disposed) return;
           const live = registry.peek(epicId);
-          if (live === null) return;
+          if (live === null || moveOwnsAccess(epicId)) return;
           const liveState = live.store.getState();
           if (liveState.snapshotFetchError?.code !== "FORBIDDEN") return;
           // `requestFreshSnapshot` replaces the replica; local work the person
@@ -200,6 +262,252 @@ export function EpicAccessCoordinator() {
       }
     };
 
+    interface PendingPoolCheck {
+      readonly userId: string;
+      readonly disposalGeneration: number;
+    }
+    const pendingPoolChecks = new Map<string, PendingPoolCheck>();
+    // The one check per task whose answer still counts. Any newer loss and a
+    // task that opens again end it.
+    const currentPoolChecks = new Map<string, PendingPoolCheck>();
+    // Questions ended here, which a read of the device begun before may still
+    // report as open.
+    const endedQuestions = new Set<string>();
+    const keepAccessQuestion = (userId: string, epicId: string): void => {
+      endedQuestions.delete(JSON.stringify([userId, epicId]));
+      registry.openAccessQuestion(userId, epicId);
+    };
+    const endAccessQuestion = (userId: string, epicId: string): void => {
+      endedQuestions.add(JSON.stringify([userId, epicId]));
+      registry.closeAccessQuestion(userId, epicId);
+    };
+    let unsubscribePoolWake: (() => void) | null = null;
+    let poolFlushInFlight = false;
+    let poolFlushQueued = false;
+
+    const stopPoolWake = (): void => {
+      if (unsubscribePoolWake === null) return;
+      unsubscribePoolWake();
+      unsubscribePoolWake = null;
+    };
+
+    const dropPendingPoolCheck = (epicId: string): void => {
+      currentPoolChecks.delete(epicId);
+      if (!pendingPoolChecks.delete(epicId)) return;
+      if (pendingPoolChecks.size === 0) stopPoolWake();
+    };
+
+    const hasHealthyLiveSession = (epicId: string, userId: string): boolean => {
+      const live = registry.peek(epicId);
+      return (
+        live !== null &&
+        live.userId === userId &&
+        !live.store.getState().accessLost &&
+        live.store.getState().epicDeleted === null
+      );
+    };
+
+    const collectPendingPoolBatch = (
+      currentUserId: string,
+    ): ReadonlyArray<readonly [string, PendingPoolCheck]> => {
+      const currentGeneration = registry.getDisposalGeneration();
+      const batch: Array<readonly [string, PendingPoolCheck]> = [];
+      let isForgotten = false;
+      for (const [epicId, entry] of [...pendingPoolChecks.entries()]) {
+        const stale =
+          entry.userId !== currentUserId ||
+          entry.disposalGeneration !== currentGeneration;
+        if (stale) isForgotten = true;
+        if (stale || hasHealthyLiveSession(epicId, entry.userId)) {
+          pendingPoolChecks.delete(epicId);
+          continue;
+        }
+        if (!moveOwnsAccess(epicId)) batch.push([epicId, entry]);
+      }
+      if (pendingPoolChecks.size === 0) stopPoolWake();
+      // What the memory held of the account is gone; its device copy is not.
+      if (isForgotten) resumeAccessQuestions(currentUserId);
+      return batch;
+    };
+
+    const applyBatchPoolVerdicts = (
+      batch: ReadonlyArray<readonly [string, PendingPoolCheck]>,
+      tasks: Readonly<Record<string, TaskContextResult | undefined>>,
+    ): void => {
+      const currentGeneration = registry.getDisposalGeneration();
+      for (const [epicId, entry] of batch) {
+        if (pendingPoolChecks.get(epicId) !== entry || moveOwnsAccess(epicId))
+          continue;
+        // No longer about what this window holds: the next flush asks anew.
+        if (entry.disposalGeneration !== currentGeneration) {
+          poolFlushQueued = true;
+          continue;
+        }
+        const result = tasks[epicId];
+        if (isFoundTaskContext(result)) {
+          pendingPoolChecks.delete(epicId);
+          endAccessQuestion(entry.userId, epicId);
+        } else if (isDeniedTaskContext(result)) {
+          pendingPoolChecks.delete(epicId);
+          registry.purgeEpicDrafts(
+            entry.userId,
+            epicId,
+            entry.disposalGeneration,
+          );
+        }
+      }
+      if (pendingPoolChecks.size === 0) stopPoolWake();
+    };
+
+    /** With `connects`, a cloud that isn't connected yet is asked as well. */
+    const flushPendingPoolChecks = (connects: boolean): void => {
+      if (disposed || pendingPoolChecks.size === 0) return;
+      const auth = useAuthStore.getState();
+      const currentUserId = auth.profile?.userId ?? null;
+      if (
+        currentUserId === null ||
+        !authorizesCloudCapability(auth.status) ||
+        (!connects && !hasReadyRemoteSession(POOL_HOST_ID))
+      ) {
+        return;
+      }
+      if (poolFlushInFlight) {
+        poolFlushQueued = true;
+        return;
+      }
+      const batch = collectPendingPoolBatch(currentUserId);
+      if (batch.length === 0) return;
+
+      poolFlushInFlight = true;
+      poolFlushQueued = false;
+      const askGroup = async (group: typeof batch): Promise<void> => {
+        const taskIds = group.map(([epicId]) => epicId);
+        const tasks = await readPoolTaskContexts(
+          queryClient,
+          taskIds,
+          uuidv4(),
+        );
+        if (!disposed && tasks !== null) applyBatchPoolVerdicts(group, tasks);
+      };
+      // One request takes only so many tasks. Each group has its own answer.
+      const groups = Array.from(
+        { length: Math.ceil(batch.length / GET_TASK_CONTEXTS_MAX_IDS) },
+        (_, index) =>
+          batch.slice(
+            index * GET_TASK_CONTEXTS_MAX_IDS,
+            (index + 1) * GET_TASK_CONTEXTS_MAX_IDS,
+          ),
+      );
+      void Promise.all(groups.map(askGroup)).finally(() => {
+        poolFlushInFlight = false;
+        if (poolFlushQueued && !disposed) {
+          poolFlushQueued = false;
+          flushPendingPoolChecks(false);
+        }
+      });
+    };
+
+    const ensurePoolWake = (): void => {
+      if (disposed || pendingPoolChecks.size === 0) {
+        stopPoolWake();
+        return;
+      }
+      if (unsubscribePoolWake !== null) return;
+      const unsubReadiness = subscribeRemoteSessionReadiness(() => {
+        if (disposed) return;
+        if (hasReadyRemoteSession(POOL_HOST_ID)) flushPendingPoolChecks(false);
+      });
+      const unsubAuth = useAuthStore.subscribe((next, prev) => {
+        if (disposed) return;
+        const prevUserId = prev.profile?.userId ?? null;
+        const nextUserId = next.profile?.userId ?? null;
+        if (
+          next.status === "signed-out" ||
+          (prevUserId !== null && nextUserId !== prevUserId)
+        ) {
+          pendingPoolChecks.clear();
+          stopPoolWake();
+          return;
+        }
+        if (authorizesCloudCapability(next.status))
+          flushPendingPoolChecks(!authorizesCloudCapability(prev.status));
+      });
+      unsubscribePoolWake = () => {
+        unsubReadiness();
+        unsubAuth();
+      };
+    };
+
+    /**
+     * Asks again what the device still has open for the account: from before a
+     * restart, or before a sign-out. It waits for the cloud as any other does.
+     */
+    const resumeAccessQuestions = (userId: string): void => {
+      void registry
+        .tasksWithOpenAccessQuestion(userId)
+        .then((epicIds) => {
+          if (disposed || epicIds.length === 0) return;
+          if ((useAuthStore.getState().profile?.userId ?? null) !== userId)
+            return;
+          const disposalGeneration = registry.getDisposalGeneration();
+          for (const epicId of epicIds) {
+            if (
+              pendingPoolChecks.has(epicId) ||
+              endedQuestions.has(JSON.stringify([userId, epicId]))
+            )
+              continue;
+            pendingPoolChecks.set(epicId, { userId, disposalGeneration });
+          }
+          ensurePoolWake();
+          flushPendingPoolChecks(true);
+        })
+        .catch((error: unknown) => {
+          appLogger.warn("[epic-access] open questions could not be read", {
+            name: error instanceof DOMException ? error.name : "storage error",
+          });
+        });
+    };
+
+    const applyPoolDraftVerdict = (
+      epicId: string,
+      entry: PendingPoolCheck,
+      tasks: Readonly<Record<string, TaskContextResult | undefined>> | null,
+    ): void => {
+      if (
+        disposed ||
+        currentPoolChecks.get(epicId) !== entry ||
+        moveOwnsAccess(epicId)
+      )
+        return;
+      if (registry.getDisposalGeneration() !== entry.disposalGeneration) return;
+      if ((useAuthStore.getState().profile?.userId ?? null) !== entry.userId) {
+        return;
+      }
+      const result = tasks?.[epicId];
+      if (isFoundTaskContext(result)) {
+        dropPendingPoolCheck(epicId);
+        endAccessQuestion(entry.userId, epicId);
+        return;
+      }
+      if (hasHealthyLiveSession(epicId, entry.userId)) {
+        dropPendingPoolCheck(epicId);
+        return;
+      }
+      if (isDeniedTaskContext(result)) {
+        dropPendingPoolCheck(epicId);
+        registry.purgeEpicDrafts(
+          entry.userId,
+          epicId,
+          entry.disposalGeneration,
+        );
+        return;
+      }
+      pendingPoolChecks.set(epicId, entry);
+      // An answer to an earlier check may have closed it on the device.
+      keepAccessQuestion(entry.userId, epicId);
+      ensurePoolWake();
+    };
+
     // Toast only - no layout/source mutation, and no settings: each caller
     // clears a deleted epic's composer settings in its deletion's scope.
     // Kept separate from the mutation so a genuine multi-epic batch (see
@@ -209,7 +517,11 @@ export function EpicAccessCoordinator() {
     // placeholder each side of a shared split independently, leaving BOTH
     // sides stuck as `unavailable` instead of collapsing the group - only a
     // single call carrying every lost epicId resolves both sides at once.
-    const announceEpicLoss = (epicId: string, reason: DeadEpicReason): void => {
+    const announceEpicLoss = (
+      epicId: string,
+      reason: DeadEpicReason,
+      keptLocalChatDraft: boolean,
+    ): void => {
       // One channel per epic, so a duplicate "epic is gone" signal (e.g. a
       // delete that also trips the unavailable-on-reconnect path) replaces the
       // eject toast instead of stacking a second.
@@ -223,47 +535,181 @@ export function EpicAccessCoordinator() {
             : `${subject} was deleted`,
         );
       } else if (reason.kind === "revoked") {
-        channel.info(
-          `You no longer have access to ${objectEpicSubject(epicId)}`,
-        );
+        const lost = `You no longer have access to ${objectEpicSubject(epicId)}`;
+        showRevokedEpicAccessNotice(epicId, lost, channel, keptLocalChatDraft);
       } else {
         channel.info(`${sentenceEpicSubject(epicId)} is no longer available`);
       }
     };
 
-    const runClose = (epicId: string, reason: DeadEpicReason): void => {
-      const ownerUserId = registry.peek(epicId)?.userId ?? null;
-      const viewerUserId = useAuthStore.getState().profile?.userId ?? null;
-      if (ownerUserId !== null && viewerUserId !== ownerUserId) return;
-      if (queryClient !== undefined) void refreshConnectorUsage(queryClient);
-      const wasActive = activeEpicIdRef.current === epicId;
-      announceEpicLoss(epicId, reason);
-      // An unavailable room can be a revoke or a transient failure, so its
-      // title lookups need a fresh answer. A deletion is settled in its own
-      // scope below instead.
-      if (
-        reason.kind !== "deleted" &&
-        queryClient !== undefined &&
-        viewerUserId !== null
-      ) {
-        recheckTaskContextAnswers(
-          queryClient,
-          { hostId: null, userId: viewerUserId },
-          [epicId],
+    const scheduleDraftVerification = (
+      epicId: string,
+      entry: PendingPoolCheck,
+      draftsPromise: Promise<boolean>,
+      existingPoolCheck: PoolVerdict | undefined,
+    ): void => {
+      currentPoolChecks.set(epicId, entry);
+      if (existingPoolCheck !== undefined) {
+        void Promise.all([draftsPromise, existingPoolCheck]).then(
+          ([hasDrafts, tasks]) => {
+            if (hasDrafts) applyPoolDraftVerdict(epicId, entry, tasks);
+          },
         );
+        return;
       }
-      if (reason.kind === "deleted") {
-        if (queryClient !== undefined && viewerUserId !== null) {
+      void draftsPromise.then((hasDrafts) => {
+        if (!hasDrafts || disposed) return;
+        if (registry.getDisposalGeneration() !== entry.disposalGeneration)
+          return;
+        if ((useAuthStore.getState().profile?.userId ?? null) !== entry.userId)
+          return;
+        if (hasHealthyLiveSession(epicId, entry.userId)) {
+          dropPendingPoolCheck(epicId);
+          return;
+        }
+        void readPoolTaskContexts(queryClient, [epicId], uuidv4()).then(
+          (tasks) => {
+            applyPoolDraftVerdict(epicId, entry, tasks);
+          },
+        );
+      });
+    };
+
+    interface LostEpicDrafts {
+      readonly entry: PendingPoolCheck;
+      readonly present: Promise<boolean>;
+    }
+
+    interface LostEpicSession {
+      readonly handle: OpenEpicStoreHandle | null;
+      readonly isPool: boolean;
+      readonly keptLocalChatDraft: boolean;
+      /** Set when only the person's own access can say the drafts may go. */
+      readonly keptDrafts: LostEpicDrafts | null;
+    }
+
+    /** Read before the close, which disposes the live handle. */
+    const captureLostEpic = (
+      epicId: string,
+      reason: DeadEpicReason,
+      viewerUserId: string | null,
+    ): LostEpicSession => {
+      const handle = registry.peek(epicId);
+      const hostId =
+        handle === null
+          ? null
+          : (getEpicSessionHandleHostId(handle) ?? handle.hostId);
+      const isPool = hostId === POOL_HOST_ID;
+      const userId = handle?.userId ?? viewerUserId;
+      // A computer that can't open the task has not said the person lost it:
+      // its drafts stay whatever the cloud answers, so it is not asked.
+      const asksCloud =
+        reason.kind === "revoked" &&
+        !isPool &&
+        !registry.followedEpics.has(epicId);
+      return {
+        handle,
+        isPool,
+        keptLocalChatDraft:
+          reason.kind === "revoked" &&
+          hasKeptOwnComputerChatDraft(epicId, queryClient, viewerUserId),
+        keptDrafts:
+          asksCloud && userId !== null
+            ? {
+                entry: {
+                  userId,
+                  disposalGeneration: registry.getDisposalGeneration(),
+                },
+                present: registry.hasEpicDrafts(userId, epicId),
+              }
+            : null,
+      };
+    };
+
+    const forgetLostEpic = (
+      epicId: string,
+      reason: DeadEpicReason,
+      lost: LostEpicSession,
+      viewerUserId: string | null,
+    ): void => {
+      const deleted = reason.kind === "deleted";
+      dropPendingPoolCheck(epicId);
+      // An earlier refusal's question must not decide over what stays now.
+      if (reason.kind === "unavailable" && viewerUserId !== null)
+        endAccessQuestion(viewerUserId, epicId);
+      if (queryClient !== undefined && viewerUserId !== null) {
+        if (deleted) {
           removeDeletedSessionFromHistory(
             queryClient,
             viewerUserId,
             epicId,
-            registry.peek(epicId),
+            lost.handle,
+          );
+        } else {
+          recheckTaskContextAnswers(
+            queryClient,
+            { hostId: null, userId: viewerUserId },
+            [epicId],
           );
         }
-        useComposerRunSettingsStore.getState().clearEpicRunSettings([epicId]);
       }
-      tabCommandCoordinator.handleEpicAccessLoss([epicId], ownerUserId);
+      if (deleted) {
+        // Another computer can hold a task of its own with the same id.
+        const { cloudHome, localHome, hostId } = deletedSessionHome(
+          lost.handle,
+        );
+        const hostScoped = localHome && !cloudHome;
+        clearDeletedEpicRunSettings({
+          accountWideIds: hostScoped ? [] : [epicId],
+          hostScopedIds: hostScoped ? [epicId] : [],
+          deletingHostId: hostId,
+        });
+        notifyDraftTargetsGone({
+          hostId: cloudHome ? null : hostId,
+          includes: (target, computer) =>
+            target.epicId === epicId &&
+            (cloudHome || (hostId !== null && computer === hostId)),
+        });
+      }
+    };
+
+    const runClose = (
+      epicId: string,
+      reason: DeadEpicReason,
+      verdict: PoolVerdict | undefined,
+    ): void => {
+      const ownerUserId = registry.peek(epicId)?.userId ?? null;
+      const viewerUserId = useAuthStore.getState().profile?.userId ?? null;
+      if (ownerUserId !== null && viewerUserId !== ownerUserId) return;
+      if (queryClient !== undefined) void refreshConnectorUsage(queryClient);
+      const lost = captureLostEpic(epicId, reason, viewerUserId);
+      if (reason.kind === "revoked") {
+        useAppLocalNotificationsStore
+          .getState()
+          .noteEpicClosedForLostAccess(epicId);
+      }
+      const wasActive = activeEpicIdRef.current === epicId;
+      announceEpicLoss(epicId, reason, lost.keptLocalChatDraft);
+      const retireChats = captureLostChats(lost.handle, viewerUserId, reason);
+      forgetLostEpic(epicId, reason, lost, viewerUserId);
+      if (reason.kind === "deleted" || lost.isPool) {
+        tabCommandCoordinator.handleEpicAccessLoss([epicId], ownerUserId);
+      } else {
+        tabCommandCoordinator.handleEpicAccessLossKeepingDrafts(
+          [epicId],
+          ownerUserId,
+        );
+      }
+      retireChats?.();
+      if (lost.keptDrafts !== null) {
+        keepAccessQuestion(lost.keptDrafts.entry.userId, epicId);
+        scheduleDraftVerification(
+          epicId,
+          lost.keptDrafts.entry,
+          lost.keptDrafts.present,
+          verdict,
+        );
+      }
       if (wasActive) {
         // `handleEpicAccessLoss` recomputes `activeTabId` to a neighbor as a
         // side effect; clear it so the route-driven strip highlight and the
@@ -316,11 +762,15 @@ export function EpicAccessCoordinator() {
           continue;
         }
         if (activeEpicIdRef.current === epicId) anyWasActive = true;
-        announceEpicLoss(epicId, {
-          kind: "deleted",
-          attribution: deleterOfOwnNotification(notification),
-          title: readEpicTitle(epicTitlesById, epicId),
-        });
+        announceEpicLoss(
+          epicId,
+          {
+            kind: "deleted",
+            attribution: deleterOfOwnNotification(notification),
+            title: readEpicTitle(epicTitlesById, epicId),
+          },
+          false,
+        );
       }
       // One coordinated call over the WHOLE notification batch - not a loop
       // of single-epic calls - so a pair of Epics that are both sides of the
@@ -328,6 +778,7 @@ export function EpicAccessCoordinator() {
       // coordinator transaction instead of firing a separate transaction
       // (and a separate persistence flush) per epic for what is semantically
       // one event.
+      for (const epicId of lostIds) dropPendingPoolCheck(epicId);
       tabCommandCoordinator.handleEpicAccessLoss(lostIds, notification.userId);
       if (anyWasActive) {
         useEpicCanvasStore.setState({ activeTabId: null });
@@ -335,8 +786,108 @@ export function EpicAccessCoordinator() {
       }
     };
 
+    // Only the viewer-scoped pool can distinguish a team refusal from a
+    // revocation. Keep the outgoing handle for the normal edit-carrying swap.
+    const checks = new Map<string, () => void>();
+    const checkTeamRefusal = (
+      handle: OpenEpicStoreHandle | null,
+      reason: DeadEpicReason,
+    ): boolean => {
+      if (reason.kind !== "revoked" || handle === null) return false;
+      const { epicId, userId } = handle;
+      if (
+        queryClient === undefined ||
+        userId === null ||
+        handle.hostId === POOL_HOST_ID
+      )
+        return false;
+      const controller = getEpicSessionController();
+      const retry = () => {
+        if (!current() || timer === undefined) return;
+        window.clearTimeout(timer);
+        void check();
+      };
+      const redirect = controller.redirectTeamRefusal(handle, {
+        kind: "checking",
+        retry,
+      });
+      if (redirect !== "checking") return redirect === "handled";
+      const pacer = processReconnectEngine().createRebuildPacer();
+      pacer.markBuilt(Date.now(), POOL_HOST_ID);
+      pacer.nextRebuildDelayMs(Date.now());
+      let timer: number | undefined;
+      let redirected = false;
+      const stop = () => {
+        window.clearTimeout(timer);
+        checks.delete(epicId);
+      };
+      checks.set(epicId, stop);
+      const current = () => {
+        const active = watchedSessions.get(epicId)?.handle;
+        return (
+          !disposed &&
+          checks.get(epicId) === stop &&
+          !moveOwnsAccess(epicId) &&
+          active?.userId === userId &&
+          registry.peek(epicId) === active &&
+          useAuthStore.getState().profile?.userId === userId &&
+          deadEpicReason(active.store.getState())?.kind === "revoked"
+        );
+      };
+      const check = async (): Promise<void> => {
+        if (!current()) return;
+        timer = undefined;
+        const verdict = readPoolTaskContexts(queryClient, [epicId], uuidv4());
+        const result = (await verdict)?.[epicId];
+        if (!current()) return;
+        // A missing task can still be racing its first cloud write. Outside
+        // that window, absence settles the tab but cannot authorize a draft purge.
+        const missing =
+          result?.status === "confirmed-absent" ||
+          (result?.status === "unknown" &&
+            result.reason === "not-found-or-not-permitted");
+        if (
+          isDeniedTaskContext(result) ||
+          (missing && !wasEpicCreatedRecentlyThisSession(epicId))
+        ) {
+          stop();
+          runClose(epicId, { kind: "revoked" }, verdict);
+          return;
+        }
+        if (!redirected && isFoundTaskContext(result)) {
+          const computers = await readPersonalTaskComputers(
+            queryClient,
+            epicId,
+            userId,
+          );
+          if (!current()) return;
+          if (computers !== null) {
+            // A positive lookup may race deletion. Route once, but keep
+            // checking until the registry publishes the replacement.
+            redirected = true;
+            controller.redirectTeamRefusal(handle, {
+              kind: "found",
+              computers: computers.filter((id) => id !== handle.hostId),
+            });
+            if (!current()) return;
+          }
+        }
+        // Space out restored tasks even when they all started together.
+        pacer.markBuilt(Date.now(), POOL_HOST_ID);
+        timer = window.setTimeout(
+          () => void check(),
+          pacer.nextRebuildDelayMs(Date.now()) * (1 + Math.random() * 0.25),
+        );
+      };
+      void check();
+      return true;
+    };
+
+    const ownDeletePending = (epicId: string) =>
+      queryClient !== undefined &&
+      readPendingDeleteEpicIds(queryClient).has(epicId);
     const evaluate = (epicId: string): void => {
-      if (handled.has(epicId)) return;
+      if (moveOwnsAccess(epicId) || handled.has(epicId)) return;
       const handle = registry.peek(epicId);
       if (handle === null) return;
       if (deadEpicReason(handle.store.getState()) === null) return;
@@ -345,7 +896,7 @@ export function EpicAccessCoordinator() {
       // the canvas store and disposes the session, which must not run
       // re-entrantly inside the emit that triggered it.
       queueMicrotask(() => {
-        if (disposed) return;
+        if (disposed || moveOwnsAccess(epicId)) return;
         // Re-derive at fire time: the tab may have been closed by the user, the
         // session released, or a TRANSIENT `unavailable` error cleared on a
         // successful reconnect between scheduling and now. Acting on the stale
@@ -366,11 +917,7 @@ export function EpicAccessCoordinator() {
         // the task, this one included, so acting here would close it twice. The
         // delete settling re-evaluates, so a deletion it did not close (its
         // answer lost) still closes here.
-        if (
-          reason.kind === "deleted" &&
-          queryClient !== undefined &&
-          readPendingDeleteEpicIds(queryClient).has(epicId)
-        ) {
+        if (reason.kind === "deleted" && ownDeletePending(epicId)) {
           handled.delete(epicId);
           return;
         }
@@ -409,7 +956,7 @@ export function EpicAccessCoordinator() {
             const timer = window.setTimeout(() => {
               createGraceTimers.delete(epicId);
               const live = registry.peek(epicId);
-              if (live === null) return;
+              if (live === null || moveOwnsAccess(epicId)) return;
               // Re-derive at fire time, exactly like the eject path above: a
               // session that recovered (or died for a DIFFERENT, first-hand
               // reason) must not be torn down and re-dialed by a stale grace.
@@ -428,7 +975,7 @@ export function EpicAccessCoordinator() {
                 // Re-arm the latch the grace dropped, so `runClose` stays
                 // once-per-epic against the emits its own teardown fires.
                 handled.add(epicId);
-                runClose(epicId, liveReason);
+                runClose(epicId, liveReason, undefined);
                 return;
               }
               live.requestFreshSnapshot();
@@ -437,7 +984,45 @@ export function EpicAccessCoordinator() {
             return;
           }
         }
-        runClose(epicId, reason);
+        if (checkTeamRefusal(current, reason)) return;
+        runClose(epicId, reason, undefined);
+      });
+    };
+
+    // The controller also installs refused candidates. Keep the same read
+    // and backoff through a second refusal while the pool opens.
+    const settleCheckOnReplacement = (
+      handle: OpenEpicStoreHandle,
+      state: OpenEpicState,
+    ): void => {
+      const { epicId } = handle;
+      if (
+        handle.hostId !== POOL_HOST_ID &&
+        handle.userId === watchedSessions.get(epicId)?.handle.userId &&
+        !state.snapshotLoaded &&
+        deadEpicReason(state)?.kind === "revoked"
+      )
+        return;
+      checks.get(epicId)?.();
+    };
+
+    const observeMove = (handle: OpenEpicStoreHandle) => {
+      const { epicId } = handle;
+      return taskMoveFor(handle).watchAccess((held) => {
+        handled.delete(epicId);
+        if (held) {
+          disarmForbiddenRecovery(epicId);
+          clearCreateGraceTimer(epicId);
+          dropPendingPoolCheck(epicId);
+          if (checks.has(epicId)) {
+            checks.get(epicId)?.();
+            getEpicSessionController().redirectTeamRefusal(handle, null);
+          }
+          return;
+        }
+        if (disposed || registry.peek(epicId) !== handle) return;
+        syncForbiddenRecovery(epicId, handle.store.getState());
+        evaluate(epicId);
       });
     };
 
@@ -450,32 +1035,85 @@ export function EpicAccessCoordinator() {
       for (const epicId of openEpicIds) {
         const handle = registry.peek(epicId);
         if (handle === null) continue;
+        const initialState = handle.store.getState();
+        if (!initialState.accessLost && initialState.epicDeleted === null) {
+          dropPendingPoolCheck(epicId);
+        }
         const watched = watchedSessions.get(epicId);
         if (watched?.handle === handle) continue;
         watched?.unsubscribe();
-        const unsubscribe = handle.store.subscribe((state, prev) => {
-          // Only the three "epic is gone" signals matter; skip the per-edit
+        settleCheckOnReplacement(handle, initialState);
+        handled.delete(epicId);
+        // Claim the notice as soon as the task admits the viewer. A chat can
+        // be refused and its notification displayed before the task reports
+        // revocation. A fresh link without admission keeps the chat verdict.
+        const { setEpicAccessNoticeOwner } =
+          useAppLocalNotificationsStore.getState();
+        if (watched === undefined && initialState.permissionRole === null) {
+          setEpicAccessNoticeOwner(
+            epicId,
+            actingPermissionRole(initialState) === null ? "chat" : "task",
+          );
+        }
+        // A computer that lets the person in answers an open question.
+        const noteAccess = (state: OpenEpicState): void => {
+          if (
+            state.permissionRole === null ||
+            state.accessLost ||
+            state.epicDeleted !== null
+          ) {
+            return;
+          }
+          if (checks.has(epicId)) {
+            checks.get(epicId)?.();
+            getEpicSessionController().redirectTeamRefusal(handle, null);
+          }
+          setEpicAccessNoticeOwner(epicId, "task");
+          if (handle.userId !== null) endAccessQuestion(handle.userId, epicId);
+        };
+        noteAccess(initialState);
+        const stopMove = observeMove(handle);
+        const stopStore = handle.store.subscribe((state, prev) => {
+          if (prev.permissionRole === null || prev.accessLost)
+            noteAccess(state);
+          // Only the four "epic is gone" signals matter; skip the per-edit
           // store churn so `evaluate` isn't re-run on every keystroke.
           if (
             state.accessLost === prev.accessLost &&
             state.epicDeleted === prev.epicDeleted &&
+            state.aheadTakenBack === prev.aheadTakenBack &&
             state.snapshotFetchError === prev.snapshotFetchError
           ) {
             return;
           }
+          if (!state.accessLost && state.epicDeleted === null) {
+            dropPendingPoolCheck(epicId);
+          }
+          if (deadEpicReason(state)?.kind !== "revoked") {
+            if (state.epicDeleted !== null) checks.get(epicId)?.();
+            handled.delete(epicId);
+          }
           syncForbiddenRecovery(epicId, state);
           evaluate(epicId);
         });
-        watchedSessions.set(epicId, { handle, unsubscribe });
+        watchedSessions.set(epicId, {
+          handle,
+          unsubscribe: () => {
+            stopStore();
+            stopMove();
+          },
+        });
         // Catch a session already dead at subscribe time (signal landed before
         // this coordinator observed the session).
-        syncForbiddenRecovery(epicId, handle.store.getState());
+        syncForbiddenRecovery(epicId, initialState);
         evaluate(epicId);
       }
       for (const [epicId, watched] of [...watchedSessions.entries()]) {
         if (openSet.has(epicId) && registry.peek(epicId) !== null) continue;
         watched.unsubscribe();
+        useAppLocalNotificationsStore.getState().stopWatchingEpicAccess(epicId);
         watchedSessions.delete(epicId);
+        checks.get(epicId)?.();
         // Allow a reopened (e.g. re-granted) epic to be evaluated afresh.
         handled.delete(epicId);
         // A departed tab's pending grace retry must not re-dial a session the
@@ -486,6 +1124,15 @@ export function EpicAccessCoordinator() {
         disarmForbiddenRecovery(epicId);
       }
     };
+
+    const signedInUserId = useAuthStore.getState().profile?.userId ?? null;
+    if (signedInUserId !== null) resumeAccessQuestions(signedInUserId);
+    const unsubscribeAccount = useAuthStore.subscribe((next, prev) => {
+      const userId = next.profile?.userId ?? null;
+      if (userId === (prev.profile?.userId ?? null)) return;
+      for (const stop of checks.values()) stop();
+      if (userId !== null) resumeAccessQuestions(userId);
+    });
 
     reconcile();
     const unsubscribeRegistry = registry.subscribe(reconcile);
@@ -509,6 +1156,7 @@ export function EpicAccessCoordinator() {
             }
             for (const epicId of collectOpenEpicIds()) evaluate(epicId);
           });
+    const unsubscribeChats = listenForOwnChatDeletions();
     const unsubscribeDeletedEpicNotifications =
       subscribeDeletedEpicNotifications((notification) => {
         const currentUserId =
@@ -521,22 +1169,196 @@ export function EpicAccessCoordinator() {
 
     return () => {
       disposed = true;
+      unsubscribeAccount();
       unsubscribeRegistry();
       unsubscribeCanvas();
       unsubscribeOwnDeletes();
+      unsubscribeChats();
       unsubscribeDeletedEpicNotifications();
-      for (const watched of watchedSessions.values()) watched.unsubscribe();
+      for (const [epicId, watched] of watchedSessions) {
+        watched.unsubscribe();
+        useAppLocalNotificationsStore.getState().stopWatchingEpicAccess(epicId);
+      }
       watchedSessions.clear();
+      for (const stop of checks.values()) stop();
       for (const timer of createGraceTimers.values()) {
         window.clearTimeout(timer);
       }
       createGraceTimers.clear();
       for (const unsubscribe of forbiddenWatches.values()) unsubscribe();
       forbiddenWatches.clear();
+      stopPoolWake();
+      pendingPoolChecks.clear();
     };
   }, [navigate, queryClient]);
 
   return null;
+}
+
+const KEPT_DRAFT_TOAST_DESCRIPTION = "Your unsent draft is in Drafts.";
+const OPEN_DRAFTS_ACTION_LABEL = "Open Drafts";
+
+function isOwnComputerHostId(hostId: string | null): boolean {
+  if (hostId === null) return false;
+  const entry = readHostDirectoryEntry(hostId);
+  if (entry === null || !isMachineHostDirectoryEntry(entry)) return false;
+  if (isTeamComputer(entry)) return false;
+  return readHostOwner(hostId)?.kind !== "team";
+}
+
+function hasKeptOwnComputerChatDraft(
+  epicId: string,
+  queryClient: QueryClient | undefined,
+  viewerUserId: string | null,
+): boolean {
+  const { drafts, pendingSubmittedDraftDeletes } =
+    useComposerDraftStore.getState();
+  for (const [key, draft] of Object.entries(drafts)) {
+    if (draft === undefined || draft.draftId === null) continue;
+    if (Object.hasOwn(pendingSubmittedDraftDeletes, draft.draftId)) continue;
+    const address = chatDraftAddressFromKey(key);
+    if (address === null || address.epicId !== epicId) continue;
+    if (isEmptyLandingDraftContent(draft.content)) continue;
+    // Drafts lists a local row only while its computer's mirror is held, and
+    // the task's own mirrors are released as its tabs close.
+    const { ownerHostId } = draft;
+    if (
+      ownerHostId !== null &&
+      ownerHostId === readLandingAdoptionHostId() &&
+      hasDraftMirrorSession(ownerHostId) &&
+      isOwnComputerHostId(ownerHostId)
+    ) {
+      return true;
+    }
+  }
+  if (queryClient === undefined || viewerUserId === null) return false;
+  const poolList = queryClient.getQueryData(
+    poolDraftListOptions(viewerUserId, null).queryKey,
+  );
+  if (poolList === undefined) return false;
+  return poolList.drafts.some(
+    (draft) =>
+      draft.kind === "chat-composer" &&
+      draft.target.epicId === epicId &&
+      draft.target.chatId !== null &&
+      !Object.hasOwn(pendingSubmittedDraftDeletes, draft.draftId) &&
+      !isEmptyLandingDraftContent(draft.portable.content) &&
+      isOwnComputerHostId(draft.ownerHostId),
+  );
+}
+
+function showRevokedEpicAccessNotice(
+  epicId: string,
+  message: string,
+  channel: { readonly id: string; info: (text: string) => unknown },
+  keptLocalChatDraft: boolean,
+): void {
+  useAppLocalNotificationsStore
+    .getState()
+    .recordEpicAccessLostNotification({ epicId, message });
+  if (!keptLocalChatDraft) {
+    channel.info(message);
+    return;
+  }
+  toast.info(message, {
+    id: channel.id,
+    cancel: null,
+    description: KEPT_DRAFT_TOAST_DESCRIPTION,
+    action: {
+      label: OPEN_DRAFTS_ACTION_LABEL,
+      onClick: () => {
+        useDesktopDialogStore.getState().openDrafts("menu");
+      },
+    },
+  });
+}
+
+function isDeniedTaskContext(result: TaskContextResult | undefined): boolean {
+  return result?.status === "unknown" && result.reason === "denied";
+}
+
+type PoolVerdict = Promise<Readonly<
+  Record<string, TaskContextResult | undefined>
+> | null>;
+
+/**
+ * Ask Traycer cloud (via the person-scoped `POOL_HOST_ID` client) for fresh
+ * task-context resolutions for `taskIds`. Returns `null` when cloud is
+ * unavailable, unauthorized, or the request fails. Each read uses its own
+ * key so an earlier cached answer never settles a newer check.
+ */
+async function readPoolTaskContexts(
+  queryClient: QueryClient | undefined,
+  taskIds: readonly string[],
+  checkId: string,
+): PoolVerdict {
+  if (taskIds.length === 0) return null;
+  if (!authorizesCloudCapability(useAuthStore.getState().status)) return null;
+  const cloud = resolveNamedHostClient(getHostBindingSnapshot(), POOL_HOST_ID);
+  if (cloud === null || queryClient === undefined) return null;
+  const params = { taskIds: [...taskIds] };
+  const request = ({ signal }: { readonly signal: AbortSignal }) =>
+    cloud.requestWithSignal("epic.getTaskContexts", params, signal);
+  try {
+    const { tasks } = await queryClient.fetchQuery({
+      queryKey: [
+        ...hostQueryKeys.scope(POOL_HOST_ID),
+        "operation",
+        "access-notice",
+        checkId,
+        "epic.getTaskContexts",
+        params,
+      ],
+      queryFn: request,
+      networkMode: "always",
+      retry: false,
+      staleTime: 0,
+      gcTime: 0,
+    });
+    return tasks;
+  } catch {
+    return null;
+  }
+}
+
+/** Only ask the person-scoped pool. A collaborator's chat host is not ours. */
+async function readPersonalTaskComputers(
+  queryClient: QueryClient,
+  taskId: string,
+  userId: string,
+): Promise<string[] | null> {
+  const cloud = resolveNamedHostClient(getHostBindingSnapshot(), POOL_HOST_ID);
+  if (cloud === null) return null;
+  try {
+    const { hosts } = await queryClient.fetchQuery({
+      queryKey: [
+        ...hostQueryKeys.scope(POOL_HOST_ID),
+        "operation",
+        "access-notice",
+        uuidv4(),
+        "epic.listTaskHosts",
+        { taskId },
+      ],
+      queryFn: ({ signal }) =>
+        cloud.requestWithSignal("epic.listTaskHosts", { taskId }, signal),
+      networkMode: "always",
+      retry: false,
+      gcTime: 0,
+    });
+    return hosts
+      .filter(
+        ({ principal, sandboxEnd, label }) =>
+          principal.kind === "user" &&
+          principal.id === userId &&
+          sandboxEnd === null &&
+          label === null,
+      )
+      .map((host) => host.hostId);
+  } catch {
+    // A refused list is not an empty list. Ask again after the next
+    // viewer-scoped verdict, so a temporary refusal cannot pin us to the pool.
+    return null;
+  }
 }
 
 const EMAIL_SHAPED = /^\S+@\S+$/;
@@ -574,18 +1396,93 @@ type DeadEpicReason =
   | { readonly kind: "revoked" }
   | { readonly kind: "unavailable" };
 
+// Closing the tabs drops their leases, but a shared chat can stay warm for
+// ten minutes. Capture the old handles before closing so a replacement opened
+// by a listener survives. A failed lookup alone says nothing about access.
+function captureLostChats(
+  task: OpenEpicStoreHandle | null,
+  viewer: string | null,
+  reason: DeadEpicReason,
+): (() => void) | undefined {
+  if (!task || viewer === null || reason.kind === "unavailable") return;
+  const host = getEpicSessionHandleHostId(task) ?? task.hostId;
+  const allHosts =
+    host === POOL_HOST_ID ||
+    (reason.kind === "deleted" && deletedSessionHome(task).cloudHome);
+  const { chatRecords, chatRecordRefs } = task.store.getState();
+  // The projected row can hide another host's same-id row. A restored tile
+  // can already have subscribed before either list has arrived.
+  const addresses = new Set<string>();
+  if (!allHosts) {
+    for (const ref of Object.values(chatRecordRefs.byKey)) {
+      addresses.add(sessionKeyOf([ref.hostId, ref.chatId]));
+    }
+    const { tabsById, canvasByTabId } = useEpicCanvasStore.getState();
+    for (const tab of Object.values(tabsById)) {
+      if (tab?.epicId !== task.epicId) continue;
+      const canvas = canvasByTabId[tab.tabId];
+      if (!canvas) continue;
+      for (const tile of Object.values(canvas.tilesByInstanceId)) {
+        if (tile?.type === "chat")
+          addresses.add(sessionKeyOf([tile.hostId, tile.id]));
+      }
+    }
+  }
+  const registry = getChatSessionRegistry();
+  const lost = new Set(
+    registry.listHandles().filter((session) => {
+      if (session.epicId !== task.epicId || session.userId !== viewer)
+        return false;
+      // A computer can refuse a task that a different computer still serves.
+      const chatHost = registry.hostIdForHandle(session);
+      return (
+        allHosts ||
+        chatHost === host ||
+        (chatHost !== null &&
+          (chatRecords.byId[session.chatId]?.hostId === chatHost ||
+            addresses.has(sessionKeyOf([chatHost, session.chatId]))))
+      );
+    }),
+  );
+  return () =>
+    registry.forceReleaseWhere(task.epicId, (_id, _host, session) =>
+      lost.has(session),
+    );
+}
+
+/** Where the task of a deleted session was kept, and the session's computer. */
+function deletedSessionHome(handle: OpenEpicStoreHandle | null): {
+  readonly cloudHome: boolean;
+  readonly localHome: boolean;
+  readonly hostId: string | null;
+} {
+  const state = handle?.store.getState();
+  const durability =
+    state?.durabilityStatus ?? state?.retainedDurabilityStatus ?? null;
+  const pre16Cloud =
+    state !== undefined &&
+    durability === null &&
+    state.hasFreshCloudSyncStatus &&
+    !state.durabilityLegsNegotiated;
+  return {
+    cloudHome:
+      durability === "cloud" ||
+      durability === "offline" ||
+      pre16Cloud ||
+      // Only a cloud task's end is named before the task has opened.
+      state?.aheadTakenBack === "deleted",
+    localHome: durability === "local" || durability === "promoting",
+    hostId: handle === null ? null : getEpicSessionHandleHostId(handle),
+  };
+}
+
 function removeDeletedSessionFromHistory(
   queryClient: QueryClient,
   userId: string,
   epicId: string,
   handle: OpenEpicStoreHandle | null,
 ): void {
-  const state = handle?.store.getState();
-  const durability =
-    state?.durabilityStatus ?? state?.retainedDurabilityStatus ?? null;
-  const cloudHome = durability === "cloud" || durability === "offline";
-  const localHome = durability === "local" || durability === "promoting";
-  const hostId = handle === null ? null : getEpicSessionHandleHostId(handle);
+  const { cloudHome, localHome, hostId } = deletedSessionHome(handle);
   if (!cloudHome && !localHome) {
     recordAmbiguousHistoryDelete(queryClient, userId);
   }
@@ -650,7 +1547,11 @@ function deadEpicReason(state: OpenEpicState): DeadEpicReason | null {
   if (state.epicDeleted !== null) {
     return { kind: "deleted", attribution: state.epicDeleted, title: null };
   }
-  if (state.accessLost) {
+  // Named by the opening of a chat, before the task itself was ever let in.
+  if (state.aheadTakenBack === "deleted") {
+    return { kind: "deleted", attribution: null, title: null };
+  }
+  if (state.accessLost || state.aheadTakenBack === "refused") {
     return { kind: "revoked" };
   }
   if (

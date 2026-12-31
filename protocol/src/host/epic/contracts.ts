@@ -32,6 +32,7 @@ import {
   createArtifactRequestSchema,
   createArtifactRequestSchemaPreHtml,
   createArtifactResponseSchema,
+  createArtifactResponseSchemaV12,
   createChatRequestSchema,
   createChatRequestSchemaV11,
   createChatRequestSchemaV12,
@@ -42,9 +43,12 @@ import {
   continueSubagentResponseSchema,
   createCommentThreadRequestSchema,
   createCommentThreadRequestSchemaPreCanvasPoint,
+  createCommentThreadRequestSchemaPreNoteId,
   createCommentThreadRequestSchemaPreAnchor,
   createCommentThreadRequestSchemaPreHtml,
+  createCommentThreadRequestSchemaPreIds,
   createCommentThreadResponseSchema,
+  createCommentThreadResponseSchemaPreIds,
   createEpicRequestSchema,
   createEpicRequestSchemaV12,
   createEpicRequestSchemaV13,
@@ -53,6 +57,9 @@ import {
   createEpicResponseSchemaV12,
   deleteArtifactRequestSchema,
   deleteArtifactResponseSchema,
+  deleteArtifactResponseSchemaV11,
+  deleteChatGroupRequestSchema,
+  deleteChatGroupResponseSchema,
   deleteChatRequestSchema,
   deleteChatResponseSchema,
   deleteChatResponseSchemaV10,
@@ -76,6 +83,8 @@ import {
   epicMentionTicketsResponseSchema,
   finishArtifactImageRequestSchema,
   finishArtifactImageResponseSchema,
+  getArtifactShareRequestSchema,
+  getArtifactShareResponseSchema,
   grantEpicAccessRequestSchema,
   grantEpicAccessResponseSchema,
   listCommentThreadsRequestSchema,
@@ -83,13 +92,21 @@ import {
   listCommentThreadsResponseSchema,
   listCommentThreadsResponseSchemaPreAnchor,
   listCommentThreadsResponseSchemaPreCanvasPoint,
+  listCommentThreadsResponseSchemaPreNoteId,
+  listCommentThreadsResponseSchemaPreBesideQuote,
+  listCommentThreadsResponseSchemaPreBoardSpot,
   listEpicCollaboratorsRequestSchema,
   listEpicCollaboratorsResponseSchema,
   listEpicCollaboratorsResponseSchemaPre11,
+  listEpicCollaboratorsResponseSchemaPre12,
   getTaskContextsRequestSchema,
   getTaskContextsResponseSchema,
+  getTaskContextsResponseSchemaPre16,
+  getTaskContextsResponseSchemaPre17,
   listTasksRequestSchema,
+  listTasksRequestSchemaPre113,
   listTasksResponseSchema,
+  listTasksResponseSchemaPre112,
   prepareArtifactImageRequestSchema,
   prepareArtifactImageResponseSchema,
   removeEpicRepoRequestSchema,
@@ -103,10 +120,12 @@ import {
   searchArtifactsResponseSchemaPreHtml,
   renameArtifactRequestSchema,
   renameArtifactResponseSchema,
+  renameArtifactResponseSchemaV11,
   renameChatRequestSchema,
   renameChatResponseSchema,
   reparentArtifactRequestSchema,
   reparentArtifactResponseSchema,
+  reparentArtifactResponseSchemaV11,
   reparentChatRequestSchema,
   reparentChatRequestSchemaV10,
   reparentChatResponseSchema,
@@ -132,8 +151,11 @@ import {
   setEpicPinnedRequestSchema,
   setEpicPinnedResponseSchema,
   setEpicPinnedResponseSchemaPre11,
+  updateArtifactShareRequestSchema,
+  updateArtifactShareResponseSchema,
   updateArtifactStatusRequestSchema,
   updateArtifactStatusResponseSchema,
+  updateArtifactStatusResponseSchemaV11,
   updateChatProfileRequestSchema,
   updateChatProfileResponseSchema,
   updateChatRunSettingsResponseSchema,
@@ -179,6 +201,7 @@ import {
   listCloudChatsResponseV14Schema,
   listCloudChatsResponseV15Schema,
   listCloudChatsResponseV16Schema,
+  listCloudChatsResponseV17Schema,
   resolveCloudChatHeadResponseV13Schema,
   setCloudChatVisibilityResponseV12Schema,
 } from "@traycer/protocol/host/epic/cloud-chat-kind";
@@ -189,13 +212,18 @@ import {
 import {
   chatBackupStatusRequestSchema,
   chatBackupStatusResponseSchema,
+  chatBackupStatusResponseV11Schema,
 } from "@traycer/protocol/host/epic/chat-backup-status";
 import {
   chatReplicaReadRequestSchema,
   chatReplicaReadResponseSchema,
 } from "@traycer/protocol/host/epic/chat-replica-read";
 import {
+  CHAT_RECORD_SELECT_LIST_MINOR,
+  CHAT_RECORD_WITHOUT_AGENTS_LIST_MINOR,
   listChatRecordsRequestV13Schema,
+  listChatRecordsRequestV117Schema,
+  listChatRecordsRequestV118Schema,
   listChatRecordsResponseV17Schema,
   listChatRecordsResponseV18Schema,
   listChatRecordsResponseV110Schema,
@@ -204,6 +232,9 @@ import {
   listChatRecordsResponseV113Schema,
   listChatRecordsResponseV114Schema,
   listChatRecordsResponseV115Schema,
+  listChatRecordsResponseV116Schema,
+  listChatRecordsResponseV117Schema,
+  listChatRecordsResponseV118Schema,
   getChatRunSettingsRequestSchema,
   getChatRunSettingsBatchRequestSchema,
 } from "@traycer/protocol/host/epic/chat-records";
@@ -218,7 +249,28 @@ import {
 import {
   readThreadStartsRequestSchema,
   readThreadStartsResponseSchema,
+  readThreadStartsResponseSchemaV10,
 } from "@traycer/protocol/host/epic/thread-starts";
+import {
+  epicIndexDeleteSubtreeRequestSchema,
+  epicIndexDeleteSubtreeResponseSchema,
+} from "@traycer/protocol/host/epic/index-delete";
+import {
+  epicIndexReadRequestSchema,
+  epicIndexReadResultSchema,
+} from "@traycer/protocol/host/epic/index-read";
+import {
+  epicIndexCanExportSelectionRequestSchema,
+  epicIndexCanExportSelectionResponseSchema,
+  epicIndexFirstOpenableRequestSchema,
+  epicIndexFirstOpenableResponseSchema,
+  epicIndexResolvePathsRequestSchema,
+  epicIndexResolvePathsResponseSchema,
+  epicIndexSearchTitlesRequestSchema,
+  epicIndexSearchTitlesResponseSchema,
+  epicIndexSummarizeSubtreesRequestSchema,
+  epicIndexSummarizeSubtreesResponseSchema,
+} from "@traycer/protocol/host/epic/index-questions";
 import {
   readChatAttachmentRequestSchema,
   readChatAttachmentRequestSchemaPre11,
@@ -248,6 +300,8 @@ import {
   deletedArtifactsReviveResponseSchema,
   deletedArtifactsReviveRequestSchemaV20,
   deletedArtifactsReviveResponseSchemaV20,
+  deletedArtifactsReviveRequestSchemaV21,
+  deletedArtifactsReviveResponseSchemaV21,
   artifactVersionSettingsGetRequestSchema,
   artifactVersionSettingsGetResponseSchema,
   artifactVersionSettingsSetEnabledRequestSchema,
@@ -256,13 +310,9 @@ import {
   artifactVersionSettingsCommandResponseSchema,
 } from "@traycer/protocol/host/epic/artifact-versions";
 import {
-  keptFileRequestSchema,
-  keptFilesListRequestSchema,
-  keptFilesListResponseSchema,
-  keptFilesReadResponseSchema,
-  keptFilesRemoveResponseSchema,
-  keptFilesRestoreResponseSchema,
-} from "@traycer/protocol/host/epic/kept-files";
+  refusedChangesDismissRequestSchema,
+  refusedChangesDismissResponseSchema,
+} from "@traycer/protocol/host/epic/refused-changes";
 import {
   fetchArtifactAttachmentRequestSchema,
   fetchArtifactAttachmentResponseSchema,
@@ -276,6 +326,7 @@ import {
 import {
   localHistoryReadRequestSchema,
   localHistoryReadResponseSchema,
+  localHistoryReadResponseSchemaPre11,
 } from "@traycer/protocol/host/epic/local-history";
 
 // The History page. The line starts at 1.11, the minor every peer that passes
@@ -283,8 +334,42 @@ import {
 export const epicListTasksV111 = defineRpcContract({
   method: "epic.listTasks",
   schemaVersion: { major: 1, minor: 11 } as const,
+  requestSchema: listTasksRequestSchemaPre113,
+  responseSchema: listTasksResponseSchemaPre112,
+});
+
+export const epicListTasksV112 = defineRpcContract({
+  method: "epic.listTasks",
+  schemaVersion: { major: 1, minor: 12 } as const,
+  requestSchema: listTasksRequestSchemaPre113,
+  responseSchema: listTasksResponseSchema,
+});
+
+export const epicListTasksUpgradeV111ToV112 = defineUpgradePath<
+  typeof epicListTasksV111,
+  typeof epicListTasksV112
+>({
+  from: epicListTasksV111.schemaVersion,
+  to: epicListTasksV112.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
+export const epicListTasksV113 = defineRpcContract({
+  method: "epic.listTasks",
+  schemaVersion: { major: 1, minor: 13 } as const,
   requestSchema: listTasksRequestSchema,
   responseSchema: listTasksResponseSchema,
+});
+
+export const epicListTasksUpgradeV112ToV113 = defineUpgradePath<
+  typeof epicListTasksV112,
+  typeof epicListTasksV113
+>({
+  from: epicListTasksV112.schemaVersion,
+  to: epicListTasksV113.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
 });
 
 // Personal cloud preference. Optional/non-floor so clients retain the released
@@ -364,7 +449,45 @@ export const epicGetTaskContextsV15 = defineRpcContract({
   method: "epic.getTaskContexts",
   schemaVersion: { major: 1, minor: 5 } as const,
   requestSchema: getTaskContextsRequestSchema,
+  responseSchema: getTaskContextsResponseSchemaPre16,
+});
+
+// `@1.6` adds the `ownerEnvironmentIdByTaskId` sibling map beside the frozen
+// `tasks` record so context-resolved tasks carry authoritative ownership.
+export const epicGetTaskContextsV16 = defineRpcContract({
+  method: "epic.getTaskContexts",
+  schemaVersion: { major: 1, minor: 6 } as const,
+  requestSchema: getTaskContextsRequestSchema,
+  responseSchema: getTaskContextsResponseSchemaPre17,
+});
+
+// `@1.7` adds `syncPendingTaskIds`: the found tasks whose first upload from the
+// answering computer has not finished.
+export const epicGetTaskContextsV17 = defineRpcContract({
+  method: "epic.getTaskContexts",
+  schemaVersion: { major: 1, minor: 7 } as const,
+  requestSchema: getTaskContextsRequestSchema,
   responseSchema: getTaskContextsResponseSchema,
+});
+
+export const epicGetTaskContextsUpgradeV15ToV16 = defineUpgradePath<
+  typeof epicGetTaskContextsV15,
+  typeof epicGetTaskContextsV16
+>({
+  from: epicGetTaskContextsV15.schemaVersion,
+  to: epicGetTaskContextsV16.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
+export const epicGetTaskContextsUpgradeV16ToV17 = defineUpgradePath<
+  typeof epicGetTaskContextsV16,
+  typeof epicGetTaskContextsV17
+>({
+  from: epicGetTaskContextsV16.schemaVersion,
+  to: epicGetTaskContextsV17.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
 });
 
 // `epic.create@1.0` - host-side entry point for the CloudData epic create
@@ -630,7 +753,7 @@ export const epicListCollaboratorsV11 = defineRpcContract({
   method: "epic.listCollaborators",
   schemaVersion: { major: 1, minor: 1 } as const,
   requestSchema: listEpicCollaboratorsRequestSchema,
-  responseSchema: listEpicCollaboratorsResponseSchema,
+  responseSchema: listEpicCollaboratorsResponseSchemaPre12,
 });
 
 /**
@@ -659,6 +782,23 @@ export const epicListCollaboratorsUpgradeV10ToV11 = defineUpgradePath<
   upgradeResponse: upgradeCollaboratorListV10ToV11,
 });
 
+export const epicListCollaboratorsV12 = defineRpcContract({
+  method: "epic.listCollaborators",
+  schemaVersion: { major: 1, minor: 2 } as const,
+  requestSchema: listEpicCollaboratorsRequestSchema,
+  responseSchema: listEpicCollaboratorsResponseSchema,
+});
+
+export const epicListCollaboratorsUpgradeV11ToV12 = defineUpgradePath<
+  typeof epicListCollaboratorsV11,
+  typeof epicListCollaboratorsV12
+>({
+  from: epicListCollaboratorsV11.schemaVersion,
+  to: epicListCollaboratorsV12.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
 // Artifact mutations - resolver bodies added in subsequent tickets.
 export const epicCreateArtifactV10 = defineRpcContract({
   method: "epic.createArtifact",
@@ -684,11 +824,43 @@ export const epicCreateArtifactUpgradeV10ToV11 = defineUpgradePath<
   upgradeResponse: (response) => response,
 });
 
+export const epicCreateArtifactV12 = defineRpcContract({
+  method: "epic.createArtifact",
+  schemaVersion: { major: 1, minor: 2 } as const,
+  requestSchema: createArtifactRequestSchema,
+  responseSchema: createArtifactResponseSchemaV12,
+});
+export const epicCreateArtifactUpgradeV11ToV12 = defineUpgradePath<
+  typeof epicCreateArtifactV11,
+  typeof epicCreateArtifactV12
+>({
+  from: epicCreateArtifactV11.schemaVersion,
+  to: epicCreateArtifactV12.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => ({ ...response, committedSeq: null }),
+});
+
 export const epicDeleteArtifactV10 = defineRpcContract({
   method: "epic.deleteArtifact",
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: deleteArtifactRequestSchema,
   responseSchema: deleteArtifactResponseSchema,
+});
+
+export const epicDeleteArtifactV11 = defineRpcContract({
+  method: "epic.deleteArtifact",
+  schemaVersion: { major: 1, minor: 1 } as const,
+  requestSchema: deleteArtifactRequestSchema,
+  responseSchema: deleteArtifactResponseSchemaV11,
+});
+export const epicDeleteArtifactUpgradeV10ToV11 = defineUpgradePath<
+  typeof epicDeleteArtifactV10,
+  typeof epicDeleteArtifactV11
+>({
+  from: epicDeleteArtifactV10.schemaVersion,
+  to: epicDeleteArtifactV11.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => ({ ...response, committedSeq: null }),
 });
 
 export const epicUpdateArtifactStatusV10 = defineRpcContract({
@@ -698,6 +870,22 @@ export const epicUpdateArtifactStatusV10 = defineRpcContract({
   responseSchema: updateArtifactStatusResponseSchema,
 });
 
+export const epicUpdateArtifactStatusV11 = defineRpcContract({
+  method: "epic.updateArtifactStatus",
+  schemaVersion: { major: 1, minor: 1 } as const,
+  requestSchema: updateArtifactStatusRequestSchema,
+  responseSchema: updateArtifactStatusResponseSchemaV11,
+});
+export const epicUpdateArtifactStatusUpgradeV10ToV11 = defineUpgradePath<
+  typeof epicUpdateArtifactStatusV10,
+  typeof epicUpdateArtifactStatusV11
+>({
+  from: epicUpdateArtifactStatusV10.schemaVersion,
+  to: epicUpdateArtifactStatusV11.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => ({ ...response, committedSeq: null }),
+});
+
 export const epicRenameArtifactV10 = defineRpcContract({
   method: "epic.renameArtifact",
   schemaVersion: { major: 1, minor: 0 } as const,
@@ -705,11 +893,43 @@ export const epicRenameArtifactV10 = defineRpcContract({
   responseSchema: renameArtifactResponseSchema,
 });
 
+export const epicRenameArtifactV11 = defineRpcContract({
+  method: "epic.renameArtifact",
+  schemaVersion: { major: 1, minor: 1 } as const,
+  requestSchema: renameArtifactRequestSchema,
+  responseSchema: renameArtifactResponseSchemaV11,
+});
+export const epicRenameArtifactUpgradeV10ToV11 = defineUpgradePath<
+  typeof epicRenameArtifactV10,
+  typeof epicRenameArtifactV11
+>({
+  from: epicRenameArtifactV10.schemaVersion,
+  to: epicRenameArtifactV11.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => ({ ...response, committedSeq: null }),
+});
+
 export const epicReparentArtifactV10 = defineRpcContract({
   method: "epic.reparentArtifact",
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: reparentArtifactRequestSchema,
   responseSchema: reparentArtifactResponseSchema,
+});
+
+export const epicReparentArtifactV11 = defineRpcContract({
+  method: "epic.reparentArtifact",
+  schemaVersion: { major: 1, minor: 1 } as const,
+  requestSchema: reparentArtifactRequestSchema,
+  responseSchema: reparentArtifactResponseSchemaV11,
+});
+export const epicReparentArtifactUpgradeV10ToV11 = defineUpgradePath<
+  typeof epicReparentArtifactV10,
+  typeof epicReparentArtifactV11
+>({
+  from: epicReparentArtifactV10.schemaVersion,
+  to: epicReparentArtifactV11.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => ({ ...response, committedSeq: null }),
 });
 
 // Chat mutations - resolver bodies added in subsequent tickets.
@@ -900,6 +1120,17 @@ export const epicDeleteChatUpgradeV11ToV12 = defineUpgradePath<
   upgradeResponse: (response) => ({ ...response, outcome: "applied" }),
 });
 
+// Optional (non-floor) capability: a chat and everything under it in one
+// request. A new name, not a field on `epic.deleteChat`: a client strips a
+// field an older host does not know, and that host would then delete the one
+// chat, answer success and leave its workers behind.
+export const epicDeleteChatGroupV10 = defineRpcContract({
+  method: "epic.deleteChatGroup",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: deleteChatGroupRequestSchema,
+  responseSchema: deleteChatGroupResponseSchema,
+});
+
 export const epicReparentChatV10 = defineRpcContract({
   method: "epic.reparentChat",
   schemaVersion: { major: 1, minor: 0 } as const,
@@ -1023,7 +1254,24 @@ export const epicLocalHistoryReadV10 = defineRpcContract({
   method: "epic.localHistory.read",
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: localHistoryReadRequestSchema,
+  responseSchema: localHistoryReadResponseSchemaPre11,
+});
+
+export const epicLocalHistoryReadV11 = defineRpcContract({
+  method: "epic.localHistory.read",
+  schemaVersion: { major: 1, minor: 1 } as const,
+  requestSchema: localHistoryReadRequestSchema,
   responseSchema: localHistoryReadResponseSchema,
+});
+
+export const epicLocalHistoryReadUpgradeV10ToV11 = defineUpgradePath<
+  typeof epicLocalHistoryReadV10,
+  typeof epicLocalHistoryReadV11
+>({
+  from: epicLocalHistoryReadV10.schemaVersion,
+  to: epicLocalHistoryReadV11.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
 });
 
 export const epicPrepareArtifactImageV10 = defineRpcContract({
@@ -1065,7 +1313,7 @@ export const epicGrantAccessV11 = defineRpcContract({
   method: "epic.grantAccess",
   schemaVersion: { major: 1, minor: 1 } as const,
   requestSchema: grantEpicAccessRequestSchema,
-  responseSchema: grantEpicAccessResponseSchema,
+  responseSchema: listEpicCollaboratorsResponseSchemaPre12,
 });
 
 export const epicGrantAccessUpgradeV10ToV11 = defineUpgradePath<
@@ -1076,6 +1324,23 @@ export const epicGrantAccessUpgradeV10ToV11 = defineUpgradePath<
   to: epicGrantAccessV11.schemaVersion,
   upgradeRequest: (request) => request,
   upgradeResponse: upgradeCollaboratorListV10ToV11,
+});
+
+export const epicGrantAccessV12 = defineRpcContract({
+  method: "epic.grantAccess",
+  schemaVersion: { major: 1, minor: 2 } as const,
+  requestSchema: grantEpicAccessRequestSchema,
+  responseSchema: grantEpicAccessResponseSchema,
+});
+
+export const epicGrantAccessUpgradeV11ToV12 = defineUpgradePath<
+  typeof epicGrantAccessV11,
+  typeof epicGrantAccessV12
+>({
+  from: epicGrantAccessV11.schemaVersion,
+  to: epicGrantAccessV12.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
 });
 
 export const epicBatchUpdateRolesV10 = defineRpcContract({
@@ -1089,7 +1354,7 @@ export const epicBatchUpdateRolesV11 = defineRpcContract({
   method: "epic.batchUpdateRoles",
   schemaVersion: { major: 1, minor: 1 } as const,
   requestSchema: batchUpdateEpicRolesRequestSchema,
-  responseSchema: batchUpdateEpicRolesResponseSchema,
+  responseSchema: listEpicCollaboratorsResponseSchemaPre12,
 });
 
 export const epicBatchUpdateRolesUpgradeV10ToV11 = defineUpgradePath<
@@ -1100,6 +1365,23 @@ export const epicBatchUpdateRolesUpgradeV10ToV11 = defineUpgradePath<
   to: epicBatchUpdateRolesV11.schemaVersion,
   upgradeRequest: (request) => request,
   upgradeResponse: upgradeCollaboratorListV10ToV11,
+});
+
+export const epicBatchUpdateRolesV12 = defineRpcContract({
+  method: "epic.batchUpdateRoles",
+  schemaVersion: { major: 1, minor: 2 } as const,
+  requestSchema: batchUpdateEpicRolesRequestSchema,
+  responseSchema: batchUpdateEpicRolesResponseSchema,
+});
+
+export const epicBatchUpdateRolesUpgradeV11ToV12 = defineUpgradePath<
+  typeof epicBatchUpdateRolesV11,
+  typeof epicBatchUpdateRolesV12
+>({
+  from: epicBatchUpdateRolesV11.schemaVersion,
+  to: epicBatchUpdateRolesV12.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
 });
 
 export const epicRevokeCollaboratorV10 = defineRpcContract({
@@ -1113,7 +1395,7 @@ export const epicRevokeCollaboratorV11 = defineRpcContract({
   method: "epic.revokeCollaborator",
   schemaVersion: { major: 1, minor: 1 } as const,
   requestSchema: revokeEpicCollaboratorRequestSchema,
-  responseSchema: revokeEpicCollaboratorResponseSchema,
+  responseSchema: listEpicCollaboratorsResponseSchemaPre12,
 });
 
 export const epicRevokeCollaboratorUpgradeV10ToV11 = defineUpgradePath<
@@ -1126,6 +1408,47 @@ export const epicRevokeCollaboratorUpgradeV10ToV11 = defineUpgradePath<
   upgradeResponse: upgradeCollaboratorListV10ToV11,
 });
 
+export const epicRevokeCollaboratorV12 = defineRpcContract({
+  method: "epic.revokeCollaborator",
+  schemaVersion: { major: 1, minor: 2 } as const,
+  requestSchema: revokeEpicCollaboratorRequestSchema,
+  responseSchema: revokeEpicCollaboratorResponseSchema,
+});
+
+export const epicRevokeCollaboratorUpgradeV11ToV12 = defineUpgradePath<
+  typeof epicRevokeCollaboratorV11,
+  typeof epicRevokeCollaboratorV12
+>({
+  from: epicRevokeCollaboratorV11.schemaVersion,
+  to: epicRevokeCollaboratorV12.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
+/**
+ * How one artifact is shared outside its task, asked of the cloud. Optional
+ * (non-floor): a host without it degrades `unsupported`, and the client offers
+ * no sharing.
+ */
+export const epicGetArtifactShareV10 = defineRpcContract({
+  method: "epic.getArtifactShare",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: getArtifactShareRequestSchema,
+  responseSchema: getArtifactShareResponseSchema,
+});
+
+/**
+ * Changes one artifact's share and answers the share after it. For the owner
+ * of a personal task. A change that cannot be made is an `ARTIFACT_SHARE_*` or
+ * `TASK_CHANGED` error, and nothing was changed.
+ */
+export const epicUpdateArtifactShareV10 = defineRpcContract({
+  method: "epic.updateArtifactShare",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: updateArtifactShareRequestSchema,
+  responseSchema: updateArtifactShareResponseSchema,
+});
+
 // Comment-thread mutations - gui-app authors threads against the same Y.Doc
 // the host's TiptapCollabProvider owns. Resolvers wrap the existing
 // `CommentThreadManager` mutation surface and return synchronous acks.
@@ -1134,7 +1457,7 @@ export const epicCreateCommentThreadV10 = defineRpcContract({
   method: "epic.createCommentThread",
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: createCommentThreadRequestSchemaPreHtml,
-  responseSchema: createCommentThreadResponseSchema,
+  responseSchema: createCommentThreadResponseSchemaPreIds,
 });
 
 /** 1.1 adds the new artifact kinds; 1.0 keeps its frozen schemas. */
@@ -1142,7 +1465,7 @@ export const epicCreateCommentThreadV11 = defineRpcContract({
   method: "epic.createCommentThread",
   schemaVersion: { major: 1, minor: 1 } as const,
   requestSchema: createCommentThreadRequestSchemaPreAnchor,
-  responseSchema: createCommentThreadResponseSchema,
+  responseSchema: createCommentThreadResponseSchemaPreIds,
 });
 export const epicCreateCommentThreadUpgradeV10ToV11 = defineUpgradePath<
   typeof epicCreateCommentThreadV10,
@@ -1159,7 +1482,7 @@ export const epicCreateCommentThreadV12 = defineRpcContract({
   method: "epic.createCommentThread",
   schemaVersion: { major: 1, minor: 2 } as const,
   requestSchema: createCommentThreadRequestSchemaPreCanvasPoint,
-  responseSchema: createCommentThreadResponseSchema,
+  responseSchema: createCommentThreadResponseSchemaPreIds,
 });
 export const epicCreateCommentThreadUpgradeV11ToV12 = defineUpgradePath<
   typeof epicCreateCommentThreadV11,
@@ -1179,8 +1502,8 @@ export const epicCreateCommentThreadUpgradeV11ToV12 = defineUpgradePath<
 export const epicCreateCommentThreadV13 = defineRpcContract({
   method: "epic.createCommentThread",
   schemaVersion: { major: 1, minor: 3 } as const,
-  requestSchema: createCommentThreadRequestSchema,
-  responseSchema: createCommentThreadResponseSchema,
+  requestSchema: createCommentThreadRequestSchemaPreIds,
+  responseSchema: createCommentThreadResponseSchemaPreIds,
 });
 export const epicCreateCommentThreadUpgradeV12ToV13 = defineUpgradePath<
   typeof epicCreateCommentThreadV12,
@@ -1188,6 +1511,44 @@ export const epicCreateCommentThreadUpgradeV12ToV13 = defineUpgradePath<
 >({
   from: epicCreateCommentThreadV12.schemaVersion,
   to: epicCreateCommentThreadV13.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
+/**
+ * 1.4 adds the caller's ids, the element id insert and the comment's id in the
+ * answer; 1.3 keeps its frozen schemas.
+ */
+export const epicCreateCommentThreadV14 = defineRpcContract({
+  method: "epic.createCommentThread",
+  schemaVersion: { major: 1, minor: 4 } as const,
+  requestSchema: createCommentThreadRequestSchemaPreNoteId,
+  responseSchema: createCommentThreadResponseSchema,
+});
+export const epicCreateCommentThreadUpgradeV13ToV14 = defineUpgradePath<
+  typeof epicCreateCommentThreadV13,
+  typeof epicCreateCommentThreadV14
+>({
+  from: epicCreateCommentThreadV13.schemaVersion,
+  to: epicCreateCommentThreadV14.schemaVersion,
+  upgradeRequest: (request) => request,
+  // Empty equals no id a caller sent, so it never confirms one.
+  upgradeResponse: (response) => ({ ...response, commentId: "" }),
+});
+
+/** 1.5 adds the drawn item a canvas-point anchor is on; 1.4 stays frozen. */
+export const epicCreateCommentThreadV15 = defineRpcContract({
+  method: "epic.createCommentThread",
+  schemaVersion: { major: 1, minor: 5 } as const,
+  requestSchema: createCommentThreadRequestSchema,
+  responseSchema: createCommentThreadResponseSchema,
+});
+export const epicCreateCommentThreadUpgradeV14ToV15 = defineUpgradePath<
+  typeof epicCreateCommentThreadV14,
+  typeof epicCreateCommentThreadV15
+>({
+  from: epicCreateCommentThreadV14.schemaVersion,
+  to: epicCreateCommentThreadV15.schemaVersion,
   upgradeRequest: (request) => request,
   upgradeResponse: (response) => response,
 });
@@ -1362,7 +1723,7 @@ export const epicListCommentThreadsV13 = defineRpcContract({
   method: "epic.listCommentThreads",
   schemaVersion: { major: 1, minor: 3 } as const,
   requestSchema: listCommentThreadsRequestSchema,
-  responseSchema: listCommentThreadsResponseSchema,
+  responseSchema: listCommentThreadsResponseSchemaPreNoteId,
 });
 export const epicListCommentThreadsUpgradeV12ToV13 = defineUpgradePath<
   typeof epicListCommentThreadsV12,
@@ -1370,6 +1731,57 @@ export const epicListCommentThreadsUpgradeV12ToV13 = defineUpgradePath<
 >({
   from: epicListCommentThreadsV12.schemaVersion,
   to: epicListCommentThreadsV13.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
+/** 1.4 adds the drawn item a canvas-point anchor is on; 1.3 stays frozen. */
+export const epicListCommentThreadsV14 = defineRpcContract({
+  method: "epic.listCommentThreads",
+  schemaVersion: { major: 1, minor: 4 } as const,
+  requestSchema: listCommentThreadsRequestSchema,
+  responseSchema: listCommentThreadsResponseSchemaPreBesideQuote,
+});
+export const epicListCommentThreadsUpgradeV13ToV14 = defineUpgradePath<
+  typeof epicListCommentThreadsV13,
+  typeof epicListCommentThreadsV14
+>({
+  from: epicListCommentThreadsV13.schemaVersion,
+  to: epicListCommentThreadsV14.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
+/** 1.5 adds the words beside the quote of an artifact anchor; 1.4 stays frozen. */
+export const epicListCommentThreadsV15 = defineRpcContract({
+  method: "epic.listCommentThreads",
+  schemaVersion: { major: 1, minor: 5 } as const,
+  requestSchema: listCommentThreadsRequestSchema,
+  responseSchema: listCommentThreadsResponseSchemaPreBoardSpot,
+});
+export const epicListCommentThreadsUpgradeV14ToV15 = defineUpgradePath<
+  typeof epicListCommentThreadsV14,
+  typeof epicListCommentThreadsV15
+>({
+  from: epicListCommentThreadsV14.schemaVersion,
+  to: epicListCommentThreadsV15.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
+/** 1.6 adds the board a canvas-point anchor is on; 1.5 stays frozen. */
+export const epicListCommentThreadsV16 = defineRpcContract({
+  method: "epic.listCommentThreads",
+  schemaVersion: { major: 1, minor: 6 } as const,
+  requestSchema: listCommentThreadsRequestSchema,
+  responseSchema: listCommentThreadsResponseSchema,
+});
+export const epicListCommentThreadsUpgradeV15ToV16 = defineUpgradePath<
+  typeof epicListCommentThreadsV15,
+  typeof epicListCommentThreadsV16
+>({
+  from: epicListCommentThreadsV15.schemaVersion,
+  to: epicListCommentThreadsV16.schemaVersion,
   upgradeRequest: (request) => request,
   upgradeResponse: (response) => response,
 });
@@ -1525,6 +1937,29 @@ export const epicListCloudChatsUpgradeV15ToV16 = defineUpgradePath<
   upgradeResponse: (response) => response,
 });
 
+// `@1.7` states each row's `publicId`, a key a `@1.6` peer's schema strips.
+// Request unchanged.
+export const epicListCloudChatsV17 = defineRpcContract({
+  method: "epic.listCloudChats",
+  schemaVersion: { major: 1, minor: 7 } as const,
+  requestSchema: listCloudChatsRequestSchema,
+  responseSchema: listCloudChatsResponseV17Schema,
+});
+
+/** A `@1.6` peer's rows carry no `publicId`; each upgrades to `null`. */
+export const epicListCloudChatsUpgradeV16ToV17 = defineUpgradePath<
+  typeof epicListCloudChatsV16,
+  typeof epicListCloudChatsV17
+>({
+  from: epicListCloudChatsV16.schemaVersion,
+  to: epicListCloudChatsV17.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => ({
+    ...response,
+    chats: response.chats.map((row) => ({ ...row, publicId: null })),
+  }),
+});
+
 export const epicResolveCloudChatHeadV12 = defineRpcContract({
   method: "epic.resolveCloudChatHead",
   schemaVersion: { major: 1, minor: 2 } as const,
@@ -1646,6 +2081,31 @@ export const epicChatBackupStatusV10 = defineRpcContract({
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: chatBackupStatusRequestSchema,
   responseSchema: chatBackupStatusResponseSchema,
+});
+
+export const epicChatBackupStatusV11 = defineRpcContract({
+  method: "epic.chatBackupStatus",
+  schemaVersion: { major: 1, minor: 1 } as const,
+  requestSchema: chatBackupStatusRequestSchema,
+  responseSchema: chatBackupStatusResponseV11Schema,
+});
+
+/**
+ * A `@1.0` host names every chat, and the `@1.1` answer only those `behind` or
+ * halted. It states no `updatedAt`.
+ */
+export const epicChatBackupStatusUpgradeV10ToV11 = defineUpgradePath<
+  typeof epicChatBackupStatusV10,
+  typeof epicChatBackupStatusV11
+>({
+  from: epicChatBackupStatusV10.schemaVersion,
+  to: epicChatBackupStatusV11.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: ({ chats }) => ({
+    chats: chats.filter(
+      ({ status, halted }) => status === "behind" || halted !== null,
+    ),
+  }),
 });
 
 // Doc-replica fallback for a chat with no cloud publication and an
@@ -1854,6 +2314,135 @@ export const epicListChatRecordsUpgradeV114ToV115 = defineUpgradePath<
   upgradeResponse: (response) => response,
 });
 
+// `@1.16` adds the required `parentKind`, what the chat's parent is. Request
+// unchanged from `@1.3`; a `@1.15` peer's schema strips the added key.
+export const epicListChatRecordsV116 = defineRpcContract({
+  method: "epic.listChatRecords",
+  schemaVersion: { major: 1, minor: 16 } as const,
+  requestSchema: listChatRecordsRequestV13Schema,
+  responseSchema: listChatRecordsResponseV116Schema,
+});
+
+/** A `@1.15` host has not confirmed what any row's parent is. */
+export const epicListChatRecordsUpgradeV115ToV116 = defineUpgradePath<
+  typeof epicListChatRecordsV115,
+  typeof epicListChatRecordsV116
+>({
+  from: epicListChatRecordsV115.schemaVersion,
+  to: epicListChatRecordsV116.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) =>
+    response.kind === "snapshot"
+      ? {
+          ...response,
+          chats: response.chats.map((chat) => ({
+            ...chat,
+            parentKind: "unconfirmed" as const,
+          })),
+        }
+      : response,
+});
+
+// `@1.17` adds `select`, which reads rows by id (`chat-records.ts`). Rows are
+// unchanged from `@1.16`.
+export const epicListChatRecordsV117 = defineRpcContract({
+  method: "epic.listChatRecords",
+  schemaVersion: { major: 1, minor: CHAT_RECORD_SELECT_LIST_MINOR } as const,
+  requestSchema: listChatRecordsRequestV117Schema,
+  responseSchema: listChatRecordsResponseV117Schema,
+});
+
+/** A `@1.16` request is the whole read, and so is its answer. */
+export const epicListChatRecordsUpgradeV116ToV117 = defineUpgradePath<
+  typeof epicListChatRecordsV116,
+  typeof epicListChatRecordsV117
+>({
+  from: epicListChatRecordsV116.schemaVersion,
+  to: epicListChatRecordsV117.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
+// `@1.18` adds the `without-agents` select and `appliedSelect`, which answers
+// it (`chat-records.ts`). Rows are unchanged from `@1.16`.
+export const epicListChatRecordsV118 = defineRpcContract({
+  method: "epic.listChatRecords",
+  schemaVersion: {
+    major: 1,
+    minor: CHAT_RECORD_WITHOUT_AGENTS_LIST_MINOR,
+  } as const,
+  requestSchema: listChatRecordsRequestV118Schema,
+  responseSchema: listChatRecordsResponseV118Schema,
+});
+
+/** A `@1.17` request never asks for `without-agents`. */
+export const epicListChatRecordsUpgradeV117ToV118 = defineUpgradePath<
+  typeof epicListChatRecordsV117,
+  typeof epicListChatRecordsV118
+>({
+  from: epicListChatRecordsV117.schemaVersion,
+  to: epicListChatRecordsV118.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
+// Bounded windows and ids read from the selected task's artifact index.
+export const epicIndexReadV10 = defineRpcContract({
+  method: "epic.index.read",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: epicIndexReadRequestSchema,
+  responseSchema: epicIndexReadResultSchema,
+});
+
+// The artifact index questions (`index-questions.ts`), answered by the
+// computer serving the task's index. Optional and off the released floor: a
+// host that predates them answers `E_HOST_UNSUPPORTED`, and still serves the
+// whole index on `epic.state.subscribe@1`.
+export const epicIndexResolvePathsV10 = defineRpcContract({
+  method: "epic.index.resolvePaths",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: epicIndexResolvePathsRequestSchema,
+  responseSchema: epicIndexResolvePathsResponseSchema,
+});
+
+export const epicIndexSearchTitlesV10 = defineRpcContract({
+  method: "epic.index.searchTitles",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: epicIndexSearchTitlesRequestSchema,
+  responseSchema: epicIndexSearchTitlesResponseSchema,
+});
+
+export const epicIndexSummarizeSubtreesV10 = defineRpcContract({
+  method: "epic.index.summarizeSubtrees",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: epicIndexSummarizeSubtreesRequestSchema,
+  responseSchema: epicIndexSummarizeSubtreesResponseSchema,
+});
+
+export const epicIndexCanExportSelectionV10 = defineRpcContract({
+  method: "epic.index.canExportSelection",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: epicIndexCanExportSelectionRequestSchema,
+  responseSchema: epicIndexCanExportSelectionResponseSchema,
+});
+
+export const epicIndexFirstOpenableV10 = defineRpcContract({
+  method: "epic.index.firstOpenable",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: epicIndexFirstOpenableRequestSchema,
+  responseSchema: epicIndexFirstOpenableResponseSchema,
+});
+
+// The checked delete (`index-delete.ts`): deletes an artifact and exactly the
+// subtree `epic.index.summarizeSubtrees` tokened, or nothing. Off the released
+// floor; a peer that predates it answers `E_HOST_UNSUPPORTED`.
+export const epicIndexDeleteSubtreeV10 = defineRpcContract({
+  method: "epic.index.deleteSubtree",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: epicIndexDeleteSubtreeRequestSchema,
+  responseSchema: epicIndexDeleteSubtreeResponseSchema,
+});
+
 // Sets one chat's appearance (`chat-appearance.ts`). Optional and off the
 // released floor: a host that predates it answers `E_HOST_UNSUPPORTED` and
 // the caller keeps the appearance it derives from the chat's id.
@@ -1882,7 +2471,26 @@ export const epicReadThreadStartsV10 = defineRpcContract({
   method: "epic.readThreadStarts",
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: readThreadStartsRequestSchema,
+  responseSchema: readThreadStartsResponseSchemaV10,
+});
+
+// `@1.1` adds each present start's own message, optional: a host that predates
+// it sends none, and the app shows the thread without it.
+export const epicReadThreadStartsV11 = defineRpcContract({
+  method: "epic.readThreadStarts",
+  schemaVersion: { major: 1, minor: 1 } as const,
+  requestSchema: readThreadStartsRequestSchema,
   responseSchema: readThreadStartsResponseSchema,
+});
+
+export const epicReadThreadStartsUpgradeV10ToV11 = defineUpgradePath<
+  typeof epicReadThreadStartsV10,
+  typeof epicReadThreadStartsV11
+>({
+  from: epicReadThreadStartsV10.schemaVersion,
+  to: epicReadThreadStartsV11.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
 });
 
 // Brings an evicted chat's records back onto its host before a message is
@@ -2041,6 +2649,23 @@ export const epicDeletedArtifactsReviveV20 = defineRpcContract({
   responseSchema: deletedArtifactsReviveResponseSchemaV20,
 });
 
+export const epicDeletedArtifactsReviveV21 = defineRpcContract({
+  method: "epic.deletedArtifacts.revive",
+  schemaVersion: { major: 2, minor: 1 } as const,
+  requestSchema: deletedArtifactsReviveRequestSchemaV21,
+  responseSchema: deletedArtifactsReviveResponseSchemaV21,
+});
+
+export const epicDeletedArtifactsReviveUpgradeV20ToV21 = defineUpgradePath<
+  typeof epicDeletedArtifactsReviveV20,
+  typeof epicDeletedArtifactsReviveV21
+>({
+  from: epicDeletedArtifactsReviveV20.schemaVersion,
+  to: epicDeletedArtifactsReviveV21.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
 export const epicDeletedArtifactsReviveUpgradeV10ToV20 = defineUpgradePath<
   typeof epicDeletedArtifactsReviveV10,
   typeof epicDeletedArtifactsReviveV20
@@ -2051,32 +2676,11 @@ export const epicDeletedArtifactsReviveUpgradeV10ToV20 = defineUpgradePath<
   upgradeResponse: (response) => ({ ...response, source: "legacy" }),
 });
 
-export const epicKeptFilesListV10 = defineRpcContract({
-  method: "epic.keptFiles.list",
+export const epicRefusedChangesDismissV10 = defineRpcContract({
+  method: "epic.refusedChanges.dismiss",
   schemaVersion: { major: 1, minor: 0 } as const,
-  requestSchema: keptFilesListRequestSchema,
-  responseSchema: keptFilesListResponseSchema,
-});
-
-export const epicKeptFilesReadV10 = defineRpcContract({
-  method: "epic.keptFiles.read",
-  schemaVersion: { major: 1, minor: 0 } as const,
-  requestSchema: keptFileRequestSchema,
-  responseSchema: keptFilesReadResponseSchema,
-});
-
-export const epicKeptFilesRestoreV10 = defineRpcContract({
-  method: "epic.keptFiles.restore",
-  schemaVersion: { major: 1, minor: 0 } as const,
-  requestSchema: keptFileRequestSchema,
-  responseSchema: keptFilesRestoreResponseSchema,
-});
-
-export const epicKeptFilesRemoveV10 = defineRpcContract({
-  method: "epic.keptFiles.remove",
-  schemaVersion: { major: 1, minor: 0 } as const,
-  requestSchema: keptFileRequestSchema,
-  responseSchema: keptFilesRemoveResponseSchema,
+  requestSchema: refusedChangesDismissRequestSchema,
+  responseSchema: refusedChangesDismissResponseSchema,
 });
 
 export const epicArtifactVersionSettingsGetV10 = defineRpcContract({
@@ -2148,6 +2752,27 @@ export const epicContinueSubagentV10 = defineRpcContract({
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: continueSubagentRequestSchema,
   responseSchema: continueSubagentResponseSchema,
+});
+
+// `epic.continueSubagent@1.1` adds Antigravity CLI subagents (forked first so
+// the original child session is never modified) with the same wire request and
+// response schemas as 1.0. Clients gate the control on @1.1 for Antigravity
+// cards so a 1.0 host is never asked to continue one.
+export const epicContinueSubagentV11 = defineRpcContract({
+  method: "epic.continueSubagent",
+  schemaVersion: { major: 1, minor: 1 } as const,
+  requestSchema: continueSubagentRequestSchema,
+  responseSchema: continueSubagentResponseSchema,
+});
+
+export const epicContinueSubagentUpgradeV10ToV11 = defineUpgradePath<
+  typeof epicContinueSubagentV10,
+  typeof epicContinueSubagentV11
+>({
+  from: epicContinueSubagentV10.schemaVersion,
+  to: epicContinueSubagentV11.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
 });
 
 export {
@@ -2309,6 +2934,21 @@ export const epicCreateChatUpgradeV17ToV18 = defineUpgradePath<
 >({
   from: epicCreateChatV17.schemaVersion,
   to: epicCreateChatV18.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+export const epicCreateChatV19 = defineRpcContract({
+  method: "epic.createChat",
+  schemaVersion: { major: 1, minor: 9 } as const,
+  requestSchema: createChatRequestSchemaV18,
+  responseSchema: createChatResponseSchemaV18,
+});
+export const epicCreateChatUpgradeV18ToV19 = defineUpgradePath<
+  typeof epicCreateChatV18,
+  typeof epicCreateChatV19
+>({
+  from: epicCreateChatV18.schemaVersion,
+  to: epicCreateChatV19.schemaVersion,
   upgradeRequest: (request) => request,
   upgradeResponse: (response) => response,
 });

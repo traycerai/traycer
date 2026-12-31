@@ -47,15 +47,27 @@ export const authSignInFailureToast =
 export const linkLoginAlreadySignedInToast =
   scopedToastChannel("link-login")("already-signed-in");
 
+/** An "Open in Traycer" link to a chat this person can't open. */
+export const chatLinkRefusedToast = scopedToastChannel("chat-link")("refused");
+
+/** An "Open in Traycer" link to a chat its task's lists do not hold. */
+export const chatLinkMissingToast = scopedToastChannel("chat-link")("missing");
+
 /**
  * A host this client refused because its published Noise static key no longer
- * matches the one pinned on first sight (browser-security-hardening H11), and
- * a certificate a server presented that this machine does not trust. Both are
- * per-entity: repeated refusals of the same host or the same server say the
- * same thing, and the recovery is one decision, not a growing stack.
+ * matches the one pinned on first sight (browser-security-hardening H11).
+ * Per-host: repeated refusals of the same host say the same thing, and the
+ * recovery is one decision, not a growing stack.
  */
 export const hostKeyPinMismatchToast = scopedToastChannel("host-key-pin");
-export const untrustedCertificateToast = scopedToastChannel("cert-untrusted");
+
+/**
+ * Every server certificate this machine refused. Global, not server-scoped: a
+ * router, a Wi-Fi sign-in page or a proxy answers for every server at once, so
+ * all of them are one fault.
+ */
+export const insecureConnectionToast =
+  scopedToastChannel("connection")("insecure");
 
 /**
  * Main refused a cross-window auth-session projection this window pushed

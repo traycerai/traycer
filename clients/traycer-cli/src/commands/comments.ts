@@ -11,10 +11,10 @@ import {
 } from "@traycer/protocol/comments/comments-xml-formatting";
 import {
   callHostRpc,
-  parseCanonicalHostResponse,
   parseUserInput,
   toAgentCliError,
 } from "../internal/host-rpc";
+import { parseCanonicalHostResponse } from "../internal/canonical-host-response";
 import { resolveEpicId } from "../internal/agent-context";
 import type { CommandFn } from "../runner/runner";
 

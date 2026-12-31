@@ -120,11 +120,13 @@ export function SideSplitItem(
     memberTab(item.left),
     focusedSide === "left",
     leftSection,
+    "chevron",
   );
   const rightGroup = useStripTaskGroup(
     memberTab(item.right),
     focusedSide === "right",
     rightSection,
+    "chevron",
   );
   const leftLabel = useSplitMemberLabel(item.left);
   const rightLabel = useSplitMemberLabel(item.right);
@@ -325,7 +327,7 @@ interface SideSplitMemberProps {
   readonly member: HeaderStripMember;
   /** The agents nested under this half's task, drawn after the pair. */
   readonly group: StripTaskGroup | null;
-  /** What this half draws in the Activity view's section; `null` in the Layered view. */
+  /** What this half draws in its section; `null` in a list with no sections. */
   readonly section: StripTaskRow | null;
   /** The other half's tab, which scopes an empty half's own menu. */
   readonly partner: HeaderTab | null;
@@ -409,7 +411,6 @@ function SideFillableMember(
     "aria-label": unavailable ? label : "Choose a view for this split side",
     "data-testid": `split-tab-placeholder-${side}`,
     onClick: focusSide,
-    onFocus: focusSide,
     onKeyDown: (event: KeyboardEvent<HTMLDivElement>) => {
       if (event.key !== "Enter" && event.key !== " ") return;
       event.preventDefault();

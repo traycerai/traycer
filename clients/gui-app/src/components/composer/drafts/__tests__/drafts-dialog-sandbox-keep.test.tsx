@@ -16,6 +16,7 @@ import {
   PERSONAL_NEW,
 } from "@/lib/sandboxes/__tests__/staged-sandbox-run-harness";
 import {
+  newBotSurfaceKey,
   newConversationSurfaceKey,
   useSurfaceHostSelectionStore,
 } from "@/stores/host/surface-host-selection-store";
@@ -159,8 +160,10 @@ describe("Drafts inventory opening a start-page row", () => {
     await running;
 
     expect(stop).not.toHaveBeenCalled();
-    expect(useSurfaceHostSelectionStore.getState().selections[surfaceKey]).toBe(
-      created.accepted.hostId,
-    );
+    expect(
+      useSurfaceHostSelectionStore.getState().selections[
+        newBotSurfaceKey(epicId)
+      ],
+    ).toBe(created.accepted.hostId);
   });
 });

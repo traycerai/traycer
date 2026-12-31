@@ -9,7 +9,6 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { carryViewedHostIntoSettingsScope } from "@/components/settings/host-scope/carry-viewed-host-into-settings";
 import type { HostScope } from "@/components/settings/host-scope/use-host-scope";
 import {
   DEFAULT_HOST_OVERVIEW_TAB,
@@ -22,13 +21,12 @@ import { useHostsPageStore } from "@/stores/settings/hosts-page-store";
 import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
 import {
   acknowledgeSettingsOpenIntent,
-  settingsOpenIntentHostId,
   useSettingsOpenIntent,
 } from "@/stores/tabs/settings-open-intent-store";
 
 /**
- * Carries the Hosts tab a retired section id (`worktrees` or `diagnostics`)
- * mapped onto when `SettingsPanelForSection` rendered it directly.
+ * Carries the Hosts tab a retired section id (`diagnostics`) mapped onto when
+ * `SettingsPanelForSection` rendered it directly.
  */
 export const SettingsRetiredHostTabContext =
   createContext<HostOverviewTab | null>(null);
@@ -46,10 +44,8 @@ export type HostOverviewTabBadges = Readonly<
 
 export const NO_HOST_OVERVIEW_TAB_BADGES: HostOverviewTabBadges = {
   overview: null,
+  running: null,
   updates: null,
-  providers: null,
-  variables: null,
-  worktrees: null,
   ports: null,
   simulators: null,
   data: null,
@@ -106,12 +102,8 @@ function useSyncHostTabSelection(
   }
   if (requested !== null) setTab(requested);
 
-  // The intent's machine becomes the Settings scope before paint, and the
-  // intent is spent. LAYOUT, so the page never paints a frame of the previous
-  // machine under an intent that named another.
   useLayoutEffect(() => {
     if (intent === null) return;
-    carryViewedHostIntoSettingsScope(settingsOpenIntentHostId(intent));
     acknowledgeSettingsOpenIntent(intent.id);
   }, [intent]);
 
@@ -153,7 +145,7 @@ export function useHostsPageTabSelection(
   if (pending === tab && !needsDetail) setPending(null);
 
   // A suspended render can choose its body, but only a committed one can
-  // change the shared selection or clear a provider's focus key.
+  // change the shared selection.
   const selection = useSyncHostTabSelection(scope, pending ?? tab, setPending);
   useLayoutEffect(() => {
     if (pending === null) return;

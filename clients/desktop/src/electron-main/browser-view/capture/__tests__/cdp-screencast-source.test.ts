@@ -5,6 +5,7 @@ import type { BrowserDebugLease } from "../../debug/browser-debug-session";
 import {
   CdpScreencastSource,
   PAINT_HOLDING_LIMIT_MS,
+  PAINT_REPORT_WAIT_MS,
   RECOVERY_FENCE_MS,
   RETIRE_WAIT_MAX_MS,
   type NativeCaptureDrawSignal,
@@ -68,6 +69,10 @@ class FakeDebugger implements BrowserViewDebugger {
    * evaluate with no answer queued answers `{}`.
    */
   readonly evaluateValues: boolean[] = [];
+  /** The context each `Page.createIsolatedWorld` answers, in order. */
+  readonly worlds: number[] = [];
+  /** How each `Page.captureScreenshot` answers, in order; then with a picture. */
+  readonly shots: Array<Promise<unknown>> = [];
   /** Methods that answer with an error, once `enableGate` lets them answer. */
   readonly refused = new Set<string>();
   private scriptsAdded = 0;
@@ -147,6 +152,13 @@ class FakeDebugger implements BrowserViewDebugger {
       if (evaluateGate !== undefined) await evaluateGate;
       const value = this.evaluateValues.shift();
       if (value !== undefined) return { result: { type: "boolean", value } };
+    }
+    if (method === "Page.createIsolatedWorld") {
+      const executionContextId = this.worlds.shift();
+      return executionContextId === undefined ? {} : { executionContextId };
+    }
+    if (method === "Page.captureScreenshot") {
+      return this.shots.shift() ?? { data: "AQI=" };
     }
     if (method === "Target.attachToTarget") {
       this.targetAttaches += 1;
@@ -337,6 +349,9 @@ interface SetupOptions {
   guestGone?: () => boolean;
   dialogsUnrelayed?: () => boolean;
   pageZoom?: number | (() => number);
+  isRescaling?: () => boolean;
+  /** The source's monotonic clock, `performance.now` unless a test sets it. */
+  monotonicMs?: () => number;
   deviceWidth?: number;
   deviceHeight?: number;
   navigation?: { outstanding: number; committedAtMs: number | null };
@@ -349,6 +364,8 @@ interface SetupOptions {
   textFocusReady?: (supported: boolean) => void;
   /** Counts the focus observations the page reports. */
   textFocusObserved?: () => void;
+  /** The page's size while an override pins it. */
+  landedSize?: { readonly width: number; readonly height: number };
 }
 
 function setup(options: SetupOptions) {
@@ -412,8 +429,10 @@ function setup(options: SetupOptions) {
       typeof options.pageZoom === "function"
         ? options.pageZoom()
         : (options.pageZoom ?? 1),
+    isRescaling: options.isRescaling ?? (() => false),
+    landedSize: () => options.landedSize ?? null,
     dialogsUnrelayed: options.dialogsUnrelayed ?? (() => false),
-    monotonicMs: () => performance.now(),
+    monotonicMs: options.monotonicMs ?? (() => performance.now()),
     claimSession: (sessionId) => claimed.push(sessionId),
     renewals: {
       isRenewing: () => renewing,
@@ -604,6 +623,77 @@ describe("CdpScreencastSource", () => {
     await expect(h.waitForFailure()).resolves.toBe("capture_failed");
     expect(h.failures).toEqual(["capture_failed"]);
     h.source.stop();
+  });
+
+  describe("a start refused while a navigation replaces the page", () => {
+    /**
+     * Ends a scroll, which opens a fresh session, and refuses the start there.
+     * Resolves to that session once the refusal has been handled.
+     */
+    async function refuseStartAfterScroll(h: {
+      readonly debuggerPort: FakeDebugger;
+      readonly source: CdpScreencastSource;
+    }): Promise<string> {
+      const start = h.debuggerPort.deferNextStart();
+      h.source.guestScrolled(true);
+      await waitForScreencastStarts(h.debuggerPort, 2);
+      const session = h.debuggerPort.cast();
+      start.reject(new Error("Not attached to an active page"));
+      // The refusal is handled in microtasks, all run by the next timer turn.
+      await vi.advanceTimersByTimeAsync(0);
+      return session;
+    }
+
+    it("captures on a fresh session once the document committed afterwards paints", async () => {
+      vi.useFakeTimers();
+      const h = setup({});
+      await h.debuggerPort.waitForStarts(1);
+      await h.settle();
+      h.navigate("start");
+      const refused = await refuseStartAfterScroll(h);
+
+      h.debuggerPort.frameTrees.push(frameTree("next"));
+      h.navigate("commit");
+      h.painted("next", "firstPaint");
+
+      await waitForScreencastStarts(h.debuggerPort, 3);
+      expect(h.debuggerPort.cast()).not.toBe(refused);
+      expect(h.failures).toEqual([]);
+      h.source.stop();
+    });
+
+    it("starts again when the navigation stops without committing", async () => {
+      vi.useFakeTimers();
+      const h = setup({});
+      await h.debuggerPort.waitForStarts(1);
+      await h.settle();
+      h.navigate("start");
+      await refuseStartAfterScroll(h);
+
+      h.navigate("stop");
+
+      await waitForScreencastStarts(h.debuggerPort, 3);
+      expect(h.failures).toEqual([]);
+      h.source.stop();
+    });
+
+    it("captures on a fresh session once a document committed before it paints", async () => {
+      vi.useFakeTimers();
+      const h = setup({});
+      await h.debuggerPort.waitForStarts(1);
+      await h.settle();
+      h.navigate("start");
+      h.debuggerPort.frameTrees.push(frameTree("next"));
+      h.navigate("commit");
+      const refused = await refuseStartAfterScroll(h);
+
+      h.painted("next", "firstPaint");
+
+      await waitForScreencastStarts(h.debuggerPort, 3);
+      expect(h.debuggerPort.cast()).not.toBe(refused);
+      expect(h.failures).toEqual([]);
+      h.source.stop();
+    });
   });
 
   it("ignores an in-flight start rejected by renewal and captures a fresh frame", async () => {
@@ -1485,6 +1575,155 @@ describe("CdpScreencastSource", () => {
     expect(h.debuggerPort.commands).toHaveLength(commandCountAfterStop);
   });
 
+  it("sends no frame while its guest is rescaled, and sends them again afterwards", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(100_000));
+    let rescaling = false;
+    const h = setup({ isRescaling: () => rescaling });
+    await h.debuggerPort.waitForStarts(1);
+    await h.settle();
+    h.frame(100);
+    rescaling = true;
+    vi.setSystemTime(new Date(100_100));
+    h.frame(100.1);
+    expect(h.frames).toHaveLength(1);
+
+    rescaling = false;
+    vi.setSystemTime(new Date(100_200));
+    h.frame(100.2);
+
+    expect(h.frames).toHaveLength(2);
+    h.source.stop();
+  });
+
+  it("restarts once its guest is rescaled, keeping the newest view current and dropping frames taken before", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(100_000));
+    let pageZoom = 1;
+    const h = setup({ pageZoom: () => pageZoom });
+    await h.debuggerPort.waitForStarts(1);
+    await h.settle();
+    h.frame(100);
+    const commandsBefore = h.debuggerPort.commands.length;
+    vi.setSystemTime(new Date(100_100));
+
+    // The rescale moved the page zoom, which is no layout change.
+    pageZoom = 1.25;
+    h.source.rescaled();
+
+    expect(h.source.newestViewGeneration()).toBe(0);
+    await h.debuggerPort.waitForStarts(2);
+    expect(
+      h.debuggerPort.commands
+        .slice(commandsBefore)
+        .map((command) => command.method)
+        .filter(
+          (method) =>
+            method === "Page.stopScreencast" ||
+            method === "Page.startScreencast",
+        ),
+    ).toEqual(["Page.stopScreencast", "Page.startScreencast"]);
+    h.frame(100.05);
+    expect(h.frames).toHaveLength(1);
+    vi.setSystemTime(new Date(100_200));
+    h.frame(100.2);
+    expect(h.views).toEqual([0, 1]);
+    h.source.stop();
+  });
+
+  it.each([
+    {
+      label: "1 px off the landed size reports the landed size",
+      pageZoom: 1,
+      landedSize: { width: 412, height: 751 },
+      box: { deviceWidth: 413, deviceHeight: 752 },
+      reported: { width: 412, height: 751 },
+    },
+    {
+      label: "2 px off the landed size reports what it measured",
+      pageZoom: 1,
+      landedSize: { width: 412, height: 751 },
+      box: { deviceWidth: 414, deviceHeight: 753 },
+      reported: { width: 414, height: 753 },
+    },
+    {
+      label: "with no landed size reports its own rounded",
+      pageZoom: 1.25,
+      landedSize: undefined,
+      box: { deviceWidth: 516, deviceHeight: 939 },
+      reported: { width: 413, height: 751 },
+    },
+  ])(
+    "a frame whose box measures $label",
+    async ({ pageZoom, landedSize, box, reported }) => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date(100_000));
+      const h = setup({ pageZoom: () => pageZoom, landedSize, ...box });
+      await h.debuggerPort.waitForStarts(1);
+      await h.settle();
+
+      h.frame(100);
+
+      expect(h.frames).toEqual([expect.objectContaining(reported)]);
+      h.source.stop();
+    },
+  );
+
+  it("retires the view on show when the layout is lost, and accepts a later frame at the same zoom as a new view", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(100_000));
+    const h = setup({});
+    await h.debuggerPort.waitForStarts(1);
+    await h.settle();
+    h.frame(100);
+    expect(h.source.newestViewGeneration()).toBe(0);
+    vi.setSystemTime(new Date(100_100));
+
+    h.source.layoutLost();
+
+    expect(h.source.newestViewGeneration()).toBeNull();
+    await h.debuggerPort.waitForStarts(2);
+    vi.setSystemTime(new Date(100_200));
+    h.frame(100.2);
+    expect(h.views).toEqual([0, 1]);
+    expect(h.source.newestViewGeneration()).toBe(1);
+    h.source.stop();
+  });
+
+  it("takes no layout as lost before it knows a zoom", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(100_000));
+    let pageZoom = 1;
+    const attach = gate();
+    const h = setup({ pageZoom: () => pageZoom, attachGate: attach.promise });
+
+    h.source.layoutLost();
+
+    // The zoom the first frame is checked against is read at the first start.
+    pageZoom = 1.25;
+    attach.open();
+    await h.debuggerPort.waitForStarts(1);
+    await h.settle();
+    h.frame(100);
+    expect(h.frames).toHaveLength(1);
+    h.source.stop();
+  });
+
+  it("leaves nothing running when the layout is lost after stop", async () => {
+    vi.useFakeTimers();
+    const h = setup({});
+    await h.debuggerPort.waitForStarts(1);
+    await h.settle();
+    h.source.stop();
+    const commands = h.debuggerPort.commands.length;
+    const timers = vi.getTimerCount();
+
+    h.source.layoutLost();
+
+    expect(vi.getTimerCount()).toBe(timers);
+    expect(h.debuggerPort.commands).toHaveLength(commands);
+  });
+
   it("drops and restarts on a page zoom change before sending the new viewport", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date(100_000));
@@ -1828,7 +2067,7 @@ describe("CdpScreencastSource", () => {
     expect(h.failures).toEqual([]);
   });
 
-  it("gives every frame its own navigation generation until one is captured after the new document's first paint", async () => {
+  it("keeps one navigation generation from a navigation's start to its commit, then gives every frame its own until one is captured after the new document's first paint", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date(10_000));
     const h = setup({});
@@ -1840,12 +2079,18 @@ describe("CdpScreencastSource", () => {
     h.navigate("start");
     h.frame(9.996);
     h.frame(9.997);
+    // The old document is still the one in use; a question to it has to wait.
+    expect(h.source.documentGeneration()).toBe(0);
+    expect(h.source.settledNavigationGeneration()).toBeNull();
     h.debuggerPort.frameTrees.push(frameTree("next"));
     h.navigate("commit");
     await vi.advanceTimersByTimeAsync(0);
     // Paint holding: the previous document's picture, after the commit.
     h.frame(9.998);
-    expect(h.generations).toEqual([0, 0, 1, 2, 3]);
+    h.frame(9.999);
+    expect(h.generations).toEqual([0, 0, 0, 0, 1, 2]);
+    expect(h.source.documentGeneration()).toBeNull();
+    expect(h.source.settledNavigationGeneration()).toBeNull();
 
     vi.setSystemTime(new Date(10_100));
     h.painted("next", "firstPaint");
@@ -1868,7 +2113,8 @@ describe("CdpScreencastSource", () => {
     vi.setSystemTime(new Date(10_200));
     h.frame(10.15);
     h.frame(10.16);
-    expect(h.generations).toEqual([0, 0, 1, 2, 3, 4, 4]);
+    expect(h.generations).toEqual([0, 0, 0, 0, 1, 2, 3, 3]);
+    expect(h.source.settledNavigationGeneration()).toBe(3);
     h.source.stop();
   });
 
@@ -1938,6 +2184,51 @@ describe("CdpScreencastSource", () => {
     h.source.stop();
   });
 
+  it("settles at once on a first paint the guest told before the commit", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(10_000));
+    const h = setup({});
+    await h.debuggerPort.waitForStarts(1);
+    await h.settle();
+    h.navigate("start");
+    h.painted("next", "firstPaint");
+    h.debuggerPort.frameTrees.push(frameTree("next"));
+    h.navigate("commit");
+    // No time passes, so the paint-holding limit settles nothing here.
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.debuggerPort.startsSent()).toBe(2);
+
+    vi.setSystemTime(new Date(10_100));
+    h.frame(10.05);
+    h.frame(10.06);
+    expect(h.generations).toEqual([1, 1]);
+    expect(h.source.settledNavigationGeneration()).toBe(1);
+    h.source.stop();
+  });
+
+  it("keeps a paint told before its commit through a frame that settles the document before it", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(10_000));
+    const h = setup({});
+    await h.debuggerPort.waitForStarts(1);
+    await h.settle();
+    h.debuggerPort.frameTrees.push(frameTree("first"));
+    h.navigate("commit");
+    await vi.advanceTimersByTimeAsync(0);
+    h.painted("first", "firstPaint");
+    await h.debuggerPort.waitForStarts(2);
+    h.navigate("start");
+    h.painted("second", "firstPaint");
+    vi.setSystemTime(new Date(10_100));
+    h.frame(10.05);
+
+    h.debuggerPort.frameTrees.push(frameTree("second"));
+    h.navigate("commit");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.debuggerPort.startsSent()).toBe(3);
+    h.source.stop();
+  });
+
   it("names the document from the latest commit's query, not an earlier one", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date(10_000));
@@ -1989,7 +2280,54 @@ describe("CdpScreencastSource", () => {
     h.source.stop();
   });
 
-  it("stays unstable after an earlier navigation's commit and paint while a later one is outstanding", async () => {
+  it.each([
+    {
+      events: ["start", "start", "ready", "commit"] as const,
+      settled: 1,
+    },
+    // The second load began after the first was ready, so it is still to come.
+    {
+      events: ["start", "ready", "start", "commit"] as const,
+      settled: null,
+    },
+  ])(
+    "takes a ready navigation to have replaced those before it: after $events and the first paint it names $settled as settled",
+    async ({ events, settled }) => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date(10_000));
+      const h = setup({});
+      await h.debuggerPort.waitForStarts(1);
+      await h.settle();
+      h.debuggerPort.frameTrees.push(frameTree("next"));
+
+      for (const event of events) h.navigate(event);
+      await vi.advanceTimersByTimeAsync(0);
+      h.painted("next", "firstPaint");
+      await h.debuggerPort.waitForStarts(2);
+      vi.setSystemTime(new Date(10_100));
+      h.frame(10.05);
+
+      expect(h.source.documentGeneration()).toBe(1);
+      expect(h.source.settledNavigationGeneration()).toBe(settled);
+      h.source.stop();
+    },
+  );
+
+  it("stays settled at a ready navigation when none is outstanding", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(10_000));
+    const h = setup({});
+    await h.debuggerPort.waitForStarts(1);
+    await h.settle();
+    h.frame(9.99);
+
+    h.navigate("ready");
+
+    expect(h.source.settledNavigationGeneration()).toBe(0);
+    h.source.stop();
+  });
+
+  it("holds one number after an earlier navigation's first paint while a later one is outstanding, unsettled until that one ends", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date(10_000));
     const h = setup({});
@@ -2006,7 +2344,9 @@ describe("CdpScreencastSource", () => {
     vi.setSystemTime(new Date(10_200));
     h.frame(10.15);
     h.frame(10.16);
-    expect(h.generations).toEqual([1, 2]);
+    expect(h.generations).toEqual([1, 1]);
+    expect(h.source.documentGeneration()).toBe(1);
+    expect(h.source.settledNavigationGeneration()).toBeNull();
 
     h.debuggerPort.frameTrees.push(frameTree("second"));
     h.navigate("commit");
@@ -2018,7 +2358,36 @@ describe("CdpScreencastSource", () => {
     vi.setSystemTime(new Date(10_400));
     h.frame(10.35);
     h.frame(10.36);
-    expect(h.generations).toEqual([1, 2, 3, 4, 4]);
+    expect(h.generations).toEqual([1, 1, 2, 3, 3]);
+    expect(h.source.settledNavigationGeneration()).toBe(3);
+    h.source.stop();
+  });
+
+  it("gives every frame its own number through a second navigation that starts before the first document has painted, then shares one", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(10_000));
+    const h = setup({});
+    await h.debuggerPort.waitForStarts(1);
+    await h.settle();
+    h.navigate("start");
+    h.debuggerPort.frameTrees.push(frameTree("first"));
+    h.navigate("commit");
+    await vi.advanceTimersByTimeAsync(0);
+    h.frame(9.99);
+    h.navigate("start");
+    h.frame(9.995);
+    expect(h.generations).toEqual([1, 2]);
+    expect(h.source.documentGeneration()).toBeNull();
+
+    vi.setSystemTime(new Date(10_100));
+    h.painted("first", "firstPaint");
+    await h.debuggerPort.waitForStarts(2);
+    vi.setSystemTime(new Date(10_200));
+    h.frame(10.15);
+    h.frame(10.16);
+    expect(h.generations).toEqual([1, 2, 3, 3]);
+    expect(h.source.documentGeneration()).toBe(3);
+    expect(h.source.settledNavigationGeneration()).toBeNull();
     h.source.stop();
   });
 
@@ -2111,52 +2480,24 @@ describe("CdpScreencastSource", () => {
     h.source.stop();
   });
 
-  it("ends a navigation that stops without committing", async () => {
+  it("ends a navigation that stops without committing, such as a 204, under the number it had and with nothing restarted", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date(10_000));
     const h = setup({});
     await h.debuggerPort.waitForStarts(1);
     await h.settle();
-    h.navigate("start");
-    h.frame(9.99);
-    h.navigate("stop");
-    // The stop restarts the screencast, whose start sends the next picture.
-    await h.debuggerPort.waitForStarts(2);
-    h.frame(9.995);
-    h.frame(9.996);
-
-    expect(h.generations).toEqual([1, 2, 2]);
-    h.source.stop();
-  });
-
-  it("restarts an unsettled navigation when a 204 stop has no repaint", async () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date(10_000));
-    const h = setup({});
-    await h.debuggerPort.waitForStarts(1);
-    await h.settle();
-    const cast = h.debuggerPort.cast();
     h.frame(10);
-    expect(h.source.settledNavigationGeneration()).toBe(h.generations[0]);
-
     const commandsBeforeNavigation = h.debuggerPort.commands.length;
+
     h.navigate("start");
+    h.frame(10.001);
+    expect(h.source.documentGeneration()).toBe(0);
     expect(h.source.settledNavigationGeneration()).toBeNull();
     h.navigate("stop");
+    // Settled by the stop itself: a page that does not repaint sends no frame.
+    expect(h.source.settledNavigationGeneration()).toBe(0);
 
-    const commandsAfterStop = h.debuggerPort.commands.slice(
-      commandsBeforeNavigation,
-    );
-    expect(
-      commandsAfterStop
-        .filter(
-          ({ method }) =>
-            method === "Page.stopScreencast" ||
-            method === "Page.startScreencast",
-        )
-        .map(({ method }) => method),
-    ).toEqual(["Page.stopScreencast"]);
-    await h.debuggerPort.waitForStarts(2);
+    await vi.advanceTimersByTimeAsync(PAINT_HOLDING_LIMIT_MS);
     expect(
       h.debuggerPort.commands
         .slice(commandsBeforeNavigation)
@@ -2164,13 +2505,10 @@ describe("CdpScreencastSource", () => {
           ({ method }) =>
             method === "Page.stopScreencast" ||
             method === "Page.startScreencast",
-        )
-        .map(({ method }) => method),
-    ).toEqual(["Page.stopScreencast", "Page.startScreencast"]);
-    expect(h.debuggerPort.cast()).toBe(cast);
-
-    h.frame(10.001);
-    expect(h.source.settledNavigationGeneration()).toBe(h.generations.at(-1));
+        ),
+    ).toEqual([]);
+    h.frame(10.002);
+    expect(h.generations).toEqual([0, 0, 0]);
     h.source.stop();
   });
 
@@ -2213,13 +2551,42 @@ describe("CdpScreencastSource", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(h.frames).toEqual([]);
     expect(h.debuggerPort.startsSent()).toBe(1);
+    expect(h.source.settledNavigationGeneration()).toBeNull();
 
     h.navigate("stop");
     await h.debuggerPort.waitForStarts(2);
     h.frame(9.99);
     h.frame(9.995);
 
+    expect(h.generations).toEqual([0, 0]);
+    expect(h.source.settledNavigationGeneration()).toBe(0);
+    h.source.stop();
+  });
+
+  it("holds a capture that starts during a navigation in flight through its commit, naming the old document until then", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(10_000));
+    const h = setup({ navigation: { outstanding: 1, committedAtMs: null } });
+    await h.debuggerPort.waitForStarts(1);
+    h.frame(9.98);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.frames).toEqual([]);
+    expect(h.source.documentGeneration()).toBe(0);
+    expect(h.source.settledNavigationGeneration()).toBeNull();
+
+    h.debuggerPort.frameTrees.push(frameTree("next"));
+    h.navigate("commit");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.source.documentGeneration()).toBeNull();
+    expect(h.debuggerPort.startsSent()).toBe(1);
+
+    vi.setSystemTime(new Date(10_100));
+    h.painted("next", "firstPaint");
+    await h.debuggerPort.waitForStarts(2);
+    h.frame(10.05);
+    h.frame(10.06);
     expect(h.generations).toEqual([1, 1]);
+    expect(h.source.settledNavigationGeneration()).toBe(1);
     h.source.stop();
   });
 
@@ -2827,9 +3194,12 @@ describe("CdpScreencastSource", () => {
     expect(h.views).toEqual([0, 0, 1, 1, 2, 3, 4, 5, 6, 7, 7, 8, 9]);
     expect(h.source.newestViewGeneration()).toBe(9);
 
-    // A navigation moves it even where the picture is the same.
+    // A navigation moves it from its commit, even where the picture is the same.
     h.navigate("start");
     h.frameShowing(9.993, { deviceWidth: 700.4, deviceHeight: 500.2 });
+    expect(h.views.at(-1)).toBe(9);
+    h.navigate("commit");
+    h.frameShowing(9.994, { deviceWidth: 700.4, deviceHeight: 500.2 });
     expect(h.views.at(-1)).toBe(10);
     expect(h.source.newestViewGeneration()).toBe(10);
 
@@ -3654,5 +4024,245 @@ describe("CdpScreencastSource", () => {
       expect(h.failures).toEqual([]);
       h.source.stop();
     });
+  });
+});
+
+describe("a committed document Chromium reports no paint for", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const pageTree = (loaderId: string, url: string): Promise<unknown> =>
+    Promise.resolve({
+      frameTree: { frame: { id: "top", loaderId, url } },
+    });
+
+  interface Harness {
+    readonly debuggerPort: FakeDebugger;
+    readonly source: CdpScreencastSource;
+    readonly settle: () => Promise<void>;
+    readonly frame: (timestamp: number | undefined) => void;
+    readonly navigate: (event: NativeCaptureNavigationEvent) => void;
+    readonly painted: (loaderId: string, name: string) => void;
+    readonly endSession: (sessionId: string) => void;
+    readonly draw: (state: NativeCaptureDrawState) => void;
+  }
+  const sent = (h: Harness, method: string): FakeDebugger["commands"] =>
+    h.debuggerPort.commands.filter((command) => command.method === method);
+  const captures = (h: Harness): number =>
+    sent(h, "Page.captureScreenshot").length;
+
+  /** Moves only with the fake timers, however slow the machine is. */
+  const timerClock = { monotonicMs: () => Date.now() };
+
+  /** A capture that has settled once, under fake timers. */
+  async function watching(): Promise<Harness> {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(10_000));
+    const h = setup(timerClock);
+    await h.debuggerPort.waitForStarts(1);
+    await h.settle();
+    return h;
+  }
+
+  /** The answers the guest gives for one document that can be proved shown. */
+  function script(h: Harness, loaderId: string): void {
+    h.debuggerPort.frameTrees.push(pageTree(loaderId, "https://example.test/"));
+    h.debuggerPort.worlds.push(7);
+    h.debuggerPort.evaluateValues.push(true);
+  }
+
+  async function commit(h: Harness): Promise<void> {
+    h.navigate("start");
+    h.navigate("commit");
+    h.navigate("stop");
+    await vi.advanceTimersByTimeAsync(0);
+  }
+
+  it("settles it from an unclipped capture once the wait for a report has passed", async () => {
+    const h = await watching();
+    script(h, "next");
+    await commit(h);
+    await vi.advanceTimersByTimeAsync(PAINT_REPORT_WAIT_MS - 1);
+    expect(captures(h)).toBe(0);
+    expect(h.debuggerPort.startsSent()).toBe(1);
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(
+      sent(h, "Page.captureScreenshot").map((command) => command.params),
+    ).toEqual([{ format: "jpeg", quality: 1, optimizeForSpeed: true }]);
+    expect(sent(h, "Page.createIsolatedWorld")[0]?.params.frameId).toBe("top");
+    expect(h.debuggerPort.evaluatesSent()[0]?.params.contextId).toBe(7);
+    expect(h.debuggerPort.startsSent()).toBe(2);
+    await vi.advanceTimersByTimeAsync(200);
+    h.frame(10.6);
+    expect(h.source.settledNavigationGeneration()).not.toBeNull();
+    // The frame's ack answers, so the session has nothing to wait on.
+    await h.debuggerPort.until(() => h.debuggerPort.pending() === 0);
+    h.source.stop();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("counts the wait from the commit for a capture that joins after it", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(10_000));
+    const h = setup({
+      ...timerClock,
+      navigation: { outstanding: 0, committedAtMs: Date.now() - 200 },
+    });
+    script(h, "next");
+    await vi.advanceTimersByTimeAsync(PAINT_REPORT_WAIT_MS - 201);
+    expect(captures(h)).toBe(0);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(captures(h)).toBe(1);
+    h.source.stop();
+  });
+
+  it("asks for no capture when a paint is reported during the wait", async () => {
+    const h = await watching();
+    script(h, "next");
+    await commit(h);
+    h.painted("next", "firstPaint");
+    await vi.advanceTimersByTimeAsync(PAINT_HOLDING_LIMIT_MS);
+    expect(captures(h)).toBe(0);
+    h.source.stop();
+  });
+
+  it.each([
+    // The newer commit's own paint-holding limit stands.
+    { left: "a newer commit", leave: (h: Harness) => commit(h), timers: 1 },
+    {
+      left: "a stopped capture",
+      leave: async (h: Harness) => h.source.stop(),
+      timers: 0,
+    },
+  ])("drops the wait for $left", async ({ leave, timers }) => {
+    const h = await watching();
+    script(h, "next");
+    await commit(h);
+    await h.debuggerPort.until(() => h.debuggerPort.pending() === 0);
+    expect(vi.getTimerCount()).toBe(2);
+    await leave(h);
+    expect(vi.getTimerCount()).toBe(timers);
+    await vi.advanceTimersByTimeAsync(PAINT_HOLDING_LIMIT_MS);
+    expect(captures(h)).toBe(0);
+    h.source.stop();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("proves it again on a fresh events session, and only there", async () => {
+    const h = await watching();
+    script(h, "next");
+    await commit(h);
+    const ended = h.debuggerPort.events();
+    script(h, "next");
+    const timers = vi.getTimerCount();
+    h.endSession(ended);
+    expect(vi.getTimerCount()).toBe(timers - 1);
+    await vi.advanceTimersByTimeAsync(PAINT_HOLDING_LIMIT_MS - 1);
+    expect(captures(h)).toBe(1);
+    expect(sent(h, "Page.captureScreenshot")[0]?.sessionId).not.toBe(ended);
+    h.source.stop();
+  });
+
+  it("does not start on a document replaced while the guest drew it", async () => {
+    const h = await watching();
+    const drawing = gate();
+    script(h, "next");
+    h.debuggerPort.evaluateGates.push(drawing.promise);
+    await commit(h);
+    await commit(h);
+    drawing.open();
+    await vi.advanceTimersByTimeAsync(PAINT_REPORT_WAIT_MS);
+    expect(captures(h)).toBe(0);
+    h.source.stop();
+  });
+
+  it("does not settle a newer commit from the older one's capture", async () => {
+    const h = await watching();
+    const picture = gate();
+    script(h, "next");
+    h.debuggerPort.shots.push(picture.promise.then(() => ({ data: "AQI=" })));
+    await commit(h);
+    await vi.advanceTimersByTimeAsync(PAINT_REPORT_WAIT_MS);
+    expect(captures(h)).toBe(1);
+    await commit(h);
+    picture.open();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.debuggerPort.startsSent()).toBe(1);
+    h.source.stop();
+  });
+
+  it.each(["", "about:blank", "about:blank#part"])(
+    "leaves the document at %j alone",
+    async (url) => {
+      const h = await watching();
+      h.debuggerPort.frameTrees.push(pageTree("next", url));
+      await commit(h);
+      await vi.advanceTimersByTimeAsync(PAINT_REPORT_WAIT_MS);
+      expect(sent(h, "Page.createIsolatedWorld")).toEqual([]);
+      h.source.stop();
+    },
+  );
+
+  it("evaluates nothing without a world of its own", async () => {
+    const h = await watching();
+    h.debuggerPort.frameTrees.push(pageTree("next", "https://example.test/"));
+    await commit(h);
+    await vi.advanceTimersByTimeAsync(PAINT_REPORT_WAIT_MS);
+    expect(sent(h, "Page.createIsolatedWorld")).toHaveLength(1);
+    expect(h.debuggerPort.evaluatesSent()).toEqual([]);
+    expect(captures(h)).toBe(0);
+    h.source.stop();
+  });
+
+  it.each([
+    { answer: "a refusal", shot: () => Promise.reject(new Error("refused")) },
+    { answer: "no picture", shot: () => Promise.resolve({}) },
+  ])("asks again after $answer", async ({ shot }) => {
+    const h = await watching();
+    script(h, "next");
+    const first = shot();
+    first.catch(() => undefined);
+    h.debuggerPort.shots.push(first);
+    await commit(h);
+    await vi.advanceTimersByTimeAsync(PAINT_REPORT_WAIT_MS);
+    expect(captures(h)).toBe(1);
+    expect(h.debuggerPort.startsSent()).toBe(1);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(captures(h)).toBe(2);
+    expect(h.debuggerPort.startsSent()).toBe(2);
+    h.source.stop();
+  });
+
+  it("waits out a block before it asks", async () => {
+    const h = await watching();
+    script(h, "next");
+    await commit(h);
+    h.draw("blocked");
+    await vi.advanceTimersByTimeAsync(PAINT_REPORT_WAIT_MS);
+    expect(captures(h)).toBe(0);
+    h.draw("drawing");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(captures(h)).toBe(1);
+    h.source.stop();
+  });
+
+  it("asks afresh when the capture answered during a block", async () => {
+    const h = await watching();
+    const picture = gate();
+    script(h, "next");
+    h.debuggerPort.shots.push(picture.promise.then(() => ({ data: "AQI=" })));
+    await commit(h);
+    await vi.advanceTimersByTimeAsync(PAINT_REPORT_WAIT_MS);
+    h.draw("blocked");
+    picture.open();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.source.settledNavigationGeneration()).toBeNull();
+    expect(captures(h)).toBe(1);
+    h.draw("drawing");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(captures(h)).toBe(2);
+    h.source.stop();
   });
 });

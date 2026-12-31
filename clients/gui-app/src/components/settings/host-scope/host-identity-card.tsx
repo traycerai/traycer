@@ -8,10 +8,7 @@ import {
   describeHostBusy,
   type HostBusyCopy,
 } from "@/components/host/host-restart-copy";
-import {
-  HostGlyph,
-  HostPresenceDot,
-} from "@/components/settings/host-scope/host-glyph";
+import { HostGlyph } from "@/components/settings/host-scope/host-glyph";
 import {
   hostOptionKindLabel,
   sandboxStateWord,
@@ -24,10 +21,16 @@ import {
   type HostScopeOption,
   type HostScopeSandbox,
 } from "@/components/settings/host-scope/host-scope-model";
+import { TruncatedTextWithTooltip } from "@/components/settings/truncated-text-with-tooltip";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { cn } from "@/lib/utils";
 
-/** One host header, followed by its notices, settings source and sections. */
+/**
+ * One host header, followed by its sections. From `md` up it is always one
+ * name line and one fact line, so what is under it stays put when the list
+ * beside it moves to another host. A long name or detail is cut, and
+ * its tooltip has the whole of it.
+ */
 export function HostIdentityCard(props: {
   readonly host: HostScopeOption;
   readonly displayName: string;
@@ -46,8 +49,6 @@ export function HostIdentityCard(props: {
   readonly busyBreakdown: HostBusyBreakdown | null;
   readonly actions: ReactNode;
   readonly healthAction: ReactNode;
-  readonly lifecycleLine: ReactNode;
-  readonly costLine?: ReactNode;
   /** True when mounted inside a two-pane shell that already draws the outer card border. */
   readonly embedded?: boolean;
   readonly children: ReactNode;
@@ -69,14 +70,17 @@ export function HostIdentityCard(props: {
           <HostGlyph host={host} className="size-4.5" />
         </span>
         <div className="min-w-0 flex-1">
-          <div className="flex min-w-0 flex-col items-start gap-2 sm:flex-row sm:flex-wrap sm:justify-between">
+          <div className="flex min-w-0 flex-col items-start gap-2 sm:flex-row sm:flex-wrap sm:justify-between md:h-8 md:flex-nowrap md:items-center">
             <div
-              className="flex min-w-0 w-full flex-1 items-start gap-x-2 gap-y-1 sm:w-auto sm:flex-wrap sm:items-center"
+              className="flex min-w-0 w-full flex-1 items-start gap-x-2 gap-y-1 sm:w-auto sm:flex-wrap sm:items-center md:flex-nowrap"
               data-testid="host-identity-name-row"
             >
               {props.nameInput ?? (
                 <h2 className="min-w-0 wrap-anywhere font-semibold text-foreground text-title-sm">
-                  {props.displayName}
+                  <TruncatedTextWithTooltip
+                    text={props.displayName}
+                    className="md:block md:truncate"
+                  />
                 </h2>
               )}
               {props.duplicateShortId === null ||
@@ -92,7 +96,10 @@ export function HostIdentityCard(props: {
               <HostTag label={hostOptionKindLabel(host)} tone={undefined} />
               {props.nameExtra ?? null}
             </div>
-            {props.actions}
+            <div className="flex max-w-full shrink-0 flex-wrap items-center gap-1.5 empty:hidden md:flex-nowrap">
+              {hostHealthDetailShown(host) ? props.healthAction : null}
+              {props.actions}
+            </div>
           </div>
           <HostIdentityFactLine
             host={host}
@@ -100,9 +107,6 @@ export function HostIdentityCard(props: {
             busy={props.busy}
             busySessionCount={props.busySessionCount}
             busyBreakdown={props.busyBreakdown}
-            healthAction={props.healthAction}
-            lifecycleLine={props.lifecycleLine}
-            costLine={props.costLine ?? null}
           />
         </div>
       </div>
@@ -117,14 +121,11 @@ function HostIdentityFactLine(props: {
   readonly busy: boolean;
   readonly busySessionCount: number | null;
   readonly busyBreakdown: HostBusyBreakdown | null;
-  readonly healthAction: ReactNode;
-  readonly lifecycleLine: ReactNode;
-  readonly costLine: ReactNode;
 }): ReactNode {
   const { host } = props;
   return (
     <div
-      className="mt-1.5 flex min-w-0 flex-wrap items-center gap-x-1 gap-y-1 text-ui-xs text-muted-foreground"
+      className="mt-1.5 flex min-w-0 flex-wrap md:flex-nowrap md:whitespace-nowrap items-center gap-x-1 gap-y-1 text-ui-xs text-muted-foreground"
       data-testid="host-identity-fact-line"
     >
       <HostIdentityState host={host} />
@@ -141,9 +142,7 @@ function HostIdentityFactLine(props: {
         busySessionCount={props.busySessionCount}
         busyBreakdown={props.busyBreakdown}
       />
-      <HostHealthDetail host={host} action={props.healthAction} />
-      {props.lifecycleLine}
-      {props.costLine}
+      <HostHealthDetail host={host} />
     </div>
   );
 }
@@ -154,7 +153,10 @@ function HostIdentityState(props: {
   const { host } = props;
   if (host.sandbox !== null && sandboxCardUpdating(host.sandbox)) {
     return (
-      <span data-testid="host-identity-sandbox-state">
+      <span
+        className="font-medium text-foreground"
+        data-testid="host-identity-sandbox-state"
+      >
         {HOST_SANDBOX_UPDATING_WORD}
       </span>
     );
@@ -163,7 +165,10 @@ function HostIdentityState(props: {
     return <HostIdentityHealth host={host} />;
   }
   return (
-    <span data-testid="host-identity-sandbox-state">
+    <span
+      className="font-medium text-foreground"
+      data-testid="host-identity-sandbox-state"
+    >
       {sandboxStateWord(host.sandbox)}
     </span>
   );
@@ -197,7 +202,10 @@ function HostProvenanceFacts(props: {
   return (
     <>
       <span aria-hidden>·</span>
-      <span>{parts.join(" · ")}</span>
+      <TruncatedTextWithTooltip
+        text={parts.join(" · ")}
+        className="min-w-0 md:truncate"
+      />
     </>
   );
 }
@@ -254,14 +262,15 @@ function hostHealthDetailShown(host: HostScopeOption): boolean {
 
 function HostHealthDetail(props: {
   readonly host: HostScopeOption;
-  readonly action: ReactNode;
 }): ReactNode {
   if (!hostHealthDetailShown(props.host)) return null;
   return (
     <>
       <span aria-hidden>·</span>
-      <span className="min-w-0 wrap-anywhere">{props.host.health.detail}</span>
-      {props.action}
+      <TruncatedTextWithTooltip
+        text={props.host.health.detail ?? ""}
+        className="min-w-0 wrap-anywhere md:truncate"
+      />
     </>
   );
 }
@@ -290,19 +299,16 @@ function HostIdentityHealth(props: {
 }): ReactNode {
   const { host } = props;
   return (
-    <span className="flex items-center gap-1.5 text-ui-sm">
-      <HostPresenceDot tone={host.health.tone} className={undefined} />
-      <span
-        className={cn(
-          "font-medium",
-          host.health.tone === "live" && "text-success-foreground",
-          host.health.tone === "warn" && "text-warning-foreground",
-          host.health.tone === "idle" && "text-muted-foreground",
-        )}
-        data-testid="host-identity-health"
-      >
-        {host.health.label}
-      </span>
+    <span
+      className={cn(
+        "font-medium",
+        host.health.tone === "warn"
+          ? "text-warning-foreground"
+          : "text-foreground",
+      )}
+      data-testid="host-identity-health"
+    >
+      {host.health.label}
     </span>
   );
 }

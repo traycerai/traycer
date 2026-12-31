@@ -13,11 +13,11 @@ import { isEdgeSwipeEventClaimed } from "@/components/layout/shell/edge-swipe-cl
 import { getMobileAppPlatform } from "@/lib/mobile-app";
 
 /**
- * Width of one tray action. 44px is the touch-target floor, and the tray is
+ * Width of one tray action: room for its word under its icon. The tray is
  * sized from it rather than measured: the reveal distance has to be known on
  * the first move of the drag, before the tray has ever been painted.
  */
-export const TRAY_ACTION_PX = 44;
+const TRAY_ACTION_PX = 68;
 
 /**
  * Reveal that commits on release however slowly it was dragged - half the
@@ -79,7 +79,7 @@ interface SwipeTracking {
 }
 
 export interface RowSwipeTray {
-  /** Pixels the row is shifted left; the tray occupies the gap it leaves. */
+  /** Pixels of the tray on show at the row's trailing edge. */
   readonly offsetPx: number;
   /** The row is following a finger, so its motion must not be eased. */
   readonly isDragging: boolean;
@@ -163,8 +163,8 @@ export function useRowSwipeTray(args: RowSwipeTrayArgs): RowSwipeTray {
   // stale offset painted, and must not still be believed once it comes back.
   //
   // Settled DURING the render that stands the recognizer down rather than in
-  // an effect afterwards. An effect commits one frame with the row still
-  // translated, which is a visible twitch at exactly the moment a mode is
+  // an effect afterwards. An effect commits one frame with the tray still
+  // on show, which is a visible twitch at exactly the moment a mode is
   // changing under the finger; and an effect that invalidated the tracker
   // would leave a window, between the commit and the effect, in which a move
   // event could still be matched. Bumping the epoch here closes both: the
@@ -184,9 +184,9 @@ export function useRowSwipeTray(args: RowSwipeTrayArgs): RowSwipeTray {
 
   const onPointerDown = useCallback(
     (event: ReactPointerEvent<HTMLElement>) => {
-      if (!enabled) return;
-      if (event.pointerType !== "touch") return;
       if (!event.isPrimary) return;
+      consumedTapRef.current = false;
+      if (!enabled || event.pointerType !== "touch") return;
       // Every contact that gets this far starts a fresh gesture, so anything
       // left over from the last one is dropped here - before any decision,
       // including the edge yield below, can return early past it.
@@ -200,9 +200,6 @@ export function useRowSwipeTray(args: RowSwipeTrayArgs): RowSwipeTray {
       // exists to prevent.
       trackingRef.current = null;
       setDragOffsetPx(null);
-      // A tap inside the strip is still the row's - only a directed drag is
-      // ever yielded - so the tap flag clears here too rather than below.
-      consumedTapRef.current = false;
       if (isOpen && isLeadingEdgeSwipeReserved(event.clientX)) return;
       trackingRef.current = {
         epoch: enableEpoch,
@@ -338,7 +335,7 @@ export function useRowSwipeTray(args: RowSwipeTrayArgs): RowSwipeTray {
     // A stood-down recognizer reveals NOTHING, whatever the list still thinks
     // is open. Making that true here rather than at each call site is what
     // keeps "disabled" from meaning only "cannot be dragged" while a row left
-    // over from before still sits translated with its actions on show.
+    // over from before still shows its actions.
     offsetPx: enabled ? (dragOffsetPx ?? (isOpen ? trayWidthPx : 0)) : 0,
     isDragging: dragOffsetPx !== null,
     trayWidthPx,

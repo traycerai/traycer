@@ -14,6 +14,7 @@ import {
 } from "vitest";
 import type { HttpOptions } from "@capacitor/core";
 import type { StoredCredentials } from "@traycer-clients/shared/platform/runner-host";
+import type { VoiceAnswerRequest } from "@traycer-clients/shared/host-client/voice-sessions";
 import { MobileRunnerHost } from "../src/mobile-runner-host";
 
 const nativeMocks = vi.hoisted(() => ({
@@ -202,11 +203,15 @@ function host(options: {
     linkCodeScanner: null,
     deviceDescriber: null,
     linkLoginDeepLinks: null,
+    webhookLinks: null,
     connectorReturns: null,
+    connectorAppLinks: null,
+    connectorLinks: null,
     fileSave: null,
     canCopyImages: true,
     systemBack: null,
     statusBarTap: null,
+    haptics: null,
     deviceDictation: null,
     appBadge: null,
     hostPageView: null,
@@ -217,6 +222,17 @@ function host(options: {
 
 const ID = "00000000-0000-4000-8000-000000000001";
 
+const VOICE_ANSWER = {
+  card: {
+    kind: "approval",
+    title: "Run the tests",
+    fields: [],
+    summary: null,
+    candidate: null,
+  },
+  said: "yes",
+} as const satisfies VoiceAnswerRequest;
+
 /** Every traycer-server call the host makes, by method. */
 const SERVER_CALLS: ReadonlyArray<{
   readonly name: string;
@@ -225,8 +241,8 @@ const SERVER_CALLS: ReadonlyArray<{
   { name: "listEnvironments", call: (h) => h.listEnvironments(BEARER) },
   { name: "listSandboxes", call: (h) => h.listSandboxes(BEARER) },
   { name: "getSandbox", call: (h) => h.getSandbox(BEARER, ID) },
-  { name: "getSandboxCost", call: (h) => h.getSandboxCost(BEARER, ID) },
-  { name: "getSandboxCosts", call: (h) => h.getSandboxCosts(BEARER) },
+  { name: "getSandboxCost", call: (h) => h.getSandboxCost(BEARER, ID, null) },
+  { name: "getSandboxCosts", call: (h) => h.getSandboxCosts(BEARER, null) },
   {
     name: "getSandboxCatalogue",
     call: (h) => h.getSandboxCatalogue(BEARER, null),
@@ -246,6 +262,10 @@ const SERVER_CALLS: ReadonlyArray<{
         voice: null,
         voicePolicy: null,
       }),
+  },
+  {
+    name: "answerVoiceCard",
+    call: (h) => h.answerVoiceCard(BEARER, ID, VOICE_ANSWER),
   },
   { name: "endVoiceSession", call: (h) => h.endVoiceSession(BEARER, ID) },
   {
@@ -314,19 +334,6 @@ const SERVER_CALLS: ReadonlyArray<{
       h.attachTaskEnvironment(BEARER, { taskId: ID, environmentId: ID }),
   },
   {
-    name: "getTeamChatAutoArchive",
-    call: (h) => h.getTeamChatAutoArchive(BEARER, ID),
-  },
-  {
-    name: "setTeamChatAutoArchive",
-    call: (h) =>
-      h.setTeamChatAutoArchive(BEARER, ID, {
-        enabled: true,
-        includeUserCreated: false,
-        idleSeconds: 86_400,
-      }),
-  },
-  {
     name: "listSandboxSetupBuilds",
     call: (h) => h.listSandboxSetupBuilds(BEARER, ID),
   },
@@ -338,6 +345,15 @@ const SERVER_CALLS: ReadonlyArray<{
     name: "rebuildSandboxSetup",
     call: (h) =>
       h.rebuildSandboxSetup(BEARER, ID, {
+        os: "linux",
+        turnOnCount: 1,
+        approvalNumber: 1,
+      }),
+  },
+  {
+    name: "cancelSandboxSetupBuild",
+    call: (h) =>
+      h.cancelSandboxSetupBuild(BEARER, ID, {
         os: "linux",
         turnOnCount: 1,
         approvalNumber: 1,
@@ -395,6 +411,19 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.useRealTimers();
   vi.restoreAllMocks();
+});
+
+describe("a phone's answer to a voice card", () => {
+  it("POSTs the card and words to the session's answer route with the bearer", async () => {
+    await host({ staging: false }).answerVoiceCard(BEARER, ID, VOICE_ANSWER);
+
+    const sent = wire.serverRequests();
+    expect(sent.map((request) => request.url)).toEqual([
+      `${PRODUCTION_SERVER}/api/voice/sessions/${ID}/answer`,
+    ]);
+    expect(sent[0]?.headers.get("authorization")).toBe(`Bearer ${BEARER}`);
+    expect(JSON.parse(sent[0]?.body ?? "null")).toEqual(VOICE_ANSWER);
+  });
 });
 
 describe("a staging phone's traycer-server calls", () => {

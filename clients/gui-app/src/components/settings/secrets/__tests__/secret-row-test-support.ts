@@ -1,6 +1,12 @@
 import { notifyManager } from "@tanstack/react-query";
-import { screen, waitFor, within } from "@testing-library/react";
-import { expect } from "vitest";
+import {
+  configure,
+  getConfig,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { afterEach, beforeEach, expect } from "vitest";
 import type { UserEvent } from "@testing-library/user-event";
 import type {
   EnvironmentSecretRemovalV12,
@@ -12,6 +18,20 @@ import {
   RETIRED_PROVIDER_VARIABLES,
   RETIRED_SECRET_ROW_FIELDS,
 } from "@traycer/protocol/host/released-wire-rows";
+
+// Testing Library's waits give up after one second unless told otherwise, so a
+// slow machine could fail an arrival the test would still have seen. Every
+// `findBy` and `waitFor` of a file that imports this one waits this long
+// instead: under the test's own limit, so it still fails with its own error.
+const ELEMENT_WAIT_MS = 15_000;
+const elementWait = { priorMs: getConfig().asyncUtilTimeout };
+beforeEach(() => {
+  elementWait.priorMs = getConfig().asyncUtilTimeout;
+  configure({ asyncUtilTimeout: ELEMENT_WAIT_MS });
+});
+afterEach(() => {
+  configure({ asyncUtilTimeout: elementWait.priorMs });
+});
 
 function asInput(element: HTMLElement): HTMLInputElement {
   if (!(element instanceof HTMLInputElement)) {

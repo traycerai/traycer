@@ -23,6 +23,10 @@ export const ACTION_IDS = [
   "tab.switch.byDigit",
   "epic.new",
   "epic.duplicate-tab",
+  "attention.next",
+  "attention.prev",
+  "attention.unread",
+  "attention.needsYou",
   "epic.next",
   "epic.prev",
   "epic.close",
@@ -61,7 +65,6 @@ export const ACTION_IDS = [
   "app.notifications.open",
   "app.history.open",
   "app.chat-search.open",
-  "app.home.open",
   "app.settings.open",
   "app.settings.section.byDigit",
   "app.palette.open",
@@ -225,6 +228,54 @@ export const ACTION_META: Readonly<Record<ActionId, ActionMeta>> = {
     terminalPolicy: "app",
     secondaryTerminalPolicy: undefined,
     desktopOnly: false,
+  },
+  "attention.next": {
+    id: "attention.next",
+    label: "Next item needing attention",
+    description: "Open a preview in the current task.",
+    category: "epics",
+    kind: "chord",
+    defaultChord: "mod+alt+]",
+    secondaryChord: undefined,
+    terminalPolicy: "app",
+    secondaryTerminalPolicy: undefined,
+    desktopOnly: true,
+  },
+  "attention.prev": {
+    id: "attention.prev",
+    label: "Previous item needing attention",
+    description: "Open a preview in the current task.",
+    category: "epics",
+    kind: "chord",
+    defaultChord: "mod+alt+[",
+    secondaryChord: undefined,
+    terminalPolicy: "app",
+    secondaryTerminalPolicy: undefined,
+    desktopOnly: true,
+  },
+  "attention.unread": {
+    id: "attention.unread",
+    label: "Go to next unread",
+    description: "Open a preview in the current task.",
+    category: "epics",
+    kind: "chord",
+    defaultChord: null,
+    secondaryChord: undefined,
+    terminalPolicy: "app",
+    secondaryTerminalPolicy: undefined,
+    desktopOnly: true,
+  },
+  "attention.needsYou": {
+    id: "attention.needsYou",
+    label: "Go to next that needs me",
+    description: "Open a preview in the current task.",
+    category: "epics",
+    kind: "chord",
+    defaultChord: null,
+    secondaryChord: undefined,
+    terminalPolicy: "app",
+    secondaryTerminalPolicy: undefined,
+    desktopOnly: true,
   },
   "epic.next": {
     id: "epic.next",
@@ -599,8 +650,7 @@ export const ACTION_META: Readonly<Record<ActionId, ActionMeta>> = {
     secondaryTerminalPolicy: undefined,
     // The footer is never drawn in the installed mobile app - its header keeps
     // the usage gauge and the resource monitor - so the placement this flips
-    // has only one reachable value there. See the Layout page's own mobile
-    // collapse (`layout-settings-panel.tsx`), which states the same fact.
+    // has only one reachable value there.
     desktopOnly: true,
   },
   "app.tabs.vertical.toggle": {
@@ -737,24 +787,6 @@ export const ACTION_META: Readonly<Record<ActionId, ActionMeta>> = {
     secondaryChord: undefined,
     terminalPolicy: "app",
     secondaryTerminalPolicy: undefined,
-    desktopOnly: false,
-  },
-  "app.home.open": {
-    id: "app.home.open",
-    label: "Go to Home",
-    description:
-      "Show the Home tab: everything running, and everything waiting on you, across every task.",
-    category: "app",
-    kind: "chord",
-    // Free across this map and not a native-menu accelerator on any platform,
-    // in the same mod+shift family as the other global surface openers.
-    defaultChord: "mod+shift+h",
-    secondaryChord: undefined,
-    terminalPolicy: "app",
-    secondaryTerminalPolicy: undefined,
-    // The mobile app draws Home too - as the first entry in the nav drawer -
-    // so the surface this opens exists there, and the palette gates the row on
-    // the Home setting rather than on the platform.
     desktopOnly: false,
   },
   "app.settings.open": {

@@ -1,3 +1,14 @@
+import {
+  composeRequestAbort,
+  untilAborted,
+} from "@traycer-clients/shared/auth/request-abort";
+import { imageSha256HexSchema } from "@traycer/protocol/persistence/epic/images";
+import { decodeUnresolvedArtifactImageText } from "@traycer/protocol/common/json-content-serializer";
+import { artifactReferenceText } from "@/editor-core/nodes/reference/artifact-reference-node";
+import type { ImageBytesResult } from "@/lib/attachments/image-blob-cache";
+import { sniffImageMimeType } from "@/lib/attachments/image-mime-signature";
+import { sniffImageDimensions } from "@/lib/composer/composer-image-preparation-session";
+import { sanitizeUntrustedSvg } from "@/lib/images/untrusted-svg";
 import type * as Y from "yjs";
 import type { JSONContent } from "@tiptap/core";
 import type {
@@ -22,10 +33,12 @@ export interface ArtifactExportSource {
    * size of the selection. Text has no such lifetime, so the caller can
    * serialize and release one artifact at a time.
    *
-   * `null` is "this client could not read it", and it still fails the export
-   * by title rather than exporting an empty file.
+   * A row without either body keeps its path in a guarded archive but
+   * contributes no file.
    */
   readonly markdown: string | null;
+  /** Hosted PDF input retains the attachment hashes that Markdown omits. */
+  readonly pdfBody?: string;
   /**
    * The id of this artifact's parent WITHIN THE EXPORT, or `null` for a root.
    *
@@ -38,11 +51,19 @@ export interface ArtifactExportSource {
   readonly parentId: string | null;
 }
 
+export type ArtifactImageReader = (
+  artifactId: string,
+  hash: string,
+) => Promise<ImageBytesResult>;
+
 export interface ArtifactExportRequest {
+  readonly readImage?: ArtifactImageReader;
+  readonly signal?: AbortSignal;
   readonly artifacts: ReadonlyArray<ArtifactExportSource>;
   readonly format: ArtifactExportFormat;
   readonly archive: boolean;
   readonly archiveTitle: string;
+  readonly skipUnreadable?: boolean;
 }
 
 export interface ArtifactExportResult {
@@ -245,13 +266,6 @@ function archivePaths(
   return paths;
 }
 
-function requireAvailableMarkdown(artifact: ArtifactExportSource): string {
-  if (artifact.markdown === null) {
-    throw new Error(`Artifact "${artifact.title}" is unavailable for export.`);
-  }
-  return artifact.markdown;
-}
-
 /**
  * The body of one artifact, as the export format wants it.
  *
@@ -324,9 +338,24 @@ function textDecoration(
   return undefined;
 }
 
+function pdfLeafText(node: JSONContent): string {
+  return (
+    node.text ||
+    stringAttribute(node, "alt") ||
+    stringAttribute(node, "label") ||
+    stringAttribute(node, "title") ||
+    `[${node.type}]`
+  );
+}
+
 function inlineNodePdfContent(node: JSONContent): Content[] {
+  if (node.type === "mention") return [artifactReferenceText(node.attrs ?? {})];
+  if (node.type === "image") return [stringAttribute(node, "alt")];
   if (node.type === "hardBreak") return ["\n"];
-  if (node.type !== "text") return inlinePdfContent(node.content);
+  if (node.type !== "text")
+    return node.content?.length
+      ? inlinePdfContent(node.content)
+      : [pdfLeafText(node)];
 
   const href = markAttribute(node, "link", "href");
   const isLink = typeof href === "string";
@@ -384,15 +413,58 @@ function taskListPdfContent(node: JSONContent, nested: boolean): Content[] {
   ];
 }
 
-function tableCellChildPdfContent(child: JSONContent): Content[] {
-  if (child.type === "paragraph") return inlinePdfContent(child.content);
-  return blockPdfContent([child]);
+function tableSpan(value: unknown): number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 1
+    ? value
+    : 1;
+}
+
+// lightHorizontalLines pads both sides of each interior boundary by 8pt.
+const PDF_COLUMN_GUTTER = 16;
+
+// ProseMirror omits covered cells. pdfmake measures every row using the
+// first row's width, including slots occupied by spans from earlier rows.
+function pdfTableGrid(
+  rows: JSONContent[],
+  width: number,
+): JSONContent[] | null {
+  const grid: JSONContent[][] = rows.map(() => []);
+  let columns = 0;
+  for (const [index, row] of rows.entries()) {
+    const slots = grid[index];
+    let column = 0;
+    for (const cell of row.content ?? []) {
+      const colspan = tableSpan(cell.attrs?.colspan);
+      const rowspan = Math.min(
+        tableSpan(cell.attrs?.rowspan),
+        rows.length - index,
+      );
+      while (slots.slice(column, column + colspan).some(Boolean)) column++;
+      // The layout's 16pt gutters alone would consume the entire page.
+      // Keep the blocks in reading order without expanding an unbounded span.
+      if ((column + colspan - 1) * PDF_COLUMN_GUTTER >= width) return null;
+      for (let r = index; r < index + rowspan; r++)
+        for (let c = column; c < column + colspan; c++) grid[r][c] = {};
+      slots[column] = { ...cell, attrs: { colspan, rowspan } };
+      column += colspan;
+      columns = Math.max(columns, column);
+    }
+  }
+  return grid.map((slots) => ({
+    type: "tableRow",
+    content: Array.from({ length: columns }, (_, i) => slots[i] ?? {}),
+  }));
 }
 
 function tableCellPdfContent(node: JSONContent): TableCell {
-  const inline = (node.content ?? []).flatMap(tableCellChildPdfContent);
+  const children = node.content ?? [];
+  if (!node.type) return { text: "" };
   return {
-    text: inline,
+    ...(children.length === 1 && children[0].type === "paragraph"
+      ? { text: inlinePdfContent(children[0].content) }
+      : { stack: blockPdfContent(children) }),
+    colSpan: tableSpan(node.attrs?.colspan),
+    rowSpan: tableSpan(node.attrs?.rowspan),
     bold: node.type === "tableHeader" || undefined,
     fillColor: node.type === "tableHeader" ? "#f3f4f6" : undefined,
   };
@@ -427,12 +499,11 @@ function orderedListPdfContent(node: JSONContent): Content[] {
 function tablePdfContent(node: JSONContent): Content[] {
   const rows = node.content ?? [];
   const columnCount = rows[0]?.content?.length ?? 0;
-  const hasHeader =
-    rows[0]?.content?.some((cell) => cell.type === "tableHeader") ?? false;
+  if (!columnCount) return [];
   return [
     {
       table: {
-        headerRows: hasHeader ? 1 : 0,
+        headerRows: node.attrs?.repeatHeader === true ? 1 : 0,
         widths: Array.from({ length: columnCount }, () => "*"),
         body: rows.map((row) => (row.content ?? []).map(tableCellPdfContent)),
       },
@@ -483,6 +554,15 @@ const LABELED_SOURCE_NODES = [
   },
 ] as const;
 
+function imagePdfContent(node: JSONContent): Content[] {
+  const image = stringAttribute(node, "png");
+  const maxWidth: unknown = node.attrs?.maxWidth;
+  const maxHeight: unknown = node.attrs?.maxHeight;
+  return image && typeof maxWidth === "number" && typeof maxHeight === "number"
+    ? [{ image, maxWidth, maxHeight }]
+    : [stringAttribute(node, "alt")];
+}
+
 function blockNodePdfContent(node: JSONContent): Content[] {
   const labeledSourceConfig = LABELED_SOURCE_NODES.find(
     (config) => config.type === node.type,
@@ -495,6 +575,8 @@ function blockNodePdfContent(node: JSONContent): Content[] {
   }
 
   switch (node.type) {
+    case "image":
+      return imagePdfContent(node);
     case "doc":
       return blockPdfContent(node.content);
     case "heading":
@@ -524,7 +606,7 @@ function blockNodePdfContent(node: JSONContent): Content[] {
       return [
         {
           ...codeSourcePdfContent(
-            node.content?.map((child) => child.text ?? "").join("") ?? "",
+            (node.content ?? []).map((child) => child.text).join(""),
           ),
           margin: [0, 4, 0, 8],
         },
@@ -548,9 +630,10 @@ function blockNodePdfContent(node: JSONContent): Content[] {
       ];
     case "table":
       return tablePdfContent(node);
-    default:
-      if (node.text !== undefined) return [{ text: node.text }];
-      return blockPdfContent(node.content);
+    default: {
+      const blocks = blockPdfContent(node.content);
+      return blocks.length ? blocks : [pdfLeafText(node)];
+    }
   }
 }
 
@@ -567,27 +650,249 @@ const PDF_HEADING_STYLES = {
   heading6: { fontSize: 11, bold: true },
 };
 
-async function pdfBytes(markdown: string): Promise<Uint8Array<ArrayBuffer>> {
+// Only decoded pixels cross into pdfmake. Its own image loader accepts URLs
+// and a malformed raster can otherwise reject the entire document.
+async function picturePng(
+  { bytes, mediaType }: ImageBytesResult,
+  signal: AbortSignal | undefined,
+): Promise<string> {
+  let blob: Blob;
+  if (mediaType === "image/svg+xml") {
+    blob = new Blob([sanitizeUntrustedSvg(new TextDecoder().decode(bytes))], {
+      type: mediaType,
+    });
+  } else {
+    const type = sniffImageMimeType(bytes);
+    const size = type && sniffImageDimensions(bytes, type);
+    if (
+      !type ||
+      !size ||
+      type !== mediaType ||
+      size.width * size.height > 64_000_000
+    )
+      throw new Error("Invalid or oversized picture");
+    blob = new Blob([bytes], { type });
+  }
+  const image = new Image();
+  const canvas = document.createElement("canvas");
+  const url = URL.createObjectURL(blob);
+  const deadline = composeRequestAbort(signal ?? null, 30_000);
+  try {
+    image.src = url;
+    await untilAborted(image.decode(), deadline.signal);
+    // Canvas takes the default frame of animated images. A4 minus 40pt
+    // margins at 200 dpi bounds the backing store even on a phone.
+    const { naturalWidth: w, naturalHeight: h } = image;
+    const scale = Math.min(1, (515 * 200) / 72 / w, (761 * 200) / 72 / h);
+    canvas.width = Math.max(1, Math.round(w * scale));
+    canvas.height = Math.max(1, Math.round(h * scale));
+    const context = canvas.getContext("2d");
+    if (!context) throw new Error("No canvas context");
+    context.drawImage(image, 0, 0, canvas.width, canvas.height);
+    const png = canvas.toDataURL("image/png");
+    if (!png.startsWith("data:image/png;base64,"))
+      throw new Error("Could not encode picture");
+    return png;
+  } finally {
+    deadline.clear();
+    URL.revokeObjectURL(url);
+    canvas.width = 0;
+  }
+}
+
+function imageDescription(alt: string): string {
+  return alt.trim() ? alt : "Image unavailable";
+}
+
+async function preparePdfContent(
+  root: JSONContent,
+  artifactId: string,
+  { readImage: read, signal }: ArtifactExportRequest,
+) {
+  const pictures: JSONContent[] = [];
+  const repeatingTables: JSONContent[] = [];
+  const cache = new Map<string, string>();
+  async function prepareImage(
+    node: JSONContent,
+    width: number,
+    height: number,
+  ): Promise<void> {
+    signal?.throwIfAborted();
+    const src = stringAttribute(node, "src").trim();
+    const hash = stringAttribute(node, "attachmentHash");
+    node.attrs = { alt: imageDescription(stringAttribute(node, "alt")) };
+    if (
+      !read ||
+      !imageSha256HexSchema.safeParse(hash).success ||
+      /^(?:[a-z][\w+.-]*:|[\\/]{2})/i.test(src)
+    )
+      return;
+    if (!cache.has(hash)) {
+      try {
+        const result = await read(artifactId, hash);
+        signal?.throwIfAborted();
+        cache.set(hash, await picturePng(result, signal));
+      } catch {
+        signal?.throwIfAborted();
+        cache.set(hash, "");
+      }
+    }
+    const png = cache.get(hash);
+    if (!png) return;
+    pictures.push(node);
+    node.attrs.png = png;
+    node.attrs.maxWidth = Math.max(1, width);
+    node.attrs.maxHeight = height;
+  }
+  async function visitTable(
+    node: JSONContent,
+    width: number,
+    height: number,
+  ): Promise<void> {
+    const children = node.content ?? [];
+    const rows = pdfTableGrid(children, width);
+    if (!rows) {
+      node.type = "doc";
+      node.content = children.flatMap((row) =>
+        (row.content ?? []).flatMap((cell) => cell.content ?? []),
+      );
+      return visit(node, width, height);
+    }
+    node.content = rows;
+    const cells = rows[0]?.content ?? [];
+    // A header spanning into the body cannot repeat independently.
+    const repeatHeader =
+      cells.some((cell) => cell.type === "tableHeader") &&
+      cells.every((cell) => tableSpan(cell.attrs?.rowspan) === 1);
+    node.attrs = { repeatHeader };
+    if (repeatHeader) repeatingTables.push(node);
+    const columnWidth = width / Math.max(1, cells.length);
+    for (const row of rows) {
+      for (const cell of row.content ?? []) {
+        if (!cell.content) continue;
+        const cellWidth =
+          columnWidth * tableSpan(cell.attrs?.colspan) - PDF_COLUMN_GUTTER;
+        await visit(cell, cellWidth, Math.max(1, height - 64));
+      }
+    }
+  }
+
+  async function visit(
+    node: JSONContent,
+    width: number,
+    height: number,
+  ): Promise<void> {
+    if (node.type === "image") return prepareImage(node, width, height);
+    const children = node.content ?? [];
+    const only = children[0];
+    if (
+      node.type === "paragraph" &&
+      children.length === 1 &&
+      only.type === "text" &&
+      only.text &&
+      !only.marks?.length
+    ) {
+      const image = decodeUnresolvedArtifactImageText(only.text);
+      if (image)
+        node.content = [{ type: "text", text: imageDescription(image.alt) }];
+      return;
+    }
+    if (node.type === "table") return visitTable(node, width, height);
+    if (
+      node.type === "listItem" ||
+      node.type === "blockquote" ||
+      node.type === "taskItem"
+    )
+      width -= 24;
+    for (const child of children)
+      if (child.type !== "text") await visit(child, width, height);
+  }
+  await visit(root, 515, 761);
+  return { pictures, repeatingTables };
+}
+
+async function pdfBytes(
+  artifact: ArtifactExportSource,
+  body: string,
+  request: ArtifactExportRequest,
+): Promise<Uint8Array<ArrayBuffer>> {
   const pdfMake = await loadPdfMake();
-  const definition: TDocumentDefinitions = {
-    content: blockPdfContent(
-      artifactDocumentBundle.markdownManager.parse(markdown).content,
-    ),
-    defaultStyle: { font: "Roboto", fontSize: 11, lineHeight: 1.25 },
-    styles: PDF_HEADING_STYLES,
+  const doc: unknown =
+    artifact.pdfBody === undefined
+      ? artifactDocumentBundle.markdownManager.parse(body)
+      : JSON.parse(body);
+  if (!artifactDocumentBundle.isJsonContent(doc))
+    throw new Error("Invalid PDF document");
+  const { pictures, repeatingTables } = await preparePdfContent(
+    doc,
+    artifact.id,
+    request,
+  );
+  const render = () => {
+    request.signal?.throwIfAborted();
+    const definition: TDocumentDefinitions = {
+      content: blockPdfContent(doc.content),
+      defaultStyle: { font: "Roboto", fontSize: 11, lineHeight: 1.25 },
+      styles: PDF_HEADING_STYLES,
+    };
+    return pdfMake.createPdf(definition).getBlob();
   };
-  const blob = await pdfMake.createPdf(definition).getBlob();
+  let blob: Blob | undefined;
+  try {
+    blob = await render();
+  } catch (error) {
+    if (
+      request.signal?.aborted ||
+      (!pictures.length && !repeatingTables.length)
+    )
+      throw error;
+    // A repeating header can exceed a page on its own or crowd out a
+    // picture. Rebuild from the snapshot because pdfmake mutates its input.
+    if (repeatingTables.length) {
+      for (const table of repeatingTables)
+        table.attrs = { repeatHeader: false };
+      try {
+        blob = await render();
+      } catch (retryError) {
+        request.signal?.throwIfAborted();
+        if (!pictures.length) throw retryError;
+      }
+    }
+  }
+  if (!blob) {
+    for (const picture of pictures) delete picture.attrs?.png;
+    blob = await render();
+  }
   return new Uint8Array(await blob.arrayBuffer());
 }
 
-async function exportFileBytes(
-  format: ArtifactExportFormat,
-  markdown: string,
-): Promise<Uint8Array<ArrayBuffer>> {
-  if (format === "pdf") {
-    return pdfBytes(markdown);
+async function buildExportFiles(
+  request: ArtifactExportRequest,
+  filenames: readonly string[],
+) {
+  // Release each document and its decoded pictures before starting the next.
+  const files = new Map<string, Uint8Array<ArrayBuffer>>();
+  for (const [index, artifact] of request.artifacts.entries()) {
+    request.signal?.throwIfAborted();
+    const body =
+      request.format === "pdf"
+        ? (artifact.pdfBody ?? artifact.markdown)
+        : artifact.markdown;
+    if (body === null) {
+      if (request.skipUnreadable) continue;
+      throw new Error(
+        `Artifact "${artifact.title}" is unavailable for export.`,
+      );
+    }
+    files.set(
+      filenames[index],
+      request.format === "pdf"
+        ? await pdfBytes(artifact, body, request)
+        : new TextEncoder().encode(body),
+    );
   }
-  return new TextEncoder().encode(markdown);
+  request.signal?.throwIfAborted();
+  return files;
 }
 
 export async function createArtifactExport(
@@ -605,37 +910,28 @@ export async function createArtifactExport(
   const filenames = request.archive
     ? archivePaths(request.artifacts, extension)
     : [`${safeFileStem(request.artifacts[0].title)}.${extension}`];
-  const markdownFiles = request.artifacts.map((artifact) =>
-    requireAvailableMarkdown(artifact),
-  );
-  // One conversion at a time: a nested export has no cap on its size, and
-  // starting every PDF build together would make the whole selection's layout
-  // work concurrent.
-  const fileBytes: Uint8Array<ArrayBuffer>[] = [];
-  for (const markdown of markdownFiles) {
-    fileBytes.push(await exportFileBytes(request.format, markdown));
+  const files = await buildExportFiles(request, filenames);
+  const first = files.get(filenames[0]);
+  if (files.size === 0) {
+    throw new Error("No artifacts could be exported.");
   }
   if (request.archive) {
     const { zipSync } = await import("fflate");
-    const entries = fileBytes.reduce<Record<string, Uint8Array<ArrayBuffer>>>(
-      (files, bytes, index) => {
-        files[filenames[index]] = bytes;
-        return files;
-      },
-      {},
-    );
     return {
-      blob: new Blob([zipSync(entries)], { type: "application/zip" }),
+      blob: new Blob([zipSync(Object.fromEntries(files))], {
+        type: "application/zip",
+      }),
       suggestedName: `${safeFileStem(request.archiveTitle)}.zip`,
     };
   }
+  if (first === undefined) throw new Error("No artifacts could be exported.");
 
   const mimeType =
     request.format === "markdown"
       ? "text/markdown;charset=utf-8"
       : "application/pdf";
   return {
-    blob: new Blob([Uint8Array.from(fileBytes[0])], { type: mimeType }),
+    blob: new Blob([Uint8Array.from(first)], { type: mimeType }),
     suggestedName: filenames[0],
   };
 }

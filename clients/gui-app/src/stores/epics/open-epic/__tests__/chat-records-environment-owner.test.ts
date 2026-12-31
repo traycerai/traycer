@@ -25,6 +25,8 @@ import {
   listChatRecordsResponseV113Schema,
 } from "@traycer/protocol/host/epic/chat-records";
 import { threadWritten } from "@/components/task-bots/chat-authority";
+import { botGroup } from "@/components/task-bots/task-panel/task-bots-model";
+import { taskChatRows } from "@/components/task-bots/task-panel/use-task-bots";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   answeringWorkspaceContext,
@@ -108,6 +110,21 @@ function record(overrides: Partial<ListedRow>): ListedRow {
 /** The row a team host serves to an admitted member. */
 function envRecord(overrides: Partial<ListedRow>): ListedRow {
   return record({ ownerUserId: ENV, ...overrides });
+}
+
+function workerRecord(
+  ownerUserId: string,
+  originHostId: string,
+  title: string,
+): ChatRecordSummaryV113 {
+  return currentListRecord({
+    chatId: "worker",
+    ownerUserId,
+    originHostId,
+    title,
+    parentChatId: "parent",
+    chatKind: "agent",
+  });
 }
 
 function currentListRecord(
@@ -370,11 +387,13 @@ describe("an environment-owned `own` row, through the record table", () => {
     signedInAs("user-b");
     const handle = newSession();
     const store = handle.store;
-    store.getState().applyChatRecordDelta({
-      kind: "upsert",
-      epicId: "epic-test",
-      record: envRecord({ chatId: "env-chat", revision: 1 }),
-    });
+    store.getState().applyChatRecordDeltas([
+      {
+        kind: "upsert",
+        epicId: "epic-test",
+        record: envRecord({ chatId: "env-chat", revision: 1 }),
+      },
+    ]);
     expect(Object.hasOwn(store.getState().chats.byId, "env-chat")).toBe(true);
 
     store
@@ -447,17 +466,19 @@ describe("an environment-owned `own` row, through the record table", () => {
         evicted: _evicted,
         ...streamRow
       } = listedThread;
-      handle.store.getState().applyChatRecordDelta({
-        kind: "upsert",
-        epicId: "epic-test",
-        record: {
-          ...streamRow,
-          ownerEpoch: streamRow.ownerEpoch ?? 0,
-          revision: 2,
-          head: null,
-          external: nextExternal,
+      handle.store.getState().applyChatRecordDeltas([
+        {
+          kind: "upsert",
+          epicId: "epic-test",
+          record: {
+            ...streamRow,
+            ownerEpoch: streamRow.ownerEpoch ?? 0,
+            revision: 2,
+            head: null,
+            external: nextExternal,
+          },
         },
-      });
+      ]);
 
       expect(
         handle.store.getState().chats.byId["external-thread"],
@@ -591,11 +612,13 @@ describe("an environment-owned `own` row, through the record table", () => {
         ),
         ownerEpoch: 0,
       };
-      handle.store.getState().applyChatRecordDelta({
-        kind: "upsert",
-        epicId: "epic-test",
-        record: newerOldShape,
-      });
+      handle.store.getState().applyChatRecordDeltas([
+        {
+          kind: "upsert",
+          epicId: "epic-test",
+          record: newerOldShape,
+        },
+      ]);
       expect(
         handle.store.getState().chats.byId["external-thread"],
       ).toMatchObject({
@@ -604,18 +627,20 @@ describe("an environment-owned `own` row, through the record table", () => {
         external,
       });
 
-      handle.store.getState().applyChatRecordDelta({
-        kind: "upsert",
-        epicId: "epic-test",
-        record: currentStreamRecord(listed, {
-          revision: 4,
-          external: {
-            ...external,
-            title: "Stale title",
-            url: "https://app.slack.com/archives/C123/p111",
-          },
-        }),
-      });
+      handle.store.getState().applyChatRecordDeltas([
+        {
+          kind: "upsert",
+          epicId: "epic-test",
+          record: currentStreamRecord(listed, {
+            revision: 4,
+            external: {
+              ...external,
+              title: "Stale title",
+              url: "https://app.slack.com/archives/C123/p111",
+            },
+          }),
+        },
+      ]);
       expect(
         handle.store.getState().chats.byId["external-thread"],
       ).toMatchObject({
@@ -655,11 +680,13 @@ describe("an environment-owned `own` row, through the record table", () => {
         ),
         ownerEpoch: 1,
       };
-      handle.store.getState().applyChatRecordDelta({
-        kind: "upsert",
-        epicId: "epic-test",
-        record: movedOldShape,
-      });
+      handle.store.getState().applyChatRecordDeltas([
+        {
+          kind: "upsert",
+          epicId: "epic-test",
+          record: movedOldShape,
+        },
+      ]);
 
       expect(
         handle.store.getState().chats.byId["external-thread"],
@@ -843,11 +870,13 @@ describe("an environment-owned `own` row, through the record table", () => {
           title: "Pushed revision 7 thread",
           external: pushedExternal,
         });
-        handle.store.getState().applyChatRecordDelta({
-          kind: "upsert",
-          epicId: "epic-test",
-          record: currentStreamRecord(pushed, {}),
-        });
+        handle.store.getState().applyChatRecordDeltas([
+          {
+            kind: "upsert",
+            epicId: "epic-test",
+            record: currentStreamRecord(pushed, {}),
+          },
+        ]);
         const incompleteBefore =
           handle.store.getState().chatSnapshotIncompleteSeq;
         const issuedAtSeq = handle.store.getState().peekChatIngestSeq();
@@ -927,11 +956,13 @@ describe("an environment-owned `own` row, through the record table", () => {
       handle.store.getState().applyChatRecords([row], null);
       return;
     }
-    handle.store.getState().applyChatRecordDelta({
-      kind: "upsert",
-      epicId: "epic-test",
-      record: currentStreamRecord(row, {}),
-    });
+    handle.store.getState().applyChatRecordDeltas([
+      {
+        kind: "upsert",
+        epicId: "epic-test",
+        record: currentStreamRecord(row, {}),
+      },
+    ]);
   }
 
   const transports = ["snapshot", "delta"] as const;
@@ -1111,16 +1142,18 @@ describe("an environment-owned `own` row, through the record table", () => {
       });
       handle.store.getState().applyChatRecords([held], null);
 
-      handle.store.getState().applyChatRecordDelta({
-        kind: "upsert",
-        epicId: "epic-test",
-        record: currentStreamRecord(held, {
-          revision: 5,
-          originHostId: "host-origin-b",
-          ownerEpoch: 1,
-          external: null,
-        }),
-      });
+      handle.store.getState().applyChatRecordDeltas([
+        {
+          kind: "upsert",
+          epicId: "epic-test",
+          record: currentStreamRecord(held, {
+            revision: 5,
+            originHostId: "host-origin-b",
+            ownerEpoch: 1,
+            external: null,
+          }),
+        },
+      ]);
 
       expect(
         handle.store.getState().chats.byId["external-thread"],
@@ -1146,11 +1179,13 @@ describe("an environment-owned `own` row, through the record table", () => {
         handle.store.getState().chats.byId["external-thread"],
       ).toBeUndefined();
 
-      handle.store.getState().applyChatRecordDelta({
-        kind: "upsert",
-        epicId: "epic-test",
-        record: currentStreamRecord(held, { revision: 5, external: null }),
-      });
+      handle.store.getState().applyChatRecordDeltas([
+        {
+          kind: "upsert",
+          epicId: "epic-test",
+          record: currentStreamRecord(held, { revision: 5, external: null }),
+        },
+      ]);
       handle.store
         .getState()
         .applyChatRecords(
@@ -1287,16 +1322,18 @@ describe("an environment-owned `own` row, through the record table", () => {
         ],
         null,
       );
-      handle.store.getState().applyChatRecordDelta({
-        kind: "upsert",
-        epicId: "epic-test",
-        record: envRecord({
-          chatId: "creator-chat",
-          origin: "own",
-          revision: 7,
-          title: "stale stream title",
-        }),
-      });
+      handle.store.getState().applyChatRecordDeltas([
+        {
+          kind: "upsert",
+          epicId: "epic-test",
+          record: envRecord({
+            chatId: "creator-chat",
+            origin: "own",
+            revision: 7,
+            title: "stale stream title",
+          }),
+        },
+      ]);
 
       const creator = handle.store.getState().chats.byId["creator-chat"];
       expect(creator).toMatchObject({
@@ -1421,27 +1458,35 @@ describe("an environment-owned `own` row, through the record table", () => {
         if (plane === "snapshot") {
           handle.store.getState().applyChatRecords(orderedRows, null);
         } else if (order === "legacy foreign first") {
-          handle.store.getState().applyChatRecordDelta({
-            kind: "upsert",
-            epicId: "epic-test",
-            record: legacyForeign,
-          });
-          handle.store.getState().applyChatRecordDelta({
-            kind: "upsert",
-            epicId: "epic-test",
-            record: currentStreamRecord(modernOwn, {}),
-          });
+          handle.store.getState().applyChatRecordDeltas([
+            {
+              kind: "upsert",
+              epicId: "epic-test",
+              record: legacyForeign,
+            },
+          ]);
+          handle.store.getState().applyChatRecordDeltas([
+            {
+              kind: "upsert",
+              epicId: "epic-test",
+              record: currentStreamRecord(modernOwn, {}),
+            },
+          ]);
         } else {
-          handle.store.getState().applyChatRecordDelta({
-            kind: "upsert",
-            epicId: "epic-test",
-            record: currentStreamRecord(modernOwn, {}),
-          });
-          handle.store.getState().applyChatRecordDelta({
-            kind: "upsert",
-            epicId: "epic-test",
-            record: legacyForeign,
-          });
+          handle.store.getState().applyChatRecordDeltas([
+            {
+              kind: "upsert",
+              epicId: "epic-test",
+              record: currentStreamRecord(modernOwn, {}),
+            },
+          ]);
+          handle.store.getState().applyChatRecordDeltas([
+            {
+              kind: "upsert",
+              epicId: "epic-test",
+              record: legacyForeign,
+            },
+          ]);
         }
 
         expect(handle.store.getState().chats.allIds).toEqual(["creator-chat"]);
@@ -1756,16 +1801,18 @@ describe("an environment-owned `own` row, through the record table", () => {
       const streamed = newSession();
       try {
         const streamStore = streamed.store;
-        streamStore.getState().applyChatRecordDelta({
-          kind: "upsert",
-          epicId: "epic-test",
-          record: envRecord({
-            chatId: POOL_CHAT_ID,
-            originHostId: "synthetic-host",
-            origin: "own",
-            revision: 1,
-          }),
-        });
+        streamStore.getState().applyChatRecordDeltas([
+          {
+            kind: "upsert",
+            epicId: "epic-test",
+            record: envRecord({
+              chatId: POOL_CHAT_ID,
+              originHostId: "synthetic-host",
+              origin: "own",
+              revision: 1,
+            }),
+          },
+        ]);
         expect(streamStore.getState().chats.byId[POOL_CHAT_ID]).toMatchObject({
           ownedByViewer: true,
           docResident: null,
@@ -1796,16 +1843,18 @@ describe("an environment-owned `own` row, through the record table", () => {
     const handle = newSession();
     try {
       const store = handle.store;
-      store.getState().applyChatRecordDelta({
-        kind: "upsert",
-        epicId: "epic-test",
-        record: envRecord({
-          chatId: list18.chatId,
-          originHostId: list18.originHostId,
-          origin: "own",
-          revision: list18.revision,
-        }),
-      });
+      store.getState().applyChatRecordDeltas([
+        {
+          kind: "upsert",
+          epicId: "epic-test",
+          record: envRecord({
+            chatId: list18.chatId,
+            originHostId: list18.originHostId,
+            origin: "own",
+            revision: list18.revision,
+          }),
+        },
+      ]);
       store.getState().applyConfirmedChatMutation({
         kind: "upsert",
         record: {
@@ -1888,16 +1937,18 @@ describe("an environment-owned `own` row, through the record table", () => {
         ],
         null,
       );
-      handle.store.getState().applyChatRecordDelta({
-        kind: "upsert",
-        epicId: "epic-test",
-        record: envRecord({
-          chatId: "shared-id",
-          origin: "own",
-          revision: 9,
-          title: "Environment chat",
-        }),
-      });
+      handle.store.getState().applyChatRecordDeltas([
+        {
+          kind: "upsert",
+          epicId: "epic-test",
+          record: envRecord({
+            chatId: "shared-id",
+            origin: "own",
+            revision: 9,
+            title: "Environment chat",
+          }),
+        },
+      ]);
 
       const chats = handle.store.getState().chats;
       expect(chats.allIds).toEqual(["shared-id"]);
@@ -1914,16 +1965,18 @@ describe("an environment-owned `own` row, through the record table", () => {
     signedInAs("user-b");
     const handle = newSession();
     try {
-      handle.store.getState().applyChatRecordDelta({
-        kind: "upsert",
-        epicId: "epic-test",
-        record: envRecord({
-          chatId: "shared-id",
-          origin: "own",
-          revision: 9,
-          title: "Environment chat",
-        }),
-      });
+      handle.store.getState().applyChatRecordDeltas([
+        {
+          kind: "upsert",
+          epicId: "epic-test",
+          record: envRecord({
+            chatId: "shared-id",
+            origin: "own",
+            revision: 9,
+            title: "Environment chat",
+          }),
+        },
+      ]);
       handle.store.getState().applyChatRecords(
         [
           envRecord({
@@ -1966,16 +2019,18 @@ describe("an environment-owned `own` row, through the record table", () => {
         );
       expect(handle.store.getState().chats.allIds).toEqual(["creator-chat"]);
 
-      handle.store.getState().applyChatRecordDelta({
-        kind: "upsert",
-        epicId: "epic-test",
-        record: envRecord({
-          chatId: "creator-chat",
-          origin: "foreign",
-          revision: 9,
-          title: "Current noncreator summary",
-        }),
-      });
+      handle.store.getState().applyChatRecordDeltas([
+        {
+          kind: "upsert",
+          epicId: "epic-test",
+          record: envRecord({
+            chatId: "creator-chat",
+            origin: "foreign",
+            revision: 9,
+            title: "Current noncreator summary",
+          }),
+        },
+      ]);
 
       expect(handle.store.getState().chats.allIds).toEqual(["creator-chat"]);
       expect(handle.store.getState().chats.byId["creator-chat"]).toMatchObject({
@@ -2025,6 +2080,137 @@ describe("doc-resident chat record snapshots", () => {
   });
 });
 
+describe("equal-ranked same-id worker records in the projected chat slice", () => {
+  const personalWorker = workerRecord(
+    "user-b",
+    "host-personal",
+    "Personal worker",
+  );
+  const environmentWorker = workerRecord(ENV, HOST, "Environment worker");
+
+  it.each([
+    {
+      order: "environment then personal",
+      first: environmentWorker,
+      last: personalWorker,
+    },
+    {
+      order: "personal then environment",
+      first: personalWorker,
+      last: environmentWorker,
+    },
+  ])(
+    "keeps one worker row through viewer change when $order",
+    ({ first, last }) => {
+      signedInAs("user-b");
+      const handle = newSession();
+      try {
+        const store = handle.store;
+        store.getState().applyChatRecords(
+          [
+            first,
+            currentListRecord({
+              chatId: "parent",
+              chatKind: "bot",
+              title: "Parent",
+            }),
+            last,
+          ],
+          null,
+        );
+        expect(store.getState().chats.byId.worker.hostId).toBe("host-personal");
+
+        useAuthStore.getState().setSignedOut();
+        const chats = store.getState().chats;
+        const agents = botGroup({
+          botId: "parent",
+          chats: taskChatRows(chats, {}),
+          uncheckedChatIds: [],
+        }).agents;
+        expect.soft(chats.allIds).toEqual(["worker", "parent"]);
+        expect
+          .soft(agents)
+          .toEqual([
+            { id: "worker", title: last.title, hostId: last.originHostId },
+          ]);
+        expect(chats.byId.worker.userId).toBe(last.ownerUserId);
+
+        store.getState().applyChatRecordDeltas([
+          {
+            kind: "remove",
+            epicId: "epic-test",
+            chatId: "worker",
+            ownerUserId: last.ownerUserId,
+            originHostId: last.originHostId,
+            ownerEpoch: 0,
+            reason: "deleted",
+          },
+        ]);
+        expect(store.getState().chats.allIds).toEqual(["worker", "parent"]);
+        expect(store.getState().chats.byId.worker).toMatchObject({
+          title: first.title,
+          hostId: first.originHostId,
+        });
+      } finally {
+        handle.dispose();
+      }
+    },
+  );
+
+  it("reveals the last retained environment worker after removing the personal one", () => {
+    signedInAs("user-b");
+    const handle = newSession();
+    try {
+      const store = handle.store;
+      const envAWorker = workerRecord("env_team_a", "host-a", "Environment A");
+      const envBWorker = workerRecord("env_team_b", "host-b", "Environment B");
+      store.getState().applyChatRecords(
+        [
+          envAWorker,
+          personalWorker,
+          currentListRecord({
+            chatId: "parent",
+            chatKind: "bot",
+            title: "Parent",
+          }),
+          envBWorker,
+        ],
+        null,
+      );
+      expect(store.getState().chats.allIds).toEqual(["worker", "parent"]);
+      expect(store.getState().chats.byId.worker).toMatchObject({
+        hostId: "host-personal",
+        userId: "user-b",
+      });
+
+      store.getState().applyChatRecordDeltas([
+        {
+          kind: "remove",
+          epicId: "epic-test",
+          chatId: "worker",
+          ownerUserId: personalWorker.ownerUserId,
+          originHostId: personalWorker.originHostId,
+          ownerEpoch: 0,
+          reason: "deleted",
+        },
+      ]);
+
+      const { chats } = store.getState();
+      expect.soft(chats.allIds).toEqual(["worker", "parent"]);
+      expect(chats.byId.worker.userId).toBe(envBWorker.ownerUserId);
+      expect(
+        botGroup({
+          botId: "parent",
+          chats: taskChatRows(chats, {}),
+          uncheckedChatIds: [],
+        }).agents,
+      ).toEqual([{ id: "worker", title: "Environment B", hostId: "host-b" }]);
+    } finally {
+      handle.dispose();
+    }
+  });
+});
+
 describe("an account switch on a table that has only seen deltas", () => {
   it("does not show the previous account's `own` rows to the next one", () => {
     // No list snapshot ever lands, so only the deltas can say whom the host
@@ -2032,16 +2218,20 @@ describe("an account switch on a table that has only seen deltas", () => {
     signedInAs("user-a");
     const handle = newSession();
     const store = handle.store;
-    store.getState().applyChatRecordDelta({
-      kind: "upsert",
-      epicId: "epic-test",
-      record: record({ chatId: "a-chat", ownerUserId: "user-a" }),
-    });
-    store.getState().applyChatRecordDelta({
-      kind: "upsert",
-      epicId: "epic-test",
-      record: envRecord({ chatId: "env-chat" }),
-    });
+    store.getState().applyChatRecordDeltas([
+      {
+        kind: "upsert",
+        epicId: "epic-test",
+        record: record({ chatId: "a-chat", ownerUserId: "user-a" }),
+      },
+    ]);
+    store.getState().applyChatRecordDeltas([
+      {
+        kind: "upsert",
+        epicId: "epic-test",
+        record: envRecord({ chatId: "env-chat" }),
+      },
+    ]);
     expect(store.getState().chats.allIds.slice().sort()).toEqual([
       "a-chat",
       "env-chat",
@@ -2117,11 +2307,13 @@ describe("an account switch on a table that has only seen deltas", () => {
         origin: "foreign",
         revision: 5,
       });
-      store.getState().applyChatRecordDelta({
-        kind: "upsert",
-        epicId: "epic-test",
-        record: bForeign,
-      });
+      store.getState().applyChatRecordDeltas([
+        {
+          kind: "upsert",
+          epicId: "epic-test",
+          record: bForeign,
+        },
+      ]);
       store
         .getState()
         .applyChatRecords(
@@ -2211,11 +2403,13 @@ describe("external record metadata across a viewer switch", () => {
           title: "Current-generation upsert",
         }),
       );
-      handle.store.getState().applyChatRecordDelta({
-        kind: "upsert",
-        epicId: "epic-test",
-        record: { ...racedUpsert, ownerEpoch: 0 },
-      });
+      handle.store.getState().applyChatRecordDeltas([
+        {
+          kind: "upsert",
+          epicId: "epic-test",
+          record: { ...racedUpsert, ownerEpoch: 0 },
+        },
+      ]);
       const currentExternal = {
         ...oldExternal,
         title: "Release discussion restored for A",
@@ -2289,11 +2483,13 @@ describe("external record metadata across a viewer switch", () => {
         }),
         { title: "B stream update" },
       );
-      handle.store.getState().applyChatRecordDelta({
-        kind: "upsert",
-        epicId: "epic-test",
-        record: bUpsert,
-      });
+      handle.store.getState().applyChatRecordDeltas([
+        {
+          kind: "upsert",
+          epicId: "epic-test",
+          record: bUpsert,
+        },
+      ]);
       expect(
         handle.store.getState().chats.byId["environment-thread"]?.external,
       ).toBeUndefined();
@@ -2383,11 +2579,13 @@ describe("external record metadata across a viewer switch", () => {
       signedInAs("user-b");
       const listDispatchFence = handle.store.getState().peekChatIngestSeq();
       const h1Delta = currentStreamRecord(h1, { title: "Current H1 upsert" });
-      handle.store.getState().applyChatRecordDelta({
-        kind: "upsert",
-        epicId: "epic-test",
-        record: h1Delta,
-      });
+      handle.store.getState().applyChatRecordDeltas([
+        {
+          kind: "upsert",
+          epicId: "epic-test",
+          record: h1Delta,
+        },
+      ]);
       expect(
         handle.store.getState().chats.byId["environment-thread"]?.external,
       ).toBeUndefined();
@@ -2445,11 +2643,13 @@ describe("external record metadata across a viewer switch", () => {
         }),
         { title: "Current H2 upsert" },
       );
-      handle.store.getState().applyChatRecordDelta({
-        kind: "upsert",
-        epicId: "epic-test",
-        record: h2,
-      });
+      handle.store.getState().applyChatRecordDeltas([
+        {
+          kind: "upsert",
+          epicId: "epic-test",
+          record: h2,
+        },
+      ]);
       expect(
         handle.store.getState().chats.byId["environment-thread"],
       ).toMatchObject({
@@ -2502,11 +2702,13 @@ describe("external record metadata across a viewer switch", () => {
         }),
         { title: "B H1 current" },
       );
-      handle.store.getState().applyChatRecordDelta({
-        kind: "upsert",
-        epicId: "epic-test",
-        record: bH1,
-      });
+      handle.store.getState().applyChatRecordDeltas([
+        {
+          kind: "upsert",
+          epicId: "epic-test",
+          record: bH1,
+        },
+      ]);
 
       const h2Host = "host-other";
       const h2Tombstone = currentListRecord({
@@ -2595,11 +2797,13 @@ describe("external record metadata across a viewer switch", () => {
         }),
         { title: "B H1 stream" },
       );
-      handle.store.getState().applyChatRecordDelta({
-        kind: "upsert",
-        epicId: "epic-test",
-        record: bH1,
-      });
+      handle.store.getState().applyChatRecordDeltas([
+        {
+          kind: "upsert",
+          epicId: "epic-test",
+          record: bH1,
+        },
+      ]);
       expect(
         handle.store.getState().chats.byId["environment-thread"],
       ).toBeUndefined();
@@ -2838,17 +3042,19 @@ describe("a pre-P11 row with no environment owner", () => {
   it("shows a `foreign` replica owned by the viewer", () => {
     signedInAs("user-a");
     const handle = newSession();
-    handle.store.getState().applyChatRecordDelta({
-      kind: "upsert",
-      epicId: "epic-test",
-      record: record({
-        chatId: "elsewhere",
-        ownerUserId: "user-a",
-        originHostId: "host-2",
-        origin: "foreign",
-        visibility: "task",
-      }),
-    });
+    handle.store.getState().applyChatRecordDeltas([
+      {
+        kind: "upsert",
+        epicId: "epic-test",
+        record: record({
+          chatId: "elsewhere",
+          ownerUserId: "user-a",
+          originHostId: "host-2",
+          origin: "foreign",
+          visibility: "task",
+        }),
+      },
+    ]);
     const state = handle.store.getState();
     expect(state.chats.allIds).toEqual(["elsewhere"]);
     expect(state.chats.byId.elsewhere.ownedByViewer).toBe(true);
@@ -2897,11 +3103,13 @@ describe("a stand-in for a chat created on a team host", () => {
     const handle = newSession();
     beginStandIn(handle);
 
-    handle.store.getState().applyChatRecordDelta({
-      kind: "upsert",
-      epicId: "epic-test",
-      record: envRecord({ chatId: "just-created", title: "Pushed" }),
-    });
+    handle.store.getState().applyChatRecordDeltas([
+      {
+        kind: "upsert",
+        epicId: "epic-test",
+        record: envRecord({ chatId: "just-created", title: "Pushed" }),
+      },
+    ]);
     const chats = handle.store.getState().chats;
     expect(chats.allIds).toEqual(["just-created"]);
     expect(chats.byId["just-created"].userId).toBe(ENV);
@@ -2918,17 +3126,19 @@ describe("a stand-in for a chat created on a team host", () => {
     const handle = newSession();
     beginStandIn(handle);
 
-    handle.store.getState().applyChatRecordDelta({
-      kind: "upsert",
-      epicId: "epic-test",
-      record: record({
-        chatId: "just-created",
-        ownerUserId: ENV,
-        origin: "foreign",
-        visibility: "task",
-        revision: 5,
-      }),
-    });
+    handle.store.getState().applyChatRecordDeltas([
+      {
+        kind: "upsert",
+        epicId: "epic-test",
+        record: record({
+          chatId: "just-created",
+          ownerUserId: ENV,
+          origin: "foreign",
+          visibility: "task",
+          revision: 5,
+        }),
+      },
+    ]);
     handle.store.getState().applyChatRecords(
       [
         record({

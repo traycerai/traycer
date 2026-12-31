@@ -22,6 +22,8 @@ import {
   type TerminalTitleSource,
 } from "../types";
 import type { TileSchema } from "./index";
+import { parseChatModelLook } from "./chat-model-look";
+import { parseChatMarkField, serializeChatMarkField } from "./chat-tile-mark";
 import { readTileInstanceId } from "./instance-id";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -226,31 +228,57 @@ function parsePinnedVersions(
   return {};
 }
 
-function parseChatTileOwners(
+function parseModelLabel(value: unknown): Pick<EpicArtifactRef, "modelLabel"> {
+  const modelLabel = parseChatModelLook(value);
+  return modelLabel === null ? {} : { modelLabel };
+}
+
+function parseChatTileFields(
   value: Record<string, unknown>,
-): Pick<EpicArtifactRef, "ownerUserId" | "localDraftOwnerUserId"> {
+): Pick<
+  EpicArtifactRef,
+  | "ownerUserId"
+  | "localDraftOwnerUserId"
+  | "chatMark"
+  | "modelLabel"
+  | "publicId"
+> {
   if (value.type !== "chat") return {};
   return {
+    ...(typeof value.publicId === "string" && value.publicId.length > 0
+      ? { publicId: value.publicId }
+      : {}),
     ...(typeof value.ownerUserId === "string"
       ? { ownerUserId: value.ownerUserId }
       : {}),
     ...(typeof value.localDraftOwnerUserId === "string"
       ? { localDraftOwnerUserId: value.localDraftOwnerUserId }
       : {}),
+    ...parseModelLabel(value.modelLabel),
+    ...parseChatMarkField(value.chatMark),
   };
 }
 
-function serializeChatTileOwners(
+function serializeModelLabel(
+  modelLabel: unknown,
+): Readonly<Record<string, DesktopJsonValue>> {
+  return isDesktopJsonValue(modelLabel) ? { modelLabel } : {};
+}
+
+function serializeChatTileFields(
   node: EpicArtifactRef,
-): Record<string, string> {
+): Readonly<Record<string, DesktopJsonValue>> {
   if (node.type !== "chat") return {};
   return {
+    ...(typeof node.publicId === "string" ? { publicId: node.publicId } : {}),
     ...(node.ownerUserId === undefined
       ? {}
       : { ownerUserId: node.ownerUserId }),
     ...(node.localDraftOwnerUserId === undefined
       ? {}
       : { localDraftOwnerUserId: node.localDraftOwnerUserId }),
+    ...serializeModelLabel(node.modelLabel),
+    ...serializeChatMarkField(node),
   };
 }
 
@@ -302,7 +330,7 @@ export function parseEpicNodeRef(value: unknown): EpicNodeRef | null {
     name: value.name,
     hostId: value.hostId,
     ...pinned,
-    ...parseChatTileOwners(value),
+    ...parseChatTileFields(value),
   };
 }
 
@@ -388,7 +416,7 @@ function serializeEpicNodeRef(node: EpicNodeRef): DesktopJsonValue {
     ...(node.type === "html" && node.htmlVersion !== undefined
       ? { htmlVersion: node.htmlVersion }
       : {}),
-    ...serializeChatTileOwners(node),
+    ...serializeChatTileFields(node),
     ...(node.type === "file" && node.fileVersion !== undefined
       ? { fileVersion: node.fileVersion }
       : {}),

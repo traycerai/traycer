@@ -95,7 +95,7 @@ describe("releaseOpenEpicSessionIfUnused", () => {
   });
 });
 
-describe("releaseOpenEpicSession (a task tab closed in the strip)", () => {
+describe("releaseOpenEpicSession (a task moved to another window)", () => {
   it("disposes the epic's session at once, whichever host serves it, though the epic is still named by an open tab record", () => {
     mountSession("epic-1");
     openTabFor("epic-1");

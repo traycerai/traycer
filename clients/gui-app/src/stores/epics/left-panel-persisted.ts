@@ -1,7 +1,7 @@
 import { isRecord } from "@/lib/editor/prosemirror-json";
 import type { PersistMigration } from "@/lib/persist/migrate-on-read";
 
-// ─── Sidebar panel filters (chats / artifacts) ────────────────────────────
+// ─── Chat ownership ────────────────────────────────────────────────────────
 // Persisted per epic because filters describe content, not a single tab's view
 // chrome. Only active filters are written back; an inactive ("all"/empty)
 // filter restores as the frozen EMPTY_* constant so a reload shows everything

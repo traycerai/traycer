@@ -83,6 +83,7 @@ const SHOWN_TEXTS = BURST.filter(
 interface Frame {
   readonly t: number;
   readonly watchedTop: number | null;
+  readonly personTop: number | null;
   readonly watchedText: string | null;
   readonly watchedVisible: boolean;
   readonly invalidated: boolean;
@@ -114,6 +115,7 @@ declare global {
   interface Window {
     __tailFrames?: { frames: Frame[]; stop: () => void };
     __burstProbe: {
+      setView: (view: "bots" | "detailed") => void;
       runBurst: (steps: readonly BurstStep[]) => Promise<void>;
       hiddenRows: () => {
         readonly agent: readonly string[];
@@ -150,15 +152,26 @@ async function startSampling(
             : node.querySelector<HTMLElement>(
                 `[data-row-key][data-message-id="${CSS.escape(messageId)}"]`,
               );
-        if (watched === null)
-          return { watchedVisible: false, watchedTop: null, watchedText: null };
+        if (watched === null || !node)
+          return {
+            watchedVisible: false,
+            watchedTop: null,
+            watchedText: null,
+            personTop: null,
+          };
         const box = watched.getBoundingClientRect();
+        const person = Array.from(
+          node.querySelectorAll<HTMLElement>("[data-row-key]"),
+        ).find((row) => row.textContent.includes(personText));
         return {
           watchedVisible:
             box.bottom > view.top &&
             box.top < view.bottom &&
             watched.checkVisibility({ visibilityProperty: true }),
           watchedTop: box.top - view.top,
+          personTop: person
+            ? person.getBoundingClientRect().top - view.top
+            : null,
           watchedText: watched.textContent,
         };
       };
@@ -597,6 +610,107 @@ for (const view of ["bots", "detailed"] as const) {
   });
 }
 
+for (const withNewReply of [false, true]) {
+  const title = withNewReply
+    ? "the steered row stays on screen when the replacement index adds replies before and after it"
+    : "the steered row stays on screen when the replacement index fills in earlier replies";
+  test(title, async ({ page }) => {
+    await openBots(page, "bots", QUERY);
+    // Keep the earlier replies out of the loaded ranges until the replacement
+    // arrives. Their combined height puts the steer beyond the old viewport.
+    await page.evaluate((holdSnapshot) => {
+      window.__chatScrollProbe.holdRanges();
+      if (holdSnapshot) window.__chatScrollProbe.holdResnapshots();
+    }, withNewReply);
+    await startSampling(page, "steered-person-message", false);
+    await runBurst(page, [
+      { atMs: 150, op: "bot-send", text: "Earlier reply 1" },
+      { atMs: 250, op: "bot-send", text: "Earlier reply 2" },
+      { atMs: 350, op: "bot-send", text: "Earlier reply 3" },
+      // A reconnect sends its own snapshot. Omit it when holding the
+      // replacement until the final bot reply is already in the index.
+      ...(withNewReply ? BURST.filter((step) => step.op !== "drop") : BURST),
+    ]);
+    await page.evaluate((heldSnapshot) => {
+      if (heldSnapshot) window.__chatScrollProbe.releaseResnapshots();
+      window.__chatScrollProbe.releaseRanges();
+    }, withNewReply);
+    await expectSuffixDrawn(page, SHOWN_TEXTS);
+    const frames = await stopSampling(page);
+    const first = frames.findIndex(
+      (frame) => frame.watchedVisible && frame.steerSeen,
+    );
+    expect(first).toBeGreaterThanOrEqual(0);
+    expect(
+      frames
+        .slice(first)
+        .filter((frame) => !frame.watchedVisible || !frame.steerSeen)
+        .map((frame) => Math.round(frame.t)),
+      "frames missing the steered row",
+    ).toEqual([]);
+  });
+}
+
+// At the longer delay the send can be acknowledged before the previous
+// ranges arrive. Both the live projection and the rebuilt list must keep
+// the steer ahead of the send.
+for (const delay of [RANGE_LATENCY_MS, 750]) {
+  test(`in Detailed a steer before acknowledgement stays above the send through the index rebuild (${String(delay)} ms)`, async ({
+    page,
+  }) => {
+    await openBots(page, "detailed", QUERY);
+    await page.evaluate(
+      (ms) => window.__chatScrollProbe.setHydrationLatency(ms),
+      delay,
+    );
+    await startSampling(page, "steered-person-message", false);
+    // The steer at 3000 ms lands before the send's acknowledgement at 3030.
+    // Keep the same burst through the reindex, before later sends scroll it away.
+    await runBurst(
+      page,
+      BURST.filter((step) => step.atMs <= 3450).map((step) =>
+        step.op === "person" ? { ...step, atMs: 2950 } : step,
+      ),
+    );
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const frames = window.__tailFrames?.frames ?? [];
+          const last = frames.at(-1);
+          return (
+            frames.some((f) => f.invalidated) &&
+            !!last &&
+            !last.invalidated &&
+            last.steerSpanned
+          );
+        }),
+      )
+      .toBe(true);
+    await nextFrames(page, 4);
+    const frames = await stopSampling(page);
+    expect(pageErrors).toEqual([]);
+    const first = frames.findIndex(
+      (f) => f.watchedVisible && f.watchedText?.includes(STEER_TEXT),
+    );
+    expect(first, "the steer was drawn").toBeGreaterThanOrEqual(0);
+    expect(first).toBeLessThan(frames.findIndex((f) => f.invalidated));
+    const lost = frames
+      .slice(first)
+      .filter(
+        (f) =>
+          !f.watchedVisible ||
+          !f.watchedText?.includes(STEER_TEXT) ||
+          f.watchedTop === null ||
+          f.personTop === null ||
+          f.watchedTop >= f.personTop,
+      );
+    expect(
+      lost.map((f) => Math.round(f.t)),
+      "frames missing the steer above the send",
+    ).toEqual([]);
+  });
+}
+
 async function scrollAwayFromEnd(page: Page): Promise<void> {
   await pointAtTranscript(page);
   await wheel(
@@ -899,7 +1013,7 @@ test("a reader returning to a hidden bot chat stays on the same text after rows 
   const row = page.locator(
     `[data-row-key][data-message-id="${reading.messageId}"]`,
   );
-  await page.evaluate(() => window.__chatScrollProbe.hide("collapse"));
+  await page.evaluate(() => window.__chatScrollProbe.hide("intact"));
   await expect(page.getByTestId("chat-messages-scroll")).toBeHidden();
   await runBurst(page, [
     { atMs: 100, op: "tool", text: "" },
@@ -967,7 +1081,7 @@ async function expectHiddenReturnKeepsReadingTextAndDayHeading(
   const { messageId, beforeHeading, expectHeadingPreserved } = options;
   const before = await requireCourierRowGeometry(page, messageId);
   expect(before.heading).toBe(beforeHeading);
-  await page.evaluate(() => window.__chatScrollProbe.hide("collapse"));
+  await page.evaluate(() => window.__chatScrollProbe.hide("intact"));
   await expect(page.getByTestId("chat-messages-scroll")).toBeHidden();
   const previousOrdinal = await page.evaluate(() => {
     const spans = window.__chatScrollProbe.windowState()?.spans ?? [];
@@ -1059,11 +1173,11 @@ async function expectHiddenReturnKeepsReadingTextAndDayHeading(
   }
   expect(
     Math.abs(after.bodyTop - before.bodyTop),
-    "the reading message body holds its Y coordinate across collapse",
+    "the reading message body holds its Y coordinate across hidden return",
   ).toBeLessThanOrEqual(1);
   expect(
     Math.abs(after.textRangeTop - before.textRangeTop),
-    "the reading text range holds its Y coordinate across collapse",
+    "the reading text range holds its Y coordinate across hidden return",
   ).toBeLessThanOrEqual(1);
   expect(await page.evaluate(() => window.__chatScrollProbe.mode())).toBe(
     "free-scrolling",
@@ -1074,6 +1188,25 @@ async function expectHiddenReturnKeepsReadingTextAndDayHeading(
   );
   expect(movedHeadingRow).not.toBe(messageId);
   expect(pageErrors).toEqual([]);
+}
+
+async function expectEarlierRowsLoaded(
+  page: Page,
+  messageId: string,
+): Promise<void> {
+  await expect
+    .poll(() =>
+      page.evaluate((id) => {
+        const probe = window.__chatScrollProbe;
+        const ord = probe.ordinalOf(id);
+        const spans = probe.hydratedRange()?.spans ?? [];
+        return (
+          ord !== null &&
+          spans.some((s) => s.fromOrdinal < ord && s.toOrdinal > ord)
+        );
+      }, messageId),
+    )
+    .toBe(true);
 }
 
 test.describe("Courier date headers across unloaded history", () => {
@@ -1165,19 +1298,7 @@ test.describe("Courier date headers across unloaded history", () => {
     expect(before.outerTop).toBeLessThanOrEqual(0);
     expect(before.bodyTop).toBeGreaterThan(0);
     await page.evaluate(() => window.__chatScrollProbe.releaseRanges());
-    await expect
-      .poll(() =>
-        page.evaluate((id) => {
-          const probe = window.__chatScrollProbe;
-          const ord = probe.ordinalOf(id);
-          const spans = probe.hydratedRange()?.spans ?? [];
-          return (
-            ord !== null &&
-            spans.some((s) => s.fromOrdinal < ord && s.toOrdinal > ord)
-          );
-        }, messageId),
-      )
-      .toBe(true);
+    await expectEarlierRowsLoaded(page, messageId);
     await restHydrated(page);
     const after = await requireCourierRowGeometry(page, messageId);
     expect(after.heading).toBeNull();
@@ -1194,6 +1315,34 @@ test.describe("Courier date headers across unloaded history", () => {
     expect(await page.evaluate(() => window.__chatScrollProbe.mode())).toBe(
       "free-scrolling",
     );
+    expect(pageErrors).toEqual([]);
+  });
+
+  test("earlier same-day history loading after a reader returned to a hidden bot chat keeps the reading text still", async ({
+    page,
+  }) => {
+    await openBots(page, "bots", QUERY);
+    const messageId = await scrollToHeldEdgeHeadingRow(page);
+    await restHydrated(page);
+    const before = await requireCourierRowGeometry(page, messageId);
+    expect(before.heading).toBe("Jan 1, 1970");
+    await page.evaluate(() => window.__chatScrollProbe.hide("intact"));
+    await expect(page.getByTestId("chat-messages-scroll")).toBeHidden();
+    await page.evaluate(() => window.__chatScrollProbe.show());
+    await expect(page.getByTestId("chat-messages-scroll")).toBeVisible();
+    await restHydrated(page);
+
+    await page.evaluate(() => window.__chatScrollProbe.releaseRanges());
+    await expectEarlierRowsLoaded(page, messageId);
+    await restHydrated(page);
+
+    const after = await requireCourierRowGeometry(page, messageId);
+    expect(after.heading).toBeNull();
+    expect(after.bodyText).toBe(before.bodyText);
+    expect(
+      Math.abs(after.bodyTop - before.bodyTop),
+      "the reading message body keeps its viewport offset",
+    ).toBeLessThanOrEqual(1);
     expect(pageErrors).toEqual([]);
   });
 });

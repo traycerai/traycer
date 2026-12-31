@@ -1,3 +1,4 @@
+import { useTaskDrawerUnavailable } from "./use-task-drawer-unavailable";
 import {
   memo,
   useCallback,
@@ -45,12 +46,22 @@ import { SIDE_TAB_TITLE_INPUT_CLASS } from "./side-strip-tokens";
 import type { SideTabRowClose } from "./side-tab-row";
 import { joinedAttribute, useSideTabJoin } from "./side-tab-join";
 import { TaskHoverCard } from "./task-hover-card";
-import { TaskListRow } from "./task-list-row";
+import { TaskListRow, type TaskListRowPin } from "./task-list-row";
 import type { TaskListTabRow } from "./task-list-tab-rows";
-import { useSideTabLiveAgents } from "./side-tab-live-agents";
 import { TaskCountWords } from "./count-ping";
-import { FLAGGED_FAILURE, type TaskFailures } from "./task-failures";
+import {
+  FLAGGED_FAILURE,
+  type DrawnFailures,
+  type TaskFailures,
+} from "./task-failures";
 import { TaskFailedRead, TaskSummaryIdleLine } from "./task-summary-bots";
+import { StripAgentGroup } from "./strip-agent-group";
+import {
+  stripGroupSays,
+  stripTaskRowId,
+  useStripTaskGroup,
+} from "./strip-task-group";
+import { NO_LIVE_AGENTS, useSideTabLiveAgents } from "./side-tab-live-agents";
 
 /**
  * A lone tab's row in the task list: its reorder frame, displaced along y,
@@ -76,9 +87,10 @@ export const TaskListTabItem = memo(function TaskListTabItem(
  * batch is read for this row's tab alone.
  */
 /**
- * Sortable wiring and Pinned-block flags for an open tab drawn inside Pinned:
- * replaces the strip's drag with Pinned's own sortable drag and hides the
- * close cross. `null` everywhere outside Pinned.
+ * Sortable wiring for an open tab drawn inside its section's pinned slice:
+ * replaces the strip's drag with the pinned slice's sortable drag while
+ * keeping the tab closable (closing removes it from the sidebar and leaves
+ * it pinned in History). `null` everywhere outside the pinned slice.
  */
 export interface TaskListPinnedSlot {
   readonly listeners: DraggableSyntheticListeners;
@@ -118,6 +130,21 @@ function sameTaskListPin(
   );
 }
 
+function sameTaskListRowPin(
+  a: TaskListRowPin | null,
+  b: TaskListRowPin | null,
+): boolean {
+  if (a === b) return true;
+  if (a === null || b === null) return false;
+  return (
+    a.label === b.label &&
+    a.tooltip === b.tooltip &&
+    a.pending === b.pending &&
+    a.unavailable === b.unavailable &&
+    a.onUnpin === b.onUnpin
+  );
+}
+
 function taskListTabItemEqual<P extends TaskListTabItemProps>(
   prev: P,
   next: P,
@@ -126,6 +153,7 @@ function taskListTabItemEqual<P extends TaskListTabItemProps>(
     handlers: prevHandlers,
     row: prevRow,
     pinnedSlot: prevPinnedSlot,
+    pinControl: prevPinControl,
     taskListPin: prevTaskListPin,
     ...prevRest
   } = prev;
@@ -133,6 +161,7 @@ function taskListTabItemEqual<P extends TaskListTabItemProps>(
     handlers: nextHandlers,
     row: nextRow,
     pinnedSlot: nextPinnedSlot,
+    pinControl: nextPinControl,
     taskListPin: nextTaskListPin,
     ...nextRest
   } = next;
@@ -140,6 +169,7 @@ function taskListTabItemEqual<P extends TaskListTabItemProps>(
     shallow(prevRest, nextRest) &&
     sameTaskListTabRow(prevRow, nextRow) &&
     samePinnedSlot(prevPinnedSlot, nextPinnedSlot) &&
+    sameTaskListRowPin(prevPinControl, nextPinControl) &&
     sameTaskListPin(prevTaskListPin, nextTaskListPin) &&
     stripItemPinPropsEqual<SideStripHandlers>(() => [nextRow.tab])(
       prevHandlers,
@@ -181,9 +211,11 @@ interface TaskListTabItemProps {
   readonly peopleMark: boolean;
   /** The environment its hover card names, or `null` for none. */
   readonly environmentName: string | null;
-  /** Pinned-block sortable wiring when drawn in Pinned; `null` everywhere else. */
+  /** Pinned-slice sortable wiring when drawn in the pinned slice; `null` elsewhere. */
   readonly pinnedSlot: TaskListPinnedSlot | null;
-  /** Resolved pin state from the Pinned block for menu consistency; `null` when unknown. */
+  /** Trailing clickable unpin control when drawn in the pinned slice; `null` elsewhere. */
+  readonly pinControl: TaskListRowPin | null;
+  /** Resolved pin state from the pinned list for menu consistency; `null` when unknown. */
   readonly taskListPin: TaskListPinOverride | null;
 }
 
@@ -236,10 +268,19 @@ function TaskListTabItemRow(
     rowNode,
     tab,
   );
-  const agents = useSideTabLiveAgents(tab.kind === "epic" ? tab.epicId : null);
+  const epicId = tab.kind === "epic" ? tab.epicId : null;
+  const agents = useSideTabLiveAgents(epicId);
+  const drawerUnavailable = useTaskDrawerUnavailable(
+    epicId,
+    props.onTogglePanel === null ? null : tab.id,
+  );
   const tabFailed = hasUnreadNonTerminalFailure(item.indicatorState);
+  const group = useStripTaskGroup(tab, props.isActive, null, "never");
+  // Marks show on the bot rows alone: the task's row leaves out what they say.
+  const says = stripGroupSays(group);
+  const withFailed = failedReadFor(tab, tabFailed, says.failed);
   const title = row.draft ? row.title : item.displayName;
-  const close = rowCloseOf(pinnedSlot !== null, tab, title, item);
+  const close = rowCloseOf(tab, title, item);
   const presentation = rowPresentationOf(
     pinnedSlot,
     item,
@@ -264,20 +305,26 @@ function TaskListTabItemRow(
             frame={{
               ...presentation.dragListeners,
               ...item.rootProps,
+              ...(drawerUnavailable
+                ? { "aria-description": "Couldn’t load this task" }
+                : {}),
+              ...(group === null ? {} : { id: stripTaskRowId(tab.id) }),
+              "data-task-list-row-focus-id": row.itemId,
               className: "cursor-pointer [-webkit-app-region:no-drag]",
             }}
             shell={{ ...joinedAttribute(joined), ref: bindRow }}
             row={row}
             title={rowTitleOf(item, tab, title)}
             selected={props.isActive}
+            pin={props.pinControl}
             draft={row.draft}
             unread={tab.kind === "epic" ? item.indicatorState.unreadDone : null}
             peopleMark={props.peopleMark}
-            needsYouCount={props.needsYouCount}
-            agents={agents}
-            withFailed={failedReadFor(tab, tabFailed)}
+            needsYouCount={Math.max(0, props.needsYouCount - says.needsYou)}
+            agents={says.working ? NO_LIVE_AGENTS : agents}
+            withFailed={withFailed}
             panelExpanded={props.panelExpanded}
-            onTogglePanel={props.onTogglePanel}
+            onTogglePanel={drawerUnavailable ? null : props.onTogglePanel}
             idleLine={selectedIdleLineOf(tab, props.isActive, row.recentAt)}
             leaderBadge={leaderBadgeOf(item.leaderBadge)}
             close={close}
@@ -306,6 +353,7 @@ function TaskListTabItemRow(
           />
         </div>
       </StripTabContextMenu>
+      <StripAgentGroup group={group} caption={null} />
     </TaskListTabItemFrame>
   );
 }
@@ -431,12 +479,10 @@ function StripTabItemMotionFrame(props: {
 }
 
 function rowCloseOf(
-  inPinned: boolean,
   tab: HeaderTab,
   title: string,
   item: Pick<StripTabItem, "canClose" | "close">,
-): SideTabRowClose | null {
-  if (inPinned) return null;
+): SideTabRowClose {
   return {
     label: `Close ${title}`,
     testId: `tab-close-${tab.kind}-${tab.id}`,
@@ -541,9 +587,10 @@ function pairPreviewOf(side: MergeSide | null, title: string): ReactNode {
 function failedReadFor(
   tab: HeaderTab,
   tabFailed: boolean,
+  drawn: DrawnFailures,
 ): (draw: (failed: TaskFailures | null) => ReactNode) => ReactNode {
   return (draw) => (
-    <RowFailedRead tab={tab} tabFailed={tabFailed} draw={draw} />
+    <RowFailedRead tab={tab} tabFailed={tabFailed} drawn={drawn} draw={draw} />
   );
 }
 
@@ -551,13 +598,19 @@ function RowFailedRead(props: {
   readonly tab: HeaderTab;
   /** The task tab's own reading. */
   readonly tabFailed: boolean;
+  /** The rows drawn under the task, which show their own failures. */
+  readonly drawn: DrawnFailures;
   readonly draw: (failed: TaskFailures | null) => ReactNode;
 }): ReactNode {
   if (props.tab.kind !== "epic") {
     return props.draw(props.tabFailed ? FLAGGED_FAILURE : null);
   }
   return (
-    <TaskFailedRead taskId={props.tab.epicId} fallback={props.tabFailed}>
+    <TaskFailedRead
+      taskId={props.tab.epicId}
+      fallback={props.tabFailed}
+      drawn={props.drawn}
+    >
       {props.draw}
     </TaskFailedRead>
   );

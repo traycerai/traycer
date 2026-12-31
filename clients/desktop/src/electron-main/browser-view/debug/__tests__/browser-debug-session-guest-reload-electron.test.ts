@@ -1,12 +1,14 @@
 // @vitest-environment node
-import { spawn } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
-import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { build } from "esbuild";
+import {
+  DESKTOP_ROOT,
+  runElectronApp,
+} from "../../__tests__/electron-app-runner";
 
 // A curated `cdpReload` on a `<webview>` guest must reload the guest. Sent as
 // CDP `Page.reload` it reloads the outermost page around the guest, which is
@@ -16,7 +18,6 @@ import { build } from "esbuild";
 // is bundled for Electron's main process and driven by
 // `guest-reload-electron-app/main.cjs`, which reports what each document did.
 
-const DESKTOP_ROOT = path.resolve(import.meta.dirname, "../../../../..");
 const ELECTRON_APP_DIR = path.join(
   import.meta.dirname,
   "guest-reload-electron-app",
@@ -77,34 +78,6 @@ const reportSchema = z.object({
 });
 type Report = z.infer<typeof reportSchema>["result"];
 
-function electronBinary(): string {
-  const requireFromDesktop = createRequire(
-    path.join(DESKTOP_ROOT, "package.json"),
-  );
-  const helpers: unknown = requireFromDesktop(
-    "./scripts/dev/electron-binary.cjs",
-  );
-  const defaultBinary: unknown = requireFromDesktop("electron");
-  if (
-    typeof helpers !== "object" ||
-    helpers === null ||
-    !("prepareElectronBinary" in helpers) ||
-    typeof helpers.prepareElectronBinary !== "function" ||
-    typeof defaultBinary !== "string"
-  ) {
-    throw new Error("the desktop package's Electron binary is unavailable");
-  }
-  const prepared: unknown = helpers.prepareElectronBinary(
-    defaultBinary,
-    DESKTOP_ROOT,
-    "Traycer Guest Reload Test",
-  );
-  if (typeof prepared !== "string") {
-    throw new Error("prepareElectronBinary returned no binary path");
-  }
-  return prepared;
-}
-
 /** Bundles the real session for Electron's main process, as the app's own main bundle does. */
 async function bundleSession(outfile: string): Promise<void> {
   await build({
@@ -129,89 +102,15 @@ async function bundleSession(outfile: string): Promise<void> {
 async function runApp(workDir: string): Promise<Report> {
   const bundlePath = path.join(workDir, "session-bundle.cjs");
   await bundleSession(bundlePath);
-  const executable = electronBinary();
-  const electronEnv = { ...process.env };
-  delete electronEnv.ELECTRON_RUN_AS_NODE;
-  const electronArgs = [
-    "--no-sandbox",
-    `--user-data-dir=${path.join(workDir, "profile")}`,
-    ELECTRON_APP_DIR,
-    bundlePath,
-  ];
-  // `scripts/test-worker-environment.ts` strips DISPLAY from every test, so on
-  // Linux the app always runs under xvfb-run.
-  const onLinux = process.platform === "linux";
-  const child = spawn(
-    onLinux ? "xvfb-run" : executable,
-    onLinux
-      ? [
-          "--auto-servernum",
-          "--server-args=-screen 0 1280x1024x24",
-          executable,
-          ...electronArgs,
-        ]
-      : electronArgs,
-    {
-      cwd: DESKTOP_ROOT,
-      env: electronEnv,
-      stdio: ["ignore", "pipe", "pipe"],
-      detached: true,
-    },
-  );
-  let stdout = "";
-  let stderr = "";
-  child.stdout.setEncoding("utf8");
-  child.stdout.on("data", (chunk: string) => {
-    stdout += chunk;
+  const parsed = await runElectronApp({
+    appDir: ELECTRON_APP_DIR,
+    args: [bundlePath],
+    profileDir: path.join(workDir, "profile"),
+    displayName: "Traycer Guest Reload Test",
+    deadlineMs: APP_DEADLINE_MS,
+    label: null,
   });
-  child.stderr.setEncoding("utf8");
-  child.stderr.on("data", (chunk: string) => {
-    stderr += chunk;
-  });
-  try {
-    // Its own deadline: a stalled app must still reach the `finally` that
-    // kills its process group.
-    const exitCode = await new Promise<number | null>((resolve, reject) => {
-      const deadline = setTimeout(() => {
-        reject(
-          new Error(
-            `the Electron app gave no result within ${String(APP_DEADLINE_MS)} ms:\n${stderr}`,
-          ),
-        );
-      }, APP_DEADLINE_MS);
-      child.once("error", (error) => {
-        clearTimeout(deadline);
-        reject(
-          onLinux && "code" in error && error.code === "ENOENT"
-            ? new Error(
-                "xvfb-run is not installed: on Linux this test runs Electron under it",
-              )
-            : error,
-        );
-      });
-      child.once("close", (code) => {
-        clearTimeout(deadline);
-        resolve(code);
-      });
-    });
-    const line = stdout
-      .split("\n")
-      .find((candidate) => candidate.startsWith('{"result"'));
-    if (exitCode !== 0 || line === undefined) {
-      throw new Error(
-        `the Electron app exited with ${String(exitCode)} and no result:\n${stderr}`,
-      );
-    }
-    return reportSchema.parse(JSON.parse(line)).result;
-  } finally {
-    if (child.pid !== undefined && child.exitCode === null) {
-      try {
-        process.kill(-child.pid, "SIGTERM");
-      } catch {
-        // The process group already exited.
-      }
-    }
-  }
+  return reportSchema.parse(parsed).result;
 }
 
 describe("reload and navigation of a real <webview> guest", () => {

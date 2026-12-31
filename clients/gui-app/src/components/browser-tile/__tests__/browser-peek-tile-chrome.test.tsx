@@ -1,4 +1,11 @@
 import "../../../../__tests__/test-browser-apis";
+import {
+  hostDirectoryEntryModule,
+  hostStreamClientForModule,
+  streamAuthRevalidatorModule,
+  tabHostIdModule,
+  runnerOpenExternalLinkModule,
+} from "@/components/browser-tile/__tests__/browser-peek-tile-module-mocks";
 import { act, cleanup, fireEvent, screen } from "@testing-library/react";
 import { buildProviderRouterSource } from "@/providers/__tests__/keybinding-router-source";
 import { renderPeekTile } from "@/components/browser-tile/__tests__/browser-peek-tile-render";
@@ -10,12 +17,7 @@ import {
   clearScreencastOwner,
   agentOpenedHeldHereSessions,
   peekSessions,
-  hostDirectoryEntryModule,
-  hostStreamClientForModule,
   liveStream as fixtureLiveStream,
-  streamAuthRevalidatorModule,
-  tabHostIdModule,
-  runnerOpenExternalLinkModule,
   type FakeStreamSession,
 } from "@/components/browser-tile/__tests__/browser-peek-tile-stream-fixture";
 import { BrowserPeekTile } from "@/components/browser-tile/browser-peek-tile";
@@ -782,6 +784,54 @@ describe("BrowserPeekTile toolbar chrome", () => {
       );
     });
     expect(addressInput().value).toBe(URL_B);
+  });
+
+  it.each([
+    { name: "not loading", reports: [false] },
+    { name: "loading, then not", reports: [true, false] },
+  ])(
+    "releases an address submitted before a drop once the returned stream says the page is $name",
+    ({ reports }) => {
+      const stream = renderStartPage();
+      emitNavState(stream, URL_A);
+      submitAddress(DRAFT_URL);
+      act(() => stream.emitStatus("reconnecting"));
+      act(() => stream.emitStatus("open"));
+
+      for (const loading of reports.slice(0, -1)) {
+        emitNavLoading(stream, URL_B, loading);
+        expect(addressInput().value).toBe(DRAFT_URL);
+      }
+      emitNavState(stream, URL_B);
+
+      expect(addressInput().value).toBe(URL_B);
+    },
+  );
+
+  it("keeps an address submitted while the stream is down until its own navigation ends", () => {
+    const stream = renderStartPage();
+    emitNavState(stream, URL_A);
+    act(() => stream.emitStatus("reconnecting"));
+    submitAddress(DRAFT_URL);
+    act(() => stream.emitStatus("open"));
+
+    emitNavState(stream, URL_A);
+    expect(addressInput().value).toBe(DRAFT_URL);
+
+    const arm = framesOfKind(stream, "arm").at(-1);
+    if (typeof arm?.armEpoch !== "number") throw new Error("expected an arm");
+    act(() => {
+      stream.emit(
+        { kind: "armed", hasBinaryPayload: false, armEpoch: arm.armEpoch },
+        null,
+      );
+    });
+    expect(framesOfKind(stream, "navigate")).toHaveLength(1);
+    emitNavLoading(stream, DRAFT_URL, true);
+    expect(addressInput().value).toBe(DRAFT_URL);
+    emitNavState(stream, URL_C);
+
+    expect(addressInput().value).toBe(URL_C);
   });
 
   it("focuses the page after Enter on the start page only once that navigation ends elsewhere", () => {

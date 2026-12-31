@@ -1,3 +1,7 @@
+import {
+  recordNegotiatedHostManifest,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { QueryObserverResult } from "@tanstack/react-query";
 import type { AuthenticatedUser } from "@traycer/protocol/auth";
 import type { SandboxCatalogue } from "@traycer/protocol/host/sandbox-control";
@@ -39,6 +43,8 @@ import {
   vi,
 } from "vitest";
 import { createStore } from "zustand/vanilla";
+import type { ProviderProfile } from "@traycer/protocol/host/provider-schemas";
+import { pinProfile } from "@/components/providers/__tests__/profile-pin-fixtures";
 import type { ModelOption } from "@/components/home/data/landing-options";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
@@ -85,7 +91,12 @@ const DIRTY_CONTENT: JsonContent = {
 };
 
 /** The composer's own host client, as its placement names it. */
-const PLACEMENT_CLIENT = vi.hoisted(() => ({ hostId: "host-test" }));
+const PLACEMENT_CLIENT = vi.hoisted(() => ({
+  hostId: "host-test",
+  getActiveHostId: () => "host-test",
+  getRequestContextUserId: () => "user-a",
+  requestWithSignalRequiringHostMethodVersion: vi.fn(),
+}));
 
 const testState = vi.hoisted(() => ({
   submit: vi.fn((_args: LandingComposerSubmitArgs): unknown => null),
@@ -116,23 +127,6 @@ const testState = vi.hoisted(() => ({
   ),
   /** Whether the composer's placement can take a task now. */
   placementAdmits: true,
-  /** What a sandbox host's agent gate says about the agent picked. */
-  agentGate: {
-    blocked: false,
-    hint: null,
-    notice: null,
-  } as {
-    readonly blocked: boolean;
-    readonly hint: string | null;
-    readonly notice: {
-      readonly kind: "refused";
-      readonly message: string;
-      readonly action: {
-        readonly label: string;
-        readonly onAction: () => void;
-      } | null;
-    } | null;
-  },
   refetchAuthUser:
     vi.fn<
       () => Promise<
@@ -190,8 +184,10 @@ const testState = vi.hoisted(() => ({
   providers: undefined as
     | ReadonlyArray<{
         readonly providerId: string;
+        readonly enabled?: boolean;
+        readonly authPending?: boolean;
         readonly auth: { readonly status: "authenticated" | "unauthenticated" };
-        readonly profiles: [];
+        readonly profiles: ReadonlyArray<ProviderProfile>;
         readonly managedInstallState: {
           readonly status: "downloading";
           readonly percent: number;
@@ -240,6 +236,30 @@ const testState = vi.hoisted(() => ({
     };
   } | null,
 }));
+
+/** The new host's Codex row: own login signed out, one usable profile. */
+function signedOutCodex(
+  profileId: string,
+): NonNullable<(typeof testState)["providers"]>[number] {
+  return {
+    ...claudeCodeProvider(null),
+    providerId: "codex",
+    auth: { status: "unauthenticated" },
+    profiles: [
+      pinProfile({
+        profileId,
+        label: profileId,
+        kind: "managed",
+        enabled: true,
+        authStatus: "authenticated",
+        aliases: [],
+        personNotice: null,
+        terminalOnThisComputer: false,
+        otherNames: [],
+      }),
+    ],
+  };
+}
 
 /** The new host's Claude Code row: no profiles, no binary but its pack. */
 function claudeCodeProvider(
@@ -335,6 +355,7 @@ vi.mock("@/stores/home/landing-draft-store", () => {
     // createDraft directly.
     createDraftWithId: vi.fn(() => "draft-for-test"),
     restoreDraftWorkspaceForHost: vi.fn(),
+    settleDraftPlacement: vi.fn(),
     setDraftContent: vi.fn(),
   };
   const useLandingDraftStore = Object.assign(
@@ -351,6 +372,8 @@ vi.mock("@/stores/home/landing-draft-store", () => {
   );
   return {
     useLandingDraftStore,
+    useLandingSiblingPending: () => false,
+    landingSiblingPending: () => false,
     isOpenLandingDraft: (draft: { readonly closed: boolean }) => !draft.closed,
     // Every draft in this suite is this window's own: none is another
     // host's replica, so an edit never forks it.
@@ -383,6 +406,7 @@ vi.mock("@/stores/composer/composer-run-settings-store", () => {
   return {
     useComposerRunSettingsStore,
     selectGlobalLastRunSettings: () => null,
+    selectHostRunSettings: () => null,
   };
 });
 
@@ -398,6 +422,7 @@ vi.mock("@/components/home/hooks/use-composer-toolbar-store", () => {
   };
   type ToolbarMockState = {
     readonly accountChosen: boolean;
+    readonly checkingNewBot?: boolean;
     readonly defaultAccount: ToolbarAccount | null;
     readonly setAccountChosen: (chosen: boolean) => void;
     readonly setDefaultAccount: (account: ToolbarAccount | null) => void;
@@ -575,6 +600,7 @@ vi.mock(
               ? undefined
               : { providers, removedProfiles: testState.removedProfiles },
           isError: false,
+          dataUpdatedAt: 1,
         };
       },
     };
@@ -754,9 +780,6 @@ vi.mock("@/components/settings/host-scope/use-host-options", async () => {
   });
   return { useHostOptions: () => options };
 });
-vi.mock("@/hooks/sandboxes/use-sandbox-agent-gate", () => ({
-  useSandboxAgentGate: () => testState.agentGate,
-}));
 vi.mock(
   "@/lib/commands/active-model-picker-registry",
   async (importOriginal) => ({
@@ -848,6 +871,9 @@ vi.mock("@/hooks/workspace/use-resolved-workspace-folders-query", () => ({
   useResolvedWorkspaceFolders: () => ({ folders: [], isLoading: false }),
 }));
 
+vi.mock("@/components/epic-canvas/renderers/opening-chat-view", () => ({
+  OpeningChatView: (props: { readonly status: ReactNode }) => props.status,
+}));
 vi.mock("@/lib/composer/workspace-composer-availability", () => ({
   deriveFolderlessAllowedWorkspaceAvailability: () => ({
     disabledHint: null,
@@ -856,6 +882,10 @@ vi.mock("@/lib/composer/workspace-composer-availability", () => ({
 }));
 
 vi.mock("@/components/home/composer/surface-activity-hooks", () => ({
+  useListActivity: (active: boolean) => ({
+    enabled: active,
+    subscribed: active,
+  }),
   useSurfaceActivity: () => true,
 }));
 vi.mock("@/components/chat/composer/picker/use-composer-picker-items", () => ({
@@ -1179,7 +1209,7 @@ afterEach(() => {
   testState.workspaceReady = true;
   testState.profileDisabled = false;
   testState.packBlocked = false;
-  testState.agentGate = { blocked: false, hint: null, notice: null };
+  testState.toolbarStore?.setState({ checkingNewBot: false });
   testState.editorContent = null;
   testState.editContent = null;
   testState.refetchAuthUser.mockReset();
@@ -1246,7 +1276,7 @@ function StagedHostChip(): ReactElement {
     surface: {
       surfaceKey: "landing:window-test",
       task: null,
-      openTerminalInstead: null,
+      stageAction: null,
     },
     memoryHostId: "host-test",
     hosts: CHIP_HOSTS,
@@ -1290,6 +1320,17 @@ function landingComposerForDraft(draftId: string | null): ReactElement {
 }
 
 /** Types a draft and presses Send, as the person does. */
+/** Lists team-a among the teams the person can share with, until the case ends. */
+function shareTeamA(): void {
+  const previous = useAuthStore.getState().shareableTeams;
+  useAuthStore.setState({
+    shareableTeams: [{ teamId: "team-a", slug: "acme", avatarUrl: null }],
+  });
+  onTestFinished(() => {
+    useAuthStore.setState({ shareableTeams: previous });
+  });
+}
+
 async function sendFromComposer(): Promise<{
   view: RenderResult;
   rerender: () => void;
@@ -1446,7 +1487,7 @@ describe("LandingComposer direct submit gate", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
-  it("keeps the staged draft when owner resolution is superseded", async () => {
+  it("starts staged preflight while owner resolution is pending, then refuses a superseded owner", async () => {
     testState.displayedHarness = "codex";
     testState.modelSlug = "gpt-6.1-sol";
     const ownerResolution = Promise.withResolvers<LandingOwnerTeam | null>();
@@ -1455,7 +1496,7 @@ describe("LandingComposer direct submit gate", () => {
 
     await sendFromComposer();
     expect(testState.resolveOwnerForCreate).toHaveBeenCalledOnce();
-    expect(testState.refetchAuthUser).not.toHaveBeenCalled();
+    expect(testState.refetchAuthUser).toHaveBeenCalledOnce();
     expect(testState.startTask).not.toHaveBeenCalled();
 
     await act(async () => {
@@ -1463,13 +1504,13 @@ describe("LandingComposer direct submit gate", () => {
       await ownerResolution.promise.catch(() => undefined);
     });
 
-    expect(testState.refetchAuthUser).not.toHaveBeenCalled();
+    expect(testState.refetchAuthUser).toHaveBeenCalledOnce();
     expect(testState.startTask).not.toHaveBeenCalled();
     expect(usePendingSandboxSendStore.getState().sends).toEqual({});
     expect(readStagedSandbox("landing:window-test")?.phase).toBe("staged");
   });
 
-  it("resolves a staged owner before balance refresh and keeps that owner for Start", async () => {
+  it("starts staged owner and balance refresh together, then creates the task under the sandbox's team", async () => {
     testState.displayedHarness = "codex";
     testState.modelSlug = "gpt-6.1-sol";
     const ownerResolution = Promise.withResolvers<LandingOwnerTeam | null>();
@@ -1491,20 +1532,18 @@ describe("LandingComposer direct submit gate", () => {
       .mockImplementationOnce(() => ownerResolution.promise)
       .mockImplementation(() => TEAM_B_OWNER);
     testState.refetchAuthUser.mockReturnValue(refreshed.promise);
+    shareTeamA();
     useStagedSandboxStore.getState().stage("landing:window-test", TEAM_STAGE);
 
     await sendFromComposer();
     expect(testState.resolveOwnerForCreate).toHaveBeenCalledOnce();
-    expect(testState.refetchAuthUser).not.toHaveBeenCalled();
+    expect(testState.refetchAuthUser).toHaveBeenCalledOnce();
     expect(testState.startTask).not.toHaveBeenCalled();
 
     await act(async () => {
       ownerResolution.resolve(TEAM_A_OWNER);
       await ownerResolution.promise;
     });
-    await waitFor(() =>
-      expect(testState.refetchAuthUser).toHaveBeenCalledOnce(),
-    );
     expect(testState.startTask).not.toHaveBeenCalled();
 
     await act(async () => {
@@ -1515,7 +1554,6 @@ describe("LandingComposer direct submit gate", () => {
 
     expect(testState.resolveOwnerForCreate).toHaveBeenCalledOnce();
     expect(testState.startTask.mock.calls[0]?.[0].owner).toEqual(TEAM_A_OWNER);
-    expect(testState.startTask.mock.calls[0]?.[0].sandboxTeamId).toBe("team-a");
   });
 
   it.each(["draft", "agent"] as const)(
@@ -1743,6 +1781,12 @@ describe("LandingComposer direct submit gate", () => {
     expect(onlyPendingStage()).toMatchObject({ phase: "creating" });
   });
 
+  it("holds the saved model on the new task page until fresh lists arrive", async () => {
+    testState.toolbarStore?.setState({ checkingNewBot: true });
+    await sendFromComposer();
+    expect(testState.submit).not.toHaveBeenCalled();
+    expect(testState.startTask).not.toHaveBeenCalled();
+  });
   it.each([
     ["workspace folder is unresolved", "workspaceReady", false],
     ["selected profile is ineligible", "profileDisabled", true],
@@ -1890,7 +1934,169 @@ describe("LandingComposer direct submit gate", () => {
   describe("a staged send where no host here can take a task", () => {
     // No host at all, or only a resting sandbox: the placement refuses a
     // task, and the stage is the host the send needs.
-    it("carries the shown account through staged chat submit before destination providers.list is read", async () => {
+    it.each([
+      { listed: "codex-named", sent: "codex-named" },
+      { listed: "work", sent: "work" },
+      { listed: "sign-in pending", sent: "codex-named" },
+    ])(
+      "holds a send with a filled-in account until the sandbox's list is read, which has $listed",
+      async ({ listed, sent }) => {
+        await signInWindow();
+        openPendingDraft();
+        testState.placementAdmits = false;
+        testState.submit.mockImplementationOnce(
+          (args: LandingComposerSubmitArgs) => {
+            if (args.settled === null)
+              throw new Error("staged resubmit did not provide settlement");
+            return null;
+          },
+        );
+        testState.pickHarness = "codex";
+        testState.pickModel = "gpt-6.1-sol";
+        testState.displayedHarness = "codex";
+        testState.modelSlug = "gpt-6.1-sol";
+        useStagedSandboxStore
+          .getState()
+          .stage("landing:window-test", NEW_STAGE);
+
+        await sendFromComposerWithSetup(() => {
+          const sourceToolbar = testState.toolbarStore;
+          if (sourceToolbar === null) throw new Error("expected toolbar store");
+          sourceToolbar.setDefaultAccount({
+            harnessId: "codex",
+            profileId: "codex-named",
+          });
+          expect(sourceToolbar.rawSelection().profileId).toBeNull();
+          expect(sourceToolbar.shownSelection().profileId).toBe("codex-named");
+        });
+
+        // Not refused for a host the stage is about to provide, and no task
+        // first: the stage carries the send, and the draft keeps the message.
+        expect(screen.queryByRole("alert")).toBeNull();
+        expect(testState.startTask).not.toHaveBeenCalled();
+        expect(testState.submit).not.toHaveBeenCalled();
+        expect(usePendingSandboxSendStore.getState().sends).toEqual({});
+        expect(readStagedSandbox("landing:window-test")).toMatchObject({
+          sendTaken: true,
+          ownerId: "pending-test",
+          chatLaunch: {
+            settings: { harnessId: "codex", profileId: "codex-named" },
+          },
+        });
+
+        // As the run does before any handoff: it mints the send's request id.
+        useStagedSandboxStore
+          .getState()
+          .begin("landing:window-test", false, Date.now(), false);
+        // The destination has no selected default account yet. Phase two must
+        // use the staged request captured from the source toolbar.
+        testState.toolbarStore?.setDefaultAccount(null);
+
+        const checking = listed === "sign-in pending";
+        const scoped = Promise.withResolvers<{
+          native: null;
+          providers: NonNullable<(typeof testState)["providers"]>;
+        }>();
+        const request =
+          PLACEMENT_CLIENT.requestWithSignalRequiringHostMethodVersion;
+        if (checking) {
+          recordNegotiatedHostManifest("host-test", {
+            "providers.list": { major: 10, minor: 24 },
+          });
+          request.mockReturnValue(scoped.promise);
+          onTestFinished(() => {
+            resetNegotiatedManifests();
+            request.mockReset();
+          });
+        }
+
+        // The sandbox is up and the composer's placement is on it: the draft
+        // is sent there, through the composer's ordinary submit.
+        act(() => {
+          testState.catalogHostId = "host-test";
+          testState.displayedHarness = "codex";
+          testState.modelSlug = "gpt-6.1-sol";
+          testState.toolbarStore?.setState({
+            catalog: {
+              hostId: "host-test",
+              harnesses: [
+                {
+                  id: "codex",
+                  enabled: true,
+                  available: true,
+                  availabilityPending: false,
+                  modes: ["gui", "tui"],
+                },
+                {
+                  id: "traycer",
+                  enabled: true,
+                  available: true,
+                  availabilityPending: false,
+                  modes: ["gui", "tui"],
+                },
+              ],
+              modelsHarnessId: "codex",
+              modelsProfileId: null,
+              models: [],
+              modelsLoaded: true,
+              modelsFailed: false,
+            },
+          });
+          useStagedSandboxStore.getState().report("landing:window-test", {
+            phase: "handoff",
+            createdHostId: "host-test",
+          });
+        });
+
+        // Nothing goes out on an account the sandbox has not listed.
+        expect(testState.submit).not.toHaveBeenCalled();
+        if (checking) {
+          const row = signedOutCodex(sent);
+          const ready = {
+            ...row,
+            enabled: true,
+            profiles: row.profiles.map((profile) => ({
+              ...profile,
+              presence: { kind: "admitted" as const, bindingVersion: 1 },
+            })),
+          };
+          act(() =>
+            answerProviders([
+              {
+                ...ready,
+                authPending: true,
+                profiles: ready.profiles.map((profile) => ({
+                  ...profile,
+                  auth: { ...profile.auth, status: "unknown" as const },
+                })),
+              },
+            ]),
+          );
+          expect(testState.submit).not.toHaveBeenCalled();
+          await waitFor(() =>
+            expect(request).toHaveBeenCalledWith(
+              "providers.list",
+              expect.objectContaining({ onlyProvider: "codex" }),
+              expect.anything(),
+              expect.anything(),
+            ),
+          );
+          scoped.resolve({ native: null, providers: [ready] });
+        } else {
+          act(() => answerProviders([signedOutCodex(listed)]));
+        }
+
+        await waitFor(() => expect(testState.submit).toHaveBeenCalledTimes(1));
+        expect(testState.submit.mock.calls[0]?.[0]).toMatchObject({
+          toolbar: { selection: { harnessId: "codex", profileId: sent } },
+        });
+        await waitFor(() =>
+          expect(readStagedSandbox("landing:window-test")).toBeNull(),
+        );
+      },
+    );
+
+    it("resubmits a send with no account chosen on the sandbox's first usable profile", async () => {
       await signInWindow();
       openPendingDraft();
       testState.placementAdmits = false;
@@ -1907,54 +2113,21 @@ describe("LandingComposer direct submit gate", () => {
       testState.modelSlug = "gpt-6.1-sol";
       useStagedSandboxStore.getState().stage("landing:window-test", NEW_STAGE);
 
-      await sendFromComposerWithSetup(() => {
-        const sourceToolbar = testState.toolbarStore;
-        if (sourceToolbar === null) throw new Error("expected toolbar store");
-        sourceToolbar.setDefaultAccount({
-          harnessId: "codex",
-          profileId: "codex-named",
-        });
-        expect(sourceToolbar.rawSelection().profileId).toBeNull();
-        expect(sourceToolbar.shownSelection().profileId).toBe("codex-named");
-      });
+      await sendFromComposer();
+      expect(
+        readStagedSandbox("landing:window-test")?.chatLaunch,
+      ).toMatchObject({ accountChosen: false, settings: { profileId: null } });
 
-      // Not refused for a host the stage is about to provide, and no task
-      // first: the stage carries the send, and the draft keeps the message.
-      expect(screen.queryByRole("alert")).toBeNull();
-      expect(testState.startTask).not.toHaveBeenCalled();
-      expect(testState.submit).not.toHaveBeenCalled();
-      expect(usePendingSandboxSendStore.getState().sends).toEqual({});
-      expect(readStagedSandbox("landing:window-test")).toMatchObject({
-        sendTaken: true,
-        ownerId: "pending-test",
-        chatLaunch: {
-          settings: { harnessId: "codex", profileId: "codex-named" },
-        },
-      });
-
-      // The destination has no selected default account yet. Phase two must
-      // use the staged request captured from the source toolbar.
-      testState.toolbarStore?.setDefaultAccount(null);
-
-      // The sandbox is up and the composer's placement is on it: the draft
-      // is sent there, through the composer's ordinary submit.
+      // The sandbox is up, with its own Codex login signed out.
       act(() => {
+        answerProviders([signedOutCodex("work")]);
         testState.catalogHostId = "host-test";
-        testState.displayedHarness = "codex";
-        testState.modelSlug = "gpt-6.1-sol";
         testState.toolbarStore?.setState({
           catalog: {
             hostId: "host-test",
             harnesses: [
               {
                 id: "codex",
-                enabled: true,
-                available: true,
-                availabilityPending: false,
-                modes: ["gui", "tui"],
-              },
-              {
-                id: "traycer",
                 enabled: true,
                 available: true,
                 availabilityPending: false,
@@ -1974,10 +2147,12 @@ describe("LandingComposer direct submit gate", () => {
         });
       });
 
-      expect(testState.submit).toHaveBeenCalledTimes(1);
+      await waitFor(() => expect(testState.submit).toHaveBeenCalledTimes(1));
       expect(testState.submit.mock.calls[0]?.[0]).toMatchObject({
         toolbar: {
-          selection: { harnessId: "codex", profileId: "codex-named" },
+          selection: { harnessId: "codex", profileId: "work" },
+          accountChosen: false,
+          historyOverride: { profileId: null },
         },
       });
       await waitFor(() =>
@@ -2077,8 +2252,13 @@ describe("LandingComposer direct submit gate", () => {
       });
       expect(testState.submit).not.toHaveBeenCalled();
 
+      // As the run does before any handoff: it mints the send's request id.
+      useStagedSandboxStore
+        .getState()
+        .begin("landing:window-test", false, Date.now(), false);
       testState.toolbarStore?.setDefaultAccount(null);
       act(() => {
+        answerProviders([signedOutCodex("codex-named")]);
         testState.catalogHostId = "host-test";
         testState.displayedHarness = "codex";
         testState.modelSlug = "";
@@ -2154,48 +2334,53 @@ describe("LandingComposer direct submit gate", () => {
     });
   });
 
-  describe("refusals at Send", () => {
-    const SENTENCE =
-      "Traycer Inference setup failed - not enough disk space. Free some space, then retry.";
+  describe("a send to a staged sandbox", () => {
+    it.each([
+      {
+        mismatch: "a team sandbox from another team's computer",
+        stage: TEAM_STAGE,
+        hostOwner: TEAM_B_OWNER,
+        shared: true,
+      },
+      {
+        mismatch: "a team sandbox whose team is not shareable",
+        stage: TEAM_STAGE,
+        hostOwner: null,
+        shared: false,
+      },
+      {
+        mismatch: "a Personal sandbox from a team's computer",
+        stage: NEW_STAGE,
+        hostOwner: TEAM_B_OWNER,
+        shared: true,
+      },
+    ])(
+      "starts the sandbox first, creating no task here, for $mismatch",
+      async ({ stage, hostOwner, shared }) => {
+        if (shared) shareTeamA();
+        testState.resolveOwnerForCreate.mockImplementation(() => hostOwner);
+        useStagedSandboxStore.getState().stage("landing:window-test", stage);
 
-    function refusal(onAction: () => void) {
-      return {
-        kind: "refused" as const,
-        message: SENTENCE,
-        action: { label: "Open Personal's Providers", onAction },
-      };
-    }
+        await sendFromComposer();
 
-    it("refuses an agent that cannot run on the sandbox host with the Providers link, creating nothing and keeping the draft", async () => {
-      const openProviders = vi.fn();
-      testState.agentGate = {
-        blocked: true,
-        hint: SENTENCE,
-        notice: refusal(openProviders),
-      };
+        expect(testState.startTask).not.toHaveBeenCalled();
+        expect(testState.submit).not.toHaveBeenCalled();
+        expect(readStagedSandbox("landing:window-test")).toMatchObject({
+          sendTaken: true,
+        });
+      },
+    );
+
+    it("creates a team sandbox's task here from the person's own computer, under the team", async () => {
+      shareTeamA();
+      useStagedSandboxStore.getState().stage("landing:window-test", TEAM_STAGE);
 
       await sendFromComposer();
 
-      expect(screen.getByRole("alert").textContent).toContain(SENTENCE);
-      expect(testState.submit).not.toHaveBeenCalled();
-      expect(testState.startTask).not.toHaveBeenCalled();
-      expect(Object.keys(usePendingSandboxSendStore.getState().sends)).toEqual(
-        [],
+      expect(testState.startTask).toHaveBeenCalledOnce();
+      expect(testState.startTask.mock.calls[0]?.[0].owner).toEqual(
+        TEAM_A_OWNER,
       );
-      // The draft stays: the composer is still there to send again from.
-      expect(
-        screen.getByRole("button", { name: "Submit landing" }),
-      ).toBeDefined();
-
-      fireEvent.click(screen.getByTestId("composer-host-notice-action"));
-      expect(openProviders).toHaveBeenCalledTimes(1);
-    });
-
-    it("lets the same send through on a host the gate does not hold", async () => {
-      await sendFromComposer();
-
-      expect(screen.queryByRole("alert")).toBeNull();
-      expect(testState.submit).toHaveBeenCalledTimes(1);
     });
 
     it("hands the picked agent to the sandbox without checking a provider list in the cloud", async () => {

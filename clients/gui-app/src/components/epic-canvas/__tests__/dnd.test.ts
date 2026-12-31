@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { makeSimulatorTileRef } from "@/stores/epics/canvas/tile-schema/simulator-tile";
 import {
+  makeSnapshotCumulativeDiffTile,
+  makeSnapshotHashDiffTile,
+  makeSnapshotSegmentDiffTile,
+  withSnapshotDiffChatHost,
+} from "@/lib/chat/snapshot-diff-tile";
+import { makePrDiffTile } from "@/lib/pr/pr-diff-tile";
+import {
   getArtifactTabDropIndexFromPoint,
   getEdgeDropPositionFromPoint,
   getEpicCanvasDropPreview,
@@ -11,6 +18,8 @@ import {
   readEpicCanvasDragSourceData,
   readEpicCanvasDropTargetData,
 } from "@/components/epic-canvas/dnd/dnd";
+
+const DIFF_CHAT = { hostId: "host-1", chatId: "chat-1" };
 describe("getEdgeDropPositionFromPoint", () => {
   const rect = {
     left: 20,
@@ -169,6 +178,33 @@ describe("epic canvas dnd-kit data guards", () => {
     expect(
       readEpicCanvasDragSourceData({ ...base, rowKind: "unknown" }),
     ).toMatchObject({ rowKind: null, title: "Published bot" });
+  });
+
+  it.each([
+    {
+      jump: { kind: "message", messageId: "m-1" },
+      read: { kind: "message", messageId: "m-1" },
+    },
+    {
+      jump: { kind: "receipt", messageId: "m-1" },
+      read: { kind: "receipt", messageId: "m-1" },
+    },
+    { jump: { kind: "first-message" }, read: undefined },
+    { jump: { kind: "block", messageId: "m-1" }, read: undefined },
+    { jump: { kind: "message", messageId: "" }, read: undefined },
+    { jump: { kind: "receipt" }, read: undefined },
+    { jump: "m-1", read: undefined },
+  ])("reads where a dragged name goes in its chat: $jump", ({ jump, read }) => {
+    expect(
+      readEpicCanvasDragSourceData({
+        kind: "sidebar-node",
+        epicId: "epic-1",
+        viewTabId: "view-1",
+        hostId: "host-1",
+        nodeId: "node-1",
+        jump,
+      }),
+    ).toMatchObject({ jump: read });
   });
 
   it("reads a sidebar node's mention-only flag, and takes anything but true as false", () => {
@@ -350,6 +386,64 @@ describe("epic canvas dnd-kit data guards", () => {
           name: "a.ts",
           hostId: "host-1",
           workspacePath: "/ws",
+        },
+      }),
+    ).toBeNull();
+  });
+
+  it.each([
+    makeSnapshotSegmentDiffTile({
+      ...DIFF_CHAT,
+      sourceBlockIds: ["file-1"],
+      filePath: "/repo/src/app.ts",
+      beforeHash: "h0",
+      afterHash: "h1",
+    }),
+    // A published copy's diff: read on one computer, of a chat on another.
+    withSnapshotDiffChatHost(
+      makeSnapshotCumulativeDiffTile({
+        ...DIFF_CHAT,
+        filePath: "/repo/src/app.ts",
+      }),
+      "host-2",
+    ),
+    makeSnapshotHashDiffTile({
+      ...DIFF_CHAT,
+      filePath: "/repo/spec/index.md",
+      beforeHash: "h0",
+      afterHash: "h1",
+      title: "Auth Spec",
+    }),
+    makePrDiffTile({
+      hostId: "host-1",
+      githubHost: "github.com",
+      owner: "acme",
+      repo: "widgets",
+      prNumber: 7,
+    }),
+  ])("reads the drag of a diff tile, $name", (tile) => {
+    const payload = {
+      kind: "diff-tile",
+      epicId: "epic-1",
+      viewTabId: "view-1",
+      tile,
+    };
+
+    expect(readEpicCanvasDragSourceData(payload)).toEqual(payload);
+  });
+
+  it("refuses a diff tile drag whose tile is not a diff", () => {
+    expect(
+      readEpicCanvasDragSourceData({
+        kind: "diff-tile",
+        epicId: "epic-1",
+        viewTabId: "view-1",
+        tile: {
+          id: "spec-1",
+          instanceId: "spec-instance",
+          type: "spec",
+          name: "Spec",
+          hostId: "host-1",
         },
       }),
     ).toBeNull();

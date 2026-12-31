@@ -9,6 +9,7 @@ import {
   DropdownMenuShortcut,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { returnToMenuRow } from "@/components/ui/menu-row-control-keys";
 import { Badge } from "@/components/ui/badge";
 import {
   LOCAL_SIGN_IN_LABEL,
@@ -151,7 +152,6 @@ interface ProfileDropdownProps {
    *  Team sections pass `false`. */
   readonly offersSignIns: boolean;
   readonly accountDetails?: ReadonlyMap<string, string>;
-  readonly localSignIns?: ReactNode;
 }
 
 export function ProfileDropdown(props: ProfileDropdownProps) {
@@ -211,7 +211,6 @@ function ProfileDropdownView({
     terminalComputerName,
     offersSignIns,
     accountDetails,
-    localSignIns,
   } = props;
   const rowIdPrefix = useId();
   const triggerId = `${rowIdPrefix}-trigger`;
@@ -396,7 +395,6 @@ function ProfileDropdownView({
         {picker === null ? (
           <>
             {profiles.map((profile) => renderRow(profile, true, false))}
-            {localSignIns}
             {addProfile !== null ? (
               <>
                 <DropdownMenuSeparator />
@@ -621,15 +619,6 @@ function ProfileDropdownRow(props: {
   );
 }
 
-/** Keys that send focus from a row's sign-in button back to the row; all but ArrowLeft then move on from it. */
-const ROW_RETURN_KEYS = new Set([
-  "ArrowLeft",
-  "ArrowUp",
-  "ArrowDown",
-  "Home",
-  "End",
-]);
-
 /** Shown while its row is hovered or focused, and always where nothing hovers. */
 function ProfileRowSignIn(props: {
   readonly profile: ProviderProfile;
@@ -661,18 +650,7 @@ function ProfileRowSignIn(props: {
         tabIndex={-1}
         className="flex size-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground opacity-0 outline-none group-focus-within/profile-row:opacity-100 group-hover/profile-row:opacity-100 hover:bg-accent hover:text-foreground focus-visible:bg-accent focus-visible:text-foreground pointer-coarse:size-9 pointer-coarse:opacity-100"
         onKeyDown={(event) => {
-          const { key } = event;
-          if (!ROW_RETURN_KEYS.has(key)) return;
-          event.preventDefault();
-          event.stopPropagation();
-          const row = document.getElementById(props.selectionId);
-          if (row === null) return;
-          row.focus();
-          // The menu moves between rows only from a row, so the row takes the key.
-          if (key !== "ArrowLeft")
-            row.dispatchEvent(
-              new KeyboardEvent("keydown", { key, bubbles: true }),
-            );
+          returnToMenuRow(event, document.getElementById(props.selectionId));
         }}
         onClick={() => onSignInProfile(props.commitId)}
       >

@@ -1,6 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { waitingInterview } from "./windowed-session-fixtures";
+import { savedToolCall } from "@/__tests__/browser/saved-conversation-messages";
+import { describe, expect, it, vi } from "vitest";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
-import { renderHook } from "@testing-library/react";
+import { PLAIN_FIND_RENDERING } from "@/components/chat/__tests__/chat-find-rendering-fixture";
+import { buildChatFindRows } from "@/components/chat/chat-find-projection";
+import { useChatAnnouncements } from "@/stores/chats/chat-announcements";
+import { act, renderHook } from "@testing-library/react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ToolCallFeedbackDraftStamp } from "@traycer/protocol/persistence/epic/content-blocks";
 import type {
@@ -25,6 +30,8 @@ import type {
 } from "@/stores/chats/chat-session-store";
 import type { MessageSegment } from "@/stores/composer/chat-store";
 import { collectAssistantReplyText } from "@/lib/chat/collect-assistant-reply-text";
+import { pairCourierReactions } from "@/components/courier/courier-reaction-pairing";
+import { courierBotDoing } from "@/components/courier/courier-bot-doing";
 import {
   transcriptShowsWorkingRow,
   useRenderedMessages,
@@ -858,6 +865,184 @@ describe("useRenderedMessages", () => {
     ]);
     expect(notice.parentId).toBeNull();
   });
+
+  function renderBotStep(
+    harnessId: AgentSender["harnessId"],
+    block: ContentBlock,
+  ) {
+    const turnId = "turn1";
+    const assistant = {
+      ...assistantMessage(turnId, 1000),
+      sender: { ...ASSISTANT_SENDER, harnessId },
+      blocks: [block],
+    };
+    const driver = renderRenderedMessages({
+      messages: [assistant],
+      activeTurn: { ...RUNNING_ACTIVE_TURN, harnessId, turnId },
+      runStatus: "running",
+    });
+    return {
+      step: () => courierBotDoing(driver.result.current, turnId, () => "agent"),
+      detail: () => driver.result.current[0].segments[0],
+      replace: (next: ContentBlock) =>
+        driver.patch({ messages: [{ ...assistant, blocks: [next] }] }),
+      endTurn: () =>
+        driver.patch({
+          activeTurn: null,
+          runStatus: "idle",
+          events: [
+            {
+              eventId: `event:turn.completed:${turnId}`,
+              type: "turn.completed",
+              timestamp: 1002,
+              clientActionId: null,
+              actor: null,
+              message: "Turn completed.",
+              turnId,
+              messageId: null,
+              queueItemId: null,
+              approvalId: null,
+              blockId: null,
+              severity: "info",
+              metadata: null,
+            },
+          ],
+        }),
+    };
+  }
+
+  it.each([
+    {
+      harnessId: "opencode",
+      blockId: "opencode-retry:sess-1",
+      retryTitle: "The model is retrying",
+      retryMessage:
+        "The model did not accept the request, so it is being sent again (attempt 1). The reply starts once it goes through.",
+      finishedTitle: "The retry has ended",
+      finishedMessage: "The request went through, or the turn ended.",
+    },
+    {
+      harnessId: "claude",
+      blockId: "claude-api-retry:turn1",
+      retryTitle: "Claude Code is retrying the API request",
+      retryMessage: "Attempt 1 of 3 after HTTP 529; retrying in 500 ms.",
+      finishedTitle: "Claude Code API retry finished",
+      finishedMessage: "The request resumed or the turn ended.",
+    },
+  ] as const)(
+    "shows a streaming $harnessId retry in the bot window and stops when it completes",
+    ({
+      harnessId,
+      blockId,
+      retryTitle,
+      retryMessage,
+      finishedTitle,
+      finishedMessage,
+    }) => {
+      const block = {
+        type: "text" as const,
+        blockId,
+        status: "streaming" as const,
+        timestamp: 1000,
+        parentBlockId: null,
+        text: `${retryTitle}\n\n${retryMessage}`,
+        providerNotice: {
+          harnessId,
+          noticeKind: "harness_message" as const,
+          tone: "warning" as const,
+          title: retryTitle,
+          message: retryMessage,
+          details: [],
+          metadata: null,
+        },
+      };
+      const bot = renderBotStep(harnessId, block);
+      expect(bot.detail()).toMatchObject({
+        kind: "provider_notice",
+        status: "streaming",
+        tone: "warning",
+        title: retryTitle,
+        message: retryMessage,
+        details: [],
+      });
+      expect(bot.detail()).not.toHaveProperty("presentation");
+      expect(bot.step()).toBe("retrying");
+
+      bot.replace({
+        ...block,
+        status: "completed",
+        timestamp: 1001,
+        text: `${finishedTitle}\n\n${finishedMessage}`,
+        providerNotice: {
+          ...block.providerNotice,
+          tone: "info",
+          title: finishedTitle,
+          message: finishedMessage,
+        },
+      });
+      expect(bot.detail()).toMatchObject({
+        kind: "provider_notice",
+        status: "completed",
+        title: finishedTitle,
+        message: finishedMessage,
+      });
+      expect(bot.step()).toBe("working");
+    },
+  );
+
+  it.each([
+    {
+      harnessId: "pi",
+      retryMessage:
+        "Provider overloaded — Pi is retrying automatically (attempt 1/3, next in 1s): Rate limited",
+    },
+    {
+      harnessId: "omp",
+      retryMessage:
+        "Provider error — omp is retrying automatically (attempt 1/3, next in 1s): Rate limited",
+    },
+  ] as const)(
+    "shows $harnessId retry progress in the bot window and keeps the detailed error",
+    ({ harnessId, retryMessage }) => {
+      const block = {
+        type: "error" as const,
+        blockId: "retry:turn1:1",
+        status: "errored" as const,
+        timestamp: 1000,
+        message: retryMessage,
+        recoverable: true,
+        code: RETRY_IN_PROGRESS_ERROR_CODE,
+        failure: null,
+      };
+      const bot = renderBotStep(harnessId, block);
+      expect(bot.detail()).toMatchObject({
+        kind: "error",
+        message: retryMessage,
+        code: RETRY_IN_PROGRESS_ERROR_CODE,
+      });
+      expect(bot.step()).toBe("retrying");
+
+      bot.replace({
+        ...block,
+        timestamp: 1001,
+        message: "Provider recovered after 1 attempt.",
+        code: RETRY_RECOVERED_ERROR_CODE,
+      });
+      expect(bot.detail()).toMatchObject({
+        kind: "error",
+        code: RETRY_RECOVERED_ERROR_CODE,
+      });
+      expect(bot.step()).toBe("working");
+
+      const endedBot = renderBotStep(harnessId, block);
+      endedBot.endTurn();
+      expect(endedBot.detail()).toMatchObject({
+        kind: "error",
+        code: RETRY_IN_PROGRESS_ERROR_CODE,
+      });
+      expect(endedBot.step()).toBe("working");
+    },
+  );
 
   it.each([true, false])(
     "projects a live Codex retry as an informational harness provider notice when activeTurn is present: %s",
@@ -5389,6 +5574,334 @@ describe("useRenderedMessages head/tail partition", () => {
     });
   }
 
+  it("draws only published records and announces their completion once", ({
+    onTestFinished,
+  }) => {
+    vi.useFakeTimers({ toFake: ["queueMicrotask"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const first = {
+      ...assistantMessage("foreground", 2000),
+      blocks: [turnTextBlock("one", 2001, "Same")],
+    };
+    const second = {
+      ...first,
+      messageId: "second",
+      blocks: [turnTextBlock("two", 2002, "Same")],
+    };
+    const background = {
+      ...assistantMessage("background", 1000),
+      blocks: [turnTextBlock("other", 1001, "Background")],
+    };
+    const driver = renderRenderedMessages({
+      messages: [background, first, second],
+      recordView: "detailed",
+      activeTurn: { ...RUNNING_ACTIVE_TURN, turnId: "foreground" },
+      runStatus: "running",
+      liveAssistantMessage: liveTurn(
+        "foreground",
+        [turnTextBlock("old", 2003, "Old copy")],
+        2000,
+      ),
+    });
+    expect(driver.result.current.map((row) => row.runState)).toEqual([
+      null,
+      "running",
+    ]);
+    expect(collectAssistantReplyText(driver.result.current[1].segments)).toBe(
+      "Same\n\nSame",
+    );
+    const announcement = renderHook(
+      ({ messages }) =>
+        useChatAnnouncements({
+          messages,
+          baselineEpoch: 1,
+          hydrationSequence: 0,
+          coldRewrittenMessageIds: new Set(),
+        }),
+      { initialProps: { messages: driver.result.current } },
+    );
+    const listen = () => {
+      announcement.rerender({ messages: driver.result.current });
+      act(() => {
+        vi.runAllTicks();
+      });
+      return announcement.result.current;
+    };
+    driver.patch({
+      activeTurn: null,
+      runStatus: "idle",
+      liveAssistantMessage: null,
+    });
+    expect(listen()).toEqual({ sequence: 1, kind: "turn-completed" });
+    driver.patch({ messages: [background, first, { ...second }] });
+    expect(listen()).toEqual({ sequence: 1, kind: "turn-completed" });
+    driver.patch({
+      recordView: null,
+      liveAssistantMessage: liveTurn(
+        "foreground",
+        [turnTextBlock("two", 2002, "Same and more")],
+        2000,
+      ),
+    });
+    expect(collectAssistantReplyText(driver.result.current[1].segments)).toBe(
+      "Same\n\nSame and more",
+    );
+  });
+
+  it("keeps unindexed turns in publication order across a tied settlement", () => {
+    const driver = renderRenderedMessages({
+      recordView: "detailed",
+      messages: ["first", "second"].map((id) => ({
+        ...assistantMessage(id, 100),
+        blocks: [turnTextBlock(id, 101, id)],
+      })),
+      activeTurn: { ...RUNNING_ACTIVE_TURN, turnId: "first" },
+      runStatus: "running",
+    });
+    const order = () => driver.result.current.map((row) => row.id);
+    const running = order();
+    driver.patch({ activeTurn: null, runStatus: "idle" });
+    expect(running).toEqual(["assistant:first", "assistant:second"]);
+    expect(order()).toEqual(running);
+  });
+
+  it.each([
+    ["focused", "current"],
+    ["detailed", "current"],
+    ["focused", "other"],
+    ["detailed", "other"],
+    ["focused", null],
+    ["detailed", null],
+  ] as const)(
+    "keeps the settled head out of %s draft updates with foreground %s",
+    (recordView, foreground) => {
+      let touches = 0;
+      const head = Array.from({ length: 500 }, (_, i) => ({
+        ...assistantMessage("settled-" + i, i),
+        get blocks() {
+          touches++;
+          return [turnTextBlock("past", i, "History")];
+        },
+      }));
+      const base = assistantMessage("current", 1000);
+      const draft = (text: string) => ({
+        ...base,
+        blocks: [
+          {
+            ...turnTextBlock("draft", 1000, text),
+            status: "streaming" as const,
+          },
+        ],
+      });
+      if (foreground === "other")
+        head.push({
+          ...assistantMessage("other", 999),
+          blocks: [turnTextBlock("other", 999, "Working")],
+        });
+      const update = { turnId: "current", rest: {}, indices: [head.length] };
+      const driver = renderRenderedMessages({
+        recordView,
+        activeTurn: foreground
+          ? { ...RUNNING_ACTIVE_TURN, turnId: foreground }
+          : null,
+        runStatus: foreground ? "running" : "idle",
+        messages: [...head, draft("A")],
+        messageUpdate: foreground === "current" ? undefined : update,
+      });
+      const initial = driver.result.current;
+      expect(touches).toBeGreaterThan(0);
+      touches = 0;
+      driver.patch({
+        messages: [...head, draft("A draft")],
+        messageUpdate: update,
+      });
+      let headReads = 0;
+      const messages = [...head, draft("AB")];
+      Object.defineProperty(messages, 0, {
+        get() {
+          headReads++;
+          return head[0];
+        },
+      });
+      driver.patch({ messages });
+      expect(headReads).toBe(0);
+      expect(touches).toBe(0);
+      expect(
+        driver.result.current
+          .filter((row) => row.runState === "running")
+          .map((row) => row.turnId),
+      ).toEqual(foreground ? [foreground] : []);
+      if (recordView === "focused" && foreground === "current")
+        expect(driver.result.current).toBe(initial);
+      else
+        expect(driver.result.current.at(-1)?.segments).toMatchObject([
+          { markdown: "AB" },
+        ]);
+      driver.patch({
+        messages: [
+          ...head,
+          { ...base, blocks: [turnTextBlock("draft", 1002, "Done")] },
+        ],
+      });
+      expect(driver.result.current.at(-1)?.segments).toMatchObject([
+        { markdown: "Done", isStreaming: false },
+      ]);
+    },
+  );
+
+  it.each(["focused", "detailed"] as const)(
+    "leaves unrelated bodies and rows alone on every alternating %s word",
+    (recordView) => {
+      const reads = new Set<string>();
+      const record = (id: string, at: number) => {
+        const base = assistantMessage(id, at);
+        return (text: string, status: "completed" | "streaming") => {
+          const blocks = [{ ...turnTextBlock(id, at, text), status }];
+          return {
+            ...base,
+            get blocks() {
+              reads.add(id);
+              return blocks;
+            },
+          };
+        };
+      };
+      const history = Array.from({ length: 500 }, (_, i) =>
+        record("history-" + i, i)("History", "completed"),
+      );
+      const writers = [record("front", 600), record("back", 700)];
+      const drafts = writers.map((write) => write("start", "streaming"));
+      const driver = renderRenderedMessages({
+        recordView,
+        messages: [...history, ...drafts],
+        activeTurn: { ...RUNNING_ACTIVE_TURN, turnId: "front" },
+        runStatus: "running",
+      });
+      expect(reads.size).toBe(502);
+      const counts = [];
+      const words = [];
+      for (const [step, index] of [1, 0, 1, 0].entries()) {
+        const before = driver.result.current;
+        const turnId = index === 0 ? "front" : "back";
+        const slot = history.length + index;
+        drafts[index] = writers[index]("word-" + step, "streaming");
+        reads.clear();
+        driver.patch({
+          messages: [...history, ...drafts],
+          messageUpdate: { turnId, rest: {}, indices: [slot] },
+        });
+        const after = driver.result.current;
+        reads.delete(turnId);
+        counts.push({
+          bodies: reads.size,
+          rows: before.filter((row, i) => i !== slot && row !== after[i])
+            .length,
+        });
+        words.push(after[slot].segments[0]);
+      }
+      expect(counts).toEqual(Array(4).fill({ bodies: 0, rows: 0 }));
+      expect(words).toMatchObject([
+        { markdown: "word-0" },
+        { markdown: recordView === "focused" ? "start" : "word-1" },
+        { markdown: "word-2" },
+        { markdown: recordView === "focused" ? "start" : "word-3" },
+      ]);
+
+      // React skipped a publication. The last delta names only one writer.
+      reads.clear();
+      driver.patch({
+        messages: [
+          ...history,
+          writers[0]("front latest", "streaming"),
+          writers[1]("back latest", "streaming"),
+        ],
+        messageUpdate: { turnId: "back", rest: {}, indices: [501] },
+      });
+      expect(reads).toEqual(new Set(["front", "back"]));
+      expect(driver.result.current.slice(-2)).toMatchObject([
+        {
+          segments: [
+            { markdown: recordView === "focused" ? "start" : "front latest" },
+          ],
+        },
+        { segments: [{ markdown: "back latest" }] },
+      ]);
+      driver.patch({ activeTurn: null, runStatus: "idle" });
+      expect(driver.result.current[500].segments[0]).toMatchObject({
+        markdown: "front latest",
+      });
+    },
+  );
+
+  it("keeps command and approval with a shared id and the published answer", () => {
+    const commands: ContentBlock[] = [
+      {
+        type: "command",
+        blockId: "cmd",
+        command: "pwd",
+        cwd: "/repo",
+        exitCode: 0,
+        status: "completed",
+        timestamp: 2002,
+        backgroundTask: null,
+        stopped: false,
+      },
+      {
+        type: "approval",
+        blockId: "cmd",
+        status: "completed",
+        timestamp: 2001,
+        toolName: "Shell",
+        description: "Run command",
+        ...approvalInputFields("Shell", { command: "pwd" }),
+        decision: null,
+        request: null,
+      },
+    ];
+    const base = assistantMessage("tools", 2000);
+    const answer = (value: string) => ({
+      ...base,
+      blocks: [
+        ...commands,
+        {
+          ...waitingInterview,
+          status: "completed" as const,
+          outcome: "answered" as const,
+          answers: [
+            {
+              questionId: null,
+              question: "Which database?",
+              values: [value],
+              notes: null,
+              selection: null,
+            },
+          ],
+        },
+      ],
+    });
+    const driver = renderRenderedMessages({
+      recordView: "focused",
+      messages: [answer("PostgreSQL")],
+      liveAssistantMessage: liveTurn("tools", [waitingInterview], 2000),
+    });
+    expect(driver.result.current[0]?.segments).toMatchObject([
+      { kind: "command", id: "cmd" },
+      { kind: "approval", id: "cmd" },
+      {
+        kind: "interview",
+        outcome: "answered",
+        answers: [{ values: ["PostgreSQL"] }],
+      },
+    ]);
+    driver.patch({ messages: [answer("SQLite")] });
+    expect(driver.result.current[0]?.segments.at(-1)).toMatchObject({
+      kind: "interview",
+      answers: [{ values: ["SQLite"] }],
+    });
+  });
+
   it("keeps settled rows referentially stable across a streaming delta into a multi-record turn", () => {
     const settledAssistant = {
       ...assistantMessage("turn-1", 2000),
@@ -5617,6 +6130,369 @@ describe("useRenderedMessages head/tail partition", () => {
     const segments = row?.segments ?? [];
     expect(segments).toHaveLength(1);
     expect(segments[0]?.kind).toBe("error");
+  });
+});
+
+describe("Session ended after a later turn", () => {
+  const stopped = "Stopped when Traycer closed.";
+  const waiting =
+    "Stopped when Traycer closed. It continues when Traycer opens again.";
+
+  function cutTurn(
+    turnId: string,
+    code: string,
+    message: string,
+  ): Extract<Message, { role: "assistant" }> {
+    return {
+      ...assistantMessage(turnId, 2000),
+      blocks: [
+        {
+          type: "error",
+          blockId: turnId + "-ending",
+          timestamp: 2000,
+          status: "completed",
+          message,
+          code,
+          recoverable: true,
+          failure: null,
+        },
+      ],
+    };
+  }
+
+  const start: ChatEvent = {
+    eventId: "start",
+    type: "turn.started",
+    turnId: "another",
+    timestamp: 1000,
+    actor: null,
+    clientActionId: null,
+    message: null,
+    messageId: null,
+    queueItemId: null,
+    approvalId: null,
+    blockId: null,
+    severity: "info",
+    metadata: null,
+  };
+  const moved = "This answer stopped when the chat moved to another computer.";
+
+  const cut = cutTurn("cut", "HOST_SHUTDOWN", moved);
+  const cutStart = { ...start, turnId: "cut", messageId: "original" };
+  const history = [userMessage("original"), cut];
+  const continuing = {
+    ...RUNNING_ACTIVE_TURN,
+    userMessageId: "original",
+    startedAt: 3000,
+    updatedAt: 3000,
+  };
+  it("hides just the interrupted reply badge with the live move ending", () => {
+    const tools = ["mcp__traycer_a2a__traycer_reply", "Read"].map((name) =>
+      savedToolCall(name, name, 1900, {
+        detail: "",
+        stamps: { status: "interrupted" },
+      }),
+    );
+    const row = { ...cut, blocks: [...tools, ...cut.blocks] };
+    const hook = renderRenderedMessages({
+      messages: [row],
+      events: [cutStart],
+    });
+    const badges = () =>
+      hook.result.current.flatMap((item) =>
+        item.segments.flatMap((segment) =>
+          segment.kind === "tool" ? [segment.endState] : [],
+        ),
+      );
+    expect(badges()).toEqual(["interrupted", "interrupted"]);
+    hook.patch({ runStatus: "running" });
+    expect(badges()).toEqual([null, "interrupted"]);
+    hook.patch({ activeTurn: continuing });
+    expect(badges()).toEqual([null, "interrupted"]);
+    hook.patch({ activeTurn: { ...continuing, userMessageId: "another" } });
+    expect(badges()).toEqual(["interrupted", "interrupted"]);
+    hook.patch({ activeTurn: null, runStatus: "idle" });
+    expect(badges()).toEqual(["interrupted", "interrupted"]);
+    const interrupted: ChatEvent = {
+      ...cutStart,
+      type: "turn.interrupted",
+      eventId: "move",
+      timestamp: 2000,
+      messageId: null,
+      metadata: { moved: true },
+    };
+    hook.patch({
+      messages: [{ ...cut, blocks: tools }],
+      events: [
+        cutStart,
+        interrupted,
+        { ...cutStart, eventId: "resume", turnId: "resume", timestamp: 3000 },
+      ],
+    });
+    expect(badges()).toEqual([null, "interrupted"]);
+    hook.patch({
+      events: [
+        cutStart,
+        {
+          ...interrupted,
+          type: "turn.stopped",
+          metadata: null,
+          messageId: "original",
+        },
+      ],
+    });
+    expect(badges()).toEqual(["interrupted", "interrupted"]);
+  });
+
+  it.each(["original", "different"])(
+    "only hides the cut while the %s request runs",
+    (userMessageId) => {
+      const messages =
+        userMessageId === "original"
+          ? history
+          : [...history, userMessageAt(userMessageId, 2500)];
+      const hook = renderRenderedMessages({ messages, events: [cutStart] });
+      const warning = () =>
+        hook.result.current
+          .flatMap((row) => row.segments)
+          .some(
+            (segment) => segment.kind === "error" && segment.message === moved,
+          );
+      expect(warning()).toBe(true);
+      hook.patch({
+        runStatus: "running",
+        activeTurn: { ...continuing, userMessageId },
+      });
+      expect(warning()).toBe(userMessageId !== "original");
+      const next = {
+        ...start,
+        eventId: "next",
+        turnId: continuing.turnId,
+        messageId: userMessageId,
+        timestamp: 3000,
+      };
+      hook.patch({
+        runStatus: "idle",
+        activeTurn: null,
+        events: [
+          cutStart,
+          next,
+          { ...next, type: "turn.completed", eventId: "done", timestamp: 4000 },
+        ],
+      });
+      expect(warning()).toBe(true);
+      hook.patch({
+        messages: [
+          ...messages,
+          {
+            ...assistantMessage(next.turnId, 4000),
+            blocks: [plainTextBlock("answer", 4000, "Done")],
+          },
+        ],
+      });
+      expect(warning()).toBe(true);
+    },
+  );
+
+  it("keeps a moved ending without the original request id even with a later index boundary", () => {
+    const hook = renderRenderedMessages({
+      messages: [cut],
+      events: [{ ...cutStart, messageId: null }],
+      latestForkable: "offscreen",
+      skeleton: [{ rowId: "assistant:cut" }, { rowId: "assistant:later" }],
+    });
+    expect(hook.result.current[0].segments).toMatchObject([{ message: moved }]);
+    hook.patch({ runStatus: "running", activeTurn: continuing });
+    expect(hook.result.current[0].segments).toMatchObject([{ message: moved }]);
+  });
+
+  it("hides a moved ending from the first Working row and restores it if stopped before start", () => {
+    const hook = renderRenderedMessages({
+      messages: [cut],
+      events: [cutStart],
+    });
+    const found = () =>
+      buildChatFindRows(
+        hook.result.current,
+        "tile",
+        new Set(),
+        PLAIN_FIND_RENDERING,
+      )
+        .flatMap((row) => row.units.map((unit) => unit.text))
+        .join(" ");
+    expect(found()).toContain("Session ended");
+    hook.patch({ runStatus: "running" });
+    expect(hook.result.current).toMatchObject([{ runState: "running" }]);
+    expect(found()).toBe("");
+    hook.patch({ activeTurn: continuing });
+    expect(hook.result.current).toMatchObject([{ runState: "running" }]);
+    hook.patch({
+      activeTurn: null,
+      runStatus: "idle",
+      messages: [cut, assistantMessage(continuing.turnId, 3000)],
+      events: [
+        cutStart,
+        {
+          ...start,
+          eventId: "stop",
+          type: "turn.stopped",
+          timestamp: 3000,
+          turnId: RUNNING_ACTIVE_TURN.turnId,
+          message: "Stop requested by owner.",
+          severity: "warning",
+        },
+      ],
+    });
+    expect(found()).toContain("Session ended");
+  });
+
+  it("keeps words before the move without a divider and leaves other endings alone", () => {
+    const { result } = renderRenderedMessages({
+      messages: [
+        {
+          ...cut,
+          blocks: [
+            plainTextBlock("draft", 1900, "Partial answer"),
+            ...cut.blocks,
+          ],
+        },
+      ],
+      events: [cutStart],
+      activeTurn: continuing,
+      runStatus: "running",
+    });
+    expect(result.current[0]?.segments).toMatchObject([
+      { kind: "text", markdown: "Partial answer" },
+    ]);
+  });
+
+  it("keeps real failures and near matches during activation", () => {
+    const { result } = renderRenderedMessages({
+      messages: [
+        cutTurn("failed", "CHAT_MOVE_INTERRUPTED", moved),
+        cutTurn("other", "HOST_SHUTDOWN", moved + " More."),
+      ],
+      runStatus: "running",
+    });
+    expect(result.current.flatMap((row) => row.segments)).toMatchObject([
+      { kind: "error", code: "CHAT_MOVE_INTERRUPTED" },
+      { kind: "error", message: moved + " More." },
+    ]);
+  });
+
+  it("does not announce a blank cut turn during the live continuation", ({
+    onTestFinished,
+  }) => {
+    vi.useFakeTimers({ toFake: ["queueMicrotask"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const hook = renderRenderedMessages({});
+    const listener = renderHook(
+      ({ messages }) =>
+        useChatAnnouncements({
+          messages,
+          baselineEpoch: 1,
+          hydrationSequence: 0,
+          coldRewrittenMessageIds: new Set(),
+        }),
+      { initialProps: { messages: hook.result.current } },
+    );
+    hook.patch({
+      messages: [cut],
+      events: [cutStart],
+      activeTurn: continuing,
+      runStatus: "running",
+    });
+    listener.rerender({ messages: hook.result.current });
+    act(() => {
+      vi.runAllTicks();
+    });
+    expect(listener.result.current).toBeNull();
+    expect(hook.result.current).toMatchObject([{ runState: "running" }]);
+  });
+
+  it.each(["HOST_SHUTDOWN", "TURN_ENDING_UNRECORDED"])(
+    "keeps %s until the next turn starts, including before its first token",
+    (code) => {
+      const cut = cutTurn("cut", code, waiting);
+      const messages = [cut, userMessageAt("next", 3000)];
+      const hook = renderRenderedMessages({ messages });
+      const ending = () => hook.result.current[0]?.segments[0];
+      expect(ending()).toMatchObject({ message: waiting });
+      hook.patch({ runStatus: "running" });
+      expect(ending()).toMatchObject({ message: waiting });
+      hook.patch({
+        runStatus: "idle",
+        activeTurn: {
+          ...RUNNING_ACTIVE_TURN,
+          turnId: "next-turn",
+          startedAt: 3100,
+          updatedAt: 3100,
+        },
+      });
+      expect(ending()).toMatchObject({ message: stopped });
+      hook.patch({
+        activeTurn: null,
+        messages: [
+          ...messages,
+          {
+            ...assistantMessage("next-turn", 3100),
+            blocks: [plainTextBlock("answer", 3200, "All done.")],
+          },
+        ],
+      });
+      expect(ending()).toMatchObject({ message: stopped });
+      hook.patch({ messages: [cut] });
+      expect(ending()).toMatchObject({ message: waiting });
+    },
+  );
+
+  it("recognizes a later turn outside the loaded window and ignores slices of the cut turn", () => {
+    const skeleton = [
+      { rowId: "assistant:cut:part:0" },
+      { rowId: "assistant:cut:part:1" },
+      { rowId: "user-next" },
+    ];
+    const hook = renderRenderedMessages({
+      messages: [cutTurn("cut", "HOST_SHUTDOWN", waiting)],
+      skeleton,
+    });
+    const ending = () => hook.result.current[0]?.segments[0];
+    expect(ending()).toMatchObject({ message: waiting });
+    hook.patch({
+      skeleton: [...skeleton, undefined, { rowId: "assistant:later" }],
+    });
+    expect(ending()).toMatchObject({ message: stopped });
+  });
+
+  it("uses a later turn.started even without an answer record", () => {
+    const hook = renderRenderedMessages({
+      messages: [cutTurn("cut", "HOST_SHUTDOWN", waiting)],
+      events: [start],
+    });
+    const ending = () => hook.result.current[0]?.segments[0];
+    expect(ending()).toMatchObject({ message: waiting });
+    hook.patch({ events: [{ ...start, timestamp: 3000 }] });
+    expect(ending()).toMatchObject({ message: stopped });
+  });
+
+  it("shortens only the earlier promise in a reopened chat", () => {
+    const manual = "Stopped when Traycer closed. Send a message to continue.";
+    const { result } = renderRenderedMessages({
+      messages: [
+        cutTurn("first", "HOST_SHUTDOWN", waiting),
+        cutTurn("other", "CLAUDE_RUNTIME_DISPOSED", waiting),
+        cutTurn("manual", "HOST_SHUTDOWN", manual),
+        cutTurn("latest", "TURN_ENDING_UNRECORDED", waiting),
+      ],
+    });
+    expect(result.current.map((row) => row.segments[0])).toMatchObject([
+      { message: stopped },
+      { message: waiting },
+      { message: manual },
+      { message: waiting },
+    ]);
   });
 });
 
@@ -7851,19 +8727,47 @@ describe("useRenderedMessages: a subagent's own conversation nests under its car
     expect(onlyCard(segments).children.map((c) => c.id)).toEqual(["t1"]);
   });
 
-  it("still includes a subagent child's file change in the completed turn's Changes group", () => {
+  it.each(["direct", "nested"])(
+    "includes a %s subagent edit in Changes and keeps its inline card",
+    (depth) => {
+      const rows = segmentsFor([
+        subagentBlock("agent-1", null),
+        ...(depth === "nested" ? [childSubagent("child", "agent-1")] : []),
+        edit("fc-1", depth === "nested" ? "child" : "agent-1", "a", "b"),
+      ]);
+      const root = onlyCard(rows[0].segments);
+      const author = depth === "nested" ? onlyCard(root.children) : root;
+      expect(author.children.map((child) => child.kind)).toEqual([
+        "file_change",
+      ]);
+      const group = (rows[0]?.segments ?? []).find(
+        (segment) => segment.kind === "file_change_group",
+      );
+      if (group === undefined) {
+        throw new Error("expected a file change group");
+      }
+      expect(group.files.map((file) => file.filePath)).toEqual([
+        "/repo/src/a.ts",
+      ]);
+    },
+  );
+
+  it("merges a parent edit and a later child edit in event order across the spawn", () => {
     const rows = segmentsFor([
       subagentBlock("agent-1", null),
-      edit("fc-1", "agent-1", "a", "b"),
+      childSubagent("child", "agent-1"),
+      edit("parent-edit", "agent-1", "a", "b"),
+      edit("child-edit", "child", "b", "c"),
     ]);
-    const group = (rows[0]?.segments ?? []).find(
+    const group = rows[0].segments.find(
       (segment) => segment.kind === "file_change_group",
     );
-    if (group === undefined) {
-      throw new Error("expected a file change group");
-    }
-    expect(group.files.map((file) => file.filePath)).toEqual([
-      "/repo/src/a.ts",
+    expect(group?.files).toMatchObject([
+      {
+        filePath: "/repo/src/a.ts",
+        beforeHash: "a".repeat(64),
+        afterHash: "c".repeat(64),
+      },
     ]);
   });
 
@@ -8011,6 +8915,41 @@ describe("useRenderedMessages: a subagent's own conversation nests under its car
       sender: null,
     };
   }
+
+  it("shows a turn's artifact checkpoint once after a steer", () => {
+    const checkpoint = checkpointManifest("turn-1", "/repo/guide.md");
+    const manifest: TurnCheckpointManifest = {
+      ...checkpoint,
+      entries: [
+        {
+          ...checkpoint.entries[0],
+          artifact: { artifactId: "guide", kind: "spec", title: "Guide" },
+        },
+      ],
+    };
+    const { result } = renderRenderedMessages({
+      messages: [
+        {
+          ...assistantMessage("turn-1", 2000),
+          blocks: [
+            plainTextBlock("first", 2001, "Before"),
+            steerBlock("steer", 2002),
+            plainTextBlock("final", 2003, "After"),
+          ],
+        },
+      ],
+      events: [checkpointEvent(manifest)],
+    });
+    const groups = result.current.flatMap((row) =>
+      row.segments.filter((segment) => segment.kind === "file_change_group"),
+    );
+    expect(groups).toMatchObject([
+      {
+        artifacts: [{ kind: "single", item: { artifactId: "guide" } }],
+        checkpointManifest: { checkpointId: "turn-1" },
+      },
+    ]);
+  });
 
   it("homes a parented child into the first slice's card and hides the slice it emptied, renumbering nothing", () => {
     const build = (childParent: string | null): Message => ({
@@ -8575,6 +9514,7 @@ describe("useRenderedMessages: a bot's messages and reactions", () => {
     extra: {
       readonly to?: string;
       readonly reaction?: { messageId: string; emoji: "👍" | "✅" | null };
+      readonly parentBlockId?: string;
     },
   ): RecordBlock {
     const toolName =
@@ -8617,6 +9557,9 @@ describe("useRenderedMessages: a bot's messages and reactions", () => {
       ...(extra.reaction === undefined
         ? {}
         : { personReaction: extra.reaction }),
+      ...(extra.parentBlockId === undefined
+        ? {}
+        : { parentBlockId: extra.parentBlockId }),
     };
   }
 
@@ -8629,6 +9572,24 @@ describe("useRenderedMessages: a bot's messages and reactions", () => {
       ...assistantMessage("turn-1", timestamp),
       messageId,
       blocks: [...blocks],
+    };
+  }
+
+  function cardBlock(): RecordBlock {
+    return {
+      type: "subagent",
+      blockId: "card-1",
+      name: "worker",
+      task: "Work",
+      agentType: null,
+      progressUpdates: [],
+      result: null,
+      status: "completed",
+      timestamp: 2001,
+      startedAt: 2001,
+      spawnToolCallId: null,
+      stopped: false,
+      workflowMeta: null,
     };
   }
 
@@ -8651,6 +9612,77 @@ describe("useRenderedMessages: a bot's messages and reactions", () => {
       ["send-a", "record-first"],
     ]);
     expect(row.turnMessageIds).toEqual(["record-first", "record-second"]);
+  });
+
+  function pictureAndSend(hash: string) {
+    const tool = toolBlock("same", 2001, {});
+    if (tool.type !== "tool_call") throw new Error("Missing tool");
+    const images = [
+      {
+        attachmentHash: hash,
+        mediaType: "image/png" as const,
+        byteLength: 150,
+        width: 96,
+        height: 48,
+        filePath: null,
+        alt: "chart",
+        revisedPrompt: null,
+      },
+    ];
+    const first = record("chart", 2000, [
+      { ...tool, toolName: "image_generation", imageResults: images },
+    ]);
+    const second = record("send", 2400, [
+      toolBlock("same", 2401, { to: COURIER_PERSON_RECIPIENT }),
+    ]);
+    return { first, second, images };
+  }
+
+  it("keeps a changed picture on its own record in a published turn", () => {
+    const before = pictureAndSend("a".repeat(64));
+    const next = pictureAndSend("b".repeat(64));
+    const driver = renderRenderedMessages({
+      recordView: "detailed",
+      messages: [before.first, before.second],
+      activeTurn: { ...RUNNING_ACTIVE_TURN, turnId: "turn-1" },
+      runStatus: "running",
+    });
+    const row = () => driver.result.current[0];
+    expect(row().imageRecordIds?.get(before.images)).toBe("chart");
+    driver.patch({
+      messages: [next.first, before.second],
+      messageUpdate: { turnId: "turn-1", rest: {}, indices: [0, 1] },
+    });
+    expect(row().imageRecordIds?.get(next.images)).toBe("chart");
+    expect(row().imageRecordIds?.has(before.images)).toBe(false);
+    expect(row().persistentMessageId).toBe("send");
+  });
+
+  it("keeps both picture sources when two records share one result array and tool ID", () => {
+    const { first, images } = pictureAndSend("a".repeat(64));
+    const second = record("second", 2400, first.blocks);
+    const { result } = renderRenderedMessages({
+      recordView: "detailed",
+      messages: [first, second],
+    });
+    const row = result.current[0];
+    expect(row.imageRecordIds?.get(images)).toBe("chart");
+    const tools = row.segments.filter((s) => s.kind === "tool");
+    expect(tools.map((tool) => tool.sourceMessageId)).toEqual([
+      "chart",
+      "second",
+    ]);
+    for (const tool of tools) expect(tool.imageResults).toBe(images);
+  });
+
+  it("keeps the image owner separate from a later reaction target with the same id", () => {
+    const { first, second, images } = pictureAndSend("a".repeat(64));
+    const { result } = renderRenderedMessages({ messages: [first, second] });
+    const row = result.current[0];
+    expect(row.imageRecordIds?.get(images)).toBe("chart");
+    expect(row.sendRecordIds?.get("same") ?? row.persistentMessageId).toBe(
+      "send",
+    );
   });
 
   it("maps a send in each of three records to its own record", () => {
@@ -8707,6 +9739,116 @@ describe("useRenderedMessages: a bot's messages and reactions", () => {
       { messageId: "m-1", emoji: null },
       undefined,
     ]);
+  });
+
+  it("pairs a top-level 👍 and a nested clear in saved block order", () => {
+    const assistant = record("record-react-turn", 2000, [
+      cardBlock(),
+      toolBlock("top-react", 2002, {
+        reaction: { messageId: "person-1", emoji: "👍" },
+      }),
+      toolBlock("nested-clear", 2003, {
+        reaction: { messageId: "person-1", emoji: null },
+        parentBlockId: "card-1",
+      }),
+    ]);
+    const { result } = renderRenderedMessages({
+      messages: [userMessage("person-1"), assistant],
+    });
+
+    const reactions = pairCourierReactions(result.current);
+    expect(reactions.botReactionByMessageId.size).toBe(0);
+    expect(reactions.reactedMessageSenders.has("person-1")).toBe(true);
+  });
+
+  it("pairs a nested 👍 and a top-level ✅ in saved block order", () => {
+    const assistant = record("record-react-turn", 2000, [
+      cardBlock(),
+      toolBlock("nested-react", 2002, {
+        reaction: { messageId: "person-1", emoji: "👍" },
+        parentBlockId: "card-1",
+      }),
+      toolBlock("top-react", 2003, {
+        reaction: { messageId: "person-1", emoji: "✅" },
+      }),
+    ]);
+    const { result } = renderRenderedMessages({
+      messages: [userMessage("person-1"), assistant],
+    });
+
+    expect(
+      pairCourierReactions(result.current).botReactionByMessageId.get(
+        "person-1",
+      ),
+    ).toBe("✅");
+  });
+
+  it("uses saved order when a clear is drawn in a card row before a steer", () => {
+    const assistant = record("record-first", 2000, [
+      cardBlock(),
+      {
+        type: "steer",
+        blockId: "steer:queue-1",
+        status: "completed",
+        timestamp: 2200,
+        queueItemId: "queue-1",
+        messageId: "steer-message-1",
+        mode: "safe_point",
+        sender: null,
+        content: CONTENT,
+      },
+      toolBlock("top-react", 2401, {
+        reaction: { messageId: "person-1", emoji: "👍" },
+      }),
+      toolBlock("nested-clear", 2402, {
+        reaction: { messageId: "person-1", emoji: null },
+        parentBlockId: "card-1",
+      }),
+    ]);
+    const steerMessage: Message = {
+      ...userMessage("steer-message-1"),
+      message: { kind: "user", content: CONTENT, browserAnnotations: [] },
+      timestamp: 2200,
+    };
+    const { result } = renderRenderedMessages({
+      messages: [userMessage("person-1"), assistant, steerMessage],
+    });
+    const firstAssistantRow = result.current.find(
+      (message) =>
+        message.role === "assistant" &&
+        message.segments.some((segment) => segment.kind === "subagent"),
+    );
+
+    const card = firstAssistantRow?.segments.find(
+      (segment) => segment.kind === "subagent",
+    );
+    expect(card?.kind).toBe("subagent");
+    if (card?.kind === "subagent") {
+      expect(
+        card.children.find((segment) => segment.id === "nested-clear"),
+      ).toMatchObject({
+        kind: "tool",
+        personReaction: { messageId: "person-1", emoji: null },
+      });
+    }
+    const reactions = pairCourierReactions(result.current);
+    expect(reactions.botReactionByMessageId.has("person-1")).toBe(false);
+  });
+
+  it("does not carry savedReactions for a turn with only top-level reactions", () => {
+    const assistant = record("record-top-only", 2000, [
+      toolBlock("top-react", 2001, {
+        reaction: { messageId: "person-1", emoji: "👍" },
+      }),
+    ]);
+    const { result } = renderRenderedMessages({
+      messages: [userMessage("person-1"), assistant],
+    });
+
+    expect(
+      result.current.find((message) => message.role === "assistant")
+        ?.savedReactions,
+    ).toBeUndefined();
   });
 
   it("maps every send of a turn of four records, each with several, to the record that held it", () => {

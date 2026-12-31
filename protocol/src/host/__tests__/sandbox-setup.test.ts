@@ -27,6 +27,7 @@ import {
 import {
   sandboxSetupRecordTaskStartedV10,
   sandboxSetupSubscribeV10,
+  sandboxSetupSubscribeV11,
 } from "../sandbox-setup";
 import {
   contentBlockSchema,
@@ -82,14 +83,14 @@ function accumulatedProposalCall() {
 }
 
 describe("sandbox setup task subscription", () => {
-  it("parses task-only opens, unavailable state, offer cards, and tool switches", () => {
+  it("parses task-only opens, unavailable state, and offer cards", () => {
     expect(
-      sandboxSetupSubscribeV10.openRequestSchema.parse(
+      sandboxSetupSubscribeV11.openRequestSchema.parse(
         sandboxSetupTaskSubscribeOpen,
       ),
     ).toEqual(sandboxSetupTaskSubscribeOpen);
     expect(
-      sandboxSetupSubscribeV10.openRequestSchema.safeParse({
+      sandboxSetupSubscribeV11.openRequestSchema.safeParse({
         kind: "setup",
         epicId: "epic-1",
         chatId: "setup-chat-1",
@@ -97,25 +98,20 @@ describe("sandbox setup task subscription", () => {
     ).toBe(false);
 
     expect(
-      sandboxSetupSubscribeV10.serverFrameSchema.parse(
+      sandboxSetupSubscribeV11.serverFrameSchema.parse(
         sandboxSetupTaskFrames.unavailable,
       ),
     ).toEqual(sandboxSetupTaskFrames.unavailable);
     expect(
-      sandboxSetupSubscribeV10.serverFrameSchema.parse(
+      sandboxSetupSubscribeV11.serverFrameSchema.parse(
         sandboxSetupTaskFrames.offer,
       ),
     ).toEqual(sandboxSetupTaskFrames.offer);
     expect(
-      sandboxSetupSubscribeV10.serverFrameSchema.parse(
+      sandboxSetupSubscribeV11.serverFrameSchema.parse(
         sandboxSetupTaskFrames.linkedOffer,
       ),
     ).toEqual(sandboxSetupTaskFrames.linkedOffer);
-    expect(
-      sandboxSetupSubscribeV10.serverFrameSchema.parse(
-        sandboxSetupTaskFrames.toolSwitch,
-      ),
-    ).toEqual(sandboxSetupTaskFrames.toolSwitch);
   });
 
   it("accepts task links on a repository offer without an origin chat", () => {
@@ -130,15 +126,15 @@ describe("sandbox setup task subscription", () => {
       sandboxSetupSetupEpicId,
     ]);
     expect(
-      sandboxSetupSubscribeV10.serverFrameSchema.parse(
+      sandboxSetupSubscribeV11.serverFrameSchema.parse(
         sandboxSetupTaskFrames.linkedOffer,
       ),
     ).toEqual(sandboxSetupTaskFrames.linkedOffer);
     expect(
-      sandboxSetupSubscribeV10.serverFrameSchema.safeParse({
+      sandboxSetupSubscribeV11.serverFrameSchema.safeParse({
         kind: "task",
         hasBinaryPayload: false,
-        state: { cards: [maximumLinks], toolSwitches: [] },
+        state: { cards: [maximumLinks] },
       }).success,
     ).toBe(true);
 
@@ -158,10 +154,10 @@ describe("sandbox setup task subscription", () => {
 
     for (const card of invalidLinks) {
       expect(
-        sandboxSetupSubscribeV10.serverFrameSchema.safeParse({
+        sandboxSetupSubscribeV11.serverFrameSchema.safeParse({
           kind: "task",
           hasBinaryPayload: false,
-          state: { cards: [card], toolSwitches: [] },
+          state: { cards: [card] },
         }).success,
       ).toBe(false);
     }
@@ -169,7 +165,7 @@ describe("sandbox setup task subscription", () => {
 
   it("parses a review card without projecting author or chat identity", () => {
     expect(
-      sandboxSetupSubscribeV10.serverFrameSchema.parse(
+      sandboxSetupSubscribeV11.serverFrameSchema.parse(
         sandboxSetupTaskFrames.reviewInput,
       ),
     ).toEqual(sandboxSetupTaskFrames.review);
@@ -181,38 +177,95 @@ describe("sandbox setup task subscription", () => {
     const unlinked = sandboxSetupOfferCards.unlinked;
 
     expect(
-      sandboxSetupSubscribeV10.serverFrameSchema.parse({
+      sandboxSetupSubscribeV11.serverFrameSchema.parse({
         kind: "task",
         hasBinaryPayload: false,
-        state: { cards: [linked], toolSwitches: [] },
+        state: { cards: [linked] },
       }),
     ).toEqual({
       kind: "task",
       hasBinaryPayload: false,
-      state: { cards: [linked], toolSwitches: [] },
+      state: { cards: [linked], selected: null },
     });
     expect(
-      sandboxSetupSubscribeV10.serverFrameSchema.parse({
+      sandboxSetupSubscribeV11.serverFrameSchema.parse({
         kind: "task",
         hasBinaryPayload: false,
-        state: { cards: [unlinked], toolSwitches: [] },
+        state: { cards: [unlinked] },
       }),
     ).toEqual({
       kind: "task",
       hasBinaryPayload: false,
-      state: { cards: [unlinked], toolSwitches: [] },
+      state: { cards: [unlinked], selected: null },
     });
     expect(
-      sandboxSetupSubscribeV10.serverFrameSchema.parse({
+      sandboxSetupSubscribeV11.serverFrameSchema.parse({
         kind: "task",
         hasBinaryPayload: false,
-        state: { cards: [originOnly], toolSwitches: [] },
+        state: { cards: [originOnly] },
       }),
     ).toEqual({
       kind: "task",
       hasBinaryPayload: false,
-      state: { cards: [originOnly], toolSwitches: [] },
+      state: { cards: [originOnly], selected: null },
     });
+  });
+
+  it("keeps a filled selected version on 1.1", () => {
+    const frame = {
+      kind: "task",
+      hasBinaryPayload: false,
+      state: {
+        cards: [],
+        selected: {
+          versionId: sandboxSetupVersionId,
+          switchedAt: 1_700_000_000_000,
+          changes: [
+            { tool: "node", previous: "20.0.0", current: "22.0.0" },
+            { tool: "go", previous: null, current: "1.26.0" },
+            { tool: "bun", previous: "1.4.0", current: null },
+          ],
+        },
+      },
+    };
+    expect(
+      sandboxSetupSubscribeV11.serverFrameSchema.parse(frame),
+    ).toStrictEqual(frame);
+  });
+
+  it("drops the switches a 1.0 frame carries on 1.1, keeping its cards", () => {
+    expect(
+      sandboxSetupSubscribeV11.serverFrameSchema.parse({
+        kind: "task",
+        hasBinaryPayload: false,
+        state: {
+          cards: [sandboxSetupOfferCards.linked],
+          toolSwitches: [
+            {
+              switchId: "switch-1",
+              createdAt: 1_700_000_000_000,
+              changes: [
+                { tool: "node", previous: "20.0.0", current: "22.0.0" },
+              ],
+            },
+          ],
+        },
+      }),
+    ).toStrictEqual(sandboxSetupTaskFrames.linkedOffer);
+  });
+
+  it("still requires the switch list on 1.0", () => {
+    expect(
+      sandboxSetupSubscribeV10.serverFrameSchema.safeParse(
+        sandboxSetupTaskFrames.offer,
+      ).success,
+    ).toBe(false);
+    expect(
+      sandboxSetupSubscribeV10.serverFrameSchema.safeParse({
+        ...sandboxSetupTaskFrames.offer,
+        state: { ...sandboxSetupTaskFrames.offer.state, toolSwitches: [] },
+      }).success,
+    ).toBe(true);
   });
 });
 
@@ -631,7 +684,7 @@ describe("chat.subscribe@1.48 sandbox setup projection", () => {
   it("parses task links beside a loaded chat tail without a transcript event", () => {
     const loadedChat =
       chatSubscribeV148.serverFrameSchema.parse(snapshotFrame());
-    const taskFrame = sandboxSetupSubscribeV10.serverFrameSchema.parse(
+    const taskFrame = sandboxSetupSubscribeV11.serverFrameSchema.parse(
       sandboxSetupTaskFrames.linkedOffer,
     );
 

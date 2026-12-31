@@ -1,6 +1,7 @@
 import {
-  HOST_SANDBOX_STATE_WORDS,
+  HOST_FROZEN_WORD,
   hostSandboxStateWord,
+  sandboxRowStateWord,
   type HostSandboxState,
 } from "@traycer/protocol/host/host-status";
 import type {
@@ -11,36 +12,39 @@ import {
   SANDBOX_CAPACITY_WAIT_CANCELLED,
   sandboxSupportReference,
   type SandboxCost,
+  type SandboxLifecycleVerb,
   type SandboxMember,
   type SandboxPod,
   type SandboxSummary,
 } from "@traycer/protocol/host/sandbox-control";
 import {
+  sandboxCapacityWait,
   sandboxImageVerificationMessage,
-  sandboxImageVerificationStoppedMessage,
 } from "@traycer-clients/shared/host-client/sandbox-control";
 import { STAGE_DEFAULT_IDLE_MINUTES } from "@traycer-clients/shared/sandboxes/sandbox-stage-shape";
 import { sandboxCapacityFailureMessage } from "@/hooks/sandboxes/sandbox-failure-copy";
 import { resolvePlatformBaseUrl } from "@/lib/auth/platform-base-url";
 import { frozenDestroyAt } from "@/lib/sandboxes/sandbox-balance";
+import type { EnvironmentPick } from "@/lib/settings-environment-pages";
 import {
-  AGENT_SANDBOX,
+  CANCEL,
+  CHOOSE_ANOTHER_HOST,
+  RETRY,
   awakePriceDollars,
   costLine,
-  keptByLine,
-  startedByLine,
+  hoverTodayCost,
   teamPossessive,
   KEPT_UNTIL_YOU_DESTROY_IT,
   LESS_THAN_A_CENT_SO_FAR,
   burstIdleLine,
-  configurationLabel,
-  formatSandboxCost,
   formatSandboxDollars,
   SETUP_BUILD_REMOVAL_CLAUSE,
+  SETUP_BUILD_REMOVAL_LINE,
   STOPPED_UNEXPECTEDLY_VERB,
   idleClause,
   restingClause,
   sandboxAfterFailedWake,
+  sandboxStoppedFromAwakeByFailure,
   sandboxSizeLabel,
   sandboxStoppedUnexpectedly,
   sentenceCase,
@@ -80,6 +84,35 @@ export type SandboxPageConfiguration =
       readonly environmentId: string | null;
     };
 
+/** What the page keeps a configuration's own view under. */
+export function configurationKeyOf(
+  configuration: SandboxPageConfiguration,
+): string {
+  return configuration.kind === "personal"
+    ? "personal"
+    : `team:${configuration.teamId}`;
+}
+
+/**
+ * The Environment group's pick as this page's configuration: Personal, or the
+ * team whose environment it names. Personal while that team is unresolved;
+ * its list waits for the teams there.
+ */
+export function configurationForPick(
+  configurations: readonly SandboxPageConfiguration[],
+  pick: EnvironmentPick,
+): SandboxPageConfiguration {
+  const team =
+    pick.kind === "team"
+      ? configurations.find(
+          (candidate) =>
+            candidate.kind === "team" &&
+            candidate.environmentId === pick.environmentId,
+        )
+      : undefined;
+  return team ?? configurations[0];
+}
+
 export function configurationCopy(
   configuration: SandboxPageConfiguration,
 ): SandboxConfigurationCopy {
@@ -116,7 +149,7 @@ export function rowInConfiguration(
 
 export type SandboxRowKind = "sandbox" | "agent" | "automation";
 
-export function sandboxRowKind(summary: SandboxSummary): SandboxRowKind {
+function sandboxRowKind(summary: SandboxSummary): SandboxRowKind {
   if (summary.kind === "automation") return "automation";
   return summary.burst ? "agent" : "sandbox";
 }
@@ -158,20 +191,34 @@ const PUBLIC_STATE: Record<HostSandboxState, SandboxPublicState> = {
   failed: "failed",
 };
 
+/**
+ * What the Sandboxes page means by awake: awake or on its way there, and not
+ * waiting for a machine. Every other row is asleep.
+ */
+export function sandboxRowAwake(summary: SandboxSummary): boolean {
+  return (
+    sandboxPublicState(summary) === "awake" &&
+    sandboxCapacityWait(summary) === null
+  );
+}
+
+export type SandboxSegment = "all" | "awake" | "asleep";
 export type SandboxKindFilter = "all" | SandboxRowKind;
-export type SandboxStateFilter = "all" | HostSandboxState;
 export type SandboxStarterFilter = "anyone" | "you" | "agent" | "others";
 
 export interface SandboxRowFilter {
+  readonly segment: SandboxSegment;
+  /** Only the awake rows whose host reports no session. */
+  readonly nothingRunning: boolean;
   readonly kind: SandboxKindFilter;
-  readonly state: SandboxStateFilter;
   readonly startedBy: SandboxStarterFilter;
   readonly search: string;
 }
 
 export const SANDBOX_ROW_FILTER_NONE: SandboxRowFilter = {
+  segment: "all",
+  nothingRunning: false,
   kind: "all",
-  state: "all",
   startedBy: "anyone",
   search: "",
 };
@@ -181,11 +228,6 @@ export const SANDBOX_KIND_FILTER_LABEL: Record<SandboxKindFilter, string> = {
   sandbox: "Sandboxes",
   agent: "Agent sandboxes",
   automation: "Automations",
-};
-
-export const SANDBOX_STATE_FILTER_LABEL: Record<SandboxStateFilter, string> = {
-  all: "All",
-  ...HOST_SANDBOX_STATE_WORDS,
 };
 
 export const SANDBOX_STARTER_FILTER_LABEL: Record<
@@ -198,12 +240,10 @@ export const SANDBOX_STARTER_FILTER_LABEL: Record<
   others: "Other members",
 };
 
-/** How many of the three radio groups are off their default: the badge. */
+/** How many of the Filter button's groups are off their default: the badge. */
 export function sandboxFilterCount(filter: SandboxRowFilter): number {
   return (
-    (filter.kind === "all" ? 0 : 1) +
-    (filter.state === "all" ? 0 : 1) +
-    (filter.startedBy === "anyone" ? 0 : 1)
+    (filter.kind === "all" ? 0 : 1) + (filter.startedBy === "anyone" ? 0 : 1)
   );
 }
 
@@ -326,17 +366,29 @@ function podEndingLabel(
   return label;
 }
 
+function rowInSegment(
+  summary: SandboxSummary,
+  nothingRunning: boolean,
+  filter: SandboxRowFilter,
+): boolean {
+  if (filter.nothingRunning && !nothingRunning) return false;
+  return (
+    filter.segment === "all" ||
+    sandboxRowAwake(summary) === (filter.segment === "awake")
+  );
+}
+
+/** `nothingRunning` is the row's own report, which `summary` does not carry. */
 export function sandboxRowMatches(
   summary: SandboxSummary,
+  nothingRunning: boolean,
   filter: SandboxRowFilter,
   viewerUserId: string | null,
 ): boolean {
   if (filter.kind !== "all" && sandboxRowKind(summary) !== filter.kind) {
     return false;
   }
-  if (filter.state !== "all" && summary.state !== filter.state) {
-    return false;
-  }
+  if (!rowInSegment(summary, nothingRunning, filter)) return false;
   if (
     filter.startedBy !== "anyone" &&
     rowStarter(summary, viewerUserId) !== filter.startedBy
@@ -367,18 +419,32 @@ export function sortSandboxRows(
   const activity = (row: SandboxSummary): number =>
     row.lastActivityAt ?? row.lastTransitionAt;
   return [...rows].sort((a, b) => {
-    const awakeA = a.state === "awake" ? 0 : 1;
-    const awakeB = b.state === "awake" ? 0 : 1;
+    const awakeA = sandboxRowAwake(a) ? 0 : 1;
+    const awakeB = sandboxRowAwake(b) ? 0 : 1;
     if (awakeA !== awakeB) return awakeA - awakeB;
     return activity(b) - activity(a) || a.id.localeCompare(b.id);
   });
 }
 
-/** The header action is offered with either idle State filter, for any Kind. */
-export function sandboxDestroyAllIdleOffered(
-  filter: SandboxRowFilter,
-): boolean {
-  return filter.state === "suspended" || filter.state === "stopped";
+/**
+ * What the awake rows cost an hour together, from their starting sizes to the
+ * most they can grow to. `from` where a row has no known price, and `null`
+ * where none of them has one.
+ */
+export function sandboxesAwakePrice(
+  rows: readonly SandboxSummary[],
+): string | null {
+  const awake = rows.filter(sandboxRowAwake);
+  const prices = awake.flatMap((row) => row.priceMcPerHour ?? []);
+  if (awake.length > 0 && prices.length === 0) return null;
+  let startAwakeMc = 0;
+  let ceilingAwakeMc = 0;
+  for (const price of prices) {
+    startAwakeMc += price.offer?.startAwakeMc ?? price.awakeMc;
+    ceilingAwakeMc += price.offer?.ceilingAwakeMc ?? price.awakeMc;
+  }
+  const sum = awakePriceDollars(startAwakeMc, { startAwakeMc, ceilingAwakeMc });
+  return prices.length < awake.length ? `from ${sum}` : sum;
 }
 
 // ── Who ─────────────────────────────────────────────────────────────────────
@@ -404,35 +470,6 @@ export function sandboxMemberName(
   return facingMemberName(member, viewerUserId) ?? "a member";
 }
 
-/**
- * Starter history; Automations already names its role in the row's title.
- * A row an agent created and someone kept reads `Started by <agent>`, or
- * `Started by an agent` where the server does not name it to this viewer:
- * Keep changes who keeps it, never who started it.
- */
-export function sandboxStartedByLabel(
-  summary: SandboxSummary,
-  viewerUserId: string | null,
-): string | null {
-  if (summary.kind === "automation") return "Automations";
-  if (summary.burst) return AGENT_SANDBOX;
-  if (summary.createdByAgentId !== null) {
-    return startedByLine(summary.createdByAgentName ?? "an agent");
-  }
-  if (summary.createdBy === null) return startedByLine("you");
-  const name = facingMemberName(summary.createdBy, viewerUserId);
-  return name === null ? null : startedByLine(name);
-}
-
-export function sandboxKeptByLabel(
-  summary: SandboxSummary,
-  viewerUserId: string | null,
-): string | null {
-  if (summary.keptBy === null) return null;
-  const name = facingMemberName(summary.keptBy, viewerUserId);
-  return name === null ? null : keptByLine(name);
-}
-
 // ── The shape and cost line ─────────────────────────────────────────────────
 
 /** `Linux · 2 vCPU · 4 GB`, or `Linux · 2 vCPU · 4 GB, grows to 16 vCPU · 64 GB`. */
@@ -442,7 +479,7 @@ export function sandboxShapeLine(summary: SandboxSummary): string {
 }
 
 /**
- * The row's second line: the shape, then the cost line. An agent sandbox
+ * What a sandbox is and costs: the shape, then the cost line. An agent sandbox
  * names the agent that created it and its task. A kept row is not burst and
  * still carries that task, in the same clause. A team row's cost line names
  * the team's credits whoever woke it last.
@@ -451,18 +488,8 @@ export function sandboxShapeAndCostLine(
   summary: SandboxSummary,
   configuration: SandboxPageConfiguration,
 ): string {
-  return sandboxRowShapeAndCostLine(summary, configuration);
-}
-
-/** `credits` null (unknown) leaves the funding clause out. */
-export function sandboxRowShapeAndCostLine(
-  summary: SandboxSummary,
-  credits: SandboxPageConfiguration | null,
-): string {
   if (summary.kind === "automation") {
-    return credits === null
-      ? AUTOMATIONS_RUN_NO_AGENTS
-      : automationsShapeLine(credits, summary);
+    return automationsShapeLine(configuration, summary);
   }
   const creator = agentCreatorClause(summary);
   if (summary.priceMcPerHour === null) {
@@ -471,15 +498,14 @@ export function sandboxRowShapeAndCostLine(
   // A row describes the sandbox: a size that grows shows its range, never
   // the rate it is at right now.
   const offer = summary.priceMcPerHour.offer ?? null;
-  const hourly = `${awakePriceDollars(summary.priceMcPerHour.awakeMc, offer)} an hour while awake`;
   // A burst creator replaces the funding clause. A kept row's task does not.
   const cost =
-    (summary.burst && creator !== null) || credits === null
-      ? hourly
+    summary.burst && creator !== null
+      ? `${awakePriceDollars(summary.priceMcPerHour.awakeMc, offer)} an hour while awake`
       : costLine(
           summary.priceMcPerHour.awakeMc,
           offer,
-          configurationCopy(credits),
+          configurationCopy(configuration),
         );
   return joinParts(sandboxShapeLine(summary), cost, creator);
 }
@@ -507,32 +533,22 @@ const AUTOMATIONS_RUN_NO_AGENTS = "agents can't run here";
 /**
  * What the configuration's Automations host is for, and what it costs. A
  * personal host costs nothing only while the server leaves it unpriced, which
- * it does only for a pod it does not meter. `summary` null is a host no shell
- * has created yet: it states no cost, since the pod its first shell starts
- * may be charged.
+ * it does only for a pod it does not meter.
  */
-export function automationsShapeLine(
+function automationsShapeLine(
   configuration: SandboxPageConfiguration,
-  summary: SandboxSummary | null,
+  summary: SandboxSummary,
 ): string {
   if (configuration.kind === "team") {
     return `Runs ${configuration.teamName}'s long-running shells · ${AUTOMATIONS_RUN_NO_AGENTS} · uses ${configuration.teamName}'s shared credits, not a member's allowance`;
   }
   const purpose = `Runs your long-running shells · ${AUTOMATIONS_RUN_NO_AGENTS}`;
-  if (summary === null) return purpose;
   const price = summary.priceMcPerHour;
   if (price === null) return `${purpose} · no charge`;
   return `${purpose} · ${costLine(price.awakeMc, price.offer ?? null, configurationCopy(configuration))}`;
 }
 
 const RELEASED_CLAUSE = "files kept · the next shell starts it";
-/**
- * The Automations host before its first shell creates it. The badge reads
- * Not running; this line says the files stay and a shell starts the host.
- */
-export const AUTOMATIONS_RELEASED_LINE =
-  "Files are kept; starts when you open a shell.";
-
 /** The released row's line with the sandbox as its subject, for its chat. */
 export function sandboxReleasedChatLine(name: string): string {
   return `${name} is ${hostSandboxStateWord("released").toLowerCase()} · ${RELEASED_CLAUSE}`;
@@ -543,36 +559,14 @@ export function sandboxReleasedChatLine(name: string): string {
  * it reads as released, by no one, named `Automations`.
  */
 export function unstartedAutomationsMatches(filter: SandboxRowFilter): boolean {
+  if (filter.segment === "awake" || filter.nothingRunning) return false;
   if (filter.kind !== "all" && filter.kind !== "automation") return false;
-  if (filter.state !== "all" && filter.state !== "released") return false;
   if (filter.startedBy !== "anyone") return false;
   const term = filter.search.trim().toLowerCase();
   return term.length === 0 || "automations".includes(term);
 }
 
-// ── The clock line ──────────────────────────────────────────────────────────
-
-/** Whether the host answers while the control plane says awake. */
-export interface SandboxReachability {
-  readonly unreachable: boolean;
-  /** When the host was last heard from, for the unreachable line. */
-  readonly lastContactAt: number | null;
-}
-
-export interface SandboxClockInput {
-  /** A resumed host has not answered for this wake yet. */
-  readonly resumePending?: boolean;
-  readonly summary: SandboxSummary;
-  readonly configuration: SandboxPageConfiguration;
-  /** `null` (unknown) leaves both out. */
-  readonly credits: SandboxPageConfiguration | null;
-  readonly cost: SandboxCost | null;
-  /** The class's wake string, or `null` when the catalogue does not say. */
-  readonly wakeString: string | null;
-  readonly viewerUserId: string | null;
-  readonly reachability: SandboxReachability;
-  readonly now: number;
-}
+// ── Times and periods ───────────────────────────────────────────────────────
 
 /** Start of the UTC day `now` falls in: the billing day the header names. */
 export function utcDayStart(now: number): number {
@@ -620,10 +614,6 @@ const SANDBOX_DATE_FORMATS = {
     day: "numeric",
     timeZone: "UTC",
   }),
-  weekday: new Intl.DateTimeFormat(undefined, {
-    weekday: "short",
-    timeZone: "UTC",
-  }),
   time: new Intl.DateTimeFormat(undefined, {
     hour: "2-digit",
     minute: "2-digit",
@@ -657,26 +647,16 @@ export function sandboxDestroyedLine(
   ended: {
     readonly name: string;
     readonly at: number;
-    readonly actor: SandboxMember;
+    readonly actor: SandboxMember | string;
   },
   viewerUserId: string | null,
 ): string {
-  const who = facingMemberName(ended.actor, viewerUserId);
+  const who =
+    typeof ended.actor === "string"
+      ? ended.actor
+      : facingMemberName(ended.actor, viewerUserId);
   const by = who === null ? "" : ` by ${who}`;
   return `${ended.name} was destroyed${by} at ${formatSandboxTime(ended.at)}.`;
-}
-
-/**
- * `23:40` within the last 24 hours, `Mon 23:40` within six days, and
- * `Oct 20 23:40` from then on, where a day name would be ambiguous.
- */
-export function formatSandboxSince(at: number, now: number): string {
-  if (now - at < MS_PER_DAY) return formatSandboxTime(at);
-  const day =
-    now - at < 6 * MS_PER_DAY
-      ? SANDBOX_DATE_FORMATS.weekday.format(localWallClock(at))
-      : formatSandboxDate(at, false);
-  return `${day} ${formatSandboxTime(at)}`;
 }
 
 /**
@@ -713,10 +693,7 @@ export function sandboxTodayCost(
   if (cost !== null && cost.todayMillicredits > 0) {
     return LESS_THAN_A_CENT_SO_FAR;
   }
-  if (
-    sandboxPublicState(summary) !== "awake" ||
-    summary.priceMcPerHour === null
-  ) {
+  if (!sandboxRowAwake(summary) || summary.priceMcPerHour === null) {
     return null;
   }
   const accrued = sandboxAccruedMc(
@@ -945,18 +922,6 @@ export function sandboxRestingPolicyLine(
 }
 
 /**
- * The resting clause of a row's clock line. `null` while a period is set but
- * its date has not arrived yet: a default drawn before the value would flash
- * the wrong claim.
- */
-function restingDestroyClause(summary: SandboxSummary): string | null {
-  return restingRetentionClause(summary, () => null);
-}
-
-/** The suspended row's promise: what a suspended sandbox does next. */
-const RESUMES_ON_YOUR_NEXT_ACTION = "resumes on your next action";
-
-/**
  * The current wake's age within the UTC day, for a local cost estimate
  * before the ledger answers. The day's total duration comes from the cost view.
  */
@@ -973,126 +938,6 @@ export function sandboxAwakeTodayMs(
 
 function joinParts(...items: ReadonlyArray<string | null>): string {
   return items.filter((item): item is string => item !== null).join(" · ");
-}
-
-/**
- * The row's clock line, per state. A transition without a settled clock reads
- * `Pending.`; the state is already shown in the row's pill.
- */
-export function sandboxClockLine(input: SandboxClockInput): string {
-  const { summary } = input;
-  const state = sandboxPublicState(summary);
-  switch (state) {
-    case "destroying":
-      return "Pending.";
-    case "frozen":
-      return [rowFrozenCause(input), sandboxFrozenClock(summary.frozenAt)]
-        .filter((item): item is string => item !== null)
-        .join(" ");
-    case "failed":
-      return failedLine(
-        `Couldn't start at ${formatSandboxTime(summary.lastTransitionAt)}`,
-        summary.failureCode,
-      );
-    case "creating":
-      return "Pending.";
-    case "awake":
-      if (input.resumePending) return "Pending.";
-      return summary.kind === "automation"
-        ? `stops after ${idleMinutesOf(summary)} idle min · files kept · the next shell starts it`
-        : awakeClockLine(input);
-    case "suspended":
-    case "stopped": {
-      if (summary.kind === "automation") {
-        return `${hostSandboxStateWord(summary.state)} · ${RELEASED_CLAUSE}`;
-      }
-      const resting = restingClockLine(input, state);
-      const imageLine =
-        state === "stopped"
-          ? sandboxImageVerificationStoppedMessage(summary.failureCode)
-          : null;
-      return imageLine === null ? resting : joinParts(imageLine, resting);
-    }
-  }
-}
-
-function awakeClockLine(input: SandboxClockInput): string {
-  const { summary, now } = input;
-  if (summary.state === "awake" && input.reachability.unreachable) {
-    const contact = sandboxReportedAt(input.reachability.lastContactAt);
-    return contact === null
-      ? "Running, but Traycer can't connect"
-      : `Running, but Traycer can't connect · last contact ${formatSandboxAge(contact, now)}`;
-  }
-  if (summary.guestConfigured === false) {
-    return joinParts(
-      `${configurationLabel(configurationCopy(input.configuration))}'s settings didn't apply`,
-      sandboxSupportReference(summary.failureCode) ?? "SBX-0520",
-    );
-  }
-  const awakeMs = input.cost?.todayAwakeMs ?? null;
-  const today = sandboxTodayCost(
-    summary,
-    input.cost,
-    sandboxAwakeTodayMs(summary, now),
-  );
-  const awake =
-    awakeMs === null
-      ? null
-      : `${hostSandboxStateWord("awake")} ${formatSandboxDuration(awakeMs)} today`;
-  if (summary.burst || sandboxIdleKind(summary) === "setup-build") {
-    return joinParts(awake, today, sandboxIdlePolicyClause(summary));
-  }
-  return joinParts(
-    awake,
-    today,
-    idleClause(idleMinutesOf(summary)),
-    input.wakeString,
-  );
-}
-
-function rowFrozenCause(input: SandboxClockInput): string | null {
-  return input.credits === null ? null : sandboxFrozenCause(input.credits);
-}
-
-/**
- * Whose credits a resting row's storage draws on: the person's, or the
- * team's; nothing while that is not known.
- */
-function storageCreditClause(
-  credits: SandboxPageConfiguration | null,
-): string | null {
-  if (credits === null) return null;
-  return credits.kind === "personal"
-    ? "storage uses your credits"
-    : `storage uses ${teamPossessive(credits.teamName)} credits`;
-}
-
-function restingClockLine(
-  input: SandboxClockInput,
-  state: "suspended" | "stopped",
-): string {
-  const { summary, cost, now } = input;
-  const since = summary.restingSince ?? summary.lastTransitionAt;
-  const resting =
-    state === "suspended"
-      ? joinParts(
-          `${hostSandboxStateWord(summary.state)} since ${formatSandboxSince(since, now)}`,
-          input.wakeString,
-          RESUMES_ON_YOUR_NEXT_ACTION,
-          restingDestroyClause(summary),
-        )
-      : joinParts(
-          `${stoppedLead(summary, input.viewerUserId)} since ${formatSandboxSince(since, now)}`,
-          restingDestroyClause(summary),
-        );
-  return joinParts(
-    resting,
-    storageCreditClause(input.credits),
-    cost !== null && cost.todayMillicredits > 0
-      ? `${formatSandboxCost(cost.todayMillicredits)} today`
-      : null,
-  );
 }
 
 /** Cancellation uses the failure code so older clients also stop retrying. */
@@ -1144,6 +989,7 @@ function stoppedLead(
     sandboxWakeCancelled(summary)
   )
     return word;
+  if (sandboxStoppedFromAwakeByFailure(operation)) return word;
   if (operation.outcomeCause === "failure") return sandboxAfterFailedWake(word);
   if (operation.actor === null) return word;
   const who = facingMemberName(operation.actor, viewerUserId);
@@ -1166,9 +1012,11 @@ export function sandboxFailedChatLine(summary: SandboxSummary): string {
   );
 }
 
+export const SANDBOX_FAILED_TO_START = "Failed to start";
+
 /** The known create failure category, with its support reference secondary. */
 export function sandboxFailedToStart(failureCode: string | null): string {
-  return failedLine("Failed to start", failureCode);
+  return failedLine(SANDBOX_FAILED_TO_START, failureCode);
 }
 
 /**
@@ -1210,7 +1058,9 @@ const CREATE_FAILURE_REASONS: ReadonlyMap<string, string> = new Map([
   ["provider-error", "The sandbox service couldn't start it."],
 ]);
 
-function sandboxCreateFailureReason(failureCode: string | null): string | null {
+export function sandboxCreateFailureReason(
+  failureCode: string | null,
+): string | null {
   if (failureCode === null) return null;
   const stage = failureCode.split(":", 1)[0];
   return (
@@ -1253,6 +1103,8 @@ export type SandboxSessionReport =
       readonly count: number;
       readonly busy: boolean;
       readonly kinds: SandboxSessionKinds;
+      /** Agents' background shells, which `sessions` leaves out; `null` when unknown. */
+      readonly shells: number | null;
       readonly sessions: HostStatusSessions;
     }
   | { readonly kind: "stale"; readonly count: number; readonly at: number }
@@ -1316,14 +1168,20 @@ export interface SandboxSessionPill {
 export function sandboxSessionPills(
   report: SandboxSessionReport,
 ): readonly SandboxSessionPill[] {
-  if (report.kind !== "live") return [];
+  return report.kind === "live" ? hostSessionPills(report.sessions) : [];
+}
+
+/** A host's sessions as pills, agents first, each by its name or its kind. */
+export function hostSessionPills(
+  sessions: HostStatusSessions,
+): readonly SandboxSessionPill[] {
   return [
-    ...report.sessions.agents.map((agent) => ({
+    ...sessions.agents.map((agent) => ({
       key: `agent:${agent.sessionId}`,
       label: sandboxAgentSessionName(agent) ?? "Agent",
       working: agent.working,
     })),
-    ...report.sessions.terminals.map((terminal) => ({
+    ...sessions.terminals.map((terminal) => ({
       key: `terminal:${terminal.sessionId}`,
       label: terminal.name ?? "Terminal",
       working: false,
@@ -1341,6 +1199,13 @@ export function sandboxHostActivityLine(
 ): string | null {
   const names = kinds === null ? [] : sessionKindNames(kinds);
   return names.length === 0 ? null : `${names.join(" and ")} on it`;
+}
+
+/** What an awake sandbox's live report says runs on it. */
+export function sandboxLiveSessionsLine(count: number): string {
+  return count === 0
+    ? "Nothing running"
+    : `${countNoun(count, "session")} running`;
 }
 
 const SESSIONS_UNKNOWN = "Sessions unknown · no report yet";
@@ -1363,6 +1228,407 @@ export function sandboxSessionsLine(
     case "unknown":
       return SESSIONS_UNKNOWN;
   }
+}
+
+// ── What a row says ─────────────────────────────────────────────────────────
+
+/** The line under a row's name: whose sandbox it is, and what for. */
+export interface SandboxRowPurpose {
+  /** Who started it, on a team; `null` where nobody is named. */
+  readonly starter: string | null;
+  readonly purpose: string | null;
+}
+
+export function automationsRowPurpose(
+  configuration: SandboxPageConfiguration,
+): SandboxRowPurpose {
+  return {
+    starter: null,
+    purpose:
+      configuration.kind === "team"
+        ? "Built in, for the team's long-running shells"
+        : "Built in, for your long-running shells",
+  };
+}
+
+export function sandboxRowPurpose(
+  summary: SandboxSummary,
+  configuration: SandboxPageConfiguration,
+  viewerUserId: string | null,
+): SandboxRowPurpose {
+  if (summary.kind === "automation")
+    return automationsRowPurpose(configuration);
+  const task = summary.createdByTaskTitle;
+  if (configuration.kind === "team") {
+    return { starter: rowStarterName(summary, viewerUserId), purpose: task };
+  }
+  const agent = summary.createdByAgentName;
+  return {
+    starter: null,
+    purpose: task ?? (agent === null ? null : `Created by ${agent}`),
+  };
+}
+
+function rowStarterName(
+  summary: SandboxSummary,
+  viewerUserId: string | null,
+): string | null {
+  switch (rowStarter(summary, viewerUserId)) {
+    case "you":
+      return "You";
+    case "agent":
+      return summary.createdByAgentName ?? "An agent";
+    case "others":
+      return summary.createdBy?.displayName ?? null;
+    case null:
+      return null;
+  }
+}
+
+export interface SandboxRowCost {
+  readonly figure: string;
+  /** The figure is a rate for each hour awake, not an amount spent. */
+  readonly hourly: boolean;
+}
+
+const NO_COST: SandboxRowCost = { figure: "—", hourly: false };
+
+/** What an awake row costs an hour, and what one at rest has cost today. */
+export function sandboxRowCost(
+  summary: SandboxSummary,
+  credits: SandboxPageConfiguration | null,
+  cost: SandboxCost | null,
+): SandboxRowCost {
+  const price = summary.priceMcPerHour;
+  // Only a personal Automations host the server does not meter is unpriced
+  // because it is free.
+  if (
+    price === null &&
+    summary.kind === "automation" &&
+    credits?.kind === "personal"
+  ) {
+    return { figure: "Free", hourly: false };
+  }
+  if (sandboxRowAwake(summary)) {
+    return price === null
+      ? NO_COST
+      : {
+          figure: awakePriceDollars(price.awakeMc, price.offer ?? null),
+          hourly: true,
+        };
+  }
+  const today = cost?.todayMillicredits ?? 0;
+  return today > 0 ? { figure: hoverTodayCost(today), hourly: false } : NO_COST;
+}
+
+export interface SandboxRowLine {
+  readonly text: string;
+  readonly tone: "plain" | "warning" | "destructive";
+}
+
+function plain(text: string): SandboxRowLine {
+  return { text, tone: "plain" };
+}
+
+function warning(text: string): SandboxRowLine {
+  return { text, tone: "warning" };
+}
+
+function destructive(text: string): SandboxRowLine {
+  return { text, tone: "destructive" };
+}
+
+export interface SandboxRowStatus {
+  readonly dot: "awake" | "moving" | "resting" | "warning" | "failed";
+  /** What it is doing, or what is wrong with it. */
+  readonly state: SandboxRowLine;
+  /** What happens to it next, or a failure's support reference. */
+  readonly next: SandboxRowLine | null;
+  /** Announces a state line that answers what the person did; else `null`. */
+  readonly role: "status" | "alert" | null;
+}
+
+export const SANDBOX_DESTROYING = "Destroying…";
+
+const PENDING_ACTION = {
+  suspend: "Suspending…",
+  resume: "Resuming…",
+  start: "Starting…",
+  stop: "Stopping…",
+  destroy: SANDBOX_DESTROYING,
+  retry: "Retrying…",
+  "retry-applying": "Applying…",
+  "repair-setup": "Repairing…",
+  "cancel-wait": "Cancelling…",
+};
+
+export type SandboxRowPendingAction = keyof typeof PENDING_ACTION;
+
+/** Where the person's last action on a row stands, until its state says it. */
+export type SandboxRowOutcome =
+  | { readonly kind: "pending"; readonly action: SandboxRowPendingAction }
+  | {
+      readonly kind: "failed";
+      readonly verb: SandboxLifecycleVerb | "destroy";
+      readonly reference: string;
+      /** Why, in a sentence; `null` where the app has no words for it. */
+      readonly reason: string | null;
+    }
+  /** The wait for a machine goes on. */
+  | { readonly kind: "cancel-failed" }
+  /** Its settings were applied again, and failed again. */
+  | { readonly kind: "applying-failed" }
+  /** Automations did not start again. */
+  | { readonly kind: "retry-failed"; readonly reason: string }
+  /** A Destroy that left it as it is. */
+  | { readonly kind: "destroy-skipped"; readonly reason: string };
+
+export interface SandboxRowStatusInput {
+  readonly summary: SandboxSummary;
+  /** `null` where the row's own state says it all. */
+  readonly outcome: SandboxRowOutcome | null;
+  readonly sessions: SandboxSessionReport;
+  /** Awake, and its host does not answer. */
+  readonly unreachable: boolean;
+  /** A resumed host has not answered for this wake yet. */
+  readonly resumePending: boolean;
+  /** How many of its settings reached it; `null` unless some did not. */
+  readonly setupFailed: {
+    readonly applied: number;
+    readonly total: number;
+  } | null;
+  /** Whose credits pay for it; `null` while that is not known. */
+  readonly credits: SandboxPageConfiguration | null;
+  readonly viewerUserId: string | null;
+  readonly now: number;
+}
+
+/**
+ * A row's two status lines and its dot. The person's own action comes first,
+ * then what is wrong, then what the sandbox is doing.
+ */
+export function sandboxRowStatus(
+  input: SandboxRowStatusInput,
+): SandboxRowStatus {
+  const { outcome } = input;
+  const own = rowOwnStatus(input);
+  if (outcome === null) return own;
+  switch (outcome.kind) {
+    case "pending":
+      return {
+        ...own,
+        dot: "moving",
+        state: plain(PENDING_ACTION[outcome.action]),
+        role: "status",
+      };
+    case "failed":
+      return {
+        ...own,
+        state: destructive(`Couldn't ${outcome.verb}`),
+        next: plain(outcome.reference),
+        role: "alert",
+      };
+    case "cancel-failed":
+      return {
+        ...own,
+        state: destructive("Couldn't cancel the wait"),
+        role: "alert",
+      };
+    case "applying-failed":
+      return { ...own, role: "alert" };
+    case "retry-failed":
+      return { ...own, next: plain(outcome.reason), role: "alert" };
+    case "destroy-skipped":
+      return {
+        ...own,
+        next: plain(`Skipped · ${outcome.reason}`),
+        role: "status",
+      };
+  }
+}
+
+function rowOwnStatus(input: SandboxRowStatusInput): SandboxRowStatus {
+  const { summary } = input;
+  if (sandboxCapacityWait(summary) !== null) {
+    const verb = summary.state === "starting" ? "Starts" : "Resumes";
+    return {
+      dot: "moving",
+      state: plain("Waiting for a machine"),
+      next: plain(`${verb} when one is free`),
+      role: "status",
+    };
+  }
+  const next = rowNextLine(input);
+  if (sandboxPublicState(summary) === "frozen") {
+    return {
+      dot: "warning",
+      state: warning(HOST_FROZEN_WORD),
+      next,
+      role: null,
+    };
+  }
+  if (summary.updating || sandboxStateMoving(summary.state)) {
+    return movingStatus(sandboxRowStateWord(summary), next);
+  }
+  if (summary.state === "failed") {
+    const reference = sandboxSupportReference(summary.failureCode);
+    return {
+      dot: "failed",
+      state: destructive(SANDBOX_FAILED_TO_START),
+      next: reference === null ? null : plain(reference),
+      role: null,
+    };
+  }
+  if (summary.state === "awake") return awakeStatus(input, next);
+  return {
+    dot: "resting",
+    state: plain(
+      summary.state === "stopped"
+        ? stoppedLead(summary, input.viewerUserId)
+        : hostSandboxStateWord(summary.state),
+    ),
+    next,
+    role: null,
+  };
+}
+
+function movingStatus(
+  word: string,
+  next: SandboxRowLine | null,
+): SandboxRowStatus {
+  return { dot: "moving", state: plain(`${word}…`), next, role: null };
+}
+
+function awakeStatus(
+  input: SandboxRowStatusInput,
+  next: SandboxRowLine | null,
+): SandboxRowStatus {
+  const { summary, sessions, setupFailed } = input;
+  const awake = {
+    dot: "awake",
+    state: plain(hostSandboxStateWord("awake")),
+    next,
+    role: null,
+  } as const;
+  const automations = summary.kind === "automation";
+  if (input.unreachable && !automations) {
+    const contact = sandboxReportedAt(summary.lastActivityAt);
+    return {
+      dot: "warning",
+      state: warning("Can't connect"),
+      next:
+        contact === null
+          ? null
+          : plain(`Last contact ${formatSandboxAge(contact, input.now)}`),
+      role: null,
+    };
+  }
+  if (setupFailed !== null) {
+    return {
+      dot: "failed",
+      state: destructive("Setup failed"),
+      next: plain(
+        joinParts(
+          setupFailed.total === 0
+            ? null
+            : `${setupFailed.applied} of ${setupFailed.total} settings applied`,
+          sandboxSupportReference(summary.failureCode) ?? "SBX-0520",
+        ),
+      ),
+      role: null,
+    };
+  }
+  if (automations) return awake;
+  if (input.resumePending) {
+    return movingStatus(hostSandboxStateWord("resuming"), next);
+  }
+  if (sessions.kind !== "live") return awake;
+  return {
+    ...awake,
+    state: plain(sandboxLiveSessionsLine(sessions.count)),
+  };
+}
+
+const NEXT_SHELL_STARTS_IT = "The next shell starts it";
+
+/** Its idle rule while it is up or moving, and what ends it once it rests. */
+function rowNextLine(input: SandboxRowStatusInput): SandboxRowLine | null {
+  const { summary, now } = input;
+  if (summary.state === "destroying") return null;
+  if (summary.frozen) return frozenNextLine(input);
+  if (summary.withdrawalEndsAt !== null && summary.destroyAt === null) {
+    return plain(withdrawnLine(summary.withdrawalEndsAt));
+  }
+  if (summary.state === "awake" || sandboxStateMoving(summary.state)) {
+    return plain(rowIdleRule(summary));
+  }
+  if (summary.kind === "automation") return plain(NEXT_SHELL_STARTS_IT);
+  if (summary.destroyAt !== null && sandboxIdleKind(summary) === "suspends") {
+    const line = removedLine(summary.destroyAt, now);
+    return sandboxGiveAnotherLabel(summary, now) === null
+      ? plain(line)
+      : warning(line);
+  }
+  const kept = restingRetentionClause(summary, () => null);
+  return kept === null ? null : plain(sentenceCase(kept));
+}
+
+/** A team's row says whose credits ran out; any other, when it is removed. */
+function frozenNextLine(input: SandboxRowStatusInput): SandboxRowLine | null {
+  const { summary, credits } = input;
+  if (credits?.kind === "team") {
+    return plain(`${teamPossessive(credits.teamName)} credits ran out`);
+  }
+  if (summary.frozenAt !== null) {
+    return plain(removedLine(frozenDestroyAt(summary.frozenAt), input.now));
+  }
+  return summary.withdrawalEndsAt === null
+    ? null
+    : plain(withdrawnLine(summary.withdrawalEndsAt));
+}
+
+function rowIdleRule(summary: SandboxSummary): string {
+  const idle = `${formatSandboxDuration(idleMinutesOf(summary) * MS_PER_MINUTE)} idle`;
+  if (summary.kind === "automation") return `Stops after ${idle}`;
+  return sandboxIdleKind(summary) === "setup-build"
+    ? SETUP_BUILD_REMOVAL_LINE
+    : `Suspends after ${idle}`;
+}
+
+function removedLine(at: number, now: number): string {
+  return `Removed ${sandboxRemovalDay(at, now)}`;
+}
+
+/** `tomorrow`, or `on Jan 20`. */
+export function sandboxRemovalDay(at: number, now: number): string {
+  const tomorrow = new Date(now);
+  tomorrow.setDate(tomorrow.getDate() + 1);
+  return new Date(at).toDateString() === tomorrow.toDateString()
+    ? "tomorrow"
+    : `on ${formatSandboxDate(at, false)}`;
+}
+
+function withdrawnLine(endsAt: number): string {
+  return `Removed on ${formatSandboxUtcDay(endsAt)}`;
+}
+
+const MOVING_STATES: ReadonlySet<HostSandboxState> = new Set([
+  "creating",
+  "suspending",
+  "resuming",
+  "stopping",
+  "starting",
+  "destroying",
+]);
+
+/** Between two states a sandbox rests in, awake being one. */
+export function sandboxStateMoving(state: HostSandboxState): boolean {
+  return MOVING_STATES.has(state);
+}
+
+/** Whether a sandbox is awake, or was a moment ago: sessions can be on it. */
+export function sandboxStateAwake(state: HostSandboxState): boolean {
+  return state === "awake" || state === "suspending" || state === "stopping";
 }
 
 // ── Actions ─────────────────────────────────────────────────────────────────
@@ -1391,10 +1657,10 @@ export interface SandboxRowActions {
 const NO_ROW_ACTIONS: SandboxRowActions = { primary: null, menu: [] };
 
 /**
- * One matrix; a cell not listed is hidden. `Details` is on every row and is
- * not part of it. Destroy is available throughout creation and during a
- * stuck suspend or stop. A failed agent's sandbox offers no Retry because
- * retrying would create a kept sandbox that never destroys itself.
+ * One matrix; a cell not listed is hidden. Destroy is available throughout
+ * creation and during a stuck suspend or stop. A failed agent's sandbox offers
+ * no Retry because retrying would create a kept sandbox that never destroys
+ * itself.
  */
 export function sandboxRowActions(
   input: SandboxRowActionInput,
@@ -1466,9 +1732,14 @@ function matrixRowActions(input: SandboxRowActionInput): SandboxRowActions {
         return { primary: "stop", menu: ["rename", "destroy"] };
       }
       if (summary.guestConfigured === false || input.settingsFailed) {
+        const canSuspend =
+          summary.setupBuild !== true &&
+          awakePrimaryAction(summary) === "suspend";
         return {
           primary: "retry-applying",
-          menu: ["open-terminal", "rename", "stop", "destroy"],
+          menu: canSuspend
+            ? ["open-terminal", "rename", "suspend", "stop", "destroy"]
+            : ["open-terminal", "rename", "stop", "destroy"],
         };
       }
       return {
@@ -1484,6 +1755,23 @@ function matrixRowActions(input: SandboxRowActionInput): SandboxRowActions {
       };
   }
   return NO_ROW_ACTIONS;
+}
+
+/**
+ * Whether a row can be ticked for a batch Destroy. The matrix offers none on
+ * an Automations host, so a team's pod goes from its own menu alone. Nothing a
+ * row learns from its host takes Destroy away.
+ */
+export function sandboxRowSelectable(summary: SandboxSummary): boolean {
+  return (
+    sandboxCapacityWait(summary) === null &&
+    sandboxRowActions({
+      summary,
+      unreachable: false,
+      frozenOffersAddCredits: false,
+      settingsFailed: false,
+    }).menu.includes("destroy")
+  );
 }
 
 /** An awake row's rest: Keep for an agent's sandbox, none for a setup build's, else Suspend. */
@@ -1504,7 +1792,7 @@ const SANDBOX_ROW_ACTION_LABEL = {
   "retry-applying": "Retry applying",
   "repair-setup": "Repair setup",
   "add-credits": "Add credits ↗",
-  "open-tab": "Open a tab",
+  "open-tab": "New task here",
   "open-terminal": "Open terminal",
   rename: "Rename",
   "idle-settings": "Idle settings…",
@@ -1513,6 +1801,132 @@ const SANDBOX_ROW_ACTION_LABEL = {
 
 export function sandboxRowActionLabel(action: SandboxRowAction): string {
   return SANDBOX_ROW_ACTION_LABEL[action];
+}
+
+// ── The menu ────────────────────────────────────────────────────────────────
+
+/** One line of a row's menu: an action, or what only its state adds. */
+export type SandboxRowMenuItem =
+  | SandboxRowAction
+  | "retry-failed"
+  | "suspend-anyway"
+  | "give-another"
+  | "choose-another-host"
+  | "cancel-wait";
+
+export interface SandboxRowMenuEntry {
+  readonly item: SandboxRowMenuItem;
+  readonly label: string;
+  readonly run: () => void;
+}
+
+/** The entries between two separators. */
+export type SandboxRowMenuGroup = readonly SandboxRowMenuEntry[];
+
+/** What each item does on this row now; it offers none it cannot do. */
+export type SandboxRowMenuRuns = Partial<
+  Record<SandboxRowMenuItem, (() => void) | null>
+>;
+
+/** A row waiting for a machine can only stop waiting, where the viewer may. */
+export function sandboxWaitMenu(
+  cancel: (() => void) | null,
+): readonly SandboxRowMenuGroup[] {
+  return cancel === null
+    ? []
+    : [[{ item: "cancel-wait", label: CANCEL, run: cancel }]];
+}
+
+/**
+ * The Automations host before its first shell creates it: a released row. It
+ * states no cost, since the pod its first shell starts may be charged.
+ */
+export const UNSTARTED_AUTOMATIONS: {
+  readonly status: SandboxRowStatus;
+  readonly cost: SandboxRowCost;
+  readonly menu: (open: () => void) => readonly SandboxRowMenuGroup[];
+} = {
+  status: {
+    dot: "resting",
+    state: plain(hostSandboxStateWord("released")),
+    next: plain(NEXT_SHELL_STARTS_IT),
+    role: null,
+  },
+  cost: NO_COST,
+  menu: (open) => [
+    [
+      {
+        item: "open-terminal",
+        label: SANDBOX_ROW_ACTION_LABEL["open-terminal"],
+        run: open,
+      },
+    ],
+  ],
+};
+
+/**
+ * A row's whole menu, what the row needs first and Destroy last. Empty where
+ * the matrix offers nothing, and then there is no menu to open.
+ */
+export function sandboxRowMenu(input: {
+  readonly actions: SandboxRowActions;
+  /** The verb whose failure the row shows: its Retry takes its place. */
+  readonly failedVerb: SandboxLifecycleVerb | "destroy" | null;
+  /**
+   * Where Add credits stands by the Retry of a verb refused over credits this
+   * viewer can add; `null` for any other row.
+   */
+  readonly addCredits: "before-retry" | "after-retry" | null;
+  /** `sandboxGiveAnotherLabel`. */
+  readonly giveAnother: string | null;
+  readonly setupFailed: boolean;
+  readonly runs: SandboxRowMenuRuns;
+}): readonly SandboxRowMenuGroup[] {
+  const { failedVerb, giveAnother, setupFailed, runs } = input;
+  const { primary, menu } = input.actions;
+  const offered = primary === null ? menu : [primary, ...menu];
+  if (offered.length === 0) return [];
+  const left = new Map<SandboxRowMenuItem, string>(
+    offered.map((action) => [action, sandboxRowActionLabel(action)]),
+  );
+  left.set("suspend-anyway", "Suspend anyway");
+  left.set("choose-another-host", CHOOSE_ANOTHER_HOST);
+  if (failedVerb !== null) {
+    left.delete(failedVerb);
+    left.set("retry-failed", `${RETRY} ${failedVerb}`);
+  }
+  if (input.addCredits !== null)
+    left.set("add-credits", sandboxRowActionLabel("add-credits"));
+  if (giveAnother !== null) left.set("give-another", giveAnother);
+  const take = (items: readonly SandboxRowMenuItem[]): SandboxRowMenuGroup =>
+    items.flatMap((item) => {
+      const label = left.get(item);
+      const run = runs[item] ?? null;
+      left.delete(item);
+      return label === undefined || run === null ? [] : [{ item, label, run }];
+    });
+  return [
+    take([
+      ...(input.addCredits === "before-retry"
+        ? (["add-credits"] as const)
+        : []),
+      "retry-failed",
+      ...(input.addCredits === "after-retry" ? (["add-credits"] as const) : []),
+      "suspend-anyway",
+      "give-another",
+      "retry-applying",
+      "repair-setup",
+    ]),
+    take([
+      ...(primary === null ? [] : [primary]),
+      "open-terminal",
+      "open-tab",
+      ...(setupFailed ? (["suspend", "stop"] as const) : []),
+      "choose-another-host",
+    ]),
+    take(["rename", "idle-settings", "start", "stop"]),
+    take(["destroy"]),
+  ].filter((group) => group.length > 0);
 }
 
 // ── Give it another <period> ────────────────────────────────────────────────
@@ -1562,65 +1976,32 @@ export function sandboxGiveAnotherLabel(
 
 // ── Header ──────────────────────────────────────────────────────────────────
 
-/**
- * `5 sandboxes and Automations · $0.34 today (UTC day), $0.16 of it yours.`
- * The share is left out only when it is none of the day's or not known
- * (`null`); all of it reads `$0.04 of it yours`. The count is of the rows
- * shown, an Automations host not created yet (`unstartedAutomations`)
- * included; Automations with no sandbox reads `Automations only`.
- */
-export function sandboxListHeader(input: {
-  readonly rows: readonly SandboxSummary[];
-  readonly unstartedAutomations: boolean;
-  readonly todayMc: number | null;
-  readonly todayYoursMc: number | null;
-}): string {
-  const automations =
-    input.unstartedAutomations ||
-    input.rows.some((row) => row.kind === "automation");
-  const sandboxes = input.rows.filter(
-    (row) => row.kind !== "automation",
-  ).length;
-  const noun = sandboxes === 1 ? "sandbox" : "sandboxes";
-  let count = `${sandboxes} ${noun}`;
-  if (automations) {
-    count = sandboxes === 0 ? "Automations only" : `${count} and Automations`;
-  }
-  if (input.todayMc === null) return count;
-  const today = `${formatSandboxCost(input.todayMc)} today (UTC day)`;
-  if (input.todayYoursMc === null || input.todayYoursMc <= 0) {
-    return `${count} · ${today}`;
-  }
-  return `${count} · ${today}, ${formatSandboxCost(input.todayYoursMc)} of it yours`;
-}
-
-/** `Showing Suspended. 1 of 3.`: what a filter left of the list. */
-export function sandboxFilterSummary(
-  filter: SandboxRowFilter,
-  shown: number,
-  total: number,
-): string | null {
-  const narrowed = [
-    filter.kind === "all" ? null : SANDBOX_KIND_FILTER_LABEL[filter.kind],
-    filter.state === "all" ? null : SANDBOX_STATE_FILTER_LABEL[filter.state],
-    filter.startedBy === "anyone"
-      ? null
-      : `Started by ${SANDBOX_STARTER_FILTER_LABEL[filter.startedBy].toLowerCase()}`,
-  ].filter((item): item is string => item !== null);
-  if (narrowed.length === 0 && filter.search.trim().length === 0) return null;
-  const label = narrowed.length === 0 ? "matches" : narrowed.join(", ");
-  return `Showing ${label}. ${shown} of ${total}.`;
-}
-
 // ── Period inputs ───────────────────────────────────────────────────────────
 
-export type SandboxPeriodUnit = "minutes" | "hours" | "days";
+/** The two periods a sandbox has: idle before it suspends, asleep before it is destroyed. */
+export type SandboxPeriodKind = "idle" | "resting";
 
-export const SANDBOX_PERIOD_UNIT_MINUTES: Record<SandboxPeriodUnit, number> = {
+export const SANDBOX_PERIOD_LABEL: Record<SandboxPeriodKind, string> = {
+  idle: "Suspend when idle for",
+  resting: "Destroy when asleep for",
+};
+
+export type SandboxPeriodUnit = "minutes" | "hours" | "days" | "never";
+
+/** The units each period is entered in: only the second may be never. */
+export const SANDBOX_PERIOD_UNITS: Record<
+  SandboxPeriodKind,
+  readonly SandboxPeriodUnit[]
+> = {
+  idle: ["minutes", "hours", "days"],
+  resting: ["minutes", "hours", "days", "never"],
+};
+
+const SANDBOX_PERIOD_UNIT_MINUTES = {
   minutes: 1,
   hours: 60,
   days: 24 * 60,
-};
+} as const;
 
 /** A period as the person typed it: a number and a unit. */
 export interface SandboxPeriodDraft {
@@ -1630,8 +2011,8 @@ export interface SandboxPeriodDraft {
 
 /** A stored period in its largest whole unit, for the inputs. */
 export function sandboxPeriodDraft(minutes: number | null): SandboxPeriodDraft {
-  // Empty is never, which the server spells `0`.
-  if (minutes === null || minutes === 0) return { value: "", unit: "days" };
+  // The server spells never `0`.
+  if (minutes === null || minutes === 0) return { value: "", unit: "never" };
   if (minutes % SANDBOX_PERIOD_UNIT_MINUTES.days === 0) {
     return {
       value: String(minutes / SANDBOX_PERIOD_UNIT_MINUTES.days),
@@ -1648,30 +2029,28 @@ export function sandboxPeriodDraft(minutes: number | null): SandboxPeriodDraft {
 }
 
 /**
- * The draft in minutes: `null` for an empty draft, `NaN` for one that is not
- * a whole positive number (refused before save, never clamped).
+ * The draft in minutes: `null` for never, `NaN` for a number that is empty,
+ * not whole and positive, or too large to be exact (refused before save, never
+ * clamped).
  */
 export function sandboxPeriodMinutes(draft: SandboxPeriodDraft): number | null {
+  if (draft.unit === "never") return null;
   const text = draft.value.trim();
-  if (text.length === 0) return null;
   if (!/^\d+$/.test(text)) return Number.NaN;
-  const value = Number(text);
-  if (value <= 0) return Number.NaN;
-  return value * SANDBOX_PERIOD_UNIT_MINUTES[draft.unit];
+  const minutes = Number(text) * SANDBOX_PERIOD_UNIT_MINUTES[draft.unit];
+  return minutes > 0 && Number.isSafeInteger(minutes) ? minutes : Number.NaN;
 }
 
-/** Why an idle draft is refused, or `null` when it may be saved. */
-export function sandboxIdleRefusal(minutes: number | null): string | null {
-  if (minutes === null || Number.isNaN(minutes)) {
-    return "Enter a whole number.";
-  }
-  return minutes < SANDBOX_MIN_IDLE_MINUTES ? "At least 2 minutes." : null;
-}
-
-/** Why a resting draft is refused (empty means never), or `null`. */
-export function sandboxRestingRefusal(minutes: number | null): string | null {
-  return minutes !== null && Number.isNaN(minutes)
-    ? "Enter a whole number, or leave it empty for never."
+/** Why a draft is refused, or `null` when it may be saved. */
+export function sandboxPeriodRefusal(
+  kind: SandboxPeriodKind,
+  draft: SandboxPeriodDraft,
+): string | null {
+  const minutes = sandboxPeriodMinutes(draft);
+  if (minutes === null) return null;
+  if (Number.isNaN(minutes)) return "Enter a whole number.";
+  return kind === "idle" && minutes < SANDBOX_MIN_IDLE_MINUTES
+    ? "At least 2 minutes."
     : null;
 }
 

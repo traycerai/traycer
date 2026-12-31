@@ -2,7 +2,7 @@ import {
   act,
   cleanup,
   fireEvent,
-  render,
+  render as renderBare,
   type RenderResult,
   screen,
 } from "@testing-library/react";
@@ -18,7 +18,11 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 vi.mock("@/lib/animation/use-motion-enabled", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("@/lib/animation/use-motion-enabled")>();
-  return { ...actual, useMotionEnabled: () => false };
+  return {
+    ...actual,
+    useMotionEnabled: () => false,
+    useMotionPreference: () => false,
+  };
 });
 import {
   EpicLeftPanelHost,
@@ -63,6 +67,39 @@ import { useSurfaceHostSelectionStore } from "@/stores/host/surface-host-selecti
 import { SidebarProvider } from "@/components/ui/sidebar";
 import { persistKey, STORE_KEYS } from "@/lib/persist";
 import { useSidebarRailWidthStore } from "@/stores/epics/sidebar-rail-width-store";
+import { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import { commentThreadWireSchema } from "@traycer/protocol/host/epic/unary-schemas";
+import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
+import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  AttentionContext,
+  orderAttention,
+  type AttentionItem,
+} from "@/components/task-bots/task-panel/task-attention";
+import {
+  epicCommentThreadRecordSchema,
+  type EpicCommentThreadRecord,
+} from "@traycer/protocol/host/epic/state-subscribe";
+import {
+  EpicSessionContext,
+  EpicSessionHostClientContext,
+} from "@/lib/registries/epic-session-registry";
+import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
+import { absentLaneUnaries } from "@/stores/epics/open-epic/test-support/absent-lane-unaries";
+import {
+  createLaneSessionDriver,
+  laneTask,
+  NO_LANE_STATE_CHANGES,
+  type LaneSessionDriver,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import {
+  openStoreForTest,
+  type OpenedStoreForTest,
+} from "@/stores/epics/open-epic/test-support/open-store-for-test";
 
 const BROWSERS_SIMULATORS_STACK_ID = railStackId([
   "railBrowsers",
@@ -78,7 +115,16 @@ interface TestState {
   droppableInputs: CapturedDroppableInput[];
   draggableInputs: CapturedDroppableInput[];
   activeArtifactId: string | null;
-  activeArtifact: { readonly kind: "spec" } | null;
+  activeArtifact:
+    | { readonly kind: "spec" }
+    | { readonly kind: "spec"; readonly title: string }
+    | {
+        readonly kind: "file";
+        readonly title: string;
+        readonly relativePath: string;
+        readonly object: { readonly mediaType: string };
+      }
+    | null;
 }
 
 const testState = vi.hoisted<TestState>(() => ({
@@ -135,10 +181,15 @@ vi.mock("@dnd-kit/core", async (importOriginal) => {
 
 vi.mock("@/stores/epics/canvas/store", () => ({
   useActiveEpicArtifactId: () => testState.activeArtifactId,
+  useActiveEpicArtifactRef: () =>
+    testState.activeArtifactId === null
+      ? null
+      : { id: testState.activeArtifactId, type: "spec" },
   useEpicCanvasStore: (
     selector: (state: typeof browserCanvasState) => unknown,
   ) => selector(browserCanvasState),
   findOpenArtifactInTab: () => null,
+  useIsActiveTile: () => false,
 }));
 
 vi.mock(
@@ -180,19 +231,27 @@ vi.mock("@/components/epic-canvas/git-diff/git-diff-panel-body-live", () => ({
 }));
 
 vi.mock("@/components/epic-canvas/sidebar/epic-sidebar-artifact-tree", () => ({
-  ArtifactReadLifecycleBridge: () => null,
   ArtifactTreePanelBody: () => null,
   EmptyArtifacts: () => null,
 }));
 
-vi.mock("@/lib/epic-selectors", () => ({
+// The list has suites of its own; here it only has to be the panel showing.
+vi.mock("@/components/comments", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/components/comments")>()),
+  CommentSidebarPanel: () => <div data-testid="epic-test-comments-body" />,
+}));
+
+vi.mock("@/lib/epic-selectors", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/epic-selectors")>()),
   useEpicArtifact: () => testState.activeArtifact,
+  useChatById: () => null,
   useEpicChatRecords: () => [],
   useEpicArtifactRecords: () => [],
   useAncestorIds: () => [],
   useRootIds: () => [],
   useEpicPermissionRole: () => "owner",
   useEpicConnectionStatus: () => "open",
+  useEpicShown: () => true,
 }));
 
 // The rail and panel hosts read PR presence under the CANVAS host - the Epic
@@ -250,6 +309,15 @@ vi.mock(
   }),
 );
 
+const assistant = vi.hoisted(() => ({ task: false }));
+vi.mock("@/hooks/epic/use-is-assistant-task", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/epic/use-is-assistant-task")
+  >()),
+  useIsAssistantTask: (epicId: string | null) =>
+    assistant.task && epicId === EPIC_ID,
+}));
+
 const EPIC_ID = "epic-sidebar-test";
 const TAB_ID = "epic-sidebar-tab";
 const OTHER_HOST_ID = "epic-sidebar-other-host";
@@ -263,6 +331,17 @@ const testQueryClient = new QueryClient({
   },
 });
 const HOST_ID = "epic-sidebar-host";
+
+/** The rail reads comment threads over a query, so each case needs a client. */
+function render(ui: ReactNode): RenderResult {
+  return renderBare(ui, {
+    wrapper: ({ children }) => (
+      <QueryClientProvider client={testQueryClient}>
+        {children}
+      </QueryClientProvider>
+    ),
+  });
+}
 
 /**
  * The layout the rail cases are written against: every panel listed, with
@@ -357,11 +436,127 @@ describe("<EpicLeftPanelRail />", () => {
   });
 
   afterEach(() => {
+    assistant.task = false;
     cleanup();
     resetLeftPanelStore();
     resetDndStore();
     resetTestState();
     setPullRequestPresence(false);
+  });
+
+  function renderRailWithAttention(items: AttentionItem[]): void {
+    render(
+      <AttentionContext.Provider
+        value={{
+          counts: { "needs-you": 0, failed: 0, unread: 0 },
+          filter: [],
+          setFilter: () => {},
+          items: orderAttention(items),
+          chats: new Map(),
+          open: () => {},
+        }}
+      >
+        <EpicLeftPanelRail
+          epicId={EPIC_ID}
+          tabId={TAB_ID}
+          orientation="vertical"
+        />
+      </AttentionContext.Provider>,
+    );
+  }
+
+  function stackArtifactsAboveBots(): void {
+    act(() => {
+      applyRail(
+        stackRailPanels(
+          unstackRail(
+            currentLayoutArrangement(),
+            railStackId(["railBots", "railArtifacts"]),
+          ),
+          "bots",
+          "artifacts",
+          "panel",
+        ).rail,
+      );
+    });
+  }
+
+  function unstackBotsAndArtifacts(): void {
+    act(() => {
+      applyRail(
+        unstackRail(
+          currentLayoutArrangement(),
+          railStackId(["railBots", "railArtifacts"]),
+        ).rail,
+      );
+    });
+  }
+
+  function expectDot(
+    panelId: string,
+    tone: "warning" | "destructive" | "info",
+  ): void {
+    expect(
+      screen
+        .getByTestId(`epic-rail-${panelId}`)
+        .querySelector("span[aria-hidden]")?.className,
+    ).toContain(`bg-${tone}`);
+  }
+
+  it("lights an Artifacts-over-Bots stack for a chat that needs you", () => {
+    stackArtifactsAboveBots();
+    renderRailWithAttention([
+      { id: "chat-needs-you", kind: "chat", tone: "needs-you", updatedAt: 1 },
+    ]);
+
+    expectDot("artifacts", "warning");
+  });
+
+  it("uses the highest-priority item across an Artifacts-over-Bots stack", () => {
+    stackArtifactsAboveBots();
+    renderRailWithAttention([
+      { id: "artifact-unread", kind: "artifact", tone: "unread", updatedAt: 2 },
+      { id: "chat-failed", kind: "chat", tone: "failed", updatedAt: 1 },
+    ]);
+
+    expectDot("artifacts", "destructive");
+  });
+
+  it("lights an Artifacts-over-Bots stack for an unread artifact", () => {
+    stackArtifactsAboveBots();
+    renderRailWithAttention([
+      { id: "artifact-unread", kind: "artifact", tone: "unread", updatedAt: 2 },
+    ]);
+
+    expectDot("artifacts", "info");
+  });
+
+  it("keeps a terminal attention dot on the lone Terminals icon", () => {
+    stackArtifactsAboveBots();
+    renderRailWithAttention([
+      { id: "terminal-failed", kind: "terminal", tone: "failed", updatedAt: 1 },
+    ]);
+
+    expect(
+      screen
+        .getByTestId("epic-rail-artifacts")
+        .querySelector("span[aria-hidden]"),
+    ).toBeNull();
+    expectDot("terminals", "destructive");
+  });
+
+  it("lights Bots alone when Bots and Artifacts are not stacked", () => {
+    unstackBotsAndArtifacts();
+    renderRailWithAttention([
+      { id: "chat-needs-you", kind: "chat", tone: "needs-you", updatedAt: 1 },
+    ]);
+
+    expectDot("bots", "warning");
+    expect(
+      screen
+        .getByTestId("epic-rail-artifacts")
+        .querySelector("span[aria-hidden]"),
+    ).toBeNull();
   });
 
   it("does not open the graph when another rail entry is activated", () => {
@@ -1003,6 +1198,54 @@ describe("<EpicLeftPanelRail />", () => {
       }
     });
 
+    it("draws no icon when its pane is shown or left, and hands the dividers over during a session", () => {
+      seedRailWithDivider();
+      const rails = [TAB_ID, "tab-other"].map((tabId) => (
+        <EpicLeftPanelRail
+          key={tabId}
+          epicId={EPIC_ID}
+          tabId={tabId}
+          orientation="vertical"
+        />
+      ));
+      const showing = (shown: number): ReactNode =>
+        rails.map((rail, index) => (
+          <PaneVisibilityContext key={rail.key} value={index === shown}>
+            {rail}
+          </PaneVisibilityContext>
+        ));
+      /** Per rail: how many of its dividers can be dragged. */
+      const draggable = (): number[] =>
+        screen
+          .getAllByTestId("epic-sidebar-rail")
+          .map(
+            (rail) => rail.querySelectorAll("[data-layout-draggable]").length,
+          );
+      const { rerender } = render(showing(0));
+      const drawn = testState.draggableInputs.length;
+      expect(drawn).toBeGreaterThan(0);
+
+      rerender(showing(1));
+
+      expect(testState.draggableInputs).toHaveLength(drawn);
+
+      act(() => {
+        useLayoutEditorStore.getState().beginSession({
+          entry: "pointer",
+          source: "direct_ui",
+          startedAt: 0,
+          origin: { kind: "tab" },
+        });
+      });
+      const members = draggable()[1];
+      expect(members).toBeGreaterThan(0);
+      expect(draggable()).toEqual([0, members]);
+
+      rerender(showing(0));
+
+      expect(draggable()).toEqual([members, 0]);
+    });
+
     it("marks nothing draggable in a hidden pane's rail during a session", () => {
       seedRailWithDivider();
       useLayoutEditorStore.getState().beginSession({
@@ -1151,12 +1394,16 @@ describe("<EpicLeftPanelRail />", () => {
     });
   });
 
-  describe("canvas-host Pull Requests availability", () => {
+  describe("live and loading panel availability", () => {
     function renderLiveHost(): void {
       render(
-        <SidebarProvider>
-          <EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />
-        </SidebarProvider>,
+        <SnapshotLoadingProvider
+          value={{ snapshotLoaded: true, snapshotFetchError: null }}
+        >
+          <SidebarProvider>
+            <EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />
+          </SidebarProvider>
+        </SnapshotLoadingProvider>,
       );
     }
 
@@ -1177,6 +1424,31 @@ describe("<EpicLeftPanelRail />", () => {
         />,
       );
     }
+
+    it.each([
+      ["live", renderLiveHost],
+      ["loading", renderLoadingHost],
+    ] as const)(
+      "hides the empty %s assistant sidebar until a panel returns",
+      (_state, renderHost) => {
+        assistant.task = true;
+        for (const id of [
+          "artifacts",
+          "terminals",
+          "browsers",
+          "comments",
+        ] as const) {
+          setRailVisibilityOverride(id, false);
+        }
+        renderHost();
+        expect(screen.queryByTestId("epic-sidebar")).toBeNull();
+
+        act(() => setRailVisibilityOverride("artifacts", true));
+        expect(
+          screen.getByTestId("epic-sidebar").getAttribute("data-left-panel-id"),
+        ).toBe("artifacts");
+      },
+    );
 
     it("reads presence under the canvas host for live, loading and rail availability", () => {
       canvasHostState.id = OTHER_HOST_ID;
@@ -1310,6 +1582,30 @@ describe("<EpicLeftPanelRail />", () => {
           .getByTestId("epic-rail-toggle-comments")
           .getAttribute("aria-checked"),
       ).toBe("false");
+    });
+
+    it("lists no Bots, folder or sharing panel in the assistant task", () => {
+      assistant.task = true;
+      renderRail();
+      openRailMenu();
+
+      expect(menuPanelNames()).toEqual([
+        "Artifacts",
+        "Terminals",
+        "Browsers",
+        "Comments",
+      ]);
+    });
+
+    it("shows Artifacts in the assistant task whose stored panel is Bots", () => {
+      assistant.task = true;
+      useLeftPanelStore.getState().setActivePanelIdAndExpand(TAB_ID, "bots");
+      renderRail();
+
+      expect(
+        screen.getByTestId("epic-rail-artifacts").getAttribute("aria-current"),
+      ).toBe("true");
+      expect(screen.queryByTestId("epic-rail-bots")).toBeNull();
     });
 
     it("follows the rail when a panel is moved", () => {
@@ -1567,18 +1863,7 @@ describe("<EpicLeftPanelRail />", () => {
   });
 });
 
-/**
- * The sidebar body draws the one panel the rail says is active, and it draws
- * it WHOLE (L-157).
- *
- * Per-panel section collapse belongs to a stacked member only (L-166), and the
- * case that forced that is an upgrade rather than a gesture: a user who collapsed Artifacts while it was
- * stacked under Chats had `{artifacts: true}` written to localStorage, which
- * was harmless while a sibling took the space. With one panel in the body a
- * honoured flag is a title row over an empty column, and the rail cannot clear
- * it - clicking the lit icon collapses the whole main panel instead.
- */
-describe("the displayed panel is never collapsed (L-157)", () => {
+describe("a lone panel other than Bots folds and keeps its fold", () => {
   beforeEach(() => {
     resetLeftPanelStore();
     resetDndStore();
@@ -1603,11 +1888,7 @@ describe("the displayed panel is never collapsed (L-157)", () => {
     );
   }
 
-  it("draws the body for a lone Git Diff panel a persisted collapse flag names", async () => {
-    // Collapse belongs to a stacked pair and to nothing else (L-157, L-166):
-    // a flag left in a record by a pair the user has since taken apart must be
-    // inert rather than obeyed, or the whole column is empty with no way back
-    // to it from the rail.
+  it("honours a persisted fold on a lone Git Diff panel and opens it from its header", async () => {
     window.localStorage.setItem(
       persistKey(STORE_KEYS.leftPanel),
       JSON.stringify({
@@ -1621,20 +1902,40 @@ describe("the displayed panel is never collapsed (L-157)", () => {
     await useLeftPanelStore.persist.rehydrate();
     renderHost();
 
-    // The body itself, not just its title row: a collapsed section rendered
-    // the header alone, with nothing under it.
-    expect(screen.getByTestId("epic-test-git-diff-body")).toBeTruthy();
+    expect(screen.queryByTestId("epic-test-git-diff-body")).toBeNull();
     expect(
-      screen.getByTestId("epic-left-panel-section-git-diff").children.length,
-    ).toBeGreaterThan(1);
+      screen.getByRole("button", { name: "Expand Git Diff" }),
+    ).not.toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Expand Git Diff" }));
+    expect(screen.getByTestId("epic-test-git-diff-body")).toBeTruthy();
+  });
+
+  it("persists folding the lone panel across store reset and rehydration", async () => {
+    useLeftPanelStore.getState().setActivePanelId(TAB_ID, "git-diff");
+    renderHost();
+    fireEvent.click(screen.getByRole("button", { name: "Collapse Git Diff" }));
+    expect(screen.queryByTestId("epic-test-git-diff-body")).toBeNull();
+
+    const key = persistKey(STORE_KEYS.leftPanel);
+    const savedRecord = window.localStorage.getItem(key);
+    if (savedRecord === null) throw new Error("left panel state was not saved");
+    cleanup();
+    resetLeftPanelStore();
+    window.localStorage.setItem(key, savedRecord);
+    await useLeftPanelStore.persist.rehydrate();
+    renderHost();
+
+    expect(screen.queryByTestId("epic-test-git-diff-body")).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Expand Git Diff" }),
+    ).not.toBeNull();
   });
 });
 
 /**
  * A stacked pair shares the body as two sections with a resize handle
- * between them; a lone panel is the one section above (L-166). This describes
- * the split the stacked shape draws, and that the same rail with its link
- * removed collapses back to the lone, uncollapsible shape.
+ * between them; a lone panel is one section without a split handle. Every
+ * section keeps its fold control in either shape.
  *
  * Terminals with Browsers rather than the shipped Bots-with-Artifacts pair,
  * because those two panels' bodies render without an epic session - the same
@@ -1643,7 +1944,7 @@ describe("the displayed panel is never collapsed (L-157)", () => {
  * the source, so Terminals stays above Browsers and nothing is reordered
  * (L-170).
  */
-describe("a stacked pair vs a lone panel in the body (L-166)", () => {
+describe("a stacked pair vs a lone panel in the body", () => {
   beforeEach(() => {
     resetLeftPanelStore();
     resetDndStore();
@@ -1685,7 +1986,7 @@ describe("a stacked pair vs a lone panel in the body (L-166)", () => {
     ).map((section) => section.getAttribute("data-left-panel-section-id"));
   }
 
-  it("draws two sections with a handle for a stack and one uncollapsible section otherwise", () => {
+  it("draws fold controls for two stacked sections and for a lone section", () => {
     useLeftPanelStore.getState().setActivePanelId(TAB_ID, "terminals");
     act(() => {
       applyRail(
@@ -1701,8 +2002,7 @@ describe("a stacked pair vs a lone panel in the body (L-166)", () => {
 
     expect(sectionIds()).toEqual(["terminals", "browsers"]);
     expect(screen.getByTestId("split-resize-handle")).not.toBeNull();
-    // Each half of the pair gets its own collapse control, because each has a
-    // partner to hand its space to.
+    // Each section keeps its own fold control.
     expect(
       screen.getByRole("button", { name: "Collapse Terminals" }),
     ).not.toBeNull();
@@ -1711,8 +2011,7 @@ describe("a stacked pair vs a lone panel in the body (L-166)", () => {
     ).not.toBeNull();
 
     cleanup();
-    // The link taken out: the same active panel now stands alone, with no
-    // partner to share the handle - or the collapse - with (L-157).
+    // With the stack removed, the section still has its own fold control.
     act(() => {
       applyRail(
         unstackRail(
@@ -1725,11 +2024,12 @@ describe("a stacked pair vs a lone panel in the body (L-166)", () => {
 
     expect(sectionIds()).toEqual(["terminals"]);
     expect(screen.queryByTestId("split-resize-handle")).toBeNull();
-    expect(screen.queryByRole("button", { name: /^Collapse /u })).toBeNull();
-    expect(screen.queryByRole("button", { name: /^Expand /u })).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Collapse Terminals" }),
+    ).not.toBeNull();
   });
 
-  it("offers no collapse to the last expanded member of a pair (L-170)", () => {
+  it("folds the last expanded member of a pair and can open either section again", () => {
     useLeftPanelStore.getState().setActivePanelId(TAB_ID, "terminals");
     act(() => {
       applyRail(
@@ -1743,19 +2043,28 @@ describe("a stacked pair vs a lone panel in the body (L-166)", () => {
     });
     renderHost();
 
+    expect(screen.getByTestId("epic-browsers-panel-list")).not.toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Collapse Browsers" }));
 
-    // Collapsing the other one too would leave two title rows over an empty
-    // column, which is the promise "a collapsed section hands its space to
-    // its partner" could not keep. The control is not offered rather than
-    // offered and refused.
+    fireEvent.click(screen.getByRole("button", { name: "Collapse Terminals" }));
+    expect(screen.queryByTestId("split-resize-handle")).toBeNull();
+    expect(screen.queryByTestId("epic-test-terminals-body")).toBeNull();
+    expect(screen.queryByTestId("epic-browsers-panel-list")).toBeNull();
     expect(
-      screen.queryByRole("button", { name: "Collapse Terminals" }),
-    ).toBeNull();
-    // The collapsed one keeps its control, because that control is its Expand.
+      screen.getByRole("button", { name: "Expand Terminals" }),
+    ).not.toBeNull();
     expect(
       screen.getByRole("button", { name: "Expand Browsers" }),
     ).not.toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Expand Terminals" }));
+    expect(screen.getByTestId("epic-test-terminals-body")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Expand Browsers" }));
+    expect(screen.getByTestId("epic-browsers-panel-list")).not.toBeNull();
+    expect(
+      screen
+        .getByRole("button", { name: "Collapse Browsers" })
+        .getAttribute("aria-expanded"),
+    ).toBe("true");
   });
 
   it("hands a collapsed section's space to its partner", () => {
@@ -1774,8 +2083,7 @@ describe("a stacked pair vs a lone panel in the body (L-166)", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Collapse Browsers" }));
 
-    // Both sections are still drawn - the collapsed one as its header alone,
-    // and the partner still with its body - so the column is never empty.
+    // Both sections remain; the folded one draws only its header.
     expect(sectionIds()).toEqual(["terminals", "browsers"]);
     expect(
       screen.getByTestId("epic-left-panel-section-browsers").className,
@@ -1870,19 +2178,52 @@ describe("a stacked pair vs a lone panel in the body (L-166)", () => {
 
     it("splits the open members around a collapsed one in the middle, which keeps its header", () => {
       stackThree();
-      collapse("browsers");
       renderHost();
 
       expect(sectionIds()).toEqual(["terminals", "browsers", "git-diff"]);
+      expect(screen.getByTestId("epic-browsers-panel-list")).not.toBeNull();
+      fireEvent.click(
+        screen.getByRole("button", { name: "Collapse Browsers" }),
+      );
       expect(screen.getAllByTestId("split-resize-handle")).toHaveLength(1);
       expect(
         screen.getByRole("button", { name: "Expand Browsers" }),
       ).not.toBeNull();
       expect(screen.getByTestId("epic-test-terminals-body")).not.toBeNull();
       expect(screen.getByTestId("epic-test-git-diff-body")).not.toBeNull();
+      expect(screen.queryByTestId("epic-browsers-panel-list")).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Expand Browsers" }));
+      expect(screen.getByTestId("epic-browsers-panel-list")).not.toBeNull();
     });
 
-    it("opens a member of the pair left behind when the only expanded one leaves the stack", () => {
+    it("keeps the third panel foldable after two folds and opens it again", () => {
+      stackThree();
+      renderHost();
+
+      expect(screen.getByTestId("epic-browsers-panel-list")).not.toBeNull();
+      fireEvent.click(
+        screen.getByRole("button", { name: "Collapse Browsers" }),
+      );
+      fireEvent.click(
+        screen.getByRole("button", { name: "Collapse Terminals" }),
+      );
+      expect(screen.queryByTestId("split-resize-handle")).toBeNull();
+      expect(screen.queryByTestId("epic-test-terminals-body")).toBeNull();
+      expect(screen.queryByTestId("epic-browsers-panel-list")).toBeNull();
+      expect(
+        screen.getByRole("button", { name: "Collapse Git Diff" }),
+      ).not.toBeNull();
+
+      fireEvent.click(
+        screen.getByRole("button", { name: "Collapse Git Diff" }),
+      );
+      expect(screen.queryByTestId("epic-test-git-diff-body")).toBeNull();
+      expect(screen.queryByTestId("split-resize-handle")).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Expand Git Diff" }));
+      expect(screen.getByTestId("epic-test-git-diff-body")).toBeTruthy();
+    });
+
+    it("keeps the saved folds when a panel leaves the stack", () => {
       stackThree();
       collapse("terminals", "browsers");
       act(() => {
@@ -1891,13 +2232,20 @@ describe("a stacked pair vs a lone panel in the body (L-166)", () => {
       renderHost();
 
       expect(sectionIds()).toEqual(["terminals", "browsers"]);
-      // Two bare headers over an empty column is the state this must not draw.
+      // Both saved folds remain effective after the open member leaves.
       const flexNone = ["terminals", "browsers"].filter((panelId) =>
         screen
           .getByTestId(`epic-left-panel-section-${panelId}`)
           .className.includes("flex-none"),
       );
-      expect(flexNone).toHaveLength(1);
+      expect(flexNone).toHaveLength(2);
+      expect(screen.queryByTestId("split-resize-handle")).toBeNull();
+      expect(
+        screen.getByRole("button", { name: "Expand Terminals" }),
+      ).not.toBeNull();
+      expect(
+        screen.getByRole("button", { name: "Expand Browsers" }),
+      ).not.toBeNull();
     });
   });
 
@@ -2130,6 +2478,60 @@ describe("Browsers panel registration", () => {
       reorderedRailIds.indexOf("epic-rail-terminals"),
     );
   });
+
+  it("opens search from the header of a lone folded Browsers panel", () => {
+    useLeftPanelStore.getState().setActivePanelId(TAB_ID, "browsers");
+    useLeftPanelStore.setState({
+      panelSectionCollapsedByPanelId: { browsers: true },
+    });
+    act(() => {
+      applyRail(
+        unstackRail(
+          currentLayoutArrangement(),
+          "stack:railBrowsers+railSimulators",
+        ).rail,
+      );
+    });
+    render(
+      <QueryClientProvider client={testQueryClient}>
+        <BrowserCatalogContext.Provider
+          value={{
+            status: "ready",
+            scope: "cloud",
+            records: [
+              {
+                epicId: EPIC_ID,
+                hostId: "host-1",
+                sessionId: "session-1",
+                inventoryRevision: 1,
+                lastActivityAt: 1,
+                tabs: [
+                  {
+                    tabId: "tab-1",
+                    title: "Docs",
+                    url: "https://docs.example",
+                  },
+                ],
+              },
+            ],
+            refetch: vi.fn(),
+          }}
+        >
+          <SidebarProvider>
+            <EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />
+          </SidebarProvider>
+        </BrowserCatalogContext.Provider>
+      </QueryClientProvider>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Search browsers" }));
+
+    const input = screen.getByLabelText("Search browsers");
+    expect(input).toBe(document.activeElement);
+    expect(
+      useLeftPanelStore.getState().panelSectionCollapsedByPanelId.browsers,
+    ).not.toBe(true);
+  });
 });
 
 describe("the horizontal rail's reported natural width (bug #1)", () => {
@@ -2263,5 +2665,376 @@ describe("the horizontal rail's reported natural width (bug #1)", () => {
     });
 
     expect(reportedWidth()).toBe(300 + RAIL_PADDING_PX);
+  });
+});
+
+function commentThread(
+  resolved: boolean,
+  revision: number,
+): EpicCommentThreadRecord {
+  return epicCommentThreadRecordSchema.parse({
+    threadId: "thread-1",
+    artifactId: "artifact-1",
+    resolved,
+    createdAt: 1,
+    comments: [],
+    data: { createdByUserId: "user-1", quotedText: "quoted" },
+    revision,
+  });
+}
+
+describe("Comments for an artifact with an open thread, never opened here", () => {
+  let handle: OpenedStoreForTest | null = null;
+
+  beforeEach(() => {
+    useLayoutEditorStore.getState().endSession();
+    resetLeftPanelStore();
+    resetTestState();
+  });
+
+  afterEach(() => {
+    cleanup();
+    handle?.store.getState().dispose();
+    handle = null;
+    resetLeftPanelStore();
+    resetTestState();
+  });
+
+  /** A task read over the lanes, holding `threads` on the active artifact. */
+  function openTask(
+    artifact: NonNullable<TestState["activeArtifact"]>,
+    threads: readonly EpicCommentThreadRecord[],
+  ): LaneSessionDriver {
+    testState.activeArtifactId = "artifact-1";
+    testState.activeArtifact = artifact;
+    const lanes = createLaneSessionDriver({
+      unaries: absentLaneUnaries(),
+      onLanesOpened: null,
+    });
+    handle = openStoreForTest({
+      epicId: EPIC_ID,
+      userId: null,
+      factories: lanes.factories,
+      writeCommand: null,
+    });
+    lanes.serve(laneTask({ commentThreads: threads }));
+    return lanes;
+  }
+
+  function renderRailAndPanel(): void {
+    render(
+      <QueryClientProvider client={testQueryClient}>
+        <EpicSessionContext.Provider value={handle}>
+          <SnapshotLoadingProvider
+            value={{ snapshotLoaded: true, snapshotFetchError: null }}
+          >
+            <SidebarProvider>
+              <EpicLeftPanelRail
+                epicId={EPIC_ID}
+                tabId={TAB_ID}
+                orientation="vertical"
+              />
+              <EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />
+            </SidebarProvider>
+          </SnapshotLoadingProvider>
+        </EpicSessionContext.Provider>
+      </QueryClientProvider>,
+    );
+  }
+
+  /** Artifacts on top of the stack, which is what its one icon opens. */
+  function stackCommentsUnderArtifacts(): void {
+    act(() => {
+      applyRail(
+        stackRailPanels(
+          unstackRail(
+            currentLayoutArrangement(),
+            railStackId(["railBots", "railArtifacts"]),
+          ),
+          "comments",
+          "artifacts",
+          "panel",
+        ).rail,
+      );
+    });
+  }
+
+  function resolveLastThread(lanes: LaneSessionDriver): void {
+    act(() => {
+      lanes.deliverStateDelta({
+        ...NO_LANE_STATE_CHANGES,
+        commentThreadUpserts: [commentThread(true, 2)],
+      });
+    });
+  }
+
+  const commentsBody = (): HTMLElement | null =>
+    screen.queryByTestId("epic-test-comments-body");
+
+  const spec = { kind: "spec", title: "Design doc" } as const;
+  const pdf = {
+    kind: "file",
+    title: "report.pdf",
+    relativePath: "report.pdf",
+    object: { mediaType: "application/pdf" },
+  } as const;
+
+  it.each(
+    [
+      { what: "a Markdown artifact", artifact: spec },
+      { what: "a PDF", artifact: pdf },
+    ].flatMap((subject) => [
+      { ...subject, threads: [], state: "no thread", shown: false },
+      {
+        ...subject,
+        threads: [commentThread(true, 1)],
+        state: "only a resolved thread",
+        shown: false,
+      },
+      {
+        ...subject,
+        threads: [commentThread(false, 1)],
+        state: "an open thread",
+        shown: true,
+      },
+    ]),
+  )(
+    "puts its icon on the rail of $what with $state: $shown",
+    ({ artifact, threads, shown }) => {
+      openTask(artifact, threads);
+
+      render(
+        <EpicSessionContext.Provider value={handle}>
+          <EpicLeftPanelRail
+            epicId={EPIC_ID}
+            tabId={TAB_ID}
+            orientation="vertical"
+          />
+        </EpicSessionContext.Provider>,
+      );
+
+      expect(screen.queryByTestId("epic-rail-comments") !== null).toBe(shown);
+    },
+  );
+
+  it.each([
+    { what: "a Markdown artifact", artifact: spec },
+    { what: "a PDF", artifact: pdf },
+  ])(
+    "keeps the panel opened from that icon, and the icon, after the last thread of $what is resolved",
+    ({ artifact }) => {
+      const lanes = openTask(artifact, [commentThread(false, 1)]);
+      // The default panel, Bots, draws only inside a task's whole column.
+      useLeftPanelStore.getState().setActivePanelId(TAB_ID, "git-diff");
+      renderRailAndPanel();
+      fireEvent.click(screen.getByTestId("epic-rail-comments"));
+
+      resolveLastThread(lanes);
+
+      expect(
+        screen.getByTestId("epic-sidebar").getAttribute("data-left-panel-id"),
+      ).toBe("comments");
+      expect(screen.getByTestId("epic-rail-comments")).not.toBeNull();
+    },
+  );
+
+  it("keeps the stacked Comments section its stack's icon opened after the last thread is resolved", () => {
+    const lanes = openTask(spec, [commentThread(false, 1)]);
+    stackCommentsUnderArtifacts();
+    useLeftPanelStore.getState().setActivePanelId(TAB_ID, "git-diff");
+    renderRailAndPanel();
+    fireEvent.click(screen.getByTestId("epic-rail-artifacts"));
+    expect(commentsBody()).not.toBeNull();
+
+    resolveLastThread(lanes);
+
+    expect(commentsBody()).not.toBeNull();
+  });
+
+  it("keeps the stacked Comments section a thread arriving drew after that thread is resolved", () => {
+    const lanes = openTask(spec, []);
+    stackCommentsUnderArtifacts();
+    useLeftPanelStore.getState().setActivePanelId(TAB_ID, "artifacts");
+    renderRailAndPanel();
+    expect(commentsBody()).toBeNull();
+    act(() => {
+      lanes.deliverStateDelta({
+        ...NO_LANE_STATE_CHANGES,
+        commentThreadUpserts: [commentThread(false, 1)],
+      });
+    });
+    expect(commentsBody()).not.toBeNull();
+
+    resolveLastThread(lanes);
+
+    expect(commentsBody()).not.toBeNull();
+  });
+});
+
+describe("Comments icon where the task's computer only answers reads", () => {
+  let handle: OpenedStoreForTest | null = null;
+  /** What `epic.listCommentThreads` answers, and how often it was asked. */
+  const reads = { resolved: false, count: 0 };
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    useLayoutEditorStore.getState().endSession();
+    resetLeftPanelStore();
+    resetTestState();
+    reads.resolved = false;
+    reads.count = 0;
+    useAuthStore
+      .getState()
+      .setSignedIn(
+        { userId: "user-1", userName: "U", email: "u@example.com" },
+        { userId: "user-1", username: "U" },
+        [],
+      );
+  });
+
+  afterEach(() => {
+    cleanup();
+    handle?.store.getState().dispose();
+    handle = null;
+    testQueryClient.clear();
+    useAuthStore.getState().setSignedOut();
+    resetLeftPanelStore();
+    resetTestState();
+    vi.useRealTimers();
+  });
+
+  async function advance(ms: number): Promise<void> {
+    await act(() => vi.advanceTimersByTimeAsync(ms));
+  }
+
+  /** Past the next read, and the zero-delay timer that tells its observers. */
+  async function nextPoll(): Promise<void> {
+    await advance(15_000);
+    await advance(1);
+  }
+
+  function commentsClient() {
+    const spine = new HostClient<HostRpcRegistry>({
+      registry: hostRpcRegistry,
+      invalidator: createHostQueryInvalidator(testQueryClient),
+      findHostById: (hostId) =>
+        hostId === mockLocalHostEntry.hostId ? mockLocalHostEntry : null,
+      messenger: new MockHostMessenger<HostRpcRegistry>({
+        registry: hostRpcRegistry,
+        requestId: () => "req-comment-threads",
+        handlers: {
+          "epic.listCommentThreads": () => {
+            reads.count += 1;
+            return {
+              threads: [
+                commentThreadWireSchema.parse({
+                  threadId: "thread-1",
+                  resolved: reads.resolved,
+                  createdAt: 1,
+                  comments: [],
+                  data: { createdByUserId: "user-1", quotedText: "quoted" },
+                }),
+              ],
+            };
+          },
+        },
+      }),
+    });
+    spine.setRequestContext(
+      createRequestContextFixture({ origin: "renderer", bearerToken: "tok" }),
+    );
+    return spine.createRequester(mockLocalHostEntry);
+  }
+
+  /** Opens `artifact`; the lanes push `pushed` and no other comment record. */
+  async function openRail(
+    artifact: TestState["activeArtifact"],
+    pushed: readonly EpicCommentThreadRecord[],
+  ): Promise<OpenedStoreForTest> {
+    testState.activeArtifactId = artifact === null ? null : "artifact-1";
+    testState.activeArtifact = artifact;
+    const lanes = createLaneSessionDriver({
+      unaries: absentLaneUnaries(),
+      onLanesOpened: null,
+    });
+    const opened = openStoreForTest({
+      epicId: EPIC_ID,
+      userId: "user-1",
+      factories: lanes.factories,
+      writeCommand: null,
+    });
+    handle = opened;
+    lanes.serve(laneTask({ commentThreads: pushed }));
+    render(
+      <EpicSessionContext.Provider value={opened}>
+        <EpicSessionHostClientContext.Provider value={commentsClient()}>
+          <EpicLeftPanelRail
+            epicId={EPIC_ID}
+            tabId={TAB_ID}
+            orientation="vertical"
+          />
+        </EpicSessionHostClientContext.Provider>
+      </EpicSessionContext.Provider>,
+    );
+    await advance(0);
+    return opened;
+  }
+
+  const spec = { kind: "spec", title: "Design doc" } as const;
+  const file = (name: string, mediaType: string) =>
+    ({
+      kind: "file",
+      title: name,
+      relativePath: name,
+      object: { mediaType },
+    }) as const;
+  const icon = () => screen.queryByTestId("epic-rail-comments");
+
+  it.each([
+    { what: "a Markdown artifact", artifact: spec },
+    { what: "a PDF", artifact: file("report.pdf", "application/pdf") },
+  ])(
+    "shows for an open thread on $what and goes once it is resolved",
+    async ({ artifact }) => {
+      await openRail(artifact, []);
+      expect(icon()).not.toBeNull();
+
+      reads.resolved = true;
+      await nextPoll();
+
+      expect(icon()).toBeNull();
+    },
+  );
+
+  it("takes an answer asked for after a disconnect over the records it kept", async () => {
+    reads.resolved = true;
+    const opened = await openRail(spec, [commentThread(false, 1)]);
+    // Connected, the pushed record stands against the read's answer.
+    expect(reads.count).toBe(1);
+    expect(icon()).not.toBeNull();
+
+    await advance(1);
+    act(() => {
+      opened.store.setState({ recordsTransportStatus: "reconnecting" });
+    });
+    expect(icon()).not.toBeNull();
+    await nextPoll();
+
+    expect(reads.count).toBe(2);
+    expect(icon()).toBeNull();
+  });
+
+  it.each([
+    {
+      what: "a file that takes no comments",
+      artifact: file("totals.xlsx", "application/vnd.ms-excel"),
+    },
+    { what: "no open artifact", artifact: null },
+  ])("asks for no threads with $what", async ({ artifact }) => {
+    await openRail(artifact, []);
+    await advance(30_000);
+
+    expect(reads.count).toBe(0);
+    expect(icon()).toBeNull();
   });
 });

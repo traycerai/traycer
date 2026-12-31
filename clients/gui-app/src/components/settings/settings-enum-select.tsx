@@ -13,7 +13,7 @@ const TRIGGER_CLASS = "w-[min(60vw,12rem)]";
 /**
  * One `Select` over a string-union setting: the labels record supplies both
  * the options and their order, and the union's own store guard narrows what
- * Radix hands back. Shared by Browser and Opening behavior.
+ * Radix hands back. Shared by General, Browser and Opening behavior.
  */
 export function EnumSelect<T extends string>(props: {
   /**

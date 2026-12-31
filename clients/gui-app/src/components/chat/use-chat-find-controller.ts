@@ -7,10 +7,12 @@ import {
   queryMountedChatMessageRoot,
   queryMountedChatMessageRoots,
   subagentChatFindRowId,
+  threadOpeningFindRow,
   type ChatFindAdapter,
   type ChatFindLandingOutcome,
   type ChatFindReconcileTarget,
   type ChatFindRevealTarget,
+  type ChatFindUnitReading,
 } from "@/components/chat/chat-find";
 import { subagentCardPath } from "@/components/chat/segments/subagent-display";
 import {
@@ -21,6 +23,7 @@ import {
   type ChatFindIndexRead,
   type ChatFindTranscriptPlacement,
 } from "@/components/chat/chat-find-index";
+import type { DrawnReplyQuoteReader } from "@/components/chat/drawn-reply-quote";
 import {
   serializeChatCollapsibleKey,
   type ChatCollapsibleKey,
@@ -30,9 +33,20 @@ import {
   selectActiveUserMessageId,
   type ChatTimelineNavigationLocation,
 } from "@/components/chat/chat-messages-scroll-helpers";
+import { useScopedChatSession } from "@/components/chat/use-open-chat-requests";
+import { useReferenceChipLabels } from "@/components/chat/use-reference-chip-labels";
 import { useTranscriptQueuePauseReasonSupport } from "@/components/chat/use-transcript-queue-pause-reason-support";
+import { THREAD_OPENING_FIND_ID } from "@/components/courier/courier-find-units";
+import { outsideBotName, useOutsideBot } from "@/components/chat/outside-bot";
+import type { FoldedOutsideRows } from "@/components/courier/courier-outside-folds";
+import { useProposalFindText } from "@/components/chat/segments/use-proposal-find-text";
+import { useCourierNames } from "@/components/courier/use-courier-names";
+import { useThreadOpening } from "@/components/courier/use-thread-opening";
 import { TileFindContext } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
+import { mentionRootsFromWorktreeBinding } from "@/hooks/composer/use-workspace-mention-roots";
+import { shownPath } from "@traycer/protocol/host/agent/gui/path-display";
 import { useRegionShown } from "@/lib/layout-overrides";
+import { DrawnMarkdownTexts } from "@/markdown/drawn-markdown-text";
 import { isThinkingShown } from "@/stores/layout/layout-store";
 import {
   useChatFindActiveTargetClearEpoch,
@@ -61,10 +75,18 @@ interface FindOpenedTargetState {
 
 interface ChatFindControllerArgs {
   readonly instanceId: string;
-  /** Live transcript; drives the notify-rows-changed lifecycle. */
+  /**
+   * The messages the list DRAWS (a bot conversation draws a projection of the
+   * transcript); drives the notify-rows-changed lifecycle.
+   */
   readonly messages: ReadonlyArray<ChatMessageModel>;
-  /** Latest transcript, read lazily by the adapter's getRows supplier. */
+  /** The latest drawn messages, read lazily by the adapter's getRows supplier. */
   readonly messagesRef: RefObject<ReadonlyArray<ChatMessageModel>>;
+  /**
+   * The whole transcript, which an open card's conversation is drawn from in
+   * every view: a bot conversation draws no card in its list.
+   */
+  readonly transcriptRef: RefObject<ReadonlyArray<ChatMessageModel>>;
   /**
    * Live background-tool promotion set. Drives the notify-rows-changed
    * lifecycle alongside `messages`: promotion changes which runs group
@@ -82,6 +104,10 @@ interface ChatFindControllerArgs {
    * would name rows the list never built.
    */
   readonly splitLongTurns: boolean;
+  /** How this transcript draws a reply's quote (`useDrawnReplyQuoteReader`). */
+  readonly drawnReplyQuote: DrawnReplyQuoteReader | null;
+  /** See `ChatFindRendering.isBotConversationRow`. */
+  readonly isBotConversationRow: (message: ChatMessageModel) => boolean;
   /**
    * Caveat describing the rows `messagesRef` does NOT contain, read lazily
    * beside it.
@@ -105,6 +131,19 @@ interface ChatFindControllerArgs {
   readonly requestIndexRead: (read: ChatFindIndexRead | null) => void;
   readonly rowIndexByKeyRef: RefObject<ReadonlyMap<string, number>>;
   /**
+   * The chat's first row, in the list's slice or not, or `null` with none: a
+   * match in the thread's opening, above the rows, is reached by it.
+   */
+  readonly getFirstRowKey: () => string | null;
+  /**
+   * The first loaded message the reader sees any of, or one that is not loaded
+   * below everything that is; `null` at the chat's start, where a thread's
+   * opening stands above its rows.
+   */
+  readonly getTopVisibleMessageId: () => string | null;
+  /** Whether the chat is on screen. */
+  readonly visible: boolean;
+  /**
    * Brings a chat row the list does not hold into it (the list holds a slice
    * of the chat) and calls `then` once it does.
    *
@@ -119,6 +158,9 @@ interface ChatFindControllerArgs {
     then: () => void,
     onCancel: () => void,
   ) => "revealing" | "blocked" | "unchanged";
+  readonly pieces?: FoldedOutsideRows["pieces"];
+  /** True while the row is being added to the list by opening its container. */
+  readonly openFoldOverRow: (messageId: string, rowKey: string) => boolean;
   readonly getScroller: () => HTMLElement | null;
   /** Calls afterSettle only once row navigation can no longer correct the scroll. */
   readonly scrollToLocation: (
@@ -163,6 +205,8 @@ interface ChatFindController {
   ) => void;
   /** A candidate's read could not be placed; see `notifyIndexReadFailed`. */
   readonly onIndexReadFailed: (messageId: string) => void;
+  /** Focused draws no row of a candidate; see `notifyIndexReadHidden`. */
+  readonly onIndexReadHidden: (messageId: string) => void;
 }
 
 /**
@@ -179,15 +223,22 @@ export function useChatFindController(
     instanceId,
     messages,
     messagesRef,
+    transcriptRef,
     backgroundToolBlockIds,
     backgroundToolBlockIdsRef,
     splitLongTurns,
+    drawnReplyQuote,
+    isBotConversationRow,
     getFindCoverageMessage,
     getFindPlacement,
     requestIndexJump,
     requestIndexRead,
     rowIndexByKeyRef,
+    getFirstRowKey,
+    getTopVisibleMessageId,
+    visible,
     revealRowInSlice,
+    openFoldOverRow,
     getScroller,
     scrollToLocation,
     cancelManualNavigation,
@@ -204,48 +255,58 @@ export function useChatFindController(
   // One per transcript, outliving every adapter registration: the index query
   // subscribes to it before any adapter exists.
   const [indexDemand] = useState(() => new ChatFindIndexDemandSource());
-  // Read through refs, so a caller's new callback identity never re-registers
-  // the adapter - which would drop the search it is holding.
-  const getFindPlacementRef = useRef(getFindPlacement);
-  const requestIndexJumpRef = useRef(requestIndexJump);
-  const requestIndexReadRef = useRef(requestIndexRead);
-  const getNavigationGenerationRef = useRef(getNavigationGeneration);
-  const getSubagentViewRootRef = useRef(getSubagentViewRoot);
-  // How much of that generation find's own scrolls account for: the rest is
-  // the reader moving, which a read in flight has to yield to.
+  // How much of the navigation generation find's own scrolls account for: the
+  // rest is the reader moving, which a read in flight has to yield to.
   const findNavigationBumpsRef = useRef(0);
   // The last answer, so an adapter created later (a re-registration) starts
   // from it rather than waiting for the index to answer again.
   const indexAnswerRef = useRef<ChatFindIndexAnswer>(CHAT_FIND_INDEX_ABSENT);
-  useLayoutEffect(() => {
-    getFindPlacementRef.current = getFindPlacement;
-    requestIndexJumpRef.current = requestIndexJump;
-    requestIndexReadRef.current = requestIndexRead;
-    getNavigationGenerationRef.current = getNavigationGeneration;
-    getSubagentViewRootRef.current = getSubagentViewRoot;
-  }, [
-    getFindPlacement,
-    getNavigationGeneration,
-    getSubagentViewRoot,
-    requestIndexJump,
-    requestIndexRead,
-  ]);
-
   const setFindForcedOpen = useSetChatFindForcedOpen();
   const setFindActiveTarget = useSetChatFindActiveTarget();
   const reconcileFindActiveTarget = useReconcileChatFindActiveTarget();
   const activeTargetClearEpoch = useChatFindActiveTargetClearEpoch();
   const tileFindContext = use(TileFindContext);
-  // The renderer's answer for which notices it hides, read through a ref like
-  // the messages: the adapter reads rows lazily, and re-registering it on a
-  // change would drop the search it holds.
+  // The renderer's answer for which notices it hides.
   const queuePauseReasonSupport = useTranscriptQueuePauseReasonSupport();
-  const queuePauseReasonSupportRef = useRef(queuePauseReasonSupport);
-  useLayoutEffect(() => {
-    queuePauseReasonSupportRef.current = queuePauseReasonSupport;
-  }, [queuePauseReasonSupport]);
-
+  const readChipLabels = useReferenceChipLabels();
+  const readCourierNames = useCourierNames();
+  const botName = outsideBotName(useOutsideBot());
   const chatFindAdapterRef = useRef<ChatFindAdapter | null>(null);
+  const proposalText = useProposalFindText(
+    useCallback(() => {
+      chatFindAdapterRef.current?.notifyRowsChanged();
+    }, []),
+  );
+  const threadOpening = useThreadOpening();
+  const session = useScopedChatSession();
+  // Read when the adapter asks. Any of them taken in directly would register a
+  // new adapter as it changes, and drop the search the old one is holding.
+  const latest = {
+    pieces: args.pieces,
+    botName,
+    drawnReplyQuote,
+    getFindPlacement,
+    getFirstRowKey,
+    getNavigationGeneration,
+    getSubagentViewRoot,
+    getTopVisibleMessageId,
+    isBotConversationRow,
+    openFoldOverRow,
+    queuePauseReasonSupport,
+    readChipLabels,
+    readCourierNames,
+    proposalText,
+    requestIndexJump,
+    requestIndexRead,
+    session,
+    threadOpening,
+    visible,
+  };
+  const latestRef = useRef(latest);
+  useLayoutEffect(() => {
+    latestRef.current = latest;
+  });
+
   const activeFindRevealRef = useRef<ChatFindRevealTarget | null>(null);
   const findRevealGenerationRef = useRef(0);
   const findRevealFrameRef = useRef<number | null>(null);
@@ -319,11 +380,6 @@ export function useChatFindController(
         afterSettle();
         return;
       }
-      const generationBefore = getNavigationGenerationRef.current();
-      cancelManualNavigation();
-      // Find's own scroll is not the reader moving.
-      findNavigationBumpsRef.current +=
-        getNavigationGenerationRef.current() - generationBefore;
       setScrolledActiveUserMessageIdIfChanged(
         selectActiveUserMessageId(messagesRef.current, messageId, false),
       );
@@ -378,7 +434,6 @@ export function useChatFindController(
     },
     [
       cancelFindRevealFrame,
-      cancelManualNavigation,
       rowIndexByKeyRef,
       messagesRef,
       revealRowInSlice,
@@ -392,12 +447,14 @@ export function useChatFindController(
       const openId = openSubagentIdRef.current;
       if (openId !== null) {
         return messageId === subagentChatFindRowId(openId)
-          ? getSubagentViewRootRef.current()
+          ? latestRef.current.getSubagentViewRoot()
           : null;
       }
       const scroller = getScroller();
       if (scroller === null) return null;
-      return queryMountedChatMessageRoot(scroller, messageId);
+      return messageId === THREAD_OPENING_FIND_ID
+        ? queryMountedChatFindUnit(scroller, THREAD_OPENING_FIND_ID)
+        : queryMountedChatMessageRoot(scroller, messageId);
     },
     [getScroller],
   );
@@ -413,6 +470,10 @@ export function useChatFindController(
         return messageRoot === null
           ? null
           : queryMountedChatFindUnit(messageRoot, unitId);
+      }
+      // It stands above the rows, in none of them.
+      if (unitId === THREAD_OPENING_FIND_ID) {
+        return getMountedMessageRoot(THREAD_OPENING_FIND_ID);
       }
       // Across every mounted part of the turn: a long turn is drawn as several
       // list items and the unit may be in a later one than the first mounted.
@@ -503,10 +564,11 @@ export function useChatFindController(
     [setFindActiveTarget, setFindForcedOpen],
   );
 
+  // Leaves `findRevealedUnitRef`: every key typed is a new search, and the one
+  // whose match stays in the unit must not move the page.
   const clearFindReveal = useCallback((): void => {
     findRevealGenerationRef.current += 1;
     activeFindRevealRef.current = null;
-    findRevealedUnitRef.current = null;
     findRowNavigationPendingRef.current = false;
     findRevealAnchorMissCountRef.current = 0;
     cancelFindRevealFrame();
@@ -541,6 +603,12 @@ export function useChatFindController(
           target.unitId,
         );
         if (unitRoot === null) {
+          // Opening old history can expose another closed line. The rescan
+          // supplies its split row key before this step runs on the new list.
+          if (
+            latestRef.current.openFoldOverRow(target.messageId, target.rowKey)
+          )
+            return;
           findRowNavigationPendingRef.current = true;
           scrollToMessageForFindRef.current(
             target.messageId,
@@ -609,6 +677,13 @@ export function useChatFindController(
 
   const requestFindReveal = useCallback(
     (target: ChatFindRevealTarget): void => {
+      if (openSubagentIdRef.current === null) {
+        const generationBefore = latestRef.current.getNavigationGeneration();
+        cancelManualNavigation();
+        // Find's own scroll is not the reader moving.
+        findNavigationBumpsRef.current +=
+          latestRef.current.getNavigationGeneration() - generationBefore;
+      }
       // Consecutive matches inside the same already-revealed unit are an
       // in-place hop: the row is mounted and positioned, so scrolling the row
       // and re-centering the unit would visibly flicker. Detect it against the
@@ -633,11 +708,19 @@ export function useChatFindController(
       // bespoke scroll-preservation wrapper needed here.
       applyFindOpenedTarget(target, true);
       cancelFindRevealFrame();
+      if (latestRef.current.openFoldOverRow(target.messageId, target.rowKey)) {
+        // Resume on the list commit, once the row can be located.
+        findRowNavigationPendingRef.current = false;
+        findRevealSkipUnitScrollRef.current = false;
+        return;
+      }
       findRevealFrameRef.current = window.requestAnimationFrame(() => {
         findRevealFrameRef.current = null;
         if (findRevealGenerationRef.current !== generation) return;
+        const current = activeFindRevealRef.current;
+        if (current === null) return;
         if (!sameUnit) {
-          scrollToMessageForFind(target.messageId, target.rowKey, () => {
+          scrollToMessageForFind(current.messageId, current.rowKey, () => {
             if (findRevealGenerationRef.current !== generation) return;
             findRowNavigationPendingRef.current = false;
             scheduleFindRevealStep(generation, false);
@@ -650,6 +733,7 @@ export function useChatFindController(
     [
       applyFindOpenedTarget,
       cancelFindRevealFrame,
+      cancelManualNavigation,
       scheduleFindRevealStep,
       scrollToMessageForFind,
     ],
@@ -657,7 +741,12 @@ export function useChatFindController(
 
   const requestFindReconcile = useCallback(
     (target: ChatFindReconcileTarget): void => {
-      // Passive streaming resync of an already-active target.
+      const active = activeFindRevealRef.current;
+      if (
+        active?.matchKey === target.matchKey &&
+        active.rowKey !== target.rowKey
+      )
+        activeFindRevealRef.current = { ...active, rowKey: target.rowKey };
       applyFindOpenedTarget(target, false);
     },
     [applyFindOpenedTarget],
@@ -668,10 +757,15 @@ export function useChatFindController(
   useLayoutEffect(() => {
     chatFindAdapterRef.current?.notifyRowsChanged();
   }, [
+    args.pieces,
+    botName,
     backgroundToolBlockIds,
+    drawnReplyQuote,
+    isBotConversationRow,
     messages,
     queuePauseReasonSupport,
     thinkingShown,
+    threadOpening,
   ]);
 
   useLayoutEffect(() => {
@@ -690,27 +784,54 @@ export function useChatFindController(
   useLayoutEffect(() => {
     if (tileFindContext === null) return undefined;
 
+    let markdownTexts = new DrawnMarkdownTexts();
     const adapter = createChatFindAdapter({
       tileInstanceId: instanceId,
-      getRows: () => {
+      getRows: (query) => {
+        const roots = mentionRootsFromWorktreeBinding(
+          latestRef.current.session.getState().worktreeBinding,
+        );
+        const reading: ChatFindUnitReading = {
+          tileInstanceId: instanceId,
+          outsideBotName: latestRef.current.botName,
+          markdownText: markdownTexts.forSearch(
+            query,
+            latestRef.current.readChipLabels(),
+          ),
+          shownPath: (path) => shownPath(path, roots),
+          courierNames: latestRef.current.readCourierNames(),
+          proposalText: latestRef.current.proposalText,
+        };
         const openId = openSubagentIdRef.current;
         if (openId !== null) {
           return buildSubagentChatFindRows(
-            subagentCardPath(messagesRef.current, openId)?.at(-1) ?? null,
-            instanceId,
+            subagentCardPath(transcriptRef.current, openId)?.at(-1) ?? null,
+            reading,
           );
         }
-        return buildChatFindRows(
+        const rows = buildChatFindRows(
           messagesRef.current,
           instanceId,
           backgroundToolBlockIdsRef.current,
           {
+            pieces: latestRef.current.pieces,
             hideReasoning: !isThinkingShown(),
             queuePauseReasonProtocolSupported:
-              queuePauseReasonSupportRef.current,
+              latestRef.current.queuePauseReasonSupport,
             splitLongTurns,
+            drawnReplyQuote: latestRef.current.drawnReplyQuote,
+            isBotConversationRow: latestRef.current.isBotConversationRow,
+            ...reading,
           },
         );
+        const opening = latestRef.current.threadOpening;
+        const firstRowKey = latestRef.current.getFirstRowKey();
+        return opening === null || firstRowKey === null
+          ? rows
+          : [threadOpeningFindRow(opening, firstRowKey, reading), ...rows];
+      },
+      releaseRows: () => {
+        markdownTexts = new DrawnMarkdownTexts();
       },
       // A card's conversation lives inside one loaded turn: the windowed
       // line's caveat and the transcript placement describe transcript rows,
@@ -720,14 +841,21 @@ export function useChatFindController(
         openSubagentIdRef.current === null ? getFindCoverageMessage() : null,
       getPlacement: () =>
         openSubagentIdRef.current === null
-          ? getFindPlacementRef.current()
+          ? latestRef.current.getFindPlacement()
           : FULLY_LOADED_TRANSCRIPT,
-      getQueuePauseReasonSupport: () => queuePauseReasonSupportRef.current,
+      getQueuePauseReasonSupport: () =>
+        latestRef.current.queuePauseReasonSupport,
       getReaderNavigationGeneration: () =>
-        getNavigationGenerationRef.current() - findNavigationBumpsRef.current,
+        latestRef.current.getNavigationGeneration() -
+        findNavigationBumpsRef.current,
+      getTopVisibleMessageId: () =>
+        openSubagentIdRef.current === null
+          ? latestRef.current.getTopVisibleMessageId()
+          : null,
+      isOnScreen: () => latestRef.current.visible,
       indexDemand,
-      jumpToIndexHit: (target) => requestIndexJumpRef.current(target),
-      readIndexHit: (read) => requestIndexReadRef.current(read),
+      jumpToIndexHit: (target) => latestRef.current.requestIndexJump(target),
+      readIndexHit: (read) => latestRef.current.requestIndexRead(read),
       revealMatch: requestFindReveal,
       reconcileMatch: requestFindReconcile,
       clearReveal: clearFindReveal,
@@ -737,7 +865,11 @@ export function useChatFindController(
     });
     adapter.setIndexAnswer(indexAnswerRef.current);
     chatFindAdapterRef.current = adapter;
-    const unregisterAdapter = tileFindContext.registerAdapter(adapter);
+    // Registering searches for what the bar already holds, as it does when the
+    // reader switches the view: they are reading, not looking for a match.
+    const unregisterAdapter = adapter.countOnly(() =>
+      tileFindContext.registerAdapter(adapter),
+    );
 
     return () => {
       unregisterAdapter();
@@ -758,6 +890,7 @@ export function useChatFindController(
     requestFindReveal,
     splitLongTurns,
     tileFindContext,
+    transcriptRef,
   ]);
 
   const setIndexAnswer = useCallback((answer: ChatFindIndexAnswer): void => {
@@ -779,6 +912,10 @@ export function useChatFindController(
     chatFindAdapterRef.current?.notifyIndexReadFailed(messageId);
   }, []);
 
+  const onIndexReadHidden = useCallback((messageId: string): void => {
+    chatFindAdapterRef.current?.notifyIndexReadHidden(messageId);
+  }, []);
+
   const onRenderedDataChange = useCallback((): void => {
     const activeReveal = activeFindRevealRef.current;
     if (activeReveal !== null) {
@@ -798,5 +935,6 @@ export function useChatFindController(
     setIndexAnswer,
     onTranscriptLandingSettled,
     onIndexReadFailed,
+    onIndexReadHidden,
   };
 }

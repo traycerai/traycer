@@ -106,6 +106,25 @@ function buildStylesheet(widthPx: number, heightPx: number): string {
   z-index: 2;
 }
 .pptx-pin::before { content: attr(data-count); }
+.pptx-pin[data-saving]::after {
+  content: attr(data-saving);
+  position: absolute;
+  top: 0;
+  right: 100%;
+  margin-right: 4px;
+  padding: 2px 6px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--popover);
+  color: var(--popover-foreground);
+  font: 12px system-ui;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.pptx-el .pptx-pin[data-failed] {
+  background: var(--destructive);
+  color: var(--destructive-foreground);
+}
 .pptx-shape-svg {
   position: absolute;
   inset: 0;

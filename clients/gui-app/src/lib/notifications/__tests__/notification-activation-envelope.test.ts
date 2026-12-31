@@ -23,12 +23,35 @@ describe("notification activation envelope", () => {
       chimeEventType: "needs_action",
       originHostId: "host-a",
       sender: null,
+      recipient: null,
     });
     expect(feedIdFromEnvelopeFeed(envelope.feed)).toBe("host:n-1");
     expect(parseNotificationActivationPayload(envelope)).toEqual({
       kind: "v1",
       envelope,
     });
+  });
+
+  it("keeps the end-jump instruction on a normalized completed chat route", () => {
+    const route = {
+      kind: "chat",
+      epicId: "epic-done",
+      chatId: "chat-done",
+      scrollToEnd: true,
+    } as const;
+    const envelope = buildNotificationActivationEnvelope({
+      route,
+      feed: { source: "host", id: "done-1" },
+      chimeEventType: "done",
+      originHostId: "host-a",
+      sender: null,
+    });
+
+    const parsed = parseNotificationActivationPayload(
+      JSON.parse(JSON.stringify(envelope)),
+    );
+
+    expect(parsed).toMatchObject({ kind: "v1", envelope: { route } });
   });
 
   it("round-trips a terminal agent's chat route through JSON, keeping what marks it a terminal", () => {
@@ -91,6 +114,30 @@ describe("notification activation envelope", () => {
       hostId: "host-b",
       surface: "chat",
     });
+  });
+
+  it("round-trips the request a chat route is about through JSON", () => {
+    const route = {
+      kind: "chat",
+      epicId: "epic-1",
+      chatId: "chat-1",
+      requestId: "request-1",
+      requestBlockId: "block-1",
+    } as const;
+    const envelope = buildNotificationActivationEnvelope({
+      route,
+      feed: { source: "cloud", id: "request-row" },
+      chimeEventType: "needs_action",
+      originHostId: "host-b",
+      sender: null,
+    });
+
+    const parsed = parseNotificationActivationPayload(
+      JSON.parse(JSON.stringify(envelope)),
+    );
+
+    if (parsed.kind !== "v1") throw new Error("expected a V1 envelope");
+    expect(parsed.envelope.route).toEqual(route);
   });
 
   it("parses an ordinary chat route without a surface", () => {
@@ -223,7 +270,12 @@ describe("notification activation envelope", () => {
 
     expect(parseNotificationActivationPayload(legacyEnvelope)).toEqual({
       kind: "v1",
-      envelope: { ...legacyEnvelope, chimeEventType: "info", sender: null },
+      envelope: {
+        ...legacyEnvelope,
+        chimeEventType: "info",
+        sender: null,
+        recipient: null,
+      },
     });
   });
 

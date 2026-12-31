@@ -31,7 +31,7 @@ describe("useSweepSessionStore", () => {
 
   it("tracks proving per session key, independently", () => {
     const store = useSweepSessionStore.getState();
-    store.beginProving("host:a\nepic-1");
+    store.beginProving("host:a\nepic-1", new Set(["/wt/a"]));
 
     expect(useSweepSessionStore.getState().proving.has("host:a\nepic-1")).toBe(
       true,
@@ -121,7 +121,7 @@ describe("useSweepSessionStore", () => {
 
   it("reset clears proving, parked, and open together", () => {
     const store = useSweepSessionStore.getState();
-    store.beginProving("host:a\nepic-1");
+    store.beginProving("host:a\nepic-1", new Set(["/wt/a"]));
     store.park("host:a\nepic-1", fakeReview("/wt/a"));
     store.setOpen("host:a\nepic-1", true);
 

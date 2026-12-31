@@ -5,6 +5,7 @@ import {
   chatProjectionsEq,
   composeEpicProjection,
   deletedArtifactProjectionsEq,
+  spliceIdSlice,
   treeNodesEq,
 } from "../projection-helpers";
 import type { EpicRawProjectionSources } from "../projection-helpers";
@@ -19,7 +20,7 @@ import type {
   TreeNode,
   TreeSlice,
 } from "../types";
-import { EMPTY_ARRAY, EMPTY_PROJECTED_SLICES } from "../types";
+import { EMPTY_PROJECTED_SLICES } from "../types";
 
 interface AttachedSources {
   readonly readRaw: () => EpicRawProjectionSources;
@@ -128,46 +129,6 @@ function spliceNodeById(
 
 // ─── Full-projection stabilization ────────────────────────────────────────
 
-/**
- * Splice previously published row references into a freshly-computed
- * `byId`/`allIds` slice. Returns the PREVIOUS slice by reference when every
- * row and the id order survived, so a full projection that changed nothing in
- * this slice is invisible to its subscribers.
- */
-function spliceIdSlice<T>(
-  next: {
-    readonly byId: Readonly<Record<string, T>>;
-    readonly allIds: readonly string[];
-  },
-  prev: {
-    readonly byId: Readonly<Record<string, T>>;
-    readonly allIds: readonly string[];
-  },
-  eq: (a: T, b: T) => boolean,
-): {
-  readonly byId: Readonly<Record<string, T>>;
-  readonly allIds: readonly string[];
-} {
-  const nextKeys = Object.keys(next.byId);
-  let identical = nextKeys.length === Object.keys(prev.byId).length;
-  let sameAsNext = true;
-  const byId: Record<string, T> = {};
-  for (const key of nextKeys) {
-    const row = next.byId[key];
-    if (Object.hasOwn(prev.byId, key) && eq(prev.byId[key], row)) {
-      byId[key] = prev.byId[key];
-      if (prev.byId[key] !== row) sameAsNext = false;
-    } else {
-      byId[key] = row;
-      identical = false;
-    }
-  }
-  const allIds = pickStableIds(next.allIds, prev.allIds);
-  if (identical && allIds === prev.allIds) return prev;
-  if (sameAsNext && allIds === next.allIds) return next;
-  return { byId, allIds };
-}
-
 function stabilizeTree(next: TreeSlice, prev: TreeSlice): TreeSlice {
   const rootIds = arrayShallowEq(next.rootIds, prev.rootIds)
     ? prev.rootIds
@@ -208,13 +169,4 @@ function stabilizeProjectedSlices(
     chats: spliceIdSlice(next.chats, prev.chats, chatProjectionsEq),
     tree: stabilizeTree(next.tree, prev.tree),
   };
-}
-
-function pickStableIds(
-  next: readonly string[],
-  prev: readonly string[],
-): readonly string[] {
-  if (arrayShallowEq(next, prev)) return prev;
-  if (next.length === 0) return EMPTY_ARRAY;
-  return next;
 }

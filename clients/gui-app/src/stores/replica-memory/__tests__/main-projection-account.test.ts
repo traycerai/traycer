@@ -3,7 +3,11 @@ import {
   createMainProjectionAccount,
   MAIN_PROJECTION_BOOKKEEPING_HEAP_BYTES,
 } from "../main-projection-account";
-import { retainedValueSize } from "../retained-value-size";
+import {
+  retainedValueSize,
+  type RetainedValueSize,
+} from "../retained-value-size";
+import { noteChangedRows } from "@/stores/epics/open-epic/runtime/changed-rows";
 
 function rawJsonBytes(value: unknown): number {
   return new TextEncoder().encode(JSON.stringify(value)).byteLength;
@@ -131,6 +135,48 @@ describe("main projection memory account", () => {
     } finally {
       encode.mockRestore();
     }
+  });
+
+  it("counts rows made from the held ones as a fresh account does, without reading the others", () => {
+    const row = (id: string, title: string) => ({ id, title, tags: [title] });
+    const first = {
+      a: row("a", "A"),
+      b: row("b", "B"),
+      c: row("c", "C"),
+    };
+    const account = createMainProjectionAccount();
+    account.recordPatch({ chats: { byId: first }, tree: { byId: first } });
+
+    const renamed = { ...first, b: row("b", "A much longer title") };
+    noteChangedRows(renamed, first, ["b"]);
+    const reads = vi.spyOn(Object, "keys");
+    let counted: RetainedValueSize | null;
+    let readRows: boolean;
+    try {
+      counted = account.recordPatch({ chats: { byId: renamed } });
+      readRows = reads.mock.calls.some(([value]) => value === renamed);
+    } finally {
+      reads.mockRestore();
+    }
+    expect(readRows).toBe(false);
+    // The other table still holds the earlier rows.
+    expect(counted).toEqual(
+      createMainProjectionAccount().recordPatch({
+        chats: { byId: renamed },
+        tree: { byId: first },
+      }),
+    );
+
+    const again = { ...renamed, a: row("a", "") };
+    noteChangedRows(again, renamed, ["a"]);
+    expect(
+      account.recordPatch({ chats: { byId: again }, tree: { byId: again } }),
+    ).toEqual(
+      createMainProjectionAccount().recordPatch({
+        chats: { byId: again },
+        tree: { byId: again },
+      }),
+    );
   });
 
   it("charges shared rows once across chats and chatRecords roots", () => {

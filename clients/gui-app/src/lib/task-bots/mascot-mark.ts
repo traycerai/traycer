@@ -1,4 +1,5 @@
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
+import { spritesEqual } from "@/lib/task-bots/sprite-sheet";
 
 /**
  * A bot's mascot: a pixel figure drawn straight on the page, with nothing
@@ -44,6 +45,9 @@ export const MASCOT_ACCESSORIES = [
 ] as const;
 type MascotAccessory = (typeof MASCOT_ACCESSORIES)[number];
 
+/** The assistant task's bot's own colour. */
+const PLAIN_COLOR = "#4fc3c8";
+
 /**
  * The colours a bot that saved none is drawn in, picked by its chat id, and
  * the settings' quick row. Fixed: an entry added here moves the pick, which
@@ -55,7 +59,7 @@ export const MASCOT_DEFAULT_COLORS = [
   { name: "Violet", hex: "#a78bf0" },
   { name: "Green", hex: "#63c58e" },
   { name: "Pink", hex: "#ee7fb6" },
-  { name: "Teal", hex: "#4fc3c8" },
+  { name: "Teal", hex: PLAIN_COLOR },
   { name: "Red", hex: "#f08a7a" },
 ] as const;
 
@@ -977,6 +981,22 @@ export function chatMascotColor(
 }
 
 /**
+ * `appearance` with each part it did not save plain: the first body in teal,
+ * wearing and carrying nothing.
+ */
+export function plainChatAppearance(
+  appearance: ChatAppearance | null,
+): ChatAppearance {
+  return {
+    ...appearance,
+    mark: appearance?.mark ?? { kind: "mascot", shape: MASCOT_SHAPES[0] },
+    color: appearance?.color ?? PLAIN_COLOR,
+    eyewear: appearance?.eyewear ?? "none",
+    accessory: appearance?.accessory ?? "none",
+  };
+}
+
+/**
  * The appearance a bot's settings start from: each part it saved, and for a
  * part it did not, the one it is drawn with, so the mascot it was drawn with
  * is the one Save keeps.
@@ -994,10 +1014,11 @@ export function savedChatAppearance(
     eyewear: appearance?.eyewear ?? ownMascotEyewear(chatId),
     accessory: appearance?.accessory ?? ownMascotAccessory(chatId),
     createdColor: appearance?.createdColor ?? ownMascotColor(chatId),
+    sprite: appearance?.sprite ?? null,
   };
 }
 
-/** Whether two appearances draw `chatId`'s mascot the same. */
+/** Whether two appearances draw `chatId` the same: its mascot, colour and icon. */
 export function drawsSameMascot(
   chatId: string,
   one: ChatAppearance | null,
@@ -1009,7 +1030,8 @@ export function drawsSameMascot(
     a.shape === b.shape &&
     a.eyewear === b.eyewear &&
     a.accessory === b.accessory &&
-    chatMascotColor(chatId, one) === chatMascotColor(chatId, other)
+    chatMascotColor(chatId, one) === chatMascotColor(chatId, other) &&
+    spritesEqual(one?.sprite, other?.sprite)
   );
 }
 

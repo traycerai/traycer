@@ -1,5 +1,10 @@
+import { parseDocument } from "yaml";
+
 /** The file a skill directory is defined by, per the Agent Skills layout. */
 export const SKILL_ENTRY_FILE = "SKILL.md";
+
+/** Agent Skills name pattern (open standard). Mirrors the host's own copy. */
+export const SKILL_NAME_PATTERN = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 
 type SplitSkillMarkdown = {
   /** The front matter as written, its two `---` lines included. */
@@ -42,8 +47,7 @@ export type ParsedSkillMarkdown = {
 
 /**
  * Name + description from the leading YAML block, body via
- * {@link splitSkillFrontmatter}. Used to prefill Edit from the file on disk
- * rather than from the list-row snapshot.
+ * {@link splitSkillFrontmatter}.
  */
 export function parseSkillMarkdown(raw: string): ParsedSkillMarkdown {
   const split = splitSkillFrontmatter(raw);
@@ -51,10 +55,27 @@ export function parseSkillMarkdown(raw: string): ParsedSkillMarkdown {
     return { name: null, description: null, body: split.body };
   }
   return {
-    name: yamlScalar(split.frontmatter, "name"),
+    name: skillName(split.frontmatter),
     description: yamlScalar(split.frontmatter, "description"),
     body: split.body,
   };
+}
+
+function skillName(block: string): string | null {
+  const header = block.slice(block.indexOf("\n") + 1, block.lastIndexOf("\n"));
+  try {
+    const document = parseDocument(header, { merge: true });
+    if (document.errors.length === 0 && document.warnings.length === 0) {
+      const name = document.get("name");
+      if (typeof name === "string") {
+        const trimmed = name.trim();
+        return trimmed.length === 0 ? null : trimmed;
+      }
+    }
+  } catch {
+    // The editor also reads incomplete front matter while the person types.
+  }
+  return yamlScalar(block, "name");
 }
 
 function yamlScalar(block: string, key: string): string | null {

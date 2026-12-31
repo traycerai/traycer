@@ -1,36 +1,40 @@
-import { useEffect, useEffectEvent, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { ArrowRight } from "lucide-react";
+import { GitStatusBadge } from "@/components/epic-canvas/git-diff/git-status-badge";
 import { SKILL_ENTRY_FILE } from "@/components/settings/panels/provider-skill-markdown";
 import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
-import { useSkillFileTextQuery } from "@/hooks/skill-store/use-skill-store-reads";
+import {
+  useSkillFileTextQuery,
+  type SkillFileRef,
+} from "@/hooks/skill-store/use-skill-store-reads";
+import { statusBadgeStyle } from "@/lib/git/status-icon";
+import { cn } from "@/lib/utils";
 import type {
-  SkillInUse,
   SkillOwner,
   SkillPlace,
 } from "@/lib/skill-store/skill-store-answers";
-import {
-  ownerEnvironmentName,
-  reachWords,
-} from "@/lib/skill-store/skill-store-words";
+import { ownerEnvironmentName } from "@/lib/skill-store/skill-store-words";
 import {
   NO_CHANGES,
   NO_FILE_CHANGES,
   NO_PREVIEW,
-  REMOVES_SKILL,
-  movesBetween,
-  renamesTo,
   type DiffHeadings,
 } from "./skill-dialog-words";
 import type { ChangedSkillFile } from "./skill-files";
+import { SkillFileText, SkillFilesTab } from "./skill-files-tab";
 import { SkillPlaceChip } from "./skill-place-chip";
 import { SkillTextDiff } from "./skill-text-diff";
 import {
   movesOnly,
+  nonEmptyPlaces,
+  shiftLine,
   type ComparedChange,
   type VersionChange,
 } from "./skill-version-change";
+import { useReportSettled, type OnSettled } from "./use-report-settled";
+import { useWholeSkill } from "./use-whole-skill";
 
 /** The skill compared: which one, and whose, for the words its places are said in. */
 interface ComparedSkill {
@@ -40,32 +44,44 @@ interface ComparedSkill {
 
 /**
  * Two versions of one skill side by side, as History, the review of a change
- * and Activity's View show them: what the later one does besides its files,
- * and the files that differ, one at a time. A move to other places is said in
- * a sentence, or `movedAs: "chips"` draws the old and new place chips.
+ * and a row of Activity show them: what the later one does besides its files,
+ * and the files that differ, one at a time. A review says a move to other
+ * places in a sentence, over the whole skill where no file changes, since
+ * whoever approves it may never have read it. `movedAs: "chips"` draws the old
+ * and new place chips. Null says nothing besides the files: History says it on
+ * top of the comparison.
  */
 export function SkillVersionComparison(props: {
   readonly environmentId: string;
   readonly skill: ComparedSkill;
   readonly compared: ComparedChange;
   readonly headings: DiffHeadings;
-  readonly movedAs: "sentence" | "chips";
+  readonly movedAs: "sentence" | "chips" | null;
+  /** It stands among other things, not in a window of its own, so a skill shown whole gets a frame. */
+  readonly framed: boolean;
   readonly readFailed: string;
   /** Beside the file switcher: History's "Restore this version", or null. */
   readonly action: ReactNode;
   /**
    * History's: `SKILL.md` is offered first with every version, changed or
-   * not, and drawn whole, so its front matter always shows. A review offers
-   * only the files the change makes, each around its changed lines.
+   * not, and drawn whole, so its front matter always shows. The files that
+   * changed carry their mark there, and the first of them is the one shown. A
+   * review offers only the files the change makes, each around its changed
+   * lines.
    */
   readonly entryFileWhole: boolean;
   /**
    * Told once the change is on screen: the shown file's diff drawn, its
-   * no-preview line, or, with no file changed, the lines that say what did.
+   * no-preview line, or, with no file changed, the lines that say what did. Or
+   * that it could not be read, which the comparison says in its place.
    */
-  readonly onDrawn: (() => void) | undefined;
+  readonly onSettled: OnSettled;
 }): ReactNode {
   const { compared } = props;
+  useReportSettled(
+    props.onSettled,
+    compared.kind === "failed" ? "failed" : null,
+  );
   if (compared.kind === "failed")
     return (
       <TeamReadFailed message={props.readFailed} onRetry={compared.retry} />
@@ -78,23 +94,13 @@ export function SkillVersionComparison(props: {
       change={compared.change}
       headings={props.headings}
       movedAs={props.movedAs}
+      framed={props.framed}
       readFailed={props.readFailed}
       action={props.action}
       entryFileWhole={props.entryFileWhole}
-      onDrawn={props.onDrawn}
+      onSettled={props.onSettled}
     />
   );
-}
-
-/** Tells `onDrawn` once `drawn` holds. */
-function useReportDrawn(
-  onDrawn: (() => void) | undefined,
-  drawn: boolean,
-): void {
-  const report = useEffectEvent(() => onDrawn?.());
-  useEffect(() => {
-    if (drawn) report();
-  }, [drawn]);
 }
 
 function ReadComparison(props: {
@@ -102,28 +108,38 @@ function ReadComparison(props: {
   readonly skill: ComparedSkill;
   readonly change: VersionChange;
   readonly headings: DiffHeadings;
-  readonly movedAs: "sentence" | "chips";
+  readonly movedAs: "sentence" | "chips" | null;
+  readonly framed: boolean;
   readonly readFailed: string;
   readonly action: ReactNode;
   readonly entryFileWhole: boolean;
-  readonly onDrawn: (() => void) | undefined;
+  readonly onSettled: OnSettled;
 }): ReactNode {
   const [chosenPath, setChosenPath] = useState<string | null>(null);
   const offered = props.entryFileWhole
     ? withEntryFile(props.change)
     : props.change.files;
   const chosen =
-    offered.find((file) => file.path === chosenPath) ?? offered.at(0);
+    offered.find((file) => file.path === chosenPath) ??
+    props.change.files.at(0) ??
+    offered.at(0);
   const chosenWhole = props.entryFileWhole && chosen?.path === SKILL_ENTRY_FILE;
-  useReportDrawn(props.onDrawn, chosen === undefined);
+  const moved = shownWhole(props.change, props.movedAs);
+  useReportSettled(
+    props.onSettled,
+    chosen === undefined && moved === null ? "drawn" : null,
+  );
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3">
       {chosen === undefined && props.action === null ? null : (
-        <div className="flex shrink-0 items-start gap-3">
-          <div className="min-w-0 flex-1">
+        // On a phone the files take the whole width where they need it, and the
+        // action goes under them.
+        <div className="flex shrink-0 flex-wrap items-start gap-x-3 gap-y-2 sm:flex-nowrap">
+          <div className="max-w-full min-w-0 grow sm:flex-1">
             {chosen === undefined ? null : (
               <SkillFileSwitcher
-                paths={offered.map((file) => file.path)}
+                files={offered}
+                marksChanged={props.entryFileWhole}
                 chosen={chosen.path}
                 onChoose={setChosenPath}
               />
@@ -132,14 +148,33 @@ function ReadComparison(props: {
           {props.action}
         </div>
       )}
-      <BesidesFiles
-        change={props.change}
-        movedAs={props.movedAs}
-        owner={props.skill.owner}
-      />
+      {props.movedAs === null ? null : (
+        <BesidesFiles
+          change={props.change}
+          movedAs={props.movedAs}
+          owner={props.skill.owner}
+        />
+      )}
+      {moved === null ? null : (
+        <MovedSkill
+          environmentId={props.environmentId}
+          skillId={props.skill.skillId}
+          version={moved.version}
+          framed={props.framed}
+          onSettled={props.onSettled}
+        />
+      )}
       {chosen === undefined ? null : (
-        <div className="min-h-0 flex-1 overflow-y-auto">
-          <ChangedFileDiff
+        <div
+          role="region"
+          aria-label={chosen.path}
+          // What the diff is drawn with keeps the browser from making it a stop
+          // by itself, and the keyboard could not scroll it.
+          // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex
+          tabIndex={0}
+          className="min-h-0 flex-1 overflow-y-auto rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+        >
+          <ChosenFile
             key={chosen.path}
             environmentId={props.environmentId}
             skillId={props.skill.skillId}
@@ -147,7 +182,7 @@ function ReadComparison(props: {
             headings={props.headings}
             whole={chosenWhole}
             readFailed={props.readFailed}
-            onDrawn={props.onDrawn}
+            onSettled={props.onSettled}
           />
         </div>
       )}
@@ -155,10 +190,56 @@ function ReadComparison(props: {
   );
 }
 
+/** The version that a review shows whole: it only gives the skill other places. */
+function shownWhole(
+  change: VersionChange,
+  movedAs: "sentence" | "chips" | null,
+): SkillFileRef | null {
+  if (movedAs !== "sentence" || !movesOnly(change)) return null;
+  return change.entryFile?.after ?? null;
+}
+
+/** The files of a skill that only gets other places. */
+function MovedSkill(props: {
+  readonly environmentId: string;
+  readonly skillId: string;
+  readonly version: string;
+  readonly framed: boolean;
+  readonly onSettled: OnSettled;
+}): ReactNode {
+  const { environmentId, skillId } = props;
+  const { version, loading, shown } = useWholeSkill(
+    environmentId,
+    skillId,
+    props.version,
+  );
+  const settled = shown ? "drawn" : "failed";
+  useReportSettled(props.onSettled, loading ? null : settled);
+  return (
+    <div
+      className={cn(
+        "flex min-h-0 flex-1 flex-col border-border/60",
+        // To the window's edges, as a new skill's files stand in its review.
+        props.framed
+          ? "overflow-hidden rounded-md border"
+          : "-mx-5 -mb-4 border-t",
+      )}
+    >
+      <SkillFilesTab
+        environmentId={environmentId}
+        skillId={skillId}
+        version={version}
+        renderText={null}
+        drafted={[]}
+      />
+    </div>
+  );
+}
+
 /**
  * What the later version does besides its files: a move, as chips or a
- * sentence, a rename or a removal; that nothing changed; or, for a move alone,
- * that no file did.
+ * sentence, a rename or a removal; that nothing changed; or, for a move alone
+ * whose files are not shown, that none did.
  */
 function BesidesFiles(props: {
   readonly change: VersionChange;
@@ -186,7 +267,7 @@ function BesidesFiles(props: {
       {change.files.length === 0 && shift === null && movedChips === null ? (
         <p className="text-muted-foreground">{NO_CHANGES}</p>
       ) : null}
-      {movesOnly(change) ? (
+      {movesOnly(change) && props.movedAs === "chips" ? (
         <p className="rounded-md border border-border/60 py-6 text-center text-ui-xs text-muted-foreground">
           {NO_FILE_CHANGES}
         </p>
@@ -235,20 +316,15 @@ export function MovedChips(props: {
   );
 }
 
-function nonEmptyPlaces(
-  places: readonly SkillPlace[],
-): SkillInUse["places"] | null {
-  const first = places.at(0);
-  return first === undefined ? null : [first, ...places.slice(1)];
-}
-
 /** One changed file shown alone; several, as a row of choices that wraps and scrolls on its own. */
 function SkillFileSwitcher(props: {
-  readonly paths: readonly string[];
+  readonly files: readonly ChangedSkillFile[];
+  /** Not every file offered changed, so those that did say so. */
+  readonly marksChanged: boolean;
   readonly chosen: string;
   readonly onChoose: (path: string) => void;
 }): ReactNode {
-  if (props.paths.length === 1) {
+  if (props.files.length === 1) {
     return (
       <p className="truncate py-1 font-mono text-ui-xs text-muted-foreground">
         {props.chosen}
@@ -257,33 +333,76 @@ function SkillFileSwitcher(props: {
   }
   return (
     <div className="flex max-h-[20dvh] flex-wrap gap-1 overflow-y-auto">
-      {props.paths.map((path) => (
+      {props.files.map((file) => (
         <Button
-          key={path}
+          key={file.path}
           type="button"
           variant="outline"
           size="xs"
           className="max-w-full"
-          aria-pressed={path === props.chosen}
-          onClick={() => props.onChoose(path)}
+          aria-pressed={file.path === props.chosen}
+          onClick={() => props.onChoose(file.path)}
         >
-          <span className="min-w-0 truncate font-mono">{path}</span>
+          {props.marksChanged ? <ChangedFileMark file={file} /> : null}
+          <span className="min-w-0 truncate font-mono">{file.path}</span>
         </Button>
       ))}
     </div>
   );
 }
 
-/** A file's two sides, each read by its fingerprint; a side the file does not exist on is empty. */
-function ChangedFileDiff(props: {
+/** Git's own mark of what happened to the file; none for one that is the same on both sides. */
+function ChangedFileMark(props: {
+  readonly file: ChangedSkillFile;
+}): ReactNode {
+  const { before, after } = props.file;
+  if (sameOnBothSides(props.file) !== null) return null;
+  const changed = after === null ? "deleted" : "modified";
+  return (
+    <GitStatusBadge
+      {...statusBadgeStyle(before === null ? "added" : changed)}
+      withTooltip={false}
+    />
+  );
+}
+
+/** The file as both sides have it; null for one that changed. */
+function sameOnBothSides({
+  before,
+  after,
+}: ChangedSkillFile): SkillFileRef | null {
+  return before?.sha256 === after?.sha256 ? after : null;
+}
+
+interface ChosenFileProps {
   readonly environmentId: string;
   readonly skillId: string;
   readonly file: ChangedSkillFile;
   readonly headings: DiffHeadings;
   readonly whole: boolean;
   readonly readFailed: string;
-  readonly onDrawn: (() => void) | undefined;
-}): ReactNode {
+  readonly onSettled: OnSettled;
+}
+
+/** Two sides of a file that changed; the text once of one that did not, which only History offers. */
+function ChosenFile(props: ChosenFileProps): ReactNode {
+  const { path } = props.file;
+  const unchanged = sameOnBothSides(props.file);
+  if (unchanged === null) return <ChangedFileDiff {...props} />;
+  return (
+    <SkillFileText
+      environmentId={props.environmentId}
+      skillId={props.skillId}
+      version={unchanged.version}
+      file={{ path, sha256: unchanged.sha256 }}
+      drafted={false}
+      renderText={null}
+    />
+  );
+}
+
+/** A file's two sides, each read by its fingerprint; a side the file does not exist on is empty. */
+function ChangedFileDiff(props: ChosenFileProps): ReactNode {
   const before = useSkillFileTextQuery(
     props.environmentId,
     props.skillId,
@@ -294,7 +413,9 @@ function ChangedFileDiff(props: {
     props.skillId,
     props.file.after,
   );
-  if (before.isError || after.isError) {
+  const failed = before.isError || after.isError;
+  useReportSettled(props.onSettled, failed ? "failed" : null);
+  if (failed) {
     return (
       <TeamReadFailed
         message={props.readFailed}
@@ -311,7 +432,7 @@ function ChangedFileDiff(props: {
     return <MutedAgentSpinner />;
   }
   if (beforeText === null || afterText === null) {
-    return <NoPreview onDrawn={props.onDrawn} />;
+    return <NoPreview onSettled={props.onSettled} />;
   }
   return (
     <SkillTextDiff
@@ -321,37 +442,13 @@ function ChangedFileDiff(props: {
       headings={props.headings}
       whole={props.whole}
       cacheScope={`skill-store:${props.file.before?.sha256 ?? "none"}:${props.file.after?.sha256 ?? "none"}`}
-      onDrawn={props.onDrawn}
+      onDrawn={() => props.onSettled?.("drawn")}
     />
   );
 }
 
 /** A file that is not text: this line is all there is to draw. */
-function NoPreview(props: {
-  readonly onDrawn: (() => void) | undefined;
-}): ReactNode {
-  useReportDrawn(props.onDrawn, true);
+function NoPreview(props: { readonly onSettled: OnSettled }): ReactNode {
+  useReportSettled(props.onSettled, "drawn");
   return <p className="text-muted-foreground">{NO_PREVIEW}</p>;
-}
-
-/**
- * What a version does besides its files: a removal, or a new name or new
- * places. Null when it does neither, or when there is no live version before
- * it to compare with. A move with a side holding no place the person may see
- * here goes unsaid, as its chips leave that side out.
- */
-function shiftLine(change: VersionChange, environment: string): string | null {
-  if (change.removes) return REMOVES_SKILL;
-  const from = change.moved === null ? null : nonEmptyPlaces(change.moved.from);
-  const to = change.moved === null ? null : nonEmptyPlaces(change.moved.to);
-  const sentences = [
-    change.renamedTo === null ? null : renamesTo(change.renamedTo),
-    from === null || to === null
-      ? null
-      : movesBetween(
-          reachWords(from, environment).text,
-          reachWords(to, environment).text,
-        ),
-  ].filter((sentence) => sentence !== null);
-  return sentences.length === 0 ? null : sentences.join(" ");
 }

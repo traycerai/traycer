@@ -172,11 +172,14 @@ function combine(
 export function isConcurrentTyping(base: Row, edit: Row, latest: Row): boolean {
   return (
     !equal(base.content, edit.content) &&
-    [base, edit, latest].every(
-      (row) =>
-        equal(row.browserAnnotations, base.browserAnnotations) &&
-        !JSON.stringify(row.content ?? null).includes('"imageAttachment"'),
-    )
+    [base, edit, latest].every((row) => {
+      if (!equal(row.browserAnnotations, base.browserAnnotations)) return false;
+      const content = JSON.stringify(row.content ?? null);
+      return (
+        !content.includes('"imageAttachment"') &&
+        !content.includes('"type":"fileAttachment"')
+      );
+    })
   );
 }
 
@@ -201,6 +204,8 @@ export function rebasePhoneDraft(
     "captures",
     "accountFollowsDefault",
     "returnedSandbox",
+    "placedHost",
+    "keptWorkspace",
   ];
   let changed = false;
   for (const key of fields) {

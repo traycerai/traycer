@@ -54,6 +54,7 @@ interface BrowserViewProvisioningOptions {
   readonly seedStorageState: (
     input: BrowserViewEnsureTab,
     webContents: BrowserViewWebContents,
+    isWanted: () => boolean,
   ) => Promise<BrowserStorageState | null>;
   readonly seedIsStale: (
     input: BrowserViewEnsureTab,
@@ -113,6 +114,7 @@ export class BrowserViewProvisioning {
   private readonly seedStorageState: (
     input: BrowserViewEnsureTab,
     webContents: BrowserViewWebContents,
+    isWanted: () => boolean,
   ) => Promise<BrowserStorageState | null>;
   private readonly seedIsStale: (
     input: BrowserViewEnsureTab,
@@ -831,7 +833,11 @@ export class BrowserViewProvisioning {
     // The script is built from what the seed path RETURNED, never from the
     // host's raw frame: the localStorage half is narrowed to the tab's own
     // site there, and refused outright when the cookie half was refused.
-    const seeded = await this.seedStorageState(input, entry.webContents);
+    const seeded = await this.seedStorageState(
+      input,
+      entry.webContents,
+      () => true,
+    );
     const seedScript = browserLocalStorageSeedScript(seeded);
     await this.activateNativeTabTarget(entry, input, startedAt);
     const seedScriptId =

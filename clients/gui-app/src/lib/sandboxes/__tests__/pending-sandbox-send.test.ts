@@ -9,6 +9,7 @@ import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/moc
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { hostRpcRegistry, type HostRpcRegistry } from "@traycer/protocol/host";
+import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { PlainTerminalProjection } from "@traycer/protocol/host/terminal/plain-schemas";
 import type {
   ProviderCliCandidate,
@@ -32,6 +33,7 @@ import {
 } from "@/lib/sandboxes/pending-sandbox-send";
 import { takeReturnedSandboxRestored } from "@/lib/sandboxes/returned-sandbox";
 import {
+  newBotSurfaceKey,
   newConversationSurfaceKey,
   useSurfaceHostSelectionStore,
 } from "@/stores/host/surface-host-selection-store";
@@ -51,6 +53,7 @@ import { listDraftInventory } from "@/lib/drafts/draft-inventory";
 import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import {
+  emptyLandingDraftWorkspaceSnapshot,
   useLandingDraftStore,
   type LandingDraftTab,
 } from "@/stores/home/landing-draft-store";
@@ -71,6 +74,7 @@ import {
 } from "./pending-send-fixtures";
 import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 const SURFACE = "landing:window-1";
 
@@ -86,7 +90,7 @@ const DISPATCH_INPUT: PendingSandboxSendDispatch["input"] = {
   initialMessage: {
     messageId: "message-1",
     clientActionId: "action-1",
-    content: MESSAGE_CONTENT,
+    content: sendable(MESSAGE_CONTENT),
     sender: { type: "user", userId: "user-1" },
     settings: PICKED_SETTINGS,
     accountContext: { type: "PERSONAL" },
@@ -1155,14 +1159,97 @@ describe("returnPendingSandboxSend", () => {
     }
   });
 
+  const PICKED_SINCE: ChatRunSettings = {
+    ...PICKED_SETTINGS,
+    model: "picked-since-send",
+  };
+
+  function pickFolderSinceSend(): void {
+    useNewConversationModalStore
+      .getState()
+      .addResolvedFolders("epic-1", emptyLandingDraftWorkspaceSnapshot(), [
+        {
+          path: "/picked/since",
+          name: "since",
+          repoIdentifier: null,
+          hostId: "host-1",
+        },
+      ]);
+  }
+
+  function pickSettingsSinceSend(): void {
+    useNewConversationModalStore.getState().setSettings("epic-1", PICKED_SINCE);
+    useNewConversationModalStore
+      .getState()
+      .setAccountFollowsDefault("epic-1", true);
+  }
+
+  it.each([
+    {
+      picked: "only a folder",
+      pick: pickFolderSinceSend,
+      settings: PICKED_SETTINGS,
+      folders: ["/picked/since"],
+      followsDefault: undefined,
+    },
+    {
+      picked: "only settings that follow the account's default",
+      pick: pickSettingsSinceSend,
+      settings: PICKED_SINCE,
+      folders: null,
+      followsDefault: true,
+    },
+    {
+      picked: "nothing",
+      pick: () => undefined,
+      settings: PICKED_SETTINGS,
+      folders: null,
+      followsDefault: undefined,
+    },
+  ])(
+    "returns a send to the task composer of a browser where $picked was picked since",
+    async ({ pick, settings, folders, followsDefault }) => {
+      const locks = installFakeWebLocks();
+      useNewConversationModalStore.getState().resetForTests();
+      try {
+        signInAsPendingSendOwner();
+        usePendingSandboxSendStore
+          .getState()
+          .add(pendingSend({ id: "send-1" }));
+        pick();
+        const owner = holdPendingSandboxSendOwnership("send-1");
+        try {
+          expect(await owner.ready).toBe(true);
+          returnPendingSandboxSend("send-1");
+          await resumePendingSandboxMessageReturn("send-1");
+
+          const draft =
+            useNewConversationModalStore.getState().draftPatchesByEpicId[
+              "epic-1"
+            ];
+          expect(draft?.content).toEqual(MESSAGE_CONTENT);
+          expect(draft?.settings).toEqual(settings);
+          expect(draft?.workspace?.folders ?? null).toEqual(folders);
+          expect(draft?.accountFollowsDefault).toBe(followsDefault);
+          expect(usePendingSandboxSendStore.getState().sends).toEqual({});
+        } finally {
+          owner.release();
+        }
+      } finally {
+        useNewConversationModalStore.getState().resetForTests();
+        usePendingSandboxSendStore.setState({ sends: {} });
+        locks.restore();
+      }
+    },
+  );
+
   it("keeps every exclusively returned message in its own closed landing draft", async () => {
     const locks = installFakeWebLocks();
     try {
       signInAsPendingSendOwner();
-      // An existing settings-only pick is an occupied modal, even without text.
       useNewConversationModalStore
         .getState()
-        .setSettings("epic-1", PICKED_SETTINGS);
+        .setContent("epic-1", contentWith("another draft"));
       usePendingSandboxSendStore.getState().add(
         pendingSend({
           id: "send-a",
@@ -1616,6 +1703,7 @@ describe("returnPendingSandboxSend for a message to an existing chat", () => {
  */
 describe("a message given back to its task's composer on its sandbox", () => {
   const TASK_SURFACE = newConversationSurfaceKey("epic-1");
+  const TASK_PIN = newBotSurfaceKey("epic-1");
   const SANDBOX: Extract<StagedSandboxTarget, { kind: "existing" }> = {
     kind: "existing",
     hostId: "sandbox-host",
@@ -1669,7 +1757,7 @@ describe("a message given back to its task's composer on its sandbox", () => {
     ]?.returnedSandbox;
   }
 
-  it("records an awake sandbox on the task draft and makes it the composer's host, staging nothing", async () => {
+  it("records an awake sandbox on the task draft and as the host chosen for the task's next bot, staging nothing", async () => {
     const release = await owned();
 
     expect(
@@ -1683,9 +1771,9 @@ describe("a message given back to its task's composer on its sandbox", () => {
       target: SANDBOX,
       clientRequestId: null,
     });
-    expect(
-      useSurfaceHostSelectionStore.getState().selections[TASK_SURFACE],
-    ).toBe(SANDBOX.hostId);
+    expect(useSurfaceHostSelectionStore.getState().selections[TASK_PIN]).toBe(
+      SANDBOX.hostId,
+    );
     expect(readStagedSandbox(TASK_SURFACE)).toBeNull();
     release();
   });
@@ -1717,7 +1805,7 @@ describe("a message given back to its task's composer on its sandbox", () => {
         false,
       );
       expect(
-        useSurfaceHostSelectionStore.getState().selections[TASK_SURFACE],
+        useSurfaceHostSelectionStore.getState().selections[TASK_PIN],
       ).toBeUndefined();
       release();
     },

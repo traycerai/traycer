@@ -24,6 +24,7 @@ type Release =
   | "own-write-first"
   | "queued-zero-report"
   | "layout-pass-first"
+  | "layout-pass-cancel"
   | "layout-pass-queued-report"
   | "structural-first";
 
@@ -68,8 +69,13 @@ declare global {
     __loadRows?: (changes: readonly RowChange[]) => void;
     __hydrate?: (hydration: Hydration) => void;
     __sizeLog?: { key: string; size: number }[];
-    __scrollToIndex?: (index: number) => Promise<void>;
+    __scrollToIndex?: (
+      target:
+        | number
+        | { index: number; viewPosition: number; viewOffset: number },
+    ) => Promise<void>;
     __commandInFlight?: () => boolean;
+    __plainListLayout?: () => void;
     __contentCommit?: () => void;
     __edgeNode?: () => Element | null;
     __armLockedWiden?: (layoutFirst: boolean, discardLock: boolean) => void;
@@ -511,6 +517,116 @@ test.describe("a deferred size pass when its anchor lock is released", () => {
       expect(view?.lock?.id).not.toBe(ANCHOR);
       expect(view?.framePending).toBe(false);
       expect(errors).toEqual([]);
+    });
+  }
+});
+
+interface DrawnFrame {
+  readonly view: ListView | null;
+  /** Each mounted row, by index: its edges from the scroller's top. */
+  readonly rows: Readonly<Record<number, readonly [number, number]>>;
+}
+
+test.describe("the frame a deferred size pass leaves on screen", () => {
+  /** Resizes rows under the lock and reads the rows twice: as they were drawn
+   *  while the pass waits, and once it has run. */
+  function drawnFrames(
+    page: Page,
+    resizes: readonly RowChange[],
+  ): Promise<{ readonly waiting: DrawnFrame; readonly settled: DrawnFrame }> {
+    return page.evaluate(
+      async ([selector, changes]) => {
+        const nextFrame = (): Promise<void> =>
+          new Promise((resolve) => {
+            requestAnimationFrame(() => resolve());
+          });
+        const read = (): DrawnFrame => {
+          const scroller = document.querySelector<HTMLElement>(selector);
+          if (scroller === null) throw new Error("no scroller");
+          const from = scroller.getBoundingClientRect().top;
+          const rows: Record<number, [number, number]> = {};
+          for (const row of document.querySelectorAll<HTMLElement>(
+            "[data-row]",
+          )) {
+            const index = Number(row.dataset.row?.slice("row-".length));
+            const { top, bottom } = row.getBoundingClientRect();
+            rows[index] = [Math.round(top - from), Math.round(bottom - from)];
+          }
+          return { view: window.__listView?.() ?? null, rows };
+        };
+        await nextFrame();
+        window.__structural?.();
+        for (const { index, height } of changes) {
+          window.__resizeRow?.(index, height);
+        }
+        // Registered before the list's observer puts its pass off to the same
+        // frame, so this reads what was painted without that pass.
+        const waiting = await new Promise<DrawnFrame>((resolve) => {
+          requestAnimationFrame(() => resolve(read()));
+        });
+        while (window.__listView?.()?.framePending === true) await nextFrame();
+        for (let frame = 0; frame < 3; frame++) await nextFrame();
+        return { waiting, settled: read() };
+      },
+      [SCROLLER, resizes] as const,
+    );
+  }
+
+  for (const { name, resizes } of [
+    { name: "a row in view grew", resizes: [{ index: 31, height: 160 }] },
+    { name: "a row in view shrank", resizes: [{ index: 31, height: 40 }] },
+    {
+      name: "the row above the view grew",
+      resizes: [{ index: 29, height: 160 }],
+    },
+    {
+      name: "rows above and in the view grew",
+      resizes: [
+        { index: 29, height: 180 },
+        { index: 30, height: 130 },
+        { index: 32, height: 70 },
+      ],
+    },
+  ]) {
+    test(`${name}: no row covers another or leaves its place`, async ({
+      page,
+    }) => {
+      await open(page);
+      const { waiting, settled } = await drawnFrames(page, resizes);
+      expect(waiting.view).toEqual({
+        lock: { id: ANCHOR },
+        framePending: true,
+      });
+      expect(waiting.rows[30]?.[0]).toBe(0);
+      for (const index of [29, 30, 31, 32]) {
+        expect(waiting.rows[index + 1]?.[0]).toBe(waiting.rows[index]?.[1]);
+      }
+      for (const index of [29, 30, 31, 32, 33]) {
+        expect(settled.rows[index]).toEqual(waiting.rows[index]);
+      }
+    });
+  }
+
+  for (const [scrolled, height] of [
+    [0, 175],
+    [8, 40],
+  ] as const) {
+    test(`with ${String(16 - scrolled)}px of the header in view, a row resized to ${String(height)}px meets the next`, async ({
+      page,
+    }) => {
+      await page.goto(`${fixture("legend-list-deferred-size-lock")}?header=16`);
+      await expect(page.locator('[data-row="row-0"]')).toBeAttached();
+      await writeScrollTop(page, scrolled);
+      await nextFrames(page, 3);
+      const { waiting, settled } = await drawnFrames(page, [
+        { index: 1, height },
+      ]);
+      expect(waiting.view?.framePending).toBe(true);
+      expect(waiting.rows[0]?.[0]).toBe(16 - scrolled);
+      for (const index of [0, 1, 2]) {
+        expect(waiting.rows[index + 1]?.[0]).toBe(waiting.rows[index]?.[1]);
+        expect(settled.rows[index]).toEqual(waiting.rows[index]);
+      }
     });
   }
 });
@@ -1331,6 +1447,266 @@ test.describe("reports the lock's release reads", () => {
       commandAtReader: true,
     });
     expectLiveAtDelivery(await deliveredLock(page, samplesFrom, 0));
+  });
+
+  // An instant command can start exactly where the view stands and still
+  // compensate for rows loading. A plain layout pass can also move the rows
+  // without moving the scroller, leaving that compensation to the lock.
+  for (const { command, prepend, release } of [
+    { command: "index", prepend: true, release: null },
+    { command: "offset", prepend: true, release: null },
+    { command: "index", prepend: false, release: "none" },
+    { command: "index", prepend: false, release: "layout-pass-first" },
+    { command: "index", prepend: false, release: "layout-pass-cancel" },
+    { command: "index", prepend: true, release: "layout-pass-first" },
+  ] as const) {
+    const change = [
+      prepend ? "a prepend" : null,
+      release === null ? null : "a shrink above the view",
+      release === "layout-pass-first"
+        ? "a plain layout before the size pass"
+        : null,
+      release === "layout-pass-cancel"
+        ? "cancellation after a plain layout"
+        : null,
+    ]
+      .filter(Boolean)
+      .join(" and ");
+    test(`an ${command} command at the same offset compensates once for ${change}`, async ({
+      page,
+    }) => {
+      await open(page);
+      const travel = release === "layout-pass-cancel" ? READER_DELTA : 0;
+      const plan: ArmPlan | null =
+        release === null
+          ? null
+          : { rowIndex: RESIZED, readerDelta: travel, release };
+      const during = await page.locator(SCROLLER).evaluate(
+        (node, params) => {
+          const {
+            __structural: armLock,
+            __scrollToIndex: byIndex,
+            __scrollToOffset: byOffset,
+            __commandInFlight: active,
+            __listView: view,
+            __structuralPrepend: prependRow,
+            __measureRowNow: measure,
+            __arm: arm,
+          } = window;
+          if (
+            !armLock ||
+            !byIndex ||
+            !byOffset ||
+            !active ||
+            !view ||
+            !prependRow ||
+            !measure ||
+            !arm
+          )
+            throw new Error("missing scroll command fixture");
+          const start = node.scrollTop;
+          armLock();
+          if (params.command === "offset") byOffset(start);
+          else void byIndex(30);
+          const issued = {
+            active: active(),
+            lock: view()?.lock?.id,
+            movement: node.scrollTop - start,
+          };
+          if (params.prepend) prependRow();
+          if (params.plan) {
+            arm(params.plan);
+            measure(params.plan.rowIndex, params.height);
+          }
+          return { issued, active: active(), movement: node.scrollTop - start };
+        },
+        { command, prepend, plan, height: SHRUNK_TO },
+      );
+      expect(during).toEqual({
+        issued: { active: true, lock: ANCHOR, movement: 0 },
+        active: true,
+        movement: prepend ? ROW : 0,
+      });
+      await page.waitForFunction(() => window.__commandInFlight?.() === false);
+      if (plan) {
+        await settle(page);
+        await expectDeferredUnderLock(page, ANCHOR);
+      }
+      // A size pass can also refresh estimates above the view. The
+      // scroller's offset alone cannot tell us where the row was painted.
+      await expectRowTopAt(page, ANCHOR, travel);
+    });
+  }
+
+  for (const { target, resized, top } of [
+    {
+      target: { index: 31, viewPosition: 0, viewOffset: 100 },
+      resized: 30,
+      top: 100,
+    },
+    {
+      target: { index: 33, viewPosition: 1, viewOffset: 0 },
+      resized: 31,
+      top: 300,
+    },
+  ]) {
+    for (const [twoPasses, layoutFirst] of [
+      [false, false],
+      [true, false],
+      [false, true],
+      [true, true],
+    ] as const) {
+      const change = twoPasses
+        ? "the lock moves back while its target stays put"
+        : "growth moves only its target";
+      const order = layoutFirst ? " with plain layout first" : "";
+      test(`an aligned command holds row-${String(target.index)} when ${change}${order}`, async ({
+        page,
+      }) => {
+        await open(page);
+        const seen = await page.locator(SCROLLER).evaluate(
+          async (node, params) => {
+            const {
+              __structural: append,
+              __scrollToIndex: scroll,
+              __measureRowNow: measure,
+              __commandInFlight: active,
+            } = window;
+            if (!append || !scroll || !measure || !active)
+              throw new Error("missing alignment fixture");
+            append();
+            const done = scroll(params.target);
+            const issued = {
+              active: active(),
+              lock: window.__listView?.()?.lock?.id,
+              scroll: node.scrollTop,
+            };
+            if (params.twoPasses) {
+              // The first pass moves both rows down. In the second, the shrink
+              // above the lock offsets the growth below it only for the target.
+              measure(28, 150);
+              append();
+            }
+            const first = node.scrollTop;
+            if (params.twoPasses) measure(29, 50);
+            measure(params.resized, 150);
+            if (params.layoutFirst) {
+              if (!window.__plainListLayout) throw new Error("missing layout");
+              window.__plainListLayout();
+            }
+            if (params.twoPasses) append();
+            const second = node.scrollTop;
+            const held = active();
+            await done;
+            return { issued, first, second, held };
+          },
+          { target, resized, twoPasses, layoutFirst },
+        );
+        expect(seen.issued).toEqual({
+          active: true,
+          lock: ANCHOR,
+          scroll: 3000,
+        });
+        expect(seen.held).toBe(true);
+        if (twoPasses) {
+          expect(seen.first).toBe(3050);
+          expect(seen.second).toBe(3050);
+        }
+        await viewSettled(page);
+        await expectRowTopAt(page, `row-${String(target.index)}`, top);
+        expect(await scrollTop(page)).toBe(3050);
+      });
+    }
+  }
+
+  test("an end command keeps its landing when the next append follows growth below the lock", async ({
+    page,
+  }) => {
+    await checkEndLanding(page, false);
+  });
+
+  test("an end command keeps its landing when plain layout runs before the size pass", async ({
+    page,
+  }) => {
+    await checkEndLanding(page, true);
+  });
+
+  async function checkEndLanding(
+    page: Page,
+    layoutFirst: boolean,
+  ): Promise<void> {
+    await open(page);
+    await writeScrollTop(page, "end");
+    await viewSettled(page);
+    expect(await scrollTop(page)).toBe(5600);
+    const issued = await page
+      .locator(SCROLLER)
+      .evaluate(async (node, plain) => {
+        const {
+          __structuralPrepend: prepend,
+          __structural: append,
+          __scrollToIndex: scroll,
+          __measureRowNow: measure,
+        } = window;
+        if (!prepend || !append || !scroll || !measure)
+          throw new Error("missing end fixture");
+        prepend();
+        const done = scroll(60);
+        const before = {
+          active: window.__commandInFlight?.(),
+          lock: window.__listView?.()?.lock?.id,
+          scroll: node.scrollTop,
+        };
+        measure(58, 150);
+        // The setup scroll's projection timer can lay out the taller row
+        // before the frame that compensates for it.
+        if (plain) {
+          if (!window.__plainListLayout) throw new Error("missing layout");
+          window.__plainListLayout();
+        }
+        await done;
+        append();
+        return before;
+      }, layoutFirst);
+    expect(issued).toEqual({ active: true, lock: "row-56", scroll: 5700 });
+    await viewSettled(page);
+    await expectRowTopAt(page, "row-59", 300);
+    expect(await scrollTop(page)).toBe(5750);
+  }
+
+  test("a replacement command for the same row after a prepend keeps the first correction", async ({
+    page,
+  }) => {
+    await open(page);
+    const seen = await page.locator(SCROLLER).evaluate(async (node) => {
+      const {
+        __structural: append,
+        __structuralPrepend: prepend,
+        __scrollToIndex: scroll,
+        __commandInFlight: active,
+      } = window;
+      if (!append || !prepend || !scroll || !active)
+        throw new Error("missing replacement fixture");
+      append();
+      const first = scroll(30);
+      prepend();
+      const before = {
+        active: active(),
+        lock: window.__listView?.()?.lock?.id,
+        scroll: node.scrollTop,
+      };
+      const second = scroll(31);
+      await first;
+      const replaced = active();
+      await second;
+      return { before, replaced };
+    });
+    expect(seen).toEqual({
+      before: { active: true, lock: ANCHOR, scroll: 3100 },
+      replaced: true,
+    });
+    await expectRowTopAt(page, ANCHOR, 0);
+    expect(await scrollTop(page)).toBe(3100);
   });
 
   for (const destinationIndex of [20, 0]) {
@@ -2829,4 +3205,51 @@ test("an abandoned width transition cannot move a later unlocked reflow", async 
   await viewSettled(page);
   await expectRowTopAt(page, "row-30", -80);
   await expectRowTopAt(page, "row-31", 300);
+});
+
+test("a deferred measurement above an already followed end adds no second step", async ({
+  page,
+}) => {
+  await openAt(page, "?height=600&draw=500");
+  const list = page.locator(SCROLLER);
+  await list.evaluate((node) => {
+    node.scrollTop = node.scrollHeight;
+  });
+  await expect(page.locator('[data-row="row-59"]')).toBeInViewport();
+  await nextFrames(page, 3);
+  const result = await list.evaluate(async (node) => {
+    const measure = window.__measureRowNow;
+    const prepend = window.__structuralPrepend;
+    const last = node.querySelector('[data-row="row-59"]');
+    if (!measure || !prepend || !last) throw new Error("no fixture");
+    prepend();
+    await new Promise(requestAnimationFrame);
+    const before = node.scrollTop;
+    const top = last.getBoundingClientRect().top;
+    // The chat follows the growing content before the locked pass runs.
+    let followed = 0;
+    const watcher = new MutationObserver(() => {
+      if (node.scrollHeight - node.clientHeight <= before) return;
+      node.scrollTop = node.scrollHeight;
+      followed = node.scrollTop - before;
+      watcher.disconnect();
+    });
+    watcher.observe(node, {
+      attributes: true,
+      attributeFilter: ["style"],
+      subtree: true,
+    });
+    measure(52, 112);
+    const pending = window.__listView?.()?.framePending;
+    await new Promise(requestAnimationFrame);
+    const step = last.getBoundingClientRect().top - top;
+    await new Promise(requestAnimationFrame);
+    return {
+      pending,
+      followed,
+      step,
+      settled: last.getBoundingClientRect().top - top,
+    };
+  });
+  expect(result).toEqual({ pending: true, followed: 12, step: 0, settled: 0 });
 });

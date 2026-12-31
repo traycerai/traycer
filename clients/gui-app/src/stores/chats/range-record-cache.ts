@@ -1,3 +1,6 @@
+import { CHAT_SUBSCRIBE_RECORDS_MINOR } from "@traycer/protocol/host/agent/gui/chat-subscribe-connector-minors";
+import type { RecordKey } from "@traycer/protocol/host/agent/gui/subscribe-records";
+import type { TaggedLedgerEntry, TurnReduction } from "./turn-records";
 import {
   TRANSCRIPT_RANGE_HELD_RECORDS_MAX,
   TRANSCRIPT_HELD_RECORD_ID_MAX_CHARS,
@@ -8,12 +11,24 @@ import type {
   OpenChatEvent,
   OpenMessage,
 } from "@traycer/protocol/host/agent/gui/open-harness-wire";
+import { utf8ByteLength } from "@traycer/protocol/utils/text/utf8";
 import { recordByteLength } from "@traycer/protocol/persistence/chat-transcript/record-bytes";
 import { assistantTurnKey } from "@traycer/protocol/persistence/chat-transcript/fork-boundary";
 import { CHAT_TRANSCRIPT_RECORD_HEAP_OVERHEAD_BYTES } from "@/stores/replica-memory/chat-window-budget";
 import type { RecordLedger } from "@/stores/chats/transcript-window";
 import type { RetainedValueSize } from "@/stores/replica-memory/retained-value-size";
 import { jsonValuesEqual } from "@/lib/json-values-equal";
+
+/** Order and context belong to an accepted page, never to the declaration
+ * (which can be capped, reordered, or contain records of discarded reads).
+ * Keep no body here. The record cache remains its only owner.
+ */
+interface Page {
+  readonly rowIds: readonly string[];
+  readonly rowContext: OpenChatRangeResponse["rowContext"];
+  readonly records: readonly (readonly [key: string, tag: string])[];
+  readonly bytes: number;
+}
 
 /** The budget for bodies the cache holds that the transcript window does not. */
 export const RANGE_RECORD_CACHE_MAX_BYTES = 16 * 1024 * 1024;
@@ -39,19 +54,92 @@ type ServedCopy = CopyFacts &
 /** A body an answer served whole at `tag`, and its size. */
 export type HeldCopy = ServedCopy & { readonly bytes: number };
 
+type PinnedCopy = Pick<HeldCopy, "kind" | "id" | "record" | "bytes">;
+
+/** Records something other than the cache keeps in memory. */
+export interface PinnedRecords {
+  readonly copies: ReadonlyMap<string, PinnedCopy>;
+}
+
 /**
  * The exact copy of each record a request declared, by {@link heldRecordKey}.
- * It ends with the request's ledger entry and the budget never drops a copy,
- * so what is held past the budget is at most the ledger's eight requests'
- * declarations of at most 2,048 copies each, released as each entry ends.
+ * It ends when its answer arrives or its read is forgotten, and the budget
+ * never drops a copy. What is held past the budget is at most the declarations
+ * of the ledger's eight reads and of eight retired ones, 2,048 copies each.
  */
-export interface RangeDeclaration {
+export interface RangeDeclaration extends PinnedRecords {
   readonly line: number;
-  readonly copies: ReadonlyMap<string, HeldCopy>;
+  readonly copies: ReadonlyMap<
+    string,
+    HeldCopy & { readonly entry?: TaggedLedgerEntry }
+  >;
 }
 
 export function heldRecordKey(kind: RecordKind, id: string): string {
   return `${kind}:${id}`;
+}
+
+export function recordKey({ kind, id }: RecordKey): string {
+  return heldRecordKey(kind, id);
+}
+
+/** Pin immutable selections at send time. A staged replacement wins over
+ * the old picture. Reconnect may have only the latter until the first check. */
+export function declareTurnRecords(
+  state: TurnReduction,
+  turnIds: ReadonlySet<string>,
+): RangeDeclaration | null {
+  const copies = new Map<
+    string,
+    HeldCopy & { readonly entry: TaggedLedgerEntry }
+  >();
+  const { published } = state.publication;
+  for (const turn of turnIds) {
+    const target = state.targets.get(turn);
+    const drawn = published.get(turn);
+    for (const selection of [target, drawn]) {
+      if (!selection) continue;
+      for (const entry of selection.entries()) {
+        const { record, bytes, tag } = entry;
+        // The opening can be drawn before any tag has been proved.
+        if (!tag) continue;
+        const body =
+          "role" in record
+            ? { kind: "message" as const, id: record.messageId, record }
+            : { kind: "event" as const, id: record.eventId, record };
+        const key = heldRecordKey(body.kind, body.id);
+        if (
+          !body.id.length ||
+          body.id.length > TRANSCRIPT_HELD_RECORD_ID_MAX_CHARS ||
+          copies.has(key)
+        )
+          continue;
+        copies.set(key, { ...body, entry, bytes, tag, turn });
+        if (copies.size === TRANSCRIPT_RANGE_HELD_RECORDS_MAX)
+          return { line: CHAT_SUBSCRIBE_RECORDS_MINOR, copies };
+      }
+      if (target === drawn) break;
+    }
+  }
+  return copies.size ? { line: CHAT_SUBSCRIBE_RECORDS_MINOR, copies } : null;
+}
+
+/** Every record a complete answer carries, tagged or not. */
+export function pinnedRecordsOf(range: OpenChatRangeResponse): PinnedRecords {
+  const messages = range.messages.map(
+    (record) => ({ kind: "message", id: record.messageId, record }) as const,
+  );
+  const events = range.events.map(
+    (record) => ({ kind: "event", id: record.eventId, record }) as const,
+  );
+  return {
+    copies: new Map(
+      [...messages, ...events].map((copy) => [
+        heldRecordKey(copy.kind, copy.id),
+        { ...copy, bytes: recordByteLength(copy.record) },
+      ]),
+    ),
+  };
 }
 
 /** The window's entry for a record: its body and what the window charges. */
@@ -95,30 +183,104 @@ function retainedSize(bytes: number, bodies: number): RetainedValueSize {
 
 /**
  * Records `chat.subscribe@1.60` answers served whole at a tag, so a later ask
- * can declare them. It charges each body it or a live declaration holds that
- * the window does not, once.
+ * can declare them. It charges each body it or a pin holds that the window
+ * does not, once.
  */
 export function createRangeRecordCache(
   maxBytes: number,
-  declarations: () => readonly RangeDeclaration[],
+  pinned: () => readonly PinnedRecords[],
 ) {
   const entries = new Map<string, HeldCopy>();
+  const pages = new Set<Page>();
+  const pageByRow = new Map<string, Page>();
+  function forget(page: Page): void {
+    pages.delete(page);
+    for (const id of page.rowIds)
+      if (pageByRow.get(id) === page) pageByRow.delete(id);
+  }
+
+  function rememberPage(
+    range: OpenChatRangeResponse,
+    window: RecordLedger,
+  ): void {
+    if (
+      range.incompleteRowIds?.length ||
+      !range.recordTags ||
+      !range.rowIds.length ||
+      new Set(range.rowIds).size !== range.rowIds.length
+    )
+      return;
+    const records: [string, string][] = [];
+    function add(kind: RecordKind, id: string, tag: string): boolean {
+      const key = heldRecordKey(kind, id);
+      const copy = entries.get(key);
+      if (
+        !copy ||
+        copy.tag !== tag ||
+        copy.record !== inWindow(window, kind, id)?.record
+      )
+        return false;
+      records.push([key, tag]);
+      return true;
+    }
+    for (const { messageId } of range.messages)
+      if (!add("message", messageId, range.recordTags.messages[messageId]))
+        return;
+    for (const { eventId } of range.events)
+      if (!add("event", eventId, range.recordTags.events[eventId])) return;
+    if (new Set(records.map(([key]) => key)).size !== records.length) return;
+    const { rowIds, rowContext } = range;
+    const page = {
+      rowIds,
+      rowContext,
+      records,
+      bytes: utf8ByteLength(JSON.stringify([rowIds, rowContext, records])),
+    };
+    pages.add(page);
+    for (const id of rowIds) pageByRow.set(id, page);
+  }
+
+  /** A page can be replayed only with every copy it was served with. */
+  function readPages(current: number | null, rowIds: readonly string[]) {
+    if (current === null || current !== line) return [];
+    const found = [];
+    for (const page of new Set(rowIds.map((id) => pageByRow.get(id)))) {
+      if (!page) continue;
+      const messages: OpenMessage[] = [];
+      const events: OpenChatEvent[] = [];
+      for (const [key, tag] of page.records) {
+        const copy = entries.get(key);
+        if (copy?.tag !== tag) break;
+        if (copy.kind === "message") messages.push(copy.record);
+        else events.push(copy.record);
+      }
+      if (messages.length + events.length === page.records.length)
+        found.push({
+          messages,
+          events,
+          rowContext: page.rowContext,
+          rowIds: page.rowIds.filter((id) => pageByRow.get(id) === page),
+        });
+    }
+    return found;
+  }
+
   let line: number | null = null;
   let charged: {
     readonly bytes: number;
     readonly bodies: number;
-    readonly pins: readonly RangeDeclaration[];
+    readonly pins: readonly PinnedRecords[];
   } | null = null;
 
   /**
    * Charge what is held, and drop the oldest entries past the budget.
-   * Declared copies are counted and never dropped.
+   * Pinned copies are counted and never dropped.
    */
   function settle(window: RecordLedger): RetainedValueSize {
-    const pins = declarations();
+    const pins = pinned();
     const retained = new Set<Body>();
     let bytes = 0;
-    function retain(copy: HeldCopy, droppable: boolean): boolean {
+    function retain(copy: PinnedCopy, droppable: boolean): boolean {
       const { kind, id, record } = copy;
       if (retained.has(record) || inWindow(window, kind, id)?.record === record)
         return true;
@@ -129,23 +291,45 @@ export function createRangeRecordCache(
     }
     for (const { copies } of pins)
       for (const copy of copies.values()) retain(copy, false);
+    // Reserve room for the newest pages before filling the cache with
+    // bodies. Otherwise even a single eviction can discard every page.
+    let metadata = 0;
+    for (const page of [...pages].reverse()) {
+      if (
+        bytes + page.bytes > maxBytes ||
+        metadata + page.bytes > maxBytes / 8 ||
+        !page.rowIds.some((id) => pageByRow.get(id) === page) ||
+        page.records.some(([key, tag]) => entries.get(key)?.tag !== tag)
+      ) {
+        forget(page);
+        continue;
+      }
+      metadata += page.bytes;
+      bytes += page.bytes;
+    }
     for (const entry of [...entries.values()].reverse())
       if (!retain(entry, true))
         entries.delete(heldRecordKey(entry.kind, entry.id));
+    for (const page of pages) {
+      if (page.records.some(([key]) => !entries.has(key))) {
+        bytes -= page.bytes;
+        forget(page);
+      }
+    }
     charged = { bytes, bodies: retained.size, pins };
     return retainedSize(bytes, retained.size);
   }
 
   /**
    * The charge once the window replaced only the records of `messageIds`
-   * since the last settle; settles when a counted declaration has ended.
+   * since the last settle; settles when a counted pin has ended.
    */
   function recharge(
     messageIds: ReadonlySet<string>,
     before: RecordLedger,
     after: RecordLedger,
   ): RetainedValueSize {
-    const pins = declarations();
+    const pins = pinned();
     if (charged === null || charged.pins.some((pin) => !pins.includes(pin)))
       return settle(after);
     let { bytes, bodies } = charged;
@@ -173,39 +357,12 @@ export function createRangeRecordCache(
     return retainedSize(bytes, bodies);
   }
 
-  /** Keep each tagged record of the complete answer `range` as the newest. */
-  function remember(
+  function rememberTaggedRecords(
     range: OpenChatRangeResponse,
-    current: number | null,
+    tags: NonNullable<OpenChatRangeResponse["recordTags"]>,
     window: RecordLedger,
-  ): RetainedValueSize {
-    if (current !== line) {
-      entries.clear();
-      line = current;
-    }
-    const tags = range.recordTags;
-    if (current === null || tags === undefined) return settle(window);
-    function put(served: ServedCopy): void {
-      const { kind, id, tag, record } = served;
-      if (!id.length || id.length > TRANSCRIPT_HELD_RECORD_ID_MAX_CHARS) return;
-      const key = heldRecordKey(kind, id);
-      const previous = entries.get(key);
-      const held = inWindow(window, kind, id);
-      const shared = held?.record === record;
-      // A discarded answer cannot displace a body the window holds.
-      if (!shared && previous !== undefined && previous.record === held?.record)
-        return;
-      entries.delete(key);
-      if (!shared && previous?.tag === tag) {
-        entries.set(key, previous);
-        return;
-      }
-      entries.set(key, {
-        ...served,
-        bytes:
-          held !== undefined && shared ? held.bytes : recordByteLength(record),
-      });
-    }
+    put: (served: ServedCopy) => void,
+  ): void {
     const steered = steeredTurns(range.messages);
     for (const message of range.messages) {
       const id = message.messageId;
@@ -234,6 +391,46 @@ export function createRangeRecordCache(
         turn: typeof event.turnId === "string" ? event.turnId : null,
       });
     }
+  }
+
+  /** Keep each tagged record of the complete answer `range` as the newest. */
+  function remember(
+    range: OpenChatRangeResponse,
+    current: number | null,
+    window: RecordLedger,
+    accepted: boolean,
+  ): RetainedValueSize {
+    if (current !== line) {
+      entries.clear();
+      pages.clear();
+      pageByRow.clear();
+      line = current;
+    }
+    const tags = range.recordTags;
+    if (current === null || tags === undefined) return settle(window);
+    function put(served: ServedCopy): void {
+      const { kind, id, tag, record } = served;
+      if (!id.length || id.length > TRANSCRIPT_HELD_RECORD_ID_MAX_CHARS) return;
+      const key = heldRecordKey(kind, id);
+      const previous = entries.get(key);
+      const held = inWindow(window, kind, id);
+      const shared = held?.record === record;
+      // A discarded answer cannot displace a body the window holds.
+      if (!shared && previous !== undefined && previous.record === held?.record)
+        return;
+      entries.delete(key);
+      if (!shared && previous?.tag === tag) {
+        entries.set(key, previous);
+        return;
+      }
+      entries.set(key, {
+        ...served,
+        bytes:
+          held !== undefined && shared ? held.bytes : recordByteLength(record),
+      });
+    }
+    rememberTaggedRecords(range, tags, window, put);
+    if (accepted) rememberPage(range, window);
     return settle(window);
   }
 
@@ -270,11 +467,23 @@ export function createRangeRecordCache(
 
   return {
     declare,
-    remember,
+    readPages,
+    remember: (
+      range: OpenChatRangeResponse,
+      current: number | null,
+      window: RecordLedger,
+    ) => remember(range, current, window, false),
+    rememberAccepted: (
+      range: OpenChatRangeResponse,
+      current: number | null,
+      window: RecordLedger,
+    ) => remember(range, current, window, true),
     settle,
     recharge,
     clear: (): void => {
       entries.clear();
+      pages.clear();
+      pageByRow.clear();
       line = null;
       charged = null;
     },

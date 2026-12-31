@@ -4,7 +4,10 @@ import { afterEach, vi } from "vitest";
 import type { DraftDocument, DraftWrite } from "@traycer/protocol/host";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatEvent } from "@traycer/protocol/persistence/epic/schemas";
-import { stampDraftKey } from "@traycer-clients/shared/draft-entry-operations";
+import {
+  NEW_CONVERSATION_DRAFTS_KEY,
+  stampDraftKey,
+} from "@traycer-clients/shared/draft-entry-operations";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 import { withDraftTestRequestMethods } from "@/lib/drafts/__tests__/draft-test-request-methods";
 import { drivenDraftStreamClient } from "@/lib/drafts/__tests__/draft-mirror-test-stream";
@@ -20,6 +23,7 @@ import {
   MESSAGE_CONTENT,
   PICKED_SETTINGS,
 } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 export const identity = {
   epicId: "task",
@@ -45,6 +49,7 @@ export function composerDoc(text: string) {
 }
 
 export interface Renderer {
+  readonly checkedLandingHost: (hostId: string) => string;
   readonly landingSends: LandingSendsBridge;
   readonly session: import("@/stores/chats/__tests__/chat-session-test-support").LegacyChatSessionHarness;
   readonly chat: typeof import("@/stores/chats/__tests__/chat-session-test-support");
@@ -65,6 +70,7 @@ export function createMirroredDraftDeliveryHarness() {
     openRendererBeforeSnapshot,
     alignRendererLaunchTime,
     start,
+    startMain,
   };
   afterEach(async () => {
     for (const dispose of cleanup.splice(0).reverse()) dispose();
@@ -145,11 +151,14 @@ export function createMirroredDraftDeliveryHarness() {
       composer,
       interview,
       landingDrafts,
+      checkedLandingHost: (
+        await import("@/lib/drafts/__tests__/checked-landing-host")
+      ).checkedLandingHost,
       mirror,
     };
   }
 
-  async function start() {
+  async function startMain() {
     window.localStorage.clear();
     const main = await DesktopStateTestMain.create();
     harness.preferences = main;
@@ -159,15 +168,20 @@ export function createMirroredDraftDeliveryHarness() {
       new ManualSendsClock(),
     );
     harness.retirements = ledger;
+    return { main, ledger };
+  }
+
+  async function start() {
+    const { main, ledger } = await startMain();
     return { main, ledger, renderer: await openRenderer(main, ledger, "w1") };
   }
 
   return harness;
 }
 
-export function dispatchCaptured(first: Renderer) {
+export function dispatchCaptured(first: Pick<Renderer, "session" | "mirror">) {
   const dispatched = first.session.handle.store.getState().sendMessage({
-    content: MESSAGE_CONTENT,
+    content: sendable(MESSAGE_CONTENT),
     sender: { type: "user", userId: target.accountId },
     settings: PICKED_SETTINGS,
     attachments: [],
@@ -241,7 +255,8 @@ export function holdComposerProjections(
       if (
         holding &&
         change.kind === "record" &&
-        change.id.key === "traycer-gui-app:composer-drafts-by-task"
+        (change.id.key === "traycer-gui-app:composer-drafts-by-task" ||
+          change.id.key === NEW_CONVERSATION_DRAFTS_KEY)
       ) {
         pending.push(() => receive(change));
         return;
@@ -274,6 +289,7 @@ export function holdComposerProjections(
  * returned `emitDelete` is the stream's delete frame.
  */
 export function mountEchoHost(renderer: Renderer, hostId: string) {
+  const storeId = renderer.checkedLandingHost(hostId);
   const deletes: string[] = [];
   const upserts: DraftWrite[] = [];
   const revisions = new Map<string, number>();
@@ -289,6 +305,7 @@ export function mountEchoHost(renderer: Renderer, hostId: string) {
           return Promise.resolve({
             drafts: [],
             tombstones: [],
+            storeId,
             snapshotSeq: 0,
             scopeId: null,
           });

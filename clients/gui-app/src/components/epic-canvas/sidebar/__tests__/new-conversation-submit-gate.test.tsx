@@ -113,7 +113,7 @@ const testState = vi.hoisted(() => ({
   installEditor: null as (() => void) | null,
   ingesting: false,
   resolvingPaths: false,
-  attachmentPresence: null as ((hash: string) => boolean) | null,
+  taskLoaded: false,
   bodyAttachmentPresence: null as ((hash: string) => boolean) | null,
   bodyPickerStore: null as ComposerPickerStore | null,
   bodyInitialSelection: null as { from: number; to: number } | null,
@@ -274,11 +274,6 @@ const TOOLBAR_DEFAULTS = vi.hoisted(
   }),
 );
 
-// The agent gates read the placement host's own lists; nothing here stages a
-// sandbox or sits on one, so none of them holds or refuses a send.
-vi.mock("@/hooks/sandboxes/use-sandbox-agent-gate", () => ({
-  useSandboxAgentGate: () => ({ blocked: false, hint: null, notice: null }),
-}));
 vi.mock("@/hooks/sandboxes/use-staged-send-sign-in-check", () => ({
   useStagedSendSignInCheck: () => ({
     check: () => null,
@@ -432,6 +427,9 @@ vi.mock("@/hooks/host/use-composer-placement", () => {
       submitTarget: target,
       hostLabelFor: () => "Local",
       followsEffective: true,
+      nothingCanTake: false,
+      ownerPending: false,
+      thisComputerAllowed: true,
     }),
   };
 });
@@ -461,6 +459,7 @@ vi.mock("@/hooks/use-epic-store", () => ({
   useEpicStore: () => ({
     chats: { byId: {}, allIds: [] },
   }),
+  useMaybeEpicStore: () => testState.taskLoaded,
 }));
 
 vi.mock("@/providers/use-runner-host", () => ({
@@ -584,7 +583,6 @@ vi.mock(
 );
 vi.mock("@/lib/attachments/use-attachment-blob-src", () => ({
   useEpicImageFetcher: () => vi.fn(),
-  useEpicAttachmentBytesPresence: () => testState.attachmentPresence,
 }));
 vi.mock("@/stores/epics/canvas/store", () => ({
   useEpicCanvasStore: {
@@ -620,7 +618,7 @@ afterEach(() => {
   testState.installEditor = null;
   testState.ingesting = false;
   testState.resolvingPaths = false;
-  testState.attachmentPresence = null;
+  testState.taskLoaded = false;
   testState.bodyAttachmentPresence = null;
   testState.bodyPickerStore = null;
   testState.bodyInitialSelection = null;
@@ -666,6 +664,7 @@ function Med4Harness(props: { readonly focused: boolean }) {
               parentId={null}
               hostId={null}
               dismissPickerRef={dismissPickerRef}
+              inTile={false}
               onSubmitted={() => undefined}
             />
           </NewConversationTransientContext.Provider>
@@ -729,6 +728,7 @@ describe("NewConversationModalBody direct submit gate", () => {
         parentId={null}
         hostId={null}
         dismissPickerRef={createRef<(() => boolean) | null>()}
+        inTile={false}
         onSubmitted={() => undefined}
       />,
       { wrapper: QueryWrapper },
@@ -771,6 +771,7 @@ describe("NewConversationModalBody direct submit gate", () => {
         parentId={null}
         hostId={null}
         dismissPickerRef={createRef<(() => boolean) | null>()}
+        inTile={false}
         onSubmitted={() => undefined}
       />,
       { wrapper: QueryWrapper },
@@ -807,6 +808,7 @@ describe("NewConversationModalBody direct submit gate", () => {
         parentId={null}
         hostId={null}
         dismissPickerRef={createRef<(() => boolean) | null>()}
+        inTile={false}
         onSubmitted={() => undefined}
       />,
       { wrapper: QueryWrapper },
@@ -839,6 +841,7 @@ describe("NewConversationModalBody direct submit gate", () => {
         parentId={null}
         hostId={null}
         dismissPickerRef={createRef<(() => boolean) | null>()}
+        inTile={false}
         onSubmitted={() => undefined}
       />,
       { wrapper: QueryWrapper },
@@ -855,12 +858,7 @@ describe("NewConversationModalBody direct submit gate", () => {
     expect(request.initialMessage?.sentFromHostId ?? null).toBeNull();
   });
 
-  it("treats every hash as present before snapshot readiness, then defers to the real predicate", () => {
-    // The modal's `hasPastedImageBytes` is now the union of this window's
-    // composer image store (always available, hash-first) and the epic's
-    // attachment-presence snapshot. Before that snapshot is ready it treats
-    // every hash as present rather than withholding a predicate entirely -
-    // there is no longer a "no predicate" state.
+  it("treats every hash as present before the task loads, then only what this window's image store holds", () => {
     const view = render(
       <NewConversationModalBody
         epicId="epic-1"
@@ -869,6 +867,7 @@ describe("NewConversationModalBody direct submit gate", () => {
         parentId={null}
         hostId={null}
         dismissPickerRef={createRef<(() => boolean) | null>()}
+        inTile={false}
         onSubmitted={() => undefined}
       />,
       { wrapper: QueryWrapper },
@@ -876,7 +875,7 @@ describe("NewConversationModalBody direct submit gate", () => {
 
     expect(testState.bodyAttachmentPresence?.("anything")).toBe(true);
 
-    testState.attachmentPresence = (hash) => hash === "present-hash";
+    testState.taskLoaded = true;
     view.rerender(
       <NewConversationModalBody
         epicId="epic-1"
@@ -885,11 +884,11 @@ describe("NewConversationModalBody direct submit gate", () => {
         parentId={null}
         hostId={null}
         dismissPickerRef={createRef<(() => boolean) | null>()}
+        inTile={false}
         onSubmitted={() => undefined}
       />,
     );
 
-    expect(testState.bodyAttachmentPresence?.("present-hash")).toBe(true);
     expect(testState.bodyAttachmentPresence?.("missing-hash")).toBe(false);
   });
 
@@ -903,6 +902,7 @@ describe("NewConversationModalBody direct submit gate", () => {
         parentId={null}
         hostId={null}
         dismissPickerRef={createRef<(() => boolean) | null>()}
+        inTile={false}
         onSubmitted={() => undefined}
       />,
       { wrapper: QueryWrapper },
@@ -925,6 +925,7 @@ describe("NewConversationModalBody direct submit gate", () => {
         parentId={null}
         hostId={null}
         dismissPickerRef={createRef<(() => boolean) | null>()}
+        inTile={false}
         onSubmitted={() => undefined}
       />,
     );
@@ -945,6 +946,7 @@ describe("NewConversationModalBody direct submit gate", () => {
         parentId={null}
         hostId={null}
         dismissPickerRef={createRef<(() => boolean) | null>()}
+        inTile={false}
         onSubmitted={() => undefined}
       />,
       { wrapper: QueryWrapper },
@@ -967,6 +969,7 @@ describe("NewConversationModalBody direct submit gate", () => {
         parentId={null}
         hostId={null}
         dismissPickerRef={createRef<(() => boolean) | null>()}
+        inTile={false}
         onSubmitted={() => undefined}
       />,
     );
@@ -1030,7 +1033,9 @@ describe("NewConversationModalBody submit generation guard", () => {
       testState.installEditor?.();
       testState.bodySubmit?.();
     });
-    expect(imageStoreMocks.getImageBytes).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() =>
+      expect(imageStoreMocks.getImageBytes).toHaveBeenCalledTimes(1),
+    );
 
     function edit(content: JsonContent): void {
       act(() => {
@@ -1115,7 +1120,9 @@ describe("NewConversationModalBody submit generation guard", () => {
       testState.bodySubmit?.();
     });
     expect(testState.createChat).not.toHaveBeenCalled();
-    expect(imageStoreMocks.getImageBytes).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() =>
+      expect(imageStoreMocks.getImageBytes).toHaveBeenCalledTimes(1),
+    );
 
     // Session-warm by the time the user clicks again, so this second submit
     // would take the SYNCHRONOUS path - the one the per-arm guard never
@@ -1217,6 +1224,7 @@ describe("NewConversationModalBody mirror line", () => {
         parentId={null}
         hostId={null}
         dismissPickerRef={createRef<(() => boolean) | null>()}
+        inTile={false}
         onSubmitted={() => undefined}
       />,
       { wrapper: QueryWrapper },

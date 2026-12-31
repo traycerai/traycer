@@ -1,4 +1,5 @@
 import {
+  Bot,
   LayoutTemplate,
   MessageSquare,
   PanelBottom,
@@ -9,13 +10,14 @@ import {
 } from "lucide-react";
 import {
   BAR_HOST_OPTIONS,
+  HIGHLIGHT_UNREAD_OPTIONS,
   SURFACE_GROUPS,
   READING_WIDTH_OPTIONS,
   TAB_STRIP_PLACEMENT_OPTIONS,
   type SurfaceGroupId,
 } from "@/components/layout-editor/regions/region-grammar";
 import { surfaceChanged } from "@/components/layout-editor/regions/surface-diff";
-import { LAYOUT } from "@/components/settings/panels/layout-settings.definitions";
+import { APPEARANCE } from "@/components/settings/panels/appearance-settings.definitions";
 import type { LayoutArrangement } from "@/lib/layout/layout-arrangement";
 import { layoutModified } from "@/lib/layout/layout-diff";
 import {
@@ -29,9 +31,9 @@ import {
 } from "@/lib/layout/layout-values";
 
 /**
- * The layout form's areas: the Presets block and the five surfaces, each with
+ * The layout form's areas: Layout presets and the surface groups, each with
  * its icon, description, changed dot and one-line summary. Both hosts of the
- * form (Settings > Layout and the editor inspector) read them from here.
+ * form (Settings' Layout tab and the editor inspector) read them from here.
  */
 
 export type LayoutAreaId = "presets" | SurfaceGroupId;
@@ -40,13 +42,17 @@ export interface LayoutArea {
   readonly id: LayoutAreaId;
   readonly label: string;
   readonly icon: LucideIcon;
+  /** The one line under the area's name, above its rows. */
   readonly description: string;
+  /** What is inside, in a few words under its name in a list. */
+  readonly detail: string;
 }
 
 const AREA_ICONS: Readonly<Record<SurfaceGroupId, LucideIcon>> = {
   topBar: PanelTop,
   sidebar: PanelLeft,
   chat: MessageSquare,
+  agent: Bot,
   composer: SquarePen,
   statusBar: PanelBottom,
 };
@@ -55,12 +61,23 @@ const AREA_DESCRIPTIONS: Readonly<Record<SurfaceGroupId, string>> = {
   topBar: "Tabs for tasks and app pages. Tabs inside a task are not affected.",
   sidebar: "Which side the sidebar takes, and the panels on its rail.",
   chat: "How a conversation reads, and what sits beside it.",
+  agent: "How a bot’s messages stand out.",
   composer: "What sits above the message box, and on its toolbar.",
   statusBar:
     "Usage limits and the resource monitor: where each sits and how much it shows.",
 };
 
-/** The five areas that are surfaces of the app, in reading order. */
+const AREA_DETAILS: Readonly<Record<SurfaceGroupId, string>> = {
+  // A narrow list wraps this, and not between "tabs" and "sit".
+  topBar: "Where tabs\u00a0sit",
+  sidebar: "Side, panels, their order",
+  chat: "Width, minimap, message details",
+  agent: "When a bot’s message stands out",
+  composer: "Toolbar, chips above the box",
+  statusBar: "Limits and monitor readings",
+};
+
+/** The areas that are surface groups of the app, in reading order. */
 export const SURFACE_AREAS: ReadonlyArray<
   LayoutArea & { readonly id: SurfaceGroupId }
 > = SURFACE_GROUPS.map((group) => ({
@@ -68,16 +85,18 @@ export const SURFACE_AREAS: ReadonlyArray<
   label: group.label,
   icon: AREA_ICONS[group.id],
   description: AREA_DESCRIPTIONS[group.id],
+  detail: AREA_DETAILS[group.id],
 }));
 
-/** Presets first - the coarsest control - then the surfaces. */
+/** Layout presets first - the coarsest control - then the surfaces. */
 export const LAYOUT_AREAS: ReadonlyArray<LayoutArea> = [
   {
     id: "presets",
-    label: LAYOUT.definitions.presets.label,
+    label: APPEARANCE.definitions.presets.label,
     icon: LayoutTemplate,
     description:
-      "How much the app shows at once. A preset never moves anything.",
+      "Replaces display and style choices. Keeps your panels and where they sit.",
+    detail: "How much shows at once",
   },
   ...SURFACE_AREAS,
 ];
@@ -114,6 +133,8 @@ export function layoutAreaSummary(
     case "chat":
       // The area's leading row, the way Task tabs reads its Placement.
       return optionLabel(READING_WIDTH_OPTIONS, arrangement.readingWidth);
+    case "agent":
+      return optionLabel(HIGHLIGHT_UNREAD_OPTIONS, arrangement.highlightUnread);
     case "composer":
       return composerSummary(values, arrangement);
     case "statusBar":

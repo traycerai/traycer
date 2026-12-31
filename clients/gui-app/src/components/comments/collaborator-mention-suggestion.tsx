@@ -169,7 +169,11 @@ function MentionSuggestionListContent({
       });
     };
     reposition();
-    const cleanup = autoUpdate(virtualReference, floating, reposition);
+    // The caret also moves with a comment's box that travels over a canvas,
+    // which nothing but the caret's own place tells.
+    const cleanup = autoUpdate(virtualReference, floating, reposition, {
+      animationFrame: true,
+    });
     return () => {
       active = false;
       cleanup();
@@ -228,6 +232,7 @@ function MentionSuggestionListContent({
               )}
               onMouseEnter={() => setSelectedIndex(index)}
               onMouseDown={(event) => {
+                if (event.button !== 0) return;
                 event.preventDefault();
                 command({ id: item.userId, label: name });
               }}

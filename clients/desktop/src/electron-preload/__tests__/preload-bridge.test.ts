@@ -133,7 +133,6 @@ interface PreloadBridge {
   ): { dispose: () => void };
   readonly authnBaseUrl: string;
   readonly poolBaseUrl: string;
-  readonly initialRoute: string | null;
   readonly windows: {
     readonly windowId: string;
     list(): Promise<unknown>;
@@ -144,7 +143,7 @@ interface PreloadBridge {
       tabId: string,
     ): Promise<unknown>;
     ownership: {
-      snapshot(): Promise<unknown>;
+      snapshot(admission: number | undefined): Promise<unknown>;
       claim(tabId: string, epicId: string): Promise<unknown>;
       release(tabId: string): Promise<void>;
       onChange(handler: (entries: unknown) => void): { dispose: () => void };
@@ -188,6 +187,7 @@ interface PreloadBridge {
   revokeAllSessions(bearerToken: string): Promise<unknown>;
   requestStepUpChallenge(bearerToken: string): Promise<unknown>;
   verifyStepUpChallenge(bearerToken: string, code: string): Promise<unknown>;
+  claimWhatsNew(bearerToken: string, release: "2.0"): Promise<unknown>;
   onAuthCallback(handler: () => void): {
     dispose: () => void;
   };
@@ -196,6 +196,7 @@ interface PreloadBridge {
     onForegroundDisplay(
       handler: (display: DesktopNotificationForegroundDisplay) => void,
     ): { dispose: () => void };
+    onClick(handler: (payload: unknown) => void): { dispose: () => void };
   };
   tokenStore: {
     get(): Promise<string | null>;
@@ -218,6 +219,7 @@ interface PreloadBridge {
     readonly offerId: number;
   }): Promise<unknown>;
   hostManagement: {
+    reopenForHostUpdate(): Promise<void>;
     convergeReady(force: boolean): Promise<unknown>;
     applyStaged(trigger: "launch" | "manual", force: boolean): Promise<unknown>;
     activateInstalled(force: boolean): Promise<unknown>;
@@ -286,7 +288,6 @@ interface PreloadBridge {
 interface LoadPreloadOptions {
   authnApiUrl: string | undefined;
   desktopDev: string | undefined;
-  initialRouteArg: string | undefined;
   invokeFn: InvokeFn | undefined;
   sendSyncFn: SendSyncFn | undefined;
 }
@@ -304,13 +305,6 @@ async function loadPreload(
   }
   const previousAuthnApiUrl = process.env.AUTHN_API_URL;
   const previousDesktopDev = process.env.TRAYCER_DESKTOP_DEV;
-  const previousArgv = process.argv;
-  process.argv =
-    options.initialRouteArg === undefined
-      ? previousArgv.filter(
-          (arg) => !arg.startsWith("--traycer-initial-route="),
-        )
-      : [...previousArgv, options.initialRouteArg];
   if (options.authnApiUrl === undefined) {
     delete process.env.AUTHN_API_URL;
   } else {
@@ -332,7 +326,6 @@ async function loadPreload(
   } else {
     process.env.TRAYCER_DESKTOP_DEV = previousDesktopDev;
   }
-  process.argv = previousArgv;
   const bridge = fakeElectron.exposed.get("runnerHostTransport");
   if (bridge === undefined) {
     throw new Error("preload did not expose runnerHostTransport");
@@ -354,7 +347,6 @@ describe("preload auth-callback replay", () => {
     const bridge = await loadPreload({
       authnApiUrl: undefined,
       desktopDev: undefined,
-      initialRouteArg: undefined,
       invokeFn: undefined,
       sendSyncFn: undefined,
     });
@@ -375,7 +367,6 @@ describe("preload auth-callback replay", () => {
     const bridge = await loadPreload({
       authnApiUrl: undefined,
       desktopDev: undefined,
-      initialRouteArg: undefined,
       invokeFn: undefined,
       sendSyncFn: undefined,
     });
@@ -400,7 +391,6 @@ describe("preload auth-callback replay", () => {
     const bridge = await loadPreload({
       authnApiUrl: undefined,
       desktopDev: undefined,
-      initialRouteArg: undefined,
       invokeFn: undefined,
       sendSyncFn: undefined,
     });
@@ -430,7 +420,6 @@ describe("preload foreground-notification buffering", () => {
     const bridge = await loadPreload({
       authnApiUrl: undefined,
       desktopDev: undefined,
-      initialRouteArg: undefined,
       invokeFn: undefined,
       sendSyncFn: undefined,
     });
@@ -471,7 +460,6 @@ describe("preload foreground-notification buffering", () => {
     const bridge = await loadPreload({
       authnApiUrl: undefined,
       desktopDev: undefined,
-      initialRouteArg: undefined,
       invokeFn: undefined,
       sendSyncFn: undefined,
     });
@@ -519,7 +507,6 @@ describe("preload host-management mutation invokes", () => {
     const bridge = await loadPreload({
       authnApiUrl: undefined,
       desktopDev: undefined,
-      initialRouteArg: undefined,
       invokeFn: (channel, ...args) => {
         calls.push({ channel, args });
         return Promise.resolve({ kind: "deferred", message: "not now" });
@@ -527,6 +514,7 @@ describe("preload host-management mutation invokes", () => {
       sendSyncFn: undefined,
     });
 
+    await bridge.hostManagement.reopenForHostUpdate();
     await bridge.hostManagement.convergeReady(true);
     await bridge.hostManagement.applyStaged("launch", false);
     await bridge.hostManagement.activateInstalled(true);
@@ -534,6 +522,10 @@ describe("preload host-management mutation invokes", () => {
     await bridge.hostManagement.registerService();
 
     expect(calls).toEqual([
+      {
+        channel: RunnerHostInvoke.traycerHostReopenForUpdate,
+        args: [],
+      },
       {
         channel: RunnerHostInvoke.traycerHostConvergeReady,
         args: [{ force: true }],
@@ -565,18 +557,6 @@ describe("preload new-capability wiring", () => {
     vi.unstubAllGlobals();
   });
 
-  it("exposes the window initial route from preload bootstrap arguments", async () => {
-    const bridge = await loadPreload({
-      authnApiUrl: undefined,
-      desktopDev: undefined,
-      initialRouteArg: "--traycer-initial-route=%2Fepics%2Fepic-a%2Ftab-a",
-      invokeFn: undefined,
-      sendSyncFn: undefined,
-    });
-
-    expect(bridge.initialRoute).toBe("/epics/epic-a/tab-a");
-  });
-
   it("routes native notification settings through dedicated IPC", async () => {
     const platform = vi
       .spyOn(process, "platform", "get")
@@ -586,7 +566,6 @@ describe("preload new-capability wiring", () => {
     const bridge = await loadPreload({
       authnApiUrl: undefined,
       desktopDev: undefined,
-      initialRouteArg: undefined,
       invokeFn: (channel, ...args) => {
         calls.push({ channel, args });
         return Promise.resolve(undefined);
@@ -603,13 +582,40 @@ describe("preload new-capability wiring", () => {
     platform.mockRestore();
   });
 
+  it("tells main a window hears notification clicks only while subscribed", async () => {
+    const reports: unknown[][] = [];
+    const bridge = await loadPreload({
+      authnApiUrl: undefined,
+      desktopDev: undefined,
+      invokeFn: (channel, ...args) => {
+        if (channel === RunnerHostInvoke.notificationClickListening) {
+          reports.push(args);
+        }
+        return Promise.resolve(undefined);
+      },
+      sendSyncFn: undefined,
+    });
+    const received: unknown[] = [];
+
+    const subscription = bridge.notifications.onClick((payload) => {
+      // The report goes out once the handler can hear what main sends back.
+      received.push(payload);
+    });
+    expect(reports).toEqual([[true]]);
+    fakeElectron.emit(RunnerHostEvent.notificationClick, "press");
+    expect(received).toEqual(["press"]);
+
+    subscription.dispose();
+
+    expect(reports).toEqual([[true], [false]]);
+  });
+
   it("forwards Windows top-level menu popup requests with their anchor", async () => {
     const calls: Array<{ readonly channel: string; readonly args: unknown[] }> =
       [];
     const bridge = await loadPreload({
       authnApiUrl: undefined,
       desktopDev: undefined,
-      initialRouteArg: undefined,
       invokeFn: (channel, ...args) => {
         calls.push({ channel, args });
         return Promise.resolve(undefined);
@@ -629,7 +635,6 @@ describe("preload new-capability wiring", () => {
     const bridge = await loadPreload({
       authnApiUrl: undefined,
       desktopDev: undefined,
-      initialRouteArg: undefined,
       invokeFn: undefined,
       sendSyncFn: undefined,
     });
@@ -641,7 +646,6 @@ describe("preload new-capability wiring", () => {
     const bridge = await loadPreload({
       authnApiUrl: undefined,
       desktopDev: undefined,
-      initialRouteArg: undefined,
       invokeFn: (channel, token) => {
         if (channel !== RunnerHostInvoke.validateAuthTokenIdentity) {
           throw new Error(`unexpected channel ${channel}`);
@@ -662,7 +666,6 @@ describe("preload new-capability wiring", () => {
     const bridge = await loadPreload({
       authnApiUrl: undefined,
       desktopDev: undefined,
-      initialRouteArg: undefined,
       invokeFn,
       sendSyncFn: undefined,
     });
@@ -672,6 +675,7 @@ describe("preload new-capability wiring", () => {
     await bridge.revokeAllSessions("jwt");
     await bridge.requestStepUpChallenge("jwt");
     await bridge.verifyStepUpChallenge("jwt", "123456");
+    await bridge.claimWhatsNew("jwt", "2.0");
 
     expect(invokeFn).toHaveBeenCalledWith(
       RunnerHostInvoke.listUserSessions,
@@ -696,13 +700,17 @@ describe("preload new-capability wiring", () => {
       "jwt",
       "123456",
     );
+    expect(invokeFn).toHaveBeenCalledWith(
+      RunnerHostInvoke.claimWhatsNew,
+      "jwt",
+      "2.0",
+    );
   });
 
   it("exposes the build-time DESKTOP_AUTHN_BASE_URL constant", async () => {
     const bridge = await loadPreload({
       authnApiUrl: undefined,
       desktopDev: undefined,
-      initialRouteArg: undefined,
       invokeFn: undefined,
       sendSyncFn: undefined,
     });
@@ -716,7 +724,6 @@ describe("preload new-capability wiring", () => {
     const bridge = await loadPreload({
       authnApiUrl: undefined,
       desktopDev: undefined,
-      initialRouteArg: undefined,
       invokeFn,
       sendSyncFn: undefined,
     });
@@ -729,7 +736,6 @@ describe("preload new-capability wiring", () => {
     const bridge = await loadPreload({
       authnApiUrl: undefined,
       desktopDev: undefined,
-      initialRouteArg: undefined,
       invokeFn,
       sendSyncFn: undefined,
     });
@@ -745,7 +751,6 @@ describe("preload new-capability wiring", () => {
     const bridge = await loadPreload({
       authnApiUrl: undefined,
       desktopDev: undefined,
-      initialRouteArg: undefined,
       invokeFn,
       sendSyncFn: undefined,
     });
@@ -763,7 +768,6 @@ describe("preload new-capability wiring", () => {
     const bridge = await loadPreload({
       authnApiUrl: undefined,
       desktopDev: undefined,
-      initialRouteArg: undefined,
       invokeFn,
       sendSyncFn: undefined,
     });
@@ -834,7 +838,6 @@ describe("preload new-capability wiring", () => {
     const bridge = await loadPreload({
       authnApiUrl: undefined,
       desktopDev: undefined,
-      initialRouteArg: undefined,
       invokeFn,
       sendSyncFn: undefined,
     });
@@ -1013,7 +1016,6 @@ describe("preload new-capability wiring", () => {
     const bridge = await loadPreload({
       authnApiUrl: undefined,
       desktopDev: undefined,
-      initialRouteArg: undefined,
       invokeFn,
       sendSyncFn: undefined,
     });
@@ -1026,7 +1028,7 @@ describe("preload new-capability wiring", () => {
     await expect(
       bridge.windows.requestOpenEpicInNewWindow("epic-a", "Alpha", "tab-a"),
     ).resolves.toEqual({ result: "moved", windowId: "new-window" });
-    await expect(bridge.windows.ownership.snapshot()).resolves.toEqual([
+    await expect(bridge.windows.ownership.snapshot(7)).resolves.toEqual([
       { tabId: "tab-a", epicId: "epic-a", windowId: "preload-window" },
     ]);
     await expect(
@@ -1123,7 +1125,10 @@ describe("preload new-capability wiring", () => {
       "Alpha",
       "tab-a",
     );
-    expect(invokeFn).toHaveBeenCalledWith(RunnerHostInvoke.ownershipSnapshot);
+    expect(invokeFn).toHaveBeenCalledWith(
+      RunnerHostInvoke.ownershipSnapshot,
+      7,
+    );
     expect(invokeFn).toHaveBeenCalledWith(
       RunnerHostInvoke.ownershipClaim,
       "tab-a",
@@ -1181,7 +1186,6 @@ describe("preload new-capability wiring", () => {
     const bridge = await loadPreload({
       authnApiUrl: undefined,
       desktopDev: undefined,
-      initialRouteArg: undefined,
       invokeFn,
       sendSyncFn: undefined,
     });
@@ -1204,7 +1208,6 @@ describe("preload new-capability wiring", () => {
     const bridge = await loadPreload({
       authnApiUrl: undefined,
       desktopDev: undefined,
-      initialRouteArg: undefined,
       invokeFn,
       sendSyncFn: undefined,
     });
@@ -1263,7 +1266,6 @@ describe("preload new-capability wiring", () => {
     const bridge = await loadPreload({
       authnApiUrl: undefined,
       desktopDev: undefined,
-      initialRouteArg: undefined,
       invokeFn,
       sendSyncFn: undefined,
     });
@@ -1281,12 +1283,90 @@ describe("preload new-capability wiring", () => {
     expect(invokeFn).toHaveBeenCalledTimes(2);
   });
 
+  it("sends Remove all only for an assigned live stream and rejects stale orders", async () => {
+    const sent = vi.fn(() => true);
+    const report = Promise.withResolvers<unknown>();
+    const refused = Promise.withResolvers<unknown>();
+    const delayed = Promise.withResolvers<boolean>();
+    const late = Promise.withResolvers<unknown>();
+    let streamId = "";
+    const bridge = await loadPreload({
+      authnApiUrl: undefined,
+      desktopDev: undefined,
+      sendSyncFn: undefined,
+      invokeFn: async (channel, payload) => {
+        if (channel !== RunnerHostInvoke.browserViewDirectRemoval)
+          return answerNothingButEmptySnapshot(channel);
+        if (
+          typeof payload !== "object" ||
+          payload === null ||
+          !("kind" in payload)
+        )
+          throw new Error("Missing removal payload");
+        if (payload.kind === "open" && "streamId" in payload)
+          streamId = String(payload.streamId);
+        if (payload.kind === "claim" && "requestId" in payload) {
+          if (payload.requestId === "failed")
+            throw new Error("Claim unavailable");
+          if (payload.requestId === "late") return delayed.promise;
+          return payload.requestId === "live";
+        }
+        if (payload.kind === "result" && "requestId" in payload) {
+          if (payload.requestId === "late") late.resolve(payload);
+          else
+            (payload.requestId === "failed" ? refused : report).resolve(
+              payload,
+            );
+        }
+      },
+    });
+    const registration = bridge.browserView.registerDirectLoginRemoval(
+      "user-a",
+      "team",
+      sent,
+    );
+    expect(streamId).not.toBe("");
+    const order = (requestId: string) =>
+      fakeElectron.emit(RunnerHostEvent.browserViewDirectRemoval, {
+        streamId,
+        requestId,
+        expiresAt: Date.now() + 5000,
+      });
+    order("stale");
+    order("live");
+    expect(await report.promise).toEqual({
+      kind: "result",
+      requestId: "live",
+      sent: true,
+    });
+    vi.useFakeTimers();
+    try {
+      order("late");
+      vi.advanceTimersByTime(5000);
+      delayed.resolve(true);
+      expect(await late.promise).toEqual({
+        kind: "result",
+        requestId: "late",
+        sent: false,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+    order("failed");
+    expect(await refused.promise).toEqual({
+      kind: "result",
+      requestId: "failed",
+      sent: false,
+    });
+    registration.dispose();
+    expect(sent).toHaveBeenCalledTimes(1);
+  });
+
   it("routes the sessions-stream open/close/send trio to their H10 channels", async () => {
     const invokeFn = vi.fn(async () => undefined);
     const bridge = await loadPreload({
       authnApiUrl: undefined,
       desktopDev: undefined,
-      initialRouteArg: undefined,
       invokeFn,
       sendSyncFn: undefined,
     });
@@ -1346,7 +1426,6 @@ describe("preload new-capability wiring", () => {
     const bridge = await loadPreload({
       authnApiUrl: undefined,
       desktopDev: undefined,
-      initialRouteArg: undefined,
       invokeFn,
       sendSyncFn: undefined,
     });
@@ -1366,7 +1445,6 @@ describe("preload new-capability wiring", () => {
     const bridge = await loadPreload({
       authnApiUrl: undefined,
       desktopDev: undefined,
-      initialRouteArg: undefined,
       invokeFn,
       sendSyncFn: undefined,
     });
@@ -1472,7 +1550,6 @@ describe("preload local-host snapshot convergence", () => {
     const bridge = await loadPreload({
       authnApiUrl: undefined,
       desktopDev: undefined,
-      initialRouteArg: undefined,
       invokeFn: (channel: string) =>
         Promise.resolve(
           channel === RunnerHostInvoke.localHostSnapshot ? snapshot : undefined,
@@ -1499,7 +1576,6 @@ describe("preload local-host snapshot convergence", () => {
     const bridge = await loadPreload({
       authnApiUrl: undefined,
       desktopDev: undefined,
-      initialRouteArg: undefined,
       invokeFn: (channel: string) =>
         Promise.resolve(
           channel === RunnerHostInvoke.localHostSnapshot ? snapshot : undefined,
@@ -1531,7 +1607,6 @@ describe("preload local-host snapshot convergence", () => {
     const bridge = await loadPreload({
       authnApiUrl: undefined,
       desktopDev: undefined,
-      initialRouteArg: undefined,
       invokeFn: (channel: string) => {
         if (channel !== RunnerHostInvoke.localHostSnapshot) {
           return Promise.resolve(undefined);
@@ -1573,7 +1648,6 @@ describe("preload local-host snapshot convergence", () => {
     const bridge = await loadPreload({
       authnApiUrl: undefined,
       desktopDev: undefined,
-      initialRouteArg: undefined,
       invokeFn: (channel: string) =>
         channel === RunnerHostInvoke.localHostSnapshot
           ? new Promise((resolve) => {
@@ -1606,7 +1680,6 @@ describe("preload exposes the host-lifecycle surface", () => {
     const bridge = await loadPreload({
       authnApiUrl: undefined,
       desktopDev: undefined,
-      initialRouteArg: undefined,
       invokeFn: undefined,
       sendSyncFn: (channel: string) =>
         channel === RunnerHostSync.localHostCapability ? "none" : null,
@@ -1641,7 +1714,6 @@ describe("preload exposes the soundtrack source", () => {
     return loadPreload({
       authnApiUrl: undefined,
       desktopDev: undefined,
-      initialRouteArg: undefined,
       invokeFn: options.invokeFn,
       sendSyncFn: (channel: string) =>
         channel === RunnerHostSync.soundtrackSourceAvailable
@@ -1690,7 +1762,6 @@ describe("preload host-token era reads", () => {
     const bridge = await loadPreload({
       authnApiUrl: undefined,
       desktopDev: undefined,
-      initialRouteArg: undefined,
       invokeFn: undefined,
       sendSyncFn: (channel, userId) =>
         channel !== RunnerHostSync.hostTokensSignInEndsAt
@@ -1708,7 +1779,6 @@ describe("preload host-token era reads", () => {
     const bridge = await loadPreload({
       authnApiUrl: undefined,
       desktopDev: undefined,
-      initialRouteArg: undefined,
       invokeFn: undefined,
       sendSyncFn: (channel) =>
         channel === RunnerHostSync.hostTokensEra ? 0 : null,
@@ -1751,7 +1821,6 @@ describe("preload host-token era reads", () => {
     const bridge = await loadPreload({
       authnApiUrl: undefined,
       desktopDev: undefined,
-      initialRouteArg: undefined,
       invokeFn: (channel, ...args) => {
         invoked.push(channel);
         return answerNothingButEmptySnapshot(channel, ...args);
@@ -1806,7 +1875,6 @@ describe("preload pool address", () => {
     const bridge = await loadPreload({
       authnApiUrl: undefined,
       desktopDev: undefined,
-      initialRouteArg: undefined,
       invokeFn: undefined,
       sendSyncFn: undefined,
     });

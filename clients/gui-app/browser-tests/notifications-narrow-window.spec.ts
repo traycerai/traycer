@@ -4,35 +4,19 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 import { notificationSeedRows } from "./support/notification-seed-rows.ts";
 
 // The notification center opens from the bell at the top of the left side
-// strip and reaches toward the content, and the strip's Notifications drawer
-// opens beside the strip. In a narrow desktop window the room beside either is
-// less than the width it is drawn at, so each ran past the window's right edge
-// and cut off the rows' ages and the header's Settings gear. The real header,
-// strip, bell and drawer are mounted by the `app-column-top` fixture; the rows
-// are the real feed store's.
+// strip and reaches toward the content. In a narrow desktop window the room
+// beside it is less than the width it is drawn at, so it ran past the window's
+// right edge and cut off the rows' ages and the header's Settings gear. The
+// real header, strip and bell are mounted by the `app-column-top` fixture; the
+// rows are the real feed store's.
 
 const WINDOW_HEIGHT = 800;
 
-interface Surface {
-  readonly name: string;
-  /** The fixture page that draws the control, and its query. */
-  readonly page: string;
-  readonly query: string;
-  /** The control that opens it. */
-  readonly trigger: string;
-  /** Window widths, in px, below the room its width wants beside its column. */
-  readonly windows: readonly number[];
-}
-
-/** Loads the strip in a window `width` wide with two unread rows in the feed, and opens `surface`. */
-async function openSurface(
-  page: Page,
-  width: number,
-  surface: Surface,
-): Promise<Locator> {
+/** Loads the strip in a window `width` wide with two unread rows in the feed, and opens the center. */
+async function openCenter(page: Page, width: number): Promise<Locator> {
   await page.setViewportSize({ width, height: WINDOW_HEIGHT });
-  await page.goto(`${fixture(surface.page)}${surface.query}`);
-  const control = page.getByTestId(surface.trigger);
+  await page.goto(`${fixture("app-column-top")}?placement=left&account=1`);
+  const control = page.getByTestId("notifications-bell");
   await expect(control).toBeVisible();
   await page.evaluate(notificationSeedRows);
   await control.click();
@@ -51,51 +35,18 @@ async function rightEdgeOf(locator: Locator): Promise<number> {
   return box.x + box.width;
 }
 
-// The strip draws its Notifications row, which opens the drawer, only in the
-// phone shell's strip form; the `notifications-drawer-narrow` fixture mounts
-// that row on its own. The bell is in the strip's top controls of the desktop
-// window, which `app-column-top` draws whole.
-//
-// The drawer overflows the window's far edge below about 444px beside the rail
-// (60px) and about 624px beside the expanded strip (240px).
-const SURFACES: readonly Surface[] = [
-  {
-    name: "notification center",
-    page: "app-column-top",
-    query: "?placement=left&account=1",
-    trigger: "notifications-bell",
-    windows: [390, 320],
-  },
-  {
-    name: "Notifications drawer beside the strip's rail",
-    page: "notifications-drawer-narrow",
-    query: "?variant=collapsed",
-    trigger: "side-strip-inbox",
-    windows: [390, 320],
-  },
-  {
-    name: "Notifications drawer beside the expanded strip",
-    page: "notifications-drawer-narrow",
-    query: "?variant=expanded",
-    trigger: "side-strip-inbox",
-    windows: [560],
-  },
-];
+for (const width of [390, 320]) {
+  test(`keeps the notification center, its Settings gear and a row's age inside a ${String(width)}px window`, async ({
+    page,
+  }) => {
+    const shell = await openCenter(page, width);
 
-for (const surface of SURFACES) {
-  for (const width of surface.windows) {
-    test(`keeps the ${surface.name}, its Settings gear and a row's age inside a ${String(width)}px window`, async ({
-      page,
-    }) => {
-      const shell = await openSurface(page, width, surface);
-
-      expect(await rightEdgeOf(shell)).toBeLessThanOrEqual(width);
-      const gear = page.getByTestId("notifications-open-settings");
-      await expect(gear).toBeVisible();
-      expect(await rightEdgeOf(gear)).toBeLessThanOrEqual(width);
-      const age = page.getByTestId("notification-timestamp").first();
-      await expect(age).toBeVisible();
-      expect(await rightEdgeOf(age)).toBeLessThanOrEqual(width);
-    });
-  }
+    expect(await rightEdgeOf(shell)).toBeLessThanOrEqual(width);
+    const gear = page.getByTestId("notifications-open-settings");
+    await expect(gear).toBeVisible();
+    expect(await rightEdgeOf(gear)).toBeLessThanOrEqual(width);
+    const age = page.getByTestId("notification-timestamp").first();
+    await expect(age).toBeVisible();
+    expect(await rightEdgeOf(age)).toBeLessThanOrEqual(width);
+  });
 }

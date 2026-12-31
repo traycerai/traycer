@@ -28,6 +28,7 @@ import {
   readSettingsItemRows,
   readSettingsSaveHost,
 } from "@traycer-clients/shared/environment/settings-save-target";
+import { canonicalEnvOverrideKey } from "@traycer/protocol/host/environment/env-override-key";
 import type { EnvironmentOs } from "@traycer/protocol/host/environment-schemas";
 import { settingValueSchema } from "@traycer/protocol/host/environment/settings-proposals";
 import {
@@ -44,22 +45,36 @@ import {
 } from "@traycer/protocol/host/environment/settings-save-mapping";
 import { useEnvironmentHostReadQuery } from "@/hooks/environment/use-environment-host-read-query";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
-import { invalidateConfigurationReads } from "@/hooks/environment/environment-host-list-key";
+import {
+  ITEM_READS,
+  refreshReadsAfterItemWrite,
+} from "@/hooks/environment/revision-rereads";
 import {
   beginEnvironmentItemWriteForHost,
   useEnvironmentCloud,
-  useEnvironmentHandOver,
+  useAwaitedEnvironmentHandOver,
 } from "@/hooks/environment/use-environment-cloud";
+import {
+  useKeepSave,
+  type SavedOnComputer,
+} from "@/hooks/environment/use-kept-saves";
+import type { KeptChange, KeptSaves } from "@/lib/environment/kept-saves";
+import {
+  knownRevision,
+  noteItemDeleted,
+  noteItemSaved,
+} from "@/lib/environment/revision-reads";
 import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 import type { HostRpcRegistry } from "@/lib/host";
+import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
 import { expectedHostOf } from "@/lib/host/expected-host";
 import {
   ConfigurationNotReadError,
   SettingsSaveSignInEndedError,
   type PendingSettingsSave,
+  type SaveNotice,
   type ServiceSave,
 } from "@/lib/environment/settings-save-follow";
-import type { EnvironmentHandOver } from "@/lib/environment/environment-cloud-calls";
 import { staleWriteMessage } from "@/lib/environment/stale-write";
 import type { SettingsSaveOrigin } from "@/lib/environment/settings-save-origin";
 import { environmentQueryKeys } from "@/lib/query-keys";
@@ -193,7 +208,6 @@ interface SaveScope {
   readonly runsPersonal: boolean;
   /** True when a pack policy save originated from an editable Personal or Team pool page. */
   readonly fromPoolPage: boolean;
-  readonly handOver: EnvironmentHandOver;
   /** The requester host, which names the item of an act only it can name. */
   readonly client: HostClient<HostRpcRegistry>;
 }
@@ -257,9 +271,17 @@ async function keepOwnWrite(
   );
 }
 
+/** What follows the service's answer to a save on the computer it was made on. */
+type AfterServiceAnswer = (
+  computer: SavedOnComputer,
+  saved: boolean,
+) => Promise<void> | void;
+
 interface SaveOperation {
   readonly cloud: EnvironmentCloud;
   readonly order: number;
+  readonly notice: SaveNotice;
+  readonly afterAnswer: AfterServiceAnswer;
 }
 
 /** A base read a save makes goes out on the save's own sign-in. */
@@ -271,10 +293,14 @@ function rowsReader(
   queryClient: QueryClient,
   reads: EditBaseScope,
 ): (kind: string, key: string) => Promise<AuthnItemRow[]> {
-  return async (kind, key) =>
-    (await queryClient.fetchQuery(saveItemsQuery(reads, kind))).filter(
-      (row) => row.key === key,
-    );
+  return async (kind, key) => {
+    const rows = await queryClient.fetchQuery(saveItemsQuery(reads, kind));
+    if (kind !== "env_override") {
+      return rows.filter((row) => row.key === key);
+    }
+    const canonical = canonicalEnvOverrideKey(key);
+    return rows.filter((row) => canonicalEnvOverrideKey(row.key) === canonical);
+  };
 }
 
 async function followPress(
@@ -307,6 +333,18 @@ async function followPress(
   });
 }
 
+function isSameWriteScope(
+  address: { readonly kind: string; readonly key: string } | null,
+  edit: SettingsItemEdit,
+): boolean {
+  if (address === null || address.kind !== edit.kind) return false;
+  if (address.key === edit.key) return true;
+  return (
+    edit.kind === "env_override" &&
+    canonicalEnvOverrideKey(address.key) === canonicalEnvOverrideKey(edit.key)
+  );
+}
+
 /** Any other computer is sent the save directly unless this is an editable pool-page pack save. */
 async function followSave(
   scope: SaveScope,
@@ -327,7 +365,12 @@ async function followSave(
   const baseRows =
     address === null ? [] : await rowsOf(address.kind, address.key);
   const base: SettingsSaveBase = {
-    rows: baseRows.map((row) => ({ os: row.os, value: row.value })),
+    rows: baseRows.map((row) => ({
+      os: row.os,
+      value: row.value,
+      key: row.key,
+      revision: row.revision,
+    })),
     hostOs: host.hostOs,
   };
   const mapping = settingsSaveItemEdit(save, base);
@@ -335,10 +378,10 @@ async function followSave(
     return unchangedOnService(environmentId, save, base, baseRows);
   }
   const { edit } = mapping;
-  const editRows =
-    address?.kind === edit.kind && address.key === edit.key
-      ? baseRows
-      : await rowsOf(edit.kind, edit.key);
+  const scopeRows = isSameWriteScope(address, edit)
+    ? baseRows
+    : await rowsOf(edit.kind, edit.key);
+  const editRows = scopeRows.filter((row) => row.key === edit.key);
   // Nothing is written for a press whose sign-in has ended.
   if (!operation.cloud.onOriginSignIn()) {
     return { kind: "abandoned", method: save.method };
@@ -494,9 +537,13 @@ function unchangedOnService(
 ): PendingSettingsSave {
   const unchanged = settingsSaveUnchangedPut(save, base);
   if (unchanged === null) return NOTHING_TO_FOLLOW;
+  const matchedRows =
+    unchanged.kind === "env_override"
+      ? baseRows.filter((row) => row.key === unchanged.key)
+      : baseRows;
   const saved: ServiceSave = {
     environmentId,
-    revision: liveRowAt(baseRows, unchanged.os)?.revision ?? null,
+    revision: liveRowAt(matchedRows, unchanged.os)?.revision ?? null,
   };
   return { kind: "service", write: () => Promise.resolve(saved) };
 }
@@ -510,19 +557,24 @@ interface ServiceWrite {
 
 /**
  * The edit the computer would refuse, written as the cloud page writes it: on
- * the press's sign-in, at the revision the editor read, and handed to the
- * computer before it answers. It holds only while the computer is still in the
- * environment its placement named: one that has left saves nothing there.
+ * the press's sign-in and at the revision the editor read. It holds only while
+ * the computer is still in the environment its placement named: one that has
+ * left saves nothing there.
  */
 async function writeToService(
   scope: SaveScope,
   operation: SaveOperation,
   { edit, revision, method }: ServiceWrite,
 ): Promise<ServiceSave> {
-  const { environmentId, queryClient } = scope;
+  const { client, environmentId, hostId, queryClient } = scope;
+  const { cloud, notice } = operation;
   const send = beginEnvironmentItemWriteForHost(
-    () => operation.cloud,
-    scope.handOver,
+    () => cloud,
+    (answer) =>
+      operation.afterAnswer(
+        { client, hostId, environmentId, pressed: { cloud, notice } },
+        answer.outcome === "saved",
+      ),
   );
   const address = {
     environmentId,
@@ -538,6 +590,7 @@ async function writeToService(
           request: { ...address, value: edit.value, from: null },
         }
       : { method: "DELETE", request: address };
+  const knownWhenSent = knownRevision(queryClient, environmentId);
   const answer = await writeForExpectedHost(
     {
       environmentId,
@@ -547,9 +600,17 @@ async function writeToService(
     (written) => written.outcome === "host_not_bound",
     () => operation.cloud.onOriginSignIn(),
   );
-  invalidateConfigurationReads(queryClient, environmentId, [
-    "environment.configuration.items",
-  ]);
+  const stored = answer.outcome === "saved";
+  if (stored && edit.operation === "put")
+    noteItemSaved(queryClient, address, answer.movedTo);
+  if (stored && edit.operation === "delete")
+    noteItemDeleted(queryClient, address, knownWhenSent);
+  void refreshReadsAfterItemWrite(
+    queryClient,
+    environmentId,
+    stored,
+    ITEM_READS,
+  );
   if (answer.outcome === "saved") {
     await keepOwnWrite(scope, operation, edit).catch(() => undefined);
     return { environmentId, revision: answer.revision };
@@ -662,7 +723,6 @@ function useSaveScope(
     : (poolEnvironmentId ?? environment?.environmentId ?? null);
   const fromPoolPage = poolEnvironmentId !== null;
   const runsPersonal = environment?.ownerKind === "user";
-  const handOver = useEnvironmentHandOver();
   const viewerId = useCloudChatViewerId();
   const source = useEnvironmentCloud();
   const queryClient = useQueryClient();
@@ -684,7 +744,6 @@ function useSaveScope(
             ledger,
             runsPersonal,
             fromPoolPage,
-            handOver,
             client,
           },
     [
@@ -697,7 +756,6 @@ function useSaveScope(
       ledger,
       runsPersonal,
       fromPoolPage,
-      handOver,
       client,
     ],
   );
@@ -726,18 +784,19 @@ function useSaveScope(
  * save goes to the computer. On a computer running Personal, an account or MCP
  * server act whose read fails goes nowhere (`followNamedItem`).
  */
-export function useSettingsSave(
+function usePrepareSave(
   client: HostClient<HostRpcRegistry> | null,
   kinds: readonly string[],
-): PrepareSettingsSave {
+): (
+  save: SettingsSave,
+  sentOn: string | null,
+  origin: SettingsSaveOrigin,
+  afterAnswer: AfterServiceAnswer,
+) => Promise<PendingSettingsSave> {
   const scope = useSaveScope(client, kinds);
   const notice = useSaveNotice();
   return useCallback(
-    async (
-      save: SettingsSave,
-      sentOn: string | null,
-      origin: SettingsSaveOrigin,
-    ): Promise<PendingSettingsSave> => {
+    async (save, sentOn, origin, afterAnswer): Promise<PendingSettingsSave> => {
       // SettingsSave enumerates host writes, never named authn row writes.
       // A press with no sign-in stays host-only: once an account appears, the
       // write's own press refuses to send it (`sendOnPress`).
@@ -771,6 +830,8 @@ export function useSettingsSave(
       const operation: SaveOperation = {
         cloud: pressedOn,
         order: scope.ledger.take(),
+        notice: pressNotice,
+        afterAnswer,
       };
       const pending = await followPress(scope, operation, save);
       if (
@@ -784,6 +845,64 @@ export function useSettingsSave(
       return ended();
     },
     [scope, notice],
+  );
+}
+
+/**
+ * For a save whose answer or next step is the computer's own: it lasts until
+ * the computer has it.
+ */
+export function useSettingsSave(
+  client: HostClient<HostRpcRegistry> | null,
+  kinds: readonly string[],
+): PrepareSettingsSave {
+  const prepare = usePrepareSave(client, kinds);
+  const handOver = useAwaitedEnvironmentHandOver();
+  return useCallback(
+    (save, sentOn, origin) =>
+      prepare(save, sentOn, origin, ({ environmentId }) =>
+        handOver(environmentId),
+      ),
+    [handOver, prepare],
+  );
+}
+
+/**
+ * {@link PrepareSettingsSave}, naming what the save changes of the list. Null
+ * for a save that lasts until the computer has it, as there.
+ */
+export type PrepareKeptSettingsSave<List> = (
+  save: SettingsSave,
+  sentOn: string | null,
+  origin: SettingsSaveOrigin,
+  change: KeptChange<List> | null,
+) => Promise<PendingSettingsSave>;
+
+/**
+ * For a save the page can draw by itself: it ends at the service's answer, and
+ * its value is drawn over the computer's list until the computer has it.
+ */
+export function useKeptSettingsSave<List>(
+  client: HostClient<HostRpcRegistry> | null,
+  kinds: readonly string[],
+  kept: KeptSaves<List>,
+): PrepareKeptSettingsSave<List> {
+  const prepare = usePrepareSave(client, kinds);
+  const keep = useKeepSave(kept);
+  const handOver = useAwaitedEnvironmentHandOver();
+  return useCallback(
+    (save, sentOn, origin, change) =>
+      prepare(save, sentOn, origin, async (computer, saved) => {
+        const { hostId, environmentId } = computer;
+        if (change === null) return handOver(environmentId);
+        const client = resolveNamedHostClient(
+          { hostClient: computer.client },
+          hostId,
+        );
+        if (saved && client !== null) keep({ ...computer, client }, change);
+        else void handOver(environmentId);
+      }),
+    [handOver, keep, prepare],
   );
 }
 

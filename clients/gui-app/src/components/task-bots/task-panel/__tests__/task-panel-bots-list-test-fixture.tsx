@@ -1,3 +1,4 @@
+import { TaskAttentionScope } from "../task-attention-scope";
 /* oxlint-disable react/only-export-components -- Test harness exports helpers alongside its JSX fixtures. */
 import {
   Suspense,
@@ -17,6 +18,7 @@ import {
   type RenderResult,
 } from "@testing-library/react";
 import { vi } from "vitest";
+import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import {
   chatProjection,
@@ -28,6 +30,7 @@ import {
   createNotificationIndicatorsStore,
   NotificationIndicatorsContext,
 } from "@/components/notifications/notification-indicator-context";
+import { ChatsAheadScope } from "@/components/epic-canvas/chats-ahead-scope";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { TooltipsSuppressedProvider } from "@/components/ui/tooltip-wrapper";
@@ -37,13 +40,25 @@ import {
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 import { disposeAllChatSessions } from "@/lib/registries/chat-session-registry";
+import {
+  chatsAheadOf,
+  type ChatRowsAhead,
+} from "@/stores/epics/open-epic/chats-ahead";
 import { projectTreeSlice } from "@/stores/epics/open-epic/projection-helpers";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import {
+  chatRowAhead,
+  listedChatRecord,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   CHAT_ARCHIVE_VISIBILITY,
   useLeftPanelStore,
 } from "@/stores/epics/left-panel-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useLayoutStore } from "@/stores/layout/layout-store";
+import { HostRuntimeTestProvider } from "@/lib/host/__tests__/host-runtime-test-provider";
+import { openSentDraft } from "@/stores/epics/initial-chat-handoff-store";
 import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
 import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
@@ -58,11 +73,35 @@ import { useFrontBotChatId, useOpenTaskBots } from "../use-task-bots";
 import { useAgentActivityStore } from "@/stores/agent-activity-store";
 import { taskPanelLayout } from "@/components/task-bots/task-panel/__tests__/task-panel-virtual-layout";
 import { TaskPanelScrollerContext } from "../task-rail-context";
+import {
+  BotConnectorSettingsClientContext,
+  type BotConnectorSettingsClient,
+} from "@/hooks/bot-connectors/bot-connector-settings-client";
 
 export const EPIC_ID = "task-bots-list";
 export const HOST = mockLocalHostEntry.hostId;
 export const OWNER = "owner-user";
 export const PERSIST_KEY = "traycer-gui-app:left-panel";
+
+export const TEAM_ID = "team-bot";
+/** A teammate's bot as the cloud lists it. */
+export const TEAMMATE: CloudChatSummaryV13 = {
+  identity: { taskId: EPIC_ID, chatId: TEAM_ID, ownerUserId: "teammate" },
+  ownerHostId: "teammate-host",
+  createdAt: 2,
+  visibility: "task",
+  title: "Teammate bot",
+  isTitleEditedByUser: false,
+  parentChatId: null,
+  isArchived: false,
+  runSettingsSummary: null,
+  metadataUpdatedAt: 2,
+  headSha256: null,
+  publishedAt: null,
+  throughRecordSeq: null,
+  isOwnedByViewer: false,
+  chatKind: "bot",
+};
 
 export function bot(id: string, updatedAt: number): ChatProjection {
   return chatProjection(id, {
@@ -101,12 +140,17 @@ export interface BotsListState {
   inDrawer: boolean;
   unreadFailures: ReadonlySet<string>;
   unreadReplies: ReadonlySet<string>;
+  /** Unread replies their bot marked as not worth reading. */
+  skippableReplies: ReadonlySet<string>;
   closeDrawer: () => void;
   teammates: ReadonlyArray<TeammateTaskBot>;
   /** What the task's records say about who started a chat, by chat id. */
   starters: Readonly<Record<string, string>>;
   /** Origins supplied at the tab boundary, where the record has no field yet. */
   origins: Readonly<Record<string, string>>;
+  /** What the rows reach the bots' connector settings through; null: nothing. */
+  connectors: BotConnectorSettingsClient | null;
+  permissionRole: "editor" | null;
 }
 
 export const botsListState: BotsListState = {
@@ -114,10 +158,13 @@ export const botsListState: BotsListState = {
   inDrawer: false,
   unreadFailures: new Set(),
   unreadReplies: new Set(),
+  skippableReplies: new Set(),
   closeDrawer: vi.fn<() => void>(),
   teammates: [],
   starters: {},
   origins: {},
+  connectors: null,
+  permissionRole: "editor",
 };
 
 function indicators() {
@@ -126,6 +173,7 @@ function indicators() {
       ...new Set([
         ...botsListState.unreadFailures,
         ...botsListState.unreadReplies,
+        ...botsListState.skippableReplies,
       ]),
     ].map((id) => [
       id,
@@ -134,8 +182,11 @@ function indicators() {
         pendingInterview: false,
         pendingFork: false,
         unreadFailure: botsListState.unreadFailures.has(id),
-        unreadDone: botsListState.unreadReplies.has(id),
+        unreadDone:
+          botsListState.unreadReplies.has(id) ||
+          botsListState.skippableReplies.has(id),
         unreadCount: botsListState.unreadFailures.has(id) ? 1 : 0,
+        unreadWorthReading: botsListState.unreadReplies.has(id),
       },
     ]),
   );
@@ -167,13 +218,15 @@ function Panel(): ReactNode {
       <TaskPanelDrawerContext
         value={botsListState.inDrawer ? botsListState.closeDrawer : null}
       >
-        <TaskPanelBotsTab
-          epicId={EPIC_ID}
-          tabId={botsListState.tabId}
-          sessionHostId={HOST}
-          bots={displayBots}
-          frontBotId={frontBotId}
-        />
+        <TaskAttentionScope epicId={EPIC_ID} tabId={botsListState.tabId}>
+          <TaskPanelBotsTab
+            epicId={EPIC_ID}
+            tabId={botsListState.tabId}
+            sessionHostId={HOST}
+            bots={displayBots}
+            frontBotId={frontBotId}
+          />
+        </TaskAttentionScope>
       </TaskPanelDrawerContext>
     </TeammateTaskBotsContext>
   );
@@ -204,16 +257,21 @@ function SuspendPanel(props: { readonly active: boolean }): null {
   return null;
 }
 
-export function mountBotsList(chats: ChatProjection[]): MountedPanel {
+function warmTask(chats: ChatProjection[]): OpenEpicStoreHandle {
   warmEpic(EPIC_ID, chats);
   const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
   if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
   handleHostIds.set(handle, HOST);
+  return handle;
+}
+
+export function mountBotsList(chats: ChatProjection[]): MountedPanel {
+  const handle = warmTask(chats);
   const { chats: chatsSlice, artifacts } = handle.store.getState();
   handle.store.setState({
     snapshotLoaded: true,
     chatRecordListAuthoritative: true,
-    permissionRole: "editor",
+    permissionRole: botsListState.permissionRole,
     chatRecordStarters: Object.fromEntries(
       Object.entries(botsListState.starters).map(([chatId, starter]) => [
         chatRecordKey(OWNER, HOST, chatId),
@@ -222,6 +280,68 @@ export function mountBotsList(chats: ChatProjection[]): MountedPanel {
     ),
     tree: projectTreeSlice(artifacts, chatsSlice),
   });
+  return mountPanel(handle);
+}
+
+export function chatAhead(
+  chatId: string,
+  patch: Partial<ChatRowsAhead[number]>,
+): ChatRowsAhead[number] {
+  return chatRowAhead(
+    listedChatRecord({
+      chatId,
+      title: `Bot ${chatId}`,
+      parentChatId: null,
+      ownerUserId: OWNER,
+      originHostId: HOST,
+      docResident: false,
+    }),
+    patch,
+  );
+}
+
+/**
+ * The list of a task that holds no chat yet, drawing `rows`, which came ahead
+ * of the task's own list of them; `answer` is that list, saying the same.
+ */
+export function mountBotsListAhead(rows: ChatRowsAhead) {
+  return mountBotsBeforeList(rows, rows);
+}
+
+export function mountBotsBeforeList(
+  rows: ChatRowsAhead,
+  listed: ChatRowsAhead,
+): MountedPanel & { readonly answer: () => void } {
+  const handle = warmTask([]);
+  const ahead = chatsAheadOf(rows, true, OWNER);
+  if (ahead === null) throw new Error("the rows are not the person's own");
+  handle.store.getState().showChatsAhead(ahead, {
+    word: () => "open",
+    subscribe: () => () => undefined,
+  });
+  return {
+    ...mountPanel(handle),
+    answer: () => {
+      act(() => {
+        const answer = chatsAheadOf(listed, true, OWNER);
+        if (!answer) throw new Error("Expected the owner's chats");
+        const { chats, chatRecordStarters, artifacts } = answer.read(
+          handle.store.getState(),
+        );
+        handle.store.setState({
+          chats,
+          chatRecordStarters,
+          tree: projectTreeSlice(artifacts, chats),
+          chatRecordListAuthoritative: true,
+          snapshotLoaded: true,
+          permissionRole: "owner",
+        });
+      });
+    },
+  };
+}
+
+function mountPanel(handle: OpenEpicStoreHandle): MountedPanel {
   botsListState.tabId = useEpicCanvasStore
     .getState()
     .openEpicTab(EPIC_ID, "Task");
@@ -240,13 +360,21 @@ export function mountBotsList(chats: ChatProjection[]): MountedPanel {
                     fallback={<div data-testid="bots-suspense-fallback" />}
                   >
                     {state === "unmounted" ? null : (
-                      <Scroller>
-                        <Panel />
-                      </Scroller>
+                      <BotConnectorSettingsClientContext
+                        value={botsListState.connectors}
+                      >
+                        <Scroller>
+                          <ChatsAheadScope>
+                            <Panel />
+                          </ChatsAheadScope>
+                        </Scroller>
+                      </BotConnectorSettingsClientContext>
                     )}
                     <SuspendPanel active={state === "suspended"} />
                   </Suspense>
-                  <BotSettingsDialogMount epicId={EPIC_ID} />
+                  <HostRuntimeTestProvider>
+                    <BotSettingsDialogMount epicId={EPIC_ID} />
+                  </HostRuntimeTestProvider>
                 </TooltipsSuppressedProvider>
               </TooltipProvider>
             </DndContext>
@@ -274,6 +402,38 @@ export function botRow(id: string): HTMLElement {
   return row;
 }
 
+/** A New bot or New thread tab's first message, shown as sent. */
+export function openSentFirstMessage(sent: {
+  readonly draftId: string;
+  readonly chatId: string;
+}): void {
+  act(() => {
+    openSentDraft({
+      draftId: sent.draftId,
+      chatId: sent.chatId,
+      userId: OWNER,
+      hostId: HOST,
+      epicId: EPIC_ID,
+      messageId: `message-${sent.draftId}`,
+      clientActionId: `action-${sent.draftId}`,
+      content: { type: "doc", content: [] },
+      browserAnnotations: [],
+      settings: {
+        harnessId: "claude",
+        model: "claude-sonnet",
+        permissionMode: "supervised",
+        reasoningEffort: null,
+        serviceTier: null,
+        agentMode: "regular",
+        profileId: null,
+        ultracode: false,
+      },
+      worktreeIntent: null,
+      createdAt: 1,
+    });
+  });
+}
+
 /** The host reports these chats as running a turn. */
 export function setWorking(ids: readonly string[]): void {
   reportActivity(new Set(ids), new Set(ids));
@@ -295,7 +455,7 @@ function reportActivity(
         servedBy: null,
         connectionStatus: "open",
         cloudSyncStatus: null,
-        byEpic: new Map([[EPIC_ID, { working, turn, doing: new Map() }]]),
+        byEpic: new Map([[EPIC_ID, { working, turn }]]),
         stateFrameSeenThisEpoch: true,
         settled: true,
       });
@@ -324,6 +484,8 @@ export function resetBotsListBeforeEach(): void {
   });
   botsListState.starters = { th1: OWNER };
   botsListState.origins = {};
+  botsListState.connectors = null;
+  botsListState.permissionRole = "editor";
   Object.defineProperty(Element.prototype, "scrollIntoView", {
     value: vi.fn(),
     configurable: true,
@@ -333,6 +495,7 @@ export function resetBotsListBeforeEach(): void {
   botsListState.inDrawer = false;
   botsListState.unreadFailures = new Set();
   botsListState.unreadReplies = new Set();
+  botsListState.skippableReplies = new Set();
   botsListState.closeDrawer = vi.fn<() => void>();
   botsListState.teammates = [];
 }
@@ -347,6 +510,7 @@ export function cleanupBotsListAfterEach(): void {
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useTaskPanelStore.setState(useTaskPanelStore.getInitialState(), true);
   useLeftPanelStore.setState({ chatArchiveVisibilityByEpicId: {} });
+  useLayoutStore.setState(useLayoutStore.getInitialState(), true);
   useAgentActivityStore.getState().resetHost(HOST);
   window.localStorage.removeItem(PERSIST_KEY);
 }

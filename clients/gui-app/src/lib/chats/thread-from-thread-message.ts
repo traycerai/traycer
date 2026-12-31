@@ -1,11 +1,12 @@
 import { toast } from "sonner";
 import type { WorktreeBinding } from "@traycer/protocol/host/worktree-schemas";
 import {
-  createBotThread,
+  createForkedBotThread,
   sideConversationOf,
+  type ThreadFork,
 } from "@/lib/bots-in-tasks/start-thread";
 import { chatForkSource } from "@/lib/chats/chat-fork-source";
-import { sourceOwnerUserId } from "@/lib/chats/cross-question-thread";
+import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { threadForkWorktreeIntent } from "@/lib/worktree/fork-workspace-seed";
 import { readStagedWorktreeIntent } from "@/stores/worktree/worktree-intent-staging-store";
 
@@ -20,9 +21,16 @@ export function startThreadFromThreadMessage(input: {
   /** The host the thread's tab is bound to. */
   readonly hostId: string;
   readonly assistantMessageId: string;
+  /** The text of the bubble it is started from. */
+  readonly text: string;
   readonly worktreeBinding: WorktreeBinding | null;
 }): void {
-  const side = sideConversationOf(input.taskId, input.chatId, input.hostId);
+  const side = sideConversationOf(
+    input.taskId,
+    input.chatId,
+    input.hostId,
+    sourceOwnerUserId(input.taskId, input.chatId),
+  );
   if (side.kind === "refused") {
     toast.error(side.message);
     return;
@@ -37,13 +45,11 @@ export function startThreadFromThreadMessage(input: {
     ownerKind: "chat",
     ownerId: input.chatId,
   });
-  createBotThread(input.taskId, side.botChatId, null, {
+  const fork: ThreadFork = {
     forkSource: chatForkSource(
       {
         sourceChatId: input.chatId,
         assistantMessageId: input.assistantMessageId,
-        interviewBlockId: null,
-        carriedInterviews: "settled",
       },
       sourceOwnerUserId(input.taskId, input.chatId),
     ),
@@ -51,6 +57,17 @@ export function startThreadFromThreadMessage(input: {
       input.worktreeBinding,
       stagedIntent,
     ),
-    titlePrefix: null,
+  };
+  createForkedBotThread(input.taskId, side.botChatId, {
+    fork,
+    startMessage: { from: "bot", text: input.text },
   });
+}
+
+/** The owner the task's rows give `chatId`, for the fork's owner hint. */
+function sourceOwnerUserId(taskId: string, chatId: string): string | null {
+  const handle = getOpenEpicRegistry().peek(taskId);
+  if (handle === null) return null;
+  const chats = handle.store.getState().chats.byId;
+  return Object.hasOwn(chats, chatId) ? chats[chatId].userId : null;
 }

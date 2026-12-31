@@ -11,7 +11,8 @@ export function ProfileDisabledBanner({
   readonly profileLabel: string | null;
   readonly enablePending: boolean;
   readonly onEnableProfile: () => void;
-  readonly onChooseProfile: () => void;
+  /** `null` while no model picker can open. */
+  readonly onChooseProfile: (() => void) | null;
 }) {
   return (
     <div
@@ -40,14 +41,16 @@ export function ProfileDisabledBanner({
             {enablePending ? <MutedAgentSpinner /> : null}
             Enable profile
           </Button>
-          <Button
-            type="button"
-            size="sm"
-            variant="ghost"
-            onClick={onChooseProfile}
-          >
-            Choose profile
-          </Button>
+          {onChooseProfile === null ? null : (
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              onClick={onChooseProfile}
+            >
+              Choose profile
+            </Button>
+          )}
         </div>
       </div>
     </div>

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { QueryClient } from "@tanstack/react-query";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import {
   COMMAND_AUTO_RETRY_WINDOW_MS,
   createCommandQueue,
@@ -42,6 +43,7 @@ import {
 import { hostWriteFailureOutcome } from "@/lib/host/host-write-outcome";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import {
+  attemptDidNotRun,
   classifyEpicWriteCommandFailure,
   EpicWriteCommandTransportUnavailableError,
   readWriteCommandIntent,
@@ -150,6 +152,18 @@ function openPoolRequester(messenger: IHostMessenger<typeof hostRpcRegistry>) {
 }
 
 describe("readWriteCommandIntent", () => {
+  it("preserves a bulk selection Delete across the worker boundary", () => {
+    const selected = {
+      kind: "delete-artifact",
+      artifactId: "spec",
+      fromSelection: true,
+    };
+    expect(readWriteCommandIntent(selected)).toEqual(selected);
+    expect(
+      readWriteCommandIntent({ ...selected, fromSelection: false }),
+    ).toBeNull();
+  });
+
   it("refuses a status update to cancelled, which the host's request does not take", () => {
     const update = (status: number) => ({
       kind: "update-artifact-status",
@@ -160,6 +174,216 @@ describe("readWriteCommandIntent", () => {
 
     expect(readWriteCommandIntent(update(2))).toEqual(update(2));
     expect(readWriteCommandIntent(update(3))).toBeNull();
+  });
+
+  describe("a lane admission", () => {
+    const TICKET = { kind: "ticket", createdAt: 100 };
+    const LANE = {
+      pair: "state2Index1",
+      authorityEpoch: "epoch-1",
+      baseline: { identity: TICKET, value: "old" },
+      identity: TICKET,
+      destinationChain: null,
+    };
+    const IDENTITY = { kind: "spec", createdAt: 5 };
+    const link = (artifactId: string, parentId: string | null) => ({
+      artifactId,
+      identity: IDENTITY,
+      parentId,
+    });
+    const move = (parentId: string | null, destinationChain: unknown) => ({
+      kind: "reparent-artifact",
+      artifactId: "artifact-1",
+      parentId,
+      lane: { ...LANE, destinationChain },
+    });
+    const rename = (lane: unknown) => ({
+      kind: "rename-artifact",
+      artifactId: "artifact-1",
+      title: "New",
+      lane,
+    });
+
+    it("reads back with a well-formed lane, with or without a baseline, and with an inherited or no identity when there is none", () => {
+      expect(readWriteCommandIntent(rename(LANE))).toEqual(rename(LANE));
+      for (const unbased of [
+        { ...LANE, baseline: null },
+        { ...LANE, baseline: null, identity: null },
+      ]) {
+        expect(readWriteCommandIntent(rename(unbased))).toEqual(
+          rename(unbased),
+        );
+      }
+    });
+
+    it.each([
+      ["a wrong pair", { ...LANE, pair: "state1Index1" }],
+      ["no epoch", { pair: LANE.pair, baseline: LANE.baseline }],
+      ["a lane that is not an object", "state2Index1"],
+      [
+        "no destination chain on a rename",
+        { ...LANE, destinationChain: undefined },
+      ],
+      ["a destination chain on a rename", { ...LANE, destinationChain: [] }],
+      ["a baseline without an identity", { ...LANE, baseline: { value: "x" } }],
+      ["no identity", { ...LANE, identity: undefined }],
+      [
+        "no identity beside no baseline",
+        { ...LANE, baseline: null, identity: undefined },
+      ],
+      [
+        "an identity that is not the baseline's",
+        { ...LANE, identity: IDENTITY },
+      ],
+      ["no identity beside a baseline", { ...LANE, identity: null }],
+      ["an identity that is not an identity", { ...LANE, identity: "ticket" }],
+      [
+        "a baseline value that is not a title, status or parent",
+        { ...LANE, baseline: { ...LANE.baseline, value: { a: 1 } } },
+      ],
+    ])("refuses the intent on %s", (_label, lane) => {
+      expect(readWriteCommandIntent(rename(lane))).toBeNull();
+    });
+
+    it("reads a move with the destination path it shows, and a move to the root with an empty one", () => {
+      const nested = move("p2", [link("p2", "p1"), link("p1", null)]);
+      expect(readWriteCommandIntent(nested)).toEqual(nested);
+      expect(readWriteCommandIntent(move(null, []))).toEqual(move(null, []));
+    });
+
+    it.each([
+      ["no chain on a move", move("p1", undefined)],
+      ["a null chain on a move", move("p1", null)],
+      ["an empty chain to a parent", move("p1", [])],
+      ["a chain that is not a list", move("p1", "p1")],
+      ["a link that is not an object", move("p1", ["p1"])],
+      [
+        "a link with no identity",
+        move("p1", [{ artifactId: "p1", parentId: null }]),
+      ],
+      ["a chain starting at another artifact", move("p1", [link("p9", null)])],
+      ["a chain that stops before the root", move("p2", [link("p2", "p1")])],
+      [
+        "a chain that skips an ancestor",
+        move("p2", [link("p2", "p1"), link("p0", null)]),
+      ],
+      [
+        "a chain through the moved artifact",
+        move("p2", [link("p2", "artifact-1"), link("artifact-1", null)]),
+      ],
+      [
+        "a chain that repeats an id",
+        move("p2", [link("p2", "p2"), link("p2", null)]),
+      ],
+      ["a move to the root with a path", move(null, [link("p1", null)])],
+    ])("refuses a move with %s", (_label, intent) => {
+      expect(readWriteCommandIntent(intent)).toBeNull();
+    });
+
+    it("reads an intent with no lane as before, without a lane field", () => {
+      const plain = {
+        kind: "reparent-artifact",
+        artifactId: "artifact-1",
+        parentId: null,
+      };
+      const read = readWriteCommandIntent(plain);
+      expect(read).toEqual(plain);
+      expect(read).not.toHaveProperty("lane");
+    });
+
+    it.each([POOL_HOST_ID, mockLocalHostEntry.hostId])(
+      "sends only the artifact request to %s and carries durable cloud receipts",
+      async (hostId) => {
+        const messenger = new MockHostMessenger<typeof hostRpcRegistry>({
+          registry: hostRpcRegistry,
+          requestId: () => "lane-request",
+          handlers: {
+            "epic.renameArtifact": () => ({
+              updated: true,
+              committedSeq: hostId === POOL_HOST_ID ? 12 : null,
+            }),
+            "epic.reparentArtifact": () => ({
+              updated: true,
+              committedSeq: null,
+            }),
+            "epic.updateArtifactStatus": () => ({
+              updated: true,
+              committedSeq: null,
+            }),
+          },
+        });
+        const queryClient = new QueryClient();
+        const spine = new HostClient<typeof hostRpcRegistry>({
+          registry: hostRpcRegistry,
+          invalidator: createHostQueryInvalidator(queryClient),
+          findHostById: (id) => {
+            if (id === POOL_HOST_ID) return POOL_ENTRY;
+            return id === mockLocalHostEntry.hostId ? mockLocalHostEntry : null;
+          },
+          messenger,
+        });
+        try {
+          spine.setRequestContext(
+            createRequestContextFixture({
+              origin: "renderer",
+              bearerToken: "token-owner",
+              identity: {
+                userId: AUTHENTICATED_USER_FIXTURE_ID,
+                username: "owner",
+                providerHandle: null,
+              },
+            }),
+          );
+          const requester = spine.createRequesterForHostId(hostId);
+          const intents = [
+            readWriteCommandIntent(rename(LANE)),
+            readWriteCommandIntent(move("parent-1", [link("parent-1", null)])),
+            readWriteCommandIntent({
+              kind: "update-artifact-status",
+              artifactId: "artifact-1",
+              artifactType: "ticket",
+              status: 2,
+              lane: LANE,
+            }),
+          ];
+          for (const [index, intent] of intents.entries()) {
+            if (intent === null) throw new Error("expected a readable intent");
+            const receipt = await dispatchEpicWriteCommand(
+              {
+                epicId: "epic-1",
+                requester: () => requester,
+                owner: AUTHENTICATED_USER_FIXTURE_ID,
+              },
+              `command-${index}`,
+              intent,
+            );
+            expect(receipt).toEqual(
+              index === 0 && hostId === POOL_HOST_ID
+                ? { hostId, committedSeq: 12 }
+                : { hostId },
+            );
+          }
+
+          expect(messenger.calls.map((call) => call.params)).toEqual([
+            { epicId: "epic-1", artifactId: "artifact-1", title: "New" },
+            {
+              epicId: "epic-1",
+              artifactId: "artifact-1",
+              newParentId: "parent-1",
+            },
+            {
+              epicId: "epic-1",
+              artifactId: "artifact-1",
+              artifactType: "ticket",
+              status: 2,
+            },
+          ]);
+        } finally {
+          spine.dispose();
+          queryClient.clear();
+        }
+      },
+    );
   });
 });
 
@@ -753,6 +977,56 @@ describe("classifyEpicWriteCommandFailure", () => {
         retryable: false,
       },
     });
+  });
+});
+
+describe("attemptDidNotRun", () => {
+  function retryable(replaySafetyFromKey: boolean): HostRpcError {
+    return new RetryableTransportError({
+      replaySafetyFromKey,
+      code: "RPC_ERROR",
+      message: "no answer",
+      requestId: "request-1",
+      method: "epic.updateTitle",
+      fatalDetails: null,
+    });
+  }
+
+  function refusal(): HostRpcError {
+    return new HostRpcError({
+      code: "RPC_ERROR",
+      message: "host refused",
+      requestId: "request-1",
+      method: "epic.updateTitle",
+      fatalDetails: null,
+    });
+  }
+
+  function lostReply(): HostRpcError {
+    return new HostTransportFailureError({
+      code: "RPC_ERROR",
+      message: "socket closed",
+      requestId: "request-1",
+      method: "epic.updateTitle",
+      fatalDetails: null,
+    });
+  }
+
+  function saturatedAfterASend(): HostRpcError {
+    const error = rpcError("E_IDEMPOTENCY_CACHE_SATURATED");
+    markMayHaveReachedHost(error);
+    return error;
+  }
+
+  it.each([
+    ["a saturated host", () => rpcError("E_IDEMPOTENCY_CACHE_SATURATED"), true],
+    ["a retryable host answer", () => retryable(false), true],
+    ["a keyed drop that may have arrived", () => retryable(true), false],
+    ["a lost reply", lostReply, false],
+    ["a host refusal", refusal, false],
+    ["a saturated answer after an earlier send", saturatedAfterASend, false],
+  ])("reads %s", (_label, error, expected) => {
+    expect(attemptDidNotRun(error())).toBe(expected);
   });
 });
 

@@ -57,6 +57,51 @@ describe("sandboxFailureMessage", () => {
     );
   });
 
+  it("tells the person a suspend that went unanswered stays awake", () => {
+    const failure = {
+      ...refused("provider_failed", NO_DETAIL),
+      status: 502,
+      failureCode: "suspend-unanswered",
+    };
+    expect(sandboxFailureMessage(failure)).toBe(
+      "The sandbox didn't answer, so it stays awake. Try again, or stop it.",
+    );
+  });
+
+  it.each([
+    "start:firecracker-node-slot-unavailable",
+    "resume:firecracker-node-slot-unavailable",
+  ] as const)(
+    "words files still saving ahead of plain no-room for %s",
+    (failureCode) => {
+      const base = {
+        ...refused("provider_failed", NO_DETAIL),
+        status: 502,
+        failureCode,
+      };
+      expect(sandboxFailureMessage(base)).toBe(
+        "No room to start this sandbox right now. Its files are safe.",
+      );
+      expect(sandboxFailureMessage({ ...base, filesStillSaving: true })).toBe(
+        "This sandbox's files are still being saved, so it can't start yet. Try again in a few minutes.",
+      );
+    },
+  );
+
+  it.each([
+    "start:firecracker-node-unanswered",
+    "resume:firecracker-node-unanswered",
+  ] as const)("words an unanswered wake refusal for %s", (failureCode) => {
+    const failure = {
+      ...refused("provider_failed", NO_DETAIL),
+      status: 502,
+      failureCode,
+    };
+    expect(sandboxFailureMessage(failure)).toBe(
+      "This sandbox hasn't started yet. It may still start by itself, and its files are unchanged. If it doesn't, try again in a few minutes.",
+    );
+  });
+
   it.each(["firecracker-no-capacity", "no_capacity"])(
     "names unavailable room for a failed create with %s",
     (failureCode) => {
@@ -66,7 +111,7 @@ describe("sandboxFailureMessage", () => {
         failureCode,
       };
       expect(sandboxCreateFailureMessage(failure, null)).toBe(
-        "No room for this sandbox right now. Try again in a few minutes.",
+        "No room for this sandbox right now.",
       );
     },
   );
@@ -340,7 +385,7 @@ describe("sandboxCreateFailureMessage", () => {
       };
 
       expect(sandboxCreateFailureMessage(failure, null)).toBe(
-        "No room for this sandbox right now. Try again in a few minutes.",
+        "No room for this sandbox right now.",
       );
     },
   );

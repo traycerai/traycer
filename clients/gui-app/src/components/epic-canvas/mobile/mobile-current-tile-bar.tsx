@@ -1,3 +1,6 @@
+import { useLandingHeaderHidden } from "../first-landing-state";
+import { createPortal } from "react-dom";
+import { useMobileHeaderStore } from "@/stores/layout/mobile-header-store";
 import type { ReactNode } from "react";
 import { ContentMinimapButton } from "@/components/minimap/content-minimap-button";
 import { MobileFrontTabInHeader } from "@/components/epic-canvas/mobile/mobile-front-tab-header";
@@ -7,13 +10,16 @@ import {
   MobileTileLabel,
   type MobileTileLabelParts,
 } from "@/components/epic-canvas/mobile/mobile-tile-label";
+import { useRecordTitleWriteThrough } from "@/components/epic-canvas/canvas/use-record-title-write-through";
 import type { TerminalTabControl } from "@/components/epic-canvas/canvas/use-terminal-tab-control";
 import { InlineTitleField } from "@/components/epic-canvas/mobile/inline-title-field";
 import { useTileTitleRename } from "@/components/epic-canvas/mobile/use-tile-title-rename";
+import { BotAvatarMenu } from "@/components/task-bots/bot-avatar-menu";
 import { Button } from "@/components/ui/button";
 import { SquareStack } from "lucide-react";
 import { useChatStreamSyncState } from "@/hooks/chats/use-chat-stream-sync-state";
 import { usePublishSurfaceSync } from "@/hooks/sync/use-publish-surface-sync";
+import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { useStreamSyncingSpell } from "@/hooks/sync/use-stream-syncing-spell";
 import { SURFACE_SYNC_RANK } from "@/stores/sync/surface-sync-store";
 import { NO_STREAM_SYNCING_SPELL } from "@/lib/sync/stream-syncing-state";
@@ -44,8 +50,12 @@ interface MobileCurrentTileBarProps {
    * trigger opens it and the bar is a label.
    */
   readonly onSwitch: (() => void) | null;
+  /** Hands over the place for a tile's own few controls (`TileBarSlotContext`). */
+  readonly onSlotElement?: (element: HTMLDivElement | null) => void;
   /** What the pane's header carries past the tile's own controls. */
   readonly trailing: ReactNode;
+  /** Only the engaged pane contributes navigation to the shared rail. */
+  readonly railEngaged?: boolean | undefined;
 }
 
 /**
@@ -81,7 +91,7 @@ function MobileCurrentTileBarBody(
     readonly label: MobileTileLabelParts;
   },
 ) {
-  const { epicId, tabId, tile, onSwitch, trailing, label } = props;
+  const { epicId, tabId, tile, onSwitch, label, onSlotElement } = props;
 
   // A chat is the one tile kind whose own stream can be away while its content
   // stays on screen with nothing said about it. Terminals already overlay
@@ -89,6 +99,7 @@ function MobileCurrentTileBarBody(
   // served by the Epic stream the outer strip covers. `null` for the rest, so
   // the hook is unconditional and simply resolves no session.
   const isChat = tile.type === "chat";
+  const assistantTask = useIsAssistantTask(epicId);
   // The chat's kind names the sync indicator: Bot, Thread or Agent.
   const chatTitleKind = useMaybeEpicStore<ChatTitleKind>(
     (state) => (isChat ? chatTitleKindIn(state, tile.id) : "chat"),
@@ -130,6 +141,7 @@ function MobileCurrentTileBarBody(
     wake: isChat ? chatSync.wake : null,
   });
 
+  useRecordTitleWriteThrough(tile, epicId, tabId, label.saveableTitle);
   if (props.inHeader) {
     return (
       <MobileFrontTabInHeader
@@ -138,20 +150,64 @@ function MobileCurrentTileBarBody(
         tile={tile}
         icon={label.icon}
         title={label.title}
+        titlePending={label.titlePending}
         terminalControl={label.terminalControl}
         terminalHostClient={label.terminalHostClient}
       />
     );
   }
-  const { icon } = label;
-  const titleClassName =
-    "min-w-0 flex-1 truncate text-ui-sm font-medium text-foreground";
+  // The assistant's own chat: its avatar opens the bot's settings.
+  const hasAvatarMenu = assistantTask && isChat && chatTitleKind === "bot";
+  const icon = hasAvatarMenu ? null : label.icon;
   const chatId = tileChatId(tile);
-
   return (
-    <div
-      data-mobile-shell-touch-scope=""
-      className="shrink-0 border-b border-canvas-border/70 bg-canvas"
+    <TileBarFrame
+      pane={onSwitch !== null}
+      content={
+        <>
+          {hasAvatarMenu ? (
+            <BotAvatarMenu
+              epicId={epicId}
+              tile={tile}
+              size="default"
+              align="start"
+            />
+          ) : null}
+          {onSwitch === null ? (
+            <>
+              {icon}
+              {label.titlePending ? (
+                <MobileTileTitleText title="" pending />
+              ) : (
+                <MobileTileTitleField
+                  // Per tile: a draft must never commit to the tile selected next.
+                  key={tile.instanceId}
+                  epicId={epicId}
+                  tabId={tabId}
+                  tile={tile}
+                  title={label.title}
+                  terminalControl={label.terminalControl}
+                  terminalHostClient={label.terminalHostClient}
+                  className={MOBILE_TITLE_CLASS}
+                />
+              )}
+            </>
+          ) : (
+            <PaneTitleButton
+              onSwitch={onSwitch}
+              icon={icon}
+              title={label.title}
+              titlePending={label.titlePending}
+            />
+          )}
+          <div
+            ref={onSlotElement}
+            className="flex shrink-0 items-center gap-1 empty:hidden"
+          />
+          <MobileTileActions {...props} />
+          {props.trailing}
+        </>
+      }
     >
       {/* The `bar` form under the desktop chrome has no phone header to draw
           the task's drawer, which the edge swipe and a comment tap open, so
@@ -169,68 +225,70 @@ function MobileCurrentTileBarBody(
           }
         />
       ) : null}
+    </TileBarFrame>
+  );
+}
+export function TileBarFrame({
+  pane,
+  children,
+  content,
+}: {
+  readonly pane: boolean;
+  readonly children?: ReactNode;
+  readonly content: ReactNode;
+}) {
+  return (
+    <div
+      data-mobile-shell-touch-scope=""
+      className="shrink-0 border-b border-canvas-border/70 bg-canvas"
+    >
+      {children}
       <div
         data-testid={
-          onSwitch === null
-            ? "mobile-current-tile-bar"
-            : "mobile-tile-pane-header"
+          !pane ? "mobile-current-tile-bar" : "mobile-tile-pane-header"
         }
         className="flex min-h-11 w-full items-center gap-2 px-3"
       >
-        {onSwitch === null ? (
-          <>
-            {icon}
-            <MobileTileTitleField
-              // Per tile: a draft must never commit to the tile selected next.
-              key={tile.instanceId}
-              epicId={epicId}
-              tabId={tabId}
-              tile={tile}
-              title={label.title}
-              terminalControl={label.terminalControl}
-              terminalHostClient={label.terminalHostClient}
-              className={titleClassName}
-            />
-          </>
-        ) : (
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            data-testid="mobile-tile-title-trigger"
-            // `shrink` undoes the button's own `shrink-0`, and the cap gives a
-            // long name a width to truncate at, so what trails it stays in the
-            // row.
-            className="mr-auto min-w-0 max-w-full shrink justify-start"
-            onClick={onSwitch}
-          >
-            {icon}
-            <span
-              data-testid="mobile-current-tile-title"
-              className={titleClassName}
-            >
-              {label.title}
-            </span>
-          </Button>
-        )}
-        <ContentMinimapButton tileInstanceId={tile.instanceId} />
-        {onSwitch === null ? null : (
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            aria-label="Switch tab"
-            data-testid="mobile-tile-switch-button"
-            className="shrink-0"
-            onClick={onSwitch}
-          >
-            <SquareStack aria-hidden="true" />
-          </Button>
-        )}
-        {trailing}
+        {content}
       </div>
     </div>
   );
+}
+
+export function MobileTileActions(props: {
+  readonly tabId: string;
+  readonly tile: EpicCanvasTileRef;
+  readonly railEngaged?: boolean | undefined;
+  /** No control in bar mode. Reserve the button while its drawer is unavailable. */
+  readonly onSwitch: (() => void) | null | undefined;
+}): ReactNode {
+  const { tabId, tile, onSwitch, railEngaged } = props;
+  const rail = useMobileHeaderStore((state) =>
+    state.railSlot?.dataset.tabId === tabId ? state.railSlot : null,
+  );
+  if (useLandingHeaderHidden(tile.instanceId)) return null;
+  const actions = (
+    <>
+      <ContentMinimapButton tileInstanceId={tile.instanceId} />
+      {onSwitch === null ? null : (
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          aria-label="Switch tab"
+          data-testid="mobile-tile-switch-button"
+          className="shrink-0"
+          disabled={onSwitch === undefined}
+          onClick={onSwitch}
+        >
+          <SquareStack aria-hidden="true" />
+        </Button>
+      )}
+    </>
+  );
+
+  if (rail === null || railEngaged === undefined) return actions;
+  return railEngaged ? createPortal(actions, rail, tile.instanceId) : null;
 }
 
 /**
@@ -246,15 +304,80 @@ function MobileTileTitleField(props: {
   readonly terminalHostClient: HostClient<HostRpcRegistry> | null;
   readonly className: string;
 }) {
-  const { editable, commit } = useTileTitleRename(props);
+  const { editable, commit, editor, isBlocked } = useTileTitleRename(props);
   return (
     <InlineTitleField
       value={props.title}
       editable={editable}
       onCommit={commit}
+      isBlocked={isBlocked}
+      editor={editor}
       inputLabel="Tab title"
       testId="mobile-current-tile-title"
       className={props.className}
     />
+  );
+}
+
+const MOBILE_TITLE_CLASS =
+  "min-w-0 flex-1 truncate text-ui-sm font-medium text-foreground";
+
+export function MobileTileTitleText(p: {
+  readonly title: string;
+  readonly pending?: boolean;
+  readonly inline?: boolean;
+}): ReactNode {
+  if (!p.pending) {
+    return (
+      <span
+        data-testid="mobile-current-tile-title"
+        className={MOBILE_TITLE_CLASS}
+      >
+        {p.title}
+      </span>
+    );
+  }
+  return (
+    <span
+      data-slot="skeleton"
+      data-testid="mobile-current-tile-title"
+      aria-busy="true"
+      className={
+        p.inline
+          ? "inline-flex h-5 min-w-0 items-center"
+          : "inline-flex h-5 min-w-0 flex-1 items-center"
+      }
+    >
+      <span
+        aria-hidden="true"
+        className="h-3.5 w-24 max-w-full animate-pulse rounded-sm bg-foreground/10"
+      />
+      <span className="sr-only">Loading chat</span>
+    </span>
+  );
+}
+
+export function PaneTitleButton(props: {
+  readonly onSwitch: (() => void) | undefined;
+  readonly icon: ReactNode;
+  readonly title: string;
+  readonly titlePending?: boolean;
+}) {
+  return (
+    <Button
+      type="button"
+      variant="ghost"
+      size="sm"
+      data-testid="mobile-tile-title-trigger"
+      // `shrink` undoes the button's own `shrink-0`, and the cap gives a
+      // long name a width to truncate at, so what trails it stays in the
+      // row.
+      className="mr-auto min-w-0 max-w-full shrink justify-start disabled:opacity-100"
+      disabled={props.onSwitch === undefined}
+      onClick={props.onSwitch}
+    >
+      {props.icon}
+      <MobileTileTitleText title={props.title} pending={props.titlePending} />
+    </Button>
   );
 }

@@ -93,6 +93,7 @@ function contextOver(source: OrganizationViewSource): OrganizationContextValue {
     supported: true,
     hostSupport: true,
     userId: LABEL_VIEWER_ID,
+    createsTeamLabels: true,
     readView: source.readView,
     subscribeView: source.subscribeView,
     register: () => () => undefined,

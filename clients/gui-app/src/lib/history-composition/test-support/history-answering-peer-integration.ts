@@ -7,7 +7,12 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { createElement, Fragment, type ReactNode } from "react";
+import {
+  createElement,
+  Fragment,
+  type ReactElement,
+  type ReactNode,
+} from "react";
 import {
   onlineManager,
   QueryClient,
@@ -458,7 +463,10 @@ async function renamePhoneHistoryRow(title: string, nextTitle: string) {
   fireTouchPointer(card, "pointerDown", 300);
   fireTouchPointer(card, "pointerMove", 220);
   fireTouchPointer(card, "pointerUp", 220);
-  fireEvent.click(within(row).getByRole("button", { name: `Rename ${title}` }));
+  fireEvent.click(
+    within(row).getByRole("button", { name: `More actions for ${title}` }),
+  );
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Rename" }));
   const input = await within(row).findByRole("textbox", {
     name: `Rename ${title}`,
   });
@@ -495,6 +503,16 @@ function settledPoolHistoryPage(
   return settledPoolPageAt16(tasks, position, USER_ID);
 }
 
+/** The outcome toast's options when tasks were left behind to try again. */
+function leftBehindToastOptions(description: string) {
+  const anyHandler: unknown = expect.any(Function);
+  return {
+    description,
+    duration: Infinity,
+    action: { label: "Try again", onClick: anyHandler },
+  };
+}
+
 function renderHistoryPanel(
   queryClient: QueryClient,
   binding: HostRuntimeBinding<typeof hostRpcRegistry>,
@@ -502,47 +520,61 @@ function renderHistoryPanel(
   renderHistoryPanelWithSearch(queryClient, binding, parseHistorySearch({}));
 }
 
-function renderHistoryPanelWithSearch(
+/** A History surface at "/", inside the providers the app gives it. */
+function routedHistoryElement(
   queryClient: QueryClient,
   binding: HostRuntimeBinding<typeof hostRpcRegistry>,
-  routeSearch: HistorySearchState,
-): void {
+  component: () => ReactNode,
+): ReactElement {
   const rootRoute = createRootRoute({ component: () => createElement(Outlet) });
   const indexRoute = createRoute({
     getParentRoute: () => rootRoute,
     path: "/",
-    component: () =>
-      createElement(EpicsListPanel, {
-        scope: "all",
-        onScopeChange: () => {},
-        variant: "page",
-        className: undefined,
-        onSelectEpic: null,
-        onOpenItem: null,
-        routeSearch,
-        historyNowMs: null,
-        autoFocusSearch: false,
-      }),
+    component,
   });
   const router = createRouter({
     routeTree: rootRoute.addChildren([indexRoute]),
     history: createMemoryHistory({ initialEntries: ["/"] }),
   });
-  render(
+  return createElement(
+    HostRuntimeContext.Provider,
+    { value: binding },
     createElement(
-      HostRuntimeContext.Provider,
-      { value: binding },
+      QueryClientProvider,
+      { client: queryClient },
       createElement(
-        QueryClientProvider,
-        { client: queryClient },
-        createElement(
-          TooltipProvider,
-          null,
-          createElement(RouterProvider, { router }),
-        ),
+        TooltipProvider,
+        null,
+        createElement(RouterProvider, { router }),
       ),
     ),
   );
+}
+
+function historyPanelElement(
+  queryClient: QueryClient,
+  binding: HostRuntimeBinding<typeof hostRpcRegistry>,
+  routeSearch: HistorySearchState,
+): ReactElement {
+  return routedHistoryElement(queryClient, binding, () =>
+    createElement(EpicsListPanel, {
+      variant: "page",
+      className: undefined,
+      onSelectEpic: null,
+      onOpenItem: null,
+      routeSearch,
+      historyNowMs: null,
+      autoFocusSearch: false,
+    }),
+  );
+}
+
+function renderHistoryPanelWithSearch(
+  queryClient: QueryClient,
+  binding: HostRuntimeBinding<typeof hostRpcRegistry>,
+  routeSearch: HistorySearchState,
+): void {
+  render(historyPanelElement(queryClient, binding, routeSearch));
 }
 
 const CONTEXT_CLOUD_ROW_ID = "context-cloud-home-row";
@@ -559,10 +591,10 @@ const mixedDeleteCases = [
   {
     name: "retains a successful computer delete beside the pool refusal",
     failingPeerIds: [],
-    summary: "Deleted 2 of 3; 1 failed.",
+    summary: "Deleted 2 of 3 tasks",
     unsupportedComputer: false,
     unknownCount: 0,
-    description: OWNER_DELETE_REFUSAL("team-shared-cloud-row"),
+    description: `team-shared-cloud-row is still here. ${OWNER_DELETE_REFUSAL("team-shared-cloud-row")}`,
     expectedResults: [
       { taskId: "personal-cloud-row", success: true, home: "cloud" },
       {
@@ -577,10 +609,10 @@ const mixedDeleteCases = [
   {
     name: "reports an unknown computer delete beside the pool refusal",
     failingPeerIds: [TEAM_HOST_ID],
-    summary: "Deleted 1 of 2; 1 failed.",
+    summary: "Deleted 1 of 2 tasks",
     unsupportedComputer: false,
     unknownCount: 1,
-    description: OWNER_DELETE_REFUSAL("team-shared-cloud-row"),
+    description: `team-shared-cloud-row is still here. ${OWNER_DELETE_REFUSAL("team-shared-cloud-row")}`,
     expectedResults: [
       { taskId: "personal-cloud-row", success: true, home: "cloud" },
       {
@@ -594,10 +626,10 @@ const mixedDeleteCases = [
   {
     name: "counts an unsupported computer delete as a definitive refusal",
     failingPeerIds: [TEAM_HOST_ID],
-    summary: "Deleted 1 of 3; 2 failed.",
+    summary: "Deleted 1 of 3 tasks",
     unsupportedComputer: true,
     unknownCount: 0,
-    description: `${OWNER_DELETE_REFUSAL("team-shared-cloud-row")} · ${HOST_UNSUPPORTED_MESSAGE}`,
+    description: `team-shared-cloud-row is still here. ${OWNER_DELETE_REFUSAL("team-shared-cloud-row")} · computer-local-row is still here. ${HOST_UNSUPPORTED_MESSAGE}`,
     expectedResults: [
       { taskId: "personal-cloud-row", success: true, home: "cloud" },
       {
@@ -995,6 +1027,8 @@ export {
   makeWrapper,
   settledPoolHistoryPage,
   renderHistoryPanelWithSearch,
+  routedHistoryElement,
+  historyPanelElement,
   CONTEXT_CLOUD_ROW_ID,
   CONTEXT_LOCAL_ROW_ID,
   CONTEXT_HISTORY_BRANCH,
@@ -1014,6 +1048,7 @@ export {
   receivedUnsupportedMethodError,
   mixedHistoryMessenger,
   findBatchDeleteMutation,
+  leftBehindToastOptions,
   runWorktreeCleanupMock,
   OWNER_DELETE_REFUSAL,
   teamEditorPermission,

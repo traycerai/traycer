@@ -284,7 +284,7 @@ describe("useAuthFetchUserSessions", () => {
         if (typeof input === "string") url = input;
         else if ("url" in input) url = input.url;
         else url = input.href;
-        if (url.endsWith("/api/v3/user/sessions")) {
+        if (url.endsWith("/api/v3/user/sessions?include=sandbox")) {
           sessionBearers.push(
             new Headers(init?.headers).get("Authorization") ?? "",
           );

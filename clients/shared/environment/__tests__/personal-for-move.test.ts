@@ -23,8 +23,10 @@ interface Personal {
 function personalCloud(personal: Personal): {
   readonly cloud: EnvironmentCloud;
   readonly requested: string[];
+  readonly secretQueries: string[];
 } {
   const requested: string[] = [];
+  const secretQueries: string[] = [];
   const cloud: EnvironmentCloud = {
     authnBaseUrl: "https://authn.test",
     bearer: { kind: "cloud", getBearerToken: () => "bearer" },
@@ -43,11 +45,13 @@ function personalCloud(personal: Personal): {
         const items = personal.rows[kind] ?? [];
         return { status: 200, text: JSON.stringify({ items }) };
       }
-      if (path === SECRETS_PATH)
+      if (path === SECRETS_PATH) {
+        secretQueries.push(url.search);
         return {
           status: 200,
           text: JSON.stringify({ secrets: personal.secrets, removed: [] }),
         };
+      }
       if (path === PROFILE_RECORDS_PATH) {
         return personal.profileRecords === undefined
           ? { status: 404, text: "{}" }
@@ -59,7 +63,7 @@ function personalCloud(personal: Personal): {
       return { status: 404, text: "{}" };
     },
   };
-  return { cloud, requested };
+  return { cloud, requested, secretQueries };
 }
 
 function row(kind: string, key: string, value: unknown): unknown {
@@ -128,13 +132,18 @@ describe("readPersonalForMove", () => {
     });
   });
 
-  it("says Personal holds no secret when the secret list is empty", async () => {
-    const { cloud } = personalCloud({ me: FOUND_ME, rows: {}, secrets: [] });
+  it("says Personal holds no secret when the shorter list is empty", async () => {
+    const { cloud, secretQueries } = personalCloud({
+      me: FOUND_ME,
+      rows: {},
+      secrets: [],
+    });
 
     await expect(readPersonalForMove(cloud)).resolves.toEqual({
       environmentId: "env-me",
       comparison: { personal: { items: [], holdsSecrets: false } },
     });
+    expect(secretQueries).toEqual(["?view=connector"]);
   });
 
   it("names the Personal that /me answered, not one read from the environment list", async () => {
@@ -205,6 +214,19 @@ describe("readPersonalForMove", () => {
 
     await expect(readPersonalForMove(cloud)).resolves.toBeNull();
     expect(requested).toEqual([ME_PATH]);
+  });
+
+  it("is null, not a Personal without secrets, when the secret list fails", async () => {
+    const { cloud } = personalCloud({ me: FOUND_ME, rows: {}, secrets: [] });
+    const failing: EnvironmentCloud = {
+      ...cloud,
+      transport: async (request) =>
+        new URL(request.url).pathname.endsWith("/secrets")
+          ? { status: 503, text: "{}" }
+          : cloud.transport(request),
+    };
+
+    await expect(readPersonalForMove(failing)).resolves.toBeNull();
   });
 
   it("is null when Personal holds more rows than the requests carry", async () => {

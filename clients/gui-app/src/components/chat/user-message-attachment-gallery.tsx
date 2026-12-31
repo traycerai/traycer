@@ -13,6 +13,7 @@ import {
   ExpandedImageDialogContent,
   type ImageSetViewerState,
 } from "@/components/chat/expanded-image-dialog";
+import { imageStateLabel } from "@/components/chat/image-state-label";
 import {
   type AttachmentBlobSrcState,
   useChatAttachmentBlobSrc,
@@ -166,9 +167,7 @@ function imageAttachmentRenderKey(attachment: ImageAttachment): string {
  * Resolves the image source: persisted images (`hash`) fetch their bytes off the
  * chat plane (this chat's tab host, epic doc as the legacy fallback) into a
  * shared blob URL via the content-addressed cache; draft/optimistic images
- * render their inline `dataUrl` directly. A persisted hash transitions from
- * loading to unavailable after its grace period while remaining able to recover
- * when bytes arrive later.
+ * render their inline `dataUrl` directly.
  */
 function useImageAttachmentSrc(
   attachment: ImageAttachment,
@@ -201,25 +200,27 @@ function ImageAttachmentThumb({
   const label =
     displayLabel ??
     fallbackImageAttachmentDisplayLabel({ id: "fallback", fileName: alt });
-  const { src, status } = useImageAttachmentSrc(attachment, preview);
-  const triggerAriaLabel =
-    src === null && status === "unavailable"
-      ? `Open ${label.ariaLabel} (image unavailable)`
-      : `Open ${label.ariaLabel}`;
+  const image = useImageAttachmentSrc(attachment, preview);
   let thumbnail: ReactNode;
-  if (src !== null) {
+  if (image.status === "ready") {
     thumbnail = (
       <img
-        src={src}
+        src={image.src}
         alt={alt}
         className="size-full object-cover transition-transform group-hover:scale-102"
         draggable={false}
       />
     );
-  } else if (status === "loading") {
+  } else if (image.status !== "unavailable") {
     thumbnail = (
       // muted-fill-ok: fills the timeline trigger below, same non-raised chat surface
-      <div className="size-full animate-pulse bg-muted/60" aria-hidden />
+      <div
+        className={cn(
+          "size-full bg-muted/60",
+          image.status === "loading" && "animate-pulse",
+        )}
+        aria-hidden
+      />
     );
   } else {
     thumbnail = (
@@ -243,7 +244,7 @@ function ImageAttachmentThumb({
     >
       <button
         type="button"
-        aria-label={triggerAriaLabel}
+        aria-label={`Open ${label.ariaLabel}${imageStateLabel(image)}`}
         aria-haspopup="dialog"
         data-user-message-image-thumb=""
         // Focus left on a clicked thumbnail drew its ring, its tooltip and

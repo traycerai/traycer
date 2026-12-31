@@ -1,3 +1,4 @@
+import { toHtmlSource, type HtmlSource } from "./html-source";
 import { normalizeWhitespace } from "./mapped-text";
 import { locateElement } from "./source";
 import { textInSourceRange } from "./text";
@@ -33,15 +34,19 @@ function decodedContent(source: string, children: HtmlChild[]): string {
     .join("");
 }
 
-/** Anchors follow the element and quote, never the offsets of an older edit. */
+/**
+ * Anchors follow the element and quote, never the offsets of an older edit.
+ * Pass an `HtmlSource` for several anchors in one text: it is read once.
+ */
 export function commentAnchorStatus(
-  source: string,
+  source: string | HtmlSource,
   anchor: CommentAnchorQuery,
 ): "present" | "missing" {
   if (anchor.kind === "artifact") return "present";
   try {
-    // locateElement parses the source and refuses duplicate/reconstructed ids.
-    const located = locateElement(source, {
+    const html = toHtmlSource(source);
+    // locateElement refuses duplicate/reconstructed ids.
+    const located = locateElement(html, {
       kind: "tid",
       tid: anchor.elementId,
     });
@@ -50,7 +55,7 @@ export function commentAnchorStatus(
     const quote = normalizedText(anchor.quotedText).trim();
     if (!quote) return "missing";
     return normalizedText(
-      decodedContent(source, located.element.children),
+      decodedContent(html.text, located.element.children),
     ).includes(quote)
       ? "present"
       : "missing";

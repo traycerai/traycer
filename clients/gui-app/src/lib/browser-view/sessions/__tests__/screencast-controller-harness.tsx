@@ -11,6 +11,7 @@ import {
   type ScreencastDialog,
   type ScreencastFieldInput,
   type ScreencastPresentedFrame,
+  type ScreencastTouchGestures,
 } from "@/lib/browser-view/sessions/screencast-controller";
 
 export const FRAME_SIZE = { width: 800, height: 600 } as const;
@@ -118,6 +119,8 @@ export interface MountedController {
   readonly fieldConflicts: boolean[];
   /** Each `onFieldInputChange`, in order. */
   readonly fieldInputs: ScreencastFieldInput[];
+  /** Each `onTouchGesturesChange`, in order. */
+  readonly touchGestureReports: ScreencastTouchGestures[];
   readonly overlay: HTMLElement;
   /** What a tile's frame sets while a phone keyboard covers part of its box. */
   readonly keyboardPanRef: { current: KeyboardBandPan | null };
@@ -147,6 +150,11 @@ export interface MountedController {
    * or `null` (the default) for a viewer that owns no row close.
    */
   readonly setRequestCloseTab: (value: (() => void) | null) => void;
+  /**
+   * What `readTouchGestures` answers: `true` (the default) is a host serving
+   * `browser.screencast@2.8`, `false` an older one.
+   */
+  readonly setTouchGestures: (value: boolean) => void;
 }
 
 /** `mountController`'s tunable seams. */
@@ -159,6 +167,12 @@ export interface MountControllerOptions {
    */
   readonly readHostIsMac: () => boolean | null;
   readonly readNativeTouch?: () => boolean;
+  /** Whether the host reads touch frames off the input channel (2.9). */
+  readonly readChannelTouch?: () => boolean;
+  readonly readGroupedTouch?: () => boolean;
+  readonly readNumberedKeys?: () => boolean;
+  /** Whether the host queues long typing for every tab (2.14). */
+  readonly readLongTyping?: () => boolean;
 }
 
 /**
@@ -175,10 +189,12 @@ export function mountController(
   let hostJudgesStalePress = true;
   let requestNewTab: (() => void) | null = null;
   let requestCloseTab: (() => void) | null = null;
+  let touchGestures = true;
   const engaged: number[] = [];
   const composingReports: boolean[] = [];
   const fieldConflicts: boolean[] = [];
   const fieldInputs: ScreencastFieldInput[] = [];
+  const touchGestureReports: ScreencastTouchGestures[] = [];
   const captured: { current: ScreencastController | null } = { current: null };
   const keyboardPanRef: { current: KeyboardBandPan | null } = { current: null };
 
@@ -196,7 +212,12 @@ export function mountController(
       readRequestCloseTab: () => requestCloseTab,
       readVideoPainting: () => videoPainting,
       readHostJudgesStalePress: () => hostJudgesStalePress,
+      readTouchGestures: () => touchGestures,
       readNativeTouch: options?.readNativeTouch,
+      readChannelTouch: options?.readChannelTouch ?? (() => false),
+      readGroupedTouch: options?.readGroupedTouch ?? (() => false),
+      readNumberedKeys: options?.readNumberedKeys ?? (() => false),
+      readLongTyping: options?.readLongTyping ?? (() => false),
       refs: {
         tileRef,
         viewportRef,
@@ -217,6 +238,7 @@ export function mountController(
         onLocalArmCleared: () => {},
         onComposingChange: (composing) => composingReports.push(composing),
         onDialogSettled: () => {},
+        onTouchGesturesChange: (state) => touchGestureReports.push(state),
       },
     });
     captured.current = controllerRef.current;
@@ -267,6 +289,7 @@ export function mountController(
     composingReports,
     fieldConflicts,
     fieldInputs,
+    touchGestureReports,
     overlay,
     keyboardPanRef,
     image,
@@ -283,6 +306,9 @@ export function mountController(
     },
     setRequestCloseTab: (value) => {
       requestCloseTab = value;
+    },
+    setTouchGestures: (value) => {
+      touchGestures = value;
     },
   };
 }

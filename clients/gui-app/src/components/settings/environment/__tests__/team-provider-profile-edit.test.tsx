@@ -175,13 +175,11 @@ describe("EnvironmentProviderSource profile editing", () => {
       name: profileTriggerName("Work", false),
     });
     const dialog = await openProfileEditor();
-    expect(within(dialog).queryByText(/already uses this color/)).toBeNull();
+    expect(within(dialog).queryByText(/Already used by/)).toBeNull();
     await userEvent.click(
       within(dialog).getByRole("button", { name: `Use color ${sharedColor}` }),
     );
-    expect(
-      within(dialog).getByText(/Home already uses this color/),
-    ).toBeTruthy();
+    expect(within(dialog).getByText("Already used by Home")).toBeTruthy();
     await userEvent.click(
       within(dialog).getByRole("button", { name: "Save changes" }),
     );
@@ -632,7 +630,7 @@ describe("EnvironmentProviderSource profile editing", () => {
       needsLink: false,
       enabled: true,
     };
-    const pickedColor = "#ef4444";
+    const pickedColor = "#10b981";
     const reread = { ...stored, name: "Home" };
     let current = teamProfile({
       key: "claude:work",

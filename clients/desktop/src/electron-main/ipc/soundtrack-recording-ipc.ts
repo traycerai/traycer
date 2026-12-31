@@ -30,7 +30,7 @@ function within(work: Promise<void>, ms: number): Promise<void> {
 /**
  * The channels that save a recording of the music. The flag is read
  * synchronously at preload, because the renderer decides at render whether to
- * draw the switch. Any build but dev or staging answers false and registers
+ * draw the switch. Any build outside staging answers false and registers
  * nothing else, so no path to a recording exists there at all.
  *
  * Every recording belongs to the window that opened it and the document it

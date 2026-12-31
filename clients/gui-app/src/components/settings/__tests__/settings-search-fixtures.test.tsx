@@ -19,11 +19,14 @@ import { BrowserSettingsPanel } from "@/components/settings/panels/browser-setti
 import { GeneralSettingsPanel } from "@/components/settings/panels/general-settings-panel";
 import { GettingStartedSettingsPanel } from "@/components/settings/panels/getting-started-settings-panel";
 import { HostsPage } from "@/components/settings/hosts/hosts-page";
-import { LayoutSettingsPanel } from "@/components/settings/panels/layout-settings-panel";
+import { LAYOUT_REGION_ENTRIES } from "@/components/layout-editor/layout-search.definitions";
+import { LAYOUT_REGION_LIST } from "@/components/layout-editor/regions/region-facts";
 import { OpeningBehaviorPanel } from "@/components/settings/panels/opening-behavior-panel";
 import { PermissionsSettingsPanel } from "@/components/settings/panels/permissions-settings-panel";
+import { SandboxesSettingsPanel } from "@/components/settings/environment/sandboxes-page-slot";
 import { useSettingsAvailabilityContext } from "@/hooks/settings/use-settings-availability-context";
 import type { RecordingSaveChannel } from "@/lib/soundtrack/recording";
+import { sourceBridge } from "@/lib/soundtrack/__tests__/source-bridge";
 import { setMobileApp, setPhoneLayoutOnly } from "@/lib/mobile-app";
 import type { SettingsAvailabilityContext } from "@/lib/settings/settings-availability";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
@@ -33,6 +36,7 @@ import {
   DEFAULT_LAYOUT_SNAPSHOT,
   useLayoutStore,
 } from "@/stores/layout/layout-store";
+import { useAppearancePageStore } from "@/stores/settings/appearance-page-store";
 import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 
@@ -51,7 +55,11 @@ vi.mock("@/hooks/epics/use-cloud-epic-tasks-query", () => ({
   useCloudEpicTasksQuery: () => ({ tasks: [] }),
 }));
 
-vi.mock("@/hooks/auth/use-auth-user-query", () => ({
+// The query options stay real: Sandboxes observes the signed-in user with them.
+vi.mock("@/hooks/auth/use-auth-user-query", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/auth/use-auth-user-query")
+  >()),
   useAuthUser: () => ({ data: null }),
 }));
 
@@ -188,7 +196,6 @@ const MOUNTS: {
   "getting-started": <GettingStartedSettingsPanel />,
   general: <GeneralSettingsPanel />,
   appearance: <AppearanceSettingsPanel />,
-  layout: <LayoutSettingsPanel />,
   "opening-behavior": <OpeningBehaviorPanel />,
   permissions: <PermissionsSettingsPanel />,
   browser: <BrowserSettingsPanel />,
@@ -196,6 +203,7 @@ const MOUNTS: {
   "app-notifications": <AppNotificationsSettingsPanel />,
   "app-diagnostics": <AppDiagnosticsSettingsPanel />,
   host: <HostsPage />,
+  sandboxes: <SandboxesSettingsPanel />,
 };
 
 const executed = new Set<string>();
@@ -214,6 +222,7 @@ afterEach(() => {
     pendingReveal: null,
     handoffPending: false,
   });
+  useAppearancePageStore.getState().reset();
 });
 
 describe("settings search fixtures", () => {
@@ -228,7 +237,7 @@ describe("settings search fixtures", () => {
           (context) => {
             mounted = context;
           },
-          fixture.section === "permissions",
+          fixture.section === "permissions" || fixture.section === "sandboxes",
         );
 
         // The context the contract is judged by must be the shell the panel
@@ -239,10 +248,13 @@ describe("settings search fixtures", () => {
         // each is checked after navigating to it, the way a real search
         // result would.
         const assert =
-          fixture.section === "layout" || fixture.section === "appearance"
+          fixture.section === "appearance"
             ? assertSettingsSearchTargetsByNavigation
             : assertSettingsSearchTargets;
         assert(fixture.section, shell.context, container);
+        if (fixture.section === "appearance") {
+          assertLayoutRegionMatchesForm(shell.context, container);
+        }
         executed.add(`${fixture.section} / ${shell.name}`);
       });
     }
@@ -259,11 +271,40 @@ describe("settings search fixtures", () => {
 });
 
 /**
+ * The regions search offers for this shell are the regions the form draws.
+ * Dividers and provider rows carry `data-sortable-id` too, so only registry
+ * region ids count. Access is checked by name: read off its gate alone, both
+ * sides of the comparison would move together.
+ */
+function assertLayoutRegionMatchesForm(
+  context: SettingsAvailabilityContext,
+  container: HTMLElement,
+): void {
+  const regionIds = new Set<string>(
+    LAYOUT_REGION_LIST.map((region) => region.id),
+  );
+  const offered = LAYOUT_REGION_ENTRIES.flatMap((entry) =>
+    entry.region !== null && entry.availableWhen(context) ? [entry.region] : [],
+  );
+  const drawn = [
+    ...container.querySelectorAll("[data-sortable-id], [data-region-section]"),
+  ].flatMap((node) => {
+    const id =
+      node.getAttribute("data-sortable-id") ??
+      node.getAttribute("data-region-section");
+    return id !== null && regionIds.has(id) ? [id] : [];
+  });
+  const drawnIds = [...new Set(drawn)].sort();
+  expect(drawnIds).toEqual([...new Set(offered)].sort());
+  expect(drawnIds.includes("access")).toBe(!context.phoneLayout);
+}
+
+/**
  * Mounts `panel` in exactly the shell `context` describes: its runner host (or
  * none), the window-level feature-settings and recording bridges, the
  * mobile-app flag, whether the phone layout is drawn (the installed app draws it
- * at every width), and whether the build has a soundtrack to play (a development
- * build does) and whether Music is on.
+ * at every width), whether the build has a soundtrack to play (the source
+ * bridge says so) and whether Music is on.
  */
 function mountInShell(
   context: SettingsAvailabilityContext,
@@ -274,8 +315,10 @@ function mountInShell(
   setMobileApp(context.mobileApp);
   setPhoneLayoutOnly(context.phoneLayout);
   setWindowBridges(context);
-  if (context.soundtrackOffered) vi.stubEnv("MODE", "development");
-  useSettingsStore.setState({ soundtrackEnabled: context.soundtrackOn });
+  useSettingsStore.setState({
+    soundtrackEnabled: context.soundtrackOn,
+    tracyEnabled: context.tracyOn,
+  });
   const queryClient = new QueryClient({
     defaultOptions: {
       queries: { retry: false, gcTime: 0 },
@@ -326,27 +369,18 @@ const RECORDING_CHANNEL: RecordingSaveChannel = {
 };
 
 function setWindowBridges(context: SettingsAvailabilityContext): void {
-  const {
-    featureSettings,
-    soundtrackRecordingOffered,
-    soundtrackSetPiecesOffered,
-  } = context;
+  const { featureSettings, soundtrackOffered, soundtrackRecordingOffered } =
+    context;
   (globalThis as { runnerHost?: unknown }).runnerHost =
     featureSettings === null &&
-    !soundtrackRecordingOffered &&
-    !soundtrackSetPiecesOffered
+    !soundtrackOffered &&
+    !soundtrackRecordingOffered
       ? undefined
       : {
           platform: { featureSettings },
           soundtrackRecording: soundtrackRecordingOffered
             ? RECORDING_CHANNEL
             : null,
-          ...(soundtrackSetPiecesOffered
-            ? {
-                soundtrackSourceAvailable: true,
-                readSoundtrackSet: () =>
-                  Promise.resolve({ kind: "unavailable" as const }),
-              }
-            : {}),
+          ...(soundtrackOffered ? sourceBridge(null) : {}),
         };
 }

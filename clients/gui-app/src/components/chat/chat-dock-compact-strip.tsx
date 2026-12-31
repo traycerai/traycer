@@ -1,7 +1,13 @@
 import { useLayoutEditorStore } from "@/stores/layout/layout-editor-store";
 import { cancelActiveDockPanelResize } from "@/components/chat/chat-dock-panel-resize";
-import { useEpicDndStore } from "@/components/epic-canvas/dnd/dnd-store";
+import { escapeCancelsDrag } from "@/components/chat/chat-dock-row-drag";
+import { inHiddenChatRecord } from "@/components/epic-canvas/surface-host/hosted-tile-dom";
+import { TooltipsOnVisibleFocusContext } from "@/components/ui/tooltip-wrapper";
 import { cn } from "@/lib/utils";
+import {
+  watchAfterLayout,
+  type AfterLayoutWatch,
+} from "@/lib/dom/after-layout";
 import {
   use,
   useCallback,
@@ -13,6 +19,7 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
+import { flushSync } from "react-dom";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   chatDockKey,
@@ -25,6 +32,7 @@ import {
   FileDiff,
   GitPullRequest,
   ListChecks,
+  ListOrdered,
   Target,
   type LucideIcon,
 } from "lucide-react";
@@ -94,6 +102,8 @@ const GLYPH_ICONS: Readonly<Record<ChatDockCompactChipGlyph, LucideIcon>> = {
   todo: ListChecks,
   // The mark the Goal row prints beside its name.
   goal: Target,
+  // The mark the Message queue's full row prints beside its count.
+  queue: ListOrdered,
 };
 
 /**
@@ -310,7 +320,7 @@ function useEscapeClosesOpen(
         event.preventDefault();
         return;
       }
-      if (useEpicDndStore.getState().activeSource !== null) return;
+      if (escapeCancelsDrag()) return;
       event.preventDefault();
       close();
     };
@@ -389,6 +399,7 @@ export function ChatDockLineSegment(props: {
         more: 0,
         onClick: section.toggle,
       })}
+      {section.beside}
     </span>
   );
 }
@@ -455,13 +466,14 @@ function lineSectionChip(
 
 /**
  * Most urgent first, for the phone's one chip and its switcher: the requests
- * that wait on the person, failed workers, then working ones (or a chat's own
- * agents), then changed files, pull requests, background work, sandboxes, the
- * todo and the goal.
+ * that wait on the person, failed workers, the messages waiting in the queue,
+ * working workers (or a chat's own agents), then changed files, pull requests,
+ * background work, sandboxes, the todo and the goal.
  */
 const PHONE_SECTION_ORDER: ReadonlyArray<string> = [
   "requests",
   "failed",
+  "queue",
   "working",
   "activeAgents",
   "filesChanged",
@@ -504,6 +516,7 @@ function chipLineSection(
     toggle: () => {
       value.onToggle(chip.section);
     },
+    beside: null,
   };
 }
 
@@ -584,6 +597,7 @@ export function ChatDockPhoneChip(props: {
           (open ?? top).toggle();
         },
       })}
+      {top.beside}
     </span>
   );
 }
@@ -763,7 +777,7 @@ function useEmptiedListMovesOn(
  * layout, whose wrapper is inert while it is, or in a tile that is not shown.
  */
 function isHidden(dock: HTMLElement): boolean {
-  return dock.closest("[inert]") !== null;
+  return dock.closest("[inert]") !== null || inHiddenChatRecord(dock);
 }
 
 /** What draws over the chat and keeps its own taps. */
@@ -964,7 +978,7 @@ function useSwitcherEscape(
         event.preventDefault();
         return;
       }
-      if (useEpicDndStore.getState().activeSource !== null) return;
+      if (escapeCancelsDrag()) return;
       event.preventDefault();
       open.toggle();
       list
@@ -1168,40 +1182,62 @@ const WORDS_TAKE_SPARE_PX = 4;
  * minimum, and come back once there is room for them again. Both sides of
  * the comparison are independent of which form is drawn (`wordsNeeded`,
  * `pillRoom`), and the spare it asks for before taking the words back keeps
- * a width from settling on both. Measured after every commit, when the line
- * resizes and when fonts load.
+ * a width from settling on both. Measured after the layout that follows every
+ * commit, before it is painted, when the line resizes and when fonts load.
  *
  * "Measured against the line" is the one fact a render cannot compute, which
- * is why this sets state from a layout effect (see the latch below).
+ * is why this sets state from the page as laid out (see the latch below).
  */
 function useWordsFit(pill: HTMLDivElement | null, hasWords: boolean): boolean {
   const [shown, setShown] = useState(true);
   const line = pill === null ? null : pill.parentElement;
-  const measure = useCallback(() => {
-    if (pill === null || line === null) return;
+  /** What the page as drawn now answers, or `null` while it has no words. */
+  const read = useCallback((): (() => void) | null => {
+    if (pill === null || line === null) return null;
     const needed = wordsNeeded(pill);
-    if (needed === null) return;
+    if (needed === null) return null;
     const room = pillRoom(line);
-    setShown((was) =>
-      was
-        ? needed <= room + WORDS_KEEP_SLACK_PX
-        : needed + WORDS_TAKE_SPARE_PX <= room,
-    );
+    return () => {
+      setShown((was) =>
+        was
+          ? needed <= room + WORDS_KEEP_SLACK_PX
+          : needed + WORDS_TAKE_SPARE_PX <= room,
+      );
+    };
   }, [pill, line]);
+  const measure = useCallback(() => {
+    read()?.();
+  }, [read]);
+  const afterCommit = useRef<AfterLayoutWatch | null>(null);
   useLayoutEffect(() => {
-    if (hasWords) measure();
+    if (line === null || !hasWords) return undefined;
+    // A fold is drawn in the frame the measurement is taken in, never one
+    // frame after the words it replaces.
+    const watch = watchAfterLayout([line], () => {
+      const answer = read();
+      if (answer === null) return null;
+      return () => {
+        flushSync(answer);
+      };
+    });
+    afterCommit.current = watch;
+    return () => {
+      afterCommit.current = null;
+      watch.stop();
+    };
+  }, [line, hasWords, read]);
+  // Every commit can change what the line holds without resizing it.
+  useLayoutEffect(() => {
+    afterCommit.current?.again();
   });
   useEffect(() => {
     if (line === null || !hasWords) return undefined;
-    const observer = new ResizeObserver(measure);
-    observer.observe(line);
     // Not every document has a font set (a test's DOM, an old web view); the
     // words are measured without it there, and nothing else depends on it.
     const doc = line.ownerDocument;
     const fonts = "fonts" in doc ? doc.fonts : null;
     if (fonts !== null) fonts.addEventListener("loadingdone", measure);
     return () => {
-      observer.disconnect();
       if (fonts !== null) fonts.removeEventListener("loadingdone", measure);
     };
   }, [line, hasWords, measure]);
@@ -1332,74 +1368,81 @@ export function ChatDockCompactStrip(props: {
         // start, and only the run of other segments scrolls beside them.
         className={cn(
           chatDockPillClass(props.join),
-          "pointer-events-auto overflow-hidden",
+          "pointer-events-auto",
+          // A phone's arrows are pressed above the pill too, and its one chip
+          // has no run to scroll.
+          phoneLine === null ? "overflow-hidden" : "overflow-visible",
         )}
       >
-        {phoneLine !== null ? (
-          // The chip rings for its section as a segment would, and not for
-          // what a chat opens with.
-          <ChatDockChipArrival suppressed={!settled}>
-            <ChatDockPhoneChip
-              sections={phoneLine.sections}
-              wordsShown={wordsShown}
-            />
-          </ChatDockChipArrival>
-        ) : (
-          <>
-            {pinned.length === 0 ? null : (
-              <span data-pill-pinned="" className="flex shrink-0">
-                {pinned.map((section) => (
-                  <ChatDockLineSegment
-                    key={section.key}
-                    section={section}
-                    wordsShown={wordsShown}
-                  />
-                ))}
-              </span>
-            )}
-            {runEmpty ? null : (
-              <div
-                data-pill-run=""
-                className="flex min-w-0 items-stretch divide-x divide-border/70 overflow-x-auto overflow-y-hidden no-scrollbar"
-              >
-                {running.map((section) => (
-                  <ChatDockLineSegment
-                    key={section.key}
-                    section={section}
-                    wordsShown={false}
-                  />
-                ))}
-                {value === null ? null : (
-                  <ChatDockChipArrival suppressed={!settled}>
-                    {/* Gated on `settled` for the same reason the ring is:
+        {/* A pick from a list hands focus back to its chip: a label opened by
+            that would cover what the person picked. */}
+        <TooltipsOnVisibleFocusContext value>
+          {phoneLine !== null ? (
+            // The chip rings for its section as a segment would, and not for
+            // what a chat opens with.
+            <ChatDockChipArrival suppressed={!settled}>
+              <ChatDockPhoneChip
+                sections={phoneLine.sections}
+                wordsShown={wordsShown}
+              />
+            </ChatDockChipArrival>
+          ) : (
+            <>
+              {pinned.length === 0 ? null : (
+                <span data-pill-pinned="" className="flex shrink-0">
+                  {pinned.map((section) => (
+                    <ChatDockLineSegment
+                      key={section.key}
+                      section={section}
+                      wordsShown={wordsShown}
+                    />
+                  ))}
+                </span>
+              )}
+              {runEmpty ? null : (
+                <div
+                  data-pill-run=""
+                  className="flex min-w-0 items-stretch divide-x divide-border/70 overflow-x-auto overflow-y-hidden no-scrollbar"
+                >
+                  {running.map((section) => (
+                    <ChatDockLineSegment
+                      key={section.key}
+                      section={section}
+                      wordsShown={false}
+                    />
+                  ))}
+                  {value === null ? null : (
+                    <ChatDockChipArrival suppressed={!settled}>
+                      {/* Gated on `settled` for the same reason the ring is:
                     without it a chat opening would animate every segment it
                     opens with, which is the same first-paint noise the pulse
                     suppression above removes. `initial` is read once, at
                     mount, so a segment already drawn never replays it. And no
                     `layout` prop anywhere here: this pill stands on the
                     composer, so a layout animation would move the input. */}
-                    {value.chips.map((chip) => (
-                      <ChatDockCompactPillItem
-                        key={chip.section}
-                        chip={chip}
-                        editing={editing}
-                        expanded={value.openSection === chip.section}
-                        controls={
-                          value.openSection === chip.section
-                            ? value.panelId
-                            : null
-                        }
-                        motionEnabled={motionEnabled}
-                        settled={settled}
-                        onToggle={value.onToggle}
-                      />
-                    ))}
-                  </ChatDockChipArrival>
-                )}
-              </div>
-            )}
-          </>
-        )}
+                      {value.chips.map((chip) => (
+                        <ChatDockCompactPillItem
+                          key={chip.section}
+                          chip={chip}
+                          editing={editing}
+                          expanded={value.openSection === chip.section}
+                          controls={
+                            value.openSection === chip.section
+                              ? value.panelId
+                              : null
+                          }
+                          motionEnabled={motionEnabled}
+                          settled={settled}
+                          onToggle={value.onToggle}
+                        />
+                      ))}
+                    </ChatDockChipArrival>
+                  )}
+                </div>
+              )}
+            </>
+          )}
+        </TooltipsOnVisibleFocusContext>
       </div>
     </LayoutClusterContextMenu>
   );

@@ -23,7 +23,11 @@ import {
   createReportIssueContext,
   type ReportIssueContext,
 } from "@/lib/report-issue-context";
-import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
+import {
+  effectiveChatRole,
+  type ChatSessionState,
+  type ChatSessionStoreHandle,
+} from "@/stores/chats/chat-session-store";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 
 /**
@@ -52,10 +56,16 @@ export interface PublishedCloudChatHistoryInfo {
   readonly chatKind?: ChatKind | undefined;
   readonly threadOf?: string | undefined;
   readonly oldHistory?: ChatOldHistory | undefined;
+  /** The full transcript was on screen before the cloud stated any of this. */
+  readonly drawnBefore?: boolean | undefined;
   readonly restartRead?: (() => void) | undefined;
 }
 
-/** Cloud copy metadata provided by `ChatTileSessionView` for published copies. */
+/**
+ * What the cloud states of the chat `ChatTileSessionView` draws, for a
+ * published copy and for a colleague's or a team's live chat with no record in
+ * the task.
+ */
 export const PublishedCloudChatHistoryContext =
   createContext<PublishedCloudChatHistoryInfo | null>(null);
 
@@ -108,11 +118,13 @@ function cloudHasCommittedKind(
   return cloudChat.chatKind !== undefined || cloudChat.threadOf !== undefined;
 }
 
-function useLiveSessionHistoryFact(
+/** What the chat's session says, `null` for a chat that has none here. */
+function useLiveSessionWord<T>(
   chatId: string,
   epicId: string | null,
   hostId: string | null,
-): ChatHistoryFact | null {
+  read: (state: ChatSessionState) => T,
+): T | null {
   const contextHandle = use(ChatSessionHandleContext);
   const boundHandle =
     contextHandle !== null && contextHandle.chatId === chatId
@@ -157,9 +169,30 @@ function useLiveSessionHistoryFact(
     [boundHandle, chatId, epicId, hostId],
   );
 
-  return useSyncExternalStore(
-    subscribe,
-    () => resolveHandle()?.store.getState().history?.value ?? null,
+  return useSyncExternalStore(subscribe, () => {
+    const handle = resolveHandle();
+    return handle === null ? null : read(handle.store.getState());
+  });
+}
+
+function statedHistory(state: ChatSessionState): ChatHistoryFact | null {
+  return state.history?.value ?? null;
+}
+
+function sessionKeepsWholeText(state: ChatSessionState): boolean {
+  return state.historyIsDue || effectiveChatRole(state).kind === "agent";
+}
+
+/**
+ * Whether the chat's own computer keeps all of its text on the screen, also
+ * where the task's list has a bot already: it still states a worker, or not
+ * yet what becomes of the text of one that has just changed.
+ */
+export function useKeepsWholeText(chatId: string): boolean {
+  const epicId = useMaybeEpicStore((s) => s.epicId, null);
+  const hostId = useChatHistoryHostId(chatId);
+  return (
+    useLiveSessionWord(chatId, epicId, hostId, sessionKeepsWholeText) === true
   );
 }
 
@@ -228,11 +261,11 @@ export function useResolvedChatHistoryFact(
   const tabHostId = use(TabHostContext);
   const laneHostId = useEpicSessionHostId();
   const epicId = useMaybeEpicStore((s) => s.epicId, null);
-  const rowHostId = useMaybeEpicStore((s) => rowHostIdOf(s, chatId), null);
-  const liveHistory = useLiveSessionHistoryFact(
+  const liveHistory = useLiveSessionWord(
     chatId,
     epicId,
-    tabHostId ?? rowHostId ?? laneHostId,
+    useChatHistoryHostId(chatId),
+    statedHistory,
   );
   const cloudChat = matchingCloudContextOf(
     use(PublishedCloudChatHistoryContext),

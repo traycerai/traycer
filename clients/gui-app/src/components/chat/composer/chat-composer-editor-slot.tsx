@@ -1,6 +1,10 @@
+import { use } from "react";
+import { QueuedMessageStagesContext } from "@/components/chat/queued-message-stages";
+import {
+  ComposerCompositionContext,
+  useChatDraftComposition,
+} from "./composer-composition";
 import type { ClipboardEventHandler, DragEventHandler, Ref } from "react";
-import { PHONE_COMPOSER_EDITOR_CAP_CLASSNAME } from "@/components/home/composer/composer-editor-classnames";
-import { cn } from "@/lib/utils";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
 
@@ -9,9 +13,16 @@ import { isMac, modLabel } from "@/lib/keybindings/platform";
 import { shortcutHintsVisible } from "@/lib/keybindings/shortcut-hints";
 import { useIsComposerNarrow } from "@/components/home/composer/composer-narrow-hooks";
 import { useCourierNarrowPlaceholder } from "@/components/courier/use-courier-chat";
+import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { useCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 
+import {
+  CHAT_EDITOR_CLASS,
+  CHAT_PLACEHOLDER,
+  FOLDERLESS_CHAT_PLACEHOLDER,
+  NARROW_CHAT_PLACEHOLDER,
+} from "./composer-frame";
 import {
   ComposerPromptEditor,
   type ComposerPromptEditorHandle,
@@ -22,9 +33,6 @@ import type {
 } from "./editor/extensions/chat-paste-handler";
 import type { ComposerPickerStore } from "./picker/composer-picker-store";
 
-const PLACEHOLDER =
-  "Ask anything, @tag files/folder, or use / to show available commands";
-const NARROW_PLACEHOLDER = "Ask anything…";
 // Mid-turn steer discovery hint (decision 8): shown as the empty-composer
 // placeholder while a steer-capable turn runs, naming both keys.
 const STEER_HINT_PLACEHOLDER = isMac()
@@ -34,6 +42,7 @@ const NARROW_STEER_HINT_PLACEHOLDER = `${modLabel()}+Enter to steer`;
 const NOOP = (): void => undefined;
 interface ChatComposerEditorSlotProps {
   readonly ref: Ref<ComposerPromptEditorHandle>;
+  readonly epicId: string;
   readonly chatId: string;
   readonly pickerStore: ComposerPickerStore;
   readonly initialContent: JsonContent;
@@ -48,7 +57,9 @@ interface ChatComposerEditorSlotProps {
   readonly isActive: boolean;
   readonly disabled: boolean;
   readonly onUserInput?: (wasEmpty: boolean) => void;
-  readonly onAuthoredDocumentChange?: (() => void) | undefined;
+  readonly onAuthoredDocumentChange?:
+    | ((before: () => JsonContent | undefined) => void)
+    | undefined;
   readonly onDocumentChange: (
     content: JsonContent,
     selection: { from: number; to: number },
@@ -81,6 +92,7 @@ interface ChatComposerEditorSlotProps {
 export function ChatComposerEditorSlot(props: ChatComposerEditorSlotProps) {
   const {
     ref,
+    epicId,
     chatId,
     pickerStore,
     initialContent,
@@ -107,9 +119,14 @@ export function ChatComposerEditorSlot(props: ChatComposerEditorSlotProps) {
   // A narrow box in a bot's chat or a thread names where the message goes,
   // so two panes side by side do not read alike.
   const courierNarrowPlaceholder = useCourierNarrowPlaceholder(chatId);
+  const widePlaceholder = useIsAssistantTask(epicId)
+    ? FOLDERLESS_CHAT_PLACEHOLDER
+    : CHAT_PLACEHOLDER;
   const basePlaceholder =
     introPlaceholder ??
-    (isNarrow ? (courierNarrowPlaceholder ?? NARROW_PLACEHOLDER) : PLACEHOLDER);
+    (isNarrow
+      ? (courierNarrowPlaceholder ?? NARROW_CHAT_PLACEHOLDER)
+      : widePlaceholder);
   // A phone held in the hand, the installed app's or a browser's, has no
   // keyboard to name; a narrow window with a mouse still has one.
   const phoneLayout = useIsMobileViewport();
@@ -125,7 +142,9 @@ export function ChatComposerEditorSlot(props: ChatComposerEditorSlotProps) {
       : STEER_HINT_PLACEHOLDER;
   }
 
-  return (
+  const report = useChatDraftComposition({ epicId, chatId });
+  const lostAccess = use(QueuedMessageStagesContext).accessDenial === "lost";
+  const prompt = (
     <ComposerPromptEditor
       ref={ref}
       pickerStore={pickerStore}
@@ -135,14 +154,9 @@ export function ChatComposerEditorSlot(props: ChatComposerEditorSlotProps) {
       hasPastedImageBytes={hasPastedImageBytes}
       ingestPastedComposerImages={ingestPastedComposerImages}
       isActive={isActive}
-      disabled={disabled}
+      disabled={disabled || lostAccess}
       placeholder={placeholder}
-      // Desktop keeps the chat editor compact; a phone lets it grow to the
-      // same cap as the landing composer.
-      editorClassName={cn(
-        "max-h-[3.5lh] min-h-9",
-        PHONE_COMPOSER_EDITOR_CAP_CLASSNAME,
-      )}
+      editorClassName={CHAT_EDITOR_CLASS}
       stabilizeImageAttachmentCaret
       onDocumentChange={onDocumentChange}
       onAuthoredDocumentChange={onAuthoredDocumentChange}
@@ -157,5 +171,10 @@ export function ChatComposerEditorSlot(props: ChatComposerEditorSlotProps) {
       onBlur={NOOP}
       onEditorReady={onEditorReady}
     />
+  );
+  return (
+    <ComposerCompositionContext value={report}>
+      {prompt}
+    </ComposerCompositionContext>
   );
 }

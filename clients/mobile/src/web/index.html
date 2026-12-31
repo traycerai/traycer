@@ -16,13 +16,6 @@
       content="width=device-width, initial-scale=1.0, maximum-scale=1, viewport-fit=cover, interactive-widget=resizes-content"
     />
     <meta name="color-scheme" content="dark light" />
-    <!-- The app frames the sandbox loader or dedicated artifact URLs.
-         main.tsx restricts this app-origin allowance to the loader's path.
-         Native guards independently protect the app and Capacitor routes. -->
-    <meta
-      http-equiv="Content-Security-Policy"
-      content="frame-src 'self' traycer-artifact: https://*.traycer-artifact.invalid; object-src 'none'; base-uri 'self'"
-    />
     <title>Traycer</title>
   </head>
   <body>

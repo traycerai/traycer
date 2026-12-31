@@ -509,6 +509,15 @@ describe("per-account task drafts (phone / localStorage path)", () => {
       "traycer-account-retirement",
       () => undefined,
     );
+    const issuedReceipt =
+      composer.getState().pendingSubmittedDraftDeletes[submittedId];
+    expect(typeof issuedReceipt?.receiptId).toBe("string");
+    expect(issuedReceipt?.receiptId?.length).toBeGreaterThan(0);
+    expect(issuedReceipt).toEqual({
+      hostId: "host-1",
+      retract: false,
+      receiptId: issuedReceipt?.receiptId,
+    });
     const local = window.localStorage.setItem.bind(window.localStorage);
     const session = window.sessionStorage.setItem.bind(window.sessionStorage);
     let markerRefused = false;
@@ -533,10 +542,7 @@ describe("per-account task drafts (phone / localStorage path)", () => {
     expect(markerRefused).toBe(true);
     expect(
       composer.getState().pendingSubmittedDraftDeletes[submittedId],
-    ).toEqual({
-      hostId: "host-1",
-      retract: false,
-    });
+    ).toEqual(issuedReceipt);
     expect(window.localStorage.getItem(fenceKey)).not.toBeNull();
     expect(window.localStorage.getItem(canonicalRowKey)).not.toBeNull();
     await navigator.locks.request(
@@ -549,7 +555,7 @@ describe("per-account task drafts (phone / localStorage path)", () => {
     expect(
       retry.composerMod.useComposerDraftStore.getState()
         .pendingSubmittedDraftDeletes[submittedId],
-    ).toEqual({ hostId: "host-1", retract: false });
+    ).toEqual(issuedReceipt);
     retry.composerMod.useComposerDraftStore
       .getState()
       .completeSubmittedDraftDelete(submittedId);

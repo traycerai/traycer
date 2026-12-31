@@ -83,7 +83,7 @@ function BotsRootList(props: PaletteRootListProps) {
       items={[
         {
           ...botRow(`bot:${TASK_ID}:${BOT_ID}`, "Release helper"),
-          botMark: { chatId: BOT_ID, appearance: OWN_LOOK },
+          botMark: { taskId: TASK_ID, chatId: BOT_ID, appearance: OWN_LOOK },
         },
         botRow("bot:plain", "Plain bot row"),
       ]}

@@ -11,6 +11,12 @@ import { z } from "zod";
 import type { HostOwnership } from "@traycer-clients/shared/host-client/host-ownership";
 import type { CommandContext } from "../../runner/runner";
 
+await vi.hoisted(async () => {
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 const mocks = vi.hoisted(() => ({
   resolveHostAuthMock: vi.fn(),
   resolveEndpointMock: vi.fn(),
@@ -131,6 +137,7 @@ let ownershipReread:
   | { readonly network: true }
   | null = null;
 let ownershipRefusedBearers: string[] = [];
+let personalAt: number | null = null;
 let releaseStatus = 204;
 // When set, the cloud takes a release whose answer is held.
 let cloudTakesHeldRelease = false;
@@ -382,6 +389,14 @@ beforeEach(() => {
         throw new DOMException("The operation was aborted.", "AbortError");
       }
       const url = String(input);
+      if (
+        new URL(url).pathname.endsWith("/team-release") &&
+        init?.method === "GET"
+      ) {
+        return personalAt === null
+          ? jsonResponse(404, {})
+          : jsonResponse(200, { personalAt });
+      }
       requests.push({ url, init });
       const parsed = new URL(url);
       if (parsed.pathname === STORED_SIGN_IN_REFRESH_PATH) {
@@ -524,6 +539,7 @@ beforeEach(() => {
   claimUserId = "member-1";
   signedIn = "has a seat";
   ownershipRefusedBearers = [];
+  personalAt = null;
   releaseStatus = 204;
   cloudTakesHeldRelease = false;
   releaseFetchFailure = null;
@@ -571,6 +587,52 @@ function setStdinIsTTY(value: boolean): void {
 }
 
 describe("buildHostClaimCommand", () => {
+  it("defaults to the Personal offer for --yes", async () => {
+    personalAt = 4;
+    await makeClaimCommand(true)(fakeCtx(false));
+    expect(
+      requests.find((req) => req.init?.method === "POST")?.init?.body,
+    ).toBe(JSON.stringify({ environmentId: ENVIRONMENT_ID, personalAt: 4 }));
+  });
+
+  it("asks where before confirmation and accepts Local", async () => {
+    personalAt = 4;
+    setStdinIsTTY(true);
+    mocks.questionMock
+      .mockResolvedValueOnce("local")
+      .mockResolvedValueOnce("yes");
+    await makeClaimCommand(false)(fakeCtx(false));
+    expect(mocks.questionMock).toHaveBeenNthCalledWith(
+      1,
+      expect.stringContaining("[Personal]"),
+    );
+    expect(
+      requests.find((req) => req.init?.method === "POST")?.init?.body,
+    ).toBe(JSON.stringify({ environmentId: ENVIRONMENT_ID }));
+  });
+
+  it("does not silently claim Local when Personal was requested on an older server", async () => {
+    await expect(
+      buildHostClaimCommand({ yes: true, to: "personal" })(fakeCtx(false)),
+    ).rejects.toThrow(/Personal/);
+    expect(events).not.toContain("release");
+  });
+
+  it("recognizes the claimant's Personal binding after losing the claim response", async () => {
+    personalAt = 4;
+    releaseFetchFailure = () => {
+      ownership = {
+        ...claimedRow(),
+        sharingGeneration: 6,
+        environmentId: "environment-personal",
+      };
+      return new TypeError("response lost");
+    };
+    await expect(makeClaimCommand(true)(fakeCtx(false))).resolves.toMatchObject(
+      { data: { claimed: true } },
+    );
+  });
+
   /** `team` is the team this command's own release named, if it sent one. */
   function alreadyYours(team: string | null) {
     return {
@@ -1411,6 +1473,7 @@ async function runClaimThroughRunner(): Promise<{
       process.exitCode = undefined;
       // The runner keeps the first failing code it records; a fresh copy per run.
       vi.resetModules();
+      await import("../../internal/__tests__/credentials-reserve-test-support");
       const { runCommand } = await import("../../runner/runner");
       // Loaded after the reset too, so its errors are the runner's own class.
       const { buildHostClaimCommand: freshClaimCommand } =

@@ -6,7 +6,7 @@ import "./canvas-editing.css";
 export function CanvasInlineTextField({
   selection,
   value,
-  disabled,
+  readOnly,
   inputRef,
   onChange,
   onKeyDown,
@@ -15,7 +15,7 @@ export function CanvasInlineTextField({
 }: {
   readonly selection: CanvasSelection;
   readonly value: string;
-  readonly disabled: boolean;
+  readonly readOnly: boolean;
   readonly inputRef: Ref<HTMLTextAreaElement>;
   readonly onChange: (value: string) => void;
   readonly onKeyDown: (event: KeyboardEvent<HTMLTextAreaElement>) => void;
@@ -54,7 +54,7 @@ export function CanvasInlineTextField({
         data-canvas-inline-text-input=""
         className="block h-full w-full resize-none outline-2 outline-primary"
         value={value}
-        disabled={disabled}
+        readOnly={readOnly}
         onChange={(event) => onChange(event.target.value)}
         onBlur={onBlur}
         onKeyDown={onKeyDown}

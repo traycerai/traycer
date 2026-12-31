@@ -13,7 +13,7 @@ import {
   hostNotificationEntrySchema,
   hostNotificationEntrySchemaV21,
   hostNotificationEntrySchemaV22,
-  hostNotificationCloudEntrySchemaV212,
+  hostNotificationCloudEntrySchemaV217,
   hostNotificationsCloudFeedSubscribeServerFrameSchemaV10,
   hostNotificationsCloudFeedSubscribeServerFrameSchemaV11,
   hostNotificationsCloudFeedSubscribeServerFrameSchemaV12,
@@ -30,6 +30,11 @@ import {
   hostNotificationsCloudFeedSubscribeV110,
   hostNotificationsCloudFeedSubscribeV111,
   hostNotificationsCloudFeedSubscribeV112,
+  hostNotificationsCloudFeedSubscribeV113,
+  hostNotificationsCloudFeedSubscribeV114,
+  hostNotificationsCloudFeedSubscribeV115,
+  hostNotificationsCloudFeedSubscribeV116,
+  hostNotificationsCloudFeedSubscribeV117,
   hostNotificationsFeedSubscribeV10,
   hostNotificationsFeedSubscribeV11,
   hostNotificationsFeedSubscribeV12,
@@ -42,17 +47,20 @@ import {
   hostNotificationsFeedSubscribeV19,
   hostNotificationsFeedSubscribeV110,
   hostNotificationsFeedSubscribeV111,
+  hostNotificationsFeedSubscribeV112,
   HOST_NOTIFICATIONS_FEED_COPY_DELTA_MINOR,
   hostNotificationsSubscribeServerFrameSchemaV12,
   hostNotificationsSubscribeServerFrameSchemaV13,
   HOST_NOTIFICATIONS_FEED_PARTITION_SNAPSHOT_MINOR,
-  hostNotificationsListDowngradeV27ToV10,
+  hostNotificationsListDowngradeV28ToV10,
   hostNotificationsListUpgradeV24ToV25,
   hostNotificationsListUpgradeV25ToV26,
   hostNotificationsListUpgradeV26ToV27,
   hostNotificationsListV25,
   hostNotificationsListV26,
   hostNotificationsListV27,
+  hostNotificationsListV28,
+  hostNotificationsListUpgradeV27ToV28,
   hostNotificationsListResponseSchema,
   hostNotificationsListResponseSchemaV10,
   hostNotificationsListResponseSchemaV21,
@@ -281,9 +289,13 @@ describe("released schemas stay frozen", () => {
 });
 
 describe("registry wiring", () => {
-  it("advertises @2.7 as the canonical list minor with @2.0-@2.6 still installed", () => {
+  it("advertises @2.8 as the canonical list minor with @2.0-@2.7 still installed", () => {
     const line = hostRpcRegistry["host.notifications.list"][2];
-    expect(line.latestMinor).toBe(7);
+    expect(line.latestMinor).toBe(8);
+    expect(line.versions[8].contract).toBe(hostNotificationsListV28);
+    expect(line.versions[8].upgradeFromPreviousVersion).toBe(
+      hostNotificationsListUpgradeV27ToV28,
+    );
     expect(line.versions[7].contract).toBe(hostNotificationsListV27);
     expect(line.versions[7].upgradeFromPreviousVersion).toBe(
       hostNotificationsListUpgradeV26ToV27,
@@ -314,13 +326,14 @@ describe("registry wiring", () => {
       hostNotificationsListUpgradeV21ToV22,
     );
     expect(line.downgradePathsFromLatest[1]).toBe(
-      hostNotificationsListDowngradeV27ToV10,
+      hostNotificationsListDowngradeV28ToV10,
     );
   });
 
-  it("advertises feed @1.11 with @1.0-@1.10 still installed for older peers", () => {
+  it("advertises feed @1.12 with @1.0-@1.11 still installed for older peers", () => {
     const line = hostStreamRpcRegistry["host.notifications.feed.subscribe"][1];
-    expect(line.latestMinor).toBe(11);
+    expect(line.latestMinor).toBe(12);
+    expect(line.versions[12].contract).toBe(hostNotificationsFeedSubscribeV112);
     expect(line.versions[11].contract).toBe(hostNotificationsFeedSubscribeV111);
     expect(line.versions[10].contract).toBe(hostNotificationsFeedSubscribeV110);
     expect(line.versions[9].contract).toBe(hostNotificationsFeedSubscribeV19);
@@ -411,10 +424,25 @@ describe("registry wiring", () => {
     expect(Object.keys(line.versions)).toEqual(["0"]);
   });
 
-  it("advertises cloud feed @1.12 with the prior minors installed for older peers", () => {
+  it("advertises cloud feed @1.17 with the prior minors installed for older peers", () => {
     const line =
       hostStreamRpcRegistry["host.notifications.cloudFeed.subscribe"][1];
-    expect(line.latestMinor).toBe(12);
+    expect(line.latestMinor).toBe(17);
+    expect(line.versions[17].contract).toBe(
+      hostNotificationsCloudFeedSubscribeV117,
+    );
+    expect(line.versions[16].contract).toBe(
+      hostNotificationsCloudFeedSubscribeV116,
+    );
+    expect(line.versions[15].contract).toBe(
+      hostNotificationsCloudFeedSubscribeV115,
+    );
+    expect(line.versions[14].contract).toBe(
+      hostNotificationsCloudFeedSubscribeV114,
+    );
+    expect(line.versions[13].contract).toBe(
+      hostNotificationsCloudFeedSubscribeV113,
+    );
     expect(line.versions[12].contract).toBe(
       hostNotificationsCloudFeedSubscribeV112,
     );
@@ -621,6 +649,15 @@ describe("negotiated-version visibility projection", () => {
           "request.opened",
           "a2a.review.decided",
           "a2a.review.pending",
+          "task.move.requested",
+          "task.move.ended",
+          "setup.image.failed",
+          "setup.proposal.sent",
+          "bot.service",
+          "bot.told",
+          "connector.approved",
+          "connector.request.ended",
+          "team.computer.claimed",
         ]);
       }
     }
@@ -629,7 +666,7 @@ describe("negotiated-version visibility projection", () => {
   it("keeps a fully-capable caller's exclusion to the retired kinds", () => {
     const hidden = hiddenHostNotificationKinds(
       { method: "host.notifications.cloudFeed.subscribe" },
-      { major: 1, minor: 12 },
+      { major: 1, minor: 17 },
     );
     expect([...hidden].sort()).toEqual(
       [...RETIRED_HOST_NOTIFICATION_KINDS].sort(),
@@ -637,7 +674,7 @@ describe("negotiated-version visibility projection", () => {
   });
 
   it("covers every kind the entry unions can carry", () => {
-    const armKinds = hostNotificationCloudEntrySchemaV212.options.map(
+    const armKinds = hostNotificationCloudEntrySchemaV217.options.map(
       (option) => option.shape.kind.value,
     );
     expect([...ALL_HOST_NOTIFICATION_KINDS].sort()).toEqual(
@@ -683,7 +720,7 @@ describe("channel-emission capability", () => {
 
 describe("@2.3 -> @1.0 downgrade", () => {
   it("cannot hand a v1.1.7 caller an arm it has no parser for", () => {
-    const result = hostNotificationsListDowngradeV27ToV10.downgradeResponse({
+    const result = hostNotificationsListDowngradeV28ToV10.downgradeResponse({
       entries: [AGENT_STOPPED_ENTRY, OPERATION_FINISHED_ENTRY],
       nextCursor: { kind: "chronological", updatedAt: 1, id: "x" },
     });

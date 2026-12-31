@@ -1,5 +1,10 @@
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  draftQueryWrapper,
+  forgetDraftComputers,
+  registerPersonalDraftComputers,
+} from "@/lib/drafts/__tests__/draft-computers";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import type { DraftHeadReaderRecord } from "@traycer/protocol/persistence/draft/schemas";
 import { DRAFT_HEAD_DIALECT } from "@traycer/protocol/persistence/draft/version";
@@ -36,6 +41,8 @@ const directoryMock = vi.hoisted(() => ({
   // The directory snapshot's dispatch position the hook stamps its sweep
   // fences at.
   fenceSeq: 0,
+  // One function per listing, as the hook's: a redraw alone is no delivery.
+  seqReaders: new WeakMap<object, () => number>(),
 }));
 const readMock = vi.hoisted(() => ({
   pending: [] as Array<{
@@ -61,9 +68,17 @@ vi.mock("@/hooks/drafts/use-cloud-drafts-directory", () => ({
     settled: true,
     scopeId: "scp_1",
     chats: directoryMock.chats,
-    snapshotIngestSeq: (): number => directoryMock.fenceSeq,
+    snapshotIngestSeq: seqReaderFor(directoryMock.chats),
   }),
 }));
+
+function seqReaderFor(listing: object): () => number {
+  const known = directoryMock.seqReaders.get(listing);
+  if (known !== undefined) return known;
+  const reader = (): number => directoryMock.fenceSeq;
+  directoryMock.seqReaders.set(listing, reader);
+  return reader;
+}
 vi.mock("@/lib/chats/cloud-chat-read-port", () => ({
   createHostCloudChatReadPort: (
     client: object,
@@ -113,6 +128,10 @@ vi.mock("@/lib/drafts/cloud-draft-reader", () => ({
 
 const { useCloudDraftsIngest } =
   await import("@/hooks/drafts/use-cloud-drafts-ingest");
+
+function renderWithQueries(hook: () => void) {
+  return renderHook(hook, { wrapper: draftQueryWrapper() });
+}
 
 const HOST_ID = "host-a";
 const SECOND_HOST_ID = "host-c";
@@ -180,12 +199,14 @@ interface MountedHook {
 }
 
 function mount(): MountedHook {
-  return renderHook(() => useCloudDraftsIngest(CLIENT as never, HOST_ID));
+  return renderWithQueries(() =>
+    useCloudDraftsIngest(CLIENT as never, HOST_ID),
+  );
 }
 
 /** A mount bound to another host than `mount()`'s, with its own client. */
 function mountOnSecondHost(): MountedHook {
-  return renderHook(() =>
+  return renderWithQueries(() =>
     useCloudDraftsIngest(SECOND_CLIENT as never, SECOND_HOST_ID),
   );
 }
@@ -281,11 +302,17 @@ beforeEach(() => {
     status: "signed-in",
     contextMetadata: { userId: "user-1", username: "user-1" },
   });
+  registerPersonalDraftComputers("user-1", [
+    HOST_ID,
+    SECOND_HOST_ID,
+    OWNER_HOST_ID,
+  ]);
 });
 
 afterEach(() => {
   // Unmount first: teardown releases the claims it still holds.
   cleanup();
+  forgetDraftComputers();
   vi.useRealTimers();
   vi.restoreAllMocks();
   readMock.pending.length = 0;
@@ -675,6 +702,7 @@ describe("useCloudDraftsIngest across mounts, on the real coordinator", () => {
     // The next directory delivery re-runs both mounts. A's key went with the
     // claim, and B never held one, so each asks: the coordinator admits the
     // first to walk (A) and the other (B) finds the head claimed and skips.
+    directoryMock.chats = [ambiguousRow];
     a.rerender();
     await vi.waitFor(() => {
       expect(readsOn(CLIENT, "draft-13")).toHaveLength(2);
@@ -695,6 +723,7 @@ describe("useCloudDraftsIngest across mounts, on the real coordinator", () => {
     });
     await flushMicrotasks();
     expect(readsFor("draft-13")).toHaveLength(2);
+    directoryMock.chats = [ambiguousRow];
     b.rerender();
     await vi.waitFor(() => {
       expect(readsOn(SECOND_CLIENT, "draft-13")).toHaveLength(1);
@@ -784,7 +813,7 @@ describe("useCloudDraftsIngest across mounts, on the real coordinator", () => {
     // re-runs both in a single React commit: every cleanup runs before any
     // setup, which is the order a refetch that moves the fence sequence gives
     // every mounted tab.
-    const view = renderHook(() => {
+    const view = renderWithQueries(() => {
       useCloudDraftsIngest(CLIENT as never, HOST_ID);
       useCloudDraftsIngest(CLIENT as never, HOST_ID);
     });
@@ -893,7 +922,7 @@ describe("useCloudDraftsIngest across mounts, on the real coordinator", () => {
     directoryMock.chats = heads;
     // One component, two mounts. A later delivery re-runs both: the first
     // mount's in-flight reads are abandoned but stay on the wire.
-    const view = renderHook(() => {
+    const view = renderWithQueries(() => {
       useCloudDraftsIngest(CLIENT as never, HOST_ID);
       useCloudDraftsIngest(SECOND_CLIENT as never, SECOND_HOST_ID);
     });

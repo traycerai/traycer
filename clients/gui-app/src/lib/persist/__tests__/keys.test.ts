@@ -9,10 +9,12 @@ import {
   appLocalNotificationCompletionReceiptPrefix,
   appLocalNotificationsKey,
   composerHarnessMemoryKey,
+  computerModelLookKey,
   composerRunSettingsKey,
   deliveryRestoreAckKey,
   epicCanvasKey,
   lastLocalHostIdKey,
+  heldComposerDraftKeyPrefix,
   interviewDraftKey,
   surfaceHostSelectionKey,
   interviewDraftKeyPrefix,
@@ -22,6 +24,7 @@ import {
   openEpicKey,
   persistKey,
   readingPositionKeyPrefix,
+  rememberedHostsKey,
   scopeBucket,
   worktreeActivityCacheKey,
   worktreeIntentMemoryKey,
@@ -61,10 +64,6 @@ describe("persist key builders — output-preserving against current source", ()
     );
     expect(interviewDraftKey("epic/1", "chat/1", "block:2")).toBe(
       "traycer-gui-app:interview-drafts-by-task:epic%2F1:chat%2F1:block%3A2",
-    );
-    // Source: src/stores/epics/artifact-read-state-store.ts
-    expect(persistKey("artifact-read-state")).toBe(
-      "traycer-gui-app:artifact-read-state",
     );
     // Source: src/stores/epics/git-panel-store.ts
     expect(persistKey("git-panel")).toBe("traycer-gui-app:git-panel");
@@ -143,6 +142,10 @@ describe("persist key builders — output-preserving against current source", ()
     expect(persistKey("verified-profile-cache")).toBe(
       "traycer-gui-app:verified-profile-cache",
     );
+    // Source: src/stores/task-bots/bot-order-memory-store.ts
+    expect(persistKey("bot-order-memory")).toBe(
+      "traycer-gui-app:bot-order-memory",
+    );
     // Source: src/stores/settings/feature-announcements-store.ts
     expect(persistKey("feature-announcements")).toBe(
       "traycer-gui-app:feature-announcements",
@@ -150,6 +153,10 @@ describe("persist key builders — output-preserving against current source", ()
     // Source: src/stores/onboarding/terminal-account-mention-store.ts
     expect(persistKey("terminal-account-mention")).toBe(
       "traycer-gui-app:terminal-account-mention",
+    );
+    // Source: src/stores/comments/attached-comment-revision-store.ts
+    expect(persistKey("attached-comment-revisions")).toBe(
+      "traycer-gui-app:attached-comment-revisions",
     );
   });
 
@@ -220,6 +227,16 @@ describe("persist key builders — output-preserving against current source", ()
     expect(readingPositionKeyPrefix("u/1")).toBe(
       "traycer-gui-app:reading-position:u%2F1:",
     );
+    // Source: src/stores/composer/held-composer-draft.ts. Each window ends the
+    // key with a segment of its own, so the builder ends in a delimiter.
+    expect(
+      heldComposerDraftKeyPrefix("account/1", {
+        epicId: "epic/1",
+        chatId: "chat/1",
+      }),
+    ).toBe(
+      "traycer-gui-app:held-composer-drafts:account%2F1:epic%2F1:chat%2F1:",
+    );
     // Source: src/lib/chats/delivery-restore-ack-persistence.ts
     // (`deliveryRestoreAckKey`) - one marker per chat in its task on its host
     // for its account, percent-encoded in that order.
@@ -232,6 +249,12 @@ describe("persist key builders — output-preserving against current source", ()
       }),
     ).toBe(
       "traycer-gui-app:delivery-restore-ack-by-task:account%2F1:host%2F1:epic%2F1:chat%2F1",
+    );
+  });
+
+  it("separates model hints by viewer, computer and catalogue", () => {
+    expect(computerModelLookKey("a:b", "c:d", "e:f")).toBe(
+      "traycer-gui-app:computer-model-look:a%3Ab:c%3Ad:e%3Af",
     );
   });
 
@@ -330,6 +353,12 @@ describe("persist key builders — output-preserving against current source", ()
 
   it("emits the machine-level last-local-host-id localStorage key", () => {
     expect(lastLocalHostIdKey()).toBe("traycer-gui-app:last-local-host-id");
+  });
+
+  it("emits the account-scoped remembered-hosts key", () => {
+    expect(rememberedHostsKey("synthetic-user")).toBe(
+      "traycer-gui-app:remembered-hosts:synthetic-user",
+    );
   });
 
   it("has no two catalog entries sharing a leaf", () => {

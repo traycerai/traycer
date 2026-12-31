@@ -2,7 +2,10 @@ import { z } from "zod";
 import type { UseQueryResult } from "@tanstack/react-query";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { ConfigurationItem } from "@/hooks/environment/team/use-configuration-items-query";
-import { useEnvironmentCloudQuery } from "@/hooks/environment/use-environment-cloud";
+import {
+  useEnvironmentItemsQuery,
+  type ItemsPage,
+} from "@/hooks/environment/use-environment-items-query";
 import {
   useSandboxDefaultsEnvironments,
   type SandboxDefaultsEnvironment,
@@ -94,6 +97,11 @@ const NOTHING_CLEANABLE: StoragePolicyValue = {
 /** An unparsable item: a host removes no snapshot. */
 const NO_SNAPSHOT_REMOVED: SnapshotPolicyValue = { quietChatDays: null };
 
+const PAGE: ItemsPage = {
+  name: STORAGE_POLICY_KIND,
+  kinds: [STORAGE_POLICY_KIND, SNAPSHOT_POLICY_KIND],
+};
+
 /** Where an item is, how its value parses, and what it reads as without one. */
 interface PolicyItemSpec<V> {
   readonly kind: string;
@@ -173,13 +181,11 @@ export function useConfigurationStoragePolicy(
     useSandboxDefaultsEnvironments(true),
     pick,
   );
-  const read = useEnvironmentCloudQuery({
-    method: "environment.configuration.items",
-    params: { environmentId: environment?.environmentId ?? "" },
-    cacheKeyIdentity: [STORAGE_POLICY_KIND],
-    mapResponse: (response) => storagePolicyOf(response.items),
+  const read = useEnvironmentItemsQuery({
+    page: PAGE,
+    environmentId: environment?.environmentId ?? "",
     enabled: environment !== null,
-    poll: false,
+    mapItems: storagePolicyOf,
   });
   return { environment, read };
 }

@@ -223,6 +223,7 @@ describe("buildSetupCardRows", () => {
       workspacePath: "/work/my-feature",
       label: "my-feature",
       state: "ready",
+      failureUnsettled: false,
       setupExitCode: null,
       // succeeded carries no terminal id; it is inherited from running.
       terminalSessionId: "term-1",

@@ -75,14 +75,15 @@ export type { HostListFetchResult } from "@traycer-clients/shared/host-client/re
  * without issuing a duplicate `refreshHostFleet` and reject it as soon as a
  * newer fleet adoption publishes.
  */
-export type DesktopHostListFetchResult =
+export type DesktopHostListFetchResult = { readonly joined?: true } & (
   | {
       readonly kind: "ok";
       readonly response: HostListResponse;
       readonly adoptedInFleetRevision?: number;
     }
   | { readonly kind: "unauthorized"; readonly status?: 401 | 403 }
-  | { readonly kind: "network-error" };
+  | { readonly kind: "network-error" }
+);
 
 /**
  * One registry read, fanned out to every window (redesign P4.1/F22, §1b).
@@ -113,6 +114,8 @@ export type {
   MintHostCredentialFetchResult,
   RetainedStepUpVerifyFetchResult,
   RevokeAllSessionsFetchResult,
+  WhatsNewClaimFetchResult,
+  WhatsNewRelease,
   RevokeUserSessionFetchResult,
   StepUpChallengeFetchResult,
 } from "@traycer-clients/shared/auth/devices-sessions-fetcher";
@@ -143,6 +146,8 @@ export type {
   TraycerModelsFetchResult,
 } from "@traycer-clients/shared/host-client/sandbox-control";
 export type {
+  VoiceAnswerFetchResult,
+  VoiceAnswerRequest,
   VoiceAvailabilityFetchResult,
   VoiceSessionEndFetchResult,
   VoiceSessionMintFetchResult,

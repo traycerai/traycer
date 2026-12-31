@@ -1,10 +1,12 @@
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   chmodSync,
   existsSync,
   linkSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -42,6 +44,10 @@ const mocks = vi.hoisted(() => ({
   forceRenameFailureForPath: null as string | null,
   forceUnlinkFailureForPath: null as string | null,
   forceRmFailureForPath: null as string | null,
+  readdirFailurePath: null as string | null,
+  readdirFailureSkips: 0,
+  accessFailurePath: null as string | null,
+  statFailurePath: null as string | null,
   rejectRenameVerifier: false,
   // Faults on the handle the evidence reader opens.
   evidenceReadLimit: null as number | null,
@@ -50,10 +56,59 @@ const mocks = vi.hoisted(() => ({
   rmCalls: 0,
 }));
 
+// Paths whose bytes the disk refuses to give, as a program holding one does.
+const unreadable = vi.hoisted(() => new Set<string>());
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  return {
+    ...actual,
+    createReadStream: (path: PathLike) => {
+      const stream = actual.createReadStream(path);
+      if (unreadable.has(String(path))) {
+        stream.destroy(
+          Object.assign(new Error("simulated read refusal"), {
+            code: "EACCES",
+          }),
+        );
+      }
+      return stream;
+    },
+  };
+});
+
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   return {
     ...actual,
+    access: async (...args: Parameters<typeof actual.access>) => {
+      if (String(args[0]) === mocks.accessFailurePath) {
+        throw Object.assign(new Error("simulated stage access I/O error"), {
+          code: "EIO",
+        });
+      }
+      return actual.access(...args);
+    },
+    readdir: async (...args: Parameters<typeof actual.readdir>) => {
+      if (String(args[0]) === mocks.readdirFailurePath) {
+        if (mocks.readdirFailureSkips > 0) {
+          mocks.readdirFailureSkips -= 1;
+          return actual.readdir(...args);
+        }
+        mocks.readdirFailurePath = null;
+        throw Object.assign(new Error("simulated aside scan I/O error"), {
+          code: "EIO",
+        });
+      }
+      return actual.readdir(...args);
+    },
+    stat: async (...args: Parameters<typeof actual.stat>) => {
+      if (String(args[0]) === mocks.statFailurePath) {
+        throw Object.assign(new Error("simulated disk I/O error"), {
+          code: "EIO",
+        });
+      }
+      return actual.stat(...args);
+    },
     open: async (...args: Parameters<typeof actual.open>) => {
       const handle = await actual.open(...args);
       const limit = mocks.evidenceReadLimit;
@@ -184,7 +239,12 @@ import {
 import { config } from "../../config";
 import { makeMldsaKey } from "../../registry/__tests__/mldsa-test-helpers";
 import { invalidateAsideDir } from "../aside-dirs";
-import { purgeHostStage, reconcileHostStage } from "../stage-reconcile";
+import { cliLogPath } from "../../store/paths";
+import {
+  purgeHostStage,
+  reconcileHostStage,
+  requireSafeStageMutation,
+} from "../stage-reconcile";
 
 const ENV: Environment = "production";
 const testMutationVerifier = async (): Promise<void> => undefined;
@@ -250,6 +310,29 @@ async function writeInstall(
   return record;
 }
 
+// An install whose record attests to its executable's real bytes.
+function writeAttestedInstall(version: string): Promise<HostInstallRecord> {
+  return writeInstall(version, {
+    executableSha256: createHash("sha256").update("binary").digest("hex"),
+  });
+}
+
+/** The same, moved aside as a swap would have left it at `stamp`. */
+async function writeAttestedAside(
+  version: string,
+  stamp: number,
+): Promise<string> {
+  await writeAttestedInstall(version);
+  const aside = `${installDirFor(ENV)}.old-${stamp}`;
+  renameSync(installDirFor(ENV), aside);
+  return aside;
+}
+
+// What a machine going down can leave: the name, without all the bytes.
+function truncateExecutable(installDir: string): void {
+  writeFileSync(join(installDir, "traycer-host"), "bin");
+}
+
 async function writeStagedAt(
   stagedDir: string,
   version: string,
@@ -291,7 +374,161 @@ describe("reconcileHostStage", () => {
     mocks.rejectRenameVerifier = false;
     mocks.unlinkCalls = 0;
     mocks.rmCalls = 0;
+    unreadable.clear();
     rmSync(sandboxRoot, { recursive: true, force: true });
+  });
+
+  function refuseExecutable(installDir: string): void {
+    unreadable.add(join(installDir, "traycer-host"));
+  }
+
+  function warnings(): string[] {
+    return readFileSync(cliLogPath(ENV), "utf8")
+      .split("\n")
+      .filter((line) => line !== "")
+      .map((line): { level: string; message: string } => JSON.parse(line))
+      .filter((line) => line.level === "warn")
+      .map((line) => line.message);
+  }
+
+  const LEFT_AS_THEY_ARE = expect.stringContaining("could not be read");
+
+  it("moves and sweeps nothing over an install it cannot read", async () => {
+    const aside = await writeAttestedAside("1.0.0", 1000);
+    await writeAttestedInstall("2.0.0");
+    refuseExecutable(installDirFor(ENV));
+    const stageAside = stagedDirFor(ENV) + ".old-2000";
+    await writeStagedAt(stageAside, "3.0.0", {});
+
+    const result = await reconcileHostStage(ENV);
+
+    expect(result.stageDeletedReason).toBeNull();
+    expect(existsSync(stagedDirFor(ENV))).toBe(false);
+    expect(existsSync(join(stageAside, "staged.json"))).toBe(true);
+    expect((await readHostInstallRecord(ENV))?.version).toBe("2.0.0");
+    expect(existsSync(aside)).toBe(true);
+    expect(warnings()).toEqual([LEFT_AS_THEY_ARE]);
+  });
+
+  it("moves and sweeps nothing over an install record of a shape it does not know", async () => {
+    const aside = await writeAttestedAside("1.0.0", 1000);
+    await writeAttestedInstall("2.0.0");
+    const path = join(installDirFor(ENV), "install.json");
+    const newer = JSON.stringify({
+      ...JSON.parse(readFileSync(path, "utf8")),
+      source: { kind: "a-newer-kind", value: "2.0.0" },
+    });
+    writeFileSync(path, newer);
+
+    // The read after the restore still refuses the record, as it did before.
+    await expect(reconcileHostStage(ENV)).rejects.toMatchObject({
+      code: "E_HOST_INSTALL_RECORD_INVALID",
+    });
+
+    expect(readFileSync(path, "utf8")).toBe(newer);
+    expect(existsSync(aside)).toBe(true);
+    expect(warnings()).toEqual([LEFT_AS_THEY_ARE]);
+  });
+
+  it("restores the earlier install over a record that was cut in half", async () => {
+    await writeAttestedAside("1.0.0", 1000);
+    await writeAttestedInstall("2.0.0");
+    const path = join(installDirFor(ENV), "install.json");
+    const whole = readFileSync(path, "utf8");
+    writeFileSync(path, whole.slice(0, whole.length / 2));
+
+    const result = await reconcileHostStage(ENV);
+
+    expect(result.targetMissingRecovered).toBe(true);
+    expect((await readHostInstallRecord(ENV))?.version).toBe("1.0.0");
+  });
+
+  it("passes over an unreadable newest aside for a whole one before it", async () => {
+    await writeAttestedAside("1.0.0", 1000);
+    const unreadAside = await writeAttestedAside("2.0.0", 2000);
+    refuseExecutable(unreadAside);
+    await writeAttestedInstall("3.0.0");
+    truncateExecutable(installDirFor(ENV));
+
+    const result = await reconcileHostStage(ENV);
+
+    expect(result.targetMissingRecovered).toBe(true);
+    expect((await readHostInstallRecord(ENV))?.version).toBe("1.0.0");
+    expect(existsSync(unreadAside)).toBe(true);
+
+    unreadable.clear();
+    await reconcileHostStage(ENV);
+
+    expect(existsSync(unreadAside)).toBe(false);
+  });
+
+  it.each([
+    {
+      damage: "a folder in place of install.json",
+      apply: (installDir: string): void => {
+        rmSync(join(installDir, "install.json"));
+        mkdirSync(join(installDir, "install.json"));
+      },
+    },
+    {
+      damage: "a file in place of install/",
+      apply: (installDir: string): void => {
+        rmSync(installDir, { recursive: true });
+        writeFileSync(installDir, "not a folder");
+      },
+    },
+  ])("restores the whole earlier install over $damage", async ({ apply }) => {
+    await writeAttestedAside("1.0.0", 1000);
+    await writeAttestedInstall("2.0.0");
+    apply(installDirFor(ENV));
+
+    const result = await reconcileHostStage(ENV);
+
+    expect(result.targetMissingRecovered).toBe(true);
+    expect((await readHostInstallRecord(ENV))?.version).toBe("1.0.0");
+    expect(readFileSync(join(installDirFor(ENV), "traycer-host"), "utf8")).toBe(
+      "binary",
+    );
+  });
+
+  it("leaves the staged tree and unreadable install aside when install recovery is unresolved", async () => {
+    const aside = await writeAttestedAside("1.0.0", 1000);
+    refuseExecutable(aside);
+    await writeAttestedInstall("2.0.0");
+    truncateExecutable(installDirFor(ENV));
+
+    const stage = await writeStagedAt(stagedDirFor(ENV), "1.5.0", {});
+    const stageAside = stagedDirFor(ENV) + ".old-2000";
+    await writeStagedAt(stageAside, "3.0.0", {});
+
+    const result = await reconcileHostStage(ENV);
+
+    expect(result.stageDeletedReason).toBeNull();
+    expect(
+      readFileSync(join(stagedDirFor(ENV), stage.executablePath), "utf8"),
+    ).toBe("binary");
+    expect(readFileSync(join(stageAside, "traycer-host"), "utf8")).toBe(
+      "binary",
+    );
+    expect((await readHostInstallRecord(ENV))?.version).toBe("2.0.0");
+    expect(readFileSync(join(aside, "traycer-host"), "utf8")).toBe("binary");
+    expect(warnings()).toEqual([LEFT_AS_THEY_ARE]);
+  });
+
+  it("takes an attested hash that is no hash for none", async () => {
+    await writeAttestedAside("1.0.0", 1000);
+    const path = join(`${installDirFor(ENV)}.old-1000`, "install.json");
+    writeFileSync(
+      path,
+      JSON.stringify({
+        ...JSON.parse(readFileSync(path, "utf8")),
+        executableSha256: "not-a-hash",
+      }),
+    );
+
+    const result = await reconcileHostStage(ENV);
+
+    expect(result.targetMissingRecovered).toBe(true);
   });
 
   it("restores install/ from install.old-* before the orphan rule runs, keeping a still-newer stage", async () => {
@@ -313,22 +550,93 @@ describe("reconcileHostStage", () => {
     expect(existsSync(stagedDirFor(ENV))).toBe(true);
   });
 
+  it("keeps the staged executable when the only install.old-* executable cannot be read", async () => {
+    await writeStagedAt(stagedDirFor(ENV), "1.5.0", {});
+    const asideDir = await writeAttestedAside("1.0.0", 1000);
+    refuseExecutable(asideDir);
+
+    const result = await reconcileHostStage(ENV);
+
+    expect(result.stageDeletedReason).toBeNull();
+    expect(existsSync(join(stagedDirFor(ENV), "traycer-host"))).toBe(true);
+    expect(existsSync(asideDir)).toBe(true);
+  });
+
   it("does not recover install/ from an aside whose platform/arch doesn't match this machine", async () => {
-    await writeInstall("1.0.0", {});
-    const asideDir = `${installDirFor(ENV)}.old-${Date.now()}`;
-    renameSync(installDirFor(ENV), asideDir);
-    // Corrupt the aside's recorded platform so it reads as foreign.
-    const badRecordPath = join(asideDir, "install.json");
-    const raw = JSON.parse(readFileSync(badRecordPath, "utf8")) as Record<
-      string,
-      unknown
-    >;
-    raw.platform = "some-other-platform";
-    writeFileSync(badRecordPath, JSON.stringify(raw));
+    await writeInstall("1.0.0", {
+      platform: currentInstallPlatform() === "win32" ? "linux" : "win32",
+    });
+    renameSync(installDirFor(ENV), `${installDirFor(ENV)}.old-${Date.now()}`);
 
     const result = await reconcileHostStage(ENV);
     expect(result.targetMissingRecovered).toBe(false);
     expect(existsSync(installDirFor(ENV))).toBe(false);
+  });
+
+  it("puts the good earlier install back over a truncated one", async () => {
+    await writeAttestedAside("1.0.0", 1000);
+    await writeAttestedInstall("2.0.0");
+    truncateExecutable(installDirFor(ENV));
+
+    const result = await reconcileHostStage(ENV);
+
+    expect(result.targetMissingRecovered).toBe(true);
+    expect((await readHostInstallRecord(ENV))?.version).toBe("1.0.0");
+    expect(readFileSync(join(installDirFor(ENV), "traycer-host"), "utf8")).toBe(
+      "binary",
+    );
+  });
+
+  it("keeps the damaged install until the earlier one is in its place", async () => {
+    const aside = await writeAttestedAside("1.0.0", 1000);
+    await writeAttestedInstall("2.0.0");
+    truncateExecutable(installDirFor(ENV));
+    // The restore fails between its two renames.
+    mocks.forceRenameFailureForPath = aside;
+
+    await expect(reconcileHostStage(ENV)).rejects.toThrow(
+      "simulated rename failure",
+    );
+
+    const dead = readdirSync(hostHomeFor(ENV)).filter((name) =>
+      name.startsWith("install.dead-"),
+    );
+    expect(dead).toHaveLength(1);
+    expect(
+      readFileSync(join(hostHomeFor(ENV), dead[0], "traycer-host"), "utf8"),
+    ).toBe("bin");
+    expect(existsSync(join(aside, "traycer-host"))).toBe(true);
+  });
+
+  it("passes over a damaged newest aside for the one before it", async () => {
+    await writeAttestedAside("1.0.0", 1000);
+    truncateExecutable(await writeAttestedAside("2.0.0", 2000));
+
+    const result = await reconcileHostStage(ENV);
+
+    expect(result.targetMissingRecovered).toBe(true);
+    expect((await readHostInstallRecord(ENV))?.version).toBe("1.0.0");
+  });
+
+  it("moves nothing into install/ when every aside is damaged", async () => {
+    truncateExecutable(await writeAttestedAside("1.0.0", 1000));
+    truncateExecutable(await writeAttestedAside("2.0.0", 2000));
+
+    const result = await reconcileHostStage(ENV);
+
+    expect(result.targetMissingRecovered).toBe(false);
+    expect(existsSync(installDirFor(ENV))).toBe(false);
+  });
+
+  it("keeps a whole install and sweeps the earlier ones", async () => {
+    const aside = await writeAttestedAside("1.0.0", 1000);
+    await writeAttestedInstall("2.0.0");
+
+    const result = await reconcileHostStage(ENV);
+
+    expect(result.targetMissingRecovered).toBe(false);
+    expect((await readHostInstallRecord(ENV))?.version).toBe("2.0.0");
+    expect(existsSync(aside)).toBe(false);
   });
 
   it("sweeps install.old-* trash once the target exists", async () => {
@@ -367,6 +675,35 @@ describe("reconcileHostStage", () => {
     const result = await reconcileHostStage(ENV);
     expect(result.stageDeletedReason).toBe("platform-arch-mismatch");
     expect(existsSync(stagedDirFor(ENV))).toBe(false);
+  });
+
+  it("finds neither a stage nor its asides beneath a non-directory", async () => {
+    const initial = await reconcileHostStage(ENV);
+    mkdirSync(join(sandboxRoot, "host"), { recursive: true });
+    writeFileSync(hostHomeFor(ENV), "not a directory");
+    await expect(
+      requireSafeStageMutation(ENV, { ...initial, stageChecked: false }),
+    ).resolves.toBeUndefined();
+  });
+
+  it("discards a stage when a file blocks the path to the executable", async () => {
+    await writeInstall("1.0.0", {});
+    const dir = stagedDirFor(ENV);
+    await writeStagedAt(dir, "2.0.0", { executablePath: "bin/traycer-host" });
+    writeFileSync(join(dir, "bin"), "not a directory");
+    const result = await reconcileHostStage(ENV);
+    expect(result.stageDeletedReason).toBe("executable-missing");
+    expect(existsSync(dir)).toBe(false);
+  });
+
+  it("recovers a valid aside when a regular file occupies the stage directory", async () => {
+    await writeInstall("1.0.0", {});
+    const dir = stagedDirFor(ENV);
+    await writeStagedAt(`${dir}.old-123`, "2.0.0", {});
+    writeFileSync(dir, "not a directory");
+    const result = await reconcileHostStage(ENV);
+    expect(result.stagedAsideOutcome).toBe("restored");
+    expect(await readHostStagedRecord(ENV)).toMatchObject({ version: "2.0.0" });
   });
 
   it("deletes a stage whose executable is missing", async () => {
@@ -635,6 +972,10 @@ describe("reconcileHostStage countersignature evidence", () => {
   });
 
   afterEach(() => {
+    mocks.readdirFailurePath = null;
+    mocks.readdirFailureSkips = 0;
+    mocks.accessFailurePath = null;
+    mocks.statFailurePath = null;
     mocks.evidenceReadLimit = null;
     mocks.evidenceCloseFails = false;
     config.hostTrustedMldsaPubkeys = originalMldsaPubkeys;
@@ -866,6 +1207,34 @@ describe("reconcileHostStage countersignature evidence", () => {
     },
   );
 
+  it("preserves a newer staged aside when its scan fails with EIO", async () => {
+    const aside = await writeCountersignedAside(1000, "1.6.0", "newer");
+    mocks.readdirFailurePath = hostHomeFor(ENV);
+    // Recovery scans for install.old-* under this same parent first.
+    mocks.readdirFailureSkips = 1;
+
+    await expect(reconcileHostStage(ENV)).rejects.toMatchObject({
+      code: "EIO",
+    });
+
+    expect(existsSync(aside)).toBe(true);
+    expect(existsSync(stagedDirFor(ENV))).toBe(false);
+  });
+
+  it("preserves a canonical stage when checking its directory fails with EIO", async () => {
+    const record = await writeStagedAt(stagedDirFor(ENV), "1.5.0", {});
+    writeEvidence("test-stage-id", record.archiveSha256);
+    mocks.accessFailurePath = stagedDirFor(ENV);
+
+    await expect(reconcileHostStage(ENV)).rejects.toMatchObject({
+      code: "EIO",
+    });
+
+    expect(existsSync(join(stagedDirFor(ENV), record.executablePath))).toBe(
+      true,
+    );
+  });
+
   it("looks past a newer stale aside to an older eligible one", async () => {
     await writeInstall("1.5.0", {});
     await writeCountersignedAside(1000, "1.6.0", "viable");
@@ -957,6 +1326,18 @@ describe("reconcileHostStage countersignature evidence", () => {
 
     expect(result.stageDeletedReason).toBeNull();
     expect(existsSync(stagedDirFor(ENV))).toBe(true);
+  });
+
+  it("preserves a valid stage when stat of its executable fails with EIO", async () => {
+    const record = await writeStagedAt(stagedDirFor(ENV), "1.5.0", {});
+    writeEvidence("test-stage-id", record.archiveSha256);
+    const executable = join(stagedDirFor(ENV), record.executablePath);
+    mocks.statFailurePath = executable;
+
+    await expect.soft(reconcileHostStage(ENV)).rejects.toMatchObject({
+      code: "EIO",
+    });
+    expect(existsSync(executable)).toBe(true);
   });
 
   it("keeps a stage without evidence when no key is baked", async () => {

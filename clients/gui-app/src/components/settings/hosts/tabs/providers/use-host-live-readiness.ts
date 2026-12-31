@@ -7,6 +7,11 @@ import {
   subscribeRemoteSessionReadiness,
 } from "@traycer-clients/shared/host-transport/remote/index";
 import {
+  canonicalEnvOverrideKey,
+  chooseEnvOverrideRow,
+  envOverrideVarNameForHarness,
+} from "@traycer/protocol/host/environment/env-override-key";
+import {
   hostOsOfPlatform,
   type HostOs,
 } from "@traycer/protocol/host/environment/host-os";
@@ -157,6 +162,7 @@ export interface HostTabMeta {
   readonly hostDisplayName: string;
   readonly hostOs: HostOs | null;
   readonly environmentName: string;
+  readonly isPersonalEnvironment: boolean;
 }
 
 const PERSONAL_MEMBERSHIP_TARGET = { kind: "personal" } as const;
@@ -207,6 +213,7 @@ function buildContextOrLocalTabMeta(args: {
   readonly fallbackName: string;
   readonly hostOs: HostOs | null;
   readonly envLabel: string | null;
+  readonly isPersonalEnvironment: boolean;
   readonly pageContext: HostOverviewPageContextValue | null;
   readonly scopeHosts: readonly HostScopeOption[];
 }): HostTabMeta {
@@ -232,6 +239,7 @@ function buildContextOrLocalTabMeta(args: {
     hostOs: args.hostOs,
     environmentName:
       args.envLabel ?? pageContext?.environmentName ?? "Personal",
+    isPersonalEnvironment: args.isPersonalEnvironment,
   };
 }
 
@@ -271,6 +279,7 @@ function buildStandaloneTabMeta(args: {
     // Named as `useConfigurationName` names it until the list answers.
     environmentName:
       args.envLabel ?? (args.isPersonalEnvironment ? "Personal" : "this team"),
+    isPersonalEnvironment: args.isPersonalEnvironment,
   };
 }
 
@@ -338,6 +347,7 @@ export function useHostTabMeta(args: {
         fallbackName,
         hostOs,
         envLabel,
+        isPersonalEnvironment,
         pageContext,
         scopeHosts: globalScope.hosts,
       });
@@ -366,6 +376,44 @@ export function useHostTabMeta(args: {
   ]);
 }
 
+function harnessFromKeyPrefix(keyPrefix: string): string {
+  return keyPrefix.endsWith(":") ? keyPrefix.slice(0, -1) : keyPrefix;
+}
+
+function projectEnvOverrideItemsForHost(
+  items: readonly ConfigurationItem[],
+  hostOs: HostOs | null,
+  keyPrefix: string | null,
+): readonly ConfigurationItem[] {
+  const targetHarness =
+    keyPrefix === null ? null : harnessFromKeyPrefix(keyPrefix);
+  const groups = new Map<string, ConfigurationItem[]>();
+  for (const item of items) {
+    if (item.kind !== "env_override") continue;
+    if (
+      targetHarness !== null &&
+      envOverrideVarNameForHarness(item.key, targetHarness) === null
+    ) {
+      continue;
+    }
+    if (!isAllOs(item.os) && item.os !== hostOs) continue;
+    const canonical = canonicalEnvOverrideKey(item.key);
+    const group = groups.get(canonical) ?? [];
+    group.push(item);
+    groups.set(canonical, group);
+  }
+  const chosen: {
+    readonly canonicalKey: string;
+    readonly item: ConfigurationItem;
+  }[] = [];
+  for (const [canonicalKey, group] of groups) {
+    const winner = chooseEnvOverrideRow(group, hostOs);
+    if (winner !== null) chosen.push({ canonicalKey, item: winner });
+  }
+  chosen.sort((a, b) => a.canonicalKey.localeCompare(b.canonicalKey));
+  return chosen.map((entry) => entry.item);
+}
+
 /**
  * Projects an environment's OS-scoped items for a single host's OS:
  * `item(key, hostOs) ?? item(key, "any")`.
@@ -376,6 +424,9 @@ export function projectEnvItemsForHost(
   hostOs: HostOs | null,
   keyPrefix: string | null,
 ): readonly ConfigurationItem[] {
+  if (kind === "env_override") {
+    return projectEnvOverrideItemsForHost(items, hostOs, keyPrefix);
+  }
   const byKey = new Map<string, ConfigurationItem>();
   for (const item of items) {
     if (item.kind !== kind) continue;

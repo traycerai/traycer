@@ -49,7 +49,7 @@ export function FallbackCrossLinkRow(): ReactNode {
           navigateToSettingsSection(FALLBACK_SETTINGS_SECTION_ID);
         }}
       >
-        Route automatically
+        Model routing
         <ArrowRight className="size-3.5" aria-hidden />
       </Button>
     </div>

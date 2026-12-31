@@ -603,7 +603,12 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
       1_000,
     );
     expect(
-      registry.sendRemotePartitionCookiesDelta("user-1", "remote-a", deltaA),
+      registry.sendRemotePartitionCookiesDelta(
+        "user-1",
+        "remote-a",
+        deltaA,
+        false,
+      ),
     ).toBe(true);
     expect(
       registry.sendForgetRemotePartitionCookies("user-1", "remote-a", 2_000),
@@ -611,7 +616,12 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
 
     // Wrong user never sends to user-1's stream.
     expect(
-      registry.sendRemotePartitionCookiesDelta("user-2", "remote-a", deltaA),
+      registry.sendRemotePartitionCookiesDelta(
+        "user-2",
+        "remote-a",
+        deltaA,
+        false,
+      ),
     ).toBe(false);
     expect(
       registry.sendForgetRemotePartitionCookies("user-2", "remote-a", 2_000),
@@ -683,7 +693,7 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
     );
   });
 
-  it("handles personal sandboxes (write-back allowed, jar-free so forgetLogins never sent) and rejects team homes & team sandboxes", async () => {
+  it("sends Remove all to personal and team computers but keeps write-back personal", async () => {
     const harness = createRegistryHarness();
     const sandbox = makeRemoteDirectoryEntry({
       hostId: "personal-sandbox",
@@ -758,15 +768,35 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
       ).toHaveLength(1),
     );
 
-    // Emit snapshot on all streams to verify forgetLoginsOnEveryHost never reaches jar-free connections.
     sandboxSession.emit(snapshotFrame(), null);
     teamHomeSession.emit(snapshotFrame(), null);
     teamSandboxSession.emit(snapshotFrame(), null);
 
-    expect(registry.forgetLoginsOnEveryHost("user-1")).toBe(0);
-    expect(sandboxSession.framesOfKind("forgetLogins")).toEqual([]);
-    expect(teamHomeSession.framesOfKind("forgetLogins")).toEqual([]);
-    expect(teamSandboxSession.framesOfKind("forgetLogins")).toEqual([]);
+    const before = [teamHomeSession, teamSandboxSession].map(
+      (session) => session.sentFrames.length,
+    );
+    const result = registry.prepareForgetLogins("user-1")();
+    for (const [index, session] of [
+      teamHomeSession,
+      teamSandboxSession,
+    ].entries()) {
+      expect(session.sentFrames.slice(before[index])).toEqual([
+        { kind: "forgetLogins", hasBinaryPayload: false },
+      ]);
+      expect(
+        session.sentFrames.filter((frame) =>
+          frame.kind.startsWith("primaryProfile"),
+        ),
+      ).toEqual([]);
+    }
+    expect(result).toEqual(
+      new Map([
+        ["personal-sandbox", true],
+        ["team-home", true],
+        ["team-sandbox", true],
+      ]),
+    );
+    expect(sandboxSession.framesOfKind("forgetLogins")).toHaveLength(1);
 
     // Personal sandbox accepts write-back deltas and forgetRemotePartitionCookies; team targets do not.
     const sbDelta = makeDelta(
@@ -780,6 +810,7 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
         "user-1",
         "personal-sandbox",
         sbDelta,
+        false,
       ),
     ).toBe(true);
     expect(
@@ -790,7 +821,12 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
       ),
     ).toBe(true);
     expect(
-      registry.sendRemotePartitionCookiesDelta("user-1", "team-home", sbDelta),
+      registry.sendRemotePartitionCookiesDelta(
+        "user-1",
+        "team-home",
+        sbDelta,
+        false,
+      ),
     ).toBe(false);
     expect(
       registry.sendForgetRemotePartitionCookies("user-1", "team-home", 200),
@@ -800,6 +836,7 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
         "user-1",
         "team-sandbox",
         sbDelta,
+        false,
       ),
     ).toBe(false);
     expect(
@@ -925,6 +962,7 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
         "user-1",
         "remote-attach",
         liveDelta,
+        false,
       ),
     ).toBe(true);
     expect(session.framesOfKind("remotePartitionCookiesDelta")).toEqual([]);
@@ -1107,6 +1145,67 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
     expect(serializedLogs).not.toContain("live_sid-secret-value");
   });
 
+  it("keeps a change's justUsed mark while it waits for the stream to attach", async () => {
+    const harness = createRegistryHarness();
+    const remoteEntry = makeRemoteDirectoryEntry({
+      hostId: "remote-used",
+      kind: "personal",
+      ownerId: "user-1",
+      ownerKind: "user",
+    });
+    harness.publishDirectoryEntry("remote-used", remoteEntry);
+    harness.resolveHost = async () => remoteEntry;
+    const captureGate =
+      Promise.withResolvers<readonly BrowserStorageCookie[]>();
+    let captureStarted = false;
+    harness.deps = {
+      ...harness.deps,
+      remotePartitions: {
+        ...harness.deps.remotePartitions,
+        captureCookies: () => {
+          captureStarted = true;
+          return captureGate.promise;
+        },
+      },
+    };
+    const registry = new BrowserSessionsRegistry(harness.deps);
+    registries.push(registry);
+    const session = await openRemoteStream(harness, registry, {
+      windowId: "win-1",
+      hostId: "remote-used",
+      minor: 14,
+      scope: OPEN_BASE.scope,
+    });
+    await acceptRemoteDesktop(session, "win-1", true);
+    await provisionRemoteTab(session, {
+      hostId: "remote-used",
+      requestId: "tab-req-init",
+      sessionId: "sess-1",
+      tabId: "tab-init",
+      requestedUrl: "https://used.test/",
+      profile: "primary",
+      accept: true,
+    });
+    await vi.waitFor(() => expect(captureStarted).toBe(true));
+
+    expect(
+      registry.sendRemotePartitionCookiesDelta(
+        "user-1",
+        "remote-used",
+        makeDelta("used.test", [makeCookie("sid", "used.test")], [], 2_000),
+        true,
+      ),
+    ).toBe(true);
+    expect(session.framesOfKind("remotePartitionCookiesDelta")).toEqual([]);
+    captureGate.resolve([]);
+
+    await vi.waitFor(() =>
+      expect(session.framesOfKind("remotePartitionCookiesDelta")).toEqual([
+        expect.objectContaining({ domain: "used.test", justUsed: true }),
+      ]),
+    );
+  });
+
   it("does not send remote partition frames on @2.4 connections and keeps pending queue on disk if attach is refused", async () => {
     const harness = createRegistryHarness();
     const remoteEntry = makeRemoteDirectoryEntry({
@@ -1194,6 +1293,7 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
         "user-1",
         "remote-v24",
         makeDelta("v24.test", [], [], 10),
+        false,
       ),
     ).toBe(false);
     expect(
@@ -1309,6 +1409,7 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
         "user-1",
         "remote-race",
         bufferedDelta,
+        false,
       ),
     ).toBe(true);
     thirdCapture.reject(new Error("capture failed"));
@@ -1396,6 +1497,7 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
         "user-1",
         "remote-accept",
         makeDelta("accept.test", [], [], 1_000),
+        false,
       ),
     ).toBe(false);
     expect(
@@ -1418,6 +1520,7 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
         "user-1",
         "remote-accept",
         makeDelta("accept.test", [], [], 1_002),
+        false,
       ),
     ).toBe(false);
     expect(
@@ -1479,6 +1582,7 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
         "user-1",
         "remote-no-primary",
         delta,
+        false,
       ),
     ).toBe(false);
 
@@ -1507,6 +1611,7 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
         "user-1",
         "remote-no-primary",
         delta,
+        false,
       ),
     ).toBe(false);
     expect(session.framesOfKind("remotePartitionCookiesDelta")).toEqual([]);
@@ -1576,7 +1681,12 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
       3_000,
     );
     expect(
-      registry.sendRemotePartitionCookiesDelta("user-1", "remote-multi", delta),
+      registry.sendRemotePartitionCookiesDelta(
+        "user-1",
+        "remote-multi",
+        delta,
+        false,
+      ),
     ).toBe(true);
 
     expect(indepSession.framesOfKind("remotePartitionCookiesDelta")).toEqual(
@@ -1656,6 +1766,7 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
         "user-1",
         "remote-rel",
         inFlightDelta,
+        false,
       ),
     ).toBe(true);
     expect(session.framesOfKind("remotePartitionCookiesDelta")).toHaveLength(1);
@@ -1672,6 +1783,7 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
         "user-1",
         "remote-rel",
         makeDelta("after-host-close.test", [], [], 4_001),
+        false,
       ),
     ).toBe(false);
 
@@ -1696,6 +1808,7 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
           [],
           5_000,
         ),
+        false,
       ),
     ).toBe(true);
     expect(session.framesOfKind("remotePartitionCookiesDelta")).toHaveLength(2);
@@ -1706,6 +1819,7 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
         "user-1",
         "remote-rel",
         makeDelta("after-native-close.test", [], [], 5_001),
+        false,
       ),
     ).toBe(false);
   });
@@ -1827,6 +1941,7 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
         "user-1",
         "remote-mid",
         queuedDelta,
+        false,
       ),
     ).toBe(true);
     expect(session.framesOfKind("remotePartitionCookiesDelta")).toEqual([]);
@@ -1919,6 +2034,7 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
         "user-1",
         "remote-v25",
         makeDelta("v25.test", [makeCookie("v25_delta", "v25.test")], [], 10),
+        false,
       ),
     ).toBe(false);
     expect(
@@ -1974,7 +2090,12 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
           const delta = owed;
           owed = null;
           if (delta !== null) {
-            routeTo?.sendRemotePartitionCookiesDelta(userId, hostId, delta);
+            routeTo?.sendRemotePartitionCookiesDelta(
+              userId,
+              hostId,
+              delta,
+              false,
+            );
           }
         },
       },
@@ -2289,6 +2410,7 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
           "user-1",
           "remote-masked",
           removal,
+          false,
         ),
       ).toBe(false);
       // Still sent once, on that stream: a resume delivers it in order.
@@ -2302,6 +2424,7 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
           "user-1",
           "remote-masked",
           removal,
+          false,
         ),
       ).toBe(true);
     });
@@ -2375,6 +2498,7 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
             ],
             2_000,
           ),
+          false,
         ),
       ).toBe(true);
 
@@ -2472,6 +2596,7 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
         "user-1",
         "remote-rebuilt",
         signIn,
+        false,
       ),
     ).toBe(true);
 
@@ -2559,7 +2684,12 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
       8_000,
     );
     expect(
-      registry.sendRemotePartitionCookiesDelta("user-1", "remote-held", signIn),
+      registry.sendRemotePartitionCookiesDelta(
+        "user-1",
+        "remote-held",
+        signIn,
+        false,
+      ),
     ).toBe(true);
 
     // The home holds the subscription through a reconnect while the snapshot
@@ -2648,7 +2778,12 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
       9_000,
     );
     expect(
-      registry.sendRemotePartitionCookiesDelta("user-1", "remote-two", signIn),
+      registry.sendRemotePartitionCookiesDelta(
+        "user-1",
+        "remote-two",
+        signIn,
+        false,
+      ),
     ).toBe(true);
     expect(synced.framesOfKind("remotePartitionCookiesDelta")).toEqual([]);
 
@@ -2730,7 +2865,12 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
           releaseFlushArmed = false;
           releaseFlushStarted = true;
           await releaseFlushGate.promise;
-          routeTo?.sendRemotePartitionCookiesDelta(userId, hostId, signIn);
+          routeTo?.sendRemotePartitionCookiesDelta(
+            userId,
+            hostId,
+            signIn,
+            false,
+          );
         },
       },
     };
@@ -2831,6 +2971,7 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
           "user-1",
           "remote-answer",
           makeDelta("gone.test", [], [GONE_KEY], capturedAt),
+          false,
         ),
       ).toBe(true);
       const [removalId] = removalIdsSent(session);
@@ -2898,6 +3039,7 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
           "user-1",
           "remote-buffered",
           makeDelta("gone.test", [], [GONE_KEY], Date.now()),
+          false,
         ),
       ).toBe(true);
       expect(removalIdsSent(session)).toEqual([]);
@@ -2981,6 +3123,7 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
           [GONE_KEY],
           capturedAt,
         ),
+        false,
       );
       const [removalId] = removalIdsSent(session);
 
@@ -3065,6 +3208,7 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
         "user-1",
         "remote-shared",
         makeDelta("gone.test", [], [GONE_KEY], Date.now()),
+        false,
       );
       const [removalId] = removalIdsSent(first);
       if (removalId === undefined) throw new Error("expected a named removal");
@@ -3102,6 +3246,7 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
         "user-1",
         "remote-26",
         makeDelta("gone.test", [], [GONE_KEY], Date.now()),
+        false,
       );
 
       expect(session.framesOfKind("remotePartitionCookiesDelta")).toHaveLength(
@@ -3141,6 +3286,7 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
         "user-1",
         "remote-late",
         makeDelta("gone.test", [], [GONE_KEY], Date.now()),
+        false,
       );
       const [removalId] = removalIdsSent(first);
       if (removalId === undefined) throw new Error("expected a named removal");

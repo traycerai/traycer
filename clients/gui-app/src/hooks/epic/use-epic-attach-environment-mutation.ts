@@ -1,3 +1,4 @@
+import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 import { useMutation } from "@tanstack/react-query";
 import { toast } from "sonner";
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
@@ -23,6 +24,7 @@ import { withHostMutationErrorBoundary } from "@/lib/query/host-query-error-boun
 import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
 import {
   classifySendRefusal,
+  HOST_UNSUPPORTED_MESSAGE,
   teamPlanRequiredToastMessage,
   toastFromHostErrorOnFork,
   toastSendRefusal,
@@ -33,7 +35,7 @@ import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-r
 
 /** Shown when the person may not attach the task to the team. */
 export const ATTACH_ENVIRONMENT_REFUSED_COPY =
-  "Ask the task's owner to continue it on a team host.";
+  "This task can't use that team's computers. Choose another computer or sandbox.";
 
 /** Shown when no host of the person's own is connected to send it from. */
 export const ATTACH_ENVIRONMENT_NEEDS_OWN_HOST_COPY =
@@ -70,6 +72,52 @@ export function isAttachPromotionPending(error: unknown): boolean {
   );
 }
 
+/** Said when a sandbox may not open the task a message was sent to it with. */
+export const SANDBOX_CANNOT_OPEN_TASK_COPY =
+  "This sandbox can't open this task. Choose another sandbox or computer, then send again.";
+
+/** Said when a new task could not be attached to its sandbox in time. */
+export const STAGED_ATTACH_FAILED_COPY =
+  "Traycer couldn't connect this task to the sandbox. Try again.";
+
+/**
+ * {@link STAGED_ATTACH_FAILED_COPY} for a plan refusal; `null` for any other
+ * failure. The cloud asks for the plan only once the task is no longer new, so
+ * a new send goes through without it.
+ */
+export function stagedTeamPlanRefusalLine(error: unknown): string | null {
+  return error instanceof HostRpcError &&
+    error.code === "FORBIDDEN" &&
+    teamPlanRequiredToastMessage(error.message) !== null
+    ? STAGED_ATTACH_FAILED_COPY
+    : null;
+}
+
+const attachedThisRun = new Set<string>();
+
+function attachedKey(epicId: string, teamId: string): string {
+  return `${teamId}:${epicId}`;
+}
+
+/** Whether this window attached the task to the team since it started. */
+export function taskAttachedThisRun(epicId: string, teamId: string): boolean {
+  return attachedThisRun.has(attachedKey(epicId, teamId));
+}
+
+/** Whether asking again cannot attach the task: the cloud refused it, or the computer predates it. */
+export function stagedAttachRefused(error: unknown): error is HostRpcError {
+  return (
+    error instanceof HostRpcError &&
+    (error.code === "FORBIDDEN" || isAttachEnvironmentUnsupported(error))
+  );
+}
+
+/** Why a {@link stagedAttachRefused} failure stopped the send. */
+export function stagedAttachRefusalLine(error: HostRpcError): string {
+  if (isAttachEnvironmentUnsupported(error)) return HOST_UNSUPPORTED_MESSAGE;
+  return stagedTeamPlanRefusalLine(error) ?? SANDBOX_CANNOT_OPEN_TASK_COPY;
+}
+
 /** The modal's message never left its composer, so a line says nothing of it. */
 function toastModalSendRefusal(error: HostRpcError): void {
   const refusal = classifySendRefusal(error);
@@ -99,8 +147,8 @@ export function useEpicAttachmentClient(
   servingClient: HostClient<HostRpcRegistry> | null,
 ): HostClient<HostRpcRegistry> | null {
   const appWideClient = useHostClient();
-  const servingHostId = servingClient?.getActiveHostId() ?? null;
-  const appWideHostId = appWideClient.getActiveHostId();
+  const servingHostId = useRequesterHostId(servingClient);
+  const appWideHostId = useRequesterHostId(appWideClient);
   const servingTeamId = useHostOwnerTeamId(servingHostId);
   const appWideTeamId = useHostOwnerTeamId(appWideHostId);
   if (servingHostId !== null && servingTeamId === null) return servingClient;
@@ -245,6 +293,7 @@ export function useEpicAttachEnvironment(
       // The team's arms for this task, refused while it was not attached,
       // answer now.
       onSuccess: (_response, variables, context) => {
+        attachedThisRun.add(attachedKey(variables.epicId, variables.teamId));
         if (!pressedSignInCurrent(variables.operation, context.userId)) return;
         reopenEnvironmentArms(variables.teamId, variables.epicId);
       },

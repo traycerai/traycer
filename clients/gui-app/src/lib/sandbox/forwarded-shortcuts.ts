@@ -28,7 +28,7 @@ const LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
  */
 const CANDIDATE_CODES: readonly string[] = [
   ...[...LETTERS].map((letter) => `Key${letter}`),
-  ...[..."0123456789"].map((digit) => `Digit${digit}`),
+  ...[..."0123456789"].flatMap((digit) => [`Digit${digit}`, `Numpad${digit}`]),
   "Comma",
   "Period",
   "Slash",
@@ -57,17 +57,18 @@ const CANDIDATE_CODES: readonly string[] = [
   ...Array.from({ length: 12 }, (_, index) => `F${index + 1}`),
 ];
 
-function codeForKey(key: string): string | null {
-  return CANDIDATE_CODES.find((code) => normalizeCode(code) === key) ?? null;
-}
-
 /**
- * Close tab is forwarded on top of the shared rows. A browser tile keeps ⌘W
- * because it has a tab of its own to close; a sandboxed page has none, so a
- * ⌘W it keeps reaches nothing. Forwarding it closes the tile holding the
- * page, as ⌘W does with focus anywhere else in the canvas.
+ * Close tab and the find keys are forwarded on top of the shared rows. A
+ * browser tile keeps ⌘W because it has a tab of its own to close; a sandboxed
+ * page has none, so a ⌘W it keeps reaches nothing. Forwarding it closes the
+ * tile holding the page, as ⌘W does with focus anywhere else in the canvas.
+ * ⌘F and ⌘G work the find bar of that tile in the same way.
  */
-const PAGE_FORWARDED_ACTIONS: readonly ActionId[] = ["tab.close"];
+const PAGE_FORWARDED_ACTIONS: readonly ActionId[] = [
+  "tab.close",
+  "tile.find.open",
+  "tile.find.next",
+];
 
 /**
  * The chords a page forwards: the APP-FORWARDED rows a focused browser tile
@@ -92,17 +93,15 @@ export function sandboxForwardedShortcuts(
   return tokens.flatMap((token): ForwardedShortcut[] => {
     const parts = parseChordString(token);
     if (parts === null) return [];
-    const code = codeForKey(parts.key);
-    if (code === null) return [];
-    return [
-      {
-        code,
-        ctrl: parts.ctrl || (parts.mod && !mac),
-        meta: parts.mod && mac,
-        alt: parts.alt,
-        shift: parts.shift,
-      },
-    ];
+    return CANDIDATE_CODES.filter(
+      (code) => normalizeCode(code) === parts.key,
+    ).map((code) => ({
+      code,
+      ctrl: parts.ctrl || (parts.mod && !mac),
+      meta: parts.mod && mac,
+      alt: parts.alt,
+      shift: parts.shift,
+    }));
   });
 }
 

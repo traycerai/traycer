@@ -1,4 +1,4 @@
-import type { MouseEvent, ReactNode } from "react";
+import { use, type MouseEvent, type ReactNode } from "react";
 import type {
   WorktreeBinding,
   WorktreeHostEntryV12,
@@ -23,6 +23,7 @@ import { useOpenLink } from "@/lib/links/open-link";
 import { cn } from "@/lib/utils";
 import {
   ownerWorkspaceMetadataItems,
+  PrPillTabIndexContext,
   worktreePrReferences,
   type WorktreeDisplayedPrState,
   type WorktreePrReference,
@@ -116,9 +117,25 @@ function WorktreePrPill(props: {
   readonly flexible: boolean;
   readonly openPrInApp: ((reference: WorktreePrReference) => void) | null;
 }): ReactNode {
-  // The pill is a real PR link everywhere it renders - the Epic history list
-  // and the chat/owner hover preview (now an interactive HoverCard, so a
-  // focusable `<a>` no longer duplicates into a Tooltip a11y clone).
+  const openLink = useOpenLink();
+  const tabIndex = use(PrPillTabIndexContext);
+  const openPr = (event: MouseEvent<HTMLAnchorElement>): void => {
+    event.stopPropagation();
+    // Cmd/Ctrl-click is the platform gesture for "open this where it actually
+    // lives" — it bypasses the in-app PR view and goes straight to the host.
+    const wantsExternal = event.metaKey || event.ctrlKey;
+    if (
+      !wantsExternal &&
+      props.openPrInApp !== null &&
+      hasNativePrCoordinates(props.reference)
+    ) {
+      event.preventDefault();
+      props.openPrInApp(props.reference);
+      return;
+    }
+    event.preventDefault();
+    void openLink(props.reference.url, "github", event);
+  };
   const pill = (
     <Badge
       asChild
@@ -129,11 +146,25 @@ function WorktreePrPill(props: {
         PR_STATE_PILL_CLASS[props.reference.state],
       )}
     >
-      <WorktreePrAnchor
-        reference={props.reference}
-        openPrInApp={props.openPrInApp}
+      <a
+        href={props.reference.url}
+        aria-label={props.reference.ariaLabel}
         className={cn("max-w-[min(60vw,16rem)]", props.flexible && "min-w-0")}
-      />
+        data-testid="worktree-context-pr-pill"
+        data-pr-state={props.reference.state}
+        tabIndex={tabIndex}
+        onClick={openPr}
+        onAuxClick={onMiddleClick(openPr)}
+      >
+        <WorktreePrPillContent
+          label={props.reference.label}
+          state={props.reference.state}
+          opensInApp={
+            props.openPrInApp !== null &&
+            hasNativePrCoordinates(props.reference)
+          }
+        />
+      </a>
     </Badge>
   );
   if (!props.detailOnHover) return pill;
@@ -154,6 +185,7 @@ function WorktreePrOverflow(props: {
   readonly openPrInApp: ((reference: WorktreePrReference) => void) | null;
 }): ReactNode {
   const count = props.references.length;
+  const tabIndex = use(PrPillTabIndexContext);
   return (
     <Popover>
       <Badge
@@ -164,6 +196,7 @@ function WorktreePrOverflow(props: {
         <PopoverTrigger
           aria-label={`Show ${count} more pull request${count === 1 ? "" : "s"}`}
           data-testid="worktree-pr-overflow-trigger"
+          tabIndex={tabIndex}
         >
           +{count}
         </PopoverTrigger>
@@ -179,15 +212,17 @@ function WorktreePrOverflow(props: {
           More pull requests
         </span>
         <span className="-m-1 flex min-h-0 flex-wrap gap-1.5 overflow-y-auto p-1">
-          {props.references.map((reference) => (
-            <WorktreePrPill
-              key={reference.key}
-              reference={reference}
-              detailOnHover={false}
-              flexible={false}
-              openPrInApp={props.openPrInApp}
-            />
-          ))}
+          <PrPillTabIndexContext value={undefined}>
+            {props.references.map((reference) => (
+              <WorktreePrPill
+                key={reference.key}
+                reference={reference}
+                detailOnHover={false}
+                flexible={false}
+                openPrInApp={props.openPrInApp}
+              />
+            ))}
+          </PrPillTabIndexContext>
         </span>
       </PopoverContent>
     </Popover>
@@ -225,50 +260,6 @@ function WorktreePrPillContent(props: {
         />
       )}
     </>
-  );
-}
-
-function WorktreePrAnchor(props: {
-  readonly reference: WorktreePrReference;
-  readonly className: string | undefined;
-  readonly openPrInApp: ((reference: WorktreePrReference) => void) | null;
-}): ReactNode {
-  const openLink = useOpenLink();
-  const openPr = (event: MouseEvent<HTMLAnchorElement>): void => {
-    event.stopPropagation();
-    // Cmd/Ctrl-click is the platform gesture for "open this where it actually
-    // lives" — it bypasses the in-app PR view and goes straight to the host.
-    const wantsExternal = event.metaKey || event.ctrlKey;
-    if (
-      !wantsExternal &&
-      props.openPrInApp !== null &&
-      hasNativePrCoordinates(props.reference)
-    ) {
-      event.preventDefault();
-      props.openPrInApp(props.reference);
-      return;
-    }
-    event.preventDefault();
-    void openLink(props.reference.url, "github", event);
-  };
-  return (
-    <a
-      href={props.reference.url}
-      aria-label={props.reference.ariaLabel}
-      className={props.className}
-      data-testid="worktree-context-pr-pill"
-      data-pr-state={props.reference.state}
-      onClick={openPr}
-      onAuxClick={onMiddleClick(openPr)}
-    >
-      <WorktreePrPillContent
-        label={props.reference.label}
-        state={props.reference.state}
-        opensInApp={
-          props.openPrInApp !== null && hasNativePrCoordinates(props.reference)
-        }
-      />
-    </a>
   );
 }
 

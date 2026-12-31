@@ -1,35 +1,22 @@
+import { knownChatPublicId } from "@/lib/chats/held-chat-public-id";
+import type { ChatSearchOpenTarget } from "@/lib/chat-search/chat-search-results";
 import {
   routeNotificationForHost,
   type NotificationNavigate,
 } from "@/lib/notifications";
 
-export interface ChatSearchResultTarget {
+export interface ChatSearchResultTarget extends ChatSearchOpenTarget {
   /** The host that answered the search: results are host-local. */
   readonly hostId: string;
-  readonly epicId: string;
-  readonly chatId: string;
-  /** The row to land on; `null` opens the chat where the reader left it. */
-  readonly messageId: string | null;
 }
 
 /**
  * Opens a search result through the chat-notification route. A bot chat's
  * result takes that route's bot branch and opens no chat tile.
  *
- * For an Epic chat this is the route a chat notification with a message
- * anchor already takes, reused rather than restated: it focuses an open tile
- * of that chat on the host that answered the search, or opens one bound to
- * that host, and, when the result has a message id, parks a `message` jump in
- * `useChatTranscriptJumpStore` keyed by `(hostId, chatId)`. The chat tile
- * consumes it, and when the row is cold - an assistant record, whose rows are
- * turn-keyed - asks the host where it is through `useChatLocateRow` with the
- * same `message` locator, then centers the row.
- *
- * `target.hostId` is the host that answered the search and
- * `context.effectiveHostId` the host the window addresses; a caller may pass
- * different ones. When they differ, an Epic chat still opens on
- * `target.hostId`, and the jump's key names that host, so another host's tile
- * of the same chat id never takes it.
+ * The jump belongs to the occurrence the route opens or focuses on the
+ * answering host. For a reply the tile targets the particular send that
+ * matched within the record.
  */
 export function openChatSearchResult(
   navigate: NotificationNavigate,
@@ -45,8 +32,21 @@ export function openChatSearchResult(
       hostId: target.hostId,
       messageId: target.messageId ?? undefined,
       eventId: undefined,
+      publicId:
+        target.publicId ??
+        knownChatPublicId({
+          taskId: target.epicId,
+          chatId: target.chatId,
+          ownerHostId: target.hostId,
+          ownerUserId: target.ownerUserId ?? null,
+        }) ??
+        undefined,
     },
     context.now,
-    { originHostId: target.hostId, effectiveHostId: context.effectiveHostId },
+    {
+      originHostId: target.hostId,
+      effectiveHostId: context.effectiveHostId,
+      searchReply: target.replyTarget,
+    },
   );
 }

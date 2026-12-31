@@ -25,6 +25,7 @@ import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { NotificationFilterMenu } from "@/components/notifications/notification-filter-menu";
 import {
   NeedsYouFeedWindow,
+  type NeedsYouDismissOf,
   NotificationFeedWindow,
   type NotificationFeedWindowBindings,
 } from "@/components/notifications/notification-feed-window";
@@ -71,10 +72,13 @@ import {
   useBellSkillReviewRows,
   type SkillReviewEnvironmentRow,
   type SkillReviewRequest,
-  WAITING_ROWS_IN_RECENT,
   type BellSkillReviewRows,
   type SkillReviewRow,
 } from "@/stores/notifications/skill-review-requests-store";
+import {
+  useNeedsYouConversations,
+  type NeedsYouConversation,
+} from "@/components/layout/tabs/side-strip/task-needs-you-counts";
 import {
   useNeedsYouItems,
   type NeedsYouItem as NeedsYouItemData,
@@ -152,11 +156,9 @@ const VARIANT_CHROME: Readonly<
 
 interface NotificationsPopoverProps {
   /**
-   * `center` is the bell's notification center, with no Needs you group: its
-   * prompts stay among the rows below. `inbox` is the strip's Notifications
-   * drawer: titled "Notifications", filling the drawer's height, with the
-   * prompts in the Needs you group on top and their rows left out of the
-   * sections below.
+   * Both list the prompts in the Needs you group on top and leave their rows
+   * out of the sections below. `center` is the bell's notification center.
+   * `inbox` is the strip's Notifications drawer, filling the drawer's height.
    */
   readonly variant: "center" | "inbox";
   readonly onNavigate: () => void;
@@ -176,7 +178,7 @@ interface NotificationFeedStatusPresentation {
   /**
    * `degraded` is the amber reading: the cloud feed is not delivering, but
    * the popover is still usable - rows already on this device (the retained
-   * cloud snapshot, app-local and collaboration rows) keep rendering. It is
+   * cloud snapshot, app-local rows) keep rendering. It is
    * never red: nothing is lost, and the relay retries on its own.
    * `neutral` is bootstrap, which claims nothing about health.
    */
@@ -194,9 +196,7 @@ function isAttentionSectionVisible(input: {
 }
 
 /**
- * Mark all acts on what is listed, not on what is counted: the counted
- * `unreadCount` leaves invitations and app-local rows out
- * (`notificationCountsTowardUnread`), and a control disabled beside an
+ * The unread total omits app-local rows. A control disabled beside an
  * unread row would be broken. So every leg reads the listed unread rows
  * (`useListedNotificationUnreadCounts`); `unreadCount` adds the cloud's
  * unread rows this client lists none of (kinds it cannot render), and
@@ -223,30 +223,26 @@ function isMarkAllReadDisabled(input: {
     // fan-out was added for: a local `needs_action` row already read via
     // navigation, still dismissable, and the only thing left to act on.
     //
-    // Everything on the CLOUD-INDEPENDENT side of the fan-out counts here:
-    // the host plane's own unread rows (its liveness is the notification
-    // host's, not the relay's), plus the app-local and collaboration rows,
-    // which are client-side state.
     const cloudIndependentWork =
       actionableHostAttention +
       (input.hasActiveHost ? listed.host + input.cloudModeHostUnread : 0) +
-      listed.appLocal +
-      listed.global;
+      listed.appLocal;
     const cloudWork = input.unreadCount + listed.cloud;
     if (cloudWork === 0 && cloudIndependentWork === 0) return true;
-    // Only the cloud LEG needs its connection: with no cloud-independent work
-    // left, a disconnected relay is the one thing standing between the click
-    // and a no-op.
+    // Without the cloud's connection a listed row's read is kept and sent
+    // later. Only a server-ended row, and one this client lists none of, need
+    // the connection.
     return (
-      cloudIndependentWork === 0 && input.cloudConnectionState !== "connected"
+      cloudIndependentWork === 0 &&
+      listed.cloud === listed.cloudServerEnded &&
+      input.cloudConnectionState !== "connected"
     );
   }
   return (
     input.unreadCount === 0 &&
     actionableHostAttention === 0 &&
     listed.host === 0 &&
-    listed.appLocal === 0 &&
-    listed.global === 0
+    listed.appLocal === 0
   );
 }
 
@@ -349,7 +345,7 @@ function isClearAllDisabled(input: {
   // fans out over every lane the feed renders, so the button is live while
   // ANY of them still holds a row. Gating mixed mode on the cloud lane alone
   // disabled it in exactly the case the fan-out exists for - a populated
-  // host/app-local/global feed behind an empty or unreachable relay.
+  // host/app-local feed behind an empty or unreachable relay.
   //
   // The renderer-local lanes need no connection at all; the host lane needs
   // the notification host, whose liveness is independent of the relay's.
@@ -413,7 +409,6 @@ export function NotificationsPopover(
     shellStyle,
     onFilterMenuOpenChange,
   } = props;
-  const inbox = variant === "inbox";
   const chrome = VARIANT_CHROME[variant];
   const unreadOnly = useNotificationsPopoverStore((state) => state.unreadOnly);
   const severities = useNotificationsPopoverStore((state) => state.severities);
@@ -431,32 +426,52 @@ export function NotificationsPopover(
     (state) => state.resetFilters,
   );
   const setOpen = useNotificationsPopoverStore((state) => state.setOpen);
-  const allNeedsYouItems = useNeedsYouItems(inbox ? "all" : null);
+  // The bell's number is this list's length (`useNotificationsNeedsYouCount`),
+  // so Unread only leaves it whole: a read request still waits.
+  const allNeedsYou = useNeedsYouConversations(useNeedsYouItems("all"));
+  const needsYou = useMemo(
+    () => filterNeedsYouConversations(allNeedsYou, severities, categories),
+    [allNeedsYou, severities, categories],
+  );
   const needsYouItems = useMemo(
-    () =>
-      filterNeedsYouItems(allNeedsYouItems, severities, categories, unreadOnly),
-    [allNeedsYouItems, severities, categories, unreadOnly],
+    () => needsYou.map((conversation) => conversation.item),
+    [needsYou],
+  );
+  const needsYouRows = useMemo(
+    () => needsYou.flatMap((conversation) => conversation.items),
+    [needsYou],
   );
   // No notification row stands for a skill request: its rows are placed by
-  // time among a section's notifications, as one of them would be.
+  // time among Recent activity's notifications, as one of them would be.
   const skillRows = useBellSkillReviewRows();
-  // Unread waiting rows arrive in Recent activity, unless the switch keeps
-  // them among Needs attention's rows (`WAITING_ROWS_IN_RECENT`).
-  const skillRowTimes = useMemo(
-    () => attentionSkillRowTimes(skillRows.unread, severities, categories),
-    [skillRows.unread, severities, categories],
-  );
   const skillChangeLines = useSkillChangeLines();
   const allAttentionIds = useAttentionNotificationIds();
   const allRecentIds = useRecentNotificationIds();
-  const attentionIds = useWithoutNeedsYouRows(allAttentionIds, needsYouItems);
-  const attentionItems = useAttentionFeedItems(attentionIds, skillRowTimes);
-  const recentIds = useWithoutNeedsYouRows(allRecentIds, needsYouItems);
+  const attentionIds = useWithoutNeedsYouRows(allAttentionIds, needsYouRows);
+  const attentionItems = useAttentionFeedItems(attentionIds);
+  const recentIds = useWithoutNeedsYouRows(allRecentIds, needsYouRows);
   const unreadCount = useMergedNotificationUnreadCount();
   // What Mark all can act on: every unread row the list shows.
   const listedUnread = useListedNotificationUnreadCounts();
   const cloudModeHostUnread = useCloudModeHostUnreadCount();
   const actions = useMergedNotificationsActions();
+  const { clear } = actions;
+  // The feed removes one request only from the cloud's copy, so a row with a
+  // request held anywhere else has no tick.
+  const needsYouDismissOf = useMemo((): NeedsYouDismissOf => {
+    const requestsByRow = new Map(
+      needsYou.map((conversation) => [conversation.item, conversation.items]),
+    );
+    const dismiss = (item: NeedsYouItemData): void => {
+      for (const request of requestsByRow.get(item) ?? []) clear(request.row);
+    };
+    return (item) =>
+      (requestsByRow.get(item) ?? []).every(
+        (request) => request.row.source === "cloud",
+      )
+        ? dismiss
+        : null;
+  }, [needsYou, clear]);
   const [clearAllConfirmation, setClearAllConfirmation] =
     useState<ClearAllConfirmation | null>(null);
   const hostState = useNotificationCenterHostState();
@@ -626,14 +641,9 @@ export function NotificationsPopover(
   // disconnected: the action intentionally skips an unbound host RPC.
   const hasRetainedHostRows =
     notificationHostId === null && hasLoadedHostNotifications;
-  // Renderer-local lanes - app-local failures and the collaboration room -
-  // are client state, so "Clear all" can always act on them. Read off the
-  // UNFILTERED order for the same reason the host probe above is: the action
-  // clears the whole feed, not the current filter's slice of it.
-  const hasRendererLocalRows = fullOccurrenceOrder.some(
-    (entry) =>
-      entry.feedId.startsWith("app-local:") ||
-      entry.feedId.startsWith("global:"),
+  // Clear all includes app-local failures hidden by the current filter.
+  const hasRendererLocalRows = fullOccurrenceOrder.some((entry) =>
+    entry.feedId.startsWith("app-local:"),
   );
   const occurrenceKeyByFeedId = useMemo(
     () =>
@@ -671,8 +681,9 @@ export function NotificationsPopover(
         receivedAt: Date.now(),
         feedId: row.feedId,
         originHostId: row.originHostId,
-        // Fires synchronously right after routing, so the center closes on
-        // dispatch (`onSuccess: onNavigate`). The origin-host guard inside
+        // Fires right after routing, so the center closes on dispatch
+        // (`onSuccess: onNavigate`) and stays open while a row is still
+        // learning what it can open. The origin-host guard inside
         // the hook can still settle this as `"failure"` (no toast, nothing
         // actually failed) - in that case the center stays open and the row
         // stays unread, same as before.
@@ -867,9 +878,17 @@ export function NotificationsPopover(
   const handleOpenSkillChanges = useCallback(
     (line: SkillChangeLine) => {
       onNavigate();
-      openSkillActivity(skillsEnvironmentOf(line));
+      const environment = skillsEnvironmentOf(line);
+      const { skill } = line;
+      if (skill === null) {
+        openSkillActivity(environment);
+        return;
+      }
+      // History reads what it shows. The skill alone does not.
+      skillNews.markLineRead(line);
+      openSkill(environment, skill.skillId, skill.opens);
     },
-    [onNavigate],
+    [onNavigate, skillNews],
   );
 
   const drawChangeLine = useCallback(
@@ -1030,11 +1049,11 @@ export function NotificationsPopover(
                   items={needsYouItems}
                   bindings={feedWindow}
                   onActivate={handleActivate}
+                  dismissOf={needsYouDismissOf}
                 />
               }
               attentionLabel={chrome.attentionLabel}
               attentionItems={attentionItems}
-              drawSkillRow={drawSkillRow}
               recentItems={recentItems}
               drawRecentOther={drawRecentOther}
               canLoadMoreAttention={canLoadMoreAttention}
@@ -1088,9 +1107,8 @@ interface NotificationsFeedSectionsProps {
   /** The Needs you group, above everything else. */
   readonly needsYou: ReactNode;
   readonly attentionLabel: string;
-  /** Attention's rows as drawn: its notifications, and any skill rows placed among them. */
+  /** Attention's notification rows as drawn. */
   readonly attentionItems: readonly NotificationFeedItem[];
-  readonly drawSkillRow: (feedId: string) => ReactNode;
   /** Recent's rows as drawn: its notifications, and the changed-without-approval lines and waiting rows placed among them. */
   readonly recentItems: readonly NotificationFeedItem[];
   readonly drawRecentOther: (feedId: string) => ReactNode;
@@ -1131,7 +1149,7 @@ function NotificationsFeedSections(
               items={props.attentionItems}
               bindings={props.feedWindow}
               preserveRowExit
-              drawOther={props.drawSkillRow}
+              drawOther={undefined}
               onActivate={props.onActivate}
               onAcknowledge={props.onAcknowledge}
             />
@@ -1345,7 +1363,7 @@ function notificationFeedStatus(input: {
   if (input.feedMode === "local") return null;
   // Every non-bootstrap branch below is worded about the CLOUD feed, not
   // "notifications": in cloud mode the merged list keeps rendering the
-  // retained cloud snapshot plus app-local and collaboration rows while the
+  // retained cloud snapshot plus app-local rows while the
   // relay is down, so a whole-capability "unavailable" would overclaim. The
   // host-origin (v1) stream is deliberately not opened in cloud mode, which is
   // why the copy says "already on this device" rather than promising new
@@ -1631,30 +1649,15 @@ function skillReviewRowTime(row: SkillReviewRow): TimedFeedRow {
   return { feedId: skillReviewRowFeedId(row), at: skillReviewRowAt(row) };
 }
 
-function filterNeedsYouItems(
-  items: ReadonlyArray<NeedsYouItemData>,
+function filterNeedsYouConversations(
+  conversations: ReadonlyArray<NeedsYouConversation>,
   severities: ReadonlySet<HostNotificationSeverity>,
   categories: ReadonlySet<NotificationCategory>,
-  unreadOnly: boolean,
-): ReadonlyArray<NeedsYouItemData> {
-  return items.filter(
-    (item) =>
-      severities.has(item.row.severity) &&
-      categories.has(item.row.category) &&
-      (!unreadOnly || item.row.readAt === null),
+): ReadonlyArray<NeedsYouConversation> {
+  return conversations.filter(
+    ({ item }) =>
+      severities.has(item.row.severity) && categories.has(item.row.category),
   );
-}
-
-function attentionSkillRowTimes(
-  unreadRows: readonly SkillReviewRow[],
-  severities: ReadonlySet<HostNotificationSeverity>,
-  categories: ReadonlySet<NotificationCategory>,
-): readonly TimedFeedRow[] {
-  return WAITING_ROWS_IN_RECENT ||
-    !severities.has("needs_action") ||
-    !categories.has("collaboration")
-    ? []
-    : unreadRows.map(skillReviewRowTime);
 }
 
 function isNotificationFilterActive(
@@ -1749,8 +1752,7 @@ function useSkillNewsInFeed(
   const shown =
     collaboration && severities.has("info") ? lines : NO_CHANGE_LINES;
   const needsAction = collaboration && severities.has("needs_action");
-  const unreadRowsShown =
-    WAITING_ROWS_IN_RECENT && needsAction ? rows.unread : NO_SKILL_ROWS;
+  const unreadRowsShown = needsAction ? rows.unread : NO_SKILL_ROWS;
   const readRowsShown = needsAction && !unreadOnly ? rows.read : NO_SKILL_ROWS;
   return useMemo(() => {
     // A move covers what it reads up to, not the whole environment: under the
@@ -1811,7 +1813,7 @@ function headerActionDisabled(
   return notificationsDisabled && !skillNewsLeftToRead;
 }
 
-/** A section's ids without the rows the Needs you group already shows. */
+/** A section's ids without the requests the Needs you group's rows stand for. */
 function useWithoutNeedsYouRows(
   feedIds: ReadonlyArray<string>,
   items: ReadonlyArray<NeedsYouItemData>,
@@ -1835,13 +1837,13 @@ function skillsEnvironmentOf(
 }
 
 /**
- * The first group, in the Notifications drawer only: every prompt waiting on
- * the person. Not drawn while nothing waits.
+ * The first group: every bot or thread waiting on the person, read or not. Not drawn while nothing waits.
  */
 function NeedsYouGroup(props: {
   readonly items: ReadonlyArray<NeedsYouItemData>;
   readonly bindings: NotificationFeedWindowBindings;
   readonly onActivate: (row: MergedNotificationRow) => void;
+  readonly dismissOf: NeedsYouDismissOf;
 }): ReactNode {
   const count = props.items.length;
   if (count === 0) return null;
@@ -1854,6 +1856,7 @@ function NeedsYouGroup(props: {
         items={props.items}
         bindings={props.bindings}
         onActivate={props.onActivate}
+        dismissOf={props.dismissOf}
       />
     </section>
   );

@@ -226,13 +226,16 @@ export interface SandboxSummary {
   readonly rateLimit?: SandboxRateLimit;
   /** `null` = the default idle period (10 minutes). */
   readonly idleMinutes: number | null;
-  /** Created by an agent for one task; offered in no picker. */
+  /** Created by an agent for one task; a picker lists it after other hosts. */
   readonly burst: boolean;
   readonly createdByHostId: string | null;
   readonly createdByAgentId: string | null;
   /** Epoch milliseconds. */
   readonly createdAt: number;
   readonly lastTransitionAt: number;
+  readonly diskWritesUncertain?: boolean;
+  /** Only a member who may dismiss the visible warning gets its Stop ID. */
+  readonly diskWarningStopId?: string;
   readonly lastActivityAt: number | null;
   readonly destroyedAt: number | null;
   /**
@@ -248,6 +251,12 @@ export interface SandboxSummary {
   readonly guestConfigured: boolean | null;
   /** Why it failed, as the guest reported it, when `guestConfigured` is false. */
   readonly guestConfigFailureReason: string | null;
+  /**
+   * The free disk space in MiB while under 10% of the disk is free, as its
+   * host last reported it; `null` while there is room, absent from a server
+   * before the field.
+   */
+  readonly lowDiskFreeMb?: number | null;
   /**
    * The wake phase its host last reported in the heartbeat (see
    * {@link SANDBOX_HEARTBEAT_PHASES}); `null` before any report and from a
@@ -507,6 +516,8 @@ export interface SandboxOperation {
    * suspend found the guest in use); `null` when there is none.
    */
   readonly outcomeDetail: string | null;
+  /** A wake refused for lack of room while the files of the last stop or suspend are still being saved. */
+  readonly filesStillSaving?: true;
   /**
    * The member who started it, with their name for "you" or the name; `null`
    * for a system cause (idle, resting, credits, a failure, a repair) and for
@@ -526,6 +537,7 @@ export const sandboxOperationSchema: z.ZodType<SandboxOperation> = lazySchema(
       cause: z.string().min(1),
       outcomeCause: z.string().min(1),
       outcomeDetail: z.string().nullable(),
+      filesStillSaving: z.literal(true).optional().catch(undefined),
       actor: sandboxMemberSchema.nullable(),
       gesture: sandboxVerbGestureSchema.nullable().catch(null),
     }),
@@ -588,6 +600,8 @@ export const sandboxSummarySchema: z.ZodType<SandboxSummary> = lazySchema(() =>
     createdByAgentId: z.string().nullable(),
     createdAt: z.number(),
     lastTransitionAt: z.number(),
+    diskWritesUncertain: z.boolean().optional(),
+    diskWarningStopId: z.string().min(1).optional(),
     lastActivityAt: z.number().nullable(),
     destroyedAt: z.number().nullable(),
     // Read as `null` when absent: a server from before these three fields
@@ -595,6 +609,7 @@ export const sandboxSummarySchema: z.ZodType<SandboxSummary> = lazySchema(() =>
     frozenAt: z.number().nullable().default(null),
     guestConfigured: z.boolean().nullable().default(null),
     guestConfigFailureReason: z.string().nullable().default(null),
+    lowDiskFreeMb: z.number().nonnegative().nullable().optional(),
     // The same tolerance for the two secrets-broker fields. `routes` also
     // reads as `null` when it does not parse (a route state newer than this
     // build): one unreadable route must not fail the row, and with it the
@@ -721,8 +736,7 @@ export const sandboxAutomationOpenResponseSchema: z.ZodType<SandboxAutomationOpe
 /**
  * `POST /api/sandboxes/:id/{suspend,resume,stop,start}` (`200` at rest,
  * `202` still moving): the row where the operation left it, which need not be
- * the verb's own state (a suspend whose purge found the guest unreachable
- * lands `stopped`).
+ * the verb's own state (a suspend that joined a stop lands `stopped`).
  */
 export interface SandboxLifecycleVerbResponse {
   readonly sandbox: SandboxSummary;
@@ -1114,6 +1128,8 @@ export interface SandboxCreateRequest {
  * `200 { sandbox }`, or `sandbox_not_found`.
  */
 export interface SandboxPatchRequest {
+  /** Sent alone with null settings. Only 204 confirms dismissal. */
+  readonly hideDiskWarningForStopId?: string;
   /** 1 to 191 characters, or `null` to keep the name. */
   readonly displayName: string | null;
   /** Two minutes or more, or `null` to keep the idle period. */
@@ -1128,6 +1144,7 @@ export interface SandboxPatchRequest {
 export const sandboxPatchRequestSchema: z.ZodType<SandboxPatchRequest> =
   lazySchema(() =>
     z.object({
+      hideDiskWarningForStopId: z.string().min(1).max(191).optional(),
       displayName: z.string().min(1).max(191).nullable(),
       idleMinutes: z.number().int().min(2).nullable(),
       destroyAfterRestingMinutes: z.number().int().nonnegative().nullable(),
@@ -1194,7 +1211,8 @@ export type SandboxCreditSource = "personal" | "team-allowance" | "team";
  *    now `failed`).
  *  - `sandbox_transition_conflict` (`409`): the row is mid-transition.
  *  - `sandbox_busy` (`409`): a suspend or stop found the guest in use (an
- *    agent turn, a live shell, an attached client); the row is `awake` again.
+ *    agent turn, a live shell, a browser tab on screen); the row is `awake`
+ *    again. An open chat, task or terminal alone is not use.
  *  - `sandbox_frozen` (`402`): a wake verb on a row frozen for lack of
  *    credits.
  *  - `sandbox_not_found` (`404`).
@@ -1208,6 +1226,8 @@ export interface SandboxRefusalBody {
   readonly reason?: string | null;
   /** The provider failure recorded on the sandbox after a failed operation. */
   readonly failureCode?: string | null;
+  /** The row a failed operation left, where the server sends it. */
+  readonly sandbox?: Pick<SandboxSummary, "operation">;
   readonly shortfallMc?: number | null;
   readonly creditSource?: SandboxCreditSource | null;
   readonly newRateMcPerHour?: number | null;
@@ -1226,6 +1246,11 @@ export const sandboxRefusalBodySchema: z.ZodType<SandboxRefusalBody> =
       forceSuspendSupported: z.literal(true).optional(),
       reason: z.string().nullable().optional(),
       failureCode: z.string().nullable().optional(),
+      // An unreadable row must not cost the refusal its code.
+      sandbox: z
+        .object({ operation: sandboxOperationSchema.nullable() })
+        .optional()
+        .catch(undefined),
       shortfallMc: z.number().nullable().optional(),
       creditSource: z
         .enum(["personal", "team-allowance", "team"])
@@ -1245,6 +1270,60 @@ export const SANDBOX_START_SLOT_UNAVAILABLE =
   "start:firecracker-node-slot-unavailable";
 export const SANDBOX_RESUME_SLOT_UNAVAILABLE =
   "resume:firecracker-node-slot-unavailable";
+export const SANDBOX_START_UNANSWERED = "start:firecracker-node-unanswered";
+export const SANDBOX_RESUME_UNANSWERED = "resume:firecracker-node-unanswered";
+
+/**
+ * The sentence for a wake refused for lack of room, or null for another
+ * failure. It names the files only: a refused Resume can have given up the
+ * memory.
+ */
+export function sandboxNoRoomMessage(
+  failureCode: string | null | undefined,
+): string | null {
+  return failureCode === SANDBOX_START_SLOT_UNAVAILABLE ||
+    failureCode === SANDBOX_RESUME_SLOT_UNAVAILABLE
+    ? "No room to start this sandbox right now. Its files are safe."
+    : null;
+}
+
+/**
+ * The sentence for a wake refused for lack of room while the files of the last
+ * stop or suspend are still being saved, or null otherwise.
+ */
+export function sandboxFilesStillSavingMessage(
+  failureCode: string | null | undefined,
+  filesStillSaving: boolean,
+): string | null {
+  return filesStillSaving &&
+    (failureCode === SANDBOX_START_SLOT_UNAVAILABLE ||
+      failureCode === SANDBOX_RESUME_SLOT_UNAVAILABLE)
+    ? "This sandbox's files are still being saved, so it can't start yet. Try again in a few minutes."
+    : null;
+}
+
+/**
+ * The sentence for a wake that went unanswered, or null for another failure.
+ * The sandbox reads as at rest, yet can still turn awake.
+ */
+export function sandboxWakeUnansweredMessage(
+  failureCode: string | null | undefined,
+): string | null {
+  return failureCode === SANDBOX_START_UNANSWERED ||
+    failureCode === SANDBOX_RESUME_UNANSWERED
+    ? "This sandbox hasn't started yet. It may still start by itself, and its files are unchanged. If it doesn't, try again in a few minutes."
+    : null;
+}
+
+/** The sentence for a Suspend the sandbox never answered, or null for another failure. */
+export function sandboxSuspendUnansweredMessage(
+  failureCode: string | null | undefined,
+): string | null {
+  return failureCode === "suspend-unanswered"
+    ? "The sandbox didn't answer, so it stays awake. Try again, or stop it."
+    : null;
+}
+
 export const SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT =
   "sandbox_transition_conflict";
 export const SANDBOX_REFUSAL_CODE_BUSY = "sandbox_busy";
@@ -1298,7 +1377,10 @@ export const SANDBOX_ANSWER_ONCE_RECORDED_KEY = "answerOnceRecorded";
  */
 export interface SandboxLifecycleVerbRequest {
   readonly gesture: SandboxVerbGesture | null;
-  /** Explicit manual Suspend after a busy refusal. Older servers ignore it. */
+  /**
+   * Suspend: the person's explicit Suspend after a busy refusal. Stop: signing
+   * out everywhere, which ends running work. Older servers ignore it.
+   */
   readonly force?: true;
   /** Start and Resume only, when both ends support observation and cancellation. */
   readonly waitForCapacity?: true;
@@ -1417,6 +1499,7 @@ export const sandboxHistoryEntrySchema: z.ZodType<SandboxHistoryEntry> =
       cause: z.string().min(1),
       outcomeCause: z.string().min(1),
       outcomeDetail: z.string().nullable(),
+      filesStillSaving: z.literal(true).optional().catch(undefined),
       actor: sandboxMemberSchema.nullable(),
       gesture: sandboxVerbGestureSchema.nullable().catch(null),
       untilAt: z.number().nullable(),

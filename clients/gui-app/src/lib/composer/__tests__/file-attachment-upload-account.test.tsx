@@ -95,7 +95,10 @@ async function attach(
   await act(async () => {
     await attachFileAttachment({
       file,
-      target: { hostId: host.hostId, client: host.client },
+      destination: {
+        target: { hostId: host.hostId, client: host.client },
+        awaitsUpload: true,
+      },
       press,
       put,
       insert: (attrs) => {
@@ -162,7 +165,10 @@ describe("a file upload across an account change", () => {
     const settle = recordingSettle();
     const result = attachFileAttachment({
       file,
-      target: { hostId: host.hostId, client: host.client },
+      destination: {
+        target: { hostId: host.hostId, client: host.client },
+        awaitsUpload: true,
+      },
       press,
       put,
       insert,

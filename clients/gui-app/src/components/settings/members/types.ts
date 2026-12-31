@@ -4,6 +4,8 @@
  * can pass the wire through unchanged.
  */
 
+import type { ConfigurationRemovalComputers } from "@traycer-clients/shared/environment/configuration-members";
+
 export type TeamRole = "admin" | "editor" | "viewer";
 
 /** `null` is an accepted member on a host that has not yet filled inviteState. */
@@ -62,6 +64,8 @@ export interface RemovePreviewModel {
   /** authn's: the team's sandboxes that get a replacement sign-in. */
   readonly sandboxesToRekey: number;
   readonly workNow: MemberWorkNow | null;
+  /** `null` says nothing about computers: no secret reaches them, or authn is older. */
+  readonly computers: ConfigurationRemovalComputers | null;
 }
 
 /** A dialog's preview: still being read, read, or refused. */

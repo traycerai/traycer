@@ -54,7 +54,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          newer="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/publish-docs.yml/runs?event=workflow_dispatch&per_page=50" \
+          newer="$(node scripts/with-gh-retry.cjs gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/publish-docs.yml/runs?event=workflow_dispatch&per_page=50" \
             --jq "[.workflow_runs[] | select(.run_number > ${GITHUB_RUN_NUMBER}) | select(.status != \"completed\" or .conclusion == \"success\")] | length")"
           if [ "${newer}" -gt 0 ]; then
             echo "::notice::A newer Publish Docs dispatch exists, so this run does not publish."

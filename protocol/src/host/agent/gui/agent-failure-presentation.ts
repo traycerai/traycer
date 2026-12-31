@@ -115,6 +115,7 @@ const INTERRUPTED_UNTYPED_CODES: ReadonlyMap<string, string> = new Map([
   // The host shut down (a quit, an update, a restart) under a running turn of
   // any harness; the next message continues it.
   ["HOST_SHUTDOWN", "Session ended"],
+  ["CHAT_MOVE_INTERRUPTED", "Stopped when the chat moved"],
   // A team host stopped the turn: its person left the team, or the host lost
   // its team's member set for a moment. The host's message says which.
   ["TEAM_MEMBER_REMOVED", "Member left the team"],
@@ -128,6 +129,9 @@ const INTERRUPTED_UNTYPED_CODES: ReadonlyMap<string, string> = new Map([
   // it, who or what does.
   [PROVIDER_OUTDATED_ERROR_CODE, "Out of date"],
   [PROVIDER_OUTDATED_HOST_OWNER_ERROR_CODE, "Out of date"],
+  // The computer running the agent could not save the turn; the host's message
+  // says to free some space.
+  ["LOCAL_STORAGE_FULL", "The computer is out of disk space"],
 ]);
 
 export interface UntypedCodePresentation {

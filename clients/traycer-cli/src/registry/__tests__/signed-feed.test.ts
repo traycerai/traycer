@@ -162,7 +162,7 @@ function runReaderProcess(
     "bun",
     [scriptPath, url],
     {
-      env: { HOME: home, PATH: process.env.PATH ?? "" },
+      env: { HOME: home, PATH: process.env.PATH ?? "" }, // home-use HOME child feed reader subprocess
       stdio: ["ignore", "pipe", "pipe"],
     },
   );

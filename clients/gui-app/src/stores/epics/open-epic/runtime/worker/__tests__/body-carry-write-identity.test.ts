@@ -18,7 +18,7 @@ import {
 } from "../owed-body-work";
 import { stageBodyCarries } from "../stage-body-carries";
 
-import { createArtifactRoomTier } from "../../artifact-room-tier";
+import { createArtifactBodyTier } from "../../artifact-body-tier";
 import { snapshotContainsSnapshot } from "../../body-update-coverage";
 import { encodeDocStateVectorBase64 } from "../../dirty-watermark";
 import { createRendererRuntimeEnvironment } from "../../runtime-environment";
@@ -143,6 +143,7 @@ function named(
     edits: [],
     previous: options.previous,
     work: options.work,
+    records: new Map([[source.sourceDocGuid, [Y.emptySnapshot]]]),
   });
   if (result === null) throw new Error("expected a named settlement");
   return result;
@@ -745,7 +746,7 @@ function transactionUpdate(doc: Y.Doc, write: () => void): Uint8Array {
 
 it("reuses the authored key across incomparable real worker and renderer captures", () => {
   const binding = "same-binding";
-  const tier = createArtifactRoomTier({
+  const tier = createArtifactBodyTier({
     environment: createRendererRuntimeEnvironment(),
     session: {
       transportStatus: () => "open",

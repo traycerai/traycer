@@ -128,7 +128,6 @@ function buildRow(
     },
     hostKind: "feedback.drafted",
     appLocalKind: null,
-    globalEntry: null,
     severity: "needs_action",
     outcome: null,
     resolvedAt: null,

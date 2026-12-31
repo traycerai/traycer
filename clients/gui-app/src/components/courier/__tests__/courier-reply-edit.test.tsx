@@ -156,20 +156,28 @@ describe("editing a reply", () => {
       ),
     ).toBeNull();
   });
-  it("puts the exact stored quote back on every snapshot", async () => {
-    const received = vi.fn<(next: JsonContent) => void>();
-    render(<Harness skin onSnapshot={received} />);
-    await userEvent.clear(editor());
-    await userEvent.type(editor(), "Changed");
-    const content = received.mock.calls.at(-1)?.[0];
-    if (content === undefined)
-      throw new Error("the editor did not send a snapshot");
-    expect(JSON.stringify(content.content?.[0])).toBe(JSON.stringify(quote));
-    expect(JSON.stringify(content.content?.slice(1))).toContain("Changed");
-    const submitted = buildSubmittedChatJSONContent(content, null);
-    const restored = withCourierReplyTarget(full, submitted);
-    expect(JSON.stringify(restored.content?.[0])).toBe(JSON.stringify(quote));
-  });
+  it.each([
+    { view: "Courier", skin: true },
+    { view: "Detailed", skin: false },
+  ])(
+    "keeps the exact stored quote on every $view edit snapshot",
+    async ({ skin }) => {
+      const received = vi.fn<(next: JsonContent) => void>();
+      render(<Harness skin={skin} onSnapshot={received} />);
+      if (!skin)
+        expect(screen.getByTestId("reply-quote-edit-card")).toBeTruthy();
+      await userEvent.clear(editor());
+      await userEvent.type(editor(), "Changed");
+      const content = received.mock.calls.at(-1)?.[0];
+      if (content === undefined)
+        throw new Error("the editor did not send a snapshot");
+      expect(JSON.stringify(content.content?.[0])).toBe(JSON.stringify(quote));
+      expect(JSON.stringify(content.content?.slice(1))).toContain("Changed");
+      const submitted = buildSubmittedChatJSONContent(content, null);
+      const restored = withCourierReplyTarget(full, submitted);
+      expect(JSON.stringify(restored.content?.[0])).toBe(JSON.stringify(quote));
+    },
+  );
   it("enables send only when own text is submittable", async () => {
     render(<Harness skin />);
     const send = screen.getByRole("button", { name: "Send edit" });

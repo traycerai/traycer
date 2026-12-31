@@ -24,7 +24,7 @@ import { sandboxHome } from "../../__tests__/sandbox-home";
 
 vi.mock("electron", () => ({
   app: {
-    getPath: vi.fn(() => join(process.env.HOME ?? "/tmp", "userData")),
+    getPath: vi.fn(() => join(process.env.HOME ?? "/tmp", "userData")), // home-use HOME read Electron user data path
     isPackaged: false,
     getAppPath: vi.fn(() => "/tmp"),
     getVersion: vi.fn(() => "9.9.9"),
@@ -75,6 +75,7 @@ vi.mock("../../app/host-login-item", () => ({
     async () => "not-applicable",
   ),
   hasUnappliedPendingLoginItemRevision: vi.fn(async () => false),
+  readHostStartLoginItemStatus: vi.fn(() => "enabled"),
   readHostLoginItemStatus: vi.fn(() => "enabled"),
   readParkedRegistrationTakeover: vi.fn(async () => ({
     kind: "no-takeover",
@@ -120,6 +121,7 @@ import { prereleaseUpdatesEnabled } from "../../app/update-preferences";
 import {
   hasUnappliedPendingLoginItemRevision,
   hostManagesHostLoginItem,
+  readHostStartLoginItemStatus,
   readHostLoginItemStatus,
   readParkedRegistrationTakeover,
   registerHostLoginItem,
@@ -165,8 +167,7 @@ import {
 import { readHostInstallRecordAtPath } from "@traycer/protocol/config/installation";
 import { NO_SUPERVISOR_RUN } from "./fixtures/no-supervisor-run";
 
-const ORIGINAL_HOME = process.env.HOME;
-const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
+let restoreHome: (() => void) | undefined;
 const ORIGINAL_DEV_DESKTOP_SLOT = process.env[DEV_DESKTOP_SLOT_ENV];
 const ORIGINAL_PLATFORM = Object.getOwnPropertyDescriptor(process, "platform");
 const TEARDOWN_INSTALL_VERSION = "1.7.0";
@@ -174,7 +175,7 @@ let workHome: string;
 
 beforeEach(() => {
   workHome = mkdtempSync(join(tmpdir(), "traycer-host-controller-lifecycle-"));
-  sandboxHome(workHome);
+  restoreHome = sandboxHome(workHome);
   delete process.env[DEV_DESKTOP_SLOT_ENV];
   mkdirSync(join(workHome, ".traycer", "cli"), { recursive: true });
   __resetHostRemovalStateForTest();
@@ -197,6 +198,7 @@ beforeEach(() => {
   });
   vi.mocked(hasUnappliedPendingLoginItemRevision).mockResolvedValue(false);
   vi.mocked(readHostLoginItemStatus).mockReturnValue("enabled");
+  vi.mocked(readHostStartLoginItemStatus).mockReturnValue("enabled");
   vi.mocked(readParkedRegistrationTakeover).mockResolvedValue({
     kind: "no-takeover",
     reason: "primary-manageable",
@@ -211,16 +213,7 @@ afterEach(() => {
   if (ORIGINAL_PLATFORM !== undefined) {
     Object.defineProperty(process, "platform", ORIGINAL_PLATFORM);
   }
-  if (ORIGINAL_HOME === undefined) {
-    delete process.env.HOME;
-  } else {
-    process.env.HOME = ORIGINAL_HOME;
-  }
-  if (ORIGINAL_USERPROFILE === undefined) {
-    delete process.env.USERPROFILE;
-  } else {
-    process.env.USERPROFILE = ORIGINAL_USERPROFILE;
-  }
+  restoreHome?.();
   if (ORIGINAL_DEV_DESKTOP_SLOT === undefined) {
     delete process.env[DEV_DESKTOP_SLOT_ENV];
   } else {

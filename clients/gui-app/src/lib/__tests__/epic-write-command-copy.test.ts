@@ -11,6 +11,7 @@ import {
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import {
   classifyEpicWriteCommandFailure,
+  LaneWriteHeldError,
   UNCONFIRMED_WRITE_EXPIRY,
   type EpicWriteCommandIntent,
 } from "@/stores/epics/open-epic/runtime/epic-write-command";
@@ -199,6 +200,44 @@ describe("presentEpicWriteCommand", () => {
       canRetry: true,
       canDiscard: false,
     });
+  });
+
+  it("presents a retry of a write that may have run as unknown, under way and waiting, with no retry or discard", async () => {
+    const attempts: ((error: Error) => void)[] = [];
+    const queue = makeQueue(
+      (command) =>
+        new Promise<CommandResolution>((_, reject) => {
+          attempts.push((error) => {
+            queue.noteMayHaveRun(command.commandId);
+            reject(error);
+          });
+        }),
+    );
+    const command = queue.enqueue({
+      intent: renameIntent("a1", "First"),
+      expectedEntityVersion: null,
+    });
+    if (command === null) throw new Error("expected command");
+    attempts[0](ambiguousTransportFailure("the result never came back"));
+    await settleQueueMicrotasks();
+    queue.retry(command.commandId);
+
+    const unknown = {
+      stage: "unknown-outcome",
+      statusLabel: "Outcome unknown",
+      detail: HOST_UNKNOWN_OUTCOME_NOTICE,
+      canRetry: false,
+      canDiscard: false,
+    };
+    const sending = findRecord(queue.list(), command.commandId);
+    expect(sending.delivery).toBe("sending");
+    expect(presentEpicWriteCommand(sending)).toEqual(unknown);
+
+    attempts[1](new LaneWriteHeldError());
+    await settleQueueMicrotasks();
+    const waiting = findRecord(queue.list(), command.commandId);
+    expect(waiting.delivery).toBe("queued");
+    expect(presentEpicWriteCommand(waiting)).toEqual(unknown);
   });
 
   it("keeps an expired unknown outcome in that class, with Dismiss and no Retry", () => {

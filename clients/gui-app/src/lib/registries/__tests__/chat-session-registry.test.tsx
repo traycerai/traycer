@@ -1,9 +1,26 @@
+import { transcriptPendingRows } from "@/components/chat/transcript-queue";
+import { openingScreenOrdinals } from "@/stores/chats/opening-screen";
+import { turnEvent } from "@/stores/chats/__tests__/range-record-fixtures";
+import { steer } from "@/components/courier/__tests__/courier-webhook-folds-support";
+import { useFirstScreenLoaded } from "@/stores/chats/use-first-screen-loaded";
+import {
+  userMessage as steerUser,
+  runningTurn,
+  assistantWithBlocks,
+} from "@/stores/chats/__tests__/windowed-session-fixtures";
+import { BOTS_VIEW_RULE_VERSION } from "@traycer/protocol/persistence/chat-transcript/bots-view";
+import { readTurnSchema } from "@traycer/protocol/host/agent/gui/subscribe-records";
 import {
   IDS,
+  eventAppendedEnvelope,
   rangeEnvelope,
   snapshotEnvelope,
 } from "@traycer-clients/shared/host-transport/__tests__/chat-stream-client-test-support";
 import { assistantRow } from "@traycer/protocol/host/agent/gui/__tests__/chat-subscribe-frame-fixtures";
+import {
+  CHAT_SUBSCRIBE_FOCUSED_INDEX_MINOR,
+  CHAT_SUBSCRIBE_RECORDS_MINOR,
+} from "@traycer/protocol/host/agent/gui/chat-subscribe-connector-minors";
 import { CHAT_SUBSCRIBE_HELD_RECORDS_MINOR } from "@traycer/protocol/host/agent/gui/chat-subscribe-held-records";
 import {
   chatLoadRangeRequestSchema,
@@ -26,7 +43,7 @@ import {
   renderHook,
   waitFor,
 } from "@testing-library/react";
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
@@ -57,6 +74,7 @@ import { NegotiatingChatClient, type WireOpen } from "./negotiating-chat-wire";
 import {
   installHostDirectoryRows,
   resetHostDirectoryRows,
+  sandboxHostEntry,
 } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 import {
   CHAT_EXPECTATION_MISMATCH_CODE,
@@ -79,6 +97,7 @@ import {
 import type { ChatOpenExpectation } from "@traycer/protocol/host/agent/gui/subscribe";
 import { useChatTileLiveSurface } from "@/lib/chats/chat-tile-surface-owner";
 import { tileIntent } from "@/lib/canvas/tile-open/intent";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 import {
   MANUAL_TILE_OPEN,
   commitWithoutNavigation,
@@ -91,8 +110,16 @@ import {
   poolEntry,
   teamSandboxEntry,
 } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
-import { PoolChatServingWitness } from "@/lib/chats/pool-chat-serving-witness";
-import { ChatServingWitnessContext } from "@/lib/chats/chat-serving-witness";
+import { directoryOf } from "@/lib/chats/test-support/chat-hosts";
+import { openListedEpic } from "@/lib/chats/test-support/listed-epic";
+import type { HostDirectoryService } from "@/lib/host/host-directory-service";
+import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import {
+  forgetListedSandboxStates,
+  useListedSandboxStatesStore,
+} from "@/stores/sandboxes/listed-sandbox-states-store";
 import { ChatStreamClient } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import type {
   ChatSessionState,
@@ -105,8 +132,16 @@ import type {
 // the `__setChatStreamClientFactoryForTests` test seam (which collapses BOTH
 // `transportKey` and `ownerIdentityKey` to one hardcoded string, structurally
 // unable to prove this discriminator - see `chat-tile.test.tsx`).
+/** The open task's row of the chat a test publishes, and that task. */
+const listedChatRef = vi.hoisted(
+  (): {
+    value: { readonly hostId: string; readonly userId: string } | null;
+  } => ({ value: null }),
+);
+let openTask: OpenEpicStoreHandle | null = null;
 vi.mock("@/lib/epic-selectors", () => ({
   useOpenEpicId: () => "epic-1",
+  useChatById: () => listedChatRef.value,
 }));
 
 vi.mock(
@@ -187,7 +222,12 @@ const authServiceStub = vi.hoisted(() => ({
     Promise.resolve({ kind: "valid" as const }),
   ),
 }));
+const directoryRef = vi.hoisted((): { value: HostDirectoryService | null } => ({
+  value: null,
+}));
 vi.mock("@/lib/host", () => ({
+  useHostBinding: () =>
+    directoryRef.value === null ? null : { directory: directoryRef.value },
   useHostClient: () => {
     if (globalClientRef.value === null) {
       throw new Error("test: globalClientRef not configured");
@@ -209,7 +249,6 @@ const openTransportRef = vi.hoisted(
     fn: null,
   }),
 );
-let servingWitness: PoolChatServingWitness | null = null;
 const stableOpenTransport = vi.hoisted(() => {
   return (hostId: string) => {
     if (openTransportRef.fn === null) {
@@ -261,13 +300,24 @@ import {
 } from "@/lib/registries/chat-session-registry";
 import {
   createChatSessionStore,
+  type ChatSessionStoreHandle,
   type ChatStreamClientFactory,
 } from "@/stores/chats/chat-session-store";
+import {
+  CONTENT,
+  queuedPrompt,
+  SETTINGS,
+} from "@/stores/chats/__tests__/reaction-store-harness";
+import { userMessage } from "@/stores/chats/__tests__/held-records-host-fixture";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
 import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
-import type { ChatOwnerPoolState } from "@/lib/chats/chat-owner-pool-state";
-import type { ChatSessionAddress } from "@/stores/chats/session-registry";
+import type { ChatPeerState } from "@/lib/chats/chat-peer-state";
+import {
+  DEFAULT_CHAT_IDLE_TTL_MS,
+  type ChatSessionAddress,
+} from "@/stores/chats/session-registry";
 import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
+import type { Message } from "@traycer/protocol/persistence/epic/schemas";
 import type { ChatOpenExpectationEntry } from "@/lib/chats/chat-open-expectations";
 import {
   __resetEpicParkingForTests,
@@ -278,7 +328,16 @@ import { setEpicSurfaceVisibility } from "@/lib/browser-view/tiles/surface-host-
 import { __resetCrossWindowEpicVisibilityForTests } from "@/lib/epics/cross-window-epic-visibility";
 import { PARK_HIDDEN_EPIC_AFTER_MS } from "@/stores/replica-memory/retention-profile";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
+import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { scopedPersistKey } from "@/lib/persist/keys";
+import {
+  beginMove,
+  updateMove,
+  useMoveActivityBridge,
+  type MoveActivity,
+} from "@/stores/settings/move-activity";
+import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
 import {
   applyEpicCanvasDesktopProjection,
   useEpicCanvasStore,
@@ -369,6 +428,39 @@ const FIXTURE_USER_ID = "user-fixture-1";
 const RELAY_URL = "wss://relay.test/attach";
 const REMOTE_HOST_ID = "chat-registry-remote-host";
 const CHAT_PROFILE_USER_ID = "chat-test-user";
+
+afterEach(() => {
+  openTask = null;
+  listedChatRef.value = null;
+  directoryRef.value = null;
+  forgetListedSandboxStates();
+});
+
+/** Puts the team sandbox, which the server starts and stops, in this state. */
+function teamSandboxIs(state: "running" | "away"): void {
+  const { hostId } = teamSandboxEntry;
+  readySessionHosts.value = new Set(state === "running" ? [hostId] : []);
+  useListedSandboxStatesStore.setState({
+    byHostId: { [hostId]: state === "running" ? "awake" : "suspended" },
+  });
+}
+
+/** The open task lists `chatId` on the team sandbox, with a copy in Traycer cloud. */
+function publishTeamSandboxChat(chatId: string, ownerUserId: string): void {
+  const { hostId } = teamSandboxEntry;
+  directoryRef.value = directoryOf(teamSandboxEntry);
+  listedChatRef.value = { hostId, userId: ownerUserId };
+  openTask = openListedEpic("epic-1", hostId);
+  openTask.store.setState({
+    chatRecordHeads: {
+      [chatRecordKey(ownerUserId, hostId, chatId)]: {
+        headSha256: "a".repeat(64),
+        publishedAt: 1,
+        throughRecordSeq: 1,
+      },
+    },
+  });
+}
 
 /** The team sandbox fixture with no app version, so this build may own a session on it. */
 function ownableTeamSandbox(): RemoteHostDirectoryEntry {
@@ -490,9 +582,7 @@ function wrapper(props: { readonly children: ReactNode }): ReactNode {
   });
   return (
     <QueryClientProvider client={queryClient}>
-      <ChatServingWitnessContext.Provider value={servingWitness}>
-        {props.children}
-      </ChatServingWitnessContext.Provider>
+      <EpicSessionContext value={openTask}>{props.children}</EpicSessionContext>
     </QueryClientProvider>
   );
 }
@@ -574,8 +664,6 @@ describe("useChatSessionHandle owner identity (R-1)", () => {
   afterEach(() => {
     cleanup();
     disposeAllChatSessions();
-    servingWitness?.dispose();
-    servingWitness = null;
     hostEntryRef.value = null;
     globalClientRef.value = null;
     openTransportRef.fn = null;
@@ -1340,8 +1428,12 @@ const PROBE_NAMES = [
   "managedCommandsOpenOnlyProtocolSupported",
   "historyFactProtocolSupported",
   "queuedSteerRestartConfirmationSupported",
+  "spokenSendProtocolSupported",
   "queuedWorktreeIntentProtocolSupported",
+  "sendCheckProtocolSupported",
   "accessPublicationProtocolSupported",
+  "secretSavedProtocolSupported",
+  "focusedIndexProtocolSupported",
 ] as const satisfies readonly HandleProbe[];
 
 // A `...Supported` member the handle gains and this list lacks resolves the
@@ -1353,38 +1445,67 @@ type EveryHandleProbe<T extends readonly HandleProbe[]> = [
   : never;
 const FORWARDED_PROBES: EveryHandleProbe<typeof PROBE_NAMES> = PROBE_NAMES;
 
-/** What the store derives from each probe once the connection opens. */
+/** What the session derives from each probe once the connection opens. */
 const STORE_READS: Record<
   (typeof FORWARDED_PROBES)[number],
-  (state: ChatSessionState) => unknown
+  (handle: ChatSessionStoreHandle) => unknown
 > = {
-  sameTurnSteeringProtocolSupported: (s) => s.steerProtocolSupported,
-  draftBlobBridgeSupported: (s) => s.draftBlobBridgeSupported,
-  interviewSettlementActionsProtocolSupported: (s) =>
-    s.interviewDeliveryRetryProtocolSupported,
-  autoPermissionModeProtocolSupported: (s) =>
-    s.autoPermissionModeProtocolSupported,
-  ultracodeProtocolSupported: (s) => s.ultracodeProtocolSupported,
-  deferredTriggerProtocolSupported: (s) => s.deferredTriggerProtocolSupported,
-  requestsProtocolSupported: (s) => s.requestsProtocolSupported,
-  queuePauseReasonProtocolSupported: (s) => s.queuePauseReasonProtocolSupported,
-  managedCommandsOpenOnlyProtocolSupported: (s) => s.managedCommandsOpenOnly,
-  historyFactProtocolSupported: (s) => s.historyFactProtocolSupported,
-  queuedSteerRestartConfirmationSupported: (s) =>
-    s.queuedSteerRestartConfirmationSupported(),
-  queuedWorktreeIntentProtocolSupported: (s) =>
-    s.queuedWorktreeIntentProtocolSupported,
-  accessPublicationProtocolSupported: (s) =>
-    s.publication?.kind === "unavailable",
+  sameTurnSteeringProtocolSupported: (h) =>
+    h.store.getState().steerProtocolSupported,
+  draftBlobBridgeSupported: (h) => h.store.getState().draftBlobBridgeSupported,
+  interviewSettlementActionsProtocolSupported: (h) =>
+    h.store.getState().interviewDeliveryRetryProtocolSupported,
+  autoPermissionModeProtocolSupported: (h) =>
+    h.store.getState().autoPermissionModeProtocolSupported,
+  ultracodeProtocolSupported: (h) =>
+    h.store.getState().ultracodeProtocolSupported,
+  deferredTriggerProtocolSupported: (h) =>
+    h.store.getState().deferredTriggerProtocolSupported,
+  requestsProtocolSupported: (h) =>
+    h.store.getState().requestsProtocolSupported,
+  queuePauseReasonProtocolSupported: (h) =>
+    h.store.getState().queuePauseReasonProtocolSupported,
+  managedCommandsOpenOnlyProtocolSupported: (h) =>
+    h.store.getState().managedCommandsOpenOnly,
+  historyFactProtocolSupported: (h) =>
+    h.store.getState().historyFactProtocolSupported,
+  queuedSteerRestartConfirmationSupported: (h) =>
+    h.store.getState().queuedSteerRestartConfirmationSupported(),
+  spokenSendProtocolSupported: (h) => h.store.getState().takesSpokenMessages(),
+  sendCheckProtocolSupported: (h) => h.sendChecks?.supported(),
+  queuedWorktreeIntentProtocolSupported: (h) =>
+    h.store.getState().queuedWorktreeIntentProtocolSupported,
+  accessPublicationProtocolSupported: (h) =>
+    h.store.getState().publication?.kind === "unavailable",
+  secretSavedProtocolSupported: (h) => h.savedSecrets?.view.getState().canTell,
+  // A full window alone would answer for the Focused view on a line without it.
+  focusedIndexProtocolSupported: (h) =>
+    h.store.getState().snapshotLoaded &&
+    h.transcripts?.ready("focused") === false,
 };
+
+/** An ordinary send from the composer, on the wire and not yet answered. */
+function sendTypedMessage(handle: ChatSessionStoreHandle | null): string {
+  act(() => {
+    handle?.store.getState().sendMessage({
+      content: sendable(CONTENT),
+      sender: { type: "user", userId: CHAT_PROFILE_USER_ID },
+      settings: SETTINGS,
+      attachments: [],
+      deliveryPolicy: "auto",
+      restore: { content: CONTENT, browserAnnotations: [] },
+    });
+  });
+  const sent = Object.keys(handle?.store.getState().pendingActions ?? {}).at(0);
+  if (sent === undefined) throw new Error("the message was not sent");
+  return sent;
+}
 
 describe("the production chat stream client factory forwards every probe", () => {
   afterEach(() => {
     vi.restoreAllMocks();
     cleanup();
     disposeAllChatSessions();
-    servingWitness?.dispose();
-    servingWitness = null;
     hostEntryRef.value = null;
     globalClientRef.value = null;
     openTransportRef.fn = null;
@@ -1463,14 +1584,11 @@ describe("the production chat stream client factory forwards every probe", () =>
     expect(authServiceStub.revalidateCurrentContext).toHaveBeenCalledTimes(1);
   });
 
-  /** A team sandbox's chat at rest, whose stream the pool serves. */
-  async function openAtRestOnPool(chatId: string) {
+  /** A sleeping team sandbox's published chat, whose stream the pool serves. */
+  async function openAsleepOnPool(chatId: string) {
     const ownerHostId = teamSandboxEntry.hostId;
-    const servingClient = new FakeStreamClient(true);
     const chatClient = new FakeStreamClient(true);
     const openedHostIds: string[] = [];
-    servingWitness = new PoolChatServingWitness();
-    servingWitness.setStreamClient(servingClient, null);
     useAuthStore.setState({
       status: "signed-in",
       profile: {
@@ -1488,26 +1606,13 @@ describe("the production chat stream client factory forwards every probe", () =>
     };
     globalClientRef.value = buildGlobalClient();
     hostEntryRef.value = teamSandboxEntry;
+    publishTeamSandboxChat(chatId, CHAT_PROFILE_USER_ID);
+    teamSandboxIs("away");
 
     const { result } = renderHook(
       () => useChatSessionHandle(chatId, ownerHostId, true),
       { wrapper },
     );
-    await waitFor(() => expect(servingClient.subscribes).toHaveLength(1));
-    act(() => {
-      servingClient.sessions[0]?.emit(
-        {
-          kind: "serving",
-          hasBinaryPayload: false,
-          serving: {
-            ownerHostId,
-            state: "at-rest",
-            catchingUp: null,
-          },
-        },
-        null,
-      );
-    });
     await waitFor(() => expect(openedHostIds).toEqual([POOL_HOST_ID]));
     await waitFor(() => expect(result.current).not.toBeNull());
     await waitFor(() => expect(chatClient.sessions).toHaveLength(1));
@@ -1518,9 +1623,9 @@ describe("the production chat stream client factory forwards every probe", () =>
     return { handle, chatClient };
   }
 
-  it("revalidates sign-in when a team sandbox at rest is served by the pool", async () => {
+  it("revalidates sign-in when the pool serves a sleeping team sandbox's chat", async () => {
     authServiceStub.revalidateCurrentContext.mockClear();
-    const { chatClient } = await openAtRestOnPool("chat-at-rest-on-pool");
+    const { chatClient } = await openAsleepOnPool("chat-at-rest-on-pool");
 
     act(() => {
       chatClient.sessions[0]?.emitClosed(unauthorizedClose(null));
@@ -1529,8 +1634,8 @@ describe("the production chat stream client factory forwards every probe", () =>
     expect(authServiceStub.revalidateCurrentContext).toHaveBeenCalledTimes(1);
   });
 
-  it("a person's retry redials the computer serving the chat, not the chat's own host", async () => {
-    const { handle } = await openAtRestOnPool("chat-retry-on-pool");
+  it("a person's retry redials the peer serving the chat, not the chat's own host", async () => {
+    const { handle } = await openAsleepOnPool("chat-retry-on-pool");
     redialRemoteSessionsFor.mockClear();
 
     act(() => {
@@ -1598,6 +1703,751 @@ describe("the production chat stream client factory forwards every probe", () =>
     });
   });
 
+  async function acceptBeforeDisconnect(
+    tagged: boolean,
+    queued: boolean,
+    acknowledged: boolean,
+  ) {
+    const fake = new FakeStreamClient(false);
+    const handle = await openChat(IDS.chatId, fake);
+    const session = fake.sessions[0];
+    const state = handle.store.getState;
+    const envelope = snapshotEnvelope([], []);
+    const snapshot = {
+      ...openChatWindowedSnapshotSchema.parse(envelope.snapshot),
+      chatRole: { kind: "bot" },
+      publication: { kind: "published" },
+      accessVerdict: { kind: "allowed" },
+    };
+    const tail = {
+      messages: [],
+      events: [],
+      ...(tagged ? { recordTags: { messages: {}, events: {} } } : {}),
+    };
+    const active = {
+      runStatus: "running",
+      turnInProgress: true,
+      activeTurn: runningTurn("other"),
+    };
+    act(() => {
+      session.negotiatedSchemaVersion = {
+        major: 1,
+        minor: tagged
+          ? CHAT_SUBSCRIBE_RECORDS_MINOR
+          : CHAT_SUBSCRIBE_RECORDS_MINOR - 1,
+      };
+      session.emitStatus("open");
+      session.emit(
+        {
+          ...envelope,
+          snapshot: {
+            ...snapshot,
+            ...(queued ? active : {}),
+            ...(tagged
+              ? { recordIndexRevision: 1, turns: [], liveTurnIds: [] }
+              : {}),
+            tail: { ...tail, fromOrdinal: 0 },
+          },
+        },
+        null,
+      );
+    });
+    const clientActionId = sendTypedMessage(handle);
+    const messageId = state().pendingActions[clientActionId].messageId;
+    if (!messageId) throw new Error("No outgoing message");
+    if (acknowledged)
+      act(() => {
+        session.emit(
+          {
+            ...IDS,
+            kind: "actionAck",
+            hasBinaryPayload: false,
+            clientActionId,
+            action: "send",
+            status: "accepted",
+            reason: null,
+            code: null,
+            backgroundStopTaskIds: [],
+          },
+          null,
+        );
+      });
+    if (acknowledged)
+      expect(state().acceptedActions[clientActionId]).toMatchObject({
+        confirmedByHost: false,
+      });
+    expect(state().pendingUserMessages).toHaveLength(queued ? 0 : 1);
+    act(() => {
+      session.emitStatus("reconnecting");
+      session.emitStatus("open");
+    });
+    return {
+      state,
+      session,
+      snapshot,
+      active,
+      envelope,
+      messageId,
+      clientActionId,
+      tail,
+    };
+  }
+
+  it.each([
+    { proof: "manifest", queued: false, ack: true, running: false },
+    { proof: "manifest", queued: true, ack: true, running: true },
+    { proof: "manifest", queued: true, ack: false, running: false },
+    { proof: "manifest", queued: false, ack: false, running: false },
+    { proof: "manifest", queued: false, ack: true, running: true },
+    { proof: "page", queued: false, ack: true, running: false },
+    { proof: "index", queued: false, ack: true, running: false },
+    { proof: "none", queued: false, ack: true, running: false },
+    { proof: "legacy", queued: false, ack: true, running: false },
+    { proof: "legacy", queued: true, ack: true, running: true },
+  ])(
+    "reconciles an accepted cold send by $proof (queued $queued, ack $ack, running $running)",
+    async ({ proof, queued, ack, running }) => {
+      const tagged = proof !== "legacy";
+      const {
+        state,
+        session,
+        snapshot,
+        active,
+        envelope,
+        messageId,
+        clientActionId,
+        tail,
+      } = await acceptBeforeDisconnect(tagged, queued, ack);
+      // The suffix proves the page edge before the prefix or any bodies arrive.
+      const ordinal = proof === "page" ? 500 : 0;
+      const rowCount = proof === "none" ? 0 : ordinal + 1;
+      const group = {
+        turnId: "m/" + messageId,
+        terminal: true,
+        state: "present",
+        order: [{ kind: "message", id: messageId, tag: "new" }],
+        placement: {
+          epoch: 1,
+          indexRevision: 2,
+          rows: [{ rowId: messageId, ordinal, hidden: false, context: {} }],
+        },
+      };
+      const indexed = proof === "index" || proof === "page";
+      const entry = {
+        rowId: messageId,
+        role: "user",
+        createdAt: 2,
+        byteLength: 64,
+        bodyDigest: "user",
+      };
+      const turns = proof === "none" || proof === "index" ? [] : [group];
+      act(() => {
+        session.emit(
+          {
+            ...envelope,
+            snapshot: {
+              ...snapshot,
+              transcriptEpoch: 1,
+              rowCount,
+              ...(running ? active : { turnInProgress: false }),
+              tail: { ...tail, fromOrdinal: rowCount },
+              ...(tagged
+                ? { recordIndexRevision: 2, liveTurnIds: [], turns }
+                : {}),
+              ...(indexed
+                ? {
+                    indexSuffix: {
+                      base: null,
+                      indexRevision: 2,
+                      fromOrdinal: ordinal,
+                      entries: [entry],
+                    },
+                  }
+                : {}),
+            },
+          },
+          null,
+        );
+      });
+      expect(state().transcriptWindow.rowCount).toBe(rowCount);
+      expect(state().messages).toHaveLength(0);
+      if (proof === "none") {
+        expect(state().failedSendRestoration?.content).toEqual(CONTENT);
+        return;
+      }
+      if (tagged) {
+        expect(state().pendingActions[clientActionId]).toBeUndefined();
+        if (queued || !ack)
+          expect(state().acceptedActions[clientActionId]?.confirmedByHost).toBe(
+            true,
+          );
+        if (running)
+          act(() =>
+            session.emit(
+              {
+                ...IDS,
+                kind: "turnStateChanged",
+                hasBinaryPayload: false,
+                turnInProgress: false,
+                activeTurn: null,
+                runStatus: "idle",
+              },
+              null,
+            ),
+          );
+        expect(state().pendingUserMessages).toHaveLength(0);
+      }
+      expect(state().failedSendRestoration).toBeNull();
+      expect(state().errorNotices).toHaveLength(0);
+      expect(session.framesOfKind("send")).toHaveLength(1);
+      if (tagged && !queued) {
+        const copies = () =>
+          [...transcriptPendingRows(state()), ...state().messages].filter(
+            (m) => m.messageId === messageId,
+          );
+        expect(copies()).toHaveLength(1);
+        const message = {
+          ...steerUser(messageId, 2),
+          message: { kind: "user", content: CONTENT, browserAnnotations: [] },
+        };
+        act(() =>
+          session.emit(
+            {
+              ...IDS,
+              kind: "turn",
+              hasBinaryPayload: false,
+              turns: [group],
+              answer: null,
+              bodies: {
+                messages: [message],
+                events: [],
+                recordTags: { messages: { [messageId]: "new" }, events: {} },
+              },
+            },
+            null,
+          ),
+        );
+        expect(state().messages.map((m) => m.messageId)).toContain(messageId);
+        expect(copies()).toHaveLength(1);
+        expect(state().failedSendRestoration).toBeNull();
+      }
+    },
+  );
+
+  it.each([
+    "later",
+    "deleted",
+    "removed",
+    "index",
+    "warm",
+    "running",
+    "unknown",
+  ])(
+    "waits for evidence on a second snapshot of an accepted cold send (%s)",
+    async (mode) => {
+      const { state, session, snapshot, active, envelope, messageId, tail } =
+        await acceptBeforeDisconnect(true, false, true);
+      const entry = {
+        rowId: messageId,
+        role: "user",
+        createdAt: 2,
+        byteLength: 64,
+        bodyDigest: "user",
+      };
+      const copies = () =>
+        [...transcriptPendingRows(state()), ...state().messages].filter(
+          (m) => m.messageId === messageId,
+        );
+      function publish(epoch: number) {
+        const first = epoch === 1;
+        const named =
+          first && mode !== "later" && mode !== "unknown" && mode !== "index";
+        const revision = epoch + 1;
+        const rowCount = first ? 1 : 0;
+        const group = {
+          turnId: "m/" + messageId,
+          terminal: true,
+          state: named ? "present" : "removed",
+          order: named ? [{ kind: "message", id: messageId, tag: "new" }] : [],
+          placement: {
+            epoch,
+            indexRevision: revision,
+            rows: named
+              ? [{ rowId: messageId, ordinal: 0, hidden: false, context: {} }]
+              : [],
+          },
+        };
+        const message = {
+          ...steerUser(messageId, 2),
+          message: { kind: "user", content: CONTENT, browserAnnotations: [] },
+        };
+        act(() =>
+          session.emit(
+            {
+              ...envelope,
+              snapshot: {
+                ...snapshot,
+                transcriptEpoch: epoch,
+                rowCount,
+                recordIndexRevision: revision,
+                liveTurnIds: [],
+                turns: named || mode === "removed" ? [group] : [],
+                ...(first && mode === "running"
+                  ? active
+                  : { turnInProgress: false }),
+                tail:
+                  first && mode === "warm"
+                    ? {
+                        fromOrdinal: 0,
+                        messages: [message],
+                        events: [],
+                        recordTags: {
+                          messages: { [messageId]: "new" },
+                          events: {},
+                        },
+                      }
+                    : { ...tail, fromOrdinal: rowCount },
+                ...(first && mode === "index"
+                  ? {
+                      indexSuffix: {
+                        base: null,
+                        indexRevision: revision,
+                        fromOrdinal: 0,
+                        entries: [entry],
+                      },
+                    }
+                  : {}),
+                ...(first && mode === "later"
+                  ? {
+                      indexSuffix: {
+                        base: null,
+                        indexRevision: revision,
+                        fromOrdinal: 1,
+                        entries: [],
+                      },
+                    }
+                  : {}),
+              },
+            },
+            null,
+          ),
+        );
+      }
+      function complete(epoch: number) {
+        const current =
+          mode === "unknown" ? { ...entry, rowId: "unrelated" } : entry;
+        act(() =>
+          session.emit(
+            {
+              ...IDS,
+              kind: "skeletonChunk",
+              hasBinaryPayload: false,
+              chunk: {
+                epoch,
+                recordIndexRevision: epoch + 1,
+                fromOrdinal: 0,
+                entries: epoch === 1 ? [current] : [],
+                isFinal: true,
+              },
+            },
+            null,
+          ),
+        );
+      }
+      publish(1);
+      expect(state().failedSendRestoration).toBeNull();
+      expect(copies()).toHaveLength(1);
+      if (mode === "later" || mode === "unknown") {
+        act(() =>
+          session.emit(
+            {
+              ...IDS,
+              kind: "turnStateChanged",
+              hasBinaryPayload: false,
+              turnInProgress: false,
+              activeTurn: null,
+              runStatus: "idle",
+            },
+            null,
+          ),
+        );
+        expect(state().failedSendRestoration).toBeNull();
+        expect(copies()).toHaveLength(1);
+        complete(1);
+        if (mode === "unknown") {
+          expect(state().failedSendRestoration?.content).toEqual(CONTENT);
+          return;
+        }
+        expect(copies()).toHaveLength(1);
+        expect(state().failedSendRestoration).toBeNull();
+      }
+      if (mode !== "removed") {
+        act(() => session.emitStatus("reconnecting"));
+        expect(copies()).toHaveLength(1);
+        act(() => session.emitStatus("open"));
+      }
+      publish(2);
+      complete(2);
+      expect(state().failedSendRestoration).toBeNull();
+      expect(copies()).toHaveLength(0);
+      expect(session.framesOfKind("send")).toHaveLength(1);
+    },
+  );
+  it.each([1, 9, 60])(
+    "loads %i steer-only owners through the registry with visible Focused rows first",
+    async (count) => {
+      const fake = new FakeStreamClient(false);
+      const switching = count === 1;
+      setCourierDetailedView(IDS.chatId, switching);
+      const session = await openChat(IDS.chatId, fake);
+      const view = session.transcripts;
+      if (!view) throw new Error("Expected transcript windows");
+      // In the saved 501-row chat, row 475 was just above the first screen.
+      const start = count === 60 ? 440 : 0;
+      const ids = Array.from({ length: count }, (_, i) => "id" + i);
+      const base = { ...IDS, hasBinaryPayload: false };
+      const empty = {
+        messages: [],
+        events: [],
+        recordTags: { messages: {}, events: {} },
+      };
+      const snap = snapshotEnvelope([], []);
+      const common = {
+        ...openChatWindowedSnapshotSchema.parse(snap.snapshot),
+        transcriptEpoch: 1,
+        recordIndexRevision: 2,
+        chatRole: { kind: "bot" },
+        publication: { kind: "published" },
+        accessVerdict: { kind: "allowed" },
+        liveTurnIds: [],
+      };
+      const version = { major: 1, minor: CHAT_SUBSCRIBE_RECORDS_MINOR };
+      const main = fake.sessions[0];
+      if (switching)
+        act(() => {
+          main.negotiatedSchemaVersion = version;
+          main.emitStatus("open");
+          main.emit(
+            {
+              ...snap,
+              snapshot: {
+                ...common,
+                rowCount: 0,
+                tail: { ...empty, fromOrdinal: 0 },
+                turns: [],
+              },
+            },
+            null,
+          );
+          view.open("focused");
+        });
+      const client = switching ? fake.sessions[1] : main;
+      const groups = ids.map((id, ordinal) => ({
+        turnId: "t/" + id,
+        terminal: true,
+        state: "present",
+        order: [
+          { kind: "message", id: "u" + id, tag: "m" },
+          { kind: "message", id, tag: "m" },
+          { kind: "event", id: "e" + id, tag: "e" },
+        ],
+        placement: {
+          epoch: 1,
+          indexRevision: 2,
+          rows: [
+            {
+              rowId: "u" + id,
+              ordinal: start + ordinal,
+              hidden: false,
+              context: {},
+            },
+          ],
+        },
+      }));
+      const messages = ids.flatMap((id, i) => [
+        steerUser("u" + id, i + 1),
+        assistantWithBlocks(id, i + 1, id, [steer("u" + id, i + 1)]),
+      ]);
+      const entries = ids.map((id, i) => ({
+        rowId: "u" + id,
+        role: "user",
+        createdAt: i + 1,
+        byteLength: 64,
+        bodyDigest: id,
+        focusedClass: "drawn",
+      }));
+      entries.push({
+        rowId: "assistant:trail",
+        role: "assistant",
+        createdAt: 20,
+        byteLength: 0,
+        bodyDigest: "trail",
+        focusedClass: "none",
+      });
+      entries.unshift(
+        ...Array.from({ length: start }, (_, i) => ({
+          rowId: "older-" + i,
+          role: "assistant",
+          createdAt: 0,
+          byteLength: 0,
+          bodyDigest: "older-" + i,
+          focusedClass: "none",
+        })),
+      );
+      const store = () => view.storeOf("focused");
+      const reads = () =>
+        client
+          .framesOfKind("readTurn")
+          .map((frame) => readTurnSchema.parse(frame).request);
+      act(() => {
+        client.negotiatedSchemaVersion = version;
+        client.emitStatus("open");
+        client.emit(
+          {
+            ...snap,
+            snapshot: {
+              ...common,
+              rowCount: entries.length,
+              tail: {
+                fromOrdinal: start,
+                messages,
+                events: [],
+                recordTags: {
+                  messages: Object.fromEntries(
+                    messages.map((m) => [m.messageId, "m"]),
+                  ),
+                  events: {},
+                },
+              },
+              turns: groups,
+              focusedIndex: { ruleVersion: BOTS_VIEW_RULE_VERSION },
+            },
+          },
+          null,
+        );
+        client.emit(
+          {
+            ...base,
+            kind: "skeletonChunk",
+            chunk: {
+              epoch: 1,
+              recordIndexRevision: 2,
+              fromOrdinal: 0,
+              entries,
+              isFinal: true,
+            },
+          },
+          null,
+        );
+        if (count === 9)
+          store()
+            .getState()
+            .reportVisibleTranscriptRange({ fromOrdinal: 0, toOrdinal: count });
+      });
+      const opening = { savedPlace: null, oldHistory: null };
+      const screen = renderHook(() =>
+        useFirstScreenLoaded(store(), {
+          index: "focused",
+          opening,
+          standing: "current",
+          replaces: false,
+          firstPresentation: true,
+        }),
+      );
+      const windowBefore = store().getState().transcriptWindow;
+      const first =
+        openingScreenOrdinals({
+          window: windowBefore,
+          opening,
+          index: "focused",
+          screenHeightPx: window.innerHeight,
+          exchangePeers: windowBefore.exchangePeers,
+        }) ?? [];
+      const visible = new Set(first.map((at) => "t/" + ids[at - start]));
+      if (count === 60) {
+        expect(screen.result.current).toBe(false);
+        expect(first.length).toBeGreaterThan(8);
+        expect(first).not.toContain(475);
+        vi.useFakeTimers();
+        onTestFinished(() => {
+          vi.useRealTimers();
+        });
+      }
+      expect(reads()).toHaveLength(Math.min(count, 8));
+      function checkReadAhead(n: number) {
+        if (n + 1 === visible.size) {
+          // No extra round trip for the initial page of held rows.
+          expect(screen.result.current).toBe(true);
+          act(() =>
+            store().getState().reportVisibleTranscriptRange({
+              fromOrdinal: 482,
+              toOrdinal: 500,
+            }),
+          );
+        }
+        if (n === 31) {
+          const window = store().getState().transcriptWindow;
+          expect(window.turnLayout?.rows.some((r) => r.ordinal === 475)).toBe(
+            true,
+          );
+          act(() =>
+            store().getState().reportVisibleTranscriptRange({
+              fromOrdinal: 475,
+              toOrdinal: 493,
+            }),
+          );
+        }
+      }
+      const before = client.framesOfKind("loadRange").length;
+      for (let n = 0; n < count; n++) {
+        if (count === 60 && n % 8 === 0)
+          act(() => {
+            vi.advanceTimersByTime(100);
+          });
+        const req = reads()[n];
+        if (count === 60 && n < visible.size)
+          expect(visible.has(req.turnId)).toBe(true);
+        const id = req.turnId.slice(2);
+        expect(req.want).toEqual([{ kind: "event", id: "e" + id }]);
+        const event = { ...turnEvent("e" + id, id), type: "turn.completed" };
+        act(() =>
+          client.emit(
+            {
+              ...base,
+              kind: "turn",
+              turns: groups.filter((g) => g.turnId === req.turnId),
+              answer: {
+                turnId: req.turnId,
+                requestId: req.requestId,
+                status: "ok",
+                unchanged: [],
+                unavailable: [],
+              },
+              bodies: {
+                messages: [],
+                events: [event],
+                recordTags: { events: { ["e" + id]: "e" }, messages: {} },
+              },
+            },
+            null,
+          ),
+        );
+        if (count === 60) checkReadAhead(n);
+        expect(reads()).toHaveLength(Math.min(count, 9 + n));
+      }
+      expect(new Set(reads().map((r) => r.turnId))).toEqual(
+        new Set(groups.map((g) => g.turnId)),
+      );
+      expect(view.ready("focused")).toBe(true);
+      expect(screen.result.current).toBe(true);
+      screen.unmount();
+      expect(store().getState().transcriptWindow.turns?.frozen.size).toBe(0);
+      expect(client.framesOfKind("loadRange")).toHaveLength(before);
+    },
+  );
+
+  it("forwards a missing turn and rejects a backwards index through the production registry", async () => {
+    const fake = new FakeStreamClient(false);
+    const handle = await openChat(IDS.chatId, fake);
+    const session = fake.sessions[0];
+    const reconnect = vi.spyOn(session, "requestReconnect");
+    const frame = snapshotEnvelope([], []);
+    const snapshot = openChatWindowedSnapshotSchema.parse(frame.snapshot);
+    const placement = {
+      epoch: 0,
+      indexRevision: 2,
+      rows: [{ rowId: "assistant:t", ordinal: 0, hidden: false, context: {} }],
+    };
+    const turn = {
+      turnId: "t/t",
+      terminal: true,
+      state: "present",
+      order: [{ kind: "message", id: "a", tag: "a1" }],
+      placement,
+    };
+    const opening = {
+      ...frame,
+      snapshot: {
+        ...snapshot,
+        chatRole: { kind: "bot" },
+        accessVerdict: { kind: "allowed" },
+        publication: { kind: "published" },
+        rowCount: 1,
+        recordIndexRevision: 2,
+        liveTurnIds: [],
+        turns: [turn],
+        tail: {
+          ...snapshot.tail,
+          fromOrdinal: 1,
+          recordTags: { messages: {}, events: {} },
+        },
+      },
+    };
+    act(() => {
+      session.negotiatedSchemaVersion = {
+        major: 1,
+        minor: CHAT_SUBSCRIBE_RECORDS_MINOR,
+      };
+      session.emitStatus("open");
+      session.emit(opening, null);
+      handle.store
+        .getState()
+        .reportVisibleTranscriptRange({ fromOrdinal: 0, toOrdinal: 1 });
+    });
+    expect(session.framesOfKind("readTurn")).toMatchObject([
+      { request: { turnId: "t/t", want: [{ kind: "message", id: "a" }] } },
+    ]);
+    act(() => {
+      const conflict = {
+        ...IDS,
+        kind: "turn",
+        hasBinaryPayload: false,
+        turns: [
+          turn,
+          {
+            ...turn,
+            turnId: "t/other",
+            order: [{ kind: "message", id: "b", tag: "b1" }],
+          },
+        ],
+        answer: null,
+        bodies: {
+          messages: [],
+          events: [],
+          recordTags: { messages: {}, events: {} },
+        },
+      };
+      session.emit(conflict, null);
+      session.emit(conflict, null);
+    });
+    expect(session.framesOfKind("resnapshot")).toHaveLength(1);
+    const stale = {
+      ...IDS,
+      kind: "skeletonChunk",
+      hasBinaryPayload: false,
+      chunk: {
+        epoch: 0,
+        recordIndexRevision: 1,
+        fromOrdinal: 0,
+        entries: [
+          {
+            rowId: "assistant:t",
+            role: "assistant",
+            createdAt: 1,
+            byteLength: 64,
+            bodyDigest: "a",
+          },
+        ],
+        isFinal: true,
+      },
+    };
+    act(() => {
+      session.emit(stale, null);
+      session.emit(stale, null);
+    });
+    expect(reconnect).toHaveBeenCalledTimes(1);
+  });
+
   it.each(FORWARDED_PROBES)(
     "%s reaches the store from the real ChatStreamClient",
     async (probe) => {
@@ -1608,45 +2458,38 @@ describe("the production chat stream client factory forwards every probe", () =>
         .mockReturnValue(true);
       const fake = new FakeStreamClient(true);
       const chatId = `chat-probe-${probe}`;
+      // A session that opens in the full index: Focused has yet to be asked for.
+      setCourierDetailedView(chatId, true);
       const handle = await openChat(chatId, fake);
 
       await waitFor(() => {
         expect(handle.store.getState().connectionStatus).toBe("open");
       });
-      const baseSnapshot = snapshotEnvelope([], []);
-      const parsedSnapshot = openChatWindowedSnapshotSchema.parse(
-        baseSnapshot.snapshot,
-      );
+      const snapshot = snapshotEnvelope([], []);
       act(() => {
-        fake.sessions[0]?.emit(
+        const session = fake.sessions[0];
+        // Only a windowed line's snapshot reaches the cards' controllers.
+        session.negotiatedSchemaVersion = {
+          major: 1,
+          minor: CHAT_SUBSCRIBE_FOCUSED_INDEX_MINOR,
+        };
+        session.emit(
           {
-            kind: "snapshot",
-            hasBinaryPayload: false,
+            ...snapshot,
             epicId: handle.epicId,
             chatId,
             snapshot: {
+              ...openChatWindowedSnapshotSchema.parse(snapshot.snapshot),
               chat: {
-                ...parsedSnapshot.chat,
+                ...openChatWindowedSnapshotSchema.parse(snapshot.snapshot).chat,
                 id: chatId,
-                messages: [],
-                events: [],
               },
-              access: parsedSnapshot.access,
-              queue: parsedSnapshot.queue,
-              runStatus: "idle",
-              activeTurn: null,
-              pendingApprovals: [],
-              pendingInterviews: [],
-              worktreeBinding: null,
-              missingWorktreePaths: [],
-              pendingFileEditApprovals: [],
-              accumulatedFileChanges: [],
             },
           },
           null,
         );
       });
-      expect(STORE_READS[probe](handle.store.getState())).toBe(true);
+      expect(STORE_READS[probe](handle)).toBe(true);
       expect(spy).toHaveBeenCalled();
     },
   );
@@ -1684,8 +2527,6 @@ describe("a tile holding an open expectation follows the line of the peer servin
   afterEach(() => {
     cleanup();
     disposeAllChatSessions();
-    servingWitness?.dispose();
-    servingWitness = null;
     hostEntryRef.value = null;
     globalClientRef.value = null;
     openTransportRef.fn = null;
@@ -1716,17 +2557,20 @@ describe("a tile holding an open expectation follows the line of the peer servin
     );
   }
 
-  /** A team sandbox's chat, owner host at the expectation line and the pool below it. */
-  async function openExpectingTile(instanceId: string | undefined) {
-    const servingClient = new FakeStreamClient(true);
+  /** A team sandbox's published chat, opened while that sandbox is in `host`. */
+  function openExpectingTile(tile: {
+    readonly instanceId: string | undefined;
+    readonly host: "running" | "away";
+    readonly ownerMinor: number;
+    readonly poolMinor: number;
+  }) {
+    const { instanceId, host } = tile;
     const opened: WireOpen[] = [];
     // The line each peer negotiates at its next open.
     const peerMinors = new Map<string, number>([
-      [OWNER_HOST_ID, AT_THE_LINE],
-      [POOL_HOST_ID, BELOW_THE_LINE],
+      [OWNER_HOST_ID, tile.ownerMinor],
+      [POOL_HOST_ID, tile.poolMinor],
     ]);
-    servingWitness = new PoolChatServingWitness();
-    servingWitness.setStreamClient(servingClient, null);
     signIn();
     openTransportRef.fn = (servingHostId) => {
       const client = new NegotiatingChatClient(
@@ -1739,7 +2583,8 @@ describe("a tile holding an open expectation follows the line of the peer servin
     globalClientRef.value = buildGlobalClient();
     // A host this build may own a session on, with a session of its own.
     hostEntryRef.value = ownableTeamSandbox();
-    readySessionHosts.value = new Set([OWNER_HOST_ID]);
+    publishTeamSandboxChat(CHAT_ID, EXPECTED.ownerUserId);
+    teamSandboxIs(host);
     installChatOpenExpectation(ADDRESS, EXPECTED, "agt-public-1");
 
     const placed =
@@ -1753,7 +2598,7 @@ describe("a tile holding an open expectation follows the line of the peer servin
             hostId: OWNER_HOST_ID,
             ownerTag: EXPECTED.ownerUserId,
           });
-    const { result, unmount } = renderHook(
+    const { result } = renderHook(
       () =>
         useChatSessionHandle(
           CHAT_ID,
@@ -1764,30 +2609,26 @@ describe("a tile holding an open expectation follows the line of the peer servin
                 instanceId: placed,
                 enabled: true,
                 ownerUserId: EXPECTED.ownerUserId,
+                ownerPoolState: host === "running" ? "ready" : "offline",
               },
         ),
       { wrapper },
     );
-    await waitFor(() => expect(servingClient.subscribes).toHaveLength(1));
-    const serve = (state: "live" | "at-rest"): void => {
-      act(() => {
-        servingClient.sessions[0]?.emit(
-          {
-            kind: "serving",
-            hasBinaryPayload: false,
-            serving: { ownerHostId: OWNER_HOST_ID, state, catchingUp: null },
-          },
-          null,
-        );
-      });
-    };
-    return { result, unmount, opened, serve, peerMinors };
+    return { result, opened, peerMinors };
   }
+
+  /** The sandbox at the expectation line and running, the pool below the line. */
+  const RUNNING_AT_THE_LINE = {
+    instanceId: undefined,
+    host: "running",
+    ownerMinor: AT_THE_LINE,
+    poolMinor: BELOW_THE_LINE,
+  } as const;
 
   /**
    * Serves the chat from a machine of the user's own, at the expectation
-   * line: not a sandbox, so a session released by its last tile stays warm in
-   * the registry (`retainWhenIdle`), and no serving peer is asked about it.
+   * line. A session released by its last tile stays warm in the registry
+   * (`retainWhenIdle`).
    * Returns the opens the peer sees.
    */
   function serveFromAMachine(): WireOpen[] {
@@ -1945,9 +2786,7 @@ describe("a tile holding an open expectation follows the line of the peer servin
   );
 
   it("pins the first open to the expectation's minor, and the first frame of a 1.49 peer marks it checked, without resubscribing", async () => {
-    const { opened, serve } = await openExpectingTile(undefined);
-
-    serve("live");
+    const { opened } = openExpectingTile(RUNNING_AT_THE_LINE);
     await waitFor(() => expect(opened).toHaveLength(1));
 
     expect(opened[0]).toMatchObject({
@@ -1967,29 +2806,594 @@ describe("a tile holding an open expectation follows the line of the peer servin
     expect(opened[0]?.session.closed).toBe(false);
   });
 
-  it("keeps the one session of a sandbox chat it would not keep warm when acceptance marks the expectation checked", async () => {
-    // The registry reads the directory to learn this host is a sandbox.
-    installHostDirectoryRows([ownableTeamSandbox()]);
+  /** The chat as its tile holds it: a session that is on screen while mounted. */
+  function useShownChat() {
+    const handle = useChatSessionHandle(CHAT_ID, OWNER_HOST_ID, true);
+    useLayoutEffect(() => handle?.retainLiveView?.(), [handle]);
+    return handle;
+  }
+
+  /** A chat on the person's own sandbox, open and accepted by it. */
+  async function openSandboxChat() {
+    const opened = serveFromAMachine();
+    const sandbox = {
+      ...sandboxHostEntry(OWNER_HOST_ID, null),
+      websocketUrl: RELAY_URL,
+    };
+    hostEntryRef.value = sandbox;
+    // The directory names it a sandbox, as it does in the app.
+    installHostDirectoryRows([sandbox]);
     onTestFinished(resetHostDirectoryRows);
-    const { opened, serve, unmount } = await openExpectingTile(undefined);
-    serve("live");
+    const { result, unmount } = renderHook(useShownChat, { wrapper });
     await waitFor(() => expect(opened).toHaveLength(1));
-
     firstFrame(opened[0]);
+    return { result, unmount, opened };
+  }
 
-    expect(checked()).toBe(true);
+  it("keeps a left sandbox chat's session open, and a return uses it without a second open", async () => {
+    const { result, unmount, opened } = await openSandboxChat();
+    const left = result.current;
+    expect(left).not.toBeNull();
+
+    unmount();
+    await settle();
+    expect(opened[0]?.session.closed).toBe(false);
+
+    const returned = renderHook(
+      () => useChatSessionHandle(CHAT_ID, OWNER_HOST_ID, true),
+      { wrapper },
+    );
+    await settle();
+    expect(returned.result.current).toBe(left);
     expect(opened).toHaveLength(1);
     expect(opened[0]?.session.closed).toBe(false);
-    // Released, the session goes at once: it was never held warm.
+  });
+
+  it("closes a left sandbox chat's session only after the ordinary idle time", async () => {
+    const { unmount, opened } = await openSandboxChat();
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+
     unmount();
-    await waitFor(() => expect(opened[0]?.session.closed).toBe(true));
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(DEFAULT_CHAT_IDLE_TTL_MS - 1);
+    });
+    expect(opened[0]?.session.closed).toBe(false);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(opened[0]?.session.closed).toBe(true);
+  });
+
+  /** The peer sends the chat's content: the tile now shows a working chat. */
+  function loadChat(open: WireOpen | undefined): void {
+    loadChatHolding(open, []);
+  }
+
+  /** As {@link loadChat}, with `messages` as the whole transcript. */
+  function loadChatHolding(
+    open: WireOpen | undefined,
+    messages: readonly Message[],
+  ): void {
+    const envelope = snapshotEnvelope([], messages);
+    const snapshot = openChatWindowedSnapshotSchema.parse(envelope.snapshot);
+    act(() => {
+      open?.session.emit(
+        {
+          ...envelope,
+          epicId: ADDRESS.epicId,
+          chatId: CHAT_ID,
+          snapshot: {
+            ...snapshot,
+            chat: { ...snapshot.chat, id: CHAT_ID },
+            rowCount: messages.length,
+          },
+        },
+        null,
+      );
+    });
+  }
+
+  /** The app's own notifications, empty at the start of the test. */
+  function watchNotifications(): () => number {
+    useAppLocalNotificationsStore.getState().resetForTests();
+    useAppLocalNotificationsStore
+      .getState()
+      .activateIdentity(CHAT_PROFILE_USER_ID);
+    onTestFinished(() => {
+      useAppLocalNotificationsStore.getState().resetForTests();
+    });
+    return () => useAppLocalNotificationsStore.getState().orderedIds.length;
+  }
+
+  it.each([
+    ["its sandbox is frozen", "SANDBOX_FROZEN", "frozen"],
+    ["access to its task is lost", "EPIC_ACCESS_DENIED", "denied"],
+    ["the chat is deleted", "CHAT_NOT_VISIBLE", "not visible"],
+    ["its sandbox is destroyed", "UNAUTHORIZED", "Host access was revoked"],
+  ])(
+    "says nothing about a left sandbox chat when %s, and the return opens it afresh",
+    async (_why, code, reason) => {
+      const notifications = watchNotifications();
+      const { result, unmount, opened } = await openSandboxChat();
+      loadChat(opened[0]);
+      expect(result.current?.store.getState().snapshotLoaded).toBe(true);
+      unmount();
+      await settle();
+
+      act(() => {
+        opened[0]?.session.emitFatalWithCode(code, reason);
+      });
+      await settle();
+      expect.soft(notifications()).toBe(0);
+
+      const returned = renderHook(useShownChat, { wrapper });
+      await settle();
+      expect(opened).toHaveLength(2);
+      loadChat(opened[1]);
+      expect(returned.result.current?.store.getState()).toMatchObject({
+        snapshotLoaded: true,
+        fatalClose: null,
+      });
+      expect(notifications()).toBe(0);
+    },
+  );
+
+  it("says nothing about a left chat whose computer is listed as a sandbox only after it was opened, and the return opens it afresh", async () => {
+    const notifications = watchNotifications();
+    const opened = serveFromAMachine();
+    const computer = {
+      ...remoteTarget("machine-key"),
+      hostId: OWNER_HOST_ID,
+      label: OWNER_HOST_ID,
+    };
+    installHostDirectoryRows([computer]);
+    onTestFinished(resetHostDirectoryRows);
+    const { unmount } = renderHook(useShownChat, { wrapper });
+    await waitFor(() => expect(opened).toHaveLength(1));
+    firstFrame(opened[0]);
+    loadChat(opened[0]);
+
+    // Same row and key: only the sandbox facts arrive.
+    const sandbox = {
+      ...computer,
+      sandbox: sandboxHostEntry(OWNER_HOST_ID, null).sandbox,
+    };
+    act(() => {
+      hostEntryRef.value = sandbox;
+      installHostDirectoryRows([sandbox]);
+    });
+    unmount();
+    await settle();
+
+    act(() => {
+      opened[0]?.session.emitFatalWithCode("SANDBOX_FROZEN", "frozen");
+    });
+    await settle();
+    expect.soft(notifications()).toBe(0);
+
+    const returned = renderHook(useShownChat, { wrapper });
+    await settle();
+    expect(opened).toHaveLength(2);
+    loadChat(opened[1]);
+    expect(returned.result.current?.store.getState()).toMatchObject({
+      snapshotLoaded: true,
+      fatalClose: null,
+    });
+    expect(notifications()).toBe(0);
+  });
+
+  it.each([
+    ["after it is left", false],
+    ["while it is shown, and it is left then", true],
+  ] as const)(
+    "keeps a sandbox chat whose stream closed but will be retried %s, and a return uses it",
+    async (_when, closesWhileShown) => {
+      const notifications = watchNotifications();
+      const { result, unmount, opened } = await openSandboxChat();
+      loadChat(opened[0]);
+      const left = result.current;
+      const close = async (): Promise<void> => {
+        act(() => {
+          opened[0]?.session.emitClosed({
+            kind: "fatalError",
+            signInVerdict: null,
+            details: {
+              code: "SANDBOX_FROZEN",
+              reason: "not now",
+              retryable: true,
+              incompatibleMethods: null,
+              upgradeGuidance: null,
+            },
+          });
+        });
+        await settle();
+      };
+      if (closesWhileShown) await close();
+      unmount();
+      await settle();
+      if (!closesWhileShown) await close();
+
+      const returned = renderHook(useShownChat, { wrapper });
+      await settle();
+      expect(returned.result.current).toBe(left);
+      expect(opened).toHaveLength(1);
+      expect(notifications()).toBe(0);
+    },
+  );
+
+  it("notifies once when a shown sandbox chat's stream ends for good, and opens it afresh after it is left", async () => {
+    const notifications = watchNotifications();
+    const { unmount, opened } = await openSandboxChat();
+    loadChat(opened[0]);
+
+    act(() => {
+      opened[0]?.session.emitFatalWithCode("SANDBOX_FROZEN", "frozen");
+    });
+    await settle();
+    expect(notifications()).toBe(1);
+
+    unmount();
+    await settle();
+    const returned = renderHook(useShownChat, { wrapper });
+    await settle();
+    expect(opened).toHaveLength(2);
+    loadChat(opened[1]);
+    expect(returned.result.current?.store.getState()).toMatchObject({
+      snapshotLoaded: true,
+      fatalClose: null,
+    });
+    expect(notifications()).toBe(1);
+  });
+
+  it.each([
+    ["after dispatch in another window", "sibling", "host_claimed", 0],
+    ["after commit here", "committed", "host_claimed", 0],
+    ["while the chat is open", "open", "host_claimed", 1],
+    ["outside a move", "none", "host_claimed", 1],
+    ["when the session was revoked", "committed", "session_revoked", 1],
+    ["when another computer moves", "other", "host_claimed", 1],
+  ] as const)(
+    "reports only unexpected closes %s",
+    async (_when, stage, reason, count) => {
+      const notifications = watchNotifications();
+      const opened = serveFromAMachine();
+      const { result, unmount } = renderHook(useShownChat, { wrapper });
+      await waitFor(() => expect(opened).toHaveLength(1));
+      loadChat(opened[0]);
+      const handle = result.current;
+      expect(handle?.store.getState().snapshotLoaded).toBe(true);
+      if (stage !== "open") {
+        unmount();
+        await settle();
+      }
+      const move: MoveActivity = {
+        userId: CHAT_PROFILE_USER_ID,
+        hostId: stage === "other" ? "other" : OWNER_HOST_ID,
+        hostName: "Atlas",
+        attemptId: crypto.randomUUID(),
+        direction: "team_to_personal",
+        sourceEnvironmentId: "team",
+        targetEnvironmentId: "personal",
+        destinationKind: "personal",
+        commitGeneration: 2,
+        acceptanceId: crypto.randomUUID(),
+        committed: stage !== "sibling",
+        stopped: false,
+        lastAnswer: Date.now(),
+      };
+      const key = scopedPersistKey(
+        "moving",
+        move.userId,
+        encodeURIComponent(move.hostId),
+      );
+      try {
+        if (stage === "sibling") {
+          renderHook(() => useMoveActivityBridge(move.userId));
+          const newValue = JSON.stringify(move);
+          window.localStorage.setItem(key, newValue);
+          act(() => {
+            window.dispatchEvent(
+              new StorageEvent("storage", { key, newValue }),
+            );
+          });
+        } else if (stage !== "none") act(() => beginMove(move));
+        expect(opened[0].session.closed).toBe(false);
+        act(() => opened[0].session.emitClosed(unauthorizedClose(reason)));
+        await settle();
+        expect(handle?.store.getState().fatalClose?.doorReason).toBe(reason);
+        expect(notifications()).toBe(count);
+      } finally {
+        act(() => updateMove(move.attemptId, null));
+        window.localStorage.removeItem(key);
+      }
+    },
+  );
+
+  it("notifies for a left chat on the person's other computer, and keeps it for the return", async () => {
+    const notifications = watchNotifications();
+    const opened = serveFromAMachine();
+    const { result, unmount } = renderHook(useShownChat, { wrapper });
+    await waitFor(() => expect(opened).toHaveLength(1));
+    loadChat(opened[0]);
+    const left = result.current;
+    expect(left?.store.getState().snapshotLoaded).toBe(true);
+    unmount();
+    await settle();
+
+    act(() => {
+      opened[0]?.session.emitFatalWithCode("CHAT_NOT_VISIBLE", "not visible");
+    });
+    await settle();
+    expect(notifications()).toBe(1);
+
+    const returned = renderHook(useShownChat, { wrapper });
+    await settle();
+    expect(returned.result.current).toBe(left);
+    expect(opened).toHaveLength(1);
+    expect(notifications()).toBe(1);
+  });
+
+  it("keeps a left sandbox chat that holds an unrecorded prompt when its stream ends for good, and notifies", async () => {
+    const notifications = watchNotifications();
+    const { result, unmount, opened } = await openSandboxChat();
+    loadChat(opened[0]);
+    const left = result.current;
+    act(() => {
+      left?.store.setState({
+        failedSendRestoration: {
+          clientActionId: "action-1",
+          messageId: null,
+          content: { type: "doc", content: [] },
+          browserAnnotations: [],
+          reason: "The host did not take the message.",
+          stated: true,
+          displacedReason: "The host did not take the message.",
+          worktreeIntent: null,
+          reasonIsRemovedProfile: false,
+        },
+      });
+    });
+    unmount();
+    await settle();
+
+    act(() => {
+      opened[0]?.session.emitFatalWithCode("SANDBOX_FROZEN", "frozen");
+    });
+    await settle();
+    expect(notifications()).toBe(1);
+
+    const returned = renderHook(useShownChat, { wrapper });
+    await settle();
+    expect(returned.result.current).toBe(left);
+    expect(opened).toHaveLength(1);
+    expect(
+      returned.result.current?.store.getState().failedSendRestoration,
+    ).not.toBeNull();
+  });
+
+  /**
+   * Leaves the chat, ends its stream for good and comes back: the person is
+   * told once, and the return is the same session. Answers its state.
+   */
+  async function endForGoodAndReturn(
+    chat: {
+      readonly result: { readonly current: ChatSessionStoreHandle | null };
+      readonly unmount: () => void;
+      readonly opened: readonly WireOpen[];
+    },
+    notifications: () => number,
+  ): Promise<ChatSessionState | undefined> {
+    const left = chat.result.current;
+    chat.unmount();
+    await settle();
+
+    act(() => {
+      chat.opened[0]?.session.emitFatalWithCode("SANDBOX_FROZEN", "frozen");
+    });
+    await settle();
+    expect.soft(notifications()).toBe(1);
+
+    const returned = renderHook(useShownChat, { wrapper });
+    await settle();
+    expect(returned.result.current).toBe(left);
+    expect(chat.opened).toHaveLength(1);
+    const state = returned.result.current?.store.getState();
+    expect(state?.fatalClose).toMatchObject({ code: "SANDBOX_FROZEN" });
+    return state;
+  }
+
+  it.each([
+    ["has not answered", "pendingActions"],
+    ["has acknowledged but not confirmed", "acceptedActions"],
+  ] as const)(
+    "keeps a left sandbox chat holding a message the host %s when its stream ends for good, and notifies",
+    async (_answer, heldIn) => {
+      const notifications = watchNotifications();
+      const { result, unmount, opened } = await openSandboxChat();
+      loadChat(opened[0]);
+      const left = result.current;
+      const clientActionId = sendTypedMessage(left);
+      expect(opened[0]?.session.framesOfKind("send")).toHaveLength(1);
+      if (heldIn === "acceptedActions") {
+        act(() => {
+          opened[0]?.session.emit(
+            {
+              kind: "actionAck",
+              hasBinaryPayload: false,
+              epicId: ADDRESS.epicId,
+              chatId: CHAT_ID,
+              clientActionId,
+              action: "send",
+              status: "accepted",
+              reason: null,
+              code: null,
+              backgroundStopTaskIds: [],
+            },
+            null,
+          );
+        });
+        expect(
+          left?.store.getState().acceptedActions[clientActionId],
+        ).toMatchObject({ confirmedByHost: false });
+      }
+      expect(
+        left?.store.getState()[heldIn][clientActionId]?.restore,
+      ).toMatchObject({ content: CONTENT });
+      const state = await endForGoodAndReturn(
+        { result, unmount, opened },
+        notifications,
+      );
+      expect(state?.[heldIn][clientActionId]?.restore).toMatchObject({
+        content: CONTENT,
+      });
+      expect(notifications()).toBe(1);
+    },
+  );
+
+  it("keeps a left sandbox chat holding an unanswered edit of a sent message when its stream ends for good, and notifies", async () => {
+    const notifications = watchNotifications();
+    const { result, unmount, opened } = await openSandboxChat();
+    loadChatHolding(opened[0], [userMessage("sent-message", 1000)]);
+    const left = result.current;
+    expect(left?.store.getState().messages).toMatchObject([
+      { messageId: "sent-message" },
+    ]);
+    act(() => {
+      left?.store.getState().editUserMessage({
+        targetMessageId: "sent-message",
+        content: sendable(CONTENT),
+        sender: { type: "user", userId: CHAT_PROFILE_USER_ID },
+        settings: SETTINGS,
+        revertFileChanges: false,
+        revertArtifacts: false,
+      });
+    });
+    expect(opened[0]?.session.framesOfKind("editUserMessage")).toHaveLength(1);
+    const pendingEdit = [{ action: "editUserMessage", restore: null }];
+    expect(
+      Object.values(left?.store.getState().pendingActions ?? {}),
+    ).toMatchObject(pendingEdit);
+
+    const state = await endForGoodAndReturn(
+      { result, unmount, opened },
+      notifications,
+    );
+    expect(Object.values(state?.pendingActions ?? {})).toMatchObject(
+      pendingEdit,
+    );
+    expect(notifications()).toBe(1);
+  });
+
+  /** The chat's queue holds one prompt, paused behind a folder setup that failed. */
+  function holdQueuedPromptWithFailedSetup(open: WireOpen | undefined): string {
+    const row = queuedPrompt({
+      messageId: "queued-message",
+      content: CONTENT,
+      userId: CHAT_PROFILE_USER_ID,
+      status: "pending",
+    });
+    const scope = { epicId: ADDRESS.epicId, chatId: CHAT_ID };
+    act(() => {
+      for (const [timestamp, type, metadata] of [
+        [1, "setup.creating", { triggeringMessageId: row.messageId }],
+        [2, "setup.failed", {}],
+      ] as const) {
+        open?.session.emit(
+          {
+            ...eventAppendedEnvelope({
+              eventId: type,
+              type,
+              timestamp,
+              clientActionId: null,
+              actor: null,
+              message: null,
+              turnId: null,
+              messageId: null,
+              queueItemId: null,
+              approvalId: null,
+              blockId: null,
+              severity: "info",
+              metadata: { workspacePath: "/repo", ...metadata },
+            }),
+            ...scope,
+          },
+          null,
+        );
+      }
+      open?.session.emit(
+        {
+          kind: "queueChanged",
+          hasBinaryPayload: false,
+          ...scope,
+          queue: { status: "paused", items: [row] },
+        },
+        null,
+      );
+    });
+    return row.queueItemId;
+  }
+
+  it("keeps a left sandbox chat holding the prompt of an unanswered cancel of a queued message whose setup failed when its stream ends for good, and notifies", async () => {
+    const notifications = watchNotifications();
+    const { result, unmount, opened } = await openSandboxChat();
+    loadChat(opened[0]);
+    const left = result.current;
+    const queueItemId = holdQueuedPromptWithFailedSetup(opened[0]);
+    act(() => {
+      left?.store.getState().queueCancel(queueItemId);
+    });
+    expect(opened[0]?.session.framesOfKind("queueCancel")).toHaveLength(1);
+    const heldPrompt = [{ queueItemId, restore: { content: CONTENT } }];
+    expect(
+      Object.values(left?.store.getState().pendingCancelRestorations ?? {}),
+    ).toMatchObject(heldPrompt);
+
+    const state = await endForGoodAndReturn(
+      { result, unmount, opened },
+      notifications,
+    );
+    expect(Object.values(state?.pendingCancelRestorations ?? {})).toMatchObject(
+      heldPrompt,
+    );
+    expect(notifications()).toBe(1);
+  });
+
+  it("says nothing about a left sandbox chat whose unanswered action carries no text when its stream ends for good, and the return opens it afresh", async () => {
+    const notifications = watchNotifications();
+    const { result, unmount, opened } = await openSandboxChat();
+    loadChat(opened[0]);
+    const left = result.current;
+    act(() => {
+      left?.store.getState().pauseQueue();
+    });
+    expect(
+      Object.values(left?.store.getState().pendingActions ?? {}),
+    ).toMatchObject([{ action: "pauseQueue", restore: null }]);
+    unmount();
+    await settle();
+
+    act(() => {
+      opened[0]?.session.emitFatalWithCode("SANDBOX_FROZEN", "frozen");
+    });
+    await settle();
+    expect.soft(notifications()).toBe(0);
+
+    const returned = renderHook(useShownChat, { wrapper });
+    await settle();
+    expect(returned.result.current).not.toBe(left);
+    expect(opened).toHaveLength(2);
+    expect(notifications()).toBe(0);
   });
 
   it("sends no request to a computer below the line for an unchecked expectation: the pinned open is refused first", async () => {
-    const { opened, serve, peerMinors } = await openExpectingTile(undefined);
-    peerMinors.set(OWNER_HOST_ID, BELOW_THE_LINE);
-
-    serve("live");
+    const { opened } = openExpectingTile({
+      ...RUNNING_AT_THE_LINE,
+      ownerMinor: BELOW_THE_LINE,
+    });
     await waitFor(() => expect(opened).toHaveLength(1));
 
     expect(opened[0]).toMatchObject({
@@ -2002,12 +3406,11 @@ describe("a tile holding an open expectation follows the line of the peer servin
   });
 
   it("goes unpinned, and without `expected`, to the pool once checked, and states it again when the chat is live again, keeping the expectation filed", async () => {
-    const { opened, serve } = await openExpectingTile(undefined);
-    serve("live");
+    const { opened } = openExpectingTile(RUNNING_AT_THE_LINE);
     await waitFor(() => expect(opened).toHaveLength(1));
     firstFrame(opened[0]);
 
-    serve("at-rest");
+    act(() => teamSandboxIs("away"));
     await waitFor(() => expect(opened).toHaveLength(2));
     expect(opened[1]).toMatchObject({
       hostId: POOL_HOST_ID,
@@ -2020,7 +3423,7 @@ describe("a tile holding an open expectation follows the line of the peer servin
     expect(readChatOpenExpectation(ADDRESS)?.expected).toEqual(EXPECTED);
     expect(checked()).toBe(true);
 
-    serve("live");
+    act(() => teamSandboxIs("running"));
     await waitFor(() => expect(opened).toHaveLength(3));
     expect(opened[2]).toMatchObject({
       hostId: OWNER_HOST_ID,
@@ -2099,8 +3502,7 @@ describe("a tile holding an open expectation follows the line of the peer servin
   });
 
   it("is ordinary for the session of a tile tagged with another owner that forfeited the entry: no expectation, no pin, none stated, and the session scope names none", async () => {
-    const { opened, serve } = await openExpectingTile(undefined);
-    serve("live");
+    const { opened } = openExpectingTile(RUNNING_AT_THE_LINE);
     await waitFor(() => expect(opened).toHaveLength(1));
     expect(opened[0]).toMatchObject({ pinned: true });
     const token = readChatOpenExpectation(ADDRESS)?.token;
@@ -2142,9 +3544,11 @@ describe("a tile holding an open expectation follows the line of the peer servin
   });
 
   it("opens an unchecked tagged tile unpinned on a 1.48 pool and omits the expectation from its first OPEN", async () => {
-    const { opened, serve } = await openExpectingTile("tagged-pool-tile");
-
-    serve("at-rest");
+    const { opened } = openExpectingTile({
+      ...RUNNING_AT_THE_LINE,
+      instanceId: "tagged-pool-tile",
+      host: "away",
+    });
     await waitFor(() => expect(opened).toHaveLength(1));
 
     expect(opened[0]).toMatchObject({
@@ -2158,11 +3562,12 @@ describe("a tile holding an open expectation follows the line of the peer servin
   });
 
   it("sends only the saved owner from a tagged member of an unchecked filing on 1.49", async () => {
-    const { opened, serve, peerMinors } =
-      await openExpectingTile("tagged-pool-49");
-    peerMinors.set(POOL_HOST_ID, AT_THE_LINE);
-    serve("at-rest");
-
+    const { opened } = openExpectingTile({
+      ...RUNNING_AT_THE_LINE,
+      instanceId: "tagged-pool-49",
+      host: "away",
+      poolMinor: AT_THE_LINE,
+    });
     await waitFor(() => expect(opened).toHaveLength(1));
     expect(opened[0]).toMatchObject({
       hostId: POOL_HOST_ID,
@@ -2175,11 +3580,13 @@ describe("a tile holding an open expectation follows the line of the peer servin
   });
 
   it("keeps pinning, and checks nothing, when the first peer was below the line and the chat then goes live", async () => {
-    const { opened, serve } = await openExpectingTile(undefined);
-    serve("at-rest");
+    const { opened } = openExpectingTile({
+      ...RUNNING_AT_THE_LINE,
+      host: "away",
+    });
     await waitFor(() => expect(opened).toHaveLength(1));
 
-    serve("live");
+    act(() => teamSandboxIs("running"));
     await waitFor(() => expect(opened).toHaveLength(2));
 
     expect(opened[1]).toMatchObject({
@@ -2194,8 +3601,7 @@ describe("a tile holding an open expectation follows the line of the peer servin
   describe("a checked expectation reissued because the peer's line is verified below 1.49", () => {
     /** The owner host accepted the pinned first open: the expectation is checked. */
     async function checkedTile() {
-      const tile = await openExpectingTile(undefined);
-      tile.serve("live");
+      const tile = openExpectingTile(RUNNING_AT_THE_LINE);
       await waitFor(() => expect(tile.opened).toHaveLength(1));
       firstFrame(tile.opened[0]);
       expect(checked()).toBe(true);
@@ -2296,13 +3702,12 @@ describe("a tile holding an open expectation follows the line of the peer servin
       onTestFinished(() => {
         toastError.mockRestore();
       });
-      const { result, opened, serve } = await openExpectingTile(undefined);
+      const { result, opened } = openExpectingTile(RUNNING_AT_THE_LINE);
       // The second tile joins: it files nothing of its own.
       const second = renderHook(
         () => useChatSessionHandle(CHAT_ID, OWNER_HOST_ID, true),
         { wrapper },
       );
-      serve("live");
       await waitFor(() => expect(opened).toHaveLength(1));
       expect(second.result.current?.store).toBe(result.current?.store);
       expect(states(opened[0])).toBe("expected");
@@ -2404,8 +3809,7 @@ describe("a tile holding an open expectation follows the line of the peer servin
       onTestFinished(() => {
         toastError.mockRestore();
       });
-      const { opened, serve } = await openExpectingTile(undefined);
-      serve("live");
+      const { opened } = openExpectingTile(RUNNING_AT_THE_LINE);
       await waitFor(() => expect(opened).toHaveLength(1));
       openAddressTile("tab-1", "inst-1");
       act(() => {
@@ -2549,8 +3953,6 @@ describe("the session a chat tile's binding selected, as the tab reads it", () =
   afterEach(() => {
     cleanup();
     disposeAllChatSessions();
-    servingWitness?.dispose();
-    servingWitness = null;
     hostEntryRef.value = null;
     globalClientRef.value = null;
     openTransportRef.fn = null;
@@ -2648,6 +4050,9 @@ describe("the session a chat tile's binding selected, as the tab reads it", () =
     readonly otherInstance: ChatSessionAddress | null;
   }
 
+  /** Whether the person is composing in the tile, which holds its host's return. */
+  const composing = { value: false };
+
   /**
    * What a tab of the chat wires: the tile's own binding, mounted only while
    * its tile is on a canvas, and the address and close the tab reads.
@@ -2655,7 +4060,7 @@ describe("the session a chat tile's binding selected, as the tab reads it", () =
   function mountTile(
     instanceId: string,
     ownerUserId: string | undefined,
-    ownerPoolState: ChatOwnerPoolState,
+    ownerPoolState: ChatPeerState,
   ) {
     const result: { current: TileRead } = {
       current: {
@@ -2665,12 +4070,13 @@ describe("the session a chat tile's binding selected, as the tab reads it", () =
         otherInstance: null,
       },
     };
-    function Binding(props: { readonly state: ChatOwnerPoolState }): null {
+    function Binding(props: { readonly state: ChatPeerState }): null {
       useChatSessionHandle(CHAT_ID, OWNER_HOST_ID, {
         enabled: true,
         instanceId,
         ownerUserId,
         ownerPoolState: props.state,
+        holdOwnerReturn: composing.value,
       });
       const address = useTileSessionAddress(instanceId);
       const addressEntry = useChatOpenExpectation(ADDRESS);
@@ -2695,7 +4101,7 @@ describe("the session a chat tile's binding selected, as the tab reads it", () =
       };
       return null;
     }
-    function Tile(props: { readonly state: ChatOwnerPoolState }): ReactNode {
+    function Tile(props: { readonly state: ChatPeerState }): ReactNode {
       const onCanvas = useEpicCanvasStore((state) =>
         Object.values(state.canvasByTabId).some(
           (canvas) => canvas?.tilesByInstanceId[instanceId] !== undefined,
@@ -2706,7 +4112,7 @@ describe("the session a chat tile's binding selected, as the tab reads it", () =
     const view = render(<Tile state={ownerPoolState} />, { wrapper });
     return {
       result,
-      rerender: (props: { readonly state: ChatOwnerPoolState }): void => {
+      rerender: (props: { readonly state: ChatPeerState }): void => {
         view.rerender(<Tile state={props.state} />);
       },
       unmount: view.unmount,
@@ -2722,6 +4128,46 @@ describe("the session a chat tile's binding selected, as the tab reads it", () =
 
   const on = (opened: WireOpen[], hostId: string): WireOpen | undefined =>
     opened.find((open) => open.hostId === hostId);
+
+  it.each([
+    { peer: "ready", code: "CHAT_NOT_VISIBLE", answer: "missing" },
+    { peer: "ready", code: "INCOMPATIBLE", answer: "unknown" },
+    { peer: "ready", code: "EPIC_ACCESS_DENIED", answer: "unknown" },
+    { peer: "offline", code: "CHAT_NOT_VISIBLE", answer: "unknown" },
+  ] as const)(
+    "reports the owner read for a substituted copy ($peer, $code)",
+    async ({ peer, code, answer }) => {
+      const opened = servePoolAndOwner();
+      openTile(INSTANCE);
+      mountTile(INSTANCE, OWNER_USER_ID, peer);
+      const hostId = peer === "ready" ? OWNER_HOST_ID : POOL_HOST_ID;
+      await waitFor(() => expect(on(opened, hostId)).toBeDefined());
+      const { result } = renderHook(
+        () => {
+          const address = useTileSessionAddress(INSTANCE);
+          return useExistingChatSessionClosure(
+            EPIC_ID,
+            address ?? CHAT_ID,
+            address === null ? null : OWNER_HOST_ID,
+            {
+              expectation: useChatOpenExpectation(ADDRESS),
+              qualification: {
+                ownerUserId: OWNER_USER_ID,
+                instanceId: INSTANCE,
+              },
+            },
+          );
+        },
+        { wrapper },
+      );
+      expect(result.current.ownerRead).toBe(
+        peer === "ready" ? "pending" : "unknown",
+      );
+      fatal(on(opened, hostId), code);
+      expect(result.current.fatalClose?.code).toBe(code);
+      expect(result.current.ownerRead).toBe(answer);
+    },
+  );
 
   it("is the tile's own key while the pool serves it", async () => {
     const opened = servePoolAndOwner();
@@ -2807,6 +4253,251 @@ describe("the session a chat tile's binding selected, as the tab reads it", () =
         .peek(EPIC_ID, CHAT_ID, OWNER_HOST_ID)
         ?.store.getState().fatalClose?.code,
     ).toBe("HOST_OLDER_THAN_DATA");
+  });
+
+  describe("a chat its running host cannot open now", () => {
+    /** The tile on its running host, whose session says why it cannot open the chat. */
+    async function refusedTile(code: string, ownerUserId: string | undefined) {
+      composing.value = false;
+      const opened = servePoolAndOwner();
+      openTile(INSTANCE);
+      const tile = mountTile(INSTANCE, ownerUserId, "ready");
+      await waitFor(() => expect(tile.result.current.address).toBe(CHAT_ID));
+      const host = on(opened, OWNER_HOST_ID);
+      if (host === undefined) throw new Error("the host was never asked");
+      const refuse = () =>
+        act(async () => {
+          host.session.emitRetriedRefusal(code);
+          await Promise.resolve();
+        });
+      await refuse();
+      return { opened, tile, host, refuse };
+    }
+
+    const hostSession = () =>
+      getChatSessionRegistry().peek(EPIC_ID, CHAT_ID, OWNER_HOST_ID);
+
+    it.each(["CHAT_OPEN_FAILED", "CHAT_EVICTED_UNREACHABLE"])(
+      "is read from the pool after %s, while the host's session goes on asking",
+      async (code) => {
+        const { opened, tile, host, refuse } = await refusedTile(
+          code,
+          OWNER_USER_ID,
+        );
+        await waitFor(() => expect(tile.result.current.address).toEqual(OWN));
+        const asking = hostSession();
+
+        await refuse();
+
+        expect(tile.result.current.address).toEqual(OWN);
+        expect(on(opened, POOL_HOST_ID)?.session.closed).toBe(false);
+        expect(host.session.closed).toBe(false);
+        expect(asking).not.toBeNull();
+        expect(hostSession()).toBe(asking);
+      },
+    );
+
+    it.each(["SESSION_NOT_READY", "SESSION_CLOSED"])(
+      "stays with the host after %s",
+      async (code) => {
+        const { opened, tile } = await refusedTile(code, OWNER_USER_ID);
+
+        expect(tile.result.current.address).toBe(CHAT_ID);
+        expect(on(opened, POOL_HOST_ID)).toBeUndefined();
+      },
+    );
+
+    it("goes back to the host once the host sends the chat", async () => {
+      const { tile } = await refusedTile("CHAT_OPEN_FAILED", OWNER_USER_ID);
+      await waitFor(() => expect(tile.result.current.address).toEqual(OWN));
+
+      act(() => {
+        hostSession()?.store.setState((state) => ({
+          connectionStatus: "open",
+          snapshotLoaded: true,
+          transcriptBaselineEpoch: state.connectionEpoch,
+          access: { role: "owner", ownerUserId: OWNER_USER_ID, canAct: true },
+        }));
+      });
+
+      await waitFor(() => expect(tile.result.current.address).toBe(CHAT_ID));
+    });
+
+    it("goes back to the host's session when the cloud refuses the copy, and stays there on the next failed attempt", async () => {
+      const { opened, tile, host, refuse } = await refusedTile(
+        "CHAT_OPEN_FAILED",
+        OWNER_USER_ID,
+      );
+      await waitFor(() => expect(on(opened, POOL_HOST_ID)).toBeDefined());
+
+      fatal(on(opened, POOL_HOST_ID), "CHAT_INDEX_UNAVAILABLE");
+      await waitFor(() => expect(tile.result.current.address).toBe(CHAT_ID));
+      await refuse();
+
+      expect(tile.result.current.address).toBe(CHAT_ID);
+      expect(host.session.closed).toBe(false);
+      expect(opened.map((open) => open.hostId)).toEqual([
+        OWNER_HOST_ID,
+        POOL_HOST_ID,
+      ]);
+    });
+
+    const mountAgain = () => mountTile(INSTANCE, OWNER_USER_ID, "ready");
+
+    /** The host's newest session is closed for good. */
+    const closeForGood = (opened: WireOpen[]) =>
+      fatal(
+        opened.findLast((open) => open.hostId === OWNER_HOST_ID),
+        "CHAT_STORE_UNUSABLE",
+      );
+
+    it.each([
+      {
+        order: "before the tile is mounted again",
+        closesBefore: true,
+      },
+      { order: "after the tile is mounted again", closesBefore: false },
+    ])(
+      "is on the host's session when it closes for good $order",
+      async ({ closesBefore }) => {
+        const { opened, tile } = await refusedTile(
+          "CHAT_OPEN_FAILED",
+          OWNER_USER_ID,
+        );
+        await waitFor(() => expect(tile.result.current.address).toEqual(OWN));
+        if (closesBefore) {
+          closeForGood(opened);
+          await waitFor(() =>
+            expect(tile.result.current.address).toBe(CHAT_ID),
+          );
+        }
+        tile.unmount();
+
+        const again = mountAgain();
+        if (!closesBefore) closeForGood(opened);
+
+        await waitFor(() => expect(again.result.current.address).toBe(CHAT_ID));
+      },
+    );
+
+    it("stays on the copy while the person composes, though the host sends the chat, and goes to the host after", async () => {
+      const { tile } = await refusedTile("CHAT_OPEN_FAILED", OWNER_USER_ID);
+      await waitFor(() => expect(tile.result.current.address).toEqual(OWN));
+      composing.value = true;
+      tile.rerender({ state: "ready" });
+
+      await act(async () => {
+        hostSession()?.store.setState((state) => ({
+          connectionStatus: "open",
+          snapshotLoaded: true,
+          transcriptBaselineEpoch: state.connectionEpoch,
+          access: { role: "owner", ownerUserId: OWNER_USER_ID, canAct: true },
+        }));
+        await Promise.resolve();
+      });
+      expect(tile.result.current.address).toEqual(OWN);
+
+      composing.value = false;
+      tile.rerender({ state: "ready" });
+      await waitFor(() => expect(tile.result.current.address).toBe(CHAT_ID));
+    });
+
+    it.each(["offline", "dropped"] as const)(
+      "starts on the pool again when mounted again after its host was %s",
+      async (state) => {
+        composing.value = false;
+        servePoolAndOwner();
+        openTile(INSTANCE);
+        const tile = mountTile(INSTANCE, OWNER_USER_ID, state);
+        await waitFor(() => expect(tile.result.current.address).toEqual(OWN));
+        tile.unmount();
+
+        const again = mountAgain();
+
+        await waitFor(() => expect(again.result.current.address).toEqual(OWN));
+      },
+    );
+
+    it.each([
+      { history: "had shown from it", shownFirst: true },
+      { history: "had never shown from it", shownFirst: false },
+    ])(
+      "stays with the host through a reconnect after its final close, for a chat the tile $history",
+      async ({ shownFirst }) => {
+        composing.value = false;
+        const opened = servePoolAndOwner();
+        openTile(INSTANCE);
+        const tile = mountTile(INSTANCE, OWNER_USER_ID, "ready");
+        await waitFor(() => expect(tile.result.current.address).toBe(CHAT_ID));
+        if (shownFirst) {
+          act(() => {
+            hostSession()?.store.setState((state) => ({
+              connectionStatus: "open",
+              snapshotLoaded: true,
+              transcriptBaselineEpoch: state.connectionEpoch,
+              access: {
+                role: "owner",
+                ownerUserId: OWNER_USER_ID,
+                canAct: true,
+              },
+            }));
+          });
+          // A changed transport rebuilds the session under the mounted tile,
+          // and the new one has to ask anew.
+          const rotated: RemoteHostDirectoryEntry = {
+            ...ownableTeamSandbox(),
+            publicKey: "rotated-key",
+          };
+          hostEntryRef.value = rotated;
+          tile.rerender({ state: "ready" });
+          await waitFor(() =>
+            expect(
+              opened.filter((open) => open.hostId === OWNER_HOST_ID),
+            ).toHaveLength(2),
+          );
+          expect(hostSession()?.store.getState().snapshotLoaded).toBe(false);
+        }
+        await act(async () => {
+          opened
+            .findLast((open) => open.hostId === OWNER_HOST_ID)
+            ?.session.emitRetriedRefusal("CHAT_OPEN_FAILED");
+          await Promise.resolve();
+        });
+        await waitFor(() => expect(tile.result.current.address).toEqual(OWN));
+        closeForGood(opened);
+        await waitFor(() => expect(tile.result.current.address).toBe(CHAT_ID));
+
+        tile.rerender({ state: "connecting" });
+        expect(tile.result.current.address).toBe(CHAT_ID);
+        tile.rerender({ state: "ready" });
+        expect(tile.result.current.address).toBe(CHAT_ID);
+      },
+    );
+
+    it("leaves the copy at once on a final close while the host list is held, and stays with the host once ready", async () => {
+      const { opened, tile } = await refusedTile(
+        "CHAT_OPEN_FAILED",
+        OWNER_USER_ID,
+      );
+      await waitFor(() => expect(tile.result.current.address).toEqual(OWN));
+
+      tile.rerender({ state: "holding" });
+      expect(tile.result.current.address).toEqual(OWN);
+
+      closeForGood(opened);
+      expect(tile.result.current.address).toBe(CHAT_ID);
+
+      tile.rerender({ state: "ready" });
+      await settle();
+      expect(tile.result.current.address).toBe(CHAT_ID);
+    });
+
+    it("stays with the host in a tile that knows no owner of the chat", async () => {
+      const { opened, tile } = await refusedTile("CHAT_OPEN_FAILED", undefined);
+
+      expect(tile.result.current.address).toBe(CHAT_ID);
+      expect(on(opened, POOL_HOST_ID)).toBeUndefined();
+    });
   });
 
   describe("a pool-selected tile's refusal", () => {
@@ -2979,6 +4670,7 @@ describe("the session a chat tile's binding selected, as the tab reads it", () =
         ?.code,
     ).toBe("CHAT_INDEX_UNAVAILABLE");
     expect(read.result.current).toEqual({
+      ownerRead: "unknown",
       fatalClose: null,
       poolIdentityMismatch: false,
     });
@@ -3084,8 +4776,6 @@ describe("the registry watches the canvas for its tile session record from the f
 
   afterEach(() => {
     cleanup();
-    servingWitness?.dispose();
-    servingWitness = null;
     hostEntryRef.value = null;
     globalClientRef.value = null;
     openTransportRef.fn = null;

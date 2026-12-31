@@ -6,14 +6,9 @@ import {
 import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import type { StageConfiguration } from "@/lib/sandboxes/sandbox-stage-model";
 import { useHostOwnership } from "@/hooks/auth/use-host-ownership";
+import { directoryHostOwner, type HostOwnerRead } from "@/lib/host/host-owner";
 
 const LOCAL_OWNER_SOURCE = Symbol("local-host-owner");
-
-/** Who owns a computer: a team or a person, by id. */
-export interface HostOwnerRead {
-  readonly kind: "team" | "user";
-  readonly id: string;
-}
 
 /**
  * Who owns `hostId`, or `null` while that is not known. Remote ownership
@@ -34,13 +29,9 @@ export function useHostOwner(hostId: string | null): HostOwnerRead | null {
     | typeof LOCAL_OWNER_SOURCE
     | null => {
     if (hostId === null) return null;
-    const entry = readHostDirectoryEntry(hostId);
-    if (entry === null) return null;
-    if (entry.kind === "local") return LOCAL_OWNER_SOURCE;
-    if (!isRemoteHostDirectoryEntry(entry)) return null;
-    if (entry.owner !== null) return `${entry.owner.kind}:${entry.owner.id}`;
-    const teamId = entry.sandbox?.ownerTeamId ?? null;
-    return teamId === null ? null : `team:${teamId}`;
+    const owner = directoryHostOwner(hostId);
+    if (owner === null) return null;
+    return owner === "local" ? LOCAL_OWNER_SOURCE : `${owner.kind}:${owner.id}`;
   }, [hostId]);
   const source = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
   const local = source === LOCAL_OWNER_SOURCE;
@@ -72,26 +63,12 @@ export function useHostOwnerTeamId(hostId: string | null): string | null {
 
 /**
  * The configuration a sandbox host was created in, from the person's host
- * directory, or `null` for a host that is not a sandbox and while the
+ * directory: Personal only when the row names the person as its owner. `null`
+ * for a row with no owner, a host that is not a sandbox, and while the
  * directory cannot say.
  */
-export function useSandboxHostConfiguration(
-  hostId: string | null,
-): StageConfiguration | null {
-  return useDirectorySandboxConfiguration(hostId, false);
-}
-
-/** `null` for a row with no owner, a host that is not a sandbox, and while the directory cannot say. */
 export function useSandboxHostPayer(
   hostId: string | null,
-): StageConfiguration | null {
-  return useDirectorySandboxConfiguration(hostId, true);
-}
-
-/** `personalNeedsOwner`: Personal only when the row names the person as its owner. */
-function useDirectorySandboxConfiguration(
-  hostId: string | null,
-  personalNeedsOwner: boolean,
 ): StageConfiguration | null {
   const subscribe = useCallback(
     (callback: () => void) =>
@@ -110,10 +87,8 @@ function useDirectorySandboxConfiguration(
     if (ownerTeamId !== null) {
       return `${ownerTeamId}${TEAM_SEPARATOR}${ownerTeamName ?? ""}`;
     }
-    return !personalNeedsOwner || entry.owner?.kind === "user"
-      ? PERSONAL_SNAPSHOT
-      : null;
-  }, [hostId, personalNeedsOwner]);
+    return entry.owner?.kind === "user" ? PERSONAL_SNAPSHOT : null;
+  }, [hostId]);
   const snapshot = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
   return useMemo((): StageConfiguration | null => {
     if (snapshot === null) return null;

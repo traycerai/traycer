@@ -18,6 +18,7 @@ import {
 } from "@/lib/cloud-epic-tasks-query";
 import { epicPinReadingListQueryOptions } from "@/lib/cloud-epic-tasks-query/reconciler-local-home-query";
 import {
+  findCachedTaskContext,
   readEpicTitlesFromCloudTaskCaches,
   reconcileAuthoritativeEpicTitleInCloudTaskCaches,
   removeDeletedEpicsFromCloudTaskCaches,
@@ -211,6 +212,39 @@ describe("removeDeletedEpicsFromCloudTaskCaches", () => {
     expect(
       queryClient.getQueryData<ListTasksResponse>(key)?.facets?.chatHosts,
     ).toEqual([{ hostId: "host-b", count: 1 }]);
+  });
+
+  it("drops an account-wide deletion from ordered pool pins only for that viewer", () => {
+    const client = new QueryClient();
+    const key = [
+      ...hostQueryKeys.method(
+        POOL_HOST_ID,
+        "epic.listPinned",
+        LIST_PINNED_TASKS_REQUEST,
+      ),
+    ];
+    const pins = {
+      version: "5",
+      tasks: ["c", "b", "a"].map((id) => listTaskLight(id, id, "user-1")),
+    };
+    const own = [...key, "user-1"];
+    const other = [...key, "user-2"];
+    client.setQueryData<ListPinnedTasksResponse>(own, pins);
+    client.setQueryData<ListPinnedTasksResponse>(other, pins);
+
+    removeDeletedEpicsFromCloudTaskCaches(
+      client,
+      { hostId: null, userId: "user-1" },
+      ["b"],
+    );
+
+    expect(client.getQueryData(own)).toEqual({
+      ...pins,
+      tasks: [pins.tasks[0], pins.tasks[2]],
+    });
+    expect(client.getQueryState(own)?.isInvalidated).toBe(true);
+    expect(client.getQueryData(other)).toEqual(pins);
+    expect(client.getQueryState(other)?.isInvalidated).toBe(false);
   });
 
   it("clears an already-retained deleted tail and rejects its late response", () => {
@@ -611,6 +645,42 @@ describe("updateEpicTitleInTaskContextsCaches", () => {
   });
 });
 
+describe("findCachedTaskContext", () => {
+  it("answers from the newest batch that found the task", () => {
+    const queryClient = new QueryClient();
+    const hold = (
+      taskIds: readonly string[],
+      updatedAt: number,
+      answer: GetTaskContextsResponse,
+    ) =>
+      queryClient.setQueryData<GetTaskContextsResponse>(
+        hostQueryKeys.epicTaskContexts("host-a", "user-1", taskIds),
+        answer,
+        { updatedAt },
+      );
+    const inEnvironment = (environmentId: string): GetTaskContextsResponse => ({
+      tasks: {
+        "epic-a": foundTask(listTaskLight("epic-a", "Alpha", "user-1")),
+      },
+      ownerEnvironmentIdByTaskId: { "epic-a": environmentId },
+    });
+    hold(["epic-a"], 1, inEnvironment("env-team"));
+    hold(["epic-a", "epic-b"], 3, inEnvironment("env-personal"));
+    hold(["epic-a", "epic-c"], 2, inEnvironment("env-team"));
+    hold(["epic-a", "epic-d"], 4, {
+      tasks: { "epic-a": { status: "unknown", reason: "transport" } },
+    });
+
+    expect(
+      findCachedTaskContext(
+        queryClient,
+        { hostId: null, userId: "user-1" },
+        "epic-a",
+      )?.ownerEnvironmentId,
+    ).toBe("env-personal");
+  });
+});
+
 describe("setEpicPinnedInCloudTaskCaches", () => {
   it("patches matching list and exact task-context caches", () => {
     const queryClient = new QueryClient();
@@ -698,6 +768,42 @@ describe("the pin-reading cache follows title and delete writes", () => {
       generationByIdentity: {},
       deletedEpicIdsByScope: {},
     });
+  });
+
+  it("renames a task on a retained page without resetting the cursor or another viewer", () => {
+    const { hostId, userId } = PIN_SCOPE;
+    const own = cloudEpicTasksPageIdentity(
+      hostId,
+      userId,
+      LIST_CLOUD_TASKS_REQUEST,
+    );
+    const other = cloudEpicTasksPageIdentity(
+      hostId,
+      "other",
+      LIST_CLOUD_TASKS_REQUEST,
+    );
+    const generation = cloudEpicTasksPageGeneration(own);
+    const page = {
+      tasks: [listTaskLight("epic-a", "Old", userId)],
+      hasMore: true,
+      nextCursor: "c2",
+    };
+    const store = useCloudEpicTasksPagesStore.getState();
+    store.appendPage(own, generation, page);
+    store.appendPage(other, cloudEpicTasksPageGeneration(other), page);
+    updateEpicTitleInCloudTaskCaches(
+      new QueryClient(),
+      PIN_SCOPE,
+      "epic-a",
+      " Renamed ",
+    );
+
+    const pages = useCloudEpicTasksPagesStore.getState().pagesByIdentity;
+    expect(pages[own]).toEqual([
+      { ...page, tasks: [listTaskLight("epic-a", "Renamed", userId)] },
+    ]);
+    expect(pages[other]).toEqual([page]);
+    expect(cloudEpicTasksPageGeneration(own)).toBe(generation);
   });
 
   it("patches a title into the cached reading for its host and user only, and reads it back", () => {

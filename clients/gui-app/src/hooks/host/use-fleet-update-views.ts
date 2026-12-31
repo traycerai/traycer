@@ -240,11 +240,13 @@ async function observeHostUpdate(input: {
  * ⚠ THE EXACT KEY, not the method scope, because `getQueryState` matches a key
  * rather than a prefix — and that couples this lookup to how `useHostQuery`
  * builds it: `[...hostMethod(hostId, method, params), ...cacheKeyIdentity]`.
- * Both canonical `host.status` consumers pass empty params and no
- * `cacheKeyIdentity`, so the key is exactly what this reconstructs. If either
- * ever gains a `cacheKeyIdentity`, this lookup MISSES and coalescing degrades
- * silently — every coalesced host quietly reverts to a borrowed read, correct
- * in every answer it gives and paying for a round trip that was already paid.
+ * Both canonical `host.status` consumers pass empty params and, for a computer,
+ * no `cacheKeyIdentity`, so the key is exactly what this reconstructs. The
+ * Overview keys a sandbox's by its wake, so a sandbox takes a borrowed read. If
+ * a computer's ever gains a `cacheKeyIdentity`, this lookup MISSES and
+ * coalescing degrades silently — every coalesced host quietly reverts to a
+ * borrowed read, correct in every answer it gives and paying for a round trip
+ * that was already paid.
  * A silent efficiency regression is the kind nobody reports, so: the
  * call-count test that proves coalescing is what would catch it, and it is
  * load-bearing for that reason rather than for its own assertion.

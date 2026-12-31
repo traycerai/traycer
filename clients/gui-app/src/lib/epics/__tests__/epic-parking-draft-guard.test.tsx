@@ -430,8 +430,7 @@ describe("renderer parking draft-guard pins", () => {
     // proves an epic that never held a draft still parks; this one proves
     // the veto is WITHDRAWN once held text is emptied out - the
     // `hasUserEdits && !isEmpty` gate falling back to false through its
-    // `!isEmpty` clause specifically, which `reset()` (arm 3) never
-    // exercises since it clears `hasUserEdits` directly.
+    // `!isEmpty` clause.
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const user = userEvent.setup({ delay: null });
     const EPIC_ID = "epic-draft-cleared-to-empty";
@@ -456,9 +455,7 @@ describe("renderer parking draft-guard pins", () => {
     await user.type(editor, "draft text");
     expect(editor.textContent).toContain("draft text");
 
-    // Select all and delete, through the editor itself - not `reset()` -
-    // so this genuinely exercises `onUpdate`/`isEmpty`, not the imperative
-    // handle's own `setHasUserEdits(false)`.
+    // Through the editor itself, so this exercises `onUpdate`/`isEmpty`.
     await user.keyboard("{Control>}a{/Control}{Backspace}");
     expect(screen.getByLabelText("Reply A").textContent).toBe("");
 
@@ -498,12 +495,9 @@ describe("renderer parking draft-guard pins", () => {
     });
     expect(isEpicParked(EPIC_ID)).toBe(false);
 
-    // Clear the draft the way production does on a successful submit - the
-    // composer's imperative `reset()` handle - without touching visibility
-    // again. The park must land synchronously inside this `act`.
-    act(() => {
-      refA.current?.reset();
-    });
+    // Empty the box without touching visibility again: the park lands on that
+    // alone.
+    await user.keyboard("{Control>}a{/Control}{Backspace}");
     expect(isEpicParked(EPIC_ID)).toBe(true);
   });
 
@@ -621,7 +615,7 @@ describe("renderer parking draft-guard pins", () => {
     });
     expect(isEpicParked(EPIC_ID)).toBe(false);
 
-    // Unmount the composer WITHOUT submitting - no `reset()`, no onSubmit.
+    // Unmount the composer WITHOUT submitting.
     act(() => {
       view.rerender(
         <Harness

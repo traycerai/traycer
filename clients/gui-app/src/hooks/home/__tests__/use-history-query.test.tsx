@@ -15,7 +15,6 @@ import type {
   ListTaskLight,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { SchemaVersion } from "@traycer/protocol/framework/index";
-import type { TaskKind } from "@traycer/protocol/host/epic/task-kind";
 import type { OrganizationView } from "@traycer/protocol/host/organization/contracts";
 import type {
   TaskLabel,
@@ -23,6 +22,7 @@ import type {
 } from "@traycer/protocol/host/organization/schemas";
 import type { WorktreeHostEntryV12 } from "@traycer/protocol/host/worktree-schemas";
 import type { ListCloudTasksRequest } from "@/lib/cloud-epic-tasks-query";
+import type { ListedTaskKind } from "@/lib/epics/listed-task-kind";
 import {
   DEFAULT_HISTORY_SEARCH,
   patchHistorySearch,
@@ -33,6 +33,18 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { poolEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
 import { settleProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
+
+import type { TaskListEnvironmentOption } from "@/components/layout/tabs/side-strip/task-list-grouping";
+
+vi.mock(
+  "@/components/layout/tabs/side-strip/use-task-list-environments",
+  () => ({
+    useTaskListEnvironmentsRead: () => ({
+      environments: testState.environments,
+      answered: testState.environmentsAnswered,
+    }),
+  }),
+);
 
 const testState = vi.hoisted(() => {
   const tasks: ListTaskLight[] = [];
@@ -54,6 +66,7 @@ const testState = vi.hoisted(() => {
     tasks,
     response,
     isFetching: false,
+    isRefreshing: false,
     isPlaceholderData: false,
     hasNextPage: false,
     worktreesByEpicId: new Map<string, readonly WorktreeHostEntryV12[]>(),
@@ -64,6 +77,9 @@ const testState = vi.hoisted(() => {
     taskContexts: new Map<string, ListTaskLight>(),
     recentAtByTaskId: new Map<string, number>(),
     localHomedTaskIds: new Set<string>(),
+    ownerEnvironmentAnsweredTaskIds: new Set<string>(),
+    environments: [] as readonly TaskListEnvironmentOption[],
+    environmentsAnswered: true,
     taskContextsError: null as Error | null,
     // `useEpicGetTaskContexts`'s `isFetching`, so a test can hold context
     // hydration outstanding independently of the cloud query.
@@ -107,6 +123,7 @@ const testState = vi.hoisted(() => {
     // the cloud-authorization verdict - only capturing the argument proves it.
     taskContextsEnabledCalls: [] as boolean[],
     taskContextsHostIdCalls: [] as Array<string | null | undefined>,
+    refetchTaskContexts: vi.fn(() => Promise.resolve()),
     organizationRefresh: vi.fn(() => Promise.resolve()),
     organizationView,
     // Every `request` `useHistoryQuery` derived and handed to the (mocked)
@@ -154,6 +171,7 @@ vi.mock("@/hooks/epics/use-cloud-epic-tasks-query", () => ({
       firstPagePending:
         testState.queryIsPending && !testState.presentsCachedPage,
       firstPageError: null,
+      filterUnsupported: null,
       query: {
         // Facets ride along even on the query branch: the real server computes
         // them for every FIRST page regardless of filters, and this query
@@ -164,6 +182,7 @@ vi.mock("@/hooks/epics/use-cloud-epic-tasks-query", () => ({
             ? testState.response
             : { tasks, hasMore: false, facets: testState.response.facets },
         isPending: testState.queryIsPending,
+        isLoading: testState.queryIsPending && testState.isFetching,
         isFetching: testState.isFetching,
         isPlaceholderData: testState.isPlaceholderData,
         error: null,
@@ -171,6 +190,8 @@ vi.mock("@/hooks/epics/use-cloud-epic-tasks-query", () => ({
       },
       refetch: testState.refetch,
       refetchKeepingPages: testState.refetchKeepingPages,
+      refetchOnScreen: () => Promise.resolve(),
+      isRefreshing: testState.isRefreshing,
       fetchNextPage: testState.fetchNextPage,
       fetchAllPages: testState.fetchAllPages,
       hasNextPage: testState.hasNextPage,
@@ -239,9 +260,11 @@ vi.mock("@/hooks/epic/use-epic-get-task-contexts-query", () => ({
       // because the projection now READS it - a context-only hit is the one path
       // where nothing else can say the epic is local-homed.
       localHomedTaskIds: testState.localHomedTaskIds,
+      ownerEnvironmentAnsweredTaskIds:
+        testState.ownerEnvironmentAnsweredTaskIds,
       isFetching: testState.taskContextsFetching,
       error: testState.taskContextsError,
-      refetch: () => Promise.resolve(),
+      refetch: testState.refetchTaskContexts,
       refetchBatches: [],
     };
   },
@@ -287,6 +310,7 @@ describe("useHistoryQuery", () => {
     ];
     testState.response = { tasks: testState.tasks, hasMore: false };
     testState.isFetching = false;
+    testState.isRefreshing = false;
     testState.isPlaceholderData = false;
     testState.hasNextPage = false;
     testState.worktreesByEpicId = new Map();
@@ -299,6 +323,9 @@ describe("useHistoryQuery", () => {
     testState.taskContextsError = null;
     testState.taskContextsFetching = false;
     testState.localHomedTaskIds = new Set<string>();
+    testState.ownerEnvironmentAnsweredTaskIds = new Set<string>();
+    testState.environments = [];
+    testState.environmentsAnswered = true;
     testState.refetch.mockReset();
     testState.refetchKeepingPages.mockReset();
     testState.rawRefetch.mockReset();
@@ -311,6 +338,7 @@ describe("useHistoryQuery", () => {
     testState.queryIsPending = false;
     testState.taskContextsEnabledCalls = [];
     testState.taskContextsHostIdCalls = [];
+    testState.refetchTaskContexts.mockClear();
     testState.requestCalls = [];
     testState.listTasksVersion = null;
     testState.organizationRefresh.mockReset();
@@ -376,6 +404,7 @@ describe("useHistoryQuery", () => {
           query: "task-history",
         }),
         nowMs: Date.now(),
+        filterOptions: true,
       }),
     );
     expect(result.current.localContextMatchKey).toBe('["epic-alpha","local"]');
@@ -481,8 +510,9 @@ describe("useHistoryQuery", () => {
     "shows $shown for $selected in $mode mode",
     ({ mode, selected, shown }) => {
       // The cached rows stand while the request for the new labels is in
-      // flight, so the hook narrows them itself.
-      testState.isFetching = true;
+      // flight as placeholder data, so the hook narrows this unacknowledged
+      // prior page itself.
+      testState.isPlaceholderData = true;
       testState.tasks = [
         labelledTask("infra", ["Infra"]),
         labelledTask("butterfly", ["🦋"]),
@@ -511,7 +541,7 @@ describe("useHistoryQuery", () => {
 
   it.each<{
     readonly label: string;
-    readonly taskKinds: ReadonlyArray<TaskKind>;
+    readonly taskKinds: ReadonlyArray<ListedTaskKind>;
     readonly labelNames: ReadonlyArray<string>;
     readonly mode: "any" | "all";
     readonly shown: ReadonlyArray<string>;
@@ -532,11 +562,11 @@ describe("useHistoryQuery", () => {
       shown: ["legacy-fac"],
     },
     {
-      label: "Factory OR Ops under any-mode",
+      label: "Factory AND Ops with separate Type and Labels semantics",
       taskKinds: ["factory"],
       labelNames: ["Ops"],
       mode: "any",
-      shown: ["factory-only", "factory-ops", "plain-ops"],
+      shown: ["factory-ops"],
     },
     {
       label: "Factory AND Ops under all-mode",
@@ -554,17 +584,16 @@ describe("useHistoryQuery", () => {
       shown: [],
     },
     {
-      label:
-        "task kind excludes factories and phases while keeping local-only epics",
+      label: "task kind excludes factories, phases, and local-only epics",
       taskKinds: ["task"],
       labelNames: [],
       mode: "any",
-      shown: ["legacy-fac", "local-only", "plain-ops"],
+      shown: ["legacy-fac", "plain-ops"],
     },
   ])(
     "filters cached rows locally for taskKinds: $label",
     ({ taskKinds, labelNames, mode, shown }) => {
-      testState.isFetching = true;
+      testState.isPlaceholderData = true;
       testState.tasks = [
         { ...labelledTask("factory-ops", ["Ops"]), kind: "factory" },
         {
@@ -1131,6 +1160,15 @@ describe("useHistoryQuery", () => {
     });
   });
 
+  it("reports fetching while the person's own refresh is in flight", () => {
+    testState.isFetching = true;
+    testState.isRefreshing = true;
+
+    render(<HistoryQueryHarness search={DEFAULT_HISTORY_SEARCH} />);
+
+    expect(screen.getByTestId("fetching").textContent).toBe("true");
+  });
+
   describe("count pending", () => {
     const countPending = (): string =>
       screen.getByTestId("count-pending").textContent;
@@ -1174,7 +1212,7 @@ describe("useHistoryQuery", () => {
 
       render(<HistoryQueryHarness search={DEFAULT_HISTORY_SEARCH} />);
 
-      expect(screen.getByTestId("fetching").textContent).toBe("true");
+      expect(screen.getByTestId("fetching").textContent).toBe("false");
       expect(countPending()).toBe("false");
     });
 
@@ -1211,6 +1249,68 @@ describe("useHistoryQuery", () => {
       render(<HistoryQueryHarness search={DEFAULT_HISTORY_SEARCH} />);
 
       expect(countPending()).toBe("false");
+    });
+  });
+
+  describe("searching", () => {
+    const searching = (): string => screen.getByTestId("searching").textContent;
+    const typed = patchHistorySearch(DEFAULT_HISTORY_SEARCH, {
+      query: "beta",
+    });
+
+    it("is true while a typed query debounces", () => {
+      const { rerender } = render(
+        <HistoryQueryHarness search={DEFAULT_HISTORY_SEARCH} />,
+      );
+
+      rerender(<HistoryQueryHarness search={typed} />);
+
+      expect(searching()).toBe("true");
+    });
+
+    it.each([
+      {
+        state: "fetches with placeholder data",
+        isFetching: true,
+        isPlaceholderData: true,
+        taskContextsFetching: false,
+      },
+      {
+        state: "hydrates local matches",
+        isFetching: false,
+        isPlaceholderData: false,
+        taskContextsFetching: true,
+      },
+    ])("is true while a typed query $state", (held) => {
+      testState.isFetching = held.isFetching;
+      testState.isPlaceholderData = held.isPlaceholderData;
+      testState.taskContextsFetching = held.taskContextsFetching;
+
+      render(<HistoryQueryHarness search={typed} />);
+
+      expect(searching()).toBe("true");
+    });
+
+    it.each([
+      { read: "the list with no query", search: DEFAULT_HISTORY_SEARCH },
+      { read: "an already answered query", search: typed },
+    ])("is false while $read is re-read", ({ search }) => {
+      testState.isFetching = true;
+
+      render(<HistoryQueryHarness search={search} />);
+
+      expect(screen.getByTestId("fetching").textContent).toBe("false");
+      expect(searching()).toBe("false");
+    });
+
+    it("is false as soon as a typed query is cleared", () => {
+      const { rerender } = render(<HistoryQueryHarness search={typed} />);
+
+      rerender(<HistoryQueryHarness search={DEFAULT_HISTORY_SEARCH} />);
+
+      // The debounced value still holds the old query.
+      expect(screen.getByTestId("fetching").textContent).toBe("true");
+      expect(searching()).toBe("false");
     });
   });
 
@@ -1366,6 +1466,46 @@ describe("useHistoryQuery", () => {
         "traycer/gui-app|aaa/local-repo",
       );
     });
+  });
+
+  it("answers the same rows with no filter options when the caller draws none", () => {
+    testState.response = {
+      tasks: testState.tasks,
+      hasMore: false,
+      facets: {
+        repos: [
+          { repoIdentifier: { owner: "traycer", repo: "gui-app" }, count: 1 },
+        ],
+        workspaces: [
+          {
+            workspaceIdentifier: { hostId: "host-1", workspacePath: "/repo" },
+            count: 1,
+          },
+        ],
+        ownershipScopes: [],
+      },
+    };
+    const queried = (filterOptions: boolean) =>
+      renderHook(() =>
+        useHistoryQuery({
+          search: DEFAULT_HISTORY_SEARCH,
+          nowMs: Date.now(),
+          filterOptions,
+        }),
+      ).result.current.data;
+
+    const listed = queried(true);
+    const bare = queried(false);
+
+    expect(listed?.availableRepos).toEqual(["traycer/gui-app"]);
+    expect(listed?.availableWorkspaces).toHaveLength(1);
+    expect(bare?.availableRepos).toEqual([]);
+    expect(bare?.availableWorkspaces).toEqual([]);
+    expect(bare?.items).toEqual(listed?.items);
+    expect(bare?.items.map((item) => item.epicId)).toEqual([
+      "epic-beta",
+      "epic-alpha",
+    ]);
   });
 
   describe("chat-host filter", () => {
@@ -1585,7 +1725,7 @@ describe("useHistoryQuery", () => {
   it("derives the same cloud request as the drawer and the History surface for the default search", () => {
     render(
       <>
-        {/* Mirrors DrawerTaskList's call (mobile-nav-drawer.tsx): nowMs is
+        {/* Mirrors SidebarTaskHistory's call (sidebar-task-history.tsx): nowMs is
             always null there. */}
         <HistoryQueryHarness search={DEFAULT_HISTORY_SEARCH} />
         {/* Mirrors the History surface's call (epics-list-panel.tsx): a real
@@ -1614,7 +1754,11 @@ describe("useHistoryQuery", () => {
     it("requests and returns recent when epic.listTasks is absent from the negotiated manifest", () => {
       testState.listTasksVersion = false;
       const { result } = renderHook(() =>
-        useHistoryQuery({ search: createdSearch, nowMs: null }),
+        useHistoryQuery({
+          search: createdSearch,
+          nowMs: null,
+          filterOptions: true,
+        }),
       );
 
       expect(testState.requestCalls.at(-1)?.sort).toBe("recent");
@@ -1625,7 +1769,11 @@ describe("useHistoryQuery", () => {
     it("requests created-desc on a host at epic.listTasks 1.11", () => {
       testState.listTasksVersion = { major: 1, minor: 11 };
       const { result } = renderHook(() =>
-        useHistoryQuery({ search: createdSearch, nowMs: null }),
+        useHistoryQuery({
+          search: createdSearch,
+          nowMs: null,
+          filterOptions: true,
+        }),
       );
 
       expect(testState.requestCalls.at(-1)?.sort).toBe("created-desc");
@@ -1681,6 +1829,7 @@ describe("useHistoryQuery", () => {
           query: "context-peer-branch",
         }),
         nowMs: null,
+        filterOptions: true,
       }),
     );
 
@@ -1696,6 +1845,224 @@ describe("useHistoryQuery", () => {
         ]),
       );
     });
+  });
+
+  it.each([
+    ["refreshes task contexts through the serving computer", true],
+    ["leaves task contexts alone while no computer serves them", false],
+  ])("%s", async (_title, computerServes) => {
+    settleProcessHostRpcTierPlan(poolEntry);
+    const contextHostId = "history-context-computer";
+    mountTestSelectionAuthority({
+      hosts: [
+        {
+          hostId: contextHostId,
+          kind: "local",
+          teamOwned: false,
+          route: "relay" as const,
+        },
+      ],
+      localHostId: contextHostId,
+      readyComputers: computerServes ? [contextHostId] : [],
+    });
+    testState.worktreeIndex = [
+      {
+        ...worktreeWithPullRequest(84),
+        branch: "context-refresh-branch",
+        owners: [
+          {
+            epicId: "context-refresh-extra",
+            ownerKind: "chat",
+            ownerId: "context-refresh-chat",
+            updatedAt: 1,
+          },
+        ],
+      },
+    ];
+    const { result } = renderHook(() =>
+      useHistoryQuery({
+        search: patchHistorySearch(DEFAULT_HISTORY_SEARCH, {
+          query: "context-refresh-branch",
+        }),
+        nowMs: null,
+        filterOptions: true,
+      }),
+    );
+    await waitFor(() => {
+      expect(testState.taskContextsEnabledCalls.at(-1)).toBe(computerServes);
+      expect(result.current.localContextMatchKey).toBe(
+        '["context-refresh-extra"]',
+      );
+    });
+
+    await act(() => result.current.refetch());
+
+    expect(testState.refetch).toHaveBeenCalledTimes(1);
+    expect(testState.refetchTaskContexts).toHaveBeenCalledTimes(
+      computerServes ? 1 : 0,
+    );
+  });
+
+  it("uses @1.6 ownerEnvironmentId on worktree context extras to exclude foreign-owned team shares from Team A, and withholds unverified extras on @1.5 peers", async () => {
+    testState.environments = [
+      {
+        id: "personal",
+        directoryId: "env_PERSONAL",
+        ownerId: "user-1",
+        bucket: "personal",
+        label: "Personal",
+        hostId: null,
+      },
+      {
+        id: "env_TEAM_A",
+        directoryId: "env_TEAM_A",
+        ownerId: "team-a",
+        bucket: "team",
+        label: "Team A",
+        hostId: null,
+      },
+    ];
+    testState.tasks = [];
+    testState.response = { tasks: [], hasMore: false };
+    testState.fetchAllPages.mockResolvedValue([]);
+    testState.worktreeIndex = [
+      {
+        worktreePath: "/worktrees/foreign-shared",
+        repoLabel: "traycer/gui-app",
+        repoIdentifier: { owner: "traycer", repo: "gui-app" },
+        branch: "feature/foreign-shared",
+        inUse: false,
+        uncommittedCount: 0,
+        gitRemovable: false,
+        scripts: null,
+        lastActivityAt: null,
+        owners: [
+          {
+            epicId: "epic-foreign-shared",
+            ownerKind: "chat",
+            ownerId: "chat-1",
+            updatedAt: 1,
+          },
+          {
+            epicId: "epic-legacy-team-a",
+            ownerKind: "chat",
+            ownerId: "chat-2",
+            updatedAt: 1,
+          },
+        ],
+        branchStatus: null,
+        createdAt: null,
+        prState: null,
+        prNumber: null,
+        prUrl: null,
+        mergedHeadShaMatches: false,
+        submodules: [],
+        atBaseCommit: false,
+      },
+    ];
+    const teamGrant = {
+      role: "editor" as const,
+      accessType: "organization" as const,
+      organizationId: "team-a",
+      grantedBy: "user-2",
+      grantedAt: 1,
+    };
+    const foreignBase = taskLight(
+      "epic-foreign-shared",
+      "Unrelated Title",
+      "traycer/gui-app",
+    );
+    const legacyBase = taskLight(
+      "epic-legacy-team-a",
+      "Other Title",
+      "traycer/gui-app",
+    );
+    if (
+      foreignBase.epic === null ||
+      foreignBase.epic === undefined ||
+      legacyBase.epic === null ||
+      legacyBase.epic === undefined
+    ) {
+      throw new Error("Expected epic fixtures");
+    }
+    const foreignTask: ListTaskLight = {
+      ...foreignBase,
+      ownerEnvironmentId: "env_FOREIGN",
+      epic: { ...foreignBase.epic, permission: teamGrant },
+    };
+    const legacyTeamTask: ListTaskLight = {
+      ...legacyBase,
+      epic: { ...legacyBase.epic, permission: teamGrant },
+    };
+    testState.taskContexts = new Map([
+      ["epic-foreign-shared", foreignTask],
+      ["epic-legacy-team-a", legacyTeamTask],
+    ]);
+
+    // 1. @1.6 answered ownership: foreign-owned row is excluded from Team A, legacy Team A row matches.
+    testState.ownerEnvironmentAnsweredTaskIds = new Set([
+      "epic-foreign-shared",
+      "epic-legacy-team-a",
+    ]);
+    const search = patchHistorySearch(DEFAULT_HISTORY_SEARCH, {
+      query: "foreign-shared",
+      environmentIds: ["env_TEAM_A"],
+    });
+    const { result, rerender } = renderHook(
+      ({ nextSearch }: { readonly nextSearch: HistorySearchState }) =>
+        useHistoryQuery({
+          search: nextSearch,
+          nowMs: Date.now(),
+          filterOptions: true,
+        }),
+      { initialProps: { nextSearch: search } },
+    );
+
+    expect(result.current.data?.items.map((item) => item.epicId)).toEqual([
+      "epic-legacy-team-a",
+    ]);
+    const allV16 = await result.current.fetchAllItems(
+      new AbortController().signal,
+    );
+    expect(allV16?.map((item) => item.epicId)).toEqual(["epic-legacy-team-a"]);
+
+    // 2. Old @1.5 peer (no ownerEnvironmentIdByTaskId): withhold unverified extras fail-closed.
+    testState.ownerEnvironmentAnsweredTaskIds = new Set();
+    testState.taskContexts = new Map([
+      [
+        "epic-foreign-shared",
+        { ...foreignTask, ownerEnvironmentId: undefined },
+      ],
+      ["epic-legacy-team-a", legacyTeamTask],
+    ]);
+    rerender({ nextSearch: { ...search } });
+    expect(result.current.data?.items).toEqual([]);
+    const allV15 = await result.current.fetchAllItems(
+      new AbortController().signal,
+    );
+    expect(allV15).toEqual([]);
+  });
+
+  it("keeps isCountPending true while an environment filter is active and the directory has not answered", () => {
+    testState.environmentsAnswered = false;
+    const search = patchHistorySearch(DEFAULT_HISTORY_SEARCH, {
+      environmentIds: ["env_TEAM_A"],
+    });
+    const { result, rerender } = renderHook(
+      ({ nextSearch }: { readonly nextSearch: HistorySearchState }) =>
+        useHistoryQuery({
+          search: nextSearch,
+          nowMs: Date.now(),
+          filterOptions: true,
+        }),
+      { initialProps: { nextSearch: search } },
+    );
+
+    expect(result.current.isCountPending).toBe(true);
+
+    testState.environmentsAnswered = true;
+    rerender({ nextSearch: { ...search } });
+    expect(result.current.isCountPending).toBe(false);
   });
 });
 
@@ -1715,7 +2082,11 @@ function joined(
 function HistoryQueryHarness(props: {
   readonly search: HistorySearchState;
 }): ReactElement {
-  const result = useHistoryQuery({ search: props.search, nowMs: null });
+  const result = useHistoryQuery({
+    search: props.search,
+    nowMs: null,
+    filterOptions: true,
+  });
   return (
     <div>
       <button
@@ -1729,13 +2100,14 @@ function HistoryQueryHarness(props: {
       <button
         type="button"
         onClick={() => {
-          void result.refetchTasks();
+          void result.refetchTasks(0);
         }}
       >
         Refresh tasks
       </button>
       <div data-testid="pending">{String(result.isPending)}</div>
       <div data-testid="fetching">{String(result.isFetching)}</div>
+      <div data-testid="searching">{String(result.isSearching)}</div>
       <div data-testid="host-requires-cloud-to-list">
         {String(result.data?.hostRequiresCloudToList ?? false)}
       </div>
@@ -1831,7 +2203,11 @@ function HistorySurfaceHarness(props: {
   readonly search: HistorySearchState;
   readonly nowMs: number;
 }): null {
-  useHistoryQuery({ search: props.search, nowMs: props.nowMs });
+  useHistoryQuery({
+    search: props.search,
+    nowMs: props.nowMs,
+    filterOptions: true,
+  });
   return null;
 }
 

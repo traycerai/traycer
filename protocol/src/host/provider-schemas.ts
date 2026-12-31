@@ -47,6 +47,7 @@ import {
   nativeListResultSchema,
   nativeListResultSchemaV1016,
   nativeListResultSchemaV1022,
+  nativeListResultSchemaV1025,
   nativeListResultSchemaBeforeMcpRemedies,
   nativeListResultSchemaV101Preimage,
   nativeListResultSchemaV70Preimage,
@@ -3144,6 +3145,26 @@ export type ProvidersListRequestV1020 = z.infer<
   typeof providersListRequestSchemaV1020
 >;
 
+/** A message can ask for the accounts of its own provider while the full list loads. */
+export const providersListRequestSchemaV1023 = lazySchema(() =>
+  providersListRequestSchemaV1020.extend({
+    onlyProvider: providerIdSchema.optional(),
+  }),
+);
+export type ProvidersListRequestV1023 = z.infer<
+  typeof providersListRequestSchemaV1023
+>;
+
+/** Only a scheduling hint on a scoped read. Never selects an account or requests material. */
+export const providersListRequestSchemaV1024 = lazySchema(() =>
+  providersListRequestSchemaV1023.extend({
+    waitingProfileId: z.string().min(1).optional(),
+  }),
+);
+export type ProvidersListRequestV1024 = z.infer<
+  typeof providersListRequestSchemaV1024
+>;
+
 /** Frozen 10.20 response before 10.21 added `provenance` on the provider row. */
 export const providersListResponseSchemaV1020Preimage = lazySchema(() =>
   providersListResponseSchemaV1019Preimage.extend({
@@ -3168,9 +3189,21 @@ export const providersListResponseSchemaV1021Preimage = lazySchema(() =>
   }),
 );
 
-export const providersListResponseSchema = lazySchema(() =>
+export const providersListResponseSchemaV1022Preimage = lazySchema(() =>
   providersListResponseSchemaV1021Preimage.extend({
     native: nativeListResultSchemaV1022.nullable().default(null),
+  }),
+);
+// The 10.23 filter changes only the request. Keep the published 10.22 row frozen.
+export const providersListResponseSchemaV1023Preimage = lazySchema(() =>
+  providersListResponseSchemaV1022Preimage.clone(),
+);
+export const providersListResponseSchemaV1024Preimage = lazySchema(() =>
+  providersListResponseSchemaV1023Preimage.clone(),
+);
+export const providersListResponseSchema = lazySchema(() =>
+  providersListResponseSchemaV1024Preimage.extend({
+    native: nativeListResultSchemaV1025.nullable().default(null),
   }),
 );
 export type ProvidersListResponse = z.infer<typeof providersListResponseSchema>;
@@ -5660,6 +5693,25 @@ export const providersStartTerminalLoginRequestSchemaV20 = lazySchema(() =>
     rows: z.number().int().positive(),
   }),
 );
+export const providersStartTerminalLoginRequestSchemaV30 = lazySchema(() =>
+  providersStartTerminalLoginRequestSchemaV20.extend({
+    profileId: z.string().min(1).nullable(),
+  }),
+);
+export type ProvidersStartTerminalLoginRequestV30 = z.infer<
+  typeof providersStartTerminalLoginRequestSchemaV30
+>;
+
+export const providersCreateKiroProfileRequestSchema = lazySchema(() =>
+  z.strictObject({ label: z.string().trim().min(1).max(64) }),
+);
+export type ProvidersCreateKiroProfileRequest = z.infer<
+  typeof providersCreateKiroProfileRequestSchema
+>;
+export const providersCreateKiroProfileResponseSchema = lazySchema(() =>
+  z.strictObject({ profileId: z.string().min(1) }),
+);
+
 export type ProvidersStartTerminalLoginRequestV20 = z.infer<
   typeof providersStartTerminalLoginRequestSchemaV20
 >;

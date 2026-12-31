@@ -3,6 +3,7 @@ import { setMobileApp } from "@/lib/mobile-app";
 import {
   adoptLandingDraft,
   applyLandingDraftDesktopProjection,
+  collectLandingDirtyWrites,
   collectUnadoptedLandingDrafts,
   emptyLandingDraftWorkspaceSnapshot,
   EMPTY_LANDING_DRAFT_CONTENT,
@@ -185,6 +186,7 @@ const WINDOW_ID = "window-1";
  * answers what main then holds, as a reopened window reads it.
  */
 function projectToMainWindow(): {
+  readonly windows: PerWindowState;
   readonly saved: () => Promise<DesktopPerWindowSnapshot>;
 } {
   const windows = new PerWindowState(null);
@@ -193,6 +195,7 @@ function projectToMainWindow(): {
   });
   setLandingDraftDesktopProjectionBridge(projection);
   return {
+    windows,
     saved: async () => {
       await projection.flush();
       return windows.landingProjection(WINDOW_ID);
@@ -325,6 +328,7 @@ describe("removeLandingDraftWorkspaceFolder / setLandingDraftWorkspacePrimary (p
 
 describe("useLandingDraftStore", () => {
   beforeEach(async () => {
+    setMobileApp(false);
     window.localStorage.clear();
     resetStore();
     useAuthStore.setState({
@@ -343,6 +347,7 @@ describe("useLandingDraftStore", () => {
   });
 
   afterEach(() => {
+    setMobileApp(false);
     resetStore();
     draftRuntimeRegistry.resetForTesting();
     resetDraftMirrorCoordinatorForTests();
@@ -460,6 +465,119 @@ describe("useLandingDraftStore", () => {
     ).toEqual(textContent("returned draft"));
   });
 
+  it.each(["picked", "seeded", "edited then picked"])(
+    "restores desktop fallback pictures only before an editor change (folder %s)",
+    async (action) => {
+      const main = projectToMainWindow();
+      const { windows } = main;
+      const fallback = {
+        id: "fallback",
+        content: desktopTextContent("words"),
+        selection: null,
+        lastTouchedAt: 1,
+        settings: null,
+        workspace: null,
+        workspaceSeedPending: true,
+        closed: null,
+      };
+      const { id } = fallback;
+      const picture: DesktopJsonValue = {
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [
+              { type: "text", text: "words" },
+              {
+                type: "imageAttachment",
+                attrs: {
+                  id: "photo",
+                  hash: "a".repeat(64),
+                  fileName: "photo.png",
+                  mimeType: "image/png",
+                  size: 100,
+                },
+              },
+            ],
+          },
+        ],
+      };
+      const upgrade = {
+        token: "upgrade",
+        previousFingerprint: landingDraftContentFingerprint(fallback.content),
+        fingerprint: landingDraftContentFingerprint(picture),
+      };
+      windows.bindDeliveredLandingDrafts({
+        retiredState: () => "live",
+        retirementReady: () => true,
+        deliveryRevision: () => 0,
+        removalsWritten: () => {},
+        onRetirementChange: () => () => {},
+        claimLandingRecoveryWrite: () => upgrade.token,
+        landingRecoveryUpgrades: () => ({ [id]: upgrade }),
+      });
+      await windows.update(WINDOW_ID, {
+        landingDraftEdits: [
+          { kind: "create", draft: fallback, clearRevision: 0 },
+        ],
+        activeLandingDraftId: id,
+      });
+      applyLandingDraftDesktopProjection(await main.saved());
+      const store = useLandingDraftStore.getState;
+      if (action === "edited then picked") {
+        // The same fingerprint after undo must not make a real edit safe.
+        store().setDraftContent(id, textContent("my change"), null);
+        store().setDraftContent(id, textContent("words"), null);
+      }
+      if (action === "seeded") {
+        useWorkspaceFoldersStore
+          .getState()
+          .addResolvedFolders(HOST_A, [{ ...WORKSPACE_B, hostId: HOST_A }]);
+        expect(store().seedUnseededDraft(id, HOST_A)).toBe(true);
+      } else {
+        store().addDraftResolvedFolders(id, [WORKSPACE_B]);
+      }
+      const saved = await main.saved();
+      expect(saved.landingDrafts[0]?.workspace).toMatchObject({
+        folders: [WORKSPACE_B.path],
+      });
+      if (action === "seeded") {
+        expect(saved.landingDrafts[0]?.localContentEdit).toBeUndefined();
+        expect(saved.landingDrafts[0]?.localContentEditId).toBeUndefined();
+      }
+      await windows.update(WINDOW_ID, {
+        landingDraftEdits: [
+          {
+            kind: "create",
+            draft: { ...fallback, content: picture },
+            clearRevision: 0,
+            recovery: {
+              actionId: "recovery",
+              complete: true,
+              scope: {
+                hostId: HOST_A,
+                accountId: BROWSER_OWNER,
+                epicId: "epic",
+                chatId: "chat",
+              },
+            },
+          },
+        ],
+      });
+      const restored = await main.saved();
+      expect(restored.landingRecoveryUpgrades?.[id]).toEqual(
+        action === "edited then picked" ? undefined : upgrade,
+      );
+      if (restored.landingRecoveryUpgrades)
+        applyLandingDraftDesktopProjection(restored);
+      const draft = store().drafts.find((row) => row.id === id);
+      expect(draft?.workspace.folders).toEqual([WORKSPACE_B.path]);
+      expect(draft?.content).toEqual(
+        action === "edited then picked" ? fallback.content : picture,
+      );
+    },
+  );
+
   it.each(["edited", "fingerprint-mismatched"] as const)(
     "does not replace a surviving fallback that is %s",
     async (caseKind) => {
@@ -520,12 +638,12 @@ describe("useLandingDraftStore", () => {
     },
   );
 
-  describe("a New task or New factory draft stays on this device", () => {
+  describe("a New task or New factory draft keeps its marker on this device", () => {
     const INTRO: LandingDraftIntro = {
       kind: "task",
       badgeColor: null,
       openedAt: 5,
-      accountId: "user-1",
+      accountId: BROWSER_OWNER,
       hostId: HOST_A,
     };
     const TYPED: JsonContent = {
@@ -671,7 +789,7 @@ describe("useLandingDraftStore", () => {
       await useLandingDraftStore.persist.rehydrate();
     }
 
-    it("is persisted under a key of its own, which an older build never reads, and never adopted by the mirror", () => {
+    it("is persisted under a key of its own, which an older build never reads, and offered to the mirror", () => {
       const marked = useLandingDraftStore.getState().createDraft(null);
       useLandingDraftStore.getState().setDraftContent(marked, TYPED, null);
       useLandingDraftStore.getState().setDraftIntro(marked, INTRO);
@@ -696,7 +814,32 @@ describe("useLandingDraftStore", () => {
         (draft) => draft.id,
       );
       expect(unadopted).toContain(plain);
+      expect(unadopted).toContain(marked);
+    });
+
+    it("of another account is never offered to the mirror, adopted or not", () => {
+      const marked = useLandingDraftStore.getState().createDraft(null);
+      useLandingDraftStore.getState().setDraftContent(marked, TYPED, null);
+      useLandingDraftStore
+        .getState()
+        .setDraftIntro(marked, { ...INTRO, accountId: "another-account" });
+      const plain = useLandingDraftStore.getState().createDraft(null);
+      useLandingDraftStore.getState().setDraftContent(plain, TYPED, null);
+
+      const unadopted = collectUnadoptedLandingDrafts().map(
+        (draft) => draft.id,
+      );
+      expect(unadopted).toContain(plain);
       expect(unadopted).not.toContain(marked);
+
+      adoptLandingDraft(marked, HOST_A);
+      adoptLandingDraft(plain, HOST_A);
+
+      const dirty = collectLandingDirtyWrites(HOST_A).map(
+        ({ draft }) => draft.id,
+      );
+      expect(dirty).toContain(plain);
+      expect(dirty).not.toContain(marked);
     });
 
     it("preserves the marker through close and desktop reload", async () => {
@@ -796,7 +939,7 @@ describe("useLandingDraftStore", () => {
       expect(contentOf(id)).toEqual(TYPED);
     });
 
-    it("when the drafts' key cannot be written after its own was, reads back from its own key and is never offered to the mirror", async () => {
+    it("when the drafts' key cannot be written after its own was, reads back from its own key, marked", async () => {
       const id = useLandingDraftStore.getState().createDraft(null);
       useLandingDraftStore.getState().setDraftContent(id, TYPED, null);
       expect(storedIds(LANDING_DRAFT_PERSIST_KEY)).toContain(id);
@@ -821,12 +964,9 @@ describe("useLandingDraftStore", () => {
           .drafts.filter((draft) => draft.id === id),
       ).toHaveLength(1);
       expect(introOf(id)).toEqual(INTRO);
-      expect(
-        collectUnadoptedLandingDrafts().map((draft) => draft.id),
-      ).not.toContain(id);
     });
 
-    it("when its own key cannot be removed as its marker clears, reads back from that key, marked, and is never offered to the mirror", async () => {
+    it("when its own key cannot be removed as its marker clears, reads back from that key, marked", async () => {
       const id = useLandingDraftStore.getState().createDraft(null);
       useLandingDraftStore.getState().setDraftIntro(id, INTRO);
       useLandingDraftStore.getState().setDraftContent(id, TYPED, null);
@@ -851,9 +991,6 @@ describe("useLandingDraftStore", () => {
       ).toHaveLength(1);
       expect(introOf(id)).toEqual(INTRO);
       expect(contentOf(id)).toEqual(TYPED);
-      expect(
-        collectUnadoptedLandingDrafts().map((draft) => draft.id),
-      ).not.toContain(id);
     });
 
     it("read from both keys, is the copy in its own key, whatever the drafts' key says", async () => {
@@ -893,9 +1030,6 @@ describe("useLandingDraftStore", () => {
       expect(read).toHaveLength(1);
       expect(read.at(0)?.intro).toEqual(INTRO);
       expect(read.at(0)?.content).toEqual(TYPED);
-      expect(
-        collectUnadoptedLandingDrafts().map((draft) => draft.id),
-      ).not.toContain("both");
     });
 
     it("a draft saved as a New factory comes back after a reload as a New task, the rest kept", async () => {
@@ -1925,6 +2059,7 @@ describe("useLandingDraftStore", () => {
   });
 
   it("setActiveDraft switches the active draft", () => {
+    setMobileApp(true);
     const { createDraft, setActiveDraft } = useLandingDraftStore.getState();
     const a = createDraft(null);
     const b = createDraft(null);
@@ -2191,7 +2326,8 @@ describe("useLandingDraftStore", () => {
         settings: null,
         workspace: emptyLandingDraftWorkspaceSnapshot(),
         ...freshLandingMirrorState(),
-        closedOnThisDevice: true,
+        localContentEditId: undefined,
+        localContentGeneration: undefined,
       },
       {
         id: "draft-window-b",
@@ -2200,6 +2336,8 @@ describe("useLandingDraftStore", () => {
         settings: null,
         workspace: emptyLandingDraftWorkspaceSnapshot(),
         ...freshLandingMirrorState(),
+        localContentEditId: undefined,
+        localContentGeneration: undefined,
       },
     ]);
     expect(useLandingDraftStore.getState().activeDraftId).toBe(
@@ -2292,9 +2430,6 @@ describe("useLandingDraftStore", () => {
           ...row,
           settings: null,
           workspaceSeedPending: true,
-          // The chosen draft is in front; the first one is closed on this
-          // device.
-          ...(row.id === followsId ? { closedOnThisDevice: true } : {}),
         }),
       ),
     );

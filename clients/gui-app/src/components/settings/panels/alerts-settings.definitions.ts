@@ -49,7 +49,7 @@ export const ALERTS = defineSettingsSection("alerts", {
     group: "notifications",
     search: { anchor: "alerts-needs-action" },
     label: NOTIFICATION_SEVERITY_LABELS.needs_action,
-    description: "Approvals and interviews.",
+    description: "Approvals, interviews, and task invitations.",
     availableWhen: alwaysAvailable,
     keywords: ["notify", "chime"],
   },
@@ -77,7 +77,7 @@ export const ALERTS = defineSettingsSection("alerts", {
     search: { anchor: "alerts-info" },
     label: NOTIFICATION_SEVERITY_LABELS.info,
     description:
-      "Sharing, comments, access changes, and other informational notifications.",
+      "Comment mentions and replies. Other updates only appear in the bell.",
     availableWhen: alwaysAvailable,
     keywords: ["notify", "chime"],
   },

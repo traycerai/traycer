@@ -1,9 +1,6 @@
 import { getAgentTranscriptResponseSchema } from "@traycer/protocol/host/agent/shared";
-import {
-  callAgentHostRpc,
-  parseCanonicalHostResponse,
-  toAgentCliError,
-} from "../internal/host-rpc";
+import { callAgentHostRpc, toAgentCliError } from "../internal/host-rpc";
+import { parseCanonicalHostResponse } from "../internal/canonical-host-response";
 import { resolveEpicId } from "../internal/agent-context";
 import type { CommandFn } from "../runner/runner";
 

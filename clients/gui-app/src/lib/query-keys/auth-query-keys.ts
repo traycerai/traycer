@@ -2,6 +2,16 @@
  * Query-key builders for non-Traycer Host `AuthService` reads.
  */
 export const authQueryKeys = {
+  whatsNewClaim: (userId: string | null): readonly unknown[] => [
+    "auth",
+    "whats-new-claim",
+    userId,
+  ],
+  whatsNewOpenedByHand: (userId: string | null): readonly unknown[] => [
+    "auth",
+    "whats-new-opened-by-hand",
+    userId,
+  ],
   hostOwnership: (
     auth: object | null,
     userId: string | null,
@@ -26,6 +36,19 @@ export const authQueryKeys = {
     read.statusAnsweredAt,
   ],
   hostOwnershipAll: (): readonly unknown[] => ["auth", "host-ownership"],
+  claimOffer: (
+    auth: object | null,
+    userId: string | null,
+    hostId: string | null,
+    environmentId: string,
+  ) => ["auth", "claim-offer", auth, userId, hostId, environmentId] as const,
+  claimPlacementsFor: (userId: string) =>
+    ["auth", "claim-placement", userId] as const,
+  claimPlacement: (
+    auth: object | null,
+    userId: string | null,
+    hostId: string,
+  ) => ["auth", "claim-placement", userId, auth, hostId] as const,
   teamComputers: (
     auth: object | null,
     userId: string | null,
@@ -36,17 +59,6 @@ export const authQueryKeys = {
     auth,
     userId,
     environmentId,
-  ],
-  teamChatAutoArchive: (
-    auth: object | null,
-    userId: string | null,
-    teamId: string,
-  ): readonly unknown[] => [
-    "auth",
-    "team-chat-auto-archive",
-    auth,
-    userId,
-    teamId,
   ],
   /** A claimed computer's cover and the team's own screens share the entry. */
   claimedComputers: (

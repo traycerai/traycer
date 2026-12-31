@@ -1020,9 +1020,8 @@ export const hostStatusUpgradeV110ToV111 = defineUpgradePath<
 });
 
 /**
- * `host.status@1.12` adds `recordsHub`: whether this host reads and writes
- * records (artifact index, files, canvas, comments) through the records
- * service. An app switches its own reads and writes on it, per host.
+ * Older canvas clients require this bit to discover the Records stream.
+ * It says nothing about access to a particular task or the format of its data.
  */
 export const hostStatusV112 = defineRpcContract({
   method: "host.status",
@@ -1035,7 +1034,7 @@ export const hostStatusV112 = defineRpcContract({
   ),
 });
 
-// A pre-1.12 host has no records service: it is `false`, not unknown.
+// Earlier peers never advertised canvas support through host.status.
 export const hostStatusUpgradeV111ToV112 = defineUpgradePath<
   typeof hostStatusV111,
   typeof hostStatusV112

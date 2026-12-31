@@ -1,3 +1,4 @@
+import { WHOLE_LIST_MODE } from "@/stores/epics/open-epic/test-support/whole-list-mode";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
@@ -6,12 +7,16 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 
 vi.mock("sonner", () => ({
-  toast: { success: vi.fn() },
+  toast: { success: vi.fn(), warning: vi.fn() },
 }));
 
-vi.mock("@/lib/logger", () => ({
-  appLogger: { errorSummary: vi.fn() },
-}));
+vi.mock("@/lib/logger", async (original) => {
+  const actual = await original<typeof import("@/lib/logger")>();
+  return {
+    ...actual,
+    appLogger: { ...actual.appLogger, errorSummary: vi.fn() },
+  };
+});
 
 vi.mock("@/lib/runner-error-toast", () => ({
   toastFromRunnerError: vi.fn(),
@@ -58,10 +63,11 @@ vi.mock("@/lib/artifacts/artifact-export", () => ({
   serializeArtifactMarkdown,
 }));
 
-const saveBlobToDisk = vi.hoisted(() => vi.fn());
+const saveBlobToDiskWithAdmission = vi.hoisted(() => vi.fn());
+const pauseReason = vi.hoisted(() => ({ current: null as string | null }));
 
 vi.mock("@/lib/files/save-blob-to-disk", () => ({
-  saveBlobToDisk,
+  saveBlobToDiskWithAdmission,
   openSavedFile: vi.fn(),
   hasSeparateDownloadRoute: () => false,
 }));
@@ -69,18 +75,27 @@ vi.mock("@/lib/files/save-blob-to-disk", () => ({
 vi.mock("@/providers/use-open-epic-handle", () => ({
   useOpenEpicHandle: () => ({
     store: {
+      subscribe: () => () => undefined,
       getState: () => ({
+        artifactRecordMode: WHOLE_LIST_MODE,
+        snapshotLoaded: true,
+        poolTaskStatus: null,
+        writeSessionEnded: false,
+        accessLost: false,
+        epicDeleted: null,
         acquireResidentArtifactBodyLease,
         getArtifactFragment,
         artifacts: { byId: artifactRecords.current },
         tree: artifactTree.current,
+        durabilityPauseReason: pauseReason.current,
       }),
     },
   }),
 }));
 
+import { toast } from "sonner";
 import { AnalyticsEvent } from "@/lib/analytics";
-import { useEpicExportArtifacts } from "@/hooks/epic/use-epic-export-artifacts-mutation";
+import { useEpicRecoveryExportArtifacts } from "@/hooks/epic/use-epic-export-artifacts-mutation";
 
 function makeWrapper(): ({ children }: { children: ReactNode }) => ReactNode {
   const queryClient = new QueryClient({
@@ -90,12 +105,14 @@ function makeWrapper(): ({ children }: { children: ReactNode }) => ReactNode {
     createElement(QueryClientProvider, { client: queryClient }, children);
 }
 
-describe("useEpicExportArtifacts", () => {
+describe("useEpicRecoveryExportArtifacts", () => {
   beforeEach(() => {
     artifactRecords.current = {};
+    pauseReason.current = null;
+    vi.mocked(toast.warning).mockReset();
     artifactTree.current = { rootIds: [], childrenByParent: {}, nodeById: {} };
-    saveBlobToDisk.mockReset();
-    saveBlobToDisk.mockResolvedValue(null);
+    saveBlobToDiskWithAdmission.mockReset();
+    saveBlobToDiskWithAdmission.mockResolvedValue(null);
     track.mockReset();
     acquireResidentArtifactBodyLease.mockReset();
     getArtifactFragment.mockReset();
@@ -114,7 +131,7 @@ describe("useEpicExportArtifacts", () => {
   });
 
   it("rejects an empty artifact selection with the export validation error", async () => {
-    const { result } = renderHook(() => useEpicExportArtifacts(), {
+    const { result } = renderHook(() => useEpicRecoveryExportArtifacts(), {
       wrapper: makeWrapper(),
     });
 
@@ -139,7 +156,7 @@ describe("useEpicExportArtifacts", () => {
       resident: Promise.resolve(),
     }));
     getArtifactFragment.mockReturnValue(null);
-    const { result } = renderHook(() => useEpicExportArtifacts(), {
+    const { result } = renderHook(() => useEpicRecoveryExportArtifacts(), {
       wrapper: makeWrapper(),
     });
 
@@ -177,7 +194,7 @@ describe("useEpicExportArtifacts", () => {
       events.push(`fragment:${artifactId}`);
       return artifactId === "artifact-a" ? firstFragment : null;
     });
-    const { result } = renderHook(() => useEpicExportArtifacts(), {
+    const { result } = renderHook(() => useEpicRecoveryExportArtifacts(), {
       wrapper: makeWrapper(),
     });
 
@@ -217,7 +234,7 @@ describe("useEpicExportArtifacts", () => {
       artifactRecords.current = {
         "artifact-a": { kind, title: "Landing Page" },
       };
-      const { result } = renderHook(() => useEpicExportArtifacts(), {
+      const { result } = renderHook(() => useEpicRecoveryExportArtifacts(), {
         wrapper: makeWrapper(),
       });
 
@@ -239,7 +256,7 @@ describe("useEpicExportArtifacts", () => {
 
   it("still exports an artifact id the local store has not resolved yet", async () => {
     artifactRecords.current = {};
-    const { result } = renderHook(() => useEpicExportArtifacts(), {
+    const { result } = renderHook(() => useEpicRecoveryExportArtifacts(), {
       wrapper: makeWrapper(),
     });
 
@@ -264,8 +281,11 @@ describe("useEpicExportArtifacts", () => {
       ticket: { kind: "ticket", title: "Ticket" },
     };
     serializeArtifactMarkdown.mockImplementation(() => "# body");
-    saveBlobToDisk.mockResolvedValue({ name: "Spec.zip", path: null });
-    const { result } = renderHook(() => useEpicExportArtifacts(), {
+    saveBlobToDiskWithAdmission.mockResolvedValue({
+      name: "Spec.zip",
+      path: null,
+    });
+    const { result } = renderHook(() => useEpicRecoveryExportArtifacts(), {
       wrapper: makeWrapper(),
     });
     // The child lands only after the hook rendered: the export must read the
@@ -325,7 +345,7 @@ describe("useEpicExportArtifacts", () => {
         ticket: { parentId: "story" },
       },
     };
-    const { result } = renderHook(() => useEpicExportArtifacts(), {
+    const { result } = renderHook(() => useEpicRecoveryExportArtifacts(), {
       wrapper: makeWrapper(),
     });
 
@@ -368,7 +388,7 @@ describe("useEpicExportArtifacts", () => {
     getArtifactFragment.mockImplementation((artifactId: string) =>
       artifactId === "ticket" ? null : new Y.Doc().getXmlFragment("body"),
     );
-    const { result } = renderHook(() => useEpicExportArtifacts(), {
+    const { result } = renderHook(() => useEpicRecoveryExportArtifacts(), {
       wrapper: makeWrapper(),
     });
 
@@ -382,4 +402,93 @@ describe("useEpicExportArtifacts", () => {
       }),
     ).rejects.toThrow("“Ticket”, nested under “Spec”, is still loading.");
   });
+
+  describe.each(["access-revoked", "orphaned-local-edits-after-cloud-delete"])(
+    "a task paused as %s",
+    (reason) => {
+      const documents = [
+        "First",
+        "Second",
+        "Third",
+        "Fourth",
+        "Fifth",
+        "Sixth",
+      ];
+      const exportWithout = (missing: readonly string[], count: number) => {
+        pauseReason.current = reason;
+        getArtifactFragment.mockImplementation((artifactId: string) =>
+          missing.includes(artifactId)
+            ? null
+            : new Y.Doc().getXmlFragment("body"),
+        );
+        saveBlobToDiskWithAdmission.mockResolvedValue({
+          name: "Epic.zip",
+          path: null,
+        });
+        const { result } = renderHook(() => useEpicRecoveryExportArtifacts(), {
+          wrapper: makeWrapper(),
+        });
+        return result.current.mutateAsync({
+          artifacts: documents
+            .slice(0, count)
+            .map((title) => ({ id: title, title })),
+          format: "markdown",
+          archive: true,
+          archiveTitle: "Epic",
+          includeNested: false,
+        });
+      };
+
+      it("exports the documents that are here and names the one left out", async () => {
+        await exportWithout(["Second"], 3);
+
+        expect(createArtifactExport).toHaveBeenCalledExactlyOnceWith({
+          artifacts: [
+            { id: "First", title: "First", parentId: null, markdown: "# body" },
+            { id: "Third", title: "Third", parentId: null, markdown: "# body" },
+          ],
+          format: "markdown",
+          archive: true,
+          archiveTitle: "Epic",
+        });
+        expect(toast.warning).toHaveBeenCalledExactlyOnceWith(
+          "“Second” is not in the export because it was never downloaded to this computer.",
+          { duration: Infinity, closeButton: true },
+        );
+      });
+
+      it("names every document left out", async () => {
+        await exportWithout(["First", "Second"], 3);
+
+        expect(toast.warning).toHaveBeenCalledExactlyOnceWith(
+          "“First” and “Second” are not in the export because they were never downloaded to this computer.",
+          { duration: Infinity, closeButton: true },
+        );
+      });
+
+      it("names three of many documents left out and counts the rest", async () => {
+        await exportWithout(documents.slice(1), 6);
+
+        expect(toast.warning).toHaveBeenCalledExactlyOnceWith(
+          "“Second”, “Third”, “Fourth”, and 2 more are not in the export because they were never downloaded to this computer.",
+          { duration: Infinity, closeButton: true },
+        );
+      });
+
+      it("says nothing about left-out documents when all are here", async () => {
+        await exportWithout([], 3);
+
+        expect(createArtifactExport).toHaveBeenCalledTimes(1);
+        expect(toast.warning).not.toHaveBeenCalled();
+      });
+
+      it("fails as before when no document is here", async () => {
+        await expect(exportWithout(documents, 3)).rejects.toThrow(
+          "“First” is still loading.",
+        );
+        expect(createArtifactExport).not.toHaveBeenCalled();
+        expect(toast.warning).not.toHaveBeenCalled();
+      });
+    },
+  );
 });

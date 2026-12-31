@@ -1,7 +1,8 @@
 import * as React from "react";
 import {
   MOBILE_PHONE_PORTRAIT_WIDTH_LIMIT_PX,
-  mobileExpandedStripFits,
+  mobileSidebarFits,
+  mobileSidebarStartsOpen,
   resolveMobileLayoutForm,
   type MobileLayoutForm,
   type MobileTileCount,
@@ -11,6 +12,7 @@ import {
   subscribeToSafeAreaInsets,
 } from "@/lib/safe-area-insets";
 import { getMobileAppPlatform, isPhoneLayoutOnly } from "@/lib/mobile-app";
+import { useDockedSidebarStore } from "@/stores/layout/docked-sidebar-store";
 import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
 
 // The prefixed form: range syntax needs WebKit 16.4, and on anything older the
@@ -102,8 +104,12 @@ function readShellContentWidthServerSnapshot(): number {
 }
 
 export interface MobileLayoutReading extends MobileLayoutForm {
-  /** Whether the expanded strip fits, so that the person's choice can draw. */
-  readonly expandedFits: boolean;
+  /** Whether the sidebar fits beside the open tiles, so its button docks it. */
+  readonly sidebarFits: boolean;
+  /** Whether this screen starts with the sidebar open and keeps the choice. */
+  readonly sidebarStartsOpen: boolean;
+  /** The shell's box after the safe-area insets, the width all of it is read from. */
+  readonly contentWidth: number;
 }
 
 /**
@@ -156,14 +162,23 @@ export function useMobileLayoutFormWhen(
     enabled ? readCollapsed : readPhonePortraitServerSnapshot,
     enabled ? readInitialCollapsed : readPhonePortraitServerSnapshot,
   );
+  const docked = useDockedSidebarStore((state) => state.docked);
+  const sidebarWidth = useSideTabStripStore((state) => state.mobileWidthPx);
+  const sidebarStartsOpen = mobileSidebarStartsOpen({ contentWidth, portrait });
   const form = resolveMobileLayoutForm({
     contentWidth,
     phonePortrait,
     portrait,
-    stripPreference: collapsed ? "rail" : "expanded",
+    sidebarOpen: sidebarStartsOpen ? !collapsed : docked,
     openTiles,
+    sidebarWidth,
   });
-  return { ...form, expandedFits: mobileExpandedStripFits(contentWidth) };
+  return {
+    ...form,
+    sidebarFits: mobileSidebarFits({ contentWidth, portrait, openTiles }),
+    sidebarStartsOpen,
+    contentWidth,
+  };
 }
 
 /**
@@ -173,15 +188,15 @@ export function useMobileLayoutFormWhen(
  */
 export function readMobileTwoTilesFit(): boolean {
   if (!isPhoneLayoutOnly()) return false;
-  const strip = useSideTabStripStore.getState();
   return (
     resolveMobileLayoutForm({
       contentWidth: readShellContentWidth(),
       phonePortrait: readPhonePortrait(),
       portrait: readScreenPortrait(),
-      stripPreference:
-        (strip.dragCollapsed ?? strip.collapsed) ? "rail" : "expanded",
+      // An open sidebar that does not fit beside two tiles makes way for them.
+      sidebarOpen: false,
       openTiles: 2,
+      sidebarWidth: useSideTabStripStore.getState().mobileWidthPx,
     }).tiles === 2
   );
 }

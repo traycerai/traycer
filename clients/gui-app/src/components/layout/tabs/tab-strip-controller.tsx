@@ -6,7 +6,7 @@ import {
   type ReactNode,
 } from "react";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
-import { toast } from "sonner";
+import { useTaskPinWithUndo } from "@/components/layout/tabs/use-task-pin-with-undo";
 import {
   useActiveHeaderTab,
   useHeaderStripDropIndex,
@@ -25,7 +25,6 @@ import {
 import {
   getHeaderTabs,
   useHeaderStripItemIds,
-  useHeaderTabs,
 } from "@/stores/tabs/use-header-tabs";
 import { useTabsStore } from "@/stores/tabs/store";
 import { useHostClient } from "@/lib/host";
@@ -39,14 +38,13 @@ import { startNewTask } from "@/components/task-bots/new-conversation-actions";
 import { registerDynamicActionHandler } from "@/lib/keybindings/dispatch";
 import {
   activatePreparedPairTabIntent,
-  homeTabIntent,
   navigateToTabIntent,
 } from "@/lib/tab-navigation";
 import {
   useHeaderTabIndicators,
   type HeaderTabIndicators,
 } from "./header-tab-presentation";
-import { useHomeTabDrawn } from "./use-home-tab-drawn";
+import { useTracyStrip, type TracyEntry } from "./use-tracy-entry";
 import {
   executeTabSplitCommand,
   preparePairTabsCommand,
@@ -54,11 +52,7 @@ import {
   type TabSplitCommandAvailability,
   type TabSplitCommandId,
 } from "@/stores/tabs/tab-split-commands";
-import {
-  epicPinDispatchAdmitted,
-  useEpicSetPinned,
-  usePendingSetPinnedEpicIds,
-} from "@/hooks/epic/use-epic-set-pinned-mutation";
+import { usePendingSetPinnedEpicIds } from "@/hooks/epic/use-epic-set-pinned-mutation";
 import {
   useEpicTaskPinnedStates,
   useRetryUnansweredTaskPinReading,
@@ -83,11 +77,14 @@ export type TaskPinDispatch = (
 export interface TabStripController {
   readonly headerItemIds: ReadonlyArray<string>;
   readonly layoutItems: ReadonlyArray<StripItem>;
+  /** The open tabs the strip's rows draw: every one but Tracy's own. */
   readonly tabs: ReadonlyArray<HeaderTab>;
   readonly activeItemId: string | null;
-  readonly homeTabDrawn: boolean;
-  readonly homeIsActive: boolean;
-  /** Home off, no tabs, on the landing route: the strip has nothing to draw. */
+  /** Tracy's fixed row, or `null` while it is not drawn. */
+  readonly tracy: TracyEntry | null;
+  /** The strip items Tracy's row draws, which the strip's rows leave out. */
+  readonly tracyItemIds: ReadonlySet<string>;
+  /** No fixed row, no tabs, on the landing route: the strip has nothing to draw. */
   readonly isEmptyLanding: boolean;
   readonly dropIndicatorIndex: number | null;
   /** The strip item being dragged, which the drop's line is placed around. */
@@ -106,7 +103,6 @@ export interface TabStripController {
   readonly onTaskPinMenuOpen: (epicId: string) => void;
   readonly onSetTaskPinned: TaskPinDispatch;
   readonly onNewTab: () => void;
-  readonly onHomeTab: () => void;
   /** Returned for the presentation to render, never rendered by the hook. */
   readonly dialogs: ReactNode;
 }
@@ -115,15 +111,10 @@ export function useTabStripController(): TabStripController {
   const navigate = useNavigate();
   const headerItemIds = useHeaderStripItemIds();
   const layoutItems = useTabsStore((state) => state.items);
-  const allTabs = useHeaderTabs();
+  const { entry: tracy, itemIds: tracyItemIds, tabs } = useTracyStrip();
+  const activeItemId = useTabsStore((state) => state.activeItemId);
   const openInNewWindowFlow = useTabOpenInNewWindowFlow();
   const closeTabFlow = useCloseTabFlow();
-  const activeItemId = useTabsStore((state) => state.activeItemId);
-  const homeTabDrawn = useHomeTabDrawn();
-  // `activeItemId === null` over a populated strip means Home holds the
-  // selection; over an empty one it means the same thing, since Home is the
-  // only surface left to hold it.
-  const homeIsActive = homeTabDrawn && activeItemId === null;
   const activePathname = useRouterState({
     select: (s) => s.location.pathname,
   });
@@ -135,7 +126,7 @@ export function useTabStripController(): TabStripController {
   // mechanism the tile strip uses. No provisional CSS `order`, no layout
   // projection, so no projection can be stranded mid-flight.
   const offsets = useHeaderStripOffsets();
-  const indicators = useHeaderTabIndicators(allTabs);
+  const indicators = useHeaderTabIndicators(tabs);
   const taskPinnedStates = useEpicTaskPinnedStates(indicators.epicIds);
   const onTaskPinMenuOpen = useRetryUnansweredTaskPinReading(
     indicators.epicIds,
@@ -146,10 +137,6 @@ export function useTabStripController(): TabStripController {
   const onNewTab = useCallback(() => {
     startNewTask({ replace: false });
   }, []);
-
-  const onHomeTab = useCallback(() => {
-    navigateToTabIntent(navigate, homeTabIntent(), undefined);
-  }, [navigate]);
 
   const onDuplicateTab = useCallback(
     (tab: HeaderTab) => {
@@ -193,15 +180,12 @@ export function useTabStripController(): TabStripController {
   return {
     headerItemIds,
     layoutItems,
-    tabs: allTabs,
+    tabs,
     activeItemId,
-    homeTabDrawn,
-    homeIsActive,
-    // Home is a fixed tab, so with it drawn there is always something to
-    // render: the one control that gets the user back to Home must not
-    // disappear exactly when it is the only surface open.
+    tracy,
+    tracyItemIds,
     isEmptyLanding:
-      !homeTabDrawn && allTabs.length === 0 && activePathname === "/",
+      tracy === null && tabs.length === 0 && activePathname === "/",
     dropIndicatorIndex,
     dragSourceItemId,
     offsets,
@@ -218,20 +202,13 @@ export function useTabStripController(): TabStripController {
     onSetTaskPinned,
     onTaskPinMenuOpen,
     onNewTab,
-    onHomeTab,
-    dialogs: (
-      <>
-        {closeTabFlow.unsyncedDialog}
-        <UnsyncedEpicMoveDialog flow={openInNewWindowFlow.epicFlow} />
-      </>
-    ),
+    dialogs: <UnsyncedEpicMoveDialog flow={openInNewWindowFlow.epicFlow} />,
   };
 }
 
 /**
  * The strip's keybindings that act on the active tab: `tab.split.*`, and
- * `epic.close` through the close flow, so a task with unsynced edits asks
- * before it closes. The controller registers them for whichever strip is
+ * `epic.close` through the close flow. The controller registers them for whichever strip is
  * drawn; where none is (the phone held upright), the shell registers them
  * alone. Exactly one owner is mounted at a time.
  */
@@ -310,7 +287,7 @@ export function useTabStripCommands(closeTabFlow: CloseTabFlow): void {
 function useTaskPinDispatch(
   taskPinnedStates: ReadonlyMap<string, TaskPinnedState>,
 ): TaskPinDispatch {
-  const { mutate: setEpicPinned } = useEpicSetPinned();
+  const setEpicPinned = useTaskPinWithUndo();
   const hostClient = useHostClient();
   // Read when a pin is dispatched, not closed over: the batch is rebuilt
   // whenever the strip's task list changes, and a dispatch that changed with
@@ -348,40 +325,7 @@ function useTaskPinDispatch(
       // tab with no live session) so an unrelated serving computer cannot act
       // on its behalf.
       const hostId = isLocalHome ? reading.hostId : poolHostId;
-      const variables = { epicId, pinned, isLocalHome, hostId };
-      // Fail closed on the CAPABILITY, not just in the menu. The Undo action
-      // below is a second entry into this dispatch that no menu gate can
-      // reach: the toast outlives the click, so a verdict withdrawn - or a
-      // host rolled back to `@1.0` - in between would let Undo spend a cloud
-      // capability the session no longer holds. `epicPinDispatchAdmitted` is
-      // the mutation's own gate, so this edge and `onMutate` cannot answer
-      // differently; it re-reads both the verdict and the negotiation rather
-      // than closing over either.
-      if (!epicPinDispatchAdmitted(variables, hostClient.getActiveHostId())) {
-        return;
-      }
-      setEpicPinned(variables, {
-        onSuccess: () => {
-          toast.success(pinConfirmationMessage(displayName, pinned), {
-            action: {
-              label: "Undo",
-              onClick: () => {
-                // `hostId` rides the closure exactly as `isLocalHome` does,
-                // and that is what lets the pin host be per-dispatch at all:
-                // this toast outlives the row's menu, so a host resolved from a
-                // mounted row would be gone by now.
-                const undo = { epicId, pinned: !pinned, isLocalHome, hostId };
-                if (
-                  !epicPinDispatchAdmitted(undo, hostClient.getActiveHostId())
-                ) {
-                  return;
-                }
-                setEpicPinned(undo);
-              },
-            },
-          });
-        },
-      });
+      setEpicPinned({ epicId, pinned, isLocalHome, hostId }, displayName);
     },
     [hostClient, setEpicPinned],
   );
@@ -442,8 +386,4 @@ function resolveDispatchPinReading(
   if (poolConfigured) return addressedReading;
   if (cachedReading?.pinnedKnown === true) return cachedReading;
   return addressedReading ?? cachedReading;
-}
-
-function pinConfirmationMessage(displayName: string, pinned: boolean): string {
-  return pinned ? `Pinned “${displayName}”` : `Unpinned “${displayName}”`;
 }

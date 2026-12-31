@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import {
   createMemoryHistory,
   createRootRoute,
@@ -38,6 +38,7 @@ import { ThemeProvider } from "@/providers/theme-provider";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 const FIXTURE_TOKEN = "sandbox-layout-fixture-token";
 const AUTHN_BASE_URL = "http://127.0.0.1:9";
@@ -54,7 +55,7 @@ const PERSONAL_ENVIRONMENT: EnvironmentDescriptorV11 = {
   providerHandle: null,
 };
 
-const rows = [
+const failureRows = [
   sandboxSummaryFixture({
     id: "settings-failure",
     hostId: "fixture-settings-failure",
@@ -72,17 +73,56 @@ const rows = [
   }),
 ];
 
+// Two awake rows with a short name, an idle rule and price ranges of two widths.
+const idleRows = [
+  { id: "idle-narrow-cost", startAwakeMc: 135, ceilingAwakeMc: 1_444 },
+  { id: "idle-wide-cost", startAwakeMc: 1_350, ceilingAwakeMc: 14_440 },
+].map(({ id, startAwakeMc, ceilingAwakeMc }) =>
+  sandboxSummaryFixture({
+    id,
+    hostId: `fixture-${id}`,
+    displayName: "stale-command-checks",
+    idleMinutes: 90,
+    guestConfigured: true,
+    priceMcPerHour: {
+      awakeMc: startAwakeMc,
+      suspendedMc: 4,
+      stoppedMc: 2,
+      offer: { startAwakeMc, ceilingAwakeMc },
+    },
+  }),
+);
+// The failure rows, the first at a price no column has room for.
+const wideCostRows = failureRows.map((row, index) =>
+  index === 0
+    ? {
+        ...row,
+        priceMcPerHour: {
+          awakeMc: 100_000_000_000_000,
+          suspendedMc: 4,
+          stoppedMc: 2,
+          offer: {
+            startAwakeMc: 100_000_000_000_000,
+            ceilingAwakeMc: 900_000_000_000_000,
+          },
+        },
+      }
+    : row,
+);
+const shownRows = new URLSearchParams(window.location.search).get("rows");
+const showsIdleRows = shownRows === "idle";
+let rows = failureRows;
+if (showsIdleRows) rows = idleRows;
+if (shownRows === "wide-cost") rows = wideCostRows;
+let listReads = 0;
+
 useSettingsStore.setState({ uiFontSize: 16 });
 recordNegotiatedHostManifest("fixture-settings-failure", {
   "host.sandbox.repairGuestConfiguration": { major: 1, minor: 1 },
 });
 
-const queryClient = new QueryClient({
-  defaultOptions: {
-    queries: { retry: false, staleTime: Infinity },
-    mutations: { retry: false },
-  },
-});
+const queryClient = createPageQueryClient();
+queryClient.setQueryDefaults([], { staleTime: Infinity });
 class SandboxLayoutRunnerHost extends MockRunnerHost {
   override readonly environmentTransport = createFakeEnvironmentCloudTransport({
     environments: () => [PERSONAL_ENVIRONMENT],
@@ -109,6 +149,10 @@ class SandboxLayoutRunnerHost extends MockRunnerHost {
   }
 
   override listSandboxes(bearerToken: string): Promise<SandboxListFetchResult> {
+    listReads += 1;
+    // No host is listed here, and a row says it cannot connect once a second
+    // read confirms it: left unanswered, the idle rows keep their awake lines.
+    if (showsIdleRows && listReads > 1) return new Promise(() => undefined);
     return Promise.resolve(
       bearerToken === FIXTURE_TOKEN
         ? { kind: "ok", response: { sandboxes: rows } }

@@ -14,6 +14,8 @@
  * duplicate of, the canvas-level integration test.
  */
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { createElement, type ReactNode } from "react";
+import { ChatOpenStoreScopeProvider } from "../open-store-scope";
 import { act, renderHook } from "@testing-library/react";
 import {
   evictChatTabState,
@@ -21,8 +23,11 @@ import {
   peekSavedChatTabState,
   restoreChatTabState,
   restoreChatTabStateForMount,
+  restoreNeighboringChatAnchor,
   saveChatTabState,
 } from "@/stores/chats/chat-tab-state-cache";
+import { readingPositionIdentityForChat } from "@/lib/reading-position/chat-identity";
+import { saveReadingPosition } from "@/lib/reading-position/service";
 import { contentFingerprint } from "@/lib/text-hash";
 import {
   chatTabPersistenceChatKey,
@@ -50,6 +55,7 @@ import {
   useToolOpenStore,
 } from "@/stores/chats/tool-open-store";
 import {
+  useSubagentOpenPreference,
   evictSubagentOpenStoresForEpic,
   promoteSubagentOpenToDurable,
   subagentOpenDurableCache,
@@ -144,7 +150,7 @@ function clearEpicDurableStateForTests(epicId: string): void {
 
 beforeEach(() => {
   useToolOpenStore.setState({ openIds: new Set() });
-  useSubagentOpenStore.setState({ openIds: new Set() });
+  useSubagentOpenStore.setState({ openIds: new Set(), saveAs: new Map() });
   useTileFindStore.getState().resetForTests();
 });
 
@@ -188,7 +194,7 @@ afterEach(() => {
   clearEpicDurableStateForTests("epic-other");
   clearEpicDurableStateForTests("epic-t15-close-order");
   useToolOpenStore.setState({ openIds: new Set() });
-  useSubagentOpenStore.setState({ openIds: new Set() });
+  useSubagentOpenStore.setState({ openIds: new Set(), saveAs: new Map() });
   useTileFindStore.getState().resetForTests();
 });
 
@@ -715,6 +721,55 @@ describe("a saved reader's paragraph", () => {
   });
 });
 
+describe("a place the chat's other view handed over", () => {
+  const handed = {
+    mode: "free-scrolling" as const,
+    anchorMessageId: "turn",
+    anchorRowKey: "turn",
+    anchorIndex: 1,
+    offset: 12,
+  };
+
+  afterEach(() => {
+    window.localStorage.clear();
+  });
+
+  it.each([{ standIns: ["row-before"] }, { standIns: [] }])(
+    "keeps the rows that can stand in, none included: $standIns",
+    ({ standIns }) => {
+      const id = chatIdIdentity("handed-over");
+      saveChatTabState({ identity: id, ...handed, standIns });
+
+      expect(peekSavedChatTabState(id)).toStrictEqual({ ...handed, standIns });
+    },
+  );
+
+  it("reads nothing from a save whose stand-ins are no row ids", () => {
+    const id = chatIdIdentity("malformed-stand-ins");
+    const write = (standIns: readonly unknown[]): void =>
+      saveReadingPosition(readingPositionIdentityForChat(id), "chat", {
+        ...handed,
+        standIns,
+      });
+    write(["row-before"]);
+    expect(peekSavedChatTabState(id)).not.toBeNull();
+
+    write([3]);
+
+    expect(peekSavedChatTabState(id)).toBeNull();
+  });
+
+  it("is served by the nearest row above that the view has", () => {
+    expect(
+      restoreNeighboringChatAnchor(
+        { ...handed, standIns: ["left-out", "row-before", "first"] },
+        { ...handed, anchorMessageId: null },
+        ["first", "row-before", "row-after"],
+      ),
+    ).toMatchObject({ anchorMessageId: "row-before", offset: 0 });
+  });
+});
+
 describe("ticket 15 dual-key registries (round 3: sweep-simulated promotion)", () => {
   it("scroll cache: reopen-after-close restores free-scrolling", () => {
     const messages = makeMessages(3);
@@ -787,13 +842,78 @@ describe("ticket 15 dual-key registries (round 3: sweep-simulated promotion)", (
     ).toBe(true);
   });
 
+  it.each([1, 2])(
+    "restores one bare preference to the first of %i mounted workers only",
+    (count) => {
+      const original = chatIdIdentity("original-workers");
+      const reopened = chatIdIdentity("new-workers");
+      const saved = "promoted:worker";
+      const ids = [
+        'promoted:part:["alpha","subagent","worker"]',
+        'promoted:part:["bravo","subagent","worker"]',
+      ].slice(0, count);
+      const mount = (scope: string, id: string) =>
+        renderHook(() => useSubagentOpenPreference(id, saved), {
+          wrapper: ({ children }: { children: ReactNode }) =>
+            createElement(
+              ChatOpenStoreScopeProvider,
+              { value: scope },
+              children,
+            ),
+        });
+      subagentOpenInitializedScopes.add(original.tileInstanceId);
+      for (const id of ids) {
+        const card = mount(original.tileInstanceId, id);
+        act(() =>
+          useSubagentOpenStore
+            .getState()
+            .setOpen(original.tileInstanceId, id, true),
+        );
+        card.unmount();
+      }
+      promoteSubagentOpenToDurable(original);
+      expect(subagentOpenDurableCache.get(original)).toEqual(new Set([saved]));
+      useSubagentOpenStore.getState().reset(original.tileInstanceId);
+      subagentOpenInitializedScopes.delete(original.tileInstanceId);
+      renderHook(() =>
+        useChatScopedOpenStoreDualKeySeed(
+          useSubagentOpenStore,
+          reopened,
+          subagentOpenDurableCache,
+          subagentOpenInitializedScopes,
+        ),
+      );
+      const first = mount(reopened.tileInstanceId, ids[0]);
+      first.unmount();
+      if (count === 2) mount(reopened.tileInstanceId, ids[1]);
+      const prefix = reopened.tileInstanceId + "\0";
+      const open = useSubagentOpenStore.getState().openIds;
+      expect([...open].filter((key) => key.startsWith(prefix))).toEqual([
+        prefix + ids[0],
+      ]);
+      act(() => useSubagentOpenStore.getState().reset(reopened.tileInstanceId));
+      subagentOpenInitializedScopes.delete(reopened.tileInstanceId);
+      expect(useSubagentOpenStore.getState().saveAs.has(prefix + ids[0])).toBe(
+        false,
+      );
+    },
+  );
+
   it("subagent open: reopen-after-close restores segment ids via the sweep's promotion", () => {
     const closed = chatIdIdentity("reg-sub");
     useSubagentOpenStore
       .getState()
       .setOpen(closed.tileInstanceId, "sub-seg", true);
+    useSubagentOpenStore
+      .getState()
+      .setOpen(
+        closed.tileInstanceId,
+        'promoted:part:["a","subagent","worker"]',
+        true,
+      );
     subagentOpenInitializedScopes.add(closed.tileInstanceId);
     promoteSubagentOpenToDurable(closed);
+    expect(subagentOpenDurableCache.get(closed)).toEqual(new Set(["sub-seg"]));
     useSubagentOpenStore.getState().reset(closed.tileInstanceId);
     subagentOpenInitializedScopes.delete(closed.tileInstanceId);
 

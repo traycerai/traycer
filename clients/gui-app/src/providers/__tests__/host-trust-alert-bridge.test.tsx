@@ -1,11 +1,19 @@
-import { act, cleanup, render } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { HostTrustAlertBridge } from "@/providers/host-trust-alert-bridge";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 
+interface ShownToast {
+  readonly id: string;
+  readonly action: ReactNode;
+  readonly onAutoClose: () => void;
+}
+
 const toast = vi.hoisted(() => ({
-  warning: vi.fn<(message: string) => void>(),
+  warning: vi.fn<(message: string, options: ShownToast) => void>(),
 }));
 
 vi.mock("sonner", () => ({ toast }));
@@ -106,16 +114,40 @@ describe("<HostTrustAlertBridge />", () => {
     expect(message).not.toContain("/Users/me/pins.json");
   });
 
-  it("names the server and the recovery for an untrusted certificate", () => {
-    renderWithTrustBridge().pending({
-      hostname: "proxy.internal",
-      error: "ERR_CERT_AUTHORITY_INVALID",
+  it("collects every refused certificate in one toast that does not come back", async () => {
+    const { pending } = renderWithTrustBridge();
+    pending({
+      hostname: "auth.example.com",
+      error: "net::ERR_CERT_AUTHORITY_INVALID",
+    });
+    pending({
+      hostname: "assets.example.com",
+      error: "net::ERR_CERT_DATE_INVALID",
     });
 
-    expect(toast.warning).toHaveBeenCalledTimes(1);
-    const [message] = toast.warning.mock.calls[0] ?? [];
-    expect(message).toContain("proxy.internal");
-    expect(message).toContain("system trust store");
+    const [first, second] = toast.warning.mock.calls;
+    expect(second[1].id).toBe(first[1].id);
+    expect(second[0]).toBe("Couldn't connect. Check your network.");
+
+    render(second[1].action);
+    await userEvent.pointer({
+      keys: "[TouchA]",
+      target: screen.getByRole("button", { name: "Error details" }),
+    });
+    const details = await screen.findByRole("tooltip");
+    expect(details.textContent).toContain(
+      "auth.example.com (net::ERR_CERT_AUTHORITY_INVALID)",
+    );
+    expect(details.textContent).toContain(
+      "assets.example.com (net::ERR_CERT_DATE_INVALID)",
+    );
+
+    second[1].onAutoClose();
+    pending({
+      hostname: "relay.example.com",
+      error: "net::ERR_CERT_AUTHORITY_INVALID",
+    });
+    expect(toast.warning).toHaveBeenCalledTimes(2);
   });
 
   it("mounts nothing on a shell with no platform bridge", () => {

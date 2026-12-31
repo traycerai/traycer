@@ -14,7 +14,7 @@ describe("notification category", () => {
     > = [
       ["host", "task"],
       ["app-local", "system"],
-      ["global", "collaboration"],
+      ["cloud", "task"],
     ];
 
     for (const [source, category] of mapping) {
@@ -32,9 +32,6 @@ describe("notification category", () => {
   });
 
   it("files a role change under Collaboration on both of its lanes", () => {
-    // The task-sharing role change it mirrors is a `global` row, so it is a
-    // Collaboration row; this one arrives as a host or cloud row, whose source
-    // alone would file membership news under Task activity.
     expect(categoryForHostNotification("host", "team.role.changed")).toBe(
       "collaboration",
     );
@@ -58,7 +55,7 @@ describe("notification category", () => {
     const sources: ReadonlyArray<MergedNotificationSource> = [
       "host",
       "app-local",
-      "global",
+      "cloud",
     ];
     for (const source of sources) {
       expect(

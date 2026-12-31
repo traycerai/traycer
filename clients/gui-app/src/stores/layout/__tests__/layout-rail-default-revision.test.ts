@@ -197,7 +197,7 @@ describe("layout rail default revision", () => {
       ...DEFAULT_ARRANGEMENT,
       rail: customRail,
       dividerSeq: 3,
-      sidebarSide: "right",
+      sidebarSide: "left",
       tabStripPlacement: "top",
     };
     const originalState = {
@@ -275,7 +275,7 @@ describe("layout rail default revision", () => {
     const unchangedRail = getLayoutSnapshot().arrangement.rail;
     useLayoutStore.getState().setArrangement({
       ...getLayoutSnapshot().arrangement,
-      sidebarSide: "right",
+      sidebarSide: "left",
     });
     expect(useLayoutStore.getState().railDefaultRevision).toBe(0);
     expect(storedRecord().state.railDefaultRevision).toBe(0);

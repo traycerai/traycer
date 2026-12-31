@@ -172,6 +172,7 @@ function ScopedRateLimitIconButton({
         type="button"
         {...usageButtonLook(form)}
         aria-label={readings ? undefined : "Usage limits"}
+        data-usage-glyph={form === "glyph" ? "" : undefined}
         data-testid="rate-limit-header-button"
       >
         {scopedToOwnHost ? (
@@ -431,14 +432,14 @@ function UsageGlyphParts({
               <span
                 key={key}
                 data-testid="rate-limit-bar-track"
-                className="relative h-1 w-4 overflow-hidden rounded-xs bg-muted-foreground/35 dark:bg-muted-foreground/40"
+                className="relative h-1 w-4 overflow-hidden rounded-xs bg-usage-track"
               />
             ))
           : bars.map((bar) => (
               <span
                 key={bar.key}
                 data-testid="rate-limit-bar-track"
-                className="relative h-1 w-4 overflow-hidden rounded-xs bg-muted-foreground/35 dark:bg-muted-foreground/40"
+                className="relative h-1 w-4 overflow-hidden rounded-xs bg-usage-track"
               >
                 <span
                   data-testid="rate-limit-bar-fill"
@@ -455,6 +456,7 @@ function UsageGlyphParts({
       </span>
       {limited && showReset && countdown !== null ? (
         <span
+          data-usage-reset=""
           data-testid="rate-limit-glyph-reset"
           className="text-ui-xs text-destructive"
         >

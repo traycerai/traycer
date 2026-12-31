@@ -15,12 +15,15 @@ import {
   processReleasedHosts,
   type HostInstance,
 } from "@traycer-clients/shared/host-transport/released-sign-on";
+import type { HostTokenSource } from "@traycer-clients/shared/auth/host-token-source";
+import { isUsableHostToken } from "@traycer-clients/shared/auth/host-token-store";
 import {
   clearHostDoorState,
   clearHostDoorStateOfKind,
   hostDoorStateFor,
   noteHostDoorState,
 } from "@/stores/host/host-door-state-store";
+import { transportEvidenceRelay } from "@/lib/host/transport-evidence";
 
 /**
  * How many of this app's connections each host process instance has admitted
@@ -41,6 +44,22 @@ function hostAdmittedNow(hostId: string): boolean {
 
 const admittedClearListeners = new Set<(hostId: string) => void>();
 
+const admissionListeners = new Map<string, Set<() => void>>();
+
+/** A new admission can arrive while the host's lease stays ready throughout. */
+export function subscribeHostAdmission(
+  hostId: string,
+  listener: () => void,
+): () => void {
+  const listeners = admissionListeners.get(hostId) ?? new Set<() => void>();
+  listeners.add(listener);
+  admissionListeners.set(hostId, listeners);
+  return () => {
+    listeners.delete(listener);
+    if (listeners.size === 0) admissionListeners.delete(hostId);
+  };
+}
+
 /**
  * Calls `listener` with a host id after an admitted open of that host removed
  * a door state that refuses for good (it blocks and offers no Retry), while
@@ -60,6 +79,18 @@ export function subscribeDoorStateClearedByAdmission(
 function admit(instance: HostInstance): DoorAdmissionRelease {
   admittedNow.set(instance, (admittedNow.get(instance) ?? 0) + 1);
   const hostId = instance.hostId;
+  const listeners = admissionListeners.get(hostId);
+  if (listeners !== undefined) {
+    const waiting = [...listeners];
+    queueMicrotask(() => {
+      if (
+        !processReleasedHosts.isCurrent(instance) ||
+        hostDoorStateFor(hostId) !== null
+      )
+        return;
+      for (const notify of waiting) if (listeners.has(notify)) notify();
+    });
+  }
   // An open on the held token says nothing about authn: a state only a renewal clears stays.
   const state = hostDoorStateFor(hostId);
   if (
@@ -107,6 +138,8 @@ function noteRefusal(hostId: string, details: FatalErrorDetails): void {
   )
     return;
   if (kind === null) return;
+  if (kind === "nobody-signed-in")
+    transportEvidenceRelay.reportNobodySignedIn(hostId);
   noteHostDoorState({
     hostId,
     kind,
@@ -147,6 +180,22 @@ export function noteHostTokenRefusal(
 ): void {
   if (hostAdmittedNow(hostId)) return;
   noteHostDoorState({ hostId, kind, detail: null });
+}
+
+/**
+ * A pass newly stored for a computer answers the states a failed mint raised.
+ * An admission clears them too, but a sleeping computer admits nothing, and
+ * its own state has to show.
+ */
+export function clearDoorStatesOnNewHostToken(
+  tokens: Pick<HostTokenSource, "current" | "subscribe">,
+): () => void {
+  return tokens.subscribe(({ userId, hostId }) => {
+    const held = tokens.current(userId, hostId);
+    if (held === null || !isUsableHostToken(held, Date.now())) return;
+    clearHostDoorStateOfKind(hostId, "token-unavailable");
+    clearHostDoorStateOfKind(hostId, "token-expired");
+  });
 }
 
 export function noteHostTokenRenewal(hostId: string, delayed: boolean): void {

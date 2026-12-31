@@ -6,6 +6,7 @@ import { Placeholder } from "@tiptap/extensions/placeholder";
 import Link from "@tiptap/extension-link";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
 import type { ChatComposerSubmitSource } from "@/lib/chats/resolve-steer-submit";
+import { SKILL_REVIEW_NODE_TYPE } from "@/lib/composer/skill-review";
 import { createIsolatedMarked } from "@/lib/markdown/isolated-marked";
 
 import type { ComposerPickerStore } from "../picker/composer-picker-store";
@@ -19,6 +20,8 @@ import { AttachmentGroupNode } from "./extensions/attachment-group-extension";
 import { ComposerSourcedQuote } from "./extensions/sourced-quote-extension";
 import { ImageAttachmentNode } from "./extensions/image-attachment-extension";
 import { FileAttachmentNode } from "./extensions/file-attachment-extension";
+import { SkillReviewNode } from "./extensions/skill-review-extension";
+import { DroppedPathExtension } from "./extensions/dropped-path-extension";
 import { ChatListKeymap } from "./extensions/chat-list-keymap";
 import {
   createChatPasteHandler,
@@ -91,16 +94,13 @@ export function buildComposerExtensions(
       link: false,
       dropcursor: false,
       gapcursor: false,
+      // It shows nothing, so a line after it would be a blank one under the text.
+      trailingNode: { notAfter: [SKILL_REVIEW_NODE_TYPE] },
     }),
     ComposerBlockquote,
     ComposerSourcedQuote,
     ComposerRuleAsText,
-    // One private `marked` per editor. Without it the extension registers
-    // this editor's tokenizers into the module-level `marked` singleton and
-    // never removes them, which pinned every composer ever mounted (and the
-    // chat-messages render scope behind its callbacks) for the life of the
-    // window - see `createIsolatedMarked`. This function runs once per editor,
-    // so the instance is per editor.
+    // Start each composer without other renderers' tokenizers.
     Markdown.configure({ marked: createIsolatedMarked() }),
     Link.configure({
       openOnClick: false,
@@ -124,6 +124,8 @@ export function buildComposerExtensions(
     AttachmentGroupNode,
     ImageAttachmentNode,
     FileAttachmentNode,
+    SkillReviewNode,
+    DroppedPathExtension,
     ChatListKeymap.configure({
       onSubmit: args.onSubmit,
       pickerStore: args.pickerStore,

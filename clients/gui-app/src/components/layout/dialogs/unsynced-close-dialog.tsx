@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useRef } from "react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -8,39 +8,18 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import {
-  epicHasUnsyncedEdits,
-  getOpenEpicRegistry,
-} from "@/lib/registries/epic-session-registry";
-
 interface UnsyncedCloseDialogProps {
   readonly open: boolean;
-  readonly epicId: string | null;
-  readonly mode?: "reload-window" | "close-window";
+  readonly mode: "reload-window" | "close-window";
   readonly onWait: () => void;
   readonly onDiscard: () => void;
 }
 
 export function UnsyncedCloseDialog(props: UnsyncedCloseDialogProps) {
   const keepOpenRef = useRef<HTMLButtonElement | null>(null);
-  const { onDiscard, onWait, open, epicId } = props;
+  const { onDiscard, onWait, open } = props;
   const reload = props.mode === "reload-window";
   const closeWindow = props.mode === "close-window";
-
-  useEffect(() => {
-    if (epicId === null) return;
-    const registry = getOpenEpicRegistry();
-    const check = () => {
-      if (!epicHasUnsyncedEdits(epicId)) {
-        onWait();
-      }
-    };
-    const unsubscribe = registry.subscribe(check);
-    check();
-    return () => {
-      unsubscribe();
-    };
-  }, [epicId, onWait]);
 
   return (
     <Dialog
@@ -79,16 +58,10 @@ export function UnsyncedCloseDialog(props: UnsyncedCloseDialogProps) {
         }}
       >
         <DialogHeader>
-          <DialogTitle>
-            {reload || closeWindow
-              ? "You have unsynced changes."
-              : "You have unsynced changes for this task."}
-          </DialogTitle>
-          {!closeWindow ? (
+          <DialogTitle>You have unsynced changes.</DialogTitle>
+          {reload ? (
             <DialogDescription>
-              {reload
-                ? "They'll be discarded if you reload this window now."
-                : "They'll be discarded if you close the tab now. Keep it open and they'll sync as soon as the connection returns."}
+              They'll be discarded if you reload this window now.
             </DialogDescription>
           ) : null}
         </DialogHeader>

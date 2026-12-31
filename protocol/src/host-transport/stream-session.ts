@@ -214,6 +214,8 @@ export interface StreamDialCapture {
 }
 
 export interface IStreamSession {
+  /** Local hint for reopening chat.subscribe after a relay session is lost. */
+  setChatVisibilityReader?(read: (() => boolean) | undefined): void;
   captureFirstSubscribeDial?(capture: StreamDialCapture): void;
   /** Method support from this session's current handshake, if exposed. */
   getHandshakeMethodSupport?(method: string): boolean | null;
@@ -262,6 +264,9 @@ export interface IStreamSession {
    * the session has already been closed.
    */
   requestReconnect(): void;
+
+  /** Recover a lost publication even when the transport can resume a held stream. */
+  requestFreshSubscription?(): void;
 
   /**
    * Whether this session's subscribe frame - its open request - has been

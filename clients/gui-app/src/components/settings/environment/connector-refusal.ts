@@ -1,8 +1,10 @@
 import {
   GITHUB_ACCOUNT_COPY,
   GITHUB_CONNECT_COPY,
+  githubAccountRefusalLine,
+  type GithubRefusalLogins,
 } from "@traycer/protocol/environment/connector-installs";
-import type { ConnectorReturnResult } from "@traycer/protocol/environment/connector-returns";
+import type { ConnectorFailure } from "@traycer/protocol/environment/connector-list";
 
 export const CONNECT_FAILED = "Couldn't connect. Try again.";
 
@@ -56,10 +58,7 @@ const connectRefusals = new Map([
   ["connector_authority_changed", CONNECT_PERMISSION_REQUIRED],
   ["environment_action_forbidden", CONNECT_PERMISSION_REQUIRED],
   ["forbidden", CONNECT_PERMISSION_REQUIRED],
-  [
-    "environment_not_found",
-    "This environment is unavailable to you. Open an environment you can access and try again.",
-  ],
+  ["environment_not_found", "This environment is unavailable to you."],
   [
     "connector_install_changed",
     "This connection changed during setup. Return to Connectors and start again.",
@@ -68,14 +67,8 @@ const connectRefusals = new Map([
     "connector_install_exists",
     "This connector is already set up here. Open it in Connectors to use the existing connection.",
   ],
-  [
-    "mcp_server_not_found",
-    "This connector was removed. Refresh Connectors and choose a connector.",
-  ],
-  [
-    "connector_not_ready",
-    "This connector isn’t ready to connect. Refresh Connectors and try again.",
-  ],
+  ["mcp_server_not_found", "This connector was removed. Choose another one."],
+  ["connector_not_ready", "This connector isn’t ready to connect. Try again."],
   [
     "connector_credential_conflict",
     "Remove the existing credential before connecting.",
@@ -85,18 +78,44 @@ const connectRefusals = new Map([
   ["broker_unavailable", CONNECT_UNAVAILABLE],
   ["oauth_client_unconfigured", BROWSER_SIGN_IN_UNAVAILABLE],
   ["oauth_not_enabled", BROWSER_SIGN_IN_UNAVAILABLE],
-  [
-    "revision_conflict",
-    "This connector changed. Refresh Connectors and try again.",
-  ],
+  ["revision_conflict", "This connector changed. Try again."],
   [
     "name_taken",
-    "A connector already uses this name. Refresh Connectors and check the existing connection.",
+    "A connector already uses this name. Check the existing connection.",
   ],
 ]);
 
 export function connectRefusalLine(code: string): string {
   return connectRefusals.get(code) ?? CONNECT_FAILED;
+}
+
+const teamsConsentRefusals = new Map([
+  [
+    "delegated_grant",
+    "Microsoft no longer allows this connection. Ask a Microsoft 365 admin to approve it again.",
+  ],
+  [
+    "client_not_in_directory",
+    "Traycer’s app is missing from your Microsoft organization. Ask a Microsoft 365 admin to approve it again.",
+  ],
+  [
+    "graph_access",
+    "Microsoft Teams denied access to the team. Ask a Microsoft 365 admin to review Traycer’s access, then reconnect.",
+  ],
+  [
+    "team_tenant",
+    "The team belongs to a different Microsoft organization. Sign in with an admin account for that organization and try again.",
+  ],
+]);
+
+export function teamsRefusalLine(
+  refusal: Pick<ConnectorFailure, "code" | "reason">,
+): string {
+  const line =
+    refusal.code === "connector_consent_changed" && refusal.reason !== null
+      ? teamsConsentRefusals.get(refusal.reason)
+      : undefined;
+  return line ?? connectRefusalLine(refusal.code);
 }
 
 const accessDenials = new Set([
@@ -112,23 +131,28 @@ export function isAccessDenial(code: string): boolean {
   return accessDenials.has(code);
 }
 
+/** `pressedLogin` is the account on whose own line it was pressed. */
 export function githubRefusalLine(
   code: string,
-  refusal: Extract<ConnectorReturnResult, { kind: "refused" }> | null,
+  refusal: GithubRefusalLogins,
+  pressedLogin: string | null,
 ): string {
+  const accountLogin = refusal.accountLogin ?? pressedLogin ?? undefined;
+  const line = githubAccountRefusalLine(code, { ...refusal, accountLogin });
+  if (line !== null) return line;
   switch (code) {
     case "connector_app_update_required":
       return GITHUB_CONNECT_COPY.update;
     case "connector_access_denied":
-      return GITHUB_CONNECT_COPY.denied;
+      return GITHUB_ACCOUNT_COPY.cancelled;
     case "connector_state_expired":
       return GITHUB_CONNECT_COPY.expired;
     case "github_identity_mismatch":
-      return refusal?.linkedLogin
+      return refusal.linkedLogin
         ? GITHUB_CONNECT_COPY.mismatch(refusal.linkedLogin)
         : GITHUB_CONNECT_COPY.failed;
     case "github_owner_required":
-      return GITHUB_CONNECT_COPY.ownerRequired(refusal?.accountLogin);
+      return GITHUB_CONNECT_COPY.ownerRequired(accountLogin);
     case "revision_conflict":
       return GITHUB_CONNECT_COPY.changed;
     case "github_connect_required":

@@ -1,8 +1,9 @@
+import { HtmlSource, toHtmlSource } from "./html-source";
 import { decodeMapped, mappedRange } from "./mapped-text";
-import { parseHtmlSource } from "./parse";
 import {
   applySplices,
   attributeRemoval,
+  elementsAt,
   escapeAttribute,
   locateElement,
 } from "./source";
@@ -125,14 +126,12 @@ function shifted(start: number, splices: SourceSplice[]): number {
 
 /** Check unchanged source-backed elements and text after HTML tree construction. */
 function unchangedOutside(
-  text: string,
-  changed: string,
+  { document: before }: HtmlSource,
+  { document: after }: HtmlSource,
   splice: SourceSplice,
   removed: HtmlElement | null,
   addedCount: number,
 ): boolean {
-  const before = parseHtmlSource(text);
-  const after = parseHtmlSource(changed);
   if (
     textContent(before.children) !== textContent(after.children) ||
     after.elements.length !==
@@ -142,10 +141,11 @@ function unchangedOutside(
   for (const node of before.elements) {
     if (!node.startTag || node.startTag.start === removed?.startTag?.start)
       continue;
-    const start = shifted(node.startTag.start, [splice]);
-    const matches = after.elements.filter(
+    const matches = elementsAt(
+      after.elements,
+      shifted(node.startTag.start, [splice]),
+    ).filter(
       (candidate) =>
-        candidate.startTag?.start === start &&
         candidate.tagName === node.tagName &&
         candidate.namespaceURI === node.namespaceURI,
     );
@@ -160,14 +160,16 @@ function unchangedOutside(
 
 /** Offsets count decoded UTF-16 units in the element's full textContent. */
 export function wrapTextRange(
-  text: string,
+  input: string | HtmlSource,
   locator: ElementLocator,
   start: number,
   end: number,
   tag: TextFormatTag,
   href: string | null,
 ): EditResult {
-  const located = locateElement(text, locator);
+  const source = toHtmlSource(input);
+  const { text } = source;
+  const located = locateElement(source, locator);
   if (!located.ok) return located;
   if (!["b", "i", "u", "a"].includes(tag))
     return { ok: false, reason: "unsafe-context" };
@@ -201,12 +203,13 @@ export function wrapTextRange(
     replacement: `${opening}${text.slice(selection.range.start, selection.range.end)}</${tag}>`,
   };
   const changed = applySplices(text, [splice]);
-  const wrapper = locateElement(changed.text, {
+  const after = new HtmlSource(changed.text);
+  const wrapper = locateElement(after, {
     kind: "position",
     startTagOffset: splice.start,
     tagName: tag,
   });
-  const owner = parseHtmlSource(changed.text).elements.find(
+  const owner = after.document.elements.find(
     (node) => node.startTag?.start === selection.parent.startTag?.start,
   );
   if (
@@ -217,21 +220,23 @@ export function wrapTextRange(
         child.kind === "element" && child.startTag?.start === splice.start,
     ) ||
     textContent(wrapper.element.children) !== selection.value ||
-    !unchangedOutside(text, changed.text, splice, null, 1)
+    !unchangedOutside(source, after, splice, null, 1)
   )
     return { ok: false, reason: "unsafe-context" };
-  return { ok: true, element: located.element, ...changed };
+  return { ok: true, element: located.element, after, ...changed };
 }
 
 /** Bounded unwrap: the matching literal wrapper directly owns one text child. */
 export function unwrapTextRange(
-  text: string,
+  input: string | HtmlSource,
   locator: ElementLocator,
   start: number,
   end: number,
   tag: TextFormatTag,
 ): EditResult {
-  const located = locateElement(text, locator);
+  const source = toHtmlSource(input);
+  const { text } = source;
+  const located = locateElement(source, locator);
   if (!located.ok) return located;
   const selection = selectedText(text, located.element, start, end);
   if (!selection) return { ok: false, reason: "unsafe-context" };
@@ -278,10 +283,11 @@ export function unwrapTextRange(
     replacement,
   };
   const changed = applySplices(text, [splice]);
+  const after = new HtmlSource(changed.text);
   const count = Number(prefix.length > 0) + Number(suffix.length > 0);
-  if (!unchangedOutside(text, changed.text, splice, wrapper, count))
+  if (!unchangedOutside(source, after, splice, wrapper, count))
     return { ok: false, reason: "unsafe-context" };
-  const copies = parseHtmlSource(changed.text).elements.filter(
+  const copies = after.document.elements.filter(
     (node) =>
       node.startTag !== null &&
       node.startTag.start >= splice.start &&
@@ -292,5 +298,5 @@ export function unwrapTextRange(
     copies.some((node) => node.tagName !== tag || !node.isUniqueSource)
   )
     return { ok: false, reason: "unsafe-context" };
-  return { ok: true, element: located.element, ...changed };
+  return { ok: true, element: located.element, after, ...changed };
 }

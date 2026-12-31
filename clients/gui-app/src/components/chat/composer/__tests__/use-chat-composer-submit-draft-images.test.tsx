@@ -208,7 +208,7 @@ function mountSubmit(args: {
     ultracodeCarried: false,
     hostId: null,
   });
-  return renderHook(() =>
+  const hook = renderHook(() =>
     useChatComposerSubmit({
       taskId: args.taskId,
       draftAddress: epic1Chat(args.taskId),
@@ -225,6 +225,7 @@ function mountSubmit(args: {
       hasPendingApprovals: false,
       sendDisabled: false,
       sendDisabledHint: null,
+      sendNoticeRef: null,
       workspaceBlocked: false,
       imagesUnsupported: false,
       attachmentPreparationPending: false,
@@ -234,9 +235,11 @@ function mountSubmit(args: {
       queueEditTargetId: null,
       // The gate is off by default in these fixtures: most predate it and
       // assert the inline behaviour, which is what `false` preserves exactly.
+      supplyFiles: () => null,
       getDraftBlobBridgeSupported: () => args.draftBlobBridgeSupported ?? false,
     }),
   );
+  return { ...hook, toolbarStore };
 }
 
 beforeEach(() => {
@@ -351,6 +354,30 @@ describe("useChatComposerSubmit draft images", () => {
     expect(atoms[0]?.b64content).toBeNull();
   });
 
+  it("retains the draft if the model must be checked again during image preparation", async () => {
+    const bytes = Promise.withResolvers<typeof IMAGE_BYTES>();
+    resolveMocks.resolveDraftImageBytes.mockImplementation(() => bytes.promise);
+    const editor = mutableFakeEditor(
+      docWithHashOnlyImage(HASH_ONLY_IMAGE_HASH),
+      null,
+    );
+    const submit = vi.fn((_input: ChatComposerSubmitInput) => true);
+    const { result, toolbarStore } = mountSubmit({
+      taskId: "chat-recovery-during-image",
+      editor: editor.handle,
+      onSubmitMessage: submit,
+    });
+    act(() => result.current.submitDraft("enter"));
+    expect(resolveMocks.resolveDraftImageBytes).toHaveBeenCalled();
+    await act(async () => {
+      toolbarStore.setState({ checkingNewBot: true });
+      bytes.resolve(IMAGE_BYTES);
+      await bytes.promise;
+    });
+    expect(submit).not.toHaveBeenCalled();
+    expect(editor.clearCount).toBe(0);
+  });
+
   it("a keystroke during byte resolution is neither dropped nor cleared", async () => {
     const taskId = "chat-keystroke-during-resolve";
     let release: (() => void) | null = null;
@@ -438,9 +465,12 @@ describe("useChatComposerSubmit draft images", () => {
       onSubmitMessage: submit,
     });
 
+    const pressedAt = Date.now();
+    using clock = vi.spyOn(Date, "now").mockReturnValue(pressedAt);
     act(() => {
       result.current.submitDraft("enter");
     });
+    clock.mockReturnValue(pressedAt + 2_000);
 
     // The editor was torn down and recreated while bytes were resolving, and
     // the user typed into the new one before the stale read came back.
@@ -461,6 +491,7 @@ describe("useChatComposerSubmit draft images", () => {
     });
     // What went out is what the NEW editor holds, not the captured document -
     // which no longer exists anywhere the user can see.
+    expect(submit.mock.calls[0][0].submittedAt).toBe(pressedAt);
     expect(submit.mock.calls[0][0].contentText).toBe("still here");
     expect(collectImageAtoms(submit.mock.calls[0][0].content)).toHaveLength(0);
     // Cleared exactly once, and only the document that was sent. Clearing a
@@ -705,6 +736,7 @@ function mountSubmitRerenderable(initial: {
         hasPendingApprovals: false,
         sendDisabled: false,
         sendDisabledHint: null,
+        sendNoticeRef: null,
         workspaceBlocked: false,
         imagesUnsupported: false,
         attachmentPreparationPending: false,
@@ -720,6 +752,7 @@ function mountSubmitRerenderable(initial: {
         // the getter from the render it started in, and read that render's
         // value forever. The point of a store-bound getter is that its
         // identity never changes and its ANSWER does.
+        supplyFiles: () => null,
         getDraftBlobBridgeSupported: bridgeSource.read,
       }),
     {
@@ -1072,6 +1105,7 @@ describe("useChatComposerSubmit draft images - /btw re-inlines before forking", 
         hasPendingApprovals: false,
         sendDisabled: false,
         sendDisabledHint: null,
+        sendNoticeRef: null,
         workspaceBlocked: false,
         imagesUnsupported: false,
         attachmentPreparationPending: false,
@@ -1079,6 +1113,7 @@ describe("useChatComposerSubmit draft images - /btw re-inlines before forking", 
         onSideChat,
         targetHostId: GATE_HOST,
         queueEditTargetId: null,
+        supplyFiles: () => null,
         getDraftBlobBridgeSupported: () => true,
       }),
     );

@@ -1,6 +1,8 @@
+import { chatViewTabKeys } from "./chat-tab-persistence-key";
+import { forgetChatScreens, forgetDrawnScreens } from "./drawn-screen";
 import type { ChatTabPersistenceIdentity } from "@/stores/chats/chat-tab-persistence-key";
 import {
-  deleteReadingPositionView,
+  deleteReadingPositionViews,
   deleteReadingPositionsForContent,
   deleteReadingPositionsForEpic,
   readExactReadingPosition,
@@ -18,6 +20,18 @@ export interface SavedChatTabScrollState {
   readonly anchorMessageId: string | null;
   /** Owning unsplit row key. Absent in saved states from older clients. */
   readonly anchorRowKey?: string | null;
+  /** A synthetic line is absent from the index. Load its source row and
+   * follow the precise part when that row straddles two lines. */
+  readonly activityAnchor?: {
+    readonly rowId: string;
+    readonly part: string;
+    readonly cards: boolean;
+  };
+  /** Only conversation tabs page by graph position. */
+  readonly conversationPosition?: {
+    readonly capturedAt: number;
+    readonly eventId: string;
+  };
   readonly anchorIndex: number | null;
   readonly offset: number;
   /** Other rows visible in the same detached view at save time. */
@@ -25,6 +39,14 @@ export interface SavedChatTabScrollState {
     readonly key: string;
     readonly offset: number;
   }>;
+  /**
+   * Set, empty included, where the place was not read off the view it is for:
+   * handed over by the chat's other view, or made for a jump. Which rows this
+   * view shows around the anchor is not known then. Holds the ids of the rows
+   * for a view that has no such row, the best first: those above the anchor's,
+   * nearest first, and after them any below it.
+   */
+  readonly standIns?: readonly string[];
   /** The paragraph the reader was reading in the anchor row. Absent in saved
    *  states from older clients, and when the reader's anchor did not describe
    *  the view saved. */
@@ -72,6 +94,22 @@ function validReaderAnchorFallbacks(value: unknown): boolean {
   );
 }
 
+/** The rows that can serve the place where the anchor's row does not. */
+function validOtherRows(value: Record<string, unknown>): boolean {
+  const { readerAnchorFallbacks, standIns, activityAnchor } = value;
+  return (
+    (activityAnchor === undefined ||
+      (isRecord(activityAnchor) &&
+        typeof activityAnchor.rowId === "string" &&
+        typeof activityAnchor.part === "string" &&
+        typeof activityAnchor.cards === "boolean")) &&
+    validReaderAnchorFallbacks(readerAnchorFallbacks) &&
+    (standIns === undefined ||
+      (Array.isArray(standIns) &&
+        standIns.every((rowId: unknown) => typeof rowId === "string")))
+  );
+}
+
 function validReaderAnchorReading(value: unknown): boolean {
   return (
     value === undefined ||
@@ -90,6 +128,30 @@ function validReaderAnchorReading(value: unknown): boolean {
   );
 }
 
+function validConversationPosition(value: unknown): boolean {
+  if (value === undefined) return true;
+  return (
+    isRecord(value) &&
+    typeof value.capturedAt === "number" &&
+    Number.isSafeInteger(value.capturedAt) &&
+    value.capturedAt >= 0 &&
+    typeof value.eventId === "string"
+  );
+}
+
+function validSavedRowCoordinates(value: Record<string, unknown>): boolean {
+  const { anchorRowKey, anchorIndex, offset } = value;
+  return (
+    (anchorRowKey === undefined ||
+      anchorRowKey === null ||
+      typeof anchorRowKey === "string") &&
+    (anchorIndex === null ||
+      (typeof anchorIndex === "number" && Number.isFinite(anchorIndex))) &&
+    typeof offset === "number" &&
+    Number.isFinite(offset)
+  );
+}
+
 function isSavedChatTabScrollState(
   value: unknown,
 ): value is SavedChatTabScrollState {
@@ -98,14 +160,9 @@ function isSavedChatTabScrollState(
     (value.mode === "following-end" || value.mode === "free-scrolling") &&
     (typeof value.anchorMessageId === "string" ||
       value.anchorMessageId === null) &&
-    (value.anchorRowKey === undefined ||
-      value.anchorRowKey === null ||
-      typeof value.anchorRowKey === "string") &&
-    (typeof value.anchorIndex === "number" || value.anchorIndex === null) &&
-    (value.anchorIndex === null || Number.isFinite(value.anchorIndex)) &&
-    typeof value.offset === "number" &&
-    Number.isFinite(value.offset) &&
-    validReaderAnchorFallbacks(value.readerAnchorFallbacks) &&
+    validSavedRowCoordinates(value) &&
+    validConversationPosition(value.conversationPosition) &&
+    validOtherRows(value) &&
     validReaderAnchorReading(value.readerAnchorReading)
   );
 }
@@ -253,6 +310,48 @@ export function savedAnchorTurnWasSplit(
 }
 
 /**
+ * Whether `saved` is a free scroll that needs the row `rowId` to restore: the
+ * row it is anchored in, a slice of a turn split since, or another row that
+ * stood in view.
+ */
+export function savedPlaceNamesRow(
+  saved: SavedChatTabScrollState | null,
+  rowId: string,
+): boolean {
+  if (saved?.mode !== "free-scrolling") return false;
+  return (
+    savedAnchorIsInRow(saved, rowId) ||
+    saved.readerAnchorFallbacks?.some(({ key }) => key === rowId) === true
+  );
+}
+
+/** Whether `saved` is anchored in the row `rowId`, or in its turn before a steer split that. */
+export function savedAnchorIsInRow(
+  saved: SavedChatTabScrollState,
+  rowId: string,
+): boolean {
+  if (saved.activityAnchor?.rowId === rowId) return true;
+  const keys = [rowId];
+  return (
+    savedChatTabAnchorRowKey(saved, keys) === rowId ||
+    savedAnchorTurnWasSplit(saved, keys)
+  );
+}
+
+/** The rows that serve `saved` where its own is gone, the best one first. */
+export function savedPlaceStandIns(
+  saved: SavedChatTabScrollState,
+): ReadonlyArray<{
+  readonly key: string;
+  readonly offset: number;
+}> {
+  return [
+    ...(saved.readerAnchorFallbacks ?? []),
+    ...(saved.standIns ?? []).map((key) => ({ key, offset: 0 })),
+  ];
+}
+
+/**
  * A reading position saved inside a turn before a steer split it names a row
  * no list will draw again. The coordinate survives where its pieces do: the
  * turn's own key is now its first slice, which starts where the turn started;
@@ -331,7 +430,8 @@ interface SplitTurnMountRestore {
  * on the first slice meanwhile, where the turn started, and the saved
  * coordinate stays pending. Once every slice is drawn and no part names the
  * segment, it is gone, and the reader follows the latest rather than being
- * placed by a guess.
+ * placed by a guess. One the chat's other view handed over stays on that slice:
+ * its reader has not left the turn.
  */
 export function restoreSplitTurnAnchorForMount(
   saved: SavedChatTabScrollState,
@@ -352,9 +452,11 @@ export function restoreSplitTurnAnchorForMount(
     (row) => isSlice(row) && row.kind === "placeholder",
   );
   const firstSliceIndex = rows.findIndex(isSlice);
+  const everySliceIsDrawn =
+    coldSlices.length === 0 && !rows.some((row) => isUnplacedRowKey(row.key));
   if (
     firstSliceIndex === -1 ||
-    (coldSlices.length === 0 && !rows.some((row) => isUnplacedRowKey(row.key)))
+    (everySliceIsDrawn && saved.standIns === undefined)
   ) {
     return {
       state: DEFAULT_CHAT_TAB_SCROLL_STATE,
@@ -369,7 +471,7 @@ export function restoreSplitTurnAnchorForMount(
       anchorIndex: firstSliceIndex,
       offset: 0,
     },
-    settled: false,
+    settled: everySliceIsDrawn,
     coldSlices,
   };
 }
@@ -403,13 +505,14 @@ export function restoreNeighboringChatAnchor(
     return null;
   const ownerKey = savedChatTabAnchorRowKey(saved, rowKeys);
   if (ownerKey !== null && rowKeys.includes(ownerKey)) return null;
-  const fallback = saved.readerAnchorFallbacks?.find(({ key }) =>
+  const fallback = savedPlaceStandIns(saved).find(({ key }) =>
     rowKeys.includes(key),
   );
   if (!fallback) return null;
   return {
     ...saved,
     anchorMessageId: fallback.key,
+    activityAnchor: undefined,
     anchorRowKey: null,
     anchorIndex: rowKeys.indexOf(fallback.key),
     offset: fallback.offset,
@@ -475,12 +578,36 @@ export function saveChatTabState(input: SaveChatTabStateInput): void {
 
 export function commitChatTabStateToDurable(
   input: SaveChatTabStateInput,
-): void {
+): SavedChatTabScrollState {
   const { identity, ...anchor } = input;
   saveReadingPositionContentFallback(
     readingPositionIdentityForChat(identity),
     "chat",
     anchor,
+  );
+  return anchor;
+}
+
+export function exactChatTabState(
+  identity: ChatTabPersistenceIdentity,
+): SavedChatTabScrollState | null {
+  return readExactReadingPosition(
+    readingPositionIdentityForChat(identity),
+    "chat",
+    isSavedChatTabScrollState,
+  );
+}
+
+// Back restores this instance without moving the shared place another tile
+// may have written while it was closed.
+export function seedChatTabView(
+  identity: ChatTabPersistenceIdentity,
+  place: SavedChatTabScrollState,
+): void {
+  saveReadingPosition(
+    { ...readingPositionIdentityForChat(identity), contentKey: null },
+    "chat",
+    place,
   );
 }
 
@@ -488,22 +615,21 @@ export function promoteChatTabStateToDurable(
   identity: ChatTabPersistenceIdentity,
 ): void {
   const globalIdentity = readingPositionIdentityForChat(identity);
-  const exact = readExactReadingPosition(
-    globalIdentity,
-    "chat",
-    isSavedChatTabScrollState,
-  );
+  const exact = exactChatTabState(identity);
   if (exact === null) return;
   saveReadingPositionContentFallback(globalIdentity, "chat", exact);
 }
 
 export function evictChatTabState(keys: ReadonlyArray<string>): void {
-  keys.forEach(deleteReadingPositionView);
+  const views = chatViewTabKeys(keys);
+  forgetDrawnScreens(views);
+  deleteReadingPositionViews(views);
 }
 
 export function evictChatTabStateForChat(
   identity: Pick<ChatTabPersistenceIdentity, "epicId" | "chatId">,
 ): void {
+  forgetChatScreens(identity.epicId, identity.chatId);
   deleteReadingPositionsForContent(
     readingPositionIdentityForChat({
       ...identity,
@@ -513,5 +639,6 @@ export function evictChatTabStateForChat(
 }
 
 export function evictChatTabStateForEpic(epicId: string): void {
+  forgetChatScreens(epicId, null);
   deleteReadingPositionsForEpic(epicId);
 }

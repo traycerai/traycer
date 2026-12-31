@@ -15,7 +15,6 @@ import { getEpicRuntimeWorkerFactoryOverride } from "./epic-runtime-worker-facto
 import {
   OpenEpicSessionRegistry,
   type RetainedHandleIdentity,
-  type UnsyncedEditsEntry,
 } from "@/stores/epics/open-epic/session-registry";
 import { getRetentionProfile } from "@/stores/replica-memory/retention-profile";
 import { heldBodyJournal } from "@/lib/persist/held-body-journal";
@@ -32,12 +31,19 @@ export {
 } from "@/stores/epics/open-epic/session-registry";
 export type { EpicSessionTransportCloseTrigger } from "@/stores/epics/open-epic/session-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { taskAsDrawn } from "@/stores/epics/open-epic/chats-ahead";
+import type { ClientCompatibilityRequirement } from "@traycer/protocol/framework/index";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import type { ArtifactIndexAccount } from "@/stores/epics/open-epic/runtime/process-backed-accounting-port";
 import type { ChatsSlice } from "@/stores/epics/open-epic/types";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
+import {
+  discardAllChatMoves,
+  discardChatMovesForTask,
+} from "@/lib/chats/chat-live-move-state";
 import { releaseDesktopEpicOwnershipForEpic } from "@/lib/windows/desktop-epic-ownership";
 
 export const EpicSessionContext = createStableDevContext(
@@ -69,6 +75,8 @@ export type EpicSessionPresentationState =
        * Such a failure is never shown with Retry, and clears by itself.
        */
       readonly unserved?: EpicSessionUnserved;
+      /** The replacement computer's refusal, while the previous task stays mounted. */
+      readonly clientUpdate?: ClientCompatibilityRequirement | "no-floor";
     };
 
 /**
@@ -215,6 +223,17 @@ export const handleStreamClients = new WeakMap<
 >();
 
 /**
+ * Where the artifact index store opened beside a handle is charged: the book
+ * of the runtime the handle was built with. Beside {@link handleStreamClients}
+ * for its reason. A handle with no entry (one a test built) opens an index
+ * store that nothing charges.
+ */
+export const handleArtifactIndexAccounts = new WeakMap<
+  OpenEpicStoreHandle,
+  ArtifactIndexAccount
+>();
+
+/**
  * Registry is module-scoped so background Epic tabs survive route transitions
  * - a tab that is navigated away from but kept open in the tab strip stays
  * live (within the MRU cap) so re-entering the route is instant.
@@ -230,6 +249,7 @@ export const registry = new OpenEpicSessionRegistry({
 const ownershipReleasedListeners = new Set<(epicId: string) => void>();
 
 registry.setReleaseListener((epicId) => {
+  discardChatMovesForTask(epicId);
   void releaseDesktopEpicOwnershipForEpic(epicId);
   // Told AFTER the release is issued, so whoever tracks which tabs hold a
   // claim (the session controller) can be reconciled to what just happened
@@ -304,6 +324,22 @@ export function __getOpenEpicRegistryForTests(): OpenEpicSessionRegistry {
  */
 export function getOpenEpicRegistry(): OpenEpicSessionRegistry {
   return registry;
+}
+
+/**
+ * Whether the session may speak for the epic right now: its snapshot has
+ * loaded AND its host transport is open.
+ *
+ * The RAW renderer-host transport, not the blended `connectionStatus`: that
+ * one also reads "reconnecting" while the host's cloud link is down, which is
+ * the steady state of a local-homed epic on an offline machine, and its
+ * document is still the freshest copy there is. Residual, accepted: a
+ * reachable host whose cloud link is down is still treated as an authority,
+ * which is the same lag a mounted, connected session already has.
+ */
+export function isEpicSessionLive(handle: OpenEpicStoreHandle): boolean {
+  const state = handle.store.getState();
+  return state.snapshotLoaded && state.hostTransportStatus === "open";
 }
 
 /**
@@ -443,11 +479,20 @@ function sameChatRecord(
   return true;
 }
 
+/** The chats of a live session as they are drawn, for the marks they wear. */
+function drawnChats(
+  handle: OpenEpicStoreHandle | null,
+): ChatsSlice | undefined {
+  return handle === null
+    ? undefined
+    : taskAsDrawn(handle.store.getState()).chats;
+}
+
 function liveChatEpicEntries(
   canonicalEpicIds: ReadonlyArray<string>,
 ): Array<readonly [string, string]> {
   return canonicalEpicIds.flatMap((epicId) =>
-    (registry.peek(epicId)?.store.getState().chats.allIds ?? []).map(
+    (drawnChats(registry.peek(epicId))?.allIds ?? []).map(
       (chatId): readonly [string, string] => [chatId, epicId],
     ),
   );
@@ -461,9 +506,7 @@ function createLiveChatProjector() {
   let version = 0;
   return (ids: ReadonlyArray<string>) => {
     const handles = ids.map((id) => registry.peek(id));
-    const allIds = handles.map(
-      (handle) => handle?.store.getState().chats.allIds,
-    );
+    const allIds = handles.map((handle) => drawnChats(handle)?.allIds);
     if (
       previous !== null &&
       handles.length === previousHandles.length &&
@@ -511,7 +554,7 @@ function liveChatHostEntries(
   canonicalEpicIds: ReadonlyArray<string>,
 ): Array<readonly [string, string]> {
   return canonicalEpicIds.flatMap((epicId) => {
-    const chats = registry.peek(epicId)?.store.getState().chats;
+    const chats = drawnChats(registry.peek(epicId));
     if (chats === undefined) return [];
     return chats.allIds.flatMap((chatId): Array<readonly [string, string]> => {
       const hostId = Object.hasOwn(chats.byId, chatId)
@@ -558,7 +601,7 @@ function createLiveChatHostProjector() {
   let version = 0;
   return (ids: ReadonlyArray<string>) => {
     const handles = ids.map((id) => registry.peek(id));
-    const chats = handles.map((handle) => handle?.store.getState().chats);
+    const chats = handles.map(drawnChats);
     if (
       previous !== null &&
       handles.length === previousHandles.length &&
@@ -873,28 +916,28 @@ export function useEpicLocalHomeReading(epicId: string): EpicLocalHomeReading {
   );
 }
 
-/**
- * True when the Epic session for `epicId` currently has unsynced edits
- * that the host has not yet proven coverage for. Called synchronously
- * from the tab-close handler to decide whether to pop the discard-
- * confirmation dialog.
- */
-export function epicHasUnsyncedEdits(epicId: string): boolean {
-  return registry.hasUnsyncedEdits(epicId);
+/** Whether edits kept on the device still wait to be put back in this document. */
+export function useHasWaitingHeldEdits(
+  epicId: string,
+  artifactId: string,
+): boolean {
+  const subscribe = useCallback(
+    (listener: () => void) => registry.subscribe(listener),
+    [],
+  );
+  return useSyncExternalStore(
+    subscribe,
+    () => registry.hasWaitingHeldEdits(epicId, artifactId),
+    () => false,
+  );
 }
 
 /**
- * The epics holding work that can NEVER reach a server.
- *
- * Distinct from {@link epicHasUnsyncedEdits}, which asks whether there is
- * unsynced work at all. This asks whether that work is still SAVEABLE, and it
- * is the only honest basis for destroying it without asking: a dirty live
- * session drains through its transport, a buffer retained across a host
- * re-point had `detachTransport()` called on it and no epic `Y.Doc` has local
- * persistence anywhere, so the transport was its only route out.
+ * True when the Epic session for `epicId` currently has unsynced edits
+ * that the host has not yet proven coverage for.
  */
-export function unsyncableWork(): ReadonlyArray<UnsyncedEditsEntry> {
-  return registry.unsyncableWork();
+export function epicHasUnsyncedEdits(epicId: string): boolean {
+  return registry.hasUnsyncedEdits(epicId);
 }
 
 /**
@@ -910,41 +953,16 @@ export function drainEpicUnsyncedEdits(epicId: string): void {
 }
 
 /**
- * The person discarded this task's unsaved words: Discard on the close of its
- * last tab in this window, or Discard and move. The words kept on the device
+ * The person discarded this task's unsaved words: Discard and move. The words kept on the device
  * go with them. Any other way a tab leaves keeps them for the next open.
  */
 export function discardEpicDeviceCopy(epicId: string): void {
+  registry.discardCanvasEdits(epicId);
   registry.discardHeldBodies(epicId);
 }
 
-/**
- * {@link discardEpicDeviceCopy} for a confirmed close of `tabId`, when it is
- * the task's last open tab in this window. With another tab still open the
- * session and its words stay, so the device copy does too.
- */
-export function discardEpicDeviceCopyOnClose(
-  epicId: string,
-  tabId: string,
-): void {
-  const state = useEpicCanvasStore.getState();
-  const stillOpen = state.openTabOrder.some(
-    (openTabId) =>
-      openTabId !== tabId && state.tabsById[openTabId]?.epicId === epicId,
-  );
-  if (!stillOpen) discardEpicDeviceCopy(epicId);
-}
-
-/**
- * Release (forcibly dispose) the Epic session for `epicId`. Called when the
- * user closes a tab in the strip.
- */
+/** Release after the last tab has moved to another window. */
 export function releaseOpenEpicSession(epicId: string): void {
-  // Tab close is the one release path where a decision was offered: the close
-  // confirmation reads `epicHasUnsyncedEdits`, which covers retained buffers,
-  // so reaching here means the user has already answered for them too.
-  // The user was ASKED about these edits, so the live handle goes with them:
-  // "discard" is the answer to a question, not an involuntary teardown.
   registry.release(epicId, "discard", null);
 }
 
@@ -958,12 +976,7 @@ export function releaseOpenEpicSession(epicId: string): void {
  * wrapper exists, and it is the only thing standing between an epic-keyed
  * registry and a tab-keyed UI.
  *
- * `retainedBuffers` is explicit at every call because the two answers are not
- * interchangeable. `"discard"` belongs to paths where the user was ASKED - the
- * close confirmation reads `epicHasUnsyncedEdits`, which covers retentions, so
- * arriving there means they answered for them. `"keep"` belongs to involuntary
- * paths, where nothing was shown and dropping the buffer would be a silent
- * loss.
+ * Callers choose how to handle preexisting retained buffers at this boundary.
  */
 export function releaseOpenEpicSessionIfUnused(
   epicId: string,
@@ -985,5 +998,6 @@ export function releaseOpenEpicSessionIfUnused(
  * starts fresh from a host snapshot.
  */
 export function disposeAllOpenEpicSessions(): void {
+  discardAllChatMoves();
   registry.disposeAll();
 }

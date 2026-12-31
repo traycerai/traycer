@@ -1,5 +1,5 @@
 import {
-  SIDE_STRIP_VIEW_AT_TOP,
+  SIDE_TAB_VIEW_AT_TOP,
   TAB_OVERFLOW_AT_SIDE,
   type SurfaceGroupId,
 } from "@/components/layout-editor/regions/region-grammar";
@@ -33,12 +33,14 @@ import { isMobileFooterRowAvailable } from "@/lib/settings/settings-availability
 export type AreaRowId =
   | "tabStripPlacement"
   | "taskTabLayout"
-  | "sideStripView"
+  | "sideTabView"
   | "sidebarSide"
   | "sidebarStartCollapsed"
+  | "taskTitleActions"
   | "resourceReadings"
   | "readingWidth"
   | "wideReadingWidth"
+  | "highlightUnread"
   | "toolbarStyle"
   | "mobileFooter";
 
@@ -81,18 +83,19 @@ export const AREA_ROWS: ReadonlyArray<AreaRow> = [
     },
   },
   {
-    id: "sideStripView",
+    // Only a list of tasks at a side has room under a row. The phone layout
+    // always has one, whatever Placement says, so the row is live there and
+    // in the installed app, which draws no Placement row to sit under.
+    id: "sideTabView",
     surface: "topBar",
     place: "leading",
     depends: {
-      under: "tabStripPlacement",
+      under: null,
       availability: (context) =>
-        strictest([
-          desktopLayoutRow(context),
-          context.arrangement.tabStripPlacement === "top"
-            ? disabledBy(SIDE_STRIP_VIEW_AT_TOP, null)
-            : LIVE,
-        ]),
+        context.shell.phoneLayout ||
+        context.arrangement.tabStripPlacement !== "top"
+          ? LIVE
+          : disabledBy(SIDE_TAB_VIEW_AT_TOP, null),
     },
   },
   {
@@ -103,6 +106,12 @@ export const AREA_ROWS: ReadonlyArray<AreaRow> = [
   },
   {
     id: "sidebarStartCollapsed",
+    surface: "sidebar",
+    place: "leading",
+    depends: DESKTOP_LAYOUT_ROW,
+  },
+  {
+    id: "taskTitleActions",
     surface: "sidebar",
     place: "leading",
     depends: DESKTOP_LAYOUT_ROW,
@@ -135,6 +144,12 @@ export const AREA_ROWS: ReadonlyArray<AreaRow> = [
             : disabledBy("Set Reading width to Wide to use this.", null),
         ]),
     },
+  },
+  {
+    id: "highlightUnread",
+    surface: "agent",
+    place: "leading",
+    depends: INDEPENDENT,
   },
   {
     // The whole toolbar row's chrome, on every layout (C3).

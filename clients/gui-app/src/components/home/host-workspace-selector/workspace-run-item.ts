@@ -1,6 +1,7 @@
 import type {
   WorktreeFolderIntent,
   WorktreeWorkspaceSummary,
+  WorktreeWorkspaceSummaryV15,
 } from "@traycer/protocol/host/worktree-schemas";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -161,6 +162,15 @@ export function locationSelectionChanges(
 ): boolean {
   const current = folderLocationValueFrom(currentIntent, currentMode);
   return nextMode === "local" ? current !== "local" : current !== "worktree";
+}
+
+/** The branch the folder's own checkout is on. */
+export function branchForSummary(
+  summary: WorktreeWorkspaceSummaryV15 | null,
+): string | null {
+  if (summary === null) return null;
+  const mainEntry = summary.worktrees.find((w) => w.isMain) ?? null;
+  return mainEntry?.branch ?? summary.mainBranch ?? null;
 }
 
 /**

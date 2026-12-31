@@ -248,9 +248,9 @@ describe("emitEpicDeleteToast", () => {
   it("keeps partial deletions as warnings with fixed report context", () => {
     useDesktopDialogStore.setState({ reportIssueAvailable: true });
 
-    emitEpicDeleteToast("warning", "Deleted 1 of 2; 1 failed.", null);
+    emitEpicDeleteToast("warning", "Deleted 1 of 2 tasks", null, null);
 
-    expect(toastWarning.mock.lastCall?.[0]).toBe("Deleted 1 of 2; 1 failed.");
+    expect(toastWarning.mock.lastCall?.[0]).toBe("Deleted 1 of 2 tasks");
     expect(readWarningOptions().cancel).toMatchObject({
       label: "Report issue",
     });
@@ -267,9 +267,9 @@ describe("emitEpicDeleteToast", () => {
   });
 
   it("does not expose reporting when the capability is unavailable", () => {
-    emitEpicDeleteToast("warning", "Deleted 1 of 2; 1 failed.", null);
+    emitEpicDeleteToast("warning", "Deleted 1 of 2 tasks", null, null);
 
-    expect(toastWarning).toHaveBeenCalledWith("Deleted 1 of 2; 1 failed.");
+    expect(toastWarning).toHaveBeenCalledWith("Deleted 1 of 2 tasks");
   });
 
   // The detail names absolute worktree paths, so it is on-screen only: it goes
@@ -282,6 +282,7 @@ describe("emitEpicDeleteToast", () => {
       "warning",
       "Task was deleted · 1 worktree couldn't be removed",
       "/wt/busy: The worktree is still in use by an agent.",
+      null,
     );
 
     expect(readWarningOptions().description).toBe(

@@ -9,6 +9,7 @@ import {
   classifyContentRecovery,
   recoveryTextFromContent,
 } from "@/lib/composer/content-recovery";
+import { skillReviewNode } from "@/lib/composer/skill-review";
 import { parseLeadingSlashCommand } from "@/lib/composer/tiptap-json-content";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -1413,6 +1414,13 @@ describe("content recovery classification", () => {
       readonly doc: JsonContent;
     }> = [
       {
+        label: "a leading chip followed by punctuation",
+        doc: {
+          type: "doc",
+          content: [inParagraph(CHIP, { type: "text", text: ", please" })],
+        },
+      },
+      {
         label: "a bare leading chip",
         doc: { type: "doc", content: [inParagraph(CHIP)] },
       },
@@ -1708,6 +1716,30 @@ describe("content recovery classification", () => {
             { type: "text", text: "y", marks: [{ type: "strike" }] },
           ],
         },
+      ],
+    });
+
+    expect(report.size).toBe(0);
+  });
+
+  it("reports nothing for attached skills to review, whose text is their names", () => {
+    const report = classifyContentRecovery({
+      type: "doc",
+      content: [
+        skillReviewNode({
+          environmentId: "env-acme",
+          environmentName: "Acme",
+          skills: [
+            {
+              skillId: "deploy",
+              name: "deploy",
+              what: "new skill",
+              kind: "New skill",
+              changes: 1,
+              included: true,
+            },
+          ],
+        }),
       ],
     });
 

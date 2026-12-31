@@ -7,7 +7,7 @@ import type {
   OpenEpicBodyCarryPlacement,
   OpenEpicStoreHandle,
 } from "../../../store";
-import { createArtifactRoomTier } from "../../artifact-room-tier";
+import { createArtifactBodyTier } from "../../artifact-body-tier";
 import { encodeDocStateVectorBase64 } from "../../dirty-watermark";
 import { createRendererRuntimeEnvironment } from "../../runtime-environment";
 import {
@@ -469,7 +469,7 @@ describe("staging two authored carry cuts", () => {
 
     const authority = newDoc(105);
     appendParagraph(authority, originalText);
-    const tier = createArtifactRoomTier({
+    const tier = createArtifactBodyTier({
       environment: createRendererRuntimeEnvironment(),
       session: {
         transportStatus: () => "open",

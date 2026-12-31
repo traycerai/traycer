@@ -117,6 +117,27 @@ test.describe("the canvas at the top placement", () => {
     await configureCanvas(getPage(), SESSION_AT_TOP);
   });
 
+  test("the Conversation row offers all three message button positions", async () => {
+    const page = getPage();
+    await page.getByRole("button", { name: /Conversation/ }).click();
+    const row = page.locator(
+      '[data-layout-inspector] [data-sortable-id="messageButtons"]',
+    );
+    await expect(row).toBeVisible();
+    await row.getByRole("button", { name: /Message buttons/ }).click();
+    const position = row.getByRole("radiogroup", { name: "Position" });
+    await expect(position.getByRole("radio")).toHaveCount(3);
+    for (const label of ["Above", "Beside", "Below"]) {
+      await expect(position.getByText(label, { exact: true })).toBeVisible();
+    }
+    if (process.env.PICTURES_DIR !== undefined) {
+      await row.screenshot({
+        path: `${process.env.PICTURES_DIR}/layout-row.png`,
+        animations: "disabled",
+      });
+    }
+  });
+
   // --- A3 -------------------------------------------------------------------
 
   test("nothing sits over a region where it takes input, and a real pointer over one hovers it and raises its chip", async () => {
@@ -553,7 +574,6 @@ test.describe("the canvas at the top placement", () => {
         surface: "topBar",
         edges: ["top", "left", "right"],
         current: "left",
-        views: true,
       },
       violations,
     );
@@ -600,7 +620,6 @@ test.describe("the canvas at the top placement", () => {
         surface: "topBar",
         edges: ["top", "left", "right"],
         current: "right",
-        views: true,
       },
       after,
     );
@@ -673,7 +692,6 @@ test.describe("the canvas at the top placement", () => {
         surface: "sidebar",
         edges: ["left", "right"],
         current: "left",
-        views: false,
       },
       violations,
     );
@@ -789,7 +807,8 @@ test.describe("the canvas at the top placement", () => {
 
 /**
  * The regions the sample scene draws, in the order the assertions walk them.
- * The three it does not draw (`homeTab`, `usageLimits`, `resourceMonitor`)
+ * The three it does not draw (`tracyTab`, `usageLimits`,
+ * `resourceMonitor`)
  * are shell chrome the app column draws outside the sample tab, which this
  * fixture has no host for. `railArtifacts`, `railBrowsers` and
  * `railPullRequests` are inside their stacks' group icons, and `railFileTree`
@@ -816,6 +835,7 @@ const CANVAS_REGIONS = [
   "thinking",
   "timestamps",
   "contextUsage",
+  "messageQueue",
   "changedFiles",
   "runningAgents",
   "background",
@@ -826,6 +846,7 @@ const CANVAS_REGIONS = [
   "access",
   "model",
   "mic",
+  "call",
 ];
 
 async function mountedRegions(page: Page): Promise<readonly string[]> {
@@ -1483,7 +1504,6 @@ interface BarRead {
     readonly checked: string | null;
     readonly rect: Box;
   }>;
-  readonly views: boolean;
 }
 
 interface PlacementRead {
@@ -1517,7 +1537,6 @@ const PLACEMENT_PROBE = `(() => {
       surface: bar.getAttribute("data-layout-placement-bar"),
       rect: box(bar),
       edges: [...bar.querySelectorAll("[data-placement-edge]")].map((node) => ({ edge: node.getAttribute("data-placement-edge"), checked: node.getAttribute("aria-checked"), rect: box(node) })),
-      views: bar.querySelector('[role="radiogroup"][aria-label="Tabs view"]') !== null,
     },
     aside: box(aside),
     sidebarSide: aside === null || body === null ? null : (aside.getBoundingClientRect().x > body.getBoundingClientRect().x + body.getBoundingClientRect().width / 2 ? "right" : "left"),
@@ -1531,8 +1550,7 @@ function placementOf(page: Page): Promise<PlacementRead> {
 
 /**
  * What one placement bar must be: for the surface it places, offering exactly
- * `edges` with `current` checked (and the Tabs view pair only for the strip),
- * wholly inside the window, with the selection ring drawn around the surface.
+ * `edges` with `current` checked, wholly inside the window, with the selection ring drawn around the surface.
  */
 function checkBar(
   read: PlacementRead,
@@ -1540,11 +1558,10 @@ function checkBar(
     readonly surface: string;
     readonly edges: readonly string[];
     readonly current: string;
-    readonly views: boolean;
   },
   violations: ViolationLog,
 ): void {
-  const { surface, edges, current, views } = bar;
+  const { surface, edges, current } = bar;
   if (read.bar === null) {
     violations.add(`no placement bar for ${surface}`);
     return;
@@ -1564,10 +1581,6 @@ function checkBar(
   violations.check(
     checked.join(",") === current,
     `the ${surface} bar checks ${checked.join(", ") || "nothing"}, expected ${current}`,
-  );
-  violations.check(
-    read.bar.views === views,
-    `the ${surface} bar ${views ? "lacks" : "carries"} the Tabs view pair`,
   );
   violations.check(
     insideViewport(read.bar.rect, read.viewport),

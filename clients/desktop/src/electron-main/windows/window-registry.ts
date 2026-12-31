@@ -7,7 +7,6 @@ import { MruTracker } from "./mru-tracker";
 
 export interface CreateWindowRequest {
   readonly windowId: string;
-  readonly initialRoute: string | null;
 }
 
 export interface WindowRegistryCreateOptions {
@@ -64,6 +63,8 @@ export interface WindowRegistryRecord<
   readonly windowId: string;
   readonly webContentsId: number;
   readonly window: TWindow;
+  /** Where the window opens; every load of its page asks for it. */
+  readonly initialRoute: string | null;
 }
 
 type WindowRegistryListener = () => void;
@@ -74,7 +75,7 @@ type WindowRegistryListener = () => void;
  * restored / (un)maximized - nothing the summary carries, so only listeners
  * that actually reposition native content subscribe to it.
  */
-type WindowRegistryEvent = "change" | "geometry";
+type WindowRegistryEvent = "change" | "geometry" | "moved";
 
 export class WindowRegistry<
   TWindow extends RegistryManagedWindow = BrowserWindow,
@@ -113,11 +114,8 @@ export class WindowRegistry<
     if (this.recordsByWindowId.has(options.windowId)) {
       throw new Error(`windowId is already registered: ${options.windowId}`);
     }
-    const window = this.createWindowFn({
-      windowId: options.windowId,
-      initialRoute: options.initialRoute,
-    });
-    this.register(options.windowId, window);
+    const window = this.createWindowFn({ windowId: options.windowId });
+    this.register(options.windowId, window, options.initialRoute);
     options.beforeLoad?.(options.windowId);
     return options.windowId;
   }
@@ -130,7 +128,11 @@ export class WindowRegistry<
     await this.loadWindowFn(record.window);
   }
 
-  register(windowId: string, window: TWindow): void {
+  register(
+    windowId: string,
+    window: TWindow,
+    initialRoute: string | null,
+  ): void {
     if (this.recordsByWindowId.has(windowId)) {
       throw new Error(`windowId is already registered: ${windowId}`);
     }
@@ -143,6 +145,10 @@ export class WindowRegistry<
       windowId,
       webContentsId: window.webContents.id,
       window,
+      initialRoute:
+        initialRoute === null || initialRoute.startsWith("/")
+          ? initialRoute
+          : "/",
     };
     this.recordsByWindowId.set(windowId, record);
     this.windowIdByWebContentsId.set(record.webContentsId, windowId);
@@ -164,8 +170,15 @@ export class WindowRegistry<
     const onGeometry = (): void => {
       this.events.emit("geometry");
     };
+    // A drag to another display changes the window's scale and nothing else.
+    // Linux has no event for the end of a move.
+    const movedEvent = process.platform === "linux" ? "move" : "moved";
+    const onMoved = (): void => {
+      this.events.emit("moved");
+    };
     const contents = window.webContents;
     contents.on?.("render-process-gone", onChange);
+    window.on(movedEvent, onMoved);
     window.on("closed", onClosed);
     window.on("focus", onFocus);
     window.on("show", onChange);
@@ -177,6 +190,7 @@ export class WindowRegistry<
     window.on("page-title-updated", onChange);
     this.disposersByWindowId.set(windowId, () => {
       contents.off?.("render-process-gone", onChange);
+      window.off(movedEvent, onMoved);
       window.off("closed", onClosed);
       window.off("focus", onFocus);
       window.off("show", onChange);

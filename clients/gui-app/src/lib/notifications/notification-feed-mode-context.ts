@@ -21,7 +21,7 @@ export const NotificationFeedModeContext = createContext<
  * the operations that SEND the `home: "local"` partition selector on a unary
  * call wait, because the host coming back may be an older release that
  * strips the selector (see the hold's doc). `false` outside the provider:
- * the default mode is `local`, which sends no selector.
+ * bulk writes require their own scoped method version in every mode.
  */
 export const NotificationFeedModeSettlingContext =
   createContext<boolean>(false);

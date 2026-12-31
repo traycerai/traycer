@@ -10,6 +10,7 @@ import {
 import type { ReactElement } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { assistantTaskIdFor } from "@traycer/protocol/host/epic/assistant-task";
 import { AnalyticsEvent } from "@/lib/analytics";
 import {
   EpicMobileSwitcherTrigger,
@@ -154,6 +155,11 @@ vi.mock("@/lib/registries/epic-session-registry", async () => {
         : null,
   };
 });
+// Whole-module and empty: the real module builds the app's session controller
+// at import, subscribed to the registry mocked above. Nothing this file
+// renders calls the controller, so a call would fail on vitest's missing
+// export rather than run over the fake registry.
+vi.mock("@/lib/registries/epic-session-controller", () => ({}));
 vi.mock("@/lib/reportable-error-toast", () => ({
   reportableErrorToast: reportableErrorToastSpy,
 }));
@@ -307,7 +313,7 @@ describe("<MobileEpicHeaderTitle />", () => {
   });
   afterEach(() => {
     cleanup();
-    useAuthStore.setState({ status: "signed-out" });
+    useAuthStore.setState({ status: "signed-out", contextMetadata: null });
   });
 
   it("renders the epic title as an editable control for an editor", () => {
@@ -318,6 +324,21 @@ describe("<MobileEpicHeaderTitle />", () => {
     expect(title.tagName).toBe("BUTTON");
     expect((title as HTMLButtonElement).disabled).toBe(false);
     expect(title.textContent).toBe("My Epic");
+  });
+
+  it("shows the assistant task's title with nothing to edit it", () => {
+    useAuthStore.setState({
+      contextMetadata: { userId: "user-1", username: "user-1" },
+    });
+    renderWithQueryClient(
+      <MobileEpicHeaderTitle
+        epicId={assistantTaskIdFor("user-1")}
+        title="Tracy"
+      />,
+    );
+
+    expect(screen.getByText("Tracy")).toBeTruthy();
+    expect(screen.queryByRole("button")).toBeNull();
   });
 
   it("keeps the mobile title button present but disabled while the task-title key is busy", () => {

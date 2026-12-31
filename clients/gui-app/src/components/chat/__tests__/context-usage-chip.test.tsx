@@ -345,6 +345,54 @@ describe("buildContextUsageRows", () => {
 });
 
 describe("ContextUsageChip", () => {
+  it("keeps token context when the provider sends an empty reading", () => {
+    render(<ContextUsageChip usage={RELIABLE_USAGE} providerUsage={{}} />);
+    expect(
+      screen.getByRole("button", { name: /Context window 75% left/ }),
+    ).toBeTruthy();
+  });
+
+  it.each([
+    [
+      { contextUsedPercent: 11.2, sessionCredits: 0.75 },
+      "11.2% context used · 0.75 session credits",
+    ],
+    [
+      { contextUsedPercent: 18.078, sessionCredits: 1.2339593428855722 },
+      "18.1% context used · 1.23 session credits",
+    ],
+    [{ contextUsedPercent: 0 }, "0% context used"],
+    [{ sessionCredits: 0 }, "0 session credits"],
+    [{ sessionCredits: 1 }, "1 session credit"],
+  ] as const)(
+    "renders provider-only usage in its native units (%o)",
+    (providerUsage, expected) => {
+      render(<ContextUsageChip usage={null} providerUsage={providerUsage} />);
+      expect(screen.getByTestId("context-usage-chip").textContent).toBe(
+        expected,
+      );
+    },
+  );
+
+  it("draws a provider's ring from the exact reading, not the shown one", () => {
+    useLayoutStore
+      .getState()
+      .setRegionValues("contextUsage", { style: "ring" });
+    render(
+      <ContextUsageChip
+        usage={null}
+        providerUsage={{ contextUsedPercent: 99.54 }}
+      />,
+    );
+    const chip = screen.getByTestId("context-usage-chip");
+    expect(chip.getAttribute("aria-label")).toBe("99.5% context used");
+    expect(
+      chip
+        .querySelector("[data-percent-left]")
+        ?.getAttribute("data-percent-left"),
+    ).toBe("0");
+  });
+
   it("renders nothing when usage is null", () => {
     const { container } = render(<ContextUsageChip usage={null} />);
     expect(container.firstChild).toBe(null);
@@ -720,7 +768,7 @@ describe("ContextUsageChip", () => {
       within(menu).getByTestId("layout-quick-verb-contextUsage-hide")
         .textContent,
     ).toContain("Hide Context usage");
-    expect(within(menu).getByText("Customize layout...")).toBeTruthy();
+    expect(within(menu).getByText("Customize Layout")).toBeTruthy();
   });
 
   it("draws no compact action in the inline form", () => {
@@ -837,6 +885,45 @@ describe("ContextUsageChip", () => {
 });
 
 describe("ContextUsageChip indicator styles", () => {
+  it.each(["ring", "ring-only"] as const)(
+    "reserves only the %s track while the first reading is pending",
+    (style) => {
+      useLayoutStore.getState().setRegionValues("contextUsage", { style });
+      const { rerender } = render(
+        <ContextUsageChip usage={null} awaitingFirstUsage />,
+      );
+      const ring = screen.getByTestId("context-usage-ring");
+      expect(ring.getAttribute("aria-hidden")).toBe("true");
+      expect(ring.textContent).toBe("");
+      expect(screen.queryByTestId("context-usage-ring-arc")).toBeNull();
+      expect(screen.queryByRole("button")).toBeNull();
+      rerender(<ContextUsageChip usage={RELIABLE_USAGE} awaitingFirstUsage />);
+      expect(screen.getByTestId("context-usage-ring").className).toBe(
+        ring.className,
+      );
+      expect(
+        screen
+          .getByTestId("context-usage-ring-arc")
+          .getAttribute("data-percent-left"),
+      ).toBe("75");
+    },
+  );
+
+  it("keeps an empty track out of hidden, text and pinned layouts", () => {
+    for (const settings of [
+      { shown: "hidden" },
+      { shown: "shown", style: "text" },
+      { style: "ring", pinBreakdown: true },
+    ] as const) {
+      useLayoutStore.getState().setRegionValues("contextUsage", settings);
+      const { container, unmount } = render(
+        <ContextUsageChip usage={null} awaitingFirstUsage />,
+      );
+      expect(container.firstChild).toBeNull();
+      unmount();
+    }
+  });
+
   it("renders the sentence and the container-query meter in the text style", () => {
     useLayoutStore
       .getState()

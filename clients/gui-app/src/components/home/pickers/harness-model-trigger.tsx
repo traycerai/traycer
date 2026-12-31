@@ -1,3 +1,4 @@
+import { PackProgressRing } from "./pack-progress-ring";
 import type { ButtonHTMLAttributes, Ref } from "react";
 import { ChevronDown, Network, Zap } from "lucide-react";
 import { ToolbarPillButton } from "@/components/home/toolbar/toolbar-buttons";
@@ -10,6 +11,7 @@ import {
   type ReasoningStep,
 } from "@/components/home/pickers/harness-model-picker-presentation";
 import { ReasoningBarsGlyph } from "@/components/home/pickers/reasoning-bars-glyph";
+import type { LastSignIn } from "@/components/chat/computer-model-look";
 import type { ProfileAccentDotInput } from "@/components/providers/provider-profile-model";
 import type { ModelStyle, UltracodeStyle } from "@/lib/layout/layout-values";
 import { cn } from "@/lib/utils";
@@ -44,7 +46,9 @@ interface HarnessModelTriggerProps extends Omit<
    *  `null` unless the provider has multiple profiles and the selection's
    *  profileId matches a known profile. */
   profileAccentDot: ProfileAccentDotInput | null;
+  lastSignIn?: LastSignIn | null;
   isLoading: boolean;
+  packStatus?: "downloading" | "error" | null;
   disabled: boolean;
   /**
    * `"responsive"` is the desktop toolbar: the full pill (model, thinking
@@ -83,6 +87,37 @@ function triggerSummary(input: {
     .join(", ");
 }
 
+function triggerAccount(
+  profileLabel: string | null,
+  profileAccentDot: ProfileAccentDotInput | null,
+  lastSignIn: LastSignIn | null | undefined,
+) {
+  const previous =
+    profileAccentDot === null && profileLabel === null ? lastSignIn : null;
+  const dot = previous
+    ? { profileId: "", label: previous.initial, accentColor: previous.color }
+    : profileAccentDot;
+  return {
+    dot,
+    name: previous ? `Last known sign-in: ${previous.initial}` : profileLabel,
+  };
+}
+
+function TriggerGlyph({
+  isLoading,
+  packStatus,
+  selection,
+}: Pick<HarnessModelTriggerProps, "isLoading" | "packStatus" | "selection">) {
+  const icon = <HarnessIcon harnessId={selection.harnessId} />;
+  if (packStatus)
+    return (
+      <PackProgressRing compact percent={null} failed={packStatus === "error"}>
+        {icon}
+      </PackProgressRing>
+    );
+  return isLoading ? <MutedAgentSpinner /> : icon;
+}
+
 export function HarnessModelTrigger(props: HarnessModelTriggerProps) {
   const {
     selection,
@@ -96,7 +131,9 @@ export function HarnessModelTrigger(props: HarnessModelTriggerProps) {
     maxModeRequired,
     profileLabel,
     profileAccentDot,
+    lastSignIn,
     isLoading,
+    packStatus,
     disabled,
     labelDisplay,
     ref,
@@ -113,6 +150,11 @@ export function HarnessModelTrigger(props: HarnessModelTriggerProps) {
     reasoningLabel,
     reasoningStep,
   );
+  const { dot, name } = triggerAccount(
+    profileLabel,
+    profileAccentDot,
+    lastSignIn,
+  );
   const summary = triggerSummary({
     label,
     reasoningLabel,
@@ -120,20 +162,25 @@ export function HarnessModelTrigger(props: HarnessModelTriggerProps) {
     serviceTierActive,
     ultracode,
     maxModeRequired,
-    profileLabel,
+    profileLabel: name,
   });
 
   return (
     <ToolbarPillButton
       ref={ref}
-      aria-label={summary}
+      aria-label={
+        packStatus === "downloading" ? summary + ", Preparing" : summary
+      }
       disabled={disabled}
       // The narrow collapse is a SQUARE of the chip's own height, so the
       // harness glyph sits in the same box attach and the access shield do.
       // It is a different axis from `reasoningIndicator`: "this tile is
       // narrow" versus "the user asked for bars", and both survive.
+      // The marks and the arrow never shrink. Where they do not fit, as on a
+      // sideways phone's one row, the chip cuts them off at its own edge
+      // rather than draw them over the control beside it.
       className={cn(
-        "max-w-[min(50cqw,18rem)] min-w-0 justify-start",
+        "max-w-[min(50cqw,18rem)] min-w-0 justify-start overflow-hidden",
         collapseWhenNarrow &&
           ultracode === null &&
           "@max-xs:size-7 @max-xs:justify-center @max-xs:px-0",
@@ -161,16 +208,16 @@ export function HarnessModelTrigger(props: HarnessModelTriggerProps) {
         </span>
       ) : null}
       <span className="relative shrink-0">
-        {isLoading ? (
-          <MutedAgentSpinner />
-        ) : (
-          <HarnessIcon harnessId={selection.harnessId} />
-        )}
-        {profileAccentDot === null ? null : (
+        <TriggerGlyph
+          packStatus={packStatus ?? null}
+          selection={selection}
+          isLoading={isLoading}
+        />
+        {dot === null ? null : (
           <AccentDot
-            profileId={profileAccentDot.profileId}
-            accentColor={profileAccentDot.accentColor}
-            label={profileAccentDot.label}
+            profileId={dot.profileId}
+            accentColor={dot.accentColor}
+            label={dot.label}
             variant="corner"
             size="compact"
             className={undefined}

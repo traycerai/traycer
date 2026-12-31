@@ -39,6 +39,7 @@ import { serveComputer } from "@/lib/host/test-support/serving-computer";
 import { AllowedTab } from "@/components/settings/panels/permissions/allowed-tab";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
+import type { ChatSearchTask } from "@/lib/chat-search/chat-search-results";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 
 const hostMock = vi.hoisted(
@@ -47,9 +48,11 @@ const hostMock = vi.hoisted(
     binding: null,
   }),
 );
-const taskTitles = vi.hoisted((): { current: ReadonlyMap<string, string> } => ({
-  current: new Map(),
-}));
+const listedTasks = vi.hoisted(
+  (): { current: ReadonlyMap<string, ChatSearchTask> } => ({
+    current: new Map(),
+  }),
+);
 const viewer = vi.hoisted((): { current: string } => ({ current: "user-me" }));
 const navigateMock = vi.hoisted(() => vi.fn());
 const openResultMock = vi.hoisted(() => vi.fn());
@@ -87,8 +90,8 @@ vi.mock("@/components/settings/host-scope/use-host-options", async () => {
 vi.mock("@/hooks/host/use-host-client-for", () => ({
   useHostClientFor: () => null,
 }));
-vi.mock("@/hooks/chats/use-chat-search-task-titles", () => ({
-  useChatSearchTaskTitles: () => taskTitles.current,
+vi.mock("@/hooks/chats/use-chat-search-tasks", () => ({
+  useChatSearchTasks: () => listedTasks.current,
 }));
 vi.mock("@tanstack/react-router", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@tanstack/react-router")>()),
@@ -284,7 +287,7 @@ const neverRemoved = (): Promise<PermissionAllowsRemoveResponse> =>
 beforeEach(() => {
   serveComputer(mockLocalHostEntry.hostId);
   viewer.current = "user-me";
-  taskTitles.current = new Map();
+  listedTasks.current = new Map();
   navigateMock.mockReset();
   openResultMock.mockReset();
   closeModalMock.mockReset();
@@ -590,7 +593,12 @@ describe("<AllowedTab />", () => {
         absent: ["On all your computers", "This computer only"],
       },
     ])("renders $name", async ({ allow: row, present, absent }) => {
-      taskTitles.current = new Map([["task-known", "Release train"]]);
+      listedTasks.current = new Map([
+        [
+          "task-known",
+          { title: "Release train", kind: null, appearance: null },
+        ],
+      ]);
       renderWith([row], true, neverRemoved);
 
       const table = await screen.findByRole("table");
@@ -603,7 +611,9 @@ describe("<AllowedTab />", () => {
     });
 
     it("renders a bot's conversation as a plain title with no link and no task name", async () => {
-      taskTitles.current = new Map([[BOT_TASK, "Nightly bot"]]);
+      listedTasks.current = new Map([
+        [BOT_TASK, { title: "Nightly bot", kind: null, appearance: null }],
+      ]);
       renderWith([allow({ taskId: BOT_TASK })], true, neverRemoved);
 
       const table = await screen.findByRole("table");

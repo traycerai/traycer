@@ -26,6 +26,24 @@ export const hostQueryKeys = {
   matchesMethodOnAnyHost: (queryKey: readonly unknown[], method: string) =>
     queryKey[0] === "host" &&
     (queryKey[1] === method || queryKey[2] === method),
+  /**
+   * Whether `queryKey` reads `method` for the task `epicId`, on any host:
+   * the params after the method name the task.
+   */
+  matchesTaskMethodOnAnyHost: (
+    queryKey: readonly unknown[],
+    method: string,
+    epicId: string,
+  ): boolean => {
+    if (!hostQueryKeys.matchesMethodOnAnyHost(queryKey, method)) return false;
+    const params = queryKey[queryKey.indexOf(method) + 1];
+    return (
+      typeof params === "object" &&
+      params !== null &&
+      "epicId" in params &&
+      params.epicId === epicId
+    );
+  },
   method: <
     Registry extends VersionedRpcRegistry,
     Method extends keyof Registry & string,
@@ -206,24 +224,6 @@ export const hostQueryKeys = {
       ...hostQueryKeys.method<HostRpcRegistry, "autoPolicy.get">(
         hostId,
         "autoPolicy.get",
-        {},
-      ),
-      userId,
-    ] as const,
-  /**
-   * The account chat auto-archive read, for ONE viewer - the write side of
-   * `useChatAutoArchivePolicyQuery`'s viewer partition, for the reason
-   * `autoPolicyForViewer` above gives: a write-through on the bare method scope
-   * is a prefix match and would land in every viewer's entry under the host.
-   *
-   * `["host", hostId, method, params, userId]` with the `{}` params
-   * `CHAT_AUTO_ARCHIVE_GET_PARAMS` sends. Keep the two in step.
-   */
-  chatAutoArchiveForViewer: (hostId: string | null, userId: string) =>
-    [
-      ...hostQueryKeys.method<HostRpcRegistry, "chatAutoArchive.get">(
-        hostId,
-        "chatAutoArchive.get",
         {},
       ),
       userId,

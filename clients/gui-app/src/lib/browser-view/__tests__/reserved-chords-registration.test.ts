@@ -140,6 +140,15 @@ describe("reserved browser chords", () => {
     }
   });
 
+  it("forwards custom attention shortcuts from a focused guest", () => {
+    const bindings = bindingsWith({
+      "attention.unread": "mod+alt+u",
+      "attention.needsYou": "mod+alt+y",
+    });
+    expect(commandFor(bindings, "mod+alt+u")).toBeNull();
+    expect(commandFor(bindings, "mod+alt+y")).toBeNull();
+  });
+
   it("forwards reopen at its default, rebound, and unbound chords", () => {
     const defaults = getDefaultBindings();
     expect(defaults["tab.reopen"]).toBe("mod+shift+t");

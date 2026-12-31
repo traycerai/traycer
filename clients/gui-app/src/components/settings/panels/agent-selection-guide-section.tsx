@@ -29,6 +29,7 @@ import {
 } from "@/components/settings/host-scope/use-host-scope";
 
 import { useConfigurationSource } from "@/components/settings/environment/configuration-source";
+import { EnvironmentAvatarSheets } from "@/components/settings/environment/environment-avatar-sheets";
 import { TeamGuide } from "@/components/settings/environment/team-guide";
 import { useEnvironmentPick } from "@/stores/settings/settings-environment-pick-store";
 
@@ -115,7 +116,12 @@ export function AgentSelectionGuideSection() {
   // configuration it was made in.
   const configurationKey = useConfigurationKey();
   return source.kind === "pool" ? (
-    <TeamGuide key={configurationKey} />
+    <div className="flex h-full min-h-0 flex-col">
+      <div className="min-h-0 flex-1">
+        <TeamGuide key={configurationKey} />
+      </div>
+      <EnvironmentAvatarSheets key={configurationKey} />
+    </div>
   ) : (
     <HostAgentSelectionGuideSection />
   );

@@ -19,14 +19,22 @@ import {
   historyPullRequestSearchEpicIds,
   historyWorktreeSearchEpicIds,
   prioritizePinnedHistoryItems,
+  resolveHistoryItemEnvironmentId,
   sortHistoryItems,
   withHistoryContextLocalHome,
   withHistoryItemWorktreeMetadata,
   workspaceKey,
 } from "@/components/home/data/home-page.data";
-import { useCloudEpicTasksQuery } from "@/hooks/epics/use-cloud-epic-tasks-query";
+import { useTaskListEnvironmentsRead } from "@/components/layout/tabs/side-strip/use-task-list-environments";
+import type { TaskListEnvironmentOption } from "@/components/layout/tabs/side-strip/task-list-grouping";
+import {
+  useCloudEpicTasksQuery,
+  type CloudEpicTasksFirstPageQuery,
+  type CloudEpicTasksQueryResult,
+} from "@/hooks/epics/use-cloud-epic-tasks-query";
 import { useHostNegotiatedMethodVersion } from "@/hooks/host/use-host-negotiated-method-version";
-import { useOptionalHostClient } from "@/lib/host";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { useOptionalHostClient, type HostRpcRegistry } from "@/lib/host";
 import { readProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import type { HistoryListedTask } from "@/lib/history-composition/history-row-peer";
@@ -41,19 +49,24 @@ import {
   historySortForHost,
   listCloudTasksRequestForHistorySearch,
   negotiatedListTasksSortsByCreated,
+  negotiatedOrganizationHistorySortsByCreated,
   type ListCloudTasksRequest,
+  type UnsupportedHistoryFilterReason,
 } from "@/lib/cloud-epic-tasks-query";
-import { readHistoryPagePeerId } from "@/lib/cloud-epic-tasks-query/query";
+import {
+  hasOrganizationFilters,
+  readHistoryPagePeerId,
+} from "@/lib/cloud-epic-tasks-query/query";
 import type {
   ListTasksCompleteness,
   ListTasksResponse,
 } from "@traycer/protocol/host/epic/unary-schemas";
-import type { TaskKind } from "@traycer/protocol/host/epic/task-kind";
 import { labelNameKey } from "@traycer/protocol/host/organization/label-name";
 import type { WorktreeHostEntryV12 } from "@traycer/protocol/host/worktree-schemas";
 import type { HistorySearchState } from "@/lib/history-search";
 import {
   HISTORY_SEARCH_DEBOUNCE_MS,
+  normalizeTrimmedSortedStrings,
   patchHistorySearch,
 } from "@/lib/history-search";
 import {
@@ -80,12 +93,21 @@ const LOCAL_FUSE_OPTIONS: IFuseOptions<HistoryItem> = {
 export interface UseHistoryQueryParams {
   search: HistorySearchState;
   nowMs: number | null;
+  /** Whether to list the repos and workspaces to filter by, which only the History panel draws. */
+  readonly filterOptions: boolean;
 }
 
 export interface UseHistoryQueryResult {
   data: HistoryFetchResult | undefined;
   isPending: boolean;
+  /**
+   * A read the person is waiting for is in flight: this list's first answer,
+   * or the refresh they asked for. A re-read the list makes of itself is not
+   * one, so nothing on screen changes for it.
+   */
   isFetching: boolean;
+  /** A typed query is being answered; see {@link isAnswerRunning}. */
+  readonly isSearching: boolean;
   /** The current search's count is provisional, unlike a same-query refresh. */
   readonly isCountPending: boolean;
   error: Error | null;
@@ -106,6 +128,8 @@ export interface UseHistoryQueryResult {
    * backfill), never an authorization to spend the cloud capability.
    */
   readonly currentUserId: string | null;
+  /** `pageIdentity` of the task page these rows are built on. */
+  readonly pageIdentity: string;
   /** Stable identity for local worktree/PR matches captured by bulk fetches. */
   readonly localContextMatchKey: string;
   /** Canonical request identity for scoped activity reconciliation. */
@@ -115,7 +139,12 @@ export interface UseHistoryQueryResult {
    * Refresh only the task page when reconciling a chat activity edge. Keeps
    * the pages loaded with "Show more"; see `refetchKeepingPages`.
    */
-  refetchTasks: () => Promise<unknown>;
+  refetchTasks: (notBefore: number) => Promise<unknown>;
+  /**
+   * The read a list on screen makes of itself; see `refetchOnScreen` in
+   * `useCloudEpicTasksQuery`.
+   */
+  readonly refetchOnScreen: CloudEpicTasksQueryResult["refetchOnScreen"];
   fetchNextPage: () => void;
   fetchAllItems: (
     signal: AbortSignal,
@@ -154,24 +183,92 @@ function useHistoryTaskContexts(
       : authorizedComputerId;
   // History's identity includes unverified sessions for local rows. The
   // context lookup can spend cloud authority, so it needs the actual verdict.
-  return useEpicGetTaskContexts(taskIds, userId, {
-    enabled: cloudAuthorized && peerId !== null,
+  const enabled = cloudAuthorized && peerId !== null;
+  const contexts = useEpicGetTaskContexts(taskIds, userId, {
+    enabled,
     hostId: peerId,
   });
+  return {
+    ...contexts,
+    // A query's own `refetch` runs a disabled lookup too, and with no computer
+    // serving that lookup can only fail.
+    refresh: enabled && taskIds.length > 0 ? contexts.refetch : null,
+  };
+}
+
+function useHistoryCreatedSortAvailable(
+  historyClient: HostClient<HostRpcRegistry> | null,
+  search: HistorySearchState,
+): boolean {
+  const listTasksVersion = useHostNegotiatedMethodVersion(
+    historyClient,
+    "epic.listTasks",
+  );
+  const organizationHistoryVersion = useHostNegotiatedMethodVersion(
+    historyClient,
+    "organization.history",
+  );
+  const usesOrganizationHistory = Boolean(
+    search.labelNames?.length ||
+    search.taskKinds?.length ||
+    search.environmentIds?.length,
+  );
+  return usesOrganizationHistory
+    ? negotiatedOrganizationHistorySortsByCreated(organizationHistoryVersion)
+    : negotiatedListTasksSortsByCreated(listTasksVersion);
+}
+
+function resolveHistoryQueryError(input: {
+  readonly filterUnsupported: UnsupportedHistoryFilterReason | null;
+  readonly firstPageError: Error | null;
+  readonly isPullRequestNumberQuery: boolean;
+  readonly activityError: Error | null;
+  readonly contextsError: Error | null;
+}): Error | null {
+  if (input.filterUnsupported !== null) return null;
+  return (
+    input.firstPageError ??
+    (input.isPullRequestNumberQuery ? input.activityError : null) ??
+    input.contextsError
+  );
+}
+
+/**
+ * Whether this list is still getting its first answer. A re-read of a page
+ * this request already answered is not one.
+ */
+function isAnswerRunning(input: {
+  readonly isQueryDebouncing: boolean;
+  readonly isHydratingSearchMatches: boolean;
+  readonly tasksQuery: Pick<
+    CloudEpicTasksFirstPageQuery,
+    "isLoading" | "isPlaceholderData"
+  >;
+}): boolean {
+  const { tasksQuery } = input;
+  // Another request's page stands in only while this one's first read runs.
+  // Not `isFetching`: read once, it wakes this list for every later re-read.
+  return (
+    input.isQueryDebouncing ||
+    input.isHydratingSearchMatches ||
+    tasksQuery.isPlaceholderData ||
+    tasksQuery.isLoading
+  );
 }
 
 export function useHistoryQuery(
   params: UseHistoryQueryParams,
 ): UseHistoryQueryResult {
   // The same client `useCloudEpicTasksQuery` sends on, so the sort it is
-  // handed is one its host accepts.
+  // handed is checked against the actual answering method (`organization.history`
+  // when organization filters are active, else `epic.listTasks`).
   const historyClient = useOptionalHostClient();
-  const listTasksVersion = useHostNegotiatedMethodVersion(
+  const { environments, answered: directoryLoaded } =
+    useTaskListEnvironmentsRead();
+  const createdSortAvailable = useHistoryCreatedSortAvailable(
     historyClient,
-    "epic.listTasks",
+    params.search,
   );
-  const createdSortAvailable =
-    negotiatedListTasksSortsByCreated(listTasksVersion);
   const effectiveSearch = useMemo(() => {
     const sort = historySortForHost(params.search.sort, createdSortAvailable);
     return sort === params.search.sort
@@ -185,6 +282,7 @@ export function useHistoryQuery(
   );
   const [fallbackNowMs] = useState(() => Date.now());
   const nowMs = params.nowMs ?? fallbackNowMs;
+  const { filterOptions } = params;
   // Branch/worktree strings and PR numbers live only in local worktree
   // metadata, never in the cloud task index. The cloud query stays a plain
   // text search; local matches are resolved to epic ids here and fetched by
@@ -231,12 +329,14 @@ export function useHistoryQuery(
   const {
     hostId,
     currentUserId,
+    pageIdentity,
     tasks,
     query: tasksQuery,
     firstPage,
     presentsCachedPage,
     firstPagePending,
     firstPageError,
+    filterUnsupported,
     fetchNextPage,
     fetchAllPages,
     hasNextPage,
@@ -250,7 +350,9 @@ export function useHistoryQuery(
     // request it then never sent. The hook's callback re-reads the verdict at
     // dispatch and resolves without touching the list when it refuses.
     refetch: refetchCloudTasks,
+    isRefreshing,
     refetchKeepingPages: refetchCloudTasksKeepingPages,
+    refetchOnScreen,
     isCloudPagePending,
     completeness: unionCompleteness,
     initialLegRefused,
@@ -265,31 +367,48 @@ export function useHistoryQuery(
     [historyClient, hostId, request],
   );
   const chatHostFilterActive = effectiveSearch.chatHosts.length > 0;
+  const organizationFiltersActive = hasOrganizationFilters(request.filters);
   const isQueryDebouncing = debouncedQuery !== trimmedQuery;
+  // Re-project locally ONLY for unacknowledged previews (debouncing or
+  // placeholder data from a previous request). During a background refetch of
+  // the SAME request (`tasksQuery.isFetching && !isPlaceholderData`), the
+  // settled cloud page stays authoritative even while the environment
+  // directory is still loading.
   const shouldProjectLocally =
-    isQueryDebouncing || tasksQuery.isFetching || tasksQuery.isPlaceholderData;
+    isQueryDebouncing || tasksQuery.isPlaceholderData;
   const taskContexts = useHistoryTaskContexts(localTaskIds, currentUserId);
   const pageItems = useCallback(
     (pageTasks: readonly HistoryListedTask[]) => {
-      const items = buildHistoryItemsFromTasks(
+      const built = buildHistoryItemsFromTasks(
         pageTasks,
         nowMs,
         currentUserId,
         EMPTY_LOCAL_HOMED_TASK_IDS,
       );
-      if (taskContexts.localHomedTaskIds.size === 0) return items;
-      return items.map((item) =>
-        taskContexts.localHomedTaskIds.has(item.epicId)
-          ? withHistoryContextLocalHome(
-              item,
-              taskContexts.tasksById.get(item.epicId)?.pinned,
-            )
-          : item,
+      const reconciled =
+        taskContexts.localHomedTaskIds.size === 0
+          ? built
+          : built.map((item) =>
+              taskContexts.localHomedTaskIds.has(item.epicId)
+                ? withHistoryContextLocalHome(
+                    item,
+                    taskContexts.tasksById.get(item.epicId)?.pinned,
+                  )
+                : item,
+            );
+      // Apply local/orphan suppression AFTER home reconciliation and BEFORE
+      // returning so BOTH settled pages and `fetchAllItems` bulk selection
+      // exclude local-home rows reclassified from a pool page when any
+      // organization filter (labels, taskKinds, or environmentIds) is active.
+      if (!organizationFiltersActive) return reconciled;
+      return reconciled.filter(
+        (item) => item.isLocalHome !== true && item.isPreservedOrphan !== true,
       );
     },
     [
       currentUserId,
       nowMs,
+      organizationFiltersActive,
       taskContexts.localHomedTaskIds,
       taskContexts.tasksById,
     ],
@@ -309,37 +428,51 @@ export function useHistoryQuery(
     ),
   ]);
   const organizationSlices = useOrganizationTaskSlices();
-  const contextItems = useMemo(
-    () =>
-      filterHistoryItemsLocally(
-        buildHistoryItemsFromTasks(
-          [...taskContexts.tasksById.values()],
-          nowMs,
-          currentUserId,
-          // `epic.getTaskContexts` cannot put `home` on the row, so the home
-          // marker for these arrives beside them. A local epic reached ONLY
-          // through this path - matched by worktree branch, path, or PR
-          // number - has no other source for it.
-          taskContexts.localHomedTaskIds,
-        ).map((item) => ({
-          ...item,
-          organization: taskOrganization(
-            organizationSlices,
-            item.epicId,
-            item.organization,
-          ),
-        })),
-        effectiveSearch,
-      ),
-    [
-      currentUserId,
-      nowMs,
+  const contextItems = useMemo(() => {
+    const environmentFilterActive =
+      (effectiveSearch.environmentIds?.length ?? 0) > 0;
+    const ownerAnswered = taskContexts.ownerEnvironmentAnsweredTaskIds;
+    const candidateTasks = environmentFilterActive
+      ? [...taskContexts.tasksById.entries()].flatMap(([taskId, task]) =>
+          ownerAnswered.has(taskId) ? [task] : [],
+        )
+      : [...taskContexts.tasksById.values()];
+    return filterHistoryItemsLocally(
+      buildHistoryItemsFromTasks(
+        candidateTasks,
+        nowMs,
+        currentUserId,
+        // `epic.getTaskContexts` cannot put `home` on the row, so the home
+        // marker for these arrives beside them. A local epic reached ONLY
+        // through this path - matched by worktree branch, path, or PR
+        // number - has no other source for it.
+        taskContexts.localHomedTaskIds,
+      ).map((item) => ({
+        ...item,
+        organization: taskOrganization(
+          organizationSlices,
+          item.epicId,
+          item.organization,
+        ),
+      })),
       effectiveSearch,
-      taskContexts.tasksById,
-      taskContexts.localHomedTaskIds,
-      organizationSlices,
-    ],
-  );
+      {
+        environments,
+        viewerId: currentUserId,
+        directoryLoaded,
+      },
+    );
+  }, [
+    currentUserId,
+    directoryLoaded,
+    environments,
+    nowMs,
+    effectiveSearch,
+    taskContexts.tasksById,
+    taskContexts.localHomedTaskIds,
+    taskContexts.ownerEnvironmentAnsweredTaskIds,
+    organizationSlices,
+  ]);
   // Locally matched tasks are unioned under the cloud page: the cloud rows
   // keep their server order and the id-fetched extras are appended (dedup by
   // row id). Extras respect the structured filters via the local predicate
@@ -384,32 +517,45 @@ export function useHistoryQuery(
     // spinner and onto a sentence that names the actual condition. A cached
     // page needs no dispatch: it is shown, stating itself as cached, and the
     // refusal still holds for the request it stands in for.
+    if (filterUnsupported !== null) {
+      return {
+        items: [],
+        availableRepos: EMPTY_REPOS,
+        availableWorkspaces: EMPTY_WORKSPACE_REFS,
+        totalCount: 0,
+        facets: EMPTY_HISTORY_FACETS,
+        worktreesByEpicId,
+        completeness: null,
+        chatHostFilterUnsupported: false,
+        filterUnsupported,
+        hostRequiresCloudToList: false,
+      };
+    }
     if (initialLegRefused && !presentsCachedPage) {
       return {
         items: [],
         availableRepos: EMPTY_REPOS,
         availableWorkspaces: EMPTY_WORKSPACE_REFS,
         totalCount: 0,
-        facets: EMPTY_FACETS,
+        facets: EMPTY_HISTORY_FACETS,
         worktreesByEpicId,
         // No page was served, so the host made no statement to report - the
         // same reason the withheld-rows branch below reports `null`.
         completeness: null,
         chatHostFilterUnsupported: false,
+        filterUnsupported: null,
         hostRequiresCloudToList: true,
       };
     }
     if (firstPage === undefined) {
       return undefined;
     }
-    // The settled server order is pinned-first, but an optimistic pin patch
-    // flips a cached row's bit without moving it - the stable pinned-first
-    // partition lifts it into (or drops it out of) the pinned block
-    // instantly, and is an order-preserving no-op on untouched server data.
-    // When id-fetched extras joined the settled list they arrive appended out
-    // of order, so that path re-sorts the union client-side instead.
     const items = shouldProjectLocally
-      ? projectHistoryItems(allItems, effectiveSearch)
+      ? projectHistoryItems(allItems, effectiveSearch, {
+          environments,
+          viewerId: currentUserId,
+          directoryLoaded,
+        })
       : settledHistoryItems(
           allItems,
           contextExtrasCount,
@@ -420,7 +566,7 @@ export function useHistoryQuery(
       !isQueryDebouncing && !tasksQuery.isPlaceholderData;
     const facets = canUseServerFacets
       ? mapHistoryFacets(firstPage.facets)
-      : EMPTY_FACETS;
+      : EMPTY_HISTORY_FACETS;
     // The union's statement, not the first page's. `items` is assembled from
     // the first page AND every retained "Show more" tail, so reading
     // `tasksQuery.data.completeness` alone presented first-page-complete status
@@ -446,16 +592,20 @@ export function useHistoryQuery(
     // option was missing for exactly the search that surfaced it.
     const unionLocalOptions =
       completeness?.facets === "partial" || contextExtrasCount > 0;
-    const availableWorkspaces = availableFilterWorkspaces(
-      facets.workspaces.map((workspace) => workspace.workspace),
-      allItems,
-      unionLocalOptions,
-    );
-    const availableRepos = availableFilterRepos(
-      facets.repos.map((repo) => repo.label),
-      allItems,
-      unionLocalOptions,
-    );
+    const availableWorkspaces = filterOptions
+      ? availableFilterWorkspaces(
+          facets.workspaces.map((workspace) => workspace.workspace),
+          allItems,
+          unionLocalOptions,
+        )
+      : EMPTY_WORKSPACE_REFS;
+    const availableRepos = filterOptions
+      ? availableFilterRepos(
+          facets.repos.map((repo) => repo.label),
+          allItems,
+          unionLocalOptions,
+        )
+      : EMPTY_REPOS;
     // Fail closed when a first page came back without the `chatHosts` group
     // at all, which is how an old cloud tier - it has no version negotiation,
     // it simply drops request keys it does not know - reveals that it never
@@ -475,13 +625,14 @@ export function useHistoryQuery(
         availableRepos: EMPTY_REPOS,
         availableWorkspaces: EMPTY_WORKSPACE_REFS,
         totalCount: 0,
-        facets: EMPTY_FACETS,
+        facets: EMPTY_HISTORY_FACETS,
         worktreesByEpicId,
         // Withheld rows are not a page the host made a statement about, so
         // there is nothing to report here - and `null` already reads as
         // "unknown" at every render site.
         completeness: null,
         chatHostFilterUnsupported: true,
+        filterUnsupported: null,
         hostRequiresCloudToList: false,
       };
     }
@@ -499,12 +650,18 @@ export function useHistoryQuery(
       // suppressed above.
       completeness,
       chatHostFilterUnsupported: false,
+      filterUnsupported: null,
     };
   }, [
     allItems,
     chatHostFilterActive,
     contextExtrasCount,
+    currentUserId,
     debouncedQuery,
+    directoryLoaded,
+    environments,
+    filterOptions,
+    filterUnsupported,
     initialLegRefused,
     isQueryDebouncing,
     effectiveSearch,
@@ -516,19 +673,29 @@ export function useHistoryQuery(
     worktreesByEpicId,
   ]);
 
+  const refreshContexts = taskContexts.refresh;
   const refetch = useCallback(async () => {
     const [tasks] = await Promise.all([
       refetchCloudTasks(),
       organization?.refresh(),
+      authorizesCloudCapability(useAuthStore.getState().status)
+        ? refreshContexts?.()
+        : undefined,
     ]);
     return tasks;
-  }, [refetchCloudTasks, organization]);
+  }, [refetchCloudTasks, organization, refreshContexts]);
   const isHydratingSearchMatches =
     (isPullRequestNumberQuery && activityIndex.isFetching) ||
     taskContexts.isFetching;
+  const answerRunning = isAnswerRunning({
+    isQueryDebouncing,
+    isHydratingSearchMatches,
+    tasksQuery,
+  });
   const fetchAllItems = useCallback(
     async (signal: AbortSignal) => {
       if (
+        filterUnsupported !== null ||
         isQueryDebouncing ||
         tasksQuery.isPlaceholderData ||
         isHydratingSearchMatches
@@ -547,6 +714,7 @@ export function useHistoryQuery(
     [
       contextItems,
       fetchAllPages,
+      filterUnsupported,
       isHydratingSearchMatches,
       isQueryDebouncing,
       pageItems,
@@ -561,11 +729,13 @@ export function useHistoryQuery(
     // through is what put a permanent skeleton on History.
     // A cached page is shown in place of the spinner, and in place of the
     // serving tier's error: it says itself that it is cached.
-    isPending: !initialLegRefused && firstPagePending,
+    isPending:
+      filterUnsupported === null && !initialLegRefused && firstPagePending,
     // Placeholder rows answer the previous request; local projection during
     // debounce/hydration is only a preview. A background first-page refresh
     // with current-query data, however, retains a usable loaded count.
     isCountPending:
+      filterUnsupported === null &&
       !initialLegRefused &&
       [
         firstPagePending,
@@ -573,22 +743,28 @@ export function useHistoryQuery(
         tasksQuery.isPlaceholderData,
         isCloudPagePending,
         isHydratingSearchMatches,
+        (effectiveSearch.environmentIds?.length ?? 0) > 0 && !directoryLoaded,
       ].some(Boolean),
-    isFetching:
-      tasksQuery.isFetching || isQueryDebouncing || isHydratingSearchMatches,
-    error:
-      firstPageError ??
-      (isPullRequestNumberQuery ? activityIndex.error : null) ??
-      taskContexts.error,
+    isFetching: isRefreshing || answerRunning,
+    isSearching: trimmedQuery.length > 0 && answerRunning,
+    error: resolveHistoryQueryError({
+      filterUnsupported,
+      firstPageError,
+      isPullRequestNumberQuery,
+      activityError: activityIndex.error,
+      contextsError: taskContexts.error,
+    }),
     hostId,
     readPagePeerId,
     sort: effectiveSearch.sort,
     createdSortAvailable,
     currentUserId,
+    pageIdentity,
     localContextMatchKey: JSON.stringify(localTaskIds),
     activityRefreshScope,
     refetch,
     refetchTasks: refetchCloudTasksKeepingPages,
+    refetchOnScreen,
     fetchNextPage,
     fetchAllItems,
     hasUnloadedItems,
@@ -634,6 +810,12 @@ export interface HistoryFetchResult {
    */
   chatHostFilterUnsupported: boolean;
   /**
+   * A structured organization filter (`environmentIds`, `taskKinds` + `labels`,
+   * `taskKinds`, or `> 50` environments) was refused fail-closed, so `items` is
+   * deliberately EMPTY rather than unfiltered.
+   */
+  filterUnsupported: UnsupportedHistoryFilterReason | null;
+  /**
    * No listing was requested at all: this session holds no cloud verdict and
    * the negotiated host predates the local-first `epic.listTasks` leg, so it
    * can only answer by spending the account's cloud credential.
@@ -674,17 +856,17 @@ export interface HistoryOwnershipFacet {
   readonly count: number;
 }
 
-const EMPTY_FACETS: HistoryFacets = {
+export const EMPTY_HISTORY_FACETS: HistoryFacets = {
   repos: [],
   workspaces: [],
   chatHosts: null,
   ownershipScopes: [],
 };
 
-function mapHistoryFacets(
+export function mapHistoryFacets(
   facets: NonNullable<ListTasksResponse["facets"]> | undefined,
 ): HistoryFacets {
-  if (facets === undefined) return EMPTY_FACETS;
+  if (facets === undefined) return EMPTY_HISTORY_FACETS;
   return {
     repos: facets.repos.map((facet) => ({
       label: `${facet.repoIdentifier.owner}/${facet.repoIdentifier.repo}`,
@@ -722,11 +904,18 @@ function settledHistoryItems(
   return prioritizePinnedHistoryItems(items);
 }
 
+interface LocalPlacementContext {
+  readonly environments: readonly TaskListEnvironmentOption[];
+  readonly viewerId: string | null;
+  readonly directoryLoaded: boolean;
+}
+
 function projectHistoryItems(
   items: ReadonlyArray<HistoryItem>,
   search: HistorySearchState,
+  placement: LocalPlacementContext,
 ): ReadonlyArray<HistoryItem> {
-  const filtered = filterHistoryItemsLocally(items, search);
+  const filtered = filterHistoryItemsLocally(items, search, placement);
   const query = search.query.trim();
   let searched: ReadonlyArray<HistoryItem> = filtered;
   if (query.length > 0) {
@@ -748,19 +937,60 @@ function projectHistoryItems(
   return sortProjectedHistoryItems(searched, search.sort, query);
 }
 
+function matchesLocalTaskKinds(
+  item: HistoryItem,
+  selectedTaskKinds: ReadonlyArray<string>,
+): boolean {
+  if (selectedTaskKinds.length === 0) return true;
+  return (
+    item.taskType === "epic" &&
+    item.kind !== null &&
+    item.kind !== undefined &&
+    selectedTaskKinds.includes(item.kind)
+  );
+}
+
+function matchesLocalLabels(
+  item: HistoryItem,
+  selectedLabelKeys: ReadonlyArray<string>,
+  labelMode: HistorySearchState["labelMode"],
+): boolean {
+  if (selectedLabelKeys.length === 0) return true;
+  if (item.taskType !== "epic") return false;
+  const itemLabelKeys = new Set(
+    item.organization?.labels.map((label) => labelNameKey(label.name)) ?? [],
+  );
+  return labelMode === "all"
+    ? selectedLabelKeys.every((key) => itemLabelKeys.has(key))
+    : selectedLabelKeys.some((key) => itemLabelKeys.has(key));
+}
+
+function matchesLocalEnvironments(
+  item: HistoryItem,
+  selectedEnvSet: ReadonlySet<string>,
+  placement: LocalPlacementContext,
+): boolean {
+  if (selectedEnvSet.size === 0) return true;
+  if (!placement.directoryLoaded) return false;
+  const resolvedEnvId = resolveHistoryItemEnvironmentId(
+    item,
+    placement.environments,
+    placement.viewerId,
+    placement.directoryLoaded,
+  );
+  return resolvedEnvId !== null && selectedEnvSet.has(resolvedEnvId);
+}
+
 function filterHistoryItemsLocally(
   items: ReadonlyArray<HistoryItem>,
   search: HistorySearchState,
+  placement: LocalPlacementContext,
 ): ReadonlyArray<HistoryItem> {
   const filtered = filterHistoryItems(items, {
     repoNames: search.repos,
     repoMatchMode: search.repoMode,
     workspaces: search.workspaces,
     workspaceMatchMode: search.workspaceMode,
-    // Rows carry the caller's own chat hosts, so the host filter is
-    // re-applied locally: to id-fetched worktree/PR matches, which never went
-    // through the server's filter, and to cached rows while a request for a
-    // newly-toggled host is still in flight.
     chatHosts: search.chatHosts,
     chatHostMatchMode: search.chatHostMode,
     ownershipScopes: search.ownershipScopes,
@@ -769,32 +999,31 @@ function filterHistoryItemsLocally(
   const selectedLabelKeys = Array.from(
     new Set(search.labelNames?.map(labelNameKey) ?? []),
   );
-  if (selectedTaskKinds.length === 0 && selectedLabelKeys.length === 0) {
+  const selectedEnvironmentIds = normalizeTrimmedSortedStrings(
+    search.environmentIds,
+  );
+  if (
+    selectedTaskKinds.length === 0 &&
+    selectedLabelKeys.length === 0 &&
+    selectedEnvironmentIds.length === 0
+  ) {
     return filtered;
   }
 
+  const selectedEnvSet = new Set(selectedEnvironmentIds);
   return filtered.filter((item) => {
-    const itemLabelKeys = new Set(
-      item.organization?.labels.map((label) => labelNameKey(label.name)) ?? [],
+    // Unified local/orphan exclusion across all organization filters (labels,
+    // taskKinds, environmentIds), matching `composeHistoryPage`'s
+    // `"unprovable-filter"` policy.
+    if (item.isLocalHome === true || item.isPreservedOrphan === true) {
+      return false;
+    }
+    return (
+      matchesLocalTaskKinds(item, selectedTaskKinds) &&
+      matchesLocalLabels(item, selectedLabelKeys, search.labelMode) &&
+      matchesLocalEnvironments(item, selectedEnvSet, placement)
     );
-    const matches = [
-      ...selectedTaskKinds.map((taskKind) =>
-        itemMatchesTaskKind(item, taskKind),
-      ),
-      ...selectedLabelKeys.map((key) => itemLabelKeys.has(key)),
-    ];
-    return search.labelMode === "all"
-      ? matches.every(Boolean)
-      : matches.some(Boolean);
   });
-}
-
-function itemMatchesTaskKind(item: HistoryItem, taskKind: TaskKind): boolean {
-  if (item.taskType !== "epic") return false;
-  if (taskKind === "factory") {
-    return item.isLocalHome !== true && item.kind === "factory";
-  }
-  return item.isLocalHome === true || item.kind !== "factory";
 }
 
 /**

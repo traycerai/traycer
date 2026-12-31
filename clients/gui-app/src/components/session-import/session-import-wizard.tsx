@@ -641,7 +641,8 @@ function SessionImportPhoneToolbar(
   // Expanded on request and collapsed again on blur, but only while it is
   // EMPTY: a field the user typed into is the state of the list behind it, and
   // hiding it behind an icon would leave that state unexplained.
-  const [searchOpen, setSearchOpen] = useState(false);
+  const [requestedOpen, setRequestedOpen] = useState(false);
+  const searchOpen = requestedOpen || query.trim().length > 0;
   return (
     <div className="onboarding-import-bar flex shrink-0 items-center gap-2">
       {props.hostPicker}
@@ -652,7 +653,7 @@ function SessionImportPhoneToolbar(
           aria-expanded={searchOpen}
           data-testid="session-import-search-toggle"
           className="onboarding-import-bar-button"
-          onClick={() => setSearchOpen(true)}
+          onClick={() => setRequestedOpen(true)}
         >
           <Search aria-hidden className="size-4" />
         </button>
@@ -663,7 +664,8 @@ function SessionImportPhoneToolbar(
           tone={tone}
           query={query}
           onQueryChange={onQueryChange}
-          onCollapse={() => setSearchOpen(false)}
+          onFocus={() => setRequestedOpen(true)}
+          onCollapse={() => setRequestedOpen(false)}
         />
       ) : null}
     </div>
@@ -683,6 +685,7 @@ function SessionImportPhoneSearch(props: {
   readonly tone: SessionImportTone;
   readonly query: string;
   readonly onQueryChange: (query: string) => void;
+  readonly onFocus: () => void;
   readonly onCollapse: () => void;
 }) {
   const { tone, query, onQueryChange, onCollapse } = props;
@@ -710,9 +713,7 @@ function SessionImportPhoneSearch(props: {
         onKeyDown={(event) => {
           if (event.key === "Escape") onCollapse();
         }}
-        // Collapses only while EMPTY: a field the user typed into is the state
-        // of the list behind it, and folding that back behind an icon would
-        // leave a narrowed list with nothing on screen explaining it.
+        onFocus={props.onFocus}
         onBlur={() => {
           if (query.trim().length === 0) onCollapse();
         }}
@@ -927,12 +928,8 @@ function ImportedVisibilityToggle(props: {
   );
 }
 
-/**
- * The one silhouette the whole scope row wears, so the window picker and the
- * provider pills are measurably the same object - same height, radius, padding
- * and type size - rather than two controls that merely resemble each other.
- */
-const SCOPE_PILL_SHAPE = "h-6 gap-1.5 rounded-full border px-2.5 text-ui-xs";
+/** The picker and provider pills share a shape. The picker sets its type with size="xs". */
+const SCOPE_PILL_SHAPE = "h-6 gap-1.5 rounded-full border px-2.5";
 
 /**
  * How far back the scan looks. Picking a value IS the scan: the hook watches
@@ -964,11 +961,12 @@ function ScanWindowSelect(props: {
           and carries no hover - so each of those is squared with the pills
           explicitly here. */}
       <SelectTrigger
+        size="xs"
         aria-label="How far back to look"
         data-testid="session-import-scan-window"
         className={cn(
           SCOPE_PILL_SHAPE,
-          "py-0 data-[size=default]:h-6",
+          "py-0 data-[size=xs]:h-6 data-[size=xs]:rounded-full",
           "text-muted-foreground/70 hover:bg-foreground/6 hover:text-muted-foreground dark:bg-transparent dark:hover:bg-foreground/6",
           "focus-visible:ring-2 focus-visible:ring-ring/60 [&_svg]:size-3.5",
           tone.border,
@@ -1108,6 +1106,7 @@ function ProviderPill(props: {
       className={cn(
         "inline-flex min-w-0 items-center transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/60",
         SCOPE_PILL_SHAPE,
+        "text-ui-xs",
         provider.enabled ? tone.pillOn : tone.pillOff,
       )}
     >

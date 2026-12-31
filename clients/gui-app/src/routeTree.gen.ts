@@ -11,7 +11,6 @@
 import { Route as rootRouteImport } from "./routes/__root";
 import { Route as IndexRouteImport } from "./routes/index";
 import { Route as EpicsRouteImport } from "./routes/epics";
-import { Route as HomeRouteImport } from "./routes/home";
 import { Route as OnboardingRouteImport } from "./routes/onboarding";
 import { Route as SampleWorkspaceRouteImport } from "./routes/sample-workspace";
 import { Route as SettingsRouteImport } from "./routes/settings";
@@ -45,6 +44,7 @@ import { Route as SettingsLinkPhoneRouteImport } from "./routes/settings.link-ph
 import { Route as SettingsMachineSetupRouteImport } from "./routes/settings.machine-setup";
 import { Route as SettingsMcpServersRouteImport } from "./routes/settings.mcp-servers";
 import { Route as SettingsMembersRouteImport } from "./routes/settings.members";
+import { Route as SettingsMessageReviewRouteImport } from "./routes/settings.message-review";
 import { Route as SettingsNotificationsRouteImport } from "./routes/settings.notifications";
 import { Route as SettingsOpeningBehaviorRouteImport } from "./routes/settings.opening-behavior";
 import { Route as SettingsPermissionsRouteImport } from "./routes/settings.permissions";
@@ -67,11 +67,6 @@ const IndexRoute = IndexRouteImport.update({
 const EpicsRoute = EpicsRouteImport.update({
   id: "/epics",
   path: "/epics",
-  getParentRoute: () => rootRouteImport,
-} as any);
-const HomeRoute = HomeRouteImport.update({
-  id: "/home",
-  path: "/home",
   getParentRoute: () => rootRouteImport,
 } as any);
 const OnboardingRoute = OnboardingRouteImport.update({
@@ -243,6 +238,11 @@ const SettingsMembersRoute = SettingsMembersRouteImport.update({
   path: "/members",
   getParentRoute: () => SettingsRoute,
 } as any);
+const SettingsMessageReviewRoute = SettingsMessageReviewRouteImport.update({
+  id: "/message-review",
+  path: "/message-review",
+  getParentRoute: () => SettingsRoute,
+} as any);
 const SettingsNotificationsRoute = SettingsNotificationsRouteImport.update({
   id: "/notifications",
   path: "/notifications",
@@ -312,7 +312,6 @@ const EpicsEpicIdTabIdRoute = EpicsEpicIdTabIdRouteImport.update({
 export interface FileRoutesByFullPath {
   "/": typeof IndexRoute;
   "/epics": typeof EpicsRouteWithChildren;
-  "/home": typeof HomeRoute;
   "/onboarding": typeof OnboardingRoute;
   "/sample-workspace": typeof SampleWorkspaceRoute;
   "/settings": typeof SettingsRouteWithChildren;
@@ -344,6 +343,7 @@ export interface FileRoutesByFullPath {
   "/settings/machine-setup": typeof SettingsMachineSetupRoute;
   "/settings/mcp-servers": typeof SettingsMcpServersRoute;
   "/settings/members": typeof SettingsMembersRoute;
+  "/settings/message-review": typeof SettingsMessageReviewRoute;
   "/settings/notifications": typeof SettingsNotificationsRoute;
   "/settings/opening-behavior": typeof SettingsOpeningBehaviorRoute;
   "/settings/permissions": typeof SettingsPermissionsRoute;
@@ -362,7 +362,6 @@ export interface FileRoutesByFullPath {
 }
 export interface FileRoutesByTo {
   "/": typeof IndexRoute;
-  "/home": typeof HomeRoute;
   "/onboarding": typeof OnboardingRoute;
   "/sample-workspace": typeof SampleWorkspaceRoute;
   "/when-you-quit": typeof WhenYouQuitRoute;
@@ -393,6 +392,7 @@ export interface FileRoutesByTo {
   "/settings/machine-setup": typeof SettingsMachineSetupRoute;
   "/settings/mcp-servers": typeof SettingsMcpServersRoute;
   "/settings/members": typeof SettingsMembersRoute;
+  "/settings/message-review": typeof SettingsMessageReviewRoute;
   "/settings/notifications": typeof SettingsNotificationsRoute;
   "/settings/opening-behavior": typeof SettingsOpeningBehaviorRoute;
   "/settings/permissions": typeof SettingsPermissionsRoute;
@@ -413,7 +413,6 @@ export interface FileRoutesById {
   __root__: typeof rootRouteImport;
   "/": typeof IndexRoute;
   "/epics": typeof EpicsRouteWithChildren;
-  "/home": typeof HomeRoute;
   "/onboarding": typeof OnboardingRoute;
   "/sample-workspace": typeof SampleWorkspaceRoute;
   "/settings": typeof SettingsRouteWithChildren;
@@ -445,6 +444,7 @@ export interface FileRoutesById {
   "/settings/machine-setup": typeof SettingsMachineSetupRoute;
   "/settings/mcp-servers": typeof SettingsMcpServersRoute;
   "/settings/members": typeof SettingsMembersRoute;
+  "/settings/message-review": typeof SettingsMessageReviewRoute;
   "/settings/notifications": typeof SettingsNotificationsRoute;
   "/settings/opening-behavior": typeof SettingsOpeningBehaviorRoute;
   "/settings/permissions": typeof SettingsPermissionsRoute;
@@ -466,7 +466,6 @@ export interface FileRouteTypes {
   fullPaths:
     | "/"
     | "/epics"
-    | "/home"
     | "/onboarding"
     | "/sample-workspace"
     | "/settings"
@@ -498,6 +497,7 @@ export interface FileRouteTypes {
     | "/settings/machine-setup"
     | "/settings/mcp-servers"
     | "/settings/members"
+    | "/settings/message-review"
     | "/settings/notifications"
     | "/settings/opening-behavior"
     | "/settings/permissions"
@@ -516,7 +516,6 @@ export interface FileRouteTypes {
   fileRoutesByTo: FileRoutesByTo;
   to:
     | "/"
-    | "/home"
     | "/onboarding"
     | "/sample-workspace"
     | "/when-you-quit"
@@ -547,6 +546,7 @@ export interface FileRouteTypes {
     | "/settings/machine-setup"
     | "/settings/mcp-servers"
     | "/settings/members"
+    | "/settings/message-review"
     | "/settings/notifications"
     | "/settings/opening-behavior"
     | "/settings/permissions"
@@ -566,7 +566,6 @@ export interface FileRouteTypes {
     | "__root__"
     | "/"
     | "/epics"
-    | "/home"
     | "/onboarding"
     | "/sample-workspace"
     | "/settings"
@@ -598,6 +597,7 @@ export interface FileRouteTypes {
     | "/settings/machine-setup"
     | "/settings/mcp-servers"
     | "/settings/members"
+    | "/settings/message-review"
     | "/settings/notifications"
     | "/settings/opening-behavior"
     | "/settings/permissions"
@@ -618,7 +618,6 @@ export interface FileRouteTypes {
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute;
   EpicsRoute: typeof EpicsRouteWithChildren;
-  HomeRoute: typeof HomeRoute;
   OnboardingRoute: typeof OnboardingRoute;
   SampleWorkspaceRoute: typeof SampleWorkspaceRoute;
   SettingsRoute: typeof SettingsRouteWithChildren;
@@ -641,13 +640,6 @@ declare module "@tanstack/react-router" {
       path: "/epics";
       fullPath: "/epics";
       preLoaderRoute: typeof EpicsRouteImport;
-      parentRoute: typeof rootRouteImport;
-    };
-    "/home": {
-      id: "/home";
-      path: "/home";
-      fullPath: "/home";
-      preLoaderRoute: typeof HomeRouteImport;
       parentRoute: typeof rootRouteImport;
     };
     "/onboarding": {
@@ -881,6 +873,13 @@ declare module "@tanstack/react-router" {
       preLoaderRoute: typeof SettingsMembersRouteImport;
       parentRoute: typeof SettingsRoute;
     };
+    "/settings/message-review": {
+      id: "/settings/message-review";
+      path: "/message-review";
+      fullPath: "/settings/message-review";
+      preLoaderRoute: typeof SettingsMessageReviewRouteImport;
+      parentRoute: typeof SettingsRoute;
+    };
     "/settings/notifications": {
       id: "/settings/notifications";
       path: "/notifications";
@@ -1013,6 +1012,7 @@ interface SettingsRouteChildren {
   SettingsMachineSetupRoute: typeof SettingsMachineSetupRoute;
   SettingsMcpServersRoute: typeof SettingsMcpServersRoute;
   SettingsMembersRoute: typeof SettingsMembersRoute;
+  SettingsMessageReviewRoute: typeof SettingsMessageReviewRoute;
   SettingsNotificationsRoute: typeof SettingsNotificationsRoute;
   SettingsOpeningBehaviorRoute: typeof SettingsOpeningBehaviorRoute;
   SettingsPermissionsRoute: typeof SettingsPermissionsRoute;
@@ -1054,6 +1054,7 @@ const SettingsRouteChildren: SettingsRouteChildren = {
   SettingsMachineSetupRoute: SettingsMachineSetupRoute,
   SettingsMcpServersRoute: SettingsMcpServersRoute,
   SettingsMembersRoute: SettingsMembersRoute,
+  SettingsMessageReviewRoute: SettingsMessageReviewRoute,
   SettingsNotificationsRoute: SettingsNotificationsRoute,
   SettingsOpeningBehaviorRoute: SettingsOpeningBehaviorRoute,
   SettingsPermissionsRoute: SettingsPermissionsRoute,
@@ -1076,7 +1077,6 @@ const SettingsRouteWithChildren = SettingsRoute._addFileChildren(
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   EpicsRoute: EpicsRouteWithChildren,
-  HomeRoute: HomeRoute,
   OnboardingRoute: OnboardingRoute,
   SampleWorkspaceRoute: SampleWorkspaceRoute,
   SettingsRoute: SettingsRouteWithChildren,

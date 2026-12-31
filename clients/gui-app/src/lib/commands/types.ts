@@ -86,11 +86,13 @@ export interface OpenerChatParentMeta {
   readonly label: string;
 }
 
-/** Shared chat presentation metadata for the pane opener's Bots, Threads, and Workers pages. */
+/** Shared chat presentation metadata for the pane opener's Bots and Threads pages. */
 export interface OpenerChatRowMeta {
-  readonly kind: "bot" | "thread" | "worker" | "legacy-chat";
+  readonly kind: "bot" | "thread";
   /** Chat id used for mascot derivation (local id or cloud chatId). */
   readonly chatId: string;
+  /** The chat's task, or `null` where the row names none. */
+  readonly taskId: string | null;
   /** Saved mascot appearance for a local bot, or `null` for cloud / non-bots. */
   readonly appearance: ChatAppearance | null;
   /** Non-viewer owner label (collaborator name, `"Teammate"`, or `"Team computer"`), or `null`. */
@@ -128,6 +130,8 @@ export interface CommandItem {
    * (the team a bot is in). Optional for the same reason as `hostBadge`.
    */
   readonly hint?: string;
+  /** Present on Tasks rows with a matching History entry, including open tabs. */
+  readonly taskActivityAtMs?: number;
   /**
    * Trailing context text, rendered by sub-pages as a badge.
    *
@@ -150,23 +154,26 @@ export interface CommandItem {
   readonly browserHostGestureKey?: string;
   /** Keep the current picker mounted for an inline action such as Retry. */
   readonly keepOpen?: boolean;
+  /**
+   * The query the serving computer matched this row for, by its own rule (an
+   * artifact title hit). Ranked under that query, the row is never dropped:
+   * where the palette's scorer finds no match, it ranks below every match.
+   */
+  readonly matchedFor?: string;
   /** Resolved bot mascot for root "Bots" rows, read from the source's live projection. */
   readonly botMark?: {
+    readonly taskId: string;
     readonly chatId: string;
     readonly appearance: ChatAppearance | null;
   };
-  /** Agent-tree presentation metadata used by the Workers opener. */
-  readonly agentTreeRow?: {
-    readonly nodeId: string;
-    readonly depth: number;
-    readonly ancestorIds: ReadonlyArray<string>;
-    readonly hasChildren: boolean;
-    readonly activity: "turn" | "background" | "idle";
-  };
-  /** Chat presentation metadata used by the Bots, Threads, and Workers openers. */
+  /** Chat presentation metadata used by the Bots and Threads openers. */
   readonly openerChatRow?: OpenerChatRowMeta;
-  /** Non-selectable status notice for an empty, loading, or failed opener sub-page. */
-  readonly statusNotice?: "loading" | "error" | "empty";
+  /**
+   * Non-selectable status notice for an empty, loading, or failed opener
+   * sub-page, or for a list shown cut short. The opener's root search leaves
+   * every notice out.
+   */
+  readonly statusNotice?: "loading" | "error" | "empty" | "truncated";
   /** Artifact-tree presentation metadata used by the Artifacts opener. */
   readonly artifactTreeRow?: {
     readonly epicId: string;

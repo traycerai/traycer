@@ -1,8 +1,11 @@
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { serializeTextRun } from "@traycer/protocol/common/json-content-serializer";
+import { SKILL_REVIEW_NODE_TYPE } from "@/lib/composer/skill-review";
 import {
   extractPlainTextFromComposerJSONContent,
   isTransparentToLeadingScan,
+  parseLeadingSlashCommand,
+  slashCommandPlainTextFromAttrs,
 } from "@/lib/composer/tiptap-json-content";
 
 /**
@@ -83,6 +86,8 @@ const TEXT_COMPLETE_NODE_TYPES: ReadonlySet<string> = new Set([
   // emits its name, and the clipboard pastes it back as that same text, so
   // nothing more survives a copy of it.
   "externalUnavailableAttachment",
+  // Its text names the skills, and is all the agent gets of it.
+  SKILL_REVIEW_NODE_TYPE,
   // `blockquote` and `table` are NOT here - see `LOSSY_NODE_TYPES`. Their text
   // survives but their structure does not, because no paste path can rebuild
   // either node.
@@ -183,7 +188,16 @@ export function classifyContentRecovery(
   content: JsonContent,
 ): ContentRecoveryReport {
   const counts = new Map<ContentRecoveryLoss, number>();
-  visitSiblings([content], counts, firstConvertibleInlineNode(content));
+  let leading = firstConvertibleInlineNode(content);
+  if (leading?.type === "slashCommand") {
+    const parsed = parseLeadingSlashCommand(recoveryTextFromContent(content));
+    if (
+      parsed?.name !== slashCommandPlainTextFromAttrs(leading.attrs).slice(1)
+    ) {
+      leading = null;
+    }
+  }
+  visitSiblings([content], counts, leading);
   return counts;
 }
 

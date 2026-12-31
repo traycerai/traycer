@@ -28,7 +28,12 @@ describe("wordStartMatch", () => {
 
 describe("layoutFindResults", () => {
   it("never surfaces Sharing on 'ring' - only the word-start hit", () => {
-    const results = layoutFindResults("ring", DEFAULT_LAYOUT_SNAPSHOT, FACTS);
+    const results = layoutFindResults(
+      "ring",
+      DEFAULT_LAYOUT_SNAPSHOT,
+      FACTS,
+      undefined,
+    );
 
     expect(results.some((result) => result.label === "Sharing")).toBe(false);
     expect(results).toHaveLength(1);
@@ -40,17 +45,24 @@ describe("layoutFindResults", () => {
   });
 
   it("returns [] for an empty or whitespace-only query", () => {
-    expect(layoutFindResults("", DEFAULT_LAYOUT_SNAPSHOT, FACTS)).toEqual([]);
-    expect(layoutFindResults("   ", DEFAULT_LAYOUT_SNAPSHOT, FACTS)).toEqual(
-      [],
-    );
+    expect(
+      layoutFindResults("", DEFAULT_LAYOUT_SNAPSHOT, FACTS, undefined),
+    ).toEqual([]);
+    expect(
+      layoutFindResults("   ", DEFAULT_LAYOUT_SNAPSHOT, FACTS, undefined),
+    ).toEqual([]);
   });
 
   it("ranks an area match, then a name match, ahead of an option/state/keyword match", () => {
     // "usage" starts a word in the Usage and resources AREA label, in
     // Context usage's own NAME, and in Usage limits' own name - all rank
     // above anything that only matches through a detail or a keyword.
-    const results = layoutFindResults("usage", DEFAULT_LAYOUT_SNAPSHOT, FACTS);
+    const results = layoutFindResults(
+      "usage",
+      DEFAULT_LAYOUT_SNAPSHOT,
+      FACTS,
+      undefined,
+    );
 
     expect(results.map((result) => result.key)).toEqual([
       "area:statusBar",
@@ -62,7 +74,12 @@ describe("layoutFindResults", () => {
 
   it("carries the matched option as the detail, ranked ahead of a keyword hit", () => {
     expect(
-      layoutFindResults("percent shows", DEFAULT_LAYOUT_SNAPSHOT, FACTS),
+      layoutFindResults(
+        "percent shows",
+        DEFAULT_LAYOUT_SNAPSHOT,
+        FACTS,
+        undefined,
+      ),
     ).toEqual([
       expect.objectContaining({
         region: "usageLimits",
@@ -72,7 +89,12 @@ describe("layoutFindResults", () => {
     // "Cache read" is a Breakdown-rows option on Context usage (Chat), not on
     // Usage limits - a different region's detail than a query alone suggests.
     expect(
-      layoutFindResults("cache read", DEFAULT_LAYOUT_SNAPSHOT, FACTS),
+      layoutFindResults(
+        "cache read",
+        DEFAULT_LAYOUT_SNAPSHOT,
+        FACTS,
+        undefined,
+      ),
     ).toEqual([
       expect.objectContaining({
         region: "contextUsage",
@@ -81,7 +103,9 @@ describe("layoutFindResults", () => {
     ]);
     // A keyword-only hit ("quota" is Usage limits' own keyword, not part of
     // its name or any option/state word).
-    expect(layoutFindResults("quota", DEFAULT_LAYOUT_SNAPSHOT, FACTS)).toEqual([
+    expect(
+      layoutFindResults("quota", DEFAULT_LAYOUT_SNAPSHOT, FACTS, undefined),
+    ).toEqual([
       expect.objectContaining({
         region: "usageLimits",
         detail: { text: "quota", match: [0, 4] },
@@ -94,6 +118,7 @@ describe("layoutFindResults", () => {
       "placement",
       DEFAULT_LAYOUT_SNAPSHOT,
       FACTS,
+      undefined,
     );
 
     expect(results).toEqual([
@@ -114,7 +139,12 @@ describe("layoutFindResults", () => {
       ["list", "List"],
       ["reasoning", "Reasoning control"],
     ] as const) {
-      const results = layoutFindResults(query, DEFAULT_LAYOUT_SNAPSHOT, FACTS);
+      const results = layoutFindResults(
+        query,
+        DEFAULT_LAYOUT_SNAPSHOT,
+        FACTS,
+        undefined,
+      );
       const model = results.find((result) => result.region === "model");
       expect(model, query).not.toBeUndefined();
       expect(model?.detail?.text, query).toBe(detailText);
@@ -126,6 +156,7 @@ describe("layoutFindResults", () => {
       "composer",
       DEFAULT_LAYOUT_SNAPSHOT,
       FACTS,
+      undefined,
     );
 
     expect(results).toEqual([
@@ -144,7 +175,7 @@ describe("layoutFindResults", () => {
   it("finds Minimap through its artifact keywords - the minimap now sits on artifacts too", () => {
     // "headings" is a Minimap-only keyword, so it surfaces as the sole result.
     expect(
-      layoutFindResults("headings", DEFAULT_LAYOUT_SNAPSHOT, FACTS),
+      layoutFindResults("headings", DEFAULT_LAYOUT_SNAPSHOT, FACTS, undefined),
     ).toEqual([
       expect.objectContaining({
         region: "minimap",
@@ -159,6 +190,7 @@ describe("layoutFindResults", () => {
       "outline",
       DEFAULT_LAYOUT_SNAPSHOT,
       FACTS,
+      undefined,
     );
     expect(
       outlineResults.find((result) => result.region === "minimap")?.detail,
@@ -170,9 +202,33 @@ describe("layoutFindResults", () => {
       "artifact",
       DEFAULT_LAYOUT_SNAPSHOT,
       FACTS,
+      undefined,
     );
     expect(artifactResults.some((result) => result.region === "minimap")).toBe(
       true,
     );
+  });
+
+  it("finds an area by its own keywords, after what the query names", () => {
+    const results = layoutFindResults(
+      "agent",
+      DEFAULT_LAYOUT_SNAPSHOT,
+      FACTS,
+      undefined,
+    );
+
+    expect(results.map((result) => result.label)).toEqual([
+      "Agent",
+      "Readings on agent rows",
+      "Side tab view",
+      "Conversation",
+      "Highlight unread messages",
+      "Workers",
+    ]);
+    expect(results[3]).toMatchObject({
+      kind: "area",
+      area: "chat",
+      detail: { text: "agent", match: [0, 4] },
+    });
   });
 });

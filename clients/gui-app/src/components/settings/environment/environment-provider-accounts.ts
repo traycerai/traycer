@@ -3,16 +3,9 @@ import type {
   ProviderProfile,
   ProvidersListResponse,
 } from "@traycer/protocol/host/provider-schemas";
-import { providerDisplayName } from "@/lib/provider-ordering";
 import type { EnvironmentProviderComputer } from "./use-environment-provider-computers";
 
 export type ComputerProviderState = ProvidersListResponse["providers"][number];
-
-export interface LocalSignInRow {
-  readonly computer: EnvironmentProviderComputer;
-  readonly state: ComputerProviderState;
-  readonly profile: ProviderProfile | null;
-}
 
 const computerNames = new Intl.ListFormat("en", { type: "conjunction" });
 
@@ -23,59 +16,43 @@ export function computerProviderState(
   return computer?.list?.providers.find((row) => row.providerId === providerId);
 }
 
-export function environmentProviderAccounts(
+/** By profile row: the computers whose local sign-in is that same account. */
+export function environmentAccountDetails(
   computers: readonly EnvironmentProviderComputer[],
   providerId: ProviderId,
   profileRowsById: ReadonlyMap<string, string>,
-): {
-  readonly profileDetails: ReadonlyMap<string, string>;
-  readonly localSignIns: readonly LocalSignInRow[];
-} {
+): ReadonlyMap<string, string> {
   const computersByProfile = new Map<string, string[]>();
-  const localSignIns: LocalSignInRow[] = [];
   for (const computer of computers) {
     const state = computerProviderState(computer, providerId);
-    if (state?.localSignIn === undefined) continue;
-    const signIn = state.localSignIn;
-    if (signIn.status === "signed-in") {
-      const ambient = state.profiles.find(
-        (profile) => profile.kind === "ambient",
-      );
-      const folded = state.profiles.find(
-        (profile) => profile.terminalOnThisComputer === true,
-      );
-      const rowId =
-        folded === undefined ? undefined : foldedRowId(folded, profileRowsById);
-      if (rowId !== undefined) {
-        const name = computer.offline
-          ? `${computer.name} (offline)`
-          : computer.name;
-        const names = computersByProfile.get(rowId) ?? [];
-        names.push(name);
-        computersByProfile.set(rowId, names);
-      } else {
-        const profile = ambient ?? folded;
-        if (profile !== undefined)
-          localSignIns.push({ computer, state, profile });
-      }
-    } else if (
-      signIn.status === "disabled" &&
-      signIn.disabledProfile !== undefined
-    ) {
-      localSignIns.push({ computer, state, profile: signIn.disabledProfile });
-    } else if (signIn.needsSignIn) {
-      localSignIns.push({ computer, state, profile: null });
-    }
+    if (state?.localSignIn === undefined || !hasLocalSignIn(state)) continue;
+    const folded = state.profiles.find(
+      (profile) => profile.terminalOnThisComputer === true,
+    );
+    const rowId =
+      folded === undefined ? undefined : foldedRowId(folded, profileRowsById);
+    if (rowId === undefined) continue;
+    const name = computer.offline
+      ? `${computer.name} (offline)`
+      : computer.name;
+    const names = computersByProfile.get(rowId) ?? [];
+    names.push(name);
+    computersByProfile.set(rowId, names);
   }
-  return {
-    profileDetails: new Map(
-      [...computersByProfile].map(([id, names]) => [
-        id,
-        `Also the local sign-in on ${computerNames.format(names)}`,
-      ]),
-    ),
-    localSignIns,
-  };
+  return new Map(
+    [...computersByProfile].map(([id, names]) => [
+      id,
+      `Also the local sign-in on ${computerNames.format(names)}`,
+    ]),
+  );
+}
+
+/** A computer also lists a row for a sign-in it could not check, such as an API key. */
+function hasLocalSignIn(state: ComputerProviderState): boolean {
+  return (
+    state.localSignIn?.status === "signed-in" ||
+    state.profiles.some((profile) => profile.kind === "ambient")
+  );
 }
 
 export function matchedHostProfileForRow(
@@ -107,31 +84,23 @@ function foldedRowId(
   return undefined;
 }
 
-export function localSignInName(row: LocalSignInRow): string {
-  if (row.profile === null) return "Not signed in";
-  const identity = row.profile.identity;
-  return (
-    identity?.email ??
-    identity?.tier ??
-    (row.profile.kind === "ambient"
-      ? row.profile.label
-      : providerDisplayName(row.state.providerId))
-  );
-}
-
 export function environmentLocalSignInStatus(
   computers: readonly EnvironmentProviderComputer[],
   providerId: ProviderId,
 ): "local sign-in" | "not signed in" | null {
-  const statuses = computers.map(
-    (computer) =>
-      computer.list?.providers.find((row) => row.providerId === providerId)
-        ?.localSignIn?.status,
-  );
-  if (statuses.includes("signed-in")) return "local sign-in";
+  const statesOf = (some: readonly EnvironmentProviderComputer[]) =>
+    some.flatMap(
+      (computer) => computerProviderState(computer, providerId) ?? [],
+    );
+  if (statesOf(computers).some(hasLocalSignIn)) return "local sign-in";
+  // An offline computer's last answer, or one with the provider off, cannot say
+  // that nobody is signed in now.
+  const checked = statesOf(
+    computers.filter((computer) => !computer.offline),
+  ).filter((state) => state.enabled);
   if (
-    statuses.length > 0 &&
-    statuses.every((status) => status === "signed-out")
+    checked.length > 0 &&
+    checked.every((state) => state.localSignIn?.status === "signed-out")
   )
     return "not signed in";
   return null;

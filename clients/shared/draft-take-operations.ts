@@ -37,6 +37,7 @@ const sourceFields = {
 
 export const authoredDraftEditSchema = z.strictObject({
   ...sourceFields,
+  before: z.string().optional(),
   editorId: id,
   sequence: z.number().int().positive(),
 });

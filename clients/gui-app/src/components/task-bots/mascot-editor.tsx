@@ -47,6 +47,7 @@ function partTiles<Part extends string>(
  * settings' draft and writes nothing: the dialog's Save does.
  */
 export function MascotEditor(props: {
+  readonly taskId: string;
   readonly chatId: string;
   readonly mascot: ChatAppearance;
   readonly disabled: boolean;
@@ -76,13 +77,21 @@ export function MascotEditor(props: {
         aria-label="Customize mascot"
       >
         <div className="flex items-center gap-3">
-          <BotMascot chatId={chatId} appearance={mascot} size="xl" />
+          <BotMascot
+            chatId={chatId}
+            appearance={mascot}
+            taskId={props.taskId}
+            size="xl"
+          />
           <Button
             type="button"
             variant="outline"
             size="sm"
             onClick={() =>
-              onChange(rolledChatAppearance(chatId, mascot, Math.random))
+              onChange({
+                ...rolledChatAppearance(chatId, mascot, Math.random),
+                sprite: null,
+              })
             }
           >
             <Dices data-icon="inline-start" />
@@ -91,15 +100,18 @@ export function MascotEditor(props: {
         </div>
         <PartTiles
           label="Face"
+          taskId={props.taskId}
           chatId={chatId}
           tiles={partTiles(MASCOT_SHAPES, look.shape, (shape) => ({
             ...mascot,
             mark: { kind: "mascot", shape },
+            sprite: null,
           }))}
           onPick={onChange}
         />
         <PartTiles
           label="Colour"
+          taskId={props.taskId}
           chatId={chatId}
           tiles={MASCOT_COLOR_LINE_UP.map(({ name, hex }) => ({
             name,
@@ -110,19 +122,23 @@ export function MascotEditor(props: {
         />
         <PartTiles
           label="Eyes"
+          taskId={props.taskId}
           chatId={chatId}
           tiles={partTiles(MASCOT_EYEWEAR, look.eyewear, (eyewear) => ({
             ...mascot,
             eyewear,
+            sprite: null,
           }))}
           onPick={onChange}
         />
         <PartTiles
           label="On top"
+          taskId={props.taskId}
           chatId={chatId}
           tiles={partTiles(MASCOT_ACCESSORIES, look.accessory, (accessory) => ({
             ...mascot,
             accessory,
+            sprite: null,
           }))}
           onPick={onChange}
         />
@@ -138,6 +154,7 @@ export function MascotEditor(props: {
                 eyewear: null,
                 accessory: null,
                 createdColor: mascot.createdColor ?? null,
+                sprite: null,
               })
             }
           >
@@ -154,6 +171,7 @@ export function MascotEditor(props: {
 
 /** One part's choices as tiles, the drawn one pressed. */
 function PartTiles(props: {
+  readonly taskId: string;
   readonly label: string;
   readonly chatId: string;
   readonly tiles: ReadonlyArray<PartTile>;
@@ -186,6 +204,7 @@ function PartTiles(props: {
             <BotMascot
               chatId={props.chatId}
               appearance={tile.mascot}
+              taskId={props.taskId}
               size="sm"
             />
           </Button>

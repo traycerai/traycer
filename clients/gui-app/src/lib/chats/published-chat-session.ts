@@ -10,8 +10,13 @@ import {
   openContentBlockSchema,
   openMessageSchema,
 } from "@traycer/protocol/persistence/epic/open-harness-records";
+import {
+  chatRunSettingsSchema,
+  type ChatRunSettings,
+} from "@traycer/protocol/host/agent/gui/subscribe";
 import type { JsonObject } from "@traycer/protocol/persistence/chat-sync/json";
 import type { PresentedChat } from "@traycer/protocol/persistence/chat-sync/presentation";
+import { keepHeldValues } from "@/stores/epics/open-epic/runtime/keep-held-values";
 import { emptyTranscriptWindow } from "@/stores/chats/transcript-window";
 import type {
   ChatSessionState,
@@ -78,6 +83,12 @@ export interface PublishedChatConversion {
    * than dropped silently.
    */
   readonly unreadableCount: number;
+  /**
+   * The run settings the chat was last configured with. A message that wakes a
+   * resting computer runs on them, so the copy has to carry them. `null` when
+   * the chat has none, or names an agent or a mode this build does not know.
+   */
+  readonly settings: ChatRunSettings | null;
 }
 
 /**
@@ -107,7 +118,13 @@ export function convertPublishedChat(
     if (parsed.success) events.push(parsed.data);
     else unreadableCount += 1;
   }
-  return { messages, events, unreadableCount };
+  const settings = chatRunSettingsSchema.safeParse(presented.settings);
+  return {
+    messages,
+    events,
+    unreadableCount,
+    settings: settings.success ? settings.data : null,
+  };
 }
 
 /**
@@ -201,7 +218,8 @@ export function convertReplicaChat(
     if (parsed.success) events.push(parsed.data);
     else unreadableCount += 1;
   }
-  return { messages, events, unreadableCount };
+  // The document replica states no run settings.
+  return { messages, events, unreadableCount, settings: null };
 }
 
 /**
@@ -315,7 +333,7 @@ export function publishedChatSessionState(
       createdAt: input.createdAt,
       updatedAt: input.updatedAt,
       isTitleEditedByUser: false,
-      settings: null,
+      settings: input.conversion.settings,
       pinnedUserProviderHandle: null,
       activeSessionChain: null,
       claudePendingWakes: [],
@@ -334,6 +352,8 @@ export function publishedChatSessionState(
     messages: input.conversion.messages,
     events: input.conversion.events,
     messageDelivery: null,
+    restoringWithdrawnMessageId: null,
+    restoringWithdrawnOrigin: null,
     unacknowledgedDeliveryRestore: null,
     queue: { status: "idle", items: [] },
     // A copy has no live host stream, so no managed commands can ever arrive.
@@ -352,6 +372,7 @@ export function publishedChatSessionState(
     accessVerdictEpoch: 0,
     subscriberMayAct: false,
     history: null,
+    historyIsDue: false,
     retryingHistoryFromRevision: null,
     codexGoal: null,
     runStatus: "idle",
@@ -360,6 +381,7 @@ export function publishedChatSessionState(
     steerProtocolSupported: false,
     queuedSteerRestartConfirmationSupported: () => false,
     steerWithOtherSettingsEndsTurn: () => false,
+    takesSpokenMessages: () => false,
     // A published transcript has no live session at all, so it cannot say -
     // and nothing here offers a permission mode to gate in the first place.
     autoPermissionModeProtocolSupported: null,
@@ -373,6 +395,7 @@ export function publishedChatSessionState(
     queuePauseReasonProtocolSupported: false,
     managedCommandsOpenOnly: null,
     historyFactProtocolSupported: null,
+    spokenSendProtocolSupported: null,
     draftBlobBridgeSupported: false,
     interviewDeliveryRetryProtocolSupported: false,
     turnInProgress: false,
@@ -380,6 +403,7 @@ export function publishedChatSessionState(
     pendingFileEditApprovals: [],
     pendingInterviews: [],
     pendingRequests: [],
+    settledRequests: new Map(),
     refusedInterruptRequestIds: [],
     accumulatedFileChanges: [],
     // A published copy is a FULL-materialized transcript, so it is on the
@@ -388,18 +412,22 @@ export function publishedChatSessionState(
     // The windowed index for a `1.2` head is its own path.
     transcriptWindow: emptyTranscriptWindow(),
     transcriptDerived: null,
+    openingTranscript: null,
+    openingTaskChats: null,
+    openingTakenBack: null,
     accumulatedFileChangeCount: 0,
     // A published copy is static: nothing evicts, nothing jumps, and there is
     // no stream to request hydration from. All are the inert values.
     coldRewrittenMessageIds: new Set(),
-    jumpTargetOrdinal: null,
-    requestTranscriptOrdinal: () => undefined,
+    heldJumpOrdinals: [],
+    holdJumpTranscriptOrdinal: () => () => undefined,
     requestPassiveFollowBodyProof: () => undefined,
     completePassiveFollowBodyProof: () => undefined,
     findReadOrdinal: null,
     requestFindReadOrdinal: () => undefined,
     heldReadOrdinals: [],
     holdTranscriptOrdinal: () => () => undefined,
+    holdTranscriptOrdinals: () => () => undefined,
     readerHeldOrdinals: [],
     holdReaderTranscriptOrdinal: () => () => undefined,
     accumulatedFileChangeSummaries: [],
@@ -481,16 +509,27 @@ export function publishedChatSessionState(
     retryPoolStream: () => undefined,
     retryFromUser: () => undefined,
     retryKeepingTranscript: () => undefined,
+    retryAfterComputerReturn: () => undefined,
+    isAwaitingComputerAccess: () => false,
+    isComputerSnapshotHeld: () => false,
     retryHistoryBackfill: () => undefined,
     wake: () => undefined,
     // A published copy is complete: every ordinal is hydrated by construction,
     // so a viewport report has nothing to request.
     reportVisibleTranscriptRange: () => undefined,
+    askAgainForMissingRows: () => undefined,
+    watchCheckingPosts: () => () => undefined,
+    readOlderFocusedRows: () => "done",
+    transcriptReadsSettled: true,
     sendMessage: () => null,
+    keepSpokenMessage: () => undefined,
+    recoverUnsentMessage: () => Promise.resolve(false),
+    returnSeededUserMessage: () => undefined,
     sendSeededUserMessage: () => null,
     deleteMessageSuffix: () => null,
     editUserMessage: () => null,
     revertFileChanges: () => null,
+    adoptOpeningStop: () => undefined,
     stopTurn: () => null,
     fallbackHoldForChoice: () => null,
     fallbackReleaseChoice: () => null,
@@ -541,6 +580,7 @@ export function publishedChatSessionState(
     peekSetupFailedRestoration: () => null,
     peekMessageDeliveryRestoration: () => null,
     settleMessageDeliveryRestoration: () => undefined,
+    releaseMessageDeliveryRestoreHold: () => undefined,
     bindComposerRestoreTarget: () => () => undefined,
     draftRestoreClaim: () => null,
     setCurrentComposerSettings: () => undefined,
@@ -568,8 +608,8 @@ export interface PublishedChatConversionUpdate {
  */
 export interface PublishedChatSessionHandle extends ChatSessionStoreHandle {
   /**
-   * Replaces `messages`, `events`, `title` and `updatedAt` with a newer
-   * publication's, keeping this store - and therefore every subscription the
+   * Replaces `messages`, `events`, `title`, `updatedAt` and the run settings
+   * with a newer publication's, keeping this store - and therefore every subscription the
    * rendered surface holds on it - exactly where it is.
    *
    * ## Row identity is preserved where the row did not change
@@ -646,10 +686,15 @@ export function createPublishedChatSessionHandle(
         (event) => event.eventId,
       );
       const chat = current.chat;
+      const settings = keepHeldValues(
+        chat?.settings,
+        update.conversion.settings,
+      );
       const metadataUnchanged =
         chat !== null &&
         chat.title === update.title &&
-        chat.updatedAt === update.updatedAt;
+        chat.updatedAt === update.updatedAt &&
+        chat.settings === settings;
       if (
         metadataUnchanged &&
         messages.rows === current.messages &&
@@ -666,7 +711,12 @@ export function createPublishedChatSessionHandle(
         chat:
           chat === null
             ? null
-            : { ...chat, title: update.title, updatedAt: update.updatedAt },
+            : {
+                ...chat,
+                title: update.title,
+                updatedAt: update.updatedAt,
+                settings,
+              },
       });
     },
   };

@@ -8,6 +8,7 @@ import {
   FACTORY_WORK_LABEL_FILTER_MAX,
 } from "@traycer/protocol/host/factory-dashboard/schemas";
 import { FACTORY_ITEMS_WIDGET_LIMIT_MAX } from "@traycer/protocol/host/factory-dashboard/widgets";
+import { factoryWorkItemStateSchema } from "@traycer/protocol/host/factory-dashboard/widgets-v2";
 
 /**
  * The work ledger's reads for the dashboard: `host.work.items.list`,
@@ -126,6 +127,51 @@ export const hostWorkItemsListResponseSchema = lazySchema(() =>
 );
 export type HostWorkItemsListResponse = z.infer<
   typeof hostWorkItemsListResponseSchema
+>;
+
+export const WORK_ITEM_SEARCH_MAX = 100;
+
+/**
+ * `host.work.items.list@2.0`. `basis: "delivered"` lists items first
+ * delivered in the window, by that time, and `"updated"` items updated in
+ * it, as `@1`. `state` narrows the rows: `revised` to items revised at least
+ * once, `open_defect` to items with a confirmed open report of any age,
+ * whatever the window, and `fixed_defect` to items whose every confirmed
+ * report is resolved. `search` matches the title.
+ */
+export const hostWorkItemsListRequestSchemaV20 = lazySchema(() =>
+  hostWorkItemsListRequestSchema
+    .extend({
+      basis: z.enum(["updated", "delivered"]),
+      state: factoryWorkItemStateSchema.nullable(),
+      producerAgentId: z.string().min(1).max(191).nullable(),
+      search: z.string().min(1).max(WORK_ITEM_SEARCH_MAX).nullable(),
+    })
+    .strict(),
+);
+export type HostWorkItemsListRequestV20 = z.infer<
+  typeof hostWorkItemsListRequestSchemaV20
+>;
+
+/**
+ * `counts` cover the whole window under the kind, label, agent and search
+ * filters, whatever `state`, `limit` or `cursor`, so the list's filters and
+ * the tiles agree. Null from a host before `@2`.
+ */
+export const hostWorkItemsListResponseSchemaV20 = lazySchema(() =>
+  hostWorkItemsListResponseSchema.extend({
+    counts: z
+      .object({
+        all: nonNegativeIntSchema,
+        revised: nonNegativeIntSchema,
+        openDefects: nonNegativeIntSchema,
+        fixedDefects: nonNegativeIntSchema,
+      })
+      .nullable(),
+  }),
+);
+export type HostWorkItemsListResponseV20 = z.infer<
+  typeof hostWorkItemsListResponseSchemaV20
 >;
 
 export const WORK_ITEM_ATTENTION_REASONS = [
@@ -283,4 +329,61 @@ export const hostWorkItemsReadResponseSchema = lazySchema(() =>
 );
 export type HostWorkItemsReadResponse = z.infer<
   typeof hostWorkItemsReadResponseSchema
+>;
+
+/**
+ * `@1.1`'s history entry: `@1.0`'s and the acting agent, null for a person
+ * and on an entry from a `@1.0` host.
+ */
+export const workItemHistoryEntrySchemaV11 = lazySchema(() =>
+  workItemHistoryEntrySchema.extend({
+    actorAgentId: z.string().min(1).max(191).nullable(),
+  }),
+);
+export type WorkItemHistoryEntryV11 = z.infer<
+  typeof workItemHistoryEntrySchemaV11
+>;
+
+export const WORK_ITEM_REPORT_REASON_MAX = 4000;
+export const WORK_ITEM_REPORTS_MAX = 100;
+
+/**
+ * One defect report on the item. `reason` is the reporter's words, to be
+ * drawn as plain text. A reporter in a task the viewer cannot read has a
+ * null `epicId` and `agentId`.
+ */
+export const workItemReportSchema = lazySchema(() =>
+  z.object({
+    reportId: z.string().min(1).max(191),
+    state: z.enum(["pending", "confirmed_open", "resolved", "dismissed"]),
+    reason: z.string().min(1).max(WORK_ITEM_REPORT_REASON_MAX),
+    reporter: z.object({
+      epicId: z.string().min(1).max(191).nullable(),
+      agentId: z.string().min(1).max(191).nullable(),
+      kind: z.enum(["bot", "thread", "worker", "person"]),
+    }),
+    reportedAt: nonNegativeIntSchema,
+    confirmedAt: nonNegativeIntSchema.nullable(),
+    resolvedAt: nonNegativeIntSchema.nullable(),
+    /** What the report points at, such as the revision that fixed it. */
+    ref: workItemRefSchema.nullable(),
+  }),
+);
+export type WorkItemReport = z.infer<typeof workItemReportSchema>;
+
+/**
+ * `host.work.items.read@1.1`: `@1.0`'s and the item's reports, oldest first.
+ * `reports` is null from a `@1.0` host, which sends none.
+ */
+export const hostWorkItemsReadResponseSchemaV11 = lazySchema(() =>
+  hostWorkItemsReadResponseSchema.extend({
+    history: z.array(workItemHistoryEntrySchemaV11).max(WORK_ITEM_HISTORY_MAX),
+    reports: z
+      .array(workItemReportSchema)
+      .max(WORK_ITEM_REPORTS_MAX)
+      .nullable(),
+  }),
+);
+export type HostWorkItemsReadResponseV11 = z.infer<
+  typeof hostWorkItemsReadResponseSchemaV11
 >;

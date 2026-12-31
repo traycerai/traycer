@@ -3,6 +3,7 @@ import {
   connectConfigurationMcpServer,
   createConfigurationOAuthMcpServer,
   deleteConfigurationMcpServer,
+  deleteSeenConfigurationMcpServer,
   disconnectConfigurationMcpServer,
   putConfigurationMcpServer,
 } from "../configuration-settings";
@@ -19,16 +20,11 @@ const ENVIRONMENT_ID = "env-1";
 const ENVIRONMENT_URL = `https://authn.example.test/api/v3/environments/${ENVIRONMENT_ID}`;
 const SERVER_URL = `${ENVIRONMENT_URL}/mcp-servers/${MCP_SERVER_BODY.server.id}`;
 
-/** An authn with no `mcp_server` item, which refuses every item write. */
+/** An authn with no `mcp_server` item, which deletes a server's row. */
 function stubAuthn(): Mock<typeof fetch> {
   const fetchMock = vi.fn<typeof fetch>(async (_input, init) => {
     if (init?.method === "GET") return Response.json({ items: [] });
-    if (init?.method === "POST") return Response.json(MCP_SERVER_BODY);
-    if (init?.method === "DELETE") return Response.json({ deleted: true });
-    return Response.json(
-      { code: "revision_conflict", current: null },
-      { status: 409 },
-    );
+    return Response.json({ deleted: true });
   });
   vi.stubGlobal("fetch", fetchMock);
   return fetchMock;
@@ -43,9 +39,6 @@ function expectServerRowDelete(fetchMock: Mock<typeof fetch>): void {
   );
   expect(init?.body).toBe("{}");
 }
-
-const RELEASED_CREATE_BODY =
-  '{"name":"docs","transport":"http","url":"https://docs.example.test/mcp","command":null,"args":[],"env":[],"toolToggles":{},"pat":null,"customHeaders":null}';
 
 function sentBody(
   fetchMock: Mock<typeof fetch>,
@@ -79,39 +72,6 @@ describe("an MCP server row's DELETE", () => {
     expectServerRowDelete(fetchMock);
   });
 
-  it("carries an empty JSON object when a new server's item write is refused", async () => {
-    const fetchMock = stubAuthn();
-
-    const result = await putConfigurationMcpServer(
-      createEnvironmentCloud("bearer"),
-      {
-        environmentId: ENVIRONMENT_ID,
-        serverId: null,
-        name: MCP_SERVER_BODY.server.name,
-        transport: "http",
-        url: MCP_SERVER_BODY.server.url,
-        command: null,
-        args: [],
-        env: [],
-        toolToggles: {},
-        offFor: [],
-        credential: { kind: "none" },
-      },
-      null,
-      null,
-    );
-
-    expect(result).toEqual({
-      outcome: "refused",
-      reason: "name_taken",
-      serverId: null,
-    });
-    expect(sentBody(fetchMock, "POST", `${ENVIRONMENT_URL}/mcp-servers`)).toBe(
-      RELEASED_CREATE_BODY,
-    );
-    expectServerRowDelete(fetchMock);
-  });
-
   it("sends the rendered catalogue snapshot and does not walk items", async () => {
     const fetchMock = stubAuthn();
     const actionSnapshot = {
@@ -140,6 +100,39 @@ describe("an MCP server row's DELETE", () => {
       actionSnapshot,
     });
   });
+
+  it.each([
+    [200, { deleted: true }, { outcome: "saved", reason: null }],
+    [
+      409,
+      { code: "revision_conflict" },
+      { outcome: "refused", reason: "revision_conflict" },
+    ],
+  ])(
+    "names the item as it was seen, in its one request (%i)",
+    async (status, answer, outcome) => {
+      const fetchMock = vi.fn<typeof fetch>(async () =>
+        Response.json(answer, { status }),
+      );
+      vi.stubGlobal("fetch", fetchMock);
+
+      await expect(
+        deleteSeenConfigurationMcpServer(
+          createEnvironmentCloud("bearer"),
+          {
+            environmentId: ENVIRONMENT_ID,
+            serverId: MCP_SERVER_BODY.server.id,
+          },
+          { key: "docs", revision: 3 },
+        ),
+      ).resolves.toEqual(outcome);
+
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(sentBody(fetchMock, "DELETE", SERVER_URL)).toBe(
+        '{"item":{"key":"docs","revision":3}}',
+      );
+    },
+  );
 
   it("maps a managed delete refusal after the item read", async () => {
     const fetchMock = vi.fn<typeof fetch>(async (_input, init) => {
@@ -276,21 +269,6 @@ describe("a write without a rendered snapshot", () => {
     );
   });
 
-  it("sends the released create body when a new server has no fence", async () => {
-    const fetchMock = itemsFetch([]);
-
-    await putConfigurationMcpServer(
-      createEnvironmentCloud("bearer"),
-      { ...putRequest(null, { kind: "none" }), toolToggles: {} },
-      null,
-      null,
-    );
-
-    expect(sentBody(fetchMock, "POST", `${ENVIRONMENT_URL}/mcp-servers`)).toBe(
-      RELEASED_CREATE_BODY,
-    );
-  });
-
   it("sends the released edit body when the server holds no item", async () => {
     const fetchMock = itemsFetch([]);
 
@@ -312,7 +290,7 @@ describe("a write without a rendered snapshot", () => {
     await putConfigurationMcpServer(
       createEnvironmentCloud("bearer"),
       putRequest(MCP_SERVER_BODY.server.id, { kind: "unchanged" }),
-      HELD_ITEM.revision,
+      HELD_ITEM,
       null,
     );
 

@@ -144,6 +144,26 @@ describe("<InlineTitleField />", () => {
     expect(onCommit).toHaveBeenCalledWith("New title");
   });
 
+  it.each(["Enter", "Escape"])(
+    "%s leaves no text marked by the time the field loses the focus",
+    (key) => {
+      render(<InlineTitleField {...DEFAULT_PROPS} />);
+      const input = openEdit();
+      if (!(input instanceof HTMLInputElement)) throw new Error("no input");
+      expect(input.selectionEnd).toBe("Original title".length);
+      // Read at the blur itself: a mark cleared any later leaves Android's Copy
+      // bar up.
+      const markedAtBlur = vi.fn<(length: number) => void>();
+      input.addEventListener("blur", () => {
+        markedAtBlur((input.selectionEnd ?? 0) - (input.selectionStart ?? 0));
+      });
+
+      fireEvent.keyDown(input, { key });
+
+      expect(markedAtBlur).toHaveBeenCalledExactlyOnceWith(0);
+    },
+  );
+
   it.each([
     ["while composing", { isComposing: true }],
     ["as Safari reports it", { keyCode: 229 }],

@@ -1,175 +1,216 @@
 import { useNowMs } from "@/components/settings/panels/host-settings-panel-hooks";
-import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
-import { useState, type ReactNode } from "react";
+import { useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import {
-  sandboxSetupVersionBuild,
-  type SandboxSetupApproval,
-  type SandboxSetupBuild,
-} from "@traycer-clients/shared/platform/sandbox-setup-builds";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from "@/components/ui/collapsible";
-import { ChevronDown } from "lucide-react";
 import {
   Dialog,
   DialogContent,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { formatRelativeTimestamp } from "@/lib/relative-time";
-import { formatCredits } from "@/lib/sandboxes/sandbox-pricing";
 import { sandboxSetupQueryKeys } from "@/lib/query-keys/sandbox-setup-query-keys";
+import { navigateToSettingsSection } from "@/lib/settings-navigation";
+import { useFixSandboxSetup } from "@/hooks/sandbox-setup/use-fix-sandbox-setup";
 import { useSandboxSetupVersionAction } from "@/hooks/sandbox-setup/use-sandbox-setup-actions";
+import { useSandboxSetupBuildActions } from "@/hooks/sandbox-setup/use-sandbox-setup-build-actions";
 import {
-  shownSandboxSetupAnswer,
-  useSandboxSetupData,
+  isSandboxSetupOn,
   useSandboxSetupIdentity,
+  useSandboxSetupSettings,
+  useSandboxSetupVersion,
 } from "@/hooks/sandbox-setup/use-sandbox-setup-reads";
+import type { SandboxSetupTab } from "@/hooks/sandbox-setup/use-sandbox-setup-tab";
 import {
-  sandboxSetupRepositoryKey,
-  type SandboxSetupRepository,
-  type SandboxSetupSettings,
-  type SandboxSetupOs,
-  type SandboxSetupTarget,
+  isSandboxSetupReviewAnchor,
+  sandboxSetupReviewAnchor,
+} from "@/stores/sandboxes/sandboxes-page-store";
+import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
+import type {
+  SandboxSetupSettings,
+  SandboxSetupOs,
+  SandboxSetupTarget,
 } from "./sandbox-setup-account";
-import { SandboxSetupError, SetupCode } from "./sandbox-setup-cards";
-import {
-  FixSandboxSetup,
-  SandboxSetupBuildControls,
-} from "./sandbox-setup-build-controls";
+import { SandboxSetupError } from "./sandbox-setup-cards";
+import { SandboxSetupLogDialog } from "./sandbox-setup-log-dialog";
+import type { PlatformSetupSettings } from "./sandbox-setup-platforms";
 import { SandboxSetupProposalCard } from "./sandbox-setup-proposal-card";
-import { SandboxSetupScriptEditor } from "./sandbox-setup-script-editor";
+import { SandboxSetupRepositories } from "./sandbox-setup-repositories";
+import { SandboxSetupRows } from "./sandbox-setup-rows";
+import { SandboxSetupScriptBox } from "./sandbox-setup-script-box";
 import {
   SandboxSetupVersionBadge,
   SandboxSetupWorking,
 } from "./sandbox-setup-version-card";
 
-type OpenSetupDraft = () => void;
-type UseSetupBuildInput = {
-  readonly buildId: string;
-  readonly turnOnCount: number;
-};
-
 interface SetupSettingsProps {
   readonly environmentId: string;
-  readonly payerName: string;
-  readonly onNewTask: Readonly<Record<SandboxSetupOs, OpenSetupDraft | null>>;
-  readonly beforeFixOpen?: () => void;
+  readonly setup: SandboxSetupTab;
+  readonly onNewTask: Readonly<Record<SandboxSetupOs, (() => void) | null>>;
+  readonly beforeFixOpen: (() => void) | null;
 }
 
 type SettingsReviewEntry = SandboxSetupSettings["waiting"][number];
+type SettingsReviewSelection = SetupSelection & {
+  readonly entry: SettingsReviewEntry;
+};
 
-interface PlatformSetupSettings {
-  readonly target: SandboxSetupTarget;
-  readonly settings: SandboxSetupSettings;
-  readonly builds: readonly SandboxSetupBuild[];
-  readonly runningBuild: SandboxSetupBuild | undefined;
+/** A version whose review Settings was opened for, until it is found or gone. */
+interface ReviewRequest {
+  readonly anchor: string;
+  readonly requestedAt: number;
 }
 
 export function SandboxSetupSettingsSection(props: SetupSettingsProps) {
-  const { environmentId } = props;
-  const linux = useSandboxSetupData({ environmentId, os: "linux" });
-  const windows = useSandboxSetupData({ environmentId, os: "windows" });
-  // A failed check keeps the last answer on screen: the section, an open
-  // script editor and an open review stay as they were, with the error beside.
-  const platforms = [linux, windows].flatMap(
-    (data): PlatformSetupSettings[] => {
-      const answer = shownSandboxSetupAnswer(data);
-      if (answer === null) return [];
-      const builds = answer.builds.filter(
-        (build) => build.os === answer.target.os,
-      );
-      return [
-        {
-          target: answer.target,
-          settings: answer.settings,
-          builds,
-          runningBuild: findRunningBuild(answer.settings, builds),
-        },
-      ];
-    },
+  const reviewRequest = useReviewRequest();
+  return (
+    <>
+      {reviewRequest === null ? null : (
+        <SettingsReviewRequest
+          environmentId={props.environmentId}
+          request={reviewRequest}
+        />
+      )}
+      {props.setup.platforms.length === 0 ? null : (
+        <SetupSettingsBody {...props} reviewRequest={reviewRequest} />
+      )}
+    </>
   );
-  const failed = linux.kind === "error" || windows.kind === "error";
-  if (platforms.length === 0)
-    return failed ? <SandboxSetupError operation="load" /> : null;
-  return <SetupSettingsBody {...props} platforms={platforms} failed={failed} />;
+}
+
+/** The pending reveal, when what it asks for is a version's review. */
+function useReviewRequest(): ReviewRequest | null {
+  const reveal = useSettingsSearchStore((state) => state.pendingReveal);
+  if (reveal === null || reveal.anchor === null) return null;
+  return isSandboxSetupReviewAnchor(reveal.anchor)
+    ? { anchor: reveal.anchor, requestedAt: reveal.requestedAt }
+    : null;
+}
+
+/**
+ * Reads the setup again for a review request, since a held answer can be older
+ * than the send. An answer without the version ends the request: it no longer
+ * waits for this person, and they stay on its setup. With no answer the
+ * reveal's own deadline ends it.
+ */
+function SettingsReviewRequest(props: {
+  readonly environmentId: string;
+  readonly request: ReviewRequest;
+}) {
+  const { environmentId } = props;
+  const { anchor, requestedAt } = props.request;
+  const { userId } = useSandboxSetupIdentity();
+  const queryClient = useQueryClient();
+  const linux = useSandboxSetupSettings({ environmentId, os: "linux" });
+  const windows = useSandboxSetupSettings({ environmentId, os: "windows" });
+  useEffect(() => {
+    void queryClient.invalidateQueries({
+      queryKey: sandboxSetupQueryKeys.environment(userId, environmentId),
+    });
+  }, [environmentId, queryClient, requestedAt, userId]);
+  const gone = [linux, windows].every(
+    ({ data, dataUpdatedAt }) =>
+      data !== undefined &&
+      dataUpdatedAt >= requestedAt &&
+      !(
+        data !== null &&
+        data.canEdit &&
+        data.waiting.some(
+          ({ versionId }) => sandboxSetupReviewAnchor(versionId) === anchor,
+        )
+      ),
+  );
+  useEffect(() => {
+    if (!gone) return;
+    const { pendingReveal, clearReveal } = useSettingsSearchStore.getState();
+    // Only this one: the person can have asked for something else since.
+    if (pendingReveal?.requestedAt === requestedAt) clearReveal(pendingReveal);
+  }, [gone, requestedAt]);
+  return null;
 }
 
 function SetupSettingsBody(
-  props: SetupSettingsProps & {
-    readonly platforms: readonly PlatformSetupSettings[];
-    readonly failed: boolean;
-  },
+  props: SetupSettingsProps & { readonly reviewRequest: ReviewRequest | null },
 ) {
-  const { platforms, environmentId } = props;
-  const [review, setReview] = useState<
-    (SetupSelection & { readonly entry: SettingsReviewEntry }) | null
-  >(null);
+  const { environmentId, setup, reviewRequest } = props;
+  const { platforms } = setup;
+  const [review, setReview] = useState<SettingsReviewSelection | null>(null);
+  const [openedRequestAt, setOpenedRequestAt] = useState<number | null>(null);
+  const waiting = waitingReviews(platforms);
   const { rebuild, useBuild } = useSandboxSetupBuildActions(environmentId);
+  // The open log and the fix are held here, not in a row: the row they were
+  // pressed in can change or go. The log stays open, and the fix's task still
+  // opens once its log is ready.
+  const [openLogBuildId, setOpenLogBuildId] = useState<string | null>(null);
+  const fix = useFixSandboxSetup({
+    environmentId,
+    beforeFixOpen: props.beforeFixOpen,
+  });
   const now = useNowMs(30_000, true);
   const reviewedPlatform = editableSetup(platforms, review);
   if (review !== null && reviewedPlatform === undefined) setReview(null);
+  // Once per request, during render, so a review the person closes stays closed.
+  if (reviewRequest !== null && reviewRequest.requestedAt !== openedRequestAt) {
+    const requested = waiting.find(
+      ({ entry }) =>
+        sandboxSetupReviewAnchor(entry.versionId) === reviewRequest.anchor,
+    );
+    if (requested !== undefined) {
+      setOpenedRequestAt(reviewRequest.requestedAt);
+      setReview(requested);
+    }
+  }
   return (
-    <section className="grid min-w-0 gap-3">
-      <h2 className="font-semibold">Setup</h2>
-      {props.failed ? <SandboxSetupError operation="load" /> : null}
-      {platforms.map(({ target, settings, runningBuild }) => {
-        const { os } = target;
-        const { turnOnCount } = settings.setup;
-        const rebuilding = rebuild.isPending && rebuild.variables.os === os;
-        return (
-          <SetupSettingsHeader
-            key={os}
-            os={os}
-            runningBuild={runningBuild}
-            now={now}
-            approvalNumber={
-              settings.canEdit ? settings.approved?.approvalNumber : undefined
-            }
-            onRebuild={(approvalNumber) =>
-              rebuild.mutate({ os, approvalNumber, turnOnCount })
-            }
-            rebuildPending={rebuild.isPending}
-            rebuilding={rebuilding}
-            onNewTask={props.onNewTask[os]}
-          />
-        );
-      })}
-      <SettingsWaiting platforms={platforms} onReview={setReview} />
-      <div className="grid min-w-0 items-start gap-3 md:grid-cols-2">
-        <SettingsScripts platforms={platforms} />
-        <SettingsBuildHistory
-          environmentId={environmentId}
-          beforeFixOpen={props.beforeFixOpen ?? null}
-          platforms={platforms}
-          payerName={props.payerName}
-          now={now}
-          onUseBuild={useBuild.mutate}
-          useBuildPending={useBuild.isPending}
-          usingBuildId={
-            useBuild.isPending ? useBuild.variables.buildId : undefined
-          }
-        />
-      </div>
+    <section
+      aria-label="Setup"
+      className="@container/setup mb-6 flex min-w-0 flex-col gap-6"
+    >
+      <SetupIntro
+        canEdit={platforms.some(({ settings }) => settings.canEdit)}
+      />
+      <SettingsWaiting
+        environmentId={environmentId}
+        waiting={waiting}
+        onReview={setReview}
+      />
+      <SandboxSetupScriptBox
+        setup={setup}
+        now={now}
+        rebuild={{
+          start: ({ target, settings }) => {
+            if (settings.approved === null) return;
+            rebuild.mutate({
+              os: target.os,
+              approvalNumber: settings.approved.approvalNumber,
+              turnOnCount: settings.setup.turnOnCount,
+            });
+          },
+          pendingOs: rebuild.isPending ? rebuild.variables.os : null,
+          failed: rebuild.isError,
+        }}
+        useBuild={{
+          start: (build, turnOnCount) =>
+            setup.history.goBack(build, () =>
+              useBuild.mutateAsync({ buildId: build.buildId, turnOnCount }),
+            ),
+          failed: useBuild.isError,
+        }}
+        fix={fix}
+        onOpenLog={setOpenLogBuildId}
+        onNewTask={props.onNewTask}
+      />
       <SandboxSetupRepositories
         environmentId={environmentId}
-        beforeFixOpen={props.beforeFixOpen ?? null}
-        running={platforms.flatMap(
-          ({ settings }) => settings.running?.repositories ?? [],
-        )}
-        waiting={platforms.flatMap(
-          ({ settings }) =>
-            settings.waitingRepositories ??
-            settings.waiting.flatMap((entry) => entry.repositories),
-        )}
-        failed={platforms.flatMap(failedSetupRepositories)}
+        setup={setup}
+        fix={fix}
+        onOpenLog={setOpenLogBuildId}
       />
+      {openLogBuildId === null ? null : (
+        <SandboxSetupLogDialog
+          environmentId={environmentId}
+          buildId={openLogBuildId}
+          onClose={() => setOpenLogBuildId(null)}
+        />
+      )}
       {review === null || reviewedPlatform === undefined ? null : (
         <SettingsReview
           target={reviewedPlatform.target}
@@ -178,95 +219,29 @@ function SetupSettingsBody(
           onClose={() => setReview(null)}
         />
       )}
-      {rebuild.isError || useBuild.isError ? (
-        <SandboxSetupError operation="save" />
-      ) : null}
     </section>
   );
 }
 
-function SettingsScripts(props: {
-  readonly platforms: readonly PlatformSetupSettings[];
-}) {
-  const [editing, setEditing] = useState<{
-    readonly target: SandboxSetupTarget;
-    readonly versionId: string;
-    readonly turnOnCount: number;
-    readonly script: string;
-  } | null>(null);
-  const scripts = props.platforms.flatMap(({ settings, target }) => {
-    const { approved, canEdit, setup } = settings;
-    return approved === null || approved.script === null
-      ? []
-      : [
-          {
-            target,
-            script: approved.script,
-            versionId: approved.versionId,
-            turnOnCount: setup.turnOnCount,
-            canEdit,
-          },
-        ];
-  });
-  // The editor also needs its script: with none, the card below is not drawn.
-  const stillEditable =
-    editing !== null &&
-    editableSetup(props.platforms, {
-      os: editing.target.os,
-      turnOnCount: editing.turnOnCount,
-    }) !== undefined &&
-    scripts.some((entry) => entry.target.os === editing.target.os);
-  if (editing !== null && !stillEditable) setEditing(null);
-  if (scripts.length === 0) return null;
-  const singleScript = scripts.length === 1 ? scripts[0] : undefined;
+function SetupIntro(props: { readonly canEdit: boolean }) {
   return (
-    <>
-      <Collapsible asChild>
-        <Card size="sm">
-          <CardHeader>
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <CardTitle>
-                <CollapsibleTrigger asChild>
-                  <Button type="button" variant="ghost" size="sm">
-                    Script
-                    <ChevronDown
-                      aria-hidden
-                      className="group-aria-expanded/button:rotate-180"
-                    />
-                  </Button>
-                </CollapsibleTrigger>
-              </CardTitle>
-              {singleScript?.canEdit ? (
-                <EditScriptButton onEdit={() => setEditing(singleScript)} />
-              ) : null}
-            </div>
-          </CardHeader>
-          <CollapsibleContent asChild>
-            <CardContent>
-              {scripts.map((entry) => (
-                <div key={entry.target.os} className="grid gap-2">
-                  {singleScript === undefined ? (
-                    <div className="flex items-center justify-between gap-2">
-                      <span>{platformName(entry.target.os)}</span>
-                      {entry.canEdit ? (
-                        <EditScriptButton onEdit={() => setEditing(entry)} />
-                      ) : null}
-                    </div>
-                  ) : null}
-                  <SetupCode>{entry.script}</SetupCode>
-                </div>
-              ))}
-            </CardContent>
-          </CollapsibleContent>
-        </Card>
-      </Collapsible>
-      {editing === null || !stillEditable ? null : (
-        <SandboxSetupScriptEditor
-          {...editing}
-          onClose={() => setEditing(null)}
-        />
+    <p className="text-ui-sm text-muted-foreground">
+      New sandboxes start from an image, built by running your setup script.
+      {props.canEdit ? null : (
+        <>
+          {" "}
+          Only editors can change it.{" "}
+          <Button
+            type="button"
+            variant="link"
+            size="inline"
+            onClick={() => navigateToSettingsSection("members")}
+          >
+            Members
+          </Button>
+        </>
       )}
-    </>
+    </p>
   );
 }
 
@@ -276,11 +251,11 @@ interface SetupSelection {
 }
 
 /**
- * A selection opened in Settings (the script editor, Review) belongs to the
- * setup it opened on, and holds only while the held answer still lets the
- * viewer edit that setup. An answer of off, of no edit or of a new turn-on
- * ends it for good, so a later editable answer does not open it again unasked.
- * A failed check keeps the last answer in `platforms`, so it stays through it.
+ * An open review belongs to the setup it opened on, and holds only while the
+ * held answer still lets the viewer edit that setup. An answer of off, of no
+ * edit or of a new turn-on ends it for good, so a later editable answer does
+ * not open it again unasked. A failed check keeps the last answer in
+ * `platforms`, so it stays through it.
  */
 function editableSetup(
   platforms: readonly PlatformSetupSettings[],
@@ -295,258 +270,58 @@ function editableSetup(
   );
 }
 
-function EditScriptButton(props: { readonly onEdit: () => void }) {
-  return (
-    <Button type="button" size="sm" variant="outline" onClick={props.onEdit}>
-      Edit
-    </Button>
-  );
-}
-
-function SettingsBuildHistory(props: {
-  readonly environmentId: string;
-  readonly beforeFixOpen: (() => void) | null;
-  readonly platforms: readonly PlatformSetupSettings[];
-  readonly now: number;
-  readonly payerName: string;
-  readonly onUseBuild: (input: UseSetupBuildInput) => void;
-  readonly useBuildPending: boolean;
-  readonly usingBuildId: string | undefined;
-}) {
-  const entries = props.platforms
-    .flatMap(({ target, settings, builds, runningBuild }) => {
-      const runningBuildId = runningBuild?.buildId;
-      const approvedBuildId =
-        settings.approved === null
-          ? undefined
-          : sandboxSetupVersionBuild(builds, {
-              versionId: settings.approved.versionId,
-              os: target.os,
-            })?.buildId;
-      return builds.map((build) => ({
-        build,
-        runningBuildId,
-        approvedBuildId,
-        settings,
-      }));
-    })
-    .sort(
-      (a, b) =>
-        (b.build.endedAt ?? b.build.startedAt ?? 0) -
-        (a.build.endedAt ?? a.build.startedAt ?? 0),
-    );
-  if (entries.length === 0) return null;
-  return (
-    <SettingsCard title="History" action={null}>
-      <ul className="divide-y">
-        {entries.map(({ build, runningBuildId, approvedBuildId, settings }) => (
-          <BuildHistoryRow
-            key={build.buildId}
-            build={build}
-            now={props.now}
-            history={settings.history}
-            inUse={build.buildId === runningBuildId}
-            payerName={props.payerName}
-            canEdit={settings.canEdit}
-            showPlatform={props.platforms.length > 1}
-            useBuild={() =>
-              props.onUseBuild({
-                buildId: build.buildId,
-                turnOnCount: settings.setup.turnOnCount,
-              })
-            }
-            pending={props.useBuildPending}
-            working={props.usingBuildId === build.buildId}
-            controls={
-              <>
-                {build.failureKind === "replaced" ? (
-                  <SandboxSetupVersionBadge pill="replaced" />
-                ) : null}
-                <SandboxSetupBuildControls
-                  environmentId={props.environmentId}
-                  build={build}
-                  canFix={
-                    build.failureKind === "script" &&
-                    build.buildId === approvedBuildId
-                  }
-                  beforeFixOpen={props.beforeFixOpen}
-                />
-              </>
-            }
-          />
-        ))}
-      </ul>
-    </SettingsCard>
-  );
-}
-
-function platformName(os: SandboxSetupOs): string {
-  return os === "linux" ? "Linux" : "Windows";
-}
-
-function SetupSettingsHeader(props: {
-  readonly os: SandboxSetupTarget["os"];
-  readonly runningBuild: SandboxSetupBuild | undefined;
-  readonly now: number;
-  readonly approvalNumber: number | undefined;
-  readonly onRebuild: (approvalNumber: number) => void;
-  readonly rebuildPending: boolean;
-  readonly rebuilding: boolean;
-  readonly onNewTask: OpenSetupDraft | null;
-}) {
-  const { approvalNumber, runningBuild, onNewTask } = props;
-  const imageTimestamp = runningBuild?.imageCreatedAt ?? null;
-  return (
-    <div className="flex flex-wrap items-center gap-2">
-      {runningBuild === undefined ? null : (
-        <Badge variant="success">Image ready</Badge>
-      )}
-      <span className="text-ui-xs text-muted-foreground">
-        {platformName(props.os)}
-        {imageTimestamp === null
-          ? null
-          : ` · built ${formatRelativeTimestamp(imageTimestamp, props.now).toLowerCase()}`}
-      </span>
-      <div className="ms-auto flex flex-wrap gap-2">
-        {approvalNumber === undefined ? null : (
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            disabled={props.rebuildPending}
-            aria-busy={props.rebuilding}
-            onClick={() => props.onRebuild(approvalNumber)}
-          >
-            Rebuild
-            {props.rebuilding ? <SandboxSetupWorking /> : null}
-          </Button>
-        )}
-        {onNewTask === null ? null : (
-          <Button type="button" size="sm" onClick={onNewTask}>
-            Set up with an agent
-          </Button>
-        )}
-      </div>
-    </div>
-  );
-}
-
-function findRunningBuild(
-  settings: SandboxSetupSettings,
-  builds: readonly SandboxSetupBuild[],
-): SandboxSetupBuild | undefined {
-  const running = settings.running;
-  if (running === null) return undefined;
-  let previous: SandboxSetupBuild | undefined;
-  for (const build of builds) {
-    if (build.state !== "built" || build.buildNumber === null) continue;
-    if (
-      build.buildNumber === running.buildNumber &&
-      build.versionId === running.versionId &&
-      build.approvalNumber === running.approvalNumber
-    )
-      return build;
-    if (
-      build.buildNumber < running.buildNumber &&
-      build.buildNumber > (previous?.buildNumber ?? 0)
-    )
-      previous = build;
-  }
-  // The account can advance before the list shows that build as built.
-  return previous;
-}
-
-function failedSetupRepositories({
-  target,
-  settings,
-  builds,
-}: PlatformSetupSettings) {
-  const approved = settings.approved;
-  if (approved === null || approved.versionId === settings.running?.versionId)
-    return [];
-  const build = sandboxSetupVersionBuild(builds, {
-    versionId: approved.versionId,
-    os: target.os,
-  });
-  if (build?.state !== "failed" || build.failureKind === "replaced") return [];
-  return approved.repositories.map((repository) => ({ repository, build }));
-}
-
-function useSandboxSetupBuildActions(environmentId: string) {
-  const { auth, userId } = useSandboxSetupIdentity();
-  const queryClient = useQueryClient();
-  const capturePress = () => {
-    if (auth === null) throw new Error("Sign in to rebuild setup.");
-    return { auth, cloud: auth.environmentCloud() };
-  };
-  const invalidate = async (): Promise<void> => {
-    await queryClient.invalidateQueries({
-      queryKey: sandboxSetupQueryKeys.environment(userId, environmentId),
-    });
-  };
-  const rebuild = usePressCapturedMutation(capturePress, {
-    mutationKey: sandboxSetupQueryKeys.action(environmentId, "rebuild"),
-    mutationFn: async (approval: SandboxSetupApproval, pressed) => {
-      if (!pressed.cloud.onOriginSignIn()) return;
-      const result = await pressed.auth.rebuildSandboxSetup(
-        environmentId,
-        approval,
-      );
-      // What is shown is the reads' to decide: a write's answer, a missing
-      // route included, is only a failed save.
-      if (result.kind !== "ok") throw new Error("Could not rebuild setup.");
-    },
-    onSuccess: invalidate,
-  });
-  const useBuild = usePressCapturedMutation(capturePress, {
-    mutationKey: sandboxSetupQueryKeys.action(environmentId, "use-build"),
-    mutationFn: async (input: UseSetupBuildInput, pressed) => {
-      if (!pressed.cloud.onOriginSignIn()) return;
-      const result = await pressed.auth.selectSandboxSetupBuild(
-        environmentId,
-        input.buildId,
-        input.turnOnCount,
-      );
-      if (result.kind !== "ok") throw new Error("Could not use this setup.");
-    },
-    onSuccess: invalidate,
-  });
-  return { rebuild, useBuild };
-}
-
-function SettingsWaiting(props: {
-  readonly platforms: readonly PlatformSetupSettings[];
-  readonly onReview: (
-    review: SetupSelection & { readonly entry: SettingsReviewEntry },
-  ) => void;
-}) {
-  const rows = props.platforms.flatMap(({ target, settings }) =>
+/** The versions waiting for the viewer to save them, on every platform. */
+function waitingReviews(
+  platforms: readonly PlatformSetupSettings[],
+): readonly SettingsReviewSelection[] {
+  return platforms.flatMap(({ target, settings }) =>
     settings.canEdit
       ? settings.waiting.map((entry) => ({
           entry,
-          target,
+          os: target.os,
           turnOnCount: settings.setup.turnOnCount,
         }))
       : [],
   );
-  if (rows.length === 0) return null;
+}
+
+function SettingsWaiting(props: {
+  readonly environmentId: string;
+  readonly waiting: readonly SettingsReviewSelection[];
+  readonly onReview: (review: SettingsReviewSelection) => void;
+}) {
+  if (props.waiting.length === 0) return null;
   return (
-    <SettingsCard title="Waiting for you" action={null}>
-      <ul className="divide-y">
-        {rows.map(({ entry, target, turnOnCount }) => (
-          <SettingsWaitingRow
-            key={entry.versionId}
-            entry={entry}
-            environmentId={target.environmentId}
-            turnOnCount={turnOnCount}
-            onReview={() =>
-              props.onReview({ entry, os: target.os, turnOnCount })
-            }
-          />
-        ))}
-      </ul>
-    </SettingsCard>
+    <SandboxSetupRows title="Waiting for you">
+      {props.waiting.map((review) => (
+        <SettingsWaitingRow
+          key={review.entry.versionId}
+          entry={review.entry}
+          environmentId={props.environmentId}
+          turnOnCount={review.turnOnCount}
+          onReview={() => props.onReview(review)}
+        />
+      ))}
+    </SandboxSetupRows>
   );
+}
+
+/**
+ * Somebody else's setup is ended by declining it, in its review, so the sender
+ * reads why. Its row keeps Discard only for an account service that has no
+ * Decline, which its version read tells by leaving out when it was sent.
+ */
+function useRowDiscards(
+  environmentId: string,
+  entry: SettingsReviewEntry,
+): boolean {
+  const { userId } = useSandboxSetupIdentity();
+  const own = entry.author !== null && entry.author.userId === userId;
+  const read = useSandboxSetupVersion(
+    environmentId,
+    own ? null : entry.versionId,
+  ).data;
+  return own || (isSandboxSetupOn(read) && read?.version.sentAt === undefined);
 }
 
 function SettingsWaitingRow(props: {
@@ -561,13 +336,25 @@ function SettingsWaitingRow(props: {
     entry.versionId,
     turnOnCount,
   );
-  const refusal = action.data?.kind === "refused" ? action.data.code : null;
-  const locked = action.isPending || action.data !== undefined;
+  const { lastSentAt } = action;
+  // A press about an earlier Send of the version says nothing of this one. An
+  // older account service does not say which Send a reviewed version is of.
+  const applies = lastSentAt === undefined || lastSentAt === entry.sentAt;
+  const outcome = applies ? action.data : undefined;
+  const refusal = outcome?.kind === "refused" ? outcome.code : null;
+  const locked = action.isPending || outcome !== undefined;
   const authorName = entry.author?.displayName ?? null;
+  const discards = useRowDiscards(environmentId, entry);
   return (
-    <li className="flex flex-wrap items-center gap-2 py-2">
+    <li
+      className="flex min-h-12 flex-wrap items-center gap-2 py-2 ps-4 pe-2.5"
+      data-settings-anchor={sandboxSetupReviewAnchor(entry.versionId)}
+    >
       <span className="me-auto">
-        Add {repositoryNames(entry.repositories)}
+        Add{" "}
+        {entry.repositories
+          .map(({ owner, repo }) => `${owner}/${repo}`)
+          .join(", ")}
         {authorName === null ? null : ` · proposed by ${authorName}`}
       </span>
       {refusal === null ? null : (
@@ -583,108 +370,33 @@ function SettingsWaitingRow(props: {
       >
         Review
       </Button>
-      <Button
-        type="button"
-        size="sm"
-        variant="ghost"
-        disabled={locked}
-        aria-busy={action.pendingAction === "discard"}
-        onClick={() =>
-          action.mutate({
-            action: "discard",
-            versionId: entry.versionId,
-            turnOnCount,
-            expectedState: "sent",
-          })
-        }
-      >
-        Discard
-        {action.pendingAction === "discard" ? <SandboxSetupWorking /> : null}
-      </Button>
-      {action.isError ? <SandboxSetupError operation="save" /> : null}
-    </li>
-  );
-}
-
-function SettingsCard(props: {
-  readonly title: string;
-  readonly action: ReactNode;
-  readonly children: ReactNode;
-}) {
-  return (
-    <Card size="sm">
-      <CardHeader>
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <CardTitle>{props.title}</CardTitle>
-          {props.action}
-        </div>
-      </CardHeader>
-      <CardContent>{props.children}</CardContent>
-    </Card>
-  );
-}
-
-function BuildHistoryRow(props: {
-  readonly build: SandboxSetupBuild;
-  readonly now: number;
-  readonly history: SandboxSetupSettings["history"];
-  readonly inUse: boolean;
-  readonly payerName: string;
-  readonly canEdit: boolean;
-  readonly pending: boolean;
-  readonly working: boolean;
-  readonly showPlatform: boolean;
-  readonly useBuild: () => void;
-  readonly controls: ReactNode;
-}) {
-  const { build, history } = props;
-  const approval = history.find((row) => row.versionId === build.versionId);
-  const previousApproval = history.find(
-    (row) => row.approvalNumber === build.approvalNumber - 1,
-  );
-  const additions =
-    approval?.repositories.filter(
-      (repo) =>
-        !(
-          previousApproval?.repositories.some(
-            (previous) =>
-              sandboxSetupRepositoryKey(previous) ===
-              sandboxSetupRepositoryKey(repo),
-          ) ?? false
-        ),
-    ) ?? [];
-  const endedAt = build.endedAt ?? build.startedAt;
-  return (
-    <li className="flex min-w-0 flex-wrap items-center gap-2 py-2">
-      <div className="me-auto min-w-0">
-        <div className="wrap-anywhere">
-          {additions.length > 0
-            ? `Added ${repositoryNames(additions)}`
-            : repositoryNames(approval?.repositories ?? [])}
-        </div>
-        <span className="text-ui-xs text-muted-foreground">
-          {props.showPlatform ? `${platformName(build.os)} · ` : null}
-          {endedAt === null
-            ? null
-            : `${formatRelativeTimestamp(endedAt, props.now)} · `}
-          {formatCredits(build.costMillicredits)} credits
-          {build.payer === null ? null : ` · ${props.payerName}`}
-        </span>
-      </div>
-      {props.inUse ? <Badge variant="success">In use</Badge> : null}
-      {props.controls}
-      {props.canEdit && build.state === "built" && !props.inUse ? (
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          disabled={props.pending}
-          aria-busy={props.working}
-          onClick={props.useBuild}
-        >
-          Use this
-          {props.working ? <SandboxSetupWorking /> : null}
-        </Button>
+      {discards ? (
+        <>
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            disabled={locked}
+            aria-busy={action.pendingAction === "discard"}
+            onClick={() =>
+              action.mutate({
+                action: "discard",
+                versionId: entry.versionId,
+                turnOnCount,
+                expectedState: "sent",
+                sentAt: entry.sentAt,
+              })
+            }
+          >
+            Discard
+            {action.pendingAction === "discard" ? (
+              <SandboxSetupWorking />
+            ) : null}
+          </Button>
+          {applies && action.isError && action.lastAction === "discard" ? (
+            <SandboxSetupError operation="save" />
+          ) : null}
+        </>
       ) : null}
     </li>
   );
@@ -704,113 +416,24 @@ function SettingsReview(props: {
         if (!open) props.onClose();
       }}
     >
-      <DialogContent aria-describedby={undefined}>
+      <DialogContent aria-describedby={undefined} className="flex flex-col">
         <DialogHeader>
           <DialogTitle>Review</DialogTitle>
         </DialogHeader>
-        <SandboxSetupProposalCard
-          environmentId={environmentId}
-          versionId={props.entry.versionId}
-          repositories={props.entry.repositories}
-          source={{
-            kind: "review",
-            settings: props.settings,
-            onDecided: props.onClose,
-          }}
-        />
+        {/* The card pins to its scroller, inside the dialog's padding. */}
+        <div className="min-h-0 overflow-y-auto">
+          <SandboxSetupProposalCard
+            environmentId={environmentId}
+            versionId={props.entry.versionId}
+            repositories={props.entry.repositories}
+            source={{
+              kind: "review",
+              settings: props.settings,
+              onDecided: props.onClose,
+            }}
+          />
+        </div>
       </DialogContent>
     </Dialog>
   );
-}
-
-const repositoryStatusVariants = {
-  Waiting: "warning",
-  "Build failed": "destructive",
-  "Set up": "success",
-} as const;
-
-function SandboxSetupRepositories(props: {
-  readonly environmentId: string;
-  readonly beforeFixOpen: (() => void) | null;
-  readonly running: readonly SandboxSetupRepository[];
-  readonly waiting: readonly SandboxSetupRepository[];
-  readonly failed: readonly {
-    readonly repository: SandboxSetupRepository;
-    readonly build: SandboxSetupBuild;
-  }[];
-}) {
-  const rows = new Map<
-    string,
-    {
-      readonly name: string;
-      readonly state: keyof typeof repositoryStatusVariants;
-      readonly fixBuild: SandboxSetupBuild | null;
-    }
-  >();
-  const place = (
-    repository: SandboxSetupRepository,
-    state: keyof typeof repositoryStatusVariants,
-    fixBuild: SandboxSetupBuild | null,
-  ) => {
-    const key = sandboxSetupRepositoryKey(repository);
-    rows.set(key, {
-      name: repositoryName(repository),
-      state,
-      fixBuild: rows.get(key)?.fixBuild ?? fixBuild,
-    });
-  };
-  for (const repository of props.waiting) place(repository, "Waiting", null);
-  for (const repository of props.running) place(repository, "Set up", null);
-  for (const { repository, build } of props.failed) {
-    place(
-      repository,
-      "Build failed",
-      build.failureKind === "script" ? build : null,
-    );
-  }
-  if (rows.size === 0) return null;
-  return (
-    <SettingsCard title="Repositories" action={null}>
-      <ul className="divide-y">
-        {[...rows.entries()]
-          .sort(([a], [b]) => a.localeCompare(b))
-          .map(([key, { name, state, fixBuild }]) => {
-            const badge = (
-              <Badge variant={repositoryStatusVariants[state]}>{state}</Badge>
-            );
-            return (
-              <li
-                key={key}
-                className="flex flex-wrap items-center justify-between gap-2 py-2"
-              >
-                <span className="wrap-anywhere">{name}</span>
-                {fixBuild === null ? (
-                  badge
-                ) : (
-                  <div className="ms-auto flex flex-wrap items-center justify-end gap-2">
-                    {badge}
-                    <FixSandboxSetup
-                      key={fixBuild.buildId}
-                      environmentId={props.environmentId}
-                      build={fixBuild}
-                      beforeFixOpen={props.beforeFixOpen}
-                    />
-                  </div>
-                )}
-              </li>
-            );
-          })}
-      </ul>
-    </SettingsCard>
-  );
-}
-
-function repositoryName(repository: SandboxSetupRepository): string {
-  return `${repository.owner}/${repository.repo}`;
-}
-
-function repositoryNames(
-  repositories: readonly SandboxSetupRepository[],
-): string {
-  return repositories.map(repositoryName).join(", ");
 }

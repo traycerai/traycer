@@ -857,6 +857,40 @@ describe("ComposerPromptEditor document vs selection contract", () => {
     expect(authored).toHaveBeenCalledTimes(4);
   });
 
+  it("reports StarterKit formatting keymap shortcuts as authored edits while ignoring non-mutating keys", async () => {
+    const authored = vi.fn();
+    const handleRef: { current: ComposerPromptEditorHandle | null } = {
+      current: null,
+    };
+    const ready = Promise.withResolvers<void>();
+    const { container } = render(
+      <Harness
+        handleRef={handleRef}
+        initialContent={textDoc("typed")}
+        initialSelection={null}
+        onAuthoredDocumentChange={authored}
+        onDocumentChange={vi.fn()}
+        onEditorReady={ready.resolve}
+        onSelectionChange={vi.fn()}
+      />,
+    );
+    await ready.promise;
+    const handle = handleRef.current;
+    if (handle === null) throw new Error("editor handle missing");
+    const input = mountedInput(container);
+    const editor = editorOf(input);
+
+    act(() => {
+      editor.commands.setTextSelection({ from: 1, to: 6 });
+    });
+    fireEvent.keyDown(input, { key: "ArrowLeft" });
+    expect(authored).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(input, { key: "b", ctrlKey: true });
+    expect(authored).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(handle.getJSON())).toContain('"type":"bold"');
+  });
+
   it("mounts a queued prompt whose annotation crop sits at the document root as a valid document", async () => {
     // `appendImageAttachmentAtoms` appends the crop as a direct child of the
     // doc. A queue edit writes that content into the composer's draft, which

@@ -282,16 +282,14 @@ describe("HostClient routing", () => {
     },
   );
 
-  it("refuses speech.getModelStatus when the selected host is a sandbox", async () => {
-    const { client, messenger } = buildHarness(
+  it("sends speech.getModelStatus to a selected sandbox host", async () => {
+    const { client, hostIdsSent } = buildHarness(
       okHandlers,
       teamSandboxEntry.hostId,
     );
-    await expect(
-      client
-        .createRequesterForHostId(localEntry.hostId)
-        .request("speech.getModelStatus", {}),
-    ).rejects.toMatchObject({ code: "E_HOST_UNSUPPORTED" });
-    expect(messenger.calls).toEqual([]);
+    await client
+      .createRequesterForHostId(localEntry.hostId)
+      .request("speech.getModelStatus", {});
+    expect(hostIdsSent()).toEqual([teamSandboxEntry.hostId]);
   });
 });

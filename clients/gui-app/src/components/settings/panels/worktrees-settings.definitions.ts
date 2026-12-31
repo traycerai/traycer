@@ -1,15 +1,13 @@
-import { neverOffered } from "@/lib/settings/settings-availability";
+import { alwaysAvailable } from "@/lib/settings/settings-availability";
 import { defineSettingsSection } from "@/lib/settings-search/settings-definitions";
 
-// Retired into each host's Worktrees tab on Hosts (`HOST_OVERVIEW`). Every
-// section keeps its one collection; no shell offers this one, and its route
-// opens Hosts on the Worktrees tab.
 export const WORKTREES = defineSettingsSection("worktrees", {
   page: {
-    availableWhen: neverOffered,
+    availableWhen: alwaysAvailable,
     label: "Worktrees",
-    description: "Traycer-created worktrees on this host.",
+    description: "Traycer-created worktrees on a host.",
     keywords: [
+      "worktree",
       "git",
       "branch",
       "checkout",

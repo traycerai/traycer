@@ -2,11 +2,12 @@ import "../../../../../__tests__/test-browser-apis";
 import { useRef, useSyncExternalStore } from "react";
 
 import type { HistoryItem } from "@/components/home/data/home-page.data";
+import { assistantTaskIdFor } from "@traycer/protocol/host/epic/assistant-task";
 import type { HistorySearchState } from "@/lib/history-search";
-import type { EpicActivityStatus } from "@/hooks/epic/use-epic-activity-status";
 import type { SurfaceNotificationIndicators } from "@/stores/notifications/notification-indicator-state";
 import type { NotificationBellState } from "@/stores/notifications/merged-notifications";
 import type { ListTaskLight } from "@traycer/protocol/host/epic/unary-schemas";
+import type { WorktreeHostEntryV12 } from "@traycer/protocol/host/worktree-schemas";
 import type { UseHistoryQueryParams } from "@/hooks/home/use-history-query";
 import {
   chatProjection,
@@ -14,8 +15,18 @@ import {
   warmEpic,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { holdChatSession } from "@/stores/chats/test-support/held-chat-session";
+import { disposeAllChatSessions } from "@/lib/registries/chat-session-registry";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import { cloudRow } from "@/components/layout/tabs/side-strip/__tests__/strip-sections-fixture";
+import {
+  OrganizationContext,
+  type OrganizationContextValue,
+} from "@/hooks/organization/organization-context";
+import {
+  labelsView,
+  organizationContextOf,
+} from "@/__tests__/organization-label-fixtures";
+import { historyWorktree } from "@/components/epics/__tests__/history-worktree-fixture";
 
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
@@ -32,8 +43,6 @@ const testState: {
   cloudPagePending: boolean;
   hostRequiresCloudToList: boolean;
   hasNextPage: boolean;
-  /** Live agent activity per epic id; anything unlisted is idle. */
-  activity: Readonly<Record<string, EpicActivityStatus>>;
   /**
    * What the notifications source answers for the drawer's epics, keyed by
    * epic id; anything unlisted has no indicator state.
@@ -49,7 +58,7 @@ const testState: {
   backfillTasks: ReadonlyMap<string, ListTaskLight>;
   /** The id lists the activity projection asked that batch about. */
   backfillIdCalls: ReadonlyArray<string>[];
-  /** The search objects `DrawerTaskList` passed to `useHistoryQuery`. */
+  /** The search objects the task list passed to `useHistoryQuery`. */
   historyQuerySearches: HistorySearchState[];
   /** What the header's bell shows, which the Notifications row mirrors. */
   bellState: NotificationBellState;
@@ -61,6 +70,8 @@ const testState: {
   fleetListeners: Set<() => void>;
   needsReadingCalls: Record<string, number>;
   needsCountMapCalls: number;
+  organizationContext: OrganizationContextValue | null;
+  worktreesByEpicId: ReadonlyMap<string, ReadonlyArray<WorktreeHostEntryV12>>;
 } = {
   items: [],
   signOut: () => Promise.resolve(true),
@@ -70,7 +81,6 @@ const testState: {
   cloudPagePending: false,
   hostRequiresCloudToList: false,
   hasNextPage: false,
-  activity: {},
   indicators: {},
   chatIndicators: {},
   indicatorEpicIdCalls: [],
@@ -85,6 +95,8 @@ const testState: {
   fleetListeners: new Set<() => void>(),
   needsReadingCalls: {},
   needsCountMapCalls: 0,
+  organizationContext: null,
+  worktreesByEpicId: new Map(),
 };
 
 const UNREAD_DONE: SurfaceNotificationIndicators["epics"][string] = {
@@ -94,14 +106,14 @@ const UNREAD_DONE: SurfaceNotificationIndicators["epics"][string] = {
   pendingInterview: false,
   unreadDone: true,
   unreadCount: 1,
+  unreadWorthReading: true,
 };
 
-// The two status sources behind the shared row indicator. Live activity is
-// asked per row, about ITS epic id (`null` for a phase, which has none). The
-// notifications source is asked ONCE for the ids on screen and reaches the
-// rows through the drawer's own provider - the real context path, so a drawer
-// mounted without that provider would fail these tests rather than pass them
-// on a mocked hook.
+// A row's status sources. Live activity is the real agent-activity store,
+// which a case fills with `workAgents`. The notifications source is asked ONCE
+// for the ids on screen and reaches the rows through the drawer's own provider -
+// the real context path, so a drawer mounted without that provider would fail
+// these tests rather than pass them on a mocked hook.
 
 vi.mock(
   "@/components/layout/tabs/side-strip/task-needs-you-reading",
@@ -145,9 +157,16 @@ vi.mock(
   },
 );
 
-vi.mock("@/hooks/epic/use-epic-activity-status", () => ({
-  useEpicActivityStatus: (epicId: string | null): EpicActivityStatus =>
-    epicId === null ? "idle" : (testState.activity[epicId] ?? "idle"),
+vi.mock("@/hooks/epic/use-epic-activity-status", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/epic/use-epic-activity-status")
+  >()),
+  useEpicActivityStatus: () => "idle" as const,
+  useEpicWaitingReason: () => null,
+}));
+
+vi.mock("@/hooks/epic/use-epic-open-assistant-mutation", () => ({
+  useEpicOpenAssistant: () => ({ mutateAsync: vi.fn(), isPending: false }),
 }));
 
 vi.mock("@/hooks/notifications/use-notification-indicators-query", () => ({
@@ -215,6 +234,7 @@ vi.mock(
                     pendingFork: false,
                     unreadDone: false,
                     unreadCount: 1,
+                    unreadWorthReading: false,
                   },
                 ]),
             ),
@@ -249,7 +269,10 @@ vi.mock("@/hooks/home/use-history-query", () => ({
         items: testState.items,
         totalCount: testState.items.length,
         hostRequiresCloudToList: testState.hostRequiresCloudToList,
+        worktreesByEpicId: testState.worktreesByEpicId,
       },
+      hostId: "host-1",
+      currentUserId: "u1",
       sort: params.search.sort,
       createdSortAvailable: true,
       isPending: testState.isPending,
@@ -257,11 +280,11 @@ vi.mock("@/hooks/home/use-history-query", () => ({
       isFetching: false,
       error: null,
       refetch,
+      refetchOnScreen: () => Promise.resolve(),
       refetchTasks: () => Promise.resolve(),
       fetchNextPage,
       hasNextPage: testState.hasNextPage,
       isFetchingNextPage: false,
-      currentUserId: "u1",
     };
   },
 }));
@@ -273,6 +296,15 @@ vi.mock("@/stores/use-own-turn-epic-ids", () => ({
 }));
 
 vi.mock("@/hooks/epic/use-epic-get-task-contexts-query", () => ({
+  useEpicGetTaskContextsForClient: () => ({
+    tasksById: new Map(),
+    resolutionsById: new Map(),
+    pendingTaskIds: new Set<string>(),
+    homeAnsweredTaskIds: new Set<string>(),
+    localHomedTaskIds: new Set<string>(),
+    isFetching: false,
+    error: null,
+  }),
   useEpicGetTaskContexts: (taskIds: ReadonlyArray<string>) => {
     testState.backfillIdCalls.push([...taskIds]);
     return {
@@ -303,6 +335,56 @@ vi.mock("@/lib/analytics", () => ({
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
   useAuthService: () => ({ prepareSignOut: () => testState.signOut }),
+  useHostBinding: () => ({
+    hostId: null,
+    hostClient: rowMenuHostClient.client,
+    directory: rowMenuHostClient.directory,
+  }),
+  useHostClient: () => rowMenuHostClient.client,
+}));
+
+vi.mock("@/lib/host/runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host/runtime")>()),
+  useHostBinding: () => ({
+    hostId: null,
+    hostClient: rowMenuHostClient.client,
+    directory: rowMenuHostClient.directory,
+  }),
+}));
+
+vi.mock("@/lib/host/use-worktree-delete-stream-transport", () => ({
+  useWorktreeDeleteStreamTransportFactory: () => () => () => {
+    throw new Error("no stream transport in this fixture");
+  },
+}));
+
+vi.mock("@/components/settings/panels/use-worktree-task-titles", () => ({
+  useWorktreeTaskTitles: () => new Map<string, string>(),
+}));
+
+vi.mock("@/lib/worktree/teardown-agent-names", () => ({
+  useTeardownAgentNames: () => new Map<string, string>(),
+}));
+
+vi.mock("@/hooks/epic/use-epic-pin-local-home-support", () => ({
+  useHistoryRowLocalHomePinSupported: () => false,
+}));
+
+vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
+  useHostClientForHostId: () => ({
+    getActiveHostId: () => "host-1",
+    onChange: () => () => undefined,
+  }),
+}));
+
+vi.mock("@/components/task-bots/listed-task", () => ({
+  useListedTask: () => ({
+    row: null,
+    reading: false,
+    failed: false,
+    hostId: null,
+  }),
+  useNextFactoryBadgeColor: () => "blue",
 }));
 
 // The Notifications row's mark and open path read the notification center's
@@ -323,6 +405,11 @@ vi.mock(
 );
 vi.mock("@/hooks/notifications/use-open-mobile-notification-center", () => ({
   useOpenMobileNotificationCenter: () => rowSpies.openNotifications,
+}));
+// A nested agent group reads the needs-you activation, which needs a host
+// runtime to mark a notification read. Nothing here presses one.
+vi.mock("@/components/layout/tabs/side-strip/use-needs-you-activation", () => ({
+  useNeedsYouActivation: () => () => undefined,
 }));
 vi.mock("@/hooks/host/use-connectable-host-ids", () => ({
   useConnectableHostIds: () => ({ hostIds: [], resolved: true }),
@@ -347,6 +434,111 @@ const rowSpies = vi.hoisted(() => ({
   startNewTask: vi.fn<(options: { readonly replace: boolean }) => void>(),
 }));
 
+const rowMenuActionSpies = vi.hoisted(() => ({
+  rename: vi.fn(
+    (input: {
+      readonly epicDelta: { readonly id: string; readonly title?: string };
+    }) => Promise.resolve(input),
+  ),
+  pin: vi.fn(
+    (_input: {
+      readonly epicId: string;
+      readonly pinned: boolean;
+      readonly isLocalHome: boolean;
+      readonly hostId: string | null;
+    }) => undefined,
+  ),
+  delete: vi.fn(
+    (input: {
+      readonly ids: readonly string[];
+      readonly leftBehind?: {
+        readonly titleOf: (epicId: string) => string | null;
+        readonly onTryAgain: (epicIds: ReadonlyArray<string>) => boolean;
+      };
+    }) => input,
+  ),
+  sweep: vi.fn(),
+  pendingPinnedIds: new Set<string>(),
+}));
+
+const rowMenuHostClient = vi.hoisted(() => {
+  const directory = {
+    list: () => Promise.resolve([]),
+    getLocalEntry: () => null,
+    getLocalHostId: () => null,
+    findById: () => null,
+    knownHostIds: () => [],
+    awaitsFirstListing: () => false,
+    hasConcludedDiscovery: () => true,
+    hasFailedDiscovery: () => false,
+    snapshot: () => [],
+    onChange: () => ({ dispose: () => undefined }),
+  };
+  const client = {
+    getActiveHostId: () => "host-1",
+    getRequestContextUserId: () => "u1",
+    resolveHostById: () => null,
+    onChange: () => () => undefined,
+    requestWithOptions: () => Promise.resolve(undefined),
+    createRequesterForHostId: (hostId: string) =>
+      hostId === "host-1" ? client : null,
+  };
+  return { client, directory };
+});
+
+vi.mock("@/hooks/epic/use-epic-title-mutation", () => ({
+  useEpicUpdateTitle: () => ({
+    isPending: false,
+    mutateAsync: rowMenuActionSpies.rename,
+  }),
+}));
+
+vi.mock("@/hooks/epic/use-epic-set-pinned-mutation", () => ({
+  useEpicSetPinned: () => ({ mutate: rowMenuActionSpies.pin }),
+  usePendingSetPinnedEpicIds: () => rowMenuActionSpies.pendingPinnedIds,
+}));
+
+vi.mock("@/hooks/epic/use-task-delete-worktree-candidates-query", () => ({
+  useTaskDeleteWorktreeCandidates: () => ({
+    candidates: [],
+    isError: false,
+    isFetching: false,
+  }),
+}));
+
+vi.mock(
+  "@/hooks/epic/use-epic-batch-delete-mutation",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/epic/use-epic-batch-delete-mutation")
+    >()),
+    useEpicBatchDelete: () => ({
+      isPending: false,
+      mutate: rowMenuActionSpies.delete,
+    }),
+  }),
+);
+
+vi.mock("@/hooks/epic/use-epic-sweep-worktree-candidates-query", () => ({
+  useEpicSweepWorktreeCandidatesForClient: () => ({
+    hostId: "host-1",
+    rows: [],
+    isPending: false,
+    isError: false,
+    checkedAt: null,
+    canRefresh: true,
+    refresh: () => Promise.resolve([]),
+  }),
+}));
+
+vi.mock("@/hooks/epic/use-epic-sweep-worktrees-mutation", () => ({
+  useEpicSweepWorktrees: () => ({
+    isPending: false,
+    mutate: rowMenuActionSpies.sweep,
+  }),
+  useSweepingWorktreePaths: () => new Set<string>(),
+}));
+
 vi.mock(
   "@/components/task-bots/new-conversation-actions",
   async (importOriginal) => ({
@@ -355,7 +547,8 @@ vi.mock(
   }),
 );
 
-vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
+vi.mock("@/stores/tabs/use-system-tab-modal", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
   useSystemTabModalActions: () => ({
     openSettings: () => testState.openSettings(),
     openHistory: rowSpies.openHistory,
@@ -387,6 +580,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TestRouterProvider } from "../../../../__tests__/with-test-router";
 import { SignOutConfirmDialog } from "@/components/auth/sign-out-confirm-dialog";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { MobileNavDrawer } from "@/components/layout/shell/mobile-nav-drawer";
 import {
   findFactoryBadge,
@@ -394,23 +588,22 @@ import {
 } from "@/components/task-bots/__tests__/factory-badge-probe";
 import { POOL_HOST_LABEL } from "@traycer-clients/shared/host-client/host-directory";
 import { holdEpicBatchDelete } from "@/hooks/epic/__tests__/hold-epic-batch-delete";
-import {
-  resetSkillBell,
-  seedSkillBell,
-} from "@/components/notifications/__tests__/skill-bell-fixtures";
+import { takeHistoryDeleteRetries } from "@/components/epics/history-delete-retry";
 import {
   MobileDrawerHistoryGateProvider,
   MobileDrawerVisibleTilePaintReporter,
 } from "@/components/layout/shell/mobile-drawer-history-gate";
 import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
-import { setMobileApp } from "@/lib/mobile-app";
+import { setMobileApp, setPhoneLayoutOnly } from "@/lib/mobile-app";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import { stubImmediateImage } from "@/__tests__/immediate-avatar-image";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { useMobileNavStore } from "@/stores/layout/mobile-nav-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
+import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
+import type { SystemTabModalApi } from "@/stores/tabs/use-system-tab-modal";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import {
   DEFAULT_LAYOUT_SNAPSHOT,
@@ -420,11 +613,19 @@ import { useTabsStore } from "@/stores/tabs/store";
 import { useFirstTaskGuideStore } from "@/stores/onboarding/first-task-guide-store";
 import { useHistorySearchStore } from "@/stores/home/history-search-store";
 import { useCloudNotificationsStore } from "@/stores/notifications/cloud-notifications-store";
+import {
+  __resetAgentActivityStoreForTests,
+  __setAgentActivityStateForTests,
+} from "@/stores/agent-activity-store";
 import { NotificationFeedModeContext } from "@/lib/notifications/notification-feed-mode-context";
 import {
   DEFAULT_HISTORY_SEARCH,
   patchHistorySearch,
+  type HistorySearchPatch,
 } from "@/lib/history-search";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { tabItemId } from "@/stores/tabs/layout";
+import type { TabRef } from "@/stores/tabs/types";
 
 function historyItem(overrides: {
   readonly id: string;
@@ -510,16 +711,20 @@ const queryClient = new QueryClient({
 function renderDrawerWithFeedMode(feedMode: "local" | "cloud"): HTMLElement {
   const { container } = render(
     <QueryClientProvider client={queryClient}>
-      <NotificationFeedModeContext.Provider value={feedMode}>
-        <MobileDrawerHistoryGateProvider>
-          <LazyMotion features={domMax}>
-            <TestRouterProvider>
-              <MobileNavDrawer />
-              <SignOutConfirmDialog />
-            </TestRouterProvider>
-          </LazyMotion>
-        </MobileDrawerHistoryGateProvider>
-      </NotificationFeedModeContext.Provider>
+      <OrganizationContext value={testState.organizationContext}>
+        <NotificationFeedModeContext.Provider value={feedMode}>
+          <MobileDrawerHistoryGateProvider>
+            <LazyMotion features={domMax}>
+              <TestRouterProvider>
+                <TooltipProvider>
+                  <MobileNavDrawer />
+                </TooltipProvider>
+                <SignOutConfirmDialog />
+              </TestRouterProvider>
+            </LazyMotion>
+          </MobileDrawerHistoryGateProvider>
+        </NotificationFeedModeContext.Provider>
+      </OrganizationContext>
     </QueryClientProvider>,
   );
   return container;
@@ -555,7 +760,9 @@ function drawerWithVisibleTileReporter(props: {
                     ready={props.selectedContentReady}
                   />
                 ) : null}
-                <MobileNavDrawer />
+                <TooltipProvider>
+                  <MobileNavDrawer />
+                </TooltipProvider>
               </PaneVisibilityContext.Provider>
             </TabBodySelectedContext.Provider>
           </TestRouterProvider>
@@ -565,13 +772,108 @@ function drawerWithVisibleTileReporter(props: {
   );
 }
 
+/** Puts agents to work in the activity plane the rows' meters read. */
+function workAgents(
+  byEpic: Readonly<
+    Record<
+      string,
+      {
+        readonly turn: ReadonlyArray<string>;
+        readonly background: ReadonlyArray<string>;
+      }
+    >
+  >,
+): void {
+  __setAgentActivityStateForTests(
+    Object.fromEntries(
+      Object.entries(byEpic).map(([epicId, agents]) => [
+        epicId,
+        {
+          working: [...agents.turn, ...agents.background],
+          turn: [...agents.turn],
+        },
+      ]),
+    ),
+    "local",
+    "connected",
+  );
+}
+
+function rowTitled(
+  rows: ReadonlyArray<HTMLElement>,
+  title: string,
+): HTMLElement {
+  const row = rows.find((candidate) => candidate.textContent.includes(title));
+  if (row === undefined) throw new Error(`expected drawer row ${title}`);
+  return row;
+}
+
+function ownedTask(id: string, title: string, isPinned: boolean): HistoryItem {
+  return {
+    ...historyItem({ id, title, updatedAtMs: NOW_MS, isPinned }),
+    permissionRole: "owner",
+  };
+}
+
+function prepareTaskMenuFixture(
+  items: ReadonlyArray<HistoryItem>,
+  worktreesByEpicId: ReadonlyMap<string, ReadonlyArray<WorktreeHostEntryV12>>,
+): void {
+  setMobileApp(true);
+  setPhoneLayoutOnly(true);
+  useAuthStore.setState({ status: "signed-in" });
+  mountTestSelectionAuthority({
+    localHostId: "host-1",
+    hosts: [
+      { hostId: "host-1", kind: "local", teamOwned: false, route: "direct" },
+    ],
+    readyComputers: ["host-1"],
+  });
+  testState.organizationContext = organizationContextOf(labelsView({}));
+  testState.items = items;
+  testState.worktreesByEpicId = worktreesByEpicId;
+}
+
+async function openTaskMenu(epicId: string): Promise<HTMLElement> {
+  fireEvent.click(await screen.findByTestId(`switcher-more-${epicId}`));
+  return screen.findByRole("menu");
+}
+
+async function closeTaskMenu(): Promise<void> {
+  fireEvent.keyDown(document.activeElement ?? document.body, {
+    key: "Escape",
+  });
+  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+}
+
+function expectFollows(first: Node, second: Node): void {
+  expect(
+    first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+}
+
+/** An unread result: the name in bold, and ", unread" for a screen reader. */
+function expectUnreadName(row: HTMLElement, title: string): void {
+  const name = within(row).getByTestId("mobile-nav-task-name");
+  expect(name.textContent).toBe(`${title}, unread`);
+  expect(name.hasAttribute("data-unread")).toBe(true);
+  expect(name.classList.contains("font-bold")).toBe(true);
+}
+
+function expectReadName(row: HTMLElement, title: string): void {
+  const name = within(row).getByTestId("mobile-nav-task-name");
+  expect(name.textContent).toBe(title);
+  expect(name.hasAttribute("data-unread")).toBe(false);
+  expect(name.classList.contains("font-bold")).toBe(false);
+}
+
 describe("MobileNavDrawer", () => {
   beforeEach(() => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     vi.setSystemTime(NOW_MS);
     testState.items = [];
     useCloudNotificationsStore.getState().reset();
-    testState.activity = {};
+    __resetAgentActivityStoreForTests();
     useFirstTaskGuideStore.getState().prepare();
     testState.indicators = {};
     testState.chatIndicators = {};
@@ -595,6 +897,8 @@ describe("MobileNavDrawer", () => {
     testState.cloudPagePending = false;
     testState.hostRequiresCloudToList = false;
     testState.hasNextPage = false;
+    testState.organizationContext = null;
+    testState.worktreesByEpicId = new Map();
     openLink.mockClear();
     refetch.mockClear();
     fetchNextPage.mockClear();
@@ -614,17 +918,32 @@ describe("MobileNavDrawer", () => {
     rowSpies.openNotifications.mockClear();
     rowSpies.activateTabIntent.mockClear();
     rowSpies.startNewTask.mockClear();
+    rowMenuActionSpies.rename.mockClear();
+    rowMenuActionSpies.pin.mockClear();
+    rowMenuActionSpies.delete.mockClear();
+    rowMenuActionSpies.sweep.mockClear();
+    rowMenuActionSpies.pendingPinnedIds.clear();
     queryClient.clear();
   });
   afterEach(() => {
+    const stopTakingRetries = takeHistoryDeleteRetries(() => true);
+    stopTakingRetries();
+    setSystemTabModalApi(null);
     cleanup();
     useTabsStore.setState(useTabsStore.getInitialState(), true);
+    useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
     useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
     vi.useRealTimers();
     useMobileNavStore.setState({ open: false });
-    useAuthStore.setState({ profile: null, shareableTeams: [] });
+    useAuthStore.setState({
+      status: "signed-out",
+      profile: null,
+      contextMetadata: null,
+      shareableTeams: [],
+    });
     useAccountContextStore.setState({ accountContext: { type: "PERSONAL" } });
     setMobileApp(false);
+    setPhoneLayoutOnly(false);
     useDesktopDialogStore.getState().close();
   });
 
@@ -632,7 +951,6 @@ describe("MobileNavDrawer", () => {
     beforeEach(() => {
       useAuthStore.setState({ status: "signed-in" });
       useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
-      useLayoutStore.getState().setRegionValues("homeTab", { shown: "shown" });
       testState.items = [
         historyItem({ id: "t1", title: "First task", updatedAtMs: NOW_MS }),
       ];
@@ -641,13 +959,12 @@ describe("MobileNavDrawer", () => {
       useAuthStore.setState({ status: "signed-out" });
     });
 
-    it("lists Notifications, All tasks, Home, New task, then the task list", async () => {
+    it("starts with the header's two buttons, then New task and the task list", async () => {
       renderDrawer();
 
       const rows = [
-        await screen.findByTestId("mobile-nav-notifications"),
-        screen.getByTestId("mobile-nav-all-tasks"),
-        screen.getByTestId("mobile-nav-home"),
+        await screen.findByTestId("mobile-nav-close"),
+        screen.getByTestId("mobile-notifications-button"),
         screen.getByTestId("mobile-nav-new-task"),
         await screen.findByTestId("mobile-nav-task-list"),
       ];
@@ -657,6 +974,7 @@ describe("MobileNavDrawer", () => {
             Node.DOCUMENT_POSITION_FOLLOWING,
         ).not.toBe(0);
       });
+      expect(screen.queryByTestId("history-button")).toBeNull();
     });
 
     it("keeps the pool label out of the phone Tasks drawer while the pool serves", async () => {
@@ -666,147 +984,16 @@ describe("MobileNavDrawer", () => {
         mountTestSelectionAuthority({ hosts: [] });
       });
 
-      expect(screen.getByTestId("mobile-nav-all-tasks")).toBeTruthy();
       expect(screen.queryByText(POOL_HOST_LABEL, { exact: true })).toBeNull();
     });
 
-    it("opens the notification center from the Notifications row and closes the drawer", async () => {
+    it("opens the notification center from the bell and closes the drawer", async () => {
       renderDrawer();
 
-      fireEvent.click(await screen.findByTestId("mobile-nav-notifications"));
+      fireEvent.click(await screen.findByTestId("mobile-notifications-button"));
 
       expect(rowSpies.openNotifications).toHaveBeenCalledTimes(1);
       expect(useMobileNavStore.getState().open).toBe(false);
-    });
-
-    it("counts what needs attention on the Notifications row, as the bell does", async () => {
-      testState.bellState = { kind: "attention", count: 3 };
-      renderDrawer();
-
-      const row = await screen.findByRole("button", {
-        name: "Notifications, 3 notifications need attention",
-      });
-      const count = within(row).getByTestId(
-        "mobile-nav-notifications-attention-count",
-      );
-      expect(count.textContent).toBe("3");
-      // Neutral, as the strip's row draws its count: not an error's red.
-      expect(count.getAttribute("data-variant")).toBe("muted");
-      expect(
-        within(row).queryByTestId("mobile-nav-notifications-quiet-dot"),
-      ).toBeNull();
-    });
-
-    it("draws a dot and no count on the Notifications row for unread activity alone", async () => {
-      testState.bellState = { kind: "quietDot" };
-      renderDrawer();
-
-      const row = await screen.findByRole("button", {
-        name: "Notifications, unread activity",
-      });
-      expect(
-        within(row).getByTestId("mobile-nav-notifications-quiet-dot"),
-      ).toBeTruthy();
-      expect(
-        within(row).queryByTestId("mobile-nav-notifications-attention-count"),
-      ).toBeNull();
-    });
-
-    it("draws no mark on the Notifications row while the status is unavailable, as the phone's bell draws none", async () => {
-      testState.bellState = { kind: "unknown" };
-      renderDrawer();
-
-      const row = await screen.findByRole("button", {
-        name: "Notifications, status unavailable",
-      });
-      expect(row.textContent).toBe("Notifications");
-      expect(row.querySelectorAll("[aria-hidden]:not(svg)")).toHaveLength(0);
-    });
-
-    describe("over waiting skill rows and changed-without-approval lines", () => {
-      beforeEach(() => {
-        useAuthStore.setState({
-          contextMetadata: { userId: "u1", username: "devansh" },
-        });
-      });
-      afterEach(() => {
-        resetSkillBell();
-        useAuthStore.setState({ contextMetadata: null });
-      });
-
-      it.each([
-        {
-          mix: "waiting rows only",
-          decisions: 1,
-          notices: 0,
-          failures: 0,
-          label: "Notifications, unread activity",
-          red: null,
-          quietDot: true,
-        },
-        {
-          mix: "waiting rows and failures",
-          decisions: 1,
-          notices: 0,
-          failures: 2,
-          label: "Notifications, 2 notifications need attention",
-          red: "2",
-          quietDot: false,
-        },
-        {
-          mix: "lines only",
-          decisions: 0,
-          notices: 2,
-          failures: 0,
-          label: "Notifications, unread activity",
-          red: null,
-          quietDot: true,
-        },
-        {
-          mix: "waiting rows, lines and a failure",
-          decisions: 1,
-          notices: 2,
-          failures: 1,
-          label: "Notifications, 1 notification needs attention",
-          red: "1",
-          quietDot: false,
-        },
-        {
-          mix: "none",
-          decisions: 0,
-          notices: 0,
-          failures: 0,
-          label: "Notifications",
-          red: null,
-          quietDot: false,
-        },
-      ])(
-        "$mix: says $label, no amber, red $red and a quiet dot $quietDot",
-        async ({ decisions, notices, failures, label, red, quietDot }) => {
-          seedSkillBell("u1", { decisions, notices });
-          testState.bellState =
-            failures === 0
-              ? { kind: "clear" }
-              : { kind: "attention", count: failures };
-          renderDrawer();
-
-          const row = await screen.findByRole("button", { name: label });
-          // The phone counts no tasks, and no line makes a number.
-          expect(
-            within(row).queryByTestId(
-              "mobile-nav-notifications-needs-you-count",
-            ),
-          ).toBeNull();
-          const redCount = within(row).queryByTestId(
-            "mobile-nav-notifications-attention-count",
-          );
-          expect(redCount?.textContent ?? null).toBe(red);
-          expect(
-            within(row).queryByTestId("mobile-nav-notifications-quiet-dot") !==
-              null,
-          ).toBe(quietDot);
-        },
-      );
     });
 
     it("starts a new task from the New task row, as every New task control does, and closes the drawer", async () => {
@@ -823,21 +1010,12 @@ describe("MobileNavDrawer", () => {
       expect(useMobileNavStore.getState().open).toBe(false);
     });
 
-    it("opens History from the All tasks row and closes the drawer", async () => {
+    it("closes from the button that stands where the menu button does", async () => {
       renderDrawer();
 
-      fireEvent.click(await screen.findByTestId("mobile-nav-all-tasks"));
+      fireEvent.click(await screen.findByTestId("mobile-nav-close"));
 
-      expect(rowSpies.openHistory).toHaveBeenCalledTimes(1);
       expect(useMobileNavStore.getState().open).toBe(false);
-    });
-
-    it("draws no Notifications row while signed out", async () => {
-      useAuthStore.setState({ status: "signed-out" });
-      renderDrawer();
-
-      await screen.findByTestId("mobile-nav-all-tasks");
-      expect(screen.queryByTestId("mobile-nav-notifications")).toBeNull();
     });
   });
 
@@ -1516,7 +1694,9 @@ describe("MobileNavDrawer", () => {
           <MobileDrawerHistoryGateProvider>
             <LazyMotion features={domMax}>
               <TestRouterProvider>
-                <MobileNavDrawer />
+                <TooltipProvider>
+                  <MobileNavDrawer />
+                </TooltipProvider>
               </TestRouterProvider>
             </LazyMotion>
           </MobileDrawerHistoryGateProvider>
@@ -1616,68 +1796,209 @@ describe("MobileNavDrawer", () => {
     });
   });
 
-  describe("independent of All tasks search and filters", () => {
-    it("always queries all tasks sorted by activity regardless of All tasks search, filters, or sort", async () => {
+  describe("History's remembered search", () => {
+    function rememberSearch(patch: HistorySearchPatch): void {
+      useHistorySearchStore.setState({
+        search: patchHistorySearch(DEFAULT_HISTORY_SEARCH, patch),
+      });
+    }
+
+    it("asks History with the remembered search and sort, and again when they change", async () => {
+      rememberSearch({
+        query: "match",
+        sort: "oldest",
+        sortExplicit: true,
+      });
+      renderDrawer();
+
+      const input = await screen.findByRole("searchbox", {
+        name: "Search tasks",
+      });
+      expect(input.getAttribute("value")).toBe("match");
+      expect(screen.getByRole("button", { name: /^Sort: / })).toBeTruthy();
+      expect(testState.historyQuerySearches.at(-1)).toMatchObject({
+        query: "match",
+        sort: "oldest",
+        sortExplicit: true,
+      });
+
+      act(() => {
+        useHistorySearchStore.getState().update({
+          query: "another",
+          sort: "created-desc",
+        });
+      });
+
+      expect(testState.historyQuerySearches.at(-1)).toMatchObject({
+        query: "another",
+        sort: "created-desc",
+      });
+    });
+
+    it("keeps the order a narrowed list was answered in, with no running task lifted into it", async () => {
       testState.items = [
-        historyItem({
-          id: "older",
-          title: "Older task",
-          updatedAtMs: NOW_MS - DAY_MS,
-          recentAtMs: NOW_MS - HOUR_MS,
-        }),
+        historyItem({ id: "a", title: "listed", updatedAtMs: NOW_MS }),
       ];
       testState.workingEpicIds = new Set(["z"]);
       testState.backfillTasks = new Map([
-        [
-          "z",
-          backfillTask({
-            id: "z",
-            title: "running",
-            updatedAtMs: NOW_MS - 90 * DAY_MS,
-          }),
-        ],
+        ["z", backfillTask({ id: "z", title: "running", updatedAtMs: NOW_MS })],
       ]);
-      testState.activity = { z: "turn" };
-      useHistorySearchStore.setState({
-        search: patchHistorySearch(DEFAULT_HISTORY_SEARCH, {
-          query: "match",
-          repos: ["acme/web"],
-          chatHosts: ["host-a"],
-          ownershipScopes: ["mine"],
-          labelNames: ["bug"],
-          sort: "oldest",
-          sortExplicit: true,
-        }),
-      });
-
+      rememberSearch({ query: "listed" });
       renderDrawer();
+
       const rows = await screen.findAllByTestId("mobile-nav-task-row");
 
-      expect(testState.historyQuerySearches.length).toBeGreaterThan(0);
-      for (const search of testState.historyQuerySearches) {
-        expect(search).toEqual(DEFAULT_HISTORY_SEARCH);
-      }
-      expect(rows.length).toBe(2);
-      expect(rows[0]?.textContent).toContain("running");
-      expect(rows[1]?.textContent).toContain("1h ago");
-      expect(rows[1]?.textContent).not.toContain("Yesterday");
-      expect(testState.backfillIdCalls.at(-1)).toContain("z");
+      expect(rows).toHaveLength(1);
+      expect(rows[0]?.textContent).toContain("listed");
+    });
 
-      const callsBefore = testState.historyQuerySearches.length;
+    it.each([
+      { narrowing: "a search", patch: { query: "nothing like it" } },
+      { narrowing: "a filter", patch: { repos: ["acme/web"] } },
+    ])("says no tasks match when $narrowing leaves none", async (row) => {
+      rememberSearch(row.patch);
+      renderDrawer();
+
+      expect(await screen.findByText("No tasks match")).toBeTruthy();
+      expect(screen.queryByText("No tasks yet")).toBeNull();
+    });
+
+    it("marks the filter button only while filters narrow the list, with their count", async () => {
+      rememberSearch({ query: "match" });
+      renderDrawer();
+      const button = await screen.findByTestId("sidebar-task-history-filter");
+
+      expect(button.getAttribute("aria-label")).toBe("Filter");
+      expect(button.hasAttribute("data-filtered")).toBe(false);
+      expect(button.textContent).toBe("");
+
       act(() => {
         useHistorySearchStore.getState().update({
-          query: "another filter",
-          sort: "created-desc",
-          sortExplicit: true,
+          repos: ["acme/web"],
+          ownershipScopes: ["mine"],
         });
       });
-      // The drawer does not subscribe to the All tasks search store.
-      expect(testState.historyQuerySearches.length).toBe(callsBefore);
+
+      expect(button.getAttribute("aria-label")).toBe("Filter, 2 applied");
+      expect(button.hasAttribute("data-filtered")).toBe(true);
+      expect(button.textContent).toBe("2");
+    });
+
+    it("sets whether bots and threads nest under tasks from the sort menu", async () => {
+      renderDrawer();
+      const trigger = await screen.findByRole("button", {
+        name: "Sort: Most recent",
+      });
+      const toggle = async (): Promise<void> => {
+        fireEvent.keyDown(trigger, { key: "Enter" });
+        fireEvent.click(
+          await screen.findByRole("menuitemcheckbox", {
+            name: "Show bots and threads",
+          }),
+        );
+      };
+
+      await toggle();
+      expect(useLayoutStore.getState().arrangement.sideTabView).toBe("bots");
+
+      await toggle();
+      expect(useLayoutStore.getState().arrangement.sideTabView).toBe("tabs");
+    });
+
+    it("clears the filters from the filter surface, keeping the search and sort, and Done closes it", async () => {
+      rememberSearch({
+        query: "match",
+        sort: "oldest",
+        sortExplicit: true,
+        repos: ["acme/web"],
+        ownershipScopes: ["mine"],
+      });
+      renderDrawer();
+      expect(screen.queryByTestId("sidebar-task-history-filters")).toBeNull();
+
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Filter, 2 applied" }),
+      );
+      const filters = await screen.findByTestId("sidebar-task-history-filters");
+      expect(within(filters).getByText("Filter tasks")).toBeTruthy();
+      const clear = within(filters).getByRole("button", { name: "Clear" });
+
+      fireEvent.click(clear);
+
+      expect(useHistorySearchStore.getState().search).toMatchObject({
+        query: "match",
+        sort: "oldest",
+        sortExplicit: true,
+        repos: [],
+        ownershipScopes: [],
+      });
+      expect(clear.hasAttribute("disabled")).toBe(true);
+
+      fireEvent.click(within(filters).getByRole("button", { name: "Done" }));
+
+      await waitFor(() => {
+        expect(screen.queryByTestId("sidebar-task-history-filters")).toBeNull();
+      });
     });
   });
 
-  // The phone's replacement for Home's "In progress" group, which the mobile
-  // shell never mounts. The feed's order is pinned-first then `updatedAt`
+  describe("the task on screen", () => {
+    /** Tabs for tasks `a` and `b`, `b`'s in front. */
+    function openTwoTaskTabs(): void {
+      const refs = ["a", "b"].map((epicId): TabRef => {
+        useEpicCanvasStore
+          .getState()
+          .seedEpic(epicId, { tabId: `tab-${epicId}`, name: epicId }, []);
+        return { kind: "epic", id: `tab-${epicId}` };
+      });
+      useTabsStore.setState({
+        version: 2,
+        items: refs.map((ref) => ({ kind: "tab", id: tabItemId(ref), ref })),
+        activeItemId: tabItemId({ kind: "epic", id: "tab-b" }),
+        stripOrder: refs,
+        systemTabs: { history: null, settings: null },
+      });
+    }
+
+    it("marks its row and no other", async () => {
+      testState.items = ["a", "b", "c"].map((id) =>
+        historyItem({ id, title: id, updatedAtMs: NOW_MS }),
+      );
+      openTwoTaskTabs();
+      renderDrawer();
+
+      const rows = await screen.findAllByTestId("mobile-nav-task-row");
+
+      expect(
+        rows.map((row) => [
+          row.getAttribute("aria-pressed"),
+          row.hasAttribute("data-open-task"),
+        ]),
+      ).toEqual([
+        [null, false],
+        ["true", true],
+        [null, false],
+      ]);
+    });
+
+    it("omits Open in Background and Already open for an already-open task tab", async () => {
+      testState.items = [
+        historyItem({ id: "a", title: "a", updatedAtMs: NOW_MS }),
+        historyItem({ id: "b", title: "b", updatedAtMs: NOW_MS }),
+      ];
+      openTwoTaskTabs();
+      renderDrawer();
+      fireEvent.click(await screen.findByTestId("switcher-more-a"));
+
+      expect(
+        await screen.findByRole("menuitem", { name: "Rename" }),
+      ).not.toBeNull();
+      expect(screen.queryByTestId("epics-list-row-open-background")).toBeNull();
+      expect(screen.queryByText("Already open")).toBeNull();
+    });
+  });
+
+  // The feed's order is pinned-first then `updatedAt`
   // descending, and agent activity never touches `updatedAt` - so without this
   // the one task the user is watching sits wherever it last happened to be.
   describe("in-progress lift", () => {
@@ -1702,7 +2023,6 @@ describe("MobileNavDrawer", () => {
           }),
         ],
       ]);
-      testState.activity = { z: "turn" };
       renderDrawer();
       const rows = await screen.findAllByTestId("mobile-nav-task-row");
 
@@ -1728,7 +2048,6 @@ describe("MobileNavDrawer", () => {
         }),
       ];
       testState.workingEpicIds = new Set(["c"]);
-      testState.activity = { c: "turn" };
       renderDrawer();
       const rows = await screen.findAllByTestId("mobile-nav-task-row");
 
@@ -1778,7 +2097,10 @@ describe("MobileNavDrawer", () => {
           updatedAtMs: NOW_MS - 5,
         }),
       ];
-      testState.activity = { "task-4": "turn" };
+      workAgents({
+        "task-4": { turn: ["agent-a"], background: [] },
+        "task-6": { turn: ["agent-b"], background: [] },
+      });
       testState.indicators = {
         "task-7": {
           unreadFailure: false,
@@ -1787,6 +2109,7 @@ describe("MobileNavDrawer", () => {
           pendingInterview: false,
           unreadDone: true,
           unreadCount: 1,
+          unreadWorthReading: true,
         },
         "task-5": {
           unreadFailure: true,
@@ -1795,6 +2118,7 @@ describe("MobileNavDrawer", () => {
           pendingInterview: false,
           unreadDone: false,
           unreadCount: 1,
+          unreadWorthReading: false,
         },
         "task-6": {
           unreadFailure: true,
@@ -1803,6 +2127,7 @@ describe("MobileNavDrawer", () => {
           pendingInterview: false,
           unreadDone: false,
           unreadCount: 1,
+          unreadWorthReading: false,
         },
       };
       useCloudNotificationsStore.getState().applySnapshot({
@@ -1869,20 +2194,21 @@ describe("MobileNavDrawer", () => {
       ).toBeTruthy();
       expectPing("Three approvals", "needs-you", "3", "3 need you");
       expect(
-        within(row("Working task")).getByTestId(
-          "mobile-nav-task-activity-task-4",
-        ),
+        within(row("Working task")).getByRole("img", { name: "1 running" }),
       ).toBeTruthy();
       expectPing("Failed task", "failed", "1", "Failed");
       expectPing("Both states", "needs-you", "2", "2 need you");
       expectPing("Both states", "failed", "1", "Failed");
-      expect(
-        within(row("Unread done task")).getByTestId(
-          "mobile-nav-task-done-task-7",
+      expectFollows(
+        within(row("Both states")).getByTestId("side-tab-meter"),
+        within(row("Both states")).getByTestId(
+          "mobile-nav-task-needs-you-ping",
         ),
-      ).toBeTruthy();
+      );
+      expectUnreadName(row("Unread done task"), "Unread done task");
       for (const id of ["Pinned task", "Three approvals", "Failed task"]) {
-        expect(within(row(id)).queryByRole("status")).toBeNull();
+        expect(within(row(id)).queryByTestId("side-tab-meter")).toBeNull();
+        expectReadName(row(id), id);
       }
     });
 
@@ -1902,6 +2228,7 @@ describe("MobileNavDrawer", () => {
           pendingInterview: false,
           unreadDone: false,
           unreadCount: 0,
+          unreadWorthReading: false,
         },
       };
       warmEpic("task-hidden", [
@@ -1959,6 +2286,7 @@ describe("MobileNavDrawer", () => {
           pendingInterview: false,
           unreadDone: false,
           unreadCount: 0,
+          unreadWorthReading: false,
         },
       };
 
@@ -2077,6 +2405,7 @@ describe("MobileNavDrawer", () => {
           pendingInterview: false,
           unreadDone: false,
           unreadCount: 1,
+          unreadWorthReading: false,
         },
       };
       testState.chatIndicators = {};
@@ -2144,6 +2473,7 @@ describe("MobileNavDrawer", () => {
           pendingInterview: false,
           unreadDone: false,
           unreadCount: 1,
+          unreadWorthReading: false,
         },
       };
       testState.chatIndicators = {};
@@ -2166,6 +2496,7 @@ describe("MobileNavDrawer", () => {
           pendingInterview: false,
           unreadDone: false,
           unreadCount: 1,
+          unreadWorthReading: false,
         },
       };
       testState.chatIndicators = {};
@@ -2201,6 +2532,87 @@ describe("MobileNavDrawer", () => {
       }
     });
 
+    it("nests no waiting row for an open task's agent whose live chat already answered", async () => {
+      useLayoutStore.setState({
+        arrangement: {
+          ...useLayoutStore.getState().arrangement,
+          sideTabView: "bots",
+        },
+      });
+      testState.items = [
+        historyItem({ id: "a", title: "Two bots", updatedAtMs: NOW_MS }),
+      ];
+      const pending = {
+        unreadFailure: false,
+        pendingFork: false,
+        pendingApproval: true,
+        pendingInterview: false,
+        unreadDone: false,
+        unreadCount: 1,
+        unreadWorthReading: false,
+      };
+      testState.indicators = { a: pending };
+      testState.chatIndicators = {
+        "chat-live-a": pending,
+        "chat-waiting-b": pending,
+      };
+      useEpicCanvasStore
+        .getState()
+        .seedEpic("a", { tabId: "tab-a", name: "Two bots" }, []);
+      const ref: TabRef = { kind: "epic", id: "tab-a" };
+      useTabsStore.setState({
+        version: 2,
+        items: [{ kind: "tab", id: tabItemId(ref), ref }],
+        activeItemId: tabItemId(ref),
+        stripOrder: [ref],
+        systemTabs: { history: null, settings: null },
+      });
+      warmEpic("a", [
+        chatProjection("chat-live-a", { chatKind: "bot" }),
+        chatProjection("chat-waiting-b", { chatKind: "bot" }),
+      ]);
+      useCloudNotificationsStore.getState().applySnapshot({
+        rows: [
+          cloudRow({
+            entryId: "live-a",
+            at: 1000,
+            epicId: "a",
+            entry: { kind: "approval.requested", agentTitle: "Bot A" },
+          }),
+          cloudRow({
+            entryId: "waiting-b",
+            at: 999,
+            epicId: "a",
+            entry: { kind: "approval.requested", agentTitle: "Bot B" },
+          }),
+        ],
+        summary: { totalCount: 2, unreadCount: 2, attentionCount: 2 },
+        version: 1,
+      });
+      useCloudNotificationsStore.setState({ connectionState: "connected" });
+      holdChatSession({
+        epicId: "a",
+        chatId: "chat-live-a",
+        connectionStatus: "open",
+        pendingApprovals: [],
+      });
+
+      try {
+        renderCloudDrawer();
+        const group = await screen.findByTestId("strip-agent-group");
+        expect(
+          within(group).getByTestId("strip-agent-chat-waiting-b"),
+        ).toBeTruthy();
+        expect(
+          within(group).queryByTestId("strip-agent-chat-live-a"),
+        ).toBeNull();
+      } finally {
+        cleanup();
+        disposeAllChatSessions();
+        coolAllEpics();
+      }
+    });
+
     it("counts a sibling bot when another bot answers live", async () => {
       testState.items = [
         historyItem({ id: "a", title: "Two bots", updatedAtMs: NOW_MS }),
@@ -2213,6 +2625,7 @@ describe("MobileNavDrawer", () => {
           pendingInterview: false,
           unreadDone: false,
           unreadCount: 1,
+          unreadWorthReading: false,
         },
       };
       warmEpic("a", [
@@ -2270,6 +2683,7 @@ describe("MobileNavDrawer", () => {
           pendingInterview: false,
           unreadDone: false,
           unreadCount: 1,
+          unreadWorthReading: false,
         },
       };
       warmEpic("a", [
@@ -2308,6 +2722,7 @@ describe("MobileNavDrawer", () => {
           pendingInterview: false,
           unreadDone: false,
           unreadCount: 1,
+          unreadWorthReading: false,
         },
       };
       warmEpic("a", [
@@ -2365,6 +2780,7 @@ describe("MobileNavDrawer", () => {
           pendingInterview: false,
           unreadDone: false,
           unreadCount: 1,
+          unreadWorthReading: false,
         },
       };
       warmEpic("a", [
@@ -2426,6 +2842,462 @@ describe("MobileNavDrawer", () => {
       expect(rowSpies.activateTabIntent.mock.calls.at(0)?.[1]).toMatchObject({
         kind: "open-epic",
         epicId: "a",
+      });
+    });
+
+    it("opens an owned task's menu in the exact drawer order", async () => {
+      prepareTaskMenuFixture(
+        [ownedTask("a", "hello", false)],
+        new Map([["a", [historyWorktree("a")]]]),
+      );
+      renderDrawer();
+      const trigger = await screen.findByTestId("switcher-more-a");
+
+      fireEvent.click(trigger);
+
+      const menu = screen.getByRole("menu");
+      const orderedEntries = Array.from(
+        menu.querySelectorAll('[role="menuitem"], [role="menuitemradio"]'),
+        (item) => {
+          if (item.getAttribute("data-testid") === "task-type-option-task-a") {
+            return "Task";
+          }
+          if (
+            item.getAttribute("data-testid") === "task-type-option-factory-a"
+          ) {
+            return "Factory";
+          }
+          return item.textContent.trim();
+        },
+      );
+      expect(orderedEntries).toEqual([
+        "Rename",
+        "Pin",
+        "Move to…",
+        "Task",
+        "Factory",
+        "Labels",
+        "Sweep Worktrees…",
+        "Delete",
+      ]);
+      expect(screen.getAllByRole("menuitemradio")).toHaveLength(2);
+      const separators = menu.querySelectorAll('[role="separator"]');
+      const lastDivider = separators.item(separators.length - 1);
+      const sweep = screen.getByTestId("epics-list-row-sweep-menu");
+      expect(lastDivider.nextElementSibling).toBe(sweep);
+      expect(lastDivider.previousElementSibling?.getAttribute("role")).not.toBe(
+        "separator",
+      );
+    });
+
+    it("renames from the row menu and returns focus after Save and Cancel", async () => {
+      prepareTaskMenuFixture(
+        [ownedTask("rename", "Old title", false)],
+        new Map(),
+      );
+      renderDrawer();
+      await screen.findByTestId("switcher-more-rename");
+
+      await openTaskMenu("rename");
+      fireEvent.click(screen.getByRole("menuitem", { name: "Rename" }));
+      const input = await screen.findByTestId("switcher-rename-input-rename");
+      fireEvent.change(input, { target: { value: "New title" } });
+      fireEvent.click(screen.getByTestId("switcher-rename-save-rename"));
+
+      await waitFor(() => {
+        expect(rowMenuActionSpies.rename).toHaveBeenCalledTimes(1);
+      });
+      expect(rowMenuActionSpies.rename.mock.calls[0]?.[0]).toMatchObject({
+        epicDelta: { id: "rename", title: "New title" },
+      });
+      await waitFor(() =>
+        expect(document.activeElement?.getAttribute("data-testid")).toBe(
+          "switcher-more-rename",
+        ),
+      );
+
+      await openTaskMenu("rename");
+      fireEvent.click(screen.getByRole("menuitem", { name: "Rename" }));
+      await screen.findByTestId("switcher-rename-dialog");
+      fireEvent.keyDown(document.activeElement ?? document.body, {
+        key: "Escape",
+      });
+      await waitFor(() =>
+        expect(screen.queryByTestId("switcher-rename-dialog")).toBeNull(),
+      );
+      expect(rowMenuActionSpies.rename).toHaveBeenCalledTimes(1);
+      await waitFor(() =>
+        expect(document.activeElement?.getAttribute("data-testid")).toBe(
+          "switcher-more-rename",
+        ),
+      );
+    });
+
+    it("pins and unpins through the row menu, and disables Pin while pending", async () => {
+      prepareTaskMenuFixture(
+        [
+          ownedTask("unPinned", "Not pinned", false),
+          ownedTask("pinned", "Pinned", true),
+          ownedTask("pending", "Pending", false),
+        ],
+        new Map(),
+      );
+      rowMenuActionSpies.pendingPinnedIds.add("pending");
+      renderDrawer();
+
+      await openTaskMenu("unPinned");
+      fireEvent.click(screen.getByRole("menuitem", { name: "Pin" }));
+      expect(rowMenuActionSpies.pin).toHaveBeenCalledWith({
+        epicId: "unPinned",
+        pinned: true,
+        isLocalHome: false,
+        hostId: null,
+      });
+
+      await openTaskMenu("pinned");
+      fireEvent.click(screen.getByRole("menuitem", { name: "Unpin" }));
+      expect(rowMenuActionSpies.pin).toHaveBeenCalledWith({
+        epicId: "pinned",
+        pinned: false,
+        isLocalHome: false,
+        hostId: null,
+      });
+
+      await openTaskMenu("pending");
+      expect(
+        screen
+          .getByRole("menuitem", { name: "Pin" })
+          .getAttribute("aria-disabled"),
+      ).toBe("true");
+    });
+
+    it("offers Sweep only when the row owns worktrees here or lists a chat elsewhere", async () => {
+      prepareTaskMenuFixture(
+        [
+          ownedTask("localWorktree", "Local worktree", false),
+          {
+            ...ownedTask("remoteChats", "Remote chats", false),
+            chatHostIds: ["host-elsewhere"],
+          },
+          { ...ownedTask("noSweep", "No worktree", false), chatHostIds: [] },
+        ],
+        new Map([["localWorktree", [historyWorktree("localWorktree")]]]),
+      );
+      renderDrawer();
+
+      await openTaskMenu("localWorktree");
+      expect(screen.getByTestId("epics-list-row-sweep-menu")).toBeTruthy();
+      fireEvent.click(screen.getByTestId("epics-list-row-sweep-menu"));
+      await screen.findByTestId("sweep-worktrees-dialog");
+      fireEvent.click(screen.getByTestId("sweep-worktrees-cancel"));
+      await waitFor(() =>
+        expect(screen.queryByTestId("sweep-worktrees-dialog")).toBeNull(),
+      );
+      expect(rowMenuActionSpies.sweep).not.toHaveBeenCalled();
+
+      await openTaskMenu("remoteChats");
+      expect(screen.getByTestId("epics-list-row-sweep-menu")).toBeTruthy();
+      await closeTaskMenu();
+
+      await openTaskMenu("noSweep");
+      expect(screen.getByRole("menuitem", { name: "Rename" })).toBeTruthy();
+      expect(screen.queryByTestId("epics-list-row-sweep-menu")).toBeNull();
+    });
+
+    it("asks before deleting, then sends only the confirmed task id", async () => {
+      prepareTaskMenuFixture(
+        [ownedTask("delete", "Delete me", false)],
+        new Map(),
+      );
+      renderDrawer();
+      await screen.findByTestId("switcher-more-delete");
+
+      await openTaskMenu("delete");
+      fireEvent.click(screen.getByRole("menuitem", { name: "Delete" }));
+      const cancelDialog = await screen.findByRole("alertdialog");
+      fireEvent.click(
+        within(cancelDialog).getByRole("button", { name: "Cancel" }),
+      );
+      await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+      expect(rowMenuActionSpies.delete).not.toHaveBeenCalled();
+      await waitFor(() =>
+        expect(document.activeElement?.getAttribute("data-testid")).toBe(
+          "switcher-more-delete",
+        ),
+      );
+
+      await openTaskMenu("delete");
+      fireEvent.click(screen.getByRole("menuitem", { name: "Delete" }));
+      const confirmDialog = await screen.findByRole("alertdialog");
+      fireEvent.click(
+        within(confirmDialog).getByRole("button", { name: "Delete task" }),
+      );
+      expect(rowMenuActionSpies.delete).toHaveBeenCalledTimes(1);
+      expect(rowMenuActionSpies.delete.mock.calls[0]?.[0]).toMatchObject({
+        ids: ["delete"],
+      });
+    });
+
+    it("hands a failed-delete retry to History while the drawer is mounted", async () => {
+      prepareTaskMenuFixture(
+        [ownedTask("retry-delete", "Retry delete", false)],
+        new Map(),
+      );
+      renderDrawer();
+      const openHistory = vi.fn();
+      const modalApi: SystemTabModalApi = {
+        active: null,
+        openSettings: () => undefined,
+        openHistory,
+        close: () => undefined,
+        setSection: () => undefined,
+        isOverlayActive: () => false,
+      };
+      setSystemTabModalApi(modalApi);
+
+      await openTaskMenu("retry-delete");
+      fireEvent.click(screen.getByRole("menuitem", { name: "Delete" }));
+      const dialog = await screen.findByRole("alertdialog");
+      fireEvent.click(
+        within(dialog).getByRole("button", { name: "Delete task" }),
+      );
+      const leftBehind =
+        rowMenuActionSpies.delete.mock.calls[0]?.[0].leftBehind;
+      if (leftBehind === undefined)
+        throw new Error("delete action has no retry handler");
+
+      act(() => {
+        expect(leftBehind.onTryAgain(["retry-delete"])).toBe(true);
+      });
+      expect(openHistory).toHaveBeenCalledTimes(1);
+      expect(screen.queryByRole("alertdialog")).toBeNull();
+    });
+
+    it("disables Rename and Delete without edit access", async () => {
+      prepareTaskMenuFixture(
+        [
+          ownedTask("owner", "Owner row", false),
+          {
+            ...historyItem({
+              id: "no-access",
+              title: "No access row",
+              updatedAtMs: NOW_MS,
+            }),
+            ownership: "shared",
+            permissionRole: null,
+          },
+        ],
+        new Map(),
+      );
+      renderDrawer();
+
+      await openTaskMenu("owner");
+      expect(screen.getByRole("menuitem", { name: "Rename" })).toBeTruthy();
+      expect(screen.getByRole("menuitem", { name: "Delete" })).toBeTruthy();
+      await closeTaskMenu();
+
+      await openTaskMenu("no-access");
+      const rename = screen.getByRole("menuitem", { name: "Rename" });
+      const deleteItem = screen.getByRole("menuitem", { name: /Delete/ });
+      expect(rename.getAttribute("aria-disabled")).toBe("true");
+      expect(deleteItem.getAttribute("aria-disabled")).toBe("true");
+      expect(deleteItem.textContent).toContain(
+        "You don't have permission to delete this task.",
+      );
+    });
+
+    it("opens the menu by keyboard and assistive click, then returns focus to its trigger", async () => {
+      testState.items = [
+        historyItem({ id: "a", title: "hello", updatedAtMs: NOW_MS }),
+      ];
+      renderDrawer();
+      const trigger = await screen.findByTestId("switcher-more-a");
+
+      trigger.focus();
+      fireEvent.keyDown(trigger, { key: "Enter" });
+      expect(await screen.findByRole("menu")).not.toBeNull();
+      expect(document.activeElement?.getAttribute("role")).toBe("menuitem");
+      fireEvent.keyDown(document.activeElement ?? trigger, { key: "Escape" });
+      await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+      expect(document.activeElement?.getAttribute("data-testid")).toBe(
+        "switcher-more-a",
+      );
+
+      fireEvent.click(screen.getByTestId("switcher-more-a"));
+      expect(await screen.findByRole("menu")).not.toBeNull();
+    });
+
+    it.each([
+      ["local-only", { isLocalHome: true }],
+      ["preserved", { isPreservedOrphan: true }],
+    ] as const)(
+      "omits organization entries on a %s row",
+      async (_name, flags) => {
+        setMobileApp(true);
+        setPhoneLayoutOnly(true);
+        testState.items = [
+          {
+            ...historyItem({
+              id: "ordinary",
+              title: "Ordinary",
+              updatedAtMs: NOW_MS,
+            }),
+            permissionRole: "owner",
+          },
+          {
+            ...historyItem({
+              id: "special",
+              title: "Special",
+              updatedAtMs: NOW_MS,
+            }),
+            permissionRole: "owner",
+            ...flags,
+          },
+        ];
+        testState.organizationContext = organizationContextOf(labelsView({}));
+        renderDrawer();
+        fireEvent.click(await screen.findByTestId("switcher-more-ordinary"));
+        expect(
+          await screen.findByRole("menuitem", { name: "Move to…" }),
+        ).not.toBeNull();
+        expect(screen.queryAllByRole("menuitemradio")).toHaveLength(2);
+        expect(
+          await screen.findByRole("menuitem", { name: "Labels" }),
+        ).not.toBeNull();
+        fireEvent.keyDown(document.activeElement ?? document.body, {
+          key: "Escape",
+        });
+        await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+
+        fireEvent.click(screen.getByTestId("switcher-more-special"));
+        await screen.findByRole("menuitem", { name: "Rename" });
+
+        expect(screen.queryByRole("menuitem", { name: "Move to…" })).toBeNull();
+        expect(screen.queryAllByRole("menuitemradio")).toHaveLength(0);
+        expect(screen.queryByRole("menuitem", { name: "Labels" })).toBeNull();
+      },
+    );
+
+    it("hides Type on an assistant task", async () => {
+      setMobileApp(true);
+      setPhoneLayoutOnly(true);
+      const userId = "u1";
+      const assistantTaskId = assistantTaskIdFor(userId);
+      useAuthStore.setState({
+        status: "signed-in",
+        profile: {
+          userId,
+          userName: "devansh",
+          email: "traycer@example.com",
+          avatarUrl: null,
+        },
+        contextMetadata: { userId, username: "devansh" },
+      });
+      testState.organizationContext = organizationContextOf(labelsView({}));
+      testState.items = [
+        {
+          ...historyItem({
+            id: "ordinary-assistant-test",
+            title: "Ordinary",
+            updatedAtMs: NOW_MS,
+          }),
+          permissionRole: "owner",
+        },
+        {
+          ...historyItem({
+            id: assistantTaskId,
+            title: "Assistant",
+            updatedAtMs: NOW_MS,
+          }),
+          permissionRole: "owner",
+        },
+      ];
+      renderDrawer();
+      fireEvent.click(
+        await screen.findByTestId("switcher-more-ordinary-assistant-test"),
+      );
+      expect(
+        await screen.findByRole("menuitem", { name: "Move to…" }),
+      ).not.toBeNull();
+      expect(screen.getAllByRole("menuitemradio")).toHaveLength(2);
+      expect(
+        await screen.findByRole("menuitem", { name: "Labels" }),
+      ).not.toBeNull();
+      fireEvent.keyDown(document.activeElement ?? document.body, {
+        key: "Escape",
+      });
+      await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+      fireEvent.click(
+        await screen.findByTestId(`switcher-more-${assistantTaskId}`),
+      );
+      await screen.findByRole("menuitem", { name: "Rename" });
+
+      expect(
+        await screen.findByRole("menuitem", { name: "Move to…" }),
+      ).not.toBeNull();
+      expect(
+        await screen.findByRole("menuitem", { name: "Labels" }),
+      ).not.toBeNull();
+      expect(screen.queryAllByRole("menuitemradio")).toHaveLength(0);
+    });
+
+    it("offers Delete on a phase row, but no menu on a task being deleted", async () => {
+      setMobileApp(true);
+      useAuthStore.setState({ status: "signed-in" });
+      testState.items = [
+        {
+          ...historyItem({
+            id: "ordinary",
+            title: "Ordinary",
+            updatedAtMs: NOW_MS,
+          }),
+          permissionRole: "owner",
+        },
+        {
+          ...historyItem({ id: "phase", title: "Phase", updatedAtMs: NOW_MS }),
+          taskType: "phase",
+          permissionRole: "owner",
+        },
+        {
+          ...historyItem({
+            id: "deleting",
+            title: "Deleting",
+            updatedAtMs: NOW_MS,
+          }),
+          permissionRole: "owner",
+        },
+      ];
+      renderDrawer();
+      fireEvent.click(await screen.findByTestId("switcher-more-ordinary"));
+      expect(await screen.findByRole("menu")).not.toBeNull();
+      fireEvent.keyDown(document.activeElement ?? document.body, {
+        key: "Escape",
+      });
+      await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+      const held = holdEpicBatchDelete(queryClient, ["deleting"]);
+      const phase = rowTitled(
+        await screen.findAllByTestId("mobile-nav-task-row"),
+        "Phase",
+      );
+
+      fireEvent.click(screen.getByTestId("switcher-more-phase"));
+      const phaseMenu = await screen.findByRole("menu");
+      expect(within(phaseMenu).getAllByRole("menuitem")).toHaveLength(1);
+      expect(
+        within(phaseMenu).getByRole("menuitem", { name: "Delete" }),
+      ).not.toBeNull();
+      fireEvent.keyDown(document.activeElement ?? document.body, {
+        key: "Escape",
+      });
+      await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+      expect(screen.queryByTestId("switcher-more-deleting")).toBeNull();
+      fireEvent.click(phase);
+      expect(rowSpies.activateTabIntent.mock.calls.at(0)?.[1]).toMatchObject({
+        kind: "open-phase-migration",
+      });
+
+      await act(async () => {
+        await held.settle();
       });
     });
 
@@ -2503,7 +3375,7 @@ describe("MobileNavDrawer", () => {
       expect(useFirstTaskGuideStore.getState().status).toBe("inactive");
     });
 
-    it("renders no leading glyph on an idle task row", async () => {
+    it("renders no leading glyph, meter or bold name on an idle task row", async () => {
       // Every row is a task, so a default glyph would carry nothing and cost
       // the title width; an idle row with nothing unread shows none.
       testState.items = [
@@ -2513,32 +3385,36 @@ describe("MobileNavDrawer", () => {
       const rows = await screen.findAllByTestId("mobile-nav-task-row");
 
       expect(rows[0]?.querySelector("svg")).toBeNull();
-      expect(rows[0]?.querySelector('[role="status"]')).toBeNull();
+      expect(within(rows[0]).queryByTestId("side-tab-meter")).toBeNull();
+      expectReadName(rows[0], "hello");
     });
 
-    it("shows the running indicator on a task an agent is working on", async () => {
-      // The same indicator the desktop list and the history page render: an
-      // in-progress task is information the row must carry, unlike a glyph
-      // repeated on every row.
+    it("shows a meter of the working agents on a task with agents at work", async () => {
       testState.items = [
         historyItem({ id: "a", title: "busy", updatedAtMs: NOW_MS - DAY_MS }),
         historyItem({ id: "b", title: "quiet", updatedAtMs: NOW_MS - DAY_MS }),
       ];
-      testState.activity = { a: "turn" };
+      workAgents({ a: { turn: ["agent-a"], background: ["agent-b"] } });
       renderDrawer();
       const rows = await screen.findAllByTestId("mobile-nav-task-row");
 
-      const busyRow = rows.find((row) => row.textContent.includes("busy"));
-      const quietRow = rows.find((row) => row.textContent.includes("quiet"));
-      const status = busyRow?.querySelector('[role="status"]');
-      expect(status?.getAttribute("aria-label")).toBe(
-        "Task activity in progress",
-      );
-      expect(screen.getByTestId("mobile-nav-task-activity-a")).toBeTruthy();
-      expect(quietRow?.querySelector('[role="status"]')).toBeNull();
+      const busyRow = rowTitled(rows, "busy");
+      const meter = within(busyRow).getByRole("img", {
+        name: "1 running, 1 background",
+      });
+      expect(
+        Array.from(meter.querySelectorAll("[data-pip]"), (pip) =>
+          pip.getAttribute("data-pip"),
+        ),
+      ).toEqual(["turn", "background"]);
+      // Working is not unread: the name stays as it was.
+      expectReadName(busyRow, "busy");
+      expect(
+        within(rowTitled(rows, "quiet")).queryByTestId("side-tab-meter"),
+      ).toBeNull();
     });
 
-    it("shows the pin and then the running indicator on a pinned running task", async () => {
+    it("shows the pin before the name and the meter after it on a pinned running task", async () => {
       testState.items = [
         {
           ...historyItem({
@@ -2549,18 +3425,15 @@ describe("MobileNavDrawer", () => {
           isPinned: true,
         },
       ];
-      testState.activity = { a: "turn" };
+      workAgents({ a: { turn: ["agent-a"], background: [] } });
       renderDrawer();
-      const rows = await screen.findAllByTestId("mobile-nav-task-row");
+      const row = await screen.findByTestId("mobile-nav-task-row");
 
-      const pin = screen.getByTestId("mobile-nav-task-pin");
-      const activity = screen.getByTestId("mobile-nav-task-activity-a");
-      expect(rows[0]?.contains(pin)).toBe(true);
-      expect(rows[0]?.contains(activity)).toBe(true);
-      expect(
-        pin.compareDocumentPosition(activity) &
-          Node.DOCUMENT_POSITION_FOLLOWING,
-      ).toBeTruthy();
+      const pin = within(row).getByTestId("mobile-nav-task-pin");
+      const name = within(row).getByTestId("mobile-nav-task-name");
+      const meter = within(row).getByRole("img", { name: "1 running" });
+      expectFollows(pin, name);
+      expectFollows(name, meter);
     });
 
     it("shows the coloured factory badge before the title on idle factories while keeping ordinary tasks and phases icon-free", async () => {
@@ -2619,7 +3492,7 @@ describe("MobileNavDrawer", () => {
       const greenTitle = within(greenRow).getByText("Release Bot");
       expect(greenBadge.fill).toBe("#3fa66a");
       expect(greenRow.querySelector("svg.lucide-layers")).toBeNull();
-      expect(greenRow.querySelector('[role="status"]')).toBeNull();
+      expect(within(greenRow).queryByTestId("side-tab-meter")).toBeNull();
       expect(
         greenBadge.svg.compareDocumentPosition(greenTitle) &
           Node.DOCUMENT_POSITION_FOLLOWING,
@@ -2638,7 +3511,7 @@ describe("MobileNavDrawer", () => {
       expect(findFactoryBadge(phaseRow)).toBeNull();
     });
 
-    it("renders Pin, status indicator, and coloured FactoryBadge in order before the title on a pinned active factory", async () => {
+    it("renders Pin then coloured FactoryBadge before the name on pinned factories, with running as a meter and unread as a bold name", async () => {
       testState.items = [
         {
           ...historyItem({
@@ -2661,83 +3534,38 @@ describe("MobileNavDrawer", () => {
           badgeColor: "amber",
         },
       ];
-      testState.activity = { "f-running": "turn" };
+      workAgents({ "f-running": { turn: ["agent-a"], background: [] } });
       testState.indicators = { "f-done": UNREAD_DONE };
       renderDrawer();
       const rows = await screen.findAllByTestId("mobile-nav-task-row");
-      const rowByTitle = (title: string): HTMLElement => {
-        const row = rows.find((el) => el.textContent.includes(title));
-        if (row === undefined) throw new Error(`expected drawer row ${title}`);
-        return row;
-      };
 
-      const runningRow = rowByTitle("Pinned running factory");
+      const runningRow = rowTitled(rows, "Pinned running factory");
       const runningPin = within(runningRow).getByTestId("mobile-nav-task-pin");
-      const runningStatus = within(runningRow).getByTestId(
-        "mobile-nav-task-activity-f-running",
-      );
       const runningBadge = requireFactoryBadge(runningRow);
-      const runningTitle = within(runningRow).getByText(
-        "Pinned running factory",
+      const runningName = within(runningRow).getByTestId(
+        "mobile-nav-task-name",
       );
+      const runningMeter = within(runningRow).getByRole("img", {
+        name: "1 running",
+      });
       expect(runningBadge.fill).toBe("#3fa66a");
-      expect(
-        runningPin.compareDocumentPosition(runningStatus) &
-          Node.DOCUMENT_POSITION_FOLLOWING,
-      ).toBeTruthy();
-      expect(
-        runningStatus.compareDocumentPosition(runningBadge.svg) &
-          Node.DOCUMENT_POSITION_FOLLOWING,
-      ).toBeTruthy();
-      expect(
-        runningBadge.svg.compareDocumentPosition(runningTitle) &
-          Node.DOCUMENT_POSITION_FOLLOWING,
-      ).toBeTruthy();
+      expectFollows(runningPin, runningBadge.svg);
+      expectFollows(runningBadge.svg, runningName);
+      expectFollows(runningName, runningMeter);
+      expectReadName(runningRow, "Pinned running factory");
 
-      const doneRow = rowByTitle("Pinned unread factory");
+      const doneRow = rowTitled(rows, "Pinned unread factory");
       const donePin = within(doneRow).getByTestId("mobile-nav-task-pin");
-      const doneStatus = within(doneRow).getByTestId(
-        "mobile-nav-task-done-f-done",
-      );
       const doneBadge = requireFactoryBadge(doneRow);
-      const doneTitle = within(doneRow).getByText("Pinned unread factory");
+      const doneName = within(doneRow).getByTestId("mobile-nav-task-name");
       expect(doneBadge.fill).toBe("#e0873f");
-      expect(
-        donePin.compareDocumentPosition(doneStatus) &
-          Node.DOCUMENT_POSITION_FOLLOWING,
-      ).toBeTruthy();
-      expect(
-        doneStatus.compareDocumentPosition(doneBadge.svg) &
-          Node.DOCUMENT_POSITION_FOLLOWING,
-      ).toBeTruthy();
-      expect(
-        doneBadge.svg.compareDocumentPosition(doneTitle) &
-          Node.DOCUMENT_POSITION_FOLLOWING,
-      ).toBeTruthy();
+      expectFollows(donePin, doneBadge.svg);
+      expectFollows(doneBadge.svg, doneName);
+      expectUnreadName(doneRow, "Pinned unread factory");
+      expect(within(doneRow).queryByTestId("side-tab-meter")).toBeNull();
     });
 
-    it("shows the local-only provenance status for a local-home row", async () => {
-      testState.items = [
-        {
-          ...historyItem({
-            id: "a",
-            title: "local only",
-            updatedAtMs: NOW_MS - DAY_MS,
-          }),
-          isLocalHome: true,
-        },
-      ];
-      renderDrawer();
-      const rows = await screen.findAllByTestId("mobile-nav-task-row");
-
-      const status = rows[0]?.querySelector(
-        '[data-testid="mobile-nav-task-provenance-local-only-a"]',
-      );
-      expect(status).not.toBeNull();
-      expect(status?.getAttribute("role")).toBe("status");
-    });
-
-    it("shows the local-only provenance text label for a local-home row", async () => {
+    it("says a local-home row is not synced in words, with no leading glyph", async () => {
       testState.items = [
         {
           ...historyItem({
@@ -2755,6 +3583,8 @@ describe("MobileNavDrawer", () => {
         '[data-testid="mobile-nav-task-provenance-label-local-only"]',
       );
       expect(label?.textContent).toBe("Not synced");
+      expect(rows[0]?.querySelector("svg")).toBeNull();
+      expect(rows[0]?.querySelector('[role="status"]')).toBeNull();
     });
 
     it("shows the preserved-orphan provenance text label for a deleted-with-edits-kept row", async () => {
@@ -2800,7 +3630,7 @@ describe("MobileNavDrawer", () => {
       ).toBeNull();
     });
 
-    it("shows the indicator for a task with an unread result, through its own provider", async () => {
+    it("draws the name of a task with an unread result in bold and says unread, through its own provider", async () => {
       // No live activity, only notification state: this is the case that
       // needs the drawer to supply indicators itself, since the shell mounts
       // it outside the providers the tab strip and the list panel put around
@@ -2817,21 +3647,14 @@ describe("MobileNavDrawer", () => {
       expect(testState.indicatorEpicIdCalls.at(-1)).toEqual(
         expect.arrayContaining(["a", "b"]),
       );
-      const doneRow = rows.find((row) => row.textContent.includes("done"));
-      const quietRow = rows.find((row) => row.textContent.includes("quiet"));
-      const status = doneRow?.querySelector('[role="status"]');
-      expect(status).not.toBeNull();
-      expect(
-        status?.querySelector('[data-testid^="mobile-nav-task-"]'),
-      ).not.toBeNull();
-      expect(quietRow?.querySelector('[role="status"]')).toBeNull();
+      expectUnreadName(rowTitled(rows, "done"), "done");
+      expectReadName(rowTitled(rows, "quiet"), "quiet");
     });
 
     it("never looks a phase up for live activity or notifications", async () => {
-      // A phase is not an epic: its `epicId` is a phase id. The activity
-      // source is asked with `null` for it, so even an id that happens to be
-      // marked busy renders no status, and the notification query is asked
-      // about the epics beside it only.
+      // A phase is not an epic: its `epicId` is a phase id. Its row draws no
+      // meter even when that id has agents at work, and the notification query
+      // is asked about the epics beside it only.
       testState.items = [
         {
           ...historyItem({
@@ -2843,11 +3666,13 @@ describe("MobileNavDrawer", () => {
         },
         historyItem({ id: "a", title: "epic", updatedAtMs: NOW_MS - DAY_MS }),
       ];
-      testState.activity = { p: "turn" };
+      workAgents({ p: { turn: ["agent-a"], background: [] } });
       renderDrawer();
       const rows = await screen.findAllByTestId("mobile-nav-task-row");
 
-      expect(rows[0]?.querySelector('[role="status"]')).toBeNull();
+      expect(
+        within(rowTitled(rows, "Legacy phase")).queryByTestId("side-tab-meter"),
+      ).toBeNull();
       expect(testState.indicatorEpicIdCalls.at(-1)).toEqual(["a"]);
     });
 

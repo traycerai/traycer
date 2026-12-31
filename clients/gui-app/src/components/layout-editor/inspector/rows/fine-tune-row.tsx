@@ -92,7 +92,6 @@ export function FineTuneRowView(props: {
         anchor={null}
         icon={null}
         stacked={false}
-        selected={false}
         availability={availability}
         depth={depth}
         label={row.label}
@@ -125,7 +124,6 @@ export function FineTuneRowView(props: {
         anchor={null}
         icon={null}
         stacked={false}
-        selected={false}
         availability={availability}
         depth={depth}
         label={row.label}
@@ -159,7 +157,6 @@ export function FineTuneRowView(props: {
         anchor={null}
         icon={null}
         stacked
-        selected={false}
         availability={availability}
         depth={depth}
         label={row.label}
@@ -207,7 +204,6 @@ export function FineTuneRowView(props: {
       anchor={null}
       icon={null}
       stacked
-      selected={false}
       availability={availability}
       depth={depth}
       label={row.label}

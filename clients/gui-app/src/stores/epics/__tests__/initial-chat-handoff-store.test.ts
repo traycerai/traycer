@@ -7,8 +7,11 @@ import { recordMapStorageKey } from "@/lib/persist/keys";
 import { landingLiveImageRootHashes } from "@/lib/composer/landing-image-budget";
 import { resetUndeliveredSendsForTests } from "@/lib/persist/undelivered-sends-port";
 import {
+  clearNewTaskOpenings,
+  closeSentDraft,
   initialChatHandoffKey,
   migrateInitialChatHandoffState,
+  openSentDraft,
   registerInitialChatHandoff,
   selectInitialChatHandoff,
   selectNewTaskHandoff,
@@ -872,5 +875,72 @@ describe("two tabs sharing one stored handoff list", () => {
     expect(
       b.registerInitialChatHandoff({ ...opening(X), clientActionId: "fresh" }),
     ).toBe(true);
+  });
+});
+
+describe("a sent draft's first message", () => {
+  const OPENED = {
+    userId: "user-1",
+    hostId: HOST_ID,
+    epicId: "epic-1",
+    chatId: CHAT_ID,
+  };
+
+  function send(): void {
+    openSentDraft({
+      ...OPENED,
+      draftId: "draft-1",
+      messageId: "msg-1",
+      clientActionId: "cai-1",
+      content: CONTENT,
+      browserAnnotations: [],
+      settings: SETTINGS,
+      worktreeIntent: null,
+      createdAt: 1,
+    });
+  }
+
+  function opening(chatId: string) {
+    return selectOpeningHandoff(useInitialChatHandoffStore.getState(), {
+      ...OPENED,
+      chatId,
+    });
+  }
+
+  beforeEach(() => {
+    resetUndeliveredSendsForTests();
+    useInitialChatHandoffStore.getState().resetForTests();
+  });
+
+  it("opens its chat and no other until it is closed", () => {
+    send();
+
+    expect(opening(CHAT_ID)).toMatchObject({
+      messageId: "msg-1",
+      content: CONTENT,
+      status: "pending",
+    });
+    expect(opening("chat-2")).toBeNull();
+
+    closeSentDraft("draft-1");
+
+    expect(opening(CHAT_ID)).toBeNull();
+  });
+
+  it("is kept in memory only, not in Local Storage", () => {
+    send();
+
+    const stored = Object.keys(localStorage).map(
+      (key) => `${key}=${localStorage.getItem(key)}`,
+    );
+    expect(stored.join("\n")).not.toContain("msg-1");
+  });
+
+  it("is dropped with the new-task openings at a sign-in change", () => {
+    send();
+
+    clearNewTaskOpenings();
+
+    expect(opening(CHAT_ID)).toBeNull();
   });
 });

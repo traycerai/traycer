@@ -206,6 +206,7 @@ export type MetadataMutationSource = "queue" | "standalone";
 export interface MetadataOverlayStore {
   /** The map the projector folds in. Live reference, read at projection time. */
   overlay(): PendingMetadataOverlay;
+  acknowledgedReparents(): PendingMetadataOverlay;
   /** Retained collections, including rename tombstones and timers. */
   retainedSize(): RetainedValueSize;
   /** Capture provenance for every retained mutation the record plane backs. */
@@ -225,7 +226,10 @@ export interface MetadataOverlayStore {
   finishWriteSend(requestId: string): "held" | "transferred" | null;
   interruptWriteSend(): void;
   hasHeldWrite(): boolean;
-  beginDelete(commandId: string, witness: DeleteAdoptionWitness): void;
+  beginDelete(
+    commandId: string,
+    captureWitness: () => DeleteAdoptionWitness | null,
+  ): void;
   finishDelete(commandId: string, confirmed: boolean): void;
   invalidateDeleteAssociations(): void;
   /**
@@ -591,10 +595,7 @@ export function createMetadataOverlayStore(
     unknownOutcomeRequestIds.delete(requestId);
   }
 
-  function beginDelete(
-    commandId: string,
-    witness: DeleteAdoptionWitness,
-  ): void {
+  function deleteMembers(witness: DeleteAdoptionWitness) {
     const members = new Map<
       string,
       {
@@ -609,6 +610,20 @@ export function createMetadataOverlayStore(
       artifact: witness.artifact,
       expectedParentId: undefined,
     });
+    return { rootId: witness.artifact.id, members };
+  }
+
+  function beginDelete(
+    commandId: string,
+    captureWitness: () => DeleteAdoptionWitness | null,
+  ): void {
+    let scope: {
+      readonly rootId: string;
+      readonly members: ReadonlyMap<
+        string,
+        Pick<DeleteAssociation, "artifact" | "expectedParentId">
+      >;
+    } | null = null;
     // An affirmative Delete settles the person's confirmed scope even if a peer
     // removed it during the send. The association starts at dispatch and cannot
     // change a receipt already reconciled before that press crossed the gate.
@@ -623,11 +638,16 @@ export function createMetadataOverlayStore(
       ) {
         continue;
       }
-      const member = members.get(mutation.nodeId);
+      if (scope === null) {
+        const witness = captureWitness();
+        if (witness === null) return;
+        scope = deleteMembers(witness);
+      }
+      const member = scope.members.get(mutation.nodeId);
       if (member === undefined) continue;
       deleteAssociations.set(requestId, {
         deleteId: commandId,
-        rootId: witness.artifact.id,
+        rootId: scope.rootId,
         ...member,
         confirmed: false,
         removalSeen: false,
@@ -637,6 +657,13 @@ export function createMetadataOverlayStore(
   }
 
   function finishDelete(commandId: string, confirmed: boolean): void {
+    const entry = pending.get(commandId);
+    if (confirmed && entry?.kind === "delete") {
+      const acknowledged = { ...entry, deleteAcknowledged: true as const };
+      if (writeSend?.mutation === entry)
+        writeSend = { ...writeSend, mutation: acknowledged };
+      pending.set(commandId, acknowledged);
+    }
     let project = false;
     for (const [requestId, association] of deleteAssociations) {
       if (association.deleteId !== commandId) continue;
@@ -829,6 +856,15 @@ export function createMetadataOverlayStore(
     interruptWriteSend,
     hasHeldWrite: () => writeSend !== null && writeSend.phase !== "sending",
     overlay: () => pending,
+    acknowledgedReparents: () =>
+      new Map(
+        [...pending.entries()].filter(
+          ([id, entry]) =>
+            entry.kind === "reparent" &&
+            entry.landed &&
+            !unknownOutcomeRequestIds.has(id),
+        ),
+      ),
     retainedSize,
 
     markRegistryBacked,

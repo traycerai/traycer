@@ -64,6 +64,18 @@ export interface NativeCaptureNavigations {
  */
 export const PAINT_HOLDING_LIMIT_MS = 5_000;
 
+/**
+ * How long after a commit a paint report is waited for before the surface is
+ * asked instead: an ordinary page reports within it, and a capture sooner can
+ * cut Chromium's paint holding short with a blank picture.
+ */
+export const PAINT_REPORT_WAIT_MS = 500;
+/** The least wait for a report once the document has drawn its frames. */
+const PAINT_REPORT_WAIT_MIN_MS = 50;
+/** Between two askings of a surface that could not answer. */
+const SURFACE_RETRY_MS = 50;
+const PAINT_PROOF_WORLD = "__traycer_paint_settle";
+
 /** How long a return to drawing waits for a frame newer than the block. */
 export const RECOVERY_FENCE_MS = 1_000;
 
@@ -120,6 +132,20 @@ export interface CdpScreencastSourceDeps {
    */
   readonly pageZoom: () => number;
   /**
+   * The page's size as the host was told it while another device holds the
+   * tab, else null. The box is whole pixels of a window that can be zoomed, so
+   * it can measure one off.
+   */
+  readonly landedSize: () => {
+    readonly width: number;
+    readonly height: number;
+  } | null;
+  /**
+   * True while the guest's box and its page's metrics change one after the
+   * other. A frame taken in between shows neither scale, so none is sent.
+   */
+  readonly isRescaling: () => boolean;
+  /**
    * True when the guest's dialogs are NOT relayed to the host (the relay's
    * guard refused this Electron). A dialog open then is the desktop's alone,
    * and the capture reads `blocked` while it is up, or while it cannot yet
@@ -142,7 +168,15 @@ export interface CdpScreencastSourceDeps {
 interface DocumentFence {
   /** The document as `frameId loaderId`, once the guest names it. */
   document: string | null;
+  /** On {@link CdpScreencastSourceDeps.monotonicMs}. */
+  readonly committedAtMs: number;
   fallback: NodeJS.Timeout | null;
+  /** The events session the surface proof runs on, once it has begun. */
+  proving: string | null;
+  /** The wait before the proof's next capture. */
+  captureWait: NodeJS.Timeout | null;
+  /** The proof's capture is due once the capture reads `drawing`. */
+  captureOwed: boolean;
 }
 
 /**
@@ -210,22 +244,27 @@ interface DocumentFence {
  * same one show different top-level documents. Chromium's paint holding is
  * why the generation cannot just follow commits: after a commit, the
  * previous document's picture stays on screen until the new document's first
- * paint, for up to {@link PAINT_HOLDING_LIMIT_MS}. So from a navigation's
- * start until no navigation is outstanding and a frame provably shows the
- * latest committed document, every frame gets a value of its own, and the
- * first frame after gets one more that later frames share:
+ * paint, for up to {@link PAINT_HOLDING_LIMIT_MS}. So from a commit until a
+ * frame provably shows the latest committed document, every frame gets a
+ * value of its own, and the first frame after gets one more that later
+ * frames share:
  *
- * - A navigation begins at the browser's `start` event, which runs before
- *   its commit and so before any picture of its document. Started
- *   navigations are counted until each commits; a `stop` means none is left,
- *   since the guest is not loading. A commit says that some navigation
- *   committed, not which, so it settles one count and never all of them.
+ * - Until its commit a navigation leaves the old document on screen and in
+ *   use, so the frames keep their value. What asks the document a question
+ *   has to know of it all the same, as the answer can wait for the commit.
+ *   Started navigations are counted until each commits. One that is ready to
+ *   commit has replaced every one before it, which leaves its own count. A
+ *   commit says that some navigation committed, not which, so it settles one
+ *   count and never all of them: another can have started since that one was
+ *   ready. A `stop` means none is left, since the guest is not loading.
  * - Each commit raises a fence for its document, replacing any earlier one:
  *   the guest names the document (`Page.getFrameTree`), and the fence is
  *   settled when that document's first paint has been presented
  *   (`Page.lifecycleEvent` `firstPaint` or `firstContentfulPaint`, which
  *   Blink sends on presentation), or once the paint-holding limit has passed
  *   since the commit. Nothing older is on screen after either.
+ * - A document Chromium reports no paint for is settled once its surface
+ *   proves it shown (`proveSurface`), rather than only at the limit.
  * - Settling replaces the screencast's session, and the fence lifts at once.
  *   Chromium keeps a session's screencast encoder and the encodes it has
  *   queued in that session's own handler, and the capture takes frames from
@@ -233,13 +272,11 @@ interface DocumentFence {
  *   settle can follow it, whatever the clock does; and the fresh session
  *   captures only what is on screen from its start. The old session stops
  *   capturing on its own once two of its frames go unacknowledged.
- * - Frames go back to sharing one value once no navigation is outstanding
- *   and no fence stands, so a navigation that
- *   never replaced the document (cancelled, a download, a 204) ends at its
- *   `stop`, which restarts the screencast: a page that does not repaint
- *   sends no frame to settle on. A `commit` with no `start` seen, and a capture starting in the
- *   middle of a navigation or within the paint-holding limit after a commit,
- *   take part all the same.
+ * - Frames go back to sharing one value once no fence stands. A `stop` with
+ *   no frame sent since restarts the screencast: a page that does not repaint
+ *   sends no frame to settle on. A `commit` with no `start` seen, and a
+ *   capture starting in the middle of a navigation or within the
+ *   paint-holding limit after a commit, take part all the same.
  */
 export class CdpScreencastSource implements NativeCaptureSource {
   private readonly deps: CdpScreencastSourceDeps;
@@ -260,6 +297,11 @@ export class CdpScreencastSource implements NativeCaptureSource {
   private dialog: "unknown" | "open" | "closed" = "unknown";
   /** From sending `Page.startScreencast` until sending its stop. */
   private screencasting = false;
+  /**
+   * A start failed while a navigation was replacing the page, so nothing
+   * captures until the next one.
+   */
+  private startOwed = false;
   /** Seconds since the epoch: a frame stamped earlier is not sent. */
   private floorSeconds: number | null = null;
   /** After a return or a zoom change, until a stamped frame goes out. */
@@ -295,7 +337,7 @@ export class CdpScreencastSource implements NativeCaptureSource {
    * shows it.
    */
   private movedAtSeconds: number | null = null;
-  /** Each frame gets its own value: a navigation or a fence can still change the document. */
+  /** Each frame gets its own value: which document it shows is not settled. */
   private unstable = false;
   /** Navigations started and neither committed nor stopped. */
   private outstanding = 0;
@@ -404,6 +446,10 @@ export class CdpScreencastSource implements NativeCaptureSource {
   }
 
   settledNavigationGeneration(): number | null {
+    return this.outstanding > 0 ? null : this.documentGeneration();
+  }
+
+  documentGeneration(): number | null {
     return this.stopped || this.unstable ? null : this.navigationGeneration;
   }
 
@@ -475,6 +521,8 @@ export class CdpScreencastSource implements NativeCaptureSource {
     this.events = null;
     this.textFocusScript = null;
     this.clearTextFocus();
+    // The surface proof starts again on the fresh session.
+    if (this.fence !== null) this.cancelCapture(this.fence);
     this.eventsOpens += 1;
     const open = this.eventsOpens;
     if (sessions === null) return;
@@ -694,26 +742,26 @@ export class CdpScreencastSource implements NativeCaptureSource {
   /** A capture starting in the middle of a navigation takes it up. */
   private joinNavigation(): void {
     const { outstanding, committedAtMs } = this.deps.navigations.current();
-    if (outstanding > 0) {
-      this.outstanding = outstanding;
-      this.unstable = true;
-    }
+    this.outstanding = outstanding;
     if (committedAtMs === null) return;
     const sinceCommitMs = this.deps.monotonicMs() - committedAtMs;
     if (sinceCommitMs >= PAINT_HOLDING_LIMIT_MS) return;
-    this.raiseFence(PAINT_HOLDING_LIMIT_MS - sinceCommitMs);
+    this.raiseFence(PAINT_HOLDING_LIMIT_MS - sinceCommitMs, committedAtMs);
   }
 
   private handleNavigation(event: NativeCaptureNavigationEvent): void {
     if (this.stopped) return;
     if (event === "start") {
       this.outstanding += 1;
-      this.unstable = true;
+      return;
+    }
+    if (event === "ready") {
+      this.outstanding = Math.min(this.outstanding, 1);
       return;
     }
     if (event === "commit") {
       this.outstanding = Math.max(0, this.outstanding - 1);
-      this.raiseFence(PAINT_HOLDING_LIMIT_MS);
+      this.raiseFence(PAINT_HOLDING_LIMIT_MS, this.deps.monotonicMs());
       this.committedSinceFocusInstall = true;
       if (
         this.textFocusFailed &&
@@ -728,13 +776,21 @@ export class CdpScreencastSource implements NativeCaptureSource {
     const layout = this.layout;
     if (layout?.kind === "probing" && !this.navigationHolds(layout))
       this.probeLayout(layout.latest);
-    if (this.unstable && this.fence === null) this.restartScreencast();
+    if ((this.unstable || this.startOwed) && this.fence === null)
+      this.restartScreencast();
   }
 
-  private raiseFence(holdingMs: number): void {
+  private raiseFence(holdingMs: number, committedAtMs: number): void {
     this.liftFence();
     this.unstable = true;
-    const fence: DocumentFence = { document: null, fallback: null };
+    const fence: DocumentFence = {
+      document: null,
+      committedAtMs,
+      fallback: null,
+      proving: null,
+      captureWait: null,
+      captureOwed: false,
+    };
     fence.fallback = setTimeout(() => {
       fence.fallback = null;
       this.settleFence(fence);
@@ -745,7 +801,10 @@ export class CdpScreencastSource implements NativeCaptureSource {
 
   private liftFence(): void {
     const fence = this.fence;
-    if (fence !== null && fence.fallback !== null) clearTimeout(fence.fallback);
+    if (fence !== null) {
+      if (fence.fallback !== null) clearTimeout(fence.fallback);
+      this.cancelCapture(fence);
+    }
     this.fence = null;
   }
 
@@ -758,17 +817,123 @@ export class CdpScreencastSource implements NativeCaptureSource {
     void sessions
       .send(events, "Page.getFrameTree", {})
       .then((result: unknown) => {
-        // A replaced fence takes the answer harmlessly: it can never settle.
-        const document = readTopDocument(result);
-        if (document === null) return;
-        fence.document = document;
-        if (this.painted.has(document)) this.settleFence(fence);
+        if (!this.isStanding(fence, events)) return;
+        const top = readTopDocument(result);
+        if (top === null) return;
+        fence.document = top.document;
+        if (this.painted.has(top.document)) this.settleFence(fence);
+        else if (top.frameId !== null) {
+          this.proveSurface(sessions, events, fence, top.frameId);
+        }
       })
       .catch(() => undefined);
   }
 
+  private isStanding(fence: DocumentFence, events: string): boolean {
+    return !this.stopped && this.fence === fence && this.events === events;
+  }
+
+  /**
+   * Chromium reports no paint for a document that draws no text, image or
+   * box of its own (only a gradient background, nothing, or only an embedded
+   * page), so such a one is proved shown instead: it has parsed and drawn two
+   * frames, the wait for a report has passed, and then a capture of the
+   * surface answers, which it does from a picture presented after the ask.
+   * Whatever fails here leaves the fence to its paint-holding limit.
+   */
+  private proveSurface(
+    sessions: CaptureSessions,
+    events: string,
+    fence: DocumentFence,
+    frameId: string,
+  ): void {
+    if (fence.proving === events) return;
+    fence.proving = events;
+    void sessions
+      .send(events, "Page.createIsolatedWorld", {
+        frameId,
+        worldName: PAINT_PROOF_WORLD,
+      })
+      .then(async (world: unknown) => {
+        if (!this.isStanding(fence, events)) return;
+        if (!isRecord(world) || typeof world.executionContextId !== "number") {
+          return;
+        }
+        const drawn: unknown = await sessions.send(events, "Runtime.evaluate", {
+          contextId: world.executionContextId,
+          expression: DOCUMENT_DRAWN_PROBE,
+          awaitPromise: true,
+          returnByValue: true,
+        });
+        if (!this.isStanding(fence, events) || !readEvaluatedTrue(drawn))
+          return;
+        const sinceCommitMs = this.deps.monotonicMs() - fence.committedAtMs;
+        this.captureAfter(
+          fence,
+          Math.max(
+            PAINT_REPORT_WAIT_MIN_MS,
+            PAINT_REPORT_WAIT_MS - sinceCommitMs,
+          ),
+        );
+      })
+      .catch(() => undefined);
+  }
+
+  private captureAfter(fence: DocumentFence, waitMs: number): void {
+    this.cancelCapture(fence);
+    fence.captureWait = setTimeout(() => {
+      fence.captureWait = null;
+      this.captureSurface(fence);
+    }, waitMs);
+  }
+
+  private cancelCapture(fence: DocumentFence): void {
+    if (fence.captureWait !== null) clearTimeout(fence.captureWait);
+    fence.captureWait = null;
+    fence.captureOwed = false;
+  }
+
+  /**
+   * No `clip`: Chromium takes a clipped capture through the session's own
+   * emulation settings, which undoes the size a phone holds the tab at.
+   */
+  private captureSurface(fence: DocumentFence): void {
+    const sessions = this.sessions;
+    const events = this.events;
+    if (sessions === null || events === null) return;
+    if (!this.isStanding(fence, events)) return;
+    if (this.drawState === "blocked") {
+      fence.captureOwed = true;
+      return;
+    }
+    const retry = (): void => {
+      if (this.isStanding(fence, events)) {
+        this.captureAfter(fence, SURFACE_RETRY_MS);
+      }
+    };
+    void sessions
+      .send(events, "Page.captureScreenshot", {
+        format: "jpeg",
+        quality: 1,
+        optimizeForSpeed: true,
+      })
+      .then((shot: unknown) => {
+        if (!this.isStanding(fence, events)) return;
+        if (this.drawState === "blocked") {
+          fence.captureOwed = true;
+          return;
+        }
+        if (isRecord(shot) && typeof shot.data === "string" && shot.data) {
+          this.settleFence(fence);
+          return;
+        }
+        retry();
+      }, retry);
+  }
+
   private handleLifecycleEvent(params: unknown): void {
-    if (!this.unstable || !isRecord(params)) return;
+    // The paint can be told before the commit it follows.
+    if ((!this.unstable && this.outstanding === 0) || !isRecord(params)) return;
     const { frameId, loaderId, name } = params;
     if (
       typeof frameId !== "string" ||
@@ -809,10 +974,10 @@ export class CdpScreencastSource implements NativeCaptureSource {
   private stampNavigation(): number {
     if (!this.unstable) return this.navigationGeneration;
     this.navigationGeneration += 1;
-    if (this.outstanding === 0 && this.fence === null) {
+    if (this.fence === null) {
       // This frame and the ones after it share the value.
       this.unstable = false;
-      this.painted.clear();
+      if (this.outstanding === 0) this.painted.clear();
     }
     return this.navigationGeneration;
   }
@@ -830,6 +995,11 @@ export class CdpScreencastSource implements NativeCaptureSource {
     if (next === this.drawState) return;
     this.drawState = next;
     this.sink?.drawState(next);
+    const fence = this.fence;
+    if (next === "drawing" && fence?.captureOwed === true) {
+      fence.captureOwed = false;
+      this.captureSurface(fence);
+    }
     if (next === "blocked") {
       this.raiseFloor(this.readWallSeconds());
       // A pre-step restart stays: the start on return sends a picture newer
@@ -970,6 +1140,7 @@ export class CdpScreencastSource implements NativeCaptureSource {
       return;
     }
     this.screencasting = true;
+    this.startOwed = false;
     // The zoom the first frame is checked against: one that changes before
     // that frame arrives is a layout change like any other.
     this.lastZoom ??= this.currentZoom();
@@ -991,6 +1162,13 @@ export class CdpScreencastSource implements NativeCaptureSource {
           attachment !== this.retiredAttachments ||
           cast !== this.cast
         ) {
+          return;
+        }
+        // Chromium refuses a start on a page that is going away. The
+        // navigation brings the capture back: its fence's settle, or its stop.
+        if (this.outstanding > 0 || this.fence !== null) {
+          this.screencasting = false;
+          this.startOwed = true;
           return;
         }
         log.warn("[native-capture] screencast start failed", {
@@ -1092,14 +1270,16 @@ export class CdpScreencastSource implements NativeCaptureSource {
         return;
       }
     }
+    if (this.deps.isRescaling()) return;
     const scale = this.currentZoom();
     if (this.lastZoom !== null && scale !== this.lastZoom) {
       this.zoomChanged(scale, nowSeconds);
       return;
     }
     this.lastZoom = scale;
-    const width = Math.round(metadata.deviceWidth / scale);
-    const height = Math.round(metadata.deviceHeight / scale);
+    const landed = this.deps.landedSize();
+    const width = pagePixels(metadata.deviceWidth / scale, landed?.width);
+    const height = pagePixels(metadata.deviceHeight / scale, landed?.height);
     if (width < 1 || height < 1) return;
     if (
       this.awaitsLayout({
@@ -1145,6 +1325,25 @@ export class CdpScreencastSource implements NativeCaptureSource {
         showsMove,
       ),
     });
+  }
+
+  /**
+   * The guest is drawn at another scale with the page laid out as it was, so
+   * the newest frame's view still maps input. An idle page sends no picture at
+   * the new scale by itself.
+   */
+  rescaled(): void {
+    if (this.stopped || this.lastZoom === null) return;
+    this.lastZoom = this.currentZoom();
+    this.raiseFloor(this.readWallSeconds());
+    this.beginRecovery();
+    this.restartScreencast();
+  }
+
+  /** The page may be laid out at another size, so the newest frame's view maps no input. */
+  layoutLost(): void {
+    if (this.stopped || this.lastZoom === null) return;
+    this.zoomChanged(this.currentZoom(), this.readWallSeconds());
   }
 
   /**
@@ -1329,6 +1528,16 @@ const LAYOUT_COMMIT_PROBE = `new Promise((resolve) => {
   else requestAnimationFrame(() => requestAnimationFrame(done));
 })`;
 
+/**
+ * Answers once the document has parsed and drawn two frames. A render- or
+ * parser-blocking asset holds both back, an `async` one holds neither.
+ */
+const DOCUMENT_DRAWN_PROBE = `new Promise((resolve) => {
+  const drawn = () => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true)));
+  if (document.readyState === "loading") addEventListener("DOMContentLoaded", drawn, { once: true });
+  else drawn();
+})`;
+
 /** Whether a `Runtime.evaluate` answer's value is `true`. */
 function readEvaluatedTrue(answer: unknown): boolean {
   return (
@@ -1498,15 +1707,21 @@ function documentKey(frameId: string, loaderId: string): string {
   return `${frameId} ${loaderId}`;
 }
 
-/** The top frame's document in a `Page.getFrameTree` result. */
-function readTopDocument(result: unknown): string | null {
+/**
+ * The top frame's document in a `Page.getFrameTree` result, and its frame
+ * where the document is a page of its own, not a blank one.
+ */
+function readTopDocument(
+  result: unknown,
+): { readonly document: string; readonly frameId: string | null } | null {
   if (!isRecord(result) || !isRecord(result.frameTree)) return null;
   const frame = result.frameTree.frame;
   if (!isRecord(frame)) return null;
-  const { id, loaderId } = frame;
-  return typeof id === "string" && typeof loaderId === "string"
-    ? documentKey(id, loaderId)
-    : null;
+  const { id, loaderId, url } = frame;
+  if (typeof id !== "string" || typeof loaderId !== "string") return null;
+  const page =
+    typeof url === "string" && url !== "" && !url.startsWith("about:blank");
+  return { document: documentKey(id, loaderId), frameId: page ? id : null };
 }
 
 function readMetadata(value: unknown): BrowserScreencastMetadata | null {
@@ -1541,4 +1756,11 @@ function readMetadata(value: unknown): BrowserScreencastMetadata | null {
     // Chromium's frame time when present, seconds since the epoch.
     timestamp: read("timestamp") ?? Date.now() / 1_000,
   };
+}
+
+/** `measured` as whole page pixels: `landed` when it is that but for rounding. */
+function pagePixels(measured: number, landed: number | undefined): number {
+  return landed !== undefined && Math.abs(measured - landed) <= 1
+    ? landed
+    : Math.round(measured);
 }

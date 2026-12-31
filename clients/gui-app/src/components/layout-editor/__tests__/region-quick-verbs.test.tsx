@@ -237,17 +237,18 @@ describe("<LayoutRegionContextMenu />", () => {
     expect(regionValue("railComments", "shown")).toBe("auto");
   });
 
-  it("opens the editor on the region the menu was over, with a tab origin", () => {
-    render(<Harness regionId="mic" />);
+  it("offers only the editor for message buttons, which have no size or visibility controls", () => {
+    render(<Harness regionId="messageButtons" />);
     openMenu();
 
+    expect(screen.getAllByRole("menuitem")).toHaveLength(1);
     fireEvent.click(screen.getByTestId("customize-layout-menu-item"));
 
     expect(openLayoutEditorMock).toHaveBeenCalledWith(
       expect.objectContaining({
         source: "direct_ui",
         entry: "pointer",
-        target: "mic",
+        target: "messageButtons",
         origin: { kind: "tab" },
       }),
     );
@@ -500,7 +501,7 @@ describe("<LayoutClusterContextMenu />", () => {
     fireEvent.contextMenu(screen.getByTestId("second"));
 
     expect(
-      screen.queryByTestId("layout-quick-verb-access-chip"),
+      screen.queryByTestId("layout-quick-verb-access-full"),
     ).not.toBeNull();
     expect(screen.queryByTestId("layout-quick-verb-minimap-hide")).toBeNull();
   });
@@ -510,7 +511,7 @@ describe("<LayoutClusterContextMenu />", () => {
 
     fireEvent.contextMenu(screen.getByTestId("cluster"));
 
-    expect(screen.queryByTestId("layout-quick-verb-access-chip")).toBeNull();
+    expect(screen.queryByTestId("layout-quick-verb-access-full")).toBeNull();
     expect(screen.queryByTestId("layout-quick-verb-minimap-hide")).toBeNull();
   });
 
@@ -820,7 +821,7 @@ describe("<LayoutClusterContextMenu /> over regions the app named itself", () =>
     fireEvent.contextMenu(screen.getByTestId("live-access-glyph"));
 
     expect(
-      screen.queryByTestId("layout-quick-verb-access-chip"),
+      screen.queryByTestId("layout-quick-verb-access-full"),
     ).not.toBeNull();
     expect(screen.queryByTestId("layout-quick-verb-minimap-hide")).toBeNull();
   });

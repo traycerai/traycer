@@ -243,7 +243,7 @@ beforeEach(() => {
   useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
   __setResourcesStreamClientFactoryForTests((_scope, callbacks) => {
     streams.push(callbacks);
-    return { close: () => {}, setDemand: () => {} };
+    return { close: () => {}, setDemand: () => {}, refreshNames: () => {} };
   });
 });
 afterEach(async () => {
@@ -599,11 +599,29 @@ function epic(
       scope: { kind: "epic", epicId },
       streamClientFactory: (_scope, callbacks) => {
         callbacks.onSnapshot({ ...sample, epicId });
-        return { close: () => {}, setDemand: () => {} };
+        return { close: () => {}, setDemand: () => {}, refreshNames: () => {} };
       },
     }),
   );
 }
+
+it("asks for current names as the pointer or the keyboard reaches the segment, over the stream it already holds", async () => {
+  const asked = vi.fn();
+  const demanded = vi.fn();
+  __setResourcesStreamClientFactoryForTests((_scope, callbacks) => {
+    streams.push(callbacks);
+    return { close: () => {}, setDemand: demanded, refreshNames: asked };
+  });
+  await start(1);
+  expect(asked).not.toHaveBeenCalled();
+
+  fireEvent.pointerEnter(button());
+  expect(asked).toHaveBeenCalledTimes(1);
+  fireEvent.focus(button());
+  expect(asked).toHaveBeenCalledTimes(2);
+  expect(demanded).not.toHaveBeenCalledWith("interactive");
+  expect(streams).toHaveLength(1);
+});
 
 it("shows the matching epic fallback while a different client's unsupported global probe is still leased", () => {
   // A chip on the ambient client keeps its epic lease while the monitor

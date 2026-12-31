@@ -128,13 +128,13 @@ describe("usageCostTooltip", () => {
       totals({}),
       coverage({ unpricedFactCount: 2 }),
     );
-    expect(withUnpriced).toMatch(/2 turns had no pricing available/i);
+    expect(withUnpriced).toContain("Leaves out 2 turns with no recorded cost.");
 
     const withoutUnpriced = usageCostTooltip(
       totals({}),
       coverage({ unpricedFactCount: 0 }),
     );
-    expect(withoutUnpriced).not.toMatch(/had no pricing available/i);
+    expect(withoutUnpriced).not.toContain("Leaves out");
   });
 });
 

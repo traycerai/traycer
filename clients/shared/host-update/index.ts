@@ -148,6 +148,7 @@ export type {
   WithUpdateContenderOptions,
 } from "./contender";
 export {
+  activeSinceAnotherBoot,
   verifyUpdateMutationCapability,
   createUpdateMutationCapabilityAdoption,
   validateUpdateMutationCapabilityAdoption,

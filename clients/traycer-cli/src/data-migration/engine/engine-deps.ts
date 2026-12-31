@@ -1,11 +1,4 @@
-import {
-  lstat,
-  mkdir,
-  readdir,
-  realpath,
-  rmdir,
-  statfs,
-} from "node:fs/promises";
+import { lstat, mkdir, readdir, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import { setTimeout as sleep } from "node:timers/promises";
 import { dirname } from "node:path";
@@ -24,6 +17,8 @@ import {
 } from "@traycer/protocol/config/data-root";
 import {
   createWindowsDataRootCommands,
+  createdRootIdentity,
+  removeEmptyCreatedRoot,
   ensurePrivateBootstrapDir,
   preparePrivateDataRoot,
   runWindowsPowerShell,
@@ -33,6 +28,7 @@ import {
 import { hostInstallRecordPath } from "@traycer/protocol/config/installation";
 import { LOCAL_CLI_VERSION } from "../../cli-version";
 import { isErrnoException } from "../../runner/errors";
+import { volumeFreeBytes } from "../../store/disk-room";
 import { isPackagedRun } from "../../store/well-known-cli";
 import { windowsCliEntryImage } from "../../store/windows-cli-entry-image";
 import { regularFileSha256 } from "./installed-participants";
@@ -179,7 +175,7 @@ export const posixDestinationPreparer: DestinationPreparer = {
     } catch (error) {
       if (!isErrnoException(error) || error.code !== "EEXIST") throw error;
     }
-    const stats = await lstat(target);
+    const stats = await lstat(target, { bigint: true });
     if (stats.isSymbolicLink())
       return refused("unsupported-reparse-point", "the folder is a link");
     if (!stats.isDirectory())
@@ -190,14 +186,23 @@ export const posixDestinationPreparer: DestinationPreparer = {
         "the folder is not empty; choose a new or empty folder dedicated to Traycer",
       );
     }
-    if ((stats.mode & 0o077) !== 0 || stats.uid !== process.getuid?.()) {
-      if (created) await rmdir(target).catch(() => undefined);
+    const createdRoot = created ? createdRootIdentity(target, stats) : null;
+    if (
+      (stats.mode & 0o077n) !== 0n ||
+      Number(stats.uid) !== process.getuid?.()
+    ) {
+      if (createdRoot !== null) await removeEmptyCreatedRoot(createdRoot);
       return refused(
         "acl-not-established",
         "the folder could not be made private",
       );
     }
-    return { ok: true, root: target, created };
+    return {
+      ok: true,
+      root: target,
+      created,
+      ...(createdRoot === null ? {} : { createdRoot }),
+    };
   },
 };
 
@@ -222,15 +227,6 @@ export function bootstrapSecurer(
       platform,
       commands: platform === "win32" ? commands : NO_WINDOWS_COMMANDS,
     });
-}
-
-export async function volumeFreeBytes(path: string): Promise<number | null> {
-  try {
-    const stats = await statfs(path);
-    return Number(stats.bavail) * Number(stats.bsize);
-  } catch {
-    return null;
-  }
 }
 
 /**

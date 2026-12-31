@@ -1,4 +1,23 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import {
+  getChatSessionRegistry,
+  disposeAllChatSessions,
+} from "@/lib/registries/chat-session-registry";
+import {
+  createLegacyChatSessionHarness,
+  emitLegacySnapshot,
+} from "@/stores/chats/__tests__/chat-session-test-support";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+  onTestFinished,
+} from "vitest";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { useEffect, useState, type ReactNode } from "react";
 import {
@@ -76,6 +95,10 @@ import {
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
+import {
+  setDraftTargetsGoneListener,
+  type DraftTargetsGone,
+} from "@/lib/drafts/draft-local-edits";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   taskLossFor,
@@ -584,7 +607,13 @@ function taskContextDeletionPatchIsSettled(
 }
 
 describe("EpicAccessCoordinator", () => {
+  /** The tasks whose drafts were named as gone. */
+  const goneDrafts: DraftTargetsGone[] = [];
   beforeEach(() => {
+    goneDrafts.length = 0;
+    setDraftTargetsGoneListener((targets) => {
+      goneDrafts.push(targets);
+    });
     window.localStorage.clear();
     useCloudEpicTasksPagesStore.setState(
       useCloudEpicTasksPagesStore.getInitialState(),
@@ -601,6 +630,7 @@ describe("EpicAccessCoordinator", () => {
   });
 
   afterEach(() => {
+    setDraftTargetsGoneListener(null);
     cleanup();
     useCloudEpicTasksPagesStore.setState(
       useCloudEpicTasksPagesStore.getInitialState(),
@@ -616,8 +646,48 @@ describe("EpicAccessCoordinator", () => {
     vi.restoreAllMocks();
   });
 
+  it("keeps another host's settings when the local session reports deletion before the broadcast", async () => {
+    signInTestUser();
+    const handle = registerSession("epic-1");
+    handleHostIds.set(handle, "host-local");
+    handle.store.setState({ durabilityStatus: "local" });
+    seedTabs([{ tabId: "tab-1", epicId: "epic-1", name: "Epic One" }], "tab-1");
+    const settings = useComposerRunSettingsStore.getState();
+    settings.setEpicRunSettings("epic-1", "host-local", TEST_SETTINGS, 1);
+    settings.setEpicRunSettings("epic-1", "host-sibling", TEST_SETTINGS, 1);
+    const { router } = renderCoordinatorAt("/epics/epic-1/tab-1");
+    await act(async () => router.load());
+
+    const closed = observeCoordinatorClose(router);
+    act(() => {
+      handle.store.setState({
+        epicDeleted: {
+          deletedByDisplayName: null,
+          deletedByTraycerUserId: null,
+        },
+      });
+    });
+    await closed.completed;
+    closed.dispose();
+    expect(settings.getEpicRunSettings("epic-1", "host-local")).toBeNull();
+    expect(settings.getEpicRunSettings("epic-1", "host-sibling")).toEqual(
+      TEST_SETTINGS,
+    );
+
+    dispatchScopedDeletedEpicStorageEvent({
+      hostId: "host-local",
+      epicIds: ["epic-1"],
+      hostScopedEpicIds: ["epic-1"],
+      sequence: 40,
+    });
+    expect(settings.getEpicRunSettings("epic-1", "host-sibling")).toEqual(
+      TEST_SETTINGS,
+    );
+  });
+
   it("force-closes the active tab and redirects to landing when the epic is deleted", async () => {
     const handle = registerSession("epic-1");
+    handle.store.setState({ durabilityStatus: "cloud" });
     seedTabs([{ tabId: "tab-1", epicId: "epic-1", name: "Epic One" }], "tab-1");
     useComposerRunSettingsStore
       .getState()
@@ -648,12 +718,21 @@ describe("EpicAccessCoordinator", () => {
       'Task "Epic One" was deleted by Alice',
       { id: "epic-access:epic-1", cancel: null },
     );
+    expect(
+      ["epic-1", "epic-2"].map((epicId) =>
+        goneDrafts.some((targets) =>
+          targets.includes({ epicId, chatId: null, blockId: null }, null),
+        ),
+      ),
+    ).toEqual([true, false]);
   });
 
   it.each([
     {
       home: "cloud",
       durabilityStatus: "cloud" as const,
+      hasFreshCloudSyncStatus: false,
+      durabilityLegsNegotiated: false,
       unstampedHost: false,
       localRows: [],
       siblingRows: [],
@@ -662,10 +741,13 @@ describe("EpicAccessCoordinator", () => {
       expectedStaleLists: false,
       expectedPagesReset: true,
       expectedSiblingPagesReset: true,
+      expectedGoneHostId: null,
     },
     {
       home: "offline cloud",
       durabilityStatus: "offline" as const,
+      hasFreshCloudSyncStatus: false,
+      durabilityLegsNegotiated: false,
       unstampedHost: false,
       localRows: [],
       siblingRows: [],
@@ -674,10 +756,28 @@ describe("EpicAccessCoordinator", () => {
       expectedStaleLists: false,
       expectedPagesReset: true,
       expectedSiblingPagesReset: true,
+      expectedGoneHostId: null,
+    },
+    {
+      home: "pre-1.6 cloud peer (fresh sync, no durability legs)",
+      durabilityStatus: null,
+      hasFreshCloudSyncStatus: true,
+      durabilityLegsNegotiated: false,
+      unstampedHost: false,
+      localRows: [],
+      siblingRows: [],
+      expectedAccountTombstone: true,
+      expectedLocalTombstone: true,
+      expectedStaleLists: false,
+      expectedPagesReset: true,
+      expectedSiblingPagesReset: true,
+      expectedGoneHostId: null,
     },
     {
       home: "local",
       durabilityStatus: "local" as const,
+      hasFreshCloudSyncStatus: false,
+      durabilityLegsNegotiated: false,
       unstampedHost: false,
       localRows: [],
       siblingRows: ["epic-1"],
@@ -686,10 +786,13 @@ describe("EpicAccessCoordinator", () => {
       expectedStaleLists: false,
       expectedPagesReset: true,
       expectedSiblingPagesReset: false,
+      expectedGoneHostId: "host-local",
     },
     {
       home: "unstated with a known host",
       durabilityStatus: null,
+      hasFreshCloudSyncStatus: false,
+      durabilityLegsNegotiated: false,
       unstampedHost: false,
       localRows: [],
       siblingRows: ["epic-1"],
@@ -698,10 +801,28 @@ describe("EpicAccessCoordinator", () => {
       expectedStaleLists: true,
       expectedPagesReset: true,
       expectedSiblingPagesReset: false,
+      expectedGoneHostId: "host-local",
+    },
+    {
+      home: "@1.6 unknown peer (fresh sync, durability legs negotiated)",
+      durabilityStatus: null,
+      hasFreshCloudSyncStatus: true,
+      durabilityLegsNegotiated: true,
+      unstampedHost: false,
+      localRows: [],
+      siblingRows: ["epic-1"],
+      expectedAccountTombstone: false,
+      expectedLocalTombstone: true,
+      expectedStaleLists: true,
+      expectedPagesReset: true,
+      expectedSiblingPagesReset: false,
+      expectedGoneHostId: "host-local",
     },
     {
       home: "local without a host stamp",
       durabilityStatus: "local" as const,
+      hasFreshCloudSyncStatus: false,
+      durabilityLegsNegotiated: false,
       unstampedHost: true,
       localRows: ["epic-1"],
       siblingRows: ["epic-1"],
@@ -710,11 +831,14 @@ describe("EpicAccessCoordinator", () => {
       expectedStaleLists: false,
       expectedPagesReset: false,
       expectedSiblingPagesReset: false,
+      expectedGoneHostId: null,
     },
   ])(
     "closes a deleted $home task and applies its History scope without admitting a pending page",
     async ({
       durabilityStatus,
+      hasFreshCloudSyncStatus,
+      durabilityLegsNegotiated,
       localRows,
       siblingRows,
       expectedAccountTombstone,
@@ -722,6 +846,7 @@ describe("EpicAccessCoordinator", () => {
       expectedStaleLists,
       expectedPagesReset,
       expectedSiblingPagesReset,
+      expectedGoneHostId,
       unstampedHost,
     }) => {
       signInTestUser();
@@ -730,7 +855,11 @@ describe("EpicAccessCoordinator", () => {
       expect(getEpicSessionHandleHostId(handle)).toBe(
         unstampedHost ? null : "host-local",
       );
-      handle.store.setState({ durabilityStatus });
+      handle.store.setState({
+        durabilityStatus,
+        hasFreshCloudSyncStatus,
+        durabilityLegsNegotiated,
+      });
       seedTabs(
         [{ tabId: "tab-1", epicId: "epic-1", name: "Epic One" }],
         "tab-1",
@@ -826,6 +955,23 @@ describe("EpicAccessCoordinator", () => {
           "epic-1",
         ),
       ).toBe(expectedAccountTombstone);
+      expect(goneDrafts.map(({ hostId }) => hostId)).toEqual([
+        expectedGoneHostId,
+      ]);
+      expect(
+        ["host-local", "host-sibling", "host-other"].map((computer) =>
+          goneDrafts.some((targets) =>
+            targets.includes(
+              { epicId: "epic-1", chatId: null, blockId: null },
+              computer,
+            ),
+          ),
+        ),
+      ).toEqual([
+        expectedLocalTombstone,
+        expectedAccountTombstone,
+        expectedAccountTombstone,
+      ]);
 
       for (const [index, identity] of identities.entries()) {
         useCloudEpicTasksPagesStore
@@ -1961,6 +2107,158 @@ describe("EpicAccessCoordinator", () => {
         id: "epic-access:epic-1",
         cancel: null,
       });
+      // The text is this person's, whatever they can open now.
+      expect(goneDrafts).toEqual([]);
+    },
+  );
+
+  it.each([
+    { signal: "accessLost", taskHost: TEST_HOST_ID, allHosts: false },
+    { signal: "epicDeleted", taskHost: TEST_HOST_ID, allHosts: false },
+    { signal: "accessLost", taskHost: POOL_HOST_ID, allHosts: true },
+    { signal: "epicDeleted", taskHost: POOL_HOST_ID, allHosts: true },
+    { signal: "cloud deletion", taskHost: TEST_HOST_ID, allHosts: true },
+    { signal: "unavailable", taskHost: TEST_HOST_ID, allHosts: false },
+  ])(
+    "scopes pending shared chats on $signal at $taskHost",
+    async ({ signal, taskHost, allHosts }) => {
+      signInTestUser();
+      const epicId = "epic-1";
+      const task = openStoreForTestAtHost(
+        {
+          epicId,
+          userId: "user-1",
+          factories: silentLaneFactories(),
+          writeCommand: null,
+        },
+        taskHost,
+      );
+      __getOpenEpicRegistryForTests().acquire(epicId, () => task);
+      seedTabs([{ tabId: "tab-1", epicId, name: "Test" }], "tab-1");
+      useEpicCanvasStore.getState().openTileInTab("tab-1", {
+        type: "chat",
+        id: "chat-1",
+        instanceId: "saved-tile",
+        hostId: "saved-host",
+        name: "Saved",
+      });
+      const { router } = renderCoordinatorAt("/epics/epic-1/tab-1");
+      await waitFor(() =>
+        expect(router.state.location.pathname).toBe("/epics/epic-1/tab-1"),
+      );
+      const registry = getChatSessionRegistry();
+      function pending(chatId: string, hostId: string, userId: string) {
+        const identity = {
+          epicId,
+          hostId,
+          snapshotHostId: hostId,
+          chatId,
+          userId,
+        };
+        const current = createLegacyChatSessionHarness(identity);
+        const handle = registry.acquire(
+          { ...identity, scopeKey: userId },
+          () => current.handle,
+        );
+        const callbacks = current.callbacks();
+        callbacks.onConnectionStatus("open", null, null, null);
+        expect(handle.store.getState().snapshotLoaded).toBe(false);
+        return {
+          handle,
+          closeCount: () => current.closeCount(),
+          reply() {
+            act(() =>
+              emitLegacySnapshot(callbacks, identity, {
+                pendingFallback: undefined,
+                pendingReturn: undefined,
+              }),
+            );
+            expect(current.callbacks()).toBe(callbacks);
+          },
+        };
+      }
+      const active = pending("chat-1", TEST_HOST_ID, "user-1");
+      const warm = pending("chat-1", "host-2", "user-1");
+      registry.releaseHandle(epicId, "chat-1", "host-2", warm.handle);
+      const saved = pending("chat-1", "saved-host", "user-1");
+      const listed = pending("same-id", "listed-host", "user-1");
+      const projected = pending("same-id", "projected-host", "user-1");
+      const unrelated = pending("same-id", "separate-host", "user-1");
+      registry.releaseHandle(epicId, "same-id", "listed-host", listed.handle);
+      const other = pending("chat-2", TEST_HOST_ID, "user-2");
+      try {
+        act(() => {
+          if (signal !== "accessLost") {
+            const record = chatProjection("same-id", {
+              hostId: "projected-host",
+            });
+            task.store.setState((state) => ({
+              chatRecords: {
+                byId: { [record.id]: record },
+                allIds: [record.id],
+              },
+              chatRecordRefs: {
+                ...state.chatRecordRefs,
+                byKey: {
+                  listed: {
+                    chatId: "same-id",
+                    hostId: "listed-host",
+                    ownerUserId: "user-1",
+                    ownerEpoch: 0,
+                    title: "Listed",
+                    publicId: null,
+                    pendingMove: false,
+                    listedHarnessId: null,
+                    runSettingsSummary: null,
+                    deltaSeq: null,
+                  },
+                },
+              },
+            }));
+          }
+          if (signal === "cloud deletion")
+            task.store.setState({ durabilityStatus: "cloud" });
+          if (signal === "accessLost")
+            task.store.setState({ accessLost: true });
+          else if (signal === "epicDeleted" || signal === "cloud deletion")
+            task.store.setState({
+              epicDeleted: {
+                deletedByDisplayName: null,
+                deletedByTraycerUserId: null,
+              },
+            });
+          else
+            task.store.setState({
+              snapshotFetchError: {
+                code: "NOT_FOUND",
+                message: "room unavailable",
+                upgradeGuidance: null,
+              },
+            });
+        });
+        await waitFor(() =>
+          expect(useEpicCanvasStore.getState().openTabOrder).toEqual([]),
+        );
+        await waitFor(() => expect(router.state.location.pathname).toBe("/"));
+        expect(other.closeCount()).toBe(0);
+        expect(registry.listHandles()).toContain(other.handle);
+        const definite = signal !== "unavailable";
+        expect.soft(saved.closeCount()).toBe(definite ? 1 : 0);
+        const ownsListed = allHosts || signal === "epicDeleted";
+        expect.soft(listed.closeCount()).toBe(ownsListed ? 1 : 0);
+        expect.soft(projected.closeCount()).toBe(ownsListed ? 1 : 0);
+        expect.soft(unrelated.closeCount()).toBe(allHosts ? 1 : 0);
+        expect.soft(warm.closeCount()).toBe(allHosts ? 1 : 0);
+        expect.soft(active.closeCount()).toBe(signal === "unavailable" ? 0 : 1);
+        registry.releaseHandle(epicId, "chat-1", TEST_HOST_ID, active.handle);
+        active.reply();
+        expect(active.handle.store.getState().snapshotLoaded).toBe(
+          signal === "unavailable",
+        );
+        expect(useEpicCanvasStore.getState().openTabOrder).toEqual([]);
+      } finally {
+        disposeAllChatSessions();
+      }
     },
   );
 
@@ -3155,11 +3453,61 @@ describe("EpicAccessCoordinator", () => {
     }
 
     it("re-opens the session once when the epic's chat-records read succeeds after failing", async () => {
-      const { queryClient, requestFreshSnapshotSpy } = await openForbiddenEpic({
-        isDirty: false,
-        unsyncedQueueSize: 0,
+      const lanes = createLaneSessionDriver({
+        unaries: absentLaneUnaries(),
+        onLanesOpened: null,
       });
-
+      signInTestUser();
+      // The computer stays mounted while the separate pool verdict is pending.
+      const redirect = vi
+        .spyOn(getEpicSessionController(), "redirectTeamRefusal")
+        .mockReturnValue("checking");
+      onTestFinished(() => redirect.mockRestore());
+      const handle = openStoreForTestAtHost(
+        {
+          epicId: "epic-1",
+          userId: "user-1",
+          writeCommand: null,
+          factories: lanes.factories,
+        },
+        TEST_HOST_ID,
+      );
+      __getOpenEpicRegistryForTests().acquire("epic-1", () => handle);
+      seedTabs(
+        [{ tabId: "tab-1", epicId: "epic-1", name: "Epic One" }],
+        "tab-1",
+      );
+      const { queryClient } = renderCoordinatorAt("/epics/epic-1/tab-1");
+      const requestFreshSnapshotSpy = vi.spyOn(handle, "requestFreshSnapshot");
+      await act(async () => {
+        lanes.serve(laneTask({ permissionRole: "editor" }));
+        await handle.flush();
+      });
+      expect(handle.store.getState().permissionRole).toBe("editor");
+      const initial = lanes.statusCallbacks();
+      await act(async () => {
+        initial.onConnectionStatus(
+          "closed",
+          {
+            kind: "fatalError",
+            signInVerdict: null,
+            details: {
+              code: "FORBIDDEN",
+              retryable: false,
+              reason: "Task context is unavailable or not authorized",
+              incompatibleMethods: null,
+              upgradeGuidance: null,
+            },
+          },
+          null,
+          null,
+        );
+        await handle.flush();
+      });
+      expect(handle.store.getState()).toMatchObject({
+        accessLost: true,
+        snapshotFetchError: { code: "FORBIDDEN" },
+      });
       await act(async () => {
         await failChatRecordsRead(queryClient, "epic-1");
       });
@@ -3174,6 +3522,17 @@ describe("EpicAccessCoordinator", () => {
 
       expect(requestFreshSnapshotSpy).toHaveBeenCalledTimes(1);
 
+      await handle.flush();
+      expect(lanes.statusCallbacks()).not.toBe(initial);
+      await act(async () => {
+        lanes.serve(laneTask({ permissionRole: "editor" }));
+        await handle.flush();
+      });
+      expect(handle.store.getState()).toMatchObject({
+        accessLost: false,
+        permissionRole: "editor",
+        snapshotFetchError: null,
+      });
       // The watch disarmed on that first recovery: a later fail-then-succeed
       // cycle does not re-open again.
       await act(async () => {

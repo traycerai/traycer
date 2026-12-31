@@ -74,14 +74,22 @@ it("closes the replayed status subscription when a reconnect cannot serve the re
   assertTestFixture(first, "expected initial pool socket");
   first.sendOpenAck();
   await waitFor(() =>
-    expect(first.subscriptions.map(({ method }) => method)).toContain(
-      "epic.state.subscribe",
-    ),
+    expect(first.subscriptions.map(({ method }) => method)).toEqual([
+      "epic.status.subscribe",
+    ]),
   );
   const old = first.subscriptions.find(
     ({ method }) => method === "epic.status.subscribe",
   );
   assertTestFixture(old, "expected original status subscription");
+  // The status lead opens the records subscription, still unanswered here.
+  first.sendStreamFrame(old.streamId, poolStatusLaneSnapshot("first"), null);
+  await waitFor(() =>
+    expect(first.subscriptions.map(({ method }) => method)).toContain(
+      "epic.state.subscribe",
+    ),
+  );
+  receive.mockClear();
   // The socket can reconnect before the worker processes the lane-status messages.
   candidate.setDelivery("queued");
   first.closeFromServer();

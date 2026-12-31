@@ -3,13 +3,28 @@ import { personReactionContent } from "@traycer/protocol/host/courier/person-rea
 import * as requestAnswerLinks from "@/components/chat/segments/request-answer-links";
 import type { SlackUserMessage } from "@traycer/protocol/persistence/epic/schemas";
 import { makeMessageAt } from "@/components/chat/__tests__/chat-message-fixtures";
-import { courierClockLabel } from "@/components/courier/courier-time-label";
+import {
+  failedRowAt,
+  rateLimit,
+  settledRow,
+} from "@/components/courier/__tests__/courier-failure-fixtures";
+import { setupRow } from "@/components/courier/__tests__/courier-setup-row-fixture";
+import { courierDayClockLabel } from "@/components/courier/courier-time-label";
 import {
   courierSegmentKey,
   courierThreadMarks,
   type CourierThreadMarks,
   type CourierMarksContext,
 } from "@/components/courier/courier-thread-marks";
+import {
+  DENSE_INDEX,
+  DENSE_INDEX_UNLOADED_NONE,
+  focusedListRows,
+  NOW,
+  UNSEEN,
+  WHOLE_INDEX,
+  type FocusedIndexChat,
+} from "@/components/courier/__tests__/courier-focused-index-fixture";
 import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/system-sender";
 import { requestAnswerMessageId } from "@/components/chat/segments/use-request-session";
 import {
@@ -35,11 +50,11 @@ function cardTimeUnder(segment: MessageSegment): string | null {
       now: AT,
       unseen: null,
       greetedAt: null,
-      group: false,
+      teamChat: false,
       authors: null,
       viewerUserId: null,
       ownerUserId: null,
-    }).cardRunTime.get("turn") ?? null
+    }).cardRunTime.get("turn")?.label ?? null
   );
 }
 
@@ -59,6 +74,22 @@ describe("courierThreadMarks: the time under a run that ends on a card", () => {
       cardTimeUnder({ ...decided, request: stampOf("request-1", null, null) }),
     ).toBeNull();
   });
+
+  it.each(["notice first", "error first"])(
+    "draws none under a failure routing could not save, written %s",
+    (order) => {
+      const failed = settledRow(failedRowAt(1, 0, rateLimit(1)), 1);
+      const segments =
+        order === "notice first"
+          ? failed.segments
+          : failed.segments.toReversed();
+      const { cardRunTime } = courierThreadMarks(
+        [row({ ...failed, segments })],
+        CONTEXT,
+      );
+      expect(cardRunTime.size).toBe(0);
+    },
+  );
 
   it("keeps the run's own time under an approval without a request, an interview and any other card", () => {
     const interview: MessageSegment = {
@@ -95,6 +126,32 @@ describe("courierThreadMarks: the time under a run that ends on a card", () => {
       cardTimeUnder({ ...notice, id: "shell-gate-unchecked:call-1" }),
     ).not.toBeNull();
   });
+
+  it("keeps the run's own time under a post drawn as its line alone, not under one with a bubble", () => {
+    const post = (markdown: string, files: string[]): MessageSegment => ({
+      id: "post",
+      kind: "text",
+      markdown,
+      isStreaming: false,
+      connectorPost: {
+        sendId: "send-1",
+        provider: "slack",
+        place: { id: "C-eng", name: "#eng", kind: "public" },
+        thread: null,
+        status: "posted",
+        cause: null,
+        reason: null,
+        dismissed: false,
+        text: markdown === "" ? null : markdown,
+        files,
+        url: null,
+      },
+    });
+
+    expect(cardTimeUnder(post("", []))).not.toBeNull();
+    expect(cardTimeUnder(post("Deployed.", []))).toBeNull();
+    expect(cardTimeUnder(post("", ["report.pdf"]))).toBeNull();
+  });
 });
 
 /** Ten in the morning, local, on a fixed day. */
@@ -106,7 +163,7 @@ const CONTEXT: CourierMarksContext = {
   now: new Date(2026, 5, 10, 0, 0, 0, 0).getTime(),
   unseen: null,
   greetedAt: START,
-  group: false,
+  teamChat: false,
   authors: null,
   viewerUserId: null,
   ownerUserId: null,
@@ -115,6 +172,15 @@ const CONTEXT: CourierMarksContext = {
 function row(model: ChatMessage): TranscriptListRow {
   return { kind: "hydrated", key: model.id, ordinal: 0, model, part: null };
 }
+
+/** A row whose body is not loaded. */
+const NOT_LOADED: TranscriptListRow = {
+  kind: "placeholder",
+  key: "not-loaded",
+  ordinal: 0,
+  entry: null,
+  provenance: "index",
+};
 
 function person(index: number, at: number): ChatMessage {
   return makeMessageAt(index, "user", at);
@@ -159,18 +225,18 @@ describe("courierThreadMarks, the time on each bubble", () => {
 
     expect(marks.personBubbleTime.get("message-0")).toEqual({
       at: START,
-      label: courierClockLabel(START),
+      label: courierDayClockLabel(START, CONTEXT.now),
     });
     expect(marks.personBubbleTime.get("message-2")).toEqual({
       at: START + 5 * MINUTE,
-      label: courierClockLabel(START + 5 * MINUTE),
+      label: courierDayClockLabel(START + 5 * MINUTE, CONTEXT.now),
     });
     for (const id of ["a", "b"]) {
       expect(
         marks.botBubbleTime.get(courierSegmentKey("message-1", id)),
       ).toEqual({
         at: START + MINUTE,
-        label: courierClockLabel(START + MINUTE),
+        label: courierDayClockLabel(START + MINUTE, CONTEXT.now),
       });
     }
     expect(marks.personBubbleTime.size).toBe(2);
@@ -240,7 +306,10 @@ describe("courierThreadMarks, the time on each bubble", () => {
     const marks = courierThreadMarks([row(answer), row(fromAgent)], CONTEXT);
 
     expect([...marks.personBubbleTime]).toEqual([
-      [answer.id, { at: START, label: courierClockLabel(START) }],
+      [
+        answer.id,
+        { at: START, label: courierDayClockLabel(START, CONTEXT.now) },
+      ],
     ]);
   });
 
@@ -269,8 +338,111 @@ describe("courierThreadMarks, the time on each bubble", () => {
     );
 
     expect([...marks.cardRunTime]).toEqual([
-      ["message-0", courierClockLabel(START)],
+      [
+        "message-0",
+        { at: START, label: courierDayClockLabel(START, CONTEXT.now) },
+      ],
     ]);
+  });
+
+  function recovered(id: string): MessageSegment {
+    return {
+      kind: "text",
+      id,
+      markdown: id,
+      isStreaming: false,
+      externalReply: { sendId: id, status: "posted" },
+    };
+  }
+
+  it("counts the unseen bubbles and puts the New line above the first of them", () => {
+    const marks = courierThreadMarks(
+      [
+        row(person(0, START)),
+        row(bot(1, START + MINUTE, [recovered("seen")])),
+        row(person(2, START + 2 * MINUTE)),
+        row(bot(3, START + 3 * MINUTE, [recovered("a"), recovered("b")])),
+        row(bot(4, START + 4 * MINUTE, [recovered("c")])),
+      ],
+      {
+        ...CONTEXT,
+        unseen: { after: START + MINUTE, upTo: START + 4 * MINUTE },
+      },
+    );
+
+    expect(marks.unreadCount).toBe(3);
+    expect(marks.unreadFrom).toBe("message-3");
+    expect(marks.unreadMore).toBe(false);
+  });
+
+  /** Seen up to `START + MINUTE`, written up to `START + 3 * MINUTE`. */
+  const SEEN_ONE_MINUTE_IN: CourierMarksContext = {
+    ...CONTEXT,
+    unseen: { after: START + MINUTE, upTo: START + 3 * MINUTE },
+  };
+  const unseenReply = row(bot(2, START + 2 * MINUTE, [recovered("new")]));
+
+  it("counts only loaded bubbles, as a floor, with a row not loaded after the last seen one", () => {
+    const marks = courierThreadMarks(
+      [row(bot(0, START, [text("seen")])), NOT_LOADED, unseenReply],
+      SEEN_ONE_MINUTE_IN,
+    );
+
+    expect(marks.unreadCount).toBe(1);
+    expect(marks.unreadMore).toBe(true);
+  });
+
+  it("counts a floor with a row not loaded at the tail", () => {
+    const marks = courierThreadMarks(
+      [row(bot(0, START, [text("seen")])), unseenReply, NOT_LOADED],
+      SEEN_ONE_MINUTE_IN,
+    );
+
+    expect(marks.unreadMore).toBe(true);
+  });
+
+  it.each([
+    ["bot bubble", row(bot(0, START, [text("seen")]))],
+    ["person's message", row(person(0, START))],
+  ])(
+    "keeps a gap unknown when a seen %s follows the only row not loaded",
+    (_label, seen) => {
+      const marks = courierThreadMarks(
+        [NOT_LOADED, seen, unseenReply],
+        SEEN_ONE_MINUTE_IN,
+      );
+
+      expect(marks.unreadMore).toBe(true);
+    },
+  );
+
+  it("keeps the saved edge without losing a day change later in the screen", () => {
+    const first = row(person(0, START));
+    if (first.kind !== "hydrated") throw new Error("Expected a loaded person");
+    const marks = courierThreadMarks(
+      [
+        { ...first, heldStart: { opensDay: false, afterRunEnd: true } },
+        row(person(1, START + MINUTE)),
+        row(person(2, START + DAY)),
+      ],
+      { ...CONTEXT, greetedAt: null },
+    );
+    expect([...marks.dayBefore.keys()]).toEqual(["message-2"]);
+    expect(marks.afterRunEnd.has(first.key)).toBe(true);
+  });
+
+  it("keeps a genuine day line at the saved edge without adding a run gap", () => {
+    const first = row(person(0, START));
+    if (first.kind !== "hydrated") throw new Error("Expected a loaded person");
+    const marks = courierThreadMarks(
+      [
+        { ...first, heldStart: { opensDay: true, afterRunEnd: false } },
+        row(person(1, START + MINUTE)),
+      ],
+      { ...CONTEXT, now: CONTEXT.now + DAY },
+    );
+    expect([...marks.dayBefore]).toEqual([[first.key, "Yesterday"]]);
+    expect(marks.afterRunEnd.has(first.key)).toBe(false);
   });
 
   it("still opens a new day where the day changes", () => {
@@ -286,6 +458,7 @@ describe("courierThreadMarks, the time on each bubble", () => {
 const VIEWER = "member-viewer";
 const VIEWER_CONTEXT: CourierMarksContext = {
   ...CONTEXT,
+  teamChat: true,
   viewerUserId: VIEWER,
 };
 
@@ -335,35 +508,42 @@ describe("courierThreadMarks, a group chat", () => {
     ).toBe(true);
   });
 
+  it("is not one in a person's own chat, whoever wrote in it", () => {
+    const marks = courierThreadMarks(
+      [
+        row(person(0, START)),
+        row(teammate(1, START + MINUTE, "member-2")),
+        row(slackFrom(2, null, START + 2 * MINUTE)),
+        row(bot(3, START + 3 * MINUTE, [text("a")])),
+      ],
+      { ...VIEWER_CONTEXT, teamChat: false },
+    );
+
+    expect(marks.group).toBe(false);
+    expect(marks.authorStart.size).toBe(0);
+    expect(marks.otherPersonRows.size).toBe(0);
+  });
+
   it("is one when a Slack message's author has no linked member", () => {
     expect(groupOf([slackFrom(0, null, START)], VIEWER_CONTEXT)).toBe(true);
   });
 
-  it("is not one when a Slack message's author is the viewer", () => {
+  it("keeps a Slack message the viewer wrote as their own", () => {
     const marks = courierThreadMarks(
       [row(slackFrom(0, VIEWER, START))],
       VIEWER_CONTEXT,
     );
 
-    expect(marks.group).toBe(false);
     expect(marks.otherPersonRows.size).toBe(0);
   });
 
-  it("is not one for an agent's message or the viewer's own", () => {
-    expect(
-      groupOf([person(0, START), fromAgent(1, START + MINUTE)], VIEWER_CONTEXT),
-    ).toBe(false);
-  });
-
-  it("stays one with no other person's message loaded when the chat showed one", () => {
+  it("counts neither an agent's message nor the viewer's own as another person's", () => {
     const marks = courierThreadMarks(
-      [row(person(0, START)), row(bot(1, START + MINUTE, [text("a")]))],
-      { ...VIEWER_CONTEXT, group: true },
+      [row(person(0, START)), row(fromAgent(1, START + MINUTE))],
+      VIEWER_CONTEXT,
     );
 
-    expect(marks.group).toBe(true);
     expect(marks.otherPersonRows.size).toBe(0);
-    expect([...marks.authorStart]).toEqual(["message-1"]);
   });
 
   it("opens each run of the bot and of a teammate with a face, on its first row", () => {
@@ -449,15 +629,15 @@ describe("courierThreadMarks, a group chat", () => {
 
     expect(marks.personBubbleTime.get("message-1")).toEqual({
       at: START + MINUTE,
-      label: courierClockLabel(START + MINUTE),
+      label: courierDayClockLabel(START + MINUTE, VIEWER_CONTEXT.now),
     });
     expect(marks.personBubbleTime.get("message-0")).toEqual({
       at: START,
-      label: courierClockLabel(START),
+      label: courierDayClockLabel(START, VIEWER_CONTEXT.now),
     });
   });
 
-  it("leaves a chat only the viewer writes in with no faces and the same runs", () => {
+  it("gives the bot its face in a team's chat only the viewer has written in", () => {
     const marks = courierThreadMarks(
       [
         row(person(0, START)),
@@ -467,10 +647,30 @@ describe("courierThreadMarks, a group chat", () => {
       VIEWER_CONTEXT,
     );
 
-    expect(marks.group).toBe(false);
-    expect(marks.authorStart.size).toBe(0);
+    expect(marks.group).toBe(true);
+    expect(marks.botFace).toBe(true);
+    expect([...marks.authorStart]).toEqual(["message-2"]);
     expect(marks.otherPersonRows.size).toBe(0);
     expect([...marks.afterRunEnd]).toEqual(["message-2"]);
+  });
+});
+
+describe("courierThreadMarks, a worktree setup line", () => {
+  it("sets the line apart from the run before it and the row after it", () => {
+    const setup = {
+      ...setupRow(true, ["failed"]),
+      createdAt: START + MINUTE,
+    };
+    const marks = courierThreadMarks(
+      [
+        row(person(1, START)),
+        row(setup),
+        row(bot(2, START + 2 * MINUTE, [text("a")])),
+      ],
+      CONTEXT,
+    );
+
+    expect([...marks.afterRunEnd]).toEqual([setup.id, "message-2"]);
   });
 });
 
@@ -507,9 +707,36 @@ describe("courierThreadMarks, an answer to a request", () => {
     return courierThreadMarks(rows.map(row), {
       ...CONTEXT,
       viewerUserId,
+      teamChat: true,
       ownerUserId: OWNER,
     });
   }
+
+  it("stays another person's in a personal chat a connected service brought a message to, as an older Slack message does, with no face for the bot", () => {
+    const outside: ChatMessage = {
+      ...teammate(3, START + 3 * MINUTE, "slack:dan-kim"),
+      externalMessage: {
+        sender: { displayName: "Dan Kim", provider: "slack" },
+        replyable: true,
+        late: false,
+      },
+    };
+    const marks = courierThreadMarks(
+      [
+        ...answered("member"),
+        outside,
+        slackFrom(4, null, START + 4 * MINUTE),
+        bot(5, START + 5 * MINUTE, [text("a")]),
+      ].map(row),
+      { ...CONTEXT, viewerUserId: OWNER, ownerUserId: OWNER },
+    );
+
+    expect(marks.group).toBe(true);
+    expect(marks.botFace).toBe(false);
+    const others = [requestAnswerMessageId("r1"), "message-3", "message-4"];
+    expect([...marks.otherPersonRows.keys()]).toEqual(others);
+    expect([...marks.authorStart]).toEqual(others);
+  });
 
   it("is another person's, unnamed and on its own run, when a member answered and the viewer owns the chat", () => {
     const marks = marksFor(answered("member"), OWNER);
@@ -533,21 +760,18 @@ describe("courierThreadMarks, an answer to a request", () => {
   it("is the viewer's when the owner answered and the viewer owns the chat", () => {
     const marks = marksFor(answered("owner"), OWNER);
 
-    expect(marks.group).toBe(false);
     expect(marks.otherPersonRows.size).toBe(0);
   });
 
   it("is the viewer's when a member answered and the viewer is a member", () => {
     const marks = marksFor(answered("member"), MEMBER);
 
-    expect(marks.group).toBe(false);
     expect(marks.otherPersonRows.size).toBe(0);
   });
 
   it("is the viewer's while no settlement is loaded", () => {
     const marks = marksFor(answered(null), MEMBER);
 
-    expect(marks.group).toBe(false);
     expect(marks.otherPersonRows.size).toBe(0);
   });
 });
@@ -581,5 +805,39 @@ describe("courierThreadMarks, a long turn drawn as many items", () => {
     } finally {
       reads.mockRestore();
     }
+  });
+});
+
+describe("courierThreadMarks over a window of the Focused index", () => {
+  function marksOf(chat: FocusedIndexChat): CourierThreadMarks {
+    return courierThreadMarks(focusedListRows(chat), {
+      ...CONTEXT,
+      now: NOW,
+      greetedAt: null,
+      teamChat: false,
+      unseen: UNSEEN,
+    });
+  }
+
+  it("marks what a window of every row marks", () => {
+    const marks = marksOf(DENSE_INDEX);
+
+    expect(marks.unreadFrom).toBe("b10");
+    expect(marks.unreadCount).toBe(3);
+    expect(marks.unreadMore).toBe(true);
+    expect([...marks.dayBefore.keys()]).toEqual(["p0", "b10"]);
+    expect([...marks.afterRunEnd]).toEqual([
+      "b1",
+      "p3",
+      "p7",
+      "b10",
+      "p11",
+      "b12",
+    ]);
+    expect(marks).toEqual(marksOf(WHOLE_INDEX));
+  });
+
+  it("marks the same with a listed entry of class none that is not loaded", () => {
+    expect(marksOf(DENSE_INDEX_UNLOADED_NONE)).toEqual(marksOf(WHOLE_INDEX));
   });
 });

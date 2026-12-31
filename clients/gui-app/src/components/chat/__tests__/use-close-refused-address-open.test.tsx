@@ -60,6 +60,11 @@ import type { TilePlacement } from "@/stores/epics/canvas/actions";
 import type { ChatOpenExpectation } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { ChatPlacementAuthority } from "@/lib/chats/chat-placement-authority";
 import { useCloseRefusedAddressOpen } from "../use-close-refused-address-open";
+import {
+  SAVED_BOT_MARK,
+  savedMarkOf,
+  tileSavedWithMark,
+} from "@/components/task-bots/__tests__/chat-mark-fixture";
 
 const ADDRESS: ChatOpenAddress = {
   epicId: "task-1",
@@ -507,6 +512,50 @@ describe("a pool identity refusal", () => {
         instanceId
       ],
     ).toMatchObject({ ownerUserId: expected.ownerUserId });
+  });
+
+  it("drops the mark a tab remembered before its owner was known", () => {
+    const tabId = "tab-x";
+    const instanceId = openChatTileExpecting(tabId, "inst-matched", expected);
+    const held = readChatOpenExpectation(ADDRESS);
+    if (held === null) throw new Error("no expectation");
+    markChatOpenInstanceMatched(ADDRESS, held.token, instanceId);
+    const storedTile = () =>
+      useEpicCanvasStore.getState().canvasByTabId[tabId]?.tilesByInstanceId[
+        instanceId
+      ];
+    const opened = storedTile();
+    if (opened === undefined) throw new Error("no tile");
+    const marked = tileSavedWithMark(opened, SAVED_BOT_MARK);
+    useEpicCanvasStore.setState((state) => ({
+      canvasByTabId: Object.fromEntries(
+        Object.entries(state.canvasByTabId).map(([id, canvas]) => [
+          id,
+          canvas === undefined || id !== tabId
+            ? canvas
+            : {
+                ...canvas,
+                tilesByInstanceId: {
+                  ...canvas.tilesByInstanceId,
+                  [instanceId]: marked,
+                },
+              },
+        ]),
+      ),
+    }));
+    expect(savedMarkOf(storedTile())).toMatchObject({ kind: "bot" });
+
+    expect(
+      tagMatchedChatTile({
+        address: ADDRESS,
+        token: held.token,
+        instanceId,
+        ownerUserId: expected.ownerUserId,
+        isCurrent: () => tokenHeld() === held.token,
+      }),
+    ).toBe(true);
+
+    expect(savedMarkOf(storedTile())).toBeUndefined();
   });
 
   it("keeps the matched pool tile and its sibling on UNCONFIRMED", () => {

@@ -1,3 +1,4 @@
+import { ComposerFocusLayoutContext } from "@/components/home/composer/composer-focus-layout-context";
 import { DraftSurfaceProvider } from "@/providers/draft-surface-provider";
 import {
   act,
@@ -8,6 +9,7 @@ import {
   type RenderResult,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { create } from "zustand";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { hashAppQueryKey } from "@/lib/query/query-key-hash";
 import type { ReactElement } from "react";
@@ -37,6 +39,7 @@ import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-j
 import { createComposerEditorIncarnation } from "@/lib/composer/composer-editor-incarnation";
 import { harnessRow } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import { HostRuntimeContext } from "@/lib/host/runtime";
+import type { HostDirectoryService } from "@/lib/host/host-directory-service";
 import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 
@@ -53,7 +56,10 @@ interface HostEntryFixture {
   readonly transportDialability: "dialable";
 }
 
-export interface HostDirectoryFixture {
+export interface HostDirectoryFixture extends Pick<
+  HostDirectoryService,
+  "refreshAfterJoinedMiss"
+> {
   readonly findById: (hostId: string) => HostEntryFixture | null;
   readonly refresh: () => Promise<ReadonlyArray<HostEntryFixture>>;
   readonly getLocalHostId: () => string | null;
@@ -146,6 +152,8 @@ const host = vi.hoisted(() => ({
     }
   >(),
   createDispatchHostIds: [] as Array<string | null>,
+  /** Draws the real composer, editor and all, in place of the stub. */
+  realBody: false,
 }));
 
 export function updateProvidersQuery(update: {
@@ -345,28 +353,6 @@ vi.mock("@/hooks/epic/use-epic-create-mutation", async (importOriginal) => ({
   }),
 }));
 vi.mock(
-  "@/hooks/epic/use-epic-attach-environment-mutation",
-  async (importOriginal) => ({
-    ...(await importOriginal<
-      typeof import("@/hooks/epic/use-epic-attach-environment-mutation")
-    >()),
-    useEpicAttachmentClient: () => null,
-    useEpicAttachEnvironment: () => ({
-      mutateAsync: vi.fn(),
-      isPending: false,
-    }),
-  }),
-);
-vi.mock(
-  "@/hooks/epic/use-epic-batch-delete-mutation",
-  async (importOriginal) => ({
-    ...(await importOriginal<
-      typeof import("@/hooks/epic/use-epic-batch-delete-mutation")
-    >()),
-    useEpicDiscardCreatedIfEmpty: () => vi.fn(() => Promise.resolve(false)),
-  }),
-);
-vi.mock(
   "@/hooks/harnesses/use-gui-harness-catalog",
   async (importOriginal) => ({
     ...(await importOriginal<
@@ -399,8 +385,12 @@ vi.mock("@/hooks/providers/use-resolved-seeded-profile-id", () => ({
   useResolvedSeededProfileId: (_harnessId: string, profileId: string | null) =>
     profileId,
 }));
-vi.mock("@/components/home/composer/composer-body", async () => {
+vi.mock("@/components/home/composer/composer-body", async (importOriginal) => {
   const React = await import("react");
+  const actual =
+    await importOriginal<
+      typeof import("@/components/home/composer/composer-body")
+    >();
   const { ComposerSendButton } =
     await import("@/components/home/composer/composer-send-button");
   return {
@@ -413,6 +403,7 @@ vi.mock("@/components/home/composer/composer-body", async () => {
       host.installEditor = () => {
         props.editorRef.current = editorHandle();
       };
+      if (host.realBody) return React.createElement(actual.ComposerBody, props);
       const send = host.useRealSend
         ? React.createElement(ComposerSendButton, {
             canSubmit: props.canSubmit,
@@ -538,9 +529,6 @@ vi.mock(
     useComposerSurfaceHostKey: () => LANDING_SURFACE,
   }),
 );
-vi.mock("@/hooks/sandboxes/use-sandbox-agent-gate", () => ({
-  useSandboxAgentGate: () => ({ blocked: false, hint: null, notice: null }),
-}));
 vi.mock("@/components/settings/host-scope/use-host-options", async () => {
   const { hostOptionsFixture, hostScopeOptionFixture } =
     await import("@/components/settings/host-scope/host-scope-fixture");
@@ -593,11 +581,18 @@ vi.mock("@/hooks/composer/use-landing-composer-paste", async (importActual) => {
 vi.mock("@/hooks/workspace/use-resolved-workspace-folders-query", () => ({
   useResolvedWorkspaceFolders: () => ({ folders: [], isLoading: false }),
 }));
+vi.mock("@/components/epic-canvas/renderers/opening-chat-view", () => ({
+  OpeningChatView: (props: { readonly status: ReactNode }) => props.status,
+}));
 vi.mock("@/lib/composer/workspace-composer-availability", () => ({
   deriveFolderlessAllowedWorkspaceAvailability: () => ({ disabledHint: null }),
   workspaceComposerCanStart: () => true,
 }));
 vi.mock("@/components/home/composer/surface-activity-hooks", () => ({
+  useListActivity: (active: boolean) => ({
+    enabled: active,
+    subscribed: active,
+  }),
   useSurfaceActivity: () => true,
 }));
 vi.mock("@/components/chat/composer/picker/use-composer-picker-items", () => ({
@@ -626,9 +621,14 @@ vi.mock("@/components/chat/composer/use-profile-eligibility-gate", () => ({
 vi.mock("@/components/chat/composer/provider-reauth-banner", () => ({
   ProviderReauthBanner: () => null,
 }));
+/** Whether the person is speaking into the composer. */
+export const useDictationSession = create<{ readonly open: boolean }>(() => ({
+  open: false,
+}));
 vi.mock("@/hooks/composer/use-composer-dictation", () => ({
   useComposerDictation: () => ({
     dictationControl: null,
+    dictationSessionOpen: useDictationSession((state) => state.open),
     dictationPreparing: null,
   }),
 }));
@@ -720,8 +720,10 @@ vi.mock(
 vi.mock("@/lib/host", () => {
   const directory = {
     getLocalHostId: () => null,
+    awaitsFirstListing: () => false,
     knownHostIds: () => [],
     refresh: vi.fn(),
+    refreshAfterJoinedMiss: () => undefined,
     findById: (hostId: string) =>
       host.poolDirectoryEntry?.hostId === hostId
         ? host.poolDirectoryEntry
@@ -735,6 +737,7 @@ vi.mock("@/lib/host", () => {
   };
   const auth = {
     environmentCloud: () => ({ onOriginSignIn: () => true }),
+    revalidateCurrentContext: () => Promise.resolve({ kind: "valid" as const }),
     createSandbox: host.poolCreateSandbox,
     getTeamEnvironment: host.poolGetTeamEnvironment,
   };
@@ -746,6 +749,7 @@ vi.mock("@/lib/host", () => {
     useHostBinding: () =>
       host.poolControlsEnabled ? { auth, directory, hostClient } : host.binding,
     useHostClient: () => null,
+    useAuthService: () => auth,
     useHostDirectory: () => directory,
     useHostRuntimeClient: () => null,
   };
@@ -995,13 +999,19 @@ export function payloadProfileId(
  * How the composer gets its settings: none, its draft's shell, or its draft's
  * shell inside the draft surface the app wraps it in.
  */
-type ComposerMount = "plain" | "draft-shell" | "draft-surface";
+type ComposerMount = "plain" | "focus-row" | "draft-shell" | "draft-surface";
 
 function composerElement(
   draftId: string | null,
   mount: ComposerMount,
 ): ReactElement {
   switch (mount) {
+    case "focus-row":
+      return (
+        <ComposerFocusLayoutContext value>
+          {composerElement(draftId, "plain")}
+        </ComposerFocusLayoutContext>
+      );
     case "plain":
       return (
         <LandingComposer
@@ -1057,6 +1067,10 @@ export function mountComposer(
   companion: ReactNode | null,
 ): RenderResult {
   return renderComposer(draftId, companion, null, "plain");
+}
+
+export function mountComposerInFocusRow(draftId: string): RenderResult {
+  return renderComposer(draftId, null, null, "focus-row");
 }
 
 export function mountComposerWithHostBinding(
@@ -1222,6 +1236,8 @@ export function setupComposerHarness(): void {
   host.poolGetTeamEnvironment.mockReset();
   host.poolOpenTransport.mockReset();
   host.createDispatchHostIds = [];
+  host.realBody = false;
+  useDictationSession.setState({ open: false });
   releaseCreate = () => undefined;
   createEpic.mockReset();
   createEpic.mockImplementation(

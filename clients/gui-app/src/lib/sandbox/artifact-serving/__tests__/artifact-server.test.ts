@@ -1,16 +1,22 @@
 // @vitest-environment node
 //
-// Pure data/logic over ArtifactServer, no DOM needed: running under jsdom
+// Use a separate DOM only for the generated page. Running the suite under jsdom
 // would put this file's own `new TextEncoder().encode(...)` / `new
 // Uint8Array(...)` literals and the production code's internal byte
 // construction in different realms, and toEqual on cross-realm typed arrays
 // can fail even when the bytes are identical.
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { Buffer } from "node:buffer";
 import {
   EPIC_READ_ARTIFACT_OBJECT_RANGE_MAX_BYTES,
   EPIC_READ_ARTIFACT_OBJECT_TEXT_MAX_BYTES,
 } from "@traycer/protocol/host/epic/artifact-objects";
-import { ARTIFACT_OBJECT_SPAN_BYTES } from "@traycer-clients/shared/platform/sandbox-artifacts";
+import {
+  ARTIFACT_OBJECT_SPAN_BYTES,
+  isSandboxArtifactRepresentationId,
+  sandboxArtifactRepresentationId,
+} from "@traycer-clients/shared/platform/sandbox-artifacts";
+import { JSDOM, VirtualConsole } from "jsdom";
 import { describe, expect, it, vi } from "vitest";
 import {
   buildArtifactAddress,
@@ -27,9 +33,12 @@ import type {
   ArtifactManifestEntry,
 } from "../artifact-manifest";
 import {
-  ArtifactServer,
+  type ArtifactOutsideReference,
+  type ArtifactReadSpan,
   type ArtifactReadSpanResult,
+  ArtifactServer,
   type ArtifactServeResult,
+  fenceArtifactReadSpan,
 } from "../artifact-server";
 
 /** The most one reply carries. */
@@ -54,11 +63,13 @@ const DOCUMENT_OPTIONS: ArtifactDocumentOptions = {
 };
 
 /**
- * The options the server composes a page with: the shared ones plus the root
- * the served tree lives under, which the page's links are confined to.
+ * The options the server composes a page with: the shared ones plus the
+ * folders holding the artifact's pages, which the page's links are confined to.
  */
-function composedWith(artifactRootPath: string): ArtifactDocumentOptions {
-  return { ...DOCUMENT_OPTIONS, artifactRootPath };
+function composedWith(
+  ...artifactPageFolders: readonly string[]
+): ArtifactDocumentOptions {
+  return { ...DOCUMENT_OPTIONS, artifactPageFolders };
 }
 
 function entry(
@@ -275,7 +286,10 @@ describe("ArtifactServer.serve — manifest and outside resolver", () => {
     });
 
     expect(resolveOutsideReference).toHaveBeenCalledTimes(1);
-    expect(resolveOutsideReference).toHaveBeenCalledWith("elsewhere.bin");
+    expect(resolveOutsideReference).toHaveBeenCalledWith(
+      "elsewhere.bin",
+      expect.any(AbortSignal),
+    );
     expect(readSpan).toHaveBeenCalledWith(
       "sha-outside",
       0,
@@ -347,7 +361,7 @@ describe("ArtifactServer.serve — a page the artifact lacks", () => {
     expect(page.kind).toBe("bytes");
     if (page.kind === "bytes") {
       expect(new TextDecoder().decode(page.bytes)).toBe(
-        buildMissingPageDocument(composedWith("/site/")),
+        buildMissingPageDocument(DOCUMENT_OPTIONS),
       );
       expect(page.mediaType).toBe("text/html; charset=utf-8");
     }
@@ -385,7 +399,7 @@ describe("ArtifactServer.serve — a page the host will not hand over", () => {
    * say what happened.
    */
   it.each(["failed", "not-downloaded", "missing"])(
-    "answers a document the host refused with %s using the unreachable stand-in",
+    "answers a document read of %s with the appropriate stand-in",
     async (reason) => {
       const readSpan = vi.fn((): Promise<ArtifactReadSpanResult> =>
         Promise.resolve({ unavailable: reason }),
@@ -407,12 +421,79 @@ describe("ArtifactServer.serve — a page the host will not hand over", () => {
       expect(page.kind).toBe("bytes");
       if (page.kind === "bytes") {
         expect(new TextDecoder().decode(page.bytes)).toBe(
-          buildUnreachablePageDocument(composedWith("/site/")),
+          buildUnreachablePageDocument(
+            DOCUMENT_OPTIONS,
+            reason === "missing" ? "unreachable" : "waiting",
+          ),
         );
         expect(page.mediaType).toBe("text/html; charset=utf-8");
       }
     },
   );
+
+  it("distinguishes an unanswered page read from a denial, even on the same mount", async () => {
+    const read = vi
+      .fn<ArtifactReadSpan>()
+      .mockResolvedValueOnce({ unavailable: "not-downloaded" })
+      .mockRejectedValueOnce(
+        new HostRpcError({
+          code: "FORBIDDEN",
+          message: "Access withdrawn",
+          requestId: "1",
+          method: "epic.readArtifactObject",
+          fatalDetails: null,
+        }),
+      );
+    const server = new ArtifactServer({
+      treePath: "site",
+      manifest: htmlPage(10),
+      readSpan: read,
+      document: DOCUMENT_OPTIONS,
+    });
+    const ask = async () => {
+      const page = await server.serve({
+        path: "site/report.html",
+        offset: 0,
+        length: FOUR_MIB,
+        signal: signal(),
+      });
+      if (page.kind !== "bytes") throw new Error("expected the stand-in");
+      return new TextDecoder().decode(page.bytes);
+    };
+    const url = "traycer-artifact://artifact-a1--m1/site/report.html";
+    const posts: unknown[] = [];
+    const { window } = new JSDOM(await ask(), {
+      url,
+      runScripts: "dangerously",
+      virtualConsole: new VirtualConsole(),
+      beforeParse(win) {
+        win.postMessage = (message: unknown) => posts.push(message);
+        win.ResizeObserver = class {
+          observe() {}
+          unobserve() {}
+          disconnect() {}
+        };
+      },
+    });
+    try {
+      await new Promise<void>((resolve) =>
+        window.addEventListener("load", () => resolve(), { once: true }),
+      );
+      const ready = posts.find(
+        (message) =>
+          typeof message === "object" &&
+          message !== null &&
+          "method" in message &&
+          message.method === "traycer/notifications/document-ready",
+      );
+      expect(ready).toMatchObject({
+        params: { nonce: DOCUMENT_OPTIONS.nonce, url, waiting: true },
+      });
+    } finally {
+      window.close();
+    }
+    expect(await ask()).toContain('"artifactPage":"unreachable"');
+  });
 
   /**
    * The two stand-ins must not be one document. They report themselves
@@ -421,17 +502,14 @@ describe("ArtifactServer.serve — a page the host will not hand over", () => {
    * try again" — so one server has to tell a page it LACKS from a page whose
    * read it could not finish.
    *
-   * The roles are also asserted as the strings the serialized bootstrap and
-   * the bridge's dispatcher agree on. Nothing else ties those three literals
-   * together: the bootstrap is `toString`'d into the document and never runs
-   * in a test, so a typo there would ship with every test green and the
-   * overlay would simply never appear.
+   * The serialized bootstrap and the bridge's dispatcher agree on these
+   * strings. A typo in either would leave the reader with an empty page.
    */
   it("answers a refused page and an absent one with different stand-ins", async () => {
     const server = new ArtifactServer({
       treePath: "site",
       manifest: htmlPage(10),
-      readSpan: () => Promise.resolve({ unavailable: "failed" }),
+      readSpan: () => Promise.resolve({ unavailable: "missing" }),
       document: DOCUMENT_OPTIONS,
     });
     const text = async (path: string): Promise<string> => {
@@ -495,7 +573,7 @@ describe("ArtifactServer.serve — a page the host will not hand over", () => {
     expect(refused.kind).toBe("bytes");
     if (refused.kind === "bytes") {
       expect(new TextDecoder().decode(refused.bytes)).toBe(
-        buildUnreachablePageDocument(composedWith("/site/")),
+        buildUnreachablePageDocument(DOCUMENT_OPTIONS, "waiting"),
       );
     }
 
@@ -505,7 +583,7 @@ describe("ArtifactServer.serve — a page the host will not hand over", () => {
       expect(new TextDecoder().decode(served.bytes)).toBe(
         buildArtifactDocument(
           new TextDecoder().decode(rawHtml),
-          composedWith("/site/"),
+          composedWith(),
         ),
       );
     }
@@ -513,8 +591,7 @@ describe("ArtifactServer.serve — a page the host will not hand over", () => {
   });
 
   /**
-   * A read that throws delivered no bytes, so it gets the same stand-in and
-   * the same retry as a host refusal.
+   * A connection that broke before the host could answer may recover.
    */
   it("answers a page whose read threw with the retry stand-in, and reads again on the next ask", async () => {
     const rawHtml = new TextEncoder().encode("<p>report</p>");
@@ -550,16 +627,13 @@ describe("ArtifactServer.serve — a page the host will not hand over", () => {
     const first = await ask();
     if (first.kind !== "bytes") throw new Error("expected the stand-in page");
     expect(new TextDecoder().decode(first.bytes)).toBe(
-      buildUnreachablePageDocument(composedWith("/site/")),
+      buildUnreachablePageDocument(DOCUMENT_OPTIONS, "waiting"),
     );
 
     const second = await ask();
     if (second.kind !== "bytes") throw new Error("expected the composed page");
     expect(new TextDecoder().decode(second.bytes)).toBe(
-      buildArtifactDocument(
-        new TextDecoder().decode(rawHtml),
-        composedWith("/site/"),
-      ),
+      buildArtifactDocument(new TextDecoder().decode(rawHtml), composedWith()),
     );
     expect(readSpan).toHaveBeenCalledTimes(2);
   });
@@ -647,6 +721,7 @@ describe("ArtifactServer.serve — raw bytes", () => {
       offset: 10,
       totalBytes: 10,
       mediaType: "application/octet-stream",
+      representationId: sandboxArtifactRepresentationId(["raw", "sha-1"]),
     });
     expect(readSpan).not.toHaveBeenCalled();
   });
@@ -878,6 +953,7 @@ describe("ArtifactServer.serve — raw bytes", () => {
       offset: 0,
       totalBytes: 0,
       mediaType: "application/octet-stream",
+      representationId: sandboxArtifactRepresentationId(["raw", "sha-1"]),
     });
     expect(readSpan).toHaveBeenCalledTimes(1);
 
@@ -1094,6 +1170,60 @@ describe("ArtifactServer.serve — HTML documents", () => {
     }
   });
 
+  it("confines a page's links to the folders holding the artifact's own pages, each named once", async () => {
+    const rawHtml = new TextEncoder().encode("<p>hi</p>");
+    const page = htmlEntry(rawHtml, {});
+    const server = new ArtifactServer({
+      treePath: "site",
+      // `assets` holds no page, so a link into it is not one the frame follows.
+      manifest: {
+        files: {
+          "index.html": page,
+          "about.html": page,
+          "docs/guide.htm": page,
+          "assets/logo.png": entry({ sha256: "sha-logo" }),
+        },
+      },
+      readSpan: spanOf(rawHtml, page.mediaType),
+      document: DOCUMENT_OPTIONS,
+    });
+
+    const result = await server.serve({
+      path: "site/index.html",
+      offset: 0,
+      length: FOUR_MIB,
+      signal: signal(),
+    });
+
+    if (result.kind !== "bytes") throw new Error("page was not served");
+    expect(new TextDecoder().decode(result.bytes)).toBe(
+      buildArtifactDocument("<p>hi</p>", composedWith("/site/", "/site/docs/")),
+    );
+  });
+
+  it("gives a single-file artifact's page no folders, the pages beside it being other artifacts", async () => {
+    const rawHtml = new TextEncoder().encode("<p>hi</p>");
+    const page = htmlEntry(rawHtml, {});
+    const server = new ArtifactServer({
+      treePath: "spec",
+      manifest: manifestWith("report.html", page),
+      readSpan: spanOf(rawHtml, page.mediaType),
+      document: DOCUMENT_OPTIONS,
+    });
+
+    const result = await server.serve({
+      path: "spec/report.html",
+      offset: 0,
+      length: FOUR_MIB,
+      signal: signal(),
+    });
+
+    if (result.kind !== "bytes") throw new Error("page was not served");
+    expect(new TextDecoder().decode(result.bytes)).toBe(
+      buildArtifactDocument("<p>hi</p>", composedWith()),
+    );
+  });
+
   it("slices a composed document across multiple requests and reassembles it exactly, reading the source only once", async () => {
     const rawHtml = new TextEncoder().encode("<p>hello artifact world</p>");
     const e = htmlEntry(rawHtml, {});
@@ -1305,10 +1435,10 @@ describe("ArtifactServer.serve — HTML documents", () => {
       throw new Error("expected both compositions to succeed");
     }
     expect(new TextDecoder().decode(changed.bytes)).toBe(
-      buildArtifactDocument("<p>bb</p>", composedWith("/")),
+      buildArtifactDocument("<p>bb</p>", composedWith()),
     );
     expect(new TextDecoder().decode(first.bytes)).toBe(
-      buildArtifactDocument("<p>a</p>", composedWith("/")),
+      buildArtifactDocument("<p>a</p>", composedWith()),
     );
   });
 
@@ -1323,6 +1453,9 @@ describe("ArtifactServer.serve — HTML documents", () => {
       readSpan,
       document: DOCUMENT_OPTIONS,
     });
+    expect(await server.prepareDocument("index.html", signal())).toBe(
+      "unreachable",
+    );
 
     const result = await server.serve({
       path: "index.html",
@@ -1450,6 +1583,11 @@ describe("ArtifactServer.serve — HTML documents", () => {
       offset: expectedLength,
       totalBytes: expectedLength,
       mediaType: "text/html; charset=utf-8",
+      representationId: sandboxArtifactRepresentationId([
+        "document",
+        DOCUMENT_OPTIONS.nonce,
+        "sha-html",
+      ]),
     });
   });
 
@@ -2045,6 +2183,7 @@ describe("ArtifactServer.serve — tree-path nesting", () => {
 
     expect(resolveOutsideReference).toHaveBeenCalledWith(
       "parent/other/clip.mp4",
+      expect.any(AbortSignal),
     );
     expect(result.kind).toBe("bytes");
     if (result.kind === "bytes") {
@@ -2079,7 +2218,10 @@ describe("ArtifactServer.serve — tree-path nesting", () => {
         signal: signal(),
       });
 
-      expect(resolveOutsideReference).toHaveBeenCalledWith(path);
+      expect(resolveOutsideReference).toHaveBeenCalledWith(
+        path,
+        expect.any(AbortSignal),
+      );
       expect(result.kind).toBe("bytes");
       if (result.kind === "bytes") {
         // Raw, byte for byte - never run through buildArtifactDocument.
@@ -2114,7 +2256,10 @@ describe("ArtifactServer.serve — tree-path nesting", () => {
       signal: signal(),
     });
 
-    expect(resolveOutsideReference).toHaveBeenCalledWith("report-other/x");
+    expect(resolveOutsideReference).toHaveBeenCalledWith(
+      "report-other/x",
+      expect.any(AbortSignal),
+    );
     expect(readSpan).not.toHaveBeenCalled();
     expect(result).toEqual({
       kind: "unavailable",
@@ -2148,5 +2293,268 @@ describe("ArtifactServer.serve — tree-path nesting", () => {
     });
     expect(readSpan).not.toHaveBeenCalled();
     expect(resolveOutsideReference).not.toHaveBeenCalled();
+  });
+});
+
+describe("ArtifactServer.serve — files the page did not get", () => {
+  const picture = entry({ mediaType: "image/png" });
+
+  async function reportedWhen(
+    gone: ArtifactOutsideReference,
+    path: string,
+    readSpan: ArtifactReadSpan,
+  ) {
+    const onFileUnavailable = vi.fn();
+    const server = new ArtifactServer({
+      treePath: "canvas",
+      manifest: manifestWith("assets/plan.png", picture),
+      readSpan,
+      document: DOCUMENT_OPTIONS,
+      resolveOutsideReference: (outside) =>
+        outside === "canvas/assets/gone.png" ? gone : picture,
+      onFileUnavailable,
+    });
+    await server
+      .serve({ path, offset: 0, length: 10, signal: signal() })
+      .catch(() => undefined);
+    return onFileUnavailable.mock.calls;
+  }
+  const reported = (path: string, readSpan: ArtifactReadSpan) =>
+    reportedWhen(null, path, readSpan);
+  const missing = () => Promise.resolve({ unavailable: "missing" });
+
+  it("reports a file of the artifact that could not be read", async () => {
+    const calls = [["assets/plan.png", picture]];
+    expect(await reported("canvas/assets/plan.png", missing)).toEqual(calls);
+    expect(
+      await reported("canvas/assets/plan.png", () =>
+        Promise.reject(new Error("the computer could not be reached")),
+      ),
+    ).toEqual(calls);
+  });
+
+  it("reports a file the artifact does not have", async () => {
+    expect(await reported("canvas/assets/gone.png", missing)).toEqual([
+      ["assets/gone.png", null],
+    ]);
+  });
+
+  it("reports a file that no artifact has, once the computer has said so", async () => {
+    const gone = { kind: "missing" as const, isCurrent: () => true };
+    expect(await reportedWhen(gone, "canvas/assets/gone.png", missing)).toEqual(
+      [["assets/gone.png", null]],
+    );
+  });
+
+  it("reports nothing for a file nobody could look up, or another artifact's", async () => {
+    const path = "canvas/assets/gone.png";
+    expect(await reportedWhen("unavailable", path, missing)).toEqual([]);
+    expect(
+      await reportedWhen(
+        { kind: "missing", isCurrent: () => false },
+        path,
+        missing,
+      ),
+    ).toEqual([]);
+    expect(
+      await reportedWhen(
+        {
+          entry: picture,
+          readSpan: missing,
+          authorityKey: "another",
+          isCurrent: () => true,
+        },
+        path,
+        missing,
+      ),
+    ).toEqual([]);
+  });
+
+  it("reports a file of the artifact whose bytes may not be served just now", async () => {
+    const fenced = fenceArtifactReadSpan(
+      spanOf(new Uint8Array(10), "image/png"),
+      () => false,
+    );
+    expect(await reported("canvas/assets/plan.png", fenced)).toEqual([
+      ["assets/plan.png", picture],
+    ]);
+  });
+
+  it("reports nothing for a file that was read", async () => {
+    expect(
+      await reported(
+        "canvas/assets/plan.png",
+        spanOf(new Uint8Array(10), "image/png"),
+      ),
+    ).toEqual([]);
+  });
+
+  it.each([
+    "other/assets/plan.png",
+    "canvas-2/assets/plan.png",
+    "canvas/../other/plan.png",
+    "canvas/%2e%2e/other/plan.png",
+    "https://example.com/canvas/assets/plan.png",
+  ])("reports nothing for %s, outside the artifact", async (path) => {
+    expect(await reported(path, missing)).toEqual([]);
+  });
+});
+
+describe("ArtifactServer.serve — a span's representation identity", () => {
+  const PAGE = new TextEncoder().encode("<p>page</p>");
+
+  function bytesResult(result: ArtifactServeResult) {
+    if (result.kind !== "bytes") throw new Error("expected bytes");
+    return result;
+  }
+
+  function serverFor(files: ArtifactManifest, readSpan: ArtifactReadSpan) {
+    return new ArtifactServer({
+      treePath: "site",
+      manifest: files,
+      readSpan,
+      document: DOCUMENT_OPTIONS,
+    });
+  }
+
+  function serve(
+    server: ArtifactServer,
+    path: string,
+    offset: number,
+    length: number,
+  ): Promise<ArtifactServeResult> {
+    return server.serve({ path, offset, length, signal: signal() });
+  }
+
+  it("keeps one identity across every span of a raw file at one path", async () => {
+    const content = new Uint8Array(40).fill(3);
+    const server = serverFor(
+      manifestWith("data.bin", entry({ sha256: "sha-raw", byteLength: 40 })),
+      spanOf(content, "application/octet-stream"),
+    );
+
+    const first = bytesResult(await serve(server, "site/data.bin", 0, 10));
+    const second = bytesResult(await serve(server, "site/data.bin", 10, 10));
+    const last = bytesResult(await serve(server, "site/data.bin", 30, 10));
+
+    expect(first.representationId).toBe(
+      sandboxArtifactRepresentationId(["raw", "sha-raw"]),
+    );
+    expect(second.representationId).toBe(first.representationId);
+    expect(last.representationId).toBe(first.representationId);
+  });
+
+  it("keeps one identity across every span of a composed document", async () => {
+    const e = entry({
+      sha256: "sha-doc",
+      byteLength: PAGE.length,
+      mediaType: "text/html; charset=utf-8",
+    });
+    const server = serverFor(
+      manifestWith("index.html", e),
+      spanOf(PAGE, e.mediaType),
+    );
+
+    const first = bytesResult(await serve(server, "site/index.html", 0, 20));
+    const second = bytesResult(await serve(server, "site/index.html", 20, 20));
+
+    expect(first.representationId).toBe(
+      sandboxArtifactRepresentationId([
+        "document",
+        DOCUMENT_OPTIONS.nonce,
+        "sha-doc",
+      ]),
+    );
+    expect(second.representationId).toBe(first.representationId);
+  });
+
+  it("gives the same path another identity once the manifest replaces its file, raw or composed", async () => {
+    const server = serverFor(
+      manifestWith("data.bin", entry({ sha256: "sha-old", byteLength: 10 })),
+      spanOf(new Uint8Array(10), "application/octet-stream"),
+    );
+    const before = bytesResult(await serve(server, "site/data.bin", 0, 5));
+
+    server.replaceManifest(
+      manifestWith("data.bin", entry({ sha256: "sha-new", byteLength: 10 })),
+    );
+    const after = bytesResult(await serve(server, "site/data.bin", 0, 5));
+
+    expect(after.representationId).not.toBe(before.representationId);
+    expect(after.representationId).toBe(
+      sandboxArtifactRepresentationId(["raw", "sha-new"]),
+    );
+
+    const page = (sha256: string) =>
+      entry({
+        sha256,
+        byteLength: PAGE.length,
+        mediaType: "text/html; charset=utf-8",
+      });
+    const pages = serverFor(
+      manifestWith("index.html", page("sha-page-1")),
+      spanOf(PAGE, "text/html; charset=utf-8"),
+    );
+    const composedBefore = bytesResult(
+      await serve(pages, "site/index.html", 0, 10),
+    );
+    pages.replaceManifest(manifestWith("index.html", page("sha-page-2")));
+    const composedAfter = bytesResult(
+      await serve(pages, "site/index.html", 0, 10),
+    );
+    expect(composedAfter.representationId).not.toBe(
+      composedBefore.representationId,
+    );
+  });
+
+  it("tells a raw file, a composed document and each stand-in page apart", async () => {
+    const html = entry({
+      sha256: "sha-page",
+      byteLength: PAGE.length,
+      mediaType: "text/html; charset=utf-8",
+    });
+    const raw = entry({ sha256: "sha-page", byteLength: PAGE.length });
+    const manifest: ArtifactManifest = {
+      files: { "index.html": html, "same.bin": raw, "refused.html": html },
+    };
+    const readable = serverFor(manifest, spanOf(PAGE, html.mediaType));
+    const unreachable = new ArtifactServer({
+      treePath: "site",
+      manifest,
+      readSpan: () => Promise.resolve({ unavailable: "failed" }),
+      document: DOCUMENT_OPTIONS,
+    });
+
+    const ids = {
+      composed: bytesResult(await serve(readable, "site/index.html", 0, 5))
+        .representationId,
+      raw: bytesResult(await serve(readable, "site/same.bin", 0, 5))
+        .representationId,
+      missing: bytesResult(await serve(readable, "site/gone.html", 0, 5))
+        .representationId,
+      unreachable: bytesResult(
+        await serve(unreachable, "site/refused.html", 0, 5),
+      ).representationId,
+    };
+
+    // The raw file and the composed page share a SHA: the identity still differs.
+    expect(Object.values(ids).every(isSandboxArtifactRepresentationId)).toBe(
+      true,
+    );
+    expect(new Set(Object.values(ids)).size).toBe(4);
+    expect(ids.missing).toBe(
+      sandboxArtifactRepresentationId([
+        "stand-in",
+        DOCUMENT_OPTIONS.nonce,
+        "missing",
+      ]),
+    );
+    expect(ids.unreachable).toBe(
+      sandboxArtifactRepresentationId([
+        "stand-in",
+        DOCUMENT_OPTIONS.nonce,
+        "waiting",
+      ]),
+    );
   });
 });

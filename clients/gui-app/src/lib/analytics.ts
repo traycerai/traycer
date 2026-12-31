@@ -8,6 +8,10 @@ import { LAYOUT_VALUE_ENUM_MEMBERS } from "@/lib/layout/layout-values";
 import type { RegionId } from "@/lib/layout/region-id";
 import { isMobileApp } from "@/lib/mobile-app";
 import { ownValue } from "@/lib/own-value";
+import type {
+  VoiceEndReason,
+  VoiceRefusal,
+} from "@/stores/voice/voice-session-store";
 
 export type AnalyticsSource =
   | "direct_ui"
@@ -140,6 +144,7 @@ export type AnalyticsSettingsSection =
   | "notifications"
   | "opening-behavior"
   | "permissions"
+  | "message-review"
   | "providers"
   | "sandboxes"
   | "secrets"
@@ -162,7 +167,10 @@ export type AnalyticsArtifactKind =
  * (menu, palette, shortcut), while this names the surface whose region was
  * captured - an export is always a direct button press, so the gesture axis
  * carries no signal here. */
-export type AnalyticsUsageImageExportSource = "epic_dialog" | "settings";
+export type AnalyticsUsageImageExportSource =
+  | "epic_dialog"
+  | "settings"
+  | "task_dashboard";
 
 /** The images the "share on X" dialog offers. */
 export type AnalyticsShareImage = "setup" | "screen" | "usage" | "team";
@@ -287,7 +295,6 @@ export type AnalyticsNotificationSurface =
   | "center"
   | "toast"
   | "native"
-  | "home"
   | "strip";
 
 export type AnalyticsNotificationAcknowledgmentSource =
@@ -321,6 +328,17 @@ export type AnalyticsDraftEntryPoint =
 export type AnalyticsDraftKind = "start_page" | "chat" | "new_agent";
 export type AnalyticsDraftAge = "under_1h" | "1h_24h" | "1d_7d" | "over_7d";
 
+/** Where Call was pressed: a conversation's message box, or a start page's. */
+export type AnalyticsCallSurface = "chat" | "start_page";
+
+/** Why a call never connected; `cancelled` is one ended while it dialled. */
+export type AnalyticsCallFailure = VoiceRefusal | "cancelled";
+/**
+ * `app-closed`: the app quit, reloaded or crashed during the call. Reported
+ * at the next start, dated when the length was last saved.
+ */
+export type AnalyticsCallEnd = VoiceEndReason | "app-closed";
+
 /** Session age of the renderer process at sample time. Resource retention
  * bugs show up as heap correlating with this bucket, so it is the axis every
  * resource sample must carry. */
@@ -334,22 +352,11 @@ export type AnalyticsSessionAgeBucket =
  * 4 GB old-space ceiling with room to still report before an OOM. */
 export type AnalyticsResourcePressureTier = "elevated" | "high" | "critical";
 
-/** Every act id either tour can show, desktop and mobile alike. Mirrors
- * `OnboardingActId` - a step the union does not carry is dropped by the
- * allowed-values pinning below. */
+/** The steps of the setup, as the usage numbers name them. A step the union
+ * does not carry is dropped by the allowed-values pinning below. */
 export type AnalyticsOnboardingStep =
-  | "agent-guide"
-  | "command-theme"
-  | "login-import"
-  | "mobile-switcher"
-  | "mobile-tasks"
-  | "navigation"
   | "providers"
   | "session-import"
-  | "task-context"
-  | "task-tabs"
-  // The installed mobile app's whole tour is the welcome screen, so that is
-  // the step it finishes on. No act follows it there.
   | "welcome";
 
 /** Which surface opened the import wizard - onboarding act or Settings. */
@@ -405,11 +412,12 @@ export type AnalyticsSetting =
   | "artifactIconColors"
   | "catalogProbeTimeout"
   | "catalogProbeTimeoutSameForAll"
-  | "chatAutoArchive"
   | "claudeSessionName"
+  | "closeMigrationWindowWhenDone"
   | "codeFontFamily"
   | "codeFontSize"
   | "contextIndicatorStyle"
+  | "defaultChatView"
   | "defaultEditor"
   | "defaultPermission"
   | "defaultReasoning"
@@ -418,6 +426,7 @@ export type AnalyticsSetting =
   | "diffViewerPreferences"
   | "linkOpen"
   | "browserSearchEngine"
+  | "callVoice"
   | "pinnedContextBreakdownFields"
   // The ORDER of the pinned breakdown rows, which is a complete order over
   // every field and not the selected subset `pinnedContextBreakdownFields`
@@ -432,6 +441,8 @@ export type AnalyticsSetting =
   | "startPageWallpaperCurated"
   | "startPageWallpaperTint"
   | "steerOnModEnterEnabled"
+  | "askBeforeArchivingBot"
+  | "askBeforeDeletingBot"
   | "askBeforeEndingTurn"
   | "storageArchivedChats"
   | "storageChats"
@@ -446,6 +457,7 @@ export type AnalyticsSetting =
   | "theme"
   | "tilePlacement"
   | "themePreset"
+  | "tracyEnabled"
   | "uiFontFamily"
   | "uiFontSize"
   | "voiceInputEnabled"
@@ -638,6 +650,10 @@ export enum AnalyticsEvent {
   VoiceCaptureFailed = "voice_capture_failed",
   VoiceTranscriptionSucceeded = "voice_transcription_succeeded",
   VoiceTranscriptionFailed = "voice_transcription_failed",
+  CallStarted = "call_started",
+  CallConnected = "call_connected",
+  CallFailed = "call_failed",
+  CallEnded = "call_ended",
   SettingsOpened = "settings_opened",
   SettingChanged = "setting_changed",
   // Layout is deliberately the one Settings section that fires no
@@ -1017,7 +1033,12 @@ export interface AnalyticsEventProperties {
     readonly image: AnalyticsShareImage | "none";
     readonly char_count: number;
   };
-  readonly [AnalyticsEvent.CommentCreated]: { readonly has_mention: boolean };
+  readonly [AnalyticsEvent.CommentCreated]: {
+    readonly has_mention: boolean;
+    /** Both `null` for a comment that shows only once it is saved. */
+    readonly press_to_pin_ms: number | null;
+    readonly press_to_saved_ms: number | null;
+  };
   readonly [AnalyticsEvent.CommentReplied]: { readonly has_mention: boolean };
   readonly [AnalyticsEvent.CommentEdited]: null;
   readonly [AnalyticsEvent.CommentResolved]: null;
@@ -1153,6 +1174,18 @@ export interface AnalyticsEventProperties {
   };
   readonly [AnalyticsEvent.VoiceTranscriptionFailed]: {
     readonly blocker: AnalyticsBlocker;
+  };
+  readonly [AnalyticsEvent.CallStarted]: {
+    readonly surface: AnalyticsCallSurface;
+  };
+  readonly [AnalyticsEvent.CallConnected]: null;
+  readonly [AnalyticsEvent.CallFailed]: {
+    readonly reason: AnalyticsCallFailure;
+  };
+  readonly [AnalyticsEvent.CallEnded]: {
+    readonly reason: AnalyticsCallEnd;
+    // From connected to ended, in whole seconds.
+    readonly duration_seconds: number;
   };
   readonly [AnalyticsEvent.SettingsOpened]: SourceProperties & {
     readonly section: AnalyticsSettingsSection;
@@ -1308,7 +1341,6 @@ export const POSTHOG_CONFIG = {
   disable_session_recording: true,
   disable_surveys: true,
   disable_surveys_automatic_display: true,
-  disable_product_tours: true,
   disable_web_experiments: true,
   advanced_disable_flags: true,
   advanced_disable_feature_flags: true,
@@ -1423,7 +1455,7 @@ const ANALYTICS_HARNESSES = new Set<string>([
  */
 const ANALYTICS_LAYOUT_REGIONS = new Set<string>(
   Object.keys({
-    homeTab: true,
+    tracyTab: true,
     usageLimits: true,
     resourceMonitor: true,
     minimap: true,
@@ -1431,6 +1463,8 @@ const ANALYTICS_LAYOUT_REGIONS = new Set<string>(
     toolActivity: true,
     thinking: true,
     timestamps: true,
+    messageButtons: true,
+    messageQueue: true,
     runningAgents: true,
     changedFiles: true,
     background: true,
@@ -1441,6 +1475,7 @@ const ANALYTICS_LAYOUT_REGIONS = new Set<string>(
     access: true,
     model: true,
     mic: true,
+    call: true,
     railBots: true,
     railTerminals: true,
     railBrowsers: true,
@@ -1518,6 +1553,7 @@ const ANALYTICS_SETTINGS_SECTIONS = new Set<string>(
     notifications: true,
     "opening-behavior": true,
     permissions: true,
+    "message-review": true,
     providers: true,
     sandboxes: true,
     members: true,
@@ -1552,11 +1588,12 @@ const ANALYTICS_SETTINGS = new Set<string>(
     artifactIconColors: true,
     catalogProbeTimeout: true,
     catalogProbeTimeoutSameForAll: true,
-    chatAutoArchive: true,
     claudeSessionName: true,
+    closeMigrationWindowWhenDone: true,
     codeFontFamily: true,
     codeFontSize: true,
     contextIndicatorStyle: true,
+    defaultChatView: true,
     defaultEditor: true,
     defaultPermission: true,
     defaultReasoning: true,
@@ -1565,6 +1602,7 @@ const ANALYTICS_SETTINGS = new Set<string>(
     diffViewerPreferences: true,
     linkOpen: true,
     browserSearchEngine: true,
+    callVoice: true,
     pinnedContextBreakdownFields: true,
     pinnedContextBreakdownOrder: true,
     pointerCursors: true,
@@ -1576,6 +1614,8 @@ const ANALYTICS_SETTINGS = new Set<string>(
     startPageWallpaperCurated: true,
     startPageWallpaperTint: true,
     steerOnModEnterEnabled: true,
+    askBeforeArchivingBot: true,
+    askBeforeDeletingBot: true,
     askBeforeEndingTurn: true,
     storageArchivedChats: true,
     storageChats: true,
@@ -1590,6 +1630,7 @@ const ANALYTICS_SETTINGS = new Set<string>(
     theme: true,
     themePreset: true,
     tilePlacement: true,
+    tracyEnabled: true,
     uiFontFamily: true,
     uiFontSize: true,
     voiceInputEnabled: true,
@@ -1621,15 +1662,8 @@ const ANALYTICS_THEMES = new Set<string>([
 ]);
 
 const ANALYTICS_ONBOARDING_STEPS = new Set<string>([
-  "agent-guide",
-  "command-theme",
-  "mobile-switcher",
-  "mobile-tasks",
-  "navigation",
   "providers",
   "session-import",
-  "task-context",
-  "task-tabs",
   "welcome",
 ]);
 
@@ -1734,6 +1768,38 @@ const ANALYTICS_LAYOUT_SETTING_VALUES = new Set<string>([
   ...LAYOUT_VALUE_ENUM_MEMBERS,
 ]);
 
+const ANALYTICS_CALL_FAILURES = new Set<string>(
+  Object.keys({
+    cancelled: true,
+    "calls-unavailable": true,
+    credits: true,
+    microphone: true,
+    "microphone-denied": true,
+    playback: true,
+    "session-changed": true,
+    unavailable: true,
+    "voice-unconfirmed": true,
+  } satisfies Record<AnalyticsCallFailure, true>),
+);
+
+const ANALYTICS_CALL_END_REASONS = new Set<string>(
+  Object.keys({
+    account: true,
+    "app-closed": true,
+    background: true,
+    connection: true,
+    credits: true,
+    ended: true,
+    interrupted: true,
+    locked: true,
+    playback: true,
+    "session-changed": true,
+    unreachable: true,
+    "voice-unavailable": true,
+    "voice-unconfirmed": true,
+  } satisfies Record<AnalyticsCallEnd, true>),
+);
+
 const ANALYTICS_EVENTS = new Set<string>(Object.values(AnalyticsEvent));
 
 function isAnalyticsEvent(event: string): event is AnalyticsEvent {
@@ -1791,7 +1857,11 @@ const EVENT_PROPERTY_KEYS = new Map<AnalyticsEvent, ReadonlyArray<string>>([
     ["source", "blocker", "mode"],
   ),
   ...eventKeyEntries(
-    [AnalyticsEvent.PdfPreviewTooLarge, AnalyticsEvent.DocxPreviewTooLarge],
+    [
+      AnalyticsEvent.PdfPreviewTooLarge,
+      AnalyticsEvent.DocxPreviewTooLarge,
+      AnalyticsEvent.CallStarted,
+    ],
     ["surface"],
   ),
   ...eventKeyEntries(
@@ -1963,9 +2033,10 @@ const EVENT_PROPERTY_KEYS = new Map<AnalyticsEvent, ReadonlyArray<string>>([
     ["line_id", "edited", "image", "char_count"],
   ),
   ...eventKeyEntries(
-    [AnalyticsEvent.CommentCreated, AnalyticsEvent.CommentReplied],
-    ["has_mention"],
+    [AnalyticsEvent.CommentCreated],
+    ["has_mention", "press_to_pin_ms", "press_to_saved_ms"],
   ),
+  ...eventKeyEntries([AnalyticsEvent.CommentReplied], ["has_mention"]),
   ...eventKeyEntries(
     [AnalyticsEvent.ShareInviteSent, AnalyticsEvent.ShareRoleChanged],
     ["target", "role"],
@@ -2045,6 +2116,11 @@ const EVENT_PROPERTY_KEYS = new Map<AnalyticsEvent, ReadonlyArray<string>>([
     ["duration_bucket", "had_text", "decode_bucket"],
   ),
   ...eventKeyEntries([AnalyticsEvent.VoicePermissionResolved], ["permission"]),
+  ...eventKeyEntries([AnalyticsEvent.CallFailed], ["reason"]),
+  ...eventKeyEntries(
+    [AnalyticsEvent.CallEnded],
+    ["reason", "duration_seconds"],
+  ),
   ...eventKeyEntries([AnalyticsEvent.SettingsOpened], ["source", "section"]),
   ...eventKeyEntries(
     [AnalyticsEvent.SettingChanged],
@@ -2062,7 +2138,6 @@ const EVENT_PROPERTY_KEYS = new Map<AnalyticsEvent, ReadonlyArray<string>>([
       "layout_resource_side",
       "layout_tab_strip_placement",
       "layout_sidebar_side",
-      "layout_side_strip_view",
       "layout_dock_reordered",
       "layout_toolbar_left_reordered",
       "layout_toolbar_right_reordered",
@@ -2146,6 +2221,7 @@ const EVENTS_WITHOUT_PROPERTIES = new Set<AnalyticsEvent>([
   AnalyticsEvent.CommentReopened,
   AnalyticsEvent.CommentDeleted,
   AnalyticsEvent.VoiceDictationCancelled,
+  AnalyticsEvent.CallConnected,
   AnalyticsEvent.UpdateDownloadSucceeded,
   AnalyticsEvent.ReportIssuePublicOpenAttempted,
 ]);
@@ -2213,7 +2289,6 @@ const EXACT_PROPERTY_VALUES: {
   layout_resource_side: new Set(["left", "right"]),
   layout_tab_strip_placement: new Set(["top", "left", "right"]),
   layout_sidebar_side: new Set(["left", "right"]),
-  layout_side_strip_view: new Set(["layered", "activity"]),
   permission: new Set(["denied", "granted", "unavailable"]),
   pressure_tier: ANALYTICS_RESOURCE_PRESSURE_TIERS,
   provider: ANALYTICS_PROVIDERS,
@@ -2312,6 +2387,21 @@ const EVENT_EXACT_PROPERTY_VALUES = new Map<string, ReadonlySet<string>>([
     new Set(["launch", "recovery", "reinstall", "update"]),
   ),
   ...eventValueEntries(
+    [AnalyticsEvent.CallStarted],
+    "surface",
+    new Set(["chat", "start_page"]),
+  ),
+  ...eventValueEntries(
+    [AnalyticsEvent.CallFailed],
+    "reason",
+    ANALYTICS_CALL_FAILURES,
+  ),
+  ...eventValueEntries(
+    [AnalyticsEvent.CallEnded],
+    "reason",
+    ANALYTICS_CALL_END_REASONS,
+  ),
+  ...eventValueEntries(
     [AnalyticsEvent.ApprovalDecided, AnalyticsEvent.FileEditApprovalDecided],
     "decision",
     new Set(["approved", "denied"]),
@@ -2357,12 +2447,7 @@ const EVENT_EXACT_PROPERTY_VALUES = new Map<string, ReadonlySet<string>>([
   ...eventValueEntries(
     [AnalyticsEvent.NotificationActivationCompleted],
     "surface",
-    // `home` is the fourth, and it is not optional: Home's prompt rows activate
-    // through the same `activationResultHandler` and pass it. Left out here the
-    // whole event failed validation and never reached `posthog.capture`, so
-    // every activation from Home was silently unrecorded while the TYPE
-    // (`AnalyticsNotificationSurface`) said it was a legal value.
-    new Set(["center", "toast", "native", "home", "strip"]),
+    new Set(["center", "toast", "native", "strip"]),
   ),
   ...eventValueEntries(
     [AnalyticsEvent.SessionImportStarted],
@@ -2414,7 +2499,7 @@ const EVENT_EXACT_PROPERTY_VALUES = new Map<string, ReadonlySet<string>>([
   ...eventValueEntries(
     [AnalyticsEvent.UsageImageExported],
     "source",
-    new Set(["epic_dialog", "settings"]),
+    new Set(["epic_dialog", "settings", "task_dashboard"]),
   ),
   ...eventValueEntries(
     [AnalyticsEvent.SharePromptShown],
@@ -2627,6 +2712,8 @@ const MEASURE_PROPERTY_KEYS = new Set<string>([
   "heap_slope_mb_per_h",
   "js_heap_limit_mb",
   "js_heap_mb",
+  "press_to_pin_ms",
+  "press_to_saved_ms",
 ]);
 
 function analyticsPropertyHasValidator(
@@ -2671,6 +2758,7 @@ function isAnalyticsMeasure(value: unknown): boolean {
 const EVENT_SCOPED_PROPERTY_KEYS = new Set<string>([
   "blocker",
   "disposition_reason",
+  "duration_seconds",
   "first_change_bucket",
   "has_more",
   "result_count_bucket",
@@ -2749,6 +2837,11 @@ const EVENT_SCOPED_PROPERTY_VALIDATORS = new Map<
       if (value === null) return event === AnalyticsEvent.DraftsFilterChanged;
       return typeof value === "boolean";
     },
+  ],
+  [
+    // Whole seconds. A long call has more than a count may be.
+    "duration_seconds",
+    (_event, value) => Number.isInteger(value) && Number(value) >= 0,
   ],
   ["status", (_event, value) => isAnalyticsStatus(value)],
 ]);
@@ -2970,7 +3063,7 @@ function safeAppGlobals(
       properties.platform,
     ) ||
     typeof properties.release_channel !== "string" ||
-    !new Set(["development", "other", "production"]).has(
+    !new Set(["development", "other", "production", "staging"]).has(
       properties.release_channel,
     )
   ) {
@@ -3042,6 +3135,9 @@ function stagedPersonProperties(
     : undefined;
 }
 
+/** The date of the event `trackAt` is capturing: the SDK captures at once. */
+let happenedAt: Date | null = null;
+
 export function sanitizePostHogCaptureResult(
   result: CaptureResult | null,
 ): CaptureResult | null {
@@ -3087,7 +3183,9 @@ export function sanitizePostHogCaptureResult(
   if (!isAnalyticsEvent(result.event)) return null;
   const identity = safeIngestionProperties(rawProperties, false);
   const globals = safeAppGlobals(rawProperties);
-  const session = safeSessionProperties(rawProperties);
+  // An event from before now belongs to no current session.
+  const session =
+    happenedAt === null ? safeSessionProperties(rawProperties) : {};
   const eventProperties = sanitizeAnalyticsProperties(
     result.event,
     rawProperties,
@@ -3098,7 +3196,7 @@ export function sanitizePostHogCaptureResult(
   return captureResult(
     result.event,
     { ...identity, ...globals, ...session, ...eventProperties },
-    result.timestamp,
+    happenedAt ?? result.timestamp,
   );
 }
 
@@ -3355,7 +3453,23 @@ export function analyticsPlatform():
   return "other";
 }
 
-function analyticsReleaseChannel(): "development" | "other" | "production" {
+let phoneStagingBuild = false;
+
+/**
+ * Called once by the phone app's entry, before the first render. Its staging
+ * build is a production bundle like the released one, so `MODE` cannot tell
+ * them apart, and its version has no staging mark either.
+ */
+export function setPhoneStagingBuild(value: boolean): void {
+  phoneStagingBuild = value;
+}
+
+function analyticsReleaseChannel():
+  | "development"
+  | "other"
+  | "production"
+  | "staging" {
+  if (phoneStagingBuild) return "staging";
   if (import.meta.env.MODE === "development") return "development";
   if (import.meta.env.MODE === "production") return "production";
   return "other";
@@ -3464,6 +3578,48 @@ export class Analytics {
     const safeProperties = sanitizeAnalyticsProperties(event, properties);
     if (safeProperties === null) return false;
     this.guarded(() => posthog.capture(event, safeProperties));
+    return true;
+  }
+
+  /**
+   * {@link track}, past the SDK's batch queue. The SDK empties that queue as
+   * the page goes away, but before later `pagehide` listeners run, and again
+   * only if the window was on screen. An event one of those listeners queues
+   * is lost with a window that was not; one sent at once still leaves.
+   */
+  trackNow<Event extends AnalyticsEvent>(
+    event: Event,
+    properties: AnalyticsEventProperties[Event],
+  ): boolean {
+    const safeProperties = sanitizeAnalyticsProperties(event, properties);
+    if (safeProperties === null) return false;
+    this.guarded(() =>
+      posthog.capture(event, safeProperties, { send_instantly: true }),
+    );
+    return true;
+  }
+
+  /** Whom reports go to now, by the SDK's own id; `null` when none go out. */
+  reporter(): string | null {
+    return this.guarded(() => posthog.get_distinct_id());
+  }
+
+  /**
+   * {@link trackNow}, for something that happened at `at`, before now. The SDK is
+   * not given that date: it would end the current session and start another.
+   */
+  trackAt<Event extends AnalyticsEvent>(
+    event: Event,
+    properties: AnalyticsEventProperties[Event],
+    at: Date,
+  ): boolean {
+    const safeProperties = sanitizeAnalyticsProperties(event, properties);
+    if (safeProperties === null) return false;
+    happenedAt = at;
+    this.guarded(() =>
+      posthog.capture(event, safeProperties, { send_instantly: true }),
+    );
+    happenedAt = null;
     return true;
   }
 }

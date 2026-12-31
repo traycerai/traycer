@@ -7,15 +7,22 @@
  *
  * There is no single-workspace shortcut: `Artifacts` is a first-class
  * source, so auto-skipping to a lone workspace would hide it. A code result
- * opens as a `WorkspaceFileRef`; an artifact result is resolved against the
- * authoritative open-epic Yjs projection and opens as an `EpicArtifactRef`
- * (stale/deleted disk results resolve to nothing and are dropped).
+ * opens as a `WorkspaceFileRef`; an artifact result resolves through the task
+ * index or live projection and opens as an `EpicArtifactRef`.
  *
  * The pane opener leaves the result step unranked so host Fuse ranking,
  * typo-tolerant matches, and search-state notices are preserved. The
  * source-picker step and unrelated opener pages are filtered and ranked.
  */
 import { useMemo } from "react";
+import {
+  useEpicIndexResolvePaths,
+  type ArtifactPathBatchLookup,
+} from "@/hooks/epic/use-epic-index-resolve-paths-query";
+import {
+  useRegisteredArtifactIndexDisplaySession,
+  useRegisteredArtifactIndexSession,
+} from "@/hooks/epic/use-registered-artifact-index-session";
 import { v4 as uuidv4 } from "uuid";
 import type { WorktreeBindingSelectorRow } from "@traycer/protocol/host";
 import type { WorkspaceSearchSource } from "@traycer/protocol/host/workspace/unary-schemas";
@@ -39,11 +46,13 @@ import { openTileIntoTargetGroup } from "@/lib/commands/actions";
 import { usePaletteLiveQuery } from "@/lib/commands/palette-query-context";
 import { isBrowsable } from "@/lib/worktree/worktree-row-browsable";
 import {
+  useActiveEpicArtifactsAwaitIndex,
   useActiveEpicHostId,
   useActiveEpicProjection,
 } from "@/lib/commands/sources/open/use-active-epic-projection";
 import {
   buildArtifactDisplayPathIndex,
+  buildIndexedArtifactDisplayPathIndex,
   normalizeArtifactLogicalPath,
   type ArtifactPathEntry,
 } from "@/lib/commands/sources/open/artifact-display-index";
@@ -337,11 +346,20 @@ interface ArtifactLeavesArgs {
   readonly connectComputer: (() => void) | null;
   readonly isError: boolean;
   readonly pathIndex: ReadonlyMap<string, ArtifactPathEntry>;
+  readonly indexLookup: ArtifactPathBatchLookup | null;
   readonly isSearching: boolean;
 }
 
 function artifactLeaves(args: ArtifactLeavesArgs): ReadonlyArray<CommandItem> {
-  const { ctx, defaultHostId, view, isError, pathIndex, isSearching } = args;
+  const {
+    ctx,
+    defaultHostId,
+    view,
+    isError,
+    pathIndex,
+    indexLookup,
+    isSearching,
+  } = args;
   if (args.connectComputer !== null) {
     return [
       openerActionLeaf({
@@ -371,9 +389,8 @@ function artifactLeaves(args: ArtifactLeavesArgs): ReadonlyArray<CommandItem> {
   }
   const leaves = view.results.flatMap((result) => {
     if (result.kind !== "file") return [];
-    // Resolve the host logical path against authoritative Yjs state; a
-    // deleted/renamed/not-yet-projected artifact is absent → drop the row.
-    const entry = pathIndex.get(normalizeArtifactLogicalPath(result.relPath));
+    const logicalPath = normalizeArtifactLogicalPath(result.relPath);
+    const entry = pathIndex.get(logicalPath);
     if (entry === undefined) return [];
     return [
       {
@@ -389,6 +406,15 @@ function artifactLeaves(args: ArtifactLeavesArgs): ReadonlyArray<CommandItem> {
           label: entry.titlePath.length > 0 ? entry.titlePath : entry.title,
           keywords: [result.relPath, result.name, entry.title, entry.titlePath],
           run: () => {
+            if (indexLookup !== null) {
+              const current = indexLookup.readCurrent(logicalPath);
+              if (
+                current?.result !== "artifact" ||
+                current.artifactId !== entry.id ||
+                current.artifactKind !== entry.kind
+              )
+                return;
+            }
             const ref: EpicArtifactRef = {
               id: entry.id,
               instanceId: uuidv4(),
@@ -412,9 +438,39 @@ function artifactLeaves(args: ArtifactLeavesArgs): ReadonlyArray<CommandItem> {
   const treeItems = isSearching
     ? buildRankedPathItems(treeId, leaves)
     : buildPathTreeItems(treeId, leaves, []);
-  return view.truncated
-    ? [...treeItems, openerTruncatedHint("files-artifacts", leaves.length)]
-    : treeItems;
+  const notices = artifactPathNotices(view, indexLookup);
+  if (view.truncated) {
+    return [
+      ...treeItems,
+      ...notices,
+      openerTruncatedHint("files-artifacts", leaves.length),
+    ];
+  }
+  return [...treeItems, ...notices];
+}
+
+function artifactPathNotices(
+  view: WorkspaceSearchPathsView,
+  lookup: ArtifactPathBatchLookup | null,
+): readonly CommandItem[] {
+  if (lookup === null) return [];
+  const unresolved = view.results.some((result) => {
+    if (result.kind !== "file") return false;
+    const path = lookup.drawnPaths.get(
+      normalizeArtifactLogicalPath(result.relPath),
+    );
+    return path === undefined || path.result === "unconfirmed";
+  });
+  return unresolved
+    ? [
+        openerNotice(
+          "open:files:artifacts:resolving",
+          lookup.pending
+            ? "Resolving artifact paths…"
+            : "Some artifact paths are unavailable",
+        ),
+      ]
+    : [];
 }
 
 function useArtifactsStepItems(
@@ -429,7 +485,14 @@ function useArtifactsStepItems(
   const isSearching = query.trim().length > 0;
   const debouncedQuery = useDebouncedValue(query, FILES_SEARCH_DEBOUNCE_MS);
   const epicId = ctx.activeEpicId ?? "";
-  const projection = useActiveEpicProjection(ctx.activeEpicId);
+  const session = useRegisteredArtifactIndexSession(ctx.activeEpicId);
+  const displaySession = useRegisteredArtifactIndexDisplaySession(
+    ctx.activeEpicId,
+  );
+  const awaitsIndex = useActiveEpicArtifactsAwaitIndex(ctx.activeEpicId);
+  const projection = useActiveEpicProjection(
+    awaitsIndex ? null : ctx.activeEpicId,
+  );
   const search = useWorkspaceSearchPathsForSource({
     client,
     epicId,
@@ -438,21 +501,51 @@ function useArtifactsStepItems(
     kinds: "files",
     enabled: ctx.activeEpicId !== null,
   });
-  const view = readSearchPathsResponseForSource(
-    search.data,
-    epicId,
-    EPIC_ARTIFACTS_SOURCE,
+  const view = useMemo(
+    () =>
+      readSearchPathsResponseForSource(
+        search.data,
+        epicId,
+        EPIC_ARTIFACTS_SOURCE,
+      ),
+    [epicId, search.data],
   );
   const isError = search.isError;
   const openConnectComputer = useOpenConnectComputer();
   const connectComputer = search.computerNeeded ? openConnectComputer : null;
-  const pathIndex = useMemo(
+  const indexedResults =
+    awaitsIndex &&
+    !isError &&
+    connectComputer === null &&
+    view?.outcome === "ready"
+      ? view.results
+      : null;
+  const paths = useMemo(
     () =>
-      projection === null
-        ? EMPTY_ARTIFACT_PATH_INDEX
-        : buildArtifactDisplayPathIndex(projection.tree, projection.artifacts),
-    [projection],
+      (indexedResults ?? []).flatMap((result) =>
+        result.kind === "file"
+          ? [normalizeArtifactLogicalPath(result.relPath)]
+          : [],
+      ),
+    [indexedResults],
   );
+  const lookup = useEpicIndexResolvePaths({
+    session,
+    displaySession,
+    client,
+    epicId,
+    hostId: activeEpicHostId,
+    paths,
+  });
+  const indexLookup = awaitsIndex ? lookup : null;
+  const pathIndex = useMemo(() => {
+    if (indexLookup !== null) {
+      return buildIndexedArtifactDisplayPathIndex(indexLookup.drawnPaths);
+    }
+    return projection === null
+      ? EMPTY_ARTIFACT_PATH_INDEX
+      : buildArtifactDisplayPathIndex(projection.tree, projection.artifacts);
+  }, [indexLookup, projection]);
   return useMemo<ReadonlyArray<CommandItem>>(
     () =>
       artifactLeaves({
@@ -462,6 +555,7 @@ function useArtifactsStepItems(
         connectComputer,
         isError,
         pathIndex,
+        indexLookup,
         isSearching,
       }),
     [
@@ -471,6 +565,7 @@ function useArtifactsStepItems(
       connectComputer,
       isError,
       pathIndex,
+      indexLookup,
       isSearching,
     ],
   );

@@ -7,13 +7,11 @@ import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/moc
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { hostRpcRegistry, type HostRpcRegistry } from "@traycer/protocol/host";
-import type {
-  CreateEpicRequestV14,
-  CreateEpicResponse,
-} from "@traycer/protocol/host/epic/unary-schemas";
+import type { CreateEpicResponse } from "@traycer/protocol/host/epic/unary-schemas";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { useEpicCreateForClient } from "@/hooks/epic/use-epic-create-mutation";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import type { SendableEpicCreate } from "@/lib/composer/message-files";
 
 /**
  * `epic.create` under an unverified session is admissible only on a host that
@@ -37,7 +35,7 @@ const USER_ID = "user-1";
 const PROFILE = { userId: USER_ID, userName: "A", email: "a@example.com" };
 const CONTEXT = { userId: USER_ID, username: USER_ID };
 
-const CREATE_VARIABLES: CreateEpicRequestV14 = {
+const CREATE_VARIABLES: SendableEpicCreate = {
   epic: {
     id: "epic-1",
     title: "Epic",

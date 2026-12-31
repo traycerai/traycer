@@ -1,6 +1,9 @@
 import { use } from "react";
 import { useStore } from "zustand";
-import { connectorCatalogueName } from "@traycer/protocol/environment/connector-catalogue";
+import {
+  connectorCatalogueName,
+  connectorOffered,
+} from "@traycer/protocol/environment/connector-catalogue";
 import type { DeferredTriggerProposalStamp } from "@traycer/protocol/persistence/epic/connector-proposal";
 import type {
   WaitingTriggers,
@@ -12,7 +15,10 @@ import {
   TriggerProposalContext,
   useCanEditProposals,
 } from "./trigger-proposal-context";
-import { eventTitle, SCOPE_UNAVAILABLE } from "./trigger-proposal-policy";
+import {
+  proposedEventLabel,
+  SCOPE_UNAVAILABLE,
+} from "./trigger-proposal-policy";
 
 interface Props {
   readonly blockId: string;
@@ -69,6 +75,7 @@ function statusLine(
   if (editor?.dismissFailed) return "Couldn’t dismiss";
   switch (proposal.state) {
     case "disconnected": {
+      if (!connectorOffered(proposal.catalogueId)) return "Not connected";
       const name = connectorCatalogueName(proposal.catalogueId);
       return name === null
         ? "Disconnected. Reconnect it in Connectors."
@@ -87,15 +94,17 @@ function statusLine(
 }
 
 function Card({
+  blockId,
   proposal,
   renderRequest,
   editor,
 }: Props & { readonly editor: Editor | null }) {
   return (
     <TriggerProposalCard
+      blockId={blockId}
       proposal={proposal}
       renderRequest={renderRequest}
-      eventLabel={eventTitle(proposal.eventKind)}
+      eventLabel={proposedEventLabel(proposal, undefined)}
       disconnected={false}
       status={statusLine(proposal, editor)}
       actions={

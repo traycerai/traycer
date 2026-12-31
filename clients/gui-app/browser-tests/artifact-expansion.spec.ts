@@ -1,5 +1,12 @@
 import { expect, test, type Page } from "@playwright/test";
 
+import {
+  callControl,
+  expectEndReachesDriver,
+  expectPressable,
+  startCall,
+  UNDRAWN_CHAT,
+} from "./support/call.ts";
 import { centreOf, fixture, nextFrames } from "./support/fixtures.ts";
 
 // An expanded artifact is a native MODAL `<dialog>`, promoted to the top layer
@@ -316,4 +323,22 @@ test("the surface is the same instance before, during and after", async ({
   await page.keyboard.press("Escape");
   await expect(surface).toBeHidden();
   await expect(presses).toHaveText("Presses 3");
+});
+
+test("an expanded artifact carries a running call, and keeps Close, also at phone width", async ({
+  page,
+}) => {
+  const surface = await expandedSurface(page);
+  await startCall(page, "CI bot", UNDRAWN_CHAT);
+
+  // The surface was raised on a wide window, which is then narrowed to a
+  // phone's width.
+  for (const width of [1200, 390]) {
+    await page.setViewportSize({ width, height: 800 });
+    await expect(surface.getByTestId("header-call-control")).toBeVisible();
+    await expect(callControl(page)).toHaveAttribute("data-place", "raised");
+    await nextFrames(page, 2);
+    await expectEndReachesDriver(page);
+    await expectPressable(page, surface.getByRole("button", CLOSE));
+  }
 });

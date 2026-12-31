@@ -27,7 +27,8 @@ import {
   hostRpcRegistry,
   type HostRpcRegistry,
 } from "@traycer/protocol/host/index";
-import type { ChatRecordSummaryV113 } from "@traycer/protocol/host/epic/chat-records";
+import type { ChatRecordSummaryV116 } from "@traycer/protocol/host/epic/chat-records";
+import type { DiscordServersResponse } from "@traycer/protocol/environment/connector-discord-bots";
 import type {
   DeleteChatRequest,
   RenameChatRequest,
@@ -40,6 +41,10 @@ import { useCloudChatDeletions } from "@/lib/chats/cloud-chat-deletions";
 import { useEpicDeleteAgentSubtree } from "@/hooks/epic/use-epic-delete-agent-subtree";
 import { useEpicSyncChatRecords } from "@/hooks/chats/use-epic-chat-records";
 import { resolveChatWriteRoute } from "@/hooks/epic/use-chat-write-route";
+import {
+  useBotRenameStore,
+  useRecentBotRename,
+} from "@/stores/task-bots/bot-rename-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import {
@@ -64,8 +69,15 @@ import {
   __resetAgentActivityStoreForTests,
   __setAgentActivityStateForTests,
 } from "@/stores/agent-activity-store";
+import { toast } from "sonner";
+import {
+  forgetEndedSandboxes,
+  forgetListedSandboxStates,
+  recordEndedSandboxes,
+  useListedSandboxStatesStore,
+} from "@/stores/sandboxes/listed-sandbox-states-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
-import { hostQueryKeys } from "@/lib/query-keys";
+import { botConnectorQueryKeys, hostQueryKeys } from "@/lib/query-keys";
 import {
   recordNegotiatedHostManifest,
   recordNegotiatedHostMethods,
@@ -90,6 +102,17 @@ const SUBTREE_CHILD_ID = "chat-subtree-child";
 const spineRef = vi.hoisted<{
   value: HostClient<HostRpcRegistry> | null;
 }>(() => ({ value: null }));
+
+const sessions = vi.hoisted(() => ({ ready: new Set<string>() }));
+vi.mock(
+  "@traycer-clients/shared/host-transport/remote",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@traycer-clients/shared/host-transport/remote")
+    >()),
+    hasReadyRemoteSession: (hostId: string) => sessions.ready.has(hostId),
+  }),
+);
 
 vi.mock("@/lib/host/runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host/runtime")>()),
@@ -125,11 +148,11 @@ interface MutationCall {
 interface RoutingFixture {
   readonly queryClient: QueryClient;
   readonly handle: OpenedStoreForTest;
-  readonly localRecords: ChatRecordSummaryV113[];
-  readonly remoteRecords: ChatRecordSummaryV113[];
-  readonly viewerForeign: ChatRecordSummaryV113[];
+  readonly localRecords: ChatRecordSummaryV116[];
+  readonly remoteRecords: ChatRecordSummaryV116[];
+  readonly viewerForeign: ChatRecordSummaryV116[];
   /** A bot the deletes never touch, so the task keeps one; kept out of `localRecords`. */
-  readonly survivors: ChatRecordSummaryV113[];
+  readonly survivors: ChatRecordSummaryV116[];
   readonly renameChatCalls: MutationCall[];
   readonly deleteChatCalls: MutationCall[];
   readonly selfDeletedAtChatDelete: Record<string, boolean>;
@@ -141,6 +164,7 @@ interface RoutingFixture {
    */
   holdDeleteChat: Promise<unknown> | null;
   failDeleteChatId: string | null;
+  failRenameChatId: string | null;
   refusedDeleteId: string | null;
   requestedDeleteChatId: string | null;
   readonly wrapper: (props: { readonly children: ReactNode }) => ReactNode;
@@ -148,15 +172,17 @@ interface RoutingFixture {
 }
 
 function record(
-  overrides: Partial<ChatRecordSummaryV113>,
-): ChatRecordSummaryV113 {
+  overrides: Partial<ChatRecordSummaryV116>,
+): ChatRecordSummaryV116 {
+  const parentChatId = overrides.parentChatId ?? null;
   return {
     chatId: "chat-1",
     ownerUserId: VIEWER_ID,
     originHostId: LOCAL.hostId,
     title: "",
     isTitleEditedByUser: false,
-    parentChatId: null,
+    parentChatId,
+    parentKind: parentChatId === null ? "none" : "chat",
     createdAt: 1,
     updatedAt: 2,
     archived: false,
@@ -211,10 +237,10 @@ function createRoutingFixture(): RoutingFixture {
       mutations: { retry: false },
     },
   });
-  const localRecords: ChatRecordSummaryV113[] = [];
-  const remoteRecords: ChatRecordSummaryV113[] = [];
-  const viewerForeign: ChatRecordSummaryV113[] = [];
-  const survivors: ChatRecordSummaryV113[] = [];
+  const localRecords: ChatRecordSummaryV116[] = [];
+  const remoteRecords: ChatRecordSummaryV116[] = [];
+  const viewerForeign: ChatRecordSummaryV116[] = [];
+  const survivors: ChatRecordSummaryV116[] = [];
   const renameChatCalls: MutationCall[] = [];
   const deleteChatCalls: MutationCall[] = [];
   const selfDeletedAtChatDelete: Record<string, boolean> = {};
@@ -222,11 +248,13 @@ function createRoutingFixture(): RoutingFixture {
   const mutable: {
     holdDeleteChat: Promise<unknown> | null;
     failDeleteChatId: string | null;
+    failRenameChatId: string | null;
     refusedDeleteId: string | null;
     requestedDeleteChatId: string | null;
   } = {
     holdDeleteChat: null,
     failDeleteChatId: null,
+    failRenameChatId: null,
     refusedDeleteId: null,
     requestedDeleteChatId: null,
   };
@@ -278,6 +306,9 @@ function createRoutingFixture(): RoutingFixture {
       "epic.renameChat": (request: RenameChatRequest) => {
         const hostId = lastCallHost(messengerRef.current ?? messenger);
         renameChatCalls.push({ hostId, params: request });
+        if (request.chatId === mutable.failRenameChatId) {
+          throw new Error("chat rename failed");
+        }
         const target =
           hostId === REMOTE.hostId
             ? remoteRecords.find((row) => row.chatId === request.chatId)
@@ -295,6 +326,19 @@ function createRoutingFixture(): RoutingFixture {
           throw new Error("chat deletion failed");
         }
         const respond = () => {
+          const foreign = viewerForeign.findIndex(
+            (row) => row.chatId === request.chatId,
+          );
+          // A stand-in deletes the cloud row of a chat another host owns.
+          if (hostId === LOCAL.hostId && foreign >= 0) {
+            const [row] = viewerForeign.splice(foreign, 1);
+            return {
+              deleted: true,
+              publicationChatId: request.chatId,
+              outcome: "requested" as const,
+              ownerHostId: row.originHostId,
+            };
+          }
           const pool = hostId === REMOTE.hostId ? remoteRecords : localRecords;
           const index = pool.findIndex((row) => row.chatId === request.chatId);
           if (index < 0 || request.chatId === mutable.refusedDeleteId) {
@@ -391,6 +435,12 @@ function createRoutingFixture(): RoutingFixture {
     set failDeleteChatId(value: string | null) {
       mutable.failDeleteChatId = value;
     },
+    get failRenameChatId() {
+      return mutable.failRenameChatId;
+    },
+    set failRenameChatId(value: string | null) {
+      mutable.failRenameChatId = value;
+    },
     get refusedDeleteId() {
       return mutable.refusedDeleteId;
     },
@@ -424,17 +474,63 @@ beforeEach(() => {
     [],
   );
   fixture = createRoutingFixture();
+  forgetListedSandboxStates();
+  forgetEndedSandboxes();
+  sessions.ready.clear();
+  vi.mocked(toast.success).mockClear();
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
 });
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
+  useBotRenameStore.setState({ renames: new Map(), namedSince: new Map() });
   fixture.dispose();
   __resetAgentActivityStoreForTests();
   useSelectionAuthorityStore.getState().reset();
   resetNegotiatedManifests();
   useAuthStore.getState().setSignedOut();
 });
+
+function discordServersFor(
+  botChatId: string,
+  name: string,
+): DiscordServersResponse {
+  return {
+    environmentId: "env-1",
+    servers: [
+      {
+        serverId: "1",
+        name: "Alpha",
+        state: "connected",
+        install: {
+          installKey: "discord-install",
+          ownershipGeneration: "55555555-5555-4555-8555-555555555555",
+          credentialRevision: 1,
+        },
+        openUrl: "https://discord.com/channels/1",
+        reconnectingSince: null,
+        answersAsTraycer: false,
+        bots: [
+          {
+            taskId: EPIC_ID,
+            botOwnerKey: "bot-owner",
+            botChatId,
+            id: botChatId,
+            title: name,
+            canEdit: true,
+            state: "live",
+            name,
+            refusal: null,
+          },
+        ],
+        botCount: 1,
+      },
+    ],
+    waiting: [],
+    readsAllMessages: true,
+  };
+}
 
 function seedRemoteChat(): void {
   const remoteRow = record({
@@ -492,6 +588,60 @@ function setSubtreeSelectionFleet(remoteIsDead: boolean): void {
   }));
 }
 
+/** A bot and its worker on one remote host, which this computer can stand in for. */
+async function mountRemoteSubtree(remoteIsDead: boolean) {
+  seedSurvivingBot();
+  for (const [chatId, title, parentChatId] of [
+    [SUBTREE_PARENT_ID, "Parent chat", null],
+    [SUBTREE_CHILD_ID, "Child chat", SUBTREE_PARENT_ID],
+  ] as const) {
+    const row = record({
+      chatId,
+      title,
+      parentChatId,
+      parentKind: parentChatId === null ? "none" : "chat",
+      originHostId: REMOTE.hostId,
+    });
+    fixture.remoteRecords.push(row);
+    fixture.viewerForeign.push({ ...row, origin: "foreign" });
+  }
+  const mounted = mountSubtreeDelete(remoteIsDead);
+  await settleSubtreeLists();
+  recordNegotiatedHostManifest(LOCAL.hostId, {
+    "epic.deleteChat": { major: 1, minor: 2 },
+  });
+  return mounted;
+}
+
+function setRemoteLease(status: "connecting" | "dead"): void {
+  useSelectionAuthorityStore.setState((state) => ({
+    ...state,
+    leases: state.leases.map((lease) => {
+      if (lease.hostId !== REMOTE.hostId) return lease;
+      const { hostId } = lease;
+      return status === "dead"
+        ? { hostId, status, dead: { reason: "offline" } }
+        : { hostId, status, dead: null };
+    }),
+  }));
+}
+
+/** The task's hosts, as its panels last read them, with the remote destroyed. */
+function answerDestroyedSandbox(): void {
+  recordEndedSandboxes([
+    {
+      hostId: REMOTE.hostId,
+      sandboxEnd: {
+        state: "destroyed",
+        destroyedAt: 1,
+        cause: "verb",
+        actor: "you",
+        idleMinutes: null,
+      },
+    },
+  ]);
+}
+
 function mountSubtreeDelete(remoteIsDead: boolean) {
   setSubtreeSelectionFleet(remoteIsDead);
   return renderHook(
@@ -526,6 +676,116 @@ async function settleViewerList(): Promise<void> {
 }
 
 describe("useEpicRenameChat routing", () => {
+  it("invalidates only Discord lists that contain the renamed bot", async () => {
+    seedLocalChat();
+    const { result } = renderHook(() => useEpicRenameChat(), {
+      wrapper: fixture.wrapper,
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    const discordScope = {
+      client: {},
+      signIn: { identity: VIEWER_ID, session: 1 },
+    };
+    const discordQueryKey = botConnectorQueryKeys.discord(discordScope, {
+      taskId: EPIC_ID,
+      botOwnerKey: "bot-owner",
+      botChatId: LOCAL_CHAT_ID,
+    });
+    const otherDiscordQueryKey = botConnectorQueryKeys.discord(discordScope, {
+      taskId: EPIC_ID,
+      botOwnerKey: "bot-owner",
+      botChatId: "other-bot",
+    });
+    fixture.queryClient.setQueryData(
+      discordQueryKey,
+      discordServersFor(LOCAL_CHAT_ID, "Triage Bot"),
+    );
+    fixture.queryClient.setQueryData(
+      otherDiscordQueryKey,
+      discordServersFor("other-bot", "Other Bot"),
+    );
+    expect(
+      fixture.queryClient.getQueryState(discordQueryKey)?.isInvalidated,
+    ).toBe(false);
+    expect(
+      fixture.queryClient.getQueryState(otherDiscordQueryKey)?.isInvalidated,
+    ).toBe(false);
+    vi.useFakeTimers();
+    const request = {
+      epicId: EPIC_ID,
+      chatId: LOCAL_CHAT_ID,
+      title: "Renamed locally",
+      hostId: LOCAL.hostId,
+    };
+
+    await act(async () => {
+      await result.current.mutateAsync(request);
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_999);
+    });
+    expect(
+      fixture.queryClient.getQueryState(discordQueryKey)?.isInvalidated,
+    ).toBe(false);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(
+      fixture.queryClient.getQueryState(discordQueryKey)?.isInvalidated,
+    ).toBe(true);
+    expect(
+      fixture.queryClient.getQueryState(otherDiscordQueryKey)?.isInvalidated,
+    ).toBe(false);
+  });
+
+  it("does not start Discord's delayed rereads after a failed rename", async () => {
+    seedLocalChat();
+    fixture.failRenameChatId = LOCAL_CHAT_ID;
+    const { result } = renderHook(() => useEpicRenameChat(), {
+      wrapper: fixture.wrapper,
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    const discordQueryKey = botConnectorQueryKeys.discord(
+      {
+        client: {},
+        signIn: { identity: VIEWER_ID, session: 1 },
+      },
+      {
+        taskId: EPIC_ID,
+        botOwnerKey: "bot-owner",
+        botChatId: LOCAL_CHAT_ID,
+      },
+    );
+    fixture.queryClient.setQueryData(
+      discordQueryKey,
+      discordServersFor(LOCAL_CHAT_ID, "Triage Bot"),
+    );
+    expect(
+      fixture.queryClient.getQueryState(discordQueryKey)?.isInvalidated,
+    ).toBe(false);
+    vi.useFakeTimers();
+    await act(async () => {
+      await expect(
+        result.current.mutateAsync({
+          epicId: EPIC_ID,
+          chatId: LOCAL_CHAT_ID,
+          title: "Rejected rename",
+          hostId: LOCAL.hostId,
+        }),
+      ).rejects.toThrow("chat rename failed");
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(15_000);
+    });
+    expect(
+      fixture.queryClient.getQueryState(discordQueryKey)?.isInvalidated,
+    ).toBe(false);
+  });
+
   it("dispatches a same-host rename through the session client and strips hostId", async () => {
     seedLocalChat();
     const { result } = renderHook(() => useEpicRenameChat(), {
@@ -607,6 +867,9 @@ describe("useEpicRenameChat routing", () => {
       },
     ]);
     expect(fixture.remoteRecords[0]?.title).toBe("Renamed remotely");
+    // The bot's mention names are read again until they follow this title.
+    const noted = renderHook(() => useRecentBotRename(EPIC_ID, REMOTE_CHAT_ID));
+    expect(noted.result.current?.title).toBe("Renamed remotely");
     // The viewing host's own replica was never written to.
     expect(fixture.localRecords).toEqual([]);
     expect(invalidateQueries).toHaveBeenCalledWith({
@@ -1003,6 +1266,138 @@ describe("useEpicDeleteAgentSubtree preflight and progress", () => {
     expect(fixture.deleteChatCalls).toEqual([]);
     await waitFor(() =>
       expect(result.current.mutation.error?.message).toContain("offline"),
+    );
+  });
+
+  it.each([
+    ["suspended", "connecting"],
+    ["destroyed", "dead"],
+    ["destroyed", "connecting"],
+  ] as const)(
+    "deletes a whole subtree through this computer when its sandbox is %s and its lease reads %s",
+    async (state, lease) => {
+      const { result } = await mountRemoteSubtree(false);
+      if (state === "destroyed") {
+        answerDestroyedSandbox();
+        // The last thing heard of it before it went.
+        __setAgentActivityStateForTests(
+          { [EPIC_ID]: { working: [SUBTREE_CHILD_ID], turn: [] } },
+          "local",
+          null,
+        );
+      } else {
+        useListedSandboxStatesStore.setState({
+          byHostId: { [REMOTE.hostId]: state },
+        });
+      }
+      act(() => setRemoteLease(lease));
+
+      let complete: boolean | null = null;
+      await act(async () => {
+        const answer = await result.current.deleteSubtree(
+          SUBTREE_PARENT_ID,
+          [SUBTREE_CHILD_ID, SUBTREE_PARENT_ID],
+          null,
+        );
+        complete = answer.complete;
+      });
+
+      expect(result.current.mutation.error).toBeNull();
+      expect(complete).toBe(true);
+      expect(fixture.deleteChatCalls).toEqual(
+        [SUBTREE_CHILD_ID, SUBTREE_PARENT_ID].map((chatId) => ({
+          hostId: LOCAL.hostId,
+          params: { epicId: EPIC_ID, chatId },
+        })),
+      );
+      // A destroyed sandbox has no files left to speak of.
+      expect(vi.mocked(toast.success).mock.calls.length > 0).toBe(
+        state === "suspended",
+      );
+    },
+  );
+
+  it("deletes on the sandbox itself once it is connected again, while the list and its lease still say it is gone", async () => {
+    const { result } = await mountRemoteSubtree(false);
+    useListedSandboxStatesStore.setState({
+      byHostId: { [REMOTE.hostId]: "suspended" },
+    });
+    act(() => setRemoteLease("dead"));
+    sessions.ready.add(REMOTE.hostId);
+
+    await act(() =>
+      result.current.deleteSubtree(
+        SUBTREE_PARENT_ID,
+        [SUBTREE_CHILD_ID, SUBTREE_PARENT_ID],
+        null,
+      ),
+    );
+
+    expect(result.current.mutation.error).toBeNull();
+    expect(fixture.deleteChatCalls).toEqual(
+      [SUBTREE_CHILD_ID, SUBTREE_PARENT_ID].map((chatId) => ({
+        hostId: REMOTE.hostId,
+        params: { epicId: EPIC_ID, chatId },
+      })),
+    );
+  });
+
+  it("keeps the parent when a child turns out to have moved to a computer that still has to delete it", async () => {
+    const { result } = await mountRemoteSubtree(false);
+    useListedSandboxStatesStore.setState({
+      byHostId: { [REMOTE.hostId]: "suspended" },
+    });
+    act(() => setRemoteLease("connecting"));
+    const child = fixture.viewerForeign.find(
+      (row) => row.chatId === SUBTREE_CHILD_ID,
+    );
+    if (child === undefined) throw new Error("expected the child's row");
+    child.originHostId = "host-moved-to";
+
+    const answer = await act(() =>
+      result.current.deleteSubtree(
+        SUBTREE_PARENT_ID,
+        [SUBTREE_CHILD_ID, SUBTREE_PARENT_ID],
+        null,
+      ),
+    );
+
+    expect(answer).toEqual({
+      complete: false,
+      deletedIds: new Set([SUBTREE_CHILD_ID]),
+      error: new Error(
+        "Deleted 0 of 2 agents; stopped at “Child chat”: Deletion was requested on its host and is not confirmed yet.",
+      ),
+    });
+    expect(fixture.deleteChatCalls).toEqual([
+      {
+        hostId: LOCAL.hostId,
+        params: { epicId: EPIC_ID, chatId: SUBTREE_CHILD_ID },
+      },
+    ]);
+  });
+
+  it("says to connect a computer when none can delete for a sleeping sandbox", async () => {
+    const { result } = await mountRemoteSubtree(false);
+    resetNegotiatedManifests();
+    useListedSandboxStatesStore.setState({
+      byHostId: { [REMOTE.hostId]: "suspended" },
+    });
+    act(() => setRemoteLease("connecting"));
+
+    await act(async () => {
+      await result.current.deleteSubtree(
+        SUBTREE_PARENT_ID,
+        [SUBTREE_CHILD_ID, SUBTREE_PARENT_ID],
+        null,
+      );
+    });
+
+    expect(fixture.deleteChatCalls).toEqual([]);
+    await waitFor(() =>
+      expect(result.current.mutation.error?.message).toBe(
+        "No other computer is connected to delete “Child chat”. Connect one, then try again.",
+      ),
     );
   });
 

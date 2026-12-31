@@ -1,4 +1,10 @@
+import { dashboardPreviewCall } from "./dashboard-preview-call";
+import {
+  personMessageOf,
+  personReactionOf,
+} from "@traycer/protocol/persistence/chat-transcript/person-message";
 import type { AssistantTurnRowPlan } from "@traycer/protocol/persistence/chat-transcript/row-projection";
+import type { RowSkeletonFocusedClass } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import type { OpenContentBlock } from "@traycer/protocol/persistence/epic/open-harness-records";
 
 /**
@@ -13,14 +19,22 @@ import type { OpenContentBlock } from "@traycer/protocol/persistence/epic/open-h
  * A row's class:
  *
  * - `drawn`: the focused view draws something of it.
- * - `pending`: an open question the composer draws as a card, not a row.
+ * - `pending` covers open questions, worktree setup and approvals in turns
+ *   with outside activity. A stamped permission also draws a card in chat.
  * - `decoration`: drawn under or beside another row, such as a reaction's
  *   mark.
+ * - `exchange`: drawn as a line only while the agent it was exchanged with is
+ *   one of the task's bots or threads. Which agents are is the task's live
+ *   state, which the app holds and no stored class can: the row is given with
+ *   the ids of those agents (`focusedRowClasses`), and the app decides.
  * - `none`: the focused view reads nothing of it.
- * - `full`: the rule could not decide from the records it had (a block or a
- *   record the row names is missing, a block id used twice, a steer whose
- *   author cannot be known). The focused view gets the row as the Detailed
- *   view does, so nothing visible is ever withheld.
+ * - `full`: only the whole row will do. The rule could not decide from the
+ *   records it had (a block or a record the row names is missing, a block id
+ *   used twice), the view reads what no copy carries (a recovery reply, a new
+ *   bot's greeting instruction, where a chat was imported from), or the row
+ *   is from before bots in tasks, which the view draws as the Detailed one.
+ *   The focused view gets the row as the Detailed view does, so nothing
+ *   visible is ever withheld.
  *
  * A turn's rows are classed over the renderer's own decisions on the
  * original turn (which slice a subagent's child is drawn in, which call
@@ -38,11 +52,77 @@ import type { OpenContentBlock } from "@traycer/protocol/persistence/epic/open-h
  * canonical digest, byte count, metadata, address, fallback or code mapping,
  * including a change in a renderer rule the focused-turn model mirrors. A
  * wording change, a working-line label or a read-time decision over unchanged
- * stored inputs (the greeting, the old-history cut) needs no bump.
+ * stored inputs (the greeting) needs no bump.
  */
-export const BOTS_VIEW_RULE_VERSION = 10;
+export const BOTS_VIEW_RULE_VERSION = 20;
 
 type ToolBlock = Extract<OpenContentBlock, { readonly type: "tool_call" }>;
+
+/** Work visible on its own in Focused. A card's children are checked separately. */
+export function focusedWorkDraws(block: OpenContentBlock): boolean {
+  switch (block.type) {
+    case "tool_call":
+      return toolDraws(block);
+    case "text":
+      return (
+        block.browserSession !== undefined ||
+        block.externalReply !== undefined ||
+        block.answersEvent !== undefined
+      );
+    case "file_change":
+      return block.request != null;
+    case "artifact_operation":
+      return true;
+    default:
+      return false;
+  }
+}
+
+/** `projectToolSegment`: a top-level call the bots view draws. */
+export function toolDraws(block: ToolBlock): boolean {
+  if (drawsRequestCard(block)) return true;
+  const message = personMessageOf(block);
+  if (message !== null) return message.reached;
+  return liftedToolCard(block);
+}
+
+/** A host card that survives the removal of a subagent's private work. */
+export function liftedToolCard(block: ToolBlock): boolean {
+  if (
+    (block.artifact ?? null) !== null ||
+    block.skillChange !== undefined ||
+    block.connectorPost !== undefined ||
+    block.connectorLine !== undefined
+  )
+    return true;
+  if (drawsRequestCard(block)) return false;
+  return (
+    (block.agentMessageSend ?? null) === null &&
+    (block.webhook !== undefined ||
+      block.triggerProposal !== undefined ||
+      block.deferredTriggerProposal !== undefined ||
+      block.connectorProposal !== undefined ||
+      focusedSandboxCard(block) !== null ||
+      dashboardPreviewCall(block) !== null)
+  );
+}
+
+/**
+ * Whether a call draws the card of the request it raised: a form, a secret, a
+ * change in a service, or more to hear in a place. Any other permission's card
+ * is drawn from the approval or the edit that asked.
+ */
+export function drawsRequestCard(call: Pick<ToolBlock, "request">): boolean {
+  const request = call.request ?? null;
+  return (
+    request !== null &&
+    (request.input !== null ||
+      request.secret !== null ||
+      request.change !== undefined ||
+      request.listening !== undefined)
+  );
+}
+
 type SandboxCardSource = Pick<
   ToolBlock,
   | "toolName"
@@ -67,7 +147,7 @@ export function focusedSandboxCard(
   if (
     (call.sandbox ?? null) === null ||
     (call.artifact ?? null) !== null ||
-    call.personReaction !== undefined ||
+    personReactionOf(call) !== null ||
     call.toolName === "image_generation" ||
     (call.feedbackDraft ?? null) !== null ||
     (call.mcpApp ?? null) !== null
@@ -76,12 +156,8 @@ export function focusedSandboxCard(
   return "sandbox";
 }
 
-export type FocusedRowClass =
-  | "none"
-  | "decoration"
-  | "pending"
-  | "drawn"
-  | "full";
+/** One set of values with the index entry that carries it. */
+export type FocusedRowClass = RowSkeletonFocusedClass;
 
 /** What the id of the message carrying a person's answer to a request starts with. */
 export const REQUEST_ANSWER_MESSAGE_PREFIX = "request-answer:";
@@ -119,7 +195,9 @@ export function isRenderableSubAgentBlock(
  * A user or steer row's class, given who wrote it, in the bots view's order
  * (`projectRow`): a person's reaction is a decoration, whatever its id; then
  * a person's message and an answer to a request are drawn (an answer another
- * agent delivered too); another agent's message is not read.
+ * agent delivered too); another agent's message is an exchange, Traycer's own
+ * included: it is never drawn, but the first user row after a new bot's
+ * greeting ends that turn whoever sent it, so the row has to be listed.
  */
 export function focusedUserRowClass(input: {
   readonly rowId: string;
@@ -128,7 +206,7 @@ export function focusedUserRowClass(input: {
 }): FocusedRowClass {
   if (input.personReaction) return "decoration";
   if (isRequestAnswerMessageId(input.rowId)) return "drawn";
-  return input.sentByAgent ? "none" : "drawn";
+  return input.sentByAgent ? "exchange" : "drawn";
 }
 
 /**
@@ -226,7 +304,8 @@ function rootCardBlockIndex(
   }
 }
 
-function nestsUnderCard(block: OpenContentBlock): boolean {
+/** Whether the app draws a block inside the card it names as its parent. */
+export function nestsUnderCard(block: OpenContentBlock): boolean {
   switch (block.type) {
     case "text":
     case "reasoning":

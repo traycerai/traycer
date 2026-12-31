@@ -1,5 +1,12 @@
+import { OpeningStopPressContext } from "@/components/chat/opening-stop-context";
 import { useStore } from "zustand";
-import type { ReactNode, RefObject } from "react";
+import { useCallback, useRef, useLayoutEffect } from "react";
+import { useWritePress, writePressEnded } from "@/hooks/use-write-press";
+import { currentDraftOwnerEpoch } from "@/lib/persist/draft-owner";
+import { appliedClearCount } from "@/lib/persist/preference-storage";
+import { composerModelUnresolved } from "@/lib/chats/composer-send-gates";
+import { jsonValuesEqual } from "@/lib/json-values-equal";
+import type { ComponentProps, ReactNode, RefObject } from "react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
 import {
@@ -10,6 +17,7 @@ import type {
   PastedComposerImage,
   PastedComposerImageOutcome,
 } from "@/components/chat/composer/editor/extensions/chat-paste-handler";
+import { FileUploadResumeContext } from "@/components/chat/composer/file-upload-resume-context";
 import type { ComposerPickerStore } from "@/components/chat/composer/picker/composer-picker-store";
 import type { UseComposerPasteResult } from "@/hooks/composer/use-composer-paste";
 import type { ComposerDictationControl } from "@/components/home/toolbar/composer-mic-button";
@@ -17,15 +25,30 @@ import type { DictationPreparingStatus } from "@/hooks/composer/use-dictation-av
 import type { ComposerExpansion } from "@/components/home/composer/composer-shell";
 import { ComposerShell } from "@/components/home/composer/composer-shell";
 import { ComposerMobileToolbar } from "@/components/home/mobile/composer-mobile-toolbar";
+import { useIsComposerNarrow } from "@/components/home/composer/composer-narrow-hooks";
 import { ComposerWorkspaceRow } from "@/components/home/composer/composer-workspace-mode-row";
 import { ComposerToolbar } from "@/components/home/toolbar/composer-toolbar";
 import { ComposerTileIdProvider } from "@/components/home/composer/composer-tile-context";
+import { STARTING_CONTROLS_CLASS } from "@/components/chat/composer/composer-frame";
+import { cn } from "@/lib/utils";
 import type { ComposerToolbarStore } from "@/stores/composer/composer-toolbar-store";
 import type { ProviderTerminalLoginSurface } from "@/lib/providers/provider-terminal-login-surface";
 
 const COMPOSER_PLACEHOLDER = "Ask Traycer anything. @ mention for context";
 
+export interface ComposerPlaceholder {
+  readonly wide: string;
+  /** Where the box is too narrow for `wide`. */
+  readonly narrow: string;
+}
+
+const COMPOSER_PLACEHOLDERS: ComposerPlaceholder = {
+  wide: COMPOSER_PLACEHOLDER,
+  narrow: COMPOSER_PLACEHOLDER,
+};
+
 export interface ComposerBodyProps {
+  readonly draftId?: string | null;
   readonly pickerStore: ComposerPickerStore;
   readonly editorRef: RefObject<ComposerPromptEditorHandle | null>;
   readonly toolbarStore: ComposerToolbarStore;
@@ -43,7 +66,15 @@ export interface ComposerBodyProps {
   readonly attachmentPending: boolean;
   readonly workspaceDisabledHint: string | null;
   /** The editor's prompt in place of the composer's own; `null` for its own. */
-  readonly placeholder: string | null;
+  readonly placeholder: ComposerPlaceholder | null;
+  /** The first message this draft sent, while its chat takes over. */
+  readonly turnStarting: boolean;
+  readonly openingStop?: {
+    readonly stopping: boolean;
+    readonly request: () => void;
+  } | null;
+  /** Whether the message already has the settings it goes with. */
+  readonly settingsLocked: boolean;
   readonly header: ReactNode;
   /**
    * Rendered between `header` and the composer card (`ComposerShell`) - the
@@ -106,6 +137,7 @@ export interface ComposerBodyProps {
 }
 
 export function ComposerBody({
+  draftId,
   pickerStore,
   editorRef,
   toolbarStore,
@@ -120,6 +152,9 @@ export function ComposerBody({
   attachmentPending,
   workspaceDisabledHint,
   placeholder,
+  turnStarting,
+  openingStop,
+  settingsLocked,
   header,
   topBanner,
   toolbarLayout,
@@ -135,12 +170,85 @@ export function ComposerBody({
   onEditorReady,
   hostId,
   terminalLoginSurface,
-  onSubmit,
-  onDocumentChange,
+  onSubmit: send,
+  onDocumentChange: change,
   onAuthoredDocumentChange,
   onSelectionChange,
 }: ComposerBodyProps) {
-  const harnessId = useStore(toolbarStore, (s) => s.selection.harnessId);
+  const { harnessId, profileId, modelSlug } = useStore(
+    toolbarStore,
+    (s) => s.selection,
+  );
+  const takePress = useWritePress();
+  const edits = useRef(0);
+  const pendingPress = useRef<(() => boolean) | null>(null);
+  const { imageJobs, isIngestingImages } = paste;
+  const enabled = chatEditorIsActive && !editorReadOnly && !isSubmitting;
+  useLayoutEffect(
+    () => () => {
+      pendingPress.current = null;
+    },
+    [
+      draftId,
+      enabled,
+      editorRef,
+      hostId,
+      toolbarStore,
+      harnessId,
+      profileId,
+      imageJobs,
+    ],
+  );
+
+  const onDocumentChange: ComposerBodyProps["onDocumentChange"] = (
+    content,
+    selection,
+  ) => {
+    edits.current++;
+    imageJobs?.cancelRemoved(content);
+    change(content, selection);
+  };
+
+  const handleSubmit = () => {
+    pendingPress.current = null;
+    if (!imageJobs || !(imageJobs.pending || isIngestingImages)) return send();
+    if (!enabled) return;
+    const press = takePress();
+    const owner = currentDraftOwnerEpoch();
+    const clears = appliedClearCount();
+    const incarnation = editorRef.current?.getEditorIncarnation();
+    const unchanged = imageJobs.captureDraft(() => {
+      const revision = edits.current;
+      const content = editorRef.current?.getJSON();
+      return () =>
+        revision === edits.current &&
+        jsonValuesEqual(content, editorRef.current?.getJSON());
+    });
+    pendingPress.current = () =>
+      !writePressEnded(press) &&
+      owner === currentDraftOwnerEpoch() &&
+      clears === appliedClearCount() &&
+      editorRef.current?.getEditorIncarnation() === incarnation &&
+      (composerModelUnresolved(modelSlug) ||
+        toolbarStore.getState().selection.modelSlug === modelSlug) &&
+      unchanged();
+  };
+
+  // Keep the toolbar idle when a hidden draft's parent renders. A press
+  // must still see the latest committed image jobs, editor and Send action.
+  const latestSubmit = useRef(handleSubmit);
+  useLayoutEffect(() => {
+    latestSubmit.current = handleSubmit;
+  });
+  const onSubmit = useCallback(() => latestSubmit.current(), []);
+
+  useLayoutEffect(() => {
+    const current = pendingPress.current;
+    if (!current || isIngestingImages || imageJobs?.pending) return;
+    if (!canSubmit && composerModelUnresolved(modelSlug)) return;
+    pendingPress.current = null;
+    if (canSubmit && current()) send();
+  }, [canSubmit, imageJobs, isIngestingImages, modelSlug, send]);
   // Every prop both toolbars take, identical for either layout - only the
   // desktop-only permission note below differs. Shared so the two branches
   // cannot drift apart silently; the moment they need different values, stop
@@ -152,13 +260,11 @@ export function ComposerBody({
     canSubmit,
     attachmentPending,
     onSubmit,
-    activeTurnStatus: null,
-    stopDisabled: true,
-    onStopTurn: null,
+    ...openingControls(openingStop),
     composerDisabledHint: workspaceDisabledHint,
     dictation: dictationControl,
     dictationPreparing,
-    settingsLocked: isSubmitting,
+    settingsLocked: isSubmitting || settingsLocked,
     settingsPending: settingsPending === true,
     createProfileHostId: hostId,
     runTargetHostId: hostId,
@@ -185,40 +291,53 @@ export function ComposerBody({
         expansion={expansion}
         attachmentsStrip={attachmentsStrip}
         editor={
-          <ComposerPromptEditor
-            ref={editorRef}
-            pickerStore={pickerStore}
-            initialContent={initialContent}
-            initialSelection={initialSelection}
-            slashProviderId={harnessId}
-            hasPastedImageBytes={hasPastedImageBytes}
-            ingestPastedComposerImages={ingestPastedComposerImages}
-            isActive={chatEditorIsActive}
-            disabled={isSubmitting || editorReadOnly}
-            placeholder={placeholder ?? COMPOSER_PLACEHOLDER}
-            editorClassName={editorClassName}
-            stabilizeImageAttachmentCaret
-            onDocumentChange={onDocumentChange}
-            onAuthoredDocumentChange={onAuthoredDocumentChange}
-            onSelectionChange={onSelectionChange}
-            onSubmit={onSubmit}
-            onPaste={paste.onPaste}
-            onDragOver={paste.onDragOver}
-            onDrop={paste.onDrop}
-            onKeyDown={undefined}
-            onFocus={NOOP}
-            onBlur={NOOP}
-            onEditorReady={onEditorReady}
-          />
+          <FileUploadResumeContext value={paste.resumeFileUpload}>
+            <ComposerBodyEditor
+              ref={editorRef}
+              pickerStore={pickerStore}
+              initialContent={initialContent}
+              initialSelection={initialSelection}
+              slashProviderId={harnessId}
+              hasPastedImageBytes={hasPastedImageBytes}
+              ingestPastedComposerImages={ingestPastedComposerImages}
+              isActive={chatEditorIsActive}
+              disabled={isSubmitting || editorReadOnly}
+              placeholders={placeholder ?? COMPOSER_PLACEHOLDERS}
+              editorClassName={editorClassName}
+              stabilizeImageAttachmentCaret
+              onDocumentChange={onDocumentChange}
+              onAuthoredDocumentChange={onAuthoredDocumentChange}
+              onSelectionChange={onSelectionChange}
+              onSubmit={onSubmit}
+              onPaste={paste.onPaste}
+              onDragOver={paste.onDragOver}
+              onDrop={paste.onDrop}
+              onKeyDown={undefined}
+              onFocus={NOOP}
+              onBlur={NOOP}
+              onEditorReady={onEditorReady}
+            />
+          </FileUploadResumeContext>
         }
         toolbar={
-          <ComposerTileIdProvider tileId="landing">
-            {toolbarLayout === "collapsed" ? (
-              <ComposerMobileToolbar {...sharedToolbarProps} />
-            ) : (
-              <ComposerToolbar {...sharedToolbarProps} />
-            )}
-          </ComposerTileIdProvider>
+          <OpeningStopPressContext value={openingStop?.request ?? null}>
+            <ComposerTileIdProvider
+              tileId={openingStop && draftId ? draftId : "landing"}
+            >
+              <div
+                className={cn(
+                  "contents",
+                  turnStarting && STARTING_CONTROLS_CLASS,
+                )}
+              >
+                {toolbarLayout === "collapsed" ? (
+                  <ComposerMobileToolbar {...sharedToolbarProps} />
+                ) : (
+                  <ComposerToolbar {...sharedToolbarProps} />
+                )}
+              </div>
+            </ComposerTileIdProvider>
+          </OpeningStopPressContext>
         }
       />
       <ComposerWorkspaceRow workspaceControls={workspaceControls} />
@@ -226,4 +345,30 @@ export function ComposerBody({
   );
 }
 
+/** Inside `ComposerShell`, whose width decides which prompt fits. */
+function ComposerBodyEditor(
+  props: Omit<ComponentProps<typeof ComposerPromptEditor>, "placeholder"> & {
+    readonly placeholders: ComposerPlaceholder;
+  },
+): ReactNode {
+  const { placeholders, ...editor } = props;
+  const isNarrow = useIsComposerNarrow();
+  return (
+    <ComposerPromptEditor
+      {...editor}
+      placeholder={isNarrow ? placeholders.narrow : placeholders.wide}
+    />
+  );
+}
+
 const NOOP = (): void => undefined;
+
+function openingControls(stop: ComposerBodyProps["openingStop"]) {
+  if (!stop)
+    return { activeTurnStatus: null, stopDisabled: true, onStopTurn: null };
+  return {
+    activeTurnStatus: stop.stopping ? "stopping" : "running",
+    stopDisabled: stop.stopping,
+    onStopTurn: stop.request,
+  } as const;
+}

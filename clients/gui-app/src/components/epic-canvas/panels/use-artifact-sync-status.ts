@@ -29,7 +29,13 @@ const CALM: ArtifactSyncStatus = { kind: "calm" };
  * same news again.
  */
 const CLOUD_UP_STATES: ReadonlySet<EpicSyncPillState> =
-  new Set<EpicSyncPillState>(["synced", "syncing", "hostPending", "connected"]);
+  new Set<EpicSyncPillState>([
+    "synced",
+    "syncing",
+    "reloading",
+    "hostPending",
+    "connected",
+  ]);
 
 /** The sheet heading. The pill never prints it. */
 function sheetTitle(waiting: number): string {

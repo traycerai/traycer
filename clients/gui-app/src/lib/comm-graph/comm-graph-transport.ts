@@ -1,6 +1,6 @@
 /**
  * Scrubber geometry for the on-canvas transport: where the playhead sits, where
- * each event's tick sits, and which event a click on the track means.
+ * each event's tick sits, and where a click on the track or a step leads.
  *
  * PURE, and separated from the bar that draws it, because jsdom gives no layout
  * - a component test can prove a marker element exists but not that it is in the
@@ -48,14 +48,21 @@
  * `commGraphTrackFraction`.
  */
 import {
+  commGraphCursorForEvent,
   commGraphEventKey,
+  commGraphRowsAround,
   commGraphUpperBoundIndex,
+  type CommGraphTimeCursor,
+  type CommGraphRowsAround,
 } from "@/lib/comm-graph/comm-graph-timeline";
 import {
   compareCommGraphSortKeys,
   type CommGraphEvent,
 } from "@/lib/comm-graph/comm-graph-events";
-import type { CommGraphTimeCursor } from "@/lib/comm-graph/comm-graph-timeline";
+import {
+  COMM_GRAPH_FIRST_POSITION,
+  type CommGraphHeldFeed,
+} from "@/lib/comm-graph/held-feed";
 
 /**
  * One playback step, in milliseconds - the tick the cursor advances a row on at
@@ -104,6 +111,11 @@ export interface CommGraphPlaybackPace {
  * already too short to watch anything cross a floor. What a reader is doing at
  * that speed is skimming to somewhere, and the graph still lands on every state
  * the moment they stop.
+ *
+ * THAT INCLUDES THE ROWS OF ONE MILLISECOND. A tick of one row, and the arrow
+ * keys at any speed, stop at each of them; a tick of several passes over some
+ * like over any others. What no tick passes over is the newest message: live is
+ * a step of its own after it.
  */
 export function commGraphPlaybackPace(speed: number): CommGraphPlaybackPace {
   const perRow = BASE_STEP_MS / Math.max(speed, Number.EPSILON);
@@ -144,9 +156,9 @@ export function commGraphTransportTrack(
   const offsets: number[] = [0];
   let total = 0;
   for (let i = 1; i < events.length; i += 1) {
-    // The array is sorted by `(timestamp, hostId, id)`, so a gap is never
-    // negative - but two rows CAN share a millisecond, and clamping at zero
-    // costs nothing and keeps the sum monotone whatever the merge produces.
+    // The array is sorted by time first, so a gap is never negative - but two
+    // rows CAN share a millisecond, and clamping at zero costs nothing and keeps
+    // the sum monotone whatever the merge produces.
     const gap = events[i].timestamp - events[i - 1].timestamp;
     total += Math.min(Math.max(gap, 0), BASE_STEP_MS);
     offsets.push(total);
@@ -187,14 +199,18 @@ export function commGraphTrackFraction(
 }
 
 export interface CommGraphTransportMarker {
-  /** Stable per-row identity - `id` is monotonic PER HOST, never globally. */
+  /** `event`'s identity - `id` is monotonic PER HOST, never globally. */
   readonly key: string;
   readonly fraction: number;
+  /** The last of the messages sent in this mark's millisecond. */
   readonly event: CommGraphEvent;
+  /** Whether any of them is a notice. */
+  readonly hasNotice: boolean;
 }
 
 /**
- * One marker per event. NO BUCKETING, NO THINNING: the ticks are the log, and
+ * One marker per millisecond that has a message, which is one per place on the
+ * track. NO BUCKETING, NO THINNING beyond that: the ticks are the log, and
  * dropping some because they crowd would quietly misreport how much happened.
  * Overlapping ticks at this size read as density, which is the honest picture.
  */
@@ -202,11 +218,20 @@ export function commGraphTransportMarkers(
   events: ReadonlyArray<CommGraphEvent>,
   track: CommGraphTransportTrack,
 ): ReadonlyArray<CommGraphTransportMarker> {
-  return events.map((event, index) => ({
-    key: commGraphEventKey(event),
-    fraction: commGraphTrackFraction(track, index),
-    event,
-  }));
+  const markers: CommGraphTransportMarker[] = [];
+  let hasNotice = false;
+  events.forEach((event, index) => {
+    hasNotice ||= event.kind === "a2a_notice";
+    if (events.at(index + 1)?.timestamp === event.timestamp) return;
+    markers.push({
+      key: commGraphEventKey(event),
+      fraction: commGraphTrackFraction(track, index),
+      event,
+      hasNotice,
+    });
+    hasNotice = false;
+  });
+  return markers;
 }
 
 /**
@@ -227,12 +252,9 @@ export function commGraphTransportMarkers(
  * `tolerance` is a fraction of the track. The caller owns the pixels and the
  * track's width, so it is the one that turns a reach in pixels into this.
  *
- * TIES GO TO THE LATER ROW, both between two neighbours the pointer sits
- * exactly between and among rows drawn on the same spot. That is what the
- * per-tick tooltips resolved to as well: later ticks painted over earlier ones,
- * so the one under the pointer was the last of the pile.
+ * A TIE GOES TO THE LATER of two neighbours the pointer sits exactly between.
  *
- * `markers` must be non-decreasing in `fraction`, which is what
+ * `markers` must be increasing in `fraction`, which is what
  * {@link commGraphTransportMarkers} produces from a sorted log.
  */
 export function commGraphMarkerIndexNearFraction(
@@ -255,17 +277,9 @@ export function commGraphMarkerIndexNearFraction(
     const right = markers[low].fraction - fraction;
     if (right <= left) nearest = low;
   }
-  if (Math.abs(markers[nearest].fraction - fraction) > tolerance) return null;
-  // The last of a pile. Only the right-hand neighbour can have later rows on
-  // its spot: the left-hand one is already the last marker at or before the
-  // pointer.
-  while (
-    nearest + 1 < markers.length &&
-    markers[nearest + 1].fraction === markers[nearest].fraction
-  ) {
-    nearest += 1;
-  }
-  return nearest;
+  return Math.abs(markers[nearest].fraction - fraction) > tolerance
+    ? null
+    : nearest;
 }
 
 /**
@@ -308,8 +322,8 @@ export function commGraphEventAtFraction(
   const targetMs = track.totalMs * clampFraction(fraction);
   // Binary search the OFFSETS, which is the same search the old wall-clock axis
   // ran against timestamps - the axis moved, the rule did not. The cursor that
-  // comes out is built from a real row, so the `(timestamp, hostId, id)`
-  // tiebreak is inherited rather than guessed at.
+  // comes out is built from a real row, so the order within a millisecond is
+  // inherited rather than guessed at.
   const offsets = track.offsets;
   let low = 0;
   let high = offsets.length;
@@ -326,33 +340,220 @@ export function commGraphEventAtFraction(
 }
 
 /**
- * Whether a cursor names the newest captured row.
- *
- * This is what "scrubbing to the end re-attaches live" is decided by, and it is
- * a comparison against the LOG rather than against the track: a row landing
- * while the user sits at the old end must leave them detached, not silently
- * drag them forward.
+ * The held messages, and whether the task has more beyond either end. Until the
+ * feed was `opened` they say nothing of the task: neither end is known.
  */
-export function commGraphCursorAtEnd(
-  events: ReadonlyArray<CommGraphEvent>,
-  cursor: CommGraphTimeCursor | null,
-): boolean {
-  if (cursor === null) return true;
-  if (events.length === 0) return true;
-  return compareCommGraphSortKeys(cursor, events[events.length - 1]) >= 0;
+export type CommGraphHeldRows = Pick<
+  CommGraphHeldFeed,
+  "events" | "older" | "newer" | "opened"
+>;
+
+/** A move of the play position to a message's place, or to live. */
+export interface CommGraphMove {
+  readonly to: CommGraphTimeCursor | null;
+}
+
+const TO_LIVE: CommGraphMove = { to: null };
+
+/**
+ * Where a place on the bar leads. Its right end stands for the newest message
+ * and for live alike, and means live. Where newer messages exist beyond the
+ * bar, or it is not known yet that none do, its end is only the last message
+ * held.
+ *
+ * THE END ITSELF, not every place that comes to the newest message: where all
+ * of them share a millisecond the whole bar does, and live would be the only
+ * thing left to point at.
+ */
+export function commGraphMoveToFraction(
+  rows: CommGraphHeldRows,
+  track: CommGraphTransportTrack,
+  fraction: number,
+): CommGraphMove | null {
+  const event = commGraphEventAtFraction(rows.events, track, fraction);
+  if (event === null) return null;
+  return rows.opened && rows.newer === "end" && fraction >= 1
+    ? TO_LIVE
+    : { to: commGraphCursorForEvent(event) };
 }
 
 /**
- * The cursor's position in the array, as an index - what the slider reports and
- * what stepping arithmetic works in.
+ * The place `asked` names: itself, or for `COMM_GRAPH_FIRST_POSITION` the first
+ * message's own once that is held. Until then it stays the constant.
+ */
+export function commGraphKnownPlace(
+  rows: Pick<CommGraphHeldFeed, "events" | "older" | "opened">,
+  asked: CommGraphTimeCursor | null,
+): CommGraphTimeCursor | null {
+  if (asked !== COMM_GRAPH_FIRST_POSITION) return asked;
+  if (!rows.opened || rows.older === "more") return asked;
+  const first = rows.events.at(0);
+  return first === undefined ? asked : commGraphCursorForEvent(first);
+}
+
+/** Whether the task is known to have no message at all. */
+export function commGraphIsLogEmpty(
+  held: Pick<CommGraphHeldFeed, "events" | "newer" | "older" | "state">,
+): boolean {
+  return (
+    held.state === "ready" &&
+    held.events.length === 0 &&
+    held.older === "end" &&
+    held.newer === "end"
+  );
+}
+
+/** What tells the position a feed draws from the one asked for. */
+export type CommGraphShownFeed = Pick<
+  CommGraphHeldFeed,
+  "events" | "older" | "opened" | "position" | "state"
+>;
+
+/**
+ * Whether what is drawn is the position asked for. The feed's own `ready` is
+ * about the position it last heard of, and `asked` can already be another one.
+ */
+export function commGraphIsShown(
+  held: CommGraphShownFeed,
+  asked: CommGraphTimeCursor | null,
+): boolean {
+  if (held.state !== "ready") return false;
+  const place = commGraphKnownPlace(held, asked);
+  if (place === null || held.position === null) return place === held.position;
+  return compareCommGraphSortKeys(place, held.position) === 0;
+}
+
+/**
+ * What one step does: a move, or none. `"end"` has no message that way, and
+ * `"unheld"` may have one, which is not held yet.
+ */
+export type CommGraphStep = CommGraphMove | "end" | "unheld";
+
+/**
+ * Where one step on or back from `from` leads.
  *
- * LIVE IS THE LAST INDEX, not a sentinel: live means "as of the newest row", so
- * it occupies the same slot the newest row does. That is what makes stepping
- * forward off the end and re-attaching the same motion.
+ * LIVE IS A PLACE OF ITS OWN, after the newest message: a step on from that
+ * message goes live, and a step back from live goes to it.
  *
- * A cursor naming a row that is not present (it never was, or the array has
- * been re-merged) resolves to the last row at or before it, matching the as-of
- * projection rather than reporting "not found".
+ * THE NEAREST ROW ON THAT SIDE, never one counted from a neighbour: a position
+ * whose message was deleted steps onto the rows it stood between.
+ */
+export function commGraphStep(
+  rows: CommGraphHeldRows,
+  from: CommGraphTimeCursor | null,
+  step: 1 | -1,
+): CommGraphStep {
+  const { events, opened } = rows;
+  if (from === null && step === 1) return TO_LIVE;
+  const place = commGraphKnownPlace(rows, from);
+  if (place === COMM_GRAPH_FIRST_POSITION)
+    return step === -1 ? "end" : "unheld";
+  if (!opened) return "unheld";
+  const { after, before } =
+    place === null
+      ? { after: events.length, before: events.length }
+      : commGraphRowsAround(events, place);
+  return stepWithinHistory(rows, { before, after }, step);
+}
+
+/** Steps once the snapshot has settled whether the asked position is present. */
+function stepWithinHistory(
+  { events, older, newer }: CommGraphHeldRows,
+  { before, after }: CommGraphRowsAround,
+  step: 1 | -1,
+): CommGraphStep {
+  // Between the held messages and a place beyond them, others can be missing.
+  if (newer === "more" && before === events.length) return "unheld";
+  if (older === "more" && after === 0) return "unheld";
+  const index = step === 1 ? after : before - 1;
+  if (index < 0) return older === "end" ? "end" : "unheld";
+  if (index < events.length) {
+    return { to: commGraphCursorForEvent(events[index]) };
+  }
+  return newer === "end" ? TO_LIVE : "unheld";
+}
+
+/**
+ * Whether play can go on from `asked`: that position is drawn, and what follows
+ * it is held. Until then play waits, and nothing may say that it moves.
+ */
+export function commGraphCanPlayOn(
+  held: CommGraphHeldRows & Pick<CommGraphHeldFeed, "position" | "state">,
+  asked: CommGraphTimeCursor | null,
+): boolean {
+  return (
+    commGraphIsShown(held, asked) && commGraphStep(held, asked, 1) !== "unheld"
+  );
+}
+
+/**
+ * Steps in the order they were pressed. Each entry is how many go one way: on
+ * or, below zero, back.
+ *
+ * OPPOSITE STEPS ARE NEVER ADDED UP. A step past an end leads nowhere, so one
+ * back and one on from the first message come to the second, not to the first.
+ */
+export type CommGraphStepRuns = ReadonlyArray<number>;
+
+export const NO_COMM_GRAPH_STEPS: CommGraphStepRuns = [];
+
+export function commGraphStepsWith(
+  runs: CommGraphStepRuns,
+  step: 1 | -1,
+): CommGraphStepRuns {
+  const last = runs.at(-1);
+  return last === undefined || Math.sign(last) !== step
+    ? [...runs, step]
+    : [...runs.slice(0, -1), last + step];
+}
+
+/** Where several steps lead, and which of them wait for messages. */
+export interface CommGraphWalk {
+  readonly to: CommGraphTimeCursor | null;
+  /** The steps not taken yet, from `to`. */
+  readonly waiting: CommGraphStepRuns;
+}
+
+/**
+ * Takes the steps of `runs` from `from`. A run stops at live and at the first
+ * message, and what it had left is gone. Where the next message is not held
+ * yet, that step and all after it wait.
+ */
+export function commGraphWalk(
+  rows: CommGraphHeldRows,
+  from: CommGraphTimeCursor | null,
+  runs: CommGraphStepRuns,
+): CommGraphWalk {
+  let to = from;
+  for (const [index, run] of runs.entries()) {
+    const step = run < 0 ? -1 : 1;
+    for (let left = run; left !== 0; left -= step) {
+      const next = commGraphStep(rows, to, step);
+      if (next === "unheld") {
+        return { to, waiting: [left, ...runs.slice(index + 1)] };
+      }
+      if (next === "end") break;
+      to = next.to;
+      if (to === null) break;
+    }
+  }
+  return { to, waiting: NO_COMM_GRAPH_STEPS };
+}
+
+/**
+ * The cursor's position in the array, as an index: where the bar draws it and
+ * what the slider reports, and nothing else. The bar has no place before its
+ * first mark or between two of them, so a position there is put on a neighbour.
+ * What is drawn at a position, and a step from it, go by
+ * {@link commGraphRowsAround}.
+ *
+ * LIVE IS THE LAST INDEX, not a sentinel: it shows the same messages as the
+ * newest row does. The two are still different positions, so nothing may read
+ * live out of an index.
+ *
+ * A cursor naming a row that is not present (it was deleted, or the array has
+ * been re-merged) resolves to the last row at or before it, and before every row
+ * to the first, rather than reporting "not found".
  */
 export function commGraphCursorIndex(
   events: ReadonlyArray<CommGraphEvent>,
@@ -361,6 +562,5 @@ export function commGraphCursorIndex(
   if (events.length === 0) return -1;
   if (cursor === null) return events.length - 1;
   const upper = commGraphUpperBoundIndex(events, cursor);
-  // Before every row: the graph is as-of the first row, never as-of nothing.
   return upper === 0 ? 0 : upper - 1;
 }

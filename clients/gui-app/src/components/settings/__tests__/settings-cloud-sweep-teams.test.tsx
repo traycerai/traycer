@@ -3,9 +3,7 @@ import { cleanup, render } from "@testing-library/react";
 import { createElement } from "react";
 import { afterEach, describe, expect, it } from "vitest";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
-import { useSkillsPickStore } from "@/stores/settings/skills-pick-store";
 import type { SettingsSectionId } from "@/lib/settings-sections";
-import { environmentPick } from "@/lib/skill-store/skills-pick";
 import {
   expectedSurfaces,
   listTeamEnvironment,
@@ -60,15 +58,6 @@ describe("settings cloud sweep, a team's configuration: served by Traycer cloud"
         useSettingsEnvironmentPickStore.setState({
           pick: { kind: "team", environmentId: TEAM_ENVIRONMENT_ID },
         });
-        if (section === "skills") {
-          useSkillsPickStore.setState({
-            pick: environmentPick({
-              environmentId: TEAM_ENVIRONMENT_ID,
-              name: "Acme",
-              personal: false,
-            }),
-          });
-        }
         const { SettingsPanelForSection } =
           await import("@/components/settings/settings-modal-content");
         const view = render(

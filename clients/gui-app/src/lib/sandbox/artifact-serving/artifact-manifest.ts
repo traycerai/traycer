@@ -10,6 +10,8 @@ export type ArtifactManifestEntry = Readonly<
 >;
 
 export interface ArtifactManifest {
+  /** Live publication can change without changing the mounted bytes. */
+  readonly isPublished?: (path: string) => boolean;
   readonly files: Readonly<Record<string, ArtifactManifestEntry>>;
 }
 

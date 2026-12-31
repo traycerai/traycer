@@ -1,3 +1,8 @@
+import { ChatOpencodeLineContext } from "@/hooks/harnesses/chat-opencode-line-context";
+import {
+  opencodeProviderRow,
+  providerRow,
+} from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import { WithTestQueryClient } from "@/__tests__/with-test-query-client";
 import {
   act,
@@ -9,7 +14,15 @@ import {
   type RenderResult,
 } from "@testing-library/react";
 import { useSyncExternalStore } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import {
@@ -20,13 +33,16 @@ import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe
 import type { WorktreeIntent } from "@traycer/protocol/host/worktree-schemas";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import {
+  installHostConnectionRegistrySource,
+  resetHostConnectionRegistryForTest,
+} from "@traycer-clients/shared/host-client/host-connection-registry";
+import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { HostWorkspaceControlsHostScope } from "@/components/home/host-workspace-selector/host-workspace-controls-scope";
 import type { LandingDraftWorkspaceSnapshot } from "@/stores/home/landing-draft-store";
 import { emptyLandingDraftWorkspaceSnapshot } from "@/stores/home/landing-draft-store";
-import type { SeedIntentOverride } from "@/lib/worktree/worktree-intent-seeding";
 import type { WorktreeStagingKey } from "@/stores/worktree/worktree-intent-staging-store";
 import type { SideConversation } from "@/lib/bots-in-tasks/start-thread";
 
@@ -93,7 +109,6 @@ interface CapturedWorkspaceProps {
   readonly layout: "inline" | "stacked";
   readonly workspaceSeed: LandingDraftWorkspaceSnapshot | null;
   readonly seedIntent: WorktreeIntent | null;
-  readonly seedIntentOverride: SeedIntentOverride | null;
   readonly stagingKey: WorktreeStagingKey;
   readonly hostScope: HostWorkspaceControlsHostScope;
 }
@@ -104,7 +119,34 @@ interface PublicationStateResponse {
   readonly publishedThroughTs: number | null;
 }
 
+const openCodeDownload = {
+  data: {
+    providers: [
+      opencodeProviderRow({ status: "downloading", percent: null }, {}),
+    ],
+    native: null,
+  },
+};
+const installedPi = {
+  data: {
+    providers: [providerRow("pi", { status: "installed" })],
+    native: null,
+  },
+};
+const installingProvider = {
+  data: {
+    providers: [
+      {
+        ...providerRow("pi", { status: "downloading", percent: null }),
+        availabilityPending: true,
+      },
+    ],
+    native: null,
+  },
+};
 const dialogMocks = vi.hoisted(() => ({
+  installingPi: false,
+  agent: "claude" as "claude" | "pi" | "opencode",
   createMutate:
     vi.fn<
       (input: ChatForkCreateInput, options: ChatForkMutationOptions) => void
@@ -315,6 +357,9 @@ vi.mock("@/hooks/host/use-host-query", () => ({
       return { data: undefined };
     }
     if (args.method === "providers.list") {
+      if (dialogMocks.installingPi) return installingProvider;
+      if (dialogMocks.agent === "opencode") return openCodeDownload;
+      if (dialogMocks.agent === "pi") return installedPi;
       return {
         data: {
           providers: [
@@ -472,7 +517,7 @@ vi.mock("@/hooks/harnesses/use-gui-harness-catalog", () => ({
     data: {
       harnesses: [
         {
-          id: "claude",
+          id: dialogMocks.agent,
           label: "Claude Code",
           available: true,
           error: null,
@@ -495,7 +540,7 @@ vi.mock("@/hooks/harnesses/use-gui-harness-catalog", () => ({
               ? []
               : [
                   {
-                    harnessId: "claude",
+                    harnessId: dialogMocks.agent,
                     slug: dialogMocks.catalogSlug,
                     label: "Claude Opus",
                     description: null,
@@ -544,6 +589,10 @@ import {
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
+import {
+  newBotSurfaceKey,
+  useSurfaceHostSelectionStore,
+} from "@/stores/host/surface-host-selection-store";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 
 function buildHostClient(hostId: string): HostClient<HostRpcRegistry> {
@@ -604,7 +653,6 @@ function forkTarget(
     sourceChatId: "source-chat",
     sourceChatTitle: "Source chat",
     assistantMessageId: "assistant-message-1",
-    interviewBlockId: null,
     parentId: null,
     settingsSeed: SETTINGS_SEED,
     workspaceSeed: {
@@ -624,23 +672,12 @@ function forkTarget(
         ],
       },
     },
-    seedIntentOverride: null,
-    carriedInterviews: "settled",
-    forkMode: "plain",
     initialHostId: null,
     onlyHostIds: null,
     stagedSandbox: null,
     carriesComposerDraft: false,
     ...overrides,
   };
-}
-
-function abForkTarget(): ChatForkDialogTarget {
-  return forkTarget({
-    forkMode: "ab-worktree",
-    seedIntentOverride: "worktree-carry",
-    carriedInterviews: "pending",
-  });
 }
 
 function ignoreOpenChange(open: boolean): void {
@@ -748,6 +785,44 @@ function selectedHostScopeHostId(): string | null {
   return scope?.kind === "selected" ? scope.hostId : null;
 }
 
+function mayPickAtDispatch(hostId: string): boolean | undefined {
+  const scope = dialogMocks.lastWorkspace?.hostScope;
+  return scope?.kind === "selected"
+    ? scope.canPickAtDispatch?.(hostId)
+    : undefined;
+}
+
+/** The computers list, whose `hostId` row reports `version` once told to. */
+function listReporting(
+  hostId: string,
+  version: string,
+): { readonly report: () => void } {
+  let reported = false;
+  const listeners = new Set<() => void>();
+  installHostConnectionRegistrySource({
+    directory: {
+      findById: (id) => {
+        const entry = dialogMocks.directoryHosts.find(
+          (host) => host.hostId === id,
+        );
+        if (entry === undefined) return null;
+        return reported && id === hostId ? { ...entry, version } : entry;
+      },
+      onDirectoryChanged: (listener) => {
+        listeners.add(listener);
+        return { dispose: () => listeners.delete(listener) };
+      },
+    },
+    leases: null,
+  });
+  return {
+    report: () => {
+      reported = true;
+      for (const listener of listeners) listener();
+    },
+  };
+}
+
 function advertiseSourcePublication(): void {
   recordNegotiatedHostManifest(TAB_HOST_ID, {
     "epic.createChat": { major: 1, minor: 1 },
@@ -788,6 +863,7 @@ function seedHostSlot(hostId: string, path: string): void {
 
 describe("ChatForkDialog cross-host routing", () => {
   beforeEach(() => {
+    useSurfaceHostSelectionStore.setState({ selections: {} });
     dialogMocks.createMutate.mockReset();
     dialogMocks.sideConversation.mockReset();
     dialogMocks.sideConversation.mockReturnValue({ kind: "fork" });
@@ -806,6 +882,7 @@ describe("ChatForkDialog cross-host routing", () => {
     dialogMocks.capabilityProbeHostIds.clear();
     dialogMocks.modelsLoaded = true;
     dialogMocks.modelsFailed = false;
+    dialogMocks.agent = "claude";
     dialogMocks.catalogSlug = SETTINGS_SEED.model;
     dialogMocks.publicationQuery = { data: undefined };
     dialogMocks.publicationQueryEnabled = false;
@@ -844,6 +921,7 @@ describe("ChatForkDialog cross-host routing", () => {
 
   afterEach(() => {
     resetNegotiatedManifests();
+    resetHostConnectionRegistryForTest();
     useWorktreeIntentStagingStore.getState().resetForTests();
     useSeededWorkspaceSnapshotStore.getState().resetForTests();
     useSelectionAuthorityStore.getState().reset();
@@ -902,6 +980,38 @@ describe("ChatForkDialog cross-host routing", () => {
       expect(onOpenChange).toHaveBeenCalledWith(false);
     });
 
+    it.each([
+      { side: { kind: "fork" } as const, pinAfter: undefined },
+      {
+        side: { kind: "thread", botChatId: "bot-chat-1" } as const,
+        pinAfter: OTHER_HOST_ID,
+      },
+    ])(
+      "an accepted $side.kind leaves the task's pin as $pinAfter",
+      async ({ side, pinAfter }) => {
+        dialogMocks.sideConversation.mockReturnValue(side);
+        const pinKey = newBotSurfaceKey("epic-test");
+        useSurfaceHostSelectionStore.setState({
+          selections: { [pinKey]: OTHER_HOST_ID },
+        });
+        renderDialog(forkTarget({}), ignoreOpenChange);
+        await submitFork();
+        expect(useSurfaceHostSelectionStore.getState().selections[pinKey]).toBe(
+          OTHER_HOST_ID,
+        );
+
+        act(() => {
+          dialogMocks.createMutate.mock.calls[0][1].onSuccess({
+            chatId: "forked-1",
+          });
+        });
+
+        expect(useSurfaceHostSelectionStore.getState().selections[pinKey]).toBe(
+          pinAfter,
+        );
+      },
+    );
+
     it("on another host asks where the fork goes for that host, and sends no thread when it is a plain fork", async () => {
       renderDialog(forkTarget({}), ignoreOpenChange);
       fireEvent.click(screen.getByTestId(`fork-host-${OTHER_HOST_ID}`));
@@ -948,6 +1058,52 @@ describe("ChatForkDialog cross-host routing", () => {
     expect(dialogMocks.selectById).not.toHaveBeenCalled();
   });
 
+  it("checks the destination default pack even inside a line 1 chat", () => {
+    dialogMocks.agent = "opencode";
+    const target = forkTarget({
+      settingsSeed: { ...SETTINGS_SEED, harnessId: "opencode" },
+    });
+    render(
+      <ChatOpencodeLineContext value={1}>
+        <ChatForkDialog {...dialogProps(target, ignoreOpenChange, true)} />
+      </ChatOpencodeLineContext>,
+      { wrapper: WithTestQueryClient },
+    );
+    fillTitle();
+    expect(forkButton().disabled).toBe(true);
+  });
+  it("keeps the cross-host fallback for an installed Pi missing the source model", async () => {
+    dialogMocks.agent = "pi";
+    dialogMocks.catalogSlug = "other-model";
+    renderDialog(
+      forkTarget({ settingsSeed: { ...SETTINGS_SEED, harnessId: "pi" } }),
+      ignoreOpenChange,
+    );
+    fillTitle();
+    fireEvent.click(screen.getByTestId(`fork-host-${OTHER_HOST_ID}`));
+    expect(forkButton().disabled).toBe(false);
+    const request = await submitFork();
+    expect(request.settings.model).toBe("other-model");
+  });
+  it("holds the saved model for a same-host fork while its pack is waiting for discovery", () => {
+    dialogMocks.installingPi = true;
+    try {
+      renderDialog(
+        forkTarget({
+          settingsSeed: {
+            ...SETTINGS_SEED,
+            harnessId: "pi",
+            model: "saved-model",
+          },
+        }),
+        ignoreOpenChange,
+      );
+      fillTitle();
+      expect(forkButton().disabled).toBe(true);
+    } finally {
+      dialogMocks.installingPi = false;
+    }
+  });
   it("an unknown handshake does not render needs-update and leaves the row selectable", async () => {
     renderDialog(forkTarget({}), ignoreOpenChange);
 
@@ -989,6 +1145,35 @@ describe("ChatForkDialog cross-host routing", () => {
     // old host.
     expect(selectedUnselectableExceptHostId()).toBeNull();
   });
+
+  it.each([
+    ["another computer", UNKNOWN_HOST_ID, "Unknown host"],
+    ["the chat's own computer", TAB_HOST_ID, "Tab host"],
+  ])(
+    "refuses %s, already chosen, once it is known to need an update",
+    (_which, hostId, label) => {
+      const list = listReporting(hostId, "1.5.4");
+      renderDialog(forkTarget({}), ignoreOpenChange);
+      fireEvent.click(screen.getByTestId(`fork-host-${hostId}`));
+      fillTitle();
+      expect(forkButton().disabled).toBe(false);
+      expect(mayPickAtDispatch(hostId)).toBe(true);
+
+      act(() => {
+        list.report();
+      });
+
+      expect(selectedHostScopeHostId()).toBe(hostId);
+      expect(selectedRefusalWord(hostId)).toBe("needs update");
+      expect(mayPickAtDispatch(hostId)).toBe(false);
+      expect(forkButton().disabled).toBe(true);
+      expect(
+        screen.getByText(
+          `${label} runs an older Traycer. Update Traycer there to use it from here.`,
+        ),
+      ).toBeTruthy();
+    },
+  );
 
   it("folders staged against host A never reach a submit against host B", async () => {
     seedHostSlot(TAB_HOST_ID, "/repo/on-tab");
@@ -1038,8 +1223,8 @@ describe("ChatForkDialog cross-host routing", () => {
     );
   });
 
-  it("cross-host resets the workspace to an empty seed, drops A/B override, and does not apply the staged-preselection gate", async () => {
-    renderDialog(abForkTarget(), ignoreOpenChange);
+  it("cross-host resets the workspace to an empty seed and explains folder and provider-session locality", async () => {
+    renderDialog(forkTarget({}), ignoreOpenChange);
 
     const secondChat = screen.getByText(
       "Creates a second bot there. This one stays where it is.",
@@ -1056,14 +1241,8 @@ describe("ChatForkDialog cross-host routing", () => {
         folders: [SOURCE_FOLDER.path],
       }),
     );
-    expect(dialogMocks.lastWorkspace?.seedIntentOverride).toBe(
-      "worktree-carry",
-    );
     expect(dialogMocks.lastWorkspace?.workspaceSeed).not.toBeNull();
     fillTitle();
-    // Same-host A/B waits for a staged pre-selection. Empty title is already
-    // filled so this disable is the gate, not a missing name.
-    expect(forkButton().disabled).toBe(true);
 
     fireEvent.click(screen.getByTestId(`fork-host-${OTHER_HOST_ID}`));
 
@@ -1072,25 +1251,17 @@ describe("ChatForkDialog cross-host routing", () => {
     );
     expect(dialogMocks.lastWorkspace?.workspaceSeed).not.toBeNull();
     expect(dialogMocks.lastWorkspace?.seedIntent).toBeNull();
-    expect(dialogMocks.lastWorkspace?.seedIntentOverride).toBeNull();
     const folder = screen.getByTestId("chat-fork-folder-notice");
-    const carry = screen.getByTestId("chat-fork-carry-changes-disabled");
     const session = screen.getByTestId("chat-fork-provider-session");
     expect(folder.tagName).toBe("P");
-    expect(carry.tagName).toBe("P");
     expect(session.tagName).toBe("P");
     expect(folder.textContent).toBe(
       "Folder paths don't travel between computers - pick this host's folder for the fork.",
     );
-    expect(carry.textContent).toContain(
-      "Uncommitted changes stay on the source computer, so this fork starts from the folder you pick here.",
-    );
     expect(session.textContent).toBe(
       "The fork copies the transcript; the provider session stays on the source computer.",
     );
-    expect(folder.contains(carry)).toBe(false);
     expect(folder.contains(session)).toBe(false);
-    expect(carry.contains(session)).toBe(false);
     expect(forkButton().disabled).toBe(false);
 
     const request = await submitFork();
@@ -1780,6 +1951,18 @@ describe("ChatForkDialog cross-host routing", () => {
     expect(request.title).toBe("");
   });
 
+  it("waits for a separate Enter after confirming a title character", () => {
+    renderDialog(forkTarget({ sourceChatTitle: "" }), ignoreOpenChange);
+    const input = screen.getByRole("textbox", { name: "Fork agent title" });
+    fireEvent.change(input, { target: { value: "下" } });
+    expect(forkButton().disabled).toBe(false);
+    fireEvent.keyDown(input, { key: "Enter", isComposing: true });
+    expect(dialogMocks.createMutate).not.toHaveBeenCalled();
+    fireEvent.change(input, { target: { value: "下書き" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(dialogMocks.createMutate.mock.calls[0][0].title).toBe("下書き");
+  });
+
   it("untitled source with a user-typed title still sends the typed title", async () => {
     renderDialog(forkTarget({ sourceChatTitle: "" }), ignoreOpenChange);
 
@@ -1880,6 +2063,45 @@ describe("ChatForkDialog cross-host routing", () => {
     );
 
     expect(selectedHostScopeHostId()).toBe(TAB_HOST_ID);
+  });
+
+  describe("a chat on another person's computer", () => {
+    // Another person's computer is in no list of this person's.
+    beforeEach(() => {
+      dialogMocks.directoryHosts = [directoryEntry(OTHER_HOST_ID, "Own host")];
+    });
+
+    it("starts on this window's computer and forks there", async () => {
+      mountTestSelectionAuthority({
+        hosts: [
+          {
+            hostId: OTHER_HOST_ID,
+            kind: "local",
+            teamOwned: false,
+            route: "relay" as const,
+          },
+        ],
+        localHostId: OTHER_HOST_ID,
+        readyComputers: [OTHER_HOST_ID],
+      });
+      renderDialog(forkTarget({}), ignoreOpenChange);
+
+      expect(selectedHostScopeHostId()).toBe(OTHER_HOST_ID);
+      const request = await submitFork();
+      expect(request.hostId).toBe(OTHER_HOST_ID);
+      expect(dialogMocks.lastCreateClient).toBe(OTHER_HOST_CLIENT);
+    });
+
+    it("holds Fork until an own computer is picked while none serves the window", () => {
+      renderDialog(forkTarget({}), ignoreOpenChange);
+      fillTitle();
+
+      expect(selectedHostScopeHostId()).toBe(TAB_HOST_ID);
+      expect(forkButton().disabled).toBe(true);
+
+      fireEvent.click(screen.getByTestId(`fork-host-${OTHER_HOST_ID}`));
+      expect(forkButton().disabled).toBe(false);
+    });
   });
 
   it("a null-boundary target preselected onto a remote host submits a latest-boundary forkSource carrying the source owner", async () => {
@@ -2017,6 +2239,11 @@ describe("ChatForkDialog cross-host routing", () => {
     };
 
     beforeEach(() => {
+      const prior = useAuthStore.getState();
+      useAuthStore.setState({
+        contextMetadata: { userId: "viewer", username: "Viewer" },
+      });
+      onTestFinished(() => useAuthStore.setState(prior));
       useComposerDraftStore.setState({ drafts: {} });
       useComposerDraftStore.getState().replaceDraft(source, REFUSED, null);
     });

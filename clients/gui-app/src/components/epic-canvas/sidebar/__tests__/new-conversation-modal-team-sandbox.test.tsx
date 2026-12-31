@@ -1,3 +1,4 @@
+import { EpicSurfaceActiveContext } from "@/components/epic-tabs/epic-surface-route-context";
 import { installDraftStorageLock } from "@/lib/persist/test-support/draft-storage-lock";
 import { NO_SERVING_PEER_DECISION } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { CHECKING_SANDBOX_MODELS } from "@/lib/sandboxes/sandbox-strings";
@@ -37,7 +38,6 @@ import type {
   useStagedSandboxHandoff,
   useStagedSandboxSend,
 } from "@/components/composer/use-staged-sandbox-send";
-import type { SandboxStagingSurface } from "@/components/composer/use-sandbox-staging";
 import { HostRuntime } from "@traycer-clients/shared/host-client/host-runtime";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
@@ -92,6 +92,14 @@ import { newConversationSurfaceKey } from "@/stores/host/surface-host-selection-
 import { NewConversationTransientContext } from "../new-conversation-transient-context";
 import { EpicSessionHostClientContext } from "@/lib/registries/epic-session-registry";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import {
+  remoteEntry,
+  sandboxFacts,
+} from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
+import { resetHostConnectionRegistryForTest } from "@traycer-clients/shared/host-client/host-connection-registry";
+import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
+import { promptWithFileContent } from "@/lib/composer/file-attachments";
+import { plainTextPromptContent } from "@traycer-clients/shared/epic/plain-text-content";
 import {
   createAttachClientRig,
   type AttachClientRig,
@@ -183,25 +191,20 @@ vi.mock("@/lib/composer/landing-image-store", async (importOriginal) => ({
   getImageBytes: imageStore.getImageBytes,
 }));
 
-// The gates' own reads are covered by their hook tests; here the modal's use
-// of their answers is what is under test.
-vi.mock("@/hooks/sandboxes/use-sandbox-agent-gate", () => ({
-  useSandboxAgentGate: () => ({
-    blocked: testState.agentGateNotice !== null,
-    hint:
-      testState.agentGateNotice === null
-        ? null
-        : testState.agentGateNotice.message,
-    notice: testState.agentGateNotice,
-  }),
-}));
 vi.mock("@/hooks/sandboxes/use-staged-send-sign-in-check", () => {
   // One object across renders, as the compiled hook returns on unchanged inputs.
   const signInCheck = {
     check: () => testState.stagedNotice,
     beforeSend: () => testState.beforeStagedSend(),
   };
-  return { useStagedSendSignInCheck: () => signInCheck };
+  return {
+    useStagedSendSignInCheck: (input: {
+      readonly onOpenTerminalInstead: () => void;
+    }) => {
+      testState.openTerminalInstead = input.onOpenTerminalInstead;
+      return signInCheck;
+    },
+  };
 });
 
 interface PlacementTargetShape {
@@ -209,6 +212,11 @@ interface PlacementTargetShape {
   readonly client: {
     readonly getActiveHostId: () => string | null;
     readonly request: (method: string, payload: unknown) => Promise<unknown>;
+    readonly requestWithOptions?: (
+      method: string,
+      payload: unknown,
+      options: { readonly signal: AbortSignal | undefined },
+    ) => Promise<unknown>;
   } | null;
   readonly hostLabel: string;
   readonly isPinned: boolean;
@@ -233,9 +241,7 @@ type StagedHandoffInput = Parameters<typeof useStagedSandboxHandoff>[0];
 
 const testState = vi.hoisted(() => ({
   /** What the modal hands its workspace controls to stage a sandbox with. */
-  sandboxStaging: null as SandboxStagingSurface | null,
-  /** What a sandbox host's agent gate says about the agent picked. */
-  agentGateNotice: null as ComposerHostNoticeState | null,
+  openTerminalInstead: null as (() => void) | null,
   /** What the staged send's catalogue check says: `null` lets it through. */
   stagedNotice: null as ComposerHostNoticeState | null,
   beforeStagedSend: vi.fn<() => Promise<ComposerHostNoticeState | null>>(),
@@ -274,6 +280,8 @@ const testState = vi.hoisted(() => ({
   bodySubmit: null as (() => void) | null,
   /** Whether the surface shows the composer as submitting, on its latest render. */
   bodySubmitting: false,
+  /** Whether SupplyingComposerBody shows Send as waiting on an attachment. */
+  bodyAttachmentPending: false,
   /** Whether the composer would let Send go, and the hint it shows when not. */
   bodyCanSubmit: false,
   bodyDisabledHint: null as string | null,
@@ -309,6 +317,7 @@ vi.mock("@/components/home/composer/composer-body", async () => {
     ComposerBody: (props: ComposerBodyProps) => {
       testState.bodySubmit = props.onSubmit;
       testState.bodySubmitting = props.isSubmitting;
+      testState.bodyAttachmentPending = props.attachmentPending;
       testState.bodyCanSubmit = props.canSubmit;
       testState.bodyDisabledHint = props.workspaceDisabledHint;
       testState.installEditor = () => {
@@ -390,6 +399,9 @@ vi.mock("@/hooks/host/use-composer-placement", () => ({
     submitTarget: testState.placement.current,
     hostLabelFor: () => "Studio Mac",
     followsEffective: true,
+    nothingCanTake: false,
+    ownerPending: false,
+    thisComputerAllowed: true,
   }),
 }));
 
@@ -670,6 +682,7 @@ vi.mock(
             store.begin(input.surfaceKey, false, Date.now(), false);
             return true;
           },
+          preparation: null,
           line: null,
         };
       },
@@ -704,6 +717,7 @@ vi.mock("@/hooks/use-epic-store", () => ({
   useEpicStore: () => ({
     chats: { byId: {}, allIds: [] },
   }),
+  useMaybeEpicStore: (_selector: unknown, fallback: unknown) => fallback,
 }));
 vi.mock("@/providers/use-runner-host", () => ({
   useRunnerHost: () => ({
@@ -766,26 +780,25 @@ vi.mock("@/hooks/composer/use-workspace-mention-roots", () => ({
 vi.mock(
   "@/components/home/host-workspace-selector/host-workspace-selector",
   () => ({
-    ActiveHostWorkspaceControls: (props: {
-      readonly sandboxStaging: SandboxStagingSurface | null;
-    }) => {
-      testState.sandboxStaging = props.sandboxStaging;
-      return null;
-    },
+    ActiveHostWorkspaceControls: () => null,
   }),
 );
 vi.mock("@/lib/attachments/use-attachment-blob-src", () => ({
   useEpicImageFetcher: () => vi.fn(),
-  useEpicAttachmentBytesPresence: () => null,
 }));
-vi.mock("@/stores/epics/canvas/store", () => ({
-  useEpicCanvasStore: {
-    getState: () => ({
-      markChatTitlePending: vi.fn(),
-      clearChatTitlePending: vi.fn(),
-    }),
-  },
-}));
+vi.mock("@/stores/epics/canvas/store", () => {
+  const canvas = {
+    canvasByTabId: {},
+    markChatTitlePending: vi.fn(),
+    clearChatTitlePending: vi.fn(),
+  };
+  return {
+    useEpicCanvasStore: Object.assign(
+      (selector: (state: typeof canvas) => unknown) => selector(canvas),
+      { getState: () => canvas },
+    ),
+  };
+});
 vi.mock("@/stores/epics/initial-chat-handoff-store", () => ({
   // Saved, as the web always answers when the write does not throw.
   registerInitialChatHandoff: () => true,
@@ -815,6 +828,7 @@ function Harness() {
               parentId={null}
               hostId={null}
               dismissPickerRef={dismissPickerRef}
+              inTile={false}
               onSubmitted={testState.onSubmitted}
             />
           </NewConversationTransientContext.Provider>
@@ -909,6 +923,7 @@ function signedInResponse(userId: string): Response {
 
 async function createAttachmentAuthBinding(
   heldPost: Promise<TaskEnvironmentAttachmentResult> | null,
+  directoryEntries: ReadonlyArray<RemoteHostDirectoryEntry>,
 ): Promise<AttachmentAuthFixture> {
   const runnerHost = new MockRunnerHost({
     signInUrl: "https://auth.traycer.invalid/sign-in",
@@ -928,12 +943,14 @@ async function createAttachmentAuthBinding(
   await auth.start();
   const directory = new HostDirectoryService({
     runnerHost,
-    remoteFetcher: () => Promise.resolve({ kind: "hosts", entries: [] }),
+    remoteFetcher: () =>
+      Promise.resolve({ kind: "hosts", entries: directoryEntries }),
     onRegistryPollTick: null,
     authContextId: () => auth.currentAuthEra().identity,
     credentialGeneration: () => auth.getCredentialGeneration(),
     localHostIdSeeder: () => Promise.resolve("host-modal"),
   });
+  await directory.startSeeded();
   const queryClient = new QueryClient();
   const authnCalls: AttachmentAuthFixture["authnCalls"] = [];
   vi.spyOn(runnerHost, "listEnvironments").mockImplementation((bearer) => {
@@ -965,11 +982,18 @@ async function createAttachmentAuthBinding(
     schedulingPolicy: hostRpcSchedulingPolicy,
     authorityRegistry: null,
     requestCoordinator: null,
-    connectionRegistry: null,
+    connectionRegistry: {
+      directory: {
+        findById: (hostId) => directory.findById(hostId),
+        onDirectoryChanged: (listener) => directory.onChange(listener),
+      },
+      leases: null,
+    },
     selectedHostId: () => "host-modal",
     servingDecision: () => NO_SERVING_PEER_DECISION,
     singleAttemptMessenger: null,
   });
+  runtime.start();
   const fixture: AttachmentAuthFixture = {
     auth,
     runnerHost,
@@ -1036,7 +1060,7 @@ function renderModal(
 async function renderSignedInModal(
   heldPost: Promise<TaskEnvironmentAttachmentResult> | null,
 ): Promise<AttachmentAuthFixture> {
-  const fixture = await createAttachmentAuthBinding(heldPost);
+  const fixture = await createAttachmentAuthBinding(heldPost, []);
   useAuthStore.getState().setSignedIn(
     {
       userId: "modal-user",
@@ -1079,6 +1103,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   for (const dispose of attachmentFixtureDisposers.splice(0)) dispose();
+  resetHostConnectionRegistryForTest();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   useAuthStore.getState().setSignedOut();
@@ -1089,15 +1114,15 @@ afterEach(() => {
   testState.dismissSuggestion.mockClear();
   testState.bodySubmit = null;
   testState.bodyCanSubmit = false;
+  testState.bodyAttachmentPending = false;
   testState.bodyDisabledHint = null;
   testState.staged = false;
   testState.intercepts = 0;
   testState.workspaceReady = true;
   testState.stagedSendInput = null;
   testState.stagedHandoffInput = null;
-  testState.agentGateNotice = null;
   testState.stagedNotice = null;
-  testState.sandboxStaging = null;
+  testState.openTerminalInstead = null;
   testState.bodyMounts = 0;
   testState.bodyUnmounts = 0;
   testState.editorContent = null;
@@ -1172,42 +1197,8 @@ function deferred<T>(): {
   return { promise, resolve, reject };
 }
 
-describe("new-conversation modal refusals at Send", () => {
-  const SENTENCE =
-    "Traycer Inference setup failed - not enough disk space. Free some space, then retry.";
-
-  function refusal(onAction: () => void, message: string, label: string) {
-    return {
-      kind: "refused" as const,
-      message,
-      action: { label, onAction },
-    };
-  }
-
-  it("refuses an agent that cannot run on the sandbox host with the Providers link, creating nothing and keeping the draft", () => {
-    const openProviders = vi.fn();
-    testState.agentGateNotice = refusal(
-      openProviders,
-      SENTENCE,
-      "Open Personal's Providers",
-    );
-    renderModal(null);
-
-    act(() => {
-      testState.bodySubmit?.();
-    });
-
-    const notice = screen.getByTestId("composer-host-notice");
-    expect(notice.textContent).toContain(SENTENCE);
-    expect(testState.createChat).not.toHaveBeenCalled();
-    expect(draftSurvived()).toBe(true);
-    expect(testState.onSubmitted).not.toHaveBeenCalled();
-
-    fireEvent.click(screen.getByTestId("composer-host-notice-action"));
-    expect(openProviders).toHaveBeenCalledTimes(1);
-  });
-
-  it("hands the same staged send over when the agent is signed in", async () => {
+describe("new-conversation modal send to a staged sandbox", () => {
+  it("hands a staged send over with no refusal", async () => {
     renderModal(null);
     act(() => {
       useStagedSandboxStore.getState().stage(SANDBOX_SURFACE, NEW_SANDBOX);
@@ -1244,6 +1235,78 @@ describe("new-conversation modal's send on a staged sandbox", () => {
     expect(testState.bodyDisabledHint).toBe(CHECKING_SANDBOX_MODELS);
     expect(testState.bodyCanSubmit).toBe(false);
   });
+
+  it.each(["allowed", "refused"])(
+    "keeps the ready sandbox until the Send check is %s",
+    async (result) => {
+      const checked = deferred<ComposerHostNoticeState | null>();
+      testState.beforeStagedSend.mockReturnValue(checked.promise);
+      renderModal(null);
+      const pending = deferredCreateHarness(Date.now(), "awake");
+      const paused = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<void>();
+      onTestFinished(() => {
+        resume.resolve();
+        pending.directory.dispose();
+      });
+      const { runStagedSandbox: runActual } = await vi.importActual<
+        typeof import("@/lib/sandboxes/staged-sandbox-run")
+      >("@/lib/sandboxes/staged-sandbox-run");
+      act(() => {
+        const store = useStagedSandboxStore.getState();
+        store.stage(SANDBOX_SURFACE, NEW_SANDBOX);
+        store.report(SANDBOX_SURFACE, { ownerId: "tab-1", draftStart: true });
+      });
+      const running = runActual(
+        SANDBOX_SURFACE,
+        false,
+        { taskId: "epic-1", resume: false },
+        {
+          ...pending.deps,
+          userId: "modal-user",
+          sleep: (ms) => {
+            paused.resolve();
+            return resume.promise.then(() => pending.deps.sleep(ms));
+          },
+        },
+      );
+      await pending.createDispatched;
+      act(() => testState.bodySubmit?.());
+      expect(testState.beforeStagedSend).toHaveBeenCalledOnce();
+      await act(async () => {
+        pending.resolveCreate(created);
+        await Promise.race([paused.promise, running]);
+      });
+      await act(async () => {
+        checked.resolve(
+          result === "allowed"
+            ? null
+            : {
+                kind: "refused",
+                message: "Insufficient credits.",
+                action: null,
+              },
+        );
+        await checked.promise;
+      });
+      await act(async () => {
+        resume.resolve();
+        await running;
+      });
+      expect(pending.auth.requests).toHaveLength(1);
+      if (result === "refused") {
+        expect(usePendingSandboxSendStore.getState().sends).toEqual({});
+        expect(readStagedSandbox(SANDBOX_SURFACE)?.phase).toBe("handoff");
+        expect(draftSurvived()).toBe(true);
+        return;
+      }
+      const send = onlyPendingSend();
+      expect(send.epicId).toBe("epic-1");
+      expect(
+        readStagedSandbox(pendingSendSurfaceKey(send.id))?.createdSandboxId,
+      ).toBe(SANDBOX_ID);
+    },
+  );
 
   it("keeps a changed selection while the staged Send check is pending", async () => {
     const checked = deferred<ComposerHostNoticeState | null>();
@@ -1333,8 +1396,8 @@ describe("new-conversation modal's send on a staged sandbox", () => {
     act(() => {
       useStagedSandboxStore.getState().stage(SANDBOX_SURFACE, TEAM_SANDBOX);
     });
-    const openTerminalInstead = testState.sandboxStaging?.openTerminalInstead;
-    if (openTerminalInstead === null || openTerminalInstead === undefined) {
+    const openTerminalInstead = testState.openTerminalInstead;
+    if (openTerminalInstead === null) {
       throw new Error("expected the modal to offer Open terminal instead");
     }
 
@@ -1442,7 +1505,8 @@ describe("new-conversation modal's send on a staged sandbox", () => {
       [
         {
           via: "error",
-          message: "Ask the task's owner to continue it on a team host.",
+          message:
+            "This task can't use that team's computers. Choose another computer or sandbox.",
         },
       ],
     ],
@@ -1563,7 +1627,7 @@ describe("new-conversation modal's send on a staged sandbox", () => {
   it("does not continue or reopen the team arms when the same account signs in again while the attachment POST is out", async () => {
     toastLog.length = 0;
     const post = deferred<TaskEnvironmentAttachmentResult>();
-    const fixture = await createAttachmentAuthBinding(post.promise);
+    const fixture = await createAttachmentAuthBinding(post.promise, []);
     const reopenArms = vi.spyOn(environmentArms, "reopenEnvironmentArms");
     const pressedIdentityGeneration = fixture.auth.getIdentityGeneration();
     useAuthStore.getState().setSignedIn(
@@ -1618,7 +1682,7 @@ describe("new-conversation modal's send on a staged sandbox", () => {
   it("continues the staged modal handoff when the bearer rotates on the same sign-in during the attachment POST", async () => {
     toastLog.length = 0;
     const post = deferred<TaskEnvironmentAttachmentResult>();
-    const fixture = await createAttachmentAuthBinding(post.promise);
+    const fixture = await createAttachmentAuthBinding(post.promise, []);
     const reopenArms = vi.spyOn(environmentArms, "reopenEnvironmentArms");
     useAuthStore.getState().setSignedIn(
       {
@@ -1837,8 +1901,8 @@ describe("new-conversation modal's send on a staged sandbox", () => {
     act(() => {
       useStagedSandboxStore.getState().stage(SANDBOX_SURFACE, NEW_SANDBOX);
     });
-    const openTerminalInstead = testState.sandboxStaging?.openTerminalInstead;
-    if (openTerminalInstead === null || openTerminalInstead === undefined) {
+    const openTerminalInstead = testState.openTerminalInstead;
+    if (openTerminalInstead === null) {
       throw new Error("expected the modal to offer Open terminal instead");
     }
 
@@ -1893,11 +1957,9 @@ describe("new-conversation modal host while a staged sandbox boots", () => {
   function host(active: boolean) {
     return (
       <SurfacePresentationBoundary visible focused>
-        <NewConversationModalHost
-          epicId="epic-1"
-          tabId="tab-1"
-          active={active}
-        />
+        <EpicSurfaceActiveContext value={active}>
+          <NewConversationModalHost epicId="epic-1" tabId="tab-1" />
+        </EpicSurfaceActiveContext>
       </SurfacePresentationBoundary>
     );
   }
@@ -2147,7 +2209,8 @@ describe("new-conversation modal host while a staged sandbox boots", () => {
 });
 
 describe("new-conversation modal's team send on the client that serves the task", () => {
-  const ASK_OWNER = "Ask the task's owner to continue it on a team host.";
+  const ASK_OWNER =
+    "This task can't use that team's computers. Choose another computer or sandbox.";
   let rig: AttachClientRig;
 
   beforeEach(() => {
@@ -2162,7 +2225,7 @@ describe("new-conversation modal's team send on the client that serves the task"
     sessionClient: HostClient<HostRpcRegistry>,
     heldPost: Promise<TaskEnvironmentAttachmentResult>,
   ): Promise<AttachmentAuthFixture> {
-    const fixture = await createAttachmentAuthBinding(heldPost);
+    const fixture = await createAttachmentAuthBinding(heldPost, []);
     useAuthStore.getState().setSignedIn(
       {
         userId: "modal-user",
@@ -2293,4 +2356,93 @@ describe("new-conversation modal's team send on the client that serves the task"
     expect(fixture.authnCalls).toEqual([]);
     expect(rig.frames).toEqual([]);
   });
+
+  it.each([
+    {
+      label: "plain text",
+      content: plainTextPromptContent("Keep this message"),
+    },
+    {
+      label: "text and files",
+      content: promptWithFileContent("Keep this message", {
+        id: "draft-file-1",
+        hash: "a".repeat(64),
+        fileName: "notes.txt",
+        mediaType: "text/plain",
+        size: 12,
+        uploadState: null,
+      }),
+    },
+  ])(
+    "attaches an existing team target before supplying $label, and keeps it when refused",
+    async ({ content }) => {
+      toastLog.length = 0;
+      const targetHostId = "host-existing-team-target";
+      const fileCalls: string[] = [];
+      const target = {
+        resolvedHostId: targetHostId,
+        client: {
+          getActiveHostId: () => targetHostId,
+          request: (method: string) => {
+            fileCalls.push(method);
+            return Promise.resolve({ ok: true });
+          },
+          requestWithOptions: (method: string) => {
+            fileCalls.push(method);
+            return Promise.resolve({ missing: [], unread: [] });
+          },
+        },
+        hostLabel: "Team computer",
+        isPinned: false,
+        namedHostDead: false,
+      } satisfies PlacementTargetShape;
+      testState.placement.current = target;
+      testState.editorContent = content;
+      const heldPost = deferred<TaskEnvironmentAttachmentResult>();
+      const fixture = await createAttachmentAuthBinding(heldPost.promise, [
+        remoteEntry(targetHostId, sandboxFacts("team-9")),
+      ]);
+      useAuthStore.getState().setSignedIn(
+        {
+          userId: "modal-user",
+          userName: "Modal User",
+          email: "modal-user@example.com",
+        },
+        { userId: "modal-user", username: "Modal User" },
+        [],
+      );
+      render(
+        <EpicSessionHostClientContext.Provider value={rig.computerClient}>
+          <HostRuntimeContext.Provider value={fixture.binding}>
+            <Harness />
+          </HostRuntimeContext.Provider>
+        </EpicSessionHostClientContext.Provider>,
+        { wrapper: QueryWrapper },
+      );
+      act(() => {
+        testState.installEditor?.();
+        testState.bodySubmit?.();
+      });
+
+      await waitFor(() => {
+        expect(fixture.authnCalls).toContainEqual(ATTACH_CALL);
+        expect(testState.bodyCanSubmit).toBe(false);
+        expect(testState.bodyAttachmentPending).toBe(true);
+      });
+
+      await act(async () => {
+        heldPost.resolve({ kind: "forbidden" });
+        await heldPost.promise;
+      });
+      await waitFor(() => {
+        expect(testState.bodySubmitting).toBe(false);
+        expect(testState.bodyCanSubmit).toBe(true);
+        expect(testState.bodyAttachmentPending).toBe(false);
+      });
+      expect(rig.frames).toEqual(["epic.attachEnvironment"]);
+      expect(fileCalls).toEqual([]);
+      expect(testState.createChat).not.toHaveBeenCalled();
+      expect(draftSurvived()).toBe(true);
+    },
+  );
 });

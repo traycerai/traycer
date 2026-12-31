@@ -14,15 +14,21 @@ import {
   SURFACE_AREAS,
 } from "@/components/layout-editor/inspector/layout-areas";
 import {
+  AppFrameSideStrip,
+  AppFrameTopBar,
+} from "@/components/layout-editor/inspector/app-frame-chrome";
+import {
   LayoutAllSettings,
   LayoutAreaLevel,
 } from "@/components/layout-editor/inspector/layout-form";
 import { DEFAULT_ARRANGEMENT } from "@/lib/layout/layout-arrangement";
+import { effectiveLayoutValues } from "@/lib/layout/layout-presets";
 import { useLayoutEditorStore } from "@/stores/layout/layout-editor-store";
 import {
   DEFAULT_LAYOUT_SNAPSHOT,
   useLayoutStore,
 } from "@/stores/layout/layout-store";
+import { useSettingsStore } from "@/stores/settings/settings-store";
 
 /**
  * The two-level editor model itself (L-06/08/09): `LayoutAllSettings` is the
@@ -77,6 +83,7 @@ beforeEach(() => {
     ...DEFAULT_LAYOUT_SNAPSHOT,
   });
   useLayoutEditorStore.getState().endSession();
+  useSettingsStore.setState({ tracyEnabled: false });
 });
 
 afterEach(() => {
@@ -93,6 +100,9 @@ describe("LayoutAllSettings (L-06)", () => {
     expect(rows.map((row) => row.getAttribute("data-layout-area"))).toEqual(
       SURFACE_AREAS.map((area) => area.id),
     );
+    expect(
+      screen.getByRole("heading", { name: "Layout presets" }),
+    ).toBeTruthy();
   });
 });
 
@@ -138,48 +148,6 @@ describe("a region row's own disclosure click selects it too (item toggleRow)", 
   });
 });
 
-describe("a non-disclosing region row selects from its own label button (item C)", () => {
-  // "Home tab" (topBar/"Task tabs") has no hint and no detail rows at all
-  // (`rows: []`), and it is a LOOSE region - not part of any order group's
-  // orderable SortableList - so it is the plain "select, nothing to open"
-  // case `toggleSelected` exists for.
-  it("selects on click with aria-pressed, and a second click clears it", () => {
-    render(<Harness />);
-    act(() => {
-      useLayoutEditorStore.getState().openArea("topBar", null);
-    });
-
-    const button = rowButton("homeTab");
-    expect(button.getAttribute("aria-pressed")).toBe("false");
-
-    fireEvent.click(button);
-
-    expect(useLayoutEditorStore.getState().selected).toBe("homeTab");
-    expect(button.getAttribute("aria-pressed")).toBe("true");
-    expect(row("homeTab").getAttribute("data-sortable-selected")).toBe("1");
-
-    fireEvent.click(button);
-
-    expect(useLayoutEditorStore.getState().selected).toBeNull();
-    expect(button.getAttribute("aria-pressed")).toBe("false");
-  });
-
-  it("Enter selects it and Space clears it, both from the keyboard", () => {
-    render(<Harness />);
-    act(() => {
-      useLayoutEditorStore.getState().openArea("topBar", null);
-    });
-    const button = rowButton("homeTab");
-    button.focus();
-
-    fireEvent.keyDown(button, { key: "Enter" });
-    expect(useLayoutEditorStore.getState().selected).toBe("homeTab");
-
-    fireEvent.keyDown(button, { key: " " });
-    expect(useLayoutEditorStore.getState().selected).toBeNull();
-  });
-});
-
 describe("Find (item 2, item 6)", () => {
   function findResult(key: string): HTMLElement {
     const node = document.querySelector(`[data-layout-find-result="${key}"]`);
@@ -191,6 +159,7 @@ describe("Find (item 2, item 6)", () => {
   it.each([
     { query: "Pin breakdown", area: "chat", region: "contextUsage" },
     { query: "Ring only", area: "chat", region: "contextUsage" },
+    { query: "Beside", area: "chat", region: "messageButtons" },
     { query: "Cache read", area: "chat", region: "contextUsage" },
     { query: "Remaining", area: "statusBar", region: "usageLimits" },
   ] as const)(
@@ -199,9 +168,9 @@ describe("Find (item 2, item 6)", () => {
       render(<Harness />);
 
       fireEvent.change(filterInput(), { target: { value: query } });
-      expect(screen.queryAllByRole("button", { name: /^Agent$/ })).toHaveLength(
-        0,
-      );
+      expect(
+        screen.queryAllByRole("button", { name: /^Conversation$/ }),
+      ).toHaveLength(0);
       expect(findResult(region)).not.toBeNull();
       expect(
         document.querySelectorAll("[data-layout-find-result]"),
@@ -217,6 +186,27 @@ describe("Find (item 2, item 6)", () => {
     },
   );
 
+  it("focuses a placement option instead of the changed row's reset button", async () => {
+    useLayoutStore
+      .getState()
+      .setArrangement({ ...DEFAULT_ARRANGEMENT, tabStripPlacement: "top" });
+    render(<Harness />);
+    fireEvent.change(filterInput(), { target: { value: "Placement" } });
+    fireEvent.keyDown(filterInput(), { key: "Enter" });
+    await act(async () => {
+      await new Promise<void>((resolve) =>
+        requestAnimationFrame(() => resolve()),
+      );
+    });
+
+    expect(
+      document.activeElement
+        ?.closest("fieldset")
+        ?.closest("[data-settings-anchor]")
+        ?.getAttribute("data-settings-anchor"),
+    ).toBe("layout-tab-strip-placement");
+  });
+
   it("draws the highlighted name, the area breadcrumb and the current-state detail", () => {
     render(<Harness />);
 
@@ -225,7 +215,7 @@ describe("Find (item 2, item 6)", () => {
     const result = findResult("minimap");
     const mark = result.querySelector("mark");
     expect(mark?.textContent).toBe("Minimap");
-    expect(result.textContent).toContain("Agent");
+    expect(result.textContent).toContain("Conversation");
     // No detail matched the query itself, so the second line falls back to
     // Minimap's own current state (its side, under the default arrangement).
     expect(result.textContent).toContain("Right");
@@ -371,72 +361,6 @@ describe("layoutAreaSummary (L-91)", () => {
   });
 });
 
-/**
- * Side tab view is not a region, but it is a row a pointer can hover and
- * select from `LayoutAreaLevel` exactly like one - `use-layout-surface.ts`'s
- * `useLayoutSettingPart` reads `hoveredSetting`/`selectedSetting` to light and
- * ring its part on the canvas (D9, item B).
- */
-describe("Side tab view's row lights and selects its canvas part", () => {
-  function sideStripViewRow(): HTMLElement {
-    const node = document.querySelector(
-      '[data-settings-anchor="layout-side-strip-view"]',
-    );
-    if (!(node instanceof HTMLElement)) {
-      throw new Error("no Side tab view row");
-    }
-    return node;
-  }
-
-  it("hovering the row sets hoveredSetting, and leaving the area clears it", () => {
-    const view = render(<Harness />);
-    act(() => {
-      useLayoutEditorStore.getState().openArea("topBar", null);
-    });
-
-    fireEvent.pointerOver(sideStripViewRow());
-    expect(useLayoutEditorStore.getState().hoveredSetting).toBe(
-      "sideStripView",
-    );
-
-    const outer = view.container.firstElementChild;
-    if (!(outer instanceof HTMLElement)) throw new Error("no area root");
-    fireEvent.pointerLeave(outer);
-
-    expect(useLayoutEditorStore.getState().hoveredSetting).toBeNull();
-  });
-
-  it("hovering a region row instead clears any hovered setting", () => {
-    render(<Harness />);
-    act(() => {
-      useLayoutEditorStore.getState().openArea("topBar", null);
-    });
-    fireEvent.pointerOver(sideStripViewRow());
-    expect(useLayoutEditorStore.getState().hoveredSetting).toBe(
-      "sideStripView",
-    );
-
-    fireEvent.pointerOver(row("homeTab"));
-
-    expect(useLayoutEditorStore.getState().hoveredSetting).toBeNull();
-    expect(useLayoutEditorStore.getState().hovered).toBe("homeTab");
-  });
-
-  it("a pointerdown inside the row selects the setting", () => {
-    render(<Harness />);
-    act(() => {
-      useLayoutEditorStore.getState().openArea("topBar", null);
-    });
-
-    fireEvent.pointerDown(sideStripViewRow());
-
-    expect(useLayoutEditorStore.getState().selectedSetting).toBe(
-      "sideStripView",
-    );
-    expect(useLayoutEditorStore.getState().area).toBe("topBar");
-  });
-});
-
 describe("layoutAreaChanged (L-91)", () => {
   it("reads Presets off the whole-layout modified flag, not a surface diff", () => {
     expect(layoutAreaChanged("presets", DEFAULT_LAYOUT_SNAPSHOT)).toBe(false);
@@ -459,4 +383,68 @@ describe("layoutAreaChanged (L-91)", () => {
     });
     expect(layoutAreaChanged("presets", useLayoutStore.getState())).toBe(true);
   });
+});
+
+describe("Tracy's layout choices follow the Tracy switch", () => {
+  function switchTracy(on: boolean): void {
+    act(() => {
+      useSettingsStore.getState().setTracyEnabled(on);
+    });
+  }
+
+  it("has a Tracy row in the Top bar area only while Tracy is on", () => {
+    useLayoutEditorStore.getState().openArea("topBar", null);
+    render(<Harness />);
+    const tracyRow = () =>
+      document.querySelector('[data-sortable-id="tracyTab"]');
+
+    expect(tracyRow()).toBeNull();
+    switchTracy(true);
+    expect(tracyRow()).not.toBeNull();
+  });
+
+  it("finds Tracy only while Tracy is on", () => {
+    render(<Harness />);
+    fireEvent.change(filterInput(), { target: { value: "tracy" } });
+    const result = () =>
+      document.querySelector('[data-layout-find-result="tracyTab"]');
+
+    expect(result()).toBeNull();
+    switchTracy(true);
+    expect(result()).not.toBeNull();
+  });
+
+  const VALUES = effectiveLayoutValues(
+    DEFAULT_LAYOUT_SNAPSHOT.basePreset,
+    DEFAULT_LAYOUT_SNAPSHOT.overrides,
+  );
+
+  it.each([
+    {
+      preview: "side strip",
+      element: (
+        <AppFrameSideStrip
+          values={VALUES}
+          arrangement={DEFAULT_ARRANGEMENT}
+          edge="left"
+          collapsed={false}
+        />
+      ),
+    },
+    {
+      preview: "top bar",
+      element: (
+        <AppFrameTopBar values={VALUES} arrangement={DEFAULT_ARRANGEMENT} />
+      ),
+    },
+  ])(
+    "draws Tracy in the $preview preview only while Tracy is on",
+    ({ element }) => {
+      const { container } = render(element);
+
+      expect(container.textContent).not.toContain("Tracy");
+      switchTracy(true);
+      expect(container.textContent).toContain("Tracy");
+    },
+  );
 });

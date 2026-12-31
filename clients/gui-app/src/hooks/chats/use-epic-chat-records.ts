@@ -9,17 +9,24 @@ import type { QueryClient } from "@tanstack/react-query";
 import type { StoreApi } from "zustand";
 import type { SchemaVersion } from "@traycer/protocol/framework/index";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
-import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
+import type { CloudChatSummaryV14 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import {
   CHAT_RECORD_PUBLIC_ID_LIST_MINOR,
-  type ChatRecordSummaryV115,
+  type ChatRecordSummaryV116,
 } from "@traycer/protocol/host/epic/chat-records";
 import type {
   RecordListRecencyPatch,
   RecordListRevision,
   RecordListStamp,
 } from "@traycer/protocol/host/epic/record-list-revision";
+import {
+  chatWantSeq,
+  noteChatListAnswered,
+  rowsBesideList,
+  type ListRequestMark,
+  type RowsBesideList,
+} from "@/lib/chats/ensure-chats-held";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import {
   useProjectedRecordCounter,
@@ -32,12 +39,10 @@ import { subscribeNegotiatedManifests } from "@traycer-clients/shared/host-trans
 import { hostSupportsPublicationRedirectRevision } from "@/hooks/chats/use-chat-publication-targets";
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
+import { useEpicAwaitsConversion } from "@/lib/epic-selectors";
 import { hostQueryKeys } from "@/lib/query-keys";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
-import {
-  GUI_PROJECTS_EPIC_DOC_REPLICA,
-  isChatVisibleToUser,
-} from "@/stores/epics/open-epic/projection-helpers";
+import { isChatVisibleToUser } from "@/stores/epics/open-epic/projection-helpers";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 
 // Publication-target entries can outlive any one record-list query. A new
@@ -103,8 +108,13 @@ interface ListDispatch {
   readonly seq: number;
   readonly snapshotIncompleteSeq: number;
   readonly refsSeq: number;
+  // Where the chats wanted by id stood: see `rowsBesideList`.
+  readonly wantSeq: number;
   readonly refsViewerGeneration: number;
+  readonly statusCycle: number;
   readonly generation: string;
+  // The generation without its gaps: what a pending snapshot must match.
+  readonly source: string;
   readonly sentStamp: boolean;
   readonly viewerUserId: string;
   // A first request can learn its own version from the opening handshake.
@@ -169,7 +179,7 @@ interface ChatRecordListAnswer {
   readonly publicationRedirectRevisionSupported: boolean;
   readonly answerSequence: number;
   /**
-   * The `@1.13` row, NOT the base one and not an older minor's. A narrower row
+   * The `@1.16` row, NOT the base one and not an older minor's. A narrower row
    * is assignable to this in the wrong direction, so typing it down is a
    * silent narrowing rather than a type error, and each dropped field fails
    * somewhere different:
@@ -194,12 +204,14 @@ interface ChatRecordListAnswer {
    *    chip cannot match the chat by the id an agent was given.
    *  - without `ownerEpoch` (the `@1.13` field), the record table cannot order
    *    transfers or recognize a host that states no watermark.
+   *  - without `parentKind` (the `@1.16` field), a chat's role waits on the
+   *    artifact index instead of the serving computer's statement.
    *
    * `null` means the answer carried NO rows to apply - the `@1.3`
    * `unchanged` arm. Distinct from `[]`, which is the positive claim that
    * this epic has no chats and retracts everything the fence allows.
    */
-  readonly chats: readonly ChatRecordSummaryV115[] | null;
+  readonly chats: readonly ChatRecordSummaryV116[] | null;
   /**
    * What the `unchanged` arm carried instead of rows: the recency facts a
    * QUIET write moved since the stamp this request sent. Empty on the
@@ -265,6 +277,10 @@ interface ChatRecordListAnswer {
    * written while it was in flight. `null` when no session existed.
    */
   readonly refsIssuedAtSeq: number | null;
+  /** What tells which held rows this answer may end. `null` with no session. */
+  readonly listRequest: ListRequestMark | null;
+  /** The task's `statusCycle` the list was asked under. `null` with no session. */
+  readonly statusCycleAtDispatch: number | null;
   /** Whether the rows state `publicId`: the list was asked at its minor or above. */
   readonly publicIdStated: boolean;
   /** The viewer the request was asked for; the store drops the rows for anyone else. */
@@ -300,6 +316,7 @@ function stampAfterAnswer(
 function applyChatRecordAnswer(
   state: OpenEpicState,
   answer: ChatRecordListAnswer,
+  { kept, ended }: RowsBesideList,
 ): void {
   if (answer.chats !== null) {
     state.applyChatRecordSnapshot({
@@ -309,6 +326,13 @@ function applyChatRecordAnswer(
       // The fence is used as captured. It was read from THIS store,
       // because the generation is in the cache key - see
       // `ChatRecordListAnswer`.
+      //
+      // An unstamped answer (a pool's, a native host's) is ordered by that
+      // fence alone, which cannot tell apart two requests sent at one ingest
+      // position. That rests on this query: one fetch is in flight per key,
+      // and a cancelled fetch never becomes `answer`, so no two such answers
+      // both land here. A change that lets two reads of this list overlap
+      // into the store must carry its own request order.
       rows: answer.chats,
       issuedAtSeq: answer.issuedAtSeq,
       // `evicted` rides beside the record table, restated by every
@@ -319,6 +343,8 @@ function applyChatRecordAnswer(
       refsIssuedAtSeq: answer.refsIssuedAtSeq,
       publicIdStated: answer.publicIdStated,
       askedForViewer: answer.askedForViewer,
+      kept,
+      ended,
     });
   } else {
     state.recordChatPublicationRedirectRevision(
@@ -338,7 +364,28 @@ function applyChatRecordAnswer(
     if (answer.touched.length > 0) {
       state.applyChatRecordTouches(answer.touched);
     }
+    if (ended.length > 0) state.applyChatRowsReadById([], ended);
   }
+}
+
+// Match the computer's listCloudChats projection. Only a known unwritten
+// thread with a parent and no anchor evidence can state that it has no
+// anchor. Older rows may leave either fact unknown.
+function poolAnchorMessageId(
+  row: ChatRecordSummaryV116,
+): string | null | undefined {
+  if (row.anchorMessageId !== undefined) return row.anchorMessageId;
+  if (
+    row.firstMessageAt === null &&
+    row.chatKind === "thread" &&
+    row.threadOf !== undefined &&
+    (row.external
+      ? row.threadOf === row.parentChatId
+      : Boolean(row.parentChatId)) &&
+    row.anchorAt === undefined
+  )
+    return null;
+  return undefined;
 }
 
 /**
@@ -367,7 +414,7 @@ function applyChatRecordAnswer(
  */
 export function useEpicSyncChatRecords(
   epicId: string,
-): readonly CloudChatSummary[] | null {
+): readonly CloudChatSummaryV14[] | null {
   // The EPIC SESSION's host - the one `handle` was acquired against - never the
   // app-wide one. The two used to be read as the same thing ("the session is
   // acquired for the addressable host and rebuilt when it changes"), but the
@@ -378,10 +425,9 @@ export function useEpicSyncChatRecords(
   // not projecting.
   const client = useEpicSessionHostClient();
   const handle = useMaybeOpenEpicHandle();
-  // `hasDocReplica` decides whether the host serves the doc-resident
-  // remainder - see `GUI_PROJECTS_EPIC_DOC_REPLICA`. Declared by us because
-  // only we know it: the host would have to infer it from `epic.subscribe`'s
-  // negotiated major, which this method's own version cannot see.
+  const awaitsConversion = useEpicAwaitsConversion();
+  // `hasDocReplica: false` asks the host to serve the doc-resident chats too:
+  // this app holds no copy of the task document to read them from.
   //
   // `knownRevision: null` here is the QUERY KEY's value, not the payload's:
   // the stamp is replaced per dispatch through `buildRequest` below, and it
@@ -394,7 +440,7 @@ export function useEpicSyncChatRecords(
   const params = useMemo(
     () => ({
       epicId,
-      hasDocReplica: GUI_PROJECTS_EPIC_DOC_REPLICA,
+      hasDocReplica: false,
       knownRevision: null,
     }),
     [epicId],
@@ -475,6 +521,12 @@ export function useEpicSyncChatRecords(
     [recovery],
   );
   const firstOpen = useProjectedRecordCounter(subscribeToStore, readFirstOpen);
+  // Read live by a retry and by the edges below, which a disabled query does
+  // not stop: the host still refuses the list, and its end asks anyway.
+  const readAwaitsConversion = useCallback(
+    () => store !== null && store.getState().migration.status !== "idle",
+    [store],
+  );
   const refetchOnEdge = useRef<(() => Promise<unknown>) | null>(null);
   useEffect(() => {
     if (store === null || recovery === null) return;
@@ -508,14 +560,17 @@ export function useEpicSyncChatRecords(
       void refetchOnEdge.current?.();
     });
   }, [readListVersion, store]);
-  const readGeneration = useCallback(
+  const readSource = useCallback(
     (): string =>
       [
         invalidationsByHost.get(invalidationKey(hostId)) ?? 0,
         recovery?.reconnects ?? 0,
-        recovery?.gaps ?? 0,
       ].join(":"),
     [hostId, recovery],
+  );
+  const readGeneration = useCallback(
+    (): string => [readSource(), recovery?.gaps ?? 0].join(":"),
+    [readSource, recovery],
   );
   const readSnapshotFacts = useCallback(
     () => snapshotFacts(readGeneration(), readListVersion()),
@@ -541,7 +596,10 @@ export function useEpicSyncChatRecords(
     // minor, and `@1.2`'s schema has no `knownRevision` to project it into.
     buildRequest: (base) => ({ ...base, knownRevision: stampToSend() }),
     options: {
-      enabled: epicId.length > 0 && viewerUserId.length > 0,
+      // The host refuses the list until the task is converted. Turning the query
+      // on when that is done asks at once, not at the next poll.
+      enabled:
+        !awaitsConversion && epicId.length > 0 && viewerUserId.length > 0,
       staleTime: 10_000,
       // Each answer has a new sequence. The store shares unchanged rows.
       structuralSharing: false,
@@ -552,14 +610,17 @@ export function useEpicSyncChatRecords(
       // only thing left refreshing the list is a window-focus refetch.
       poll: true,
       retry: (failureCount, error) =>
-        error.code !== "E_HOST_UNSUPPORTED" && failureCount < 2,
+        error.code !== "E_HOST_UNSUPPORTED" &&
+        !readAwaitsConversion() &&
+        failureCount < 2,
     },
     // Runs immediately before the RPC is dispatched - see
     // `ChatRecordListAnswer`. A push delta that lands while this request is
     // in flight advances the counter past this value, which is exactly how
     // the store knows the answer could not have carried that row.
     captureRequestContext: () => {
-      if (store === null) return null;
+      if (handle === null) return null;
+      const { store } = handle;
       const state = store.getState();
       const generation = readGeneration();
       const version = readListVersion();
@@ -571,8 +632,11 @@ export function useEpicSyncChatRecords(
         // `ChatRecordListAnswer.snapshotIncompleteSeqAtDispatch`.
         snapshotIncompleteSeq: state.chatSnapshotIncompleteSeq,
         refsSeq: state.chatRecordRefs.seq,
+        wantSeq: chatWantSeq(handle),
         refsViewerGeneration: state.chatRecordRefs.viewerGeneration,
+        statusCycle: state.statusCycle,
         generation,
+        source: readSource(),
         version,
         discovering: version === null && !sentStamp,
         errorFacts: [snapshotFacts(generation, version), readFirstOpen()].join(
@@ -586,6 +650,9 @@ export function useEpicSyncChatRecords(
       return dispatch;
     },
     mapResponse: ({ response, requestContext }) => {
+      if (response.kind === "rows") {
+        throw new Error("A read of the chat list was answered by id.");
+      }
       nextRecordAnswerSequence += 1;
       const context = requestContext ?? null;
       const version = answerVersion(context, hostId);
@@ -608,6 +675,8 @@ export function useEpicSyncChatRecords(
         snapshotIncompleteSeqAtDispatch:
           context === null ? null : context.snapshotIncompleteSeq,
         refsIssuedAtSeq: context === null ? null : context.refsSeq,
+        listRequest: context,
+        statusCycleAtDispatch: context === null ? null : context.statusCycle,
         refsViewerGenerationAtDispatch:
           context === null ? null : context.refsViewerGeneration,
         publicIdStated: listStatesPublicIds(version),
@@ -625,21 +694,28 @@ export function useEpicSyncChatRecords(
   const refetchList = query.refetch;
   useEffect(() => {
     refetchOnEdge.current = () => {
-      // With cached data, refetch normally cancels the pending read. Join
-      // another tab's snapshot for this same edge, but replace an older one.
+      if (readAwaitsConversion()) return Promise.resolve();
+      // With cached data, refetch normally cancels the pending read. Join a
+      // pending snapshot of the same source, but replace any other read. A
+      // gap newer than that snapshot is read once more after its answer.
+      // Cancelling cannot recall an answer the host already wrote, so with
+      // the thousands of chats a converted task announces, replacing the
+      // read at every gap queued whole lists until the host ran out of memory.
       const request = store === null ? undefined : latestDispatch.get(store);
       const sameSnapshot =
         request !== undefined &&
         !request.sentStamp &&
         request.viewerUserId === viewerUserId &&
         request.refsViewerGeneration === readRefsViewerGeneration() &&
-        snapshotFacts(request.generation, request.version) ===
-          readSnapshotFacts();
+        snapshotFacts(request.source, request.version) ===
+          snapshotFacts(readSource(), readListVersion());
       return refetchList({ cancelRefetch: !sameSnapshot });
     };
   }, [
+    readAwaitsConversion,
+    readListVersion,
     readRefsViewerGeneration,
-    readSnapshotFacts,
+    readSource,
     refetchList,
     store,
     viewerUserId,
@@ -671,107 +747,10 @@ export function useEpicSyncChatRecords(
   }, [store, reading]);
 
   const answer = query.data ?? null;
-  // A background refresh retains the previous error. Let the pending
-  // attempt settle before consuming a first-open recovery for that error.
-  const erroredAt =
-    query.isError && query.fetchStatus === "idle" ? query.errorUpdatedAt : null;
-  useEffect(() => {
-    if (erroredAt === null || store === null || firstOpen !== readFirstOpen())
-      return;
-    const dispatched = latestDispatch.get(store);
-    const now = [readSnapshotFacts(), firstOpen].join(":");
-    if (dispatched === undefined || dispatched.errorFacts === now) return;
-    dispatched.errorFacts = now;
-    void refetchOnEdge.current?.();
-  }, [erroredAt, firstOpen, readFirstOpen, readSnapshotFacts, store]);
-  const recordListAuthoritative = query.isSuccess;
-  const recordListFailed = query.isError;
-  // A failed list read keeps negotiated or last-known redirect support for
-  // this viewer so the failed-list gate can still read known IDs.
-  useEffect(() => {
-    if (viewerUserId.length === 0) return;
-    // A render whose verdict belongs to rows the store has since emptied for
-    // a viewer change writes nothing; the render for the current rows does.
-    if (refsViewerGeneration !== readRefsViewerGeneration()) return;
-    if (recordListFailed || recordListAuthoritative) {
-      store?.getState().setChatRecordListFailed(recordListFailed);
-    }
-    if (recordListFailed && store !== null) {
-      const state = store.getState();
-      state.recordChatPublicationRedirectRevision(
-        state.chatPublicationRedirectRevision,
-        hostSupportsPublicationRedirectRevision(hostId) ??
-          state.chatPublicationRedirectRevisionSupported ??
-          false,
-        state.chatRecordListAnswerSequence.getState(),
-        null,
-      );
-    }
-  }, [
-    recordListFailed,
-    recordListAuthoritative,
-    hostId,
-    readRefsViewerGeneration,
-    refsViewerGeneration,
-    store,
-    viewerUserId,
-  ]);
-  useEffect(() => {
-    if (store === null || !recordListAuthoritative || answer === null) return;
-    // A stale RENDER: the store emptied the chat references for a viewer
-    // change after this render. Only the render for the current rows applies
-    // the answer.
-    if (refsViewerGeneration !== readRefsViewerGeneration()) return;
-    // Stale DATA on a current render: an answer dispatched before the chat
-    // references were emptied for a viewer describes a row set this store no
-    // longer holds, even when the viewer is the same one again. Request a
-    // snapshot for the current viewer immediately.
-    if (answeredForEarlierRows(answer, readRefsViewerGeneration())) {
-      void refetchOnEdge.current?.();
-      return;
-    }
-    // A sibling can see this cached answer long after the stream advanced
-    // its stamp. Neither the rows nor the stamp may be replayed.
-    const state = store.getState();
-    if (answer.answerSequence > state.chatRecordListAnswerSequence.getState()) {
-      applyChatRecordAnswer(state, answer);
-      // The worker can still fence out a row. The dispatch counters keep
-      // the stamp provisional until the next read checks the projection.
-      stamp.hold(
-        stampAfterAnswer(
-          answer,
-          stamp.snapshotFacts() === answer.snapshotFacts ? stamp.read() : null,
-        ),
-        answer.snapshotIncompleteSeqAtDispatch,
-        answer.refsViewerGenerationAtDispatch,
-        answer.snapshotFacts,
-      );
-      store.getState().markChatRecordListAuthoritative();
-    }
-    // A reconnect or a version change while this request was out, before
-    // a first answer existed, joined the pending request instead of asking
-    // again (a query with no data refetches by joining). Ask once more now,
-    // under the facts as they stand, which sends no stamp.
-    if (
-      answer.snapshotFacts !== null &&
-      answer.snapshotFacts !== readSnapshotFacts()
-    ) {
-      void refetchOnEdge.current?.();
-    }
-  }, [
-    answer,
-    readSnapshotFacts,
-    recordListAuthoritative,
-    readRefsViewerGeneration,
-    refsViewerGeneration,
-    stamp,
-    store,
-  ]);
-
   // The pool lists the viewer's chats and task-visible collaborator chats in
   // the same snapshot. The editable projection below the poll keeps only the
-  // viewer's records. First-open also needs the readable collaborator rows.
-  return useMemo(() => {
+  // viewer's records. Landing and the Bots panel need both.
+  const poolChats = useMemo(() => {
     if (hostId !== POOL_HOST_ID) return null;
     if (
       answer === null ||
@@ -779,12 +758,19 @@ export function useEpicSyncChatRecords(
       answeredForEarlierRows(answer, refsViewerGeneration)
     )
       return null;
-    return answer.chats.map((row): CloudChatSummary => ({
+    return answer.chats.map((row): CloudChatSummaryV14 => ({
+      chatKind: row.chatKind,
+      threadOf: row.threadOf,
+      oldHistory: row.oldHistory,
+      firstMessageAt: row.firstMessageAt,
+      anchorMessageId: poolAnchorMessageId(row),
       identity: {
         taskId: epicId,
         chatId: row.chatId,
         ownerUserId: row.ownerUserId,
       },
+      creatorUserId:
+        row.starterUserId === "system" ? undefined : row.starterUserId,
       ownerHostId: row.originHostId,
       createdAt: row.createdAt,
       visibility: row.visibility,
@@ -805,6 +791,123 @@ export function useEpicSyncChatRecords(
       ),
     }));
   }, [answer, epicId, hostId, refsViewerGeneration, viewerUserId]);
+  // A background refresh retains the previous error. Let the pending
+  // attempt settle before consuming a first-open recovery for that error.
+  const erroredAt =
+    query.isError && query.fetchStatus === "idle" ? query.errorUpdatedAt : null;
+  useEffect(() => {
+    if (erroredAt === null || store === null || firstOpen !== readFirstOpen())
+      return;
+    const dispatched = latestDispatch.get(store);
+    const now = [readSnapshotFacts(), firstOpen].join(":");
+    if (dispatched === undefined || dispatched.errorFacts === now) return;
+    dispatched.errorFacts = now;
+    void refetchOnEdge.current?.();
+  }, [erroredAt, firstOpen, readFirstOpen, readSnapshotFacts, store]);
+  const recordListAuthoritative = query.isSuccess;
+  // A refusal of a task that is being converted is not a failed list: the
+  // query asks again when the conversion ends. Marked failed, it would open
+  // the task on its remembered artifact before that answer.
+  const recordListFailed = query.isError && !awaitsConversion;
+  // A failed list read keeps negotiated or last-known redirect support for
+  // this viewer so the failed-list gate can still read known IDs.
+  useEffect(() => {
+    if (viewerUserId.length === 0) return;
+    // A render whose verdict belongs to rows the store has since emptied for
+    // a viewer change writes nothing; the render for the current rows does.
+    if (refsViewerGeneration !== readRefsViewerGeneration()) return;
+    if (recordListFailed || recordListAuthoritative || awaitsConversion) {
+      store?.getState().setChatRecordListFailed(recordListFailed);
+    }
+    if (recordListFailed && store !== null) {
+      const state = store.getState();
+      state.recordChatPublicationRedirectRevision(
+        state.chatPublicationRedirectRevision,
+        hostSupportsPublicationRedirectRevision(hostId) ??
+          state.chatPublicationRedirectRevisionSupported ??
+          false,
+        state.chatRecordListAnswerSequence.getState(),
+        null,
+      );
+    }
+  }, [
+    recordListFailed,
+    recordListAuthoritative,
+    awaitsConversion,
+    hostId,
+    readRefsViewerGeneration,
+    refsViewerGeneration,
+    store,
+    viewerUserId,
+  ]);
+  useEffect(() => {
+    if (handle === null || !recordListAuthoritative || answer === null) return;
+    const { store } = handle;
+    // A stale RENDER: the store emptied the chat references for a viewer
+    // change after this render. Only the render for the current rows applies
+    // the answer.
+    if (refsViewerGeneration !== readRefsViewerGeneration()) return;
+    // Stale DATA on a current render: an answer dispatched before the chat
+    // references were emptied for a viewer describes a row set this store no
+    // longer holds, even when the viewer is the same one again. Request a
+    // snapshot for the current viewer immediately.
+    if (answeredForEarlierRows(answer, readRefsViewerGeneration())) {
+      void refetchOnEdge.current?.();
+      return;
+    }
+    // A sibling can see this cached answer long after the stream advanced
+    // its stamp. Neither the rows nor the stamp may be replayed.
+    const state = store.getState();
+    if (answer.answerSequence > state.chatRecordListAnswerSequence.getState()) {
+      const beside = rowsBesideList(handle, answer.chats, answer.listRequest);
+      applyChatRecordAnswer(state, answer, beside);
+      // The worker can still fence out a row. The dispatch counters keep
+      // the stamp provisional until the next read checks the projection.
+      stamp.hold(
+        stampAfterAnswer(
+          answer,
+          stamp.snapshotFacts() === answer.snapshotFacts ? stamp.read() : null,
+        ),
+        answer.snapshotIncompleteSeqAtDispatch,
+        answer.refsViewerGenerationAtDispatch,
+        answer.snapshotFacts,
+      );
+      if (answer.statusCycleAtDispatch !== null) {
+        state.noteChatRecordListCycle(answer.statusCycleAtDispatch);
+      }
+      if (poolChats !== null) {
+        store.setState({ poolChatList: { viewerUserId, chats: poolChats } });
+      }
+      store.getState().markChatRecordListAuthoritative();
+      noteChatListAnswered(
+        handle,
+        answer.listStamp,
+        answer.chats === null ? null : beside.kept,
+      );
+    }
+    // A gap while this request was out joined it instead of asking again. So
+    // did a reconnect or a version change before a first answer existed (a
+    // query with no data refetches by joining). Ask once more now, under the
+    // facts as they stand, which sends no stamp.
+    if (
+      answer.snapshotFacts !== null &&
+      answer.snapshotFacts !== readSnapshotFacts()
+    ) {
+      void refetchOnEdge.current?.();
+    }
+  }, [
+    answer,
+    handle,
+    poolChats,
+    viewerUserId,
+    readSnapshotFacts,
+    recordListAuthoritative,
+    readRefsViewerGeneration,
+    refsViewerGeneration,
+    stamp,
+  ]);
+
+  return poolChats;
 }
 
 /**

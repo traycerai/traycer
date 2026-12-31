@@ -10,6 +10,7 @@ import type { AccumulatedChangeRow } from "@/lib/chat/accumulated-change-rows";
 import {
   makeSnapshotCumulativeDiffTile,
   makeSnapshotHashDiffTile,
+  makeSnapshotTextDiffTile,
 } from "@/lib/chat/snapshot-diff-tile";
 import { TileFindScope } from "@/components/epic-canvas/tile-find/tile-find-scope";
 import {
@@ -98,6 +99,7 @@ interface RegisterDiffTileFindAdapterCall {
 }
 
 const state = vi.hoisted(() => ({
+  reachability: "reachable",
   handle: null as {
     readonly store: UseBoundStore<StoreApi<SnapshotTestStore>>;
     // The cumulative path addresses its on-demand contents by `(epicId,
@@ -204,7 +206,17 @@ vi.mock("@/components/diff/diff-content-primitive", () => ({
   },
 }));
 
-import { SnapshotDiffTileBody } from "../snapshot-diff-tile-body";
+import { SnapshotDiffTile } from "../snapshot-diff-tile";
+
+vi.mock("@/hooks/agent/use-host-reachability", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/agent/use-host-reachability")
+  >()),
+  useHostReachability: () => ({
+    status: state.reachability,
+    hostLabel: "Laptop",
+  }),
+}));
 
 function cumulativeChange(
   filePath: string,
@@ -256,7 +268,7 @@ function renderSnapshotTile(node: SnapshotDiffTileRef): void {
           epicId="epic-1"
           isActive
         >
-          <SnapshotDiffTileBody node={node} viewTabId="view-1" />
+          <SnapshotDiffTile node={node} viewTabId="view-1" />
         </TileFindScope>
       </TabHostProvider>
     </QueryClientProvider>,
@@ -265,6 +277,7 @@ function renderSnapshotTile(node: SnapshotDiffTileRef): void {
 
 describe("<SnapshotDiffTileBody />", () => {
   beforeEach(() => {
+    state.reachability = "reachable";
     state.diffPrimitiveCalls = [];
     state.buildPatch.mockReset();
     state.buildPatch.mockImplementation(
@@ -360,6 +373,53 @@ describe("<SnapshotDiffTileBody />", () => {
         },
       ],
       ignoreWhitespace: true,
+    });
+  });
+
+  it("keeps a host-backed diff behind the offline banner", () => {
+    state.reachability = "unreachable";
+    const node = makeSnapshotHashDiffTile({
+      hostId: "host-1",
+      chatId: "chat-1",
+      filePath: "setup.sh",
+      beforeHash: "before-hash",
+      afterHash: "after-hash",
+      title: null,
+    });
+    renderSnapshotTile(node);
+    expect(
+      screen
+        .getByTestId(`snapshot-diff-tile-${node.id}`)
+        .getAttribute("data-reason"),
+    ).toBe("offline");
+  });
+
+  it("draws both saved texts even when the host is offline and no chat session exists", () => {
+    state.reachability = "unreachable";
+    state.handle = null;
+    renderSnapshotTile(
+      makeSnapshotTextDiffTile({
+        hostId: "host-1",
+        chatId: "chat-1",
+        textId: "setup-script:version-1",
+        filePath: "setup.sh",
+        beforeContent: "echo base\n",
+        afterContent: "echo proposed\n",
+        title: "Setup script",
+      }),
+    );
+
+    expect(screen.getByText("Setup script")).toBeTruthy();
+    expect(screen.getByTestId("snapshot-diff-primitive")).toBeTruthy();
+    expect(state.buildPatch).toHaveBeenLastCalledWith({
+      entries: [
+        {
+          filePath: "setup.sh",
+          beforeContent: "echo base\n",
+          afterContent: "echo proposed\n",
+        },
+      ],
+      ignoreWhitespace: false,
     });
   });
 

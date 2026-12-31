@@ -43,4 +43,21 @@ function RadioGroupItem({
   );
 }
 
-export { RadioGroup, RadioGroupItem };
+/** One of a few short choices side by side, where the whole tile is the radio. */
+function RadioGroupTile({
+  className,
+  ...props
+}: React.ComponentProps<typeof RadioGroupPrimitive.Item>) {
+  return (
+    <RadioGroupPrimitive.Item
+      data-slot="radio-group-tile"
+      className={cn(
+        "flex min-h-10 min-w-0 items-center justify-center rounded-md border border-input px-1.5 py-1 text-[0.84375rem]/5 font-medium whitespace-nowrap transition-colors outline-none hover:bg-foreground/5 focus-visible:ring-3 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 data-[state=checked]:border-foreground data-[state=checked]:bg-foreground/8 data-[state=checked]:inset-ring data-[state=checked]:inset-ring-foreground in-[[aria-invalid=true]]:border-destructive",
+        className,
+      )}
+      {...props}
+    />
+  );
+}
+
+export { RadioGroup, RadioGroupItem, RadioGroupTile };

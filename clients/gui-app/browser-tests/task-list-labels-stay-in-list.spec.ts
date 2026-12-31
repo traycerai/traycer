@@ -8,9 +8,13 @@ declare global {
   }
 }
 
-/** The strip's scrolling task list. */
+/** The rows of the long section, which scroll under its fixed heading. */
 function taskList(page: Page): Locator {
-  return page.getByRole("tablist", { name: "Open tabs" });
+  return page
+    .locator("[data-task-list-section]", {
+      has: page.getByRole("button", { name: "acme, 59", exact: true }),
+    })
+    .locator("[data-task-list-section-body]");
 }
 
 async function openPopulatedStrip(page: Page): Promise<void> {
@@ -26,10 +30,10 @@ async function openPopulatedStrip(page: Page): Promise<void> {
   // must hold inside itself. An environment holding no task draws none.
   await expect(page.locator("[data-task-list-section]")).toHaveCount(2);
   await expect(
-    page.getByRole("button", { name: "acme, 59 open" }),
+    page.getByRole("button", { name: "acme, 59", exact: true }),
   ).toBeVisible();
   await expect(
-    page.getByRole("button", { name: "Personal, 1 open" }),
+    page.getByRole("button", { name: "Personal, 1", exact: true }),
   ).toBeVisible();
   await expect(page.locator("[data-task-list-row]")).toHaveCount(60);
   await expect
@@ -39,8 +43,10 @@ async function openPopulatedStrip(page: Page): Promise<void> {
     .toBe(true);
 }
 
-async function expectContainedAbsoluteLabels(page: Page): Promise<void> {
-  const result = await taskList(page).evaluate((scroller) => {
+async function expectContainedAbsoluteLabels(
+  container: Locator,
+): Promise<void> {
+  const result = await container.evaluate((scroller) => {
     const outside: string[] = [];
     for (const element of scroller.querySelectorAll<HTMLElement>("*")) {
       if (getComputedStyle(element).position !== "absolute") continue;
@@ -82,7 +88,11 @@ for (const height of [840, 834]) {
     await page.setViewportSize({ width: 1400, height });
     await openPopulatedStrip(page);
     await expectDocumentLocked(page);
-    await expectContainedAbsoluteLabels(page);
+    // The headings' labels stay in the list, and the rows' in their section.
+    await expectContainedAbsoluteLabels(
+      page.getByRole("tablist", { name: "Open tabs" }),
+    );
+    await expectContainedAbsoluteLabels(taskList(page));
   });
 }
 

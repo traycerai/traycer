@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { ROW_MENU_HOLD_EVENT } from "@/components/epic-canvas/sidebar/use-row-menu-press";
 import {
   classifyDirectionalIntent,
   ownsHorizontalGesture,
@@ -137,11 +138,17 @@ export function useNavDrawerClosePull(
       tracking = null;
     };
 
+    // The finger opened a row's menu and is the menu's until it lifts.
+    const letGo = (): void => {
+      tracking = null;
+    };
+
     const options = { capture: true, passive: true };
     document.addEventListener("pointerdown", handlePointerDown, options);
     document.addEventListener("pointermove", handlePointerMove, options);
     document.addEventListener("pointerup", endGesture, options);
     document.addEventListener("pointercancel", endGesture, options);
+    document.addEventListener(ROW_MENU_HOLD_EVENT, letGo);
     return () => {
       document.removeEventListener("pointerdown", handlePointerDown, {
         capture: true,
@@ -153,6 +160,7 @@ export function useNavDrawerClosePull(
       document.removeEventListener("pointercancel", endGesture, {
         capture: true,
       });
+      document.removeEventListener(ROW_MENU_HOLD_EVENT, letGo);
     };
   }, []);
 }

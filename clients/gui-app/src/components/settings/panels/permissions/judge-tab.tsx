@@ -62,6 +62,7 @@ import {
 import { useProvidersList } from "@/hooks/providers/use-providers-list-query";
 import { PERMISSIONS } from "@/components/settings/panels/permissions-settings.definitions";
 import {
+  harnessCanJudge,
   judgeProfileUnavailable,
   judgeWarningCause,
   offeredJudgeProfileIds,
@@ -108,7 +109,6 @@ import {
   autoJudgeSetStoresReasoningEffort,
 } from "@/lib/auto-mode/auto-judge-billing";
 import { providerIdToGuiHarnessId } from "@/lib/provider-ordering";
-import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
 import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
 import { HostReadFailure } from "@/components/settings/host-scope/host-scope-gate";
 
@@ -835,6 +835,7 @@ function useJudgePicker(props: JudgeTilesProps): JudgePicker {
     () => ({
       trigger: <JudgeModelFace face={face} onExpandedChange={setPickerOpen} />,
       providerSwitchModel,
+      listsHarness: harnessCanJudge,
       selectionMarked,
       openRef,
       closeRef: null,
@@ -936,7 +937,6 @@ function useStableFace(face: JudgeFace): JudgeFace {
 function useOpenJudgeProvider(): (row: GuiHarnessOption) => void {
   const { openSettings } = useSystemTabModalActions();
   return (row) => {
-    useProvidersFocusStore.getState().setFocusHarnessId(row.id);
     openSettings({
       section: "providers",
       resetToGeneral: false,
@@ -944,6 +944,7 @@ function useOpenJudgeProvider(): (row: GuiHarnessOption) => void {
       draft: null,
       // Settings is already scoped to this machine.
       hostId: null,
+      provider: { harnessId: row.id },
     });
   };
 }

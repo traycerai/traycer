@@ -423,6 +423,8 @@ export interface LifecycleObserverHandle {
    */
   readonly stop: () => void;
   readonly idle: () => Promise<void>;
+  /** Resolves when the first tick has finished, however it went. */
+  readonly firstTick: Promise<void>;
   /**
    * Tick now rather than at the next poll (coalesced like any other trigger).
    * The supervisor's exit calls it when it starts waiting on a committed
@@ -453,6 +455,7 @@ export function startLifecycleObserver(
   let running = false;
   let pending = false;
   let idleWaiters: Array<() => void> = [];
+  const firstTick = Promise.withResolvers<void>();
   // The last retry reason logged at WARN; a teardown that keeps failing the
   // same way every five seconds says so once, then at DEBUG.
   let lastRetryReason: string | null = null;
@@ -686,6 +689,7 @@ export function startLifecycleObserver(
         } while (pending && !stopped);
       } finally {
         running = false;
+        firstTick.resolve();
         const waiters = idleWaiters;
         idleWaiters = [];
         for (const resolve of waiters) resolve();
@@ -709,6 +713,7 @@ export function startLifecycleObserver(
             idleWaiters.push(resolve);
           })
         : Promise.resolve(),
+    firstTick: firstTick.promise,
   };
 }
 

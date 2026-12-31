@@ -16,6 +16,7 @@ import { displayTitle } from "@/lib/display-title";
 import { buildArtifactPathIndex } from "@/lib/commands/sources/open/artifact-path-resolver";
 import type { ArtifactsSlice, TreeSlice } from "@/stores/epics/open-epic/types";
 import type { EpicArtifactKind } from "@traycer/protocol/common/registry";
+import type { EpicIndexResolvedPath } from "@traycer/protocol/host/epic/index-questions";
 
 export interface ArtifactPathEntry {
   readonly id: string;
@@ -47,6 +48,42 @@ export function buildArtifactDisplayPathIndex(
       id: resolved.id,
       kind: resolved.kind,
       title: displayTitle(resolved.title, resolved.kind),
+      titleSegments,
+      idSegments,
+      titlePath: titleSegments.join(" / "),
+    });
+  }
+  return index;
+}
+
+/** Display only the paths in this answer. A parent outside the batch keeps its path label. */
+export function buildIndexedArtifactDisplayPathIndex(
+  paths: ReadonlyMap<string, EpicIndexResolvedPath>,
+): ReadonlyMap<string, ArtifactPathEntry> {
+  const index = new Map<string, ArtifactPathEntry>();
+  for (const [path, resolved] of paths) {
+    if (resolved.result !== "artifact") continue;
+    const titleSegments: string[] = [];
+    const idSegments: string[] = [];
+    let prefix = "";
+    for (const segment of path.split("/")) {
+      prefix = prefix.length === 0 ? segment : `${prefix}/${segment}`;
+      const label = paths.get(prefix);
+      titleSegments.push(
+        label?.result === "artifact"
+          ? displayTitle(label.title, label.artifactKind)
+          : segment,
+      );
+      idSegments.push(
+        label?.result === "artifact"
+          ? `artifact:${label.artifactId}`
+          : `path:${prefix}`,
+      );
+    }
+    index.set(path, {
+      id: resolved.artifactId,
+      kind: resolved.artifactKind,
+      title: displayTitle(resolved.title, resolved.artifactKind),
       titleSegments,
       idSegments,
       titlePath: titleSegments.join(" / "),

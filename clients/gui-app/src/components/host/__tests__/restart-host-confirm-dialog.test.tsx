@@ -11,7 +11,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { RestartHostConfirmDialog } from "@/components/host/restart-host-confirm-dialog";
 
 /**
- * `HostRestartSessions` pulls in `useFocusModel`, the terminal registry and
+ * `HostRestartSessions` pulls in `useRunningAgents`, the terminal registry and
  * the epic canvas store - none of which this suite is about. It is replaced
  * with a stand-in that exposes exactly the one prop under test here:
  * `onNavigate`, wired to a button so a click can drive the same
@@ -64,9 +64,7 @@ function Harness(): ReactNode {
  * macrotask ever runs, so a `waitFor` wrapped around it would resolve on its
  * first synchronous check and could pass even if the deferred handler later
  * (wrongly) refocused the opener. Flushing first, then asserting
- * synchronously, is the only way to observe the settled state. Mirrors
- * `fallback-danger-zone.test.tsx`'s `await act(async () => { await new
- * Promise((resolve) => setTimeout(resolve, 0)); });` convention.
+ * synchronously, is the only way to observe the settled state.
  */
 async function closeViaNavigationAndFlush(opener: HTMLElement): Promise<void> {
   opener.focus();

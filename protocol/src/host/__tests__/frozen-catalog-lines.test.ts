@@ -32,6 +32,7 @@ import {
   listGuiHarnessesResponseSchemaV91,
   listGuiHarnessesResponseSchemaV92,
   listGuiHarnessesResponseSchemaV100,
+  listGuiHarnessesResponseSchemaV101,
   listGuiHarnessesResponseSchema,
 } from "@traycer/protocol/host/agent/gui/unary-schemas";
 import {
@@ -127,9 +128,12 @@ const LIVE_FROZEN_EXPORTS = {
   // 10.0 froze when the sandbox credential keys opened 10.1 (`host-v1.5.1`
   // shipped 10.0); its dump did not change by the freeze.
   "agent.gui.listHarnesses@10.0": listGuiHarnessesResponseSchemaV100,
-  // The head line, holding 10.0's old job: it names the LIVE schema, so the
-  // next attempt to grow the row fails here first.
-  "agent.gui.listHarnesses@10.1": listGuiHarnessesResponseSchema,
+  // 10.1 froze when `canJudge` opened 10.2; its dump did not change by the
+  // freeze.
+  "agent.gui.listHarnesses@10.1": listGuiHarnessesResponseSchemaV101,
+  // The head line: it names the LIVE schema, so the next attempt to grow the
+  // row fails here first.
+  "agent.gui.listHarnesses@10.2": listGuiHarnessesResponseSchema,
   "agent.list@1.0": listAgentsResponseSchemaV10,
   "agent.list@2.0": listAgentsResponseSchemaV20,
   "agent.list@3.0": listAgentsResponseSchemaV30,

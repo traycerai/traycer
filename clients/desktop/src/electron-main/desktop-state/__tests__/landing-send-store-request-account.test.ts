@@ -79,10 +79,6 @@ class RecordingLedger implements LandingSendsLedger {
     return null;
   }
 
-  occupyDraftSlot(address: DraftTakeAddress): void {
-    this.keys.push(address.key);
-  }
-
   releaseDraftSlot(address: DraftTakeAddress): void {
     this.keys.push(address.key);
   }
@@ -212,16 +208,6 @@ describe("a request from account B naming a slot stamped for account A", () => {
     expect(ledger.keys).toEqual([]);
   });
 
-  it("occupy-draft-slot makes no ledger call", () => {
-    answer({
-      kind: "occupy-draft-slot",
-      address: FOREIGN,
-      clearRevision: 0,
-      accountId: ACCOUNT_B,
-    });
-    expect(ledger.keys).toEqual([]);
-  });
-
   it("release-draft-slot makes no ledger call", () => {
     answer({
       kind: "release-draft-slot",
@@ -254,12 +240,6 @@ describe("a request from account B naming its own slot", () => {
     it(`reaches the ledger as B's address when the address is ${name}`, () => {
       expect(answer(authorRequest(address)).kind).toBe("draft-authored");
       expect(answer(restoreRequest(address)).kind).toBe("draft-restored");
-      answer({
-        kind: "occupy-draft-slot",
-        address,
-        clearRevision: 0,
-        accountId: ACCOUNT_B,
-      });
       answer({
         kind: "release-draft-slot",
         address,

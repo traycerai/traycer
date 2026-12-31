@@ -3,7 +3,6 @@
  * Update that file whenever this settings surface changes.
  */
 import "@/components/settings/environment/host-overrides.css";
-import { ArrowRight } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { useOneRowFit } from "@/components/settings/panels/use-provider-section-layout";
 import {
@@ -41,23 +40,26 @@ import { cn } from "@/lib/utils";
  * A null body omits the tab on both desktop and phone. Resolve the selection
  * here too, so a host change can never leave the page on a missing tab.
  *
- * A VISITED tab stays mounted, hidden while inactive - the Permissions Rules
- * tab's rule - so a half-typed retention limit survives a look at Updates.
+ * A visited tab stays mounted while hidden so it keeps its local state.
  * Never before its first visit, so opening the page starts no read a tab the
  * reader never opens would make. Visited tabs live with this component, below
  * the per-host remount, so they reset when the page closes or the host
  * changes while the selected tab itself carries over.
  *
- * On desktop only the active body scrolls: the header and the bar are pinned,
- * and the body is as tall as its content up to the pane. The `md:` classes
- * are that whole model; below `md` nothing here is a scroll container and the
- * page scrolls as one, header included.
+ * The notices sit under the bar, so a host that has some doesn't move it.
+ *
+ * On desktop only the active body scrolls: all above it is pinned,
+ * and the body is as tall as its content up to the pane. The `md:` classes are
+ * that whole model; below `md` nothing here is a scroll container and the page
+ * scrolls as one, header included.
  */
 export function HostOverviewTabs(props: {
   readonly tab: HostOverviewTab;
   readonly onSelectTab: HostOverviewSelectTab;
   readonly isMobile: boolean;
   readonly badges: HostOverviewTabBadges;
+  /** What is so on every tab, between the bar and the body. */
+  readonly notices: ReactNode;
   readonly bodies: HostOverviewTabBodies;
 }): ReactNode {
   // The list and sidebars can leave little space even on desktop: the tabs
@@ -68,12 +70,6 @@ export function HostOverviewTabs(props: {
     (value) => props.bodies[value] !== null,
   );
   const tab = tabs.includes(props.tab) ? props.tab : DEFAULT_HOST_OVERVIEW_TAB;
-  // Field links and filtered Save and next visits can still target a host
-  // editor. Only machine tools belong in the navigation strip.
-  const tools = tabs.filter(
-    (value) => value !== "providers" && value !== "variables",
-  );
-  const editor = tab === "providers" || tab === "variables";
   const [visited, setVisited] = useState<ReadonlySet<HostOverviewTab>>(
     () => new Set([tab]),
   );
@@ -82,7 +78,7 @@ export function HostOverviewTabs(props: {
   // The select has no tab triggers to label its panes, so each pane names itself
   // and drops the `aria-labelledby` Radix would point at a missing trigger.
   const contentLabel = (value: HostOverviewTab) =>
-    showSelect || value === "providers" || value === "variables"
+    showSelect
       ? {
           "aria-labelledby": undefined,
           "aria-label": HOST_OVERVIEW_TAB_GROUPS[value].label,
@@ -98,21 +94,12 @@ export function HostOverviewTabs(props: {
       className="gap-0 md:min-h-0"
     >
       <div className="shrink-0 px-5">
-        {showSelect && editor ? (
-          <button
-            type="button"
-            className="text-ui-sm font-medium"
-            onClick={() => props.onSelectTab("overview")}
-          >
-            Back to overview
-          </button>
-        ) : null}
-        {showSelect && !editor ? (
+        {showSelect ? (
           <HostOverviewTabSelect
             tab={tab}
             onSelect={props.onSelectTab}
             badges={props.badges}
-            tabs={tools}
+            tabs={tabs}
           />
         ) : null}
         {props.isMobile ? null : (
@@ -123,7 +110,7 @@ export function HostOverviewTabs(props: {
                 data-one-row=""
                 className="flex min-w-max items-center gap-1"
               >
-                {tools.map((value) => {
+                {tabs.map((value) => {
                   const label = HOST_OVERVIEW_TAB_GROUPS[value].label;
                   return (
                     <TabsTrigger
@@ -153,6 +140,7 @@ export function HostOverviewTabs(props: {
           </div>
         )}
       </div>
+      {props.notices}
       <div
         className="md:min-h-0 md:overflow-y-auto"
         data-testid="host-overview-tab-body"
@@ -167,34 +155,30 @@ export function HostOverviewTabs(props: {
             data-testid={`host-overview-tab-panel-${value}`}
             {...contentLabel(value)}
           >
-            {value === "providers" || value === "variables" ? (
-              <HostOverviewTabSections>
-                <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-                  <h3 className="text-ui-sm font-medium">
-                    {HOST_OVERVIEW_TAB_GROUPS[value].label}
-                  </h3>
-                  <button
-                    type="button"
-                    className="inline-flex items-center gap-1 text-ui-xs text-muted-foreground hover:text-foreground"
-                    onClick={() =>
-                      props.onSelectTab(
-                        value === "variables" ? "providers" : "variables",
-                      )
-                    }
-                  >
-                    {value === "variables" ? "Providers" : "Variables & shells"}{" "}
-                    <ArrowRight className="size-3.5" aria-hidden />
-                  </button>
-                </div>
-                {props.bodies[value]}
-              </HostOverviewTabSections>
-            ) : (
-              props.bodies[value]
-            )}
+            {props.bodies[value]}
           </TabsContent>
         ))}
       </div>
     </Tabs>
+  );
+}
+
+/** How many a tab holds, after its label on the trigger. */
+export function HostOverviewTabCount(props: {
+  readonly count: number;
+  /** What is counted, for a screen reader: `running`. */
+  readonly counted: string;
+  readonly testId: string;
+}): ReactNode {
+  return (
+    <span
+      className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-foreground/10 px-1.5 text-micro font-semibold leading-none text-foreground tabular-nums"
+      data-testid={props.testId}
+      data-count={props.count}
+    >
+      <span aria-hidden>{props.count}</span>
+      <span className="sr-only">{`, ${props.count} ${props.counted}`}</span>
+    </span>
   );
 }
 

@@ -65,7 +65,7 @@ describe("ChatServingWitnessProvider", () => {
     useAuthStore.setState(useAuthStore.getInitialState(), true);
   });
 
-  it("drops the verdicts heard for the previous account when the signed-in account changes", () => {
+  it("drops what was heard for the previous account when the signed-in account changes", () => {
     signInAs("user-1");
     const seen: { witness: RetainingChatServingWitness | null } = {
       witness: null,
@@ -89,11 +89,10 @@ describe("ChatServingWitnessProvider", () => {
         null,
       );
     });
-    expect(seen.witness?.verdictFor(CHAT)).toBe("live");
+    expect(seen.witness?.servingFor(CHAT)?.state).toBe("live");
 
     signInAs("user-2");
 
-    expect(seen.witness?.verdictFor(CHAT)).toBe("unknown");
     expect(seen.witness?.servingFor(CHAT)).toBeNull();
   });
 });

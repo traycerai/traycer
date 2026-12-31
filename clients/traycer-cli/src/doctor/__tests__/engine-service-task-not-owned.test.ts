@@ -1,10 +1,10 @@
+import { useHome } from "../../../../../scripts/test-home";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DoctorResult } from "../issues";
 import type { ServiceRegistrationDisabled } from "../../service/registration-disabled";
-import type { ServiceRegistrationOwnership } from "../../service/registration-owner";
 import { SERVICE_TASK_NOT_OWNED_MESSAGE } from "../../service/platforms/windows-task-gate";
 // Loads the doctor's module graph while this file is collected, outside every
 // test's time budget: on a cold machine that first load alone outlasts it.
@@ -47,7 +47,9 @@ const mocks = vi.hoisted(() => ({
   readServiceRegistrationDisabled:
     vi.fn<() => Promise<ServiceRegistrationDisabled>>(),
   readServiceRegistrationOwnership:
-    vi.fn<() => Promise<ServiceRegistrationOwnership>>(),
+    vi.fn<
+      typeof import("../../service/registration-owner").readServiceRegistrationOwnership
+    >(),
   status: vi.fn(),
 }));
 
@@ -71,8 +73,7 @@ vi.mock("../../service/registration-disabled", async (importOriginal) => {
   };
 });
 
-const ORIGINAL_HOME = process.env.HOME;
-const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
+let restoreHome: (() => void) | undefined;
 
 let workHome: string;
 
@@ -81,8 +82,7 @@ beforeEach(() => {
     join(tmpdir(), "traycer-doctor-service-registration-test-"),
   );
   osHome.current = workHome;
-  process.env.HOME = workHome;
-  process.env.USERPROFILE = workHome;
+  restoreHome = useHome(workHome);
   vi.resetModules();
   mocks.readServiceRegistrationDisabled.mockReset();
   mocks.readServiceRegistrationOwnership.mockReset();
@@ -90,16 +90,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  if (ORIGINAL_HOME === undefined) {
-    delete process.env.HOME;
-  } else {
-    process.env.HOME = ORIGINAL_HOME;
-  }
-  if (ORIGINAL_USERPROFILE === undefined) {
-    delete process.env.USERPROFILE;
-  } else {
-    process.env.USERPROFILE = ORIGINAL_USERPROFILE;
-  }
+  restoreHome?.();
   rmSync(workHome, { recursive: true, force: true });
   vi.restoreAllMocks();
   vi.doUnmock("../../manifest/host-install");
@@ -195,12 +186,65 @@ async function runDoctorHere(): Promise<DoctorResult> {
 }
 
 describe("runDoctor over a service registration another Windows user owns", () => {
+  it.each([
+    [
+      "hidden",
+      "Couldn't confirm the host task is yours",
+      "Windows won't let this account see who owns the Traycer Host task. If someone else uses Traycer on this PC, connect to a remote computer instead.",
+    ],
+    [
+      "readable",
+      "Host task is owned by another user",
+      SERVICE_TASK_NOT_OWNED_MESSAGE,
+    ],
+    [
+      "failed",
+      "Couldn't confirm the host task is yours",
+      "Traycer couldn't confirm that the Traycer Host task on this PC belongs to your Windows account, so it left the task alone. Run the checks again.",
+    ],
+  ] as const)(
+    "reports a %s Windows task using the real ownership read",
+    async (visibility, title, message) => {
+      stageQuietEnvironment();
+      writePolicy("ask");
+      // Load both after resetModules so the simulated reads reach the gate
+      // that this copy of the doctor uses.
+      const { simulateWindowsTask } =
+        await import("../../__tests__/support/windows-task-conflict");
+      const owner = await vi.importActual<
+        typeof import("../../service/registration-owner")
+      >("../../service/registration-owner");
+      simulateWindowsTask(visibility);
+      mocks.readServiceRegistrationOwnership.mockImplementation(
+        owner.readServiceRegistrationOwnership,
+      );
+
+      const result = await runDoctorHere();
+      expect(
+        result.issues.filter(
+          (issue) => issue.code === "HOST_SERVICE_TASK_NOT_OWNED",
+        ),
+      ).toMatchObject([
+        {
+          title,
+          message,
+          severity: "error",
+          fixAction: null,
+          terminalCommand: null,
+          details: null,
+        },
+      ]);
+      expect(mocks.status).not.toHaveBeenCalled();
+    },
+  );
+
   it("(o1) not-owned: exactly one HOST_SERVICE_TASK_NOT_OWNED issue - error, no fix, no command, the refusal's own copy", async () => {
     stageQuietEnvironment();
     writePolicy("ask");
     mocks.readServiceRegistrationOwnership.mockResolvedValue({
       kind: "not-owned",
       reason: "other-owner",
+      probe: "principal-other-sid",
     });
     mocks.readServiceRegistrationDisabled.mockResolvedValue({
       kind: "disabled",
@@ -237,6 +281,7 @@ describe("runDoctor over a service registration another Windows user owns", () =
     mocks.readServiceRegistrationOwnership.mockResolvedValue({
       kind: "not-owned",
       reason: "unconfirmed",
+      probe: "definition-read-failed",
     });
     mocks.readServiceRegistrationDisabled.mockResolvedValue({
       kind: "not-disabled",
@@ -269,6 +314,7 @@ describe("runDoctor over a service registration another Windows user owns", () =
     mocks.readServiceRegistrationOwnership.mockResolvedValue({
       kind: "not-owned",
       reason: "unconfirmed",
+      probe: "definition-read-failed",
     });
     mocks.readServiceRegistrationDisabled.mockResolvedValue({
       kind: "disabled",

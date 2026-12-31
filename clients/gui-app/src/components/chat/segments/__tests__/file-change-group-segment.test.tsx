@@ -15,10 +15,18 @@ import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
 import { groupArtifactFolderChanges } from "@/lib/chat/artifact-folder-bundles";
 import {
   disposeArtifactEpicSessions,
+  PAGE_PROJECTION,
   withArtifactEpicSession,
 } from "./artifact-epic-session";
 import type { ChatRestoreSlot } from "@/stores/chats/chat-session-store";
 import { FileChangeGroupSegment } from "@/components/chat/segments/file-change-group-segment";
+import {
+  CHAT_ARTIFACT_DND_TYPE,
+  type EpicCanvasDragSourceData,
+} from "@/components/epic-canvas/dnd/dnd";
+import { dragWithMouse } from "@/components/epic-canvas/dnd/__tests__/drag-gesture-test-support";
+import { DragSurface } from "@/components/epic-canvas/dnd/__tests__/drag-surface-test-support";
+import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { DEFAULT_DIFF_VIEWER_PREFERENCES } from "@/lib/diff/diff-viewer-preferences";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 
@@ -171,46 +179,47 @@ interface RenderGroupInput {
 }
 
 function renderGroup(input: RenderGroupInput) {
-  return render(
-    withArtifactEpicSession(
-      input.epicArtifacts,
-      <TooltipProvider delayDuration={0}>
-        <ResolvedThemeContext.Provider
-          value={{ resolvedTheme: "dark", themePreset: "traycer-green" }}
+  return render(groupElement(input));
+}
+
+function groupElement(input: RenderGroupInput) {
+  return withArtifactEpicSession(
+    input.epicArtifacts,
+    <TooltipProvider delayDuration={0}>
+      <ResolvedThemeContext.Provider
+        value={{ resolvedTheme: "dark", themePreset: "traycer-green" }}
+      >
+        <ChatRestoreProvider
+          value={{
+            accessRole: input.accessRole,
+            activeHostId: input.activeHostId,
+            activeTurnStatus: input.activeTurnStatus,
+            localSnapshotsClearedAt: input.localSnapshotsClearedAt,
+            restore: input.restore,
+            restoreActionPending: input.restoreActionPending,
+            restoreCheckpoint: input.restoreCheckpoint,
+            accumulatedFileChanges: [],
+            undeliveredChangeCount: 0,
+            accumulatedSetComplete: true,
+            revertFileChanges: () => null,
+          }}
         >
-          <ChatRestoreProvider
-            value={{
-              accessRole: input.accessRole,
-              activeHostId: input.activeHostId,
-              activeTurnStatus: input.activeTurnStatus,
-              localSnapshotsClearedAt: input.localSnapshotsClearedAt,
-              restore: input.restore,
-              restoreActionPending: input.restoreActionPending,
-              restoreCheckpoint: input.restoreCheckpoint,
-              accumulatedFileChanges: [],
-              undeliveredChangeCount: 0,
-              accumulatedSetComplete: true,
-              revertFileChanges: () => null,
-            }}
-          >
-            <FileChangeGroupSegment
-              findUnitId={null}
-              files={input.files}
-              artifacts={groupArtifactFolderChanges(
-                input.artifactRows,
-                (row) => ({
-                  artifactId: row.artifactId,
-                  kind: row.artifactKind,
-                  title: row.title,
-                }),
-              )}
-              checkpointManifest={input.manifest}
-              hasLaterOverlappingChanges={input.hasLaterOverlappingChanges}
-            />
-          </ChatRestoreProvider>
-        </ResolvedThemeContext.Provider>
-      </TooltipProvider>,
-    ),
+          <FileChangeGroupSegment
+            files={input.files}
+            artifacts={groupArtifactFolderChanges(
+              input.artifactRows,
+              (row) => ({
+                artifactId: row.artifactId,
+                kind: row.artifactKind,
+                title: row.title,
+              }),
+            )}
+            checkpointManifest={input.manifest}
+            hasLaterOverlappingChanges={input.hasLaterOverlappingChanges}
+          />
+        </ChatRestoreProvider>
+      </ResolvedThemeContext.Provider>
+    </TooltipProvider>,
   );
 }
 
@@ -522,20 +531,6 @@ describe("<FileChangeGroupSegment /> html and canvas artifacts", () => {
     };
   }
 
-  const PAGE_PROJECTION: ArtifactProjection = {
-    id: "page-1",
-    kind: "html",
-    title: "Checkout",
-    folderName: "checkout",
-    parentId: null,
-    artifactRoomId: null,
-    createdAt: 1,
-    updatedAt: 1,
-    status: null,
-    createdManually: false,
-    layout: "folder",
-  };
-
   function renderArtifacts(
     artifactRows: ReadonlyArray<ArtifactChangeRow>,
     epicArtifacts: ReadonlyArray<ArtifactProjection>,
@@ -547,6 +542,18 @@ describe("<FileChangeGroupSegment /> html and canvas artifacts", () => {
       epicArtifacts,
     });
   }
+
+  const PAGE_DRAG = {
+    kind: CHAT_ARTIFACT_DND_TYPE,
+    epicId: "epic-1",
+    viewTabId: "view-1",
+    artifact: {
+      id: "page-1",
+      type: "html",
+      name: "Checkout",
+      hostId: "host-1",
+    },
+  };
 
   it("counts an artifact folder once and expands to its changed files", () => {
     renderArtifacts(
@@ -579,5 +586,41 @@ describe("<FileChangeGroupSegment /> html and canvas artifacts", () => {
     expect(screen.getByText("Created")).toBeTruthy();
     expect(screen.queryByText("1 file")).toBeNull();
     expect(screen.queryByText("2 files")).toBeNull();
+  });
+
+  it.each([
+    {
+      outcome: "drags the artifact from a task's view tab",
+      viewTabId: "view-1",
+      carried: [[PAGE_DRAG]],
+      cursor: "cursor-grab",
+    },
+    {
+      outcome: "does not drag with no owning view tab",
+      viewTabId: null,
+      carried: [],
+      cursor: "cursor-pointer",
+    },
+  ])("on the title, $outcome", ({ viewTabId, carried, cursor }) => {
+    const onDrag = vi.fn<(source: EpicCanvasDragSourceData | null) => void>();
+    render(
+      <DragSurface onDrag={onDrag}>
+        <EpicViewTabContext value={viewTabId}>
+          {groupElement({
+            ...baseInput(vi.fn(() => "action-1")),
+            files: [],
+            artifactRows: [pageRow("/repo/artifacts/checkout.html", "create")],
+            epicArtifacts: [{ ...PAGE_PROJECTION, layout: "file" }],
+          })}
+        </EpicViewTabContext>
+      </DragSurface>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /^Changes/ }));
+    const title = screen.getByRole("button", { name: "Checkout" });
+    expect(title.classList).toContain(cursor);
+
+    dragWithMouse(title, document.body);
+
+    expect(onDrag.mock.calls).toEqual(carried);
   });
 });

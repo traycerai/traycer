@@ -1,4 +1,9 @@
 import {
+  activateFixtureTile,
+  placeFixtureTile,
+  postedJumpForChat,
+} from "@/__tests__/posted-transcript-jump";
+import {
   cleanup,
   fireEvent,
   render as rtlRender,
@@ -13,17 +18,18 @@ import type { ToolCallArtifactStamp } from "@traycer/protocol/persistence/epic/c
 import { ChatExpansionTestProviders } from "@/components/chat/__tests__/chat-expansion-test-providers";
 import { deriveA2ASendCollapsibleKey } from "@/components/chat/chat-collapsible-key";
 import { ToolSegment } from "@/components/chat/segments/tool-segment";
+import { dragWithMouse } from "@/components/epic-canvas/dnd/__tests__/drag-gesture-test-support";
+import { DragSurface } from "@/components/epic-canvas/dnd/__tests__/drag-surface-test-support";
+import type { EpicCanvasDragSourceData } from "@/components/epic-canvas/dnd/dnd";
+import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { useSetA2ASendOpen } from "@/stores/chats/a2a-open-store-context";
-import {
-  chatTranscriptJumpKey,
-  useChatTranscriptJumpStore,
-} from "@/stores/chats/chat-transcript-jump-store";
+import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 import {
   useChatCollapsibleTileInstanceId,
   useSetChatFindForcedOpen,
 } from "@/stores/chats/chat-find-force-store-context";
 import { useToolOpenStore } from "@/stores/chats/tool-open-store";
-import type { TabNavigationIntent } from "@/lib/tab-navigation/intents";
+import type { TabActivationIntent } from "@/lib/tab-navigation/intents";
 import {
   chatProjection,
   coolAllEpics,
@@ -90,7 +96,7 @@ const navigationMocks = vi.hoisted(() => ({
     vi.fn<
       (
         navigate: unknown,
-        intent: TabNavigationIntent,
+        intent: TabActivationIntent,
         extra: unknown,
       ) => boolean
     >(),
@@ -149,8 +155,9 @@ vi.mock("@/hooks/host/use-tab-host-client", () => ({
   useMaybeTabHostClient: () => null,
 }));
 
-vi.mock("@/lib/epic-selectors", () => ({
-  useRegisteredEpicLiveAgents: () => [],
+vi.mock("@/lib/epic-selectors", async (importOriginal) => ({
+  // Read from the open task's session, as a name's drag reads its chat.
+  ...(await importOriginal<typeof import("@/lib/epic-selectors")>()),
   useEpicAgentReference: (referenceId: string) => {
     if (referenceId === "agent-receiver-1") {
       return {
@@ -236,6 +243,13 @@ vi.mock("@/providers/use-open-epic-handle", () => ({
 vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
   useEpicTileNavigation: () => ({
     openTile: tileNavigationMocks.openTile,
+    openTileReportingPlacement: (
+      intent: Parameters<typeof placeFixtureTile>[0],
+      provenance: string,
+    ) => {
+      tileNavigationMocks.openTile(intent, provenance);
+      return placeFixtureTile(intent);
+    },
   }),
 }));
 
@@ -300,11 +314,56 @@ function ForceA2ASendButton(props: ForceA2ASendButtonProps) {
   );
 }
 
+interface SendReceipt {
+  readonly receiverAgentId: string;
+  readonly messageId: string;
+}
+
+/** A Sent card to `receiverAgentId`. */
+function sendCard(
+  receiverAgentId: string,
+  receipt: SendReceipt | null,
+  delivery: {
+    targetHostId: string;
+    eventId: string;
+    state: "queued" | "delivered" | "expired" | "failed";
+    targetHostOffline: boolean;
+  } | null,
+): ReactNode {
+  return (
+    <ToolSegment
+      headerFindUnitId={null}
+      id="a2a-send-cross"
+      toolName="traycer_a2a/traycer_send_message"
+      {...inputProps("traycer_a2a/traycer_send_message", {})}
+      error={null}
+      agentMessageSend={{
+        receiverAgentId,
+        message: "Please continue in the other task.",
+        responseId: null,
+        expectReply: false,
+      }}
+      managedCommand={null}
+      agentMessageReceipt={receipt}
+      agentMessageDelivery={delivery}
+      isStreaming={false}
+      endState={null}
+      stopped={false}
+      progress={null}
+      backgroundOutput={null}
+      backgroundTask={false}
+      startedAt={0}
+      durationMs={null}
+      variant="card"
+    />
+  );
+}
+
 describe("<ToolSegment /> A2A send-message rendering", () => {
   afterEach(() => {
     useToolOpenStore.getState().reset("default");
     tileNavigationMocks.openTile.mockClear();
-    useChatTranscriptJumpStore.setState({ requestsByChatId: {} });
+    useChatTranscriptJumpStore.setState({ requestsByTileId: {} });
     cleanup();
   });
 
@@ -675,8 +734,7 @@ describe("<ToolSegment /> A2A send-message rendering", () => {
       }),
       "user",
     );
-    const key = chatTranscriptJumpKey("host-1", "agent-receiver-1");
-    const parked = useChatTranscriptJumpStore.getState().requestsByChatId[key];
+    const parked = postedJumpForChat("agent-receiver-1", "host-1");
     expect(parked?.target).toEqual({
       kind: "message",
       messageId: "receiver-message-1",
@@ -729,10 +787,127 @@ describe("<ToolSegment /> A2A send-message rendering", () => {
       }),
       "user",
     );
-    const key = chatTranscriptJumpKey("host-1", "agent-receiver-1");
-    expect(
-      useChatTranscriptJumpStore.getState().requestsByChatId[key],
-    ).toBeUndefined();
+    expect(postedJumpForChat("agent-receiver-1", "host-1")).toBeUndefined();
+  });
+
+  describe("the receiver's name as a drag source", () => {
+    const RECEIVER = "agent-receiver-1";
+    const RECEIPT = {
+      receiverAgentId: RECEIVER,
+      messageId: "receiver-message-1",
+    };
+
+    afterEach(() => {
+      peerMocks.byId = {};
+    });
+
+    /** The card in a chat tab of the task, which holds the receiver's chat. */
+    function renderInTab(
+      receipt: SendReceipt | null,
+      receiverChat: Partial<ChatProjection>,
+    ) {
+      holdTask([
+        chatProjection(RECEIVER, { hostId: "host-1", ...receiverChat }),
+      ]);
+      const onDrag = vi.fn<(source: EpicCanvasDragSourceData | null) => void>();
+      render(
+        <DragSurface onDrag={onDrag}>
+          <EpicViewTabContext value="view-tab">
+            {sendCard(RECEIVER, receipt, null)}
+          </EpicViewTabContext>
+        </DragSurface>,
+      );
+      return onDrag;
+    }
+
+    function folded(): boolean {
+      return screen.queryByRole("button", { name: "Copy message" }) === null;
+    }
+
+    it.each([
+      {
+        place: "at the message it was delivered as",
+        receipt: RECEIPT,
+        jump: { kind: "message", messageId: "receiver-message-1" },
+      },
+      {
+        place: "with no place in it when the send left no receipt",
+        receipt: null,
+        jump: undefined,
+      },
+    ])("drags the receiver's chat $place", ({ receipt, jump }) => {
+      const onDrag = renderInTab(receipt, {});
+
+      dragWithMouse(
+        screen.getByRole("button", { name: "Receiver Agent" }),
+        document.body,
+      );
+
+      expect(onDrag.mock.calls).toMatchObject([
+        [
+          {
+            kind: "sidebar-node",
+            epicId: OPEN_TASK_ID,
+            viewTabId: "view-tab",
+            hostId: "host-1",
+            nodeId: RECEIVER,
+            chatRow: true,
+            rowKind: null,
+            jump,
+          },
+        ],
+      ]);
+      expect(tileNavigationMocks.openTile).not.toHaveBeenCalled();
+    });
+
+    it("still opens the chat at the message on a click, leaving the card folded", () => {
+      const onDrag = renderInTab(RECEIPT, {});
+
+      fireEvent.click(screen.getByRole("button", { name: "Receiver Agent" }));
+
+      expect(tileNavigationMocks.openTile).toHaveBeenCalledOnce();
+      expect(postedJumpForChat(RECEIVER, "host-1")?.target).toEqual({
+        kind: "message",
+        messageId: "receiver-message-1",
+      });
+      expect(folded()).toBe(true);
+      expect(onDrag).not.toHaveBeenCalled();
+    });
+
+    // The open task holds a chat of this id on this host, so only whose the
+    // receiver is keeps either from dragging that one.
+    it.each([
+      { receiver: "of another task", epicId: "epic-2", bot: null },
+      {
+        receiver: "that is a bot's session",
+        epicId: OPEN_TASK_ID,
+        bot: { botId: "bot-1", title: "A bot" },
+      },
+    ])("does not drag an agent $receiver", ({ epicId, bot }) => {
+      peerMocks.byId[RECEIVER] = {
+        epicId,
+        agentId: RECEIVER,
+        hostId: "host-1",
+        title: "Receiver Agent",
+        surface: "gui",
+        bot,
+      };
+      const onDrag = renderInTab(RECEIPT, {});
+
+      dragWithMouse(screen.getByText("Receiver Agent"), document.body);
+
+      expect(onDrag).not.toHaveBeenCalled();
+    });
+
+    it("does not drag a receiver whose chat is still being moved", () => {
+      const onDrag = renderInTab(RECEIPT, { pendingMove: true });
+      const name = screen.getByRole("button", { name: "Receiver Agent" });
+
+      dragWithMouse(name, document.body);
+
+      expect(onDrag).not.toHaveBeenCalled();
+      expect(name.hasAttribute("data-drag")).toBe(false);
+    });
   });
 
   describe("cross-task receivers", () => {
@@ -740,7 +915,7 @@ describe("<ToolSegment /> A2A send-message rendering", () => {
     const CANONICAL_ID = "cccc1234-1111-4111-8111-111111111111";
 
     beforeEach(() => {
-      navigationMocks.activateTabIntent.mockImplementation(() => true);
+      navigationMocks.activateTabIntent.mockImplementation(activateFixtureTile);
       useSelectionAuthorityStore.setState({
         effectiveHostId: "active-host-1",
         servingPeer: { kind: "computer", hostId: "active-host-1" },
@@ -754,50 +929,16 @@ describe("<ToolSegment /> A2A send-message rendering", () => {
       peerMocks.origins = [];
     });
 
-    function renderSend(
-      receiverAgentId: string,
-      receipt: { receiverAgentId: string; messageId: string } | null,
-    ) {
-      renderSendWith(receiverAgentId, receipt, null);
+    function renderSend(receiverAgentId: string, receipt: SendReceipt | null) {
+      render(sendCard(receiverAgentId, receipt, null));
     }
 
     function renderSendWith(
       receiverAgentId: string,
-      receipt: { receiverAgentId: string; messageId: string } | null,
-      delivery: {
-        targetHostId: string;
-        eventId: string;
-        state: "queued" | "delivered" | "expired" | "failed";
-        targetHostOffline: boolean;
-      } | null,
+      receipt: SendReceipt | null,
+      delivery: Parameters<typeof sendCard>[2],
     ) {
-      render(
-        <ToolSegment
-          headerFindUnitId={null}
-          id="a2a-send-cross"
-          toolName="traycer_a2a/traycer_send_message"
-          {...inputProps("traycer_a2a/traycer_send_message", {})}
-          error={null}
-          agentMessageSend={{
-            receiverAgentId,
-            message: "Please continue in the other task.",
-            responseId: null,
-            expectReply: false,
-          }}
-          managedCommand={null}
-          agentMessageReceipt={receipt}
-          agentMessageDelivery={delivery}
-          isStreaming={false}
-          endState={null}
-          stopped={false}
-          progress={null}
-          backgroundOutput={null}
-          backgroundTask={false}
-          startedAt={0}
-          durationMs={null}
-          variant="card"
-        />,
-      );
+      render(sendCard(receiverAgentId, receipt, delivery));
     }
 
     it("shows the cross-task title and opens the OTHER task on its host, jumping to the receipt", () => {
@@ -827,10 +968,10 @@ describe("<ToolSegment /> A2A send-message rendering", () => {
         type: "chat",
         hostId: "host-2",
       });
-      const key = chatTranscriptJumpKey("host-2", CROSS_ID);
-      expect(
-        useChatTranscriptJumpStore.getState().requestsByChatId[key]?.target,
-      ).toEqual({ kind: "message", messageId: "cross-message-1" });
+      expect(postedJumpForChat(CROSS_ID, "host-2")?.target).toEqual({
+        kind: "message",
+        messageId: "cross-message-1",
+      });
     });
 
     describe("the receiver's picture in the card's header", () => {
@@ -1031,10 +1172,10 @@ describe("<ToolSegment /> A2A send-message rendering", () => {
         type: "chat",
         hostId: "host-2",
       });
-      const key = chatTranscriptJumpKey("host-2", CANONICAL_ID);
-      expect(
-        useChatTranscriptJumpStore.getState().requestsByChatId[key]?.target,
-      ).toEqual({ kind: "message", messageId: "cross-message-2" });
+      expect(postedJumpForChat(CANONICAL_ID, "host-2")?.target).toEqual({
+        kind: "message",
+        messageId: "cross-message-2",
+      });
     });
   });
 });
@@ -1062,7 +1203,7 @@ describe("<ToolSegment /> cross-host send delivery", () => {
           receiverAgentId: "agent-receiver-1",
           message: "Please pick this up.",
           responseId: null,
-          expectReply: false,
+          expectReply: true,
         }}
         managedCommand={null}
         agentMessageReceipt={null}
@@ -1096,6 +1237,7 @@ describe("<ToolSegment /> cross-host send delivery", () => {
     (state) => {
       renderDelivery(state, false);
       expect(screen.getByText("Sent message").className).toContain("sr-only");
+      expect(screen.getByRole("img", { name: "Reply expected" })).toBeTruthy();
       expect(screen.queryByText("queued")).toBeNull();
       expect(screen.queryByText(/Queued for/)).toBeNull();
       expect(screen.queryByText(/Delivered on/)).toBeNull();
@@ -1143,6 +1285,7 @@ describe("<ToolSegment /> cross-host send delivery", () => {
       const badge = screen.getByText("not delivered");
       expect(badge.className).toContain("text-destructive");
       expect(badge.className).not.toContain("bg-muted");
+      expect(screen.queryByRole("img", { name: "Reply expected" })).toBeNull();
       expect(screen.queryByText(/looked offline/)).toBeNull();
     },
   );
@@ -1437,6 +1580,37 @@ describe("<ToolSegment /> input rendering", () => {
 
     expect(screen.getByText("completed")).toBeTruthy();
     expect(screen.getByText("7s")).toBeTruthy();
+  });
+
+  it("shows a stopped badge, not completed, for a background command that was interrupted", () => {
+    render(
+      <ToolSegment
+        headerFindUnitId={null}
+        id="tool-background-interrupted"
+        toolName="Bash"
+        {...inputProps("Bash", {
+          command: "sleep 600",
+          run_in_background: true,
+        })}
+        error={null}
+        agentMessageSend={null}
+        managedCommand={null}
+        agentMessageReceipt={null}
+        agentMessageDelivery={null}
+        isStreaming={false}
+        endState="interrupted"
+        stopped={false}
+        progress={null}
+        backgroundOutput={{ stdout: "", stderr: "", truncated: false }}
+        backgroundTask
+        startedAt={0}
+        durationMs={7_600}
+        variant="card"
+      />,
+    );
+
+    expect(screen.getByText("stopped")).toBeTruthy();
+    expect(screen.queryByText("completed")).toBeNull();
   });
 
   it("shows a neutral stopped badge from the legacy 'stopped: ...' error-string convention", () => {

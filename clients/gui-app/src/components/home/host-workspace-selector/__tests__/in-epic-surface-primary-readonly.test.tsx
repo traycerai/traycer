@@ -51,10 +51,12 @@ import { worktreeIntentStagingKey } from "@/lib/persist/keys";
 import { bindAccountPreferences } from "@/lib/persist/preference-storage";
 import { releaseRetiredAccountLocally } from "@/providers/account-preference-edge";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { readLastLiveChat } from "@/stores/chats/last-live-chat";
 import { useWorktreeIntentMemoryStore } from "@/stores/worktree/worktree-intent-memory-store";
 import { QUEUE_EDIT_FOLDERS_FIXED_NOTE } from "@/components/home/host-workspace-selector/workspace-run-item";
 import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
 import {
+  clearMoveDestinationPick,
   openQueueEditStaging,
   queueEditStagingKey,
   useWorktreeIntentStagingStore,
@@ -62,8 +64,7 @@ import {
 } from "@/stores/worktree/worktree-intent-staging-store";
 
 // ── Hook mocks: the real InEpicSurface pulls host/query/mutation hooks; every
-// one is stubbed inert so the surface renders its REAL row-item mapping (the
-// thing under test: bound rows must hand `canChangePrimary: false`). ──────────
+// write that can overlap on separate rows uses a real mutation observer. ──
 
 const FAKE_CLIENT = {
   request: () => new Promise(() => undefined),
@@ -76,8 +77,12 @@ const mutationMocks = vi.hoisted(() => ({
   createWorktree: vi.fn().mockResolvedValue({ perEntry: [] }),
   createPending: false,
   recordRecent: vi.fn(),
-  removeBindingFolder: vi.fn().mockResolvedValue({}),
-  setEntryMode: vi.fn(),
+  removeBindingFolder: vi
+    .fn<(variables: unknown) => Promise<object>>()
+    .mockResolvedValue({}),
+  setEntryMode: vi.fn<(variables: unknown) => Promise<object>>(),
+  importWorktree: vi.fn<(variables: unknown) => Promise<object>>(),
+  trackWrite: vi.fn(),
 }));
 const recentMocks = vi.hoisted(() => ({
   prepareRecent: vi.fn(),
@@ -107,6 +112,8 @@ const toastMocks = vi.hoisted(() => ({
 }));
 /** What the chat chip's sandbox picker is handed; `null` is the suite's default. */
 const chipMocks = vi.hoisted(() => ({
+  loading: null as "directory" | "registry" | null,
+  directoryLabel: null as string | null,
   hosts: null as HostScopeOption[] | null,
   task: null as SandboxStagingTask | null,
   user: null as AuthenticatedUser | null,
@@ -129,16 +136,20 @@ vi.mock("@/hooks/host/use-host-client-for", () => ({
 }));
 vi.mock("@/hooks/host/use-host-directory-list-query", () => ({
   useHostDirectoryList: () => ({
-    data: [
-      {
-        hostId: "host-test",
-        label: "Test host",
-        kind: "local",
-        websocketUrl: null,
-        version: null,
-        transportDialability: "dialable",
-      },
-    ],
+    isLoading: chipMocks.loading === "directory",
+    data:
+      chipMocks.loading && chipMocks.directoryLabel === null
+        ? []
+        : [
+            {
+              hostId: "host-test",
+              label: chipMocks.directoryLabel ?? "Test host",
+              kind: "local",
+              websocketUrl: null,
+              version: null,
+              transportDialability: "dialable",
+            },
+          ],
   }),
 }));
 vi.mock("@/hooks/worktree/use-worktree-list-by-workspace-paths-query", () => ({
@@ -173,15 +184,29 @@ vi.mock("@/hooks/worktree/use-worktree-workspaces-refresh", () => ({
     refreshGeneration: 0,
   }),
 }));
-vi.mock("@/hooks/worktree/use-worktree-set-entry-mode-mutation", () => ({
-  useWorktreeSetEntryModeForClient: () => ({
-    mutate: mutationMocks.setEntryMode,
-    isPending: false,
-  }),
+vi.mock("@/hooks/worktree/use-worktree-set-entry-mode-mutation", async () => {
+  const { useMutation } = await import("@tanstack/react-query");
+  return {
+    useWorktreeSetEntryModeForClient: () =>
+      useMutation({
+        mutationFn: (variables: unknown): Promise<object> =>
+          mutationMocks.setEntryMode(variables),
+      }),
+  };
+});
+vi.mock("@/lib/worktree/user-worktree-analytics", () => ({
+  trackUserInitiatedWorktreeWrite: mutationMocks.trackWrite,
 }));
-vi.mock("@/hooks/worktree/use-worktree-import-mutation", () => ({
-  useWorktreeImportForClient: () => ({ mutate: vi.fn(), isPending: false }),
-}));
+vi.mock("@/hooks/worktree/use-worktree-import-mutation", async () => {
+  const { useMutation } = await import("@tanstack/react-query");
+  return {
+    useWorktreeImportForClient: () =>
+      useMutation({
+        mutationFn: (variables: unknown): Promise<object> =>
+          mutationMocks.importWorktree(variables),
+      }),
+  };
+});
 vi.mock("@/hooks/worktree/use-worktree-create-mutation", () => ({
   useWorktreeCreateForClient: () => ({
     mutate: mutationMocks.createWorktree,
@@ -191,14 +216,20 @@ vi.mock("@/hooks/worktree/use-worktree-create-mutation", () => ({
 }));
 vi.mock(
   "@/hooks/workspace/use-workspace-binding-remove-entry-mutation",
-  () => ({
-    useWorkspaceBindingRemoveEntryForClient: () => ({
-      mutate: mutationMocks.removeBindingFolder,
-      mutateAsync: mutationMocks.removeBindingFolder,
-      isPending: false,
-    }),
-    usePendingRemoveBindingEntryPaths: () => new Set<string>(),
-  }),
+  async () => {
+    const { useMutation } = await import("@tanstack/react-query");
+    return {
+      useWorkspaceBindingRemoveEntryForClient: () =>
+        useMutation({
+          mutationFn: (variables: unknown): Promise<object> =>
+            mutationMocks.removeBindingFolder(variables),
+          onError: () => {
+            toastMocks.reportableErrorToast("Couldn't remove this folder.");
+          },
+        }),
+      usePendingRemoveBindingEntryPaths: () => new Set<string>(),
+    };
+  },
 );
 vi.mock("@/hooks/workspace/use-workspace-binding-add-folder-mutation", () => ({
   useWorkspaceBindingAddFolderForClient: () => ({
@@ -269,6 +300,9 @@ vi.mock("@/components/settings/host-scope/use-host-options", async () => {
   return {
     useHostOptions: () =>
       hostOptionsFixture({
+        isLoading: chipMocks.loading !== null,
+        listsResolved: chipMocks.loading === null,
+        directoryResolved: chipMocks.loading !== "directory",
         hosts: chipMocks.hosts ?? [
           hostScopeOptionFixture({
             hostId: "host-test",
@@ -407,6 +441,7 @@ vi.mock("@/components/ui/dropdown-menu", () => {
   };
 });
 
+import { requestAddFolder } from "@/stores/task-bots/add-folder-request-store";
 import { HostWorkspaceSelector } from "../host-workspace-selector";
 
 function bindingEntry(input: {
@@ -439,6 +474,8 @@ const BINDING: WorktreeBinding = {
 let hasActiveTurn = false;
 let inFlightWorktreeIntent: WorktreeIntent | null = null;
 let failedWorktreePaths: readonly string[] = [];
+let readOnly = false;
+let folderless = false;
 let queueEdit: {
   readonly queueItemId: string;
   readonly editSessionId: string;
@@ -473,6 +510,8 @@ function BoundSurfaceTree(props: {
           bindingResolved: props.bindingResolved,
           onBindingCommitted: props.onBindingCommitted,
           onMoveToHost: null,
+          readOnly,
+          folderless,
         }}
       />
     </TooltipProvider>
@@ -523,10 +562,13 @@ beforeEach(() => {
   inFlightWorktreeIntent = null;
   failedWorktreePaths = [];
   queueEdit = null;
+  readOnly = false;
+  folderless = false;
   recentMocks.prepareRecent.mockResolvedValue({ folders: [RECENT_FOLDER] });
   recentMocks.recordRecentAsync.mockResolvedValue({});
   mutationMocks.createWorktree.mockResolvedValue({ perEntry: [] });
   mutationMocks.removeBindingFolder.mockResolvedValue({});
+  mutationMocks.setEntryMode.mockResolvedValue({});
   teardownStopMocks.stopShell.mockResolvedValue({});
   teardownMocks.snapshot.mockImplementation(() => ({
     holders: [],
@@ -541,6 +583,8 @@ afterEach(() => {
   mutationMocks.recordRecent.mockReset();
   mutationMocks.removeBindingFolder.mockReset();
   mutationMocks.setEntryMode.mockReset();
+  mutationMocks.trackWrite.mockReset();
+  mutationMocks.importWorktree.mockReset();
   teardownStopMocks.stopShell.mockReset();
   teardownMocks.snapshot.mockReset();
   listByPathsMocks.workspaces = [];
@@ -571,6 +615,15 @@ it("keeps a dispatched new-worktree branch visible while the binding is unchange
   expect(
     within(alphaRow).getByTestId("folder-branch-trigger").textContent,
   ).toContain("feat-replacement");
+});
+
+it("shows only the computer when the Assistant task excludes folders", () => {
+  folderless = true;
+
+  renderBoundSurface("chat", true, null, BINDING);
+
+  expect(screen.getByTestId("settings-host-switcher")).toBeDefined();
+  expect(screen.queryByRole("button", { name: /^beta/ })).toBeNull();
 });
 
 async function findAlphaRowOpen(): Promise<HTMLElement> {
@@ -619,23 +672,22 @@ describe("an idle chat's folder whose owed worktree failed", () => {
 
   it("reads an adopted worktree as that worktree, on its branch, once picked", async () => {
     failedWorktreePaths = ["/repo/alpha"];
-    listByPathsMocks.workspaces = listByPathsMocks.workspaces.map(
-      (workspace) =>
-        workspace.workspacePath === "/repo/alpha"
-          ? {
-              ...workspace,
-              worktrees: [
-                ...workspace.worktrees,
-                {
-                  worktreePath: "/wt/adopted",
-                  branch: "feat/adopted",
-                  head: null,
-                  isMain: false,
-                  isLocked: false,
-                },
-              ],
-            }
-          : workspace,
+    listByPathsMocks.workspaces = listByPathsMocks.workspaces.map((workspace) =>
+      workspace.workspacePath === "/repo/alpha"
+        ? {
+            ...workspace,
+            worktrees: [
+              ...workspace.worktrees,
+              {
+                worktreePath: "/wt/adopted",
+                branch: "feat/adopted",
+                head: null,
+                isMain: false,
+                isLocked: false,
+              },
+            ],
+          }
+        : workspace,
     );
     renderBoundSurface("chat", true, null, BINDING);
     const alphaRow = await findAlphaRow();
@@ -686,7 +738,9 @@ describe("an idle chat's folder whose owed worktree failed", () => {
     fireEvent.click(within(alphaRow).getByTestId("folder-location-trigger"));
     fireEvent.click(within(alphaRow).getByTestId("folder-location-local"));
 
-    expect(mutationMocks.setEntryMode).toHaveBeenCalledTimes(1);
+    await waitFor(() =>
+      expect(mutationMocks.setEntryMode).toHaveBeenCalledTimes(1),
+    );
     expect(
       useWorktreeIntentStagingStore.getState().intentByKey[
         worktreeStagingKeyString(CHAT_STAGING_KEY)
@@ -1022,6 +1076,41 @@ describe("an idle chat while a queued message is edited", () => {
   });
 });
 
+it("shows a chat that takes no message its folders without a way to change them", async () => {
+  seedResolvedBindingMetadata();
+  readOnly = true;
+  renderBoundSurface("chat", true, null, BINDING);
+
+  fireEvent.click(screen.getByRole("button", { name: /^beta/ }));
+
+  const triggers = await screen.findAllByTestId("folder-location-trigger");
+  expect(triggers).toHaveLength(BINDING.entries.length);
+  for (const trigger of triggers) {
+    expect(trigger.getAttribute("aria-disabled")).toBe("true");
+  }
+  expect(screen.queryByTestId("workspace-readonly-note")).toBeNull();
+});
+
+it.each([
+  { chat: "that takes no message", closed: true, picks: 0 },
+  { chat: "that takes messages", closed: false, picks: 1 },
+])(
+  "answers the panel's Add folder for a chat $chat with $picks folder picks",
+  ({ closed, picks }) => {
+    seedResolvedBindingMetadata();
+    readOnly = closed;
+    renderBoundSurface("chat", true, null, BINDING);
+
+    act(() => {
+      requestAddFolder("owner-1", Date.now());
+    });
+
+    expect(folderActionsMocks.pickAndPrepareFolders).toHaveBeenCalledTimes(
+      picks,
+    );
+  },
+);
+
 it("merges a one-folder re-pick over a multi-folder dispatched intent", async () => {
   seedResolvedBindingMetadata();
   inFlightWorktreeIntent = {
@@ -1104,6 +1193,53 @@ describe("InEpicSurface (chat owner)", () => {
   });
 });
 
+it("keeps the bound computer distinct from the active computer while names arrive", () => {
+  const local = hostScopeOptionFixture({
+    hostId: "other",
+    name: "This computer",
+  });
+  chipMocks.loading = "directory";
+  chipMocks.hosts = [local];
+  try {
+    const { rerenderSurface } = renderBoundSurface("chat", true, null, BINDING);
+    expect(
+      screen.getByRole("button", { name: "Host: Connecting…" }),
+    ).toBeTruthy();
+    chipMocks.loading = "registry";
+    rerenderSurface();
+    expect(
+      screen.getByRole("button", { name: "Host: Connecting…" }),
+    ).toBeTruthy();
+
+    // A directory entry without a name carries its own id as the label.
+    chipMocks.directoryLabel = "host-test";
+    rerenderSurface();
+    expect(
+      screen.getByRole("button", { name: "Host: Connecting…" }),
+    ).toBeTruthy();
+
+    chipMocks.directoryLabel = "Build box";
+    rerenderSurface();
+    expect(
+      screen.getByRole("button", { name: "Host: Build box" }),
+    ).toBeTruthy();
+
+    chipMocks.loading = null;
+    chipMocks.hosts = [
+      local,
+      hostScopeOptionFixture({ hostId: "host-test", name: "Build box" }),
+    ];
+    rerenderSurface();
+    expect(
+      screen.getByRole("button", { name: "Host: Build box" }),
+    ).toBeTruthy();
+  } finally {
+    chipMocks.loading = null;
+    chipMocks.directoryLabel = null;
+    chipMocks.hosts = null;
+  }
+});
+
 it("disables the shared host switcher when the viewer cannot transfer the chat", () => {
   renderBoundSurface("chat", true, null, BINDING);
 
@@ -1126,6 +1262,40 @@ it("shows Recent folders in a live chat picker", async () => {
   expect(
     await screen.findByRole("button", { name: "Recent folders, 1" }),
   ).toBeTruthy();
+});
+
+it("keeps a live chat's folders with the branches its host answered, once its binding is resolved", () => {
+  const previous = useAuthStore.getState();
+  onTestFinished(() => {
+    useAuthStore.setState(previous, true);
+  });
+  useAuthStore.setState({
+    status: "signed-in",
+    profile: {
+      userId: "user-test",
+      userName: "User",
+      email: "user@example.com",
+    },
+    contextMetadata: { userId: "user-test", username: "User" },
+  });
+  const chat = { epicId: "epic-1", chatId: "owner-1", hostId: "host-test" };
+  listByPathsMocks.workspaces = [
+    resolvedSummary("/repo/alpha"),
+    { ...resolvedSummary("/repo/beta"), worktrees: [], mainBranch: "trunk" },
+  ];
+
+  renderBoundSurface("chat", false, null, BINDING);
+  expect(readLastLiveChat("user-test", chat)).toBeNull();
+  cleanup();
+
+  renderBoundSurface("chat", true, null, BINDING);
+  expect(readLastLiveChat("user-test", chat)?.folders).toEqual(
+    BINDING.entries.map((entry, index) => ({
+      entry,
+      summary: listByPathsMocks.workspaces[index],
+      missing: false,
+    })),
+  );
 });
 
 it("keeps Recent unavailable until a chat binding snapshot resolves", () => {
@@ -1366,15 +1536,12 @@ it("allows adding and removing folders during a turn, including the last folder"
   fireEvent.click(remove);
 
   await waitFor(() => {
-    expect(mutationMocks.removeBindingFolder).toHaveBeenCalledWith(
-      {
-        epicId: "epic-1",
-        ownerId: "owner-1",
-        ownerKind: "chat",
-        workspacePath: "/repo/alpha",
-      },
-      expect.anything(),
-    );
+    expect(mutationMocks.removeBindingFolder).toHaveBeenCalledWith({
+      epicId: "epic-1",
+      ownerId: "owner-1",
+      ownerKind: "chat",
+      workspacePath: "/repo/alpha",
+    });
   });
 });
 
@@ -1467,6 +1634,45 @@ function seedResolvedBindingMetadata(): void {
     resolvedSummary("/repo/beta"),
   ];
 }
+
+it("shows the Local binding after returning to a computer and reloading", async () => {
+  signInStagingAccount("user-1");
+  seedResolvedBindingMetadata();
+  const staging = useWorktreeIntentStagingStore;
+  const path = "/repo/alpha";
+  staging.getState().stageIntent(CHAT_STAGING_KEY, {
+    entries: [{ ...newWorktreeIntent(path, "prior-branch"), isPrimary: true }],
+  });
+  const view = renderBoundSurface("chat", true, null, {
+    entries: [
+      {
+        ...bindingEntry({ workspacePath: path, isPrimary: true }),
+        branch: null,
+      },
+    ],
+  });
+  const chip = () =>
+    screen.getByTestId("workspace-summary-trigger").textContent;
+  expect(chip()).toContain("prior-branch");
+  act(() =>
+    clearMoveDestinationPick({
+      chatId: CHAT_STAGING_KEY.ownerId,
+      epicId: CHAT_STAGING_KEY.epicId,
+      targetHostId: CHAT_STAGING_KEY.hostId,
+    }),
+  );
+  expect(chip()).toContain("main");
+  await act(async () => {
+    await staging.persist.rehydrate();
+  });
+  view.rerenderSurface();
+  fireEvent.click(screen.getByTestId("workspace-summary-trigger"));
+  const row = await findAlphaRowOpen();
+  expect(
+    within(row).getByTestId("folder-location-trigger").textContent,
+  ).toContain("Local");
+  expect(row.textContent).toContain("main");
+});
 
 async function openChatFolderPopover(): Promise<{
   rerenderSurface: () => void;
@@ -1586,6 +1792,181 @@ it("restores a same-folder draft when a removal disclosure is dismissed", async 
     workspacePath: "/repo/alpha",
     branch: { name: "feat-a" },
   });
+});
+
+it.each(["remove", "local", "import"] as const)(
+  "acknowledges both overlapping %s choices on separate folders",
+  async (action) => {
+    const paths = ["/repo/alpha", "/repo/beta"];
+    const committed = vi.fn();
+    const calls = {
+      remove: mutationMocks.removeBindingFolder,
+      local: mutationMocks.setEntryMode,
+      import: mutationMocks.importWorktree,
+    };
+    const first = Promise.withResolvers<object>();
+    const second = Promise.withResolvers<object>();
+    calls[action]
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+    listByPathsMocks.workspaces = paths.map((path) => {
+      const summary = resolvedSummary(path);
+      return {
+        ...summary,
+        worktrees: [
+          ...summary.worktrees,
+          {
+            worktreePath: path + "-wt",
+            branch: "adopted",
+            head: null,
+            isMain: false,
+            isLocked: false,
+          },
+        ],
+      };
+    });
+    useWorktreeIntentStagingStore.getState().stageIntent(CHAT_STAGING_KEY, {
+      entries: paths.map((path) => newWorktreeIntent(path, "proposed")),
+    });
+    renderBoundSurface("chat", true, committed, BINDING);
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: /^beta/ }));
+    for (const path of paths) {
+      const row = (await screen.findAllByTestId("folder-row")).find(
+        (item) => item.getAttribute("data-path") === path,
+      );
+      if (row === undefined) throw new Error("missing folder row");
+      const folder = within(row);
+      if (action === "remove") {
+        await user.click(
+          folder.getByRole("button", { name: /^(Move|Remove) (alpha|beta)/ }),
+        );
+      } else {
+        await user.click(folder.getByTestId("folder-location-trigger"));
+        if (action === "local") {
+          await user.click(folder.getByTestId("folder-location-local"));
+        } else {
+          await user.click(folder.getByTestId("folder-location-existing"));
+          await user.click(
+            await folder.findByTestId("folder-location-import-" + path + "-wt"),
+          );
+        }
+      }
+    }
+    expect(calls[action]).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      first.resolve({ perEntry: [{ workspacePath: paths[0], ok: true }] });
+      second.resolve({ perEntry: [{ workspacePath: paths[1], ok: true }] });
+      await Promise.all([first.promise, second.promise]);
+    });
+    await waitFor(() => expect(committed).toHaveBeenCalledWith([paths[1]]));
+    expect.soft(committed).toHaveBeenCalledWith([paths[0]]);
+    if (action === "remove") {
+      expect(
+        useWorktreeIntentStagingStore.getState().intentByKey[
+          worktreeStagingKeyString(CHAT_STAGING_KEY)
+        ],
+      ).toBeUndefined();
+    }
+    if (action === "import")
+      expect(mutationMocks.trackWrite).toHaveBeenCalledTimes(2);
+  },
+);
+
+it.each(["confirm", "dismiss"])(
+  "restores the first rejected removal after a second disclosure (%s)",
+  async (decision) => {
+    teardownMocks.snapshot.mockImplementation(() =>
+      shellSnapshot("npm run dev", "sh-1", "chat"),
+    );
+    const first = Promise.withResolvers<object>();
+    const second = Promise.withResolvers<object>();
+    mutationMocks.removeBindingFolder
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+    const committed = vi.fn();
+    useWorktreeIntentStagingStore.getState().stageIntent(CHAT_STAGING_KEY, {
+      entries: [newWorktreeIntent("/repo/alpha", "feat-a")],
+    });
+    renderBoundSurface("chat", true, committed, BINDING);
+    fireEvent.click(screen.getByRole("button", { name: /^beta/ }));
+    fireEvent.click(
+      (
+        await screen.findAllByRole("button", { name: /^(Move|Remove) alpha/ })
+      )[0],
+    );
+    fireEvent.click(await screen.findByTestId("teardown-commit-immediate"));
+    await waitFor(() =>
+      expect(mutationMocks.removeBindingFolder).toHaveBeenCalledTimes(1),
+    );
+    fireEvent.click(
+      (
+        await screen.findAllByRole("button", { name: /^(Move|Remove) beta/ })
+      )[0],
+    );
+    fireEvent.click(
+      await screen.findByTestId(
+        decision === "confirm"
+          ? "teardown-commit-immediate"
+          : "teardown-commit-cancel",
+      ),
+    );
+    if (decision === "confirm") {
+      await waitFor(() =>
+        expect(mutationMocks.removeBindingFolder).toHaveBeenCalledTimes(2),
+      );
+    }
+    await act(async () => {
+      first.reject(new Error("alpha failed"));
+      second.resolve({});
+      await Promise.allSettled([first.promise, second.promise]);
+    });
+    if (decision === "confirm")
+      expect(committed).toHaveBeenCalledWith(["/repo/beta"]);
+    expect(
+      useWorktreeIntentStagingStore.getState().intentByKey[
+        worktreeStagingKeyString(CHAT_STAGING_KEY)
+      ]?.entries[0],
+    ).toMatchObject({
+      workspacePath: "/repo/alpha",
+      branch: { name: "feat-a" },
+    });
+  },
+);
+
+it("restores a staged choice when occupied-folder removal fails", async () => {
+  teardownMocks.snapshot.mockImplementation((dropped: readonly string[]) =>
+    dropped.includes("/repo/alpha")
+      ? shellSnapshot("npm run dev", "sh-1", "chat")
+      : { holders: [], stopTargets: [] },
+  );
+  mutationMocks.removeBindingFolder.mockRejectedValueOnce(
+    new Error("folder removal failed"),
+  );
+  useWorktreeIntentStagingStore.getState().stageIntent(CHAT_STAGING_KEY, {
+    entries: [newWorktreeIntent("/repo/alpha", "feat-a")],
+  });
+
+  renderBoundSurface("chat", true, null, BINDING);
+  fireEvent.click(screen.getByRole("button", { name: /^beta/ }));
+  fireEvent.click(
+    (
+      await screen.findAllByRole("button", {
+        name: /^(?:Move|Remove) alpha(?: to Recent)?$/,
+      })
+    )[0],
+  );
+  fireEvent.click(await screen.findByTestId("teardown-commit-immediate"));
+
+  await waitFor(() =>
+    expect(toastMocks.reportableErrorToast).toHaveBeenCalled(),
+  );
+  expect(toastMocks.reportableErrorToast).toHaveBeenCalledTimes(1);
+  expect(
+    useWorktreeIntentStagingStore.getState().intentByKey[
+      worktreeStagingKeyString(CHAT_STAGING_KEY)
+    ]?.entries[0],
+  ).toMatchObject({ workspacePath: "/repo/alpha", branch: { name: "feat-a" } });
 });
 
 it("keeps location selection enabled while the workspace snapshot is loading", async () => {
@@ -1764,6 +2145,8 @@ describe("the chat chip is the composer's picker", () => {
               missingWorktreePaths: [],
               bindingResolved: true,
               onBindingCommitted: null,
+              readOnly: false,
+              folderless: false,
               onMoveToHost,
             }}
           />
@@ -1986,4 +2369,41 @@ describe("the chat chip is the composer's picker", () => {
     expect(screen.getByTestId("host-switcher-manage-sandboxes")).toBeDefined();
     expect(onMoveToHost).not.toHaveBeenCalled();
   });
+});
+
+it("keeps the exact worktree branch through an unresolved listing, never for another pick", () => {
+  const workspacePath = "/repo/alpha";
+  const entry = {
+    ...bindingEntry({ workspacePath, isPrimary: true }),
+    mode: "worktree" as const,
+    worktreePath: "/wt/abc",
+    branch: "feature/topic",
+  };
+  const view = renderBoundSurface("chat", true, null, { entries: [entry] });
+  const chip = () =>
+    screen.getByTestId("workspace-summary-trigger").textContent;
+  expect(chip()).toContain("feature/topic");
+  listByPathsMocks.workspaces = [
+    {
+      ...resolvedSummary(workspacePath),
+      worktrees: [],
+      mainBranch: null,
+      resolvedAt: null,
+      isGitRepo: false,
+    },
+  ];
+  view.rerenderSurface();
+  expect(chip()).toContain("feature/topic");
+  inFlightWorktreeIntent = {
+    entries: [
+      { kind: "local", workspacePath, isPrimary: true, repoIdentifier: null },
+    ],
+  };
+  view.rerenderSurface();
+  expect(chip()).not.toContain("feature/topic");
+  inFlightWorktreeIntent = {
+    entries: [newWorktreeIntent(workspacePath, "another-branch")],
+  };
+  view.rerenderSurface();
+  expect(chip()).toContain("another-branch");
 });

@@ -12,6 +12,12 @@ import {
   coolAllEpics,
   warmEpic,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import {
+  BOT_ID,
+  SAVED_BOT_MARK,
+  expectSavedLook,
+  tileSavedWithMark,
+} from "@/components/task-bots/__tests__/chat-mark-fixture";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 
 /**
@@ -32,7 +38,10 @@ function chatTile(id: string, hostId: string): EpicCanvasTileRef {
 }
 
 function dragAndRender(chatId: string, hostId: string): HTMLElement {
-  const tile = chatTile(chatId, hostId);
+  return dragTileAndRender(chatTile(chatId, hostId));
+}
+
+function dragTileAndRender(tile: EpicCanvasTileRef): HTMLElement {
   const source: EpicCanvasArtifactTabDragData = {
     kind: ARTIFACT_TAB_DND_TYPE,
     epicId: EPIC_ID,
@@ -89,4 +98,16 @@ describe("a dragged chat tab's chip", () => {
     expect(chip.querySelector('[data-testid^="bot-mascot-"]')).toBeNull();
     expect(chip.querySelector(".lucide-message-square")).not.toBeNull();
   });
+
+  it.each([{ task: "open" }, { task: "not open" }])(
+    "wears the remembered mark with its task $task and the chat unlisted",
+    ({ task }) => {
+      if (task === "open") warmEpic(EPIC_ID, []);
+      const chip = dragTileAndRender(
+        tileSavedWithMark(chatTile(BOT_ID, "host-a"), SAVED_BOT_MARK),
+      );
+      // The chip draws its mascot in the 16px slot.
+      expectSavedLook(chip, "xs");
+    },
+  );
 });

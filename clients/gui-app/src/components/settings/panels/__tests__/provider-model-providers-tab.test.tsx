@@ -14,10 +14,9 @@ import type { ModelProviderAuthVariables } from "@/hooks/providers/use-providers
  * late-arrival case at all.
  */
 type AuthMutateOptions = {
-  readonly onSuccess: (data: {
-    readonly result: ModelProviderAuthResult;
-  }) => void;
-  readonly onSettled: () => void;
+  readonly onSettled: (
+    data: { readonly result: ModelProviderAuthResult } | undefined,
+  ) => void;
 };
 
 type CustomProviderAuthAction = Extract<
@@ -30,6 +29,7 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { sortModelProviderEntries } from "@/components/settings/panels/model-provider-connect-model";
@@ -119,8 +119,8 @@ vi.mock("@/hooks/providers/use-providers-model-provider-auth-mutation", () => ({
       if (action !== null) hostMocks.authActions.push(action);
       hostMocks.authMutate(variables, {
         ...options,
-        onSettled: () => {
-          options.onSettled();
+        onSettled: (data) => {
+          options.onSettled(data);
           clearActionInput?.();
         },
       });
@@ -1023,7 +1023,7 @@ describe("ProviderModelProvidersTab source and disconnect", () => {
     fireEvent.click(screen.getByRole("button", { name: "Edit My gateway" }));
     fireEvent.click(screen.getByRole("button", { name: "Submit" }));
     act(() => {
-      hostMocks.authMutate.mock.calls[0][1].onSuccess({
+      hostMocks.authMutate.mock.calls[0][1].onSettled({
         result: {
           kind: "error",
           code: "invalid_input",
@@ -1075,7 +1075,7 @@ describe("ProviderModelProvidersTab source and disconnect", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "Submit" }));
     act(() => {
-      hostMocks.authMutate.mock.calls[0][1].onSuccess({
+      hostMocks.authMutate.mock.calls[0][1].onSettled({
         result: {
           kind: "error",
           code: "invalid_input",
@@ -1158,7 +1158,7 @@ describe("ProviderModelProvidersTab source and disconnect", () => {
       ],
     };
     act(() => {
-      hostMocks.authMutate.mock.calls[0][1].onSuccess({
+      hostMocks.authMutate.mock.calls[0][1].onSettled({
         result: {
           kind: "error",
           code: "provider_auth_failed",
@@ -1596,7 +1596,7 @@ describe("ProviderModelProvidersTab source and disconnect", () => {
     ).toBe(false);
   });
 
-  it("drops a completion that is no longer the current write", () => {
+  it("drops a completion that is no longer the current write", async () => {
     renderTab({
       result: {
         ok: true,
@@ -1622,21 +1622,22 @@ describe("ProviderModelProvidersTab source and disconnect", () => {
       screen.getByRole("button", { name: "Re-enable My gateway" }),
     );
     const first = hostMocks.authMutate.mock.calls[0][1];
-    // First write settles clean, so the surface is free again. Wrapped in
-    // `act` because these are the mutation's own callbacks fired by hand - the
-    // state they set has to be committed before the next click reads it.
     act(() => {
-      first.onSuccess({ result: { kind: "done" } });
-      first.onSettled();
+      first.onSettled({ result: { kind: "done" } });
     });
-    fireEvent.click(
-      screen.getByRole("button", { name: "Re-enable My gateway" }),
-    );
+    const reenable = await waitFor(() => {
+      const button = screen.getByRole("button", {
+        name: "Re-enable My gateway",
+      });
+      expect(button.hasAttribute("disabled")).toBe(false);
+      return button;
+    });
+    fireEvent.click(reenable);
     expect(hostMocks.authMutate).toHaveBeenCalledTimes(2);
     // ...and now the FIRST write reports a rejection, late. Applying it would
     // open an error form over a write that has already been superseded.
     act(() => {
-      first.onSuccess({
+      first.onSettled({
         result: { kind: "error", code: "invalid_input", detail: "stale" },
       });
     });
@@ -1822,7 +1823,7 @@ describe("ProviderModelProvidersTab layout", () => {
     // `bg-card/40` composited over the settings background - a pinned child
     // cannot reproduce that composite across bounds it does not own, so the
     // repainted fill stops at the padded container's edges and leaves a visible
-    // band beside the input. The Skills tab's plain placement is the
+    // band beside the input. The Plugins tab's plain placement is the
     // convention; scrolling up to search a long catalog is the accepted trade.
     //
     // Structural, because jsdom has no layout engine: what can be asserted is

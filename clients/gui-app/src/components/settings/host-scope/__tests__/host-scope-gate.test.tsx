@@ -13,6 +13,7 @@ vi.mock(
 vi.mock("@/hooks/host/use-older-host-update", () => ({
   useOlderHostUpdate: () => ({
     update: updateAction.update,
+    stopWork: null,
     pending: false,
     writable: true,
     remotePending: false,

@@ -113,7 +113,7 @@ interface LaneRigOptions {
 type StatusSnapshotOverrides = Partial<
   Pick<
     EpicStatusSnapshotFrame,
-    "authorityEpoch" | "permissionRole" | "deletion"
+    "authorityEpoch" | "permissionRole" | "deletion" | "refusedChanges"
   >
 >;
 
@@ -156,6 +156,14 @@ interface LaneRig {
   }) => void;
   /** A `permissionChanged` transition on the status (control) lane. */
   readonly emitPermissionChanged: (role: PermissionRole | null) => void;
+  /** The same transition again under the security epoch already stated. */
+  readonly restatePermission: (role: PermissionRole) => void;
+  /** How often the control and records lanes were opened, and either closed. */
+  readonly laneStreams: () => {
+    readonly statusOpened: number;
+    readonly stateOpened: number;
+    readonly closed: number;
+  };
   /** A second/later status SNAPSHOT on an already-open control lane. */
   readonly emitStatusSnapshot: (role: PermissionRole) => void;
   readonly emitStatusRetry: (details: FatalErrorDetails) => void;
@@ -220,16 +228,22 @@ function openLaneRig(options: LaneRigOptions): LaneRig {
   const received: { commandId: string; intent: EpicWriteCommandIntent }[] = [];
   // Keep revocation and regrant epochs ahead of the initial snapshot.
   let currentSecurityEpoch = 1;
+  const streams = { statusOpened: 0, stateOpened: 0, closed: 0 };
+  const close = (): void => {
+    streams.closed += 1;
+  };
 
   const statusFactory: EpicStatusStreamClientFactory =
     options.statusStreamClientFactory ??
     ((_epicId, callbacks) => {
       statusCallbacks = callbacks;
-      return { close: () => undefined };
+      streams.statusOpened += 1;
+      return { close };
     });
   const stateFactory: EpicStateStreamClientFactory = (_epicId, callbacks) => {
     stateCallbacks = callbacks;
-    return { close: () => undefined };
+    streams.stateOpened += 1;
+    return { close };
   };
   const artifactFactory: ArtifactStreamClientFactory = () => ({
     applyUpdate: () => undefined,
@@ -432,10 +446,14 @@ function openLaneRig(options: LaneRigOptions): LaneRig {
   }
 
   function emitPermissionChanged(role: PermissionRole | null): void {
+    currentSecurityEpoch += 1;
+    restatePermission(role);
+  }
+
+  function restatePermission(role: PermissionRole | null): void {
     if (statusCallbacks === null) {
       throw new Error("the status lane factory was not invoked");
     }
-    currentSecurityEpoch += 1;
     const parsed = epicStatusSubscribeServerFrameSchemaV11.parse({
       kind: "permissionChanged",
       hasBinaryPayload: false,
@@ -463,6 +481,8 @@ function openLaneRig(options: LaneRigOptions): LaneRig {
     reconnectStateLane,
     emitMigrationProgress,
     emitPermissionChanged,
+    restatePermission,
+    laneStreams: () => ({ ...streams }),
     emitStatusSnapshot,
     emitStatusRetry,
     emitStatusFatal,
@@ -714,6 +734,35 @@ describe("a lane reconnect holds the task's writes until its own lead frame land
       expect(rig.received.map(({ commandId }) => commandId)).toEqual([fresh]);
     },
   );
+
+  it("opens a task that was not found at first, without calling its access lost", async () => {
+    const rig = openLaneRig({ unaries: absentLaneUnaries(), migration: null });
+    onTestFinished(() => rig.handle.dispose());
+
+    // The app opens a new task before its create has reached the computer.
+    rig.emitStatusFatal({
+      code: "NOT_FOUND",
+      reason: "Task not found",
+      incompatibleMethods: null,
+      upgradeGuidance: null,
+      retryable: false,
+    });
+    await settle(rig.handle);
+    expect(rig.handle.store.getState()).toMatchObject({
+      accessLost: false,
+      snapshotFetchError: { code: "NOT_FOUND" },
+    });
+
+    rig.handle.requestFreshSnapshot();
+    rig.openLanes();
+    await settle(rig.handle);
+    expect(rig.handle.store.getState()).toMatchObject({
+      accessLost: false,
+      permissionRole: "editor",
+      snapshotFetchError: null,
+      snapshotLoaded: true,
+    });
+  });
 });
 
 /**
@@ -894,9 +943,13 @@ describe("a lane-selected session retries a failed migration", () => {
     });
     await settle(rig.handle);
     expect(rig.handle.store.getState().migration.status).toBe("error");
+    expect(
+      rig.handle.store.getState().migration.retryIsUnanswered,
+    ).toBeUndefined();
 
     rig.handle.store.getState().retryMigration();
     await settle(rig.handle);
+    expect(rig.handle.store.getState().migration.retryIsUnanswered).toBe(true);
     expect(rig.handle.store.getState().migration.status).toBe("running");
     expect(retryCalls).toBe(0);
     rig.openStatusLane({});
@@ -970,6 +1023,9 @@ describe("a lane-selected session retries a failed migration", () => {
     // but that path is a status-lane migration frame, and a refused retry
     // never produces one, so the state stayed `running` forever.
     expect(rig.handle.store.getState().migration.status).toBe("error");
+    expect(
+      rig.handle.store.getState().migration.retryIsUnanswered,
+    ).toBeUndefined();
 
     rig.handle.dispose();
   });
@@ -1013,6 +1069,9 @@ describe("a lane-selected session retries a failed migration", () => {
     });
     await settle(rig.handle);
     expect(rig.handle.store.getState().migration.phase).toBe("upload");
+    expect(
+      rig.handle.store.getState().migration.retryIsUnanswered,
+    ).toBeUndefined();
 
     rejectRetry();
     await settle(rig.handle);
@@ -1524,5 +1583,85 @@ describe("the role the person acts on is the last one confirmed, across a lane r
     expect(role.current).toBeNull();
     expect(rig.handle.store.getState().accessLost).toBe(true);
     rig.handle.dispose();
+  });
+});
+
+describe("changes refused after they had been accepted", () => {
+  const REFUSED = [{ id: "change-1", name: "Auth Spec", commentText: null }];
+
+  it("stay while the line is down and follow the host's next list", async () => {
+    const rig = openLaneRig({ unaries: absentLaneUnaries(), migration: null });
+    const shown = () => rig.handle.store.getState().refusedChanges;
+    rig.openLanes();
+    await settle(rig.handle);
+    // A host that does not report them.
+    expect(shown()).toEqual([]);
+
+    rig.openStatusLane({ refusedChanges: REFUSED });
+    await settle(rig.handle);
+    expect(shown()).toEqual(REFUSED);
+
+    rig.reconnectControlLane();
+    await settle(rig.handle);
+    expect(shown()).toEqual(REFUSED);
+
+    rig.openStatusLane({ refusedChanges: [] });
+    await settle(rig.handle);
+    expect(shown()).toEqual([]);
+  });
+});
+
+describe("permission transitions are counted for readers of the access list", () => {
+  it("counts each one that leaves a role, and neither a snapshot nor a lost role", async () => {
+    const rig = openLaneRig({ unaries: absentLaneUnaries(), migration: null });
+    onTestFinished(() => rig.handle.dispose());
+    const revision = () => rig.handle.store.getState().permissionRevision;
+    rig.openLanes();
+    rig.emitStatusSnapshot("editor");
+    await settle(rig.handle);
+    expect(revision()).toBe(0);
+
+    rig.restatePermission("editor");
+    await settle(rig.handle);
+    expect(revision()).toBe(1);
+
+    rig.emitPermissionChanged("owner");
+    await settle(rig.handle);
+    expect(rig.handle.store.getState().permissionRole).toBe("owner");
+    expect(revision()).toBe(2);
+
+    rig.emitPermissionChanged(null);
+    await settle(rig.handle);
+    expect(rig.handle.store.getState().accessLost).toBe(true);
+    expect(revision()).toBe(2);
+  });
+
+  it("keeps the lanes and a waiting edit across a restated role", async () => {
+    const rig = openLaneRig({ unaries: absentLaneUnaries(), migration: null });
+    onTestFinished(() => rig.handle.dispose());
+    rig.openLanes();
+    await settle(rig.handle);
+    rig.reconnectStateLane();
+    await settle(rig.handle);
+    const waiting = await enqueueTitle(rig, "waiting");
+    await settle(rig.handle);
+
+    rig.restatePermission("editor");
+    await settle(rig.handle);
+
+    expect(rig.handle.store.getState().permissionRevision).toBe(1);
+    expect(rig.laneStreams()).toEqual({
+      statusOpened: 1,
+      stateOpened: 1,
+      closed: 0,
+    });
+    expect(rig.handle.store.getState().writeCommands).toMatchObject([
+      { commandId: waiting, state: "pending" },
+    ]);
+    expect(rig.received).toEqual([]);
+
+    rig.emitStateResumed();
+    await settle(rig.handle);
+    expect(rig.received.map(({ commandId }) => commandId)).toEqual([waiting]);
   });
 });

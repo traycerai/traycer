@@ -95,7 +95,9 @@ async function park(
   await wheel(page, [-2000, -2000], 2);
   for (let step = 0; step < MAX_PARK_STEPS; step += 1) {
     await restHydrated(page);
-    if ((await paragraphAtTop(page, travel)) !== null) break;
+    // At least one small step: after a far wheel the chat can still hold the
+    // place on the grey row that stood there before its message had loaded.
+    if (step > 0 && (await paragraphAtTop(page, travel)) !== null) break;
     await wheel(page, [-170], 0);
     await nextFrames(page, 2);
   }

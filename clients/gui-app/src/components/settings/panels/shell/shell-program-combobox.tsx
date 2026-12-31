@@ -1,5 +1,10 @@
 import { useEffect, useRef, useState } from "react";
-import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  CancelledError,
+  queryOptions,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { Check, ChevronsUpDown, RotateCcw, X } from "lucide-react";
 import type {
   ConfigDetectedShell,
@@ -53,10 +58,13 @@ function shellProbeQueryOptions(
     queryKey: source.queryKeyFor(path),
     queryFn: ({ signal }) => source.probe(path, signal),
     enabled,
-    // A given path's existence/executability doesn't change under the user's
-    // feet mid-session, so cache the answer and never refetch on focus.
-    staleTime: Number.POSITIVE_INFINITY,
+    staleTime: 0,
+    refetchOnWindowFocus: false,
   });
+}
+
+function canAddShell(probe: ConfigShellProbeResponse | undefined): boolean {
+  return probe !== undefined && probe.exists && probe.executable;
 }
 
 /**
@@ -140,7 +148,9 @@ export function ShellProgramCombobox(props: {
 
   const [open, setOpen] = useState(false);
   const [input, setInput] = useState("");
-  const [debounced, setDebounced] = useState("");
+  // Browse owns the immediate fetch. A null debounce key lets the observer
+  // display its answer without starting a second probe.
+  const [debounced, setDebounced] = useState<string | null>("");
   // The Settings modal is a Radix dialog that scroll-locks everything outside
   // its content shard (react-remove-scroll), so a body-portaled popover list is
   // un-scrollable by wheel/touch. Portaling into the dialog content puts the
@@ -151,27 +161,35 @@ export function ShellProgramCombobox(props: {
     null,
   );
 
-  useEffect(() => {
-    const trimmed = input.trim();
-    const handle = setTimeout(() => setDebounced(trimmed), PROBE_DEBOUNCE_MS);
-    return () => clearTimeout(handle);
-  }, [input]);
-
   const trimmedInput = input.trim();
-  const inputIsAbsolute =
-    trimmedInput.length > 0 && isAbsolutePath(trimmedInput);
+  useEffect(() => {
+    if (debounced === null || debounced === trimmedInput) return;
+    const handle = setTimeout(
+      () => setDebounced(trimmedInput),
+      PROBE_DEBOUNCE_MS,
+    );
+    return () => clearTimeout(handle);
+  }, [debounced, trimmedInput]);
+
+  const probePath = debounced ?? trimmedInput;
+  const inputIsAbsolute = isAbsolutePath(trimmedInput);
   const probeQuery = useQuery(
     shellProbeQueryOptions(
       probeSource,
-      debounced,
-      open && debounced.length > 0 && isAbsolutePath(debounced),
+      probePath,
+      open && debounced !== null && isAbsolutePath(probePath),
     ),
   );
   // Only trust the probe result when it describes the value currently typed,
   // so a stale (pre-debounce) result never colours the status line.
   const probe =
-    debounced === trimmedInput && inputIsAbsolute ? probeQuery.data : undefined;
-  const canAdd = probe !== undefined && probe.exists && probe.executable;
+    probePath === trimmedInput &&
+    inputIsAbsolute &&
+    !probeQuery.isFetching &&
+    !probeQuery.isError
+      ? probeQuery.data
+      : undefined;
+  const canAdd = canAddShell(probe);
 
   // The OS default powers the dedicated "System default" row; it still appears
   // as a concrete pickable row below (choosing it explicitly stores that path).
@@ -204,15 +222,16 @@ export function ShellProgramCombobox(props: {
       const picked = await pickProgramFile();
       if (picked === null) return;
       setInput(picked);
-      setDebounced(picked);
+      setDebounced(null);
       // Same gate as a typed path: only an executable file is added outright; a
       // non-executable pick is left in the input so its amber status explains why.
       const result = await queryClient.fetchQuery(
         shellProbeQueryOptions(probeSource, picked, true),
       );
-      if (result.exists && result.executable) commitAdd(picked);
+      if (canAddShell(result)) commitAdd(picked);
     } catch (error) {
-      toastFromRunnerError(error, "Failed to browse for a shell");
+      if (!(error instanceof CancelledError))
+        toastFromRunnerError(error, "Failed to browse for a shell");
     }
   };
 
@@ -332,7 +351,10 @@ export function ShellProgramCombobox(props: {
               autoComplete="off"
               aria-label="Add a shell by path"
               placeholder="Absolute path to any program…"
-              onChange={(event) => setInput(event.target.value)}
+              onChange={(event) => {
+                setInput(event.target.value);
+                setDebounced("");
+              }}
               onKeyDown={(event) => {
                 if (event.key === "Enter") {
                   event.preventDefault();
@@ -341,12 +363,15 @@ export function ShellProgramCombobox(props: {
               }}
               className="min-w-0 flex-1 bg-transparent font-mono text-code-sm outline-none placeholder:text-muted-foreground/60"
             />
+            {/* The target reaches 5.5 spacing units toward the input and has
+                two px-2 paddings on the other side. Reserve the rest of 44px
+                so the popover cannot clip it when the return glyph is narrow. */}
             <button
               type="button"
               disabled={disabled || !canAdd}
               aria-label="Add this shell"
               onClick={() => commitAdd(trimmedInput)}
-              className="shrink-0 rounded border border-border/60 px-1 text-ui-xs text-muted-foreground transition-colors hover:enabled:border-border hover:enabled:text-foreground disabled:opacity-50"
+              className="shrink-0 rounded border border-border/60 px-1 text-ui-xs text-muted-foreground transition-colors hover:enabled:border-border hover:enabled:text-foreground disabled:opacity-50 pointer-coarse:relative pointer-coarse:ms-4 pointer-coarse:min-w-[calc(44px-(--spacing(9.5)))] pointer-coarse:after:absolute pointer-coarse:after:-start-5.5 pointer-coarse:after:top-1/2 pointer-coarse:after:size-[44px] pointer-coarse:after:-translate-y-1/2"
             >
               ⏎
             </button>
@@ -497,7 +522,7 @@ function ShellOptionRow(props: {
         }
       }}
       className={cn(
-        "group flex items-center gap-2 px-3 py-1.5 text-ui-sm outline-none",
+        "group flex items-center gap-2 px-3 py-1.5 text-ui-sm outline-none pointer-coarse:min-h-[44px]",
         selectable
           ? "cursor-pointer hover:bg-accent/50 focus-visible:bg-accent/50 data-[checked=true]:bg-accent/30"
           : "cursor-default opacity-70",

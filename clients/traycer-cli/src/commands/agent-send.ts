@@ -5,11 +5,11 @@ import {
 } from "@traycer/protocol/host/agent/shared";
 import {
   callAgentHostRpcWithDispatch,
-  parseCanonicalHostResponse,
   parseUserInput,
   toAgentCliError,
   type HostRpcDispatch,
 } from "../internal/host-rpc";
+import { parseCanonicalHostResponse } from "../internal/canonical-host-response";
 import { resolveEpicId, resolveSenderAgentId } from "../internal/agent-context";
 import { cliError, CliError, CLI_ERROR_CODES } from "../runner/errors";
 import type { CommandFn } from "../runner/runner";
@@ -162,9 +162,9 @@ const WINDOWS_FULLY_QUALIFIED = /^(?:[A-Za-z]:[\\/]|\\\\[^\\/]+[\\/][^\\/]+)/;
  * a blank or space-led value is simply not absolute.
  */
 function requireWorkspacePath(rawPath: string): string {
-  if (
-    !(path.posix.isAbsolute(rawPath) || WINDOWS_FULLY_QUALIFIED.test(rawPath))
-  ) {
+  if (!(
+    path.posix.isAbsolute(rawPath) || WINDOWS_FULLY_QUALIFIED.test(rawPath)
+  )) {
     throw cliError({
       code: CLI_ERROR_CODES.INVALID_ARGUMENT,
       message:

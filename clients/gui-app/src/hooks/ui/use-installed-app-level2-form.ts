@@ -1,7 +1,4 @@
-import {
-  useMobileLayoutForm,
-  useMobileLayoutFormWhen,
-} from "@/hooks/ui/use-mobile-layout-form";
+import { useMobileLayoutFormWhen } from "@/hooks/ui/use-mobile-layout-form";
 import type {
   MobileLevel2Form,
   MobileTileCount,
@@ -23,14 +20,18 @@ export interface InstalledAppTileForm {
 export function useInstalledAppTileForm(
   openTiles: MobileTileCount,
 ): InstalledAppTileForm | null {
-  const { level2, tiles } = useMobileLayoutForm(openTiles);
-  return isPhoneLayoutOnly() ? { level2, tiles } : null;
+  return useInstalledAppTileFormWhen(openTiles, true);
 }
 
 export function useInstalledAppTileFormWhen(
   openTiles: MobileTileCount,
   enabled: boolean,
 ): InstalledAppTileForm | null {
-  const { level2, tiles } = useMobileLayoutFormWhen(openTiles, enabled);
-  return isPhoneLayoutOnly() ? { level2, tiles } : null;
+  const installed = isPhoneLayoutOnly();
+  // Measuring the shell makes the browser lay the page out on the spot.
+  const { level2, tiles } = useMobileLayoutFormWhen(
+    openTiles,
+    enabled && installed,
+  );
+  return installed ? { level2, tiles } : null;
 }

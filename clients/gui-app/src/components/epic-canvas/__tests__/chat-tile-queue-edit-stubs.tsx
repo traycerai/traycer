@@ -4,7 +4,7 @@
  * these stubs are registered before anything imports the tile. What they
  * record is in `chat-tile-queue-edit-captures.ts`.
  */
-import { vi } from "vitest";
+import { onTestFinished, vi } from "vitest";
 import type { ComponentProps } from "react";
 import type { CreateChatMutationInput } from "@/hooks/epic/use-epic-chat-mutations";
 import type { CreateChatResponseV12 } from "@traycer/protocol/host/epic/unary-schemas";
@@ -13,8 +13,10 @@ import {
   submitCapture,
   createChatCapture,
   createChatMutationTestState,
+  tileHostClient,
   tileSlashLookups,
   liveCloneFixture,
+  NO_CONNECTOR_ACCOUNT,
 } from "./chat-tile-queue-edit-captures";
 
 vi.mock(
@@ -41,7 +43,11 @@ vi.mock(
 );
 
 const MOCK_HOST_CLIENT = {
+  createRequesterForHostId() {
+    return this;
+  },
   request: () => new Promise(() => {}),
+  requestWithOptions: () => Promise.reject(new Error("not answered here")),
   getActiveHostId: () => "host-test",
   getRequestContextUserId: () => "user-test",
   onChange: () => () => undefined,
@@ -59,6 +65,20 @@ const MOCK_HOST_DIRECTORY = {
     hostId === MOCK_HOST_ENTRY.hostId ? MOCK_HOST_ENTRY : null,
 };
 
+let reconnectBinding:
+  | typeof import("./chat-tile-evicted-send-mock-state").MOCK_HOST_BINDING
+  | null = null;
+
+/** A reconnect send must be able to check its original sign-in again. */
+export async function bindReconnectOwner(): Promise<void> {
+  const { MOCK_HOST_BINDING } =
+    await import("./chat-tile-evicted-send-mock-state");
+  reconnectBinding = MOCK_HOST_BINDING;
+  onTestFinished(() => {
+    reconnectBinding = null;
+  });
+}
+
 // ENUMERATES deliberately - do NOT convert to an `importOriginal` spread.
 // `@/lib/host` is a barrel of provider-coupled hooks, so the un-overridden
 // residue is not inert: spreading leaks the real `useAuthService` into
@@ -69,10 +89,11 @@ const MOCK_HOST_DIRECTORY = {
 vi.mock("@/lib/host", () => ({
   useHostBinding: () =>
     liveCloneFixture.current === null
-      ? null
+      ? reconnectBinding
       : {
           hostClient: liveCloneFixture.current.spine,
           directory: liveCloneFixture.current.directory,
+          auth: NO_CONNECTOR_ACCOUNT,
         },
   useOptionalHostClient: () => MOCK_HOST_CLIENT,
   useHostDirectory: () => MOCK_HOST_DIRECTORY,
@@ -85,7 +106,7 @@ vi.mock("@/lib/host", () => ({
 }));
 
 vi.mock("@/hooks/host/use-tab-host-client", () => ({
-  useTabHostClient: () => MOCK_HOST_CLIENT,
+  useTabHostClient: () => tileHostClient.current ?? MOCK_HOST_CLIENT,
 }));
 
 vi.mock("@/hooks/epic/use-epic-chat-mutations", async (importActual) => ({
@@ -148,16 +169,17 @@ vi.mock("@/hooks/composer/use-slash-commands", async (importActual) => {
     await importActual<typeof import("@/hooks/composer/use-slash-commands")>();
   return {
     ...actual,
-    useSlashCommands: (
-      query: string,
-      params: Parameters<typeof actual.useSlashCommands>[1],
+    useSlashCommandsRead: (
+      ...args: Parameters<typeof actual.useSlashCommandsRead>
     ) => {
+      const [, params] = args;
       if (params.localCommands === actual.NO_LOCAL_SLASH_COMMANDS) {
         tileSlashLookups.push({
           workingDirectories: params.workingDirectories,
+          agentSkills: params.agentSkills,
         });
       }
-      return actual.useSlashCommands(query, params);
+      return actual.useSlashCommandsRead(...args);
     },
   };
 });

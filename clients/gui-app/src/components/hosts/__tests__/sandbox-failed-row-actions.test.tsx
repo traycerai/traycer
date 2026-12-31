@@ -25,6 +25,7 @@ import {
   type FakeSandboxBinding,
 } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import { leaveFailedSandboxOperation } from "@/hooks/sandboxes/__tests__/sandbox-operation-fixture";
 import type { SandboxPageConfiguration } from "@/lib/sandboxes/sandbox-row-lines";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSandboxFailedRowRetryStore } from "@/stores/sandboxes/sandbox-failed-row-retry-store";
@@ -33,20 +34,27 @@ import {
   SANDBOX_FAILED_ROW_RETRY_STORAGE_PREFIX,
   sandboxFailedRowRetryStorageKey,
 } from "@/stores/sandboxes/__tests__/sandbox-failed-row-retry-storage";
+import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
+import { systemTabModalApiFixture } from "@/stores/tabs/__tests__/system-tab-modal-api-fixture";
 import { SandboxBillingRuntime } from "@/hooks/sandboxes/__tests__/sandbox-billing-runtime-fixture";
 import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 
 const mocks = vi.hoisted(() => ({
   binding: null as FakeSandboxBinding | null,
-  toastError: vi.fn<(message: string) => void>(),
+  toastError:
+    vi.fn<
+      (message: string, data: { readonly id: string } | undefined) => void
+    >(),
+  toastInfo: vi.fn<(message: string) => void>(),
+  toastSuccess: vi.fn<(message: string) => void>(),
 }));
 
 vi.mock("sonner", () => ({
   toast: {
     error: mocks.toastError,
-    info: vi.fn(),
-    success: vi.fn(),
+    info: mocks.toastInfo,
+    success: mocks.toastSuccess,
   },
 }));
 const TEAM_CONFIGURATION: SandboxPageConfiguration = {
@@ -303,6 +311,15 @@ function renderFailedRows({
         vi.spyOn(runtimeBinding.auth, "createSandbox").mockImplementation(
           (request) => fakeBinding.auth.createSandbox(request),
         );
+        vi.spyOn(runtimeBinding.auth, "listSandboxes").mockImplementation(() =>
+          fakeBinding.auth.listSandboxes(),
+        );
+        const { directory } = runtimeBinding;
+        const refresh = directory.refresh.bind(directory);
+        vi.spyOn(directory, "refresh").mockImplementation(() => {
+          fakeBinding.directory.refresh();
+          return refresh();
+        });
       }}
       onEnvironmentListRead={() => {
         environmentListRequests.push(1);
@@ -329,6 +346,7 @@ function failedRowSummary(): SandboxSummary {
 }
 
 beforeEach(() => {
+  setSystemTabModalApi(systemTabModalApiFixture(() => undefined));
   clearSandboxFailedRowRetryStorage();
   useSandboxFailedRowRetryStore.setState({
     byAccountAndRow: {},
@@ -338,9 +356,13 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  setSystemTabModalApi(null);
+  vi.useRealTimers();
   mocks.binding = null;
   environmentListRequests.length = 0;
   mocks.toastError.mockReset();
+  mocks.toastSuccess.mockReset();
+  mocks.toastInfo.mockReset();
   useAuthStore.setState({ status: "signed-out", contextMetadata: null });
   useSandboxFailedRowRetryStore.setState({
     byAccountAndRow: {},
@@ -348,6 +370,34 @@ afterEach(() => {
   });
   clearSandboxFailedRowRetryStorage();
 });
+
+function createdSandbox(
+  state: "creating" | "failed" | "awake" | "destroying" | "destroyed",
+): SandboxSummary {
+  return sandboxSummaryFixture({
+    id: "created-sandbox",
+    hostId: "created-host",
+    state,
+    failureCode: state === "failed" ? "boot-timeout" : null,
+    lastTransitionAt: new Date(2026, 9, 25, 11, 1).getTime(),
+  });
+}
+
+const FAILED_LINE =
+  "Couldn't start build-box at 11:01 · The sandbox took too long to start. · SBX-0414";
+const FAILED_TOAST = [
+  FAILED_LINE,
+  { id: "sandbox-create-failed:created-sandbox" },
+] as const;
+
+/** What sonner would hold: calls that share an id are one toast. */
+function errorToastsShown(): ReadonlyArray<string> {
+  const shown = new Map<string | number, string>();
+  mocks.toastError.mock.calls.forEach(([message, data], call) => {
+    shown.set(data === undefined ? call : data.id, message);
+  });
+  return [...shown.values()];
+}
 
 const RETRY_REFUSAL_CASES: readonly RetryRefusalCase[] = [
   {
@@ -384,6 +434,36 @@ const RETRY_REFUSAL_CASES: readonly RetryRefusalCase[] = [
 ];
 
 describe("SandboxFailedRowActions Retry", () => {
+  it("names a failed Stop on the failed sandbox and offers no Retry for it", async () => {
+    const queryClient = createQueryClient();
+    signInAs("viewer");
+    renderFailedRow(
+      createFakeSandboxBinding(),
+      PERSONAL_CONFIGURATION,
+      "editor",
+      queryClient,
+    );
+    await screen.findByRole("button", { name: "Retry" });
+    const userId = useAuthStore.getState().contextMetadata?.userId;
+    if (userId === undefined) throw new Error("Expected a signed-in user");
+    await leaveFailedSandboxOperation(
+      queryClient,
+      FAILED_SANDBOX_ID,
+      "stop",
+      userId,
+    );
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain(
+      `Couldn't stop ${failedRowSummary().displayName}`,
+    );
+    expect(
+      within(alert)
+        .getAllByRole("button")
+        .map((button) => button.textContent),
+    ).toEqual(["Details"]);
+  });
+
   it.each(RETRY_REFUSAL_CASES)(
     "shows the right create refusal to a $reader after Retry",
     async ({ configuration, environmentRole, refusal, expected }) => {
@@ -394,6 +474,194 @@ describe("SandboxFailedRowActions Retry", () => {
         expected,
         retryAgain: false,
       });
+    },
+  );
+
+  it.each([
+    {
+      state: "creating" as const,
+      said: ["Starting sandbox · build-box"],
+      told: [],
+      refused: [],
+    },
+    { state: "failed" as const, said: [], told: [], refused: [FAILED_TOAST] },
+    {
+      state: "awake" as const,
+      said: ["Created build-box"],
+      told: [],
+      refused: [],
+    },
+    {
+      state: "destroyed" as const,
+      said: [],
+      told: ["build-box was already destroyed"],
+      refused: [],
+    },
+    { state: "destroying" as const, said: [], told: [], refused: [] },
+  ])(
+    "says how a Retry answered with a $state sandbox stands",
+    async ({ state, said, told, refused }) => {
+      const binding = createFakeSandboxBinding();
+      binding.auth.createSandbox.mockResolvedValue({
+        kind: "ok",
+        accepted: {
+          sandboxId: "created-sandbox",
+          hostId: "created-host",
+          sandbox: createdSandbox(state),
+        },
+      });
+      signInAs("viewer");
+      renderFailedRow(
+        binding,
+        PERSONAL_CONFIGURATION,
+        "editor",
+        createQueryClient(),
+      );
+
+      await userEvent.click(
+        await screen.findByRole("button", { name: "Retry" }),
+      );
+
+      // The claim is released once the answer has been dealt with.
+      await waitFor(() => {
+        expect(binding.auth.createSandbox).toHaveBeenCalledTimes(1);
+        expect(
+          useSandboxFailedRowRetryStore.getState().byAccountAndRow[
+            `viewer:${FAILED_SANDBOX_ID}`
+          ]?.inFlight,
+        ).not.toBe(true);
+      });
+      expect(mocks.toastSuccess.mock.calls).toEqual(said.map((line) => [line]));
+      expect(mocks.toastInfo.mock.calls).toEqual(told.map((line) => [line]));
+      expect(mocks.toastError.mock.calls).toEqual(refused);
+    },
+  );
+
+  it.each([
+    {
+      state: "failed" as const,
+      refused: [FAILED_TOAST],
+      directoryReads: 0,
+    },
+    { state: "awake" as const, refused: [], directoryReads: 1 },
+  ])(
+    "follows a Retry answered creating until its row is $state",
+    async ({ state, refused, directoryReads }) => {
+      const binding = createFakeSandboxBinding();
+      binding.auth.createSandbox.mockResolvedValue({
+        kind: "ok",
+        accepted: {
+          sandboxId: "created-sandbox",
+          hostId: "created-host",
+          sandbox: createdSandbox("creating"),
+        },
+      });
+      binding.auth.listSandboxes.mockResolvedValue({
+        kind: "ok",
+        response: { sandboxes: [createdSandbox(state)] },
+      });
+      signInAs("viewer");
+      renderFailedRow(
+        binding,
+        PERSONAL_CONFIGURATION,
+        "editor",
+        createQueryClient(),
+      );
+      const retry = await screen.findByRole("button", { name: "Retry" });
+      vi.useFakeTimers();
+
+      fireEvent.click(retry);
+      await act(() => vi.advanceTimersByTimeAsync(100));
+      expect(mocks.toastSuccess.mock.calls).toEqual([
+        ["Starting sandbox · build-box"],
+      ]);
+      expect(mocks.toastError).not.toHaveBeenCalled();
+      binding.directory.refresh.mockClear();
+
+      await act(() => vi.advanceTimersByTimeAsync(2_000));
+
+      expect(mocks.toastError.mock.calls).toEqual(refused);
+      expect(mocks.toastSuccess).toHaveBeenCalledTimes(1);
+      expect(binding.directory.refresh).toHaveBeenCalledTimes(directoryReads);
+    },
+  );
+
+  it("stops following a Retry whose row no list holds after twice its wake budget", async () => {
+    const binding = createFakeSandboxBinding();
+    binding.auth.createSandbox.mockResolvedValue({
+      kind: "ok",
+      accepted: {
+        sandboxId: "created-sandbox",
+        hostId: "created-host",
+        sandbox: { ...createdSandbox("creating"), wakeBudgetMs: 130_000 },
+      },
+    });
+    signInAs("viewer");
+    renderFailedRow(
+      binding,
+      PERSONAL_CONFIGURATION,
+      "editor",
+      createQueryClient(),
+    );
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    vi.useFakeTimers();
+
+    fireEvent.click(retry);
+    await act(() => vi.advanceTimersByTimeAsync(100));
+    await act(() => vi.advanceTimersByTimeAsync(320_000));
+
+    // Every 2 s for 260 s; the stop runs ahead of the read due at the bound.
+    expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(129);
+    expect(mocks.toastSuccess.mock.calls).toEqual([
+      ["Starting sandbox · build-box"],
+    ]);
+    expect(mocks.toastError).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { second: "creating" as const, saidBeforeTheRead: 0 },
+    { second: "failed" as const, saidBeforeTheRead: 1 },
+  ])(
+    "shows one failure toast when a second Retry is answered $second for a sandbox that fails",
+    async ({ second, saidBeforeTheRead }) => {
+      const binding = createFakeSandboxBinding();
+      for (const state of ["creating", second] as const) {
+        binding.auth.createSandbox.mockResolvedValueOnce({
+          kind: "ok",
+          accepted: {
+            sandboxId: "created-sandbox",
+            hostId: "created-host",
+            sandbox: createdSandbox(state),
+          },
+        });
+      }
+      binding.auth.listSandboxes.mockResolvedValue({
+        kind: "ok",
+        response: { sandboxes: [createdSandbox("failed")] },
+      });
+      signInAs("viewer");
+      renderFailedRow(
+        binding,
+        PERSONAL_CONFIGURATION,
+        "editor",
+        createQueryClient(),
+      );
+      const retry = await screen.findByRole("button", { name: "Retry" });
+      vi.useFakeTimers();
+
+      // Both answers are in before the first press's row is read.
+      fireEvent.click(retry);
+      await act(() => vi.advanceTimersByTimeAsync(1_000));
+      fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+      await act(() => vi.advanceTimersByTimeAsync(100));
+      expect(binding.auth.createSandbox).toHaveBeenCalledTimes(2);
+      expect(mocks.toastError).toHaveBeenCalledTimes(saidBeforeTheRead);
+
+      await act(() => vi.advanceTimersByTimeAsync(5_000));
+
+      // Said twice, shown once.
+      expect(errorToastsShown()).toEqual([FAILED_LINE]);
+      expect(mocks.toastError.mock.calls).toEqual([FAILED_TOAST, FAILED_TOAST]);
     },
   );
 

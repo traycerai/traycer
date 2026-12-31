@@ -10,6 +10,9 @@ import {
   browserSavedLoginSitesRequestSchema,
   browserSavedLoginSitesResponseSchema,
   browserSavedLoginSitesV10,
+  browserSavedLoginSitesV20,
+  browserSavedLoginSitesUpgrade,
+  browserSavedLoginSitesDowngrade,
   BROWSER_SESSIONS_JAR_SERVER_FRAME_KINDS,
   BROWSER_SESSIONS_UX_CLIENT_FRAME_KINDS,
   browserSessionsClientFrameSchema,
@@ -800,6 +803,7 @@ describe("browser.sessions@2.0 primary-profile cookie delta (ticket 06)", () => 
       ],
       removalId: null,
       removalsOnly: false,
+      justUsed: false,
     });
   });
 
@@ -1062,6 +1066,42 @@ describe("browser.sessions@2.0 clear one site from Settings (ticket 10)", () => 
     expect(
       browserSessionsV20.clientFrameSchema.safeParse(clearSite).success,
     ).toBe(true);
+  });
+});
+
+describe("browser.savedLoginSites removal status", () => {
+  it.each([{ kind: "sealed" }, { kind: "sites", sites: [] }] as const)(
+    "keeps strict 1.0 peers working with a %s reply",
+    (answer) => {
+      const current = browserSavedLoginSitesV20.responseSchema;
+      const old = browserSavedLoginSitesV10.responseSchema;
+      const removal = { state: "incomplete", attemptId: "opaque" };
+      const latest = current.parse({ ...answer, removal });
+      expect(latest).toEqual({ ...answer, removal });
+      expect(old.safeParse(latest).success).toBe(false);
+      expect(browserSavedLoginSitesDowngrade.downgradeResponse(latest)).toEqual(
+        { ok: true, value: answer },
+      );
+      expect(
+        current.parse(
+          browserSavedLoginSitesUpgrade.upgradeResponse(old.parse(answer)),
+        ),
+      ).toEqual(answer);
+      expect(current.parse({ ...answer, removal: null })).toEqual({
+        ...answer,
+        removal: null,
+      });
+      expect(
+        current.safeParse({ ...answer, removal: { ...removal, path: "local" } })
+          .success,
+      ).toBe(false);
+    },
+  );
+  it("reads only the caller's removal status", () => {
+    expect(
+      browserSavedLoginSitesV20.requestSchema.safeParse({ userId: "other" })
+        .success,
+    ).toBe(false);
   });
 });
 

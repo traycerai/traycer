@@ -26,6 +26,10 @@ import { buildLoginCommand, loginCommand } from "../login";
 import { logoutCommand } from "../logout";
 import * as cliHostTokens from "../../internal/cli-host-tokens";
 import { createCliCredentialsStore } from "../../store/credentials-store";
+import {
+  disposeAndRemoveCredentialsDirectory,
+  waitForCredentialsDirectorySettled,
+} from "../../internal/__tests__/credentials-reserve-test-support";
 import { runHostStart } from "../host-start";
 import { runHostStartCommand } from "../host-start-command";
 import { config } from "../../config";
@@ -114,7 +118,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 
 vi.mock("node:os", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:os")>();
-  return { ...actual, homedir: () => mocks.home.path ?? actual.homedir() };
+  return { ...actual, homedir: () => mocks.home.path ?? actual.homedir() }; // home-use homedir read fallback before the mock home is set
 });
 
 vi.mock("../host-start", async (importOriginal) => {
@@ -595,10 +599,8 @@ afterEach(async () => {
   const cleanupStartedAt = performance.now();
   const lockPath = `${cliCredentialsPath(config.environment)}.lock`;
   const lockPresentAtCleanup = existsSync(lockPath);
-  if (lockPresentAtCleanup) {
-    await vi.waitFor(() => expect(existsSync(lockPath)).toBe(false), {
-      timeout: 10_000,
-    });
+  if (mocks.home.path !== null) {
+    await waitForCredentialsDirectorySettled(mocks.home.path);
   }
   console.info(
     `[timing] login-host-credential cleanup-at=${performance.now().toFixed(1)} elapsed=${(performance.now() - cleanupStartedAt).toFixed(1)}ms token-lock-at-entry=${lockPresentAtCleanup}`,
@@ -607,7 +609,7 @@ afterEach(async () => {
   vi.unstubAllGlobals();
   const home = mocks.home.path;
   mocks.home.path = null;
-  if (home !== null) await rm(home, { recursive: true, force: true });
+  if (home !== null) await disposeAndRemoveCredentialsDirectory(home, []);
   if (realStdin !== undefined) {
     Object.defineProperty(process, "stdin", realStdin);
   }

@@ -344,6 +344,7 @@ const EXPECTED_PUBLIC_SURFACE: readonly ExpectedSurfaceEntry[] = [
       { flags: "--json", mandatory: false },
       { flags: "--no-progress", mandatory: false },
       { flags: "--quiet", mandatory: false },
+      { flags: "--to <destination>", mandatory: false },
       { flags: "--yes", mandatory: false },
     ],
     args: [],
@@ -1573,6 +1574,7 @@ describe("rendered root/parent/leaf --help (CLI command audit regression suite)"
         // proof instead of contending. Machine-minted, single-use,
         // clock-bounded - never something a person types.
         "traycer host start --adoption-nonce",
+        "traycer host start --find-adoption-nonce",
         "traycer host start --launcher-retry",
         "traycer host apply --attempt-adoption",
         "traycer host ensure --attempt-adoption",
@@ -1651,7 +1653,9 @@ describe("rendered root/parent/leaf --help (CLI command audit regression suite)"
         "traycer host restart --expect-host-start-identity",
         "traycer host service install --expect-host-pid",
         "traycer host service install --expect-host-start-identity",
+        "traycer host service install --expect-install-generation",
         "traycer host service install --only-if-host-down",
+        "traycer host service install --enable-disabled-fallback",
       ].sort(),
     );
   });

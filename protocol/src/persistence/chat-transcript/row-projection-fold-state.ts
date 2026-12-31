@@ -347,11 +347,14 @@ export function transcriptMessageFoldFactsEqual(
  * the store re-folds.
  *
  * 4: rederive row body digests and byte lengths after block defaults changed.
+ * 5: include starting inputs in turn dependencies and outside activity in index rows.
+ * 6: distinguish plain outside batches from slices that need their body.
+ * 7: count direct messages, mentions and assignments as replyable in outside activity.
  * Bump this version and refresh row-body-digest-frozen.test.ts whenever
  * decoding or projecting stored records changes a persisted row, including
  * its body digest or the byte lengths used to serve it.
  */
-export const TRANSCRIPT_FOLD_STATE_VERSION = 4;
+export const TRANSCRIPT_FOLD_STATE_VERSION = 7;
 
 /**
  * Where the record walk the increment re-runs starts.
@@ -422,7 +425,7 @@ export interface TranscriptFoldState {
     readonly messageIds: readonly string[];
     readonly requestMessageIdByQueueItemId: Readonly<Record<string, string>>;
   };
-  /** User message id to the turns a `turn.stopped` naming it belongs to. */
+  /** User message id to the turns whose start or stop names it. */
   readonly stopTriggers: Readonly<Record<string, readonly string[]>>;
   readonly setup: {
     readonly windowCount: number;
@@ -433,25 +436,36 @@ export interface TranscriptFoldState {
   };
 }
 
-export const EMPTY_TRANSCRIPT_FOLD_STATE: TranscriptFoldState = {
+/**
+ * Frozen all the way down: a chat's first states hold these very objects until a
+ * change replaces them, so a write in place would reach every chat.
+ */
+export const EMPTY_TRANSCRIPT_FOLD_STATE: TranscriptFoldState = Object.freeze({
   version: TRANSCRIPT_FOLD_STATE_VERSION,
   factsVersion: TRANSCRIPT_MESSAGE_FOLD_FACTS_VERSION,
   activeTurnId: null,
   messagesThrough: null,
   eventsThrough: null,
-  region: {
+  region: Object.freeze({
     from: null,
     anchorBefore: null,
     lastUserTimestampBefore: null,
-    spanKeysBefore: [],
-    spanKeysMarkedElsewhere: [],
-  },
-  openTurnKeys: [],
-  steerTargets: {},
-  completedSteer: { messageIds: [], requestMessageIdByQueueItemId: {} },
-  stopTriggers: {},
-  setup: { windowCount: 0, openWindow: false, cardAnchors: [] },
-};
+    spanKeysBefore: Object.freeze([]),
+    spanKeysMarkedElsewhere: Object.freeze([]),
+  }),
+  openTurnKeys: Object.freeze([]),
+  steerTargets: Object.freeze({}),
+  completedSteer: Object.freeze({
+    messageIds: Object.freeze([]),
+    requestMessageIdByQueueItemId: Object.freeze({}),
+  }),
+  stopTriggers: Object.freeze({}),
+  setup: Object.freeze({
+    windowCount: 0,
+    openWindow: false,
+    cardAnchors: Object.freeze([]),
+  }),
+});
 
 /**
  * What an assistant turn's rows were projected with, stored with them so the

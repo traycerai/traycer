@@ -42,7 +42,7 @@ const runnerHost = new MockRunnerHost({
     version: "2.0.0",
     pid: 1,
     systemHostName: "worker-model-names",
-    displayName: "worker-model-names",
+    displayName: "Ada's MacBook Pro",
     availability: "available",
   },
   hosts: [],
@@ -250,7 +250,8 @@ export function WorkerModelNamesFixture(): ReactNode {
                         id: BOT_ID,
                         title: "Bot",
                         activity: "turn",
-                        hostId: HOST_ID,
+                        hostId:
+                          QUERY.get("otherhost") === "1" ? "bot-host" : HOST_ID,
                       }}
                       working
                       stepShown

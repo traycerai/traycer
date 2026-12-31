@@ -45,6 +45,7 @@ function renderPeople(entries: ReadonlyArray<CollaboratorEntry>) {
         pendingRevokeUserId={null}
         onRoleChange={vi.fn()}
         onRevokeRequest={() => undefined}
+        onMoveToOwnerTeam={null}
       />
     </TooltipProvider>,
   );

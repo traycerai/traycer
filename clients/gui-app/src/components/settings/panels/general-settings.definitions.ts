@@ -6,7 +6,6 @@ import {
   isHostLifecycleRowAvailable,
   isPreventSleepRowAvailable,
   isVoiceInputRowAvailable,
-  isMobileSwipeRowAvailable,
 } from "@/lib/settings/settings-availability";
 import { defineSettingsSection } from "@/lib/settings-search/settings-definitions";
 
@@ -59,14 +58,24 @@ export const GENERAL = defineSettingsSection("general", {
     availableWhen: alwaysAvailable,
     keywords: ["prompt", "input", "message box", "editor"],
   },
-  mobileSwipeHistory: {
+  defaultChatView: {
     kind: "row",
     group: "chatComposer",
-    search: { anchor: "general-mobile-swipe" },
-    label: "Swipe for back and forward",
-    description: "When off, swipes open the task sidebar and tile selector.",
-    availableWhen: isMobileSwipeRowAvailable,
-    keywords: ["swipe", "gesture", "history", "navigation"],
+    search: { anchor: "general-default-chat-view" },
+    label: "Default chat view",
+    description:
+      "For bot chats and threads you haven't switched yourself, on this device.",
+    availableWhen: alwaysAvailable,
+    keywords: [
+      "default view",
+      "detailed view",
+      "focused view",
+      "bot",
+      "thread",
+      "transcript",
+      "conversation",
+      "eye",
+    ],
   },
   voiceInput: {
     kind: "row",
@@ -77,6 +86,17 @@ export const GENERAL = defineSettingsSection("general", {
       "Dictate prompts with the mic button or its shortcut. The microphone opens only while you are dictating, and turning this off closes it. Audio never leaves this device.",
     availableWhen: isVoiceInputRowAvailable,
     keywords: ["dictation", "dictate", "speech", "microphone", "mic", "audio"],
+  },
+  callVoice: {
+    kind: "row",
+    group: "chatComposer",
+    // Drawn only while the server offers voices for calls.
+    search: { contributesTo: "chatComposer" },
+    label: "Voice for calls",
+    description:
+      "The voice you hear when you call a bot, on this device. A change applies to your next call.",
+    availableWhen: alwaysAvailable,
+    keywords: ["call", "call voice", "speaker", "spoken", "talk"],
   },
   quoteReply: {
     kind: "row",
@@ -211,19 +231,55 @@ export const GENERAL = defineSettingsSection("general", {
     availableWhen: isAgentFeedbackRowAvailable,
     keywords: ["feedback", "suggestions", "telemetry", "privacy", "sentry"],
   },
-  // Gated on the SELECTED HOST (both `chatAutoArchive.*` methods advertised),
-  // which no shell-level predicate can decide, so it has no entry of its own:
-  // its label and keywords fold into the Agents group, a destination drawn in
-  // every shell (SETTINGS.md, "A result must land somewhere").
-  chatAutoArchive: {
+  askBeforeArchivingBot: {
     kind: "row",
     group: "agents",
-    search: { contributesTo: "agents" },
-    label: "Archive idle agents automatically",
+    search: { anchor: "general-ask-before-archiving-bot" },
+    label: "Ask before archiving a bot",
     description:
-      "Tidy up agents created by other agents once they go quiet. Applies on all your hosts.",
+      "When off, one press archives the bot and removes its triggers and channels.",
     availableWhen: alwaysAvailable,
-    keywords: ["archive", "idle", "inactive", "auto", "cleanup", "timer"],
+    keywords: ["archive", "confirm", "don't ask again"],
+  },
+  askBeforeDeletingBot: {
+    kind: "row",
+    group: "agents",
+    search: { anchor: "general-ask-before-deleting-bot" },
+    label: "Ask before deleting a bot",
+    description:
+      "When off, one press deletes the bot for good and removes its triggers and channels.",
+    availableWhen: alwaysAvailable,
+    keywords: ["delete", "remove", "confirm", "don't ask again"],
+  },
+  closeMigrationWindowWhenDone: {
+    kind: "row",
+    group: "agents",
+    // Drawn only for a person with a migrated task.
+    search: { contributesTo: "agents" },
+    label: "Close the migration window when done",
+    description:
+      'When off, an old task stays on "What changed in this task" until you press Continue.',
+    availableWhen: alwaysAvailable,
+    keywords: ["migrate", "migrated", "migration", "old tasks", "what changed"],
+  },
+  beta: {
+    kind: "group",
+    search: { anchor: "general-beta" },
+    label: "Beta",
+    description: null,
+    breadcrumb: null,
+    availableWhen: alwaysAvailable,
+    keywords: ["experimental", "preview", "early access"],
+  },
+  tracy: {
+    kind: "row",
+    group: "beta",
+    search: { anchor: "general-tracy" },
+    label: "Tracy",
+    description:
+      "An assistant that starts tasks for you and follows them up, with its own place beside your tasks.",
+    availableWhen: alwaysAvailable,
+    keywords: ["assistant", "bot", "sidebar", "tab"],
   },
   dangerZone: {
     kind: "group",

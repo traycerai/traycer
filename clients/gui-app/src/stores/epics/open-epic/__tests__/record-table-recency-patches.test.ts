@@ -50,6 +50,7 @@ function chatRow(overrides: Partial<ListedRow>): ListedRow {
 function freshChatTable() {
   return createChatRecordTable({
     getCurrentUserId: () => null,
+    servingHostId: () => "host-serving",
     onBeforePublish: () => undefined,
     now: () => 0,
   });
@@ -58,6 +59,7 @@ function freshChatTable() {
 function chatTableForViewer(getCurrentUserId: () => string | null) {
   return createChatRecordTable({
     getCurrentUserId,
+    servingHostId: () => "host-serving",
     onBeforePublish: () => undefined,
     now: () => 0,
   });

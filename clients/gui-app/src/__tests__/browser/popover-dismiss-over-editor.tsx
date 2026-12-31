@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type ReactElement } from "react";
 import { createRoot } from "react-dom/client";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { EditorContent } from "@tiptap/react";
 import * as Y from "yjs";
 import { Awareness } from "y-protocols/awareness";
@@ -14,6 +14,7 @@ import { useCollabTileEditor } from "@/components/epic-canvas/renderers/use-coll
 import { ResolvedThemeContext } from "@/providers/use-resolved-theme";
 import "@/index.css";
 import "@/editor-core/styles/editor.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * A STATUS-BAR STYLE POPOVER BESIDE A REAL ARTIFACT EDITOR AND TWO GUEST
@@ -159,7 +160,7 @@ declare global {
 const container = document.querySelector("#root");
 if (container === null) throw new Error("probe root missing");
 createRoot(container).render(
-  <QueryClientProvider client={new QueryClient()}>
+  <QueryClientProvider client={createPageQueryClient()}>
     <ResolvedThemeContext.Provider
       value={{ resolvedTheme: "light", themePreset: "traycer-green" }}
     >

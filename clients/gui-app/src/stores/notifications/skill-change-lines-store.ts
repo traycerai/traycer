@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import type { ConfigurationId } from "@/lib/settings-environment-pages";
+import type { ChangedWithoutApproval } from "@/lib/skill-store/unapproved-changes";
 import { signedInUserId, useAuthStore } from "@/stores/auth/auth-store";
 
 /**
@@ -8,21 +9,13 @@ import { signedInUserId, useAuthStore } from "@/stores/auth/auth-store";
  * and the person's seen moment, never kept as a notification, so looking on
  * one device clears it on every device.
  */
-export interface SkillChangeLine {
+export interface SkillChangeLine extends ChangedWithoutApproval {
   /** Personal, or the team's configuration. */
   readonly configurationId: ConfigurationId;
-  /** The environment whose Activity tab the line opens. */
+  /** The environment the line opens, at the skill it names or on its History tab. */
   readonly environmentId: string;
   /** "Personal", or the team's name. */
   readonly environmentName: string;
-  /** One skill's change by name, or how many skills changed. */
-  readonly text: string;
-  /**
-   * The newest change the line counts: where it sorts among Recent
-   * activity's rows, and how far reading it moves the person's seen moment,
-   * so a change that arrives after the line was drawn stays unread.
-   */
-  readonly at: number;
 }
 
 const NO_LINES: readonly SkillChangeLine[] = [];

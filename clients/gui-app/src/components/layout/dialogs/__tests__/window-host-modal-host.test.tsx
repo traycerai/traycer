@@ -1,3 +1,4 @@
+import { WINDOWS_HOST_REOPEN_REQUIRED } from "@traycer-clients/shared/platform/runner-host";
 import { NO_SERVING_PEER_DECISION } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import {
   afterEach,
@@ -28,6 +29,10 @@ import { useEffect, useRef, type ReactNode } from "react";
 import { toast } from "sonner";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  HOST_UPDATE_SERVICE_DISABLED_MESSAGE,
+  SERVICE_TASK_NOT_OWNED_MESSAGE,
+} from "@traycer-clients/shared/platform/host-service-notices";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { StreamAuthRevalidator } from "@traycer-clients/shared/auth/bearer-revalidator";
@@ -55,15 +60,17 @@ import {
   isRemoteHostDirectoryEntry,
   type RemoteHostDirectoryEntry,
 } from "@traycer-clients/shared/host-client/remote-fetcher";
-import {
-  remoteEntry,
-  sandboxFacts,
-} from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
+import { remoteEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
 import {
   hostRpcRegistry,
   type HostRpcRegistry,
 } from "@traycer/protocol/host/index";
-import type { ITraycerCli } from "@traycer-clients/shared/platform/runner-host";
+import type {
+  ITraycerCli,
+  IHostManagement,
+  HostControllerStatus,
+  MutationLaneStatus,
+} from "@traycer-clients/shared/platform/runner-host";
 import {
   SELECTION_AUTHORITY_CONTRACT_VERSION,
   type HostLeaseSnapshot,
@@ -108,8 +115,8 @@ import {
   useHostStreamClientBindingFor,
 } from "@/hooks/host/use-host-stream-client-for";
 import { resetHostStreamClientCacheForTest } from "@/lib/host/host-stream-client-cache";
-import { HOST_BOOT_CARD_SURFACE } from "@/components/centered-card";
 import { WindowHostModalHost } from "@/components/layout/dialogs/window-host-modal-host";
+import { HostUpdateBanner } from "@/components/home/host-update-banner";
 import { SignOutConfirmDialog } from "@/components/auth/sign-out-confirm-dialog";
 import {
   HostReadinessControllerContext,
@@ -133,6 +140,7 @@ import { poolSessionPresence } from "@traycer-clients/shared/host-transport/remo
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSignOutConfirmStore } from "@/stores/auth/sign-out-confirm-store";
+import { useWhatsNewStore } from "@/stores/onboarding/whats-new-store";
 import { setMobileApp } from "@/lib/mobile-app";
 import { onHostDoorRetry } from "@/lib/host/host-door-retry";
 import { appHostDoorObserver } from "@/lib/host/host-door-observer";
@@ -330,21 +338,26 @@ vi.mock("@/hooks/runner/use-runner-traycer-host-status-query", () => ({
  * The host controller's mutation lane, which is where ALL provisioning
  * narration comes from - never this renderer's own mutation observer.
  */
+type ControllerStatusData = {
+  readonly mutation: MutationLaneStatus | null;
+} & Partial<HostControllerStatus>;
+
 const controllerStatus = vi.hoisted(() => ({
-  data: undefined as
-    | {
-        readonly mutation: {
-          readonly kind: string;
-          readonly progress: null;
-          readonly startedAt: string;
-        } | null;
-      }
-    | undefined,
+  data: undefined as ControllerStatusData | undefined,
+  dataUpdatedAt: 0,
+  isError: false,
+  refetch: vi.fn(),
 }));
 
-vi.mock("@/hooks/runner/use-runner-host-controller-status-query", () => ({
-  useRunnerHostControllerStatusQuery: () => controllerStatus,
-}));
+vi.mock(
+  "@/hooks/runner/use-runner-host-controller-status-query",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/runner/use-runner-host-controller-status-query")
+    >()),
+    useRunnerHostControllerStatusQuery: () => controllerStatus,
+  }),
+);
 
 // Pinned so the version-skew DIRECTION under test is a property of the
 // fixture, not of whatever version this build happens to carry.
@@ -698,9 +711,17 @@ function runtimeOver(
   });
 }
 
-async function createModalHostRuntimeFixture(
+function createModalHostRuntimeFixture(
   entry: RemoteHostDirectoryEntry,
   fetchMode: HostPolicyFetchMode,
+): Promise<ModalHostRuntimeFixture> {
+  return createRuntimeWithManagement(entry, fetchMode, null);
+}
+
+async function createRuntimeWithManagement(
+  entry: RemoteHostDirectoryEntry,
+  fetchMode: HostPolicyFetchMode,
+  hostManagement: IHostManagement | null,
 ): Promise<ModalHostRuntimeFixture> {
   installRuntimeFetch(fetchMode);
   const rows: ModalHostRuntimeFixture["rows"] = { current: [entry] };
@@ -710,8 +731,9 @@ async function createModalHostRuntimeFixture(
     localHost: null,
     hosts: [],
     workspaceFolderPickerPaths: undefined,
-    hasLocalHost: false,
+    hasLocalHost: hostManagement !== null,
     traycerCli: undefined,
+    hostManagement,
   });
   const auth = new AuthService({ runnerHost });
   await runnerHost.tokenStore.signIn(
@@ -727,7 +749,8 @@ async function createModalHostRuntimeFixture(
     onRegistryPollTick: null,
     authContextId: () => "user-1",
     credentialGeneration: () => 0,
-    localHostIdSeeder: () => Promise.resolve(null),
+    localHostIdSeeder: () =>
+      Promise.resolve(hostManagement === null ? null : LOCAL_HOST_ID),
   });
   await directory.start();
   await directory.refresh();
@@ -776,24 +799,86 @@ function renderHostWithRuntimeController(
   fixture: ModalHostRuntimeFixture,
   controller: HostReadinessController,
   bypassed: boolean,
-): void {
+): () => void {
   const queryClient = new QueryClient({
     defaultOptions: {
       queries: { retry: false },
       mutations: { retry: false },
     },
   });
-  render(
+  const tree = () => (
     <QueryClientProvider client={queryClient}>
       <RunnerHostProvider runnerHost={fixture.runnerHost}>
         <HostRuntimeContext.Provider value={fixture.binding}>
           <HostReadinessControllerContext.Provider value={controller}>
+            {fixture.runnerHost.hostManagement !== null && (
+              <HostUpdateBanner className={undefined} />
+            )}
             <WindowHostModalHost bypassed={bypassed} />
           </HostReadinessControllerContext.Provider>
         </HostRuntimeContext.Provider>
       </RunnerHostProvider>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
+  const view = render(tree());
+  return () => view.rerender(tree());
+}
+
+function bannerManagement(): IHostManagement {
+  const unused = (): never => {
+    throw new Error("Unexpected host operation");
+  };
+  return {
+    getHostControllerStatus: () =>
+      Promise.resolve(controllerDataWithMutation(null)),
+    convergeReady: unused,
+    applyStaged: unused,
+    activateInstalled: unused,
+    installVersion: unused,
+    uninstallHost: unused,
+    restartHost: unused,
+    uninstallTraycer: unused,
+    getRemovalState: unused,
+    clearRemoval: unused,
+    getHostLogs: unused,
+    runDoctor: unused,
+    availableVersions: unused,
+    installedRecord: unused,
+    registerService: unused,
+    deregisterService: unused,
+    registryCheck: unused,
+    freePortAndRestart: unused,
+    runDoctorRepairQueued: unused,
+    freePortAndRestartIfIdle: unused,
+    cliManifest: unused,
+    restartHostIfIdle: unused,
+    restartHostServiceIfHostIdle: unused,
+    runDoctorRepairIfIdle: unused,
+    getHostName: unused,
+    setHostName: unused,
+  };
+}
+
+function controllerDataWithMutation(
+  mutation: MutationLaneStatus | null,
+): HostControllerStatus {
+  return {
+    mutation,
+    localAttempt: null,
+    download: null,
+    installedVersion: "1.5.0",
+    latestVersion: "1.5.5",
+    stagedVersion: "1.5.5",
+    installedRuntimeVersion: null,
+    runningRuntimeVersion: null,
+    updateReady: true,
+    activation: "activated",
+    reachable: true,
+    removedByUser: false,
+    checkedAt: "2026-12-28T00:00:00.000Z",
+    lastEnsureFailure: null,
+    updateDeferral: null,
+  };
 }
 
 /** A count of one event, awaited by its ordinal: no wait runs on a clock. */
@@ -838,22 +923,27 @@ function watchDials(hostId: string): {
 } {
   const lost = milestones();
   const admitted = milestones();
-  const watchLoss = (
-    report: "reportDialRefusal" | "reportDialIndeterminate",
-  ): void => {
-    const original = transportEvidenceRelay[report].bind(
-      transportEvidenceRelay,
-    );
-    const spy = vi
-      .spyOn(transportEvidenceRelay, report)
-      .mockImplementation((reportedHostId, attemptId, transportKind) => {
-        original(reportedHostId, attemptId, transportKind);
-        if (reportedHostId === hostId) lost.reach();
-      });
-    onTestFinished(() => {
-      spy.mockRestore();
+  const reportRefusal = transportEvidenceRelay.reportDialRefusal.bind(
+    transportEvidenceRelay,
+  );
+  const refusalSpy = vi
+    .spyOn(transportEvidenceRelay, "reportDialRefusal")
+    .mockImplementation((...args) => {
+      reportRefusal(...args);
+      if (args[0] === hostId) lost.reach();
     });
-  };
+  const reportIndeterminate =
+    transportEvidenceRelay.reportDialIndeterminate.bind(transportEvidenceRelay);
+  const indeterminateSpy = vi
+    .spyOn(transportEvidenceRelay, "reportDialIndeterminate")
+    .mockImplementation((...args) => {
+      reportIndeterminate(...args);
+      if (args[0] === hostId) lost.reach();
+    });
+  onTestFinished(() => {
+    refusalSpy.mockRestore();
+    indeterminateSpy.mockRestore();
+  });
   // A parked connection's refusal carries the park it came from as well.
   const originalHostAbsent = transportEvidenceRelay.reportDialHostAbsent.bind(
     transportEvidenceRelay,
@@ -867,8 +957,6 @@ function watchDials(hostId: string): {
   onTestFinished(() => {
     hostAbsentSpy.mockRestore();
   });
-  watchLoss("reportDialRefusal");
-  watchLoss("reportDialIndeterminate");
   const reportSuccess = transportEvidenceRelay.reportDialSuccess.bind(
     transportEvidenceRelay,
   );
@@ -976,6 +1064,9 @@ beforeEach(() => {
   vi.mocked(toast).mockClear();
   hostStatus.data = undefined;
   controllerStatus.data = undefined;
+  controllerStatus.dataUpdatedAt = 0;
+  controllerStatus.isError = false;
+  controllerStatus.refetch.mockReset();
   authErrorToastHarness.show.mockReset();
   hostPolicyPatchCalls = 0;
   clientIdentityHarness.compatibilityEpoch = 3;
@@ -1008,6 +1099,7 @@ beforeEach(() => {
 
 afterEach(() => {
   remoteSocketFactoryHarness.delegate = null;
+  useWhatsNewStore.setState(useWhatsNewStore.getInitialState());
   retireAllRemoteSessions();
   for (const socket of FakeNativeWebSocket.instances) {
     socket.fireClose(1006, "test teardown");
@@ -1015,6 +1107,7 @@ afterEach(() => {
   FakeNativeWebSocket.instances.length = 0;
   vi.unstubAllGlobals();
   cleanup();
+  vi.useRealTimers();
   for (const fixture of modalHostRuntimeFixtures.splice(0)) {
     fixture.runtime.dispose();
     fixture.directory.dispose();
@@ -1250,7 +1343,7 @@ describe("<WindowHostModalHost />", () => {
       expect(useSelectionAuthorityStore.getState().targetHostId).toBeNull();
       if (poolConfigured) {
         expect(narratorSurface()).toBeNull();
-        expect(screen.queryByTestId("window-host-startup-card")).toBeNull();
+        expect(screen.queryByTestId("window-host-startup-layer")).toBeNull();
         expect(
           screen.queryByTestId("client-update-required-reload"),
         ).toBeNull();
@@ -1974,13 +2067,36 @@ describe("<WindowHostModalHost />", () => {
   function watchSessions() {
     const started = vi.spyOn(RemoteSession.prototype, "start");
     const closed = vi.spyOn(RemoteSession.prototype, "close");
+    const retired = vi.spyOn(RemoteSession.prototype, "closeAfterLastReader");
     onTestFinished(() => {
       started.mockRestore();
       closed.mockRestore();
+      retired.mockRestore();
     });
+    const closes = () => [...closed.mock.contexts, ...retired.mock.contexts];
     return {
-      closed,
+      closes,
       startedCount: () => new Set(started.mock.contexts).size,
+      async expectCloseAtLingerExpiry() {
+        // Attached relays retire via closeAfterLastReader, refused ones via close.
+        // Both must close the original session exactly at the deadline.
+        const sessions = [...new Set(started.mock.contexts)];
+        expect(sessions).toHaveLength(1);
+        const [session] = sessions;
+        if (!(session instanceof RemoteSession))
+          throw new Error("Expected a remote session");
+        const onClosed = vi.fn();
+        session.onClosed(onClosed);
+        await advance(REMOTE_SESSION_LINGER_MS - 1);
+        expect(closes()).toHaveLength(0);
+        expect(session.isClosed()).toBe(false);
+        expect(onClosed).not.toHaveBeenCalled();
+        await advance(1);
+        expect(closes()).toHaveLength(1);
+        expect(closes()[0]).toBe(session);
+        expect(session.isClosed()).toBe(true);
+        expect(onClosed).toHaveBeenCalledTimes(1);
+      },
     };
   }
 
@@ -2000,7 +2116,7 @@ describe("<WindowHostModalHost />", () => {
       inRuntime(
         fixture,
         <TabHostContext.Provider value={hostId}>
-          <SandboxTileStateFrame chat={null}>
+          <SandboxTileStateFrame staysOpen={false}>
             <p>tile</p>
           </SandboxTileStateFrame>
         </TabHostContext.Provider>,
@@ -2032,7 +2148,7 @@ describe("<WindowHostModalHost />", () => {
       await advance(rungMs / 2 - 1);
       expect(dialed.count()).toBe(loss);
       await advance(rungMs / 2 + 1);
-      expect(sessions.closed).not.toHaveBeenCalled();
+      expect(sessions.closes()).toHaveLength(0);
       await reached(dialed.nth(loss + 1));
       waitedMs += rungMs;
     }
@@ -2045,7 +2161,7 @@ describe("<WindowHostModalHost />", () => {
     expect(hostDoorStateFor(hostId)).toBeNull();
     expect(screen.queryByTestId("tile-door-cover")).toBeNull();
     expect(sessions.startedCount()).toBe(1);
-    expect(sessions.closed).not.toHaveBeenCalled();
+    expect(sessions.closes()).toHaveLength(0);
   });
 
   it.each([
@@ -2080,11 +2196,7 @@ describe("<WindowHostModalHost />", () => {
         });
         expect(hostDoorStateFor(hostId)?.kind).toBe("membership-removed");
       }
-      await advance(REMOTE_SESSION_LINGER_MS - 1);
-      expect(sessions.closed).not.toHaveBeenCalled();
-      await advance(1);
-
-      expect(sessions.closed).toHaveBeenCalledTimes(1);
+      await sessions.expectCloseAtLingerExpiry();
     },
   );
 
@@ -2106,7 +2218,7 @@ describe("<WindowHostModalHost />", () => {
     ]);
 
     expect(sessions.startedCount()).toBe(2);
-    expect(sessions.closed).toHaveBeenCalledTimes(1);
+    expect(sessions.closes()).toHaveLength(1);
     await until(() => dialed.count() > dialsBefore);
     expect(hostDoorStateFor(hostId)?.kind).toBe("nobody-signed-in");
   });
@@ -2132,10 +2244,7 @@ describe("<WindowHostModalHost />", () => {
         remoteStatus: { ...entry.remoteStatus, connectivity: "offline" },
       },
     ]);
-    await advance(REMOTE_SESSION_LINGER_MS - 1);
-    expect(sessions.closed).not.toHaveBeenCalled();
-    await advance(1);
-    expect(sessions.closed).toHaveBeenCalledTimes(1);
+    await sessions.expectCloseAtLingerExpiry();
 
     const dialsAtClose = dialed.count();
     const mintsAtClose = mints.mock.calls.length;
@@ -2148,22 +2257,6 @@ describe("<WindowHostModalHost />", () => {
 
     expect(sessions.startedCount()).toBe(2);
     expect(hostDoorStateFor(hostId)?.kind).toBe("nobody-signed-in");
-  });
-
-  it("holds no session for a sandbox nobody is signed in on", async () => {
-    const { hostId, peer, entry, fixture, dialed } = await startRemoteHost();
-    const refusal = remoteDoorRefusal(NOBODY_SIGNED_IN_CASE);
-    peer.refuseEveryOpen = refusal;
-    await showRows(fixture, [{ ...entry, sandbox: sandboxFacts(null) }]);
-    const sessions = watchSessions();
-    appHostDoorObserver(hostId).refused(refusal);
-
-    // The hold builds its client inside the render's effects, and a session
-    // it built would have started there.
-    render(inRuntime(fixture, <HoldProbe hostId={hostId} />));
-
-    expect(sessions.startedCount()).toBe(0);
-    expect(dialed.count()).toBe(0);
   });
 
   /** The window drawing A's nobody-signed-in cover, with A refusing every open. */
@@ -2212,7 +2305,7 @@ describe("<WindowHostModalHost />", () => {
       await advance(rungMs / 2 - 1);
       expect(dialed.count()).toBe(loss);
       await advance(rungMs / 2 + 1);
-      expect(sessions.closed).not.toHaveBeenCalled();
+      expect(sessions.closes()).toHaveLength(0);
       await reached(dialed.nth(loss + 1));
       expect(coverTitle()).toBe(NOBODY_SIGNED_IN_CASE.coverTitle);
       waitedMs += rungMs;
@@ -2225,7 +2318,7 @@ describe("<WindowHostModalHost />", () => {
 
     expect(screen.queryByText(NOBODY_SIGNED_IN_CASE.coverTitle)).toBeNull();
     expect(sessions.startedCount()).toBe(1);
-    expect(sessions.closed).not.toHaveBeenCalled();
+    expect(sessions.closes()).toHaveLength(0);
   });
 
   it.each([
@@ -2245,10 +2338,7 @@ describe("<WindowHostModalHost />", () => {
       } else {
         cleanup();
       }
-      await advance(REMOTE_SESSION_LINGER_MS - 1);
-      expect(sessions.closed).not.toHaveBeenCalled();
-      await advance(1);
-      expect(sessions.closed).toHaveBeenCalledTimes(1);
+      await sessions.expectCloseAtLingerExpiry();
 
       const dialsAtClose = dialed.count();
       await advance(4 * 30_000);
@@ -2383,7 +2473,7 @@ describe("<WindowHostModalHost />", () => {
       inRuntime(
         fixture,
         <TabHostContext.Provider value={hostId}>
-          <SandboxTileStateFrame chat={null}>
+          <SandboxTileStateFrame staysOpen={false}>
             <p>tile</p>
           </SandboxTileStateFrame>
         </TabHostContext.Provider>,
@@ -2391,7 +2481,7 @@ describe("<WindowHostModalHost />", () => {
     );
     const read = messengerReads(fixture);
     read(hostId, entry.websocketUrl ?? "");
-    const closedSession = (): boolean => sessions.closed.mock.calls.length > 0;
+    const closedSession = (): boolean => sessions.closes().length > 0;
     await until(() => lost.count() >= 1);
     read(ELSEWHERE_HOST_ID, "ws://elsewhere.test/rpc");
 
@@ -2440,7 +2530,7 @@ describe("<WindowHostModalHost />", () => {
     expect(peer.openCount - opensBefore).toBe(1);
     expect(statusReads()).toBe(1);
     expect(sessions.startedCount()).toBe(1);
-    expect(sessions.closed).not.toHaveBeenCalled();
+    expect(sessions.closes()).toHaveLength(0);
   });
 
   /**
@@ -2459,7 +2549,7 @@ describe("<WindowHostModalHost />", () => {
       inRuntime(
         fixture,
         <TabHostContext.Provider value={hostId}>
-          <SandboxTileStateFrame chat={null}>
+          <SandboxTileStateFrame staysOpen={false}>
             <p>tile</p>
           </SandboxTileStateFrame>
         </TabHostContext.Provider>,
@@ -2758,7 +2848,7 @@ describe("<WindowHostModalHost />", () => {
       // That refusal is the person's sign-in's: recovery is asked, and the door is told nothing.
       await waitFor(() => expect(stream.signInRecoveryCalls()).toBe(1));
       expect(hostDoorStateFor(hostId)).toBeNull();
-      expect(screen.queryByTestId("window-host-startup-card")).toBeNull();
+      expect(screen.queryByTestId("window-host-startup-layer")).toBeNull();
       expect(stream.mintCalls()).toBe(0);
     } finally {
       stream.close();
@@ -2784,7 +2874,7 @@ describe("<WindowHostModalHost />", () => {
       GATE_OPEN,
     );
 
-    expect(screen.queryByTestId("window-host-startup-card")).toBeNull();
+    expect(screen.queryByTestId("window-host-startup-layer")).toBeNull();
     const narrationInstanceId = narrationRound2Harness.activeInstanceId;
     expect(narrationInstanceId).not.toBe(0);
     const atFloor = fixture.directory.findById(REMOTE_HOST_ID);
@@ -2849,7 +2939,7 @@ describe("<WindowHostModalHost />", () => {
       false,
       GATE_OPEN,
     );
-    expect(screen.queryByTestId("window-host-startup-card")).toBeNull();
+    expect(screen.queryByTestId("window-host-startup-layer")).toBeNull();
 
     const hostTokens = createHostTokenSource({
       persistence: createMemoryHostTokenPersistence(),
@@ -3223,7 +3313,6 @@ describe("<WindowHostModalHost />", () => {
     expect(openSettings).toBeTruthy();
 
     // Nothing is starting, so nothing narrates a start.
-    expect(screen.queryByTestId("local-host-loading-stage")).toBeNull();
     expect(screen.queryByText("Starting Traycer…")).toBeNull();
 
     // The attempt panel is what explains this state, and it is present...
@@ -3340,86 +3429,12 @@ describe("<WindowHostModalHost />", () => {
     await waitFor(() => {
       expect(screen.getByTestId("window-host-startup-card")).toBeTruthy();
     });
-    expect(screen.queryByTestId("local-host-loading-stage")).toBeNull();
     expect(screen.queryByTestId("local-host-bootstrap-log-path")).toBeNull();
   });
 
-  it("cold-start on a REMOTE target draws the SAME boot body as a local one: headline, inline Open settings, no action row", async () => {
-    // THE REPORTED LAUNCH. A fresh install on an account that has remote hosts
-    // derives a remote as effective until the local host registers (the
-    // engine's third arm: no preference, no local row, first usable remote), so
-    // for that whole window the target is REMOTE, its lease is `connecting`,
-    // nothing has failed and nothing is slow. This arm used to withhold the
-    // boot body for any non-local target and let the action row carry the
-    // settings link on its own - which rendered as a card containing nothing
-    // but "Open settings". Now the body is drawn whatever the target's kind:
-    // same headline, same footer pair, same card as the two boot surfaces
-    // before it.
-    applySnapshot({
-      attached: true,
-      effectiveHostId: REMOTE_HOST_ID,
-      targetHostId: REMOTE_HOST_ID,
-      leases: [
-        lease({ hostId: REMOTE_HOST_ID, status: "connecting", dead: null }),
-      ],
-    });
-
-    renderHostWithGate(
-      {
-        ...EMPTY_PRESENTATION,
-        targetKind: "remote",
-        localBootIntent: false,
-      },
-      false,
-      new MockTraycerCli(),
-      GATE_BLOCKING,
-    );
-
-    await waitFor(() => {
-      expect(screen.getByTestId("window-host-startup-card")).toBeTruthy();
-    });
-    const card = screen.getByTestId("window-host-startup-card");
-    expect(card.getAttribute("data-cause")).toBe("cold-start");
-    // Drawn THROUGH the shared boot card, not merely resembling it.
-    expect(card.getAttribute("data-surface")).toBe(HOST_BOOT_CARD_SURFACE);
-
-    // The boot body: the family's idle heading (no lane is running, and no
-    // machine has been named that a lane could describe) and no bar, since
-    // nothing has a measured position.
-    expect(screen.getByTestId("local-host-loading-stage").textContent).toBe(
-      "Starting Traycer…",
-    );
-    expect(screen.queryByRole("progressbar")).toBeNull();
-    // The footer pair, exactly as the two surfaces before this one draw it:
-    // `Show details` with `Open settings` INLINE beside it ...
-    expect(
-      screen.getByTestId("local-host-loading-toggle-details"),
-    ).toBeTruthy();
-    expect(screen.getByTestId("host-boot-open-settings").textContent).toContain(
-      "Open settings",
-    );
-    // ... and NO action row of the card's own: nothing failed, nothing to
-    // retry, so an equal-weight row would be the "something is wrong, pick
-    // one" signal on a start that is fine.
-    expect(screen.queryByTestId("window-host-modal-open-settings")).toBeNull();
-    expect(screen.queryByTestId("window-host-modal-retry")).toBeNull();
-    expect(screen.queryByRole("button", { name: "Report issue" })).toBeNull();
-    // And no title/description: the headline is the one line.
-    expect(screen.queryByTestId("window-host-startup-card-title")).toBeNull();
-    expect(
-      screen.queryByTestId("window-host-startup-card-description"),
-    ).toBeNull();
-  });
-
-  it("cold-start on a REMOTE target while this machine's lane runs: the lane heading in the boot headline, never the boxed lane line", async () => {
-    // The second shape of the same launch: the desktop's reconciler is
-    // installing the local host underneath while the derived target is still
-    // the remote. The lane is real and it is this machine's, so the boot body
-    // narrates it the way every other phase would - its headline, plus the
-    // progress bar once a stage reports a percentage - instead of the
-    // bordered `LaneProgressLine` strip that titled faces use
-    // under their own description. That strip under NO title was the
-    // "weird-looking Setting up Traycer" card.
+  it("cold-start on a REMOTE target draws nothing, whatever this machine's lane is doing", () => {
+    // A fresh install on an account with remote hosts derives a remote as
+    // effective while this machine's own host is still being installed.
     controllerStatus.data = {
       mutation: {
         kind: "ensure",
@@ -3443,27 +3458,15 @@ describe("<WindowHostModalHost />", () => {
         localBootIntent: false,
       },
       false,
-      undefined,
+      new MockTraycerCli(),
       GATE_BLOCKING,
     );
 
-    await waitFor(() => {
-      expect(screen.getByTestId("window-host-startup-card")).toBeTruthy();
-    });
-    expect(screen.getByTestId("local-host-loading-stage").textContent).toBe(
-      "Setting up Traycer Host…",
-    );
-    // The lane has reported no percentage yet, so there is no bar to draw.
-    expect(screen.queryByRole("progressbar")).toBeNull();
-    expect(screen.queryByTestId("window-host-modal-progress")).toBeNull();
-    // Still the healthy footer, still no action row.
-    expect(screen.getByTestId("host-boot-open-settings")).toBeTruthy();
-    expect(screen.queryByTestId("window-host-modal-open-settings")).toBeNull();
+    expect(narratorSurface()).toBeNull();
   });
 
   it("∅ on a REMOTE-only fleet keeps this machine's diagnostics OFF the card: the settled arm is the one place the target still gates", async () => {
-    // The counterweight to the two fixtures above. The healthy body lost its
-    // target gate; the SETTLED body did not, and must not - an attempt panel
+    // An attempt panel
     // about a local install under "No host is available" on a fleet this
     // machine is not part of blames the wrong computer. Title + description +
     // actions are that arm's whole story.
@@ -3490,19 +3493,13 @@ describe("<WindowHostModalHost />", () => {
     });
     expect(screen.queryByTestId("local-host-bootstrap-details")).toBeNull();
     expect(screen.queryByTestId("local-host-bootstrap-log-path")).toBeNull();
-    expect(screen.queryByTestId("local-host-loading-stage")).toBeNull();
     expect(
       screen.queryByTestId("local-host-loading-toggle-details"),
     ).toBeNull();
     expect(screen.getByTestId("window-host-modal-open-settings")).toBeTruthy();
   });
 
-  it("cold-start, healthy (stage: loading, no provisioningError): Retry, Report issue absent; Open settings present as a link; idle heading shown; no attempt summary", async () => {
-    // The markers MUST be available for this assertion to mean anything. The
-    // first version of this test left the status query empty, so the summary
-    // was absent because there was nothing to summarise - it passed with the
-    // cause guard deleted, and a kill probe is what caught it. Supplying
-    // markers makes the guard the only reason the summary stays away.
+  it("cold-start, healthy: draws nothing, though an attempt summary is available", () => {
     hostStatus.data = BOOTSTRAP_MARKERS;
     applySnapshot({
       attached: true,
@@ -3520,50 +3517,11 @@ describe("<WindowHostModalHost />", () => {
         localBootIntent: true,
       },
       false,
-      undefined,
+      new MockTraycerCli(),
       GATE_BLOCKING,
     );
 
-    // A LAUNCH renders the card, not the dialog - there is no app behind it
-    // to trap pointers over, and trapping them is what made every toast dead
-    // for the whole of setup.
-    await waitFor(() => {
-      expect(screen.getByTestId("window-host-startup-card")).toBeTruthy();
-    });
-    expect(
-      screen.getByTestId("window-host-startup-card").getAttribute("data-cause"),
-    ).toBe("cold-start");
-    // `Open settings` lives INLINE on the footer row beside `Show details`
-    // here, not in an action row of its own - the same pair, in the same
-    // place, as the two boot surfaces that precede this one. A row of its own
-    // is what made the healthy card a four-line column of stray links.
-    const openSettings = screen.getByTestId("host-boot-open-settings");
-    expect(openSettings).toBeTruthy();
-    expect(screen.queryByTestId("window-host-modal-open-settings")).toBeNull();
-
-    expect(screen.getByTestId("local-host-loading-stage").textContent).toBe(
-      "Starting Traycer…",
-    );
-    expect(screen.queryByTestId("local-host-bootstrap-details")).toBeNull();
-
-    // This is the reported defect's own state: a start with no failure of any
-    // kind. Retry and Report issue must both be absent.
-    expect(screen.queryByTestId("window-host-modal-retry")).toBeNull();
-    expect(screen.queryByRole("button", { name: "Report issue" })).toBeNull();
-
-    // ONE VOICE FOR THE EVENT. The card draws no title or description on a
-    // healthy start, so the lane's own heading is the only line - the
-    // "Setting up Traycer" / "Setting up Traycer Host…" / "Setting up…"
-    // stack the user reported is structurally unbuildable here.
-    expect(screen.queryByTestId("window-host-startup-card-title")).toBeNull();
-    expect(
-      screen.queryByTestId("window-host-startup-card-description"),
-    ).toBeNull();
-
-    // And the escape hatch survives the quiet: `AppHeader variant="host-loading"`
-    // has `navDisabled`, so this link is the ONLY route to Settings on screen.
-    // Dropping it for a tidier card is a lockout, not a simplification.
-    expect(openSettings.textContent).toContain("Open settings");
+    expect(narratorSurface()).toBeNull();
   });
 
   it("cold-start older host keeps the update title and exact remote description without Report issue", async () => {
@@ -3608,10 +3566,7 @@ describe("<WindowHostModalHost />", () => {
     ).toBeNull();
   });
 
-  it("cold-start, slow (stage: slow): Retry present, Report issue absent, Open settings present as a button", async () => {
-    // The row most likely to get this wrong later: Retry and Report issue sit
-    // adjacent in the same row and share the same underlying state, so it is
-    // easy for a change that means to unlock Retry to unlock both.
+  it("cold-start, slow (stage: slow): still draws nothing, since nothing has failed", () => {
     applySnapshot({
       attached: true,
       effectiveHostId: LOCAL_HOST_ID,
@@ -3634,21 +3589,7 @@ describe("<WindowHostModalHost />", () => {
       GATE_BLOCKING,
     );
 
-    await waitFor(() => {
-      expect(screen.getByTestId("window-host-startup-card")).toBeTruthy();
-    });
-    expect(
-      screen.getByTestId("window-host-startup-card").getAttribute("data-cause"),
-    ).toBe("cold-start");
-    const openSettings = screen.getByTestId("window-host-modal-open-settings");
-    expect(openSettings).toBeTruthy();
-
-    // Slow promotes Retry (nothing has FAILED, but the wait has outrun the
-    // healthy band) without promoting Report issue - there is still no
-    // failure for a report to describe.
-    expect(screen.getByTestId("window-host-modal-retry")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Report issue" })).toBeNull();
-    expect(openSettings.getAttribute("data-emphasis")).toBe("button");
+    expect(narratorSurface()).toBeNull();
   });
 
   it("cold-start, settled failure (provisioningError set): Retry, Report issue and Open settings(button) present; spinner + stage line absent; attempt panel + log toggle present", async () => {
@@ -3701,25 +3642,11 @@ describe("<WindowHostModalHost />", () => {
     expect(screen.getByRole("button", { name: "Report issue" })).toBeTruthy();
     expect(openSettings.getAttribute("data-emphasis")).toBe("button");
 
-    // THE BODY, which this test used to say nothing about - and that silence was
-    // worse than an omission. The row was enumerated, so it read as covered,
-    // while the arm it covers went on drawing a live "Starting local Traycer
-    // Host…" beside the Retry and Report issue asserted above. The ∅ test has
-    // had this negative assertion all along; the arm that was actually broken
-    // did not.
-    //
-    // Positive first: the attempt panel is what this arm draws INSTEAD of the
-    // loading body, so its presence is what makes the absences below
-    // meaningful rather than vacuous.
     expect(screen.getByTestId("local-host-bootstrap-details")).toBeTruthy();
     expect(
       screen.getByTestId("local-host-loading-toggle-details"),
     ).toBeTruthy();
 
-    expect(screen.queryByTestId("local-host-loading-stage")).toBeNull();
-    // The copy itself, not just the node: the stage line's fallback is the exact
-    // sentence this arm must not say, and asserting the testid alone would pass
-    // if the same string were reintroduced anywhere else in the card.
     expect(document.body.textContent).not.toContain("Starting Traycer…");
   });
 
@@ -3737,7 +3664,29 @@ describe("<WindowHostModalHost />", () => {
       undefined,
     );
 
-    expect(screen.queryByTestId("window-host-startup-card")).toBeNull();
+    expect(screen.queryByTestId("window-host-startup-layer")).toBeNull();
+  });
+
+  it("waits only while the What's new tour is drawn", () => {
+    applySnapshot({
+      attached: true,
+      effectiveHostId: null,
+      targetHostId: LOCAL_HOST_ID,
+      leases: [deadLease(LOCAL_HOST_ID, { reason: "offline" })],
+    });
+    useWhatsNewStore.setState({ phase: "over-app", drawn: true });
+    renderHost(
+      { ...EMPTY_PRESENTATION, targetKind: "local", localBootIntent: true },
+      false,
+      undefined,
+    );
+    expect(screen.queryByTestId("window-host-startup-layer")).toBeNull();
+
+    act(() => {
+      // Asked for during the setup, the tour is open and not drawn.
+      useWhatsNewStore.setState({ drawn: false });
+    });
+    expect(screen.getByTestId("window-host-startup-layer")).toBeTruthy();
   });
 
   it("closes by re-derivation: a later snapshot naming a ready effective host makes the card disappear with no user interaction", async () => {
@@ -3767,7 +3716,7 @@ describe("<WindowHostModalHost />", () => {
     });
 
     await waitFor(() => {
-      expect(screen.queryByTestId("window-host-startup-card")).toBeNull();
+      expect(screen.queryByTestId("window-host-startup-layer")).toBeNull();
     });
   });
 
@@ -3777,13 +3726,9 @@ describe("<WindowHostModalHost />", () => {
     // exists. Only a host that served and then stopped being ready
     // distinguishes them - and re-opening a window-wide modal there would be
     // the layered narration this epic deletes, because a host that goes quiet
-    // after the app is working is the TILE's story, not the window's.
-    // Asserted through `narratorSurface()`: the subject is the LATCH, so this
-    // fixture must not care which presentation the narrator picked. The gate
-    // state is held BLOCKING throughout because this harness's readiness is
-    // static - in production it would open once the host served, and the
-    // narrator would move from the card to the dialog with the latch
-    // behaviour below unchanged.
+    // after the app is working is the TILE's story, not the window's. The
+    // failed start is what gives the first connecting lease something to draw,
+    // and it outlives the attempt, so the last one proves the latch.
     applySnapshot({
       attached: true,
       effectiveHostId: LOCAL_HOST_ID,
@@ -3791,7 +3736,12 @@ describe("<WindowHostModalHost />", () => {
       leases: [lease({ status: "connecting", dead: null })],
     });
     renderHostWithGate(
-      { ...EMPTY_PRESENTATION, targetKind: "local", localBootIntent: true },
+      {
+        ...EMPTY_PRESENTATION,
+        targetKind: "local",
+        localBootIntent: true,
+        provisioningError: new Error("bootstrap exited 1"),
+      },
       false,
       undefined,
       GATE_BLOCKING,
@@ -3837,14 +3787,18 @@ describe("<WindowHostModalHost />", () => {
     });
   });
 
-  it("narrates a NON-ensure mutation lane: the card reads the lane's own kind", async () => {
-    // Actor- AND kind-agnostic. Filtering the lane to `ensure` is the shape the
-    // legacy install card used, and it is why a restart or an update running
-    // under a window that nothing can serve rendered a silent card.
+  it("says nothing about this machine's host download on the no-host card", async () => {
     controllerStatus.data = {
       mutation: {
-        kind: "respawn",
-        progress: null,
+        kind: "ensure",
+        progress: {
+          stage: "download",
+          percent: 42,
+          bytes: 42,
+          totalBytes: 100,
+          message: null,
+          workUnits: null,
+        },
         startedAt: "2026-01-01T00:00:00.000Z",
       },
     };
@@ -3864,9 +3818,8 @@ describe("<WindowHostModalHost />", () => {
     await waitFor(() => {
       expect(screen.getByTestId("window-host-startup-card")).toBeTruthy();
     });
-    expect(
-      screen.getByTestId("window-host-modal-progress").textContent,
-    ).toContain("Restarting Traycer Host…");
+    expect(document.body.textContent).not.toContain("Downloading");
+    expect(document.body.textContent).not.toContain("42");
   });
 
   it("update-host: offers Update now and Open settings, and no Report issue, when the HOST is the outdated leg", async () => {
@@ -4015,108 +3968,17 @@ describe("<WindowHostModalHost />", () => {
     await waitFor(() => {
       expect(screen.getByTestId("window-host-startup-card")).toBeTruthy();
     });
+    expect(
+      screen.getByTestId("window-host-startup-card-description").textContent,
+    ).toBe(
+      "Update the app to continue. Your agents and history are untouched.",
+    );
     expect(screen.queryByTestId("window-host-modal-update-host")).toBeNull();
   });
 
-  /**
-   * The two STRUCTURAL claims jsdom can answer.
-   *
-   * The finding has a third, geometric half - the toggle centring itself in an
-   * otherwise left-aligned card - and no assertion in this file touches it.
-   * `self-center` is a resolved box position, and jsdom computes no layout at
-   * all, so the only jsdom-visible form of that claim is "the class string does
-   * not contain `self-center`", which pins the fix's SPELLING and would pass
-   * happily on a build that re-centred the control by any other means. It is
-   * measured in a real engine instead, by
-   * `scripts/window-host-modal-alignment-browser.mjs`, and recorded as
-   * browser-verified-only rather than left reading as covered here.
-   *
-   * TWO LIMITS OF THAT HARNESS, stated here because this is where a reader comes
-   * looking for coverage:
-   *
-   *  1. It renders the COLD-START body only. Its existence check requires the
-   *     spinner, the stage line, the lane detail and the progress bar - four
-   *     members the ∅ body does not render - so pointing it at that arm makes it
-   *     FAIL rather than measure. The ∅ arm has no rendered alignment
-   *     measurement at all; the assertions below are its only coverage.
-   *  2. It cannot distinguish the shipped fix from `self-start` +
-   *     `justify-center`, which renders at the same left edge. Its own `PC4`
-   *     asserts that blindness as a truth table rather than admitting it in
-   *     prose, and the grep-style class guard is what actually pins it -
-   *     `src/__tests__/local-bootstrap-alignment-lint.test.ts`, where that exact
-   *     combination is one of the mutation proofs.
-   *
-   * WHY THE ∅ ARM HAS NO RENDERED MEASUREMENT, and what would make it need one.
-   *
-   * Deferred, not forgotten, and the argument is CONDITIONAL - which is the only
-   * reason a deferral is a decision rather than a gap. Both arms now route through
-   * the same `LocalHostBodyShell`, so alignment is shared BY CONSTRUCTION:
-   * measuring the cold-start arm measures the shell, and the ∅ arm uses that
-   * shell. A rendered ∅ measurement would be re-verifying one owner through a
-   * second door, and building it faithfully needs the readiness controller mounted
-   * in a browser fixture - approximating it would measure the fixture.
-   *
-   * ⚠ THE CONSTRUCTION ARGUMENT DIES the moment anyone gives the ∅ arm alignment
-   * of its own - a second root, or centring on one of its children. At that point
-   * the shared-owner reasoning no longer holds and the rendered measurement
-   * becomes required. What the shell does NOT cover either way is a CHILD carrying
-   * its own centring, which is precisely the `text-center` that survived on
-   * `local-host-loading-empty-tail` in the one branch nothing measured; the class
-   * guard covers its recurrence.
-   */
   describe("the local-bootstrap body's structure", () => {
-    it("gives BOTH local arms one body root, so alignment has an owner", async () => {
-      // The defect class: both bodies were fragments, so their children became
-      // direct children of the dialog's own column and each one carried its own
-      // alignment or none. Asserted per arm because the two arms are built by
-      // different branches of `buildBootBody` - fixing one and
-      // leaving the other is exactly how they drift.
+    it("gives the failure body one root, so alignment has an owner", async () => {
       hostStatus.data = BOOTSTRAP_MARKERS;
-      applySnapshot({
-        attached: true,
-        effectiveHostId: LOCAL_HOST_ID,
-        targetHostId: LOCAL_HOST_ID,
-        leases: [
-          lease({ hostId: LOCAL_HOST_ID, status: "connecting", dead: null }),
-        ],
-      });
-      renderHostWithGate(
-        { ...EMPTY_PRESENTATION, targetKind: "local", localBootIntent: true },
-        false,
-        new MockTraycerCli(),
-        GATE_BLOCKING,
-      );
-
-      await waitFor(() => {
-        expect(screen.getByTestId("window-host-startup-card")).toBeTruthy();
-      });
-      expect(
-        screen
-          .getByTestId("window-host-startup-card")
-          .getAttribute("data-cause"),
-      ).toBe("cold-start");
-
-      // ONE root, not one per child: two roots would re-create the same defect
-      // with the members regrouped.
-      expect(screen.getAllByTestId("local-host-body")).toHaveLength(1);
-      const coldStartBody = screen.getByTestId("local-host-body");
-      // The root actually CONTAINS the body's members. Without this the
-      // assertion above is satisfied by an empty div rendered beside them.
-      expect(
-        screen
-          .getByTestId("local-host-loading-stage")
-          .closest('[data-testid="local-host-body"]'),
-      ).toBe(coldStartBody);
-      expect(
-        screen
-          .getByTestId("local-host-loading-toggle-details")
-          .closest('[data-testid="local-host-body"]'),
-      ).toBe(coldStartBody);
-
-      cleanup();
-      useSelectionAuthorityStore.getState().reset();
-
-      // The ∅ arm, whose body is a different branch with different members.
       applySnapshot({
         attached: true,
         effectiveHostId: null,
@@ -4137,23 +3999,13 @@ describe("<WindowHostModalHost />", () => {
       await waitFor(() => {
         expect(screen.getByTestId("window-host-startup-card")).toBeTruthy();
       });
+      const body = screen.getByTestId("local-host-body");
       expect(
-        screen
-          .getByTestId("window-host-startup-card")
-          .getAttribute("data-cause"),
-      ).toBe("no-usable-host");
-      expect(screen.getAllByTestId("local-host-body")).toHaveLength(1);
-      const emptyArmBody = screen.getByTestId("local-host-body");
+        within(body).getByTestId("local-host-bootstrap-details"),
+      ).toBeTruthy();
       expect(
-        screen
-          .getByTestId("local-host-bootstrap-details")
-          .closest('[data-testid="local-host-body"]'),
-      ).toBe(emptyArmBody);
-      expect(
-        screen
-          .getByTestId("local-host-loading-toggle-details")
-          .closest('[data-testid="local-host-body"]'),
-      ).toBe(emptyArmBody);
+        within(body).getByTestId("local-host-loading-toggle-details"),
+      ).toBeTruthy();
     });
 
     it("puts the ∅ arm's attempt panel ABOVE the log toggle, not below it", async () => {
@@ -4268,10 +4120,6 @@ describe("<WindowHostModalHost />", () => {
           .getAttribute("data-emphasis"),
         shell.name,
       ).toBe("link");
-      expect(
-        within(surface).queryByTestId("window-host-modal-progress"),
-        shell.name,
-      ).toBeNull();
 
       cleanup();
       useSelectionAuthorityStore.getState().reset();
@@ -4632,9 +4480,6 @@ describe("<WindowHostModalHost />", () => {
         .textContent,
     ).toBe(copy.description);
     expect(buttonsOf(surface)).toEqual(copy.actions);
-    expect(
-      within(surface).queryByTestId("window-host-modal-progress"),
-    ).toBeNull();
   }
 
   describe("board C1 covers on the phone and launch cards", () => {
@@ -4984,7 +4829,7 @@ describe("<WindowHostModalHost />", () => {
       });
 
       expect(surface.getAttribute("data-testid")).toBe("window-host-modal");
-      expect(screen.queryByTestId("window-host-startup-card")).toBeNull();
+      expect(screen.queryByTestId("window-host-startup-layer")).toBeNull();
     });
   });
 
@@ -5023,7 +4868,7 @@ describe("<WindowHostModalHost />", () => {
     }
 
     function expectCardWithoutDialog(): void {
-      expect(screen.getByTestId("window-host-startup-card-layer")).toBeTruthy();
+      expect(screen.getByTestId("window-host-startup-layer")).toBeTruthy();
       expect(screen.getByTestId("window-host-startup-card")).toBeTruthy();
       expect(screen.queryByTestId("window-host-modal")).toBeNull();
     }
@@ -5044,7 +4889,7 @@ describe("<WindowHostModalHost />", () => {
         selectionRevision: 2,
       });
       expect(narratorSurface()).toBeNull();
-      expect(screen.queryByTestId("window-host-startup-card-layer")).toBeNull();
+      expect(screen.queryByTestId("window-host-startup-layer")).toBeNull();
 
       applySnapshot({
         attached: true,
@@ -5058,38 +4903,52 @@ describe("<WindowHostModalHost />", () => {
       });
     });
 
-    it("draws the startup card, not the dialog, for a slow start", async () => {
+    it("draws nothing over the open page for a slow start", () => {
       connectingLocalHost();
       renderStartPageHost(
         { ...COLD_START_PRESENTATION, canManageHost: true, stage: "slow" },
         false,
         GATE_BLOCKING,
       );
-
-      await waitFor(() => {
-        expectCardWithoutDialog();
-      });
+      expect(narratorSurface()).toBeNull();
     });
 
-    it("draws the startup card, not the dialog, for a provisioning error", async () => {
-      connectingLocalHost();
-      renderStartPageHost(
-        {
-          ...COLD_START_PRESENTATION,
-          canManageHost: true,
-          provisioningError: new Error("bootstrap exited 1"),
-        },
-        false,
-        GATE_BLOCKING,
-      );
+    it.each([
+      [
+        "a provisioning error",
+        { provisioningError: new Error("bootstrap exited 1") },
+      ],
+      [
+        "a settled ensure failure",
+        { ensureFailure: { message: "the host task is disabled", code: null } },
+      ],
+    ])(
+      "draws the startup card over the open page for %s",
+      async (_label, localStart) => {
+        connectingLocalHost();
+        renderStartPageHost(
+          { ...COLD_START_PRESENTATION, canManageHost: true, ...localStart },
+          false,
+          GATE_BLOCKING,
+        );
+        await waitFor(() => {
+          expectCardWithoutDialog();
+        });
+        expect(screen.getByTestId("window-host-modal-retry")).toBeTruthy();
+      },
+    );
 
-      await waitFor(() => {
-        expectCardWithoutDialog();
+    it("keeps a failed local start quiet while the authority still waits for Traycer cloud", () => {
+      applySnapshot({
+        attached: true,
+        effectiveHostId: null,
+        targetHostId: LOCAL_HOST_ID,
+        servingPeer: null,
+        noPeerPresentation: "connecting",
+        leases: [
+          lease({ hostId: LOCAL_HOST_ID, status: "connecting", dead: null }),
+        ],
       });
-    });
-
-    it("draws the startup card, not the dialog, for a settled ensure failure", async () => {
-      connectingLocalHost();
       renderStartPageHost(
         {
           ...COLD_START_PRESENTATION,
@@ -5099,10 +4958,23 @@ describe("<WindowHostModalHost />", () => {
         false,
         GATE_BLOCKING,
       );
+      expect(narratorSurface()).toBeNull();
+    });
 
-      await waitFor(() => {
-        expectCardWithoutDialog();
-      });
+    it("draws nothing over a restored task while its computer is slow to start", () => {
+      connectingLocalHost();
+      renderHostWithController(
+        {
+          ...controllerFor(
+            { ...COLD_START_PRESENTATION, canManageHost: true, stage: "slow" },
+            GATE_BLOCKING,
+          ),
+          openedBeforeHost: true,
+        },
+        false,
+        undefined,
+      );
+      expect(narratorSurface()).toBeNull();
     });
 
     it("draws the startup card, not the dialog, when no host can serve the window", async () => {
@@ -5137,7 +5009,7 @@ describe("<WindowHostModalHost />", () => {
       });
       renderStartPageHost(COLD_START_PRESENTATION, false, GATE_BLOCKING);
       expect(narratorSurface()).toBeNull();
-      expect(screen.queryByTestId("window-host-startup-card-layer")).toBeNull();
+      expect(screen.queryByTestId("window-host-startup-layer")).toBeNull();
 
       applySnapshot({
         attached: true,
@@ -5160,43 +5032,6 @@ describe("<WindowHostModalHost />", () => {
           .getAttribute("data-cause"),
       ).toBe("no-usable-host");
     });
-
-    it.each([
-      ["slow", { stage: "slow" as const }],
-      [
-        "failed",
-        { ensureFailure: { message: "the host task is disabled", code: null } },
-      ],
-    ])(
-      "draws the startup card with Retry for a %s local start while the pool's connecting wait still runs",
-      async (_label, localStart) => {
-        applySnapshot({
-          attached: true,
-          effectiveHostId: null,
-          targetHostId: LOCAL_HOST_ID,
-          servingPeer: null,
-          noPeerPresentation: "connecting",
-          leases: [
-            lease({ hostId: LOCAL_HOST_ID, status: "connecting", dead: null }),
-          ],
-        });
-        renderStartPageHost(
-          { ...COLD_START_PRESENTATION, canManageHost: true, ...localStart },
-          false,
-          GATE_BLOCKING,
-        );
-
-        await waitFor(() => {
-          expectCardWithoutDialog();
-        });
-        expect(
-          screen
-            .getByTestId("window-host-startup-card")
-            .getAttribute("data-cause"),
-        ).toBe("cold-start");
-        expect(screen.getByTestId("window-host-modal-retry")).toBeTruthy();
-      },
-    );
 
     it("draws the startup card with its update action for a host too old to serve, not the dialog", async () => {
       const fixture = await createModalHostRuntimeFixture(
@@ -5260,5 +5095,303 @@ describe("<WindowHostModalHost />", () => {
       );
       expect(screen.queryByTestId("window-host-modal")).toBeNull();
     });
+
+    function incompatible(
+      hostId: string,
+      hostVersion: string,
+    ): HostLeaseSnapshot {
+      return deadLease(hostId, {
+        reason: "incompatible",
+        detail: {
+          code: "older-host",
+          hostVersion,
+          minSupportedVersion: "2.0.0",
+          clientCompatibility: null,
+        },
+      });
+    }
+
+    async function startUpdating(
+      reopenForHostUpdate: (() => Promise<void>) | null,
+    ) {
+      const status: HostControllerStatus = {
+        ...controllerDataWithMutation(null),
+        lastEnsureFailure: reopenForHostUpdate
+          ? WINDOWS_HOST_REOPEN_REQUIRED
+          : null,
+      };
+      const fixture = await createRuntimeWithManagement(
+        remoteHostEntry("2.0.0", "current"),
+        "normal",
+        {
+          ...bannerManagement(),
+          ...(reopenForHostUpdate ? { reopenForHostUpdate } : {}),
+          getHostControllerStatus: () => Promise.resolve(status),
+        },
+      );
+      const controller = controllerFor(
+        { ...EMPTY_PRESENTATION, targetKind: "local", localBootIntent: true },
+        GATE_OPEN,
+      );
+      vi.useFakeTimers();
+      controllerStatus.data = status;
+      controllerStatus.dataUpdatedAt = Date.now();
+      applySnapshot({
+        targetHostId: LOCAL_HOST_ID,
+        leases: [incompatible(LOCAL_HOST_ID, "1.5.4")],
+      });
+      const redraw = renderHostWithRuntimeController(
+        fixture,
+        controller,
+        false,
+      );
+      if (reopenForHostUpdate)
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(5);
+        });
+      const offline = () => {
+        applySnapshot({
+          targetHostId: LOCAL_HOST_ID,
+          noPeerPresentation: "offline",
+          leases: [],
+        });
+        redraw();
+      };
+      const begin = (kind: MutationLaneStatus["kind"]) => {
+        controllerStatus.data = controllerDataWithMutation({
+          kind,
+          progress: null,
+          startedAt: new Date().toISOString(),
+        });
+        controllerStatus.dataUpdatedAt = Date.now();
+        offline();
+      };
+      return { begin, redraw, offline, fixture };
+    }
+
+    const card = () => screen.getByTestId("window-host-startup-card");
+    const updateButton = { name: "Update now" };
+
+    it("keeps Enable background service beside the local update card before a press", async () => {
+      const { fixture, redraw, offline } = await startUpdating(null);
+      await act(async () => {
+        fixture.runnerHost.setLocalHost({
+          hostId: LOCAL_HOST_ID,
+          websocketUrl: "ws://127.0.0.1:43210/rpc",
+          version: "1.5.4",
+          pid: 4242,
+          systemHostName: "Test computer",
+          displayName: "Test computer",
+          availability: "available",
+        });
+        await fixture.directory.refresh();
+      });
+      controllerStatus.data = {
+        ...controllerDataWithMutation(null),
+        updateDeferral: {
+          code: "E_SERVICE_REGISTRATION_DISABLED",
+          message: HOST_UPDATE_SERVICE_DISABLED_MESSAGE,
+        },
+      };
+      redraw();
+      expect(within(card()).getByRole("button", updateButton)).toBeTruthy();
+      const enable = { name: "Enable background service" };
+      expect(screen.getByRole("button", enable)).toBeTruthy();
+      offline();
+      expect(screen.getByRole("button", enable)).toBeTruthy();
+    });
+
+    it("keeps the reason an update must wait for another account", async () => {
+      const { redraw } = await startUpdating(null);
+      controllerStatus.data = {
+        ...controllerDataWithMutation(null),
+        updateDeferral: {
+          code: "E_SERVICE_TASK_NOT_OWNED",
+          message: SERVICE_TASK_NOT_OWNED_MESSAGE,
+        },
+      };
+      redraw();
+      expect(within(card()).getByRole("button", updateButton)).toBeTruthy();
+      expect(screen.getByText(SERVICE_TASK_NOT_OWNED_MESSAGE)).toBeTruthy();
+    });
+
+    const reopen = { name: "Reopen Traycer" };
+    it("leaves one working Reopen on the card and restores the strip on its own", async () => {
+      const request = vi.fn(() => Promise.resolve());
+      const { offline } = await startUpdating(request);
+      expect(screen.getAllByRole("button", reopen)).toHaveLength(1);
+      fireEvent.click(within(card()).getByRole("button", reopen));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1);
+      });
+      expect(request).toHaveBeenCalledTimes(1);
+      offline();
+      expect(screen.getByRole("button", reopen)).toBeTruthy();
+    });
+
+    it("keeps the local Reopen beside another computer's card", async () => {
+      const { redraw } = await startUpdating(() => Promise.resolve());
+      applySnapshot({
+        targetHostId: REMOTE_HOST_ID,
+        leases: [incompatible(REMOTE_HOST_ID, "1.4.9")],
+      });
+      redraw();
+      expect(card().textContent).toContain("1.4.9");
+      expect(screen.getByRole("button", reopen)).toBeTruthy();
+    });
+
+    it("keeps a running and then failed Reopen on the strip when the local card appears", async () => {
+      const request = Promise.withResolvers<void>();
+      const { redraw, offline } = await startUpdating(() => request.promise);
+      offline();
+      const strip = screen.getByRole("button", reopen);
+      fireEvent.click(strip);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5);
+      });
+      applySnapshot({
+        targetHostId: LOCAL_HOST_ID,
+        leases: [incompatible(LOCAL_HOST_ID, "1.5.4")],
+      });
+      redraw();
+      expect(within(card()).getByRole("button", reopen)).toBeTruthy();
+      expect(strip.isConnected && strip.hasAttribute("disabled")).toBe(true);
+      await act(async () => {
+        request.reject(new Error("reopen failed"));
+        await vi.advanceTimersByTimeAsync(5);
+      });
+      expect(screen.getByRole("alert").textContent).toContain(
+        "Couldn’t reopen Traycer",
+      );
+      expect(strip.isConnected).toBe(true);
+    });
+
+    it("hides only the duplicate local offer and restores it when the card goes away", async () => {
+      const { offline } = await startUpdating(null);
+      expect(within(card()).getByRole("button", updateButton)).toBeTruthy();
+      expect(screen.getAllByRole("button", updateButton)).toHaveLength(1);
+      offline();
+      expect(screen.getByText("No host is available")).toBeTruthy();
+      expect(screen.getByRole("button", updateButton)).toBeTruthy();
+    });
+
+    it("keeps the local offer when the card asks for an app update and lets that card go when the host stops", async () => {
+      const { begin, redraw } = await startUpdating(null);
+      controllerStatus.data = {
+        ...controllerDataWithMutation(null),
+        installedVersion: "2.0.0",
+        latestVersion: "2.0.1",
+        stagedVersion: "2.0.1",
+        updateReady: true,
+      };
+      applySnapshot({
+        targetHostId: LOCAL_HOST_ID,
+        leases: [
+          deadLease(LOCAL_HOST_ID, {
+            reason: "incompatible",
+            detail: {
+              code: "protocol-major-ahead",
+              hostVersion: "2.0.0",
+              minSupportedVersion: "2.0.0",
+              clientCompatibility: null,
+            },
+          }),
+        ],
+      });
+      redraw();
+
+      expect(card().getAttribute("data-variant")).toBe("update-host");
+      expect(screen.queryByTestId("window-host-modal-update-host")).toBeNull();
+      expect(screen.getByText(/2\.0\.1/)).toBeTruthy();
+      expect(screen.getByRole("button", updateButton)).toBeTruthy();
+
+      begin("apply");
+      expect(screen.getByText("No host is available")).toBeTruthy();
+      expect(card().getAttribute("data-variant")).toBe("offline");
+      expect(screen.queryByTestId("window-host-modal-update-host")).toBeNull();
+    });
+
+    it("keeps the apply heading through the gap and takes a fresh refusal from a still too old host", async () => {
+      const { begin, redraw } = await startUpdating(null);
+      begin("apply");
+      expect(
+        within(card()).getByText("Applying the host update…"),
+      ).toBeTruthy();
+      controllerStatus.data = controllerDataWithMutation(null);
+      applySnapshot({
+        targetHostId: LOCAL_HOST_ID,
+        leases: [incompatible(LOCAL_HOST_ID, "1.5.5")],
+      });
+      redraw();
+      expect(card().textContent).toContain("1.5.5");
+      expect(card().textContent).not.toContain("Applying the host update");
+      expect(screen.getAllByRole("button", updateButton)).toHaveLength(1);
+    });
+
+    it.each(["activate", "respawn"] as const)(
+      "keeps the local card during %s and releases it on failure",
+      async (kind) => {
+        const { begin, redraw } = await startUpdating(null);
+        begin(kind);
+        applySnapshot({
+          targetHostId: LOCAL_HOST_ID,
+          noPeerPresentation: "connecting",
+        });
+        expect(card().getAttribute("data-variant")).toBe("update-host");
+        controllerStatus.data = {
+          ...controllerDataWithMutation(null),
+          lastEnsureFailure: { message: "Update failed", code: null },
+        };
+        applySnapshot({
+          targetHostId: LOCAL_HOST_ID,
+          noPeerPresentation: "offline",
+        });
+        redraw();
+        expect(screen.getByText("No host is available")).toBeTruthy();
+      },
+    );
+
+    it("does not carry a local update onto another computer or hide its separate offer", async () => {
+      const { begin, redraw } = await startUpdating(null);
+      begin("apply");
+      applySnapshot({
+        targetHostId: REMOTE_HOST_ID,
+        leases: [incompatible(REMOTE_HOST_ID, "1.4.9")],
+      });
+      expect(card().textContent).toContain("1.4.9");
+      expect(card().textContent).not.toContain("Applying the host update");
+      controllerStatus.data = controllerDataWithMutation(null);
+      redraw();
+      expect(screen.getAllByRole("button", updateButton)).toHaveLength(2);
+      applySnapshot({
+        targetHostId: REMOTE_HOST_ID,
+        noPeerPresentation: "offline",
+      });
+      expect(screen.getByText("No host is available")).toBeTruthy();
+    });
+
+    it.each(["ended", "failed", "stalled"] as const)(
+      "rechecks lost progress and restores the offline card when the status read is %s",
+      async (result) => {
+        const { begin, redraw } = await startUpdating(null);
+        begin("apply");
+        expect(card().getAttribute("data-variant")).toBe("update-host");
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(5_000);
+        });
+        expect(controllerStatus.refetch).toHaveBeenCalledWith({
+          cancelRefetch: false,
+        });
+        if (result === "ended")
+          controllerStatus.data = controllerDataWithMutation(null);
+        if (result === "failed") controllerStatus.isError = true;
+        if (result === "stalled")
+          await act(async () => {
+            await vi.advanceTimersByTimeAsync(10_000);
+          });
+        redraw();
+        expect(screen.getByText("No host is available")).toBeTruthy();
+      },
+    );
   });
 });

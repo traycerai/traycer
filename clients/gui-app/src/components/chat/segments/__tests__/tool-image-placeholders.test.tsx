@@ -128,7 +128,7 @@ describe("generic tool image placeholders", () => {
   it("fills the blob-wait placeholder from the foreground and reserves the recorded aspect", () => {
     const view = renderEval(result(800, 400));
 
-    const placeholder = screen.getByText("Waiting for image sync");
+    const placeholder = screen.getByText("Loading image…");
     expect(placeholder.className).toContain("bg-foreground/");
     expect(placeholder.className).not.toContain("bg-muted");
     expect(paintedAspectRatios(view.container)).toContain(2);
@@ -142,7 +142,7 @@ describe("generic tool image placeholders", () => {
     };
     const view = renderEval(result(300, 600));
 
-    const overlay = screen.getByText("Loading image");
+    const overlay = screen.getByText("Loading image…");
     expect(overlay.className).toContain("bg-foreground/");
     expect(overlay.className).not.toContain("bg-muted");
     expect(paintedAspectRatios(view.container)).toContain(0.5);
@@ -158,7 +158,7 @@ describe("generic tool image placeholders", () => {
     (_label, width, height) => {
       const view = renderEval(result(width, height));
 
-      expect(screen.getByText("Waiting for image sync")).toBeTruthy();
+      expect(screen.getByText("Loading image…")).toBeTruthy();
       const ratios = paintedAspectRatios(view.container);
       expect(ratios.every((ratio) => Number.isFinite(ratio) && ratio > 0)).toBe(
         true,

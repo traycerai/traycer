@@ -967,11 +967,13 @@ describe("chat-record revision guard protects a pending overlay chain from a del
     const fenceBeforePush = store.getState().peekChatIngestSeq();
     expect(store.getState().chats.byId.c.title).toBe("A");
 
-    store.getState().applyChatRecordDelta({
-      kind: "upsert",
-      epicId: "epic-test",
-      record: chatRecord({ title: "C", revision: 2 }),
-    });
+    store.getState().applyChatRecordDeltas([
+      {
+        kind: "upsert",
+        epicId: "epic-test",
+        record: chatRecord({ title: "C", revision: 2 }),
+      },
+    ]);
     expect(store.getState().chats.byId.c.title).toBe("C");
 
     const requestId = await store.getState().beginRenameMutation("c", "B");

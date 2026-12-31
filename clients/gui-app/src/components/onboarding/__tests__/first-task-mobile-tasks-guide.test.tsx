@@ -52,6 +52,15 @@ vi.mock("@/hooks/ui/use-mobile-viewport", () => ({
   isMobileViewport: () => viewport.mobile,
 }));
 
+const screenShape = vi.hoisted(
+  (): { statusColumn: "closed-upright" | null } => ({
+    statusColumn: null,
+  }),
+);
+vi.mock("@/lib/layout/status-column", () => ({
+  useStatusColumn: () => screenShape.statusColumn,
+}));
+
 /** Only the four fields this branch reads off `useHistoryQuery`. */
 interface HistoryStub {
   readonly data:
@@ -186,6 +195,7 @@ async function expectCardTitle(title: string): Promise<void> {
 describe("FirstTaskLandingGuide mobile tasks branch", () => {
   beforeEach(() => {
     viewport.mobile = true;
+    screenShape.statusColumn = null;
     history.current = TASKS;
     history.searches = [];
     useHistorySearchStore.setState({ search: DEFAULT_HISTORY_SEARCH });
@@ -223,6 +233,25 @@ describe("FirstTaskLandingGuide mobile tasks branch", () => {
     for (const search of history.searches) {
       expect(search).toEqual(DEFAULT_HISTORY_SEARCH);
     }
+  });
+
+  it("teaches the edge swipe where the header draws no menu button, and opens the menu", async () => {
+    screenShape.statusColumn = "closed-upright";
+    const header = document.createElement("header");
+    header.setAttribute("data-testid", "app-header");
+    document.body.append(makeVisible(header));
+    render(<Harness />);
+    fireEvent(window, new Event("resize"));
+
+    await waitFor(() => expect(lastAnchor()).toBe(header));
+    const card = await screen.findByTestId("guide-coachmark");
+    expect(card.textContent).toContain("Swipe in from the left edge");
+    fireEvent.click(screen.getByRole("button", { name: /Open menu/ }));
+
+    expect(useMobileNavStore.getState().open).toBe(true);
+    mountDrawer(OPEN_SHEET);
+    fireEvent(window, new Event("resize"));
+    await expectCardTitle("Resume any task");
   });
 
   it("moves into the open drawer, and back out when it closes", async () => {
@@ -474,7 +503,7 @@ describe("FirstTaskLandingGuide mobile tasks branch", () => {
   it("takes the folder flow, not the hamburger, where the strip stands in for the drawer", async () => {
     mountTrigger();
     render(
-      <MobileStripFormContext.Provider value="rail">
+      <MobileStripFormContext.Provider value="hidden">
         <Harness />
       </MobileStripFormContext.Provider>,
     );

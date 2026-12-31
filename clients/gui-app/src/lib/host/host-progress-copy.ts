@@ -6,15 +6,7 @@ import type {
 
 /**
  * THE host-progress copy table. One wording per event, shared by the
- * window narrator and Settings ▸ Host.
- *
- * These two surfaces described the same mutation lane in two different
- * vocabularies: the boot overlay derived its heading from the progress STAGE
- * ("Downloading Traycer Host…" / "Setting up Traycer Host…") while Settings
- * derived it from the mutation KIND ("Setting up host", "Installing version"),
- * and the two even disagreed on units - MB against MiB - so the same install
- * read as two different sizes depending on which screen you watched it from.
- * Neither was wrong; there were simply two tables. This is the one table.
+ * host update action and Settings ▸ Host.
  *
  * Keyed on `(kind, stage)` and TOTAL over `MutationKind`: a new lane kind
  * fails to compile here naming its missing arm, rather than falling through to
@@ -48,21 +40,8 @@ export interface HostProgressView {
 const DOWNLOAD_STAGE = "download";
 
 /**
- * What a local-boot surface says when NO lane is running.
- *
- * Part of this table rather than inlined at the one surface that renders it,
- * because it is the same event ("we are waiting on this machine's host") the
- * lane headings continue - and it is the string a user stares at longest on a
- * launch that goes wrong.
- *
- * DELIBERATELY IDENTICAL to what the two boot surfaces BEFORE this one say
- * (the runtime-binding fallback in `traycer-app.tsx` and the gate's attach
- * cover). Those three are different React trees that a launch crosses in
- * sequence, and while a lane is idle they are all reporting the same fact:
- * Traycer is starting. This used to read "Starting local Traycer Host…" while
- * its predecessor read "Initializing Traycer Host…", so a single uninterrupted
- * wait looked like one modal being replaced by another. The moment a lane DOES
- * report, the headings below take over and say something genuinely new.
+ * What every surface waiting on a host says when no lane is running: the
+ * launch screen's label, and the hint on controls that need a host.
  */
 export const HOST_PROGRESS_IDLE_HEADING = "Starting Traycer…";
 

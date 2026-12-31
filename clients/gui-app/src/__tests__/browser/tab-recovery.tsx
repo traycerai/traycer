@@ -16,7 +16,7 @@ import {
   createRouter,
   RouterProvider,
 } from "@tanstack/react-router";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import {
   MockRunnerHost,
   MockTraycerCli,
@@ -53,6 +53,7 @@ import type { TabRef } from "@/stores/tabs/types";
 import { getHeaderTabs } from "@/stores/tabs/use-header-tabs";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 const ACCOUNT_ID = "browser-tab-recovery-account";
 const windowsBridgeValue = { bridge: null, hasHydrated: true } as const;
@@ -62,9 +63,7 @@ const browserWindowId =
 Reflect.set(globalThis, "runnerHost", {
   windows: { windowId: browserWindowId },
 });
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 
 let taskCounter = 0;
 let requestCounter = 0;

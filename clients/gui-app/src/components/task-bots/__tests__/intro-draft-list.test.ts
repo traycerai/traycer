@@ -1,5 +1,5 @@
 import { createElement, type ReactNode } from "react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook } from "@testing-library/react";
 import type { HostOwnerPrincipal } from "@traycer/protocol/host/host-status";
@@ -18,7 +18,27 @@ import {
   composerSurfaceKey,
   useSurfaceHostSelectionStore,
 } from "@/stores/host/surface-host-selection-store";
+import {
+  accountFactsOverride,
+  resetAccountFacts,
+} from "@/hooks/host/__tests__/new-task-host-seams";
+import {
+  accountFacts,
+  computerOption,
+  sandboxOption,
+} from "@/lib/composer/__tests__/new-task-host-fixture";
 import { useNewTaskTeamId } from "../intro-draft-list";
+
+vi.mock("@/lib/composer/new-bot-account-facts", async (importOriginal) =>
+  (
+    await import("@/hooks/host/__tests__/new-task-host-seams")
+  ).newAccountFactsModule(await importOriginal()),
+);
+vi.mock("@/hooks/host/use-new-bot-host", async () =>
+  (
+    await import("@/hooks/host/__tests__/new-task-host-seams")
+  ).newBotHostModule(),
+);
 
 const ACME: HostOwnerPrincipal = { kind: "team", id: "org-acme", name: "acme" };
 const ME: HostOwnerPrincipal = { kind: "user", id: "user-1" };
@@ -106,6 +126,7 @@ function renderNewTaskTeamId() {
 }
 
 afterEach(() => {
+  resetAccountFacts();
   resetHostConnectionRegistryForTest();
   useSurfaceHostSelectionStore.getState().resetForTests();
   useStagedSandboxStore.getState().clear(SURFACE_KEY);
@@ -180,5 +201,25 @@ describe("useNewTaskTeamId: the team the open new task belongs to", () => {
     });
 
     expect(result.current).toBe("org-acme");
+  });
+
+  it("names the team of the host the page will use when nothing is picked, and Personal once an own sandbox answers", () => {
+    installHostDirectory({ "host-acme": ACME, "host-mine": ME });
+    accountFactsOverride.current = accountFacts({
+      hosts: [computerOption("host-acme", "team", true)],
+      servingHostId: "host-acme",
+      unleased: [],
+    });
+    const { result, rerender } = renderNewTaskTeamId();
+    expect(result.current).toBe("org-acme");
+
+    accountFactsOverride.current = accountFacts({
+      hosts: [sandboxOption("host-mine", "awake", "me", false)],
+      servingHostId: null,
+      unleased: [],
+    });
+    rerender();
+
+    expect(result.current).toBeNull();
   });
 });

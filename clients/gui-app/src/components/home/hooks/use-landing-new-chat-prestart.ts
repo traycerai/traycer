@@ -1,7 +1,6 @@
 import { createElement, useMemo, type ReactNode } from "react";
 import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
-import { buildChatRunSettings } from "@/lib/composer/chat-run-settings";
 import {
   NEW_TASK_PRESTART_TARGET,
   useNewChatPrestart,
@@ -10,7 +9,10 @@ import {
   type NewChatPrestartSlotState,
 } from "@/lib/epics/new-chat-prestart";
 import { useStagedSandbox } from "@/stores/composer/staged-sandbox-store";
-import type { ComposerToolbarStore } from "@/stores/composer/composer-toolbar-store";
+import {
+  earlyStartSettings,
+  type ComposerToolbarStore,
+} from "@/stores/composer/composer-toolbar-store";
 import { useLandingLaunchWorkspace } from "./landing-workspace-context";
 
 interface LandingPrestartInput {
@@ -56,7 +58,7 @@ function LandingPrestartConnection(
   const active = prestart.edited && eligible;
   const settings = useStore(
     toolbarStore,
-    useShallow((state) => (active ? buildChatRunSettings(state) : null)),
+    useShallow((state) => (active ? earlyStartSettings(state) : null)),
   );
   const workspace = useLandingLaunchWorkspace(draftKey, hostId, active);
   // Only while Send would go ahead: `submitDraft` refuses an empty model.

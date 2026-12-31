@@ -4,18 +4,20 @@
  * there is one. `deliverNotificationClick` falls back to owned-or-MRU
  * delivery whenever this reports no match.
  *
- * Understands two click-payload shapes (mirrors the gui-app parsers in
+ * Understands three click-payload shapes (mirrors the gui-app parsers in
  * `notification-activation-envelope.ts` / `notifications/payload.ts`, which
  * main cannot import - that code is browser-only):
  *  - the V1 activation envelope: `{kind: "notificationActivation", version: 1,
  *    route, feed, originHostId}`, where `route` is a `NotificationPayload`;
- *  - a legacy raw route payload: the `NotificationPayload` itself, unwrapped.
+ *  - a legacy raw route payload: the `NotificationPayload` itself, unwrapped;
+ *  - a `ChatLink`, which names its chat as a chat route does.
  *
  * Every narrowing step fails closed: a structural mismatch anywhere (missing
  * field, wrong type, unrecognized kind) yields no match rather than guessing,
  * so a malformed or future-shaped payload can never mis-route a click - it
  * just falls through to the existing owned-or-MRU behavior.
  */
+import { cloudChatIdOf } from "@traycer/protocol/persistence/chat-sync/cloud-chat-id";
 import type {
   JsonValue,
   PerWindowSnapshot,
@@ -42,7 +44,8 @@ const CHAT_TILE_TYPES = new Set([
   "terminal",
 ]);
 
-/** Mirrors `NotificationPayloadKind` in gui-app's `notifications/payload.ts`. */
+/** Mirrors `NotificationPayloadKind` in gui-app's `notifications/payload.ts`,
+ * and the `ChatLink` delivered over the same channel. */
 const KNOWN_ROUTE_KINDS = new Set([
   "session",
   "artifact",
@@ -51,6 +54,7 @@ const KNOWN_ROUTE_KINDS = new Set([
   "interview",
   "chat",
   "terminal",
+  "chatLink",
 ]);
 
 /** Mirrors `NotificationActivationEnvelopeFeedSource` in gui-app's
@@ -64,7 +68,12 @@ const KNOWN_FEED_SOURCES = new Set(["host", "app-local", "global"]);
  * gui-app's `notifications/payload.ts`), so they need the same chat-tile
  * targeting.
  */
-const CHAT_TARGET_ROUTE_KINDS = new Set(["chat", "approval", "interview"]);
+const CHAT_TARGET_ROUTE_KINDS = new Set([
+  "chat",
+  "approval",
+  "interview",
+  "chatLink",
+]);
 
 export interface NotificationClickTarget {
   readonly epicId: string | null;
@@ -155,9 +164,13 @@ function readRouteFields(route: unknown): {
   if (!CHAT_TARGET_ROUTE_KINDS.has(route.kind)) {
     return { epicId, ...allNullFields };
   }
+  const chatId = readString(route.chatId);
   return {
     epicId,
-    chatId: readString(route.chatId),
+    chatId:
+      chatId === null || route.surface === "terminal"
+        ? chatId
+        : cloudChatIdOf(chatId),
     tabId: null,
     artifactId: null,
   };
@@ -235,7 +248,14 @@ function tileMatchesContent(
   allowedTypes: ReadonlySet<string> | null,
 ): boolean {
   if (!isJsonRecord(tile)) return false;
-  if (tile.id !== contentId) return false;
+  // Main can still hold the serialized tile from before renderer hydration.
+  const id =
+    allowedTypes === CHAT_TILE_TYPES &&
+    tile.type === "chat" &&
+    typeof tile.id === "string"
+      ? cloudChatIdOf(tile.id)
+      : tile.id;
+  if (id !== contentId) return false;
   if (
     allowedTypes !== null &&
     (typeof tile.type !== "string" || !allowedTypes.has(tile.type))

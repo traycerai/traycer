@@ -28,4 +28,15 @@ export * from "./status-subscribe";
 export * from "./artifact-subscribe";
 export * from "./canvas-subscribe";
 export * from "./lane-unaries";
+export * from "./migration-lesson";
+export * from "./chat-role-change";
+export * from "./chats-during-migration";
+export * from "./chat-choices";
+// The artifact index by coverage, the questions asked of it, and the orders
+// every sorter of it shares.
+export * from "./index-subscribe";
+export * from "./index-questions";
+export * from "./index-order";
+export * from "./index-delete";
+export * from "./index-export";
 export * from "./create-intent-subscribe";

@@ -39,11 +39,10 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 
 import { collectImageAtoms } from "@/lib/composer/image-atoms";
 import {
-  registerExtraImageRootSource,
+  registerContentRootSource,
   registerExtraImageSizeSource,
 } from "@/lib/composer/landing-image-budget";
 import { scheduleLandingImageReconcile } from "@/lib/composer/landing-image-gc";
-import { blobHashesFromContent } from "@/lib/drafts/draft-write-codec";
 
 const contentByHolder = new Map<string, JsonContent>();
 
@@ -74,13 +73,9 @@ export function releaseComposerContentImageRoots(holderId: string): void {
   scheduleLandingImageReconcile();
 }
 
-/** Every image hash any live holder still references. */
-export function composerContentImageRootHashes(): ReadonlyArray<string> {
-  const hashes: string[] = [];
-  for (const content of contentByHolder.values()) {
-    hashes.push(...blobHashesFromContent(content));
-  }
-  return hashes;
+/** Every document a live holder still needs the bytes of. */
+export function heldComposerContents(): ReadonlyArray<JsonContent> {
+  return [...contentByHolder.values()];
 }
 
 /**
@@ -152,8 +147,8 @@ export function __resetComposerContentImageRootsForTests(): void {
  * the node says exactly how big it is: an inline edit of a 3 MiB attachment is
  * billed the ceiling instead, and each concurrent hold repeats the error.
  *
- * `collectImageAtoms` rather than `blobHashesFromContent` above, because this
- * needs the atom's `size` and not only its digest. A node with no declared
+ * `collectImageAtoms`, because this needs the atom's `size` and not only its
+ * digest. A node with no declared
  * size contributes 0 and falls back to the ceiling, which is the same answer it
  * had before - "declares nothing" is not "declares zero", and `rootByteCost`
  * treats a 0 as absent for exactly that reason.
@@ -169,7 +164,7 @@ function composerContentImageDeclaredSizes(): ReadonlyMap<string, number> {
   return sizeByHash;
 }
 
-registerExtraImageRootSource({ hashes: composerContentImageRootHashes });
+registerContentRootSource({ contents: heldComposerContents });
 registerExtraImageSizeSource({
   declaredSizes: composerContentImageDeclaredSizes,
 });

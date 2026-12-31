@@ -3,6 +3,7 @@ import {
   type ReactElement,
   type ReactNode,
   type Ref,
+  type RefObject,
 } from "react";
 import { MoreHorizontal } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -14,6 +15,8 @@ import { useUndrawnRowMenuTrigger } from "@/components/epic-canvas/sidebar/use-u
 /** The menu root a gate's body mounts around the gate's own trigger. */
 export interface SwitcherRowMenu {
   readonly trigger: ReactElement;
+  /** The trigger's element, which a dialog the menu opens gives focus back to. */
+  readonly triggerRef: RefObject<HTMLButtonElement | null>;
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
 }
@@ -31,12 +34,17 @@ export interface SwitcherRowMenu {
  * (`SwitcherRowMenuPress`), through that handle, and the same trigger stays in
  * the row undrawn (`UndrawnRowMenuTrigger`). `null` draws the "…".
  */
-export function SwitcherRowMenuGate(props: {
+export interface SwitcherRowMenuGateProps {
   readonly nodeId: string;
   readonly name: string;
   readonly pressHandle: Ref<SwitcherRowMenuHandle> | null;
+  readonly progress?: ReactNode;
   readonly children: (menu: SwitcherRowMenu) => ReactNode;
-}): ReactNode {
+}
+
+export function SwitcherRowMenuGate(
+  props: SwitcherRowMenuGateProps,
+): ReactNode {
   const {
     mounted,
     open,
@@ -70,6 +78,7 @@ export function SwitcherRowMenuGate(props: {
     "data-testid": `switcher-more-${props.nodeId}`,
     onPointerDown,
   };
+  const progress = props.progress ?? null;
   const trigger =
     props.pressHandle === null ? (
       <Button
@@ -78,14 +87,35 @@ export function SwitcherRowMenuGate(props: {
         size="icon-sm"
         className="shrink-0"
         {...triggerProps}
+        aria-busy={progress !== null || undefined}
         onKeyDown={onKeyDown}
         onClick={onClick}
       >
-        <MoreHorizontal className="size-4" />
+        {progress ?? <MoreHorizontal className="size-4" />}
       </Button>
     ) : (
-      <UndrawnRowMenuTrigger {...triggerProps} {...undrawnProps} />
+      <UndrawnRowMenuTrigger
+        {...triggerProps}
+        {...undrawnProps}
+        aria-busy={progress !== null || undefined}
+      />
     );
-  if (!mounted) return trigger;
-  return props.children({ trigger, open, onOpenChange: setOpen });
+  const content = mounted
+    ? props.children({
+        trigger,
+        triggerRef,
+        open,
+        onOpenChange: setOpen,
+      })
+    : trigger;
+  return (
+    <>
+      {content}
+      {progress !== null && props.pressHandle !== null ? (
+        <span className="flex size-7 shrink-0 items-center justify-center">
+          {progress}
+        </span>
+      ) : null}
+    </>
+  );
 }

@@ -6,7 +6,7 @@ import {
 } from "@traycer/protocol/host/epic/task-kind";
 import {
   taskFiltersSchema,
-  listTasksRequestSchema,
+  listTasksRequestSchemaPre113,
   listTasksRequestSchemaPre110,
   listTasksResponseSchemaPre17,
   listTasksResponseSchemaPre18,
@@ -45,7 +45,7 @@ export const taskLabelSchema = lazySchema(() =>
   }),
 );
 export type TaskLabel = z.infer<typeof taskLabelSchema>;
-export const labelCatalogCommandSchema = lazySchema(() =>
+export const labelCatalogCommandSchemaV10 = lazySchema(() =>
   z.discriminatedUnion("operation", [
     z.object({
       operation: z.literal("create"),
@@ -81,6 +81,19 @@ export const labelCatalogCommandSchema = lazySchema(() =>
         z.object({ kind: z.literal("reuse"), labelId: id }),
       ]),
     }),
+  ]),
+);
+/**
+ * `ownerId` on a create names the catalog the label joins: the caller's own
+ * id, or a team the caller is a member of. Absent means the caller's own.
+ * An update or a delete finds its label by id among those same catalogs.
+ * There is no copy: a task shows the labels of one catalog only.
+ */
+export const labelCatalogCommandSchema = lazySchema(() =>
+  z.discriminatedUnion("operation", [
+    labelCatalogCommandSchemaV10.options[0].extend({ ownerId: id.optional() }),
+    labelCatalogCommandSchemaV10.options[1],
+    labelCatalogCommandSchemaV10.options[2],
   ]),
 );
 export type LabelCatalogCommand = z.infer<typeof labelCatalogCommandSchema>;
@@ -312,12 +325,22 @@ export type OrganizationMutationResult = z.infer<
   typeof organizationMutationResultSchema
 >;
 
-// Active labels plus the caller's removed lifetimes for safe reattachment.
-export const taskLabelStateSchema = lazySchema(() =>
+// Active labels plus the removed lifetimes of the task's catalog, for safe
+// reattachment.
+export const taskLabelStateSchemaV10 = lazySchema(() =>
   z.object({
     labels: z.array(taskLabelSchema),
     removed: z.array(z.object({ ownerId: id, labelId: id, assignmentId: id })),
   }),
+);
+/**
+ * `catalogOwnerId` is the owner of the one catalog whose labels this task
+ * takes: the team of a team environment's task, otherwise a person. An
+ * attach names a label of that catalog and no other. Older servers omit it;
+ * the catalog is then the caller's own.
+ */
+export const taskLabelStateSchema = lazySchema(() =>
+  taskLabelStateSchemaV10.extend({ catalogOwnerId: id.optional() }),
 );
 export type TaskLabelState = z.infer<typeof taskLabelStateSchema>;
 
@@ -330,9 +353,20 @@ export const cloudTaskFiltersSchemaPre13 = lazySchema(() =>
     includeUngrouped: z.boolean().optional(),
   }),
 );
-export const cloudTaskFiltersSchema = lazySchema(() =>
+// `organization.history@1.3` filters, frozen before `environmentIds` and
+// `taskKindsMatchSeparate` (`@1.4`).
+export const cloudTaskFiltersSchemaPre14 = lazySchema(() =>
   cloudTaskFiltersSchemaPre13.extend({
     taskKinds: z.array(taskKindSchema).max(10).optional(),
+  }),
+);
+export const cloudTaskFiltersSchema = lazySchema(() =>
+  cloudTaskFiltersSchemaPre14.extend({
+    environmentIds: z
+      .array(z.string().trim().min(1).max(64))
+      .max(50)
+      .optional(),
+    taskKindsMatchSeparate: z.literal(true).optional(),
   }),
 );
 export type CloudTaskFilters = z.infer<typeof cloudTaskFiltersSchema>;
@@ -345,12 +379,19 @@ export const cloudListTasksRequestSchemaPre12 = lazySchema(() =>
 );
 // `organization.history@1.2` requests, frozen before `taskKinds` (`@1.3`).
 export const cloudListTasksRequestSchemaPre13 = lazySchema(() =>
-  listTasksRequestSchema.extend({
+  listTasksRequestSchemaPre113.extend({
     filters: cloudTaskFiltersSchemaPre13.nullable(),
   }),
 );
+// `organization.history@1.3` requests, frozen before `environmentIds` and
+// `taskKindsMatchSeparate` (`@1.4`).
+export const cloudListTasksRequestSchemaPre14 = lazySchema(() =>
+  listTasksRequestSchemaPre113.extend({
+    filters: cloudTaskFiltersSchemaPre14.nullable(),
+  }),
+);
 export const cloudListTasksRequestSchema = lazySchema(() =>
-  listTasksRequestSchema.extend({
+  listTasksRequestSchemaPre113.extend({
     filters: cloudTaskFiltersSchema.nullable(),
   }),
 );
@@ -403,9 +444,27 @@ export const cloudListTasksResponseSchemaPre13 = lazySchema(() =>
 );
 
 // `organization.history@1.3`: carries optional `kind` and `appearance` so
-// filtered history rows retain their Factory badge.
-export const cloudListTaskLightSchema = lazySchema(() =>
+// filtered history rows retain their Factory badge. Frozen before
+// `ownerEnvironmentId` and `appliedFilterContract` (`@1.4`).
+export const cloudListTaskLightSchemaPre14 = lazySchema(() =>
   cloudListTaskLightSchemaPre13.extend(taskKindFactsSchema.partial().shape),
+);
+export const cloudListTasksResponseSchemaPre14 = lazySchema(() =>
+  listTasksResponseSchemaPre18.extend({
+    tasks: z.array(cloudListTaskLightSchemaPre14),
+    organizationFacets: z
+      .object({ labelNames: z.array(labelNameSchema) })
+      .optional(),
+  }),
+);
+
+// `organization.history@1.4`: carries optional `ownerEnvironmentId` on rows
+// and `appliedFilterContract` on the page so clients can verify end-to-end
+// cloud enforcement of `@1.4` environment and independent kind/label filters.
+export const cloudListTaskLightSchema = lazySchema(() =>
+  cloudListTaskLightSchemaPre14.extend({
+    ownerEnvironmentId: z.string().optional(),
+  }),
 );
 export const cloudListTasksResponseSchema = lazySchema(() =>
   listTasksResponseSchemaPre18.extend({
@@ -413,6 +472,7 @@ export const cloudListTasksResponseSchema = lazySchema(() =>
     organizationFacets: z
       .object({ labelNames: z.array(labelNameSchema) })
       .optional(),
+    appliedFilterContract: z.literal("v1.4").optional(),
   }),
 );
 export type CloudListTasksResponse = z.infer<

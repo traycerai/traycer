@@ -6,12 +6,12 @@ import {
 } from "@traycer/protocol/host/factory-dashboard/custom-metrics";
 import {
   callHostRpcWithDispatch,
-  parseCanonicalHostResponse,
   parseUserInput,
   PLAIN_DISPATCH,
   toAgentCliError,
   type HostRpcDispatch,
 } from "../internal/host-rpc";
+import { parseCanonicalHostResponse } from "../internal/canonical-host-response";
 import { readEpicId, resolveShellEpicId } from "../internal/agent-context";
 import {
   PROCESS_AGENT_ENVIRONMENT,

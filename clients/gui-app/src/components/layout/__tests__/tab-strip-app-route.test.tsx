@@ -13,10 +13,20 @@ import {
 } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { PENDING_CLOUD_CHATS } from "@/components/migration-lesson/test-support/pending-cloud-chat-answer";
+import { EpicMigrationModal } from "@/components/epic-canvas/dialogs/epic-migration-modal";
+import { useEpicMigrationState } from "@/lib/epic-selectors";
+import { NOTHING_LIT_OR_OPEN } from "@/components/migration-lesson/before-now-state";
+import { NOTHING_SAID } from "@/components/migration-lesson/use-computer-chats";
+import {
+  useMigrationLessonWindow,
+  type WaitList,
+} from "@/components/migration-lesson/use-migration-lesson-window";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { routeTree } from "@/routeTree.gen";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useOnboardingStore } from "@/stores/onboarding/onboarding-store";
+import { useWhatsNewStore } from "@/stores/onboarding/whats-new-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { installTabSyncCoordinator } from "@/lib/tab-sync/tab-sync-coordinator";
@@ -29,6 +39,15 @@ import {
 // Reconciliation install is owned by `WindowsBridgeProvider` in
 // production. Test mounts skip the provider, so install once here.
 installTabSyncCoordinator({ readyPromise: Promise.resolve() });
+
+const EMPTY_WAIT_LIST: WaitList = {
+  beganIn: 1,
+  chats: [],
+  isWhole: false,
+  computer: NOTHING_SAID,
+  view: NOTHING_LIT_OR_OPEN,
+  onViewChange: () => undefined,
+};
 
 const pinTestState = vi.hoisted(() => ({
   mutate: vi.fn(),
@@ -66,6 +85,14 @@ vi.mock("@/components/layout/bridges/notification-emission-controller", () => ({
 // other shell bridges.
 vi.mock("@/components/layout/bridges/visible-screen-publisher", () => ({
   VisibleScreenPublisher: () => null,
+}));
+// Always mounted by RootComponent too, and it takes connector links from the
+// runner host this harness does not build.
+vi.mock("@/components/layout/bridges/connector-link-bridge", () => ({
+  ConnectorLinkBridge: () => null,
+}));
+vi.mock("@/components/connector-app-link-host", () => ({
+  ConnectorAppLinkHost: () => null,
 }));
 vi.mock("@/hooks/notifications/use-app-icon-badge", () => ({
   useAppIconBadge: () => undefined,
@@ -140,7 +167,10 @@ vi.mock("@/hooks/epic/use-epic-pin-local-home-support", () => ({
 }));
 vi.mock("@/lib/host", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/host")>();
-  const client = { getActiveHostId: () => null };
+  const client = {
+    getActiveHostId: () => null,
+    onChange: () => () => undefined,
+  };
   return {
     ...actual,
     useHostClient: () => client,
@@ -150,6 +180,9 @@ vi.mock("@/lib/host", async (importOriginal) => {
   };
 });
 
+vi.mock("@/components/layout/voice/call-outcome-notice", () => ({
+  CallOutcomeNotice: () => null,
+}));
 vi.mock("@/components/layout/bridges/tray-open-epic-bridge", () => ({
   TrayOpenEpicBridge: () => null,
 }));
@@ -230,13 +263,30 @@ vi.mock("@/components/epic-canvas/epic-route-session-body", () => ({
   ),
 }));
 
+vi.mock("@/lib/epic-selectors", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/epic-selectors")>()),
+  useEpicMigrationState: vi.fn(),
+  useEpicRetryMigration: () => vi.fn(),
+}));
+
+vi.mock("@/components/migration-lesson/use-migration-lesson-window", () => ({
+  useMigrationLessonWindow: vi.fn(),
+}));
+
 vi.mock("@/components/epic-tabs/epic-surface", () => ({
   EpicSurface: (props: { readonly epicId: string; readonly tabId: string }) => (
     <div
       data-epic-id={props.epicId}
       data-tab-id={props.tabId}
       data-testid="epic-route-session-body"
-    />
+    >
+      {props.epicId === "epic-migrating" ? (
+        <EpicMigrationModal
+          tabId={props.tabId}
+          cloudChats={PENDING_CLOUD_CHATS}
+        />
+      ) : null}
+    </div>
   ),
 }));
 
@@ -274,10 +324,6 @@ vi.mock("@/components/epics/epics-route", () => ({
   EpicsRoute: () => <div data-testid="epics-history-route" />,
 }));
 
-vi.mock("@/components/layout/root-landing-page", () => ({
-  RootLandingPage: () => <div data-testid="landing-route" />,
-}));
-
 function resetStores(): void {
   // A saved top placement, which the desktop draws as the left task list these
   // cases navigate from.
@@ -305,6 +351,7 @@ function resetStores(): void {
   );
   // Past the one-time tour, so RootComponent's onboarding render gate is inert.
   useOnboardingStore.setState({ completedAt: 1_700_000_000_000 });
+  useWhatsNewStore.setState({ phase: "closed" });
 }
 
 function renderAppAt(initialPath: string) {
@@ -325,6 +372,39 @@ function renderAppAt(initialPath: string) {
       </TooltipProvider>
     </QueryClientProvider>,
   );
+  return router;
+}
+
+async function openMigration(
+  size: "small" | "large",
+  status: "running" | "error" | "not-allowed",
+  disconnected: boolean,
+) {
+  vi.mocked(useEpicMigrationState).mockReturnValue({
+    status,
+    phase: status === "running" ? "prepare" : null,
+    chunksDone: 0,
+    chunksTotal: 0,
+    waitingForConnection: disconnected,
+  });
+  const lesson = vi.mocked(useMigrationLessonWindow);
+  if (size === "small") lesson.mockReturnValue(null);
+  else if (status === "error")
+    lesson.mockReturnValue({ shows: "failure", list: EMPTY_WAIT_LIST });
+  else
+    lesson.mockReturnValue({
+      shows: "wait",
+      connectionIsLost: disconnected,
+      progress: { step: "prepare", percent: null },
+      list: EMPTY_WAIT_LIST,
+    });
+  const tabId = useEpicCanvasStore
+    .getState()
+    .openEpicTab("epic-migrating", "Migrating");
+  const router = renderAppAt(`/epics/epic-migrating/${tabId}`);
+  await screen.findByRole("dialog");
+  if (disconnected)
+    expect(screen.getByText("Waiting for a connection")).toBeTruthy();
   return router;
 }
 
@@ -354,5 +434,52 @@ describe("app route tab-strip navigation", () => {
     await waitFor(() => {
       expect(router.state.location.pathname).toBe(`/draft/${draftId}`);
     });
+  });
+
+  it.each([
+    ["small", "running", false],
+    ["small", "running", true],
+    ["small", "error", false],
+    ["small", "not-allowed", false],
+    ["large", "running", false],
+    ["large", "running", true],
+    ["large", "error", false],
+  ] as const)(
+    "opens the start page after closing the only task (%s, %s, disconnected %s)",
+    async (size, status, disconnected) => {
+      const router = await openMigration(size, status, disconnected);
+      expect(useTabsStore.getState().stripOrder).toHaveLength(1);
+      expect(useLandingDraftStore.getState().drafts).toHaveLength(0);
+
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: status === "not-allowed" ? "Close tab" : "Close",
+        }),
+      );
+
+      await waitFor(() =>
+        expect(router.state.location.pathname).toMatch(/^\/draft\/(?!new$).+/),
+      );
+      await screen.findByTestId("draft-surface");
+      const { drafts } = useLandingDraftStore.getState();
+      expect(drafts).toHaveLength(1);
+      expect(router.state.location.pathname).toBe(`/draft/${drafts[0]?.id}`);
+      expect(useEpicCanvasStore.getState().openTabOrder).toHaveLength(0);
+    },
+  );
+
+  it("returns to the other tab when closing a migrating task", async () => {
+    const draftId = useLandingDraftStore.getState().createDraft(null);
+    const router = await openMigration("small", "running", false);
+    expect(useTabsStore.getState().stripOrder).toHaveLength(2);
+
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+
+    await waitFor(() =>
+      expect(router.state.location.pathname).toBe(`/draft/${draftId}`),
+    );
+    await screen.findByTestId("draft-surface");
+    expect(useEpicCanvasStore.getState().openTabOrder).toHaveLength(0);
+    expect(useLandingDraftStore.getState().drafts).toHaveLength(1);
   });
 });

@@ -1,5 +1,6 @@
 import { StrictMode, type ReactNode } from "react";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -12,12 +13,17 @@ import type {
   ArtifactVersionsListResponse,
   ArtifactVersionsRestoreResponse,
 } from "@traycer/protocol/host/epic/artifact-versions";
-import type { PermissionRole } from "@traycer/protocol/host/epic/unary-schemas";
+import type {
+  CollaboratorEntry,
+  PermissionRole,
+} from "@traycer/protocol/host/epic/unary-schemas";
 import {
   EpicSessionContext,
   EpicSessionPresentationContext,
 } from "@/lib/registries/epic-session-registry";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import {
@@ -48,6 +54,8 @@ interface MutationConfig {
   readonly invalidateMethods: ReadonlyArray<string>;
   readonly onSuccess?: (
     response: ArtifactVersionsListResponse | ArtifactVersionsRestoreResponse,
+    variables: Readonly<Record<string, unknown>>,
+    hostId: string,
   ) => void;
 }
 
@@ -84,9 +92,9 @@ const state = vi.hoisted(() => ({
   historyIsError: false,
   historyDataUpdatedAt: 1,
   hostLabels: new Map<string, string | null>(),
+  collaborators: [] as CollaboratorEntry[],
   historyRefetchCalls: 0,
   olderEntries: [] as ArtifactVersionObservationEntry[],
-  settingsEnabled: true,
   blobByObservationId: new Map<
     string,
     { readonly contentHash: string; readonly markdown: string }
@@ -100,12 +108,17 @@ const state = vi.hoisted(() => ({
     currentHash: "b".repeat(64),
   } satisfies ArtifactVersionsRestoreResponse,
   preflightError: false,
-  restoreExecute: null as ArtifactVersionsRestoreResponse | null,
+  restoreExecute: null as
+    | ArtifactVersionsRestoreResponse
+    | Promise<ArtifactVersionsRestoreResponse>
+    | null,
   permissionRole: "owner" as PermissionRole | null,
+  /** The host the tab is on. */
+  hostId: "host-a",
 }));
 
 vi.mock("@/components/epic-canvas/hooks/use-tab-host-id", () => ({
-  useTabHostId: () => "host-a",
+  useTabHostId: () => state.hostId,
 }));
 
 vi.mock("@/hooks/host/use-host-directory-entry", () => ({
@@ -189,18 +202,13 @@ vi.mock("@/hooks/host/use-host-query", () => ({
         },
       };
     }
-    if (args.method === "epic.artifactVersionSettings.get") {
+    if (args.method === "epic.listCollaborators") {
       return {
         data: {
-          settings: {
-            enabled: state.settingsEnabled,
-            retentionDays: 30,
-            maxVersionsPerArtifact: 100,
-            maxBytesPerArtifact: 16 * 1024 * 1024,
-          },
+          collaborators: state.collaborators,
+          collaboratorsAvailable: true,
         },
-        isLoading: false,
-        isError: false,
+        error: null,
       };
     }
     const observationId = args.params.observationId;
@@ -237,8 +245,13 @@ vi.mock("@/hooks/host/use-host-scoped-mutation", () => ({
         options: MutationOptions | undefined,
       ) => {
         state.mutationCalls.push({ method: config.method, variables });
+        const hostId = state.hostId;
         if (config.method === "epic.artifactVersions.list") {
-          config.onSuccess?.({ entries: state.olderEntries, nextCursor: null });
+          config.onSuccess?.(
+            { entries: state.olderEntries, nextCursor: null },
+            variables,
+            hostId,
+          );
           return;
         }
         if (
@@ -249,15 +262,22 @@ vi.mock("@/hooks/host/use-host-scoped-mutation", () => ({
             options?.onError?.();
             return;
           }
+          config.onSuccess?.(state.restorePreflight, variables, hostId);
           options?.onSuccess?.(state.restorePreflight);
           return;
         }
+        const reply = state.restoreExecute;
         if (
           config.method === "epic.artifactVersions.restore" &&
           variables.mode === "execute" &&
-          state.restoreExecute !== null
+          reply !== null
         ) {
-          options?.onSuccess?.(state.restoreExecute);
+          const finish = (response: ArtifactVersionsRestoreResponse) => {
+            config.onSuccess?.(response, variables, hostId);
+            options?.onSuccess?.(response);
+          };
+          if (reply instanceof Promise) void reply.then(finish);
+          else finish(reply);
         }
       },
     };
@@ -287,7 +307,6 @@ const HISTORY_METHODS = [
   "epic.artifactVersions.list",
   "epic.artifactVersions.getBlob",
   "epic.artifactVersions.restore",
-  "epic.artifactVersionSettings.get",
 ] as const;
 
 function observation(
@@ -316,13 +335,14 @@ function observation(
 
 function userSessionObservation(
   observationId: string,
+  userId: string,
   hostId: string | undefined,
 ): ArtifactVersionObservationEntry {
   return {
     ...observation(observationId, null),
     provenance: {
       kind: "user_session",
-      userId: "private-user-value",
+      userId,
       ...(hostId === undefined ? {} : { hostId }),
     },
   };
@@ -404,9 +424,9 @@ describe("<ArtifactVersionHistoryEntryPoint />", () => {
     state.historyIsError = false;
     state.historyDataUpdatedAt = 1;
     state.hostLabels.clear();
+    state.collaborators = [];
     state.historyRefetchCalls = 0;
     state.olderEntries = [];
-    state.settingsEnabled = true;
     state.blobByObservationId.clear();
     state.blobErrorObservationIds.clear();
     state.blobRefetchCalls = [];
@@ -419,11 +439,13 @@ describe("<ArtifactVersionHistoryEntryPoint />", () => {
     state.preflightError = false;
     state.restoreExecute = null;
     state.permissionRole = "owner";
+    state.hostId = "host-a";
   });
 
   afterEach(() => {
     viewportMock.phone = false;
     cleanup();
+    useAuthStore.setState(useAuthStore.getInitialState(), true);
     epicHandle.dispose();
     vi.restoreAllMocks();
   });
@@ -456,12 +478,14 @@ describe("<ArtifactVersionHistoryEntryPoint />", () => {
         fireEvent.click(
           screen.getByTestId("artifact-version-history-maximize"),
         );
+      state.queryCalls = [];
       result.rerender(historyTree(epicHandle, true));
       const panel = screen.getByTestId("artifact-version-history-panel");
       expect(panel.hasAttribute("inert")).toBe(false);
-      expect(
-        state.queryCalls.slice(-4).every((query) => !query.options.enabled),
-      ).toBe(true);
+      expect(state.queryCalls.length).toBeGreaterThan(0);
+      expect(state.queryCalls.every((query) => !query.options.enabled)).toBe(
+        true,
+      );
       expect(
         screen
           .getByRole("button", { name: "Load older versions" })
@@ -488,6 +512,72 @@ describe("<ArtifactVersionHistoryEntryPoint />", () => {
         (query) => query.method === "epic.deletedArtifacts.list",
       ),
     ).toBe(false);
+  });
+
+  /** Opens history on version A alone and asks to restore what it shows. */
+  function askToRestoreOnlyVersion(): {
+    readonly result: RenderResult;
+    readonly older: ArtifactVersionObservationEntry;
+    readonly newer: ArtifactVersionObservationEntry;
+  } {
+    const older = observation("observation-a", "Version A");
+    const newer = {
+      ...observation("observation-b", "Version B"),
+      contentHash: HASH_B,
+      localSeq: 2,
+      capturedAt: older.capturedAt + 60_000,
+    };
+    state.historyEntries = [older];
+    state.blobByObservationId.set("observation-a", {
+      contentHash: HASH_A,
+      markdown: "body A",
+    });
+    state.blobByObservationId.set("observation-b", {
+      contentHash: HASH_B,
+      markdown: "body B",
+    });
+    const result = openHistory();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Restore this version" }),
+    );
+    return { result, older, newer };
+  }
+
+  it("keeps showing and restoring the default version when a newer one is listed above it", () => {
+    const { result, older, newer } = askToRestoreOnlyVersion();
+
+    state.historyEntries = [newer, older];
+    state.historyDataUpdatedAt = 2;
+    result.rerender(historyTree(epicHandle, false));
+
+    const shown = screen.getByTestId("diff-content").textContent;
+    expect(shown).toContain("body A");
+    expect(shown).not.toContain("body B");
+    fireEvent.click(
+      screen.getByRole("button", { name: "Restore as new version" }),
+    );
+    expect(state.mutationCalls.at(-1)?.variables).toMatchObject({
+      mode: "execute",
+      targetObservationId: "observation-a",
+    });
+  });
+
+  it("closes the confirmation, restoring nothing, when the version asked about can no longer be shown", () => {
+    const { result, newer } = askToRestoreOnlyVersion();
+
+    state.historyEntries = [newer];
+    state.historyDataUpdatedAt = 2;
+    result.rerender(historyTree(epicHandle, false));
+
+    expect(
+      screen.queryByRole("button", { name: "Restore as new version" }),
+    ).toBeNull();
+    expect(
+      screen.getByText("This version is no longer in history."),
+    ).toBeTruthy();
+    expect(
+      state.mutationCalls.filter((call) => call.variables.mode === "execute"),
+    ).toEqual([]);
   });
 
   it("loads older versions and drops accumulated pages after a first-page refetch", () => {
@@ -520,6 +610,79 @@ describe("<ArtifactVersionHistoryEntryPoint />", () => {
     expect(screen.getByText("Refetched")).toBeTruthy();
     expect(screen.queryByText("Older")).toBeNull();
   });
+
+  it.each([
+    {
+      server: "a computer",
+      hostId: "host-a",
+      unavailable: 1,
+      copy: "1 older version is unavailable from this computer.",
+    },
+    {
+      server: "a computer",
+      hostId: "host-a",
+      unavailable: 3,
+      copy: "3 older versions are unavailable from this computer.",
+    },
+    {
+      server: "Traycer cloud",
+      hostId: POOL_HOST_ID,
+      unavailable: 1,
+      copy: null,
+    },
+    {
+      server: "Traycer cloud",
+      hostId: POOL_HOST_ID,
+      unavailable: 3,
+      copy: null,
+    },
+  ])(
+    "counts $unavailable unavailable versions on $server only where it names a computer",
+    ({ hostId, unavailable, copy }) => {
+      state.hostId = hostId;
+      state.historyEntries = [
+        observation("observation-kept", "Kept"),
+        ...Array.from({ length: unavailable }, (_, at) => ({
+          ...observation(`observation-gone-${at}`, `Gone ${at}`),
+          available: false,
+        })),
+      ];
+
+      openHistory();
+
+      expect(
+        screen.getByTestId("artifact-version-observation-observation-kept"),
+      ).toBeTruthy();
+      expect(
+        screen.queryByText(/older versions? (is|are) unavailable/)
+          ?.textContent ?? null,
+      ).toBe(copy);
+    },
+  );
+
+  it.each([
+    { server: "a computer", hostId: "host-a" },
+    { server: "Traycer cloud", hostId: POOL_HOST_ID },
+  ])(
+    "keeps the history panel on $server when no listed version is available",
+    ({ hostId }) => {
+      state.hostId = hostId;
+      state.historyEntries = [
+        { ...observation("observation-gone", "Gone"), available: false },
+      ];
+
+      openHistory();
+
+      expect(screen.getByTestId("artifact-version-history-panel")).toBeTruthy();
+      expect(screen.getByTestId("artifact-version-history-close")).toBeTruthy();
+      expect(
+        screen.queryByTestId("artifact-version-observation-observation-gone"),
+      ).toBeNull();
+      expect(
+        screen.queryByRole("button", { name: "Restore this version" }),
+      ).toBeNull();
+    },
+  );
 
   it("shows a retry control when history loading fails", () => {
     state.historyIsError = true;
@@ -575,27 +738,26 @@ describe("<ArtifactVersionHistoryEntryPoint />", () => {
 
     renderHistory();
 
-    expect(new Set(state.supportCalls)).toEqual(
-      new Set(["epic.artifactVersions.list", "epic.artifactVersions.getBlob"]),
+    expect(state.supportCalls).toEqual(
+      expect.arrayContaining([
+        "epic.artifactVersions.list",
+        "epic.artifactVersions.getBlob",
+      ]),
     );
     expect(screen.queryByTestId("artifact-version-history-entry")).toBeNull();
   });
 
-  it("keeps read-only history available without restore or settings RPCs", () => {
+  it("keeps read-only history available without the restore RPC", () => {
     state.supportedMethods.delete("epic.artifactVersions.restore");
-    state.supportedMethods.delete("epic.artifactVersionSettings.get");
     state.historyEntries = [observation("observation-a", "Read-only history")];
 
     openHistory();
 
-    expect(new Set(state.supportCalls)).toEqual(new Set(HISTORY_METHODS));
+    expect(state.supportCalls).toEqual(
+      expect.arrayContaining([...HISTORY_METHODS]),
+    );
     expect(screen.getByText("Read-only history")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Restore" })).toBeNull();
-    expect(
-      state.queryCalls.find(
-        (call) => call.method === "epic.artifactVersionSettings.get",
-      )?.options.enabled,
-    ).toBe(false);
   });
 
   it("preserves capture order while using observation identity for duplicate content", () => {
@@ -983,9 +1145,21 @@ describe("<ArtifactVersionHistoryEntryPoint />", () => {
   it("labels user edits without showing user or host ids", () => {
     state.hostLabels.set("named-host", "Studio Mac");
     state.historyEntries = [
-      userSessionObservation("named-user-edit", "named-host"),
-      userSessionObservation("unnamed-user-edit", "unnamed-host"),
-      userSessionObservation("hostless-user-edit", undefined),
+      userSessionObservation(
+        "named-user-edit",
+        "private-user-value",
+        "named-host",
+      ),
+      userSessionObservation(
+        "unnamed-user-edit",
+        "private-user-value",
+        "unnamed-host",
+      ),
+      userSessionObservation(
+        "hostless-user-edit",
+        "private-user-value",
+        undefined,
+      ),
     ];
 
     openHistory();
@@ -1001,32 +1175,91 @@ describe("<ArtifactVersionHistoryEntryPoint />", () => {
     expect(historyText).not.toContain("unnamed-host");
   });
 
-  it("keeps frozen versions browsable below the off-state explanation", () => {
-    state.settingsEnabled = false;
-    state.historyEntries = [
-      observation("observation-frozen", "Frozen snapshot"),
-    ];
-    state.blobByObservationId.set("observation-frozen", {
-      contentHash: HASH_A,
-      markdown: "frozen body",
+  describe("who made a version", () => {
+    const OLIVE = { userId: "user-olive", userName: "Olive" };
+    const PERCY = { userId: "user-percy", userName: "Percy" };
+
+    function signIn(person: typeof OLIVE): void {
+      useAuthStore
+        .getState()
+        .setSignedIn(
+          { ...person, email: `${person.userId}@example.invalid` },
+          { userId: person.userId, username: person.userName },
+          [],
+        );
+    }
+
+    function collaborator(person: typeof OLIVE): CollaboratorEntry {
+      return {
+        role: "editor",
+        accessType: "direct",
+        environmentId: null,
+        grantedAt: 1,
+        grantedBy: OLIVE.userId,
+        user: {
+          userId: person.userId,
+          profile: {
+            displayName: person.userName,
+            avatarUrl: "",
+            email: "",
+            handle: "",
+          },
+        },
+      };
+    }
+
+    function labels(): (string | undefined)[] {
+      return screen
+        .getAllByTestId(/^artifact-version-observation-/)
+        .map((row) => row.getAttribute("aria-label")?.split(", ")[0]);
+    }
+
+    beforeEach(() => {
+      state.historyEntries = [
+        userSessionObservation("restored-by-olive", OLIVE.userId, "host-a"),
+        userSessionObservation("typed-by-percy", PERCY.userId, "host-b"),
+        observation("written-by-an-agent", "Chat"),
+      ];
     });
 
-    openHistory();
+    it.each([false, true])(
+      "calls a change yours only for the person who made it (phone: %s)",
+      (phone) => {
+        viewportMock.phone = phone;
+        state.collaborators = [collaborator(OLIVE), collaborator(PERCY)];
 
-    const explanation = screen.getByText(
-      "Version history is off — turn it on in Settings.",
+        signIn(PERCY);
+        openHistory();
+        expect(labels()).toEqual(["Olive's edit", "Your edit", "Agent edit"]);
+        expect(screen.getByText("Olive's edit")).toBeTruthy();
+        cleanup();
+
+        signIn(OLIVE);
+        openHistory();
+        expect(labels()).toEqual(["Your edit", "Percy's edit", "Agent edit"]);
+      },
     );
-    const frozen = screen.getByText("Frozen snapshot");
-    expect(
-      explanation.compareDocumentPosition(frozen) &
-        Node.DOCUMENT_POSITION_FOLLOWING,
-    ).not.toBe(0);
-    fireEvent.click(
-      screen.getByTestId("artifact-version-observation-observation-frozen"),
-    );
-    expect(
-      screen.getByRole("button", { name: "Restore this version" }),
-    ).toBeTruthy();
+
+    it("says someone else when the name is not loaded, and asks no server for it", () => {
+      signIn(PERCY);
+      openHistory();
+
+      expect(labels()).toEqual([
+        "Someone else's edit",
+        "Your edit",
+        "Agent edit",
+      ]);
+      const nameReads = state.queryCalls.filter(
+        (query) => query.method === "epic.listCollaborators",
+      );
+      expect(nameReads.some((query) => query.options.enabled)).toBe(false);
+    });
+
+    it("claims nobody's change as yours when it does not know who is looking", () => {
+      openHistory();
+
+      expect(labels()).toEqual(["User edit", "User edit", "Agent edit"]);
+    });
   });
 
   it("keeps version history browsable but disables restore without a role", () => {
@@ -1190,6 +1423,44 @@ describe("<ArtifactVersionHistoryEntryPoint />", () => {
     expect(screen.getByText("Restored as a new version.")).toBeTruthy();
     expect(screen.getByText("Restored")).toBeTruthy();
     expect(state.queryInvalidationCalls).toHaveLength(1);
+  });
+
+  it("refreshes history when a sent restore succeeds after Cancel", async () => {
+    const reply = Promise.withResolvers<ArtifactVersionsRestoreResponse>();
+    state.restoreExecute = reply.promise;
+    state.historyEntries = [observation("observation-a", null)];
+    state.blobByObservationId.set("observation-a", {
+      contentHash: HASH_A,
+      markdown: "original body",
+    });
+    openHistory();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Restore this version" }),
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Restore as new version" }),
+    );
+    expect(state.mutationCalls.at(-1)).toMatchObject({
+      method: "epic.artifactVersions.restore",
+      variables: { mode: "execute", targetObservationId: "observation-a" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(state.queryInvalidationCalls).toEqual([]);
+
+    await act(async () => {
+      reply.resolve({
+        kind: "outcome",
+        status: "clean",
+        newObservationId: "observation-restored",
+      });
+      await reply.promise;
+    });
+
+    expect(state.queryInvalidationCalls).toEqual([
+      { queryKey: ["host", "host-a", "epic.artifactVersions.list"] },
+    ]);
+    expect(screen.queryByText("Restored as a new version.")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
   });
 
   it("keeps a restore outcome banner scoped to its restored observation", () => {
@@ -1622,6 +1893,38 @@ describe("<ArtifactVersionHistoryEntryPoint />", () => {
       expect(
         screen.getByTestId("artifact-version-history-maximize"),
       ).toBeTruthy();
+    });
+
+    it("shows the unchanged body notice without assuming a metadata change", () => {
+      state.historyEntries = [
+        {
+          ...observation("observation-b", "Originating chat"),
+          contentHash: HASH_B,
+          parentContentHash: HASH_A,
+          localSeq: 2,
+          capturedAt: 1_700_000_002_000,
+        },
+        {
+          ...observation("observation-a", "Originating chat"),
+          contentHash: HASH_A,
+          parentContentHash: null,
+          localSeq: 1,
+          capturedAt: 1_700_000_001_000,
+        },
+      ];
+      state.blobByObservationId.set("observation-b", {
+        contentHash: HASH_B,
+        markdown: "same body",
+      });
+      state.blobByObservationId.set("observation-a", {
+        contentHash: HASH_A,
+        markdown: "same body",
+      });
+      openHistory();
+
+      const notice = screen.getByText("The body matches the compared version.");
+      expect(notice).toBeTruthy();
+      expect(notice.textContent).not.toContain("metadata");
     });
   });
 });

@@ -1,8 +1,12 @@
-import { knownFeedPayload } from "@/lib/notifications/feed-payload";
+import type { HighlightUnread } from "@/lib/layout/layout-arrangement";
+import {
+  isSkippableReply,
+  knownFeedPayload,
+} from "@/lib/notifications/feed-payload";
 import {
   HOST_NOTIFICATION_PENDING_PROMPT_KINDS,
-  type HostNotificationCloudEntryV212,
-  type HostNotificationsCloudFeedRowV112,
+  type HostNotificationCloudEntryV217,
+  type HostNotificationsCloudFeedRowV117,
   type HostNotificationsEntityRef,
   type HostNotificationsIndicatorState,
   type HostNotificationsIndicatorStateResponse,
@@ -18,7 +22,7 @@ import type { AppLocalNotificationsState } from "@/stores/notifications/app-loca
 /** The fields the cloud indicator projection reads from a row: a cloud feed
  * row, or a host row filed under the host that served it. */
 export type CloudIndicatorRow = Pick<
-  HostNotificationsCloudFeedRowV112,
+  HostNotificationsCloudFeedRowV117,
   "entryId" | "originHostId" | "entry"
 >;
 
@@ -31,6 +35,8 @@ export interface NotificationIndicatorState {
   readonly unreadTerminalFailure?: boolean;
   readonly pendingApproval: boolean;
   readonly pendingInterview: boolean;
+  /** An unread completion that stands out under the "Highlight unread
+   * messages" setting. */
   readonly unreadDone: boolean;
 }
 
@@ -68,6 +74,7 @@ const EMPTY_HOST_INDICATOR_STATE: HostNotificationsIndicatorState = {
   unreadFailure: false,
   unreadDone: false,
   unreadCount: 0,
+  unreadWorthReading: false,
 };
 
 /**
@@ -85,6 +92,25 @@ function addUnreadCounts(
 }
 
 /**
+ * Whether two answers' unread completions together hold one worth reading:
+ * `true` when either does, else `null` when either did not say. An answer that
+ * lights no `unreadDone` says nothing about it, whatever its flag holds.
+ */
+export function joinUnreadWorthReading(
+  left: HostNotificationsIndicatorState,
+  right: HostNotificationsIndicatorState,
+): boolean | null {
+  if (!left.unreadDone) return right.unreadDone && right.unreadWorthReading;
+  if (!right.unreadDone) return left.unreadWorthReading;
+  if (left.unreadWorthReading === true || right.unreadWorthReading === true) {
+    return true;
+  }
+  return left.unreadWorthReading === null || right.unreadWorthReading === null
+    ? null
+    : false;
+}
+
+/**
  * Whether an entity has anything unread: its unread terminal glyph, or any
  * unread row its count holds.
  */
@@ -96,17 +122,23 @@ export function indicatorHasUnread(
   );
 }
 
+/** The indicators, and which of their unread messages stand out. */
+export interface IndicatorReading {
+  readonly indicators: SurfaceNotificationIndicators;
+  readonly highlightUnread: HighlightUnread;
+}
+
 export function selectNotificationIndicatorState(
   state: Pick<AppLocalNotificationsState, "byId">,
   entity: HostNotificationsEntityRef,
   originHostId: string | null,
-  indicators: SurfaceNotificationIndicators,
+  reading: IndicatorReading,
 ): NotificationIndicatorState {
   return notificationIndicatorStateOf(
     selectUnreadLocalFailures(state, entity, originHostId),
     entity,
     originHostId,
-    indicators,
+    reading,
   );
 }
 
@@ -114,12 +146,17 @@ export function selectNotificationIndicatorState(
  * {@link selectNotificationIndicatorState} from an entity's unread app-local
  * failures already selected, so a reader can subscribe to those alone rather
  * than to every app-local row.
+ *
+ * The one place `highlightUnread` is applied: whether a message stands out is
+ * read from `unreadDone` here and never worked out again by a reader. A host
+ * that cannot say whether its messages are worth reading has them all stand
+ * out.
  */
 export function notificationIndicatorStateOf(
   localFailures: UnreadLocalFailures,
   entity: HostNotificationsEntityRef,
   originHostId: string | null,
-  indicators: SurfaceNotificationIndicators,
+  { indicators, highlightUnread }: IndicatorReading,
 ): NotificationIndicatorState {
   const hostState = selectHostIndicatorState(indicators, entity, originHostId);
   const {
@@ -145,7 +182,9 @@ export function notificationIndicatorStateOf(
       (hostState.unreadFailure && !hostFailureIsAggregateAttention),
     pendingApproval: hostState.pendingApproval,
     pendingInterview: hostState.pendingInterview,
-    unreadDone: hostState.unreadDone,
+    unreadDone:
+      hostState.unreadDone &&
+      (highlightUnread === "all" || (hostState.unreadWorthReading ?? true)),
   };
 }
 
@@ -355,25 +394,39 @@ export interface CloudNotificationIndicatorProjection {
   >;
 }
 
+const EMPTY_INDICATOR_PROJECTION: CloudNotificationIndicatorProjection = {
+  aggregate: EMPTY_INDICATOR_STATE_RESPONSE,
+  byOriginHostId: {},
+};
+
+/** A list's ids as a set, held by the list: every feed change asks again for the same thousands. */
+const idSets = new WeakMap<ReadonlyArray<string>, ReadonlySet<string>>();
+
+function heldIdSet(ids: ReadonlyArray<string>): ReadonlySet<string> {
+  const held = idSets.get(ids);
+  if (held !== undefined) return held;
+  const set = new Set(ids);
+  idSets.set(ids, set);
+  return set;
+}
+
 export function selectCloudNotificationIndicatorProjection(
   rows: Readonly<Partial<Record<string, CloudIndicatorRow>>>,
   epicIds: ReadonlyArray<string>,
   chatIds: ReadonlyArray<string>,
 ): CloudNotificationIndicatorProjection {
-  const wantedEpicIds = new Set(epicIds);
-  const wantedChatIds = new Set(chatIds);
-  if (wantedEpicIds.size === 0 && wantedChatIds.size === 0) {
-    return {
-      aggregate: EMPTY_INDICATOR_STATE_RESPONSE,
-      byOriginHostId: {},
-    };
+  const entries = Object.values(rows);
+  if (entries.length === 0 || (epicIds.length === 0 && chatIds.length === 0)) {
+    return EMPTY_INDICATOR_PROJECTION;
   }
+  const wantedEpicIds = heldIdSet(epicIds);
+  const wantedChatIds = heldIdSet(chatIds);
   const accumulator = createCloudIndicatorAccumulator(
     wantedEpicIds,
     wantedChatIds,
   );
   const originAccumulators = new Map<string, CloudIndicatorAccumulator>();
-  for (const row of Object.values(rows)) {
+  for (const row of entries) {
     if (
       row === undefined ||
       !cloudIndicatorEntryIsWanted(row, wantedEpicIds, wantedChatIds)
@@ -457,13 +510,19 @@ interface CloudIndicatorAccumulator {
   readonly chatTerminalWinners: CloudTerminalWinners;
 }
 
-/** Exact entity -> origin host -> latest terminal entry in causal write order. */
 type CloudTerminalCandidate = {
   readonly entryId: string;
-  readonly entry: HostNotificationCloudEntryV212;
+  readonly entry: HostNotificationCloudEntryV217;
 };
 
-type CloudTerminalWinners = Map<string, Map<string, CloudTerminalCandidate>>;
+// A recovery only clears a failure. Keep it separate so feed order cannot
+// bring back a Done that the failure already superseded.
+interface TerminalPair {
+  ordinary?: CloudTerminalCandidate;
+  recovery?: CloudTerminalCandidate;
+}
+
+type CloudTerminalWinners = Map<string, Map<string, TerminalPair>>;
 
 function collectCloudIndicatorEntry(
   accumulator: CloudIndicatorAccumulator,
@@ -535,11 +594,13 @@ function mergeOptionalIndicatorFlags(
  * lights it, driven off the shared `HOST_NOTIFICATION_PENDING_PROMPT_KINDS`
  * tuple so a new kind lights this glyph (and the host SQL projection) by
  * joining that tuple. An agent's question request (`request.opened` asking
- * for input) lights `pendingInterview`, as an interview does. Browser prompts belong to their browser tab and feedback
- * drafts to the bell; neither decorates the requesting task or chat.
+ * for input) lights `pendingInterview`, as an interview does. A post of a bot
+ * that did not go out lights `unreadFailure` until it is sent or closed, read
+ * or not. Browser prompts belong to their browser tab and feedback drafts to
+ * the bell; neither decorates the requesting task or chat.
  */
 function indicatorContribution(
-  entry: HostNotificationCloudEntryV212,
+  entry: HostNotificationCloudEntryV217,
 ): HostNotificationsIndicatorState | null {
   if (
     entry.kind === "feedback.drafted" ||
@@ -553,20 +614,27 @@ function indicatorContribution(
   const pendingInterview =
     entry.kind === "interview.requested" ||
     (entry.kind === "request.opened" && isQuestionRequest(entry));
+  const postFailed = entry.kind === "bot.service" && isFailedPost(entry);
   return {
-    pendingApproval: !pendingInterview,
+    pendingApproval: !pendingInterview && !postFailed,
     pendingInterview,
     pendingFork: false,
-    unreadFailure: false,
+    unreadFailure: postFailed,
     unreadDone: false,
     unreadCount: 0,
+    unreadWorthReading: false,
   };
 }
 
 /** A request row whose kind this build cannot read counts as a question. */
-function isQuestionRequest(entry: HostNotificationCloudEntryV212): boolean {
+function isQuestionRequest(entry: HostNotificationCloudEntryV217): boolean {
   const known = knownFeedPayload(entry);
   return known?.kind !== "agent_request" || known.requestKind === "input";
+}
+
+function isFailedPost(entry: HostNotificationCloudEntryV217): boolean {
+  const known = knownFeedPayload(entry);
+  return known?.kind === "bot_service" && known.cause === "post_failed";
 }
 
 function terminalWinnersForEpic(
@@ -585,43 +653,24 @@ function retainLatestTerminal(input: {
   readonly entityId: string;
   readonly originHostId: string;
   readonly entryId: string;
-  readonly candidate: HostNotificationCloudEntryV212;
+  readonly candidate: HostNotificationCloudEntryV217;
 }): void {
   if (!isTerminalEntry(input.candidate)) return;
   const originWinners = terminalWinnersForEntity(input.winners, input.entityId);
-  const current = originWinners.get(input.originHostId);
+  const pair = originWinners.get(input.originHostId) ?? {};
+  const kind = isAutomaticRecoveryEntry(input.candidate)
+    ? "recovery"
+    : "ordinary";
   const candidate = { entryId: input.entryId, entry: input.candidate };
-  if (
-    current === undefined ||
-    terminalCandidateSupersedes(candidate, current)
-  ) {
-    originWinners.set(input.originHostId, candidate);
+  const current = pair[kind];
+  if (current === undefined || terminalEntryIsNewer(candidate, current)) {
+    pair[kind] = candidate;
+    originWinners.set(input.originHostId, pair);
   }
-}
-
-function terminalCandidateSupersedes(
-  candidate: CloudTerminalCandidate,
-  current: CloudTerminalCandidate,
-): boolean {
-  const candidateIsRecovery = isAutomaticRecoveryEntry(candidate.entry);
-  const currentIsRecovery = isAutomaticRecoveryEntry(current.entry);
-  if (candidateIsRecovery && !currentIsRecovery) {
-    return (
-      current.entry.severity === "failure" &&
-      terminalEntryIsNewer(candidate, current)
-    );
-  }
-  if (!candidateIsRecovery && currentIsRecovery) {
-    return (
-      candidate.entry.severity === "done" ||
-      terminalEntryIsNewer(candidate, current)
-    );
-  }
-  return terminalEntryIsNewer(candidate, current);
 }
 
 function isAutomaticRecoveryEntry(
-  entry: HostNotificationCloudEntryV212,
+  entry: HostNotificationCloudEntryV217,
 ): boolean {
   return (
     entry.kind === "agent.stopped" &&
@@ -632,19 +681,28 @@ function isAutomaticRecoveryEntry(
 
 function terminalEntriesForEpic(
   winners: CloudTerminalWinners,
-): ReadonlyArray<HostNotificationCloudEntryV212> {
+): ReadonlyArray<HostNotificationCloudEntryV217> {
   return [...winners.values()].flatMap(terminalEntriesForOrigins);
 }
 
 function terminalEntriesForOrigins(
-  winners: Map<string, CloudTerminalCandidate>,
-): ReadonlyArray<HostNotificationCloudEntryV212> {
-  return [...winners.values()].map((candidate) => candidate.entry);
+  winners: Map<string, TerminalPair>,
+): ReadonlyArray<HostNotificationCloudEntryV217> {
+  return [...winners.values()].flatMap(({ ordinary, recovery }) => {
+    if (ordinary === undefined) return [];
+    if (
+      ordinary.entry.severity === "failure" &&
+      recovery !== undefined &&
+      terminalEntryIsNewer(recovery, ordinary)
+    )
+      return [];
+    return [ordinary.entry];
+  });
 }
 
 function mergeTerminalContributions(
   current: HostNotificationsIndicatorState | undefined,
-  entries: ReadonlyArray<HostNotificationCloudEntryV212>,
+  entries: ReadonlyArray<HostNotificationCloudEntryV217>,
 ): HostNotificationsIndicatorState | undefined {
   return entries.reduce<HostNotificationsIndicatorState | undefined>(
     (merged, entry) => {
@@ -660,15 +718,15 @@ function mergeTerminalContributions(
 function terminalWinnersForEntity(
   winners: CloudTerminalWinners,
   entityId: string,
-): Map<string, CloudTerminalCandidate> {
+): Map<string, TerminalPair> {
   const existing = winners.get(entityId);
   if (existing !== undefined) return existing;
-  const created = new Map<string, CloudTerminalCandidate>();
+  const created = new Map<string, TerminalPair>();
   winners.set(entityId, created);
   return created;
 }
 
-function isTerminalEntry(entry: HostNotificationCloudEntryV212): boolean {
+function isTerminalEntry(entry: HostNotificationCloudEntryV217): boolean {
   return entry.severity === "failure" || entry.severity === "done";
 }
 
@@ -687,17 +745,20 @@ function terminalEntryIsNewer(
 }
 
 function terminalIndicatorContribution(
-  entry: HostNotificationCloudEntryV212,
+  entry: HostNotificationCloudEntryV217,
 ): HostNotificationsIndicatorState | null {
   if (entry.readAt !== null || !isTerminalEntry(entry)) return null;
+  const unreadDone = entry.severity === "done";
   return {
     pendingApproval: false,
     pendingInterview: false,
     pendingFork: false,
     unreadFailure: entry.severity === "failure",
-    unreadDone: entry.severity === "done",
+    unreadDone,
     // The row's own count is its entity's already, from the feed pass.
     unreadCount: 0,
+    unreadWorthReading:
+      unreadDone && !isSkippableReply(knownFeedPayload(entry)),
   };
 }
 
@@ -715,6 +776,7 @@ function mergeIndicatorFlags(
     unreadFailure: current.unreadFailure || next.unreadFailure,
     unreadDone: current.unreadDone || next.unreadDone,
     unreadCount: addUnreadCounts(current.unreadCount, next.unreadCount),
+    unreadWorthReading: joinUnreadWorthReading(current, next),
   };
 }
 

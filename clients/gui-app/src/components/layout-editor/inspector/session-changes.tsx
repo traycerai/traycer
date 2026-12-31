@@ -2,7 +2,7 @@ import { useRef, type ReactNode, type RefObject } from "react";
 import { ChevronRight, RotateCcw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { InspectorBackRow } from "@/components/layout-editor/inspector/inspector-back-row";
-import { RevertButton } from "@/components/layout-editor/inspector/inspector-row";
+import { RevertButton } from "@/components/ui/revert-button";
 import { SURFACE_AREAS } from "@/components/layout-editor/inspector/layout-areas";
 import {
   sessionChangeLines,
@@ -10,6 +10,7 @@ import {
   type SessionChangeLines,
 } from "@/components/layout-editor/inspector/layout-change-lines";
 import { revertSession, revertSessionLine } from "@/lib/layout/layout-diff";
+import { isRailRegionId } from "@/lib/layout/rail";
 import type { LayoutSnapshot } from "@/lib/layout/layout-snapshot";
 import { useLayoutEditorStore } from "@/stores/layout/layout-editor-store";
 import {
@@ -152,10 +153,17 @@ function SessionReviewBody(props: {
   };
   const revertLine = (line: SessionChangeLine): void => {
     const index = keys.indexOf(line.key);
-    // A preset line puts every value back, so no value line outlives it.
+    // Panel visibility survives a preset revert, along with the arrangement.
     const neighbour =
       line.revert.kind === "preset"
-        ? lines.arrangement.at(0)?.key
+        ? (lines.styles.find(
+            ({ revert }) =>
+              revert.kind === "changes" &&
+              revert.changes.some(
+                (change) =>
+                  change.kind === "value" && isRailRegionId(change.region),
+              ),
+          )?.key ?? lines.arrangement.at(0)?.key)
         : (keys.at(index + 1) ?? (index > 0 ? keys.at(index - 1) : undefined));
     focusSurvivor(neighbour);
     recordSessionRevert((current, entry) =>

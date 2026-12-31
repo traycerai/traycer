@@ -1,6 +1,12 @@
 import { cleanup, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
+import {
+  BlankPlaceholdersContext,
+  PlaceholderPaintLogContext,
+} from "@/components/chat/chat-placeholder-paint-log";
+import { appLogger } from "@/lib/logger";
+import { emptyTranscriptWindow } from "@/stores/chats/transcript-window";
 import { ChatTranscriptPlaceholderRow } from "@/components/chat/chat-transcript-placeholder-row";
 import {
   placeholderRowHeight,
@@ -237,5 +243,112 @@ describe("ChatTranscriptPlaceholderRow", () => {
       />,
     );
     expect(screen.queryByText("agent delivery")).toBeNull();
+  });
+});
+
+describe("placeholder paint log", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  function mountRow(reader: { atEnd: boolean; visible: boolean }) {
+    vi.useFakeTimers({ toFake: ["performance"] });
+    const info = vi.spyOn(appLogger, "info").mockImplementation(() => {});
+    const reports: Array<(onScreen: boolean) => void> = [];
+    vi.stubGlobal(
+      "IntersectionObserver",
+      class {
+        constructor(
+          report: (entries: { readonly isIntersecting: boolean }[]) => void,
+        ) {
+          reports.push((isIntersecting) => report([{ isIntersecting }]));
+        }
+        observe(): void {}
+        disconnect(): void {}
+      },
+    );
+    const atEndRef = { current: reader.atEnd };
+    const source = {
+      epicId: "epic-1",
+      chatId: "chat-1",
+      botView: true,
+      visible: reader.visible,
+      atEndRef,
+      transcriptRef: { current: emptyTranscriptWindow() },
+      getScroller: () => document.body,
+    };
+    const skeletonRow = entry({ role: "assistant", byteLength: 10 });
+    const tree = (blank: boolean) => (
+      <PlaceholderPaintLogContext value={source}>
+        <BlankPlaceholdersContext value={blank}>
+          <ChatTranscriptPlaceholderRow
+            entry={skeletonRow}
+            ordinal={3}
+            heightMemory={null}
+          />
+        </BlankPlaceholdersContext>
+      </PlaceholderPaintLogContext>
+    );
+    const view = render(tree(false));
+    return {
+      info,
+      reachEnd: () => {
+        const observed = reports.length;
+        atEndRef.current = true;
+        view.rerender(tree(true));
+        // The browser reports a row already on screen to each new observer.
+        reports.slice(observed).forEach((report) => report(true));
+      },
+      unmount: view.unmount,
+      reportOnScreen: (onScreen: boolean) =>
+        reports.forEach((report) => report(onScreen)),
+    };
+  }
+
+  const shown: unknown[] = [
+    "[transcript] placeholder on screen",
+    expect.objectContaining({ chatId: "chat-1", ordinal: 3, botView: true }),
+  ];
+  const clearedAfter = (shownMs: number): unknown[] => [
+    "[transcript] placeholder cleared",
+    expect.objectContaining({ rowId: "row-1", shownMs }),
+  ];
+
+  it("records what a reader at the end saw until the row loads", () => {
+    const row = mountRow({ atEnd: true, visible: true });
+    row.reportOnScreen(true);
+    vi.advanceTimersByTime(250);
+    row.unmount();
+    expect(row.info.mock.calls).toEqual([shown, clearedAfter(250)]);
+  });
+
+  it("stops counting when the row leaves the screen before it loads", () => {
+    const row = mountRow({ atEnd: true, visible: true });
+    row.reportOnScreen(true);
+    vi.advanceTimersByTime(250);
+    row.reportOnScreen(false);
+    vi.advanceTimersByTime(1000);
+    row.unmount();
+    expect(row.info.mock.calls).toEqual([shown, clearedAfter(250)]);
+  });
+
+  it("records nothing for a row already on screen when the reader reaches the end", () => {
+    const row = mountRow({ atEnd: false, visible: true });
+    row.reportOnScreen(true);
+    row.reachEnd();
+    row.unmount();
+    expect(row.info).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["who scrolled into history", { atEnd: false, visible: true }],
+    ["whose chat is concealed", { atEnd: true, visible: false }],
+  ])("records nothing for a reader %s", (_case, reader) => {
+    const row = mountRow(reader);
+    row.reportOnScreen(true);
+    row.unmount();
+    expect(row.info).not.toHaveBeenCalled();
   });
 });

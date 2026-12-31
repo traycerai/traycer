@@ -22,7 +22,12 @@ import type {
 import type { HostIdentity } from "@traycer/protocol/host/identity/index";
 import type { HostRestartResponse } from "@traycer/protocol/host/restart/index";
 import { useEffect } from "react";
-import { useHostMutation, useHostQuery } from "@/hooks/host/use-host-query";
+import {
+  useHostMutation,
+  useHostMutationWithResponseTimeout,
+  useHostQuery,
+} from "@/hooks/host/use-host-query";
+import { HOST_SERVICE_REGISTER_RESPONSE_TIMEOUT_MS } from "@/lib/host-rpc-policy/host-service-register-response-timeout";
 import { keepPreviousDataForSameHost } from "@/hooks/host/keep-previous-data-same-host";
 import { hostMaintenanceMutationKeys, hostQueryKeys } from "@/lib/query-keys";
 import { getChatSessionRegistry } from "@/lib/registries/chat-session-registry";
@@ -458,7 +463,7 @@ export function useHostServiceRegister(
   HostOverviewMutationContext
 > {
   const queryClient = useQueryClient();
-  return useHostMutation<
+  return useHostMutationWithResponseTimeout<
     HostRpcRegistry,
     "host.service.register",
     HostOverviewMutationContext,
@@ -467,6 +472,8 @@ export function useHostServiceRegister(
     client,
     method: "host.service.register",
     mapVariables: () => EMPTY_PARAMS,
+    responseTimeoutMs: HOST_SERVICE_REGISTER_RESPONSE_TIMEOUT_MS,
+    signalFor: null,
     options: {
       mutationKey: hostMaintenanceMutationKeys.serviceRegister(),
       // The restart latch arms at DISPATCH, not at the transport-drop settle:

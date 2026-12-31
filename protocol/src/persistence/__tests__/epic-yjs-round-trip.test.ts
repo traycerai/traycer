@@ -106,7 +106,6 @@ function seedTicket(
     ticket.set("folderName", id);
     ticket.set("title", `Ticket ${id}`);
     ticket.set("artifactRoomId", artifactRoomId);
-    ticket.set("assignee", "user-1");
     ticket.set("status", 0);
     ticket.set("createdAt", 1000);
     ticket.set("updatedAt", 1000);
@@ -124,7 +123,6 @@ function seedStory(doc: Y.Doc, id: string, artifactRoomId: string): void {
     story.set("folderName", id);
     story.set("title", `Story ${id}`);
     story.set("artifactRoomId", artifactRoomId);
-    story.set("assignee", "user-1");
     story.set("status", 1);
     story.set("createdAt", 1000);
     story.set("updatedAt", 1000);

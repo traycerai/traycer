@@ -25,7 +25,10 @@
  */
 import { useMemo } from "react";
 import { useShallow } from "zustand/react/shallow";
-import type { HistoryItem } from "@/components/home/data/home-page.data";
+import {
+  historyRowTimeMs,
+  type HistoryItem,
+} from "@/components/home/data/home-page.data";
 import {
   DEFAULT_HISTORY_SEARCH,
   patchHistorySearch,
@@ -36,6 +39,8 @@ import { usePaletteLiveQuery } from "@/lib/commands/palette-query-context";
 import { parseScopePrefix } from "@/lib/commands/scopes";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useHistoryQuery } from "@/hooks/home/use-history-query";
+import { usePickerListRefresh } from "@/hooks/home/use-on-screen-list-refresh";
+import { useOnScreen } from "@/hooks/ui/use-on-screen";
 import { usePendingDeleteEpicIds } from "@/hooks/epic/use-epic-batch-delete-mutation";
 import type {
   CommandContext,
@@ -55,7 +60,13 @@ export function taskSearchQuery(paletteQuery: string): string {
   return parsed.scope === "epics" ? parsed.restQuery.trim() : "";
 }
 
-function useEpicsItems(_ctx: CommandContext): ReadonlyArray<CommandItem> {
+/** Whether the palette shows the Tasks group for this text. */
+function showsTasksGroup(paletteQuery: string): boolean {
+  const parsed = parseScopePrefix(paletteQuery);
+  return parsed === null || parsed.scope === "epics";
+}
+
+function useEpicsItems(ctx: CommandContext): ReadonlyArray<CommandItem> {
   const openTabs = useEpicCanvasStore(
     useShallow((state) =>
       state.openTabOrder.flatMap((tabId) => {
@@ -64,7 +75,8 @@ function useEpicsItems(_ctx: CommandContext): ReadonlyArray<CommandItem> {
       }),
     ),
   );
-  const query = taskSearchQuery(usePaletteLiveQuery());
+  const paletteQuery = usePaletteLiveQuery();
+  const query = taskSearchQuery(paletteQuery);
   // `useHistoryQuery` owns the debounce; this only has to hand it the text.
   const search = useMemo<HistorySearchState>(
     () =>
@@ -73,7 +85,19 @@ function useEpicsItems(_ctx: CommandContext): ReadonlyArray<CommandItem> {
         : patchHistorySearch(DEFAULT_HISTORY_SEARCH, { query }),
     [query],
   );
-  const history = useHistoryQuery({ search, nowMs: null });
+  const history = useHistoryQuery({
+    search,
+    nowMs: null,
+    filterOptions: false,
+  });
+  // The context is built anew for each opening, and outlives a sub-page, which
+  // unmounts the sources.
+  const onScreen = useOnScreen();
+  usePickerListRefresh({
+    opening: ctx,
+    showsTasks: onScreen && showsTasksGroup(paletteQuery),
+    list: history,
+  });
 
   const historyItems = history.data?.items;
   // A task whose delete is in flight is still in both lists until the host
@@ -146,6 +170,9 @@ function buildOpenItem(
     id: `epic:${epicId}`,
     label: displayTitle(name, "epic"),
     description: "Open",
+    ...(row === undefined
+      ? {}
+      : { taskActivityAtMs: historyRowTimeMs(row, "recent") }),
     keywords: [
       "task",
       "epic",
@@ -170,6 +197,7 @@ function buildRecentItem(row: HistoryItem): CommandItem {
       initialUserPrompt: row.initialUserPrompt,
     }),
     description: null,
+    taskActivityAtMs: historyRowTimeMs(row, "recent"),
     keywords: ["task", "epic", "recent", ...historyMatchKeywords(row)],
     group: "epics",
     scope: "epics",

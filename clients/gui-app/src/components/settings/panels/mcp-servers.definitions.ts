@@ -13,6 +13,8 @@ export const MCP_SERVERS = defineSettingsSection("mcp-servers", {
       "server",
       "tools",
       "connector",
+      "github",
+      "unlink",
       "add to personal",
     ],
   },

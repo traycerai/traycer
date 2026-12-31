@@ -284,7 +284,7 @@ it("updates the real Windows voice tray icon from the system theme and unregiste
   const view = createElectronVoiceTrayView({
     image: {} as Electron.NativeImage,
     platform: "win32",
-    indicator: { muted: false, pausedForDictation: false },
+    indicator: { muted: false },
     actions: {
       setMuted: () => undefined,
       end: () => undefined,
@@ -343,7 +343,7 @@ describe("the voice item", () => {
       { windowId: "w1", action: { kind: "setMuted", muted: true } },
     ]);
     // The renderer mutes and reports it: the item follows.
-    h.windows.setIndicator("w1", { muted: true, pausedForDictation: false });
+    h.windows.setIndicator("w1", { muted: true });
     expect(tray.title).toBe("Muted");
     menuItem(tray, "Unmute").click?.();
     expect(h.sent.at(-1)).toEqual({
@@ -368,10 +368,10 @@ describe("the voice item", () => {
     h.window.emit("hide");
     await answerTrayCheck(h, true);
     // The state moves while the item is being built: it is built showing it.
-    h.windows.setIndicator("w1", { muted: false, pausedForDictation: true });
+    h.windows.setIndicator("w1", { muted: true });
     await finishView(h);
     const [tray] = liveTrays();
-    expect(tray.toolTip).toBe("Traycer voice: Paused for dictation");
+    expect(tray.toolTip).toBe("Traycer voice: Muted");
     expect(tray.title).toBeNull();
 
     // Lock, sleep or the renderer's own end: the live flag goes.

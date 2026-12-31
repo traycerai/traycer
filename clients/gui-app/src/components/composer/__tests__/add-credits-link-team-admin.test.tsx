@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { SandboxBillingRuntime } from "@/hooks/sandboxes/__tests__/sandbox-billing-runtime-fixture";
 import { serveEnvironmentList } from "@/hooks/sandboxes/__tests__/sandbox-environment-list-fixture";
-import { AddCreditsLink } from "@/components/composer/consequences-block";
+import { AddCreditsLink } from "@/components/composer/add-credits-link";
 import type { StageConfiguration } from "@/lib/sandboxes/sandbox-stage-model";
 import { useAuthStore } from "@/stores/auth/auth-store";
 

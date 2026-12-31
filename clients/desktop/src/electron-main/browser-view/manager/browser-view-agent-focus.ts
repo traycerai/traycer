@@ -20,6 +20,7 @@ import type {
   BrowserDebugLease,
   BrowserDebugSession,
 } from "../debug/browser-debug-session";
+import { goesToPageBeingLeft } from "../debug/viewer-wheel";
 import type {
   BrowserViewDebugger,
   BrowserViewFocusedFrame,
@@ -28,7 +29,9 @@ import type {
 import type { BrowserViewEntry, BrowserViewSend } from "./browser-view-entry";
 import type { BrowserViewEntryRegistry } from "./browser-view-entry-registry";
 import type { BrowserViewDebugSessions } from "./debug-session-for";
+import type { MouseSender } from "./browser-view-mouse-aim";
 import { heldKeyEvents } from "./held-key-events";
+import { cdpCommandDrivesGuest } from "./browser-view-user-activation";
 import { noteAppKeyHolder } from "../../app/held-guest-focus";
 import { recordTabReloadKey } from "../../menu/tab-reload-key";
 import {
@@ -53,6 +56,7 @@ export type BrowserCdpInputCommand = Extract<
       | "cdpDispatchMouseEvent"
       | "cdpDispatchPointerEvent"
       | "cdpDispatchTouchEvent"
+      | "cdpTouchMenuAction"
       | "cdpApplyTextEdit"
       | "cdpDispatchKeyEvent"
       | "cdpDispatchNativeKeyEvent"
@@ -68,6 +72,7 @@ export function isBrowserCdpInputCommand(
     command.kind === "cdpDispatchMouseEvent" ||
     command.kind === "cdpDispatchPointerEvent" ||
     command.kind === "cdpDispatchTouchEvent" ||
+    (command.kind === "cdpTouchMenuAction" && cdpCommandDrivesGuest(command)) ||
     command.kind === "cdpApplyTextEdit" ||
     command.kind === "cdpDispatchKeyEvent" ||
     command.kind === "cdpDispatchNativeKeyEvent" ||
@@ -91,6 +96,10 @@ export interface BrowserViewFocusHostWebContents {
   isDestroyed(): boolean;
   /** Whether a key the page leaves runs the window's menu items: Electron's. */
   setIgnoreMenuShortcuts(ignore: boolean): void;
+  setVisualZoomLevelLimits(
+    minimumLevel: number,
+    maximumLevel: number,
+  ): Promise<void>;
   on: NodeJS.EventEmitter["on"];
   off: NodeJS.EventEmitter["off"];
 }
@@ -246,11 +255,9 @@ interface WindowFocus {
    */
   handedBack: Promise<void>;
   /**
-   * The same, for the last hand-back to the app page. Chromium sets page focus
-   * on a page's input channel, which is not ordered with the one `end` takes,
-   * and answers an injected press only after the page handled it: a bracket
-   * closes after this, so no page focus change can reach the page after its
-   * `end`. A hand-back to a tile changes no page focus of the app page's.
+   * The app hand-back press has been answered. Chromium sets page focus on
+   * the page's input channel, which is not ordered with the one `end` takes.
+   * The frame focus change can still be on its way to Blink (see waitForAppFocus).
    */
   appHandedBack: Promise<void>;
   /**
@@ -314,7 +321,7 @@ interface WindowFocus {
   readonly removeListeners: () => void;
 }
 
-/** Scale for this input (1 without a guard), or no permission to send it. */
+/** Scale for this input (1 / densityScale without a guard), or no permission to send it. */
 type BeginOutcome = number | "abandoned";
 
 interface PendingBegin {
@@ -390,6 +397,8 @@ const FROM_DEBUGGER = 1 << 23;
  */
 const BEGIN_ACK_DEADLINE_MS = 10_000;
 const FOCUS_WORLD_NAME = "traycer-agent-focus";
+/** How often input that waits for the page looks whether a load has started. */
+const PAGE_CHANGE_LOOK_MS = 50;
 /**
  * Gives the tab's frame tree a focused frame when it has none (a new
  * document, or a focused iframe removed), and leaves one alone. A move into
@@ -521,7 +530,7 @@ export class BrowserViewAgentFocus {
         target,
         command,
         issuedAt,
-        (send) => send(1),
+        (send) => send(session.currentGuestScale()),
         refusal,
       );
     }
@@ -561,6 +570,8 @@ export class BrowserViewAgentFocus {
         session,
         refusal,
         beforeMove,
+        // The page would answer only once it is gone, and the input waits.
+        () => goesToPageBeingLeft(command) && session.isPageChanging(),
       );
       const refusedAfterPrepare = beforeMove();
       if (refusedAfterPrepare !== null)
@@ -652,7 +663,7 @@ export class BrowserViewAgentFocus {
         try {
           const blocked = beforeMove();
           if (blocked !== null) throw new Error(blocked);
-          result = await this.begin(window, entry, bracketId);
+          result = await this.begin(window, entry, bracketId, kind);
         } catch (error) {
           release();
           throw error;
@@ -663,8 +674,14 @@ export class BrowserViewAgentFocus {
         if (kind === "press") tab.pressesInFlight += 1;
         if (opened) tab.inFlight += 1;
         // Close a late bracket too, even if this input was abandoned.
+        const page = window.pageEnded.signal;
         const closed = moved.promise
           .then(() => window.appHandedBack)
+          .then(() => {
+            if (handBackScheduled && window.owner === "app") {
+              return this.waitForAppFocus(window, page, refusal);
+            }
+          })
           .then(() => {
             if (opened) tab.inFlight -= 1;
             this.signal(window, { kind: "end", bracketId });
@@ -835,32 +852,35 @@ export class BrowserViewAgentFocus {
   }
 
   /**
-   * {@link takeInjectedPress}, and whether the press is the person's by an
-   * exact reading of this one event. That holds only while the window runs
-   * the guard, where every press sent from here is marked; anywhere else
-   * the press is not the person's for certain, whatever takeover makes of
-   * it. Asked once for each press, after `handleGuestMouse`.
+   * {@link takeInjectedPress}, and who sent the press by an exact reading of
+   * this one event, or null. A marked press is an agent's. Any other is the
+   * person's only while the window runs the guard, where every press sent from
+   * here is marked, and no DevTools port is open.
    */
   takePress(entry: BrowserViewEntry): {
     readonly injected: boolean;
-    readonly person: boolean;
+    readonly sender: MouseSender | null;
   } {
     const guarded =
       this.guards.get(entry.identity.lifecycleWindowId) === "running";
     const injected = this.takeInjectedPress(entry);
-    return { injected, person: guarded && !injected };
+    if (this.isAgentPress(entry)) return { injected, sender: "other" };
+    return { injected, sender: guarded && !injected ? "person" : null };
   }
 
   /**
    * Whether the press a guest's `before-mouse-event` reports may have been
-   * injected, whoever sent it. Asked once for each press, after
-   * `handleGuestMouse`. Main sends a press only behind the guard's marker,
-   * so with no DevTools port or pipe open any other press is the person's.
-   * With one open, a tool there can send a press with no marker, and no
-   * press is the person's.
+   * injected, whoever sent it. Main sends a press only behind the guard's
+   * marker, so with no DevTools port or pipe open any other press is the
+   * person's. With one open, a tool there can send a press with no marker, and
+   * no press is the person's.
    */
   takeInjectedPress(entry: BrowserViewEntry): boolean {
-    if (this.isRemoteDebuggingOn()) return true;
+    return this.isRemoteDebuggingOn() || this.isAgentPress(entry);
+  }
+
+  /** Whether the press now arriving in `entry` is one main sent for an agent. */
+  private isAgentPress(entry: BrowserViewEntry): boolean {
     return (
       this.windows.get(entry.identity.lifecycleWindowId)?.agentPressIn === entry
     );
@@ -1097,6 +1117,7 @@ export class BrowserViewAgentFocus {
     session: BrowserDebugSession,
     budget: object,
     beforeMove: () => string | null,
+    skipsPage: () => boolean,
   ): Promise<boolean> {
     const tab = this.tabFor(entry);
     if (session.isReady()) {
@@ -1108,6 +1129,7 @@ export class BrowserViewAgentFocus {
           budget,
           window.pageEnded.signal,
           beforeMove,
+          skipsPage,
         ),
       ]);
       for (const result of results) {
@@ -1443,10 +1465,36 @@ export class BrowserViewAgentFocus {
     decided();
   }
 
+  /**
+   * Electron can answer the buttonless press before Blink sees the move into
+   * the guest. Closing the bracket then makes that blur look like the person's.
+   * Ask the app renderer for a reply after the press, without executing page
+   * code. In Electron 45 the reply followed the focus change in our tests.
+   * Chromium does not guarantee that order across channels.
+   */
+  private async waitForAppFocus(
+    window: WindowFocus,
+    page: AbortSignal,
+    budget: object,
+  ): Promise<void> {
+    if (
+      !this.isActive(window) ||
+      this.appNavigating.has(window.windowId) ||
+      this.guards.get(window.windowId) !== "running"
+    )
+      return;
+    const client = this.debuggerFor(window, "app");
+    if (client === null) return;
+    await waitForInputBudget(budget, page, () =>
+      client.sendCommand("Page.getFrameTree", {}, undefined),
+    ).catch(noop);
+  }
+
   private begin(
     window: WindowFocus,
     entry: BrowserViewEntry,
     bracketId: string,
+    kind: InputKind,
   ): Promise<BeginOutcome> {
     const { promise, resolve } = Promise.withResolvers<BeginOutcome>();
     const finish = (outcome: BeginOutcome): void => {
@@ -1469,9 +1517,11 @@ export class BrowserViewAgentFocus {
       bracketId,
       registrationId: entry.identity.registrationId,
       agentRegistrationIds: this.agentRegistrationIds(window),
+      ...(kind === "field" ? { holdsGuestFocus: true } : {}),
     });
     const guard = this.guards.get(window.windowId);
-    if (guard === undefined) finish(1);
+    if (guard === undefined)
+      finish(entry.debugSession?.currentGuestScale() ?? 1);
     else if (guard === "replaced" || !sent) finish("abandoned");
     return promise;
   }
@@ -2788,7 +2838,11 @@ export class BrowserViewAgentFocus {
 }
 
 function inputKind(command: BrowserCdpInputCommand): InputKind {
-  if (command.kind === "cdpApplyTextEdit") return "field";
+  if (
+    command.kind === "cdpApplyTextEdit" ||
+    command.kind === "cdpTouchMenuAction"
+  )
+    return "field";
   if (command.kind === "cdpDispatchTouchEvent") {
     return command.type === "touchStart" ? "press" : "pointer";
   }
@@ -2932,18 +2986,25 @@ async function ensureFocusedFrame(
   budget: object,
   signal: AbortSignal,
   beforeMove: () => string | null,
+  skipsPage: () => boolean,
 ): Promise<boolean> {
+  if (skipsPage()) return beforeMove() === null;
   const attachment = session.attachment();
   const known =
     tab.focusWorld?.attachment === attachment ? tab.focusWorld.contextId : null;
   if (beforeMove() !== null) return false;
-  if (known !== null && (await evaluateIn(session, known)))
+  if (known !== null && (await evaluateIn(session, known, skipsPage)))
     return beforeMove() === null;
   if (beforeMove() !== null || session.attachment() !== attachment)
     return false;
-  const tree = await waitForInputBudget(budget, signal, () =>
-    session.sendCommand("Page.getFrameTree", {}, undefined),
+  if (skipsPage()) return true;
+  const tree = await unlessPageChanges(
+    waitForInputBudget(budget, signal, () =>
+      session.sendCommand("Page.getFrameTree", {}, undefined),
+    ),
+    skipsPage,
   );
+  if (tree === null) return beforeMove() === null;
   if (
     tree.kind === "expired" ||
     beforeMove() !== null ||
@@ -2951,14 +3012,18 @@ async function ensureFocusedFrame(
   )
     return false;
   const frameId = readMainFrameId(tree.value);
-  if (frameId === null) return true;
-  const world = await waitForInputBudget(budget, signal, () =>
-    session.sendCommand(
-      "Page.createIsolatedWorld",
-      { frameId, worldName: FOCUS_WORLD_NAME },
-      undefined,
+  if (frameId === null || skipsPage()) return true;
+  const world = await unlessPageChanges(
+    waitForInputBudget(budget, signal, () =>
+      session.sendCommand(
+        "Page.createIsolatedWorld",
+        { frameId, worldName: FOCUS_WORLD_NAME },
+        undefined,
+      ),
     ),
+    skipsPage,
   );
+  if (world === null) return beforeMove() === null;
   if (
     world.kind === "expired" ||
     beforeMove() !== null ||
@@ -2968,20 +3033,45 @@ async function ensureFocusedFrame(
   const contextId = readNumberField(world.value, "executionContextId");
   if (contextId === null) return true;
   tab.focusWorld = { attachment, contextId };
-  await evaluateIn(session, contextId);
+  if (skipsPage()) return true;
+  await evaluateIn(session, contextId, skipsPage);
   return beforeMove() === null;
+}
+
+/**
+ * The page's answer, or `null` once a load that started meanwhile holds it
+ * back. All that is asked here may still run late: it changes nothing in a
+ * page where something has focus.
+ */
+async function unlessPageChanges<T>(
+  answer: Promise<T>,
+  skipsPage: () => boolean,
+): Promise<T | null> {
+  const heldBack = Promise.withResolvers<null>();
+  const looking = setInterval(() => {
+    if (skipsPage()) heldBack.resolve(null);
+  }, PAGE_CHANGE_LOOK_MS);
+  try {
+    return await Promise.race([answer, heldBack.promise]);
+  } finally {
+    clearInterval(looking);
+  }
 }
 
 /** False when the context is gone with its document. */
 async function evaluateIn(
   session: BrowserDebugSession,
   contextId: number,
+  skipsPage: () => boolean,
 ): Promise<boolean> {
   try {
-    await session.sendMutatingCommand(
-      "Runtime.evaluate",
-      { expression: ENSURE_FOCUSED_FRAME, contextId },
-      undefined,
+    await unlessPageChanges(
+      session.sendMutatingCommand(
+        "Runtime.evaluate",
+        { expression: ENSURE_FOCUSED_FRAME, contextId },
+        undefined,
+      ),
+      skipsPage,
     );
     return true;
   } catch {

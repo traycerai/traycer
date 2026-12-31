@@ -8,6 +8,7 @@ import {
   makeSnapshotCumulativeDiffTile,
   makeSnapshotHashDiffTile,
   makeSnapshotSegmentDiffTile,
+  makeSnapshotTextDiffTile,
   snapshotDiffTileId,
   withSnapshotDiffChatHost,
 } from "@/lib/chat/snapshot-diff-tile";
@@ -36,6 +37,23 @@ describe("snapshot diff tile factories", () => {
       filePath: "src/feature/app.ts",
     });
     expect(tile.name).toBe("app.ts · changes");
+  });
+
+  it("shares a tab between two opens of one text, and not with another's", () => {
+    const open = (textId: string) =>
+      makeSnapshotTextDiffTile({
+        hostId: HOST,
+        chatId: "chat-1",
+        textId,
+        filePath: "setup.sh",
+        beforeContent: "echo base\n",
+        afterContent: "echo proposed\n",
+        title: "Setup script",
+      }).id;
+    expect(open("setup-script:version-1")).toBe(open("setup-script:version-1"));
+    expect(open("setup-script:version-2")).not.toBe(
+      open("setup-script:version-1"),
+    );
   });
 
   it("normalizes cumulative bundle file paths for stable identity", () => {

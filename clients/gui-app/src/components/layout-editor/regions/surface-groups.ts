@@ -39,9 +39,9 @@ export const ORDER_GROUPS: Readonly<Record<OrderGroupId, OrderGroupFacts>> = {
   dock: {
     label: "Above the message box",
     description: "Drag to reorder, here or on the canvas.",
-    // The Message queue is fixed and has no setting (G1-G2), so the list it
-    // sits under says where it is.
-    note: "The message queue stays next to the message box.",
+    // The Message queue has a row of its own and no place in this list, so
+    // the list says why it cannot be dragged.
+    note: "The message queue keeps its own place.",
     dividers: false,
   },
   toolbarLeft: {
@@ -91,6 +91,7 @@ export const SURFACE_ORDER_GROUPS: Readonly<
   topBar: [],
   sidebar: ["rail"],
   chat: [],
+  agent: [],
   composer: ["dock", "toolbarLeft", "toolbarRight"],
   statusBar: [],
 };
@@ -118,14 +119,14 @@ export function orderGroupHeaded(
 
 /**
  * The toolbar members the phone layout draws, in its own fixed order: Attach
- * image on the left; the model chip (no label, the same picker) and the
- * microphone on the right.
+ * image on the left; the model chip (no label, the same picker), the
+ * microphone and Call on the right.
  */
 const PHONE_TOOLBAR: Readonly<
   Record<"toolbarLeft" | "toolbarRight", ReadonlyArray<ToolbarRegionId>>
 > = {
   toolbarLeft: ["attachImage"],
-  toolbarRight: ["model", "mic"],
+  toolbarRight: ["model", "mic", "call"],
 };
 
 /**

@@ -1,3 +1,4 @@
+import { notePersonTileOpening } from "@/lib/browser-view/tiles/person-tile-opening";
 import type { BrowserLinkSelection } from "@/lib/browser-view/tiles/window-focus-restore";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { useServingPeerHostId } from "@/lib/host/serving-decision";
@@ -1214,6 +1215,7 @@ export function LandingTerminalPanel(): ReactNode {
     (instanceId: string) => {
       replaceDirectoryRequest(null);
       clearPending();
+      notePersonTileOpening(instanceId);
       activateTab(instanceId);
       // Neither the placeholder nor a browser tab has a terminal to hand the
       // keyboard to - the chooser and the browser tile take focus themselves -
@@ -1693,8 +1695,14 @@ export function LandingTerminalPanel(): ReactNode {
       return;
     }
     const captured = capture();
-    const request = directoryRequestFor(captured, "reuse-or-create", true);
+    const request =
+      landingTerminalTabs(state.tabs).length === 0
+        ? null
+        : directoryRequestFor(captured, "reuse-or-create", true);
     replaceDirectoryRequest(request);
+    if (state.activeInstanceId !== null) {
+      notePersonTileOpening(state.activeInstanceId);
+    }
     setPanelOpen(true);
     if (request === null) {
       // Same rule as every other hand-off in this file: only a terminal row

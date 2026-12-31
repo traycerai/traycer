@@ -1,16 +1,31 @@
+import { artifactEpicIdFromLinkPath } from "@/markdown/links/artifact-link-path";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { useCallback, useEffect, useMemo, useRef, type ReactNode } from "react";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
+import { useIndexArtifactPathSource } from "@/hooks/epic/use-index-artifact-path-source";
+import { useIndexedArtifactLinkView } from "@/hooks/epic/use-indexed-artifact-link-view";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { useOpenEpicId } from "@/lib/epic-selectors";
+import { isPagedLinkTask } from "@/lib/links/paged-link-click";
+import { projectedArtifactFileForLinkPath } from "@/lib/artifacts/projected-artifact-file";
 import {
   MarkdownLinkContext,
   type MarkdownLinkPolicy,
+  type MarkdownTaskArtifactFiles,
 } from "@/markdown/links/markdown-link-context";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
-import { buildChatLinkPolicy } from "@/components/chat/build-chat-link-policy";
+import {
+  buildChatLinkPolicy,
+  linkAwaitingRecords,
+  peekChatLinkTile,
+  type ChatLinkPolicyDeps,
+} from "@/components/chat/build-chat-link-policy";
+import {
+  ChatFileLinkDragContext,
+  type ChatFileLinkDrag,
+} from "@/components/chat/use-file-link-drag-source";
 import { useChatComputerOutOfReach } from "@/hooks/chats/use-chat-computer-out-of-reach";
 import { toast } from "sonner";
 
@@ -40,6 +55,7 @@ export function ChatMarkdownLinkProvider({
   const queryClient = useQueryClient();
   const tabHostId = useTabHostId();
   const tabHostClient = useTabHostClient();
+  const indexPathSource = useIndexArtifactPathSource();
   const computerOutOfReach = useChatComputerOutOfReach();
   const navigate = useNavigate();
   const openEpicId = useOpenEpicId();
@@ -72,9 +88,22 @@ export function ChatMarkdownLinkProvider({
     return clickTokenRef.current;
   }, []);
 
-  const runChatLink = useMemo(() => {
-    if (tabHostClient === null) return null;
-    return buildChatLinkPolicy({
+  const { isCurrentView, isWorkspaceBindingCurrent } =
+    useIndexedArtifactLinkView({
+      epicId: openEpicId,
+      tabId,
+      artifactId: null,
+      retirePending: supersedePendingFileLink,
+      workspace: {
+        client: tabHostClient,
+        hostId: tabHostId,
+        roots: workspaceRoots,
+      },
+    });
+
+  const policyDeps = useMemo<ChatLinkPolicyDeps | null>(() => {
+    if (tabHostClient === null && indexPathSource === null) return null;
+    return {
       tabId,
       hostId: tabHostId,
       workspaceRoots,
@@ -83,13 +112,16 @@ export function ChatMarkdownLinkProvider({
       epicHandle,
       queryClient,
       client: tabHostClient,
+      indexPathSource,
       workspaceClient: tabHostClient,
       computerOutOfReach,
       navigate,
       openTile,
-    });
+      peek: false,
+    };
   }, [
     epicHandle,
+    indexPathSource,
     navigate,
     openEpicId,
     openTile,
@@ -101,23 +133,57 @@ export function ChatMarkdownLinkProvider({
     workspaceRoots,
   ]);
 
+  const runChatLink = useMemo(
+    () => (policyDeps === null ? null : buildChatLinkPolicy(policyDeps)),
+    [policyDeps],
+  );
+
+  const taskArtifactFiles = useMemo<MarkdownTaskArtifactFiles | null>(
+    () =>
+      tabHostClient === null
+        ? null
+        : {
+            taskId: openEpicId,
+            find: (path) =>
+              projectedArtifactFileForLinkPath({
+                artifacts: epicHandle.store.getState().artifacts,
+                epicId: openEpicId,
+                linkPath: path,
+                client: tabHostClient,
+              }),
+          },
+    [epicHandle, openEpicId, tabHostClient],
+  );
+
   const linkPolicy = useMemo<MarkdownLinkPolicy>(
     () => ({
       supersedePendingFileLink,
+      taskArtifactFiles,
       // The lifecycle accessors are built HERE, inside the click handler, so
       // reading the refs' `.current` happens at click / wait-settle time (an
       // event context) — never during render. That keeps `buildChatLinkPolicy`
       // a pure, hookless function while the cancel handle + disposed flag stay
       // owned by this component's refs and unmount effect.
       openFileLink: (link) => {
+        if (!isCurrentView()) return true;
         const reportFailure = (): void => {
           if (!link.mustExist) toast("Couldn't open link");
           else if (computerOutOfReach)
             toast("Can't reach the computer this file is on");
           else toast("This file is unavailable");
         };
+        const reportLoading = (): void => {
+          toast("Loading artifacts…");
+        };
         if (runChatLink === null) {
-          reportFailure();
+          const loading = linkAwaitingRecords(
+            epicHandle,
+            artifactEpicIdFromLinkPath(link.path),
+          );
+          if (loading || isPagedLinkTask(epicHandle))
+            supersedePendingFileLink();
+          if (loading) reportLoading();
+          else reportFailure();
           return true;
         }
         return runChatLink(link, {
@@ -128,18 +194,44 @@ export function ChatMarkdownLinkProvider({
             pendingProjectedOpenCancelRef.current = cancel;
           },
           beginClick: supersedePendingFileLink,
-          isCurrent: (token) => token === clickTokenRef.current,
+          isCurrent: (token) =>
+            token === clickTokenRef.current && isCurrentView(),
+          isWorkspaceBindingCurrent,
           onAsyncFailure: reportFailure,
+          onArtifactLoading: reportLoading,
           onFileMissing: () => toast("This file isn't there anymore"),
         });
       },
     }),
-    [computerOutOfReach, runChatLink, supersedePendingFileLink],
+    [
+      computerOutOfReach,
+      epicHandle,
+      isCurrentView,
+      isWorkspaceBindingCurrent,
+      runChatLink,
+      supersedePendingFileLink,
+      taskArtifactFiles,
+    ],
+  );
+
+  const fileLinkDrag = useMemo<ChatFileLinkDrag | null>(
+    () =>
+      policyDeps === null
+        ? null
+        : {
+            epicId: openEpicId,
+            viewTabId: tabId,
+            peekTile: (link, found) =>
+              peekChatLinkTile(policyDeps, link, found),
+          },
+    [openEpicId, policyDeps, tabId],
   );
 
   return (
     <MarkdownLinkContext.Provider value={linkPolicy}>
-      {children}
+      <ChatFileLinkDragContext.Provider value={fileLinkDrag}>
+        {children}
+      </ChatFileLinkDragContext.Provider>
     </MarkdownLinkContext.Provider>
   );
 }

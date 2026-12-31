@@ -436,6 +436,7 @@ function renderPicker(surface: "composer" | "routing"): RenderedPicker {
                   followSelectionRef: null,
                   onOpenChange: null,
                   footer: null,
+                  listsHarness: null,
                 }
               : null
           }

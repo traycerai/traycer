@@ -26,6 +26,7 @@ import {
 } from "./chat-tile-queue-edit-captures";
 import {
   CHAT_ARTIFACT,
+  EPIC_ID,
   QUEUED_CONTENT,
   QUEUED_SETTINGS,
   SIDE_CHAT_CONTENT,
@@ -48,6 +49,8 @@ import {
   negotiateCreateChat,
   projectTileChatAs,
 } from "./chat-tile-side-chat-support";
+import { NO_FILES } from "@/lib/composer/message-files";
+import { drawQueueAsRows } from "./queue-rows-test-support";
 
 function unrelatedCreateChatError(): HostRpcError {
   return new HostRpcError({
@@ -58,6 +61,8 @@ function unrelatedCreateChatError(): HostRpcError {
     fatalDetails: null,
   });
 }
+
+beforeEach(drawQueueAsRows);
 
 beforeEach(() => {
   resetQueueEditTileTest();
@@ -120,6 +125,7 @@ describe("chat-tile queue edit save-and-steer routing (decision 14)", () => {
     act(() => {
       const accepted = onSubmitMessage({
         content: QUEUED_CONTENT,
+        files: NO_FILES,
         contentText: "edited queue item",
         attachments: [],
         settings: QUEUED_SETTINGS,
@@ -183,6 +189,7 @@ describe("chat-tile queue edit save-and-steer routing (decision 14)", () => {
     act(() => {
       const accepted = onSubmitMessage({
         content: QUEUED_CONTENT,
+        files: NO_FILES,
         contentText: "edited queue item",
         attachments: [],
         settings: { ...QUEUED_SETTINGS, model: "claude-opus" },
@@ -246,6 +253,7 @@ describe("chat-tile queue edit save-and-steer routing (decision 14)", () => {
     act(() => {
       const accepted = onSubmitMessage({
         content: QUEUED_CONTENT,
+        files: NO_FILES,
         contentText: "edited queue item",
         attachments: [],
         settings: QUEUED_SETTINGS,
@@ -266,14 +274,7 @@ describe("chat-tile queue edit save-and-steer routing (decision 14)", () => {
   });
 });
 
-/**
- * In a bot's or a thread's chat the one queue row a person can still edit is
- * her own parked one (Stop, a sign-out or a restart parks it), and saving it is
- * only a save: the composer hands the tile a plain "auto" send from Enter and
- * from Cmd/Ctrl+Enter alike (`use-chat-composer-submit`), never a steer and
- * never the restart question. This is the tile's half, with the real tile.
- */
-describe("chat-tile queue edit in a bot's chat", () => {
+describe("chat-tile queue edit in a bot's Detailed view", () => {
   it("saves a parked row's edit as a queueEdit alone, with no steer and no restart dialog", async () => {
     await renderPausedRowInBotChat(LOCAL_FOLDER, null, []);
     expect(
@@ -295,6 +296,7 @@ describe("chat-tile queue edit in a bot's chat", () => {
     act(() => {
       const accepted = onSubmitMessage({
         content: QUEUED_CONTENT,
+        files: NO_FILES,
         contentText: "edited queue item",
         attachments: [],
         settings: QUEUED_SETTINGS,
@@ -354,6 +356,7 @@ describe("chat-tile queue-edit /btw side chat cancellation (decision 14 refineme
       const accepted = onSideChat({
         command: "side",
         content: SIDE_CHAT_CONTENT,
+        files: NO_FILES,
         settings: QUEUED_SETTINGS,
       });
       // Accepted: a promise of the create, which the composer waits on.
@@ -407,6 +410,7 @@ describe("chat-tile queue-edit /btw side chat cancellation (decision 14 refineme
       const accepted = onSideChat({
         command: "side",
         content: SIDE_CHAT_CONTENT,
+        files: NO_FILES,
         settings: QUEUED_SETTINGS,
       });
       // Accepted: a promise of the create, which the composer waits on.
@@ -459,6 +463,7 @@ describe("chat-tile queue-edit /btw side chat cancellation (decision 14 refineme
       const accepted = onSideChat({
         command: "side",
         content: SIDE_CHAT_CONTENT,
+        files: NO_FILES,
         settings: QUEUED_SETTINGS,
       });
       // Accepted: a promise of the create, which the composer waits on.
@@ -518,6 +523,7 @@ describe("chat-tile queue-edit /btw side chat cancellation (decision 14 refineme
       const accepted = onSideChatForA({
         command: "side",
         content: SIDE_CHAT_CONTENT,
+        files: NO_FILES,
         settings: QUEUED_SETTINGS,
       });
       // Accepted: a promise of the create, which the composer waits on.
@@ -667,6 +673,15 @@ describe("chat-tile composer folders while a queued message is edited", () => {
     expect(submitCapture.runWorkingDirectory).toBe(PROJECT_PATH);
   });
 
+  it("looks up the tile's own slash commands for its chat, whose agent may have skills of its own", async () => {
+    await renderEditingLocalMessage();
+
+    expect(tileSlashLookups.at(-1)?.agentSkills).toEqual({
+      epicId: EPIC_ID,
+      chat: { kind: "existing", chatId: CHAT_ARTIFACT.id },
+    });
+  });
+
   it("keeps the tile's own send paths looking up slash commands in the chat's next-send folders", async () => {
     const lookupsBeforeEdit = await renderEditingLocalMessage();
 
@@ -723,6 +738,7 @@ describe("chat-tile composer folders while a queued message is edited", () => {
       void onSideChat({
         command: "side",
         content: SIDE_CHAT_CONTENT,
+        files: NO_FILES,
         settings: QUEUED_SETTINGS,
       });
     });

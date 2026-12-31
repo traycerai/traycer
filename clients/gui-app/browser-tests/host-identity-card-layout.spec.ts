@@ -55,53 +55,65 @@ test("on desktop host actions remain beside the name", async ({ page }) => {
   }
 });
 
-test("at 390px About this host and the install record wrap within the pane", async ({
-  page,
-}) => {
+for (const width of [768, 1280]) {
+  test(`at ${String(width)}px every host's header is the same height`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await openCards(page);
+
+    const heights: number[] = [];
+    for (const id of ["fixture-windows", "fixture-failed", "fixture-offline"]) {
+      const card = page.getByTestId(id);
+      const top = await box(card.getByTestId("host-identity-card"));
+      const below = await box(card.getByText("Host settings"));
+      heights.push(below.y - top.y);
+      for (const button of await card.getByRole("button").all()) {
+        const control = await box(button);
+        expect(control.x + control.width).toBeLessThanOrEqual(width);
+      }
+    }
+    expect(new Set(heights).size).toBe(1);
+  });
+}
+
+test("at 390px Host details wraps within the pane", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await openCards(page);
 
-  const about = page.getByTestId("host-overview-about");
-  const record = page.getByTestId("host-overview-install-record");
+  const details = page.getByTestId("host-overview-details");
   await expect(
-    about.getByRole("heading", { name: "About this host" }),
+    details.getByRole("heading", { name: "Host details" }),
   ).toBeVisible();
   for (const label of [
     "Host ID",
-    "Added to account",
-    "Last seen",
-    "Last reported version",
-    "Platform",
+    "Added",
+    "Installed",
+    "Build",
+    "Verified",
+    "SHA-256",
   ]) {
-    await expect(about.getByText(label, { exact: true })).toBeVisible();
+    await expect(details.getByText(label, { exact: true })).toBeVisible();
   }
   await expect(
-    record.getByRole("heading", { name: "Install record" }),
-  ).toBeVisible();
-  for (const label of ["Version", "Build", "SHA-256", "Platform"]) {
-    await expect(record.getByText(label, { exact: true })).toBeVisible();
-  }
-  await expect(
-    record.getByText(
+    details.getByText(
       "local-runtime-2026-11-08-release-integration-with-a-long-build-identifier",
       { exact: true },
     ),
   ).toBeVisible();
   await expect(
-    record.getByText("Unsigned local build", { exact: true }),
+    details.getByText("Unsigned local build", { exact: true }),
   ).toBeVisible();
 
-  for (const group of [about, record]) {
-    for (const value of await group.locator("dd").all()) {
-      const rect = await box(value);
-      expect(rect.x).toBeGreaterThanOrEqual(0);
-      expect(rect.x + rect.width).toBeLessThanOrEqual(390);
-      expect(
-        await value.evaluate(
-          (element) => element.scrollWidth <= element.clientWidth,
-        ),
-      ).toBe(true);
-    }
+  for (const value of await details.locator("dd").all()) {
+    const rect = await box(value);
+    expect(rect.x).toBeGreaterThanOrEqual(0);
+    expect(rect.x + rect.width).toBeLessThanOrEqual(390);
+    expect(
+      await value.evaluate(
+        (element) => element.scrollWidth <= element.clientWidth,
+      ),
+    ).toBe(true);
   }
   for (const name of ["Copy host ID", "Copy SHA-256"]) {
     const button = page.getByRole("button", { name });

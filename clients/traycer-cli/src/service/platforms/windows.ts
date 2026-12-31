@@ -3,6 +3,7 @@ import {
   updateShutdownDeferred,
 } from "./required-cooperative-stop";
 import { WINDOWS_EXACT_RUNNING_TASK_INSTANCES } from "./windows-task-instances";
+import { isSandboxHostDataDir } from "@traycer/protocol/config/crash-report-spool";
 import { withDataRootPaths } from "@traycer/protocol/config/data-root";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -757,6 +758,9 @@ async function prepareUnattendedHostSwap(
 ): Promise<(() => Promise<void>) | null> {
   const mode = await retryWindowsRegistrationMode(label);
   if (mode === "absent" || mode === "logon") return null;
+  if (mode === "hidden") {
+    throw serviceTaskNotOwnedError(label, "create", "unconfirmed");
+  }
   if (mode === "unavailable") {
     throw serviceDefinitionRefreshFailed({
       subject: `Scheduled Task '${windowsTaskName(label)}'`,
@@ -795,6 +799,7 @@ type WindowsRegistrationMode =
   | "absent"
   | "logon"
   | "unattended"
+  | "hidden"
   | "unavailable";
 
 async function readWindowsRegistrationMode(
@@ -808,6 +813,11 @@ async function readWindowsRegistrationMode(
   if (task.kind === "absent") {
     return (await windowsTaskFileAbsent(taskName)) ? "absent" : "unavailable";
   }
+  // A hidden task could start at boot. We cannot establish either its
+  // principal or its mode. Retry once, just as for a failed query.
+  if (task.kind === "not-owned" && task.probe === "hidden-from-caller") {
+    return "hidden";
+  }
   if (task.xml === null) return "unavailable";
   if (task.kind === "not-owned" && task.reason === "other-owner") {
     return "absent";
@@ -820,7 +830,9 @@ export async function retryWindowsRegistrationMode(
   label: ServiceLabel,
 ): Promise<WindowsRegistrationMode> {
   const mode = await readWindowsRegistrationMode(label);
-  return mode === "unavailable" ? readWindowsRegistrationMode(label) : mode;
+  return mode === "unavailable" || mode === "hidden"
+    ? readWindowsRegistrationMode(label)
+    : mode;
 }
 
 function taskRegistrationFailed(
@@ -1071,7 +1083,11 @@ async function refuseWhenNoTaskToRun(
   const { registration, notOwned } = await readRelaunchRegistration(label, run);
   if (registration.kind === "registered") return;
   if (notOwned !== null) throw notOwned;
-  throw cliError({
+  throw noTaskToRunError(label);
+}
+
+function noTaskToRunError(label: ServiceLabel): CliError {
+  return cliError({
     code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
     message: `Cannot restart the host: the Scheduled Task '${windowsTaskName(label)}' is missing or cannot be started, so nothing would start the host again. Run 'traycer host service install' to register it again.`,
     details: { task: windowsTaskName(label) },
@@ -3301,6 +3317,15 @@ async function restartService(
   if (owner.kind === "not-owned") {
     throw serviceTaskNotOwnedError(label, "run", owner.reason);
   }
+  // The run gate permits an unreadable definition. Its next read must
+  // never override a known refusal from the ownership check.
+  if (
+    owner.kind === "absent" ||
+    taskXmlEnabledState(owner.xml).kind === "disabled"
+  ) {
+    throw noTaskToRunError(label);
+  }
+  await refuseWhenNoTaskToRun(label, run);
   await stopTask(label, run, deps, createRunner, {
     force: false,
     standDown: { purpose: "restart", operation: "restart" },
@@ -4483,6 +4508,42 @@ function hiddenHostLauncherPath(label: ServiceLabel): string {
   return join(cliInstallHomeDir(label.environment), "host-start-hidden.vbs");
 }
 
+// The image registers the task under its local traycer account after marking
+// the slot. Leave personal launchers byte-identical. The task needs room even
+// for the first CLI probe, before the host can use its own reserve.
+function sandboxReserveRelease(label: ServiceLabel): string[] {
+  if (!isSandboxHostDataDir(hostHomeDir(label.environment))) return [];
+  const script = [
+    "$ErrorActionPreference = 'Stop'",
+    "if ([Security.Principal.WindowsIdentity]::GetCurrent().Name -ne ([Environment]::MachineName + '\\traycer')) { exit }",
+    "if ([IO.DriveInfo]::new('C').AvailableFreeSpace -ge 8MB) { exit }",
+    "foreach ($dir in 'C:\\ProgramData','C:\\ProgramData\\Traycer') { if ([IO.File]::GetAttributes($dir) -band [IO.FileAttributes]::ReparsePoint) { exit } }",
+    "$file = Get-Item -LiteralPath 'C:\\ProgramData\\Traycer\\disk-reserve' -Force",
+    "if ($file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $file.LinkType) { exit }",
+    "[IO.File]::Delete($file.FullName)",
+  ].join("; ");
+  const command = [
+    windowsSystemPath("WindowsPowerShell\\v1.0\\powershell.exe"),
+    "-NoProfile",
+    "-NonInteractive",
+    "-Command",
+    script,
+  ]
+    .map(quoteWindowsArg)
+    .join(" ");
+  return [
+    "Dim availableBytes",
+    "On Error Resume Next",
+    'Set fileSystem = CreateObject("Scripting.FileSystemObject")',
+    'availableBytes = CDbl(fileSystem.GetDrive("C:").AvailableSpace)',
+    "If Err.Number = 0 And availableBytes < 8388608 Then",
+    `  shell.Run ${quoteVbsString(command)}, 0, True`,
+    "End If",
+    "Err.Clear",
+    "On Error Goto 0",
+  ];
+}
+
 /**
  * The Scheduled Task's hidden launcher.
  *
@@ -4580,6 +4641,7 @@ function buildHiddenHostLauncher(
     "Dim noncePattern",
     "Dim attempts",
     'Set shell = CreateObject("WScript.Shell")',
+    ...sandboxReserveRelease(label),
     "attempts = 0",
     "Do",
     'nonceFile = ""',
@@ -4642,7 +4704,7 @@ function buildHiddenHostLauncher(
     "  End If",
     "End If",
     // Exit 75 is the CLI's restart-into-refreshed-slot signal (see
-    // EXIT_RESTART_INTO_REFRESHED_SLOT in index.ts): the supervised entry
+    // EXIT_RESTART_INTO_REFRESHED_SLOT in cli-entry.ts): the supervised entry
     // just replaced the slot binary and wants to be relaunched from it. On
     // systemd and launchd the service manager does that relaunch; Task
     // Scheduler's only knob is RestartOnFailure - minute-granularity, three

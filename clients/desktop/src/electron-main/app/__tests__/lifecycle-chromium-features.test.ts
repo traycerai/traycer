@@ -21,11 +21,11 @@ describe("trimUnusedChromiumFeatures", () => {
     commandLine.appendSwitch.mockClear();
   });
 
-  it("disables the background timer throttles together with the unused features in ONE disable-features switch", () => {
+  it("disables the background timer throttles and held touch moves together with the unused features in ONE disable-features switch", () => {
     trimUnusedChromiumFeatures();
 
     // A second `disable-features` would replace the first, so there must be
-    // exactly one and it must carry both groups.
+    // exactly one and it must carry every group.
     const disableFeatures = commandLine.appendSwitch.mock.calls.filter(
       ([name]) => name === "disable-features",
     );
@@ -38,6 +38,7 @@ describe("trimUnusedChromiumFeatures", () => {
         "AllowAggressiveThrottlingWithWebSocket",
         "Translate",
         "MediaRouter",
+        "SendEmptyGestureScrollUpdate",
       ]),
     );
   });

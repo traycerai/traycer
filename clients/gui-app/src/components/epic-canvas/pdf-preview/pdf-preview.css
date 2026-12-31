@@ -17,6 +17,20 @@
   box-sizing: content-box;
 }
 
+/*
+ * The colours of a hit on an HTML page (`PAPER_HIGHLIGHT`). Hits lie over the
+ * drawn page, where the solid colour of the current one hides its letters, so
+ * the text layer shows its own.
+ */
+.pdfViewer .textLayer .highlight {
+  --highlight-bg-color: rgb(250 204 21 / 45%);
+  --highlight-selected-bg-color: rgb(249 115 22);
+}
+
+.pdfViewer .textLayer .highlight.selected {
+  color: rgb(0 0 0);
+}
+
 .pdfViewer .pdf-comment-mark {
   position: absolute;
   z-index: 6;
@@ -41,6 +55,27 @@
   background: var(--primary);
   color: var(--primary-foreground);
   cursor: pointer;
+}
+
+.pdfViewer .pdf-comment-pin[data-saving]::after {
+  content: attr(data-saving);
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-end: 100%;
+  margin-inline-end: 0.25rem;
+  padding: 0.125rem 0.375rem;
+  border: 1px solid var(--border);
+  border-radius: 0.25rem;
+  background: var(--popover);
+  color: var(--popover-foreground);
+  font-size: 0.75rem;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.pdfViewer .pdf-comment-pin[data-failed] {
+  background: var(--destructive);
+  color: var(--destructive-foreground);
 }
 
 [data-pdf-comment-regions] {

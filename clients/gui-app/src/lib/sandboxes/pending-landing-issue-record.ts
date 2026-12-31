@@ -18,6 +18,7 @@ const fields = new Set([
   "content",
   "text",
   "settings",
+  "accountFollowsDefault",
   "createdAt",
   "epicConfirmed",
   "delivery",
@@ -45,6 +46,16 @@ export function pendingLandingRecordHostsValid(
     (!Object.hasOwn(raw, "sourceMirrorHostId") ||
       raw.sourceMirrorHostId === null ||
       named(raw.sourceMirrorHostId))
+  );
+}
+
+/** No account chosen at Send: the mark is `true`, and absent otherwise. */
+export function pendingLandingRecordAccountValid(
+  raw: Readonly<Record<string, unknown>>,
+): boolean {
+  return (
+    !Object.hasOwn(raw, "accountFollowsDefault") ||
+    raw.accountFollowsDefault === true
   );
 }
 
@@ -130,7 +141,8 @@ function ownedInitialRecord(
     accountId.trim().length > 0 &&
     typeof raw.epicId === "string" &&
     raw.epicId.trim().length > 0 &&
-    pendingLandingRecordHostsValid(raw)
+    pendingLandingRecordHostsValid(raw) &&
+    pendingLandingRecordAccountValid(raw)
   );
 }
 

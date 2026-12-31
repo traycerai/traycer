@@ -1,60 +1,26 @@
-import {
-  cleanup,
-  fireEvent,
-  render as renderUi,
-  type RenderResult,
-  screen,
-} from "@testing-library/react";
+import { fireEvent, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
+import { describe, expect, it, vi, type Mock } from "vitest";
 import { CommGraphThreadPanel } from "@/components/epic-canvas/comm-graph/comm-graph-thread-panel";
+import { heldFeedOf } from "@/lib/comm-graph/__tests__/held-feed-fixture";
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
-import { aggregateCommGraphEdges } from "@/lib/comm-graph/comm-graph-model";
-import { useCommGraphRowOpenStore } from "@/stores/epics/comm-graph-row-open-store";
+import type { CommGraphPairRows } from "@/lib/comm-graph/comm-graph-model";
 import {
   DEFAULT_COMM_GRAPH_PANEL_WIDTH_PX,
   useCommGraphPanelStore,
 } from "@/stores/epics/comm-graph-panel-store";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import type { ReactNode } from "react";
-import { WithTestQueryClient } from "@/__tests__/with-test-query-client";
-
-/**
- * Every link surface below reaches the external-link bridge mutation, which
- * needs a `QueryClientProvider` above it.
- */
-function render(ui: ReactNode): RenderResult {
-  return renderUi(ui, { wrapper: WithTestQueryClient });
-}
-
-function event(
-  overrides: Partial<CommGraphEvent> & {
-    readonly id: number;
-    readonly timestamp: number;
-  },
-): CommGraphEvent {
-  return {
-    hostId: "host-a",
-    kind: "a2a_message",
-    senderAgentId: "a",
-    receiverAgentId: "b",
-    responseId: "r1",
-    inReplyTo: null,
-    expectReply: false,
-    messageText: "hello",
-    noticeReason: null,
-    originKind: null,
-    originChatId: null,
-    originRefId: null,
-    peerEpicId: null,
-    ...overrides,
-  };
-}
-
-const AGENT_NAMES: ReadonlyMap<string, string> = new Map([
-  ["a", "Orchestrator"],
-  ["b", "Reviewer"],
-]);
+import {
+  render,
+  event,
+  AGENT_NAMES,
+  FOREIGN_END_OF,
+  HELD,
+  openerTo,
+  pairOfAB,
+  cleanUpPanelAfterEach,
+  messageRows,
+} from "./comm-graph-thread-panel-test-support";
 
 interface PanelHandles {
   readonly onClose: Mock<() => void>;
@@ -66,13 +32,12 @@ interface PanelHandles {
 
 /** Which per-kind jump capabilities the rendered panel advertises. */
 interface PanelCapabilities {
-  readonly plainOpen: boolean;
   readonly senderJump: boolean;
   readonly createdJump: boolean;
+  readonly plainOpen?: boolean;
 }
 
 const NO_EXTRA_JUMPS: PanelCapabilities = {
-  plainOpen: true,
   senderJump: false,
   createdJump: false,
 };
@@ -105,15 +70,17 @@ function renderPanelWithCapabilities(
   const onJumpToSender = vi.fn<(event: CommGraphEvent) => void>();
   const onJumpToCreated = vi.fn<(event: CommGraphEvent) => void>();
   const onOpenAgentId = vi.fn<(agentId: string) => void>();
-  const [edge] = aggregateCommGraphEdges(events, new Set(["a", "b"]));
+  const pair = pairOfAB(events);
   render(
     <TooltipProvider>
       <CommGraphThreadPanel
-        edge={edge}
+        pair={pair}
+        endNames={AGENT_NAMES}
         epicId="epic-1"
         agentNames={AGENT_NAMES}
+        foreignEndOf={FOREIGN_END_OF}
+        held={HELD}
         initialHistoryCaughtUp
-        canOpenAgentForEvent={() => capabilities.plainOpen}
         canJump={() => canJump}
         onJump={onJump}
         canJumpToSender={(event) =>
@@ -124,7 +91,11 @@ function renderPanelWithCapabilities(
           capabilities.createdJump && event.kind === "agent_created"
         }
         onJumpToCreated={onJumpToCreated}
-        onOpenAgentId={onOpenAgentId}
+        openerOf={
+          capabilities.plainOpen === false
+            ? () => null
+            : openerTo(onOpenAgentId)
+        }
         onClose={onClose}
       />
     </TooltipProvider>,
@@ -140,25 +111,27 @@ function renderPanelWithCapabilities(
 
 function renderPanel(events: ReadonlyArray<CommGraphEvent>): () => void {
   const onClose = vi.fn();
-  const [edge] = aggregateCommGraphEdges(events, new Set(["a", "b"]));
+  const pair = pairOfAB(events);
   render(
     // The app mounts one of these at its root (`traycer-app.tsx`), so the panel
     // never renders without it in production - this supplies the real context
     // to a panel rendered in isolation, it does not stub anything out.
     <TooltipProvider>
       <CommGraphThreadPanel
-        edge={edge}
+        pair={pair}
+        endNames={AGENT_NAMES}
         epicId="epic-1"
         agentNames={AGENT_NAMES}
+        foreignEndOf={FOREIGN_END_OF}
+        held={HELD}
         initialHistoryCaughtUp
-        canOpenAgentForEvent={() => true}
         canJump={() => false}
         onJump={() => undefined}
         canJumpToSender={() => false}
         onJumpToSender={() => undefined}
         canJumpToCreated={() => false}
         onJumpToCreated={() => undefined}
-        onOpenAgentId={() => undefined}
+        openerOf={openerTo(() => undefined)}
         onClose={onClose}
       />
     </TooltipProvider>,
@@ -166,22 +139,7 @@ function renderPanel(events: ReadonlyArray<CommGraphEvent>): () => void {
   return onClose;
 }
 
-afterEach(() => {
-  cleanup();
-  vi.restoreAllMocks();
-  // Row expansion is module-global and keyed by `hostId:id`, which every test
-  // here reuses - leave it set and the next test starts pre-expanded.
-  useCommGraphRowOpenStore.setState({ openRowKeysByEpicId: {} });
-  // The panel width is module-global and persisted; a width committed by one
-  // test must not leak into the next.
-  useCommGraphPanelStore.setState({
-    panelWidthPx: DEFAULT_COMM_GRAPH_PANEL_WIDTH_PX,
-  });
-});
-
-function messageRows(): ReadonlyArray<HTMLElement> {
-  return screen.getAllByTestId(/^comm-graph-detail-row-/u);
-}
+cleanUpPanelAfterEach();
 
 describe("CommGraphThreadPanel", () => {
   it("lists every contributing row uncollapsed, in capture order", async () => {
@@ -219,58 +177,60 @@ describe("CommGraphThreadPanel", () => {
       event({ id: 1, timestamp: 100, messageText: "snapshot" }),
       event({ id: 2, timestamp: 200, messageText: "backlog" }),
     ];
-    const [edge] = aggregateCommGraphEdges(events, new Set(["a", "b"]));
-    const panel = (currentEdge: typeof edge, caughtUp: boolean) => (
+    const pair = pairOfAB(events);
+    const panel = (current: CommGraphPairRows, caughtUp: boolean) => (
       <TooltipProvider>
         <CommGraphThreadPanel
-          edge={currentEdge}
+          pair={current}
+          endNames={AGENT_NAMES}
           epicId="epic-1"
           agentNames={AGENT_NAMES}
+          foreignEndOf={FOREIGN_END_OF}
+          held={HELD}
           initialHistoryCaughtUp={caughtUp}
-          canOpenAgentForEvent={() => true}
           canJump={() => false}
           onJump={() => undefined}
           canJumpToSender={() => false}
           onJumpToSender={() => undefined}
           canJumpToCreated={() => false}
           onJumpToCreated={() => undefined}
-          onOpenAgentId={() => undefined}
+          openerOf={openerTo(() => undefined)}
           onClose={() => undefined}
         />
       </TooltipProvider>
     );
-    const { rerender } = render(panel(edge, false));
+    const { rerender } = render(panel(pair, false));
 
     const eventList = screen.getByTestId("comm-graph-thread-panel-events");
     expect(eventList.scrollTop).toBe(0);
 
-    rerender(panel(edge, true));
+    rerender(panel(pair, true));
 
     expect(eventList.scrollTop).toBe(720);
     eventList.scrollTop = 240;
-    const [edgeWithLiveEvent] = aggregateCommGraphEdges(
-      [...events, event({ id: 3, timestamp: 300, messageText: "live" })],
-      new Set(["a", "b"]),
-    );
+    const withLive = pairOfAB([
+      ...events,
+      event({ id: 3, timestamp: 300, messageText: "live" }),
+    ]);
 
-    rerender(panel(edgeWithLiveEvent, true));
+    rerender(panel(withLive, true));
 
     expect(eventList.scrollTop).toBe(240);
-    rerender(panel({ ...edgeWithLiveEvent, events: [] }, false));
+    rerender(panel({ ...withLive, events: [] }, false));
     expect(screen.queryByTestId("comm-graph-thread-panel-events")).toBeNull();
 
-    rerender(panel(edgeWithLiveEvent, true));
+    rerender(panel(withLive, true));
 
     expect(screen.getByTestId("comm-graph-thread-panel-events").scrollTop).toBe(
       720,
     );
 
-    rerender(panel({ ...edgeWithLiveEvent, events: [] }, false));
-    rerender(panel({ ...edgeWithLiveEvent, events: [] }, true));
-    rerender(panel(edgeWithLiveEvent, true));
+    rerender(panel({ ...withLive, events: [] }, false));
+    rerender(panel({ ...withLive, events: [] }, true));
+    rerender(panel(withLive, true));
 
     expect(screen.getByTestId("comm-graph-thread-panel-events").scrollTop).toBe(
-      0,
+      720,
     );
   });
 
@@ -778,4 +738,63 @@ describe("CommGraphThreadPanel heading links", () => {
     expect(toggle.querySelector("button")).toBeNull();
     expect(toggle.contains(screen.getByTestId(`${ROW}-sender`))).toBe(false);
   });
+});
+
+describe("the focus as the panel opens", () => {
+  /** A tile holding one button, and then the panel beside it. */
+  function Tile(props: {
+    readonly button: "visible" | "hidden";
+    readonly isOpen: boolean;
+  }) {
+    return (
+      <TooltipProvider>
+        <div>
+          <button type="button" style={{ visibility: props.button }}>
+            Opener
+          </button>
+          {props.isOpen ? (
+            <CommGraphThreadPanel
+              pair={pairOfAB([event({ id: 1, timestamp: 100 })])}
+              endNames={AGENT_NAMES}
+              epicId="epic-1"
+              agentNames={AGENT_NAMES}
+              initialHistoryCaughtUp
+              foreignEndOf={FOREIGN_END_OF}
+              held={heldFeedOf({})}
+              canJump={() => false}
+              onJump={() => undefined}
+              canJumpToSender={() => false}
+              onJumpToSender={() => undefined}
+              canJumpToCreated={() => false}
+              onJumpToCreated={() => undefined}
+              openerOf={openerTo(() => undefined)}
+              onClose={() => undefined}
+            />
+          ) : null}
+        </div>
+      </TooltipProvider>
+    );
+  }
+
+  // jsdom leaves the focus on what is hidden, as an engine may.
+  it.each([
+    { button: "hidden", goesTo: "Close details" },
+    { button: "visible", goesTo: "Opener" },
+  ] as const)(
+    "is on $goesTo where the control in focus is $button",
+    ({ button, goesTo }) => {
+      const { rerender } = render(<Tile button={button} isOpen={false} />);
+      const opener = screen.getByText("Opener");
+      opener.focus();
+      expect(document.activeElement).toBe(opener);
+
+      rerender(<Tile button={button} isOpen />);
+
+      expect(document.activeElement).toBe(
+        goesTo === "Opener"
+          ? opener
+          : screen.getByRole("button", { name: goesTo }),
+      );
+    },
+  );
 });

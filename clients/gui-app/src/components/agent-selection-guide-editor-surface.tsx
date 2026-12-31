@@ -67,6 +67,7 @@ export function AgentSelectionGuideEditorSurface({
         <MarkdownEditPreview
           value={value}
           onChange={onValueChange}
+          language="markdown"
           readOnly={disabled}
           placeholder={placeholder}
           ariaLabel={ariaLabel}

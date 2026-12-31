@@ -26,6 +26,7 @@ import {
 } from "@/components/epic-tabs/pane-visibility-context";
 import { isEditableEventTarget } from "@/lib/keybindings/editable-target";
 import {
+  discardInterviewDraft,
   readInterviewDraftSnapshot,
   selectInterviewDraft,
   useInterviewDraftStore,
@@ -48,7 +49,7 @@ import {
 // Brief window where the just-picked single-select option stays highlighted
 // before the card auto-advances, so the choice visibly registers. The page
 // transition runs at the same speed so the two motions read as one.
-const ADVANCE_DELAY_MS = 110;
+export const ADVANCE_DELAY_MS = 110;
 export const QUESTION_TRANSITION = {
   duration: ADVANCE_DELAY_MS / 1000,
   ease: "easeOut",
@@ -173,7 +174,6 @@ export function useInterviewCard(args: UseInterviewCardArgs) {
     selectInterviewDraft(state.draftsByAddress, draftAddress, blockId),
   );
   const saveStoredDraft = useInterviewDraftStore((state) => state.saveDraft);
-  const clearStoredDraft = useInterviewDraftStore((state) => state.clearDraft);
 
   useEffect(() => {
     if (hostId === null || hostId === undefined) return;
@@ -313,7 +313,7 @@ export function useInterviewCard(args: UseInterviewCardArgs) {
     nextDrafts: ReadonlyArray<DraftAnswer>,
   ) => {
     if (nextPageIndex === 0 && !nextDrafts.some(draftHasState)) {
-      clearStoredDraft(draftAddress, blockId);
+      discardInterviewDraft(draftAddress, blockId);
       return;
     }
     saveStoredDraft(draftAddress, blockId, {
@@ -590,9 +590,10 @@ export function useInterviewCard(args: UseInterviewCardArgs) {
   };
 
   const setFreeText = (text: string) => {
-    if (isBusy) return;
+    if (isBusy || !question || !allowsCustomAnswer) return;
     updateDraft({
       ...draft,
+      selected: question.multiSelect ? draft.selected : new Set<number>(),
       selectionEvidenceExact: true,
       otherText: text,
       otherSelected: true,
@@ -710,7 +711,7 @@ export function useInterviewCard(args: UseInterviewCardArgs) {
   // This is defense in depth, not a live bug - every writer of
   // `otherSelected` is already gated (`draftFromStoredAnswer` scrubs a
   // restored one, `toggleOther` and `selectByDigit` refuse, `setFreeText`
-  // needs the textarea that is not rendered). What it buys is locality: this
+  // checks the question permits it). What it buys is locality: this
   // predicate now decides from the question in front of it instead of
   // trusting an invariant maintained by four other functions, so a fifth
   // writer cannot silently reopen a focus black hole that presents as "the
@@ -786,6 +787,7 @@ export function useInterviewCard(args: UseInterviewCardArgs) {
     answeredCount,
     canAdvance,
     canSubmit,
+    allowsCustomAnswer,
     canSkip,
     goNext,
     goPrevious,

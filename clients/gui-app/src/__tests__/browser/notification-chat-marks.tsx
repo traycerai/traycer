@@ -1,5 +1,4 @@
 import { type ReactNode } from "react";
-import { QueryClient } from "@tanstack/react-query";
 import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import type { HostNotificationEntry } from "@traycer/protocol/host/notifications/contracts";
 import { NeedsYouItem } from "@/components/notifications/needs-you-item";
@@ -12,6 +11,8 @@ import {
 import { handleHostIds } from "@/lib/registries/epic-session-registry";
 import {
   hostFeedId,
+  rowFromCloudFeedRow,
+  rowFromHostEntry,
   type MergedNotificationRow,
 } from "@/stores/notifications/merged-notifications";
 import { useHostNotificationsStore } from "@/stores/notifications/host-notifications-store";
@@ -25,6 +26,7 @@ import {
 } from "./chat-tree-fixture-session";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * THE CHAT MARK ON NOTIFICATIONS, in real Chrome.
@@ -34,12 +36,17 @@ import "@/index.css";
  * task: a bot (approval requested, unread), a worker (failure), a thread
  * (done, read) and a chat of a task that is not open here. `?open=0` leaves the
  * task unopened, so every row draws what the app drew before the mark.
- * `window.__notificationMarksProbe.showToast()` raises the bot's toast.
+ * `window.__notificationMarksProbe.showToast()` raises the bot's toast,
+ * `showNotice` one that offers a button too, and `opened` counts the presses.
  */
+
+type Notice = "answer-told" | "app-told";
 
 interface NotificationMarksProbe {
   readonly ready: true;
   readonly showToast: () => void;
+  readonly showNotice: (notice: Notice) => void;
+  readonly opened: () => number;
 }
 
 declare global {
@@ -233,7 +240,6 @@ const BOT_ROW: MergedNotificationRow = {
   },
   hostKind: "approval.requested",
   appLocalKind: null,
-  globalEntry: null,
   severity: "needs_action",
   outcome: null,
   resolvedAt: null,
@@ -241,10 +247,60 @@ const BOT_ROW: MergedNotificationRow = {
   category: "task",
 };
 
+const NOTICES: Readonly<Record<Notice, MergedNotificationRow>> = {
+  "answer-told": rowFromHostEntry({
+    id: "n-told",
+    sourceRef: "n-told",
+    epicId: EPIC_ID,
+    chatId: "bot",
+    severity: "done",
+    readAt: null,
+    kind: "bot.told",
+    outcome: "completed",
+    updatedAt: NOW,
+    payload: {
+      kind: "bot_told",
+      epicId: EPIC_ID,
+      chatId: "bot",
+      messageId: "answer",
+      title: "Incident triage found a cause",
+      message:
+        "Carts with a removed coupon reach the summary page without a total.",
+    },
+  }),
+  "app-told": rowFromCloudFeedRow({
+    entryId: "n-approved",
+    originHostId: "server",
+    coalesceKey: "connector.approved:sentry",
+    entry: {
+      id: "n-approved",
+      sourceRef: "n-approved",
+      epicId: null,
+      chatId: null,
+      severity: "done",
+      readAt: null,
+      kind: "connector.approved",
+      outcome: "completed",
+      updatedAt: NOW,
+      payload: {
+        kind: "connector_approved",
+        environmentId: "environment",
+        catalogueId: "sentry",
+        title: "A Sentry admin approved Acme",
+        message: "Sentry",
+      },
+    },
+    presentation: { epicTitle: null, chatTitle: null },
+  }),
+};
+
+let opened = 0;
 const target: NotificationDisplayTarget = {
   showNotification: () => Promise.resolve("presented"),
   playChime: () => undefined,
-  onToastClick: () => undefined,
+  onToastClick: () => {
+    opened += 1;
+  },
   notifies: () => true,
 };
 
@@ -256,11 +312,13 @@ window.__notificationMarksProbe = {
   showToast: () => {
     displayNotificationRows([BOT_ROW], target, null);
   },
+  showNotice: (notice) => {
+    displayNotificationRows([NOTICES[notice]], target, null);
+  },
+  opened: () => opened,
 };
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 const runnerHost = createFixtureRunnerHost();
 const messengerFactory = createFixtureMessengerFactory({
   requestIdPrefix: "notification-chat-marks",
@@ -298,6 +356,7 @@ export function Page(): ReactNode {
               createdAt: NOW - 1_000,
             }}
             onActivate={() => undefined}
+            onDismiss={null}
           />
         </div>
       </div>

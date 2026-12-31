@@ -52,7 +52,12 @@ import {
   type SystemResumeSource,
 } from "../src/push-registration";
 import { attachBuildAndPhoneDetails } from "../src/sentry";
-import { eventsFrom, fieldOf, wireOf } from "./sentry-test-support";
+import {
+  clearSentryScopes,
+  eventsFrom,
+  fieldOf,
+  wireOf,
+} from "./sentry-test-support";
 
 const phoneMocks = vi.hoisted(() => ({
   deviceGetInfo: vi.fn(),
@@ -70,12 +75,6 @@ vi.mock("@capacitor/app", () => ({
     getInfo: phoneMocks.appGetInfo,
   },
 }));
-
-function clearSentryScopes(): void {
-  getGlobalScope().clear();
-  getIsolationScope().clear();
-  getCurrentScope().clear();
-}
 
 /** Tags of each push-failure event on the serialized envelope. */
 function tagsOnWire(envelope: unknown): unknown[] {
@@ -960,6 +959,68 @@ describe("MobilePushRegistration", () => {
     // Warm taps flow straight through.
     plugin.emitAction({ entryId: "entry-2", epicId: "epic-2", chatId: null });
     expect(received).toHaveLength(2);
+  });
+
+  it("hands a tapped push's recipient on, keeping two taps in order while the stored sign-in is slow to read", async () => {
+    const plugin = fakePlugin({
+      permission: "denied",
+      afterRequest: "denied",
+    });
+    const { push } = controller({
+      plugin,
+      registerResult: OK,
+      removeResult: OK,
+    });
+    const source = new FakeTokenSource();
+    source.emitSignedIn(credentials("user-1", FRESH_BEARER));
+    push.start(source, NO_RESUME);
+    await drain();
+    const stored = await source.get();
+    let release: () => void = () => undefined;
+    const held = new Promise<StoredCredentials | null>((resolve) => {
+      release = () => resolve(stored);
+    });
+    vi.spyOn(source, "get").mockReturnValue(held);
+    const received: unknown[] = [];
+    const bothArrived = new Promise<void>((resolve) => {
+      push.onClick((payload) => {
+        received.push(payload);
+        if (received.length === 2) resolve();
+      });
+    });
+
+    plugin.emitAction({
+      entryId: "entry-1",
+      epicId: "epic-1",
+      chatId: null,
+      recipient: "0123456789abcdef",
+    });
+    plugin.emitAction({ entryId: "entry-2", epicId: "epic-2", chatId: null });
+    release();
+    await bothArrived;
+
+    expect(received).toEqual([
+      expect.objectContaining({
+        feed: { source: "cloud", id: "entry-1" },
+        recipient: "0123456789abcdef",
+      }),
+      expect.objectContaining({ feed: { source: "cloud", id: "entry-2" } }),
+    ]);
+  });
+
+  it("holds a press handed to it until the GUI subscribes", () => {
+    const { push } = controller({
+      plugin: fakePlugin({ permission: "denied", afterRequest: "denied" }),
+      registerResult: OK,
+      removeResult: OK,
+    });
+    const press = { kind: "chatLink" };
+
+    push.emitClick(press);
+    const received: unknown[] = [];
+    push.onClick((payload) => received.push(payload));
+
+    expect(received).toEqual([press]);
   });
 });
 
@@ -2526,6 +2587,27 @@ describe("activationPayloadFromPushData", () => {
         blockId: "feedback-1",
       },
     },
+    {
+      target: "agent request",
+      data: { requestId: "request-1", requestBlockId: "block-1" },
+      route: {
+        kind: "chat",
+        epicId: "ep",
+        chatId: "ch",
+        requestId: "request-1",
+        requestBlockId: "block-1",
+      },
+    },
+    {
+      target: "agent request with no block",
+      data: { requestId: "request-1" },
+      route: {
+        kind: "chat",
+        epicId: "ep",
+        chatId: "ch",
+        requestId: "request-1",
+      },
+    },
   ])("maps an exact $target route with its origin host", ({ data, route }) => {
     expect(
       activationPayloadFromPushData({
@@ -2592,7 +2674,164 @@ describe("activationPayloadFromPushData", () => {
     });
   });
 
-  it("routes to the chat alone when an older push still names a bot, a thread and a row", () => {
+  it.each([
+    {
+      label: "its chat, with the setup to open once the chat is gone",
+      data: { epicId: "ep", chatId: "ch", setupOs: "windows" },
+      route: {
+        kind: "chat",
+        epicId: "ep",
+        chatId: "ch",
+        ifGone: { kind: "sandboxSetup", environmentId: "env", os: "windows" },
+      },
+    },
+    {
+      label: "the setup when it has no chat",
+      data: { epicId: null, chatId: null, setupOs: "windows" },
+      route: { kind: "sandboxSetup", environmentId: "env", os: "windows" },
+    },
+    {
+      label: "its chat alone when the system is missing",
+      data: { epicId: "ep", chatId: "ch" },
+      route: { kind: "chat", epicId: "ep", chatId: "ch" },
+    },
+  ])("routes a push about a sandbox setup to $label", ({ data, route }) => {
+    expect(
+      activationPayloadFromPushData({
+        entryId: "e",
+        setupEnvironmentId: "env",
+        ...data,
+      }),
+    ).toHaveProperty("route", route);
+  });
+
+  it.each(["personal", "env-1"])(
+    "routes a push about a connector to the Connectors page of %s",
+    (configurationId) => {
+      expect(
+        activationPayloadFromPushData({
+          entryId: "e",
+          epicId: null,
+          chatId: null,
+          connectorsConfigurationId: configurationId,
+          connectorService: "github",
+        }),
+      ).toEqual({
+        kind: "notificationActivation",
+        version: 1,
+        route: { kind: "connectorsPage", configurationId, service: "github" },
+        feed: { source: "cloud", id: "e" },
+        originHostId: null,
+      });
+    },
+  );
+
+  it.each([
+    { missing: "configuration", data: { connectorService: "github" } },
+    { missing: "service", data: { connectorsConfigurationId: "personal" } },
+  ])(
+    "treats a connector push with no $missing as a push it does not know",
+    ({ data }) => {
+      expect(activationPayloadFromPushData({ entryId: "e", ...data })).toEqual(
+        {},
+      );
+    },
+  );
+
+  it.each([
+    {
+      label: "Connectors on that service when both fields are present",
+      data: {
+        connectorEnvironmentId: "env-1",
+        connectorCatalogueId: "sentry",
+      },
+      expected: {
+        kind: "notificationActivation",
+        version: 1,
+        route: {
+          kind: "connectors",
+          environmentId: "env-1",
+          catalogueId: "sentry",
+        },
+        feed: { source: "cloud", id: "e" },
+        originHostId: null,
+      },
+    },
+    {
+      label: "the fallback route when connectorCatalogueId is missing",
+      data: { connectorEnvironmentId: "env-1", epicId: "ep" },
+      expected: {
+        kind: "notificationActivation",
+        version: 1,
+        route: { kind: "epic", epicId: "ep" },
+        feed: { source: "cloud", id: "e" },
+        originHostId: null,
+      },
+    },
+    {
+      label: "the center fallback when connectorEnvironmentId is missing",
+      data: { connectorCatalogueId: "sentry" },
+      expected: {},
+    },
+  ])("routes an approved-connection push to $label", ({ data, expected }) => {
+    expect(
+      activationPayloadFromPushData({
+        entryId: "e",
+        ...data,
+      }),
+    ).toEqual(expected);
+  });
+
+  it.each([
+    {
+      label: "carries messageId on a chat route when the push names one",
+      data: { messageId: "m-1" },
+      route: { kind: "chat", epicId: "ep", chatId: "ch", messageId: "m-1" },
+    },
+    {
+      label: "leaves a chat route without messageId unchanged",
+      data: {},
+      route: { kind: "chat", epicId: "ep", chatId: "ch" },
+    },
+  ])("$label", ({ data, route }) => {
+    expect(
+      activationPayloadFromPushData({
+        entryId: "e",
+        epicId: "ep",
+        chatId: "ch",
+        ...data,
+      }),
+    ).toHaveProperty("route", route);
+  });
+
+  it.each([
+    {
+      label: "the artifact at its thread",
+      data: { commentArtifactId: "art-1", commentThreadId: "thread-1" },
+      route: {
+        kind: "artifact",
+        epicId: "ep",
+        artifactId: "art-1",
+        threadId: "thread-1",
+      },
+    },
+    {
+      label: "the task when the thread is missing",
+      data: { commentArtifactId: "art-1" },
+      route: { kind: "epic", epicId: "ep" },
+    },
+    {
+      label: "the task when the artifact is missing",
+      data: { commentThreadId: "thread-1" },
+      route: { kind: "epic", epicId: "ep" },
+    },
+  ])("routes a comment push to $label", ({ data, route }) => {
+    expect(
+      activationPayloadFromPushData({ entryId: "e", epicId: "ep", ...data }),
+    ).toHaveProperty("route", route);
+  });
+
+  it("drops retired bot and thread fields on an older push", () => {
     expect(
       activationPayloadFromPushData({
         entryId: "e",
@@ -2600,7 +2839,6 @@ describe("activationPayloadFromPushData", () => {
         chatId: "ch",
         botId: "bot-1",
         threadId: "th-1",
-        messageId: "m-1",
       }),
     ).toHaveProperty("route", { kind: "chat", epicId: "ep", chatId: "ch" });
   });

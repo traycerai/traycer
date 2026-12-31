@@ -1,4 +1,5 @@
 import "../../../../../__tests__/test-browser-apis";
+import { useConfigurationSandboxDefaults } from "@/hooks/sandboxes/use-sandbox-defaults";
 import { invalidateEnvironmentReads } from "@/hooks/environment/use-environment-cloud";
 import {
   act,
@@ -7,11 +8,15 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { settleProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { poolEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
-import type { EnvironmentConfigurationItem } from "@traycer/protocol/host/environment/configuration-contracts";
+import type {
+  EnvironmentConfigurationItem,
+  EnvironmentConfigurationItemWriteResponse,
+} from "@traycer/protocol/host/environment/configuration-contracts";
 import type {
   EnvironmentMembersResponseV12,
   EnvironmentDescriptorV11,
@@ -252,12 +257,20 @@ describe("<SandboxDefaultsSection /> on a build with a server pool", () => {
     );
 
     await screen.findByTestId("sandboxes-defaults-form");
-    const shape = screen.getByRole("combobox", { name: "Shape" });
-    expect(shape.textContent).toContain(
-      "Linux · 2 vCPU · 4 GB, grows to 16 vCPU · 64 GB",
-    );
+    const size = screen.getByRole("combobox", { name: "Size" });
+    expect(size.textContent).toBe("Linux · 2 vCPU · 4 GB$0.14–$1.44/h");
+    expect(
+      screen.getByRole("combobox", { name: "Destroy when asleep for unit" })
+        .textContent,
+    ).toBe("never");
+    expect(
+      screen.getByRole("textbox", { name: "Destroy when asleep for" }),
+    ).toHaveProperty("disabled", true);
     const idle = screen.getByTestId("sandboxes-defaults-idle-input");
     expect(idle).toHaveProperty("value", "30");
+    expect(
+      screen.getByRole("button", { name: "Save defaults" }),
+    ).toHaveProperty("disabled", true);
     fireEvent.change(idle, { target: { value: "45" } });
     fireEvent.click(screen.getByRole("button", { name: "Save defaults" }));
 
@@ -283,21 +296,142 @@ describe("<SandboxDefaultsSection /> on a build with a server pool", () => {
     });
   });
 
-  it("lists growing Linux starts with their ranges in the Defaults shape picker", async () => {
+  it.each(["saved", "failed", "conflict"])(
+    "locks fields during save and shows the resulting defaults after %s",
+    async (outcome) => {
+      const write =
+        Promise.withResolvers<EnvironmentConfigurationItemWriteResponse>();
+      catalogueInUse = autoSizingCatalogue();
+      const savedRead = Promise.withResolvers<{
+        items: EnvironmentConfigurationItem[];
+      }>();
+      const defaults = (revision: number, idleMinutes: number) =>
+        configurationItem({
+          kind: "sandbox_defaults",
+          key: "sandbox",
+          revision,
+          value: {
+            os: "linux",
+            cpus: 2,
+            memoryMb: 4_096,
+            diskMb: 51_200,
+            idleMinutes,
+            restingMinutes: null,
+          },
+        });
+      let submitted = false;
+      const harness = mountTeamPageOnPoolBuild(poolSource("editor"), {
+        "environment.list": () => ({
+          environments: [{ ...TEAM_ENVIRONMENT, effectiveRole: "editor" }],
+        }),
+        "environment.configuration.items": () =>
+          submitted ? savedRead.promise : { items: [defaults(6, 30)] },
+        "environment.members": () => MEMBERS_RESPONSE,
+        "environment.configuration.items.put": () => {
+          submitted = true;
+          return write.promise;
+        },
+      });
+      // Wait for the shared read to reach React before checking the form's draft.
+      function ReadRevision() {
+        const { read } = useConfigurationSandboxDefaults("team-1");
+        return (
+          <output aria-label="Read revision">
+            {read?.kind === "ready" ? read.value.revision : null}
+          </output>
+        );
+      }
+      const editor = (
+        <>
+          <SandboxDefaultsSection
+            configuration={{
+              kind: "team",
+              teamId: "team-1",
+              teamName: "Acme",
+              environmentId: "env-acme",
+            }}
+          />
+          <ReadRevision />
+        </>
+      );
+      const view = render(editor, { wrapper: harness.Wrapper });
+
+      const input = "sandboxes-defaults-idle-input";
+      const idle = await screen.findByTestId(input);
+      fireEvent.change(idle, { target: { value: "45" } });
+      fireEvent.click(screen.getByRole("button", { name: "Save defaults" }));
+      await waitFor(() => {
+        expect(
+          harness.paramsOf("environment.configuration.items.put"),
+        ).toMatchObject([{ revision: 6, value: { idleMinutes: 45 } }]);
+      });
+      const locked = () => {
+        const form = screen.getByTestId("sandboxes-defaults-form");
+        for (const field of [
+          screen.getByTestId(input),
+          screen.getByTestId("sandboxes-defaults-resting-input"),
+          ...within(form).getAllByRole("combobox"),
+        ]) {
+          expect(field.matches(":disabled")).toBe(true);
+        }
+      };
+      locked();
+      if (outcome === "conflict") {
+        write.resolve({
+          outcome: "conflict",
+          current: { revision: 7, changedBy: "Grace", changedAt: 2 },
+        });
+        const warning = "Changed by Grace a moment ago";
+        await screen.findByText(warning);
+        savedRead.resolve({ items: [defaults(7, 55)] });
+        await waitFor(() =>
+          expect(screen.getByTestId(input)).toHaveProperty("value", "55"),
+        );
+        expect(screen.getByText(warning)).toBeTruthy();
+        return;
+      }
+      if (outcome === "failed") {
+        write.reject(new Error("Save failed"));
+        await waitFor(() =>
+          expect(
+            screen.getByTestId("sandboxes-defaults-save").matches(":disabled"),
+          ).toBe(false),
+        );
+      } else {
+        write.resolve({ outcome: "saved", revision: 7 });
+        await waitFor(() => {
+          expect(
+            harness.paramsOf("environment.configuration.items"),
+          ).toHaveLength(2);
+          expect(harness.queryClient.isMutating()).toBe(0);
+        });
+        locked();
+        view.unmount();
+        render(editor, { wrapper: harness.Wrapper });
+        locked();
+        savedRead.resolve({ items: [defaults(7, 45)] });
+        await waitFor(() =>
+          expect(screen.getByLabelText("Read revision").textContent).toBe("7"),
+        );
+      }
+      expect(screen.getByTestId(input).matches(":disabled")).toBe(false);
+      expect(screen.getByTestId(input)).toHaveProperty("value", "45");
+    },
+  );
+
+  it("lists growing Linux starts with their ranges in the Defaults size picker", async () => {
     catalogueInUse = autoSizingCatalogue();
     mountDefaultsEditor(51_200);
 
     await screen.findByTestId("sandboxes-defaults-form");
-    const shape = screen.getByRole("combobox", { name: "Shape" });
-    expect(shape.textContent).toContain(
-      "Linux · 2 vCPU · 4 GB, grows to 16 vCPU · 64 GB · $0.14–$1.44/h",
-    );
-    fireEvent.click(shape);
+    const size = screen.getByRole("combobox", { name: "Size" });
+    expect(size.textContent).toBe("Linux · 2 vCPU · 4 GB$0.14–$1.44/h");
+    fireEvent.click(size);
     expect(
-      screen.getByRole("option", {
-        name: /Linux · 4 vCPU · 8 GB, grows to 16 vCPU · 64 GB · \$0\.26–\$1\.44\/h/,
-      }),
-    ).toBeTruthy();
+      within(screen.getByRole("group", { name: "Linux" })).getByRole("option", {
+        name: /4 vCPU · 8 GB/,
+      }).textContent,
+    ).toContain("4 vCPU · 8 GBGrows to 16 vCPU · 64 GB$0.26–$1.44/h");
     expect(screen.queryByRole("option", { name: /1 vCPU · 1 GB/ })).toBeNull();
   });
 
@@ -311,10 +445,8 @@ describe("<SandboxDefaultsSection /> on a build with a server pool", () => {
     mountDefaultsEditor(51_200);
 
     await screen.findByTestId("sandboxes-defaults-form");
-    expect(
-      screen.getByRole("combobox", { name: "Shape" }).textContent,
-    ).toContain(
-      "Linux · 2 vCPU · 4 GB, grows to 16 vCPU · 64 GB · $0.15–$1.61/h",
+    expect(screen.getByRole("combobox", { name: "Size" }).textContent).toBe(
+      "Linux · 2 vCPU · 4 GB$0.15–$1.61/h",
     );
   });
 
@@ -323,49 +455,164 @@ describe("<SandboxDefaultsSection /> on a build with a server pool", () => {
     mountDefaultsEditor(51_200);
 
     await screen.findByTestId("sandboxes-defaults-form");
-    const shape = screen.getByRole("combobox", { name: "Shape" });
-    const listedText =
-      "Linux · 2 vCPU · 4 GB, grows to 16 vCPU · 64 GB · $0.14/h · Suspend keeps the disk; processes restart on resume";
-    expect(shape.textContent).toBe(listedText);
-    fireEvent.click(shape);
-    expect(screen.getByRole("option", { name: listedText }).textContent).toBe(
-      listedText,
-    );
+    const size = screen.getByRole("combobox", { name: "Size" });
+    expect(size.textContent).toBe("Linux · 2 vCPU · 4 GB$0.14/h");
+    fireEvent.click(size);
+    expect(
+      screen.getByRole("option", { name: /2 vCPU · 4 GB/ }).textContent,
+    ).toBe("2 vCPU · 4 GBGrows to 16 vCPU · 64 GB$0.14/h");
   });
 
-  it("keeps fixed-shape prices as a lower bound in the Defaults picker", async () => {
-    catalogueInUse = CATALOGUE;
+  it("keeps fixed-shape prices as a lower bound, in a group for each operating system", async () => {
+    catalogueInUse = {
+      providers: [
+        ...CATALOGUE.providers,
+        ...CATALOGUE.providers.map((provider) => ({
+          ...provider,
+          provider: "gce-windows",
+          os: ["windows" as const],
+          shapes: [
+            { cpus: 8, memoryMb: 16_384, diskMb: 65_536, default: true },
+          ],
+        })),
+      ],
+    };
     mountDefaultsEditor(20_480);
 
     await screen.findByTestId("sandboxes-defaults-form");
-    const shape = screen.getByRole("combobox", { name: "Shape" });
-    expect(shape.textContent).toContain("$0.12/h");
-    fireEvent.click(shape);
+    const size = screen.getByRole("combobox", { name: "Size" });
+    expect(size.textContent).toContain("$0.12/h");
+    fireEvent.click(size);
     expect(
-      screen.getByRole("option", {
-        name: /Linux · 4 vCPU · 8 GB/,
+      within(screen.getByRole("group", { name: "Linux" })).getByRole("option", {
+        name: /4 vCPU · 8 GB/,
       }).textContent,
     ).toContain("from $0.12/h");
+    expect(
+      within(screen.getByRole("group", { name: "Windows" })).getByRole(
+        "option",
+        { name: /8 vCPU · 16 GB/ },
+      ),
+    ).toBeTruthy();
   });
 
-  it("shows the item's values from authn without asking a host", async () => {
+  it("asks for a size at the Size field when the stored one is not listed", async () => {
+    catalogueInUse = {
+      providers: CATALOGUE.providers.map((provider) => ({
+        ...provider,
+        shapes: null,
+      })),
+    };
+    mountDefaultsEditor(40_960);
+
+    fireEvent.change(
+      await screen.findByRole("textbox", { name: "Suspend when idle for" }),
+      { target: { value: "45" } },
+    );
+
+    expect(screen.getByRole("alert").textContent).toBe("Pick a size.");
+    expect(
+      screen.getByRole("combobox", {
+        name: "Size",
+        description: "Pick a size.",
+      }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Save defaults" }),
+    ).toHaveProperty("disabled", true);
+  });
+
+  it("saves no resting period from the never unit, which keeps the typed number for another unit", async () => {
+    const harness = mountTeamPageOnPoolBuild(poolSource("editor"), {
+      "environment.list": () => ({
+        environments: [{ ...TEAM_ENVIRONMENT, effectiveRole: "editor" }],
+      }),
+      "environment.configuration.items": () => ({
+        items: [
+          configurationItem({
+            kind: "sandbox_defaults",
+            key: "sandbox",
+            revision: 6,
+            value: {
+              os: "linux",
+              cpus: 4,
+              memoryMb: 8192,
+              diskMb: 40_960,
+              idleMinutes: 45,
+              restingMinutes: 10_080,
+            },
+          }),
+        ],
+      }),
+      "environment.members": () => MEMBERS_RESPONSE,
+      "environment.configuration.items.put": () => ({
+        outcome: "saved",
+        revision: 7,
+      }),
+    });
+    render(
+      <SandboxDefaultsSection
+        configuration={{
+          kind: "team",
+          teamId: "team-1",
+          teamName: "Acme",
+          environmentId: "env-acme",
+        }}
+      />,
+      { wrapper: harness.Wrapper },
+    );
+
+    const resting = await screen.findByRole("textbox", {
+      name: "Destroy when asleep for",
+    });
+    const unit = screen.getByRole("combobox", {
+      name: "Destroy when asleep for unit",
+    });
+    fireEvent.click(unit);
+    fireEvent.click(screen.getByRole("option", { name: "never" }));
+    expect(resting).toHaveProperty("disabled", true);
+    fireEvent.click(unit);
+    fireEvent.click(screen.getByRole("option", { name: "days" }));
+    expect(resting).toHaveProperty("value", "7");
+    fireEvent.click(unit);
+    fireEvent.click(screen.getByRole("option", { name: "never" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save defaults" }));
+
+    await waitFor(() => {
+      expect(
+        harness.paramsOf("environment.configuration.items.put"),
+      ).toMatchObject([{ value: { restingMinutes: null }, revision: 6 }]);
+    });
+  });
+
+  it("shows a viewer each default read-only, from authn without asking a host", async () => {
     const harness = mountViewer(
       () => ({ items: [SANDBOX_DEFAULTS_ITEM] }),
       () => MEMBERS_RESPONSE,
     );
 
     await waitFor(() => {
-      expect(screen.getByTestId("sandboxes-defaults-shape").textContent).toBe(
-        "Shape · Linux · 4 vCPU · 8 GB · from $0.12/h · Suspend keeps memory",
-      );
-      expect(screen.getByTestId("sandboxes-defaults-idle").textContent).toBe(
-        "Idle · 45 minutes",
-      );
-      expect(screen.getByTestId("sandboxes-defaults-resting").textContent).toBe(
-        "Destruction · kept until you destroy it",
+      expect(screen.getByTestId("sandboxes-defaults-size").textContent).toBe(
+        "Linux · 4 vCPU · 8 GBfrom $0.12/h",
       );
     });
-    expect(screen.queryByTestId("sandboxes-defaults-form")).toBeNull();
+    expect(screen.getByTestId("sandboxes-defaults-idle").textContent).toBe(
+      "45 minutes",
+    );
+    expect(screen.getByTestId("sandboxes-defaults-resting").textContent).toBe(
+      "never",
+    );
+    expect(screen.getByText("Size")).toBeTruthy();
+    expect(screen.getByText("Suspend when idle for")).toBeTruthy();
+    expect(screen.getByText("Destroy when asleep for")).toBeTruthy();
+    expect(
+      screen.getByText("Used when a new Acme sandbox starts."),
+    ).toBeTruthy();
+    expect(
+      screen.getByText("Existing sandboxes keep their own settings."),
+    ).toBeTruthy();
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(screen.queryByRole("combobox")).toBeNull();
     expect(screen.queryByRole("button", { name: "Save defaults" })).toBeNull();
     expect(harness.paramsOf("environment.configuration.items.put")).toEqual([]);
     const itemReads = harness.paramsOf("environment.configuration.items");

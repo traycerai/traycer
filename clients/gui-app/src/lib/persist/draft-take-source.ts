@@ -14,11 +14,11 @@ import type {
   DraftRestoreExpectation,
 } from "@traycer-clients/shared/landing-send-operations";
 import { currentDraftOwner } from "@/lib/persist/draft-owner";
+import { isRecord } from "@/lib/editor/prosemirror-json";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   authorDesktopDraft,
   desktopLandingSends,
-  occupyDesktopDraftSlot,
   releaseDesktopDraftSlot,
   restoreDesktopDraft,
   type DesktopDraftRestore,
@@ -127,32 +127,32 @@ export function staleOwnDraftProjection(
     : { draftId: latest.admittedId, draftEditId: latestEditId };
 }
 
-export function occupyComposerDraft(address: DraftTakeAddress): void {
-  const accountId = takeOwnerId();
-  if (accountId !== null)
-    occupyDesktopDraftSlot(
-      stampedTakeAddress(address, accountId),
-      preferenceStorage.editClearRevision(),
-      accountId,
-    );
-}
-
 /**
  * A host delete took `draftId` off the address's row: main stops resolving
  * the address's edits onto it before this window's next edit asks.
  */
 export function releaseDeletedDraftSlot(
-  address: DraftTakeAddress,
+  {
+    expectedEditId,
+    expectedHostRevision,
+    ...address
+  }: DraftTakeAddress & {
+    readonly expectedEditId?: string | undefined;
+    readonly expectedHostRevision?: number;
+  },
   draftId: string,
-): void {
+): boolean {
   const accountId = takeOwnerId();
-  if (accountId !== null)
-    releaseDesktopDraftSlot(
-      stampedTakeAddress(address, accountId),
+  return (
+    accountId !== null &&
+    releaseDesktopDraftSlot({
+      address: stampedTakeAddress(address, accountId),
       draftId,
-      preferenceStorage.editClearRevision(),
+      clearRevision: preferenceStorage.editClearRevision(),
       accountId,
-    );
+      ...(expectedEditId && { expectedEditId, expectedHostRevision }),
+    })
+  );
 }
 
 /**
@@ -172,7 +172,10 @@ export function restoredDesktopDraft(
   const stamped = stampedTakeAddress(address, accountId);
   editorId ??= uuid();
   nextEdit += 1;
-  const draftId = expected.kind === "row" ? expected.draftId : row.draftId;
+  const draftId =
+    expected.kind === "row" && !expected.replaceDeleted
+      ? expected.draftId
+      : row.draftId;
   const edit = {
     address: stamped,
     draftId,
@@ -196,7 +199,8 @@ export function authoredDesktopDraft(
   address: DraftTakeAddress,
   draftId: string | null,
   row: Readonly<Record<string, unknown>>,
-): string | null {
+  before: unknown,
+) {
   if (draftId === null || !desktopLandingSends()) return null;
   const accountId = takeOwnerId();
   if (accountId === null) return null;
@@ -210,14 +214,22 @@ export function authoredDesktopDraft(
     sequence: nextEdit,
     clearRevision: preferenceStorage.editClearRevision(),
     row: JSON.stringify(row),
+    before: JSON.stringify(before),
   };
-  const admittedId = authorDesktopDraft(edit, accountId);
+  const answer = authorDesktopDraft(edit, accountId);
+  const admittedId = answer?.draftId ?? null;
   lastEdits.set(JSON.stringify(stamped), {
     edit,
     admittedId,
     baseEditId: typeof row.draftEditId === "string" ? row.draftEditId : null,
   });
-  return admittedId === draftId ? authoredDraftEditId(edit) : null;
+  return admittedId === draftId || answer?.joined
+    ? {
+        draftEditId: authoredDraftEditId(edit),
+        saving: answer?.saving,
+        joined: answer?.joined,
+      }
+    : null;
 }
 
 function remappedEdit(
@@ -257,6 +269,28 @@ export function newChatDraftSlotId(
   return latest?.admittedId ?? patch.draftId;
 }
 
+function startedOnRetiredDraftText(
+  row: Readonly<Record<string, unknown>>,
+): boolean {
+  if (row.desktopStaleDisplayedDraft === true) return true;
+  const base = row.desktopEditBase;
+  if (!isRecord(base) || !Array.isArray(base.content)) {
+    return false;
+  }
+  return base.content.some((block: unknown) => {
+    if (!isRecord(block)) return false;
+    if (block.type !== "paragraph") return true;
+    if (!Array.isArray(block.content)) return false;
+    return block.content.some((node: unknown) => {
+      if (!isRecord(node)) return false;
+      return (
+        node.type !== "text" ||
+        (typeof node.text === "string" && node.text.length > 0)
+      );
+    });
+  });
+}
+
 /** Name the input the editor actually submitted and the edit it saw. */
 export function desktopDraftTakeSource(
   address: DraftTakeAddress,
@@ -270,12 +304,15 @@ export function desktopDraftTakeSource(
   const clearRevision = preferenceStorage.editClearRevision();
   const projectedEditId =
     typeof row.draftEditId === "string" ? row.draftEditId : null;
-  const latest = remappedEdit(stamped, draftId, projectedEditId, clearRevision);
+  const { desktopStaleDisplayedDraft: _staleFlag, ...cleanRow } = row;
+  const latest = startedOnRetiredDraftText(row)
+    ? undefined
+    : remappedEdit(stamped, draftId, projectedEditId, clearRevision);
   if (latest !== undefined) {
     return {
       address: stamped,
       draftId: latest.admittedId ?? draftId,
-      row: JSON.stringify(row),
+      row: JSON.stringify(cleanRow),
       clearRevision,
       observedEditId:
         latest.admittedId === null
@@ -287,7 +324,7 @@ export function desktopDraftTakeSource(
   return {
     address: stamped,
     draftId,
-    row: JSON.stringify(row),
+    row: JSON.stringify(cleanRow),
     clearRevision,
     observedEditId: projectedEditId,
   };

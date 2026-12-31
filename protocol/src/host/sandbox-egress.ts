@@ -35,7 +35,8 @@ const textFrameFields = {
 } as const;
 
 /**
- * The refusal codes the secrets track's clients have copy for. `code` on the
+ * The refusal codes with a sentence of their own. The sandbox card words the
+ * rest by kind (`sandbox-egress-event-copy.ts`). `code` on the
  * wire is an open string - a worker class may raise one of its own
  * (`ssh_flow_unknown`, `mail_delivery_ambiguous`) and a newer host may raise
  * one this build has never heard of - so this list is for looking copy up,
@@ -56,6 +57,8 @@ export const SANDBOX_EGRESS_REFUSAL_CODES = [
   "endpoint_unavailable",
   "h3_only_destination",
   "placeholder_in_query",
+  "placeholder_not_replaced",
+  "placeholder_not_replaced_in_header",
   "SANDBOX_GUEST_NOT_CONFIGURED",
 ] as const;
 

@@ -54,7 +54,7 @@ vi.mock("@/hooks/providers/use-providers-list-query", () => ({
   useProvidersListForClient: () => ({ data: undefined }),
 }));
 
-// `useFallbackModelLabels` alone, as a slug passthrough - the degradation the
+// The model catalogues alone, as a slug passthrough - the degradation the
 // resolver falls back to with no catalogue, so every model string below is the
 // fixture's own. The resolver's rules have their own suite.
 vi.mock(
@@ -66,8 +66,11 @@ vi.mock(
       >();
     return {
       ...actual,
-      useFallbackModelLabels: () => (_harnessId: string, model: string) =>
-        model,
+      useFallbackModelCatalogues: () => ({
+        labelFor: (_harnessId: string, model: string) => model,
+        effortLabelFor: (_harnessId: string, _model: string, effort: string) =>
+          effort,
+      }),
     };
   },
 );
@@ -545,21 +548,34 @@ describe("RoutingCard", () => {
       expect(screen.queryByRole("button", { name: "Don't switch" })).toBeNull();
     });
 
-    it("Sign in instead cancels first, then opens Providers only once the host applied it", () => {
-      renderCountdown(authHold(), true);
-      mocks.outcome = "stale";
-      fireEvent.click(actionButton("Sign in instead"));
-      expect(sentCalls("chat.fallback.cancel")).toEqual([FRAME_VARIABLES]);
-      expect(mocks.openSettings).not.toHaveBeenCalled();
+    it.each([FAILED_CLAUDE_TUPLE.profileId, null])(
+      "Sign in instead waits for cancellation and opens the failed account %s",
+      (profileId) => {
+        renderCountdown(
+          { ...authHold(), failedTuple: { ...FAILED_CLAUDE_TUPLE, profileId } },
+          true,
+        );
+        mocks.outcome = "stale";
+        fireEvent.click(actionButton("Sign in instead"));
+        expect(sentCalls("chat.fallback.cancel")).toEqual([FRAME_VARIABLES]);
+        expect(mocks.openSettings).not.toHaveBeenCalled();
 
-      mocks.outcome = "applied";
-      fireEvent.click(actionButton("Sign in instead"));
-      expect(mocks.openSettings).toHaveBeenCalledTimes(1);
-      expect(mocks.openSettings).toHaveBeenCalledWith(
-        expect.objectContaining({ section: "providers" }),
-      );
-      expect(useSettingsHostScopeStore.getState().pendingHostId).toBe(TAB_HOST);
-    });
+        mocks.outcome = "applied";
+        fireEvent.click(actionButton("Sign in instead"));
+        expect(mocks.openSettings).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            section: "providers",
+            hostId: TAB_HOST,
+            provider: {
+              harnessId: "claude",
+              profileId: profileId ?? "ambient",
+              startSignIn: true,
+              tab: "usage",
+            },
+          }),
+        );
+      },
+    );
   });
 
   describe("the drain bar", () => {

@@ -44,8 +44,8 @@ export function waitingSkillRequest(
     description: null,
     by: {
       person: null,
+      avatarUrl: null,
       bot: { chatId: "chat-scribe", name: "Scribe", appearance: null },
-      traycer: false,
       source: null,
       agent: null,
     },
@@ -62,12 +62,13 @@ export function waitingSkillRequest(
     skill: {
       skillId,
       owner: { kind: "team", name: "Acme", environmentId: null },
-      frozen: false,
       mode: "self_evolving",
+      agentsPropose: false,
+      agentsStoppedBy: null,
+      moreWaits: false,
+      pullRequests: [],
       source: null,
       reviewer: true,
-      builtIn: null,
-      followsBuiltIn: null,
       usedInstead: null,
       shared: `${skillId}-v1`,
       inUse: {
@@ -75,6 +76,8 @@ export function waitingSkillRequest(
         name,
         description: null,
         places: [{ kind: "environment" }],
+        on: true,
+        mayTurn: true,
         changedAt: 1_000,
         by: null,
       },
@@ -95,6 +98,8 @@ export function changedWithoutApprovalLine(
     environmentName: `Team ${index}`,
     text: `Skill ${index} changed`,
     at,
+    // As a line about several skills has it: pressed, it opens History.
+    skill: null,
   };
 }
 

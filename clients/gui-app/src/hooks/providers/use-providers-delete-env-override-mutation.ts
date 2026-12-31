@@ -1,4 +1,4 @@
-import type { UseMutationResult } from "@tanstack/react-query";
+import { useQueryClient, type UseMutationResult } from "@tanstack/react-query";
 import type {
   HostRpcError,
   RequestOfMethod,
@@ -6,8 +6,10 @@ import type {
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { useHostClient, type HostRpcRegistry } from "@/lib/host";
 import { useHostScopedMutation } from "@/hooks/host/use-host-scoped-mutation";
-import { useSettingsSave } from "@/hooks/environment/use-settings-save";
-import { providerStateAnswer } from "@/hooks/providers/provider-state-answer";
+import { useKeptSettingsSave } from "@/hooks/environment/use-settings-save";
+import { providerVariableChange } from "@/hooks/providers/kept-provider-changes";
+import { savedProviderAnswer } from "@/hooks/providers/provider-state-answer";
+import { keptProviderSaves } from "@/lib/environment/kept-saves";
 import { useEnvironmentCloud } from "@/hooks/environment/use-environment-cloud";
 import { PROVIDER_INVALIDATIONS } from "@/hooks/providers/invalidations";
 import { providersMutationKeys } from "@/lib/query-keys";
@@ -23,7 +25,12 @@ export function useProvidersDeleteEnvOverride(): UseMutationResult<
   RequestOfMethod<HostRpcRegistry, "providers.deleteEnvOverride">,
   { readonly hostId: string | null }
 > {
-  const prepareSave = useSettingsSave(useHostClient(), SAVED_KINDS);
+  const queryClient = useQueryClient();
+  const prepareSave = useKeptSettingsSave(
+    useHostClient(),
+    SAVED_KINDS,
+    keptProviderSaves,
+  );
   const cloudSource = useEnvironmentCloud();
   return useHostScopedMutation({
     method: "providers.deleteEnvOverride",
@@ -37,13 +44,14 @@ export function useProvidersDeleteEnvOverride(): UseMutationResult<
           { method: "providers.deleteEnvOverride", request },
           client.getActiveHostId(),
           pressedOn,
+          providerVariableChange(request.providerId, request.key, null),
         ),
       answerSaved: ({ request, client: savedOn }) =>
-        providerStateAnswer(
-          savedOn,
-          request.providerId,
-          "providers.deleteEnvOverride",
-        ),
+        savedProviderAnswer(queryClient, savedOn, {
+          providerId: request.providerId,
+          method: "providers.deleteEnvOverride",
+          change: providerVariableChange(request.providerId, request.key, null),
+        }),
     },
   });
 }

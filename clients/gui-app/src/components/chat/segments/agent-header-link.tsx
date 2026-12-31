@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import type { PointerEventHandler, ReactNode } from "react";
 
 // This module imports nothing but React. cloud-ui-v2's homepage demo renders
 // `AgentHeaderLink` from source, on the server too, where a store reached
@@ -17,8 +17,15 @@ import type { ReactNode } from "react";
 export function AgentHeaderLink(props: {
   readonly name: string;
   readonly onOpen: (() => void) | null;
+  /** Its wiring as a drag source, where the name also drags to a pane. */
+  readonly drag?: {
+    readonly ref: (element: HTMLElement | null) => void;
+    readonly onPointerDown: PointerEventHandler<HTMLElement> | undefined;
+    readonly isDragging: boolean;
+  } | null;
 }): ReactNode {
-  const { name, onOpen } = props;
+  const { name, onOpen, drag } = props;
+  const dragState = drag?.isDragging === true ? "active" : "idle";
   if (onOpen === null) {
     return (
       <span className="min-w-0 truncate font-medium text-foreground/85">
@@ -28,6 +35,9 @@ export function AgentHeaderLink(props: {
   }
   return (
     <span
+      ref={drag?.ref}
+      onPointerDown={drag?.onPointerDown}
+      data-drag={drag ? dragState : undefined}
       role="button"
       tabIndex={0}
       onClick={(event) => {
@@ -40,7 +50,7 @@ export function AgentHeaderLink(props: {
         event.stopPropagation();
         onOpen();
       }}
-      className="min-w-0 truncate rounded font-medium text-primary underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+      className="min-w-0 truncate rounded font-medium text-primary underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring data-[drag=active]:cursor-grabbing data-[drag=idle]:cursor-grab"
     >
       {name}
     </span>

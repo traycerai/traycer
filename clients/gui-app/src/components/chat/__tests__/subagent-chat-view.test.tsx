@@ -1,3 +1,5 @@
+import { setSegmentSource } from "@/stores/chats/segment-block-ids";
+import { PLAIN_FIND_RENDERING } from "@/components/chat/__tests__/chat-find-rendering-fixture";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { createRef, type RefObject } from "react";
@@ -12,7 +14,7 @@ import {
   chatFindSubagentChatTaskUnitId,
 } from "@/components/chat/chat-find";
 import { ChatFindHighlighter } from "@/components/chat/chat-find-highlighter";
-import { findTextMatches } from "@/lib/find-engine/find-text";
+import { findTextMatches } from "@traycer/protocol/common/find-text";
 import {
   OpenSubagentAsChatContext,
   type SubagentDrillIn,
@@ -166,6 +168,21 @@ function controlIn(root: HTMLElement, id: string): HTMLElement {
 }
 
 describe("subagentCardPath", () => {
+  it("returns the right breadcrumb for a nested worker with repeated ids", () => {
+    const roots = ["Alpha", "Bravo"].map((name) => {
+      const child = card("child", name + " child", []);
+      const root = card("worker", name, [child]);
+      setSegmentSource(root, name);
+      setSegmentSource(child, name);
+      return root;
+    });
+    const rows = [{ ...makeMessage(1, "assistant"), segments: roots }];
+    expect(
+      subagentCardPath(rows, 'part:["Bravo","subagent","child"]')?.map(
+        (worker) => worker.name,
+      ),
+    ).toEqual(["Bravo", "Bravo child"]);
+  });
   it("returns the ancestor chain for a nested card and null for an unknown id", () => {
     const messages = messagesWithNestedCards();
     expect(subagentCardPath(messages, "leaf")?.map((c) => c.id)).toEqual([
@@ -477,7 +494,10 @@ function captionsIn(root: ParentNode): ReadonlyArray<string> {
 }
 
 function rowsFor(openCard: SubagentSegment) {
-  return buildSubagentChatFindRows(openCard, TILE_INSTANCE_ID)[0].units;
+  return buildSubagentChatFindRows(openCard, {
+    ...PLAIN_FIND_RENDERING,
+    tileInstanceId: TILE_INSTANCE_ID,
+  })[0].units;
 }
 
 const NO_CONVERSATION = "No conversation recorded for this subagent.";
@@ -546,9 +566,13 @@ describe("<SubagentChatView /> on a parent tool that returned images", () => {
     vi.stubGlobal(
       "Highlight",
       class {
-        readonly ranges: readonly Range[];
-        constructor(...ranges: readonly Range[]) {
+        readonly ranges: Range[];
+        constructor(...ranges: Range[]) {
           this.ranges = ranges;
+        }
+
+        add(range: Range): void {
+          this.ranges.push(range);
         }
       },
     );

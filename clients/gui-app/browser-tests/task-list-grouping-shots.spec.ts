@@ -12,7 +12,7 @@ import { boxOf, centreOf, fixture, nextFrames } from "./support/fixtures.ts";
 import { OPEN_HOVER_CARD } from "./support/hover-card.ts";
 
 // Pictures of the desktop task list in the dark theme, at the strip's default
-// width: flat, grouped by environment and by ownership, the view menu, a
+// width: the flat list, grouped by environment and by ownership, the view menu, a
 // single environment flat and grouped, a new-task draft in each grouping, the
 // title band's controls, and a task's hover card in each of the ways it names
 // its environment and labels. Each is saved with the test's output path, and into
@@ -101,7 +101,9 @@ async function openList(page: Page, shot: Shot): Promise<void> {
   await expect(page.getByTestId("task-list-row-people")).toHaveCount(
     shot.peopleIcons,
   );
-  await expect(page.locator("[data-section-fold]")).toHaveCount(shot.headings);
+  await expect(page.locator("[data-task-list-section-headed]")).toHaveCount(
+    shot.headings,
+  );
   await nextFrames(page, 4);
 }
 
@@ -152,15 +154,16 @@ async function shoot(
 const viewOptions = (page: Page): Locator =>
   page.getByTestId("task-list-view-options");
 
-test("flat: one run of every task, the people icon on the team's and the shared one, the view icon undotted", async ({
+test("one flat list is the default, with the people icon on the team's and shared rows", async ({
   page,
 }, testInfo) => {
   await openList(page, FLAT);
 
   await expect(page.locator("[data-task-list-section]")).toHaveCount(1);
+  await expect(page.getByTestId("task-list-header")).toHaveText("Tabs6");
   await expect(page.getByTestId("task-list-row-people")).toHaveCount(2);
   await expect(viewOptions(page)).not.toHaveAttribute("data-grouped", /.*/);
-  await shoot(page, testInfo, "flat", null);
+  await shoot(page, testInfo, "flat-default", null);
 });
 
 test("grouped by environment: Personal, the team and Shared, no people icon", async ({
@@ -168,15 +171,9 @@ test("grouped by environment: Personal, the team and Shared, no people icon", as
 }, testInfo) => {
   await openList(page, BY_ENVIRONMENT);
 
-  await expect(
-    page.getByRole("button", { name: "Personal, 4 open" }),
-  ).toBeVisible();
-  await expect(
-    page.getByRole("button", { name: "acme, 1 open" }),
-  ).toBeVisible();
-  await expect(
-    page.getByRole("button", { name: "Shared, 1 open" }),
-  ).toBeVisible();
+  await expect(page.getByRole("button", { name: "Personal, 4" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "acme, 1" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Shared, 1" })).toBeVisible();
   await expect(page.getByTestId("task-list-row-people")).toHaveCount(0);
   await expect(viewOptions(page)).toHaveAttribute("data-grouped", "true");
   await shoot(page, testInfo, "grouped-environment", null);
@@ -187,17 +184,15 @@ test("grouped by ownership: Mine and By others, with the people icon on the othe
 }, testInfo) => {
   await openList(page, BY_OWNERSHIP);
 
+  await expect(page.getByRole("button", { name: "Mine, 4" })).toBeVisible();
   await expect(
-    page.getByRole("button", { name: "Mine, 4 open" }),
-  ).toBeVisible();
-  await expect(
-    page.getByRole("button", { name: "By others, 2 open" }),
+    page.getByRole("button", { name: "By others, 2" }),
   ).toBeVisible();
   await expect(page.getByTestId("task-list-row-people")).toHaveCount(2);
   await shoot(page, testInfo, "grouped-ownership", null);
 });
 
-test("the view menu offers None, Environment and Ownership, and no Reset item", async ({
+test("the view menu offers None, Task / Factory, Ownership and Environment", async ({
   page,
 }, testInfo) => {
   await openList(page, FLAT);
@@ -207,8 +202,9 @@ test("the view menu offers None, Environment and Ownership, and no Reset item", 
   await expect(menu).toBeVisible();
   await expect(menu.getByRole("menuitemradio")).toHaveText([
     "None",
-    "Environment",
+    "Task / Factory",
     "Ownership",
+    "Environment",
   ]);
   await expect(menu.getByRole("menuitem")).toHaveCount(0);
   await nextFrames(page, 4);
@@ -232,9 +228,7 @@ test("grouped by environment, a single environment draws one Personal heading an
   await openList(page, SINGLE_ENVIRONMENT_GROUPED);
 
   await expect(page.locator("[data-task-list-section]")).toHaveCount(1);
-  await expect(
-    page.getByRole("button", { name: "Personal, 4 open" }),
-  ).toBeVisible();
+  await expect(page.getByRole("button", { name: "Personal, 4" })).toBeVisible();
   await expect(viewOptions(page)).toHaveAttribute("data-grouped", "true");
   await shoot(page, testInfo, "single-environment-grouped", null);
 });
@@ -272,9 +266,7 @@ test("a new-task draft is among Mine when grouped by ownership", async ({
       .getByTestId("tab-draft-fixture-new-task"),
   ).toBeVisible();
   // The heading counts the tasks, as the Tasks line does, not the draft.
-  await expect(
-    page.getByRole("button", { name: "Mine, 4 open" }),
-  ).toBeVisible();
+  await expect(page.getByRole("button", { name: "Mine, 4" })).toBeVisible();
   await shoot(page, testInfo, "draft-ownership", null);
 });
 

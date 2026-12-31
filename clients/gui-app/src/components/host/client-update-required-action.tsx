@@ -8,6 +8,7 @@ import {
   type UseQueryResult,
 } from "@tanstack/react-query";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import { HostUpdateStatusText } from "@/components/host/host-update-status-text";
 import { Button } from "@/components/ui/button";
 import { traycerInfo } from "@traycer-clients/shared/platform/traycer-info";
 import { getMobileAppPlatform, isMobileApp } from "@/lib/mobile-app";
@@ -164,17 +165,19 @@ export function ClientUpdateRequiredAction(props: {
   if (recovery.data?.route === "restart-to-clear-staged") {
     return (
       <>
-        <p
-          className="w-full text-left text-xs text-muted-foreground"
-          data-testid="client-update-required-staged-note"
-        >
-          {recovery.data.stagedVersion === null
-            ? "An update is already downloaded and will install the next time you quit Traycer - but it is still too old for this host. "
-            : `Traycer ${recovery.data.stagedVersion} is already downloaded and will install the next time you quit - but it is still too old for this host. `}
-          Quit and reopen Traycer to let it apply, then this dialog will offer
-          the next step. If you would rather install a newer build by hand, quit
-          Traycer first.
-        </p>
+        <HostUpdateStatusText>
+          <p
+            className="w-full text-left text-xs text-muted-foreground"
+            data-testid="client-update-required-staged-note"
+          >
+            {recovery.data.stagedVersion === null
+              ? "An update is already downloaded and will install the next time you quit Traycer - but it is still too old for this host. "
+              : `Traycer ${recovery.data.stagedVersion} is already downloaded and will install the next time you quit - but it is still too old for this host. `}
+            Quit and reopen Traycer to let it apply, then this dialog will offer
+            the next step. If you would rather install a newer build by hand,
+            quit Traycer first.
+          </p>
+        </HostUpdateStatusText>
         <ReleasesPageButton />
       </>
     );
@@ -312,11 +315,11 @@ function renderCachedUpdateAction(input: {
         </Button>
       );
     } else if (
-      snapshot.status === "ready" &&
+      isInstallOffered(snapshot) &&
       snapshot.installBlockedReason === null
     ) {
       const needsManualInstall = snapshot.installGuidance !== null;
-      return (
+      const button = (
         <Button
           type="button"
           size="sm"
@@ -350,9 +353,30 @@ function renderCachedUpdateAction(input: {
           </span>
         </Button>
       );
+      if (snapshot.status !== "error") return button;
+      // The update notice waits while no computer can serve the window, so the
+      // failed install is explained here.
+      return (
+        <>
+          <HostUpdateStatusText>
+            <p role="alert" className="w-full text-xs text-muted-foreground">
+              {snapshot.errorMessage}
+            </p>
+          </HostUpdateStatusText>
+          {button}
+        </>
+      );
     }
   }
   return null;
+}
+
+/** An install to press: a ready build, or a failed one with manual steps left. */
+function isInstallOffered(snapshot: DesktopAppUpdateSnapshot): boolean {
+  return (
+    snapshot.status === "ready" ||
+    (snapshot.status === "error" && snapshot.installGuidance !== null)
+  );
 }
 
 function BrowserReloadButton(): ReactNode {

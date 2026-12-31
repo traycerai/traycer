@@ -119,7 +119,12 @@ function SideTabItem(
     props.tab,
   );
   const section = memberRowOf(props.members, props.tab);
-  const group = useStripTaskGroup(props.tab, props.isActive, section);
+  const group = useStripTaskGroup(
+    props.tab,
+    props.isActive,
+    section,
+    "chevron",
+  );
   return (
     <m.div
       ref={frameRef}

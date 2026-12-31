@@ -54,11 +54,9 @@ vi.mock(
   },
 );
 
-vi.mock("@/hooks/home-focus/use-focus-model", async () => {
-  const { EMPTY_FOCUS_MODEL } =
-    await import("@/lib/home-focus/build-focus-model");
-  return { useFocusModel: () => EMPTY_FOCUS_MODEL };
-});
+vi.mock("@/hooks/host/use-running-agents", () => ({
+  useRunningAgents: () => [],
+}));
 
 vi.mock("sonner", () => ({
   toast: {
@@ -217,7 +215,7 @@ async function waitForReady(): Promise<void> {
   });
 }
 
-/** Radix's select: open with the keyboard, as fallback-tier-group-card does. */
+/** Radix's select: open with the keyboard. */
 function openSelect(trigger: HTMLElement): void {
   trigger.focus();
   fireEvent.keyDown(trigger, { key: "ArrowDown" });

@@ -9,4 +9,8 @@ describe("desktop staged placement", () => {
   it("returns a driven Start-page sandbox Send to Drafts when the person cancels it while its create is out", ({
     signal,
   }) => stagedSend("acceptedThenCancelled", signal));
+
+  it("says nothing when the person cancels a Start-page sandbox Send while its task's create is out", ({
+    signal,
+  }) => stagedSend("cancelledWhileCreating", signal));
 });

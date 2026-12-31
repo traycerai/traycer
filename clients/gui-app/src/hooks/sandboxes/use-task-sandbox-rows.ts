@@ -19,6 +19,8 @@ export interface TaskSandboxRows {
   readonly taskRows: readonly SandboxSummary[];
   readonly listResolved: boolean;
   readonly listError: boolean;
+  /** The first read of the list has not answered yet. */
+  readonly listPending: boolean;
   readonly listAvailable: boolean;
   readonly membershipResolved: boolean;
 }
@@ -35,6 +37,7 @@ export function useTaskSandboxRows(epicId: string): TaskSandboxRows {
       data === undefined || data === null ? NO_ROWS : listedSandboxRows(data),
     [data],
   );
+  const answered = data !== undefined && data !== null;
   const rows = !enabled || userId === null || list.isError ? NO_ROWS : listed;
   const hostIds = new Set(
     hosts.kind === "hosts"
@@ -53,18 +56,10 @@ export function useTaskSandboxRows(epicId: string): TaskSandboxRows {
     hosts,
     rows,
     taskRows,
-    listResolved:
-      !list.isFetching &&
-      !list.isError &&
-      list.data !== null &&
-      list.data !== undefined,
+    listResolved: !list.isFetching && !list.isError && answered,
     listError: list.isError,
-    listAvailable:
-      enabled &&
-      userId !== null &&
-      !list.isError &&
-      list.data !== null &&
-      list.data !== undefined,
+    listPending: enabled && !list.isError && list.isFetching && !answered,
+    listAvailable: enabled && userId !== null && !list.isError && answered,
     membershipResolved:
       hosts.kind === "hosts" ||
       (hosts.kind === "none" && hosts.resolved === true),

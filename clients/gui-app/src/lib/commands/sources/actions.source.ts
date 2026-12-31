@@ -21,8 +21,8 @@ import { useTabRecoveryHistory } from "@/lib/tab-recovery/history";
  *   - actions this app cannot run (`isActionAvailable`): `desktopOnly` ones in
  *     the installed mobile app, where the surface they act on is never drawn,
  *     and the soundtrack's in a build with nothing to play;
- *   - `app.home.open` while the Home tab setting is off;
- *   - `app.tabs.vertical.collapse` while this window's tabs are at the top.
+ *   - `app.tabs.vertical.collapse` while this window's tabs are at the top;
+ *   - `epic.duplicate-tab` in the assistant's task, which has one tab.
  */
 import { useLayoutEffect, useMemo, useRef } from "react";
 import { useHostReadinessController } from "@/components/layout/host-readiness-controller-context";
@@ -36,8 +36,9 @@ import {
 import { advertisedChord } from "@/lib/keybindings/shortcut-hints";
 import { useSideStripCollapseOffered } from "@/components/layout/tabs/mobile-strip-form-context";
 import { useTabStripPlacement } from "@/components/layout/tabs/use-tab-strip-placement";
+import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
+import { readActiveEpicIdFromPath } from "@/lib/routes";
 import { useKeybindingStore } from "@/stores/settings/keybinding-store";
-import { isHomeTabEnabled } from "@/stores/layout/layout-store";
 import type { CommandItem, ReactCommandSource } from "@/lib/commands/types";
 import { readServingPeerSnapshot } from "@/stores/host/selection-authority-store";
 import { useTabsStore } from "@/stores/tabs/store";
@@ -48,12 +49,16 @@ import {
 
 export const actionsSource: ReactCommandSource = {
   id: "actions",
-  useItems: () => {
+  useItems: (ctx) => {
+    // The page's task, not `ctx.activeEpicId`: that one stays the last task
+    // while Home is in front.
+    const inAssistantTask = useIsAssistantTask(
+      readActiveEpicIdFromPath(ctx.pathname),
+    );
     const bindings = useKeybindingStore((state) => state.bindings);
     const canRecover = useTabRecoveryHistory(
       (state) => state.ready && state.entries.length > 0,
     );
-    const homeTabEnabled = isHomeTabEnabled();
     const placement = useTabStripPlacement();
     const collapseOffered = useSideStripCollapseOffered();
     const onPool = useServingPeerHostId() === POOL_HOST_ID;
@@ -77,8 +82,9 @@ export const actionsSource: ReactCommandSource = {
       for (const id of ACTION_IDS) {
         const meta = ACTION_META[id];
         if (
-          !isPaletteEligible(meta, homeTabEnabled, stripCollapsible) ||
-          (id === "tab.reopen" && !canRecover)
+          !isPaletteEligible(meta, stripCollapsible) ||
+          (id === "tab.reopen" && !canRecover) ||
+          (id === "epic.duplicate-tab" && inAssistantTask)
         )
           continue;
         const item = buildActionItem(
@@ -108,7 +114,7 @@ export const actionsSource: ReactCommandSource = {
       bindings,
       browserDisabled,
       canRecover,
-      homeTabEnabled,
+      inAssistantTask,
       stripCollapsible,
       terminalDisabled,
     ]);
@@ -117,7 +123,6 @@ export const actionsSource: ReactCommandSource = {
 
 function isPaletteEligible(
   meta: ActionMeta,
-  homeTabEnabled: boolean,
   stripCollapsible: boolean,
 ): boolean {
   if (meta.kind !== "chord") return false;
@@ -126,9 +131,6 @@ function isPaletteEligible(
   // the first render, so reading it inside the memo is stable for the app's
   // lifetime.
   if (!isActionAvailable(meta.id)) return false;
-  // Its handler no-ops while the Home tab is off, and a palette row that does
-  // nothing is worse than no row.
-  if (meta.id === "app.home.open" && !homeTabEnabled) return false;
   // Only the vertical strip registers its handler (`side-tab-strip.tsx`).
   if (meta.id === "app.tabs.vertical.collapse" && !stripCollapsible)
     return false;

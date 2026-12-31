@@ -6,7 +6,7 @@ import {
   RouterContextProvider,
 } from "@tanstack/react-router";
 import { LazyMotion, domMax } from "motion/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { MobileTileChooserPane } from "@/components/epic-canvas/mobile/mobile-tile-chooser-pane";
@@ -42,6 +42,7 @@ import {
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import "@/lib/theme-applier";
 import "../../../../mobile/src/web/index.native.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * Production's empty primary tile chooser on a seeded task's Terminals list,
@@ -122,9 +123,7 @@ const TERMINAL_HANDLERS: MockHandlerMap<HostRpcRegistry> = {
   "terminal.list": () => ({ sessions, homeCwd: "/home/fixture" }),
 };
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 const tabId = useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Task");
 useLeftPanelStore.getState().setActivePanelId(tabId, "terminals");
 window.__terminalRowsProbe = {

@@ -3,17 +3,28 @@ import type { AuthService } from "@/lib/auth/auth-service";
 import type { Disposable } from "@traycer-clients/shared/platform/uri-callback";
 import { useEffect, useEffectEvent } from "react";
 import { toast } from "sonner";
-import { useQueryClient } from "@tanstack/react-query";
+import {
+  notifyManager,
+  useQueryClient,
+  type QueryFilters,
+} from "@tanstack/react-query";
 import { registerUnifiedConnectorConnect } from "@/components/chat/segments/connector-proposal-connect";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
-import { invalidateConfigurationReads } from "@/hooks/environment/environment-host-list-key";
-import { invalidateBotConnectorSettings } from "@/hooks/environment/use-direct-connector-action";
+import {
+  configurationReadMatches,
+  invalidateConfigurationReads,
+} from "@/hooks/environment/environment-host-list-key";
+import {
+  invalidateBotConnectorSettings,
+  startBotConnectorReread,
+} from "@/hooks/environment/use-direct-connector-action";
 import {
   connectorServicesScopeKey,
   connectorServicesViewerFilter,
 } from "@/hooks/environment/use-connector-services";
 import { useEnvironmentHandOver } from "@/hooks/environment/use-environment-cloud";
 import { useHostBinding } from "@/lib/host";
+import { hostQueryKeys } from "@/lib/query-keys";
 import {
   subscribeSignInLifetime,
   verifiedSessionKey,
@@ -25,16 +36,28 @@ import {
   useAuthStore,
 } from "@/stores/auth/auth-store";
 import {
+  closeAnsweredGithubLists,
+  githubInView,
+  noteGithubReturn,
+  openGithubAccountList,
+  retireGithubAccounts,
+  wantGithubPage,
+} from "@/stores/settings/github-accounts-store";
+import {
   bindUnifiedConnectorConnectRuntime,
   connectUnifiedConnectorService,
 } from "./unified-connector-connect";
+import { useWantedGithubPage } from "./use-wanted-github-page";
 import {
+  connectorKey,
   restoreConnectorReturns,
+  returnView,
   deliverConnectorReturn,
   ownedAttempts,
   refreshConnectorReturns,
   retireSignedOutConnections,
   subscribeReturns,
+  waitsForGithub,
   type ConnectorRuntime,
 } from "./connector-return-broker";
 
@@ -48,12 +71,16 @@ export function UnifiedConnectorConnectMount(): null {
   );
   const launch = useConnectorLauncher();
   const handOver = useEnvironmentHandOver();
+  useWantedGithubPage();
   const runtime = useEffectEvent((): ConnectorRuntime | null => {
     if (!runner?.connectorReturnStore || !auth || !authorized) return null;
     const chosen = auth.chosenSignIn();
     if (!chosen.userId || !chosen.sessionFamily || chosen.userId !== viewerId)
       return null;
     const scope = { userId: chosen.userId, familyId: chosen.sessionFamily };
+    const showGithub = (environmentId: string): void => {
+      if (!githubInView(environmentId)) wantGithubPage(environmentId);
+    };
     return {
       scope,
       store: runner.connectorReturnStore,
@@ -72,7 +99,13 @@ export function UnifiedConnectorConnectMount(): null {
           authorizesCloudCapability(state.status)
         );
       },
-      refresh: async (environmentId, connected, githubChanged) => {
+      openGithubAccounts: (environmentId, cloud, askers) => {
+        openGithubAccountList(environmentId, cloud, askers);
+        showGithub(environmentId);
+      },
+      showGithub,
+      githubReturned: noteGithubReturn,
+      refresh: async (environmentId, bots, githubChanged, fresh) => {
         if (githubChanged) {
           const grants = { queryKey: ["auth", "sandbox-grants"] };
           await client.cancelQueries(grants);
@@ -87,7 +120,39 @@ export function UnifiedConnectorConnectMount(): null {
           : { queryKey: connectorServicesScopeKey(environmentId, viewerId) };
         if (githubChanged) await client.cancelQueries(services);
         await client.invalidateQueries(services);
-        if (connected) await invalidateBotConnectorSettings(client);
+        // Another refresh can replace a read this one waits on, so wait until none is left.
+        const reads = [
+          { ...services, type: "active" },
+          {
+            type: "active",
+            predicate: ({ queryKey }) =>
+              hostQueryKeys.matchesMethodOnAnyHost(
+                queryKey,
+                "environment.configuration.mcpServers.list",
+              ) &&
+              configurationReadMatches(queryKey, environmentId, [
+                "environment.configuration.mcpServers.list",
+              ]),
+          },
+        ] satisfies QueryFilters[];
+        while (fresh && reads.some((read) => client.isFetching(read) > 0)) {
+          await Promise.all(
+            reads.map((read) =>
+              client.refetchQueries(
+                { ...read, fetchStatus: "fetching" },
+                { cancelRefetch: false },
+              ),
+            ),
+          );
+        }
+        if (bots === "awaited") await invalidateBotConnectorSettings(client);
+        // The connectors list says "Connected" before it says who uses it. That
+        // read has to be on its way by then, or the answer from before the
+        // connection would pass for one about it.
+        if (bots === "started") await startBotConnectorReread(client);
+        // The page hears of an answer in a later turn. A new connection's row
+        // must be there before its attempt ends, or a tile takes its place.
+        await new Promise<void>((heard) => notifyManager.schedule(heard));
       },
     };
   });
@@ -96,6 +161,11 @@ export function UnifiedConnectorConnectMount(): null {
     return subscribeConnectorWindow(runner, auth, () => runtime());
   }, [runner, auth, authorized, viewerId]);
   return null;
+}
+
+function githubTripWaits(environmentId: string): boolean {
+  const trip = returnView(connectorKey(environmentId, "github", null));
+  return trip !== null && waitsForGithub(trip);
 }
 
 function subscribeConnectorWindow(
@@ -138,6 +208,7 @@ function subscribeConnectorWindow(
     subscription = null;
     published = undefined;
     retireSignedOutConnections();
+    retireGithubAccounts();
     const version = ++generation;
     if (unsettled || (status === "signed-in" && !runtime())) return;
     // Mobile drains its cold delivery synchronously during subscription.
@@ -163,6 +234,8 @@ function subscribeConnectorWindow(
             deliverConnectorReturn(delivery)
           )
             return;
+          // Any page can ask for a new attempt, so an unknown one says nothing.
+          if (delivery.receipt === null) return;
           toast.info(
             "We couldn't match this return. Open Traycer where you started the connection.",
           );
@@ -177,9 +250,15 @@ function subscribeConnectorWindow(
     });
   };
   hydrate();
-  const stop = subscribeReturns(sync);
+  const stop = subscribeReturns(() => {
+    sync();
+    closeAnsweredGithubLists(githubTripWaits);
+  });
   const unsubscribe = auth ? subscribeSignInLifetime(auth, hydrate) : null;
   window.addEventListener("focus", refreshConnectorReturns);
+  const resumed = runner.onSystemResumed((event) => {
+    if (!event.screenLocked) refreshConnectorReturns();
+  });
   const unbind = bindUnifiedConnectorConnectRuntime(() =>
     ready ? runtime() : null,
   );
@@ -188,6 +267,7 @@ function subscribeConnectorWindow(
     disposed = true;
     unregister?.();
     unbind();
+    resumed.dispose();
     window.removeEventListener("focus", refreshConnectorReturns);
     stop();
     unsubscribe?.();

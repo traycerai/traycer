@@ -320,7 +320,6 @@ describe("useCurrentSectionHold", () => {
           activeItemId: PAIR,
         },
         ref,
-        false,
       );
     }
 

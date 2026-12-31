@@ -429,6 +429,7 @@ describe("clearBrowserSite delta behaviour", () => {
     deltas: BrowserPrimaryProfileDelta[],
   ): BrowserCookieChangeObserver {
     const observer = new BrowserCookieChangeObserver({
+      isJustUsed: () => false,
       cookies: session.cookies,
       emit: (delta) => deltas.push(delta),
       now: () => 1_000,

@@ -68,6 +68,7 @@ function chatStreamRow(
 function freshChatTable() {
   return createChatRecordTable({
     getCurrentUserId: () => OWNER_A,
+    servingHostId: () => "host-serving",
     onBeforePublish: () => undefined,
     now: () => 0,
   });

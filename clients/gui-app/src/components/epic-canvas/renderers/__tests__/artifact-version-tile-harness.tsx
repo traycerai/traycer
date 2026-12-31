@@ -11,7 +11,10 @@ import type {
   EpicListFileArtifactVersionsResponse,
   FileArtifactVersion,
 } from "@traycer/protocol/host/epic/file-artifact-versions";
-import type { EpicListHtmlArtifactVersionsResponse } from "@traycer/protocol/host/epic/html-artifact-versions";
+import type {
+  EpicListHtmlArtifactVersionsResponse,
+  HtmlArtifactVersionSelection,
+} from "@traycer/protocol/host/epic/html-artifact-versions";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -21,6 +24,7 @@ import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { EpicArtifactRef } from "@/stores/epics/canvas/types";
 import { epicArtifactRecordSchema } from "@traycer/protocol/host/epic/state-subscribe";
+import type { ArtifactObjectStatus } from "@traycer/protocol/persistence/epic/artifacts";
 import {
   answeringWorkspaceContext,
   createLaneSessionDriver,
@@ -110,7 +114,7 @@ function openTab(node: EpicArtifactRef): string {
   return tabId;
 }
 
-export function tileRef(type: "file" | "html"): EpicArtifactRef {
+export function tileRef(type: "file" | "html" | "canvas"): EpicArtifactRef {
   return {
     id: ARTIFACT_ID,
     instanceId: INSTANCE_ID,
@@ -288,16 +292,35 @@ export function versionTileHarness(state: VersionTileState) {
   function writeTextFile(
     artifactId: string,
     object: FileArtifactVersion["object"],
+    status: ArtifactObjectStatus,
   ): void {
     writeArtifact(artifactId, {
       kind: "file",
       folderName: "notes.txt",
-      object: { ...object, status: "published" },
+      object: { ...object, status },
     });
   }
 
   function setTextFile(object: FileArtifactVersion["object"]): void {
-    writeTextFile(ARTIFACT_ID, object);
+    writeTextFile(ARTIFACT_ID, object, "published");
+  }
+
+  /** Projects the artifact as an html page serving `page`'s files. */
+  function setHtmlPage(page: HtmlArtifactVersionSelection): void {
+    setArtifact({
+      kind: "html",
+      folderName: "report",
+      layout: "folder",
+      head: {
+        files: Object.fromEntries(
+          Object.entries(page.manifest.files).map(([path, file]) => [
+            path,
+            { ...file, status: "published" as const },
+          ]),
+        ),
+        capturedAt: page.manifest.capturedAt,
+      },
+    });
   }
 
   function startHost(options: {
@@ -366,9 +389,11 @@ export function versionTileHarness(state: VersionTileState) {
   }
 
   return {
+    handle: (): OpenedStoreForTest => session().handle,
     mountTile,
     mountTileIn,
     setArtifact,
+    setHtmlPage,
     writeTextFile,
     setTextFile,
     startHost,

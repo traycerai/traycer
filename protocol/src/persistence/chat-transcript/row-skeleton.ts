@@ -1,3 +1,4 @@
+import { workerAnswerSchema } from "@traycer/protocol/persistence/epic/outside-conversation";
 import { z } from "zod";
 
 import {
@@ -262,5 +263,125 @@ export const rowSkeletonEntrySchemaV153 = lazySchema(() =>
     personReaction: z.literal(true).optional(),
   }),
 );
-/** An entry as the builder makes it: the 1.53 shape, flag included. */
-export type RowSkeletonEntry = z.infer<typeof rowSkeletonEntrySchemaV153>;
+
+/**
+ * How Focused view treats a row, as an index entry says it on
+ * `chat.subscribe@1.72`:
+ *
+ * - `drawn`, `full`, `decoration`: the row is listed and drawn.
+ * - `pending`: listed; the app decides from the loaded row, as it does today
+ *   (a row of a turn that is still running, a card that is still settling).
+ * - `exchange`: listed; drawn only when one of `focusedExchangeAgentIds` is a
+ *   sibling bot of this chat, and hidden without a load otherwise. Who the
+ *   siblings are is the task's live state, which only the app holds.
+ * - `none`: Focused does not draw the row. Such a row is not in a Focused index
+ *   at all, except one that was listed and then settled as hidden: it keeps its
+ *   position with this class so that no position moves.
+ */
+export const ROW_SKELETON_FOCUSED_CLASSES = [
+  "drawn",
+  "full",
+  "decoration",
+  "pending",
+  "exchange",
+  "none",
+] as const;
+export type RowSkeletonFocusedClass =
+  (typeof ROW_SKELETON_FOCUSED_CLASSES)[number];
+
+/**
+ * The skeleton entry `chat.subscribe@1.72` ships: 1.53's, plus what Focused
+ * view needs to list a row without loading it. Both fields are absent on a
+ * subscription that did not ask for a Focused index, and the host strips them
+ * below 1.72 (`CHAT_SUBSCRIBE_FOCUSED_INDEX_MINOR`).
+ */
+export const rowSkeletonEntrySchemaV172 = lazySchema(() =>
+  rowSkeletonEntrySchemaV153.extend({
+    focusedClass: z.enum(ROW_SKELETON_FOCUSED_CLASSES).optional(),
+    /**
+     * The agents whose being a sibling bot of this chat makes the row drawn.
+     * Beside `exchange` that is the whole answer. It may also stand beside
+     * `decoration` and `pending` (a row that holds a reaction mark or an open
+     * question and a send to another bot): with a sibling among them the row
+     * is drawn, without one it loads as that class does. Never beside
+     * `drawn`, `full` or `none`.
+     */
+    focusedExchangeAgentIds: z.array(z.string().min(1)).optional(),
+  }),
+);
+
+export const OUTSIDE_POST_LIMIT = 4;
+const outsideKey = lazySchema(() => z.string().min(1).max(255));
+const destination = {
+  provider: outsideKey,
+  placeId: outsideKey,
+  name: lazySchema(() => z.string().max(100)),
+  conversation: outsideKey,
+};
+
+const outsidePostSchema = lazySchema(() =>
+  z.object({
+    ...destination,
+    blockId: outsideKey,
+    status: z.enum(["posted", "checking", "failed", "dismissed"]),
+    answers: outsideKey.optional(),
+    at: z.number(),
+  }),
+);
+export type OutsidePost = z.infer<typeof outsidePostSchema>;
+
+/** Direct posts join by row or delivery ID. Worker posts live in another chat. */
+export const outsideArrivalSchema = lazySchema(() =>
+  z.object({
+    workerAnswer: workerAnswerSchema.optional().catch(undefined),
+    kind: z.literal("arrival"),
+    ...destination,
+    messageId: outsideKey,
+    /** A service post can answer the original delivery after Stop requeues it. */
+    deliveryId: outsideKey.optional().catch(undefined),
+    category: z.enum([
+      "message",
+      "comment",
+      "issue",
+      "incident",
+      "request",
+      "event",
+    ]),
+    count: z.number().int().nonnegative(),
+    replyable: z.boolean(),
+    activity: z.enum(["active", "ended", "unknown"]),
+    at: z.number().optional(),
+    incidents: z
+      .array(
+        z.object({ id: outsideKey, resolved: z.boolean(), at: z.number() }),
+      )
+      .max(100)
+      .optional(),
+  }),
+);
+export type OutsideArrival = z.infer<typeof outsideArrivalSchema>;
+
+/** A mixed slice needs its body. Its inputs include only steers before it. */
+export const outsideRowSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    outsideArrivalSchema,
+    z.object({ kind: z.literal("end") }),
+    z.object({
+      kind: z.enum(["work", "mixed"]),
+      outsideOnly: z.boolean(),
+      workerOnly: z.literal(true).optional(),
+      // Another turn can post the answer after this row was indexed.
+      proseOnly: z.literal(true).optional(),
+      target: outsideKey.optional(),
+      at: z.number().optional(),
+      posts: z.array(outsidePostSchema).max(OUTSIDE_POST_LIMIT).optional(),
+    }),
+  ]),
+);
+export type OutsideRow = z.infer<typeof outsideRowSchema>;
+export const rowSkeletonEntrySchemaV176 = lazySchema(() =>
+  rowSkeletonEntrySchemaV172.extend({
+    outside: outsideRowSchema.optional().catch(undefined),
+  }),
+);
+export type RowSkeletonEntry = z.infer<typeof rowSkeletonEntrySchemaV176>;

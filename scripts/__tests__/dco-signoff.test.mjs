@@ -92,7 +92,7 @@ beforeEach(() => {
   mkdirSync(home);
   gitEnv = {
     PATH: process.env.PATH,
-    HOME: home,
+    HOME: home, // home-use HOME child sign-off Git configuration
     GIT_CONFIG_GLOBAL: "/dev/null",
     GIT_CONFIG_SYSTEM: "/dev/null",
     GIT_CONFIG_NOSYSTEM: "1",
@@ -100,6 +100,8 @@ beforeEach(() => {
     GIT_COMMITTER_EMAIL: COMMITTER.email,
   };
   git(["init", "--quiet", "--template=", "--initial-branch=main"]);
+  git(["config", "maintenance.auto", "false"]);
+  git(["config", "gc.auto", "0"]);
 });
 
 afterEach(() => {

@@ -199,7 +199,7 @@ const recordSchema = z.strictObject({
   recordRevision: revisionSchema,
   personIntentNumber: revisionSchema,
 });
-type ProviderKeyRecord = z.infer<typeof recordSchema>;
+export type ProviderKeyRecord = z.infer<typeof recordSchema>;
 
 export type ProviderKeyRecordChangeResult =
   | { readonly kind: "record"; readonly record: ProviderKeyRecord }

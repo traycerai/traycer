@@ -579,7 +579,7 @@ describe("chat session viewport hydration: viewport demand under pressure", () =
         { fromOrdinal: 1, toOrdinal: 8 },
         { fromOrdinal: 2, toOrdinal: 9 },
       ]);
-      harness.handle.store.getState().requestTranscriptOrdinal(0);
+      harness.handle.store.getState().holdJumpTranscriptOrdinal(0);
       const jump = harness.rangeRequests[2];
       expect(harness.rangeRequests).toHaveLength(3);
       expect(jump).toMatchObject({ fromOrdinal: 0, toOrdinal: 0 });
@@ -668,6 +668,77 @@ describe("chat session viewport hydration: viewport demand under pressure", () =
 });
 
 describe("chat session viewport hydration: bot viewport read-ahead", () => {
+  it.each(["head", "middle", "end", "transient", "overlap"])(
+    "replans %s demand while a page is still pending",
+    (where) => {
+      vi.useFakeTimers({
+        toFake: ["setTimeout", "clearTimeout", "performance"],
+      });
+      const harness = createViewportHarness();
+      try {
+        hydrateIndexedBot(harness, 200);
+        const report =
+          harness.handle.store.getState().reportVisibleTranscriptRange;
+        const end = { fromOrdinal: 177, toOrdinal: 180, readAheadFrom: 100 };
+        const away =
+          where === "overlap"
+            ? { fromOrdinal: 98, toOrdinal: 104 }
+            : { fromOrdinal: 58, toOrdinal: 63 };
+        const other =
+          where === "head" || where === "transient"
+            ? { fromOrdinal: 0, toOrdinal: 20 }
+            : away;
+        report(where === "end" ? other : end);
+        report(null);
+        report(where === "end" ? end : other);
+        expect(harness.rangeRequests).toHaveLength(1);
+        if (where === "transient") report(end);
+        vi.advanceTimersByTime(VIEWPORT_DEMAND_QUIET_MS);
+        if (where === "transient")
+          expect(harness.rangeRequests).toHaveLength(1);
+        else
+          expect(harness.rangeRequests[1]?.fromOrdinal).toBe(
+            where === "end" ? 100 : other.fromOrdinal,
+          );
+      } finally {
+        harness.handle.dispose();
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("widens a silent tail only up to the previous seat, and retries the screen alone after truncation", () => {
+    const harness = createViewportHarness();
+    try {
+      hydrateIndexedBot(harness, 200);
+      const state = harness.handle.store.getState();
+      state.holdJumpTranscriptOrdinal(150);
+      deliverRequestedRange(harness, harness.rangeRequests[0]);
+      const visible = { fromOrdinal: 177, toOrdinal: 180 };
+      const hint = { ...visible, readAheadFrom: 100 };
+      state.reportVisibleTranscriptRange(hint);
+      const cut = harness.rangeRequests[1];
+      expect(cut).toMatchObject({ fromOrdinal: 151, toOrdinal: 179 });
+      state.reportVisibleTranscriptRange(visible);
+      state.reportVisibleTranscriptRange(hint);
+      expect(harness.rangeRequests).toHaveLength(2);
+      const answer = rangeAnswering(cut.requestId, 151, 154);
+      harness.deliverRange({
+        ...answer,
+        range: { ...answer.range, truncatedAtOrdinal: 154 },
+      });
+      expect(harness.rangeRequests[2]).toMatchObject({
+        fromOrdinal: 177,
+        toOrdinal: 179,
+      });
+      state.reportVisibleTranscriptRange(visible);
+      state.reportVisibleTranscriptRange(hint);
+      expect(harness.rangeRequests).toHaveLength(3);
+    } finally {
+      harness.handle.dispose();
+    }
+  });
+
   it("loads the next bot rows while protecting only the visible range", () => {
     const harness = createViewportHarness();
     try {
@@ -696,11 +767,44 @@ describe("chat session viewport hydration: bot viewport read-ahead", () => {
     }
   });
 
+  it("reads a run of rows above the end while the index still streams, and only the visible gap once an answer is cut short", () => {
+    const harness = createViewportHarness();
+    try {
+      hydrateBotWithSkeleton(harness, 200, false, () => 128);
+      const report =
+        harness.handle.store.getState().reportVisibleTranscriptRange;
+      report({ fromOrdinal: 177, toOrdinal: 200 });
+      expect(harness.rangeRequests).toHaveLength(1);
+      expect(harness.rangeRequests[0]).toMatchObject({
+        fromOrdinal: 160,
+        toOrdinal: 179,
+      });
+      deliverRequestedRange(harness, harness.rangeRequests[0]);
+      expect(harness.rangeRequests).toHaveLength(1);
+
+      report({ fromOrdinal: 157, toOrdinal: 200 });
+      const cut = harness.rangeRequests[1];
+      expect(cut).toMatchObject({ fromOrdinal: 140, toOrdinal: 159 });
+      const answer = rangeAnswering(cut.requestId, 140, 142);
+      harness.deliverRange({
+        ...answer,
+        range: { ...answer.range, truncatedAtOrdinal: 142 },
+      });
+      expect(harness.rangeRequests).toHaveLength(3);
+      expect(harness.rangeRequests[2]).toMatchObject({
+        fromOrdinal: 157,
+        toOrdinal: 159,
+      });
+    } finally {
+      harness.handle.dispose();
+    }
+  });
+
   it("stops read-ahead at a hydrated span and keeps required jumps single-row", () => {
     const harness = createViewportHarness();
     try {
       hydrateBot(harness);
-      harness.handle.store.getState().requestTranscriptOrdinal(16);
+      harness.handle.store.getState().holdJumpTranscriptOrdinal(16);
       const seed = harness.rangeRequests[0];
       expect(seed).toMatchObject({ fromOrdinal: 16, toOrdinal: 16 });
       deliverRequestedRange(harness, seed);
@@ -999,7 +1103,7 @@ describe("chat session viewport hydration: older history lookback", () => {
       const prefetch = truncatedHarness.rangeRequests[0];
       expect(prefetch).toMatchObject({ fromOrdinal: 130, toOrdinal: 179 });
 
-      truncatedHarness.handle.store.getState().requestTranscriptOrdinal(176);
+      truncatedHarness.handle.store.getState().holdJumpTranscriptOrdinal(176);
       expect(truncatedHarness.rangeRequests).toHaveLength(2);
       expect(truncatedHarness.rangeRequests[1]).toMatchObject({
         fromOrdinal: 176,
@@ -1263,7 +1367,7 @@ describe("chat session viewport hydration: older history lookback", () => {
         toOrdinal: 3,
       });
 
-      speculativeHarness.handle.store.getState().requestTranscriptOrdinal(24);
+      speculativeHarness.handle.store.getState().holdJumpTranscriptOrdinal(24);
       expect(speculativeHarness.rangeRequests).toHaveLength(3);
       expect(speculativeHarness.rangeRequests[2]).toMatchObject({
         fromOrdinal: 24,
@@ -1294,7 +1398,7 @@ describe("chat session viewport hydration: older history lookback", () => {
       reportRegular({ fromOrdinal: 10, toOrdinal: 20 });
       expect(regularHarness.rangeRequests).toHaveLength(1);
       reportRegular({ fromOrdinal: 25, toOrdinal: 35 });
-      regularHarness.handle.store.getState().requestTranscriptOrdinal(5);
+      regularHarness.handle.store.getState().holdJumpTranscriptOrdinal(5);
       expect(regularHarness.rangeRequests).toHaveLength(2);
       deliverRequestedRange(regularHarness, regularHarness.rangeRequests[1]);
 
@@ -1545,7 +1649,7 @@ describe("chat session viewport hydration: review fixes", () => {
         }
         if (mode === "deadline")
           vi.advanceTimersByTime(HYDRATION_REQUEST_TIMEOUT_MS / 2);
-        harness.handle.store.getState().requestTranscriptOrdinal(1);
+        harness.handle.store.getState().holdJumpTranscriptOrdinal(1);
         expect(harness.rangeRequests).toHaveLength(5);
         expect(harness.rangeRequests[4]).toMatchObject({
           fromOrdinal: 1,
@@ -3723,7 +3827,7 @@ describe("chat session viewport hydration: a read made while the client holds an
     }
   });
 
-  it("stops charging a copy only an evicted request declared, at the eviction, on an idle store", () => {
+  it("charges a copy only an evicted request declared until its late answer arrives", () => {
     vi.useFakeTimers({
       toFake: ["setTimeout", "clearTimeout", "performance"],
     });
@@ -3769,10 +3873,13 @@ describe("chat session viewport hydration: a read made while the client holds an
           ],
         }),
       );
-      const unpinned = chatWindows.rawOwnedStateBytes();
+      const beforeReplacement = chatWindows.rawOwnedStateBytes();
       answerOldTurnAsks(harness, after, deliveries);
       expect(seatedOldTurn(harness, SAVED_ROW)).toEqual(oldTurnOf(after));
-      expect(chatWindows.rawOwnedStateBytes() - unpinned).toBe(
+      // The replacement now also retains its page metadata. Compare with
+      // that same page after the late answer releases the old copy.
+      const pinned = chatWindows.rawOwnedStateBytes();
+      expect(pinned - beforeReplacement).toBeGreaterThanOrEqual(
         recordByteLength(oldTurnOf(before)),
       );
 
@@ -3795,7 +3902,12 @@ describe("chat session viewport hydration: a read made while the client holds an
         id: "old-turn",
         tag: hostTag(oldTurnOf(after)),
       });
-      expect(chatWindows.rawOwnedStateBytes()).toBe(unpinned);
+      expect(chatWindows.rawOwnedStateBytes()).toBe(pinned);
+      harness.deliverRange(hostHeldAnswer(before, kept));
+      expect(seatedOldTurn(harness, SAVED_ROW)).toEqual(oldTurnOf(after));
+      expect(pinned - chatWindows.rawOwnedStateBytes()).toBe(
+        recordByteLength(oldTurnOf(before)),
+      );
     } finally {
       harness.handle.dispose();
       vi.useRealTimers();

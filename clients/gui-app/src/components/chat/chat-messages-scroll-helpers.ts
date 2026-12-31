@@ -1,5 +1,7 @@
 import { personReactionOfRow } from "@/lib/chat/person-reaction-rows";
+import type { ChatMessageScrollRequest } from "@/components/chat/chat-messages";
 import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
+import type { SavedChatTabScrollState } from "@/stores/chats/chat-tab-state-cache";
 import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
 import {
   assistantTurnPartCuts,
@@ -56,14 +58,14 @@ export function buildRowKeyToIndex(
  * components (Fast Refresh).
  */
 export function chatTimelineGetItemType(item: TranscriptListRow): string {
-  // A placeholder gets its OWN item types, never a real row's. LegendList
-  // recycles measured sizes per item type, so sharing a type would let a
-  // placeholder's estimated height stand in for a measured one - and a
-  // hydrated row would inherit the estimate it was supposed to correct.
+  // A placeholder's measured height is itself a guess for that row. Keep it
+  // out of every other row's average. Otherwise, as a page loads, the last
+  // tall placeholder can resize all unseen rows of its role at once.
   if (item.kind === "placeholder") {
-    return `placeholder:${item.entry === null ? "unknown" : item.entry.role}`;
+    return `placeholder:${item.key}`;
   }
   if (item.kind === "fold") return "old-history-fold";
+  if (item.activity) return `outside:${item.activity.content.kind}`;
   const model = item.model;
   if (model.role === "user") {
     return model.agentSenderInfo === null ? "user:human" : "user:a2a";
@@ -141,6 +143,38 @@ export function createLandingRowLookup(
     }
     return { rowKey, index: listIndex.get(rowKey) };
   };
+}
+
+/**
+ * Where a jump to `messageId` leaves the reader, as a place a view opens at.
+ * `rowKey` is the list row that holds the jump's block: the message's own, or
+ * a part of a long turn.
+ */
+export function jumpLandingPlace(
+  messageId: string,
+  rowKey: string,
+): SavedChatTabScrollState {
+  return {
+    mode: "free-scrolling",
+    anchorMessageId: rowKey,
+    anchorRowKey: messageId,
+    anchorIndex: null,
+    offset: CHAT_TIMELINE_NAVIGATION_VIEW_OFFSET_PX,
+    standIns: [],
+  };
+}
+
+/**
+ * The jump a view opens at when `request` is under way as it opens. A quote's
+ * jump scrolls there from the reader's place, and only in its own view, so a
+ * view that opens with one keeps that place.
+ */
+export function jumpToOpenAt(
+  request: ChatMessageScrollRequest | null,
+): Extract<ChatMessageScrollRequest, { kind: "message" }> | null {
+  return request?.kind === "message" && request.glide === undefined
+    ? request
+    : null;
 }
 
 export function chatTimelineLocationForMessage(

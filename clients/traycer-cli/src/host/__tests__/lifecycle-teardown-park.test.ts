@@ -1,3 +1,4 @@
+import { useHome } from "../../../../../scripts/test-home";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { spawn, type ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
@@ -110,7 +111,7 @@ vi.mock("@traycer-clients/shared/host-update", async (importOriginal) => {
 // it, so any of its still-pending `await`s can resume AFTER the runner has
 // already moved on to the next test.
 //
-// `osHome` (hoisted above) and `workHome`/`ORIGINAL_HOME` below are shared,
+// `osHome` (hoisted above) and `workHome`/`restoreHome` below are shared,
 // mutable module state, not per-test snapshots. `beforeEach` here
 // unconditionally reassigns `workHome` and `osHome.current` to a FRESH
 // mkdtemp dir before every test, including the one immediately following a
@@ -134,26 +135,21 @@ vi.mock("@traycer-clients/shared/host-update", async (importOriginal) => {
 // filesystem - there is no equivalent scoping for `osHome.current`/
 // `workHome`, and none is added here since fixing a test file's own hook
 // design is not a production concern.
-const ORIGINAL_HOME = process.env.HOME;
-const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
+let restoreHome: (() => void) | undefined;
 let workHome: string;
 
 beforeEach(async () => {
   guardedClaim.mockReset();
   workHome = mkdtempSync(join(tmpdir(), "traycer-teardown-park-test-"));
   osHome.current = workHome;
-  process.env.HOME = workHome;
-  process.env.USERPROFILE = workHome;
+  restoreHome = useHome(workHome);
   vi.resetModules();
   const { hostHomeDir } = await import("../../store/paths");
   expect(hostHomeDir("production").startsWith(workHome)).toBe(true);
 });
 
 afterEach(() => {
-  if (ORIGINAL_HOME === undefined) delete process.env.HOME;
-  else process.env.HOME = ORIGINAL_HOME;
-  if (ORIGINAL_USERPROFILE === undefined) delete process.env.USERPROFILE;
-  else process.env.USERPROFILE = ORIGINAL_USERPROFILE;
+  restoreHome?.();
   rmSync(workHome, { recursive: true, force: true });
 });
 
@@ -462,6 +458,7 @@ describe("teardown and the next supervisor start beside a parked update", () => 
           },
           {
             attemptId: "fixture-park-admission",
+            isRelaunch: false,
             consumed: { kind: "absent" },
             onGranted: () => undefined,
             stopRequested: async () => null,

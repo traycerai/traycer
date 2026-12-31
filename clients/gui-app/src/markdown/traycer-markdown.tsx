@@ -1,8 +1,17 @@
 import { cn } from "@/lib/utils";
-import { StreamingMarkdown } from "@tailmark/react";
+import {
+  MarkdownBlock,
+  remarkDisableIndentedCode,
+  useMarkdownBlocks,
+} from "@tailmark/react";
+import type { Element, Root } from "hast";
+import { defaultSchema, type Schema } from "hast-util-sanitize";
 import { useMemo, type ComponentType } from "react";
 import type { Components } from "react-markdown";
-import type { PluggableList } from "unified";
+import rehypeRaw from "rehype-raw";
+import rehypeSanitize from "rehype-sanitize";
+import remarkGfm from "remark-gfm";
+import type { Pluggable, PluggableList } from "unified";
 import { CodeBlock, PreBlock } from "./components/code-block";
 import { MarkdownAnchor } from "./components/markdown-anchor";
 import { MermaidBlock } from "./components/mermaid-block";
@@ -22,6 +31,7 @@ import {
   assistantMarkdownUrlTransform,
   markdownUrlTransform,
 } from "./links/markdown-url-transform";
+import { TraycerMarkdownStreamingContext } from "./markdown-streaming-context";
 import {
   TRAYCER_CHAT_TAG,
   TRAYCER_EPIC_TAG,
@@ -30,13 +40,55 @@ import {
   TRAYCER_TICKET_TAG,
   TRAYCER_WIREFRAME_TAG,
 } from "./plugins/const";
-import { PRODUCT_REHYPE_PLUGINS } from "./plugins/product-rehype-plugins";
 import {
-  extendAssistantImageSanitizeSchema,
-  extendTraycerSanitizeSchema,
+  markdownRehypePlugins,
+  withStreamingArtifactTailCarry,
+} from "./plugins/product-rehype-plugins";
+import {
+  markdownSanitizeSchema,
+  type MarkdownImageRendering,
 } from "./plugins/rehype-sanitize-schema";
+import { computeStreamingTailCarry } from "./plugins/rehype-traycer-artifact-references";
+
+const BASE_REMARK_PLUGINS: PluggableList = [
+  remarkGfm,
+  remarkDisableIndentedCode,
+];
+
+const BASE_SANITIZE_SCHEMA: Schema = {
+  ...defaultSchema,
+  protocols: {
+    ...defaultSchema.protocols,
+    href: [...(defaultSchema.protocols?.href ?? []), "streamdown"],
+  },
+};
+
+const RESERVED_TAILMARK_PROPERTIES = [
+  "dataMdWord",
+  "dataMdNew",
+  "dataMdCaret",
+  "dataMdStreaming",
+  "dataMdStable",
+] as const;
+
+function stripForgedTailmarkMarkers(parent: Root | Element): void {
+  for (const child of parent.children) {
+    if (child.type !== "element") continue;
+    for (const property of RESERVED_TAILMARK_PROPERTIES) {
+      delete child.properties[property];
+    }
+    stripForgedTailmarkMarkers(child);
+  }
+}
+
+function rehypeTailmarkMarkerPolicy() {
+  return (tree: Root) => {
+    stripForgedTailmarkMarkers(tree);
+  };
+}
+
 // Product custom tags (mermaid + traycer references) are not on react-markdown's
-// `Components` keyof surface; cast after building the map so StreamingMarkdown
+// `Components` keyof surface; cast after building the map so MarkdownBlock
 // still receives a single stable components object.
 const DEFAULT_COMPONENTS = {
   a: MarkdownAnchor as Components["a"],
@@ -71,14 +123,14 @@ export interface TraycerMarkdownProps {
   proseSize: "compact" | "normal";
   components: Record<string, ComponentType<Record<string, unknown>>> | null;
   /** Relaxed image sources are reserved for assistant-owned markdown. */
-  imageRendering?: "assistant" | "standard";
+  imageRendering?: MarkdownImageRendering;
   remarkPlugins: PluggableList | null;
   rehypePlugins: PluggableList | null;
   quotable: boolean;
   /**
-   * Whether `children` is still growing (a streaming turn). Forwarded to
-   * Tailmark's `StreamingMarkdown`, which drives open-tail memo and the
-   * streaming code-highlight path via `useIsMarkdownStreaming`.
+   * Whether `children` is still growing (a streaming turn). Drives per-block
+   * open-tail memoization, streaming code-highlight throttling, and open
+   * trailing artifact-path suppression on the final streaming block.
    */
   isStreaming: boolean;
 }
@@ -102,19 +154,72 @@ export function TraycerMarkdown({
     };
   }, [components]);
 
-  // Only caller extras - Tailmark already ships GFM + disable-indented-code.
-  const effectiveRemarkPlugins = useMemo<PluggableList | undefined>(
+  const effectiveRemarkPlugins = useMemo<PluggableList>(
     () =>
-      remarkPlugins && remarkPlugins.length > 0 ? remarkPlugins : undefined,
+      remarkPlugins && remarkPlugins.length > 0
+        ? [...BASE_REMARK_PLUGINS, ...remarkPlugins]
+        : BASE_REMARK_PLUGINS,
     [remarkPlugins],
   );
 
-  const effectiveRehypePlugins = useMemo<PluggableList>(() => {
-    if (!rehypePlugins || rehypePlugins.length === 0) {
-      return PRODUCT_REHYPE_PLUGINS;
-    }
-    return [...PRODUCT_REHYPE_PLUGINS, ...rehypePlugins];
-  }, [rehypePlugins]);
+  const productPlugins = useMemo(
+    () => markdownRehypePlugins(rehypePlugins),
+    [rehypePlugins],
+  );
+
+  const sanitizeEntry = useMemo<Pluggable>(
+    () => [
+      rehypeSanitize,
+      markdownSanitizeSchema(imageRendering)(
+        structuredClone(BASE_SANITIZE_SCHEMA),
+      ),
+    ],
+    [imageRendering],
+  );
+
+  const settledRehypePlugins = useMemo<PluggableList>(
+    () => [
+      rehypeRaw,
+      ...productPlugins,
+      sanitizeEntry,
+      rehypeTailmarkMarkerPolicy,
+    ],
+    [productPlugins, sanitizeEntry],
+  );
+
+  const markdownText = String(children || "");
+  const { blocks, stableCount, openFence } = useMarkdownBlocks(markdownText);
+  const lastBlock = blocks.at(-1);
+  const tailCarry =
+    isStreaming && openFence === null && lastBlock !== undefined
+      ? computeStreamingTailCarry(markdownText, lastBlock.raw)
+      : null;
+  const hasTrailingWhitespace = tailCarry?.hasTrailingWhitespace ?? false;
+  const syntheticCount = tailCarry?.syntheticCount ?? -1;
+  const closingRun = tailCarry?.closingRun ?? -1;
+
+  const lastBlockRehypePlugins = useMemo<PluggableList>(() => {
+    if (syntheticCount < 0 || closingRun < 0) return settledRehypePlugins;
+    const withTail = withStreamingArtifactTailCarry(productPlugins, {
+      hasTrailingWhitespace,
+      syntheticCount,
+      closingRun,
+    });
+    if (withTail === productPlugins) return settledRehypePlugins;
+    return [rehypeRaw, ...withTail, sanitizeEntry, rehypeTailmarkMarkerPolicy];
+  }, [
+    closingRun,
+    hasTrailingWhitespace,
+    productPlugins,
+    sanitizeEntry,
+    settledRehypePlugins,
+    syntheticCount,
+  ]);
+
+  const urlTransform =
+    imageRendering === "assistant"
+      ? assistantMarkdownUrlTransform
+      : markdownUrlTransform;
 
   return (
     <div
@@ -125,24 +230,33 @@ export function TraycerMarkdown({
         className,
       )}
     >
-      <StreamingMarkdown
-        isStreaming={isStreaming}
-        sanitizeSchema={
-          imageRendering === "assistant"
-            ? extendAssistantImageSanitizeSchema
-            : extendTraycerSanitizeSchema
-        }
-        urlTransform={
-          imageRendering === "assistant"
-            ? assistantMarkdownUrlTransform
-            : markdownUrlTransform
-        }
-        remarkPlugins={effectiveRemarkPlugins}
-        rehypePlugins={effectiveRehypePlugins}
-        components={mergedComponents}
-      >
-        {String(children || "")}
-      </StreamingMarkdown>
+      <TraycerMarkdownStreamingContext value={isStreaming}>
+        <div data-tailmark="" data-md-stable={isStreaming ? undefined : ""}>
+          {blocks.map((block, index) => {
+            const isUnstable = isStreaming && block.id >= stableCount;
+            const isLastStreaming = isStreaming && index === blocks.length - 1;
+            return (
+              <div
+                key={block.id}
+                className="contents"
+                data-md-streaming={isUnstable ? "" : undefined}
+              >
+                <MarkdownBlock
+                  raw={block.raw}
+                  components={mergedComponents}
+                  remarkPlugins={effectiveRemarkPlugins}
+                  rehypePlugins={
+                    isLastStreaming
+                      ? lastBlockRehypePlugins
+                      : settledRehypePlugins
+                  }
+                  urlTransform={urlTransform}
+                />
+              </div>
+            );
+          })}
+        </div>
+      </TraycerMarkdownStreamingContext>
     </div>
   );
 }

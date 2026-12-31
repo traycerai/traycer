@@ -16,6 +16,7 @@ import { hostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import type {
   ChatRecordHeadStamp,
   ChatRecordSummaryStreamV112,
+  ChatRecordSummaryStreamV116,
 } from "@traycer/protocol/host/epic/chat-records";
 import type { RecordListRevision } from "@traycer/protocol/host/epic/record-list-revision";
 import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
@@ -108,8 +109,8 @@ function makeWsStreamClient(
 }
 
 function row(
-  overrides: Partial<ChatRecordSummaryStreamV112>,
-): ChatRecordSummaryStreamV112 {
+  overrides: Partial<ChatRecordSummaryStreamV116>,
+): ChatRecordSummaryStreamV116 {
   return {
     chatId: "chat-1",
     ownerUserId: "user-a",
@@ -128,6 +129,8 @@ function row(
     pendingMove: false,
     publicId: null,
     ownerEpoch: 0,
+    parentKind: "none",
+    evicted: false,
     ...overrides,
   };
 }
@@ -188,6 +191,12 @@ function listRevision(
   return { epoch: "epoch-1", revision: 1, ...overrides };
 }
 
+/** Never equal to a whole list's stamp, so a case sees which one it was given. */
+const withoutAgentsRevision: RecordListRevision = {
+  epoch: "epoch-without-agents",
+  revision: 1,
+};
+
 describe("ChatRecordsStreamClient", () => {
   it("subscribes to the host-scoped method with an empty open request", () => {
     const h = harness();
@@ -210,6 +219,7 @@ describe("ChatRecordsStreamClient", () => {
       chatId: "chat-a",
       revision: 7,
       listRevision: upsertStamp,
+      listRevisionWithoutAgents: withoutAgentsRevision,
       record,
     });
     h.session.emitFrame({
@@ -221,6 +231,7 @@ describe("ChatRecordsStreamClient", () => {
       originHostId: "host-1",
       ownerEpoch: 4,
       listRevision: removeStamp,
+      listRevisionWithoutAgents: withoutAgentsRevision,
       reason: "moved",
     });
 
@@ -252,6 +263,7 @@ describe("ChatRecordsStreamClient", () => {
       chatId: "chat-OTHER",
       revision: 9,
       listRevision: listRevision({ revision: 5 }),
+      listRevisionWithoutAgents: withoutAgentsRevision,
       record: row({ chatId: "chat-a", revision: 9 }),
     });
     h.session.emitFrame({
@@ -261,6 +273,7 @@ describe("ChatRecordsStreamClient", () => {
       chatId: "chat-a",
       revision: 1,
       listRevision: listRevision({ revision: 6 }),
+      listRevisionWithoutAgents: withoutAgentsRevision,
       record: row({ chatId: "chat-a", revision: 9 }),
     });
     expect(h.deltas).toEqual([]);
@@ -287,6 +300,7 @@ describe("ChatRecordsStreamClient", () => {
       chatId: "chat-foreign",
       revision: foreign.revision,
       listRevision: listRevision({ revision: 5 }),
+      listRevisionWithoutAgents: withoutAgentsRevision,
       record: foreign,
     });
 
@@ -310,6 +324,7 @@ describe("ChatRecordsStreamClient", () => {
       originHostId: "host-1",
       ownerEpoch: 0,
       listRevision: listRevision({ revision: 5 }),
+      listRevisionWithoutAgents: withoutAgentsRevision,
       reason: "quarantined",
     });
     // A malformed upsert (no row) is the same class of answer.
@@ -320,6 +335,7 @@ describe("ChatRecordsStreamClient", () => {
       chatId: "chat-a",
       revision: 1,
       listRevision: listRevision({ revision: 6 }),
+      listRevisionWithoutAgents: withoutAgentsRevision,
     });
     expect(h.deltas).toEqual([]);
     h.client.close();
@@ -345,6 +361,7 @@ describe("ChatRecordsStreamClient", () => {
         chatId: "chat-a",
         revision: 7,
         listRevision: listRevision({ revision: 5 }),
+        listRevisionWithoutAgents: withoutAgentsRevision,
         record: row16,
       };
     }
@@ -387,6 +404,7 @@ describe("ChatRecordsStreamClient", () => {
         chatId: "chat-a",
         revision: 7,
         listRevision: listRevision({ revision: 5 }),
+        listRevisionWithoutAgents: withoutAgentsRevision,
         record,
       });
 
@@ -407,6 +425,7 @@ describe("ChatRecordsStreamClient", () => {
         chatId: "chat-a",
         revision: 7,
         listRevision: listRevision({ revision: 5 }),
+        listRevisionWithoutAgents: withoutAgentsRevision,
         record,
       });
 
@@ -432,6 +451,7 @@ describe("ChatRecordsStreamClient", () => {
         chatId: "chat-a",
         revision: 7,
         listRevision: listRevision({ revision: 5 }),
+        listRevisionWithoutAgents: withoutAgentsRevision,
         record,
       });
 
@@ -461,6 +481,7 @@ describe("ChatRecordsStreamClient", () => {
         // unrepresentable, because two of them would compare equal and license
         // the stale `unchanged` the field exists to prevent.
         listRevision: { epoch: "", revision: 7 },
+        listRevisionWithoutAgents: withoutAgentsRevision,
         record: row({ chatId: "chat-a", revision: 7 }),
       });
 
@@ -481,6 +502,7 @@ describe("ChatRecordsStreamClient", () => {
         chatId: "chat-a",
         revision: 7,
         listRevision: listRevision({ revision: 12 }),
+        listRevisionWithoutAgents: withoutAgentsRevision,
         record: row({ chatId: "chat-a", revision: 7 }),
       });
 
@@ -512,6 +534,7 @@ describe("ChatRecordsStreamClient", () => {
         chatId: "chat-a",
         revision: 7,
         listRevision: listRevision({ revision: 12 }),
+        listRevisionWithoutAgents: withoutAgentsRevision,
         record: {
           ...row({ chatId: "chat-a", revision: 7 }),
           starterUserId: "starter-1",
@@ -539,8 +562,13 @@ describe("ChatRecordsStreamClient", () => {
       (minor) => {
         const h = harness();
         h.session.negotiatedSchemaVersion = { major: 1, minor };
+        const {
+          parentKind: _parentKind,
+          evicted: _evicted,
+          ...base
+        } = row({ chatId: "chat-a", revision: 7 });
         const record = {
-          ...row({ chatId: "chat-a", revision: 7 }),
+          ...base,
           publicId: "agt-public-1",
           threadOf: "chat-bot",
           chatKind: "thread",
@@ -556,6 +584,7 @@ describe("ChatRecordsStreamClient", () => {
           chatId: record.chatId,
           revision: record.revision,
           listRevision: listRevision({ revision: 12 }),
+          listRevisionWithoutAgents: withoutAgentsRevision,
           record,
         });
 
@@ -579,6 +608,7 @@ describe("ChatRecordsStreamClient", () => {
         chatId: "chat-a",
         revision: 7,
         listRevision: listRevision({ revision: 12 }),
+        listRevisionWithoutAgents: withoutAgentsRevision,
         record: withoutWatermark,
       });
 
@@ -596,6 +626,7 @@ describe("ChatRecordsStreamClient", () => {
         ownerUserId: "user-a",
         ownerEpoch: 1,
         listRevision: listRevision({ revision: 5 }),
+        listRevisionWithoutAgents: withoutAgentsRevision,
         reason: "deleted",
       });
 
@@ -621,6 +652,7 @@ describe("ChatRecordsStreamClient", () => {
           chatId: "chat-a",
           revision: 7,
           listRevision: listRevision({ revision: 12 }),
+          listRevisionWithoutAgents: withoutAgentsRevision,
           record: row({ chatId: "chat-a", revision: 7 }),
         });
 
@@ -628,6 +660,110 @@ describe("ChatRecordsStreamClient", () => {
         h.client.close();
       },
     );
+  });
+
+  describe("the @1.15 chat row - what the parent is", () => {
+    const { parentKind: _parentKind, ...parentRow } = row({
+      chatId: "chat-a",
+      revision: 7,
+      parentChatId: "artifact-1",
+    });
+
+    function upsertOf(
+      record: Extract<ChatRecordDelta, { kind: "upsert" }>["record"],
+    ): Parameters<ServerFrameHandler>[0] {
+      return {
+        kind: "upsert",
+        hasBinaryPayload: false,
+        epicId: "epic-1",
+        chatId: "chat-a",
+        revision: 7,
+        listRevision: listRevision({ revision: 12 }),
+        listRevisionWithoutAgents: withoutAgentsRevision,
+        record,
+      };
+    }
+
+    it("delivers `parentKind` on a chat upsert at @1.15", () => {
+      const h = harness();
+      h.session.negotiatedSchemaVersion = { major: 1, minor: 15 };
+      h.session.emitFrame(
+        upsertOf({ ...parentRow, parentKind: "deleted-artifact" }),
+      );
+
+      expect(h.deltas).toHaveLength(1);
+      const delta = h.deltas[0];
+      if (delta.kind !== "upsert") throw new Error("expected upsert");
+      expect(delta.record.parentKind).toBe("deleted-artifact");
+      h.client.close();
+    });
+
+    it("parses at @1.14 with the field absent", () => {
+      const h = harness();
+      h.session.negotiatedSchemaVersion = { major: 1, minor: 14 };
+      h.session.emitFrame(
+        upsertOf({ ...parentRow, parentKind: "deleted-artifact" }),
+      );
+
+      expect(h.deltas).toHaveLength(1);
+      const delta = h.deltas[0];
+      if (delta.kind !== "upsert") throw new Error("expected upsert");
+      expect(delta.record).not.toHaveProperty("parentKind");
+      h.client.close();
+    });
+
+    it("drops a @1.15 frame that omits the required `parentKind`", () => {
+      const h = harness();
+      h.session.negotiatedSchemaVersion = { major: 1, minor: 15 };
+      h.session.emitFrame(upsertOf(parentRow));
+
+      expect(h.deltas).toEqual([]);
+      h.client.close();
+    });
+  });
+
+  describe("the @1.16 chat row - whether the records are here", () => {
+    it("delivers `evicted` on a chat upsert at @1.16", () => {
+      const h = harness();
+      h.session.negotiatedSchemaVersion = { major: 1, minor: 16 };
+      const record = row({ chatId: "chat-a", revision: 7, evicted: true });
+      h.session.emitFrame({
+        kind: "upsert",
+        hasBinaryPayload: false,
+        epicId: "epic-1",
+        chatId: "chat-a",
+        revision: 7,
+        listRevision: listRevision({ revision: 12 }),
+        listRevisionWithoutAgents: withoutAgentsRevision,
+        record,
+      });
+
+      expect(h.deltas).toEqual([{ kind: "upsert", epicId: "epic-1", record }]);
+      h.client.close();
+    });
+
+    it("delivers a @1.15 frame as it is, with no `evicted`", () => {
+      const h = harness();
+      h.session.negotiatedSchemaVersion = { major: 1, minor: 15 };
+      const { evicted: _evicted, ...record } = row({
+        chatId: "chat-a",
+        revision: 7,
+      });
+      h.session.emitFrame({
+        kind: "upsert",
+        hasBinaryPayload: false,
+        epicId: "epic-1",
+        chatId: "chat-a",
+        revision: 7,
+        listRevision: listRevision({ revision: 12 }),
+        record,
+      });
+
+      expect(h.deltas).toStrictEqual([
+        { kind: "upsert", epicId: "epic-1", record },
+      ]);
+      h.client.close();
+    });
   });
 
   it("reports connection status and closes its session idempotently", () => {
@@ -647,9 +783,15 @@ describe("ChatRecordsStreamClient", () => {
 });
 
 describe("first-message-without-time stream parsing", () => {
+  /** A row as a host on a minor below the parent kind's sends it. */
+  function rowBelowParentKind(): ChatRecordSummaryStreamV112 {
+    const { parentKind: _parentKind, evicted: _evicted, ...rest } = row({});
+    return rest;
+  }
+
   function emitEvidence(h: Harness, minor: number, fact: object): void {
     h.session.negotiatedSchemaVersion = { major: 1, minor };
-    const record = { ...row({}), ...fact };
+    const record = { ...rowBelowParentKind(), ...fact };
     h.session.emitFrame({
       kind: "upsert",
       hasBinaryPayload: false,
@@ -657,6 +799,7 @@ describe("first-message-without-time stream parsing", () => {
       chatId: record.chatId,
       revision: record.revision,
       listRevision: listRevision({ revision: 12 }),
+      listRevisionWithoutAgents: withoutAgentsRevision,
       record,
     });
   }
@@ -668,16 +811,16 @@ describe("first-message-without-time stream parsing", () => {
     emitEvidence(h, 14, { firstMessageAt: 0 });
 
     expect(h.deltas).toEqual([
-      { kind: "upsert", epicId: "epic-1", record: row({}) },
+      { kind: "upsert", epicId: "epic-1", record: rowBelowParentKind() },
       {
         kind: "upsert",
         epicId: "epic-1",
-        record: { ...row({}), firstMessageWithoutTime: true },
+        record: { ...rowBelowParentKind(), firstMessageWithoutTime: true },
       },
       {
         kind: "upsert",
         epicId: "epic-1",
-        record: { ...row({}), firstMessageAt: 0 },
+        record: { ...rowBelowParentKind(), firstMessageAt: 0 },
       },
     ]);
     expect(h.listRevisions).toEqual([

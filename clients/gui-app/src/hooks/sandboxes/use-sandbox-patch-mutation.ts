@@ -1,3 +1,4 @@
+import { invalidateListAfterMutation } from "@/lib/list-reads";
 import { refreshSandboxCostQueries } from "@/hooks/sandboxes/refresh-sandbox-cost-queries";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import {
@@ -86,6 +87,7 @@ export function useSandboxPatch(
           const result = await binding.auth.patchSandbox(sandboxId, request);
           if (result.kind === "ok") return "saved";
           if (
+            request.hideDiskWarningForStopId === undefined &&
             result.kind === "refused" &&
             result.code === SANDBOX_REFUSAL_CODE_NOT_FOUND
           ) {
@@ -94,11 +96,17 @@ export function useSandboxPatch(
           throw new Error(sandboxFailureMessage(result));
         },
       ),
-    onSettled: (_data, _error, _request, context) => {
+    onSettled: (_data, _error, request, context) => {
       if (!settledForStartingAccount(context)) return;
+      if (request.hideDiskWarningForStopId !== undefined) {
+        void invalidateListAfterMutation(queryClient, {
+          queryKey: sandboxQueryKeys.listAll(),
+        });
+        return;
+      }
       void context.directory?.refresh();
       requestFleetRefresh(runnerHost);
-      void queryClient.invalidateQueries({
+      void invalidateListAfterMutation(queryClient, {
         queryKey: authQueryKeys.registeredHostsAll(),
       });
       refreshSandboxCostQueries(queryClient, sandboxQueryKeys.costsAll());

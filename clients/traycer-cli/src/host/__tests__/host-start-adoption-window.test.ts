@@ -132,9 +132,9 @@ describe("host-start adoption window — composition", () => {
     expect(WINDOWS_TASK_CREATE_BUDGET_MS).toBe(55_000);
   });
 
-  it("SUPERVISOR_LAUNCH_MARGIN_MS and SUPERVISOR_SPAWN_ACK_MARGIN_MS pins (unchanged by R4)", () => {
+  it("SUPERVISOR_LAUNCH_MARGIN_MS and SUPERVISOR_SPAWN_ACK_MARGIN_MS pins", () => {
     expect(SUPERVISOR_LAUNCH_MARGIN_MS).toBe(40_000);
-    expect(SUPERVISOR_SPAWN_ACK_MARGIN_MS).toBe(10_000);
+    expect(SUPERVISOR_SPAWN_ACK_MARGIN_MS).toBe(36_000);
   });
 
   it("the macOS install bound is two bootout waits, four launchctl-call timeouts and the install kickstart", () => {
@@ -184,11 +184,11 @@ describe("host-start adoption window — composition", () => {
     );
   });
 
-  it("HOST_START_ADOPTION_ACK_WAIT_MS equals the launch margin plus the spawn-ack margin (50_000, unchanged by R4)", () => {
+  it("HOST_START_ADOPTION_ACK_WAIT_MS equals the launch margin plus the spawn-ack margin (76_000)", () => {
     expect(HOST_START_ADOPTION_ACK_WAIT_MS).toBe(
       SUPERVISOR_LAUNCH_MARGIN_MS + SUPERVISOR_SPAWN_ACK_MARGIN_MS,
     );
-    expect(HOST_START_ADOPTION_ACK_WAIT_MS).toBe(50_000);
+    expect(HOST_START_ADOPTION_ACK_WAIT_MS).toBe(76_000);
   });
 });
 
@@ -200,7 +200,7 @@ describe("host-start adoption window — the lease-end invariant", () => {
   // the latest a lease can still legitimately be waited on is
   // (controller-return time) + `HOST_START_ADOPTION_ACK_WAIT_MS`. That must
   // never exceed `HOST_START_ADOPTION_MAX_AGE_MS + SUPERVISOR_SPAWN_ACK_MARGIN_MS`
-  // (234_000) - the safety cap the doc comment names directly ("a lease
+  // (260_000) - the safety cap the doc comment names directly ("a lease
   // can outlive the window, by at most SUPERVISOR_SPAWN_ACK_MARGIN_MS").
   //
   // What the rows below model, mirroring `HOST_START_ADOPTION_MAX_AGE_MS`'s
@@ -221,14 +221,14 @@ describe("host-start adoption window — the lease-end invariant", () => {
   //     sizes the window, since its bootout-and-drain wait can run to the job's
   //     whole `ExitTimeOut` (twice, on the reload race). Untimed local work
   //     (file writes, each child's exit after its timeout fires) is outside
-  //     every row, so that call ends at <= 234s plus that fs/exit latency - a
+  //     every row, so that call ends at <= 260s plus that fs/exit latency - a
   //     safe-direction late admission, the same way the adopted-capability
   //     excess above is.
   const LEASE_END_CAP_MS =
     HOST_START_ADOPTION_MAX_AGE_MS + SUPERVISOR_SPAWN_ACK_MARGIN_MS;
 
-  it("the lease-end cap is 234_000, i.e. the window plus the spawn-ack margin", () => {
-    expect(LEASE_END_CAP_MS).toBe(234_000);
+  it("the lease-end cap is 260_000, i.e. the window plus the spawn-ack margin", () => {
+    expect(LEASE_END_CAP_MS).toBe(260_000);
   });
 
   it("Windows install: the create-budget controller-return bound plus the ack wait, now UNDER the cap", () => {
@@ -241,7 +241,7 @@ describe("host-start adoption window — the lease-end invariant", () => {
     const windowsInstallLeaseEndMs =
       WINDOWS_INSTALL_CONTROLLER_RETURN_BOUND_MS +
       HOST_START_ADOPTION_ACK_WAIT_MS;
-    expect(windowsInstallLeaseEndMs).toBe(185_250);
+    expect(windowsInstallLeaseEndMs).toBe(211_250);
     expect(windowsInstallLeaseEndMs).toBeLessThan(LEASE_END_CAP_MS);
   });
 
@@ -251,11 +251,11 @@ describe("host-start adoption window — the lease-end invariant", () => {
     // bound + ACK_WAIT_MS, and this is the bound the window is sized by.
     const macosInstallLeaseEndMs =
       LAUNCHCTL_INSTALL_SPAWN_EDGE_BOUND_MS + HOST_START_ADOPTION_ACK_WAIT_MS;
-    expect(macosInstallLeaseEndMs).toBe(234_000);
+    expect(macosInstallLeaseEndMs).toBe(260_000);
     expect(macosInstallLeaseEndMs).toBe(LEASE_END_CAP_MS);
   });
 
-  it("Windows start/relaunchAfterRestart: the same poll-then-query-before-return shape off the run bound — lease end 105_250 (unchanged by R4)", () => {
+  it("Windows start/relaunchAfterRestart: the same poll-then-query-before-return shape off the run bound — lease end 131_250", () => {
     // `relaunchAfterRestart` (windows.ts ~:125) goes through
     // `runTaskAndVerifyStart` exactly like `start` does - same spawn-edge
     // bound, same one-poll-late-then-failed-verify-`/Query` shape before the
@@ -269,11 +269,11 @@ describe("host-start adoption window — the lease-end invariant", () => {
       WINDOWS_START_SPAWN_POLL_MS +
       WINDOWS_SCHTASKS_QUERY_TIMEOUT_MS +
       HOST_START_ADOPTION_ACK_WAIT_MS;
-    expect(windowsRunLeaseEndMs).toBe(105_250);
+    expect(windowsRunLeaseEndMs).toBe(131_250);
     expect(windowsRunLeaseEndMs).toBeLessThanOrEqual(LEASE_END_CAP_MS);
   });
 
-  it("Windows restart: the run-bound failure tail plus the stop-intent retirement probe, INSIDE the controller call — lease end 119_750 (unchanged by R4)", () => {
+  it("Windows restart: the run-bound failure tail plus the stop-intent retirement probe, INSIDE the controller call — lease end 145_750", () => {
     // Every Windows throw after `/Run` is marked registration-committed, so
     // the lease wait follows the tail. `restart`'s `withStopIntent` decorator
     // (service/index.ts ~:560-569) runs `retireIntentIfHostSurvived` ->
@@ -295,7 +295,7 @@ describe("host-start adoption window — the lease-end invariant", () => {
       windowsRestartTailMs +
       HOST_START_ADOPTION_ACK_WAIT_MS;
     expect(windowsRestartTailMs).toBe(14_500);
-    expect(windowsRestartLeaseEndMs).toBe(119_750);
+    expect(windowsRestartLeaseEndMs).toBe(145_750);
     expect(windowsRestartLeaseEndMs).toBeLessThanOrEqual(LEASE_END_CAP_MS);
   });
 
@@ -304,7 +304,7 @@ describe("host-start adoption window — the lease-end invariant", () => {
   // point, so both cancel the lease at the throw instead of extending it -
   // only a Windows throw after `/Run` is marked committed.
 
-  it("Linux install: the controller call returns at the spawn-edge bound - no post-launch step any more - so lease end is bound + ACK_WAIT_MS = 122_000 (unchanged by R4)", () => {
+  it("Linux install: the controller call returns at the spawn-edge bound - no post-launch step any more - so lease end is bound + ACK_WAIT_MS = 148_000", () => {
     // Linger used to run AFTER `enable --now` and inside the controller
     // call's own return time, pushing the Linux install's post-launch cost
     // to 72s (the spawn-edge bound) + 30s (linger) + 50s (ack wait) = 152s,
@@ -316,22 +316,22 @@ describe("host-start adoption window — the lease-end invariant", () => {
     // query-before-return shape Windows has.
     const linuxInstallLeaseEndMs =
       SYSTEMCTL_INSTALL_SPAWN_EDGE_BOUND_MS + HOST_START_ADOPTION_ACK_WAIT_MS;
-    expect(linuxInstallLeaseEndMs).toBe(122_000);
+    expect(linuxInstallLeaseEndMs).toBe(148_000);
     expect(linuxInstallLeaseEndMs).toBeLessThanOrEqual(LEASE_END_CAP_MS);
   });
 
-  it("macOS start (plain kickstart): the ownership probe is pre-edge, so the controller call returns at the call timeout alone — lease end 60_000 (unchanged by R4)", () => {
+  it("macOS start (plain kickstart): the ownership probe is pre-edge, so the controller call returns at the call timeout alone — lease end 86_000", () => {
     // `startService` (macos.ts ~:2717) probes ownership before its edge and
     // issues a plain `kickstartJob` (~:2029) after it - one
     // `LAUNCHCTL_CALL_TIMEOUT_MS` call, nothing else between the edge and the
     // controller call's return.
     const macosStartLeaseEndMs =
       LAUNCHCTL_CALL_TIMEOUT_MS + HOST_START_ADOPTION_ACK_WAIT_MS;
-    expect(macosStartLeaseEndMs).toBe(60_000);
+    expect(macosStartLeaseEndMs).toBe(86_000);
     expect(macosStartLeaseEndMs).toBeLessThanOrEqual(LEASE_END_CAP_MS);
   });
 
-  it("macOS restart / relaunchAfterRestart (kickstart -k): the recycle timeout off the edge — lease end 117_000", () => {
+  it("macOS restart / relaunchAfterRestart (kickstart -k): the recycle timeout off the edge — lease end 143_000", () => {
     // A Desktop-managed restart's cooperative stand-down
     // (`restartDesktopManagedHost` ~:1946) is pre-edge, same as the ownership
     // probe above. `recycleJob` (~:2054) is `kickstart -k`, bounded by
@@ -341,18 +341,18 @@ describe("host-start adoption window — the lease-end invariant", () => {
     // one).
     const macosRestartLeaseEndMs =
       LAUNCHCTL_RECYCLE_TIMEOUT_MS + HOST_START_ADOPTION_ACK_WAIT_MS;
-    expect(macosRestartLeaseEndMs).toBe(117_000);
+    expect(macosRestartLeaseEndMs).toBe(143_000);
     expect(macosRestartLeaseEndMs).toBeLessThanOrEqual(LEASE_END_CAP_MS);
   });
 
-  it("Linux start / restart / relaunchAfterRestart: one systemctl job off the edge — lease end 112_000 (unchanged by R4)", () => {
+  it("Linux start / restart / relaunchAfterRestart: one systemctl job off the edge — lease end 138_000", () => {
     // `startService` and `restartService` (linux.ts) each issue exactly one
     // systemctl job after their spawn edge, bounded by
     // `SYSTEMCTL_JOB_TIMEOUT_MS`; `relaunchAfterRestart` picks one of the two,
     // never both, so one row covers all three.
     const linuxJobLeaseEndMs =
       SYSTEMCTL_JOB_TIMEOUT_MS + HOST_START_ADOPTION_ACK_WAIT_MS;
-    expect(linuxJobLeaseEndMs).toBe(112_000);
+    expect(linuxJobLeaseEndMs).toBe(138_000);
     expect(linuxJobLeaseEndMs).toBeLessThanOrEqual(LEASE_END_CAP_MS);
   });
 

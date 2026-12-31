@@ -21,6 +21,7 @@ function row(id: string, overrides: Partial<TaskChatRow>): TaskChatRow {
     id,
     title: id,
     parentId: null,
+    parentKind: "none",
     threadOf: null,
     chatKind: "agent",
     appearance: undefined,

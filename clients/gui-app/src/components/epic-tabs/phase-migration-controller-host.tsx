@@ -1,7 +1,6 @@
 import { useEffect, useMemo, type ReactNode } from "react";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { useShallow } from "zustand/react/shallow";
-import { usePhaseMigrateToEpic } from "@/hooks/migration/use-phase-migrate-to-epic-mutation";
 import {
   activateTabIntent,
   existingEpicTabIntentWithNestedFocus,
@@ -18,10 +17,7 @@ interface PhaseMigrationRunnerProps {
   readonly phaseId: string;
 }
 
-/**
- * Owns every live migration runner independently from the five-surface LRU.
- * A slot can disappear or be evicted without affecting its exact mutation.
- */
+/** Restored phase tabs also need a task session, even outside the surface LRU. */
 export function PhaseMigrationControllerHost(): ReactNode {
   const { openTabOrder, tabsById } = useEpicCanvasStore(
     useShallow((state) => ({
@@ -42,6 +38,7 @@ export function PhaseMigrationControllerHost(): ReactNode {
 
   return (
     <>
+      {phaseTabs.length > 0 ? <PhaseMigrationRouteBridge /> : null}
       {phaseTabs.map((tab) => (
         <PhaseMigrationRunner
           key={tab.tabId}
@@ -49,45 +46,24 @@ export function PhaseMigrationControllerHost(): ReactNode {
           tabId={tab.tabId}
         />
       ))}
-      {phaseTabs.length > 0 ? <PhaseMigrationRouteBridge /> : null}
     </>
   );
 }
 
 function PhaseMigrationRunner(props: PhaseMigrationRunnerProps): ReactNode {
-  const { mutate } = usePhaseMigrateToEpic(props.phaseId);
-
+  // The ordinary task session discovers the original phase ID and owns
+  // migration progress and retry. Only the tab handoff completes here.
   useEffect(
     () =>
-      phaseMigrationController.attach(
-        props.tabId,
-        props.phaseId,
-        (attemptId) => {
-          mutate(
-            { phaseId: props.phaseId },
-            {
-              onError: (error) =>
-                phaseMigrationController.fail(
-                  props.tabId,
-                  props.phaseId,
-                  attemptId,
-                  {
-                    message: error.message,
-                    computerNeeded: error.code === "E_COMPUTER_NEEDED",
-                  },
-                ),
-              onSuccess: (data) =>
-                phaseMigrationController.succeed(
-                  props.tabId,
-                  props.phaseId,
-                  attemptId,
-                  data.epicId,
-                ),
-            },
-          );
-        },
+      phaseMigrationController.attach(props.tabId, props.phaseId, (attemptId) =>
+        phaseMigrationController.succeed(
+          props.tabId,
+          props.phaseId,
+          attemptId,
+          props.phaseId,
+        ),
       ),
-    [mutate, props.phaseId, props.tabId],
+    [props.phaseId, props.tabId],
   );
 
   return null;

@@ -30,6 +30,7 @@
  * fires exactly ONCE per batch (a per-item loop fires N times) with a target
  * that is a genuine survivor / the unchanged current focus.
  */
+import { WHOLE_LIST_MODE } from "@/stores/epics/open-epic/test-support/whole-list-mode";
 import { EMPTY_RECORD_STAND_INS } from "@/stores/epics/open-epic/types";
 import { EMPTY_CHAT_MIGRATION_SLICE } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 import { idleWriteAdmission } from "@/stores/epics/open-epic/test-support/write-admission-fixture";
@@ -42,13 +43,17 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import type { Mock } from "vitest";
 import type {
   DeleteArtifactResponse,
   DeleteChatResponse,
 } from "@traycer/protocol/host";
-import type { NestedFocusTarget } from "@/lib/epic-nested-focus-route";
+import {
+  getCurrentNestedFocusTarget,
+  type NestedFocusTarget,
+} from "@/lib/epic-nested-focus-route";
 import { closeTab } from "@/stores/epics/canvas/actions";
 import type { EpicCanvasState } from "@/stores/epics/canvas/types";
 
@@ -93,11 +98,10 @@ interface TestState {
   readonly unmarkArtifactSelfDeleted: Mock;
   readonly openArtifactByKey: Map<string, OpenArtifactLookupEntry>;
   canvasByTabId: Record<string, EpicCanvasState | undefined>;
+  ownArtifactDeletionTabs: ReadonlyMap<string, symbol>;
   createdArtifactId: string;
   activeArtifactId: string | null;
-  artifactFilterKinds: ReadonlyArray<string>;
   expandedIds: ReadonlySet<string>;
-  unreadArtifactIds: ReadonlySet<string>;
   tree: {
     readonly rootIds: readonly string[];
     readonly childrenByParent: Readonly<Record<string, readonly string[]>>;
@@ -139,11 +143,10 @@ const testState = vi.hoisted<TestState>(() => ({
   unmarkArtifactSelfDeleted: vi.fn(),
   openArtifactByKey: new Map<string, OpenArtifactLookupEntry>(),
   canvasByTabId: {},
+  ownArtifactDeletionTabs: new Map(),
   createdArtifactId: "new-spec-1",
   activeArtifactId: null,
-  artifactFilterKinds: [],
   expandedIds: new Set<string>(),
-  unreadArtifactIds: new Set<string>(),
   tree: {
     rootIds: [],
     childrenByParent: {},
@@ -191,6 +194,10 @@ vi.mock("@/hooks/epic/use-epic-search-artifacts-query", () => ({
   }),
 }));
 
+vi.mock("@/hooks/epic/use-epic-artifact-share-query", () => ({
+  useArtifactShareOffer: () => ({ offered: false, reason: null }),
+}));
+
 vi.mock("@/hooks/epic/use-epic-export-artifacts-mutation", () => ({
   useEpicExportArtifacts: () => ({ mutate: vi.fn(), isPending: false }),
 }));
@@ -202,10 +209,6 @@ vi.mock("@/components/epic-canvas/dnd/epic-canvas-dnd-context-value", () => ({
     interactionLocked: false,
     clearDropPreview: () => undefined,
   }),
-}));
-
-vi.mock("@/components/epic-canvas/snapshots/snapshot-loading-context", () => ({
-  SnapshotGate: (props: { readonly children: ReactNode }) => props.children,
 }));
 
 vi.mock("@/components/epic-canvas/add-node-dropdown", () => ({
@@ -230,10 +233,10 @@ vi.mock("@/components/epic-canvas/add-node-options", () => ({
   ARTIFACT_PANEL_EXCLUDED_TYPES: [],
 }));
 
-vi.mock("@/components/epic-canvas/sidebar/epic-sidebar-filter-menu", () => ({
-  ArtifactFilterMenu: (props: { readonly disabled: boolean }) => (
+vi.mock("@/components/epic-canvas/sidebar/epic-sidebar-sort-menu", () => ({
+  ArtifactSortMenu: (props: { readonly disabled: boolean }) => (
     <button type="button" disabled={props.disabled}>
-      Artifact filter
+      Sort artifacts
     </button>
   ),
 }));
@@ -451,9 +454,6 @@ vi.mock("@/providers/use-open-epic-handle", () => ({
           ...task,
           ...idleWriteAdmission,
           deleteArtifact: testState.localDeleteArtifact,
-          // The unread marker computes its variant from BOTH stores, reading
-          // the tree non-reactively through this handle so a body-write stamp
-          // cannot re-render the row.
           renameArtifact: vi.fn(),
           artifacts: {
             ...task.artifacts,
@@ -472,6 +472,26 @@ vi.mock("@/providers/use-open-epic-handle", () => ({
     },
   }),
 }));
+
+function prepareCloseTestCanvasTabs(
+  tabId: string,
+  instanceIds: readonly string[],
+): NestedFocusTarget | null {
+  const canvas = testState.canvasByTabId[tabId];
+  if (canvas?.root?.kind !== "pane") return null;
+  const paneId = canvas.root.id;
+  const before = getCurrentNestedFocusTarget(canvas);
+  const afterCanvas = instanceIds.reduce(
+    (current, instanceId) => closeTab(current, paneId, instanceId),
+    canvas,
+  );
+  testState.canvasByTabId[tabId] = afterCanvas;
+  const after = getCurrentNestedFocusTarget(afterCanvas);
+  return before?.paneId === after?.paneId &&
+    before?.tileInstanceId === after?.tileInstanceId
+    ? null
+    : after;
+}
 
 // Deliberately omits raw `openTileInTab`: a regression back to calling it
 // directly instead of the `prepare*FocusTarget` boundary throws (`... is not
@@ -501,14 +521,14 @@ vi.mock("@/stores/epics/canvas/store", () => ({
     return null;
   },
   useActiveEpicArtifactId: () => testState.activeArtifactId,
+  useActiveEpicArtifactRef: () =>
+    testState.activeArtifactId === null
+      ? null
+      : { id: testState.activeArtifactId, type: "spec" },
   useEpicCanvasStore: Object.assign(
     (selector: (state: unknown) => unknown) =>
       selector({
-        closeCanvasTab: (tabId: string, paneId: string, tileTabId: string) => {
-          const current = testState.canvasByTabId[tabId];
-          if (current === undefined) return;
-          testState.canvasByTabId[tabId] = closeTab(current, paneId, tileTabId);
-        },
+        prepareCloseCanvasTabsFocusTarget: prepareCloseTestCanvasTabs,
         markArtifactSelfDeleted: testState.markArtifactSelfDeleted,
         openTilePreviewInTab: vi.fn(),
         pendingRootCreatesByEpic: {},
@@ -527,8 +547,19 @@ vi.mock("@/stores/epics/canvas/store", () => ({
       // `*FromSource` boundary functions are exposed here - never a raw
       // `openTileInTab` mutation - so a regression back to mutating the
       // canvas directly throws instead of silently passing (see file header).
+      subscribe: () => () => undefined,
+      setState: (
+        update: (state: TestState) => {
+          readonly ownArtifactDeletionTabs: ReadonlyMap<string, symbol>;
+        },
+      ) => {
+        testState.ownArtifactDeletionTabs =
+          update(testState).ownArtifactDeletionTabs;
+      },
       getState: () => ({
         canvasByTabId: testState.canvasByTabId,
+        ownArtifactDeletionTabs: testState.ownArtifactDeletionTabs,
+        prepareCloseCanvasTabsFocusTarget: prepareCloseTestCanvasTabs,
         tabsById: { [TAB_ID]: { epicId: EPIC_ID } },
         prepareOpenTileInTabFocusTargetFromSource:
           testState.prepareOpenTileInTabFocusTargetFromSource,
@@ -562,18 +593,14 @@ vi.mock("@/lib/layout/rail-view", () => ({
   useLayoutRail: () => [{ kind: "panel", id: "railArtifacts" }],
   usePanelVisibilityOverrides: () => ({}),
 }));
-vi.mock("@/stores/epics/left-panel-store", () => ({
+vi.mock("@/stores/epics/left-panel-store", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/stores/epics/left-panel-store")>()),
   DEFAULT_LEFT_PANEL_ID: "artifacts",
-  isArtifactFilterActive: () => testState.artifactFilterKinds.length > 0,
   isChatFilterActive: () => false,
   useAcknowledgedRootCreatePending: () => null,
   useActiveLeftPanelId: () => "artifacts",
-  useArtifactFilter: () => ({
-    statuses: [],
-    kinds: testState.artifactFilterKinds,
-    read: "all",
-  }),
   useArtifactSort: () => ({ field: "updated", direction: "desc" }),
+  useArtifactTypeFilter: () => [],
   useChatFilter: () => ({ origin: "all", ownership: "all" }),
   useChatSort: () => ({ field: "updated", direction: "desc" }),
   useCommentsPanelRevealed: () => false,
@@ -581,6 +608,7 @@ vi.mock("@/stores/epics/left-panel-store", () => ({
     selector({
       clearAcknowledgedRootCreatePending: vi.fn(),
       clearLocalRootCreatePending: vi.fn(),
+      panelSectionCollapsedByPanelId: {},
       setAcknowledgedRootCreatePending: vi.fn(),
       setActivePanelId: vi.fn(),
       setLocalRootCreatePending: vi.fn(),
@@ -589,10 +617,12 @@ vi.mock("@/stores/epics/left-panel-store", () => ({
 }));
 
 vi.mock("@/lib/epic-selectors", () => ({
+  useEpicCommentRoomAvailability: () => ({ kind: "available" }),
   useAncestorIds: () => new Set<string>(),
   useChildIds: (parentId: string) =>
     testState.tree.childrenByParent[parentId] ?? [],
   useEpicActiveAgentIds: () => new Set<string>(),
+  useChatById: () => null,
   useEpicArtifact: (artifactId: string | null) => {
     if (artifactId === null) return null;
     const node = testState.tree.nodeById[artifactId];
@@ -621,6 +651,7 @@ vi.mock("@/lib/epic-selectors", () => ({
     ),
   useEpicNodeOwnerKind: () => "chat",
   useEpicPermissionRole: () => testState.permissionRole,
+  useEpicShown: () => true,
   useEpicSnapshotMeta: () => ({ epicLight: { title: "Test epic" } }),
   useEpicTreeIndex: () => testState.tree,
   useEpicTreeNode: (nodeId: string) => testState.tree.nodeById[nodeId] ?? null,
@@ -632,12 +663,14 @@ function fakeEpicStoreState() {
     (record) => record.type === "chat",
   );
   return {
+    commentThreads: { byArtifactId: {} },
     // Whether the chat record list has answered, which decides how the
     // delete dialog words nested agents. Settled here: this suite is about
     // where focus lands after a delete, and the disclosure's own readings
     // are covered in `epic-sidebar-selection-mode.test.tsx`.
     chatRecordListAuthoritative: true,
     snapshotLoaded: true,
+    aheadTakenBack: null,
     // The tree index, because the row-level tree reads subscribe HERE now
     // rather than through `useEpicTreeIndex`. A row that used to take the
     // whole slice re-rendered on every record change; it now selects its own
@@ -696,6 +729,7 @@ function fakeEpicStoreState() {
         ]),
       ),
     },
+    artifactRecordMode: WHOLE_LIST_MODE,
     recordStandIns: EMPTY_RECORD_STAND_INS,
     chatMigration: EMPTY_CHAT_MIGRATION_SLICE,
     deletedArtifacts: { allIds: [], byId: {} },
@@ -707,36 +741,6 @@ vi.mock("@/hooks/use-epic-store", () => ({
     selector(fakeEpicStoreState()),
   useMaybeEpicStore: (selector: (state: unknown) => unknown) =>
     selector(fakeEpicStoreState()),
-}));
-
-const seedEpicArtifacts = vi.hoisted(() => vi.fn());
-const markRead = vi.hoisted(() => vi.fn());
-const useArtifactReadStateStoreMock = vi.hoisted(() => {
-  const store = Object.assign(
-    vi.fn((selector: (state: unknown) => unknown) =>
-      selector({
-        lastSeenByArtifact: {},
-        markRead,
-        seedAtByEpic: {},
-        seedEpicArtifacts,
-      }),
-    ),
-    {
-      getState: () => ({
-        lastSeenByArtifact: {},
-        markRead,
-        seedAtByEpic: {},
-        seedEpicArtifacts,
-      }),
-    },
-  );
-  return store;
-});
-
-vi.mock("@/stores/epics/artifact-read-state-store", () => ({
-  isArtifactUnread: (args: { readonly artifactId: string }) =>
-    testState.unreadArtifactIds.has(args.artifactId),
-  useArtifactReadStateStore: useArtifactReadStateStoreMock,
 }));
 
 // `importOriginal` rather than a fixed replacement: `resolveTileOpen` (the
@@ -773,16 +777,37 @@ vi.mock("@/stores/settings/settings-store", async (importOriginal) => {
   };
 });
 
+import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
 import { EpicLeftPanelHost } from "@/components/epic-canvas/sidebar/epic-sidebar";
 
 const TAB_ID = "tab-1";
 const EPIC_ID = "epic-1";
 
+/** The panel host reads comment threads over a query, so it needs a client. */
+function renderPanel() {
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <SnapshotLoadingProvider
+        value={{ snapshotLoaded: true, snapshotFetchError: null }}
+      >
+        <EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />
+      </SnapshotLoadingProvider>
+    </QueryClientProvider>,
+  );
+}
+
 describe("sidebar navigation boundary (back/forward regression fixes)", () => {
   beforeEach(() => {
-    testState.deleteArtifactMutateAsync.mockResolvedValue({
-      deleted: true,
-    } satisfies DeleteArtifactResponse);
+    testState.deleteArtifactMutateAsync.mockImplementation(
+      ({ artifactId }: { readonly artifactId: string }) => {
+        testState.records = testState.records.filter(
+          (record) => record.id !== artifactId,
+        );
+        return Promise.resolve({
+          deleted: true,
+        } satisfies DeleteArtifactResponse);
+      },
+    );
     testState.deleteChatMutateAsync.mockResolvedValue({
       deleted: true,
       publicationChatId: null,
@@ -799,19 +824,18 @@ describe("sidebar navigation boundary (back/forward regression fixes)", () => {
     cleanup();
     vi.clearAllMocks();
     testState.activeArtifactId = null;
-    testState.artifactFilterKinds = [];
     testState.expandedIds = new Set<string>();
-    testState.unreadArtifactIds = new Set<string>();
     testState.tree = { rootIds: [], childrenByParent: {}, nodeById: {} };
     testState.records = [];
     testState.permissionRole = "owner";
     testState.openArtifactByKey.clear();
     testState.canvasByTabId = {};
+    testState.ownArtifactDeletionTabs = new Map();
     testState.createdArtifactId = "new-spec-1";
   });
 
   it("routes root-create-then-open through navigateNested + prepareOpenTileInTabFocusTargetFromSource", async () => {
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    renderPanel();
 
     fireEvent.click(screen.getByTestId("epic-sidebar-add-artifact-root-spec"));
     // The create settles on its promise, a microtask after the click.
@@ -857,16 +881,17 @@ describe("sidebar navigation boundary (back/forward regression fixes)", () => {
       instanceId: "instance-1",
     });
 
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    renderPanel();
 
     fireEvent.click(screen.getByTestId("epic-sidebar-more-spec-root"));
     fireEvent.click(screen.getByTestId("epic-sidebar-delete-spec-root"));
-    fireEvent.click(screen.getByTestId("confirm-action"));
+    expect(screen.queryByTestId("confirm-action")).toBeNull();
 
     await waitFor(() => {
-      expect(testState.deleteArtifactMutate).toHaveBeenCalledWith(
-        confirmedRootSpecDelete("spec-root"),
-      );
+      expect(testState.deleteArtifactMutate).toHaveBeenCalledWith({
+        epicId: EPIC_ID,
+        artifactId: "spec-root",
+      });
     });
     expect(testState.navigateNested).toHaveBeenCalledWith(
       EPIC_ID,
@@ -893,19 +918,20 @@ describe("sidebar navigation boundary (back/forward regression fixes)", () => {
       "tab-a",
     );
 
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    renderPanel();
 
     fireEvent.click(screen.getByRole("button", { name: "Select artifacts" }));
     fireEvent.click(screen.getByRole("button", { name: "Select all" }));
     fireEvent.click(
       screen.getByTestId("epic-sidebar-delete-selected-artifacts"),
     );
-    fireEvent.click(screen.getByTestId("confirm-action"));
+    expect(screen.queryByTestId("confirm-action")).toBeNull();
 
     await waitFor(() => {
-      expect(testState.deleteArtifactMutateAsync).toHaveBeenCalledWith(
-        confirmedRootSpecDelete("spec-c"),
-      );
+      expect(testState.deleteArtifactMutateAsync).toHaveBeenCalledWith({
+        epicId: EPIC_ID,
+        artifactId: "spec-c",
+      });
     });
 
     // Exactly ONE route write for the whole batch - a per-item loop through
@@ -934,7 +960,7 @@ describe("sidebar navigation boundary (back/forward regression fixes)", () => {
     });
   });
 
-  it("batches bulk delete of only inactive open tabs into one navigateNested call whose target is the unchanged active tile", async () => {
+  it("batches bulk delete of only inactive open tabs without changing route focus", async () => {
     seedArtifactPair();
     testState.canvasByTabId[TAB_ID] = buildCanvasWithTiles(
       [
@@ -945,31 +971,25 @@ describe("sidebar navigation boundary (back/forward regression fixes)", () => {
       "tab-d",
     );
 
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    renderPanel();
 
     fireEvent.click(screen.getByRole("button", { name: "Select artifacts" }));
     fireEvent.click(screen.getByRole("button", { name: "Select all" }));
     fireEvent.click(
       screen.getByTestId("epic-sidebar-delete-selected-artifacts"),
     );
-    fireEvent.click(screen.getByTestId("confirm-action"));
+    expect(screen.queryByTestId("confirm-action")).toBeNull();
 
     await waitFor(() => {
-      expect(testState.deleteArtifactMutateAsync).toHaveBeenCalledWith(
-        confirmedRootSpecDelete("spec-c"),
-      );
+      expect(testState.deleteArtifactMutateAsync).toHaveBeenCalledWith({
+        epicId: EPIC_ID,
+        artifactId: "spec-c",
+      });
     });
 
     expect(testState.navigateNested).toHaveBeenCalledTimes(1);
-    // Neither closed tab was active, so the post-batch current focus equals
-    // what it already was - the boundary still fires once (closes did
-    // happen), and this unchanged target is what lets the real
-    // `navigateNestedFocus` duplicate-suppression turn it into a no-op
-    // route write; the sidebar code must not special-case this itself.
-    expect(testState.navigateNested.mock.results[0]?.value).toEqual({
-      paneId: "pane-1",
-      tileInstanceId: "tab-d",
-    });
+    // Closing background tabs leaves the current route focus in place.
+    expect(testState.navigateNested.mock.results[0]?.value).toBeNull();
     const finalCanvas = testState.canvasByTabId[TAB_ID];
     expect(finalCanvas.tilesByInstanceId["tab-b"]).toBeUndefined();
     expect(finalCanvas.tilesByInstanceId["tab-c"]).toBeUndefined();
@@ -979,20 +999,6 @@ describe("sidebar navigation boundary (back/forward regression fixes)", () => {
     ).toBe("tab-d");
   });
 });
-
-function confirmedRootSpecDelete(artifactId: string) {
-  return {
-    epicId: EPIC_ID,
-    artifactId,
-    confirmedWitness: {
-      kind: "delete-artifact",
-      taskId: EPIC_ID,
-      artifact: { id: artifactId, kind: "spec", createdAt: 1 },
-      parentId: null,
-      descendants: [],
-    },
-  };
-}
 
 function seedSingleArtifact(): void {
   const specRoot = treeNode("spec-root", null, "Root spec", "spec");

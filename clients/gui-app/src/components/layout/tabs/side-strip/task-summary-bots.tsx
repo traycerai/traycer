@@ -13,6 +13,7 @@ import { TaskChatIndicatorScope } from "@/components/task-bots/task-panel/task-c
 import { ChatIndicatorFreshHostsContext } from "@/components/notifications/chat-indicator-fresh-hosts-context";
 import { ChatIndicatorHostScopes } from "@/components/notifications/chat-indicator-host-scopes";
 import { chatIndicatorHostScopes } from "@/lib/notifications/chat-indicator-scopes";
+import { ChatsAheadScope } from "@/components/epic-canvas/chats-ahead-scope";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import {
   useOpenTaskBots,
@@ -29,7 +30,11 @@ import {
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
 import { TASK_ROW_STATE_WORD_CLASS } from "./side-strip-tokens";
-import { FLAGGED_FAILURE, type TaskFailures } from "./task-failures";
+import {
+  FLAGGED_FAILURE,
+  type DrawnFailures,
+  type TaskFailures,
+} from "./task-failures";
 import { FailedIcon } from "./task-list-row";
 
 /**
@@ -47,7 +52,9 @@ export function TaskSummaryIdleLine(props: {
   if (handle === null) return <FallbackLine at={props.fallbackAt} />;
   return (
     <EpicSessionContext.Provider value={handle}>
-      <ScopedBotLine taskId={props.taskId} fallbackAt={props.fallbackAt} />
+      <ChatsAheadScope>
+        <ScopedBotLine taskId={props.taskId} fallbackAt={props.fallbackAt} />
+      </ChatsAheadScope>
     </EpicSessionContext.Provider>
   );
 }
@@ -148,6 +155,8 @@ export function TaskListChatIndicatorScope(props: {
 export function TaskFailedRead(props: {
   readonly taskId: string;
   readonly fallback: boolean;
+  /** The rows drawn under the task, whose failures the reading leaves to them. */
+  readonly drawn: DrawnFailures;
   readonly children: (failed: TaskFailures | null) => ReactNode;
 }): ReactNode {
   const handle = useOpenTaskHandle(props.taskId);
@@ -155,13 +164,16 @@ export function TaskFailedRead(props: {
   // `children` draws keeps its place, and its focus, when one arrives.
   return (
     <EpicSessionContext.Provider value={handle}>
-      <FailedRead
-        taskId={props.taskId}
-        open={handle !== null}
-        fallback={props.fallback}
-      >
-        {props.children}
-      </FailedRead>
+      <ChatsAheadScope>
+        <FailedRead
+          taskId={props.taskId}
+          open={handle !== null}
+          fallback={props.fallback}
+          drawn={props.drawn}
+        >
+          {props.children}
+        </FailedRead>
+      </ChatsAheadScope>
     </EpicSessionContext.Provider>
   );
 }
@@ -171,16 +183,19 @@ function FailedRead(props: {
   /** A session is open for the task, which the hooks below read. */
   readonly open: boolean;
   readonly fallback: boolean;
+  readonly drawn: DrawnFailures;
   readonly children: (failed: TaskFailures | null) => ReactNode;
 }): ReactNode {
-  const count = useOpenTaskFailedCount(props.taskId);
+  const count = useOpenTaskFailedCount(props.taskId, props.drawn.chats);
   const known = useOpenTaskFailureKnown();
+  // The tab's own flag names no chat, so any drawn failure answers it.
+  const fallback = props.fallback && !props.drawn.said;
   if (!props.open) {
-    return props.children(props.fallback ? FLAGGED_FAILURE : null);
+    return props.children(fallback ? FLAGGED_FAILURE : null);
   }
   // Unsettled, the count may still grow: it says only that something failed.
   if (!known) {
-    return props.children(count > 0 || props.fallback ? FLAGGED_FAILURE : null);
+    return props.children(count > 0 || fallback ? FLAGGED_FAILURE : null);
   }
   return props.children(count > 0 ? { count, counted: true } : null);
 }

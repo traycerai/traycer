@@ -309,12 +309,12 @@ describe("served artifact page links", () => {
   function clickFollows(
     artifactPage: ArtifactPageRole,
     href: string,
-    artifactRootPath: string | undefined,
+    artifactPageFolders: readonly string[],
   ): boolean {
     return clickLink({
       artifactPage,
       href,
-      artifactRootPath,
+      artifactPageFolders,
       anchorTarget: null,
       baseTarget: null,
       activation: "dispatch",
@@ -324,7 +324,7 @@ describe("served artifact page links", () => {
   interface LinkClick {
     readonly artifactPage: ArtifactPageRole;
     readonly href: string;
-    readonly artifactRootPath: string | undefined;
+    readonly artifactPageFolders: readonly string[];
     readonly anchorTarget: string | null;
     readonly baseTarget: string | null;
     /** How the click is made: `dispatchEvent`, or the anchor's own `click()`. */
@@ -362,9 +362,7 @@ describe("served artifact page links", () => {
       },
       shortcuts: [],
       artifactPage: input.artifactPage,
-      ...(input.artifactRootPath === undefined
-        ? {}
-        : { artifactRootPath: input.artifactRootPath }),
+      artifactPageFolders: input.artifactPageFolders,
     });
     const { window } = new JSDOM("<!doctype html><html><body></body></html>", {
       runScripts: "dangerously",
@@ -430,7 +428,7 @@ describe("served artifact page links", () => {
       const clicked = clickLink({
         artifactPage: "found",
         href: "about.html",
-        artifactRootPath: "/site/",
+        artifactPageFolders: ["/site/"],
         anchorTarget,
         baseTarget,
         activation: "dispatch",
@@ -447,7 +445,7 @@ describe("served artifact page links", () => {
     const clicked = clickLink({
       artifactPage: "found",
       href: "https://example.com/docs",
-      artifactRootPath: "/site/",
+      artifactPageFolders: ["/site/"],
       anchorTarget: "_blank",
       baseTarget: null,
       activation: "dispatch",
@@ -474,7 +472,7 @@ describe("served artifact page links", () => {
     return clickLink({
       artifactPage: "found",
       href,
-      artifactRootPath: "/site/",
+      artifactPageFolders: ["/site/"],
       anchorTarget: null,
       baseTarget: null,
       activation,
@@ -527,27 +525,45 @@ describe("served artifact page links", () => {
     expect(clicked.artifactLinks).toEqual([]);
   });
 
-  it("follows a link to another page of the artifact only on a served artifact page that knows its root", () => {
-    expect(clickFollows("found", "about.html", "/site/")).toBe(true);
-    expect(clickFollows("found", "logo.png", "/site/")).toBe(false);
-    expect(clickFollows(null, "about.html", "/site/")).toBe(false);
-    // Without the root there is nothing to confine the link to, so it is
+  it("follows a link to another page of the artifact only on a served artifact page that knows its page folders", () => {
+    expect(clickFollows("found", "about.html", ["/site/"])).toBe(true);
+    expect(clickFollows("found", "logo.png", ["/site/"])).toBe(false);
+    expect(clickFollows(null, "about.html", ["/site/"])).toBe(false);
+    // Without the folders there is nothing to confine the link to, so it is
     // handed to the app rather than followed.
-    expect(clickFollows("found", "about.html", undefined)).toBe(false);
+    expect(clickFollows("found", "about.html", [])).toBe(false);
   });
 
   it("follows a link to a directory of the artifact, which the server answers with its index page", () => {
-    expect(clickFollows("found", "docs/", "/site/")).toBe(true);
-    expect(clickFollows("found", "/site/", "/site/")).toBe(true);
+    const folders = ["/site/", "/site/docs/"];
+    expect(clickFollows("found", "docs/", folders)).toBe(true);
+    expect(clickFollows("found", "/site/", folders)).toBe(true);
     // A directory link is not an html page by its extension, so the trailing
     // slash is what must carry it.
-    expect(clickFollows("found", "docs", "/site/")).toBe(false);
+    expect(clickFollows("found", "docs", folders)).toBe(false);
+  });
+
+  it("leaves a link into a folder that holds none of the artifact's pages, as a nested artifact's does, to the app", () => {
+    const folders = ["/site/", "/site/docs/"];
+    // A page the artifact lacks, in a folder of its pages, is still followed:
+    // the server's stand-in is what says it is missing.
+    expect(clickFollows("found", "docs/gone.html", folders)).toBe(true);
+    for (const href of [
+      "2-child/",
+      "2-child/index.html",
+      "docs/2-child/",
+      "/site/2-child/",
+    ]) {
+      expect(clickFollows("found", href, folders)).toBe(false);
+    }
   });
 
   it("refuses a link that leaves the artifact's own folder, including a sibling that shares its name as a prefix", () => {
-    expect(clickFollows("found", "../other/page.htm", "/site/")).toBe(false);
-    expect(clickFollows("found", "/site-evil/page.html", "/site/")).toBe(false);
-    expect(clickFollows("found", "/site-evil/", "/site/")).toBe(false);
+    expect(clickFollows("found", "../other/page.htm", ["/site/"])).toBe(false);
+    expect(clickFollows("found", "/site-evil/page.html", ["/site/"])).toBe(
+      false,
+    );
+    expect(clickFollows("found", "/site-evil/", ["/site/"])).toBe(false);
   });
 
   describe("on a desktop site shared by the artifact's mounts", () => {
@@ -556,7 +572,7 @@ describe("served artifact page links", () => {
       clickLinkAt(PAGE, {
         artifactPage: "found",
         href,
-        artifactRootPath: "/site/",
+        artifactPageFolders: ["/site/"],
         anchorTarget: null,
         baseTarget: null,
         activation: "dispatch",
@@ -589,7 +605,7 @@ describe("served artifact page links", () => {
         {
           artifactPage: "found",
           href: "/m/m2/docs/page.html",
-          artifactRootPath: "/",
+          artifactPageFolders: ["/"],
           anchorTarget: null,
           baseTarget: null,
           activation: "dispatch",
@@ -603,6 +619,6 @@ describe("served artifact page links", () => {
   });
 
   it("refuses a link whose path cannot be decoded instead of following it", () => {
-    expect(clickFollows("found", "%E0%A4%A.html", "/site/")).toBe(false);
+    expect(clickFollows("found", "%E0%A4%A.html", ["/site/"])).toBe(false);
   });
 });

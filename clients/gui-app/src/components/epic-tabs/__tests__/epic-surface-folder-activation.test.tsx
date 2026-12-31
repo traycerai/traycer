@@ -46,11 +46,13 @@ vi.mock("@tanstack/react-virtual", async (importOriginal) =>
 
 vi.mock("@tanstack/react-router", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@tanstack/react-router")>()),
+  useRouterState: () => false,
   useMatch: () => undefined,
   useNavigate: () => () => Promise.resolve(),
 }));
 
 vi.mock("@/hooks/ui/use-mobile-viewport", () => ({
+  isMobileViewport: () => true,
   useIsMobileViewport: () => true,
 }));
 

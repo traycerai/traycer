@@ -441,6 +441,11 @@ export const RPC_ERROR_CODES = [
   "CHAT_NOT_CHECKED",
   "CHAT_KIND_CONFLICT",
   "CHAT_ACCESS_UNAVAILABLE",
+  // A person's write to a task that is moving to another owner: nothing was
+  // written, and the same write can be made again once the move is done.
+  // The task move's cloud routes refuse with the same code. Additive, as
+  // above.
+  "TASK_MOVING",
   // ─── A whole draft saved or deleted through the pool ───────────────────
   //
   // `drafts.mutateWhole`: the person's drafts scope moved on before the
@@ -448,6 +453,11 @@ export const RPC_ERROR_CODES = [
   // Additive, as above.
   "CHAT_PUBLICATION_STALE_AUTHORITY",
   "NOT_FOUND",
+  // `drafts.saveForHost`: this id takes no save any more. The draft was
+  // deleted, is another kind of draft or another computer's, or was published
+  // by a computer that takes back no edit. Nothing was written; the text can
+  // be saved again under a new id. Additive, as above.
+  "DRAFT_ID_SPENT",
   // ─── A Factory's custom metrics (`host.factory.metrics.*`) ─────────────
   //
   // Additive, as above. Nothing was written on any of them.
@@ -475,6 +485,40 @@ export const RPC_ERROR_CODES = [
   // lets it through. The cloud's own code, passed through. Additive, as
   // above: an older peer narrows it to RPC_ERROR and keeps the status.
   "CHAT_PARENT_PRIVATE",
+  // ─── A share change (`epic.updateArtifactShare`) ───────────────────────
+  //
+  // The cloud's own codes, passed through; nothing was changed on any of them.
+  // Additive, as above.
+  //
+  // Public links are not available on this cloud; invitations are (409).
+  "ARTIFACT_SHARE_LINK_UNAVAILABLE",
+  // An address to invite is not a well-formed email address (400).
+  "ARTIFACT_SHARE_INVITE_INVALID",
+  // The change would leave more invitations than one artifact takes (409).
+  "ARTIFACT_SHARE_INVITE_LIMIT",
+  // The task joined a team while the change was being made (409). Reading the
+  // share again answers what it offers now.
+  "TASK_CHANGED",
+  // ─── A comment create (`epic.createCommentThread`) ─────────────────────
+  //
+  // The call saved no comment on any of them. Additive, as above.
+  //
+  // The board is no longer the one `insert.servedSha256` names (409).
+  "E_COMMENT_BOARD_STALE",
+  // The server that took the call, a computer or Traycer cloud, cannot write
+  // the board's file (409). Sending again to it is refused again.
+  "E_COMMENT_BOARD_UNAVAILABLE",
+  // The board already uses the element id to insert, on another element (409).
+  "E_COMMENT_TID_COLLISION",
+  // `ids.threadId` belongs to another comment (409).
+  "E_COMMENT_THREAD_ID_TAKEN",
+  // The comment these ids name was saved earlier and deleted since (409). The
+  // save did succeed, so a client drops its copy rather than show a failure.
+  "E_COMMENT_CREATED_THEN_DELETED",
+  // The artifact holds as many threads as it can (409).
+  "E_COMMENT_ARTIFACT_FULL",
+  // The quoted selection is over the size a thread can store (400).
+  "E_COMMENT_QUOTE_TOO_LONG",
 ] as const;
 
 export type RpcErrorCode = (typeof RPC_ERROR_CODES)[number];

@@ -1,5 +1,5 @@
 import { flush } from "@sentry/browser";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   arrayOf,
   eventsFrom,
@@ -15,6 +15,7 @@ import { createFakeWorkerTarget } from "@traycer-clients/shared/replica-runtime/
 import {
   isMainToWorkerFrame,
   type MainToWorkerEvent,
+  type RuntimeWorkerBootstrap,
 } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import { createRecordingAccountingPort } from "@/stores/epics/open-epic/test-support/accounting-port-fixture";
 import { createRecordingStreamClient } from "@traycer-clients/shared/replica-runtime/worker/test-support/recording-stream-client";
@@ -32,6 +33,18 @@ import { buildProxiedRuntimeFactories } from "../install-epic-runtime-core";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import type { StreamMethodSupportSource } from "@traycer-clients/shared/host-transport/host-stream-client";
 import type { StreamMethodSupport } from "@traycer-clients/shared/host-transport/ws-stream-client";
+
+const taskSelection = vi.hoisted(() => ({ supported: false }));
+
+vi.mock("@traycer-clients/shared/host-transport/served-stream-majors", () => ({
+  get TASK_STATE_SELECTION_SUPPORTED() {
+    return taskSelection.supported;
+  },
+}));
+
+beforeEach(() => {
+  taskSelection.supported = false;
+});
 
 /**
  * Projection handlers that accept nothing, for tests that are not about
@@ -133,6 +146,13 @@ function createFixture(withHost: boolean): SpawnFixture {
       for (const listener of [...faultListeners]) listener(message);
     },
   };
+}
+
+/** What the page sent `host` when it spawned the worker. */
+function factsOf(host: EpicRuntimeWorkerHost): RuntimeWorkerBootstrap {
+  const facts = host.bootstrapFacts();
+  if (facts === null) throw new Error("the page sent no bootstrap");
+  return facts;
 }
 
 function mainEvents(pair: FakeBridgePair): MainToWorkerEvent[] {
@@ -594,6 +614,57 @@ describe("spawnEpicRuntimeWorker — the projection path", () => {
   });
 });
 
+describe("task state selection crossing to the worker", () => {
+  /**
+   * The lane selection of a worker whose page answered `supported`. The worker
+   * shares this realm's modules, so the answer is turned round once it is sent:
+   * a worker that works it out for itself gets the other one.
+   */
+  function selectionFrom(supported: boolean) {
+    taskSelection.supported = supported;
+    const fixture = createFixture(true);
+    const host = fixture.host;
+    if (host === null) throw new Error("the fixture built no worker host");
+    const handle = spawnEpicRuntimeWorker(
+      spawnOptions(
+        { createWorker: () => fixture.worker, projection: SILENT_PROJECTION },
+        {},
+      ),
+    );
+    taskSelection.supported = !supported;
+    return {
+      host,
+      taskSelectedState: buildProxiedRuntimeFactories(host, factsOf(host))
+        .laneSelection.taskSelectedState,
+      end: () => {
+        handle.dispose();
+        host.shutdown();
+      },
+    };
+  }
+
+  it("asks the status stream for its proof where the page supports it", () => {
+    const { host, taskSelectedState, end } = selectionFrom(true);
+    const proof = vi.spyOn(host.streams, "hasStatusSelectionProof");
+    if (taskSelectedState === undefined)
+      throw new Error("the worker did not take the page's answer");
+
+    proof.mockReturnValue(true);
+    expect(taskSelectedState()).toBe(true);
+    proof.mockReturnValue(false);
+    expect(taskSelectedState()).toBe(false);
+    expect(proof).toHaveBeenCalledTimes(2);
+    end();
+  });
+
+  it("selects no task state where the page does not support it", () => {
+    const { taskSelectedState, end } = selectionFrom(false);
+
+    expect(taskSelectedState).toBeUndefined();
+    end();
+  });
+});
+
 describe("the negotiated manifest crossing to the worker", () => {
   function supportController(): {
     readonly source: StreamMethodSupportSource<HostStreamRpcRegistry>;
@@ -632,7 +703,7 @@ describe("the negotiated manifest crossing to the worker", () => {
     );
 
     const { support: readSupport, subscribeSupport } =
-      buildProxiedRuntimeFactories(host).laneSelection;
+      buildProxiedRuntimeFactories(host, factsOf(host)).laneSelection;
     expect(readSupport("epic.status.subscribe")).toBe("unknown");
 
     const seen: StreamMethodSupport[] = [];
@@ -666,7 +737,10 @@ describe("the negotiated manifest crossing to the worker", () => {
       ),
     );
     try {
-      const lanes = buildProxiedRuntimeFactories(host).laneSelection;
+      const lanes = buildProxiedRuntimeFactories(
+        host,
+        factsOf(host),
+      ).laneSelection;
       const events: string[] = [];
       const { promise: manifestDelivered, resolve: onManifestDelivered } =
         Promise.withResolvers<void>();
@@ -737,8 +811,10 @@ describe("the negotiated manifest crossing to the worker", () => {
     // listener left behind would emit onto a disposed bridge every time that
     // connection re-handshakes. Observed through the reader rather than by
     // counting posts: what matters is that the worker's view stopped moving.
-    const { support: readSupport } =
-      buildProxiedRuntimeFactories(host).laneSelection;
+    const { support: readSupport } = buildProxiedRuntimeFactories(
+      host,
+      factsOf(host),
+    ).laneSelection;
     const before = readSupport("epic.status.subscribe");
     support.set("supported");
     await Promise.resolve();

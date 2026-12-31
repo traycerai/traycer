@@ -1,8 +1,8 @@
 // The task records Traycer cloud holds (its host list, browser catalog,
 // simulator catalog, task contexts, agent graph and the agent a reference names) are asked of the peer the
 // requester names: the pool when its handshake lists the method, refused
-// before anything leaves when it does not, a computer as before. The element
-// edit behind the canvas stays a computer's.
+// before anything leaves when it does not, a computer as before. A canvas and
+// its board edits go the same way.
 import { afterEach, describe, expect, it } from "vitest";
 import {
   hostRpcRegistry,
@@ -30,6 +30,7 @@ const UNARY_TASK_RECORDS = [
   "epic.listTaskHosts",
   "simulator.catalog.read",
   "agent.resolveReference",
+  "epic.editArtboard",
 ] as const;
 type TaskRecordMethod = (typeof UNARY_TASK_RECORDS)[number];
 
@@ -91,6 +92,15 @@ const REQUESTS: Record<TaskRecordMethod, unknown> = {
   "epic.listTaskHosts": { taskId: "task-1" },
   "simulator.catalog.read": { epicId: "epic-1" },
   "agent.resolveReference": { taskId: "task-1", text: "agent-1" },
+  "epic.editArtboard": {
+    epicId: "epic-1",
+    artifactId: "canvas-1",
+    boardPath: "boards/home.html",
+    servedSha256: "a".repeat(64),
+    locator: { kind: "tid", tid: "headline" },
+    fallbackTid: null,
+    edit: { kind: "set-text-content", text: "Hello" },
+  },
 };
 
 async function call(
@@ -145,27 +155,12 @@ describe("the task records Traycer cloud holds", () => {
       expect(hostsSentTo()).toEqual([localEntry.hostId]);
     },
   );
-
-  it("refuses the canvas's element edit to a pool requester as needing a computer, and sends nothing", async () => {
-    recordNegotiatedHostMethods(poolEntry.hostId, ["epic.editArtboard"]);
-    const { spine, hostsSentTo } = clientOverRecordingTransport();
-
-    const error = await spine
-      .createRequesterForHostId(poolEntry.hostId)
-      .request("epic.editArtboard", {} as never)
-      .then(
-        () => null,
-        (rejected: unknown) => rejected,
-      );
-
-    expect(error).toMatchObject({ code: "E_COMPUTER_NEEDED" });
-    expect(hostsSentTo()).toEqual([]);
-  });
 });
 
-describe("the agent graph feed", () => {
-  const METHOD = "host.communicationGraph.subscribe";
-
+describe.each([
+  { feed: "the agent graph feed", METHOD: "host.communicationGraph.subscribe" },
+  { feed: "a canvas", METHOD: "canvas.subscribe" },
+] as const)("$feed", ({ METHOD }) => {
   it("opens on the pool when its handshake lists the feed", () => {
     expect(
       decideHostStreamDispatch(

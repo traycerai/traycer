@@ -10,17 +10,49 @@
  * host states for a single page - a chat is listed once, and a title match
  * wins over a message match - applied to everything on screen.
  */
+import {
+  connectorHeaderLabel,
+  connectorProviderLabel,
+} from "@traycer/protocol/environment/connector-provider-labels";
+import type { OutsideSearchWriter } from "@traycer/protocol/host/chat-search/writer";
+import { externalHead } from "@/components/chat/external-sender-label";
 import type {
+  ChatSearchChatMark,
   ChatSearchChatMatch,
   ChatSearchDateRange,
   ChatSearchMessageHit,
   ChatSearchMessageMatch,
   ChatSearchRange,
   ChatSearchResponse,
+  ChatSearchRequest,
+  ChatSearchRoleFilter,
 } from "@traycer/protocol/host/chat-search/schemas";
-import { epicDisplayTitle } from "@/lib/display-title";
+import type {
+  TaskAppearance,
+  TaskKind,
+} from "@traycer/protocol/host/epic/task-kind";
+import { displayTitle, epicDisplayTitle } from "@/lib/display-title";
 import type { ChatSearchDatePreset } from "@/stores/chat-search/chat-search-store";
 import type { ChatTranscriptJumpTarget } from "@/stores/chats/chat-transcript-jump-store";
+
+/**
+ * Filter before the host ranks and pages matches. An assistant document is
+ * the bot's own prose. Only a reply document contains what it sent the person.
+ * Hosts before chat.search@1.1 can search only the human half of this exchange.
+ */
+export function conversationSearchFilters(
+  servesReplies: boolean,
+  role: ChatSearchRoleFilter,
+): Pick<ChatSearchRequest, "tiers" | "roleFilter"> {
+  if (!servesReplies || role === "human") {
+    return { tiers: ["user"], roleFilter: "human" };
+  }
+  if (role === "event") return { tiers: ["user"], roleFilter: "event" };
+  return {
+    tiers: role === "assistant" ? ["reply"] : ["user", "reply"],
+    roleFilter: "person",
+  };
+}
 
 /** Title-section rows per page. */
 export const CHAT_SEARCH_CHAT_PAGE_SIZE = 5;
@@ -59,9 +91,9 @@ export interface ChatSearchMergedResults {
  * the dialog renders.
  *
  * `moreChats` pages contribute only their title rows and `moreMessages` pages
- * only their message groups: each such request also answers a first page of
- * the other section, which is already on screen. A page still in flight is
- * `undefined`.
+ * only their message groups: a host before `chat.search@1.2` answers rows of
+ * the other section with each, which are not asked for. A page still in flight
+ * is `undefined`.
  */
 export function mergeChatSearchPages(input: {
   readonly first: ChatSearchResponse;
@@ -103,6 +135,31 @@ export function mergeChatSearchPages(input: {
       (page) => page.messageNextCursor,
     ),
   };
+}
+
+/** Empty pages in a row a section reads past before it waits to be asked. */
+export const CHAT_SEARCH_MAX_EMPTY_PAGES = 20;
+
+/**
+ * Where a section's search goes on by itself, or `null`. The host answers a
+ * page with no row and a cursor when its time for one request ran out before
+ * it found any, so the search is not over and there is nothing to show for it
+ * yet. Bounded, so a search nobody is watching does not go on for good.
+ */
+export function chatSearchUnfinishedCursor(
+  pages: ReadonlyArray<ChatSearchResponse | undefined>,
+  section: "chats" | "messages",
+): string | null {
+  const last = pages.at(-1);
+  if (last === undefined) return null;
+  const lastWithRows = pages.findLastIndex(
+    (page) =>
+      page !== undefined &&
+      (section === "chats" ? page.chatMatches : page.messageMatches).length > 0,
+  );
+  const emptyPages = pages.length - 1 - lastWithRows;
+  if (emptyPages === 0 || emptyPages > CHAT_SEARCH_MAX_EMPTY_PAGES) return null;
+  return section === "chats" ? last.chatNextCursor : last.messageNextCursor;
 }
 
 function lastCursor(
@@ -241,6 +298,9 @@ export function collapseIdenticalSnippets(
     if (seen.has(identity)) continue;
     seen.add(identity);
     const key = JSON.stringify([
+      hit.tier,
+      hit.writer?.kind,
+      hit.writer?.kind === "external" ? hit.writer.provider : null,
       chatSearchRoleLabels(hit).short,
       hit.snippet.text.replace(/\s+/g, " ").trim(),
     ]);
@@ -261,16 +321,47 @@ export interface ChatSearchRoleLabels {
   readonly full: string;
 }
 
+function outsideRoleLabels(writer: OutsideSearchWriter): ChatSearchRoleLabels {
+  const service = connectorHeaderLabel(connectorProviderLabel(writer.provider));
+  const name = connectorHeaderLabel(writer.displayName ?? "") || service;
+  const { place, number } = externalHead({
+    sender: writer,
+    place: writer.place,
+  });
+  const label = name + place + (number === null ? "" : " " + number);
+  const shown = label === "You" ? `You · ${service}` : label;
+  return { short: shown, full: shown };
+}
+
+function agentRoleLabels(name: string | null): ChatSearchRoleLabels {
+  const label = connectorHeaderLabel(name ?? "");
+  const title = label === "You" ? "You · Agent" : label;
+  return {
+    short: title || "Other agent",
+    full: title ? "From " + title : "From another agent",
+  };
+}
+
 /** Who wrote a row, with compact and accessible vocabulary. */
-export function chatSearchRoleLabels(hit: {
-  readonly tier: ChatSearchMessageHit["tier"];
-  readonly interAgent: boolean;
-}): ChatSearchRoleLabels {
+export function chatSearchRoleLabels(
+  hit: Pick<ChatSearchMessageHit, "tier" | "interAgent" | "writer">,
+): ChatSearchRoleLabels {
   switch (hit.tier) {
-    case "user":
-      return hit.interAgent
-        ? { short: "Other agent", full: "From another agent" }
-        : { short: "You", full: "You" };
+    case "user": {
+      const { writer } = hit;
+      switch (writer?.kind) {
+        case "external":
+          return outsideRoleLabels(writer);
+        case "self":
+          return { short: "You", full: "You" };
+        case "agent":
+          return agentRoleLabels(writer.title);
+        default:
+          return hit.interAgent
+            ? agentRoleLabels(null)
+            : { short: "Message", full: "Message" };
+      }
+    }
     case "assistant":
       return { short: "Agent", full: "Agent reply" };
     case "notice":
@@ -280,6 +371,40 @@ export function chatSearchRoleLabels(hit: {
     case "reply":
       return { short: "Bot", full: "From the bot" };
   }
+}
+
+export interface ChatSearchOpenTarget {
+  readonly epicId: string;
+  readonly chatId: string;
+  readonly publicId?: string | null;
+  readonly ownerUserId?: string;
+  /** Title hits open the chat at the reader's place. */
+  readonly messageId: string | null;
+  /** A single assistant record can contain several replies. */
+  readonly replyTarget?: Extract<
+    ChatTranscriptJumpTarget,
+    { kind: "person-reply" }
+  >;
+}
+
+export function chatSearchOpenTarget(
+  chat: Pick<
+    ChatSearchOpenTarget,
+    "epicId" | "chatId" | "publicId" | "ownerUserId"
+  >,
+  hit: ChatSearchMessageHit | null,
+): ChatSearchOpenTarget {
+  const jump = hit === null ? null : chatSearchHitJumpTarget(hit);
+  return {
+    epicId: chat.epicId,
+    chatId: chat.chatId,
+    ...(typeof chat.publicId === "string" ? { publicId: chat.publicId } : {}),
+    ...(chat.ownerUserId !== undefined
+      ? { ownerUserId: chat.ownerUserId }
+      : {}),
+    messageId: hit?.messageId ?? null,
+    ...(jump?.kind === "person-reply" ? { replyTarget: jump } : {}),
+  };
 }
 
 /** What the host marks a snippet clipped from a longer text with. */
@@ -362,32 +487,26 @@ export function chatSearchSnippetWindow(
   };
 }
 
-export type SearchCountProjection =
-  | { readonly kind: "count"; readonly value: number; readonly more: boolean }
-  | { readonly kind: "pending" }
-  | { readonly kind: "none" };
-
-export type SearchCountSource =
-  | { readonly kind: "absent" | "error" | "loading" }
-  | { readonly kind: "ready"; readonly count: number; readonly more: boolean };
-
-/** Loaded counts only: unavailable sources never masquerade as zero results. */
-export function projectSearchCount(
-  source: SearchCountSource,
-): SearchCountProjection {
-  switch (source.kind) {
-    case "absent":
-    case "error":
-      return { kind: "none" };
-    case "loading":
-      return { kind: "pending" };
-    case "ready":
-      return { kind: "count", value: source.count, more: source.more };
-  }
+/** A thread's bot in words, or null for a chat that is of no other. */
+export function chatSearchLineageLabel(
+  mark: ChatSearchChatMark | null,
+): string | null {
+  if (mark?.chatKind !== "thread" || mark.bot === null) return null;
+  return `Thread of ${displayTitle(mark.bot.title, "bot")}`;
 }
 
-/** The part of a task-list row (`TaskLight`) a task name is read from. */
-export interface ChatSearchTitledTask {
+/** A result's task, as its row names it. */
+export interface ChatSearchTask {
+  readonly title: string;
+  /** Null from a host or server that does not say. */
+  readonly kind: TaskKind | null;
+  readonly appearance: TaskAppearance | null;
+}
+
+/** The part of a task-list row {@link chatSearchTaskIndex} reads. */
+export interface ChatSearchListedTask {
+  readonly kind?: TaskKind | null;
+  readonly appearance?: TaskAppearance | null;
   readonly epic?: {
     readonly light: {
       readonly id: string;
@@ -398,18 +517,22 @@ export interface ChatSearchTitledTask {
 }
 
 /**
- * Task names by epic id from the account's task list, for results whose task
- * this window has not opened. A row with no epic contributes nothing; a listed
- * epic with an empty title gets the same derived name the task list shows.
+ * Tasks by epic id from the account's task list, for results whose task this
+ * window has not opened. A row with no epic contributes nothing; a listed epic
+ * with an empty title gets the same derived name the task list shows.
  */
-export function chatSearchTaskTitleIndex(
-  tasks: ReadonlyArray<ChatSearchTitledTask>,
-): ReadonlyMap<string, string> {
-  const titles = new Map<string, string>();
+export function chatSearchTaskIndex(
+  tasks: ReadonlyArray<ChatSearchListedTask>,
+): ReadonlyMap<string, ChatSearchTask> {
+  const index = new Map<string, ChatSearchTask>();
   for (const task of tasks) {
     const light = task.epic?.light;
     if (light === undefined || light === null) continue;
-    titles.set(light.id, epicDisplayTitle(light));
+    index.set(light.id, {
+      title: epicDisplayTitle(light),
+      kind: task.kind ?? null,
+      appearance: task.appearance ?? null,
+    });
   }
-  return titles;
+  return index;
 }

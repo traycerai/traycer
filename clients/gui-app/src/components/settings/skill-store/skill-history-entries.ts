@@ -4,8 +4,7 @@ import type {
   SkillHistory,
   SkillHistoryVersion,
 } from "@/lib/skill-store/skill-store-answers";
-import { authorIsAgent, authorName } from "@/lib/skill-store/skill-store-words";
-import { HISTORY_EVENTS } from "./skill-dialog-words";
+import { historyEventLine, type HISTORY_EVENTS } from "./skill-dialog-words";
 
 /** A removal, or the restore that brought the skill back after one. */
 type HistoryEvent = keyof typeof HISTORY_EVENTS;
@@ -15,15 +14,14 @@ type HistoryEvent = keyof typeof HISTORY_EVENTS;
  * admin accepted an agent's change. `chat` is the agent's chat at its save,
  * when the person may open it. `request` is the waiting change an accepted
  * entry took, which that change's chat card names. A removal or a restore is
- * an `event`, whose line says which in place of the reason.
+ * an `event`, which its line says before the reason.
  */
 export type HistoryEntry = {
   readonly version: string;
   readonly beforeVersion: string | null;
   readonly request: string | null;
   readonly event: HistoryEvent | null;
-  readonly who: string;
-  readonly byAgent: boolean;
+  readonly by: Author;
   readonly chat: SavedByAgent | null;
   readonly reason: string;
   readonly at: number;
@@ -37,14 +35,12 @@ export type HistoryEntry = {
  * when this environment uses one that is not shared. After a decline the copy
  * in use is the decline itself, which is shared, so it is never drawn. An
  * accepted change is one line naming the agent that asked and the admin who
- * approved. Current is resolved before adding the settled Traycer marker, and
- * a removal is never Current: a removed skill has nothing in use.
+ * approved. A removal is never Current: a removed skill has nothing in use.
  * `createdVersion` is the oldest version drawn, whatever its place on top.
  */
 export function historyEntries(
   history: SkillHistory,
   inUseVersion: string,
-  markerVersion: string | null,
 ): {
   readonly entries: HistoryEntry[];
   readonly currentVersion: string | null;
@@ -71,8 +67,7 @@ export function historyEntries(
   for (const version of versions) {
     const shared = isSharedContent(version);
     if (version === current) currentEntry = historyEntry(version, before);
-    else if (shared || version.version === markerVersion)
-      entries.push(historyEntry(version, before));
+    else if (shared) entries.push(historyEntry(version, before));
     if (shared) before = version;
   }
   entries.reverse();
@@ -81,21 +76,17 @@ export function historyEntries(
     entries,
     currentVersion:
       current === undefined || current.gone ? null : current.version,
-    createdVersion: oldestDrawn(versions, current, markerVersion),
+    createdVersion: oldestDrawn(versions, current),
   };
 }
 
-/** The oldest version History draws: the copy in use, a shared one or Traycer's settled marker. */
+/** The oldest version History draws: the copy in use or a shared one. */
 function oldestDrawn(
   versions: readonly SkillHistoryVersion[],
   current: SkillHistoryVersion | undefined,
-  markerVersion: string | null,
 ): string | null {
   const oldest = versions.find(
-    (version) =>
-      version === current ||
-      isSharedContent(version) ||
-      version.version === markerVersion,
+    (version) => version === current || isSharedContent(version),
   );
   return oldest?.version ?? null;
 }
@@ -111,16 +102,16 @@ function historyEntry(
 ): HistoryEntry {
   const event = eventOf(version, before);
   const accepted = version.settled?.took === "request" ? version.settled : null;
+  const by = accepted?.by ?? version.by;
+  const reason = accepted?.reason ?? version.reason;
   return {
     version: version.version,
     beforeVersion: before?.version ?? null,
     request: accepted?.request ?? null,
     event,
-    ...madeBy(accepted?.by ?? version.by),
-    reason:
-      event === null
-        ? (accepted?.reason ?? version.reason)
-        : HISTORY_EVENTS[event].reason,
+    by,
+    chat: chatOf(by),
+    reason: event === null ? reason : historyEventLine(event, reason),
     at: version.at,
     // The admin who decided, even when their agent carried the decision.
     approvedBy: accepted === null ? null : (version.by.person ?? "Someone"),
@@ -140,13 +131,6 @@ function eventOf(
  * An agent's chat is offered only with its name: the name does not arrive
  * when the person may not open that chat.
  */
-function madeBy(
-  author: Author,
-): Pick<HistoryEntry, "who" | "byAgent" | "chat"> {
-  const agent = author.agent;
-  return {
-    who: authorName(author),
-    byAgent: authorIsAgent(author),
-    chat: agent === null || agent.name === null ? null : agent,
-  };
+function chatOf({ agent }: Author): SavedByAgent | null {
+  return agent === null || agent.name === null ? null : agent;
 }

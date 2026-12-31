@@ -5,13 +5,11 @@ import {
   type AccountWriteLifetime,
 } from "@/lib/persist/preference-storage";
 import { hostWriteFailureOutcome } from "@/lib/host/host-write-outcome";
-import { writeKeyForVariables } from "@/lib/host/write-retry-keys";
 import { useCallback, useMemo } from "react";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import {
   useNavigate,
-  useRouter,
   useRouterState,
   type UseNavigateResult,
 } from "@tanstack/react-router";
@@ -20,7 +18,7 @@ import {
   type QueryClient,
   type UseMutationResult,
 } from "@tanstack/react-query";
-import { toast } from "sonner";
+import { toast, type ExternalToast } from "sonner";
 import {
   toHostRpcError,
   type HostRpcError,
@@ -55,7 +53,6 @@ import {
 import type { SurfacePinFleetView } from "@/stores/host/surface-host-selection-store";
 import {
   dispatchHostMutation,
-  useHostMutation,
   withHostMutationLifecycleBoundary,
 } from "@/hooks/host/use-host-query";
 import {
@@ -81,6 +78,7 @@ import {
   toastFromOwnerHostWriteError,
 } from "@/lib/owner-host-write-error-toast";
 import { progressToast } from "@/lib/toast/progress-toast";
+import { overMenu } from "@/lib/toast/over-menu";
 import {
   batchRefusalAdvice,
   toastHostUnknownOutcome,
@@ -92,6 +90,7 @@ import {
   removeDeletedEpicsFromCloudTaskCaches,
   type CloudEpicTasksCacheScope,
 } from "@/lib/cloud-epic-tasks-query/cache";
+import { notifyDraftTargetsGone } from "@/lib/drafts/draft-local-edits";
 import { publishDeletedEpicNotification } from "@/lib/epics/deleted-epic-events";
 import {
   clearDeletedEpicRunSettings,
@@ -176,6 +175,12 @@ export interface BatchDeleteEpicVariables {
   readonly worktreeCleanup: {
     readonly candidates: ReadonlyArray<BatchDeleteWorktreeCandidate>;
   } | null;
+  /** How the outcome names the tasks still there and offers them again. */
+  readonly leftBehind?: {
+    readonly titleOf: (epicId: string) => string | null;
+    /** False when they can't be asked about now, which keeps the toast up. */
+    readonly onTryAgain: (epicIds: ReadonlyArray<string>) => boolean;
+  };
 }
 
 /**
@@ -483,15 +488,16 @@ function admitEpicDeleteRequest(
  */
 function toastDeleteFailureWithRefusals(
   error: HostRpcError,
-  ids: ReadonlyArray<string>,
+  variables: BatchDeleteEpicVariables,
   refused: ReadonlyArray<BatchDeleteItemResult>,
   epicTitlesById: Readonly<Record<string, string>>,
 ): void {
+  const { ids } = variables;
   if (isOwnerHostUnreachableFailure(error)) {
     const refusedIds = new Set(refused.map((result) => result.taskId));
     const sentIds = ids.filter((id) => !refusedIds.has(id));
-    const parts = epicDeleteToastParts({
-      failures: [
+    toastTasksNotDeleted(
+      [
         ...sentIds.map((taskId) => ({
           taskId,
           success: false,
@@ -499,23 +505,34 @@ function toastDeleteFailureWithRefusals(
         })),
         ...refused,
       ],
-      successes: 0,
-      total: ids.length,
-      deletedIds: [],
+      variables,
       epicTitlesById,
-    });
-    emitEpicDeleteToast(parts.level, parts.message, parts.detail);
+    );
     return;
   }
-  const parts = epicDeleteToastParts({
-    failures: [...refused],
-    successes: 0,
-    total: refused.length,
-    deletedIds: [],
-    epicTitlesById,
-  });
-  emitEpicDeleteToast(parts.level, parts.message, parts.detail);
+  toastTasksNotDeleted(refused, variables, epicTitlesById);
   toastFromOwnerHostWriteError(error, "Couldn't delete tasks.");
+}
+
+/** The notice for tasks known not to be deleted, when none of them was. */
+function toastTasksNotDeleted(
+  failures: ReadonlyArray<BatchDeleteItemResult>,
+  variables: BatchDeleteEpicVariables,
+  epicTitlesById: Readonly<Record<string, string>>,
+): void {
+  const parts = epicDeleteToastParts({
+    failures,
+    successes: 0,
+    total: failures.length,
+    deletedIds: [],
+    epicTitlesById: withLeftBehindTitles(epicTitlesById, failures, variables),
+  });
+  emitEpicDeleteToast(
+    parts.level,
+    parts.message,
+    parts.detail,
+    tryDeleteAgain(failures, variables),
+  );
 }
 
 /**
@@ -524,27 +541,18 @@ function toastDeleteFailureWithRefusals(
  */
 function toastBatchDeleteFailure(
   error: HostRpcError,
-  ids: ReadonlyArray<string>,
+  variables: BatchDeleteEpicVariables,
   refused: ReadonlyArray<BatchDeleteItemResult>,
   epicTitlesById: Readonly<Record<string, string>>,
 ): void {
-  if (refused.length > 0 && refused.length === ids.length) {
-    const parts = epicDeleteToastParts({
-      failures: refused,
-      successes: 0,
-      total: ids.length,
-      deletedIds: [],
-      epicTitlesById,
-    });
-    emitEpicDeleteToast(parts.level, parts.message, parts.detail);
+  if (refused.length > 0 && refused.length === variables.ids.length) {
+    toastTasksNotDeleted(refused, variables, epicTitlesById);
     return;
   }
-  if (refused.length > 0) {
-    toastDeleteFailureWithRefusals(error, ids, refused, epicTitlesById);
+  if (refused.length > 0 || isOwnerHostUnreachableFailure(error)) {
+    toastDeleteFailureWithRefusals(error, variables, refused, epicTitlesById);
     return;
   }
-  // The one request failed. When it never reached the host, nothing on it
-  // was changed - neither the ids it carried nor any refused above.
   toastFromOwnerHostWriteError(error, "Couldn't delete tasks.");
 }
 
@@ -557,6 +565,28 @@ function toastBatchDeleteFailure(
 export function useEpicDeleteRequestUserId(): () => string | null {
   const client = useHostClient();
   return useCallback(() => client.getRequestContextUserId(), [client]);
+}
+
+function chooseDestinationNow(
+  activeHostId: string | null,
+): EpicBatchDeleteDestination {
+  return chooseEpicBatchDeleteDestination({
+    activeHostId,
+    fleet: readSelectionFleetSnapshot(),
+    localHostId: readLocalHostIdSnapshot,
+  });
+}
+
+/**
+ * Reads where `useEpicBatchDelete` would send a delete now, for a confirmation
+ * that says what the computer carrying it out stops.
+ */
+export function useEpicDeleteDestination(): () => EpicBatchDeleteDestination {
+  const client = useHostClient();
+  return useCallback(
+    () => chooseDestinationNow(client.getActiveHostId()),
+    [client],
+  );
 }
 
 export function useEpicBatchDelete(): UseMutationResult<
@@ -575,11 +605,7 @@ export function useEpicBatchDelete(): UseMutationResult<
   ): EpicBatchDeleteDestination => {
     const known = batchDeleteDestinations.get(variables);
     if (known !== undefined) return known;
-    const destination = chooseEpicBatchDeleteDestination({
-      activeHostId: activeClient.getActiveHostId(),
-      fleet: readSelectionFleetSnapshot(),
-      localHostId: readLocalHostIdSnapshot,
-    });
+    const destination = chooseDestinationNow(activeClient.getActiveHostId());
     batchDeleteDestinations.set(variables, destination);
     return destination;
   };
@@ -853,8 +879,10 @@ export function useEpicBatchDelete(): UseMutationResult<
     ]);
     if (!batchDeleteTold(variables)) return true;
     for (const index of legs.keys()) {
-      toastHostUnknownOutcome(
-        `${ctx?.progressToastId ?? nextEpicDeleteProgressToastId()}:unknown:${index}`,
+      overMenu(() =>
+        toastHostUnknownOutcome(
+          `${ctx?.progressToastId ?? nextEpicDeleteProgressToastId()}:unknown:${index}`,
+        ),
       );
     }
     return true;
@@ -883,9 +911,11 @@ export function useEpicBatchDelete(): UseMutationResult<
             : { hostId: variables.history?.listPeerId ?? hostId, userId },
         );
         const progressToastId = nextEpicDeleteProgressToastId();
-        progressToast(
-          epicDeleteProgressToastMessage(variables.ids, epicTitlesById),
-          { id: progressToastId, duration: Infinity },
+        overMenu(() =>
+          progressToast(
+            epicDeleteProgressToastMessage(variables.ids, epicTitlesById),
+            { id: progressToastId, duration: Infinity },
+          ),
         );
         return {
           lifetime: captureAccountWriteLifetime(),
@@ -931,7 +961,11 @@ export function useEpicBatchDelete(): UseMutationResult<
             successes,
             total: data.results.length,
             deletedIds,
-            epicTitlesById: ctx.epicTitlesById,
+            epicTitlesById: withLeftBehindTitles(
+              ctx.epicTitlesById,
+              failures,
+              variables,
+            ),
           }),
           skippedWorktreeCleanupCount(
             destination,
@@ -940,6 +974,7 @@ export function useEpicBatchDelete(): UseMutationResult<
             successes,
           ),
         );
+        const tryAgain = tryDeleteAgain(failures, variables);
         const eligibleWorktreePaths = routedWorktreeCleanupPaths(
           destination,
           variables.worktreeCleanup,
@@ -965,6 +1000,7 @@ export function useEpicBatchDelete(): UseMutationResult<
               epicToast.level,
               epicToast.message,
               epicToast.detail,
+              tryAgain,
             );
           }
         } else {
@@ -1001,7 +1037,7 @@ export function useEpicBatchDelete(): UseMutationResult<
             (outcome) => {
               toast.dismiss(progressToastId);
               if (batchDeleteTold(variables))
-                emitTaskDeleteSummaryToast(epicToast, outcome);
+                emitTaskDeleteSummaryToast(epicToast, outcome, tryAgain);
               invalidateWorktreeCachesForHost(queryClient, hostId);
             },
             () => {
@@ -1014,6 +1050,7 @@ export function useEpicBatchDelete(): UseMutationResult<
                 epicToast.level,
                 epicToast.message,
                 epicToast.detail,
+                tryAgain,
               );
             },
           );
@@ -1049,11 +1086,13 @@ export function useEpicBatchDelete(): UseMutationResult<
           ]);
         }
         if (!batchDeleteTold(variables)) return;
-        toastBatchDeleteFailure(
-          error,
-          variables.ids,
-          refused,
-          ctx?.epicTitlesById ?? {},
+        overMenu(() =>
+          toastBatchDeleteFailure(
+            error,
+            variables,
+            refused,
+            ctx?.epicTitlesById ?? {},
+          ),
         );
       },
     }),
@@ -1113,7 +1152,14 @@ function settleDeletedEpics(input: {
     input.activePathname,
     new Set(lostIds),
   );
-  applyAccountWrite(input.lifetime, () => clearDeletedEpicRunSettings(scopes));
+  applyAccountWrite(input.lifetime, () => {
+    clearDeletedEpicRunSettings(scopes);
+    notifyDraftTargetsGone({
+      hostId: null,
+      includes: ({ epicId }) =>
+        epicId !== null && accountWideIds.includes(epicId),
+    });
+  });
   tabCommandCoordinator.handleEpicAccessLoss(lostIds, userId);
   if (userId !== null) {
     // Tombstone each success in the scope its deletion actually had.
@@ -1173,157 +1219,6 @@ function settleDeletedEpics(input: {
     activeHostIdOrNull(),
   ]);
   return deletedIds;
-}
-
-/** Shown when a Task a failed Send created could not be removed again. */
-export const DISCARD_CREATED_EPIC_FAILED_COPY =
-  "Couldn't remove the empty task this Send created. Delete it from your tasks.";
-
-/** Shown when nothing says whether that Task holds work, so it is left alone. */
-export const DISCARD_CREATED_EPIC_UNREAD_COPY =
-  "This Send may have left an empty task. Delete it from your tasks if you don't need it.";
-
-interface DiscardCreatedEpicVariables {
-  readonly epicId: string;
-  /** The host the Task was created on, which alone may hold it yet. */
-  readonly hostId: string;
-}
-
-interface DiscardCreatedEpicContext {
-  readonly lifetime: AccountWriteLifetime;
-  readonly windowHostId: string | null;
-  readonly userId: string | null;
-}
-
-/**
- * Whether an `epic.createChat`, the mutation that starts a Task's first agent
- * from any surface, is in flight or was sent at `since` or later. Its key names
- * no Task, so one in flight counts for every Task.
- */
-function agentCreateSince(queryClient: QueryClient, since: number): boolean {
-  return queryClient
-    .getMutationCache()
-    .findAll({ mutationKey: epicMutationKeys.createChat() })
-    .some(
-      ({ state }) => state.status === "pending" || state.submittedAt >= since,
-    );
-}
-
-/**
- * Deletes a Task this window has just created, on the host it was created on,
- * when the Send that created it did not go through and the Task still holds no
- * agent: that Send leaves no Task behind. The Task is open while the Send is
- * being set up, so the person may have started an agent in it, and any row
- * keeps it, as does a read that fails, or any agent create this window has in
- * flight around the read: it can land after it, and the delete is
- * unconditional. Answers whether it was deleted.
- *
- * The chat list is that host's own view, which is the whole of the Task only
- * while it has not reached the cloud: call this only for such a Task
- * (`isAttachPromotionPending`).
- *
- * No progress or outcome toast, since the person never asked for the Task;
- * only a Task left behind by a failure is told.
- */
-export function useEpicDiscardCreatedIfEmpty(): (
-  variables: DiscardCreatedEpicVariables,
-) => Promise<boolean> {
-  const activeClient = useHostClient();
-  const binding = useHostBinding();
-  const queryClient = useQueryClient();
-  const navigate = useNavigate();
-  // Read when the delete lands, not subscribed: the Send's surface would
-  // otherwise re-render on every navigation for a delete it rarely makes.
-  const router = useRouter();
-  const clientFor = (variables: DiscardCreatedEpicVariables) =>
-    resolveNamedHostClient(binding, variables.hostId);
-  // `knownRevision: null` holds no list stamp, so the host always answers
-  // `snapshot`; `hasDocReplica: false` asks for the doc-resident rows too.
-  const readChats = useHostMutation<
-    HostRpcRegistry,
-    "epic.listChatRecords",
-    unknown,
-    DiscardCreatedEpicVariables
-  >({
-    client: clientFor,
-    method: "epic.listChatRecords",
-    mapVariables: ({ epicId }) => ({
-      epicId,
-      hasDocReplica: false,
-      knownRevision: null,
-    }),
-    options: null,
-  }).mutateAsync;
-  const discard = useHostMutation<
-    HostRpcRegistry,
-    "epic.batchDelete",
-    DiscardCreatedEpicContext,
-    DiscardCreatedEpicVariables
-  >({
-    client: clientFor,
-    method: "epic.batchDelete",
-    mapVariables: (variables) => ({ ids: [variables.epicId] }),
-    idempotencyKey: writeKeyForVariables,
-    options: {
-      mutationKey: epicMutationKeys.discardCreated(),
-      onMutate: () => ({
-        lifetime: captureAccountWriteLifetime(),
-        windowHostId: activeClient.getActiveHostId(),
-        userId: activeClient.getRequestContextUserId(),
-      }),
-      onSuccess: (data, variables, ctx) => {
-        const deletedIds = settleDeletedEpics({
-          queryClient,
-          navigate,
-          activePathname: router.state.location.pathname,
-          results: data.results,
-          destination: { kind: "direct", hostId: variables.hostId },
-          windowHostId: ctx.windowHostId,
-          userId: ctx.userId,
-          lifetime: ctx.lifetime,
-          epicTitlesById: {},
-        });
-        if (!deletedIds.includes(variables.epicId)) {
-          toast.error(DISCARD_CREATED_EPIC_FAILED_COPY);
-        }
-      },
-      onError: (error) => {
-        toastFromOwnerHostWriteError(error, DISCARD_CREATED_EPIC_FAILED_COPY);
-      },
-    },
-  }).mutateAsync;
-  return async (variables) => {
-    const userId = activeClient.getRequestContextUserId();
-    const readSentAt = Date.now();
-    const createBeforeRead = agentCreateSince(queryClient, readSentAt);
-    let holdsAgent: boolean;
-    try {
-      const chats = await readChats(variables);
-      holdsAgent = chats.kind !== "snapshot" || chats.chats.length > 0;
-    } catch {
-      toast.error(DISCARD_CREATED_EPIC_UNREAD_COPY);
-      return false;
-    }
-    // The read is a wait the account can change in, and a delete never
-    // crosses accounts.
-    if (
-      holdsAgent ||
-      activeClient.getRequestContextUserId() !== userId ||
-      createBeforeRead ||
-      agentCreateSince(queryClient, readSentAt)
-    ) {
-      return false;
-    }
-    try {
-      const { results } = await discard(variables);
-      return results.some(
-        (row) => row.taskId === variables.epicId && row.success,
-      );
-    } catch {
-      // `discard`'s `onError` told the person.
-      return false;
-    }
-  };
 }
 
 /**
@@ -1564,7 +1459,7 @@ export function epicDeleteToastParts(args: {
       detail: null,
     };
   }
-  const detail = epicDeleteFailureDetail(failures);
+  const detail = epicDeleteFailureDetail(failures, epicTitlesById);
   if (successes === 0) {
     return {
       level: "error",
@@ -1577,46 +1472,126 @@ export function epicDeleteToastParts(args: {
   }
   return {
     level: "warning",
-    message: `Deleted ${successes} of ${total}; ${failureCount} failed.`,
+    message: `Deleted ${successes} of ${total} tasks`,
     detail,
   };
 }
 
 /**
- * The distinct reasons behind the failed rows, joined for the toast's
- * description.
- *
- * DEDUPED, and that is not cosmetic: a whole-batch refusal
- * (`refuseWholeBatch`) writes the SAME sentence onto every id, so a five-epic
- * delete would otherwise print one reason five times. Distinct reasons are
- * joined instead of only the first being shown, because a mixed batch's rows
- * can fail for genuinely different reasons and picking one would report the
- * others as unexplained.
+ * The tasks still there, and why, for the toast's description: one part per
+ * distinct reason, since a whole-batch refusal (`refuseWholeBatch`) writes the
+ * SAME sentence onto every id while a mixed batch's rows can fail for
+ * genuinely different ones.
  *
  * Kept out of the report-issue contexts by its callers, exactly as
- * `worktreeCleanupFailureDetail` is: these sentences are host-authored operator
- * copy and can name an absolute path on the user's disk. Capped for the same
- * reason and against the DISTINCT count, which is the number a reader actually
- * sees - the local-store refusals collapse to one however many rows they
- * refused, so the cap only bites on a genuinely heterogeneous batch.
+ * `worktreeCleanupFailureDetail` is: a task's name is the person's own, and the
+ * reasons are host-authored operator copy that can name an absolute path on
+ * the user's disk.
  */
 function epicDeleteFailureDetail(
   failures: ReadonlyArray<BatchDeleteItemResult>,
+  epicTitlesById: Readonly<Record<string, string>>,
 ): string | null {
-  const reasons = new Set<string>();
+  const idsByReason = new Map<string, string[]>();
   for (const failure of failures) {
     const reason = failure.errorMessage?.trim() ?? "";
-    if (reason.length > 0) reasons.add(reason);
+    const ids = idsByReason.get(reason);
+    if (ids === undefined) idsByReason.set(reason, [failure.taskId]);
+    else ids.push(failure.taskId);
   }
-  if (reasons.size === 0 || reasons.size > MAX_LISTED_DELETE_REASONS) {
-    return null;
+  const reasonCount = [...idsByReason.keys()].filter(
+    (reason) => reason !== "",
+  ).length;
+  const parts =
+    reasonCount > MAX_LISTED_DELETE_REASONS
+      ? [{ reason: "", ids: failures.map((failure) => failure.taskId) }]
+      : [...idsByReason].map(([reason, ids]) => ({ reason, ids }));
+  let namesLeft = MAX_NAMED_FAILURES;
+  const sentences = parts.flatMap(({ reason, ids }) => {
+    const names = ids
+      .flatMap((id) => readEpicTitle(epicTitlesById, id) ?? [])
+      .slice(0, namesLeft);
+    const stillHere = stillHereSentence(
+      names,
+      ids.length - names.length,
+      namesLeft < MAX_NAMED_FAILURES,
+    );
+    namesLeft -= names.length;
+    const why =
+      ids.length > 1 ? (DELETE_REASONS_FOR_MANY[reason] ?? reason) : reason;
+    const text = [stillHere, why].filter((part) => part !== "").join(" ");
+    return text === "" ? [] : [text];
+  });
+  return sentences.length === 0 ? null : sentences.join(" · ");
+}
+
+const taskNames = new Intl.ListFormat("en", { type: "conjunction" });
+
+function stillHereSentence(
+  names: ReadonlyArray<string>,
+  unnamedCount: number,
+  followsNames: boolean,
+): string {
+  // With no name to give, the count above it already says as much.
+  if (names.length === 0 && !followsNames) return "";
+  const listed =
+    unnamedCount === 0 ? names : [...names, `${unnamedCount} more`];
+  const many = names.length + unnamedCount > 1;
+  return `${taskNames.format(listed)} ${many ? "are" : "is"} still here.`;
+}
+
+/** Up to this many tasks are named; the rest are counted. */
+const MAX_NAMED_FAILURES = 3;
+
+/** This app's own reasons, which name one task, worded for several. */
+const DELETE_REASONS_FOR_MANY: Readonly<Record<string, string | undefined>> = {
+  [EPIC_DELETE_SIGNED_OUT_MESSAGE]:
+    "They were not deleted because Traycer couldn't confirm your sign-in. Try again once you're signed in.",
+  [EPIC_DELETE_ACCOUNT_CHANGED_MESSAGE]:
+    "They were not deleted because the signed-in account changed after you chose them. Choose them again to delete them.",
+  [EPIC_DELETE_SIGN_IN_ENDED_MESSAGE]:
+    "They were not deleted because the sign-in ended before they were sent. Choose them again to delete them.",
+  [EPIC_DELETE_HOST_UNREACHABLE_MESSAGE]:
+    "They were not deleted because Traycer can't reach the host they are on. Try again once that host is reachable.",
+};
+
+/** The titles, with a name for each failed task the caches had none for. */
+function withLeftBehindTitles(
+  epicTitlesById: Readonly<Record<string, string>>,
+  failures: ReadonlyArray<BatchDeleteItemResult>,
+  variables: BatchDeleteEpicVariables,
+): Readonly<Record<string, string>> {
+  const titles = { ...epicTitlesById };
+  for (const { taskId } of failures) {
+    if (readEpicTitle(titles, taskId) !== null) continue;
+    const title = variables.leftBehind?.titleOf(taskId) ?? null;
+    if (title !== null) titles[taskId] = title;
   }
-  return [...reasons].join(" · ");
+  return titles;
 }
 
 /**
- * Beyond this many DISTINCT reasons the toast shows its count line only - the
- * same judgment `worktreeCleanupFailureDetail` makes, and deliberately a
+ * What the toast's Try again does with the tasks left behind; null when there
+ * are none, or when only the account that chose them could be asked and it is
+ * no longer the one signed in.
+ */
+function tryDeleteAgain(
+  failures: ReadonlyArray<BatchDeleteItemResult>,
+  variables: BatchDeleteEpicVariables,
+): (() => boolean) | null {
+  const { leftBehind } = variables;
+  if (leftBehind === undefined || failures.length === 0) return null;
+  const accountChanged = failures.some(
+    (failure) => failure.errorMessage === EPIC_DELETE_ACCOUNT_CHANGED_MESSAGE,
+  );
+  if (accountChanged) return null;
+  const ids = failures.map((failure) => failure.taskId);
+  return () => leftBehind.onTryAgain(ids);
+}
+
+/**
+ * Beyond this many DISTINCT reasons the toast names the tasks only - the same
+ * judgment `worktreeCleanupFailureDetail` makes, and deliberately a
  * smaller number: these are whole host sentences with a remedy in them, not
  * `<path>: <reason>` fragments, so two already fills a toast.
  */
@@ -1632,6 +1607,16 @@ export function emitEpicDeleteToast(
   level: EpicDeleteToastLevel,
   message: string,
   detail: string | null,
+  tryAgain: (() => boolean) | null,
+): void {
+  overMenu(() => raiseEpicDeleteToast(level, message, detail, tryAgain));
+}
+
+function raiseEpicDeleteToast(
+  level: EpicDeleteToastLevel,
+  message: string,
+  detail: string | null,
+  tryAgain: (() => boolean) | null,
 ): void {
   if (level === "success") {
     if (detail === null) {
@@ -1641,7 +1626,7 @@ export function emitEpicDeleteToast(
     }
     return;
   }
-  const options = detail === null ? undefined : { description: detail };
+  const options = failureToastOptions(detail, tryAgain);
   if (level === "warning") {
     reportableWarningToast(message, options, {
       title: "Task deletion incomplete",
@@ -1657,6 +1642,28 @@ export function emitEpicDeleteToast(
     code: null,
     source: "Task deletion",
   });
+}
+
+/** A toast that offers the tasks again waits to be answered. */
+function failureToastOptions(
+  detail: string | null,
+  tryAgain: (() => boolean) | null,
+): ExternalToast | undefined {
+  if (detail === null && tryAgain === null) return undefined;
+  return {
+    ...(detail === null ? {} : { description: detail }),
+    ...(tryAgain === null
+      ? {}
+      : {
+          duration: Infinity,
+          action: {
+            label: "Try again",
+            onClick: (event) => {
+              if (!tryAgain()) event.preventDefault();
+            },
+          },
+        }),
+  };
 }
 
 /**
@@ -1814,10 +1821,16 @@ export function worktreeCleanupSummary(
 export function emitTaskDeleteSummaryToast(
   epicToast: EpicDeleteToastParts,
   outcome: WorktreeCleanupOutcome,
+  tryAgain: (() => boolean) | null,
 ): void {
   const summary = worktreeCleanupSummary(outcome);
   if (summary === null) {
-    emitEpicDeleteToast(epicToast.level, epicToast.message, epicToast.detail);
+    emitEpicDeleteToast(
+      epicToast.level,
+      epicToast.message,
+      epicToast.detail,
+      tryAgain,
+    );
     return;
   }
   // A worktree that couldn't be removed - or whose removal we never saw
@@ -1835,7 +1848,12 @@ export function emitTaskDeleteSummaryToast(
     epicToast.detail,
     worktreeCleanupFailureDetail(outcome.failed),
   );
-  emitEpicDeleteToast(level, `${epicToast.message} · ${summary}`, detail);
+  emitEpicDeleteToast(
+    level,
+    `${epicToast.message} · ${summary}`,
+    detail,
+    tryAgain,
+  );
 }
 
 function joinToastDetails(

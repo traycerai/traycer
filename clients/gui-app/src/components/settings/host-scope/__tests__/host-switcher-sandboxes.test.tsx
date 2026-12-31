@@ -199,24 +199,27 @@ vi.mock("@/hooks/host/use-refresh-host-directory-on-open", () => ({
 }));
 
 describe("<HostSwitcher /> sandbox choices", () => {
-  it("shows permitted personal and sandbox rows in one flat list, and never an unconfirmed or burst sandbox", () => {
+  it("leaves a burst sandbox to browsing, and never shows an unconfirmed one", () => {
     renderSwitcher({
       hosts: [PERSONAL, AWAKE, BURST, UNKNOWN_BURST],
       selected: PERSONAL,
       action: PICKER_ACTION,
       intent: "bind",
+      browseAll: false,
     });
 
     expect(screen.getByTestId("settings-host-switcher-list")).toBeDefined();
-    expect(row("sbx-awake")).toBeDefined();
     expect(row("laptop")).toBeDefined();
-
-    // A burst sandbox is for one agent's task: never offered here. A sandbox
-    // whose control-plane row has not answered might be burst, so it fails
-    // closed too.
     expect(
       screen.queryByTestId("settings-host-switcher-option-sbx-burst"),
     ).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: /Browse all hosts/ }));
+
+    // A sandbox whose control-plane row has not answered might be the
+    // Automations host, so it fails closed.
+    expect(row("sbx-awake")).toBeDefined();
+    expect(row("sbx-burst")).toBeDefined();
     expect(
       screen.queryByTestId("settings-host-switcher-option-sbx-unknown"),
     ).toBeNull();

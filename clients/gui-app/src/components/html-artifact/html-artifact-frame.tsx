@@ -11,17 +11,17 @@ export function HtmlArtifactFrame(props: {
   readonly title: string;
   readonly toolbarControls?: ReactNode;
   readonly menuItems?: ReactNode;
+  readonly versionItem?: ReactNode;
+  readonly keepPlaceFor?: string;
+  readonly openingNotice?: ReactNode;
 }) {
   return (
     <ArtifactExpansion title={props.title} commentsInline>
       <ArtifactPagesFrame
         source={props.source}
         title={props.title}
-        className="h-full w-full"
-        height={null}
         commenting={false}
         onCommentPage={null}
-        onSize={noop}
         onStatus={noop}
         onBridge={null}
         onTextSelection={null}
@@ -30,6 +30,9 @@ export function HtmlArtifactFrame(props: {
         sourceEquivalent={undefined}
         toolbarControls={props.toolbarControls}
         menuItems={props.menuItems}
+        versionItem={props.versionItem}
+        openingNotice={props.openingNotice}
+        keepPlaceFor={props.keepPlaceFor}
       />
     </ArtifactExpansion>
   );

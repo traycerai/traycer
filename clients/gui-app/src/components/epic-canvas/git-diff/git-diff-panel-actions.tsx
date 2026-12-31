@@ -23,6 +23,7 @@ import {
   usePanelHeaderMenuOpen,
   usePanelHeaderMenuStore,
 } from "@/stores/epics/panel-header-menu-store";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 
 // The header and body are siblings. Each section owns its own refresh action
 // because two tabs of one task may be looking at different hosts.
@@ -42,8 +43,8 @@ export function GitDiffPanelRefreshProvider(props: {
 /**
  * The Git Diff panel's overflow-menu items and the mutations behind them. Every
  * container that hosts the menu mounts these - the sidebar header below, and the
- * phone body header, which has no panel header to hang a slot from. Placement is
- * the container's business; what the menu DOES is not.
+ * phone body header. Placement is the container's business; what the menu DOES
+ * is not.
  */
 function GitDiffPanelMenuItems(props: { readonly epicId: string }): ReactNode {
   const listLayout = useGitPanelStore(
@@ -83,7 +84,15 @@ function GitDiffPanelMenuItems(props: { readonly epicId: string }): ReactNode {
   );
 }
 
-export function GitDiffPanelActions(props: LeftPanelHeaderSlotProps) {
+/**
+ * The sidebar header's overflow menu. A phone's task drawer draws this header
+ * too, over a body that carries {@link GitDiffPanelInlineActions}, so the menu
+ * is left to the body there.
+ */
+export function GitDiffPanelActions(
+  props: LeftPanelHeaderSlotProps,
+): ReactNode {
+  const isMobileViewport = useIsMobileViewport();
   const menuOpen = usePanelHeaderMenuOpen(props.tabId, "git-diff", "more");
   const setMenuOpen = usePanelHeaderMenuStore((state) => state.setMenuOpen);
   const handleMenuOpenChange = useCallback(
@@ -92,6 +101,7 @@ export function GitDiffPanelActions(props: LeftPanelHeaderSlotProps) {
     },
     [props.tabId, setMenuOpen],
   );
+  if (isMobileViewport) return null;
 
   return (
     <DropdownMenu open={menuOpen} onOpenChange={handleMenuOpenChange}>
@@ -128,12 +138,11 @@ export function GitDiffPanelActions(props: LeftPanelHeaderSlotProps) {
 }
 
 /**
- * The same overflow menu, for the phone tab switcher - which mounts the panel
- * BODY alone, with no left-panel header to carry the Actions slot. Without it
- * the list-layout toggle and the manual refresh have no reachable trigger on a
- * phone at all. The items and their mutations are the sidebar's; only the
- * trigger's home and the menu's placement differ, so the menu opens downward
- * from the body header instead of sideways out of a rail.
+ * The same overflow menu, for a phone: its tab switcher mounts the panel BODY
+ * alone, with no left-panel header to carry the Actions slot, so the body holds
+ * the menu on every phone surface. The items and their mutations are the
+ * sidebar's; only the trigger's home and the menu's placement differ, so the
+ * menu opens downward from the body header instead of sideways out of a rail.
  *
  * Open state is local rather than the panel-header menu store: that store exists
  * to survive a collapsing sidebar section, and there is no such section here.
@@ -164,7 +173,7 @@ export function GitDiffPanelInlineActions(props: {
         // No `max-w-*` here: the primitive owns `max-w-safe-dvw`, and CSS
         // allows one width clamp per element, so a cap named by the caller
         // DISPLACES the safe-area one instead of tightening it.
-        className="min-w-0"
+        className="w-max"
       >
         <GitDiffPanelMenuItems epicId={props.epicId} />
       </DropdownMenuContent>

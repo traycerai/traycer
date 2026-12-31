@@ -54,7 +54,9 @@ export function scanThreadAnchorsFromDoc(
 
 /**
  * Sort threads by document position; orphans (anchor missing) sink below
- * anchored threads in creation order.
+ * anchored threads. Threads at one position, like orphans, go in creation
+ * order. All of a canvas's comments outside its boards share one position, so
+ * the list has them in the order of their pins' numbers.
  */
 export function sortThreadsByDocumentOrder(
   threads: ReadonlyArray<CommentThreadWire>,
@@ -75,16 +77,15 @@ function compareSortedThreads(
   a: AnchorPosResolvedThread,
   b: AnchorPosResolvedThread,
 ): number {
-  if (a.anchorPosition === null && b.anchorPosition === null) {
-    const createdAtComparison = a.thread.createdAt - b.thread.createdAt;
-    if (createdAtComparison !== 0) return createdAtComparison;
-    return a.thread.threadId.localeCompare(b.thread.threadId);
+  if (a.anchorPosition !== b.anchorPosition) {
+    if (a.anchorPosition === null) return 1;
+    if (b.anchorPosition === null) return -1;
+    return a.anchorPosition - b.anchorPosition;
   }
-  if (a.anchorPosition === null) return 1;
-  if (b.anchorPosition === null) return -1;
-  const anchorComparison = a.anchorPosition - b.anchorPosition;
-  if (anchorComparison !== 0) return anchorComparison;
-  return a.thread.threadId.localeCompare(b.thread.threadId);
+  return (
+    a.thread.createdAt - b.thread.createdAt ||
+    a.thread.threadId.localeCompare(b.thread.threadId)
+  );
 }
 
 function readThreadAnchorId(anchor: unknown): string | null {

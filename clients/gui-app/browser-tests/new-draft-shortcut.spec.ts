@@ -15,6 +15,12 @@ declare global {
       readonly editorFocused: boolean;
     };
     __newDraftShortcut?: {
+      readonly syncDraft: () => void;
+      readonly backToFirst: () => void;
+      readonly beginMove: () => void;
+      readonly returnDraft: () => void;
+      readonly writerAttached: () => boolean;
+      readonly restoreFocusedTask: () => void;
       readonly activeSurface: () => string | null;
       readonly activeDraftIntro: () => string | null;
       readonly introOf: (surface: string) => string | null;
@@ -227,14 +233,14 @@ test("a warm window: the shortcut and 12 keys queued at once all reach the new S
 
   const surface = await newSurface(page, first);
   await expect.poll(() => textOf(page, surface)).toBe(TWELVE_KEYS);
-  // The first Start Page is closed on this device only: its tab is gone, and
-  // its text stays in the stored draft, untouched by the keys.
+  // The first Start Page remains open beside the fresh one, with its text
+  // untouched by the queued keys.
   expect(
     await page.evaluate(
       (ref) => window.__newDraftShortcut?.closedHere(ref) ?? false,
       first,
     ),
-  ).toBe(true);
+  ).toBe(false);
   expect(
     await page.evaluate(
       (ref) => window.__newDraftShortcut?.storedText(ref) ?? null,
@@ -450,7 +456,7 @@ test("a warm window: the shortcut again goes back to the open new task and opens
   expect(await activeSurface(page)).toBe(surface);
 });
 
-test("a warm window: the shortcut on a new task with text opens a fresh empty draft and keeps the first in Drafts", async ({
+test("a warm window: the shortcut on a new task with text opens a fresh empty draft beside it", async ({
   page,
 }) => {
   const { cdp, first } = await open(page, "cached");
@@ -485,7 +491,7 @@ test("a warm window: the shortcut on a new task with text opens a fresh empty dr
         typedTask,
       ),
     )
-    .toBe(true);
+    .toBe(false);
   await expect
     .poll(() =>
       page.evaluate(
@@ -500,4 +506,82 @@ test("a warm window: the shortcut on a new task with text opens a fresh empty dr
       typedTask,
     ),
   ).toBe("task");
+});
+
+test("a draft returned to the same tab shows and edits the returned document", async ({
+  page,
+}) => {
+  const { cdp, first } = await open(page, "cached");
+  await queue(cdp, CTRL_N);
+  const surface = await newSurface(page, first);
+  const editor = page.locator(FOCUSED_EDITOR);
+  const stored = () =>
+    page.evaluate((ref) => window.__newDraftShortcut?.storedText(ref), surface);
+  await expect(editor).toBeFocused();
+  await page.keyboard.type("original");
+  await expect.poll(stored).toBe("original");
+  await page.evaluate(() => window.__newDraftShortcut?.beginMove());
+  // This edit belongs to the move's separate recovery draft.
+  await page.keyboard.type(" late");
+  await expect(editor).toHaveText("original late");
+  await page.evaluate(() => window.__newDraftShortcut?.returnDraft());
+  await expect(editor).toHaveText("original");
+  await expect
+    .poll(() =>
+      page.evaluate(() => window.__newDraftShortcut?.writerAttached()),
+    )
+    .toBe(true);
+  await editor.click();
+  await page.keyboard.press("End");
+  await page.keyboard.type(" returned");
+  await expect(editor).toHaveText("original returned");
+  await expect.poll(stored).toBe("original returned");
+});
+
+test("a saved draft keeps its editor, selection, undo and composition through row updates", async ({
+  page,
+}) => {
+  await page.goto(`${fixture("new-draft-shortcut")}?saved`);
+  const cdp = await page.context().newCDPSession(page);
+  const editor = page.locator(FOCUSED_EDITOR);
+  await expect(editor).toHaveText("seed");
+  const first = await activeSurface(page);
+  await editor.click();
+  await page.keyboard.press("End");
+  const original = await editor.elementHandle();
+  const sync = () =>
+    page.evaluate(() => window.__newDraftShortcut?.syncDraft());
+  const stored = () =>
+    page.evaluate((ref) => window.__newDraftShortcut?.storedText(ref), first);
+  await expect.poll(stored).toBe("seed");
+  await page.keyboard.press("Shift+ArrowLeft");
+  await sync();
+  expect(await page.evaluate(() => window.getSelection()?.toString())).toBe(
+    "d",
+  );
+  await page.keyboard.type("k");
+  await expect(editor).toHaveText("seek");
+  await expect.poll(stored).toBe("seek");
+  await sync();
+  await page.keyboard.press("Control+z");
+  await expect(editor).toHaveText("seed");
+  await expect.poll(stored).toBe("seed");
+  await page.keyboard.press("End");
+  await cdp.send("Input.imeSetComposition", {
+    text: "in",
+    selectionStart: 2,
+    selectionEnd: 2,
+  });
+  await expect(editor).toHaveText("seedin");
+  await sync();
+  await cdp.send("Input.insertText", { text: "ing" });
+  await expect(editor).toHaveText("seeding");
+  await queue(cdp, CTRL_N);
+  await newSurface(page, first);
+  await page.evaluate(() => window.__newDraftShortcut?.backToFirst());
+  await expect.poll(() => activeSurface(page)).toBe(first);
+  await expect(editor).toHaveText("seeding");
+  expect(
+    await editor.evaluate((node, previous) => node === previous, original),
+  ).toBe(true);
 });

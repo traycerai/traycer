@@ -60,6 +60,7 @@ import {
   draftMirrorWriteSignal,
 } from "@/lib/drafts/draft-mirror-write-lifetime";
 import { landingPlacementHostId } from "@/lib/drafts/draft-local-edits";
+import { draftPlace, type DraftPlace } from "@/lib/drafts/draft-place";
 import { servingPeerHostIdOf } from "@/lib/host/serving-decision";
 import { landingDraftAdmission } from "@/lib/drafts/landing-draft-retirement";
 
@@ -132,8 +133,32 @@ function attemptDeliveryDelete(
   if (deleteTarget === null || sendingAccount(deleteTarget) !== "signed-in")
     return null;
   const lifetime = draftMirrorWriteSignal();
-  const client = deps.deleteClientFor?.(deleteTarget.hostId) ?? null;
-  if (deps.deleteClientFor !== undefined && client === null) {
+  const placeFor = (hostId: string): DraftPlace | null =>
+    draftPlace(hostId, deps.deleteClientFor?.(hostId) ?? null);
+  const place = placeFor(deleteTarget.hostId);
+  if (deleteTarget.landing) {
+    // No immutable remote address means no work for a retry timer. Keep the
+    // receipt for incoming drafts without confirming an unproven deletion.
+    if (
+      deleteTarget.landing.storeId === null ||
+      (deleteTarget.landing.expectedRevision === null &&
+        deleteTarget.landing.route !== "foreign")
+    )
+      return null;
+    return deleteDeliveredLandingDraft(deleteTarget, draftId, place).then(
+      (outcome) => {
+        if (
+          (outcome === "deleted" ||
+            outcome === "absent" ||
+            outcome === "conflict") &&
+          draftMirrorWriteIsCurrent(lifetime) &&
+          sendingAccount(deleteTarget) === "signed-in"
+        )
+          confirmDeliveredLandingDraftDelete(draftId, revision, deleteTarget);
+      },
+    );
+  }
+  if (deps.deleteClientFor !== undefined && place === null) {
     const candidates = [
       deleteTarget.retract === true ? deleteTarget.hostId : null,
       landingPlacementHostId(),
@@ -143,7 +168,7 @@ function attemptDeliveryDelete(
       !candidates.some(
         (hostId) =>
           hostId !== null &&
-          deps.deleteClientFor?.(hostId)?.getRequestContextUserId() ===
+          placeFor(hostId)?.client.getRequestContextUserId() ===
             deleteTarget.accountId,
       )
     )
@@ -165,23 +190,26 @@ function attemptDeliveryDelete(
         !authorizesCloudCapability(useAuthStore.getState().status)
       )
         return "failed" as const;
-      const servingClient = deps.deleteClientFor?.(hostId) ?? null;
-      if (servingClient?.getRequestContextUserId() !== deleteTarget.accountId)
+      const servingPlace = placeFor(hostId);
+      if (
+        servingPlace?.client.getRequestContextUserId() !==
+        deleteTarget.accountId
+      )
         continue;
       const outcome = await deleteDeliveredLandingDraft(
         { ...deleteTarget, hostId, retract: true },
         draftId,
-        servingClient,
+        servingPlace,
       );
       if (outcome === "deleted" || outcome === "absent") return outcome;
     }
     return "failed" as const;
   };
   const deletion =
-    (deps.deleteClientFor !== undefined && client === null) ||
+    (deps.deleteClientFor !== undefined && place === null) ||
     deleteTarget.retract === true
       ? retract()
-      : deleteDeliveredLandingDraft(deleteTarget, draftId, client).then(
+      : deleteDeliveredLandingDraft(deleteTarget, draftId, place).then(
           (outcome) => (outcome === "absent" ? retract() : outcome),
         );
   return deletion.then((outcome) => {
@@ -253,7 +281,7 @@ export function startHeldLandingSends(deps: HeldLandingSendsDeps): () => void {
         });
       }
       if (view.coverage === "complete" && view.deliveryRevision > acknowledged)
-        dropRetiredLandingDrafts();
+        dropRetiredLandingDrafts(new Set(view.retiredDraftIds));
       scheduleDeletes();
       return;
     }
@@ -276,7 +304,7 @@ export function startHeldLandingSends(deps: HeldLandingSendsDeps): () => void {
     }
     if (view.coverage === "complete" && revision > acknowledged) {
       acknowledged = revision;
-      dropRetiredLandingDrafts();
+      dropRetiredLandingDrafts(new Set(view.retiredDraftIds));
       Promise.all([
         flushLandingDraftProjection(),
         drainDeliveredDraftWrites(

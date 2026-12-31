@@ -76,6 +76,7 @@ function createPaintReader<Page>(
     readonly slot: string;
     readonly storeVersion: number;
     readonly gateVersion: number;
+    readonly hit: ViewReplicaPaint<Page> | null;
     readonly paint: ViewReplicaPaint<Page> | null;
   } | null = null;
   return (address) => {
@@ -92,14 +93,32 @@ function createPaintReader<Page>(
       return last.paint;
     }
     const hit = viewReplicaStore.read(service, address);
+    // Another slot's write: the gate composes a new page from the same stored
+    // one, so asking it again would only change the paint's identity.
+    if (
+      last !== null &&
+      last.slot === slot &&
+      last.gateVersion === gateVersion &&
+      sameHit(last.hit, hit)
+    ) {
+      last = { ...last, storeVersion };
+      return last.paint;
+    }
     const page =
       hit === null
         ? null
         : service.paintableFrom(service.admitFirstPaint(hit.page, address));
     const paint = paintOf(last?.paint ?? null, page, hit?.sourceGeneration);
-    last = { slot, storeVersion, gateVersion, paint };
+    last = { slot, storeVersion, gateVersion, hit, paint };
     return paint;
   };
+}
+
+function sameHit<Page>(
+  a: ViewReplicaPaint<Page> | null,
+  b: ViewReplicaPaint<Page> | null,
+): boolean {
+  return a?.page === b?.page && a?.sourceGeneration === b?.sourceGeneration;
 }
 
 /** The paint for `page`: the same object as `previous` while the page and

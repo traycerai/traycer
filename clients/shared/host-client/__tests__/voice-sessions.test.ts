@@ -8,10 +8,17 @@ import {
   type Mock,
 } from "vitest";
 import {
+  VOICE_ANSWER_LIMITS,
   isVoiceName,
+  voiceAnswerRequestOf,
+  voiceSessionsAnswerViaHttp,
   voiceSessionsAvailabilityViaHttp,
   voiceSessionsEndViaHttp,
   voiceSessionsMintViaHttp,
+  type VoiceAnswerCard,
+  type VoiceAnswerField,
+  type VoiceAnswerOption,
+  type VoiceAnswerRequest,
 } from "../voice-sessions";
 import { createOpaqueRedirectResponse } from "../../test-fixtures/opaque-redirect";
 
@@ -589,4 +596,308 @@ describe("a redirect answered to a voice request", () => {
       );
     },
   );
+});
+
+const ANSWER_OPTION: VoiceAnswerOption = {
+  id: "opt-1",
+  label: "Staging",
+  description: "the test server",
+};
+const ANSWER_FIELD: VoiceAnswerField = {
+  fieldId: "field-1",
+  label: "Where to?",
+  details: null,
+  type: "choice",
+  options: [ANSWER_OPTION],
+  allowsCustomAnswer: false,
+  pick: { optionIds: ["opt-1"], text: null },
+};
+const ANSWER_CARD: VoiceAnswerCard = {
+  kind: "question",
+  title: "Deploy",
+  fields: [ANSWER_FIELD],
+  summary: null,
+  candidate: null,
+};
+const ANSWER_REQUEST: VoiceAnswerRequest = {
+  card: ANSWER_CARD,
+  said: "the first one",
+};
+
+function withCard(card: Partial<VoiceAnswerCard>): VoiceAnswerRequest {
+  return { ...ANSWER_REQUEST, card: { ...ANSWER_CARD, ...card } };
+}
+
+function withField(field: Partial<VoiceAnswerField>): VoiceAnswerRequest {
+  return withCard({ fields: [{ ...ANSWER_FIELD, ...field }] });
+}
+
+function withOption(option: Partial<VoiceAnswerOption>): VoiceAnswerRequest {
+  return withField({ options: [{ ...ANSWER_OPTION, ...option }] });
+}
+
+function repeated<T>(length: number, value: T): T[] {
+  return Array.from({ length }, () => value);
+}
+
+describe("voiceSessionsAnswerViaHttp", () => {
+  const answer = (request: VoiceAnswerRequest) =>
+    voiceSessionsAnswerViaHttp(BASE, BEARER, null, "vs_123", request);
+
+  it("POSTs the card and the words, trimmed, to the session's answer path", async () => {
+    const fetchMock = stubFetch(async () =>
+      jsonResponse(200, { outcome: "other" }),
+    );
+
+    await voiceSessionsAnswerViaHttp(BASE, BEARER, "iap-token", "vs_123", {
+      ...ANSWER_REQUEST,
+      said: "  the first one  ",
+    });
+
+    const [url, init] = fetchMock.mock.calls[0] ?? [];
+    expect(String(url)).toBe(`${BASE}/api/voice/sessions/vs_123/answer`);
+    expect(init?.method).toBe("POST");
+    expect(JSON.parse(String(init?.body))).toEqual(ANSWER_REQUEST);
+    const headers = new Headers(init?.headers);
+    expect(headers.get("authorization")).toBe(`Bearer ${BEARER}`);
+    expect(headers.get("content-type")).toBe("application/json");
+    expect(headers.get("proxy-authorization")).toBe("Bearer iap-token");
+  });
+
+  it.each([
+    {
+      outcome: "answer",
+      fields: [{ fieldId: "field-1", optionIds: ["opt-1"], text: null }],
+      exact: true,
+    },
+    { outcome: "decision", decision: "allowInChat" },
+    { outcome: "confirm", yes: false },
+    { outcome: "other" },
+    { outcome: "unclear" },
+    { outcome: "skip" },
+    { outcome: "repeat" },
+  ])("reads a 200 $outcome as what the words meant", async (body) => {
+    stubFetch(async () => jsonResponse(200, body));
+
+    expect(await answer(ANSWER_REQUEST)).toEqual({ kind: "ok", answer: body });
+  });
+
+  it.each([
+    ["an unknown outcome", { outcome: "maybe" }],
+    ["a decision it does not know", { outcome: "decision", decision: "later" }],
+    ["an answer without exact", { outcome: "answer", fields: [] }],
+    ["an empty body", {}],
+  ])("reads a 200 with %s as a network error", async (_name, body) => {
+    stubFetch(async () => jsonResponse(200, body));
+
+    expect(await answer(ANSWER_REQUEST)).toEqual({
+      kind: "network-error",
+      detail: "the voice answer did not match the contract",
+    });
+  });
+
+  it.each([
+    [402, "VOICE_CREDITS_EXHAUSTED", "credits-exhausted"],
+    [401, "nope", "unauthorized"],
+    [403, "nope", "unauthorized"],
+    [404, "VOICE_SESSION_NOT_FOUND", "session-closed"],
+    [409, "VOICE_SESSION_CLOSED", "session-closed"],
+    [502, "VOICE_UNAVAILABLE", "unavailable"],
+  ])("reads HTTP %i %s as %s", async (status, error, kind) => {
+    stubFetch(async () => jsonResponse(status, { error }));
+
+    expect(await answer(ANSWER_REQUEST)).toEqual({ kind });
+  });
+
+  it.each([402, 404, 409, 500, 502])(
+    "reads HTTP %i with another error code as a network error",
+    async (status) => {
+      stubFetch(async () => jsonResponse(status, { error: "SOMETHING_ELSE" }));
+
+      expect(await answer(ANSWER_REQUEST)).toEqual({
+        kind: "network-error",
+        detail: `the voice answer route answered HTTP ${status}`,
+      });
+    },
+  );
+
+  it("reads a transport failure as a network error", async () => {
+    stubFetch(async () => {
+      throw new Error("offline");
+    });
+
+    expect((await answer(ANSWER_REQUEST)).kind).toBe("network-error");
+  });
+
+  it("gives up after fifteen seconds on a request that never completes", async () => {
+    vi.useFakeTimers();
+    try {
+      stubFetch(() => new Promise<Response>(() => undefined));
+      let settled = false;
+      const pending = answer(ANSWER_REQUEST);
+      void pending.then(() => {
+        settled = true;
+      });
+
+      await vi.advanceTimersByTimeAsync(14_999);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+
+      expect(settled).toBe(true);
+      expect((await pending).kind).toBe("network-error");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // The server allows itself 12 seconds for an answer.
+  it("takes an answer that arrives after twelve seconds", async () => {
+    vi.useFakeTimers();
+    try {
+      stubFetch(
+        () =>
+          new Promise<Response>((resolve) => {
+            setTimeout(
+              () => resolve(jsonResponse(200, { outcome: "other" })),
+              12_000,
+            );
+          }),
+      );
+      const pending = answer(ANSWER_REQUEST);
+
+      await vi.advanceTimersByTimeAsync(12_000);
+
+      expect(await pending).toEqual({
+        kind: "ok",
+        answer: { outcome: "other" },
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ["a session id that is not one path segment", "a/b", ANSWER_REQUEST],
+    [
+      "a card past what the route reads",
+      "vs_123",
+      { ...ANSWER_REQUEST, said: "a".repeat(VOICE_ANSWER_LIMITS.said + 1) },
+    ],
+  ])("sends nothing for %s", async (_name, sessionId, request) => {
+    const fetchMock = stubFetch(async () =>
+      jsonResponse(200, { outcome: "other" }),
+    );
+
+    const result = await voiceSessionsAnswerViaHttp(
+      BASE,
+      BEARER,
+      null,
+      sessionId,
+      request,
+    );
+
+    expect(result.kind).toBe("network-error");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("voiceAnswerRequestOf", () => {
+  const text = (length: number): string => "a".repeat(length);
+
+  it.each<{
+    readonly bound: string;
+    readonly max: number;
+    readonly build: (size: number) => VoiceAnswerRequest;
+  }>([
+    {
+      bound: "title",
+      max: VOICE_ANSWER_LIMITS.title,
+      build: (n) => withCard({ title: text(n) }),
+    },
+    {
+      bound: "summary",
+      max: VOICE_ANSWER_LIMITS.summary,
+      build: (n) => withCard({ summary: text(n) }),
+    },
+    {
+      bound: "candidate",
+      max: VOICE_ANSWER_LIMITS.candidate,
+      build: (n) => withCard({ candidate: text(n) }),
+    },
+    {
+      bound: "said",
+      max: VOICE_ANSWER_LIMITS.said,
+      build: (n) => ({ ...ANSWER_REQUEST, said: text(n) }),
+    },
+    {
+      bound: "fields",
+      max: VOICE_ANSWER_LIMITS.fields,
+      build: (n) => withCard({ fields: repeated(n, ANSWER_FIELD) }),
+    },
+    {
+      bound: "field label",
+      max: VOICE_ANSWER_LIMITS.fieldLabel,
+      build: (n) => withField({ label: text(n) }),
+    },
+    {
+      bound: "field details",
+      max: VOICE_ANSWER_LIMITS.fieldDetails,
+      build: (n) => withField({ details: text(n) }),
+    },
+    {
+      bound: "options",
+      max: VOICE_ANSWER_LIMITS.options,
+      build: (n) => withField({ options: repeated(n, ANSWER_OPTION) }),
+    },
+    {
+      bound: "option label",
+      max: VOICE_ANSWER_LIMITS.optionLabel,
+      build: (n) => withOption({ label: text(n) }),
+    },
+    {
+      bound: "option description",
+      max: VOICE_ANSWER_LIMITS.optionDescription,
+      build: (n) => withOption({ description: text(n) }),
+    },
+    {
+      bound: "picked options",
+      max: VOICE_ANSWER_LIMITS.options,
+      build: (n) =>
+        withField({
+          pick: { optionIds: repeated(n, "opt-1"), text: null },
+        }),
+    },
+    {
+      bound: "pick text",
+      max: VOICE_ANSWER_LIMITS.pickText,
+      build: (n) => withField({ pick: { optionIds: [], text: text(n) } }),
+    },
+    {
+      bound: "field id",
+      max: VOICE_ANSWER_LIMITS.id,
+      build: (n) => withField({ fieldId: text(n) }),
+    },
+    {
+      bound: "option id",
+      max: VOICE_ANSWER_LIMITS.id,
+      build: (n) => withOption({ id: text(n) }),
+    },
+    {
+      bound: "picked option id",
+      max: VOICE_ANSWER_LIMITS.id,
+      build: (n) => withField({ pick: { optionIds: [text(n)], text: null } }),
+    },
+  ])("takes $bound at its bound and refuses one past it", ({ max, build }) => {
+    expect(voiceAnswerRequestOf(build(max))).toEqual(build(max));
+    expect(voiceAnswerRequestOf(build(max + 1))).toBeNull();
+  });
+
+  it.each([
+    ["blank words", { ...ANSWER_REQUEST, said: "   " }],
+    ["a question with no field", withCard({ fields: [] })],
+    ["an empty field id", withField({ fieldId: "" })],
+    ["an empty option label", withOption({ label: "" })],
+  ])("refuses %s", (_name, request) => {
+    expect(voiceAnswerRequestOf(request)).toBeNull();
+  });
 });

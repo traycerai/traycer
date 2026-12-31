@@ -1,3 +1,4 @@
+import { currentOwnershipAdmission } from "@/lib/windows/desktop-epic-ownership";
 import type { DesktopWindowsBridge } from "@/lib/windows/types";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 import {
@@ -50,9 +51,9 @@ export async function openEpicInNewWindow(
     source: "history",
   });
   const lifetime = captureAccountWriteLifetime();
-  const owned = await bridge.ownership.snapshot();
+  const owned = await bridge.ownership.snapshot(currentOwnershipAdmission());
   if (!accountWriteLifetimeCurrent(lifetime)) return;
-  const existing = owned.find(
+  const existing = owned?.find(
     (entry) =>
       entry.epicId === input.epicId && entry.windowId !== bridge.windowId,
   );

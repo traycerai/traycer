@@ -240,7 +240,6 @@ function surfacesProps(patch: {
       unanswerableBusy: false,
       onAnswer: () => null,
       onSkip: () => null,
-      onFork: null,
       highlightedBlockId: null,
     },
     approvals: {
@@ -271,6 +270,7 @@ function surfacesProps(patch: {
     },
     composer: {
       sessionSettingsSeed: null,
+      supplyFiles: () => null,
       fallbackSettingsSeed: null,
       nodeId: CHAT_ID,
       isActive: true,
@@ -356,7 +356,8 @@ afterEach(() => {
 });
 
 /** Every dock region folded to its compact pill - Todo included since it
- *  became a member too (L-139). The message queue is not a region (G1-G2). */
+ *  became a member too (L-139). The Message queue is a
+ *  chip by default and has no place in this order. */
 function foldAllDockRegionsToChips(): void {
   useLayoutStore.getState().setRegionValues("changedFiles", { size: "chip" });
   useLayoutStore.getState().setRegionValues("runningAgents", { size: "chip" });

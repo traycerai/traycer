@@ -25,3 +25,10 @@ export const LayoutFormHostContext = createContext<LayoutFormHost>("inspector");
 export function useLayoutFormHost(): LayoutFormHost {
   return use(LayoutFormHostContext);
 }
+
+/**
+ * Whether a `RowFieldset` around the reader is off. The fieldset turns buttons
+ * off by itself, but a radio group keeps a Tab stop of its own, which is no
+ * form control: the group reads this and gives it up.
+ */
+export const RowOffContext = createContext(false);

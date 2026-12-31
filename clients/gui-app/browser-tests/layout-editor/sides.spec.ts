@@ -112,7 +112,7 @@ const SIDE_TAB_MONOGRAM_CHIP = { width: 26, height: 22 };
 /** A pixel is the session fill when every channel is this close to the painted token. */
 const SOLID_FILL_TOLERANCE = 12;
 
-/** The strip is up and Home is drawn (a `tabs=left` load shows it after every reset). */
+/** The strip is up. */
 const STRIP_READY =
   "document.querySelector('[data-testid=\"side-tab-strip\"]') !== null";
 
@@ -702,7 +702,7 @@ const ACTIVE_FILL_FLOOR = 1.1;
  * What the tile paints is what the cascade resolved for it, not a class read
  * off the source: an active tile that is joined to its sheet paints the
  * sheet's fill (`[data-sheet-joined]`, `--join-fill`), which replaces the
- * `bg-foreground/8` of `SIDE_TAB_TILE_ACTIVE_CLASS`. So the painted pixel is
+ * `bg-foreground/16` of `SIDE_TAB_TILE_ACTIVE_CLASS`. So the painted pixel is
  * asserted equal to the tile's own computed `background-color` - the fill
  * reaches the screen unclipped and uncovered, which only a screenshot shows -
  * and that fill is asserted a visible step away from the resting ground.

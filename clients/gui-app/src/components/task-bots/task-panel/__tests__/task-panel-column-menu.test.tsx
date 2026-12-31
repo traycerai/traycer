@@ -12,6 +12,10 @@ import {
 import userEvent from "@testing-library/user-event";
 import type { CommandRecord } from "@traycer-clients/shared/replica-runtime";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import {
+  TaskActionControl,
+  type TaskActionSurface,
+} from "@/components/epic-canvas/panels/task-action-control";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import type { EpicWriteCommandIntent } from "@/stores/epics/open-epic/runtime/epic-write-command";
@@ -24,19 +28,25 @@ import {
   TaskPanelDrawerFrontItemsContext,
 } from "../task-panel-drawer-context";
 import { TaskPanelMoreMenu } from "../task-panel";
+import { setTaskTitleAction } from "@/lib/layout/arrangement-gestures";
+import {
+  DEFAULT_LAYOUT_SNAPSHOT,
+  useLayoutStore,
+} from "@/stores/layout/layout-store";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 /**
  * The task's menu in the desktop column's header: the entries it offers, in
  * order, what each one opens, and the dot on its button while the task's link
- * status wants a look. The status, the queue, the export and the dialogs are
- * test doubles; the menu's own wiring is real.
+ * status wants a look. The status, the export and the dialogs are test doubles;
+ * the queue's records and the menu's own wiring are real.
  */
 
 const state = vi.hoisted(() => ({
   severity: "steady" as "steady" | "warning" | "danger",
-  commands: [] as ReadonlyArray<{ readonly id: string }>,
   paused: false,
+  /** The computer has a dashboard, which its Usage is a tab of. */
+  hasDashboard: true,
   exportMutate: vi.fn(),
 }));
 
@@ -77,7 +87,7 @@ vi.mock("@/lib/epic-selectors", async () => {
   return {
     ...actual,
     useEpicSnapshotLoaded: () => true,
-    useEpicWriteCommands: () => state.commands,
+    useEpicShown: () => true,
     useEpicDurabilityView: () => ({
       kind: "stated" as const,
       status: state.paused ? ("paused" as const) : ("protected" as const),
@@ -92,7 +102,7 @@ vi.mock("@/lib/epic-selectors", async () => {
 });
 
 vi.mock("@/hooks/epic/use-epic-export-artifacts-mutation", () => ({
-  useEpicExportArtifacts: () => ({
+  useEpicRecoveryExportArtifacts: () => ({
     mutate: state.exportMutate,
     isPending: false,
   }),
@@ -102,23 +112,38 @@ vi.mock("@/components/epic-canvas/panels/epic-usage-entry-point", async () => {
   const { Dialog, DialogContent, DialogTitle } =
     await import("@/components/ui/dialog");
   return {
-    TaskDashboardAction: (props: { readonly onSelect: () => void }) => (
-      <DropdownMenuItem
-        data-testid="task-dashboard-menu-item"
-        onSelect={props.onSelect}
-      >
-        Dashboard
-      </DropdownMenuItem>
+    TaskDashboardAction: (props: {
+      readonly surface: TaskActionSurface;
+      readonly onSelect: () => void;
+    }) =>
+      state.hasDashboard ? (
+        <TaskActionControl
+          id="dashboard"
+          surface={props.surface}
+          menuTestId="task-dashboard-menu-item"
+          disabled={false}
+          count={0}
+          onSelect={props.onSelect}
+        />
+      ) : null,
+    TaskDashboardMenuDialog: (props: {
+      readonly onOpenChange: (open: boolean) => void;
+    }) => (
+      <Dialog open onOpenChange={props.onOpenChange}>
+        <DialogContent data-testid="dashboard-dialog">
+          <DialogTitle>Dashboard</DialogTitle>
+        </DialogContent>
+      </Dialog>
     ),
-    TaskDashboardMenuDialog: () => <div data-testid="dashboard-dialog" />,
-    EpicUsageMenuItem: (props: { readonly onSelect: () => void }) => (
-      <DropdownMenuItem
-        data-testid="epic-usage-menu-item"
-        onSelect={props.onSelect}
-      >
-        Usage
-      </DropdownMenuItem>
-    ),
+    EpicUsageMenuItem: (props: { readonly onSelect: () => void }) =>
+      state.hasDashboard ? null : (
+        <DropdownMenuItem
+          data-testid="epic-usage-menu-item"
+          onSelect={props.onSelect}
+        >
+          Usage
+        </DropdownMenuItem>
+      ),
     EpicUsageMenuDialog: (props: {
       readonly open: boolean;
       readonly onOpenChange: (open: boolean) => void;
@@ -134,13 +159,18 @@ vi.mock("@/components/epic-canvas/panels/epic-usage-entry-point", async () => {
 });
 
 vi.mock("@/components/epic-canvas/panels/epic-sweep-action", () => ({
-  EpicSweepMenuItem: (props: { readonly onSelect: () => void }) => (
-    <DropdownMenuItem
-      data-testid="epic-sweep-menu-item"
+  EpicSweepAction: (props: {
+    readonly surface: TaskActionSurface;
+    readonly onSelect: () => void;
+  }) => (
+    <TaskActionControl
+      id="cleanUpWorktrees"
+      surface={props.surface}
+      menuTestId="epic-sweep-menu-item"
+      disabled={false}
+      count={0}
       onSelect={props.onSelect}
-    >
-      Clean up worktrees
-    </DropdownMenuItem>
+    />
   ),
   EpicSweepMenuFlow: (props: { readonly open: boolean }) =>
     props.open ? <div data-testid="sweep-flow" /> : null,
@@ -198,12 +228,18 @@ function ensureSessionHandle(): OpenedStoreForTest {
   return sessionHandle;
 }
 
+function holdWrites(
+  ...writes: ReadonlyArray<CommandRecord<EpicWriteCommandIntent>>
+): void {
+  ensureSessionHandle().store.setState({ writeCommands: writes });
+}
+
 function renderMenu(drawer: boolean): RenderResult {
   const handle = ensureSessionHandle();
   const tree = (
     <TooltipProvider>
       <EpicSessionContext value={handle}>
-        <TaskPanelMoreMenu epicId="epic-1" tabId="tab-1" />
+        <TaskPanelMoreMenu epicId="epic-1" tabId="tab-1" titleRow={!drawer} />
       </EpicSessionContext>
     </TooltipProvider>
   );
@@ -233,9 +269,10 @@ async function openMenu(): Promise<HTMLElement> {
 
 beforeEach(() => {
   state.severity = "steady";
-  state.commands = [];
   state.paused = false;
+  state.hasDashboard = true;
   state.exportMutate.mockReset();
+  useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
 });
 
 afterEach(() => {
@@ -245,7 +282,7 @@ afterEach(() => {
 });
 
 describe("the task menu in the desktop column's header", () => {
-  it("offers the status line, then Dashboard, Usage and Clean up worktrees, then the music, and none of the removed entries", async () => {
+  it("offers the status line, then Dashboard and Clean up worktrees, then the music, and none of the removed entries", async () => {
     renderMenu(false);
     const menu = await openMenu();
 
@@ -253,7 +290,6 @@ describe("the task menu in the desktop column's header", () => {
       "epic-connection-status",
       "separator",
       "task-dashboard-menu-item",
-      "epic-usage-menu-item",
       "epic-sweep-menu-item",
       "soundtrack-menu-items",
       "separator",
@@ -270,7 +306,7 @@ describe("the task menu in the desktop column's header", () => {
   });
 
   it("puts Pending changes and the paused Export under the status line while they apply", async () => {
-    state.commands = [{ id: "write-1" }];
+    holdWrites(makeWrite("write-1", "pending"));
     state.paused = true;
     renderMenu(false);
     const menu = await openMenu();
@@ -281,7 +317,6 @@ describe("the task menu in the desktop column's header", () => {
       "epic-durability-export-menu-item",
       "separator",
       "task-dashboard-menu-item",
-      "epic-usage-menu-item",
       "epic-sweep-menu-item",
       "soundtrack-menu-items",
       "separator",
@@ -289,7 +324,7 @@ describe("the task menu in the desktop column's header", () => {
   });
 
   it("opens the Pending changes dialog from its entry", async () => {
-    state.commands = [{ id: "write-1" }];
+    holdWrites(makeWrite("write-1", "pending"));
     renderMenu(false);
     await openMenu();
 
@@ -298,6 +333,25 @@ describe("the task menu in the desktop column's header", () => {
       .click(screen.getByTestId("epic-write-commands-menu-item"));
 
     await screen.findByTestId("write-commands-dialog");
+  });
+
+  it("counts a change that was refused later among the pending changes", async () => {
+    const handle = ensureSessionHandle();
+    handle.store.setState({
+      refusedChanges: [
+        { id: "refused-1", name: "Auth Spec", commentText: null },
+      ],
+    });
+    renderMenu(false);
+    await openMenu();
+    const entry = () => screen.getByTestId("epic-write-commands-menu-item");
+    expect(entry().textContent).toBe("1 pending change");
+    cleanup();
+
+    holdWrites(makeWrite("write-1", "pending"));
+    renderMenu(false);
+    await openMenu();
+    expect(entry().textContent).toBe("2 pending changes");
   });
 
   it("exports the markdown artifacts from the paused Export entry", async () => {
@@ -319,6 +373,7 @@ describe("the task menu in the desktop column's header", () => {
   });
 
   it("opens Usage asynchronously and starts the cleanup flow from Clean up worktrees", async () => {
+    state.hasDashboard = false;
     renderMenu(false);
     await openMenu();
     const user = userEvent.setup();
@@ -339,7 +394,29 @@ describe("the task menu in the desktop column's header", () => {
     await screen.findByTestId("sweep-flow");
   });
 
+  it("opens the Dashboard dialog and the cleanup flow from the buttons beside the title, and returns focus to the one pressed", async () => {
+    act(() => {
+      setTaskTitleAction("dashboard", true);
+      setTaskTitleAction("cleanUpWorktrees", true);
+    });
+    renderMenu(false);
+    const user = userEvent.setup();
+    const dashboard = screen.getByRole("button", { name: "Dashboard" });
+
+    await user.click(dashboard);
+    await screen.findByTestId("dashboard-dialog");
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(document.activeElement).toBe(dashboard);
+
+    await user.click(
+      screen.getByRole("button", { name: "Clean up worktrees" }),
+    );
+    await screen.findByTestId("sweep-flow");
+  });
+
   it("returns focus to More after the Usage dialog closes", async () => {
+    state.hasDashboard = false;
     renderMenu(false);
     const user = userEvent.setup();
     await openMenu();
@@ -393,7 +470,7 @@ describe("the dot on the menu's button", () => {
     view.rerender(
       <TooltipProvider>
         <EpicSessionContext value={ensureSessionHandle()}>
-          <TaskPanelMoreMenu epicId="epic-1" tabId="tab-1" />
+          <TaskPanelMoreMenu epicId="epic-1" tabId="tab-1" titleRow />
         </EpicSessionContext>
       </TooltipProvider>,
     );
@@ -406,7 +483,7 @@ describe("the dot on the menu's button", () => {
     view.rerender(
       <TooltipProvider>
         <EpicSessionContext value={ensureSessionHandle()}>
-          <TaskPanelMoreMenu epicId="epic-1" tabId="tab-1" />
+          <TaskPanelMoreMenu epicId="epic-1" tabId="tab-1" titleRow />
         </EpicSessionContext>
       </TooltipProvider>,
     );
@@ -419,7 +496,7 @@ describe("the dot on the menu's button", () => {
     view.rerender(
       <TooltipProvider>
         <EpicSessionContext value={ensureSessionHandle()}>
-          <TaskPanelMoreMenu epicId="epic-1" tabId="tab-1" />
+          <TaskPanelMoreMenu epicId="epic-1" tabId="tab-1" titleRow />
         </EpicSessionContext>
       </TooltipProvider>,
     );
@@ -427,41 +504,24 @@ describe("the dot on the menu's button", () => {
     expect(more().getAttribute("aria-label")).toBe("More");
   });
 
-  it("draws the grey dot for held failed moves and settled writes when calm, names it with the pending-change count, and ignores merely pending writes", async () => {
+  it("draws the grey dot for held failed moves and refused writes when calm, names it with the pending-change count, and ignores merely pending writes", async () => {
     const handle = ensureSessionHandle();
     const pending = makeWrite("write-pending", "pending");
-    state.commands = [{ id: pending.commandId }];
-    handle.store.setState({ writeCommands: [pending] });
+    holdWrites(pending);
     const view = renderMenu(false);
     const more = () => screen.getByTestId("task-panel-more");
 
     expect(screen.queryByTestId("task-panel-more-status")).toBeNull();
     expect(more().getAttribute("aria-label")).toBe("More");
 
-    for (const settledState of ["abandoned", "committed"] as const) {
-      const record = makeWrite(`write-${settledState}`, settledState);
-      state.commands = [{ id: record.commandId }];
-      act(() => {
-        handle.store.setState({ writeCommands: [record] });
-      });
-      view.rerender(
-        <TooltipProvider>
-          <EpicSessionContext value={handle}>
-            <TaskPanelMoreMenu epicId="epic-1" tabId="tab-1" />
-          </EpicSessionContext>
-        </TooltipProvider>,
-      );
+    act(() => holdWrites(makeWrite("write-abandoned", "abandoned")));
+    expect(screen.getByTestId("task-panel-more-status").className).toContain(
+      "bg-muted-foreground",
+    );
+    expect(more().getAttribute("aria-label")).toBe("More: 1 pending change");
 
-      expect(screen.getByTestId("task-panel-more-status").className).toContain(
-        "bg-muted-foreground",
-      );
-      expect(more().getAttribute("aria-label")).toBe("More: 1 pending change");
-    }
-
-    state.commands = [{ id: "reparent-1" }, { id: "reparent-2" }];
     act(() => {
       handle.store.setState({
-        writeCommands: [],
         poolReplacementReparentFailures: [
           {
             state: "abandoned",
@@ -478,7 +538,7 @@ describe("the dot on the menu's button", () => {
     view.rerender(
       <TooltipProvider>
         <EpicSessionContext value={handle}>
-          <TaskPanelMoreMenu epicId="epic-1" tabId="tab-1" />
+          <TaskPanelMoreMenu epicId="epic-1" tabId="tab-1" titleRow />
         </EpicSessionContext>
       </TooltipProvider>,
     );
@@ -494,10 +554,37 @@ describe("the dot on the menu's button", () => {
     ).toBeGreaterThan(0);
   });
 
+  it("drops a change once the host applied it, and brings it back when another device's change replaces it", async () => {
+    const write = makeWrite("write-1", "pending");
+    holdWrites(write);
+    renderMenu(false);
+    await openMenu();
+    const entry = () => screen.queryByTestId("epic-write-commands-menu-item");
+    expect(entry()?.textContent).toBe("1 pending change");
+
+    act(() => holdWrites(makeWrite("write-1", "committed")));
+    expect(entry()).toBeNull();
+    expect(screen.queryByTestId("task-panel-more-status")).toBeNull();
+    expect(screen.getByTestId("task-panel-more").ariaLabel).toBe("More");
+
+    act(() =>
+      holdWrites({
+        ...write,
+        state: "superseded",
+        delivery: "settled",
+        resolution: {
+          kind: "superseded",
+          observedAtMs: 2000,
+          via: "authoritative-projection",
+        },
+      }),
+    );
+    expect(entry()?.textContent).toBe("1 pending change");
+  });
+
   it("lets warning and danger outrank held records, and shows the status text in the tooltip", async () => {
     const handle = ensureSessionHandle();
     state.severity = "warning";
-    state.commands = [{ id: "cmd-reparent-1" }];
     handle.store.setState({
       poolReplacementReparentFailures: [
         {
@@ -544,8 +631,8 @@ describe("the dot on the menu's button", () => {
 });
 
 describe("the phone drawer's menu", () => {
-  it("keeps its entries: the status line, the chat in front's item, then Dashboard, Usage, Clean up worktrees and the music", async () => {
-    state.commands = [{ id: "write-1" }];
+  it("keeps its entries: the status line, the chat in front's item, then Dashboard, Clean up worktrees and the music", async () => {
+    holdWrites(makeWrite("write-1", "pending"));
     state.paused = true;
     renderMenu(true);
     const menu = await openMenu();
@@ -557,7 +644,6 @@ describe("the phone drawer's menu", () => {
       "front-item",
       "separator",
       "task-dashboard-menu-item",
-      "epic-usage-menu-item",
       "epic-sweep-menu-item",
       "soundtrack-menu-items",
       "separator",
@@ -566,7 +652,6 @@ describe("the phone drawer's menu", () => {
 
   it("shows no grey dot for held records and keeps the accessible name More even when warning", () => {
     const handle = ensureSessionHandle();
-    state.commands = [{ id: "cmd-reparent-1" }];
     handle.store.setState({
       poolReplacementReparentFailures: [
         {
@@ -597,7 +682,11 @@ describe("the phone drawer's menu", () => {
         >
           <TooltipProvider>
             <EpicSessionContext value={handle}>
-              <TaskPanelMoreMenu epicId="epic-1" tabId="tab-1" />
+              <TaskPanelMoreMenu
+                epicId="epic-1"
+                tabId="tab-1"
+                titleRow={false}
+              />
             </EpicSessionContext>
           </TooltipProvider>
         </TaskPanelDrawerFrontItemsContext>

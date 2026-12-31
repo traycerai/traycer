@@ -1,65 +1,16 @@
-import type { Schema } from "@tiptap/pm/model";
+import type { Mark, Schema } from "@tiptap/pm/model";
 import { readArtifactMark } from "@/editor-core/read-artifact-document";
 import * as Y from "yjs";
 import { canonicalJsonStringify } from "@traycer/protocol/persistence/chat-sync/json";
 import {
   bodyChildIdentity,
+  bodyTextOperations,
+  type TextOperation,
   type BodyBlockTarget,
   type ChildPlacement,
 } from "@/lib/editor/place-uncovered-body-changes";
+import { joinTypedText } from "@/lib/editor/join-typed-text";
 import { isRecord } from "@/lib/editor/prosemirror-json";
-
-type TextOperation =
-  | { delete: number }
-  | { retain: number }
-  | { insert: string };
-
-/** Map shared source character-item spans onto the equal seed text. A cut can
- * contain disjoint edits to one leaf; the characters between them stay live. */
-function textChanges(
-  base: readonly Y.XmlText[],
-  local: readonly Y.XmlText[],
-): TextOperation[] {
-  const doc = base[0].doc;
-  if (doc === null) throw new Error("Expected integrated body text");
-  const store = doc.store;
-  const offsets = new Map<Y.Item, number>();
-  let length = 0;
-  for (const item of base.flatMap((leaf) => Y.getTypeChildren(leaf))) {
-    if (item.deleted || !item.countable) continue;
-    offsets.set(item, length);
-    length += item.length;
-  }
-  const ops: TextOperation[] = [];
-  let cursor = 0;
-  for (const item of local.flatMap((leaf) => Y.getTypeChildren(leaf))) {
-    if (item.deleted || !(item.content instanceof Y.ContentString)) continue;
-    let start = 0;
-    while (start < item.length) {
-      const clock = item.id.clock + start;
-      const old =
-        clock < Y.getState(store, item.id.client)
-          ? Y.getItem(store, Y.createID(item.id.client, clock))
-          : undefined;
-      const count =
-        old === undefined
-          ? item.length - start
-          : Math.min(item.length - start, old.id.clock + old.length - clock);
-      const offset = old === undefined ? undefined : offsets.get(old);
-      if (old === undefined || offset === undefined) {
-        ops.push({ insert: item.content.str.slice(start, start + count) });
-      } else {
-        const at = offset + clock - old.id.clock;
-        if (at > cursor) ops.push({ delete: at - cursor });
-        ops.push({ retain: count });
-        cursor = at + count;
-      }
-      start += count;
-    }
-  }
-  if (cursor < length) ops.push({ delete: length - cursor });
-  return ops;
-}
 
 function textRuns(schema: Schema, text: Y.XmlText) {
   const delta: unknown = text.toDelta();
@@ -73,6 +24,7 @@ function textRuns(schema: Schema, text: Y.XmlText) {
     return {
       text,
       start,
+      content: op.insert,
       length: op.insert.length,
       marks: Object.entries(isRecord(op.attributes) ? op.attributes : {}).map(
         ([name, value]) => ({
@@ -120,7 +72,7 @@ function writeText(
   local: readonly Y.XmlText[],
   seed: readonly Y.XmlText[],
 ): void {
-  applyTextChanges(seed, textChanges(base, local));
+  applyTextChanges(seed, bodyTextOperations(base, local));
   const original = seed.flatMap((leaf) => textRuns(schema, leaf));
   const desired = local.flatMap((leaf) => textRuns(schema, leaf));
   let i = 0;
@@ -144,6 +96,168 @@ function writeText(
     if (left.length === 0) i++;
     if (right.length === 0) j++;
   }
+}
+
+type CharacterMarks = ReadonlyMap<string, { value: unknown; mark: Mark }>;
+
+interface MarkedCharacter {
+  readonly text: Y.XmlText;
+  readonly offset: number;
+  readonly character: string;
+  readonly marks: CharacterMarks;
+}
+
+function markedCharacters(
+  schema: Schema,
+  leaves: readonly Y.XmlText[],
+): MarkedCharacter[] {
+  return leaves
+    .flatMap((leaf) => textRuns(schema, leaf))
+    .flatMap(({ text, start, content, marks }) => {
+      const values = new Map(
+        marks.map(({ name, value, mark }) => [name, { value, mark }]),
+      );
+      let offset = start;
+      return Array.from(content, (character) => {
+        const at = offset;
+        offset += character.length;
+        return { text, offset: at, character, marks: values };
+      });
+    });
+}
+
+/** What the writer changed in one character's marks and the seed lacks. */
+function markChanges(
+  base: CharacterMarks,
+  local: CharacterMarks,
+  seed: CharacterMarks,
+): Record<string, unknown> {
+  const changed: Record<string, unknown> = {};
+  for (const name of base.keys())
+    if (!local.has(name) && seed.has(name)) changed[name] = null;
+  for (const [name, { value, mark }] of local)
+    if (!base.get(name)?.mark.eq(mark) && !seed.get(name)?.mark.eq(mark))
+      changed[name] = value;
+  return changed;
+}
+
+function applyAuthoredPrefix(
+  {
+    base,
+    local,
+    leaves,
+  }: Omit<Extract<ChildPlacement, { kind: "joined-run" }>, "kind" | "seed">,
+  original: string,
+  saved: string,
+): boolean {
+  const missing = original.length - saved.length;
+  if (missing <= 0 || !original.startsWith(saved)) return false;
+  const changes = bodyTextOperations(base, local);
+  const tail = changes.at(-1);
+  if (!tail || !("retain" in tail) || tail.retain < missing) return false;
+  tail.retain -= missing;
+  applyTextChanges(leaves, changes);
+  return true;
+}
+
+/** Text both changed: the seed's characters stay, with their identities, and
+ * the writer's additions, deletions and marks are written among them. */
+function writeJoinedText(
+  schema: Schema,
+  {
+    base,
+    local,
+    leaves: seed,
+  }: Omit<Extract<ChildPlacement, { kind: "joined-run" }>, "kind" | "seed">,
+  keepAuthoredRanges: boolean,
+): void {
+  const noMarks: CharacterMarks = new Map();
+  const ours = markedCharacters(schema, local);
+  const before = markedCharacters(schema, base);
+  const theirs = markedCharacters(schema, seed);
+  const characters = (list: readonly MarkedCharacter[]): string[] =>
+    list.map(({ character }) => character);
+  const steps = joinTypedText(
+    characters(before),
+    characters(ours),
+    characters(theirs),
+  );
+  // A text diff can reuse letters from a word that was replaced in full.
+  // Keep its authored ranges only when trimming an unchanged suffix produces
+  // exactly the same text as the normal join.
+  if (
+    keepAuthoredRanges &&
+    [base, local, seed].every((run) => run.length === 1) &&
+    [before, ours, theirs].every((list) => list.every((c) => !c.marks.size))
+  ) {
+    const joined = steps
+      .map((step) => {
+        if (step.kind === "remove") return "";
+        if (step.kind === "space") return " ";
+        return step.kind === "add"
+          ? ours[step.local].character
+          : theirs[step.saved].character;
+      })
+      .join("");
+    const original = characters(before).join("");
+    const saved = characters(theirs).join("");
+    if (
+      joined ===
+        characters(ours)
+          .join("")
+          .slice(0, saved.length - original.length) &&
+      applyAuthoredPrefix({ base, local, leaves: seed }, original, saved)
+    )
+      return;
+  }
+  let place = { text: seed[0], offset: 0 };
+  const writes: (() => void)[] = [];
+  let added = { text: "", marks: noMarks };
+  const flush = (): void => {
+    if (added.text === "") return;
+    const { text, marks } = added;
+    const { text: leaf, offset } = place;
+    const values = Object.fromEntries(
+      [...marks].map(([name, { value }]) => [name, value]),
+    );
+    writes.push(() => leaf.insert(offset, text, values));
+    added = { text: "", marks: noMarks };
+  };
+  for (const step of steps) {
+    if (step.kind === "add" || step.kind === "space") {
+      const next =
+        step.kind === "add"
+          ? ours[step.local]
+          : { character: " ", marks: noMarks };
+      if (!sameMarks(added.marks, next.marks)) flush();
+      added = { text: added.text + next.character, marks: next.marks };
+      continue;
+    }
+    flush();
+    const { text, offset, character, marks } = theirs[step.saved];
+    place = { text, offset: offset + character.length };
+    if (step.kind === "remove") {
+      writes.push(() => text.delete(offset, character.length));
+    } else if (step.local !== null) {
+      const changed = markChanges(
+        step.base === null ? noMarks : before[step.base].marks,
+        ours[step.local].marks,
+        marks,
+      );
+      if (Object.keys(changed).length > 0)
+        writes.push(() => text.format(offset, character.length, changed));
+    }
+  }
+  flush();
+  // From the end, so that no write moves the place of one still to come.
+  for (const write of writes.toReversed()) write();
+}
+
+function sameMarks(left: CharacterMarks, right: CharacterMarks): boolean {
+  return (
+    left.size === right.size &&
+    [...left].every(([name, { mark }]) => right.get(name)?.mark.eq(mark))
+  );
 }
 
 function writeAttributes(
@@ -181,6 +295,7 @@ function recordClone(
   translated.set(bodyChildIdentity(source), {
     id: bodyChildIdentity(clone),
     kind: "write",
+    own: true,
   });
   for (const [i, child] of source.toArray().entries()) {
     const inserted = clone.get(i);
@@ -209,10 +324,16 @@ export function writeBodyChildren(
   schema: Schema,
   parent: Y.XmlFragment,
   plan: readonly ChildPlacement[],
-  translated: Map<string, BodyBlockTarget> | undefined,
+  {
+    translated,
+    keepAuthoredRanges,
+  }: {
+    translated: Map<string, BodyBlockTarget> | undefined;
+    keepAuthoredRanges: boolean;
+  },
 ): void {
   const retained = new Set(
-    plan.flatMap((part) => (part.kind === "insert" ? [] : [part.seed])),
+    plan.flatMap((part) => ("seed" in part ? [part.seed] : [])),
   );
   const old = parent.toArray();
   for (let index = old.length - 1; index >= 0; index--) {
@@ -231,13 +352,20 @@ export function writeBodyChildren(
         recordClone(part.local, clone, translated);
         break;
       }
-      case "element":
+      case "element": {
         writeAttributes(part.base, part.local, part.seed);
-        writeBodyChildren(schema, part.seed, part.children, translated);
+        writeBodyChildren(schema, part.seed, part.children, {
+          translated,
+          keepAuthoredRanges,
+        });
         translated?.set(bodyChildIdentity(part.local), {
           id: bodyChildIdentity(part.seed),
           kind: "write",
         });
+        break;
+      }
+      case "insert-text":
+        part.seed.insert(part.at, part.text, {});
         break;
       case "text":
         writeText(schema, [part.base], [part.local], [part.seed]);
@@ -245,6 +373,16 @@ export function writeBodyChildren(
       case "text-run":
         writeText(schema, part.base, part.local, part.leaves);
         break;
+      case "joined-run":
+        writeJoinedText(schema, part, keepAuthoredRanges);
+        break;
+      case "typed-run": {
+        const leaf = new Y.XmlText();
+        parent.insert(index, [leaf]);
+        // A new leaf has no saved character identities to preserve.
+        writeJoinedText(schema, { ...part, leaves: [leaf] }, false);
+        break;
+      }
       case "keep":
         recordPeerMatch(part, translated);
         break;

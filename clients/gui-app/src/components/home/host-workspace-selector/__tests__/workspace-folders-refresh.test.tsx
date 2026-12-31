@@ -32,6 +32,21 @@ vi.mock("@/hooks/host/use-host-query", () => ({
   useHostQuery: () => ({ data: undefined, isLoading: false }),
 }));
 
+// Counts the control's own draws: it calls this hook once in each.
+const draws = vi.hoisted(() => ({ count: 0 }));
+vi.mock("../use-workspace-folder-preview-reveal", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("../use-workspace-folder-preview-reveal")
+    >();
+  return {
+    useWorkspaceFolderPreviewReveal: () => {
+      draws.count += 1;
+      return actual.useWorkspaceFolderPreviewReveal();
+    },
+  };
+});
+
 const NOOP = (): void => undefined;
 const NOOP_ADD = (): Promise<boolean> => Promise.resolve(false);
 
@@ -328,6 +343,21 @@ describe("folder-mapping refresh affordance", () => {
     ).toBe(1);
   });
 
+  it("does not draw the closed control when its pane is left and shown again", () => {
+    const fixture = renderControl({
+      checkedAt: null,
+      wired: true,
+      canRefresh: true,
+    });
+    const before = draws.count;
+    expect(before).toBeGreaterThan(0);
+
+    fixture.setPaneFocused(false);
+    fixture.setPaneFocused(true);
+
+    expect(draws.count).toBe(before);
+  });
+
   it("shows Couldn't verify — Retry when the injected refresh reports verifyFailed", async () => {
     const refresh = vi.fn(() => Promise.resolve());
     const state: WorktreeWorkspacesRefresh = {
@@ -542,31 +572,36 @@ function renderControl(over: {
         refreshGeneration: 0,
       }
     : null;
+  // One element for every render, so that only what reads the pane's focus
+  // draws when it flips, as in the app.
+  const control = (
+    <TooltipProvider>
+      <WorkspaceFolderSummaryControl
+        recentWorkspaces={null}
+        recentWorkspaceCount={0}
+        moveToRecent={false}
+        items={[ITEM]}
+        readOnly={false}
+        bindingResolved
+        addFolderPending={false}
+        addFolderDisabled={false}
+        addFolderDisabledReason={null}
+        onAddFolder={NOOP_ADD}
+        onDiscardStaged={null}
+        discardDisabled={false}
+        onEditEnvironment={NOOP}
+        environmentDisabledReason={null}
+        refresh={state}
+        popoverTestId="home-workspace-rows-popover"
+        popoverSide="top"
+      />
+    </TooltipProvider>
+  );
   const tree = (paneFocused: boolean): ReactNode => (
     <PaneSurfaceActivityContext.Provider
       value={{ visible: true, focused: paneFocused }}
     >
-      <TooltipProvider>
-        <WorkspaceFolderSummaryControl
-          recentWorkspaces={null}
-          recentWorkspaceCount={0}
-          moveToRecent={false}
-          items={[ITEM]}
-          readOnly={false}
-          bindingResolved
-          addFolderPending={false}
-          addFolderDisabled={false}
-          addFolderDisabledReason={null}
-          onAddFolder={NOOP_ADD}
-          onDiscardStaged={null}
-          discardDisabled={false}
-          onEditEnvironment={NOOP}
-          environmentDisabledReason={null}
-          refresh={state}
-          popoverTestId="home-workspace-rows-popover"
-          popoverSide="top"
-        />
-      </TooltipProvider>
+      {control}
     </PaneSurfaceActivityContext.Provider>
   );
   const { rerender } = render(tree(true));

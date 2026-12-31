@@ -1,4 +1,3 @@
-import { keylessDirectoryPq } from "@traycer-clients/shared/test-fixtures/remote-host-identity";
 import { useMemo, type ReactNode } from "react";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -18,13 +17,16 @@ import {
   epicNodeRefForNodeId,
   liveAgentIdsSnapshot,
   useEpicArtifactRecords,
+  useEpicBotAndThreadRecords,
   useEpicChatRecords,
   useEpicChatBackupHasNoCloudTask,
   useEpicAgentReference,
   useEpicCommentsHaveNoUsableRoom,
   useEpicFileArtifactViewer,
   useEpicSyncPillState,
+  useHeldChatRecords,
   useRegisteredEpicFileArtifactViewer,
+  useRegisteredEpicDrawnAgents,
   useRegisteredEpicLiveAgents,
 } from "@/lib/epic-selectors";
 
@@ -33,28 +35,70 @@ import {
 vi.mock("@/hooks/host/use-addressable-host-id", () => ({
   useAddressableHostId: () => "host-addressable",
 }));
+
+const build = vi.hoisted(() => ({ hasPool: false }));
+vi.mock(
+  "@traycer-clients/shared/host-client/host-rpc-routing",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@traycer-clients/shared/host-client/host-rpc-routing")
+      >();
+    return {
+      ...actual,
+      readProcessHostRpcTierPlan: () =>
+        build.hasPool
+          ? actual.createHostRpcTierPlan(poolEntry)
+          : actual.NO_POOL_HOST_RPC_TIER_PLAN,
+    };
+  },
+);
 import {
   openStoreForTest,
   type OpenedStoreForTest,
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
-import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
-import {
-  installHostConnectionRegistrySource,
-  resetHostConnectionRegistryForTest,
-} from "@traycer-clients/shared/host-client/host-connection-registry";
+import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
+import { poolEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import {
+  coolAllEpics,
+  rowAhead,
+  warmEpicAhead,
+} from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 
 const handles: OpenedStoreForTest[] = [];
 
 afterEach(() => {
   cleanup();
-  __getOpenEpicRegistryForTests().disposeAll();
+  coolAllEpics();
   for (const handle of handles) {
     handle.dispose();
   }
   handles.length = 0;
-  resetHostConnectionRegistryForTest();
+  build.hasPool = false;
+});
+
+describe("agents that came ahead of their task's own list", () => {
+  it("are there for what draws them, and for what acts once the list has them", () => {
+    const EPIC = "epic-ahead";
+    const refs = [{ epicId: EPIC, agentId: "bot" }];
+    const { listed } = warmEpicAhead(EPIC, [rowAhead("bot", {})]);
+    const live = renderHook(() => useRegisteredEpicLiveAgents(refs));
+    const drawn = renderHook(() => useRegisteredEpicDrawnAgents(refs));
+    const bot = {
+      title: "The bot",
+      hostId: "host-a",
+      userId: "viewer",
+      titleKind: "bot",
+    };
+    expect(live.result.current).toEqual([null]);
+    expect(drawn.result.current).toEqual([bot]);
+
+    listed();
+    expect(live.result.current).toEqual([bot]);
+    expect(drawn.result.current).toEqual([bot]);
+  });
 });
 
 describe("useRegisteredEpicLiveAgents", () => {
@@ -169,7 +213,11 @@ describe("useRegisteredEpicLiveAgents", () => {
         allIds: ["bot-1", "worker-1"],
         byId: {
           "bot-1": chat("bot-1", null),
-          "worker-1": { ...chat("worker-1", null), parentId: "bot-1" },
+          "worker-1": {
+            ...chat("worker-1", null),
+            parentId: "bot-1",
+            parentKind: "chat",
+          },
         },
       },
     });
@@ -187,6 +235,120 @@ describe("useRegisteredEpicLiveAgents", () => {
       "bot",
       "agent",
     ]);
+  });
+});
+
+/** A session holding `chats`, and the wrapper that reads it. */
+function sessionHolding(chats: ReadonlyArray<ChatProjection>) {
+  const handle = openStoreForTest({
+    epicId: "epic-held-chats",
+    userId: null,
+    factories: silentLaneFactories(),
+    writeCommand: null,
+  });
+  handles.push(handle);
+  const hold = (next: ReadonlyArray<ChatProjection>): void => {
+    handle.store.setState({
+      chats: {
+        allIds: next.map((entry) => entry.id),
+        byId: Object.fromEntries(next.map((entry) => [entry.id, entry])),
+      },
+    });
+  };
+  hold(chats);
+  return {
+    hold,
+    wrapper: (props: { readonly children: ReactNode }) => (
+      <EpicSessionContext.Provider value={handle}>
+        {props.children}
+      </EpicSessionContext.Provider>
+    ),
+  };
+}
+
+const ofKind = (
+  id: string,
+  chatKind: ChatProjection["chatKind"],
+): ChatProjection => ({ ...chat(id, null), chatKind });
+
+describe("useEpicBotAndThreadRecords", () => {
+  const bot = ofKind("bot", "bot");
+  const thread = ofKind("thread", "thread");
+  const unstated = chat("unstated", null);
+  const worker = ofKind("worker", "agent");
+
+  it("leaves out workers, and only workers", () => {
+    const session = sessionHolding([bot, thread, unstated, worker]);
+    const { result } = renderHook(() => useEpicBotAndThreadRecords(), {
+      wrapper: session.wrapper,
+    });
+
+    expect(result.current.map((entry) => entry.id)).toEqual([
+      "bot",
+      "thread",
+      "unstated",
+    ]);
+  });
+
+  it.each([
+    { parent: "a chat of the task", parentKind: "chat" },
+    { parent: "an artifact", parentKind: "artifact" },
+  ] as const)(
+    "keeps a chat of $parent whose record says no kind",
+    ({ parentKind }) => {
+      const child: ChatProjection = {
+        ...chat("child", null),
+        parentId: parentKind === "chat" ? "bot" : "spec",
+        parentKind,
+      };
+      const session = sessionHolding([bot, child]);
+      const { result } = renderHook(() => useEpicBotAndThreadRecords(), {
+        wrapper: session.wrapper,
+      });
+
+      expect(result.current.map((entry) => entry.id)).toEqual(["bot", "child"]);
+    },
+  );
+
+  it("keeps the same list when only a worker's record changes", () => {
+    const session = sessionHolding([bot, worker]);
+    const { result } = renderHook(() => useEpicBotAndThreadRecords(), {
+      wrapper: session.wrapper,
+    });
+    const before = result.current;
+
+    act(() => {
+      session.hold([bot, { ...worker, title: "Renamed" }]);
+    });
+
+    expect(result.current).toBe(before);
+  });
+});
+
+describe("useHeldChatRecords", () => {
+  it("gives the asked chats the session holds, the same list while they stay as they are", () => {
+    const asked = chat("asked", null);
+    const other = chat("other", null);
+    const session = sessionHolding([asked, other]);
+    const ids: ReadonlySet<string> = new Set(["asked", "not-held"]);
+    const { result } = renderHook(() => useHeldChatRecords(ids), {
+      wrapper: session.wrapper,
+    });
+    const before = result.current;
+    expect(before).toEqual([asked]);
+
+    act(() => {
+      session.hold([asked, { ...other, title: "Renamed" }]);
+    });
+
+    expect(result.current).toBe(before);
+
+    const renamed = { ...asked, title: "Renamed" };
+    act(() => {
+      session.hold([renamed, other]);
+    });
+
+    expect(result.current).toEqual([renamed]);
   });
 });
 
@@ -221,46 +383,17 @@ describe("useEpicArtifactRecords", () => {
         handle.store.getState(),
         "owned-chat",
         "host-session",
+        "host-session",
       )?.hostId,
     ).toBe("host-a");
   });
 
-  it("keeps the environment owner key on a projected record reference for a team sandbox", () => {
-    const sandbox: RemoteHostDirectoryEntry = {
-      ...keylessDirectoryPq,
-      hostId: "host-team-sandbox",
-      label: "Team sandbox",
-      kind: "remote",
-      websocketUrl: null,
-      version: null,
-      transportDialability: "not-dialable",
-      owner: null,
-      publicKey: "team-key",
-      relayFuseGrace: false,
-      remoteStatus: {
-        connectivity: "offline",
-        viewerReachability: "ok",
-        clientCloud: "ok",
-        updateState: "current",
-        appVersion: null,
-        lastSeenAt: null,
-      },
-      sandbox: {
-        state: "suspended",
-        frozen: false,
-        profile: null,
-        ownerTeamName: "Platform",
-        ownerTeamId: "team-1",
-      },
-    };
-    installHostConnectionRegistrySource({
-      directory: {
-        findById: (hostId) => (hostId === sandbox.hostId ? sandbox : null),
-        onDirectoryChanged: () => ({ dispose: () => undefined }),
-      },
-      leases: null,
-    });
-    const handle = createHandle("epic-team-sandbox-owner");
+  it.each([
+    { copy: "with a copy in Traycer cloud", owner: "env_team" },
+    { copy: "without one", owner: undefined },
+  ])("names the owner $owner in the reference of a chat $copy", ({ owner }) => {
+    build.hasPool = true;
+    const handle = createHandle("epic-published-owner");
     handleHostIds.set(handle, "host-session");
     handle.store.setState({
       chats: {
@@ -269,24 +402,31 @@ describe("useEpicArtifactRecords", () => {
           "env-owned-chat": {
             ...chat("env-owned-chat", "claude"),
             userId: "env_team",
-            hostId: sandbox.hostId,
+            hostId: "host-team-sandbox",
           },
         },
       },
+      chatRecordHeads:
+        owner === undefined
+          ? {}
+          : {
+              [chatRecordKey(owner, "host-team-sandbox", "env-owned-chat")]: {
+                headSha256: "a".repeat(64),
+                throughRecordSeq: 1,
+                publishedAt: 1,
+              },
+            },
     });
 
-    expect(
-      epicNodeRefForNodeId(
-        handle.store.getState(),
-        "env-owned-chat",
-        "host-session",
-      ),
-    ).toMatchObject({
-      id: "env-owned-chat",
-      type: "chat",
-      hostId: sandbox.hostId,
-      ownerUserId: "env_team",
-    });
+    const reference = epicNodeRefForNodeId(
+      handle.store.getState(),
+      "env-owned-chat",
+      "host-session",
+      "host-session",
+    );
+    if (reference?.type !== "chat") throw new Error("expected a chat");
+    expect(reference.hostId).toBe("host-team-sandbox");
+    expect(reference.ownerUserId).toBe(owner);
   });
 });
 

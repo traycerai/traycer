@@ -1,6 +1,6 @@
 import { createElement } from "react";
 import { act, render } from "@testing-library/react";
-import { afterEach, expect } from "vitest";
+import { afterEach, expect, onTestFinished, vi } from "vitest";
 import type {
   EnvironmentTransportAnswer,
   EnvironmentTransportRequest,
@@ -13,31 +13,42 @@ import type {
 } from "@traycer-clients/shared/platform/connector-return";
 import type { Disposable } from "@traycer-clients/shared/platform/uri-callback";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
-import { CONNECTOR_CATALOGUE } from "@traycer/protocol/environment/connector-catalogue";
+import * as catalogue from "@traycer/protocol/environment/connector-catalogue";
 import { RunnerHostContext } from "@/providers/runner-host-context";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { retireSignedOutConnections } from "../connector-return-broker";
 import { UnifiedConnectorConnectMount } from "../unified-connector-connect-mount";
+import type { TeamEnvironmentCloudResponses } from "./team-environment-cloud-handlers";
 import {
   teamPageSignedIn,
   type TeamPageHarness,
 } from "./team-configuration-test-support";
 
-const RETURNS_PATH = "/api/v3/environments/env-a/connector-returns";
+/** Exercise first sign-in with the PagerDuty app open to new accounts. */
+export function offerPagerDuty(): void {
+  const offered = catalogue.connectorOffered;
+  const offer = vi
+    .spyOn(catalogue, "connectorOffered")
+    .mockImplementation((id) => id === "pagerduty" || offered(id));
+  onTestFinished(() => offer.mockRestore());
+}
+
+const TEAM_ENVIRONMENT_PATH = "/api/v3/environments/env-a";
+const RETURNS_PATH = `${TEAM_ENVIRONMENT_PATH}/connector-returns`;
 /** The family the projected test session carries; the harness's own token has none. */
 const TEST_SESSION_FAMILY = "test-session-family";
 export const WIRE_PHASE_ID = "22222222-2222-4222-8222-222222222222";
-export const LAUNCH_PATH = "/api/connector-returns/launch";
+export const LAUNCH_PATH = "/connect/launch";
 export const WIRE_LAUNCH_NONCE = "A".repeat(43);
 
 function base64url(text: string): string {
   return btoa(text).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
-/** A syntactic session token naming a family; its signature is never checked. */
-function familyBearingToken(familyId: string): string {
+/** A syntactic session token naming a family and its issue; its signature is never checked. */
+function familyBearingToken(familyId: string, issue: number): string {
   const header = base64url(JSON.stringify({ alg: "RS256", typ: "JWT" }));
-  const payload = base64url(JSON.stringify({ familyId }));
+  const payload = base64url(JSON.stringify({ familyId, iat: issue }));
   return `${header}.${payload}.signature`;
 }
 
@@ -123,13 +134,13 @@ function recordingConnectorRunner(
           return { dispose: () => void handlers.delete(handler) };
         };
       if (property === "openExternalLink")
-        return (url: string): Promise<void> => {
+        return async (url: string): Promise<void> => {
           if (launch === "rejects")
             return Promise.reject(new Error("The browser did not open."));
           const launched = new URL(url);
           launchPaths.push(launched.pathname);
           opened.push(launched.hash.slice(1));
-          return Promise.resolve();
+          if (typeof launch === "function") await launch();
         };
       const value: unknown = Reflect.get(target, property, receiver);
       return value;
@@ -158,6 +169,8 @@ export interface ConnectorRuntimeFixture {
   readonly persist: (record: ConnectorAttemptRecord) => Promise<void>;
   /** The browser's return, handed to the mount as the platform delivers it. */
   readonly receive: (delivery: ConnectorReturnDelivery) => void;
+  /** Replaces the session's token with a later one for the same person and family. */
+  readonly refreshSession: () => Promise<void>;
 }
 
 const mounted: Array<() => void> = [];
@@ -170,19 +183,21 @@ afterEach(() => {
  * that sign-in carries a session family, and waits for it to publish its first
  * owners. A page rendered afterwards with the same wrapper starts through it.
  */
-async function mountConnectorReturnRuntime(
-  harness: TeamPageHarness,
+export async function mountConnectorReturnRuntime(
+  harness: Pick<TeamPageHarness, "auth" | "runnerHost" | "Wrapper">,
   launch: ConnectorReturnWireOptions["launch"],
 ): Promise<ConnectorRuntimeFixture> {
   await teamPageSignedIn();
   const { profile, contextMetadata } = useAuthStore.getState();
-  await harness.auth.ingestProjectedSessionSnapshot({
-    status: "signed-in",
-    token: familyBearingToken(TEST_SESSION_FAMILY),
-    profile,
-    contextMetadata,
-    signedOutCause: null,
-  });
+  const projectSession = (issue: number) =>
+    harness.auth.ingestProjectedSessionSnapshot({
+      status: "signed-in",
+      token: familyBearingToken(TEST_SESSION_FAMILY, issue),
+      profile,
+      contextMetadata,
+      signedOutCause: null,
+    });
+  await projectSession(1);
   expect(harness.auth.chosenSignIn().sessionFamily).toBe(TEST_SESSION_FAMILY);
   const recording = recordingConnectorRunner(harness.runnerHost, launch);
   const view = render(
@@ -211,6 +226,7 @@ async function mountConnectorReturnRuntime(
     saved: () => recording.store.saved(),
     persist: (record) => recording.store.save(scope, record),
     receive: recording.receive,
+    refreshSession: () => act(() => projectSession(2)),
   };
 }
 
@@ -222,9 +238,11 @@ export interface WireCall {
 }
 
 type WireAnswer = EnvironmentTransportAnswer;
-type MaybeAnswer = WireAnswer | Promise<WireAnswer> | null;
+type MaybeAnswer = WireAnswer | Promise<WireAnswer | null> | null;
 
 export interface ConnectorReturnWireOptions {
+  /** The environment whose connect-return routes are served. */
+  readonly environmentPath: string;
   readonly providers: readonly string[];
   readonly fixedMcpCatalogueIds: readonly string[];
   /** Answers the capability read; null serves `providers` and `fixedMcpCatalogueIds`. */
@@ -235,8 +253,8 @@ export interface ConnectorReturnWireOptions {
   readonly start: ((call: WireCall) => MaybeAnswer) | null;
   /** Answers a status read, preview, cancel, redeem or choose; null reports waiting, or cancelled. */
   readonly attempt: ((call: WireCall, operation: string) => MaybeAnswer) | null;
-  /** Whether the system browser opens the launcher or the open is rejected. */
-  readonly launch: "opens" | "rejects";
+  /** Whether the system browser opens the launcher, holds, or rejects. */
+  readonly launch: "opens" | "rejects" | (() => Promise<void>);
 }
 
 const WIRE_PROVIDERS = [
@@ -253,8 +271,9 @@ const WIRE_PROVIDERS = [
 ];
 
 const WIRE_DEFAULTS: ConnectorReturnWireOptions = {
+  environmentPath: TEAM_ENVIRONMENT_PATH,
   providers: WIRE_PROVIDERS,
-  fixedMcpCatalogueIds: CONNECTOR_CATALOGUE.filter(
+  fixedMcpCatalogueIds: catalogue.CONNECTOR_CATALOGUE.filter(
     (entry) => entry.signIn === "browser_fixed_client",
   ).map((entry) => entry.id),
   capabilities: null,
@@ -405,9 +424,9 @@ export interface ConnectorReturnWire {
   readonly capabilityReads: () => number;
   readonly prepares: () => readonly WireCall[];
   readonly starts: () => readonly WireCall[];
-  /** Answers the status, preview, cancel, redeem and choose of an attempt no prepare made. */
+  /** Answers the status, preview, cancel, redeem, choose and relaunch of an attempt no prepare made. */
   readonly serve: (attemptId: string, provider: string) => void;
-  /** Status reads, previews, cancels, redeems and chooses of an attempt, in order. */
+  /** Status reads, previews, cancels, redeems, chooses and relaunches of an attempt, in order. */
   readonly attemptCalls: () => ReadonlyArray<{
     readonly operation: string;
     readonly body: Record<string, unknown>;
@@ -420,17 +439,20 @@ const ATTEMPT_OPERATIONS = [
   "cancel",
   "redeem",
   "choose",
+  "relaunch",
 ] as const;
 
 /**
  * Serves the authenticated connect-return wire from the harness's cloud: the
  * capability read, a prepare and a start per provider, and each prepared
- * attempt's status, cancel, redeem and choose. No legacy connect route is served.
+ * attempt's status, cancel, redeem, choose and relaunch. No legacy connect route is served.
  */
-function installConnectorReturnWire(
-  harness: TeamPageHarness,
-  options: ConnectorReturnWireOptions,
+export function installConnectorReturnWire(
+  cloudResponses: TeamEnvironmentCloudResponses,
+  overrides: Partial<ConnectorReturnWireOptions>,
 ): ConnectorReturnWire {
+  const options = { ...WIRE_DEFAULTS, ...overrides };
+  const returnsPath = `${options.environmentPath}/connector-returns`;
   let capabilityReads = 0;
   const prepares: WireCall[] = [];
   const starts: WireCall[] = [];
@@ -439,7 +461,7 @@ function installConnectorReturnWire(
     body: Record<string, unknown>;
   }> = [];
   const known = new Set<string>();
-  harness.cloudResponses.set(`GET ${RETURNS_PATH}/capabilities`, () => {
+  cloudResponses.set(`GET ${returnsPath}/capabilities`, () => {
     capabilityReads += 1;
     return (
       options.capabilities?.() ??
@@ -453,26 +475,31 @@ function installConnectorReturnWire(
   function serveAttempt(attemptId: string, provider: string): void {
     if (known.has(attemptId)) return;
     known.add(attemptId);
+    let phaseId = WIRE_PHASE_ID;
     for (const operation of ATTEMPT_OPERATIONS) {
-      harness.cloudResponses.set(
-        `POST ${RETURNS_PATH}/${attemptId}/${operation}`,
+      cloudResponses.set(
+        `POST ${returnsPath}/${attemptId}/${operation}`,
         async (request: EnvironmentTransportRequest) => {
           const call = { provider, attemptId, body: bodyRecord(request.body) };
           attemptCalls.push({ operation, body: call.body });
           const answer = await options.attempt?.(call, operation);
           if (answer !== null && answer !== undefined) return answer;
+          if (operation === "relaunch") {
+            phaseId = crypto.randomUUID();
+            return wireEnvelope(call, wireAuthorize(provider), phaseId);
+          }
           return wireEnvelope(
             call,
             { kind: operation === "cancel" ? "cancelled" : "waiting" },
-            WIRE_PHASE_ID,
+            phaseId,
           );
         },
       );
     }
   }
   for (const provider of WIRE_PROVIDERS) {
-    harness.cloudResponses.set(
-      `POST ${RETURNS_PATH}/${provider}/prepare`,
+    cloudResponses.set(
+      `POST ${returnsPath}/${provider}/prepare`,
       async (request) => {
         const call = callFor(provider, request.body);
         prepares.push(call);
@@ -487,8 +514,8 @@ function installConnectorReturnWire(
         );
       },
     );
-    harness.cloudResponses.set(
-      `POST ${RETURNS_PATH}/${provider}/start`,
+    cloudResponses.set(
+      `POST ${returnsPath}/${provider}/start`,
       async (request) => {
         const call = callFor(provider, request.body);
         starts.push(call);
@@ -520,7 +547,7 @@ export async function mountConnectorReturns(
   readonly runtime: ConnectorRuntimeFixture;
 }> {
   const options = { ...WIRE_DEFAULTS, ...overrides };
-  const wire = installConnectorReturnWire(harness, options);
+  const wire = installConnectorReturnWire(harness.cloudResponses, options);
   return {
     wire,
     runtime: await mountConnectorReturnRuntime(harness, options.launch),

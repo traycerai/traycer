@@ -1,5 +1,6 @@
 import type {
   LandingDraftProjectionEdit,
+  LandingMirrorSave,
   LandingRecoveryUpgrade,
 } from "@traycer-clients/shared/landing-draft-projection";
 import type {
@@ -75,7 +76,15 @@ export interface DesktopPerWindowStateCapabilities {
   readonly features: readonly DesktopPerWindowStateFeature[];
 }
 
+export interface LandingSiblingSave {
+  readonly sequence: number;
+  readonly draftId: string;
+  readonly successorId: string;
+  readonly editId: string;
+}
+
 export interface DesktopPerWindowStateUpdateAcknowledgement {
+  readonly landingSiblingSaves?: readonly LandingSiblingSave[];
   readonly capabilities: DesktopPerWindowStateCapabilities;
   readonly revision: number;
   readonly landingRejected?: true;
@@ -109,8 +118,19 @@ export interface DesktopPerWindowLandingDraft {
   readonly accountFollowsDefault?: boolean;
   /** The host the draft was opened for; present only while set. */
   readonly namedHostId?: string;
+  /**
+   * The host the renderer's order for a new bot placed the draft on while no
+   * computer served the app; present only while set.
+   */
+  readonly ruleHostId?: string;
+  /** The computer's folders, kept while the draft is on a sandbox. */
+  readonly keptWorkspace?: DesktopJsonValue;
   /** Host that owns or is adopting the mirrored row. */
   readonly mirrorHostId?: string;
+  readonly authoredDigest?: string;
+  readonly mirrorBase?: LandingMirrorSave;
+  readonly mirrorOutstanding?: LandingMirrorSave;
+  readonly keepSubmittedContent?: true;
   /** Closed on this device only, never sent to a host; present only while set. */
   readonly closedOnThisDevice?: true;
   /** This window has edited content the owning host has not acknowledged. */
@@ -175,6 +195,8 @@ export interface DesktopPerWindowSnapshot {
    * and changes nothing else.
    */
   readonly landingDraftsRestored?: readonly string[];
+  /** The sole restored draft continues this editor. Only present on a live handoff. */
+  readonly landingSiblingSourceId?: string;
   readonly landingDraftsRestoredIfMissing?: boolean;
   /** Content the existing fallback must still have for a recovery upgrade. */
   readonly landingRecoveryUpgrades?: Readonly<
@@ -345,6 +367,7 @@ export type DesktopMenuCommandId =
   | "app.about"
   | "app.aboutDetails"
   | "app.reportIssue"
+  | "app.whatsNew"
   | "app.quit"
   | "host.restart"
   | "host.installUpdate"
@@ -1085,7 +1108,10 @@ export interface DesktopWindowsBridge {
     completion: DesktopMarkedDraftMoveCompletion | null,
   ): Promise<boolean>;
   ownership: {
-    snapshot(): Promise<readonly DesktopOwnershipEntry[]>;
+    /** `null` when the window is not bound to the account it asks under. */
+    snapshot(
+      admission: number | undefined,
+    ): Promise<readonly DesktopOwnershipEntry[] | null>;
     claim(
       tabId: string,
       epicId: string,

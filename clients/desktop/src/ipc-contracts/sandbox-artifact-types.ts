@@ -1,5 +1,6 @@
 export {
   ARTIFACT_OBJECT_SPAN_BYTES,
+  isSandboxArtifactRepresentationId,
   type SandboxArtifactBridge,
   type SandboxArtifactCancel,
   type SandboxArtifactReply,

@@ -26,6 +26,7 @@ import {
   type PanelRowRef,
 } from "@/components/task-bots/chat-rows";
 import { ChatRoutingTabMenu } from "@/components/epic-canvas/canvas/chat-routing-menu";
+import type { SentArtifactRename } from "@/hooks/epic/use-rename-editor";
 
 export interface TabStripContextMenuProps {
   readonly groupId: string;
@@ -35,12 +36,14 @@ export interface TabStripContextMenuProps {
   readonly onCloseOthers: (groupId: string, tabId: string) => void;
   readonly onCloseRight: (groupId: string, tabId: string) => void;
   readonly onCloseAll: (groupId: string) => void;
-  readonly onSplit: (
-    groupId: string,
-    tabId: string,
-    axis: SplitDirection,
-    leading: boolean,
-  ) => void;
+  readonly onSplit:
+    | ((
+        groupId: string,
+        tabId: string,
+        axis: SplitDirection,
+        leading: boolean,
+      ) => void)
+    | null;
   readonly onRevealInSidebar: (tab: EpicCanvasTileRef) => void;
   /**
    * The task panel row a chat tab's reveal lands on; `null` for every other
@@ -55,7 +58,11 @@ export interface TabStripContextMenuProps {
    * the rename is committed (Enter / blur), not by the menu itself - the menu
    * only triggers `onEditTitle` to enter edit mode.
    */
-  readonly onRename: (tab: EpicCanvasTileRef, title: string) => void;
+  readonly onRename: (
+    tab: EpicCanvasTileRef,
+    title: string,
+    sentArtifact: SentArtifactRename | null,
+  ) => void;
   /** Whether this tab kind can be renamed (chat / artifact / terminal). */
   readonly canRename: boolean;
   /** Switches the tab title into the inline editable input. */
@@ -162,31 +169,35 @@ export function TabStripContextMenu(props: TabStripContextMenuProps) {
           </ContextMenuItem>
         </>
       ) : null}
-      <ContextMenuSeparator />
-      <ContextMenuItem
-        onSelect={() => onSplit(groupId, tabId, "vertical", true)}
-      >
-        <ChevronUp className="size-4" />
-        Split Up
-      </ContextMenuItem>
-      <ContextMenuItem
-        onSelect={() => onSplit(groupId, tabId, "vertical", false)}
-      >
-        <ChevronDown className="size-4" />
-        Split Down
-      </ContextMenuItem>
-      <ContextMenuItem
-        onSelect={() => onSplit(groupId, tabId, "horizontal", true)}
-      >
-        <ChevronLeft className="size-4" />
-        Split Left
-      </ContextMenuItem>
-      <ContextMenuItem
-        onSelect={() => onSplit(groupId, tabId, "horizontal", false)}
-      >
-        <ChevronRight className="size-4" />
-        Split Right
-      </ContextMenuItem>
+      {onSplit === null ? null : (
+        <>
+          <ContextMenuSeparator />
+          <ContextMenuItem
+            onSelect={() => onSplit(groupId, tabId, "vertical", true)}
+          >
+            <ChevronUp className="size-4" />
+            Split Up
+          </ContextMenuItem>
+          <ContextMenuItem
+            onSelect={() => onSplit(groupId, tabId, "vertical", false)}
+          >
+            <ChevronDown className="size-4" />
+            Split Down
+          </ContextMenuItem>
+          <ContextMenuItem
+            onSelect={() => onSplit(groupId, tabId, "horizontal", true)}
+          >
+            <ChevronLeft className="size-4" />
+            Split Left
+          </ContextMenuItem>
+          <ContextMenuItem
+            onSelect={() => onSplit(groupId, tabId, "horizontal", false)}
+          >
+            <ChevronRight className="size-4" />
+            Split Right
+          </ContextMenuItem>
+        </>
+      )}
       <ContextMenuSeparator />
       {onCopyFilePath === null ? null : (
         <ContextMenuItem onSelect={onCopyFilePath}>

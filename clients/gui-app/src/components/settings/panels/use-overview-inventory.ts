@@ -1,3 +1,4 @@
+import { afterPlacement } from "@/lib/query/placement-read";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { isHostTransportFailure } from "@/lib/host-error-toast";
@@ -47,13 +48,60 @@ export function useInventoryAnswer<Data>(
   key: QueryKey,
   query: UseQueryResult<Data> | null,
   subject: string | null,
-): { data: Data; version: number; isCurrent: () => boolean } | null {
+): {
+  data: Data;
+  answeredAt: number;
+  version: number;
+  isCurrent: () => boolean;
+} | null {
   const client = useQueryClient();
   const hash = client.defaultQueryOptions({ queryKey: key }).queryHash;
-  const enabled = query?.isEnabled === true && subject !== null;
   const cloudRead =
     hostQueryKeys.matchesMethodOnAnyHost(key, "environment.secrets.list") ||
     hostQueryKeys.matchesMethodOnAnyHost(key, "environment.host.list");
+  return useInventoryEntry(
+    hash,
+    query,
+    subject,
+    cloudRead ? "cloud" : "status",
+  );
+}
+
+// The same computer and viewer can move from a pool answer to a personal
+// computer's answer. Follow the exact cache entry selected by the observer.
+export function useBindingAnswer(
+  query: Extract<EnvironmentHostRead, { kind: "binding" }>["query"] | null,
+  subject: string | null,
+  hostId: string | null,
+  viewerId: string | null,
+) {
+  const client = useQueryClient();
+  const hash = query?.entryHash ?? "";
+  const answer = useInventoryEntry(hash, query, subject, "binding");
+  if (answer === null || hostId === null || viewerId === null) return null;
+  return {
+    ...answer,
+    // A new serving computer can take over in layout, before the effect that
+    // accepts a move runs. The old computer's cache entry can still be valid.
+    isCurrent: () => {
+      const queryKey = hostEnvironmentBindingQueryKey(hostId, viewerId);
+      return (
+        answer.isCurrent() &&
+        client.defaultQueryOptions({ queryKey }).queryHash === hash
+      );
+    },
+  };
+}
+
+function useInventoryEntry<Data>(
+  hash: string,
+  query: UseQueryResult<Data> | null,
+  subject: string | null,
+  kind: "binding" | "cloud" | "status",
+) {
+  const client = useQueryClient();
+  const enabled = query?.isEnabled === true && subject !== null;
+  const cloudRead = kind === "cloud";
   const request = useMemo(
     () =>
       enabled
@@ -72,12 +120,11 @@ export function useInventoryAnswer<Data>(
   const [answer, setAnswer] = useState<{
     request: typeof request;
     version: number;
+    answeredAt: number;
     valid: () => boolean;
   } | null>(null);
   const [cancelled, setCancelled] = useState<typeof request>(null);
-  const bindingRead =
-    hostQueryKeys.matchesMethodOnAnyHost(key, "environment.host.read") ||
-    hostQueryKeys.matchesMethodOnAnyHost(key, "environment.binding.read");
+  const bindingRead = kind === "binding";
   const refetch = query?.refetch;
   useEffect(() => {
     if (request === null || refetch === undefined) return;
@@ -104,6 +151,7 @@ export function useInventoryAnswer<Data>(
       const version = active;
       setAnswer({
         request,
+        answeredAt: Date.now(),
         version,
         valid: () => active === version && cache.get(requestHash) === entry,
       });
@@ -141,8 +189,7 @@ export function useInventoryAnswer<Data>(
     };
     // A request can already have resolved while its cache still says fetching.
     // Let that completion drain before accepting answers for the new subject.
-    if (retire && entry && entry.state.fetchStatus !== "idle")
-      void entry.cancel({ revert: true }).then(start);
+    if (retire) void afterPlacement(entry, start);
     else start();
     return () => {
       disposed = true;
@@ -167,7 +214,12 @@ export function useInventoryAnswer<Data>(
     );
   };
   return isCurrent()
-    ? { data: query.data, version: answer.version, isCurrent }
+    ? {
+        data: query.data,
+        answeredAt: answer.answeredAt,
+        version: answer.version,
+        isCurrent,
+      }
     : null;
 }
 
@@ -472,10 +524,11 @@ export function useOverviewInventoryBinding(
     )?.data ?? null;
   const subject = bindingSubject(identity, status);
   const binding =
-    useInventoryAnswer(
-      hostEnvironmentBindingQueryKey(hostKey, authority?.viewer ?? ""),
+    useBindingAnswer(
       placement.kind === "binding" ? placement.query : null,
       subject,
+      hostId,
+      authority?.viewer ?? null,
     )?.data ?? null;
   const placementRetry = useInventoryRetry(access, placement, subject, binding);
   const waitingForComputer = useLostPlacementWait(

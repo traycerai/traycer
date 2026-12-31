@@ -1,24 +1,21 @@
 import { useEffect, useState } from "react";
 import {
   acknowledgeSettingsOpenIntent,
-  useSkillPageAsked,
   type SkillPageOpen,
 } from "@/stores/tabs/settings-open-intent-store";
 
 /**
- * A bell row asking the Skills page showing `environmentId` to open at a
- * place in it: `onAsked` runs once for each such open, in the render that
- * brings it, so it wins over a reset to Skills made earlier in that render.
+ * Apply each request from the bell or a bot's settings once, in the render
+ * that admits it, so it wins over an earlier reset to Skills in that render.
  *
  * Returns the latest open, or null before any. Keyed on its id, Activity
  * starts afresh on each press, also one made while it is already open: it
  * reads again from the opening period.
  */
 export function useAskedPage(
-  environmentId: string,
+  asked: SkillPageOpen | null,
   onAsked: (asked: SkillPageOpen) => void,
 ): SkillPageOpen | null {
-  const asked = useSkillPageAsked(environmentId);
   const [answered, setAnswered] = useState<SkillPageOpen | null>(null);
   if (asked !== null && asked.id !== answered?.id) {
     setAnswered(asked);

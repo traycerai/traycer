@@ -20,6 +20,11 @@ import {
   type HideKind,
 } from "./chat-scroll-model-support";
 import "@/index.css";
+import {
+  APP_FONT_WAIT_LIMIT_MS,
+  waitForAppFonts,
+} from "@/lib/wait-for-app-fonts";
+import { setMessageButtonPositionFromLocation } from "./chat-tree-fixture-session";
 
 /**
  * The real `ChatMessages` on the legacy line, for the counterexamples of
@@ -60,19 +65,25 @@ function assistantMessage(index: number, paragraphs: number): ChatMessage {
 
 /** `?tallAt=<i>&tallp=<n>`: the reply at message index `i` has `n` paragraphs.
  *  `?tail=<n>`: the last reply has `n` paragraphs. `?short=1`: every earlier
- *  reply has one, so the list's average row estimate stays small. */
+ *  reply has one, so the list's average row estimate stays small.
+ *  `?tallUserAt=<i>`: the question at message index `i` is thousands of
+ *  pixels tall before it collapses. */
 function initialMessages(): ChatMessage[] {
   const params = new URLSearchParams(window.location.search);
   const tailParagraphs = Number(params.get("tail") ?? 0);
   const short = params.get("short") === "1";
   const tallAt = Number(params.get("tallAt") ?? -1);
   const tallParagraphs = Number(params.get("tallp") ?? 1);
+  const tallUserAt = Number(params.get("tallUserAt") ?? -1);
   const lastIndex = TURNS * 2 - 1;
   return Array.from({ length: TURNS * 2 }, (_unused, index) => {
     if (index % 2 === 0) {
       return {
         ...makeMessage(index, "user"),
-        content: `Question ${index / 2}: ${"what about this? ".repeat(1 + (index % 5))}`,
+        content:
+          index === tallUserAt
+            ? "A long pasted prompt. ".repeat(1500)
+            : `Question ${index / 2}: ${"what about this? ".repeat(1 + (index % 5))}`,
         persistentMessageId: `message-${index}`,
       };
     }
@@ -510,11 +521,15 @@ export function Fixture() {
 const container = document.querySelector("#root");
 if (container === null) throw new Error("probe root missing");
 const root = createRoot(container);
-// Imported only on its own line: that module opens a session store at load.
-if (new URLSearchParams(window.location.search).get("line") === "windowed") {
-  void import("./chat-scroll-model-windowed").then(({ WindowedFixture }) => {
-    root.render(<WindowedFixture />);
-  });
-} else {
-  root.render(<Fixture />);
-}
+setMessageButtonPositionFromLocation();
+// The app renders only once its font is ready, so the fixture does too.
+void waitForAppFonts(document.fonts, APP_FONT_WAIT_LIMIT_MS).then(() => {
+  // Imported only on its own line: that module opens a session store at load.
+  if (new URLSearchParams(window.location.search).get("line") === "windowed") {
+    void import("./chat-scroll-model-windowed").then(({ WindowedFixture }) => {
+      root.render(<WindowedFixture />);
+    });
+  } else {
+    root.render(<Fixture />);
+  }
+});

@@ -496,7 +496,58 @@ function openWrite(lifetime: WriteLifetime): LandingImageWrite {
   return { put: (bytes) => putUnder(lifetime, bytes, hold), end };
 }
 
-/** Hashes an open write or restore holds (`LandingImageWrite.end`). */
+/** Stores attached files, held from their put to the end as a write's images are. */
+export interface DraftFileWrite {
+  /** Store a file's `bytes` under `hash`, their SHA-256. */
+  put(hash: string, bytes: ImageBytes): Promise<void>;
+  /** As {@link LandingImageWrite.end}. */
+  end(): void;
+}
+
+/**
+ * Begin a write of attached files, as `startImageWrite` begins one of images.
+ * A file is up to 64 MiB, so it never joins the session: it is read back when
+ * it is uploaded.
+ */
+export function startDraftFileWrite(): DraftFileWrite {
+  const lifetime = beginLifetime(true);
+  const { hold, end } = openWriteHold();
+  return {
+    put: async (hash, bytes) => {
+      hold(hash);
+      if (!lifetimeCurrent(lifetime)) throw new LandingImageWriteSuperseded();
+      await writeUntilDurable(hash, bytes, lifetime);
+    },
+    end,
+  };
+}
+
+/**
+ * Keeps a file on this device while `run` is under way. It stays after that where a
+ * draft or a held message names it by then.
+ */
+export async function withFileOnDevice<T>(
+  hash: string,
+  bytes: ImageBytes,
+  run: () => Promise<T>,
+): Promise<T> {
+  const write = startDraftFileWrite();
+  try {
+    await write.put(hash, bytes);
+    return await run();
+  } finally {
+    write.end();
+  }
+}
+
+/** Keeps the files under `hashes` through every sweep until the returned release. */
+export function holdDraftFiles(hashes: ReadonlyArray<string>): () => void {
+  const { hold, end } = openWriteHold();
+  hashes.forEach(hold);
+  return end;
+}
+
+/** Hashes an open write, restore or file hold keeps (`LandingImageWrite.end`). */
 export function writeHeldHashKeys(): string[] {
   const hashes = new Set<string>();
   for (const held of writeHolds) {
@@ -895,10 +946,11 @@ export async function deleteImageBytesUnchecked(hash: string): Promise<void> {
 /**
  * The session cache is this module's OWN root, and the earliest signal there is:
  * `writeImageUnderHash` seeds it before the durable write, so a paste that began
- * during a sweep is visible here before its bytes are.
+ * during a sweep is visible here before its bytes are. An attached file joins no
+ * session, so its open write says the same.
  */
 function stillRooted(hash: string, isRooted: ImageRootProbe): boolean {
-  if (session.has(hash)) return true;
+  if (session.has(hash) || writeHeldHashKeys().includes(hash)) return true;
   // A probe that cannot say has not said "unreferenced": before the delete
   // the bytes stay, and after it they are written back, or held in custody
   // while that write is refused.

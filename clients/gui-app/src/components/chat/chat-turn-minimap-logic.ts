@@ -1,4 +1,9 @@
 import {
+  isWrittenByPerson,
+  outsideCategory,
+} from "@traycer/protocol/persistence/chat-transcript/outside-activity";
+import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
+import {
   isPersonReactionEntry,
   personReactionOfRow,
 } from "@/lib/chat/person-reaction-rows";
@@ -279,6 +284,59 @@ export function resolveChatTurnMinimapCurrentIndex(
   return bestIndex;
 }
 
+/** Where the turns of the chat's rows stand in a saved picture of them. */
+export interface ChatTurnMinimapPicturePlace {
+  /** The rows the list holds, as a range of the chat's rows. Empty when the
+   *  chat's rows have none of them. */
+  readonly sliceRange: { readonly start: number; readonly end: number };
+  /** Where a chat row is in the picture, or `null` where it is not drawn. */
+  readonly pictureIndex: (rowIndex: number) => number | null;
+}
+
+/**
+ * Finds the chat's rows in a saved picture by key: the picture can lack rows
+ * and draw others in their place, so an index into one says nothing about the
+ * other. One per rail. It keeps the last pair's lookup, which every scroll
+ * event over the same picture reads.
+ */
+export function createChatTurnMinimapPicturePlacer(): (
+  rows: ReadonlyArray<TranscriptListRow>,
+  picture: ReadonlyArray<TranscriptListRow>,
+  /** The part of the picture the list holds, `[start, end)`. */
+  held: { readonly start: number; readonly end: number },
+) => ChatTurnMinimapPicturePlace {
+  let last: {
+    readonly rows: ReadonlyArray<TranscriptListRow>;
+    readonly picture: ReadonlyArray<TranscriptListRow>;
+    readonly inRows: ReadonlyMap<string, number>;
+    readonly inPicture: ReadonlyMap<string, number>;
+  } | null = null;
+  return (rows, picture, held) => {
+    if (last === null || last.rows !== rows || last.picture !== picture) {
+      last = {
+        rows,
+        picture,
+        inRows: new Map(rows.map((row, index) => [row.key, index])),
+        inPicture: new Map(picture.map((row, index) => [row.key, index])),
+      };
+    }
+    const { inRows, inPicture } = last;
+    const drawn = picture
+      .slice(held.start, held.end)
+      .flatMap((row) => inRows.get(row.key) ?? []);
+    const first = drawn.at(0);
+    const end = drawn.at(-1);
+    return {
+      sliceRange:
+        first === undefined || end === undefined
+          ? { start: 0, end: 0 }
+          : { start: first, end: end + 1 },
+      pictureIndex: (rowIndex) =>
+        inPicture.get(rows.at(rowIndex)?.key ?? "") ?? null,
+    };
+  };
+}
+
 export const CHAT_TURN_MINIMAP_PREVIEW_MAX_CHARS = 200;
 const PREVIEW_SOURCE_SCAN_LIMIT = 16_384;
 const WHITESPACE_RE = /\s/;
@@ -340,17 +398,31 @@ export interface ChatTurnMinimapItem extends MinimapListEntry {
 }
 
 /**
+ * Whether the index says an unloaded user row is a service's event. Its `end`
+ * can be a service's notice, an answer to a request or a person's message the
+ * agent never got, and an older host says nothing: those rows are known once
+ * they load.
+ */
+function isServiceEventEntry({ outside }: RowSkeletonEntry): boolean {
+  return outside?.kind === "arrival" && !isWrittenByPerson(outside.category);
+}
+
+/**
  * Whether a row is a HUMAN-sent user turn - the only kind the rail lists. A
  * person's reaction is no turn of theirs: it is a mark under a bot's message.
+ * Nor is an event a connected service sent, though its row has the user role.
  * Answerable for unhydrated rows too: the skeleton carries `role`,
  * `sentByAgent` and `preview` precisely so the minimap can list a turn whose
  * body has not arrived (see `row-skeleton.ts`).
  */
 function isHumanUserRow(row: TranscriptListRow): boolean {
   if (row.kind === "hydrated") {
+    const { role, agentSenderInfo, externalMessage } = row.model;
     return (
-      row.model.role === "user" &&
-      row.model.agentSenderInfo === null &&
+      role === "user" &&
+      agentSenderInfo === null &&
+      (externalMessage === undefined ||
+        isWrittenByPerson(outsideCategory(externalMessage))) &&
       personReactionOfRow(row.model) === null
     );
   }
@@ -359,6 +431,7 @@ function isHumanUserRow(row: TranscriptListRow): boolean {
     row.entry !== null &&
     row.entry.role === "user" &&
     row.entry.sentByAgent !== true &&
+    !isServiceEventEntry(row.entry) &&
     !isPersonReactionEntry(row.entry)
   );
 }
@@ -432,9 +505,18 @@ interface ChatTurnMinimapTurnMemory {
   derives: number;
 }
 
+/** Navigation follows the original turn order. Several entries can share
+ * one on-screen position while a line or a conversation is closed. */
+export interface MinimapActivity {
+  readonly source: readonly TranscriptListRow[];
+  readonly opened: readonly string[];
+  readonly targets: ReadonlyMap<string, { readonly line: string }>;
+}
+
 function deriveChatTurnMinimapItems(
   rows: ReadonlyArray<TranscriptListRow>,
   memory: ChatTurnMinimapTurnMemory,
+  activity: MinimapActivity | undefined,
 ): ChatTurnMinimapDerive {
   memory.derives += 1;
   const derive = memory.derives;
@@ -446,23 +528,36 @@ function deriveChatTurnMinimapItems(
   const senders: Array<{ rowIndex: number; sender: string | null }> = [];
 
   // A turn's span ends where the next one starts.
-  let rowIndex = nextHumanRowIndex(rows, 0);
-  while (rowIndex !== -1) {
-    const next = nextHumanRowIndex(rows, rowIndex + 1);
-    const row = rows[rowIndex];
-    const endRowIndex = (next === -1 ? rows.length : next) - 1;
+  const source = activity?.source ?? rows;
+  const positions = activity && {
+    targets: activity.targets,
+    byKey: new Map(rows.map((row, index) => [row.key, index])),
+  };
+  const position = (at: number): number => {
+    if (at === -1) return rows.length;
+    if (!positions) return at;
+    const key = source[at].key;
+    const line = positions.targets.get(key)?.line;
+    return positions.byKey.get(key) ?? positions.byKey.get(line ?? key) ?? at;
+  };
+  let at = nextHumanRowIndex(source, 0);
+  while (at !== -1) {
+    const next = nextHumanRowIndex(source, at + 1);
+    const row = source[at];
+    const rowIndex = position(at);
+    const endRowIndex = Math.max(rowIndex, position(next) - 1);
     // Positional, not an options object: this runs once per turn per window,
     // and the point of it is to allocate nothing for a turn that held still.
     const item = rememberedTurnItem(memory, row, rowIndex, endRowIndex);
     if (memory.senderFirst && row.kind === "hydrated") {
-      senders.push({ rowIndex, sender: row.model.senderLabel });
+      senders.push({ rowIndex: at, sender: row.model.senderLabel });
     }
     if (items === null && previous[count] !== item) {
       items = previous.slice(0, count);
     }
     items?.push(item);
     count += 1;
-    rowIndex = next;
+    at = next;
   }
 
   if (memory.turns.size > count) {
@@ -623,7 +718,11 @@ function unplacedRowKeys(rows: ReadonlyArray<TranscriptListRow>): string {
 interface ChatTurnMinimapDeriveCaches {
   readonly byWindow: WeakMap<
     object,
-    { readonly key: string; readonly derive: ChatTurnMinimapDerive }
+    {
+      readonly key: string;
+      readonly opened: readonly string[] | undefined;
+      readonly derive: ChatTurnMinimapDerive;
+    }
   >;
   readonly byRows: WeakMap<object, ReadonlyArray<ChatTurnMinimapItem>>;
   /** What a miss derives against, so it rebuilds only the turns that moved. */
@@ -714,26 +813,30 @@ export function chatTurnMinimapItems(input: {
   readonly window: TranscriptWindow | null;
   readonly senderFirst: boolean;
   readonly cache: ChatTurnMinimapItemsCache;
+  readonly activity?: MinimapActivity;
 }): ReadonlyArray<ChatTurnMinimapItem> {
-  const { rows, window, senderFirst, cache } = input;
+  const { rows, window, senderFirst, cache, activity } = input;
   const caches = senderFirst ? cache.senderFirst : cache.preview;
   if (window === null) {
     const cached = caches.byRows.get(rows);
     if (cached !== undefined) return cached;
-    const { items } = deriveChatTurnMinimapItems(rows, caches.memory);
+    const { items } = deriveChatTurnMinimapItems(rows, caches.memory, activity);
     caches.byRows.set(rows, items);
     return items;
   }
-  const key = deriveCacheKey(rows);
+  const key = activity
+    ? `${deriveCacheKey(activity.source)}:${String(rows.length)}:${String(activity.targets.size)}`
+    : deriveCacheKey(rows);
   const cached = caches.byWindow.get(window);
   if (
     cached !== undefined &&
     cached.key === key &&
-    !sendersMoved(rows, cached.derive.senders)
+    cached.opened === activity?.opened &&
+    !sendersMoved(activity?.source ?? rows, cached.derive.senders)
   ) {
     return cached.derive.items;
   }
-  const derive = deriveChatTurnMinimapItems(rows, caches.memory);
-  caches.byWindow.set(window, { key, derive });
+  const derive = deriveChatTurnMinimapItems(rows, caches.memory, activity);
+  caches.byWindow.set(window, { key, derive, opened: activity?.opened });
   return derive.items;
 }

@@ -190,6 +190,85 @@ describe("groupPrItemsByRepo", () => {
     ).toEqual(["traycer", "traycer-internal"]);
   });
 
+  /** A row of one spelling of a repository, told apart by its PR number. */
+  function spelled(
+    owner: string,
+    repo: string,
+    prNumber: number,
+    overrides: Partial<PrLightItem>,
+  ): PrLightItem {
+    return item({
+      base: { owner, repo, prNumber },
+      repoIdentifier: { owner, repo },
+      ...overrides,
+    });
+  }
+
+  it.each([
+    ["capitalized row first", ["Acme/App", "acme/app"]],
+    ["lowercase row first", ["acme/app", "Acme/App"]],
+  ])(
+    "groups a repository's spellings under the capitalized heading, %s",
+    (_name, spellings) => {
+      const groups = groupPrItemsByRepo(
+        spellings.map((spelling, index) => {
+          const [owner, repo] = spelling.split("/");
+          return spelled(owner, repo, index + 1, {});
+        }),
+      );
+
+      expect(groups.map((group) => group.repoIdentifier)).toEqual([
+        { owner: "Acme", repo: "App" },
+      ]);
+      expect(groups[0]?.items).toHaveLength(2);
+    },
+  );
+
+  it("keeps the first capitalized spelling, and a lowercase-only repository's own", () => {
+    const groups = groupPrItemsByRepo([
+      spelled("acme", "app", 1, {}),
+      spelled("Acme", "app", 2, {}),
+      spelled("acme", "App", 3, {}),
+      spelled("acme", "docs", 4, {}),
+    ]);
+
+    expect(groups.map((group) => group.repoIdentifier)).toEqual([
+      { owner: "Acme", repo: "app" },
+      { owner: "acme", repo: "docs" },
+    ]);
+  });
+
+  it("keeps a submodule group under its parent when their rows differ in case", () => {
+    const groups = groupPrItemsByRepo([
+      spelled("Acme", "App", 1, {}),
+      spelled("acme", "app", 2, { linkGroupKey: "/w/pair" }),
+      spelled("acme", "docs", 3, {}),
+      spelled("acme", "sub", 4, {
+        repoRole: "submodule",
+        linkGroupKey: "/w/pair",
+      }),
+      spelled("Acme", "Sub", 5, { repoRole: "submodule" }),
+    ]);
+
+    expect(groups.map((group) => group.repoIdentifier)).toEqual([
+      { owner: "Acme", repo: "App" },
+      { owner: "Acme", repo: "Sub" },
+      { owner: "acme", repo: "docs" },
+    ]);
+  });
+
+  it("keeps two different repositories apart", () => {
+    const groups = groupPrItemsByRepo([
+      spelled("Acme", "App", 1, {}),
+      spelled("other", "app", 2, {}),
+    ]);
+
+    expect(groups.map((group) => group.repoIdentifier)).toEqual([
+      { owner: "Acme", repo: "App" },
+      { owner: "other", repo: "app" },
+    ]);
+  });
+
   it("orders rows open → merged → closed within a group", () => {
     const groups = groupPrItemsByRepo([
       item({ state: "closed", base: null, headRefName: "closed-head" }),
@@ -593,6 +672,26 @@ describe("groupPrItemsByRepo stack blocks", () => {
             : `absent:${entry.count}`,
         ),
       ).toEqual(["absent:2", 4, 3, "absent:1", 1]);
+    });
+
+    it("keeps both PRs when a reorder temporarily gives them the same position", () => {
+      const first = pr(1, { stack: nativeStack(2, 2) });
+      const second = pr(2, { stack: nativeStack(2, 2), state: "merged" });
+      const groups = groupPrItemsByRepo([first, second]);
+      const gap = { kind: "absent", count: 1, topPosition: 1 };
+      expect(prStackRailEntries(asStack(groups[0].blocks[0]))).toEqual([
+        { kind: "layer", item: first },
+        { kind: "layer", item: second },
+        gap,
+      ]);
+      const filtered = filterPrRepoGroups(
+        groups,
+        (row) => row.state === "open",
+      );
+      expect(prStackRailEntries(asStack(filtered[0].blocks[0]))).toEqual([
+        { kind: "layer", item: first },
+        gap,
+      ]);
     });
 
     it("spans the highest size and position its rows report", () => {

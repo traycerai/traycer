@@ -63,6 +63,7 @@ import {
   type EnvironmentDescriptorV11,
   type EnvironmentListResponse,
 } from "@traycer/protocol/host/environment/contracts";
+import { useSettingsScopeStore } from "@/stores/settings/settings-scope-store";
 import { hashAppQueryKey } from "@/lib/query/query-key-hash";
 import { ENVIRONMENT_CLOUD_QUERY_SCOPE } from "@/hooks/environment/use-environment-cloud";
 import {
@@ -473,8 +474,15 @@ export function setTeamEnvironmentCloudOverride(
   environmentCloudOverride = cloud;
 }
 
+let cachedWindowHostScope: { readonly hostId: string | null } = {
+  hostId: null,
+};
+
 export function windowHostScopeMock(): { hostId: string | null } {
-  return { hostId: windowHostBoundary.hostId };
+  if (cachedWindowHostScope.hostId !== windowHostBoundary.hostId) {
+    cachedWindowHostScope = { hostId: windowHostBoundary.hostId };
+  }
+  return cachedWindowHostScope;
 }
 
 export function requireViewingHostClient(): HostClient<HostRpcRegistry> {
@@ -1146,7 +1154,7 @@ function publishAccountTeams(
   useAuthStore.setState({ shareableTeams });
 }
 
-function negotiatedTeamSubscription(team: {
+export function negotiatedTeamSubscription(team: {
   readonly teamId: string;
   readonly slug: string;
 }): unknown {
@@ -1455,7 +1463,9 @@ export function mountTeamPageThroughBoundary(
   };
 }
 
-function teamEnvironmentList(role: TeamPageRole): EnvironmentListResponseV11 {
+export function teamEnvironmentList(
+  role: TeamPageRole,
+): EnvironmentListResponseV11 {
   return {
     environments: [
       {
@@ -2061,6 +2071,7 @@ function assembleTeamPage(
 }
 
 export function resetTeamPageHarness(): void {
+  useSettingsScopeStore.getState().reset();
   negotiatedTeams = [];
   for (const mounted of activeTeamPageRuntimes.splice(0)) {
     mounted.runtime.dispose();

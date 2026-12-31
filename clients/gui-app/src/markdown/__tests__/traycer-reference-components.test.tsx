@@ -5,12 +5,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const OPEN_EPIC_ID = "epic-open";
 
-// A fake open-epic handle. The hook only reads `handle.epicId` and
-// `handle.store.getState()` (which is fed straight into the mocked
-// `epicNodeRefForNodeId`), so an empty state object is enough.
-let mockHandle: { epicId: string; store: { getState: () => object } } | null = {
+// The target selector below accepts an empty task snapshot.
+let mockHandle: {
+  epicId: string;
+  store: { getState: () => object; subscribe: () => () => void };
+} | null = {
   epicId: OPEN_EPIC_ID,
-  store: { getState: () => ({}) },
+  store: { getState: () => ({}), subscribe: () => () => undefined },
 };
 
 vi.mock("@/providers/use-open-epic-handle", () => ({
@@ -32,14 +33,13 @@ vi.mock("@tanstack/react-router", () => ({
   useNavigate: () => navigate,
 }));
 
-// `epicNodeRefForNodeId` resolves a same-epic node id into a ref (or null). The
+// `epicNodeTargetForNodeId` resolves a same-epic node id into a ref (or null). The
 // test maps a handful of known ids; everything else resolves to null.
-const epicNodeRefForNodeId = vi.fn(
+const epicNodeTargetForNodeId = vi.fn(
   (_state: object, nodeId: string, fallbackHostId: string) => {
     if (nodeId === "spec-1") {
       return {
         id: "spec-1",
-        instanceId: "inst-spec",
         type: "spec",
         name: "Spec One",
         hostId: fallbackHostId,
@@ -48,7 +48,6 @@ const epicNodeRefForNodeId = vi.fn(
     if (nodeId === "ticket-1") {
       return {
         id: "ticket-1",
-        instanceId: "inst-ticket",
         type: "ticket",
         name: "Ticket One",
         hostId: fallbackHostId,
@@ -57,7 +56,6 @@ const epicNodeRefForNodeId = vi.fn(
     if (nodeId === "chat-1") {
       return {
         id: "chat-1",
-        instanceId: "inst-chat",
         type: "chat",
         name: "Chat One",
         hostId: fallbackHostId,
@@ -71,8 +69,8 @@ const epicNodeRefForNodeId = vi.fn(
 // real hook, which finds no mounted task here.
 vi.mock("@/lib/epic-selectors", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/epic-selectors")>()),
-  epicNodeRefForNodeId: (state: object, nodeId: string, fallback: string) =>
-    epicNodeRefForNodeId(state, nodeId, fallback),
+  epicNodeTargetForNodeId: (state: object, nodeId: string, fallback: string) =>
+    epicNodeTargetForNodeId(state, nodeId, fallback),
 }));
 
 // The chip imports the canvas store and `@dnd-kit/core` at its module top, so
@@ -86,6 +84,7 @@ const {
   resolveTabIdForEpic,
   useDraggableSpy,
   setNodeRefSpy,
+  pointerDownSpy,
 } = vi.hoisted(() => ({
   openTile: vi.fn(),
   resolveTargetTabForEpic: vi.fn(() => "tab-for-open-epic"),
@@ -107,6 +106,8 @@ const {
   // assert the drag surface is actually attached to the rendered button (not
   // just that `useDraggable` was called with the right input).
   setNodeRefSpy: vi.fn<(element: HTMLElement | null) => void>(),
+  // The listener dnd-kit starts a drag from, to assert it reaches the button.
+  pointerDownSpy: vi.fn(),
 }));
 
 // `useEpicCanvasStore` is used as a selector hook by the chip's drag source, so
@@ -138,11 +139,7 @@ vi.mock("@dnd-kit/core", () => ({
   useDraggable: (args: { id: string; disabled: boolean; data: unknown }) => {
     useDraggableSpy(args);
     return {
-      // A marker attribute the chip spreads onto its button - lets a test assert
-      // the drag surface is wired to the DOM (a broken `ref`/spread would drop
-      // it) rather than only asserting the `useDraggable` input.
-      attributes: { "data-dnd-attached": "true" },
-      listeners: {},
+      listeners: { onPointerDown: pointerDownSpy },
       setNodeRef: setNodeRefSpy,
       isDragging: false,
     };
@@ -202,11 +199,14 @@ function setEffectiveHostId(hostId: string | null): void {
 }
 
 beforeEach(() => {
-  mockHandle = { epicId: OPEN_EPIC_ID, store: { getState: () => ({}) } };
+  mockHandle = {
+    epicId: OPEN_EPIC_ID,
+    store: { getState: () => ({}), subscribe: () => () => undefined },
+  };
   mockActiveHostId = "active-host-1";
   setEffectiveHostId(mockActiveHostId);
   navigate.mockClear();
-  epicNodeRefForNodeId.mockClear();
+  epicNodeTargetForNodeId.mockClear();
   openTile.mockClear();
   resolveTargetTabForEpic.mockClear();
   resolveTabIdForEpic.mockClear();
@@ -214,6 +214,7 @@ beforeEach(() => {
   openOrFocusEpicIntent.mockClear();
   useDraggableSpy.mockClear();
   setNodeRefSpy.mockClear();
+  pointerDownSpy.mockClear();
 });
 
 afterEach(() => {
@@ -246,7 +247,7 @@ describe("legacy traycer-* reference components", () => {
       {
         node: {
           id: "spec-1",
-          instanceId: "inst-spec",
+          instanceId: expect.any(String) as string,
           type: "spec",
           name: "Spec One",
           hostId: "active-host-1",
@@ -276,7 +277,7 @@ describe("legacy traycer-* reference components", () => {
       {
         node: {
           id: "chat-1",
-          instanceId: "inst-chat",
+          instanceId: expect.any(String) as string,
           type: "chat",
           name: "Chat One",
           hostId: "active-host-1",
@@ -342,7 +343,9 @@ describe("legacy traycer-* reference components", () => {
       </TraycerEpicReference>,
     );
 
-    clickRef("Some Epic");
+    const chip = screen.getByRole("button", { name: "Some Epic" });
+    expect(chip.querySelector("svg.lucide-layers")).not.toBeNull();
+    fireEvent.click(chip);
 
     expect(openTile).not.toHaveBeenCalled();
     expect(navigateToTabIntent).toHaveBeenCalledTimes(1);
@@ -451,9 +454,9 @@ describe("same-epic spec/ticket chips are canvas drag sources", () => {
       },
     });
     // The drag surface is actually attached to the rendered button (ref +
-    // attributes), not merely requested from `useDraggable`.
-    const button = screen.getByRole("button", { name: "Spec One" });
-    expect(button.getAttribute("data-dnd-attached")).toBe("true");
+    // listeners), not merely requested from `useDraggable`.
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Spec One" }));
+    expect(pointerDownSpy).toHaveBeenCalledOnce();
     expect(setNodeRefSpy).toHaveBeenCalled();
     expect(
       setNodeRefSpy.mock.calls.some(
@@ -489,8 +492,8 @@ describe("same-epic spec/ticket chips are canvas drag sources", () => {
         hostId: "active-host-1",
       },
     });
-    const button = screen.getByRole("button", { name: "Ticket One" });
-    expect(button.getAttribute("data-dnd-attached")).toBe("true");
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Ticket One" }));
+    expect(pointerDownSpy).toHaveBeenCalledOnce();
     expect(setNodeRefSpy).toHaveBeenCalled();
   });
 
@@ -506,8 +509,6 @@ describe("same-epic spec/ticket chips are canvas drag sources", () => {
 
     // A click-only chip never touches the canvas store or dnd-kit.
     expect(useDraggableSpy).not.toHaveBeenCalled();
-    const button = screen.getByRole("button", { name: "Ticket Nine" });
-    expect(button.getAttribute("data-dnd-attached")).toBeNull();
     // Click semantics are unchanged - it still navigates.
     clickRef("Ticket Nine");
     expect(navigateToTabIntent).toHaveBeenCalledTimes(1);
@@ -537,8 +538,6 @@ describe("same-epic spec/ticket chips are canvas drag sources", () => {
     );
 
     expect(useDraggableSpy).not.toHaveBeenCalled();
-    const button = screen.getByRole("button", { name: "Chat One" });
-    expect(button.getAttribute("data-dnd-attached")).toBeNull();
     // Click still opens the same-epic chat tile.
     clickRef("Chat One");
     expect(openTile).toHaveBeenCalledTimes(1);
@@ -552,8 +551,7 @@ describe("same-epic spec/ticket chips are canvas drag sources", () => {
     );
 
     expect(useDraggableSpy).not.toHaveBeenCalled();
-    const button = screen.getByRole("button", { name: "Some Epic" });
-    expect(button.getAttribute("data-dnd-attached")).toBeNull();
+    expect(screen.getByRole("button", { name: "Some Epic" })).toBeTruthy();
   });
 });
 

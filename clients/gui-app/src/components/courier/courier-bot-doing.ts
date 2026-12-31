@@ -1,19 +1,25 @@
 import { activityToolKind } from "@traycer/protocol/host/agent/gui/activity-step-label";
-import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
+import { RETRY_IN_PROGRESS_ERROR_CODE } from "@traycer/protocol/host/agent/gui/retry-feedback";
+import { isSendToPerson } from "@traycer/protocol/persistence/chat-transcript/person-message";
 import { assistantRowTurnKey } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
+import { isPersonReplyToolName } from "@/lib/chat/traycer-tool-name";
 import type {
   ChatMessage,
   MessageSegment,
+  ProviderNoticeSegment,
   ToolSegment,
 } from "@/stores/composer/chat-store";
 
 /**
  * What a bot is doing in its running turn, as its working line names it: the
- * step its turn is in, or `working` when no step is in flight (between steps,
- * before the first token, a queued message starting).
+ * step its turn is in, or, when no step is in flight (between steps, before
+ * the first token, a queued message starting), the worktree step a send is
+ * held behind, else `working`.
  */
 export type CourierBotDoing =
+  | "creatingWorktree"
+  | "settingUpWorktree"
   | "thinking"
   | "writingToYou"
   | "messagingWorker"
@@ -62,8 +68,33 @@ export function courierBotDoing(
       return running.runState === "stopping" ? "stopping" : doing;
     }
   }
-  if (running === null) return "working";
-  return running.runState === "stopping" ? "stopping" : "working";
+  if (running?.runState === "stopping") return "stopping";
+  return worktreeDoing(messages) ?? "working";
+}
+
+/**
+ * The step of the live worktree setup, or `null` when none is in flight. The
+ * bots view draws the setup line only from a failure until it settles, so the
+ * working line names the step. Read per workspace of the live window, as the pre-turn
+ * row's gate reads it (`useRenderedMessages`): a window closed mid-setup
+ * keeps its last state, and the rolled-up state ranks a failed repository
+ * above one still running.
+ */
+function worktreeDoing(
+  messages: ReadonlyArray<ChatMessage>,
+): CourierBotDoing | null {
+  let doing: CourierBotDoing | null = null;
+  for (const row of messages) {
+    if (row.role !== "system") continue;
+    for (const segment of row.segments) {
+      if (segment.kind !== "setup-card" || !segment.model.isActive) continue;
+      for (const workspace of segment.model.workspaces) {
+        if (workspace.state === "creating") return "creatingWorktree";
+        if (workspace.state === "setting-up") doing = "settingUpWorktree";
+      }
+    }
+  }
+  return doing;
 }
 
 function inRunningTurn(row: ChatMessage, activeTurnId: string | null): boolean {
@@ -112,7 +143,7 @@ const STEP_OF_KIND: Readonly<
   interview: null,
   artifact_operation: null,
   todo: null,
-  error: null,
+  error: "retrying",
   autonomous_resume: null,
   "forked-chat-link": null,
   "auto-judge-unattended-denial": null,
@@ -129,12 +160,27 @@ function segmentDoing(
   if (!inFlight(segment)) return null;
   if (segment.kind === "tool") return toolCallDoing(segment, receiverKind);
   if (segment.kind === "provider_notice") {
-    return segment.presentation === "retry" ? "retrying" : null;
+    return isRetryNotice(segment) ? "retrying" : null;
   }
   return STEP_OF_KIND[segment.kind];
 }
 
+// OpenCode and Claude update a single notice by block id. Its presentation
+// stays an ordinary notice in the detailed view.
+function isRetryNotice(segment: ProviderNoticeSegment): boolean {
+  return (
+    segment.presentation === "retry" ||
+    (segment.noticeKind === "harness_message" &&
+      (segment.id.startsWith("opencode-retry:") ||
+        segment.id.startsWith("claude-api-retry:")))
+  );
+}
+
 function inFlight(segment: MessageSegment): boolean {
+  // Pi and OMP update the error code on the same block when a retry settles.
+  if (segment.kind === "error") {
+    return segment.code === RETRY_IN_PROGRESS_ERROR_CODE;
+  }
   if (segment.kind === "file_change_group") {
     return segment.files.some((file) => file.isStreaming);
   }
@@ -149,8 +195,11 @@ function toolCallDoing(
   receiverKind: (chatId: string) => ChatTitleKind,
 ): CourierBotDoing {
   const send = segment.agentMessageSend;
+  // The host may write the message as a block of its own once it accepts the
+  // call, so an open call is known by its name. Older hosts stamp the call.
+  if (isPersonReplyToolName(segment.toolName)) return "writingToYou";
   if (send === null) return toolDoing(segment.toolName);
-  if (send.receiverAgentId === COURIER_PERSON_RECIPIENT) return "writingToYou";
+  if (isSendToPerson(send)) return "writingToYou";
   switch (receiverKind(send.receiverAgentId)) {
     case "agent":
       return "messagingWorker";
@@ -184,6 +233,8 @@ function toolDoing(toolName: string): CourierBotDoing {
 }
 
 const DOING_TEXT: Readonly<Record<CourierBotDoing, string>> = {
+  creatingWorktree: "Creating worktree",
+  settingUpWorktree: "Setting up worktree",
   thinking: "Thinking",
   writingToYou: "Writing to you",
   messagingWorker: "Messaging a worker",

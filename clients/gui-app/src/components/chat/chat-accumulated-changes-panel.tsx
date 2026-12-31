@@ -32,8 +32,10 @@ import {
 import {
   useChatSnapshotDiffOpener,
   type ChatSnapshotDiffOpener,
-  type DiffRowClickHandlers,
+  type DiffRowTarget,
+  type DiffTarget,
 } from "@/components/chat/chat-diff-target";
+import { useTileDragSource } from "@/components/epic-canvas/dnd/use-tile-drag-source";
 import type { ChatRestoreContextValue } from "@/components/chat/chat-restore-context-core";
 import { useChatDockSectionAttached } from "@/components/chat/chat-dock-compact-context";
 import {
@@ -47,6 +49,7 @@ import {
 } from "@/components/chat/chat-dock-attached-panel";
 import { DiffLineDeltas } from "@/components/chat/diff-line-deltas";
 import { FileChangeHeader } from "@/components/chat/segments/file-change-segment";
+import { OpenableArtifactTitle } from "@/components/chat/segments/openable-artifact-title";
 import { RevertArtifactsCheckbox } from "@/components/chat/segments/revert-artifacts-checkbox";
 import {
   sessionlessArtifactRowDisplay,
@@ -202,21 +205,7 @@ export function ChatAccumulatedChangesPanel(
   // same gates, same pending spinner - only the node they land in differs.
   const actions = (
     <>
-      {reviewAll === null ? null : (
-        <Button
-          type="button"
-          variant="ghost"
-          size="xs"
-          aria-label="Review all changes"
-          data-testid="accumulated-review-all"
-          onClick={(event) => {
-            event.stopPropagation();
-            reviewAll();
-          }}
-        >
-          Review all
-        </Button>
-      )}
+      {reviewAll === null ? null : <ReviewAllButton target={reviewAll} />}
       <TooltipWrapper
         label={hasUndoable ? gate.tooltip : undoableTooltip}
         side="top"
@@ -264,7 +253,7 @@ export function ChatAccumulatedChangesPanel(
             counts={grouped.item.counts ?? { additions: 0, deletions: 0 }}
             gate={gate}
             pending={restore.restoreActionPending}
-            clickHandlers={rowClickHandlers(opener, grouped.item)}
+            target={rowTarget(opener, grouped.item)}
             onUndo={() =>
               // A per-row Undo targets this exact path, so artifacts are
               // always included (the opt-out is only for bulk reverts).
@@ -392,6 +381,32 @@ export function ChatAccumulatedChangesPanel(
   );
 }
 
+function ReviewAllButton(props: { readonly target: DiffTarget }) {
+  const { target } = props;
+  const { isDraggable, setNodeRef, listeners, isDragging } = useTileDragSource(
+    target.dragData,
+  );
+  const grabCursor = isDragging ? "cursor-grabbing" : "cursor-grab";
+  return (
+    <Button
+      ref={setNodeRef}
+      {...listeners}
+      type="button"
+      variant="ghost"
+      size="xs"
+      className={isDraggable ? grabCursor : undefined}
+      aria-label="Review all changes"
+      data-testid="accumulated-review-all"
+      onClick={(event) => {
+        event.stopPropagation();
+        target.onClick();
+      }}
+    >
+      Review all
+    </Button>
+  );
+}
+
 interface UndoAllDialogProps {
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
@@ -479,12 +494,12 @@ interface AccumulatedChangeRowProps {
   readonly counts: DiffCounts;
   readonly gate: RevertGate;
   readonly pending: boolean;
-  readonly clickHandlers: DiffRowClickHandlers | null;
+  readonly target: DiffRowTarget | null;
   readonly onUndo: () => void;
 }
 
 function AccumulatedChangeRow(props: AccumulatedChangeRowProps) {
-  const { change, counts, gate, label, onUndo, pending, clickHandlers } = props;
+  const { change, counts, gate, label, onUndo, pending, target } = props;
   const { additions, deletions } = counts;
   return (
     <div
@@ -514,7 +529,7 @@ function AccumulatedChangeRow(props: AccumulatedChangeRowProps) {
           isStreaming={false}
           endState={null}
           reason={change.reason}
-          clickHandlers={clickHandlers}
+          target={target}
         />
       )}
       <RowUndoButton
@@ -555,7 +570,7 @@ function AccumulatedArtifactBundleRow(
       counts={page.counts ?? { additions: 0, deletions: 0 }}
       gate={gate}
       pending={pending}
-      clickHandlers={rowClickHandlers(opener, page)}
+      target={rowTarget(opener, page)}
       onUndo={() => onUndo([page.filePath])}
     />
   ) : (
@@ -625,7 +640,7 @@ function AccumulatedArtifactFolderRow(
               counts={member.item.counts ?? { additions: 0, deletions: 0 }}
               gate={gate}
               pending={pending}
-              clickHandlers={rowClickHandlers(opener, member.item)}
+              target={rowTarget(opener, member.item)}
               onUndo={() => onUndo([member.item.filePath])}
             />
           ))
@@ -753,28 +768,7 @@ function ArtifactAccumulatedHeaderView(
         ·
       </span>
       {display.canOpen ? (
-        <StartTruncatedText
-          role="button"
-          tabIndex={0}
-          onClick={(event) => {
-            event.stopPropagation();
-            display.openArtifact();
-          }}
-          onKeyDown={(event) => {
-            if (event.key !== "Enter" && event.key !== " ") return;
-            event.preventDefault();
-            event.stopPropagation();
-            display.openArtifact();
-          }}
-          className={cn(
-            "min-w-0 flex-1 text-code-sm text-foreground/85",
-            "hover:text-foreground hover:underline underline-offset-2",
-            "focus-visible:underline focus-visible:outline-none",
-            "cursor-pointer",
-          )}
-        >
-          {display.title}
-        </StartTruncatedText>
+        <OpenableArtifactTitle display={display} className="text-code-sm" />
       ) : (
         <StartTruncatedText
           className={cn(
@@ -821,10 +815,10 @@ function ArtifactAccumulatedHeaderView(
  *   the SEGMENT tile that addresses them by block id instead.
  * - Everything else is a host row, and the cumulative surface answers for it.
  */
-function rowClickHandlers(
+function rowTarget(
   opener: ChatSnapshotDiffOpener | null,
   change: AccumulatedChangeRow,
-): DiffRowClickHandlers | null {
+): DiffRowTarget | null {
   if (opener === null || !change.hasContents) return null;
   const live = change.liveDiff;
   if (live !== null) {

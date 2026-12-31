@@ -55,7 +55,7 @@ it("projects folder paths, loose page heads, canvas heads and file objects from 
     },
     { ...base, id: "canvas", kind: "canvas", head: VALID_HEAD },
     { ...base, id: "file", kind: "file", layout: "file", object },
-    { ...base, id: "ticket", kind: "ticket", assignee: "", status: 0 },
+    { ...base, id: "ticket", kind: "ticket", status: 0 },
   ].map((row) => epicArtifactRecordSchema.parse(row));
   const lane = createLaneSessionDriver({
     unaries: answeringWorkspaceContext(

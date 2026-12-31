@@ -1,10 +1,26 @@
 import { resolve as resolveTestSetup } from "node:path";
 import path from "path";
-import { defineConfig } from "vitest/config";
+import { configDefaults, defineConfig } from "vitest/config";
 import { ZOD_INLINE_SERVER_DEPS } from "./vitest.shared";
 import { vitestRunTemp } from "../../scripts/vitest-run-temp";
 
+const DOM_TEST_FILES = [
+  "src/renderer-shell/__tests__/**/*.test.ts",
+  "src/electron-preload/__tests__/**/*.test.ts",
+  // Main-process suites that mount preload bridges, page-injected DOM
+  // fixtures, or gui-app's browser-persisted Zustand stores in-process.
+  "src/electron-main/browser-view/debug/__tests__/browser-closed-frames.test.ts",
+  "src/electron-main/browser-view/debug/__tests__/desktop-zoomed-drag.test.ts",
+  "src/electron-main/browser-view/debug/__tests__/embed-scroll.test.ts",
+  "src/electron-main/desktop-state/__tests__/desktop-preference-import.test.ts",
+  "src/electron-main/desktop-state/__tests__/desktop-preference-reset.test.ts",
+  "src/electron-main/ipc/__tests__/window-page-start.test.ts",
+  "src/electron-main/startup/__tests__/desktop-startup-unsynced-words.test.ts",
+];
+const projectExclude = [...configDefaults.exclude];
+
 export default defineConfig({
+  root: import.meta.dirname,
   plugins: [vitestRunTemp()],
   resolve: {
     alias: [
@@ -13,6 +29,17 @@ export default defineConfig({
       {
         find: /^@\/(.*)$/,
         replacement: path.resolve(__dirname, "../gui-app/src/$1"),
+      },
+      {
+        find: /^@traycer\/html-source$/,
+        replacement: path.resolve(
+          __dirname,
+          "../../packages/html-source/src/index.ts",
+        ),
+      },
+      {
+        find: "@traycer-clients/gui-app",
+        replacement: path.resolve(__dirname, "../gui-app"),
       },
       {
         find: "@traycer-clients/shared",
@@ -53,11 +80,7 @@ export default defineConfig({
     // Vitest 5 flipped clearMocks to true; keep the v4 behavior (mock call history persists across tests).
     clearMocks: false,
     server: ZOD_INLINE_SERVER_DEPS,
-    include: ["**/__tests__/**/*.test.ts"],
     globals: false,
-    // jsdom provides `self` / `window` / `localStorage` so the renderer-shell
-    // tests can `import "encrypt-storage"` (UMD wrapper references `self`).
-    environment: "jsdom",
     // Home sandbox: re-points `os.homedir()` at the (per-test) env and
     // baselines HOME to a temp dir, so no suite - nor electron-log's file
     // transport - can write into the real `~` on any runtime. Deliberately
@@ -73,6 +96,30 @@ export default defineConfig({
         "../../scripts/test-poll-lasts-its-test.ts",
       ),
       "./vitest.setup.ts",
+    ],
+    // Only renderer-shell (which imports `encrypt-storage` and manipulates
+    // `document`) and electron-preload (DOM press events) touch browser
+    // globals; the ~410 main-process, IPC, and build-script suites run in
+    // plain Node instead of booting a jsdom window per isolated worker.
+    projects: [
+      {
+        extends: true,
+        test: {
+          name: "node",
+          environment: "node",
+          include: ["**/__tests__/**/*.test.ts"],
+          exclude: [...projectExclude, ...DOM_TEST_FILES],
+        },
+      },
+      {
+        extends: true,
+        test: {
+          name: "dom",
+          environment: "jsdom",
+          include: DOM_TEST_FILES,
+          exclude: projectExclude,
+        },
+      },
     ],
   },
 });

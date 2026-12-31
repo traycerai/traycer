@@ -105,3 +105,47 @@ describe("parseConnectorReturn", () => {
     }
   });
 });
+
+// Any web page can open this link, so only the exact spelling is taken.
+describe("parseConnectorReturn for Try again", () => {
+  const retry = "traycer://connector/retry#";
+
+  it.each(["traycer", "traycer-staging", "traycer-dev"])(
+    "takes the attempt id alone under %s, with no receipt",
+    (scheme) => {
+      expect(
+        parseConnectorReturn(
+          `${scheme}://connector/retry#${ATTEMPT_ID}`,
+          scheme,
+        ),
+      ).toStrictEqual({ attemptId: ATTEMPT_ID, receipt: null });
+    },
+  );
+
+  it.each([
+    ["no id", retry],
+    ["not a UUID", `${retry}slack`],
+    ["a version 1 UUID", `${retry}550e8400-e29b-11d4-a716-446655440000`],
+    ["upper case", `${retry}${ATTEMPT_ID.toUpperCase()}`],
+    ["a short id", retry + ATTEMPT_ID.slice(1)],
+    ["a trailing slash", `${retry}${ATTEMPT_ID}/`],
+    ["a trailing newline", `${retry}${ATTEMPT_ID}\n`],
+    ["leading space", ` ${retry}${ATTEMPT_ID}`],
+    ["a code after the id", `${retry}${ATTEMPT_ID}&code=ABCD`],
+    ["a second fragment", `${retry}${ATTEMPT_ID}#more`],
+    ["a receipt after the id", retry + ATTEMPT_ID + encodedReturn()],
+    ["a query", `traycer://connector/retry?server=x#${ATTEMPT_ID}`],
+    ["the id in a query", `traycer://connector/retry?attempt=${ATTEMPT_ID}`],
+    ["a path segment", `traycer://connector/retry/${ATTEMPT_ID}`],
+    ["a dot segment", `traycer://connector/./retry#${ATTEMPT_ID}`],
+    ["another host", `traycer://other/retry#${ATTEMPT_ID}`],
+    ["another scheme", `traycer-dev://connector/retry#${ATTEMPT_ID}`],
+    ["a web address", `https://connector/retry#${ATTEMPT_ID}`],
+  ])("rejects a retry link with %s", (_label, url) => {
+    expect(parseConnectorReturn(url, "traycer")).toBeNull();
+  });
+
+  it("rejects a retry link while the app has no scheme of its own", () => {
+    expect(parseConnectorReturn(`${retry}${ATTEMPT_ID}`, null)).toBeNull();
+  });
+});

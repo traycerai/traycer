@@ -3,13 +3,21 @@ import { FileClock } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { StatusRowChromeBoundary } from "@/components/epic-canvas/panels/status-row-chrome-boundary";
-import { useEpicWriteCommands } from "@/lib/epic-selectors";
+import {
+  useEpicRefusedChanges,
+  useEpicWriteCommands,
+} from "@/lib/epic-selectors";
 import { pendingChangesLabel } from "./pending-changes-label";
+
+/** Every row `EpicWriteCommandsDialog` would show. */
+function usePendingChangeCount(): number {
+  return useEpicWriteCommands().length + useEpicRefusedChanges().length;
+}
 
 /**
  * The task's pending changes as a row of its menu, present only while the
- * write-command queue holds something: an empty queue is the ordinary state
- * of every task. The list includes locally failed moves that survived a
+ * write-command queue or the host's list of refused changes holds something:
+ * both empty is the ordinary state of every task. The list includes locally failed moves that survived a
  * session replacement, alongside the worker's outstanding commands. The
  * dialog it opens is `EpicWriteCommandsDialog`, mounted outside the
  * menu so it outlives the menu closing.
@@ -27,15 +35,15 @@ export function EpicWriteCommandsMenuItem(props: {
 function EpicWriteCommandsMenuItemBody(props: {
   readonly onSelect: () => void;
 }): ReactNode {
-  const commands = useEpicWriteCommands();
-  if (commands.length === 0) return null;
+  const count = usePendingChangeCount();
+  if (count === 0) return null;
   return (
     <DropdownMenuItem
       data-testid="epic-write-commands-menu-item"
       onSelect={props.onSelect}
     >
       <FileClock />
-      {pendingChangesLabel(commands.length)}
+      {pendingChangesLabel(count)}
     </DropdownMenuItem>
   );
 }
@@ -58,8 +66,8 @@ export function EpicWriteCommandsLabelledButton(props: {
 function EpicWriteCommandsLabelledButtonBody(props: {
   readonly onSelect: () => void;
 }): ReactNode {
-  const commands = useEpicWriteCommands();
-  if (commands.length === 0) return null;
+  const count = usePendingChangeCount();
+  if (count === 0) return null;
   return (
     <Button
       type="button"
@@ -70,7 +78,7 @@ function EpicWriteCommandsLabelledButtonBody(props: {
       onClick={props.onSelect}
     >
       <FileClock data-icon="inline-start" />
-      {pendingChangesLabel(commands.length)}
+      {pendingChangesLabel(count)}
     </Button>
   );
 }

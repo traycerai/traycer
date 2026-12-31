@@ -19,6 +19,11 @@ import {
   type TaskEnvironmentAttachmentResult,
 } from "../task-environment-attachment";
 import {
+  taskMoveViaHttp,
+  type TaskMoveCall,
+  type TaskMoveResult,
+} from "../task-move";
+import {
   skillsRequestViaHttp,
   type SkillsRequestResult,
   type SkillsRoute,
@@ -76,16 +81,12 @@ import {
   type TraycerModelsFetchResult,
 } from "../sandbox-control";
 import {
-  fetchTeamChatAutoArchiveViaHttp,
-  putTeamChatAutoArchiveViaHttp,
-  type TeamChatAutoArchiveReadResult,
-  type TeamChatAutoArchiveSetRequest,
-  type TeamChatAutoArchiveWriteResult,
-} from "../team-chat-auto-archive";
-import {
+  voiceSessionsAnswerViaHttp,
   voiceSessionsAvailabilityViaHttp,
   voiceSessionsEndViaHttp,
   voiceSessionsMintViaHttp,
+  type VoiceAnswerFetchResult,
+  type VoiceAnswerRequest,
   type VoiceAvailabilityFetchResult,
   type VoiceSessionEndFetchResult,
   type VoiceSessionIndicator,
@@ -161,6 +162,7 @@ import {
   requestStepUpChallengeViaHttp,
   mintHostCredentialViaHttp,
   revokeAllSessionsViaHttp,
+  claimWhatsNewViaHttp,
   revokeUserSessionViaHttp,
   toRetainedStepUpVerifyResult,
   verifyStepUpChallengeViaHttp,
@@ -168,6 +170,8 @@ import {
   type MintHostCredentialFetchResult,
   type RetainedStepUpVerifyFetchResult,
   type RevokeAllSessionsFetchResult,
+  type WhatsNewClaimFetchResult,
+  type WhatsNewRelease,
   type RevokeUserSessionFetchResult,
   type StepUpChallengeFetchResult,
 } from "../../auth/devices-sessions-fetcher";
@@ -297,6 +301,8 @@ export class MockRunnerHost implements IRunnerHost {
   // Browser-tab flavoured, like `fileSave` below: a tab's own clipboard takes
   // images, so image-copy affordances render by default in tests.
   readonly canCopyImages: boolean = true;
+  // A tab answers a clipboard read with a permission prompt.
+  readonly readsClipboardQuietly: boolean = false;
   readonly openedExternalLinks: string[] = [];
   readonly notificationsSent: Array<{
     readonly title: string;
@@ -450,6 +456,7 @@ export class MockRunnerHost implements IRunnerHost {
   readonly appIconBadge: null = null;
   readonly systemBack: null = null;
   readonly statusBarTap: null = null;
+  readonly haptics: null = null;
   readonly deviceFlow: MockDeviceFlowHost = new MockDeviceFlowHost();
 
   /**
@@ -623,6 +630,13 @@ export class MockRunnerHost implements IRunnerHost {
     return result;
   }
 
+  claimWhatsNew(
+    bearerToken: string,
+    release: WhatsNewRelease,
+  ): Promise<WhatsNewClaimFetchResult> {
+    return claimWhatsNewViaHttp(this.authnBaseUrl, bearerToken, release);
+  }
+
   mintHostCredential(
     bearerToken: string,
     request: MintHostCredentialRequest,
@@ -673,6 +687,7 @@ export class MockRunnerHost implements IRunnerHost {
   readonly linkCodeScanner = null;
   readonly deviceDescriber = null;
   readonly linkLoginDeepLinks = null;
+  readonly webhookLinks = null;
 
   async verifyStepUpChallenge(
     bearerToken: string,
@@ -802,6 +817,17 @@ export class MockRunnerHost implements IRunnerHost {
       approval,
     );
 
+  cancelSandboxSetupBuild: SandboxSetupBuildCalls["cancelSandboxSetupBuild"] = (
+    bearer,
+    environmentId,
+    approval,
+  ) =>
+    this.sandboxSetupBuildCalls().cancelSandboxSetupBuild(
+      bearer,
+      environmentId,
+      approval,
+    );
+
   useSandboxSetupBuild: SandboxSetupBuildCalls["useSandboxSetupBuild"] = (
     bearer,
     environmentId,
@@ -867,6 +893,16 @@ export class MockRunnerHost implements IRunnerHost {
     );
   }
 
+  taskMove(bearerToken: string, call: TaskMoveCall): Promise<TaskMoveResult> {
+    return taskMoveViaHttp(
+      this.serverBaseUrl,
+      bearerToken,
+      null,
+      fetchEnvironmentTransport,
+      call,
+    );
+  }
+
   skillsRequest(
     bearerToken: string,
     route: SkillsRoute,
@@ -882,30 +918,40 @@ export class MockRunnerHost implements IRunnerHost {
     );
   }
 
-  async getSandboxCosts(bearerToken: string): Promise<SandboxCostsFetchResult> {
+  async getSandboxCosts(
+    bearerToken: string,
+    timezone: string | null,
+  ): Promise<SandboxCostsFetchResult> {
     const stored = await this.tokenStore.get();
     if (stored === null || stored.token !== bearerToken)
       return { kind: "unauthorized" };
     const userId = stored.user.id;
-    return readSandboxCostsForAccount(this.serverBaseUrl, null, {
-      userId,
-      bearerToken,
-      isCurrent: async () => {
-        const current = await this.tokenStore.get();
-        return current?.token === bearerToken && current.user.id === userId;
+    return readSandboxCostsForAccount(
+      this.serverBaseUrl,
+      null,
+      {
+        userId,
+        bearerToken,
+        isCurrent: async () => {
+          const current = await this.tokenStore.get();
+          return current?.token === bearerToken && current.user.id === userId;
+        },
       },
-    });
+      timezone,
+    );
   }
 
   getSandboxCost(
     bearerToken: string,
     sandboxId: string,
+    timezone: string | null,
   ): Promise<SandboxCostFetchResult> {
     return fetchSandboxCostViaHttp(
       this.serverBaseUrl,
       bearerToken,
       null,
       sandboxId,
+      timezone,
     );
   }
 
@@ -955,6 +1001,20 @@ export class MockRunnerHost implements IRunnerHost {
       this.serverBaseUrl,
       bearerToken,
       null,
+      request,
+    );
+  }
+
+  answerVoiceCard(
+    bearerToken: string,
+    voiceSessionId: string,
+    request: VoiceAnswerRequest,
+  ): Promise<VoiceAnswerFetchResult> {
+    return voiceSessionsAnswerViaHttp(
+      this.serverBaseUrl,
+      bearerToken,
+      null,
+      voiceSessionId,
       request,
     );
   }
@@ -1188,6 +1248,14 @@ export class MockRunnerHost implements IRunnerHost {
   readonly connectorReturnStore = null;
 
   onConnectorReturn(): Disposable {
+    return { dispose: () => undefined };
+  }
+
+  onConnectorLink(): Disposable {
+    return { dispose: () => undefined };
+  }
+
+  onConnectorAppLink(): Disposable {
     return { dispose: () => undefined };
   }
 
@@ -1716,34 +1784,6 @@ export class MockRunnerHost implements IRunnerHost {
     for (const handler of this.notificationClickHandlers) {
       handler(payload);
     }
-  }
-
-  getTeamChatAutoArchive(
-    bearerToken: string,
-    teamId: string,
-  ): Promise<TeamChatAutoArchiveReadResult> {
-    return fetchTeamChatAutoArchiveViaHttp(
-      this.serverBaseUrl,
-      bearerToken,
-      null,
-      fetchEnvironmentTransport,
-      teamId,
-    );
-  }
-
-  setTeamChatAutoArchive(
-    bearerToken: string,
-    teamId: string,
-    request: TeamChatAutoArchiveSetRequest,
-  ): Promise<TeamChatAutoArchiveWriteResult> {
-    return putTeamChatAutoArchiveViaHttp(
-      this.serverBaseUrl,
-      bearerToken,
-      null,
-      fetchEnvironmentTransport,
-      teamId,
-      request,
-    );
   }
 }
 

@@ -100,8 +100,11 @@ it("keeps two acknowledged keys once when the pool's paragraph is rebuilt", asyn
   await rig.clickInto(0, paragraph.length);
   await rig.typeKeys("AB");
   const { servers } = rig;
-  await servers.send();
-  await servers.sameComputerAnswers();
+  // The second key goes out once the first is answered.
+  for (let key = 0; key < 2; key++) {
+    await servers.send();
+    await servers.sameComputerAnswers();
+  }
   const saved = servers.saveSourceSeed(57);
   const independent = paragraphBodyDoc(
     servers.artifactId,

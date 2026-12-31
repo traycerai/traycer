@@ -33,6 +33,8 @@ export function CanvasSelectionAction(props: {
   readonly scope: CanvasAnnotationScope;
   readonly selection: CanvasSelection;
   readonly captureRect: () => CanvasBox | null;
+  /** What the selection's board is read under now. */
+  readonly authority: () => number | null;
 }) {
   const source = useArtifactObjectTextQuery(props.scope.hostId, {
     epicId: props.scope.epicId,
@@ -45,7 +47,7 @@ export function CanvasSelectionAction(props: {
         canvasSelectionAnnotationRecord(
           props.scope,
           props.selection,
-          source.data,
+          { source: source.data, authority: props.authority() },
           "",
         )
       }
@@ -81,6 +83,7 @@ export function CanvasAnnotationAction(props: {
         await newChat.send({
           record: annotation,
           captureRect: props.captureRect,
+          guard: null,
           awaitPickerClosed: menuClosed.awaitClosed,
         });
         return null;
@@ -89,6 +92,7 @@ export function CanvasAnnotationAction(props: {
         address: { epicId: props.scope.epicId, chatId },
         record: annotation,
         captureRect: props.captureRect,
+        guard: null,
         awaitPickerClosed: menuClosed.awaitClosed,
       });
       if (record === null) return null;

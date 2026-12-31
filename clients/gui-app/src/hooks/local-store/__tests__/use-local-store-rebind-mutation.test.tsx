@@ -9,7 +9,9 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { useLocalStoreRebindMutation } from "@/hooks/local-store/use-local-store-rebind-mutation";
+import { usePrListSubscriptionForClient } from "@/hooks/pr/use-pr-list-subscription";
 import { hostQueryKeys } from "@/lib/query-keys";
+import { prQueryKeys } from "@/lib/query-keys/pr-query-keys";
 
 const SESSION_HOST_ID = mockLocalHostEntry.hostId;
 const OTHER_HOST_ID = "host-other";
@@ -94,6 +96,47 @@ describe("useLocalStoreRebindMutation", () => {
       expect(activeFetch).toHaveBeenCalledTimes(2);
     });
     expect(queryClient.getQueryData(activeKey)).toEqual({ page: "fresh" });
+  });
+
+  it("keeps a stream-filled list whose only observer is disabled", async () => {
+    mocks.request.mockResolvedValue({ status: "rebound" });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const wrapper = makeWrapper(queryClient);
+    const list = renderHook(
+      () =>
+        usePrListSubscriptionForClient({
+          hostId: SESSION_HOST_ID,
+          epicId: "epic-1",
+          mode: "foreground",
+          enabled: false,
+          client: null,
+        }),
+      { wrapper },
+    );
+    const streamed = { sourceStatus: "ok", notice: null, items: [] };
+    act(() => {
+      queryClient.setQueryData(
+        prQueryKeys.listForEpic({ hostId: SESSION_HOST_ID, epicId: "epic-1" }),
+        streamed,
+      );
+    });
+    await waitFor(() => {
+      expect(list.result.current.data).toEqual(streamed);
+    });
+
+    const { result } = renderHook(
+      () => useLocalStoreRebindMutation(SESSION_HOST_ID),
+      { wrapper },
+    );
+    await act(async () => {
+      await result.current.mutateAsync({ confirmOldHostStopped: true });
+    });
+    // A removed query only shows as lost once its observer reads again.
+    list.rerender();
+
+    expect(list.result.current.data).toEqual(streamed);
   });
 
   it("leaves every cache alone when the host refused the rebind", async () => {

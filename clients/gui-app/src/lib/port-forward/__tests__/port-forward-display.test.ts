@@ -33,11 +33,12 @@ function event(over: Partial<PortForwardEvent>): PortForwardEvent {
 }
 
 describe("portForwardListenPort", () => {
-  it("prefers the bound port once one exists", () => {
+  it("prefers the bound port once one exists, including an unprivileged fallback for a low port", () => {
     const forward = chatPortForward({
-      listen: { hostId: "host-listen", requestedPort: 8080, boundPort: 8081 },
+      target: { hostId: "host-target", port: 80 },
+      listen: { hostId: "host-listen", requestedPort: 80, boundPort: 52_143 },
     });
-    expect(portForwardListenPort(forward)).toBe(8081);
+    expect(portForwardListenPort(forward)).toBe(52_143);
   });
 
   it("falls back to the requested port when nothing is bound yet", () => {
@@ -50,7 +51,7 @@ describe("portForwardListenPort", () => {
 
 describe("portForwardEventLabel", () => {
   it("labels port-taken", () => {
-    expect(portForwardEventLabel("port-taken")).toBe("Port taken");
+    expect(portForwardEventLabel("port-taken")).toBe("Port unavailable");
   });
 
   it("labels target-refused", () => {

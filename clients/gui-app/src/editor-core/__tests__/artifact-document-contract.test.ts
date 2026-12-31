@@ -106,7 +106,6 @@ describe("the editor schema against the host's document contract", () => {
       "host attribute uiPreviewBlock.isCompleteHtml",
       "editor attribute link.rel",
       "editor attribute link.class",
-      "editor attribute link.title",
     ]);
   });
 

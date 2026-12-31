@@ -7,6 +7,7 @@ import {
   screen,
 } from "@testing-library/react";
 import type { ReactNode } from "react";
+import { assistantTaskIdFor } from "@traycer/protocol/host/epic/assistant-task";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MobileCurrentTileBar } from "@/components/epic-canvas/mobile/mobile-current-tile-bar";
@@ -37,6 +38,7 @@ import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-a
 import { mountWriteGateFleet } from "@/lib/host/test-support/write-gate-fleet";
 import { LONG_PRESS_MS } from "@/hooks/ui/use-long-press";
 import { useMobileHeaderStore } from "@/stores/layout/mobile-header-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
 
 // The live tile icon is covered by the tab-strip tests; stub it here so this
 // test targets the bar's own composition (the title it reads).
@@ -45,8 +47,8 @@ vi.mock("@/components/epic-canvas/canvas/tab-strip", () => ({
   WorkerTabIcon: () => <span data-testid="tab-icon" />,
   TabStrip: () => null,
 }));
-vi.mock("@/components/epic-canvas/canvas/use-thread-tab-title", () => ({
-  useThreadTabTitle: () => null,
+vi.mock("@/components/epic-canvas/canvas/use-conversation-tab-title", () => ({
+  useConversationTabTitle: () => null,
 }));
 
 vi.mock("@/components/epic-canvas/canvas/browser-tab-presentation", () => ({
@@ -356,6 +358,84 @@ describe("<MobileCurrentTileBar trailing={null} />", () => {
       });
     }
 
+    describe("the assistant's own chat", () => {
+      const assistantId = assistantTaskIdFor("user-1");
+
+      beforeEach(() => {
+        useAuthStore
+          .getState()
+          .setSignedIn(
+            { userId: "user-1", userName: "Person", email: "p@example.test" },
+            { userId: "user-1", username: "Person" },
+            [],
+          );
+        seedOwnedChat();
+        mountWriteGateFleet({
+          servedBy: { computer: "host-A" },
+          computers: { "host-A": "ready" },
+        });
+      });
+      afterEach(() => {
+        useAuthStore.getState().setSignedOut();
+      });
+
+      function renderBar(epicId: string, onSwitch: (() => void) | null): void {
+        render(
+          <MobileCurrentTileBar
+            epicId={epicId}
+            tabId="tab-1"
+            inHeader={false}
+            tile={CHAT_TILE}
+            onSwitch={onSwitch}
+            trailing={null}
+          />,
+        );
+      }
+
+      function avatarButton(): HTMLElement {
+        return screen.getByRole("button", {
+          name: "Bot actions for Chat title",
+        });
+      }
+
+      function press(button: HTMLElement): void {
+        fireEvent.pointerDown(button, { button: 0, ctrlKey: false });
+        fireEvent.click(button);
+      }
+
+      it("has the avatar's menu in place of the icon, and still renames on a hold", () => {
+        renderBar("epic-1", null);
+        expect(
+          screen.getByTestId("bot-mascot-chat-1").closest("button"),
+        ).toBeNull();
+        cleanup();
+
+        renderBar(assistantId, null);
+        expect(screen.getByTestId("bot-mascot-chat-1").closest("button")).toBe(
+          avatarButton(),
+        );
+
+        press(avatarButton());
+        expect(
+          screen.getAllByRole("menuitem").map((item) => item.textContent),
+        ).toEqual(["Edit bot", "Skills"]);
+        fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+
+        hold(screen.getByTestId("mobile-current-tile-title"));
+        expect(
+          screen.getByRole<HTMLInputElement>("textbox", { name: "Tab title" })
+            .value,
+        ).toBe("Chat title");
+        cleanup();
+
+        const onSwitch = vi.fn();
+        renderBar(assistantId, onSwitch);
+        press(avatarButton());
+        expect(screen.getByRole("menu")).toBeTruthy();
+        expect(onSwitch).not.toHaveBeenCalled();
+      });
+    });
+
     it("opens the title for editing on a hold, never on a tap", () => {
       seedOwnedChat();
       mountWriteGateFleet({
@@ -408,6 +488,49 @@ describe("<MobileCurrentTileBar trailing={null} />", () => {
         },
       ]);
     });
+
+    it.each(["Enter", "blur"])(
+      "keeps a terminal title draft when its capability becomes unknown before %s",
+      (action) => {
+        terminalAuthority.capability = "capable";
+        terminalAuthority.canMutate = true;
+        terminalAuthority.displayTitle = "Authority title";
+        const bar = () => (
+          <MobileCurrentTileBar
+            epicId="epic-1"
+            tabId="tab-1"
+            inHeader={false}
+            tile={TERMINAL_TILE}
+            onSwitch={null}
+            trailing={null}
+          />
+        );
+        const view = render(bar());
+        hold(screen.getByTestId("mobile-current-tile-title"));
+        const input = () =>
+          screen.getByRole<HTMLInputElement>("textbox", { name: "Tab title" });
+        fireEvent.change(input(), { target: { value: "Unsent title" } });
+        terminalAuthority.capability = "unknown";
+        terminalAuthority.canMutate = false;
+        view.rerender(bar());
+        if (action === "blur") fireEvent.blur(input());
+        else fireEvent.keyDown(input(), { key: "Enter" });
+
+        expect(terminalAuthority.renames).toEqual([]);
+        expect(input().value).toBe("Unsent title");
+        terminalAuthority.capability = "capable";
+        terminalAuthority.canMutate = true;
+        view.rerender(bar());
+        fireEvent.keyDown(input(), { key: "Enter" });
+        expect(terminalAuthority.renames).toEqual([
+          {
+            hostId: "host-A",
+            terminalId: "terminal-1",
+            manualTitle: "Unsent title",
+          },
+        ]);
+      },
+    );
 
     it("drops an open edit when another tile takes the bar", () => {
       seedOwnedChat();

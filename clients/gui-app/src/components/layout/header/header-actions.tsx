@@ -207,6 +207,7 @@ export function HeaderIdentity(props: HeaderIdentityProps): ReactNode {
           avatarUrl={profile.avatarUrl ?? null}
           showAppSettings={props.showAppSettings}
           trigger={null}
+          triggerTooltip={null}
         />
         {props.hostsSignOutConfirm ? <SignOutConfirmDialog /> : null}
       </>

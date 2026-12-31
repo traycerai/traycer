@@ -24,6 +24,7 @@ import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useTaskBotOrder } from "@/hooks/organization/organization-bot-orders";
 import { useStableValue } from "@/hooks/ui/use-stable-value";
 import { jsonValuesEqual } from "@/lib/json-values-equal";
+import { readBotAppearance } from "@/lib/task-bots/bot-appearance";
 import {
   chatMascot,
   drawMascotMark,
@@ -31,10 +32,7 @@ import {
 } from "@/lib/task-bots/mascot-mark";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { EMPTY_CHAT_MIGRATION_SLICE } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
-import {
-  EMPTY_CHATS_SLICE,
-  EMPTY_PROJECTED_SLICES,
-} from "@/stores/epics/open-epic/types";
+import { EMPTY_CHATS_SLICE } from "@/stores/epics/open-epic/types";
 
 export type AnnotationRoute = Omit<
   BrowserAnnotationSetTargetChatLabelInput,
@@ -49,8 +47,6 @@ export type AnnotationRoute = Omit<
 const noTask = create<RecipientsState>()(() => ({
   epicId: "",
   chats: EMPTY_CHATS_SLICE,
-  artifacts: EMPTY_PROJECTED_SLICES.artifacts,
-  deletedArtifacts: EMPTY_PROJECTED_SLICES.deletedArtifacts,
   chatMigration: EMPTY_CHAT_MIGRATION_SLICE,
 }));
 
@@ -102,8 +98,6 @@ export function useAnnotationRoute(input: {
     useShallow((state: RecipientsState): RecipientsState => ({
       epicId: state.epicId,
       chats: state.chats,
-      artifacts: state.artifacts,
-      deletedArtifacts: state.deletedArtifacts,
       chatMigration: state.chatMigration,
     })),
   );
@@ -127,10 +121,15 @@ export function useAnnotationRoute(input: {
     return {
       targets: [
         ...recipientsInBotOrder(recipients, order).map((recipient) =>
-          annotationTarget(recipient, recipient.chatId === lastUsedChatId),
+          annotationTarget(
+            task.epicId,
+            recipient,
+            recipient.chatId === lastUsedChatId,
+          ),
         ),
         ...Array.from(drafts, ([chatId, kind]) => {
           return annotationTarget(
+            task.epicId,
             {
               kind,
               chatId,
@@ -185,6 +184,7 @@ function useLastDriverChatId(
 }
 
 function annotationTarget(
+  epicId: string,
   recipient: Recipient,
   lastUsed: boolean,
 ): BrowserAnnotationTargetOption {
@@ -199,7 +199,7 @@ function annotationTarget(
     lastUsed,
     // The size the other Send to lists draw a bot's mascot at.
     mascot: drawMascotMark(
-      chatMascot(chatId, recipient.appearance),
+      chatMascot(chatId, readBotAppearance(epicId, recipient.appearance)),
       16,
       MASCOT_AT_REST,
     ),

@@ -19,6 +19,7 @@ import type { StreamCloseReason } from "@traycer-clients/shared/host-transport/i
 import {
   closeAllNewChatPrestarts,
   takeNewChatLaunchIds,
+  takeNewChatPrestart,
   type NewChatLaunch,
   type NewChatPrestartDraft,
 } from "@/lib/epics/new-chat-prestart";
@@ -671,5 +672,58 @@ describe("switching host", () => {
 
     expect(onlyLive(clients.b).params.epicId).toMatch(UUID);
     expect(clients.a.sessions).toHaveLength(1);
+  });
+});
+
+describe("a draft that already shows a chat id", () => {
+  // An id is used by one launch per window, so each case shows its own.
+  it("starts its first stream under that id, and a Send takes it", () => {
+    const chatId = "0b7f4a52-3c51-4f0d-9a1c-1a2b3c4d5e61";
+    const composer = mountComposer(draftOf({ chatId }));
+    composer.edit();
+
+    expect(onlyLive(clients.a).params.chatId).toBe(chatId);
+    expect(
+      takeNewChatPrestart("draft-1", "host-a", prestartLaunch({}))?.chatId,
+    ).toBe(chatId);
+  });
+
+  it("uses a new id for the stream after a settings change", () => {
+    const chatId = "0b7f4a52-3c51-4f0d-9a1c-1a2b3c4d5e62";
+    const composer = mountComposer(draftOf({ chatId }));
+    composer.edit();
+
+    composer.update(
+      draftOf({
+        chatId,
+        launch: prestartLaunch({
+          settings: { ...PRESTART_SETTINGS, model: "opus" },
+        }),
+      }),
+    );
+
+    const next = onlyLive(clients.a).params.chatId;
+    expect(next).toMatch(UUID);
+    expect(next).not.toBe(chatId);
+  });
+
+  it("takes nothing when no agent was started, leaving the draft its id", () => {
+    mountComposer(draftOf({ chatId: "0b7f4a52-3c51-4f0d-9a1c-1a2b3c4d5e63" }));
+
+    expect(
+      takeNewChatPrestart("draft-1", "host-a", prestartLaunch({})),
+    ).toBeNull();
+  });
+
+  it("takes a fresh id once its own has started an agent that is gone", () => {
+    const chatId = "0b7f4a52-3c51-4f0d-9a1c-1a2b3c4d5e64";
+    const composer = mountComposer(draftOf({ chatId }));
+    composer.edit();
+    composer.update(draftOf({ chatId, eligible: false }));
+
+    const ids = takeNewChatPrestart("draft-1", "host-a", prestartLaunch({}));
+
+    expect(ids?.chatId).toMatch(UUID);
+    expect(ids?.chatId).not.toBe(chatId);
   });
 });

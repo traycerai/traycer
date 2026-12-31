@@ -1,3 +1,4 @@
+import type { StreamSignInVerdict } from "../stream-session";
 import type { FatalErrorDetails } from "../../framework/ws-protocol";
 import type { ReservedAuthzSlot, SessionOpenPayload } from "../mux";
 import type { AttachGrant } from "./grant";
@@ -5,6 +6,7 @@ import type { AttachGrant } from "./grant";
 export type RemoteSessionAuthRecoveryOutcome =
   | "rotated"
   | "rejected"
+  | StreamSignInVerdict
   | "network-error"
   /**
    * The bearer was not rotated because the local plane retained its identity

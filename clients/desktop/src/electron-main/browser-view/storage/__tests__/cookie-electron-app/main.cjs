@@ -122,6 +122,7 @@ function primaryObserver(BrowserCookieChangeObserver, cookies, deltas) {
         ...delta,
         sessionCookieRemovals: names(sessionCookieRemovals),
       }),
+    isJustUsed: () => false,
     now: () => Date.now(),
     removalGraceClock: null,
     coalesceWindowMs: 50,
@@ -187,6 +188,7 @@ async function load() {
   const observer = new BrowserCookieChangeObserver({
     cookies,
     emit: (delta) => deltas.push(delta),
+    isJustUsed: () => false,
     now: () => Date.now(),
     removalGraceClock: null,
     coalesceWindowMs: 50,

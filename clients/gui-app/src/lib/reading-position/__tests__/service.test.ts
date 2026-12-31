@@ -3,7 +3,7 @@ import {
   activateReadingPositionAccount,
   clearReadingPositionTombstones,
   deactivateReadingPositionAccount,
-  deleteReadingPositionView,
+  deleteReadingPositionViews,
   flushLiveReadingPositionViews,
   flushPendingReadingPositionWrites,
   preserveReadingPositionViewsForMove,
@@ -53,6 +53,43 @@ function rendererIdentity(viewKey: string): ReadingPositionIdentity {
     hostId: "host-1",
     durability: "renderer-live",
   };
+}
+
+function viewStorageKey(accountId: string, viewKey: string): string {
+  return `${readingPositionKeyPrefix(accountId)}epic-1:view:native:${encodeURIComponent(viewKey)}`;
+}
+
+function restartService(): void {
+  resetReadingPositionServiceForTests();
+  activateReadingPositionAccount("account-1");
+}
+
+function saveSeedTemplate(): string {
+  saveReadingPosition({ ...identity("seed"), contentKey: null }, "native", {
+    offset: 1,
+  });
+  flushPendingReadingPositionWrites();
+  const raw = window.localStorage.getItem(viewStorageKey("account-1", "seed"));
+  if (raw === null) throw new Error("Expected seed record");
+  return raw;
+}
+
+function storeClone(template: string, key: string, updatedAt: number): void {
+  const envelope = JSON.parse(template) as Record<string, unknown>;
+  window.localStorage.setItem(key, JSON.stringify({ ...envelope, updatedAt }));
+}
+
+// A higher index is an older record, so age runs against insertion order.
+function seedViews(
+  template: string,
+  accountId: string,
+  count: number,
+): ReadonlyArray<string> {
+  return Array.from({ length: count }, (_, index) => {
+    const key = viewStorageKey(accountId, `seed-${index}`);
+    storeClone(template, key, count - index);
+    return key;
+  });
 }
 
 describe("reading-position service", () => {
@@ -315,14 +352,14 @@ describe("reading-position service", () => {
     vi.advanceTimersByTime(1_000);
 
     // The first token's timeout must not consume the newer move token.
-    deleteReadingPositionView(view.viewKey);
+    deleteReadingPositionViews([view.viewKey]);
     expect(readExactReadingPosition(view, "native", isTestAnchor)).toEqual({
       offset: 65,
     });
 
     preserveReadingPositionViewsForMove([view.viewKey]);
     vi.advanceTimersByTime(5_000);
-    deleteReadingPositionView(view.viewKey);
+    deleteReadingPositionViews([view.viewKey]);
     expect(readExactReadingPosition(view, "native", isTestAnchor)).toBeNull();
   });
 
@@ -347,12 +384,12 @@ describe("reading-position service", () => {
     saveReadingPosition(view, "native", { offset: 64 });
     preserveReadingPositionViewsForMove([view.viewKey]);
 
-    deleteReadingPositionView(view.viewKey);
+    deleteReadingPositionViews([view.viewKey]);
     expect(readReadingPosition(view, "native", isTestAnchor)).toEqual({
       offset: 64,
     });
 
-    deleteReadingPositionView(view.viewKey);
+    deleteReadingPositionViews([view.viewKey]);
     expect(readReadingPosition(view, "native", isTestAnchor)).toEqual({
       offset: 64,
     });
@@ -362,6 +399,179 @@ describe("reading-position service", () => {
     expect(readReadingPosition(view, "native", isTestAnchor)).toEqual({
       offset: 80,
     });
+  });
+
+  it("closes a batch of stored views without touching look-alike keys or the fallback", () => {
+    const closed = ["a:view", "50%:done"];
+    const kept = ["a", "a:view:b", "50%25:done"];
+    [...closed, ...kept].forEach((viewKey, offset) =>
+      saveReadingPosition(identity(viewKey), "native", { offset }),
+    );
+    flushPendingReadingPositionWrites();
+    restartService();
+
+    deleteReadingPositionViews(closed);
+    restartService();
+
+    expect(
+      [...closed, ...kept].map((viewKey) =>
+        readExactReadingPosition(identity(viewKey), "native", isTestAnchor),
+      ),
+    ).toEqual([null, null, { offset: 2 }, { offset: 3 }, { offset: 4 }]);
+    expect(
+      readReadingPosition(identity("reopened"), "native", isTestAnchor),
+    ).toEqual({ offset: 4 });
+  });
+
+  it("closes stored views without reading any record", () => {
+    ["read-1", "read-2", "read-3"].forEach((viewKey) =>
+      saveReadingPosition(identity(viewKey), "native", { offset: 1 }),
+    );
+    flushPendingReadingPositionWrites();
+    restartService();
+    const getItem = vi.spyOn(Storage.prototype, "getItem");
+
+    deleteReadingPositionViews(["read-1", "read-2"]);
+
+    expect(getItem).not.toHaveBeenCalled();
+    expect(Object.keys(window.localStorage)).toContain(
+      viewStorageKey("account-1", "read-3"),
+    );
+    expect(window.localStorage.length).toBe(2);
+  });
+
+  it("spends a move preservation per view inside a mixed close batch", () => {
+    const moved = identity("batch-moved");
+    const gone = identity("batch-gone");
+    saveReadingPosition(moved, "native", { offset: 71 });
+    saveReadingPosition(gone, "native", { offset: 72 });
+    flushPendingReadingPositionWrites();
+    preserveReadingPositionViewsForMove([moved.viewKey]);
+
+    deleteReadingPositionViews([moved.viewKey, gone.viewKey]);
+    expect(
+      window.localStorage.getItem(viewStorageKey("account-1", moved.viewKey)),
+    ).not.toBeNull();
+    expect(
+      window.localStorage.getItem(viewStorageKey("account-1", gone.viewKey)),
+    ).toBeNull();
+
+    deleteReadingPositionViews([moved.viewKey]);
+    restartService();
+    expect(readExactReadingPosition(moved, "native", isTestAnchor)).toBeNull();
+  });
+
+  it("removes a closed view's corrupt record and leaves other corrupt records alone", () => {
+    const corrupt = "{not json";
+    const closed = viewStorageKey("account-1", "corrupt-closed");
+    const otherView = viewStorageKey("account-1", "corrupt-open");
+    const otherAccount = viewStorageKey("account-2", "corrupt-closed");
+    [closed, otherView, otherAccount].forEach((key) =>
+      window.localStorage.setItem(key, corrupt),
+    );
+
+    deleteReadingPositionViews(["corrupt-closed"]);
+
+    expect(window.localStorage.getItem(closed)).toBeNull();
+    expect(window.localStorage.getItem(otherView)).toBe(corrupt);
+    expect(window.localStorage.getItem(otherAccount)).toBe(corrupt);
+  });
+
+  it("cancels pending writes of closed views, including ones evicted from memory", () => {
+    saveReadingPosition(identity("evicted-pending"), "native", { offset: 1 });
+    for (let index = 0; index < 1_000; index += 1) {
+      saveReadingPosition(rendererIdentity(`filler-${index}`), "native", {
+        offset: index,
+      });
+    }
+    saveReadingPosition(identity("recent-pending"), "native", { offset: 2 });
+
+    deleteReadingPositionViews(["evicted-pending", "recent-pending"]);
+    flushPendingReadingPositionWrites();
+
+    // Only the content fallback the two views share was written.
+    expect(Object.keys(window.localStorage)).toEqual([
+      expect.stringContaining(":content:native:"),
+    ]);
+  });
+
+  it("still forgets closed views in memory when storage removal fails", () => {
+    saveReadingPosition(identity("stuck-stored"), "native", { offset: 1 });
+    flushPendingReadingPositionWrites();
+    const unflushed = identity("stuck-unflushed");
+    saveReadingPosition(unflushed, "native", { offset: 2 });
+    const warning = vi
+      .spyOn(appLogger, "warn")
+      .mockImplementation(() => undefined);
+    vi.spyOn(Storage.prototype, "removeItem").mockImplementation(() => {
+      throw new DOMException("denied", "SecurityError");
+    });
+
+    expect(() => {
+      deleteReadingPositionViews(["stuck-stored", unflushed.viewKey]);
+      deleteReadingPositionViews(["stuck-stored"]);
+    }).not.toThrow();
+
+    expect(warning).toHaveBeenCalledOnce();
+    expect(
+      readExactReadingPosition(unflushed, "native", isTestAnchor),
+    ).toBeNull();
+  });
+
+  it("drops a view closed before any account is active instead of adopting it", () => {
+    deactivateReadingPositionAccount(false);
+    useAuthStore.getState().setSignedOut();
+    saveReadingPosition(identity("anonymous-closed"), "native", { offset: 1 });
+    saveReadingPosition(identity("anonymous-open"), "native", { offset: 2 });
+
+    deleteReadingPositionViews(["anonymous-closed"]);
+    activateReadingPositionAccount("account-1");
+    flushPendingReadingPositionWrites();
+
+    expect(
+      window.localStorage.getItem(
+        viewStorageKey("account-1", "anonymous-open"),
+      ),
+    ).not.toBeNull();
+    expect(
+      window.localStorage.getItem(
+        viewStorageKey("account-1", "anonymous-closed"),
+      ),
+    ).toBeNull();
+  });
+
+  it("prunes only past the margin, then trims to the newest 1,000", () => {
+    const template = saveSeedTemplate();
+    const seeded = seedViews(template, "account-1", 1_099);
+    const getItem = vi.spyOn(Storage.prototype, "getItem");
+
+    flushPendingReadingPositionWrites();
+    expect(getItem).not.toHaveBeenCalled();
+    expect(window.localStorage.length).toBe(1_100);
+
+    const newest = viewStorageKey("account-1", "newest");
+    storeClone(template, newest, 10_000);
+    flushPendingReadingPositionWrites();
+
+    expect(Object.keys(window.localStorage).sort()).toEqual(
+      [
+        viewStorageKey("account-1", "seed"),
+        newest,
+        ...seeded.slice(0, 998),
+      ].sort(),
+    );
+  });
+
+  it("does not count another account's records toward pruning", () => {
+    const template = saveSeedTemplate();
+    seedViews(template, "account-1", 1_049);
+    seedViews(template, "account-2", 100);
+    const getItem = vi.spyOn(Storage.prototype, "getItem");
+
+    flushPendingReadingPositionWrites();
+
+    expect(getItem).not.toHaveBeenCalled();
+    expect(window.localStorage.length).toBe(1_150);
   });
 
   // `currentAuthAccountId()` moved from `status === "signed-in"` to

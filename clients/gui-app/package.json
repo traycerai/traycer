@@ -26,6 +26,7 @@
   "dependencies": {
     "@codemirror/lang-markdown": "catalog:",
     "@codemirror/language": "catalog:",
+    "@codemirror/legacy-modes": "catalog:",
     "@codemirror/state": "catalog:",
     "@dagrejs/dagre": "catalog:",
     "@dnd-kit/core": "catalog:",
@@ -123,7 +124,7 @@
     "unist-util-visit": "catalog:",
     "uuid": "catalog:",
     "vaul": "catalog:",
-    "wavesurfer.js": "^7.12.12",
+    "wavesurfer.js": "^8.1.7",
     "y-protocols": "catalog:",
     "yaml": "catalog:",
     "yjs": "catalog:",
@@ -131,6 +132,7 @@
     "zustand": "catalog:"
   },
   "devDependencies": {
+    "@modelcontextprotocol/ext-apps": "2.2.0",
     "@playwright/test": "catalog:",
     "@rolldown/plugin-babel": "catalog:",
     "@tailwindcss/vite": "catalog:",
@@ -162,5 +164,8 @@
     "typescript": "catalog:",
     "vite": "catalog:",
     "vitest": "catalog:"
+  },
+  "nx": {
+    "name": "traycer-clients-gui-app"
   }
 }

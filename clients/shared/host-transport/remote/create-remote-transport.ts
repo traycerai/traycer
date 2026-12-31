@@ -41,6 +41,7 @@ import {
   type HostTokenSource,
 } from "@traycer-clients/shared/auth/host-token-source";
 import {
+  heldSinceAsked,
   hostTokenSessionAuth,
   type HostTokenStateSink,
 } from "@traycer-clients/shared/auth/host-token-lease";
@@ -408,7 +409,13 @@ export function createRemoteHostTransport<
         proactiveWakeEligible: options.proactiveWakeEligible,
         ...(options.dialDemand && { dialDemand: options.dialDemand }),
       },
-      (hasObserver, identityCurrent, dialDemand) => {
+      (
+        hasObserver,
+        identityCurrent,
+        dialDemand,
+        _mayFinishLocalWork,
+        noteDial,
+      ) => {
         // The mint's permission check. `null` is a value the grant client
         // already handles (it is the signed-out channel), so this refuses
         // through an existing, tested path rather than inventing a failure
@@ -630,6 +637,8 @@ export function createRemoteHostTransport<
           sequence,
           attempt,
         ) => {
+          if (attempt.leg === "dial" && attempt.current() && identityCurrent())
+            noteDial();
           const readCompleted = await waitForFirstPqRead(
             firstHostPqRead(options.hostId, options.hostPublicKey),
             options.mintSignal,
@@ -684,6 +693,10 @@ export function createRemoteHostTransport<
             stillAsked()
               ? mintAfterSignInRefresh(outcome, era, sequence, stillAsked)
               : outcome;
+          const heldWhenAsked = options.hostTokens.current(
+            options.userId,
+            options.hostId,
+          );
           let minted = await mintInEra(signIn, era, stillAsked, sequence).then(
             recoverRefusal,
           );
@@ -717,7 +730,16 @@ export function createRemoteHostTransport<
           if (minted.kind === "ok") return { kind: "ok", grant: minted.grant };
           if (minted.kind === "not-admitted" || minted.kind === "not-a-member")
             onState(options.hostId, minted.kind);
-          else if (minted.kind === "unreachable")
+          else if (
+            minted.kind === "unreachable" &&
+            !heldSinceAsked(
+              options.hostTokens,
+              options.userId,
+              options.hostId,
+              heldWhenAsked,
+              Date.now(),
+            )
+          )
             onState(options.hostId, "token-unavailable");
           return minted.provision;
         };

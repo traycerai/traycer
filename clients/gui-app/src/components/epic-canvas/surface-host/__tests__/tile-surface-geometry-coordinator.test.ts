@@ -236,6 +236,57 @@ describe("explicit remeasure (position-only move)", () => {
   });
 });
 
+describe("explicit remeasure (a slot without area)", () => {
+  function twoSlots() {
+    const host = document.createElement("div");
+    stubRect(host, { left: 0, top: 0, width: 1000, height: 600 });
+    registerTileSurfaceGeometryHost(host);
+    const sentinel = document.createElement("div");
+    registerTileSurfaceGeometryPassSentinel(sentinel);
+    const slotOf = (key: string, left: number) => {
+      const slot = document.createElement("div");
+      stubRect(slot, { left, top: 0, width: 500, height: 600 });
+      const rects: TileSurfaceRect[] = [];
+      registerTileSurfaceGeometrySlot(key, slot, (rect) => rects.push(rect));
+      rects.length = 0;
+      return { slot, rects };
+    };
+    return { sentinel, left: slotOf("left", 0), right: slotOf("right", 500) };
+  }
+  const NO_AREA = { left: 0, top: 0, width: 0, height: 0 };
+
+  it("delivers a slot with an area at once and one without only in the frame's own delivery", () => {
+    const { sentinel, left, right } = twoSlots();
+    stubRect(left.slot, NO_AREA);
+    stubRect(right.slot, { left: 0, top: 0, width: 1000, height: 600 });
+
+    remeasureTileSurfaceGeometry();
+
+    expect(right.rects).toEqual([
+      { left: 0, top: 0, width: 1000, height: 600 },
+    ]);
+    expect(left.rects).toEqual([]);
+
+    // Only the sentinel reports: neither slot changed size since the observer
+    // last looked.
+    deliverResize(sentinel);
+
+    expect(left.rects).toEqual([NO_AREA]);
+    expect(right.rects).toHaveLength(1);
+  });
+
+  it("the frame's delivery reads the slot afresh: one that has its box back by then is delivered with it", () => {
+    const { sentinel, left } = twoSlots();
+    stubRect(left.slot, NO_AREA);
+    remeasureTileSurfaceGeometry();
+    stubRect(left.slot, { left: 0, top: 0, width: 500, height: 600 });
+
+    deliverResize(sentinel);
+
+    expect(left.rects).toEqual([{ left: 0, top: 0, width: 500, height: 600 }]);
+  });
+});
+
 describe("unregister and re-registration", () => {
   it("stops delivering rect updates after unregister", () => {
     const host = document.createElement("div");

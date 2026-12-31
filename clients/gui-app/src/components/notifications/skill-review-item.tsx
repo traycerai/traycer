@@ -9,7 +9,10 @@ import {
 import { useCompactRelativeTime } from "@/lib/relative-time";
 import { cn } from "@/lib/utils";
 import { skillName } from "@/lib/skill-store/skill-store-answers";
-import { authorName, requestLine } from "@/lib/skill-store/skill-store-words";
+import {
+  authorNameInLine,
+  requestLine,
+} from "@/lib/skill-store/skill-store-words";
 import { NotificationRowControlButton } from "@/components/notifications/notification-row";
 import { useHeadingFocusOnRemoval } from "./use-heading-focus-on-removal";
 
@@ -62,8 +65,8 @@ export function SkillReviewEnvironmentItem(props: {
     <ReviewRow
       testId="skill-review-environment-item"
       feedId={skillReviewRowFeedId(row)}
-      title={`${String(row.skills)} skills waiting for approval`}
-      detail={`${row.latest.environmentName} · latest from ${authorName(row.latest.change.by)}`}
+      title={`${String(row.skills)} skills need approval`}
+      detail={`${row.latest.environmentName} · latest from ${authorNameInLine(row.latest.change.by)}`}
       at={row.latest.change.at}
       onReview={() => props.onReview(row)}
       onMarkRead={() => props.onMarkRead(row)}

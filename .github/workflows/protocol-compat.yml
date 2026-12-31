@@ -86,8 +86,8 @@ jobs:
       run: ${{ steps.filter.outputs.run }}
     steps:
       # Every commit, for the range below, but no file contents: the diff reads
-      # trees only, and the job's two files are both in `scripts/`.
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      # trees only, and the job's files are all in `scripts/`.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           filter: blob:none
@@ -141,7 +141,7 @@ jobs:
       && !cancelled()
       && (needs.changes.result != 'success' || needs.changes.outputs.run != 'false')
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: ./.github/actions/bootstrap-ci-tools
@@ -149,13 +149,6 @@ jobs:
           mirror-base-url: ${{ vars.CI_TOOLS_MIRROR_BASE_URL }}
           bun-version: "1.4.4"
           tools: bun electron
-      - name: Cache bun global install cache
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: ~/.bun/install/cache
-          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
-          restore-keys: |
-            bun-${{ runner.os }}-
       - run: bun install --frozen-lockfile
       - name: Resolve released baselines from remote tags
         env:
@@ -315,7 +308,7 @@ jobs:
         || github.event.pull_request.user.type == 'Bot'
       )
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false

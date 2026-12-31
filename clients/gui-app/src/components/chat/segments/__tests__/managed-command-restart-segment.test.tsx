@@ -6,6 +6,7 @@ import {
   render,
   screen,
 } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import type { ManagedCommand } from "@traycer/protocol/host/managed-command/unary-schemas";
 import type {
@@ -15,7 +16,10 @@ import type {
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
-import { ChatTranscriptProvider } from "@/components/chat/chat-transcript-context";
+import {
+  ChatHostContext,
+  ChatTranscriptProvider,
+} from "@/components/chat/chat-transcript-context";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import {
   openStoreForTest,
@@ -31,6 +35,7 @@ import { findOpenTileInTab } from "@/stores/epics/canvas/canvas-selectors";
 import { makeManagedCommandOutputTileRef } from "@/stores/epics/canvas/tile-schema/managed-command-output-tile";
 import { useToolOpenStore } from "@/stores/chats/tool-open-store";
 import { ToolSegment } from "../tool-segment";
+import { cardTitle } from "./managed-command-card-title";
 
 /**
  * One successful `traycer_restart_shell`, rendered as the immutable event it
@@ -60,6 +65,7 @@ const COMMAND_ID = "cmd-1";
 const COMMAND_LINE = "tail -f deploy.log";
 
 let epicHandle: OpenedStoreForTest;
+let queryClient: QueryClient;
 let session: ManagedCommandChatSessionStub;
 
 function shell(over: Partial<ManagedCommand>): ManagedCommand {
@@ -98,15 +104,19 @@ function restartPayload(
 
 function tree(node: ReactNode): ReactNode {
   return (
-    <ChatTranscriptProvider
-      value={{ chatId: CHAT_ID, hostId: "host-1", payerHostId: "host-1" }}
-    >
-      <EpicSessionContext.Provider value={epicHandle}>
-        <TabHostProvider hostId="host-1">
-          <TooltipProvider>{node}</TooltipProvider>
-        </TabHostProvider>
-      </EpicSessionContext.Provider>
-    </ChatTranscriptProvider>
+    <ChatHostContext value="host-1">
+      <ChatTranscriptProvider
+        value={{ chatId: CHAT_ID, hostId: "host-1", payerHostId: "host-1" }}
+      >
+        <QueryClientProvider client={queryClient}>
+          <EpicSessionContext.Provider value={epicHandle}>
+            <TabHostProvider hostId="host-1">
+              <TooltipProvider>{node}</TooltipProvider>
+            </TabHostProvider>
+          </EpicSessionContext.Provider>
+        </QueryClientProvider>
+      </ChatTranscriptProvider>
+    </ChatHostContext>
   );
 }
 
@@ -149,6 +159,7 @@ function renderCall(input: {
 }
 
 beforeEach(() => {
+  queryClient = new QueryClient();
   epicHandle = openStoreForTest({
     epicId: EPIC_ID,
     userId: null,
@@ -192,7 +203,9 @@ describe("the restart shell card", () => {
       headerFindUnitId: null,
     });
 
-    expect(screen.getByText("Restarted Monitor · deploy watcher")).toBeTruthy();
+    expect(
+      screen.getByText(cardTitle("Restarted Monitor · deploy watcher")),
+    ).toBeTruthy();
     expect(
       screen.getByTestId(`managed-command-restart-delta-${COMMAND_ID}`)
         .textContent,
@@ -246,7 +259,9 @@ describe("the restart shell card", () => {
       headerFindUnitId: null,
     });
 
-    expect(screen.getByText("Restarted Shell · db migration")).toBeTruthy();
+    expect(
+      screen.getByText(cardTitle("Restarted Shell · db migration")),
+    ).toBeTruthy();
     expect(
       screen.getByTestId(`managed-command-restart-delta-${COMMAND_ID}`)
         .textContent,
@@ -368,7 +383,9 @@ describe("the restart shell card", () => {
       session.setCommands([]);
     });
 
-    expect(screen.getByText("Restarted Monitor · deploy watcher")).toBeTruthy();
+    expect(
+      screen.getByText(cardTitle("Restarted Monitor · deploy watcher")),
+    ).toBeTruthy();
     expect(
       screen.getByTestId(`managed-command-restart-delta-${COMMAND_ID}`)
         .textContent,
@@ -642,7 +659,9 @@ describe("the restart shell card", () => {
       headerFindUnitId: null,
     });
 
-    expect(screen.getByText("Restarted Monitor · deploy watcher")).toBeTruthy();
+    expect(
+      screen.getByText(cardTitle("Restarted Monitor · deploy watcher")),
+    ).toBeTruthy();
     expect(
       screen.getByTestId(`managed-command-restart-door-${COMMAND_ID}`),
     ).toBeTruthy();
@@ -684,7 +703,9 @@ describe("the restart shell card", () => {
       </TooltipProvider>,
     );
 
-    expect(screen.getByText("Restarted Monitor · deploy watcher")).toBeTruthy();
+    expect(
+      screen.getByText(cardTitle("Restarted Monitor · deploy watcher")),
+    ).toBeTruthy();
     expect(
       screen.queryByTestId(`managed-command-restart-door-${COMMAND_ID}`),
     ).toBeNull();

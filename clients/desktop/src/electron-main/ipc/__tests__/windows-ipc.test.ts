@@ -72,6 +72,7 @@ import {
   systemDesktopStateClock,
 } from "../../desktop-state/desktop-state-service";
 import { FakeClock } from "../../desktop-state/__tests__/desktop-state-test-support";
+import { savedLandingSends } from "../../desktop-state/__tests__/saved-landing-sends";
 import { DESKTOP_STATE_ROUTES } from "../../desktop-state/desktop-state-routes";
 import { parseLandingDrafts } from "../../../ipc-contracts/window-state-parsers";
 import { initialRouteForRestoredWindow } from "../../startup/window-initial-route";
@@ -371,7 +372,12 @@ class FakeWindowRegistry implements IpcWindowRegistry {
   holdReturnFromCreate: Promise<void> | null = null;
 
   add(windowId: string, webContentsId: number, window: IpcManagedWindow): void {
-    this.recordsByWindowId.set(windowId, { windowId, webContentsId, window });
+    this.recordsByWindowId.set(windowId, {
+      windowId,
+      webContentsId,
+      window,
+      initialRoute: null,
+    });
     this.windowIdByWebContentsId.set(webContentsId, windowId);
     this.mruWindowId = windowId;
     this.emitChange();
@@ -1239,6 +1245,8 @@ async function checkMoveDisposition(
     const initialized =
       outcome === "finish before reply" ||
       outcome === "busy window file settles" ||
+      // These saves leave the row as it is, so none of them can change the answer.
+      outcome === "busy window file stays busy" ||
       outcome === "reload during pick write";
     const competing = outcome === "competing pick";
     if (releaseCreate !== null) {
@@ -1252,6 +1260,7 @@ async function checkMoveDisposition(
       outcome === "move" ||
         outcome === "rollback" ||
         outcome === "busy window file settles" ||
+        outcome === "busy window file stays busy" ||
         releaseCreate !== null,
     );
     expect(pickRenames).toBe(initialized || competing ? 1 : 0);
@@ -1679,7 +1688,7 @@ describe("ownership IPC window admission", () => {
           202,
           admissionId,
         ),
-      ).toEqual([]);
+      ).toBeNull();
       windowB.sentMessages.length = 0;
       windows.bridge.replayCurrentStateToWindow("window-b");
       expect(
@@ -1788,6 +1797,13 @@ describe("ownership IPC window admission", () => {
           claimedUnder,
         ),
       ).resolves.toEqual({ released: false });
+      await expect(
+        draftWindowInvoke(
+          RunnerHostInvoke.ownershipSnapshot,
+          101,
+          claimedUnder,
+        ),
+      ).resolves.toBeNull();
       await loadDraftPicks(windows, 202);
       const current = windows.accounts.current().admissionId;
       await expect(
@@ -3055,9 +3071,7 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
               draftId: originalDraft.id,
             }),
           ).toMatchObject({ kind: "draft-checked", delivered: false });
-          expect(
-            await readFile(join(directory, "landing-sends.json"), "utf8"),
-          ).not.toContain(originalDraft.id);
+          expect(savedLandingSends(directory)).not.toContain(originalDraft.id);
         }
         let sourceRelinquishedAtLoad = false;
         let destinationVisibleBeforeAdmission = false;
@@ -3337,10 +3351,7 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
       expect(
         landingSync(101, { kind: "read-displaced-chat-drafts", scope }),
       ).toMatchObject({ drafts: [{ actionId, submitted }] });
-      const custodyImage = await readFile(
-        join(directory, "landing-sends.json"),
-        "utf8",
-      );
+      const custodyImage = savedLandingSends(directory);
 
       windowRenameFault.path = join(directory, "desktop-windows.json");
       windowRenameFault.failNext = true;

@@ -33,6 +33,7 @@ import {
   type ReasoningLevel,
   type ServiceTier,
 } from "@/components/home/data/landing-options";
+import { isVoiceName } from "@traycer-clients/shared/host-client/voice-sessions";
 import { toSelectablePermissionMode } from "@traycer/protocol/persistence/epic/foundation";
 import {
   DEFAULT_EPIC_NODE_ICON_COLORS,
@@ -91,6 +92,8 @@ export type LinkOpenMode = "in-app" | "external";
 export type LinkKindSetting = "markdown" | "terminal" | "github" | "image";
 /** Global default plus per-kind overrides for where an app link opens. */
 export interface LinkOpenSettings {
+  /** Distinguishes a deliberate return to the default from untouched settings. */
+  chosen?: true;
   default: LinkOpenMode | "per-kind";
   markdown: LinkOpenMode;
   terminal: LinkOpenMode;
@@ -252,7 +255,7 @@ export interface SettingsState {
   defaultPermissionWasRemoved: boolean;
   preventSleepWhileRunning: boolean;
   /**
-   * Which office view an epic's agent office opens on when nobody has picked
+   * Which office view an epic's office opens on when nobody has picked
    * one for that tile.
    *
    * A DEFAULT, not a setting the tiles follow: a tile that has been given a
@@ -305,6 +308,12 @@ export interface SettingsState {
   /** BCP-47-ish dictation language hint, or "auto". */
   voiceLanguage: string;
   /**
+   * The voice calls speak in on this device, as the server names it, or null
+   * to follow the server's default. Kept while the server does not offer it:
+   * calls then use the default, and this voice again once it is back.
+   */
+  callVoice: string | null;
+  /**
    * Prefix prepended verbatim to the branch name pre-filled when creating a
    * new worktree (no separator is auto-appended - the user types it, e.g.
    * `traycer/`, `anurag/`, `feat-`). Empty string means no prefix.
@@ -316,7 +325,8 @@ export interface SettingsState {
    * the chat composer as a blockquote.
    */
   quoteReplyEnabled: boolean;
-  mobileSwipeHistory: boolean;
+  /** Whether Tracy, a Beta feature, has its place beside the person's tasks. */
+  tracyEnabled: boolean;
   /** Where app-rendered http(s) links open: default plus per-kind overrides. */
   linkOpen: LinkOpenSettings;
   browserSearchEngine: BrowserSearchEngine;
@@ -436,9 +446,10 @@ export interface SettingsState {
   setDefaultEditor: (id: DefaultOpenTarget | null) => void;
   setVoiceInputEnabled: (value: boolean) => void;
   setVoiceLanguage: (value: string) => void;
+  setCallVoice: (value: string | null) => void;
   setWorktreeBranchPrefix: (value: string) => void;
   setQuoteReplyEnabled: (value: boolean) => void;
-  setMobileSwipeHistory: (value: boolean) => void;
+  setTracyEnabled: (value: boolean) => void;
   setLinkOpen: (patch: Partial<LinkOpenSettings>) => void;
   setBrowserSearchEngine: (engine: BrowserSearchEngine) => void;
   addBrowserDevOrigin: (origin: string) => void;
@@ -497,9 +508,10 @@ type PersistedSettingsState = Pick<
   | "defaultEditor"
   | "voiceInputEnabled"
   | "voiceLanguage"
+  | "callVoice"
   | "worktreeBranchPrefix"
   | "quoteReplyEnabled"
-  | "mobileSwipeHistory"
+  | "tracyEnabled"
   | "linkOpen"
   | "browserSearchEngine"
   | "browserDevOrigins"
@@ -589,9 +601,10 @@ function partializeSettingsState(state: SettingsState): PersistedSettingsState {
     defaultEditor: state.defaultEditor,
     voiceInputEnabled: state.voiceInputEnabled,
     voiceLanguage: state.voiceLanguage,
+    callVoice: state.callVoice,
     worktreeBranchPrefix: state.worktreeBranchPrefix,
     quoteReplyEnabled: state.quoteReplyEnabled,
-    mobileSwipeHistory: state.mobileSwipeHistory,
+    tracyEnabled: state.tracyEnabled,
     linkOpen: state.linkOpen,
     browserSearchEngine: state.browserSearchEngine,
     browserDevOrigins: state.browserDevOrigins,
@@ -647,9 +660,10 @@ export const useSettingsStore = create<SettingsState>()(
       defaultEditor: "vscode",
       voiceInputEnabled: false,
       voiceLanguage: "auto",
+      callVoice: null,
       worktreeBranchPrefix: DEFAULT_WORKTREE_BRANCH_PREFIX,
       quoteReplyEnabled: true,
-      mobileSwipeHistory: false,
+      tracyEnabled: false,
       linkOpen: DEFAULT_LINK_OPEN_SETTINGS,
       browserSearchEngine: "google",
       browserDevOrigins: [],
@@ -743,13 +757,14 @@ export const useSettingsStore = create<SettingsState>()(
       },
       setVoiceInputEnabled: makeSetter(set, "voiceInputEnabled"),
       setVoiceLanguage: makeSetter(set, "voiceLanguage"),
+      setCallVoice: makeSetter(set, "callVoice"),
       setWorktreeBranchPrefix: makeSetter(set, "worktreeBranchPrefix"),
       setQuoteReplyEnabled: makeSetter(set, "quoteReplyEnabled"),
-      setMobileSwipeHistory: makeSetter(set, "mobileSwipeHistory"),
+      setTracyEnabled: makeSetter(set, "tracyEnabled"),
       setBrowserSearchEngine: (browserSearchEngine) =>
         set({ browserSearchEngine }),
       setLinkOpen: (patch) => {
-        set((s) => ({ linkOpen: { ...s.linkOpen, ...patch } }));
+        set((s) => ({ linkOpen: { ...s.linkOpen, ...patch, chosen: true } }));
       },
       addBrowserDevOrigin: (origin) => {
         withPreferenceOperation(
@@ -891,8 +906,10 @@ export const useSettingsStore = create<SettingsState>()(
       // untinted forever while every other kind is coloured.
       // `defaultPermission` is re-derived because Supervised and Auto-accept
       // edits were removed: a saved one becomes Auto, and
-      // `defaultPermissionWasRemoved` remembers that it did. Every other field
-      // keeps the default shallow merge behavior.
+      // `defaultPermissionWasRemoved` remembers that it did. `callVoice` is
+      // re-derived because the server refuses a call that asks for a voice by
+      // a name it cannot be. Every other field keeps the default shallow merge
+      // behavior.
       merge: (persistedState, currentState) => {
         const persisted: Record<string, unknown> = isRecord(persistedState)
           ? persistedState
@@ -900,7 +917,9 @@ export const useSettingsStore = create<SettingsState>()(
         const merged: SettingsState = { ...currentState, ...persisted };
         return {
           ...merged,
-          mobileSwipeHistory: persisted.mobileSwipeHistory === true,
+          callVoice: isVoiceName(persisted.callVoice)
+            ? persisted.callVoice
+            : null,
           ...resolvePersistedDefaultPermission(persisted),
           startPageWallpaper: parseStartPageWallpaper(
             persisted.startPageWallpaper,
@@ -961,6 +980,7 @@ export const useSettingsStore = create<SettingsState>()(
           notificationNotify: resolvePersistedNotificationNotify(
             persisted.notificationNotify,
           ),
+          tracyEnabled: persisted.tracyEnabled === true,
           soundtrackEnabled: persisted.soundtrackEnabled === true,
           soundtrackDirector: isMixDirectorId(persisted.soundtrackDirector)
             ? persisted.soundtrackDirector
@@ -1130,8 +1150,22 @@ export function isAgentTabSurfacing(
  * defers to the per-kind overrides. */
 export function linkOpenModeForKind(
   settings: LinkOpenSettings,
-  kind: LinkKindSetting,
+  kind: LinkKindSetting | "service",
 ): LinkOpenMode {
+  if (kind === "service") {
+    // Older clients persisted the defaults even without a choice. Any
+    // non-default value is evidence the person set how links should open.
+    if (settings.default === "per-kind") return settings.markdown;
+    if (
+      !settings.chosen &&
+      settings.markdown === "in-app" &&
+      settings.terminal === "in-app" &&
+      settings.github === "in-app" &&
+      settings.image === "in-app"
+    )
+      return "external";
+    return settings.default;
+  }
   return settings.default === "per-kind" ? settings[kind] : settings.default;
 }
 
@@ -1174,6 +1208,7 @@ function resolvePersistedLinkOpen(
     ? persisted.linkOpen
     : {};
   return {
+    ...(stored.chosen === true ? { chosen: true } : {}),
     default: resolveLinkOpenDefault(
       stored.default,
       persisted.browserLinkDefaultMode,

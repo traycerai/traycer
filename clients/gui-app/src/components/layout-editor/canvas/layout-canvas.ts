@@ -32,15 +32,8 @@ import {
   preferredRegionInstance,
   useLayoutEditorStore,
   type LayoutEditorState,
-  type LayoutSettingId,
   type PlacementSurfaceId,
 } from "@/stores/layout/layout-editor-store";
-import {
-  SIDE_STRIP_VIEW_AT_TOP,
-  SIDE_STRIP_VIEW_COLLAPSED,
-  SIDE_STRIP_VIEW_OPTIONS,
-} from "@/components/layout-editor/regions/region-grammar";
-import { LAYOUT } from "@/components/settings/panels/layout-settings.definitions";
 import { getLayoutSnapshot } from "@/stores/layout/layout-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 
@@ -102,28 +95,6 @@ export function useLayoutCanvas(column: HTMLElement | null): void {
       return label;
     };
 
-    // Fixed chrome the canvas names without it being a setting: the
-    // Message queue says it is always there, and a press on it selects nothing.
-    let cue: HTMLElement | null = null;
-    const setCue = (next: HTMLElement | null): void => {
-      if (next === cue) return;
-      cue?.removeAttribute("data-layout-anchor");
-      cue = next;
-      cue?.setAttribute("data-layout-anchor", "hover");
-      paint();
-    };
-
-    // The node a setting's chip is anchored to: its part, or the strip when
-    // there is no room for the part. Stamped like the cue, since neither is a
-    // region `use-layout-region.ts` decorates.
-    let settingAnchor: HTMLElement | null = null;
-    const anchorSettingChip = (next: HTMLElement | null): void => {
-      if (next === settingAnchor) return;
-      settingAnchor?.removeAttribute("data-layout-anchor");
-      settingAnchor = next;
-      settingAnchor?.setAttribute("data-layout-anchor", "hover");
-    };
-
     const paint = (): void => {
       const state = useLayoutEditorStore.getState();
       const hoveredRegion = decoratedHoverRegion(state);
@@ -131,17 +102,7 @@ export function useLayoutCanvas(column: HTMLElement | null): void {
         hoveredRegion === null
           ? null
           : preferredRegionInstance(state, hoveredRegion);
-      const setting =
-        hoveredRegion === null && cue === null ? settingChip(state) : null;
-      anchorSettingChip(setting?.node ?? null);
-      if (setting !== null) chip.show(setting);
-      else if (hoveredRegion === null && cue !== null)
-        chip.show({
-          label: cue.getAttribute("data-layout-cue") ?? "",
-          node: cue,
-          placement: "above",
-        });
-      else if (hoveredRegion === null || hovered === null) chip.hide();
+      if (hoveredRegion === null || hovered === null) chip.hide();
       else
         chip.show({
           label: labelFor(hoveredRegion),
@@ -173,10 +134,6 @@ export function useLayoutCanvas(column: HTMLElement | null): void {
       const state = useLayoutEditorStore.getState();
       if (regionNode !== null) state.setPointed(regionNode);
       state.setHovered(regionId);
-      state.setHoveredSetting(
-        regionId === null ? settingUnder(target, column) : null,
-      );
-      setCue(regionId === null ? cueNodeUnder(target, column) : null);
     };
 
     // The one owner of "this press starts a drag". The firewall swallows
@@ -194,18 +151,12 @@ export function useLayoutCanvas(column: HTMLElement | null): void {
       const regionId = regionIdOf(regionNode);
       if (regionNode !== null) state.setPointed(regionNode);
       // A surface is selected only through its OWN space: a region inside it
-      // (the Home tab, a rail icon), a setting's part (the live agents under
-      // the active tab) and a rail divider stay what they were.
-      const setting =
-        regionId === null && member === null
-          ? settingUnder(target, column)
-          : null;
+      // (a rail icon) and a rail divider stay what they were.
       const surface =
-        regionId === null && member === null && setting === null
+        regionId === null && member === null
           ? surfaceNodeUnder(target, column)
           : null;
-      if (setting !== null) state.selectSetting(setting);
-      else if (surface === null) state.select(regionId);
+      if (surface === null) state.select(regionId);
       else state.selectSurface(surface.id);
       // A session on its way out, or a shell still gliding, has boxes that are
       // about to move or are already a snapshot; neither is something to
@@ -219,7 +170,6 @@ export function useLayoutCanvas(column: HTMLElement | null): void {
     // set it too, and the pointer is already over one by the time this fires.
     const onPointerLeave = (): void => {
       useLayoutEditorStore.getState().setHovered(null);
-      setCue(null);
     };
 
     paint();
@@ -250,20 +200,11 @@ export function useLayoutCanvas(column: HTMLElement | null): void {
       // the transform it put on an element the app owns all go with the
       // session, and it writes nothing on the way out.
       cancelLayoutDrag();
-      setCue(null);
-      anchorSettingChip(null);
       chip.destroy();
       ring.destroy();
       column.removeAttribute("data-layout-editing");
     };
   }, [column, live]);
-}
-
-/** The fixed-chrome cue under the pointer, if any (`data-layout-cue`). */
-function cueNodeUnder(target: Node, column: HTMLElement): HTMLElement | null {
-  const element = target instanceof Element ? target : target.parentElement;
-  const node = element?.closest("[data-layout-cue]") ?? null;
-  return node instanceof HTMLElement && column.contains(node) ? node : null;
 }
 
 /**
@@ -344,75 +285,11 @@ function armPlacementDrag(
   });
 }
 
-/**
- * The setting whose part is under the pointer (`data-layout-setting`, stamped
- * by `useLayoutSettingPart`), or `null`.
- */
-function settingUnder(
-  target: Node,
-  column: HTMLElement,
-): LayoutSettingId | null {
-  const element = target instanceof Element ? target : target.parentElement;
-  const node = element?.closest("[data-layout-setting]") ?? null;
-  if (!(node instanceof HTMLElement) || !column.contains(node)) return null;
-  return node.getAttribute("data-layout-setting") === "sideStripView"
-    ? "sideStripView"
-    : null;
-}
-
-/**
- * The chip for a hovered setting: its name and value on its part, as a
- * region's chip reads. Where the strip has no room for the part - tabs at the
- * top, or the strip collapsed to its rail - the chip goes on the strip and says
- * why, so pointing at the row always answers on the canvas.
- */
-function settingChip(
-  state: Pick<
-    LayoutEditorState,
-    "hoveredSetting" | "settingNodes" | "surfaceNodes"
-  >,
-): {
-  readonly label: string;
-  readonly node: HTMLElement;
-  readonly placement: HoverChipPlacement;
-} | null {
-  if (state.hoveredSetting === null) return null;
-  const { label } = LAYOUT.definitions.sideStripView;
-  const { arrangement } = getLayoutSnapshot();
-  const part = state.settingNodes.get(state.hoveredSetting);
-  if (part !== undefined) {
-    const value = SIDE_STRIP_VIEW_OPTIONS.find(
-      (option) => option.value === arrangement.sideStripView,
-    );
-    return {
-      label: `${label} · ${value?.label ?? ""}`,
-      node: part,
-      // Under the list: above it is the tab the list belongs to, whose name
-      // the chip would cover.
-      placement: "below",
-    };
-  }
-  const strip = state.surfaceNodes.get("topBar");
-  if (strip === undefined) return null;
-  const atTop = arrangement.tabStripPlacement === "top";
-  return {
-    label: `${label} · ${atTop ? SIDE_STRIP_VIEW_AT_TOP : SIDE_STRIP_VIEW_COLLAPSED}`,
-    node: strip,
-    placement: atTop ? "below" : "above",
-  };
-}
-
-/** The element the ring is on: the selected region's, surface's or setting's part. */
+/** The element the ring is on: the selected region's or surface's. */
 function selectedNode(
   state: Pick<
     LayoutEditorState,
-    | "instances"
-    | "pointed"
-    | "selected"
-    | "selectedSurface"
-    | "surfaceNodes"
-    | "selectedSetting"
-    | "settingNodes"
+    "instances" | "pointed" | "selected" | "selectedSurface" | "surfaceNodes"
   >,
 ): HTMLElement | null {
   if (state.selected !== null) {
@@ -434,8 +311,6 @@ function selectedNode(
   }
   if (state.selectedSurface !== null)
     return state.surfaceNodes.get(state.selectedSurface) ?? null;
-  if (state.selectedSetting !== null)
-    return state.settingNodes.get(state.selectedSetting) ?? null;
   return null;
 }
 

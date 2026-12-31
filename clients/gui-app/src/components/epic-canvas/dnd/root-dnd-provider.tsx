@@ -18,6 +18,7 @@ import {
   ARTIFACT_TAB_DND_TYPE,
   SIDEBAR_NODE_DND_TYPE,
   TASK_BOT_ORDER_DROP_TARGET_TYPE,
+  TOUCH_HOLD_DRAG_TOLERANCE,
   readComposerAttachmentDropTargetData,
   readEpicCanvasDropTargetData,
   readTaskBotOrderDropTargetData,
@@ -41,14 +42,21 @@ import {
   EPIC_CANVAS_DRAG_ACTIVATION_DISTANCE,
   EpicCanvasPointerSensor,
 } from "@/components/epic-canvas/dnd/epic-canvas-pointer-sensor";
+import { EpicCanvasTouchSensor } from "@/components/epic-canvas/dnd/epic-canvas-touch-sensor";
+import { LONG_PRESS_MS } from "@/components/epic-canvas/sidebar/use-row-menu-press";
 import {
-  clearKeptMentionOnlyDragSource,
+  clearKeptSidebarNodeDragSource,
   clearLastCollisionPointerPoint,
   epicRootCollisionDetection,
   getLastCollisionPointerPoint,
-  keepMentionOnlyDragSource,
+  keepSidebarNodeDragSource,
   readActiveDragSource,
 } from "@/components/epic-canvas/dnd/root-dnd-collision";
+import {
+  bindSidebarDrag,
+  isStaleSidebarArtifactDrag,
+  watchSidebarDrag,
+} from "@/components/epic-canvas/dnd/sidebar-index-drag";
 import {
   canDropOnHeaderStrip,
   commitHeaderStripDrop,
@@ -257,6 +265,30 @@ function restorePromotedPreview(): void {
   useEpicCanvasStore
     .getState()
     .restorePreviewInTab(promoted.viewTabId, promoted.groupId, promoted.tileId);
+}
+
+/**
+ * Stops watching the active sidebar artifact drag (`watchSidebarDrag`), so a
+ * drag that stops holding while the pointer rests withdraws its hover
+ * effects at once.
+ */
+let stopSidebarDragWatch: () => void = () => undefined;
+
+function stopWatchingSidebarDrag(): void {
+  stopSidebarDragWatch();
+  stopSidebarDragWatch = () => undefined;
+}
+
+/**
+ * Withdraws every hover effect of a sidebar drag that stopped holding: its
+ * next move or its release refuses it anyway.
+ */
+function withdrawSidebarDragHover(refs: ReparentRefs): void {
+  clearSidebarReparentPreview(refs);
+  refs.lastResolved.current = null;
+  const dndStore = useEpicDndStore.getState();
+  dndStore.dropPreviewChanged(null);
+  dndStore.headerStripDropIndexChanged(null);
 }
 
 /**
@@ -522,6 +554,34 @@ function compatibleCanvasTarget(
 }
 
 /**
+ * A sidebar-node drag over a bot-order slot or a sidebar reparent row: its
+ * preview there. `overData` is `null` when the drag is over nothing. False
+ * when it is over neither, with the bot-order highlight cleared.
+ */
+function updateSidebarTargetPreview(
+  source: EpicCanvasDragSourceData,
+  overData: unknown,
+  point: PointLike | null,
+  refs: ReparentRefs,
+): boolean {
+  const isOver = overData !== null;
+  const botOrder =
+    source.kind === SIDEBAR_NODE_DND_TYPE && isOver
+      ? readTaskBotOrderDropTargetData(overData)
+      : null;
+  if (botOrder !== null) {
+    updateBotOrderPreview(source, botOrder, point, refs);
+    return true;
+  }
+  overBotOrderTarget(null);
+  if (source.kind !== SIDEBAR_NODE_DND_TYPE || !isOver) return false;
+  const reparentTarget = readSidebarReparentTarget(overData);
+  if (reparentTarget === null) return false;
+  updateSidebarReparentPreview(source, reparentTarget, refs);
+  return true;
+}
+
+/**
  * Preview resolution for a typed canvas/rail source: header-slot hovers feed
  * the header strip index; everything else resolves through
  * `resolveCanvasDropPreview` and lands in the canvas preview + the
@@ -536,26 +596,26 @@ function updateCanvasSourcePreview(
   const dndStore = useEpicDndStore.getState();
   const over = event.over;
   const overData: unknown = over?.data.current;
-  const botOrder =
-    source.kind === SIDEBAR_NODE_DND_TYPE && over !== null
-      ? readTaskBotOrderDropTargetData(overData)
-      : null;
-  if (botOrder !== null) {
-    updateBotOrderPreview(source, botOrder, point, refs);
+  if (
+    updateSidebarTargetPreview(
+      source,
+      over === null ? null : overData,
+      point,
+      refs,
+    )
+  )
     return;
-  }
-  overBotOrderTarget(null);
-  if (source.kind === SIDEBAR_NODE_DND_TYPE) {
-    const reparentTarget =
-      over === null ? null : readSidebarReparentTarget(overData);
-    if (reparentTarget !== null) {
-      updateSidebarReparentPreview(source, reparentTarget, refs);
-      return;
-    }
-  }
   // Not over a sidebar target (or not a sidebar-node source): clear any reparent
   // highlight so switching from a row hover back to canvas works.
   clearSidebarReparentPreview(refs);
+  // A sidebar artifact drag that no longer holds offers no canvas or header
+  // drop either: its release refuses.
+  if (isStaleSidebarArtifactDrag(source)) {
+    refs.lastResolved.current = null;
+    dndStore.headerStripDropIndexChanged(null);
+    dndStore.dropPreviewChanged(null);
+    return;
+  }
   if (updateArtifactTileStripPreview(source, point, refs)) return;
   clearDepartedArtifactStripState(source);
   if (updateHeaderStripTearOffPreview(source, event, point, refs)) {
@@ -1559,6 +1619,12 @@ export function RootDndProvider(props: RootDndProviderProps) {
         distance: EPIC_CANVAS_DRAG_ACTIVATION_DISTANCE,
       },
     }),
+    useSensor(EpicCanvasTouchSensor, {
+      activationConstraint: {
+        delay: LONG_PRESS_MS,
+        tolerance: TOUCH_HOLD_DRAG_TOLERANCE,
+      },
+    }),
     useSensor(KeyboardSensor),
   );
 
@@ -1574,14 +1640,24 @@ export function RootDndProvider(props: RootDndProviderProps) {
       lastResolvedDropRef.current = null;
       lastReparentDropRef.current = null;
       clearSpringLoad(springLoadRef);
-      clearKeptMentionOnlyDragSource();
+      clearKeptSidebarNodeDragSource();
+      stopWatchingSidebarDrag();
       const dndStore = useEpicDndStore.getState();
       const source = readActiveDragSource(event.active);
       if (source !== null) {
-        // Kept for a row that unmounts mid-gesture: `readActiveDragSource`
-        // falls back to it when dnd-kit loses the row's data.
-        if (isTaskPanelRowSource(source)) {
-          keepMentionOnlyDragSource(String(event.active.id), source);
+        // Kept for the whole gesture (`readActiveDragSource`): a row can
+        // unmount mid-gesture, and an artifact row re-stamps its payload when
+        // its session changes. An artifact row's drag is bound to what its
+        // tab reads now, before anything reads the source.
+        if (source.kind === SIDEBAR_NODE_DND_TYPE) {
+          keepSidebarNodeDragSource(String(event.active.id), source);
+          if (!isTaskPanelRowSource(source)) {
+            bindSidebarDrag(source);
+            stopSidebarDragWatch = watchSidebarDrag(source, (holds) => {
+              useEpicDndStore.getState().activeSourceStaleChanged(!holds);
+              if (!holds) withdrawSidebarDragHover(reparentRefs);
+            });
+          }
         }
         dndStore.canvasDragStarted(source, resolveOverlayTileForSource(source));
         if (source.kind === ARTIFACT_TAB_DND_TYPE) {
@@ -1724,7 +1800,8 @@ export function RootDndProvider(props: RootDndProviderProps) {
     lastResolvedDropRef.current = null;
     lastReparentDropRef.current = null;
     clearLastCollisionPointerPoint();
-    clearKeptMentionOnlyDragSource();
+    clearKeptSidebarNodeDragSource();
+    stopWatchingSidebarDrag();
     overBotOrderTarget(null);
     forgetDragCancel();
     activeHeaderStripSession = null;
@@ -1796,6 +1873,7 @@ export function RootDndProvider(props: RootDndProviderProps) {
             newParentId: reparent.newParentId,
             panelId: reparent.panelId,
             viewTabId: reparent.viewTabId,
+            binding: reparent.binding,
           });
         } catch (error: unknown) {
           appLogger.error(
@@ -1878,7 +1956,8 @@ function RootDragOverlay() {
   const host =
     headerTab === null
       ? null
-      : document.querySelector("[data-strip-drag-overlay-host]");
+      : (document.querySelector("nav [data-strip-drag-overlay-host]") ??
+        document.querySelector("[data-strip-drag-overlay-host]"));
   const overlay = (
     <DragOverlay dropAnimation={null} modifiers={ROOT_DRAG_OVERLAY_MODIFIERS}>
       <EpicRootDragOverlayContent />

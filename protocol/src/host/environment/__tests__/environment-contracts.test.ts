@@ -7,10 +7,7 @@ import {
 } from "@traycer/protocol/framework/versioned-rpc";
 import { hostRpcRegistry } from "@traycer/protocol/host/index";
 import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-floor";
-import {
-  decodeResponsePayload,
-  decodeResponsePayloadWithContext,
-} from "@traycer/protocol/host-transport/remote/rpc-codec";
+import { decodeResponsePayload } from "@traycer/protocol/host-transport/remote/rpc-codec";
 import {
   environmentConfigurationA2aScreeningPolicyGetV10,
   environmentConfigurationA2aScreeningPolicyPutV10,
@@ -36,10 +33,6 @@ import {
   environmentConfigurationSkillsRemoveV10,
   environmentConfigurationSkillsSetPolicyV10,
   environmentConfigurationSkillsSetProvidersV10,
-  environmentBuiltInSkillsListV10,
-  environmentBuiltInSkillsListV11,
-  environmentBuiltInSkillsReadV10,
-  environmentBuiltInSkillsReadV11,
   environmentConfigurationSkillsUploadV10,
   environmentHistoryV10,
   environmentPlansListV10,
@@ -92,6 +85,13 @@ import {
 } from "@traycer/protocol/host/environment/move-contracts";
 import { ENVIRONMENT_REDESIGN_RPC_METHODS } from "@traycer/protocol/host/environment/redesign-rpc-methods";
 import { hostEffectiveSettingsReadV10 } from "@traycer/protocol/host/environment/effective-settings-contracts";
+import {
+  environmentConfigurationSpriteSheetsAddV10,
+  environmentConfigurationSpriteSheetsListV10,
+  environmentConfigurationSpriteSheetsReadV10,
+  environmentConfigurationSpriteSheetsRemoveV10,
+  environmentConfigurationSpriteSheetsSetDefaultV10,
+} from "@traycer/protocol/host/environment/sprite-sheets";
 
 const PERSONAL = {
   environmentId: "env_01J0000000000000000000001",
@@ -769,9 +769,6 @@ const STAGED_MOVE = {
 };
 const MOVE_ACCEPTANCE_ID = "323e4567-e89b-42d3-a456-426614174000";
 
-/** "# hi" in standard base64: the bytes of a built-in's SKILL.md. */
-const SKILL_MD_BASE64 = "IyBoaQ==";
-
 const REDESIGN_WIRE_CASES: readonly RedesignWireCase[] = [
   {
     method: "environment.configuration.revision",
@@ -1066,6 +1063,99 @@ const REDESIGN_WIRE_CASES: readonly RedesignWireCase[] = [
     badResponse: { outcome: "listed", skills: [] },
   },
   {
+    method: "environment.configuration.spriteSheets.list",
+    contract: environmentConfigurationSpriteSheetsListV10,
+    request: { environmentId: TEAM.environmentId },
+    badRequest: { environmentId: "" },
+    response: {
+      outcome: "listed",
+      sheets: [
+        {
+          fileName: "Guild Party.avatars-4x4.png",
+          columns: 4,
+          rows: 4,
+          sha256: "a".repeat(64),
+          byteLength: 12,
+        },
+      ],
+      defaults: {
+        environment: "Guild Party.avatars-4x4.png",
+        tasks: { "task-1": "Gone.avatars-2x2.webp" },
+      },
+    },
+    badResponse: { outcome: "listed", sheets: [] },
+  },
+  {
+    method: "environment.configuration.spriteSheets.read",
+    contract: environmentConfigurationSpriteSheetsReadV10,
+    request: {
+      environmentId: TEAM.environmentId,
+      fileName: "Guild Party.avatars-4x4.png",
+    },
+    // A sheet's name is one path segment.
+    badRequest: {
+      environmentId: TEAM.environmentId,
+      fileName: "../Guild Party.avatars-4x4.png",
+    },
+    response: {
+      outcome: "read",
+      mediaType: "image/png",
+      sha256: "a".repeat(64),
+      bytesBase64: "aGVsbG8=",
+    },
+    badResponse: { outcome: "read", mediaType: "image/gif" },
+  },
+  {
+    method: "environment.configuration.spriteSheets.add",
+    contract: environmentConfigurationSpriteSheetsAddV10,
+    request: {
+      environmentId: TEAM.environmentId,
+      fileName: "Guild Party.avatars-4x4.png",
+      bytesBase64: "aGVsbG8=",
+      replace: false,
+    },
+    // The name is what makes the bytes a sheet.
+    badRequest: {
+      environmentId: TEAM.environmentId,
+      fileName: "notes.png",
+      bytesBase64: "aGVsbG8=",
+      replace: false,
+    },
+    response: { outcome: "exists" },
+    badResponse: { outcome: "conflict" },
+  },
+  {
+    method: "environment.configuration.spriteSheets.remove",
+    contract: environmentConfigurationSpriteSheetsRemoveV10,
+    request: {
+      environmentId: TEAM.environmentId,
+      fileName: "Guild Party.avatars-4x4.png",
+    },
+    badRequest: {
+      environmentId: TEAM.environmentId,
+      fileName: "defaults.json",
+    },
+    response: { outcome: "removed" },
+    badResponse: { outcome: "saved" },
+  },
+  {
+    method: "environment.configuration.spriteSheets.setDefault",
+    contract: environmentConfigurationSpriteSheetsSetDefaultV10,
+    request: {
+      environmentId: TEAM.environmentId,
+      taskId: null,
+      fileName: "Guild Party.avatars-4x4.png",
+    },
+    // A default names a sheet, or nothing.
+    badRequest: {
+      environmentId: TEAM.environmentId,
+      taskId: "task-1",
+      fileName: "notes.txt",
+    },
+    response: { outcome: "saved" },
+    badResponse: { outcome: "conflict" },
+  },
+  {
     method: "environment.configuration.skills.remove",
     contract: environmentConfigurationSkillsRemoveV10,
     request: { environmentId: TEAM.environmentId, name: "release-notes" },
@@ -1192,34 +1282,6 @@ const REDESIGN_WIRE_CASES: readonly RedesignWireCase[] = [
     badRequest: { environmentId: "" },
     response: { outcome: "not_served" },
     badResponse: { outcome: "conflict" },
-  },
-  {
-    method: "environment.builtInSkills.list",
-    contract: environmentBuiltInSkillsListV10,
-    request: { environmentId: TEAM.environmentId },
-    badRequest: { environmentId: "" },
-    response: {
-      outcome: "listed",
-      release: "1.4.0",
-      skills: [{ name: "review", description: "Review a change." }],
-    },
-    badResponse: { outcome: "listed", skills: [] },
-  },
-  {
-    method: "environment.builtInSkills.read",
-    contract: environmentBuiltInSkillsReadV10,
-    request: { environmentId: TEAM.environmentId, name: "review" },
-    badRequest: { environmentId: TEAM.environmentId, name: "" },
-    response: {
-      outcome: "read",
-      release: "1.4.0",
-      files: [{ path: "SKILL.md", content: SKILL_MD_BASE64 }],
-    },
-    badResponse: {
-      outcome: "read",
-      release: "1.4.0",
-      files: [{ path: "SKILL.md", content: "not base64!" }],
-    },
   },
   {
     method: "environment.history",
@@ -1544,13 +1606,12 @@ describe("the environments redesign's new @1.0 methods", () => {
         wire.method === "environment.move.stopPreview" ||
           wire.method === "environment.move.stop"
           ? 3
-          : wire.method === "environment.move.plan"
+          : wire.method === "environment.move.plan" ||
+              wire.method === "host.effectiveSettings.read"
             ? 2
             : wire.method === "environment.configuration.mcpServers.put" ||
                 wire.method === "environment.configuration.guide.get" ||
                 wire.method === "environment.configuration.skills.list" ||
-                wire.method === "environment.builtInSkills.list" ||
-                wire.method === "environment.builtInSkills.read" ||
                 wire.method === "environment.plans.list" ||
                 wire.method === "environment.plans.unlink"
               ? 1
@@ -1965,14 +2026,6 @@ describe("the environments redesign's new @1.0 methods", () => {
         reason: null,
       }),
     ).toEqual({ outcome: "not_served", reason: null });
-    for (const contract of [
-      environmentBuiltInSkillsListV10,
-      environmentBuiltInSkillsReadV10,
-    ]) {
-      expect(contract.responseSchema.parse({ outcome: "not_served" })).toEqual({
-        outcome: "not_served",
-      });
-    }
     // The mcp-server and policy writes answer from authn and never name it.
     for (const contract of [
       environmentConfigurationMcpServersPutV10,
@@ -1985,37 +2038,6 @@ describe("the environments redesign's new @1.0 methods", () => {
         }).success,
       ).toBe(false);
     }
-  });
-
-  it("answers a built-in read that finds no such built-in, and refuses a read with no or a badly sized release, files with no SKILL.md, or a path outside the skill's folder", () => {
-    const read = environmentBuiltInSkillsReadV10.responseSchema;
-    const file = (path: string) => ({ path, content: SKILL_MD_BASE64 });
-    // Each refusal below is otherwise a valid read, so only its own fault refuses it.
-    const answer = (fields: Record<string, unknown>) => ({
-      outcome: "read",
-      release: "1.4.0",
-      files: [file("SKILL.md")],
-      ...fields,
-    });
-
-    expect(read.parse({ outcome: "not_found" })).toEqual({
-      outcome: "not_found",
-    });
-    expect(read.safeParse(answer({ release: undefined })).success).toBe(false);
-    expect(read.safeParse(answer({ release: "" })).success).toBe(false);
-    expect(read.safeParse(answer({ release: "r".repeat(256) })).success).toBe(
-      true,
-    );
-    expect(read.safeParse(answer({ release: "r".repeat(257) })).success).toBe(
-      false,
-    );
-    expect(read.safeParse(answer({ files: [file("notes.md")] })).success).toBe(
-      false,
-    );
-    expect(
-      read.safeParse(answer({ files: [file("SKILL.md"), file("../x")] }))
-        .success,
-    ).toBe(false);
   });
 
   it("answers history hostStates for a host that never reported with at: null and lastReportedAt: null, and never fills either in", () => {
@@ -2261,134 +2283,5 @@ describe("environment.configuration.skills.list@1.1", () => {
       revision: null,
       skills: [row],
     });
-  });
-});
-
-describe("environment.builtInSkills.list@1.1", () => {
-  it("carries fixed ids and upgrades older responses using their names", () => {
-    const answer = {
-      outcome: "listed",
-      release: "1.4.0",
-      skills: [
-        {
-          id: "traycer-review",
-          name: "traycer-code-review",
-          description: "Review code",
-        },
-      ],
-    };
-    expect(
-      environmentBuiltInSkillsListV11.responseSchema.parse(answer),
-    ).toEqual(answer);
-    const older = {
-      outcome: "listed",
-      release: "1.3.0",
-      skills: [{ name: "traycer-review", description: "Review code" }],
-    };
-    expect(
-      decodeResponsePayloadWithContext(
-        hostRpcRegistry["environment.builtInSkills.list"],
-        { major: 1, minor: 1 },
-        { major: 1, minor: 0 },
-        older,
-        "list-request",
-        "environment.builtInSkills.list",
-        { environmentId: TEAM.environmentId },
-        "host-1",
-      ),
-    ).toEqual({
-      ...older,
-      skills: [{ ...older.skills[0], id: "traycer-review" }],
-    });
-  });
-});
-
-describe("environment.builtInSkills.read@1.1", () => {
-  const ONE_ZERO = { major: 1, minor: 0 } as const;
-  const ONE_ONE = { major: 1, minor: 1 } as const;
-  const method = "environment.builtInSkills.read";
-  const registry = hostRpcRegistry[method];
-  const request = {
-    environmentId: TEAM.environmentId,
-    name: "traycer-review",
-  };
-  const files = [{ path: "SKILL.md", content: SKILL_MD_BASE64 }];
-
-  function decodeFromOlderComputer(answer: unknown): unknown {
-    return decodeResponsePayloadWithContext(
-      registry,
-      ONE_ONE,
-      ONE_ZERO,
-      answer,
-      "read-request",
-      method,
-      request,
-      "host-1",
-    );
-  }
-
-  it("accepts a fixed id alongside the requested name", () => {
-    expect(
-      environmentBuiltInSkillsReadV11.requestSchema.parse({
-        ...request,
-        id: "traycer-review",
-      }),
-    ).toEqual({ ...request, id: "traycer-review" });
-    expect(
-      environmentBuiltInSkillsReadV11.requestSchema.parse(request),
-    ).toEqual(request);
-  });
-
-  it("answers the built-in's fixed id beside its release and files, and refuses a read without one", () => {
-    const answer = {
-      outcome: "read",
-      id: "traycer-first-name",
-      release: "1.4.0",
-      files,
-    };
-    expect(
-      environmentBuiltInSkillsReadV11.responseSchema.parse(answer),
-    ).toEqual(answer);
-    for (const bad of [
-      { outcome: "read", release: "1.4.0", files },
-      { ...answer, id: "" },
-    ]) {
-      expect(
-        environmentBuiltInSkillsReadV11.responseSchema.safeParse(bad).success,
-      ).toBe(false);
-    }
-  });
-
-  it("gives an @1.0 computer's read the name asked for as its id", () => {
-    const answer = environmentBuiltInSkillsReadV10.responseSchema.parse({
-      outcome: "read",
-      release: "1.4.0",
-      files,
-    });
-    const upgraded = decodeFromOlderComputer(answer);
-    expect(upgraded).toEqual({ ...answer, id: request.name });
-    expect(
-      environmentBuiltInSkillsReadV11.responseSchema.parse(upgraded),
-    ).toEqual(upgraded);
-  });
-
-  it.each([{ outcome: "not_found" }, { outcome: "not_served" }])(
-    "passes an @1.0 computer's $outcome answer through unchanged",
-    (answer) => {
-      expect(decodeFromOlderComputer(answer)).toEqual(answer);
-    },
-  );
-
-  it("refuses to upgrade an @1.0 read when the request it answers is not known", () => {
-    expect(() =>
-      decodeResponsePayload(
-        registry,
-        ONE_ONE,
-        ONE_ZERO,
-        { outcome: "read", release: "1.4.0", files },
-        "read-request",
-        method,
-      ),
-    ).toThrow(/require the request/);
   });
 });

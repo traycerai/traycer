@@ -210,6 +210,7 @@ function createBaseRunnerHost(): IRunnerHost {
     poolBaseUrl: "",
     hasLocalHost: true,
     canCopyImages: true,
+    readsClipboardQuietly: false,
     validateAuthTokenIdentity: () =>
       Promise.resolve({ kind: "rejected" as const }),
     listRegisteredHosts: () =>
@@ -229,16 +230,14 @@ function createBaseRunnerHost(): IRunnerHost {
     listSandboxSetupBuilds: () => Promise.resolve({ kind: "route-missing" }),
     readSandboxSetupBuildLog: () => Promise.resolve({ kind: "route-missing" }),
     rebuildSandboxSetup: () => Promise.resolve({ kind: "route-missing" }),
+    cancelSandboxSetupBuild: () => Promise.resolve({ kind: "route-missing" }),
     useSandboxSetupBuild: () => Promise.resolve({ kind: "route-missing" }),
-    getTeamChatAutoArchive: () =>
-      Promise.resolve({ kind: "unauthorized" as const }),
-    setTeamChatAutoArchive: () =>
-      Promise.resolve({ kind: "unauthorized" as const }),
     saveAutoPolicy: () => Promise.resolve({ kind: "unauthorized" as const }),
     attachTaskEnvironment: () =>
       Promise.resolve({ kind: "unauthorized" as const }),
     botConnectorSettings: () =>
       Promise.resolve({ kind: "unauthorized" as const }),
+    taskMove: () => Promise.resolve({ kind: "unavailable" as const }),
     skillsRequest: () => Promise.resolve({ kind: "unauthorized" as const }),
     getSandboxCost: () => Promise.resolve({ kind: "unauthorized" as const }),
     getSandbox: () => Promise.resolve({ kind: "unauthorized" as const }),
@@ -267,6 +266,7 @@ function createBaseRunnerHost(): IRunnerHost {
     listUserSessions: () => Promise.resolve({ kind: "network-error" as const }),
     revokeUserSession: () =>
       Promise.resolve({ kind: "network-error" as const }),
+    claimWhatsNew: () => Promise.resolve({ kind: "network-error" as const }),
     revokeAllSessions: () =>
       Promise.resolve({ kind: "network-error" as const }),
     mintHostCredential: () =>
@@ -283,6 +283,7 @@ function createBaseRunnerHost(): IRunnerHost {
     linkCodeScanner: null,
     deviceDescriber: null,
     linkLoginDeepLinks: null,
+    webhookLinks: null,
     openExternalLink: () => Promise.resolve(),
     getRegisteredUrlSchemes: () => Promise.resolve([]),
     requestMicrophoneAccess: () => Promise.resolve("granted" as const),
@@ -293,6 +294,8 @@ function createBaseRunnerHost(): IRunnerHost {
     connectorReturnScheme: null,
     connectorReturnStore: null,
     onConnectorReturn: () => ({ dispose: () => undefined }),
+    onConnectorLink: () => ({ dispose: () => undefined }),
+    onConnectorAppLink: () => ({ dispose: () => undefined }),
     deviceFlow: { start: () => Promise.resolve(null) },
     secureStorage: {
       get: () => Promise.resolve(null),
@@ -353,6 +356,7 @@ function createBaseRunnerHost(): IRunnerHost {
         voiceSelection: null,
       }),
     mintVoiceSession: () => Promise.resolve({ kind: "dormant" as const }),
+    answerVoiceCard: () => Promise.resolve({ kind: "unavailable" as const }),
     endVoiceSession: () =>
       Promise.resolve({ kind: "ok" as const, closedAt: null }),
     setVoiceSessionLive: () => Promise.resolve(),
@@ -374,6 +378,7 @@ function createBaseRunnerHost(): IRunnerHost {
     appIconBadge: null,
     systemBack: null,
     statusBarTap: null,
+    haptics: null,
     deviceDictation: null,
   };
 }
@@ -490,6 +495,7 @@ export function renderReportIssueDialog(runnerHost: IRunnerHost) {
       <RouterProvider router={router} />
     </QueryClientProvider>,
   );
+  return queryClient;
 }
 
 export async function flushDialogEffects(): Promise<void> {

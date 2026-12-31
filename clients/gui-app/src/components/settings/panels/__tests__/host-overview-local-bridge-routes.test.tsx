@@ -30,12 +30,6 @@ interface HostBindingMock {
   readonly directory: {
     readonly getLocalEntry: () => { readonly hostId: string } | null;
     readonly getLocalHostId: () => string | null;
-    // `HostRestartSessions` (mounted inside `RestartHostConfirmDialog` and
-    // `HostBusyForceDeferDialog`) calls `useFocusModel()` ->
-    // `useConnectableHostIds()` -> `useHostDirectoryList()`, which reads
-    // `directory.list()` for its query and subscribes via
-    // `directory.onChange()` in an effect the moment either dialog opens.
-    // Neither answer matters to this suite; they just need to exist.
     readonly list: () => Promise<readonly []>;
     readonly onChange: (listener: () => void) => {
       readonly dispose: () => void;
@@ -315,6 +309,10 @@ function renderOverview(input: {
 }
 
 function mountBridgeRoutesOverview(options: {
+  readonly start?: Pick<
+    IHostManagement,
+    "getHostStartStatus" | "startStoppedHost" | "openHostLoginItems"
+  >;
   readonly restartHostIfIdle:
     | ((input: {
         readonly expectedHostId: string;
@@ -358,6 +356,7 @@ function mountBridgeRoutesOverview(options: {
     },
   });
   const management = buildOverviewManagement({
+    ...options.start,
     runDoctorRepairIfIdle: vi.fn(
       (_input: {
         readonly repair: DoctorRepairIntent;
@@ -398,6 +397,54 @@ function expectButtonEnabled(button: HTMLElement): void {
 }
 
 describe("<HostSettingsPanel /> local bridge routes", () => {
+  it("keeps Settings open on a stopped Mac through its own start and shows the new permission request", async () => {
+    const gate = Promise.withResolvers<void>();
+    const startStoppedHost = vi.fn(async () => {
+      await gate.promise;
+      throw new Error("Login item requires permission");
+    });
+    const { management } = mountBridgeRoutesOverview({
+      restartHostIfIdle: undefined,
+      extraHandshakeMethods: undefined,
+      extra: undefined,
+      start: {
+        startStoppedHost,
+        openHostLoginItems: () => Promise.resolve(),
+        getHostStartStatus: () =>
+          Promise.resolve({
+            state: "stopped",
+            installGeneration: "settings-install-1",
+            reason:
+              startStoppedHost.mock.calls.length === 0
+                ? null
+                : "requires-approval",
+            installedVersion: "2.0.0",
+            fallbackDisabled: false,
+            details: null,
+          }),
+      },
+    });
+
+    await openHostOverviewMenu();
+    fireEvent.click(await screen.findByTestId("host-overview-restart"));
+    fireEvent.click(await screen.findByRole("button", { name: "Start host" }));
+    await waitFor(() =>
+      expect(startStoppedHost).toHaveBeenCalledWith({
+        expectedHostId: HOST_ID,
+        expectedInstallGeneration: "settings-install-1",
+        enableFallback: false,
+      }),
+    );
+    expect(
+      screen
+        .getByRole("button", { name: "Start host" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+    gate.resolve();
+    await screen.findByRole("button", { name: "Open Login Items" });
+    expect(management.restartHostIfIdle).not.toHaveBeenCalled();
+  });
+
   it("own Restart confirm stays open and pending until the deferred respawn settles, then closes", async () => {
     let releaseRestart: (() => void) | null = null;
     const gate = new Promise<void>((resolve) => {

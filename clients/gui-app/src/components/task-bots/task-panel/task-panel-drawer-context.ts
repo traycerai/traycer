@@ -12,6 +12,21 @@ export function useTaskPanelDrawerClose(): (() => void) | null {
 }
 
 /**
+ * Closes the phone's drawer and runs `then` once it is gone, for what the
+ * drawer would cover or whose focus it would take on its way out; `null` in
+ * the desktop's column. `then` does not run if the drawer opens again first.
+ */
+export const TaskPanelDrawerCloseThenContext = createContext<
+  ((then: () => void) => void) | null
+>(null);
+
+export function useTaskPanelDrawerCloseThen():
+  | ((then: () => void) => void)
+  | null {
+  return useContext(TaskPanelDrawerCloseThenContext);
+}
+
+/**
  * What the drawer's menu offers for the tile behind the drawer, the phone's
  * header having no menu of its own; `null` in the desktop's column, where the
  * eye floating over a chat's conversation switches its view.

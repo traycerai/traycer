@@ -80,7 +80,7 @@ function specEntry(head: unknown) {
 }
 
 function ticketEntry(kind: "ticket" | "story", head: unknown) {
-  return { kind, ...COMMON_FIELDS, assignee: "user-1", status: 2, head };
+  return { kind, ...COMMON_FIELDS, status: 2, head };
 }
 
 function reviewEntry(head: unknown) {
@@ -92,7 +92,15 @@ function plainScalars(kind: "spec" | "review") {
 }
 
 function ticketScalars(kind: "ticket" | "story") {
-  return { kind, title: TITLE, assignee: "user-1", status: 2 };
+  return { kind, title: TITLE, status: 2 };
+}
+
+/** A ticket or story of an older version, which requires an assignee. */
+function olderTicketEntry(kind: "ticket" | "story") {
+  return {
+    ...ticketEntry(kind, headWithScalars(ticketScalars(kind))),
+    assignee: "user-1",
+  };
 }
 
 const MARKDOWN_CASES = [
@@ -101,24 +109,28 @@ const MARKDOWN_CASES = [
     schema: specArtifactSchema,
     preHtmlSchema: specArtifactSchemaPreHtml,
     entry: specEntry(headWithScalars(plainScalars("spec"))),
+    olderEntry: specEntry(headWithScalars(plainScalars("spec"))),
   },
   {
     kind: "ticket",
     schema: ticketArtifactSchema,
     preHtmlSchema: ticketArtifactSchemaPreHtml,
     entry: ticketEntry("ticket", headWithScalars(ticketScalars("ticket"))),
+    olderEntry: olderTicketEntry("ticket"),
   },
   {
     kind: "story",
     schema: storyArtifactSchema,
     preHtmlSchema: storyArtifactSchemaPreHtml,
     entry: ticketEntry("story", headWithScalars(ticketScalars("story"))),
+    olderEntry: olderTicketEntry("story"),
   },
   {
     kind: "review",
     schema: reviewArtifactSchema,
     preHtmlSchema: reviewArtifactSchemaPreHtml,
     entry: reviewEntry(headWithScalars(plainScalars("review"))),
+    olderEntry: reviewEntry(headWithScalars(plainScalars("review"))),
   },
 ];
 
@@ -158,15 +170,22 @@ describe("a markdown entry's head keeps the revision's seq and scalars", () => {
     ).toBe(false);
   });
 
-  it.each([
-    {
-      label: "a ticket's scalars missing assignee",
-      schema: ticketArtifactSchema,
-      entry: ticketEntry(
-        "ticket",
-        headWithScalars({ kind: "ticket", title: TITLE, status: 2 }),
-      ),
+  it.each(["ticket", "story"] as const)(
+    "parses a %s row whose head's scalars name somebody, and holds no name",
+    (kind) => {
+      const entry = ticketEntry(
+        kind,
+        headWithScalars({ ...ticketScalars(kind), assignee: "user-1" }),
+      );
+
+      expect(epicArtifactSchema.parse(entry)).toHaveProperty(
+        "head",
+        headWithScalars(ticketScalars(kind)),
+      );
     },
+  );
+
+  it.each([
     {
       label: "a ticket's scalars with an extra key",
       schema: ticketArtifactSchema,
@@ -190,28 +209,28 @@ describe("a markdown entry's head keeps the revision's seq and scalars", () => {
 describe("the frozen pre-html readers ignore the head", () => {
   it.each(MARKDOWN_CASES)(
     "$kind pre-html reader parses an entry carrying the head and drops it",
-    ({ preHtmlSchema, entry }) => {
+    ({ preHtmlSchema, olderEntry }) => {
       const {
         head: _head,
         layout: _layout,
         relativePath: _relativePath,
         ...unchanged
-      } = entry;
-      const parsed = preHtmlSchema.parse(entry);
+      } = olderEntry;
+      const parsed = preHtmlSchema.parse(olderEntry);
       expect(parsed).toEqual(unchanged);
     },
   );
 
   it.each(MARKDOWN_CASES)(
     "pre-html union parses a $kind entry carrying the head and drops it",
-    ({ entry }) => {
+    ({ olderEntry }) => {
       const {
         head: _head,
         layout: _layout,
         relativePath: _relativePath,
         ...unchanged
-      } = entry;
-      const parsed = epicArtifactSchemaPreHtml.parse(entry);
+      } = olderEntry;
+      const parsed = epicArtifactSchemaPreHtml.parse(olderEntry);
       expect(parsed).toEqual(unchanged);
     },
   );
@@ -280,8 +299,8 @@ describe("the born-object marker on a live markdown entry", () => {
 
   it.each(MARKDOWN_CASES)(
     "$kind pre-html reader drops the marker",
-    ({ preHtmlSchema, entry }) => {
-      const born = bornOf(entry);
+    ({ preHtmlSchema, olderEntry }) => {
+      const born = bornOf(olderEntry);
       const {
         markdownBody: _markdownBody,
         layout: _layout,

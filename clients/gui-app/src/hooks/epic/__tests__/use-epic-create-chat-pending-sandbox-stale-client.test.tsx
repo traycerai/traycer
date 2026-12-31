@@ -25,6 +25,7 @@ import {
 } from "@/hooks/epic/__tests__/queued-epic-create-fixture";
 import { clearEpicCreateSeedPending } from "@/lib/worktree/pending-epic-create-seeds";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 vi.mock("sonner", () => ({
   toast: Object.assign(vi.fn(), {
@@ -112,7 +113,7 @@ function createRequest(): CreateChatMutationInput {
     initialMessage: {
       messageId: "message-stale-client",
       clientActionId: "action-stale-client",
-      content: hashOnlyDoc(),
+      content: sendable(hashOnlyDoc()),
       sender: { type: "user", userId: OWNER },
       settings,
       accountContext: { type: "PERSONAL" },

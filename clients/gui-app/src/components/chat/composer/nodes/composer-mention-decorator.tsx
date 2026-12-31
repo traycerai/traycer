@@ -7,7 +7,7 @@ import {
   FolderGit2,
   GitBranch,
   GitPullRequest,
-  Layers,
+  LayoutDashboard,
   Monitor,
 } from "lucide-react";
 import type { ReactElement, ReactNode } from "react";
@@ -15,13 +15,18 @@ import type {
   BrowserTabMentionAttachment,
   MentionAttachment,
 } from "@/lib/composer/types";
+import { TracyGlyph } from "@/components/bots/tracy-glyph";
+import { TaskIcon } from "@/components/epics/task-icon";
 import { MaterialFileIcon } from "@/components/material-file-icon";
+import { CloudChatMark } from "@/components/task-bots/cloud-chat-mark";
 import { TaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
+import { useAssistantTaskOwnership } from "@/hooks/epic/use-is-assistant-task";
 import { useMaybeOpenEpicId } from "@/lib/epic-selectors";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { BrowserFavicon } from "@/components/epic-canvas/browser-favicon";
 import { useLiveBrowserSession } from "@/lib/browser-view/sessions/use-live-browser-session";
 import { resolveTabTitle } from "@/lib/browser-view/browser-tab-display";
+import { mentionChipLabel } from "@/lib/composer/mentions/attachments";
 import { basenameOfPath } from "@/lib/path";
 import {
   EpicArtifactIcon,
@@ -66,6 +71,14 @@ function DecoratorIcon({
       <Monitor className={cn(className, "text-muted-foreground")} aria-hidden />
     );
   }
+  if (mention.contextType === "dashboard-request") {
+    return (
+      <LayoutDashboard
+        className={cn(className, "text-muted-foreground")}
+        aria-hidden
+      />
+    );
+  }
   if (mention.contextType === "worktree") {
     return (
       <FolderGit2
@@ -76,7 +89,11 @@ function DecoratorIcon({
   }
   if (mention.contextType === "epic") {
     return (
-      <Layers className={cn(className, "text-muted-foreground")} aria-hidden />
+      <TaskIcon
+        taskId={mention.epicId}
+        unknown="task"
+        className={cn(className, "text-muted-foreground")}
+      />
     );
   }
   if (mention.contextType === "chat" && mention.chatId !== null) {
@@ -140,13 +157,26 @@ function ChatMentionIcon(props: {
   readonly className: string;
 }): ReactElement {
   const openEpicId = useMaybeOpenEpicId();
+  const assistantOwner = useAssistantTaskOwnership(props.epicId);
+  if (assistantOwner === "own") {
+    // The mark's pixels are whole only at its own size.
+    return <TracyGlyph size="xs" className={cn(props.className, "size-4")} />;
+  }
   const glyph = <StaticEpicNodeIcon type="chat" className={props.className} />;
   if (props.epicId !== openEpicId) return glyph;
   return (
     <TaskChatMark
       chat={{ chatId: props.chatId, ownerUserId: null, hostId: null }}
       className={props.className}
-      fallback={glyph}
+      fallback={
+        <CloudChatMark
+          epicId={props.epicId}
+          chatId={props.chatId}
+          className={props.className}
+          mascotSize="xs"
+          fallback={glyph}
+        />
+      }
     />
   );
 }
@@ -260,13 +290,18 @@ function StaticMentionDecorator({
   mention,
   openable,
 }: ComposerMentionDecoratorProps): ReactElement {
+  const assistantOwner = useAssistantTaskOwnership(
+    "epicId" in mention ? mention.epicId : null,
+  );
+  if (assistantOwner === "other") {
+    // Another person's Tracy in a shared task is plain text: opens nothing,
+    // triggers no task lookup, and carries no clipboard token with her ids.
+    return <span data-find-include="true">{mentionChipLabel(mention)}</span>;
+  }
   const classNames = composerInlineChipClassNames(density);
   const target = openable ? mentionTarget(mention) : null;
   const isPathMention =
     mention.contextType === "file" || mention.contextType === "folder";
-  const label = isPathMention
-    ? basenameOfPath(mention.path) || mention.path
-    : mention.label;
   const tooltip = isPathMention
     ? (mention.absolutePath ?? mention.path)
     : mention.description;
@@ -278,7 +313,7 @@ function StaticMentionDecorator({
         filename={filename}
         className={classNames.icon}
       />
-      <span className={classNames.text}>{label}</span>
+      <span className={classNames.text}>{mentionChipLabel(mention)}</span>
       {clipboardTwin}
     </>
   );

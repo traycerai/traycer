@@ -26,7 +26,7 @@ for (const width of [390, 768, 1280]) {
     await expect(card).toContainText("Issue created");
     await expect(card).toContainText("checkout-web");
     await expect(card).toContainText("Not connected");
-    await expect(card.getByText("Level · fatal")).toBeVisible();
+    await expect(card.getByText("Fatal", { exact: true })).toBeVisible();
     await expect(card.getByRole("button", { name: "Not now" })).toBeVisible();
     await expect(card.getByRole("button", { name: "Connect" })).toBeVisible();
     await expect(card.getByRole("button", { name: "Allow" })).toHaveCount(0);
@@ -48,29 +48,82 @@ for (const width of [390, 768, 1280]) {
   });
 }
 
+test("the resume card fits at 390px and 1280px", async ({ page }) => {
+  await page.goto(`${fixture("trigger-proposal-card")}?resume`);
+  const card = page.getByTestId("trigger-proposal");
+  for (const width of [390, 1280]) {
+    await page.setViewportSize({ width, height: 720 });
+    await nextFrames(page, 2);
+    await expect(card.getByText("Resume trigger")).toBeVisible();
+    await expect(card.getByText("checkout-web · Issue created")).toBeVisible();
+    await expect(card.getByText("Fatal", { exact: true })).toBeVisible();
+    await expect(card.getByRole("button", { name: "Not now" })).toBeInViewport({
+      ratio: 0.99,
+    });
+    await expect(card.getByRole("button", { name: "Connect" })).toBeInViewport({
+      ratio: 0.99,
+    });
+    await expectNoOverflow(card, width);
+  }
+});
+
+test("a settled trigger's row shows its filter whole on a phone and a desktop", async ({
+  page,
+}) => {
+  await page.goto(`${fixture("trigger-proposal-card")}?settled`);
+  for (const width of [390, 1280]) {
+    await page.setViewportSize({ width, height: 720 });
+    await nextFrames(page, 2);
+    for (const { key, text } of [
+      {
+        key: "one-level",
+        text: "Sentry · checkout-web · Issue created · Fatal",
+      },
+      {
+        key: "all-projects",
+        text: "Sentry · All projects · Issue created · All levels",
+      },
+      {
+        key: "long",
+        text: "Sentry · payments-and-checkout-service-production · Issue created · Fatal, Error, Warning",
+      },
+    ]) {
+      const card = page.getByTestId(key).locator("[data-request-card]");
+      const subject = card.getByText(text, { exact: true });
+      await expect(subject).toBeVisible();
+      await expectNoOverflow(subject, width);
+      await expectNoOverflow(card, width);
+    }
+  }
+});
+
 test.describe("pending requests in narrow touch columns", () => {
   test.use({
     hasTouch: true,
     locale: "en-US",
   });
 
-  test("every pending request header and the Detailed connector card fit", async ({
+  test("pending request headers and both connector views fit", async ({
     page,
   }) => {
     await page.goto(`${fixture("trigger-proposal-card")}?pending-requests`);
-    const requests = page.locator("[data-request-card]");
-    await expect(requests).toHaveCount(5);
+    const connectors = page.getByRole("region", { name: "Proposed connector" });
+    const headers = page.locator(
+      '[data-request-card]:not([aria-label="Proposed connector"])',
+    );
+    await expect(headers).toHaveCount(4);
+    await expect(connectors).toHaveCount(2);
     await page.evaluate(async () => {
       await document.fonts.ready;
     });
     for (const width of [390, 768]) {
       await page.setViewportSize({ width, height: 844 });
       await nextFrames(page, 2);
-      await expect(requests.first()).toHaveJSProperty(
+      await expect(headers.first()).toHaveJSProperty(
         "offsetWidth",
         width === 390 ? 204 : 111,
       );
-      for (const card of await requests.all()) {
+      for (const card of await headers.all()) {
         await expectNoOverflow(card, width);
         const time = card.locator("time");
         const question = (await card.getAttribute("aria-label")) === "Question";
@@ -111,13 +164,10 @@ test.describe("pending requests in narrow touch columns", () => {
         );
       }
 
-      const connector = page.getByTestId("connector-proposal");
-      const focused = requests.filter({ has: connector });
-      const detailed = page.locator("main > [data-testid=connector-proposal]");
-      for (const card of [focused, detailed]) {
+      for (const card of await connectors.all()) {
         await expectNoOverflow(card, width);
         await expect(card).toContainText("Sentry");
-        for (const name of ["Connect", "Dismiss"]) {
+        for (const name of ["Not now", "Connect"]) {
           const button = card.getByRole("button", { name, exact: true });
           await expect(button).toBeVisible();
           await button.scrollIntoViewIfNeeded();

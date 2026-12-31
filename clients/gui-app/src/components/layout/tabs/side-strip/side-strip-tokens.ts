@@ -15,25 +15,37 @@ import type { SideTabRowVariant } from "./side-tab-row";
 
 /** Expanded strip width: default, drag minimum and drag maximum. */
 export const SIDE_STRIP_DEFAULT_WIDTH_PX = 240;
-export const SIDE_STRIP_MIN_WIDTH_PX = 192;
+export const SIDE_STRIP_MIN_WIDTH_PX = 168;
 export const SIDE_STRIP_MAX_WIDTH_PX = 400;
-/** The expanded strip never takes more than 40% of the window. */
-export const SIDE_STRIP_MAX_WIDTH_CLASS = "max-w-[40vw]";
 /**
- * When the strip owns the title bar (macOS, left) the expanded strip is never
- * narrower than its leading inset plus 12.875rem and 26px, and never under
- * 232px past the inset at any interface size: room for the title row's five
- * 1.75rem buttons (back, forward, the bell, History, the collapse toggle),
- * their gaps and the 0.5rem trailing inset, with the rest left to drag the
- * window by. The controls are in rem and the drag room in px, so the floor
- * holds at every type size. The inset is the traffic lights' while the window
- * shows them (it shrinks when the inspector docks left and takes them), and
- * the row's own 0.5rem in full screen, where they are hidden.
+ * The width a strip under the traffic lights (macOS, left) opens at until the
+ * person resizes it: its five title row buttons in one row, with room to drag
+ * the window by.
  */
-export const SIDE_STRIP_TITLE_ROW_MIN_WIDTH_CLASS = cn(
-  "min-w-[calc(0.5rem_+_max(232px,_12.875rem_+_26px))]",
-  "wco:min-w-[calc(var(--window-leading-inset)_+_max(232px,_12.875rem_+_26px))]",
-);
+export const SIDE_STRIP_TITLE_ROW_DEFAULT_WIDTH_PX = 314;
+/** The phone shell's sidebar, whose controls are finger-sized, stops wider. */
+export const PHONE_STRIP_MIN_WIDTH_PX = 192;
+/** The expanded strip never takes more than 40% of the window: the class, and its number. */
+export const SIDE_STRIP_MAX_WIDTH_CLASS = "max-w-[40vw]";
+export const SIDE_STRIP_MAX_WINDOW_SHARE = 0.4;
+/**
+ * The title row (macOS, strip at the left) where it has no room beside the
+ * traffic lights for its five 1.75rem buttons, their gaps and 24px to drag the
+ * window by: the collapse toggle stays at the row's end, and back and forward,
+ * then the bell and History, take a line under it. That line starts at the
+ * list's own inset, not after the lights, so the arrows reach back over the
+ * row's leading padding.
+ */
+export const SIDE_STRIP_NARROW_TITLE_ROW_CLASS = {
+  row: "@max-[calc(9.625rem_+_24px)]/title-band:grid @max-[calc(9.625rem_+_24px)]/title-band:grid-cols-[auto_1fr_auto]",
+  arrows: cn(
+    "@max-[calc(9.625rem_+_24px)]/title-band:row-start-2 @max-[calc(9.625rem_+_24px)]/title-band:h-7",
+    "wco:@max-[calc(9.625rem_+_24px)]/title-band:ms-[calc(0.5rem_-_var(--window-leading-inset))]",
+  ),
+  gap: "@max-[calc(9.625rem_+_24px)]/title-band:col-span-2",
+  bellAndHistory:
+    "@max-[calc(9.625rem_+_24px)]/title-band:col-span-2 @max-[calc(9.625rem_+_24px)]/title-band:col-start-2 @max-[calc(9.625rem_+_24px)]/title-band:row-start-2 @max-[calc(9.625rem_+_24px)]/title-band:h-7 @max-[calc(9.625rem_+_24px)]/title-band:justify-self-end",
+};
 /**
  * The collapsed, icon-only rail. On macOS with the strip at the left it
  * widens to the traffic-light inset, and the tiles stay centred.
@@ -42,13 +54,14 @@ export const SIDE_STRIP_RAIL_WIDTH_PX = 60;
 /** A handle drag below this width snaps to the rail: the midpoint of the minimum and the rail. */
 export const SIDE_STRIP_SNAP_TO_RAIL_BELOW_PX =
   (SIDE_STRIP_MIN_WIDTH_PX + SIDE_STRIP_RAIL_WIDTH_PX) / 2;
+/** A drag of the phone shell's sidebar released below this width puts it away. */
+export const PHONE_STRIP_PUT_AWAY_BELOW_PX = 126;
 
 /**
  * The row list: an 8px inset all round, so nothing a row draws past its box is
  * clipped by the scroller at the list's edges: the badge, the focus ring, and
  * the waiting pulse's 8px ring. Expanded rows sit 2px apart; the rail's tiles
- * 8px apart, the rhythm of the rail below its divider (Home, then the tiles,
- * each 8px on from the last).
+ * 8px apart.
  *
  * `relative`: the list is the containing block of what its rows position
  * absolutely, such as a section heading's hidden spoken label, so they scroll
@@ -110,7 +123,7 @@ export const SIDE_STRIP_SECTIONED_SCROLL_PADDING_CLASS =
 export const SIDE_STRIP_NEEDS_YOU_CHIP_ROW_CLASS =
   "pointer-events-none absolute inset-0 flex items-center justify-end gap-1 px-2 pt-2 pb-1 text-overline font-medium tracking-wide";
 /**
- * The chip's words, which go first where the header is narrow (192px): wider
+ * The chip's words, which go first where the header is narrow: wider
  * than this, the longest section name, the words and the count all fit on the
  * row, so the chip never sits over the name.
  */
@@ -125,13 +138,12 @@ export const SIDE_STRIP_SLIDE_MS = 200;
 export const SIDE_STRIP_SLIDE_EASING = "cubic-bezier(0.23, 1, 0.32, 1)";
 export const SIDE_STRIP_ARRIVAL_GLOW_MS = 600;
 /**
- * The 16px icon box and its 8px gap that a nav row (Notifications, All tasks,
- * Home, New Task) keeps. A task row has no leading slot: its title starts on
+ * The 16px icon box and its 8px gap that a nav row (New Task) keeps. A task row has no leading slot: its title starts on
  * the row's own padding.
  */
 export const SIDE_TAB_LEADING_CLASS = "size-4 me-2";
 /**
- * A fixed row over the task list (Home, a Settings tab): its icon on the row's
+ * A fixed row over the task list (Settings or History): its icon on the row's
  * padding, where a task title starts, and its title after an 8px gap, in a
  * task row's title tone, so the rows read as the list's own.
  */
@@ -150,7 +162,7 @@ export const UNREAD_NAME_CLASS = "font-bold";
  * `side-strip-read-name-contrast.test.ts` holds its measured contrast in every
  * preset.
  */
-const READ_NAME_TONE_CLASS =
+export const READ_NAME_TONE_CLASS =
   "text-[color-mix(in_oklab,var(--muted-foreground)_50%,var(--foreground))]";
 /**
  * A read task name at rest, which is at full strength while its row is under
@@ -174,7 +186,11 @@ export function sideTabNameToneClass(
   return selected ? null : READ_NAME_AT_REST_CLASS;
 }
 export const SIDE_TAB_TRAILING_CLASS = "min-w-5 h-5";
-export const SIDE_TAB_ACTIVE_CLASS = "bg-foreground/8";
+/**
+ * The selected row. Twice the letter chip's own `bg-foreground/8`, so it reads
+ * where no sheet join fills it, which is always the case in the phone app.
+ */
+export const SIDE_TAB_ACTIVE_CLASS = "bg-foreground/16";
 export const SIDE_TAB_HOVER_CLASS = "hover:bg-foreground/5";
 /** A row whose hover card is open keeps its hover fill while the pointer is on the card. */
 export const SIDE_TAB_CARD_OPEN_CLASS = "bg-foreground/5";
@@ -235,7 +251,7 @@ export const SIDE_TAB_DROP_LINE_SEAT_CLASS: Readonly<
  */
 export const SIDE_TAB_TILE_CLASS = "h-11 w-10 rounded-xl flex-col gap-1";
 /** The collapsed tile's active and hover fills: the expanded row's own. */
-export const SIDE_TAB_TILE_ACTIVE_CLASS = "bg-foreground/8 text-foreground";
+export const SIDE_TAB_TILE_ACTIVE_CLASS = "bg-foreground/16 text-foreground";
 export const SIDE_TAB_TILE_HOVER_CLASS = "hover:bg-foreground/5";
 /** A state a meter pip, and a nested agent row's dot, can draw. */
 export type MeterPip = "turn" | "background" | "waiting" | "failed";
@@ -291,8 +307,6 @@ export const STRIP_AGENT_ROW_CLASS = cn(
 export const STRIP_AGENT_ON_SCREEN_CLASS = "text-foreground";
 /** An expanded task shows this many agents, then "Show N more". */
 export const STRIP_AGENT_VISIBLE_MAX = 5;
-/** The trailing text never truncates: the name gives way first. */
-export const STRIP_AGENT_TRAILING_CLASS = "shrink-0 tabular-nums";
 /** Nested rows fade in over 120ms with no height slide; reduced motion drops it. */
 export const STRIP_AGENT_FADE_IN_CLASS =
   "animate-in fade-in-0 duration-120 ease-out motion-reduce:animate-none";
@@ -396,9 +410,8 @@ export const SIDE_STRIP_TOP_LABEL_DELAY_MS = 700;
 /** The foot: 8px around and between its controls. */
 export const SIDE_STRIP_FOOT_CLASS = "gap-2 p-2";
 /**
- * A nav control's collapsed form - the expand toggle, Notifications, All tasks, New
- * Task and the avatar: a 32px icon tile, on the rail's axis. The rail's
- * nav tiles stand 4px apart.
+ * A control's collapsed form - the expand toggle, Sign in and the avatar: a
+ * 32px icon tile, on the rail's axis. The rail's nav tiles stand 4px apart.
  */
 export const SIDE_STRIP_NAV_TILE_CLASS = "size-8 rounded-lg";
 /** The rail's nav tiles as a column: centred, 4px apart. */
@@ -409,7 +422,7 @@ export const SIDE_STRIP_RAIL_NAV_CLASS = "flex flex-col items-center gap-1";
  */
 const SIDE_STRIP_RAIL_HAIRLINE_CLASS = "h-px w-6 bg-foreground/15";
 /**
- * The rail's divider between New Task and Home: the hairline, 8px from
+ * The rail's divider between its controls and tabs: the hairline, 8px from
  * each, so the rail keeps its 8px rhythm from there down.
  */
 export const SIDE_STRIP_RAIL_DIVIDER_CLASS = cn(
@@ -427,18 +440,6 @@ export const SIDE_STRIP_RAIL_SECTION_SEPARATOR_CLASS = cn(
 );
 export const SIDE_STRIP_RAIL_NEEDS_YOU_DOT_CLASS =
   "absolute top-1/2 left-1/2 size-1 -translate-1/2 rounded-full bg-warning";
-/**
- * The collapsed Notifications tile's marks, both cut out of the strip's ground and
- * seated on the 16px glyph's top-right corner as a task tile's badge sits on
- * its chip's: centred 1px out from that corner, at (25, 7) in the 32px tile.
- * The needs-you count is a 16px pill, the status-unavailable dot 8px.
- */
-export const SIDE_STRIP_NAV_TILE_COUNT_CLASS =
-  "absolute -top-px -right-px h-4 min-w-4 rounded-md px-1 text-overline leading-4 ring-2 ring-canvas md:ring-shell-ground";
-export const SIDE_STRIP_NAV_TILE_QUIET_DOT_CLASS =
-  "absolute top-0.75 right-0.75 ring-2 ring-canvas md:ring-shell-ground";
-export const SIDE_STRIP_NAV_TILE_UNKNOWN_DOT_CLASS =
-  "absolute top-0.75 right-0.75 bg-canvas md:bg-shell-ground ring-2 ring-canvas md:ring-shell-ground";
 /** The "Tasks · N" label above the rows. */
 export const SIDE_STRIP_SECTION_LABEL_CLASS =
   "px-2 pt-2 text-overline font-medium uppercase tracking-wide";

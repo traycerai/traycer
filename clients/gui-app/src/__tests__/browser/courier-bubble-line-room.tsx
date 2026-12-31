@@ -1,16 +1,20 @@
 import { useCallback, useLayoutEffect, useState } from "react";
 import type { ReactNode } from "react";
-import { QueryClient } from "@tanstack/react-query";
 import { deriveToolInputDetail } from "@traycer/protocol/host/agent/gui/tool-input-detail";
 import { mentionAttachmentFromAttrs } from "@traycer/protocol/common/composer-mention-attrs";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import type { ChatSessionAnchor } from "@traycer/protocol/persistence/epic/schemas";
 import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { ChatMessages } from "@/components/chat/chat-messages";
+import {
+  ChatQuoteJumpContext,
+  useChatQuoteJumpValue,
+} from "@/components/chat/chat-quote-jump";
 import type { ChatMessageActions } from "@/components/chat/chat-message";
 import { makeMessageAt } from "@/components/chat/__tests__/chat-message-fixtures";
 import { useSubagentDrillIn } from "@/components/chat/segments/subagent-open-as-chat";
 import { CourierConversationScope } from "@/components/courier/courier-conversation-scope";
+import { courierReplyQuoteNode } from "@/components/courier/courier-reply-quote";
 import {
   courierSendKey,
   NO_COURIER_REACTIONS,
@@ -23,11 +27,8 @@ import {
   type CourierReactionsValue,
 } from "@/components/courier/courier-reactions-context";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
+import { CourierTeamChatContext } from "@/components/courier/courier-thread-context";
 import { DrawnGreetingAtContext } from "@/components/task-bots/drawn-greeting-context";
-import {
-  SandboxSetupTranscriptContext,
-  type SandboxSetupTranscript,
-} from "@/components/sandbox-setup/sandbox-setup-transcript-context";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import {
@@ -47,6 +48,10 @@ import { useSettingsStore } from "@/stores/settings/settings-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useChatDrafts } from "@/stores/task-bots/chat-draft-store";
 import { WAITING_STATUS_LABEL } from "@/stores/composer/chat-store";
+import {
+  WaitingSendContext,
+  type WaitingSend,
+} from "@/components/chat/waiting-send-context";
 import type {
   ApprovalSegment,
   ChatMessage,
@@ -65,6 +70,7 @@ import { setInstanceLive } from "./chat-scroll-model-support";
 import "@/lib/theme-applier";
 import "@/index.css";
 import "@/components/layout/shell/mobile-shell-touch-targets.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * A BUBBLE'S ACTIONS AS A CORNER CAPSULE WITHOUT COVERING ANYTHING, in real Chrome.
@@ -149,6 +155,13 @@ const MENTION =
   new URLSearchParams(window.location.search).get("mention") === "1";
 const SCENE = new URLSearchParams(window.location.search).get("scene");
 const SIDE_SCENE = SCENE === "side";
+/** `?scene=action-edges`: own bubbles with a reaction, thread chip, and Send now. */
+const ACTION_EDGES_SCENE = SCENE === "action-edges";
+/**
+ * `?scene=reply`: a bot's bubble, a line for a message another bot sent, and
+ * right under it the person's reply to that first bubble.
+ */
+const REPLY_SCENE = SCENE === "reply";
 /** `?greeted=1`: the fixed greeting was drawn at the start of this conversation. */
 const GREETED =
   new URLSearchParams(window.location.search).get("greeted") === "1";
@@ -167,7 +180,8 @@ const CAPSULE_CURRENT_REACTION: CourierReactionEmoji =
  * a code block, in a pane with a header and a composer, `?width=<px>` wide.
  */
 const WIDTHS_SCENE = SCENE === "widths";
-const HAS_PANE_CHROME = SIDE_SCENE || CAPSULE_SCENE || WIDTHS_SCENE;
+const HAS_PANE_CHROME =
+  SIDE_SCENE || ACTION_EDGES_SCENE || CAPSULE_SCENE || WIDTHS_SCENE;
 /** `?extra=1`: a one-word bot bubble and a bot bubble with a link after the first bot bubble, and a long bot bubble last. */
 const EXTRA_ROWS =
   new URLSearchParams(window.location.search).get("extra") === "1";
@@ -175,13 +189,19 @@ const PANE_WIDTH = Number.parseInt(
   new URLSearchParams(window.location.search).get("width") ?? "",
   10,
 );
+const FIXTURE_FONT_SIZE_PARAM = new URLSearchParams(window.location.search).get(
+  "font",
+);
+const FIXTURE_FONT_SIZE = Number(FIXTURE_FONT_SIZE_PARAM);
+if (FIXTURE_FONT_SIZE_PARAM !== null && Number.isFinite(FIXTURE_FONT_SIZE)) {
+  useSettingsStore.getState().setUiFontSize(FIXTURE_FONT_SIZE);
+}
 /**
  * `?scope=late`: the bot's chat is not known to the session until
  * `bindScope()`, so the bubbles stand drawn with no actions and gain them
  * all at once, as a conversation does when its chat is found.
  */
-const LATE_SCOPE =
-  new URLSearchParams(window.location.search).get("scope") === "late";
+const SCOPE = new URLSearchParams(window.location.search).get("scope");
 /**
  * `?blank=1`: a person's message with no text that the host has not stored,
  * which has nothing to copy and so no actions.
@@ -192,14 +212,7 @@ const BLANK_UNSTORED =
  * `?scope=none`: the list without a bot's conversation scope around it, as a
  * conversation whose messages draw no actions is.
  */
-const NO_SCOPE =
-  new URLSearchParams(window.location.search).get("scope") === "none";
-/**
- * `?toolswitch=1`: a sandbox tools update timed at the first message, drawn
- * above it in the same virtual-list item.
- */
-const TOOL_SWITCH =
-  new URLSearchParams(window.location.search).get("toolswitch") === "1";
+const NO_SCOPE = SCOPE === "none";
 /** `?react=1`: the person may react to the bot's messages, as on a host that takes reactions. */
 const REACT = new URLSearchParams(window.location.search).get("react") === "1";
 const CAPSULE_REACTIONS: CourierReactions = {
@@ -224,7 +237,27 @@ const WIDTHS_REACTIONS: CourierReactions = {
     ],
   ]),
 };
+const ACTION_EDGES_REACTIONS: CourierReactions = {
+  ...NO_COURIER_REACTIONS,
+  botReactionByMessageId: new Map([
+    ["message-21", "👍" as CourierReactionEmoji],
+  ]),
+};
+const ACTION_EDGES_WAITING_SEND: WaitingSend = {
+  open: () => undefined,
+  offers: new Map([
+    [
+      "edge-own-waiting",
+      {
+        queueItemId: "edge-own-waiting",
+        action: "send_now",
+        pending: false,
+      },
+    ],
+  ]),
+};
 function sceneReactions(): CourierReactions {
+  if (ACTION_EDGES_SCENE) return ACTION_EDGES_REACTIONS;
   if (CAPSULE_SCENE) return CAPSULE_REACTIONS;
   if (WIDTHS_SCENE) return WIDTHS_REACTIONS;
   return NO_COURIER_REACTIONS;
@@ -250,19 +283,6 @@ const MINUTE_MS = 60_000;
 const DAY_MS = 24 * 60 * MINUTE_MS;
 /** Noon, so a few minutes either way stay on one local day. */
 const START = Date.UTC(2026, 5, 10, 12, 0, 0);
-const TOOL_SWITCH_TRANSCRIPT: SandboxSetupTranscript | null = TOOL_SWITCH
-  ? {
-      cards: null,
-      binding: null,
-      toolSwitches: [
-        {
-          switchId: "fixture-tool-switch",
-          createdAt: START,
-          changes: [{ tool: "node", previous: "20.11", current: "22.0" }],
-        },
-      ],
-    }
-  : null;
 
 function toolSegment(
   id: string,
@@ -620,6 +640,47 @@ function capsuleConversation(): ChatMessage[] {
   ];
 }
 
+const PEER_CHAT_ID = "courier-bubble-line-room-peer";
+/** Long, so the line reaches well past the reply bubble's left side. */
+const PEER_BOT_NAME = "Changelog and release notes bot";
+
+/** The rows of `?scene=reply`, in the order the list draws them. */
+function replyConversation(): ChatMessage[] {
+  const at = (minutes: number): number => START + minutes * MINUTE_MS;
+  const answered = say("Reply quoted");
+  return [
+    botRow(0, at(0), [bubble("reply-quoted", at(0), answered)]),
+    // A message another bot sent this chat, which the list draws as a line.
+    {
+      ...personRow(1, at(1), "Here is what you asked for."),
+      persistentMessageId: "record-1",
+      agentSenderInfo: {
+        agentId: PEER_CHAT_ID,
+        senderTitle: PEER_BOT_NAME,
+        expectReply: false,
+        responseId: null,
+      },
+    },
+    {
+      ...personRow(2, at(2), "Own reply: ship it."),
+      structuredContent: {
+        type: "doc",
+        content: [
+          courierReplyQuoteNode({
+            author: BOT_NAME,
+            text: answered,
+            quoted: { kind: "block", blockId: "reply-quoted" },
+          }),
+          {
+            type: "paragraph",
+            content: [{ type: "text", text: "Own reply: ship it." }],
+          },
+        ],
+      },
+    },
+  ];
+}
+
 /** The bubbles of `?scene=widths`: short, medium and long of each author, a table and a code block. */
 function widthsConversation(): ChatMessage[] {
   const at = (minutes: number): number => START + minutes * MINUTE_MS;
@@ -668,10 +729,33 @@ function widthsConversation(): ChatMessage[] {
   ];
 }
 
+/** Own messages with each accessory that needs to keep its right edge. */
+function actionEdgesConversation(): ChatMessage[] {
+  const at = (minutes: number): number => START + minutes * MINUTE_MS;
+  return [
+    {
+      ...personRow(21, at(0), "Own message with a reaction"),
+      persistentMessageId: "edge-own-reaction",
+    },
+    {
+      ...personRow(22, at(1), "Own message with a thread chip"),
+      persistentMessageId: "edge-own-thread",
+    },
+    {
+      ...personRow(23, at(2), "Own message waiting to send now"),
+      persistentMessageId: "edge-own-waiting",
+      statusLabel: WAITING_STATUS_LABEL,
+      waitingForTurn: { queueItemId: "edge-own-waiting" },
+    },
+  ];
+}
+
 function conversation(): ChatMessage[] {
+  if (ACTION_EDGES_SCENE) return actionEdgesConversation();
   if (WIDTHS_SCENE) return widthsConversation();
   if (SIDE_SCENE) return sideConversation();
   if (CAPSULE_SCENE) return capsuleConversation();
+  if (REPLY_SCENE) return replyConversation();
   if (new URLSearchParams(window.location.search).get("scene") === "tables") {
     const report = [
       "| PR | Scope | Merge commit | Reviews and checks | Conflicts | Landing | Final state |",
@@ -853,8 +937,8 @@ const BOT_CHATS = [
     createdAt: 1,
     updatedAt: 1,
   }),
-  // The viewer's thread from the "Threaded" bubble, which shows as its chip.
-  ...(SIDE_SCENE
+  // The viewer's thread from a bubble, which shows as its chip.
+  ...(SIDE_SCENE || ACTION_EDGES_SCENE
     ? [
         chatProjection(THREAD_CHAT_ID, {
           title: "Check the notes",
@@ -862,9 +946,22 @@ const BOT_CHATS = [
           userId: VIEWER_ID,
           chatKind: "thread",
           threadOf: CHAT_ID,
-          anchorMessageId: "threaded",
+          anchorMessageId: ACTION_EDGES_SCENE ? "message-22" : "threaded",
           createdAt: 2,
           updatedAt: 2,
+        }),
+      ]
+    : []),
+  // The bot the reply scene's line names.
+  ...(REPLY_SCENE
+    ? [
+        chatProjection(PEER_CHAT_ID, {
+          title: PEER_BOT_NAME,
+          hostId: HOST_ID,
+          userId: VIEWER_ID,
+          chatKind: "bot",
+          createdAt: 3,
+          updatedAt: 3,
         }),
       ]
     : []),
@@ -877,7 +974,12 @@ function bindChats(): void {
     },
   });
 }
-if (!LATE_SCOPE) bindChats();
+if (SCOPE === "late" || SCOPE === "readonly" || SCOPE === "unlisted") {
+  SESSION.store.setState({
+    chatRecordListReaders: 1,
+    chatRecordListAuthoritative: SCOPE === "unlisted",
+  });
+} else bindChats();
 
 if (SIDE_SCENE) {
   const tabId = useEpicCanvasStore
@@ -899,9 +1001,7 @@ if (HAS_PANE_CHROME) {
   });
 }
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 const runnerHost = createFixtureRunnerHost();
 const messengerFactory = createFixtureMessengerFactory({
   requestIdPrefix: "courier-bubble-line-room",
@@ -929,6 +1029,10 @@ function threadDraftAnchors(): ReadonlyArray<string | null> {
         return thread?.botChatId === CHAT_ID ? [thread.anchorMessageId] : [];
       }),
   );
+}
+
+function noMemberName(): string | null {
+  return null;
 }
 
 function Conversation(): ReactNode {
@@ -1048,6 +1152,14 @@ function Conversation(): ReactNode {
         : null,
     [editable, noop, ownActions],
   );
+  // A bot chat's tile provides this, which makes a reply's quote a strip.
+  const quoteJump = useChatQuoteJumpValue({
+    enabled: REPLY_SCENE,
+    jump: noop,
+    messages,
+    transcriptWindow: null,
+    memberName: noMemberName,
+  });
   const list = (
     <ChatMessages
       taskTitle={BOT_NAME}
@@ -1076,46 +1188,52 @@ function Conversation(): ReactNode {
       subagentDrillIn={subagentDrillIn}
     />
   );
-  const content = TOOL_SWITCH ? (
-    <SandboxSetupTranscriptContext value={TOOL_SWITCH_TRANSCRIPT}>
-      {list}
-    </SandboxSetupTranscriptContext>
-  ) : (
-    list
+  const content = (
+    <ChatQuoteJumpContext value={quoteJump}>{list}</ChatQuoteJumpContext>
   );
   const skinned = (
-    <CourierSkinContext value>
-      <div
-        className="flex min-h-0 flex-1 flex-col"
-        data-chat-keyboard-scroll-scope=""
-        data-active="true"
-      >
-        <TileMinimapScope tileInstanceId={INSTANCE_ID}>
-          {NO_SCOPE ? (
-            content
-          ) : (
-            <CourierConversationScope
-              taskId={EPIC_ID}
-              chatId={CHAT_ID}
-              sessionHostId={HOST_ID}
-              messageInput
-              loaded
-              messages={messages}
-              transcriptWindow={null}
-            >
-              {content}
-            </CourierConversationScope>
-          )}
-        </TileMinimapScope>
-      </div>
-    </CourierSkinContext>
+    <CourierTeamChatContext value={GROUP}>
+      <CourierSkinContext value>
+        <div
+          className="flex min-h-0 flex-1 flex-col"
+          data-chat-keyboard-scroll-scope=""
+          data-active="true"
+        >
+          <TileMinimapScope tileInstanceId={INSTANCE_ID}>
+            {NO_SCOPE ? (
+              content
+            ) : (
+              <CourierConversationScope
+                taskId={EPIC_ID}
+                chatId={CHAT_ID}
+                sessionHostId={HOST_ID}
+                messageInput={SCOPE !== "readonly"}
+                loaded
+                messages={messages}
+                transcriptWindow={null}
+              >
+                {content}
+              </CourierConversationScope>
+            )}
+          </TileMinimapScope>
+        </div>
+      </CourierSkinContext>
+    </CourierTeamChatContext>
   );
-  return REACT || CAPSULE_SCENE || WIDTHS_SCENE ? (
-    <CourierReactionsContext value={REACTIONS_VALUE}>
-      {skinned}
-    </CourierReactionsContext>
+  const withReactions =
+    REACT || CAPSULE_SCENE || WIDTHS_SCENE || ACTION_EDGES_SCENE ? (
+      <CourierReactionsContext value={REACTIONS_VALUE}>
+        {skinned}
+      </CourierReactionsContext>
+    ) : (
+      skinned
+    );
+  return ACTION_EDGES_SCENE ? (
+    <WaitingSendContext value={ACTION_EDGES_WAITING_SEND}>
+      {withReactions}
+    </WaitingSendContext>
   ) : (
-    skinned
+    withReactions
   );
 }
 

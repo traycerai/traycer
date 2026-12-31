@@ -241,6 +241,37 @@ describe("projectFleetUpdateView — operation: null + coarse updateProgress (pr
   });
 });
 
+describe("projectFleetUpdateView — trigger", () => {
+  it.each(["manual", "automatic"] as const)(
+    "carries the attempt's %s trigger",
+    (trigger) => {
+      const view = projectFleetUpdateView({
+        observation: observation({
+          operation: attemptOperation({ trigger }),
+        }),
+        nowMs: NOW_MS,
+        connected: true,
+      });
+      expect(view.trigger).toBe(trigger);
+    },
+  );
+
+  it.each([
+    { read: "no observation", value: null },
+    {
+      read: "a host with no attempt",
+      value: observation({ operation: { kind: "none" } }),
+    },
+  ])("is null for $read", ({ value }) => {
+    const view = projectFleetUpdateView({
+      observation: value,
+      nowMs: NOW_MS,
+      connected: true,
+    });
+    expect(view.trigger).toBeNull();
+  });
+});
+
 describe("projectFleetUpdateView — the three distinct 'nothing to show' answers", () => {
   it("{kind: 'none'} projects idle - the host looked and there is nothing", () => {
     const view = projectFleetUpdateView({

@@ -1,7 +1,10 @@
+import { PRESTART_SETTINGS } from "@/lib/epics/__tests__/new-chat-prestart-fixtures";
+import { writeHeldHashKeys } from "@/lib/composer/landing-image-store";
 import { installDraftStorageLock } from "@/lib/persist/test-support/draft-storage-lock";
 import { withDraftTestRequestMethods } from "@/lib/drafts/__tests__/draft-test-request-methods";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
 import { setMobileApp } from "@/lib/mobile-app";
+import { annotationRecord } from "@/lib/persist/__tests__/chat-draft-send-recovery.fixture";
 import { persistKey } from "@/lib/persist/keys";
 import { installFaultyIndexedDb } from "@/lib/persist/test-support/faulty-indexed-db";
 import { withAccountStorageLock } from "@/lib/persist/account-storage-lock";
@@ -46,6 +49,7 @@ import type {
   NavigateOptions,
   UseNavigateResult,
 } from "@tanstack/react-router";
+import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { DraftDocument, DraftWrite } from "@traycer/protocol/host";
 import { PressLegs, type WritePress } from "@/hooks/use-write-press";
 import {
@@ -54,7 +58,14 @@ import {
   deleteNewChatDraftRow,
   openChatDraftRow,
   openNewChatDraftRow,
+  type DraftRowDeleteOutcome,
 } from "@/lib/drafts/draft-inventory-actions";
+import { fileHashesFromContent } from "@/lib/composer/file-attachments";
+import { markLandingDraftsReady } from "@/lib/composer/landing-image-gc";
+import {
+  keptBySweep,
+  keptFile,
+} from "@/lib/composer/__tests__/draft-file-sweep";
 import {
   acquireDraftMirrorSession,
   bindComposerDraftHost,
@@ -90,6 +101,10 @@ import {
   installTabSyncCoordinator,
 } from "@/lib/tab-sync/tab-sync-coordinator";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  forgetDraftComputers,
+  registerPersonalDraftComputers,
+} from "@/lib/drafts/__tests__/draft-computers";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
 import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
@@ -97,6 +112,7 @@ import {
   applyLandingDraftDesktopProjection,
   setLandingDraftDesktopProjectionBridge,
   useLandingDraftStore,
+  type LandingDraftWorkspaceSnapshot,
 } from "@/stores/home/landing-draft-store";
 import { useTabsStore } from "@/stores/tabs/store";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
@@ -324,6 +340,7 @@ beforeEach(() => {
       email: "user-1@example.test",
     },
   });
+  registerPersonalDraftComputers("user-1", [HOST_ID, OTHER_HOST_ID]);
 });
 
 afterEach(() => {
@@ -342,6 +359,7 @@ afterEach(() => {
   useNewConversationModalStore.getState().resetForTests();
   useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
   window.localStorage.clear();
+  forgetDraftComputers();
 });
 
 describe("deleteComposerDraftRow routes the host tombstone itself (critique C1)", () => {
@@ -534,9 +552,11 @@ describe("deleteComposerDraftRow routes the host tombstone itself (critique C1)"
     },
   );
 
-  it("Undo restores the buffer and bumps resetEpoch so every mounted sibling sees it", async () => {
+  it("Undo restores the buffer and annotations and bumps resetEpoch so every mounted sibling sees it", async () => {
     const log = emptyLog();
     const draftId = await publishChatDraft(log);
+    const annotation = annotationRecord("a".repeat(64));
+    useComposerDraftStore.getState().addBrowserAnnotation(ADDRESS, annotation);
     releaseDraftMirrorSession(HOST_ID);
     const epochBefore =
       useComposerDraftStore.getState().drafts[chatDraftKey(ADDRESS)]
@@ -556,6 +576,7 @@ describe("deleteComposerDraftRow routes the host tombstone itself (critique C1)"
     if (!outcome.deleted || outcome.undo === null) {
       throw new Error("expected an undoable delete");
     }
+    expect.soft(writeHeldHashKeys()).toContain(annotation.imageHash);
     expect(await outcome.undo(currentWritePress())).toBe(true);
 
     const after =
@@ -566,6 +587,7 @@ describe("deleteComposerDraftRow routes the host tombstone itself (critique C1)"
     expect(after?.resetEpoch ?? 0).toBeGreaterThan(epochBefore + 1);
     // A fresh identity: the old id is on its way out as a tombstone.
     expect(after?.draftId).not.toBe(draftId);
+    expect(after?.browserAnnotations).toEqual([annotation]);
   });
 
   it.each(["initial save", "Retry"])(
@@ -1222,6 +1244,8 @@ describe("deleteNewChatDraftRow reaches the host with the modal unmounted (criti
     const log = emptyLog();
     const store = useNewConversationModalStore.getState();
     store.setContent(EPIC_ID, typed("later"));
+    store.setSettings(EPIC_ID, PRESTART_SETTINGS);
+    store.setAccountFollowsDefault(EPIC_ID, true);
     store.addResolvedFolders(
       EPIC_ID,
       { folders: [], folderInfoByPath: {}, primaryPath: null },
@@ -1255,6 +1279,8 @@ describe("deleteNewChatDraftRow reaches the host with the modal unmounted (criti
       useNewConversationModalStore.getState().draftPatchesByEpicId[EPIC_ID];
     expect(after?.content).toEqual(typed("later"));
     expect(after?.workspace).toEqual(before.workspace);
+    expect(after?.settings).toEqual(PRESTART_SETTINGS);
+    expect(after?.accountFollowsDefault).toBe(true);
 
     // No modal is mounted for this epic, so nothing routes the restore: the
     // replacement row is written on the owner host's client here, and the
@@ -1271,6 +1297,144 @@ describe("deleteNewChatDraftRow reaches the host with the modal unmounted (criti
           ?.ownerHostId,
       ).toBe(HOST_ID);
     });
+  });
+});
+
+describe("a New bot dialog draft's own host and set-aside folders", () => {
+  it("end with the draft when it is deleted from the Drafts list, and Undo brings both back", () => {
+    const log = emptyLog();
+    const store = useNewConversationModalStore.getState();
+    store.setContent(EPIC_ID, typed("later"));
+    store.addResolvedFolders(
+      EPIC_ID,
+      { folders: [], folderInfoByPath: {}, primaryPath: null },
+      [{ path: "/repo", name: "repo", repoIdentifier: null, hostId: HOST_ID }],
+    );
+    store.keepWorkspaceAside(EPIC_ID);
+    store.setPlacedHost(EPIC_ID, { hostId: OTHER_HOST_ID, chosenBy: "person" });
+    const before =
+      useNewConversationModalStore.getState().draftPatchesByEpicId[EPIC_ID];
+    const draftId = before?.draftId ?? null;
+    if (before === undefined || draftId === null) {
+      throw new Error("expected a patch");
+    }
+    expect(before.workspace).toBeNull();
+    expect(before.keptWorkspace).toBeDefined();
+
+    const outcome = deleteNewChatDraftRow(
+      { epicId: EPIC_ID, draftId, ownerHostId: HOST_ID },
+      fakeClient(log) as never,
+      currentWritePress(),
+    );
+    if (!outcome.deleted || outcome.undo === null) {
+      throw new Error("expected an undoable delete");
+    }
+    const deleted =
+      useNewConversationModalStore.getState().draftPatchesByEpicId[EPIC_ID];
+    expect(outcome.undo(currentWritePress())).toBe(true);
+
+    expect(deleted).toBeUndefined();
+    expect(
+      useNewConversationModalStore.getState().draftPatchesByEpicId[EPIC_ID],
+    ).toMatchObject({
+      placedHost: { hostId: OTHER_HOST_ID, chosenBy: "person" },
+      keptWorkspace: before.keptWorkspace,
+      workspace: null,
+    });
+  });
+
+  async function expectUndoRestoresNewChatFolders(
+    log: HostLog,
+    expectedKeptWorkspace: LandingDraftWorkspaceSnapshot | null,
+  ): Promise<void> {
+    const before =
+      useNewConversationModalStore.getState().draftPatchesByEpicId[EPIC_ID];
+    const draftId = before?.draftId ?? null;
+    if (before === undefined || draftId === null) {
+      throw new Error("expected a patch");
+    }
+
+    const outcome = deleteNewChatDraftRow(
+      { epicId: EPIC_ID, draftId, ownerHostId: HOST_ID },
+      fakeClient(log) as never,
+      currentWritePress(),
+    );
+    if (!outcome.deleted || outcome.undo === null) {
+      throw new Error("expected an undoable delete");
+    }
+    expect(outcome.undo(currentWritePress())).toBe(true);
+
+    const after =
+      useNewConversationModalStore.getState().draftPatchesByEpicId[EPIC_ID];
+    expect(after?.workspace).toEqual(before.workspace);
+    if (expectedKeptWorkspace === null) expect(after?.keptWorkspace).toBeNull();
+    else expect(after?.keptWorkspace).toEqual(expectedKeptWorkspace);
+
+    await vi.waitFor(() => {
+      expect(log.upserts.map((write) => write.kind)).toEqual(["new-chat"]);
+    });
+    expect(log.upserts[0]?.workspace).toEqual(expectedKeptWorkspace);
+  }
+
+  it("restores both the draft's sandbox folders and its set-aside computer folders on Undo, and republishes the computer's folders", async () => {
+    const log = emptyLog();
+    const store = useNewConversationModalStore.getState();
+    const emptyWorkspace: LandingDraftWorkspaceSnapshot = {
+      folders: [],
+      folderInfoByPath: {},
+      primaryPath: null,
+    };
+    store.setContent(EPIC_ID, typed("later"));
+    store.addResolvedFolders(EPIC_ID, emptyWorkspace, [
+      { path: "/repo", name: "repo", repoIdentifier: null, hostId: HOST_ID },
+    ]);
+    store.keepWorkspaceAside(EPIC_ID);
+    store.setPlacedHost(EPIC_ID, { hostId: OTHER_HOST_ID, chosenBy: "person" });
+    store.addResolvedFolders(EPIC_ID, emptyWorkspace, [
+      {
+        path: "/sandbox/repo",
+        name: "sandbox-repo",
+        repoIdentifier: null,
+        hostId: OTHER_HOST_ID,
+      },
+    ]);
+    const kept =
+      useNewConversationModalStore.getState().draftPatchesByEpicId[EPIC_ID]
+        ?.keptWorkspace ?? null;
+    if (kept === null) throw new Error("expected set-aside computer folders");
+
+    await expectUndoRestoresNewChatFolders(log, kept);
+  });
+
+  it("keeps keptWorkspace null and omits sandbox folders from the republished document when set aside with none", async () => {
+    const log = emptyLog();
+    const store = useNewConversationModalStore.getState();
+    store.setContent(EPIC_ID, typed("later"));
+    store.setPlacedHost(EPIC_ID, { hostId: OTHER_HOST_ID, chosenBy: "person" });
+    store.addResolvedFolders(
+      EPIC_ID,
+      { folders: [], folderInfoByPath: {}, primaryPath: null },
+      [
+        {
+          path: "/sandbox/repo",
+          name: "sandbox-repo",
+          repoIdentifier: null,
+          hostId: OTHER_HOST_ID,
+        },
+      ],
+    );
+    useNewConversationModalStore.setState((state) => {
+      const current = state.draftPatchesByEpicId[EPIC_ID];
+      if (current === undefined) return state;
+      return {
+        draftPatchesByEpicId: {
+          ...state.draftPatchesByEpicId,
+          [EPIC_ID]: { ...current, keptWorkspace: null },
+        },
+      };
+    });
+
+    await expectUndoRestoresNewChatFolders(log, null);
   });
 });
 
@@ -1615,7 +1779,7 @@ describe("openNewChatDraftRow requires the row's owner host (review finding 3)",
     expect(useNewConversationModalOpenStore.getState().request).toBeNull();
   });
 
-  it("names the row's owner host on the modal request, not wherever the epic session resolves", () => {
+  it("opens the draft unnamed, whichever host keeps its copy, so the draft's own host or the rule answers", () => {
     const nav = makeNavigate();
 
     const opened = openNewChatDraftRow(nav.navigate, {
@@ -1628,52 +1792,8 @@ describe("openNewChatDraftRow requires the row's owner host (review finding 3)",
     expect(nav.calls).toHaveLength(1);
     expect(useNewConversationModalOpenStore.getState().request).toMatchObject({
       epicId: EPIC_ID,
-      hostId: OTHER_HOST_ID,
+      hostId: null,
     });
-  });
-
-  it("opens a draft another account's give-back left on its owner host, not unnamed onto that sandbox", () => {
-    function signInAs(userId: string): void {
-      useAuthStore.setState({
-        status: "signed-in",
-        contextMetadata: { userId, username: userId },
-      });
-    }
-    signInAs("user-a");
-    const drafts = useNewConversationModalStore.getState();
-    drafts.setContent(EPIC_ID, {
-      type: "doc",
-      content: [{ type: "paragraph", content: [{ type: "text", text: "hi" }] }],
-    });
-    drafts.setReturnedSandbox(EPIC_ID, {
-      target: {
-        kind: "existing",
-        hostId: "sbx-host",
-        sandboxId: "sbx-1",
-        name: "build-box",
-        configuration: { kind: "personal" },
-        verb: "resume",
-      },
-      clientRequestId: null,
-    });
-    const row = {
-      epicId: EPIC_ID,
-      epicTitle: "Parser work",
-      ownerHostId: OTHER_HOST_ID,
-    };
-
-    signInAs("user-b");
-    openNewChatDraftRow(makeNavigate().navigate, row);
-    const forOther = useNewConversationModalOpenStore.getState().request;
-    useNewConversationModalOpenStore.getState().close();
-    signInAs("user-a");
-    openNewChatDraftRow(makeNavigate().navigate, row);
-    const forOwn = useNewConversationModalOpenStore.getState().request;
-    useAuthStore.setState({ status: "signed-out", contextMetadata: null });
-    useNewConversationModalStore.getState().resetForTests();
-
-    expect(forOther).toMatchObject({ hostId: OTHER_HOST_ID });
-    expect(forOwn).toMatchObject({ hostId: null });
   });
 });
 
@@ -2832,5 +2952,184 @@ describe("deleted chat drafts and the shared address row", () => {
       ownerHostId: OTHER_HOST_ID,
       hostRevision: 5,
     });
+  });
+});
+
+interface DeletedFileDraft {
+  readonly outcome: DraftRowDeleteOutcome;
+  /** The files the draft of this kind names now. */
+  readonly named: () => ReadonlyArray<string>;
+  readonly drop: () => void;
+}
+
+const FILE_DRAFTS: ReadonlyArray<{
+  readonly kind: string;
+  readonly remove: (content: JsonContent) => Promise<DeletedFileDraft>;
+}> = [
+  {
+    kind: "landing",
+    remove: (content) => {
+      const store = useLandingDraftStore.getState();
+      const id = store.createDraft(null);
+      useLandingDraftStore.getState().setDraftContent(id, content, null);
+      const draft = useLandingDraftStore
+        .getState()
+        .drafts.find((entry) => entry.id === id);
+      if (draft === undefined) throw new Error("expected a draft");
+      return Promise.resolve({
+        outcome: deleteLandingDraftRow(draft, null, null),
+        named: () =>
+          useLandingDraftStore
+            .getState()
+            .drafts.flatMap((entry) => fileHashesFromContent(entry.content)),
+        drop: () => useLandingDraftStore.setState({ drafts: [] }),
+      });
+    },
+  },
+  {
+    kind: "chat",
+    remove: async (content) => {
+      useComposerDraftStore.getState().setSnapshot(ADDRESS, content, null);
+      const draftId = readComposerDraftSnapshot(ADDRESS).draftId;
+      if (draftId === null) throw new Error("expected a draft id");
+      return {
+        outcome: await deleteComposerDraftRow(
+          { ...ADDRESS, draftId, ownerHostId: null, foreign: false },
+          null,
+        ),
+        named: () =>
+          fileHashesFromContent(readComposerDraftSnapshot(ADDRESS).content),
+        drop: () => useComposerDraftStore.setState({ drafts: {} }),
+      };
+    },
+  },
+  {
+    kind: "new-chat",
+    remove: (content) => {
+      useNewConversationModalStore.getState().setContent(EPIC_ID, content);
+      const patch = () =>
+        useNewConversationModalStore.getState().draftPatchesByEpicId[EPIC_ID];
+      const draftId = patch()?.draftId ?? null;
+      if (draftId === null) throw new Error("expected a draft id");
+      return Promise.resolve({
+        outcome: deleteNewChatDraftRow(
+          { epicId: EPIC_ID, draftId, ownerHostId: null },
+          null,
+          currentWritePress(),
+        ),
+        named: () => {
+          const restored = patch()?.content ?? null;
+          return restored === null ? [] : fileHashesFromContent(restored);
+        },
+        drop: () =>
+          useNewConversationModalStore.setState({ draftPatchesByEpicId: {} }),
+      });
+    },
+  },
+];
+
+describe("a deleted draft's attached file", () => {
+  beforeEach(() => {
+    installFreshIndexedDb();
+    markLandingDraftsReady();
+  });
+
+  it.each(FILE_DRAFTS)(
+    "is kept while Undo of a $kind draft is offered, and after it is used",
+    async ({ remove }) => {
+      const file = await keptFile();
+      const deleted = await remove(file.content);
+      file.end();
+      const { outcome } = deleted;
+      if (!outcome.deleted || outcome.undo === null) {
+        throw new Error("expected an undoable delete");
+      }
+
+      expect(await keptBySweep(file.hash)).toBe(true);
+      expect(await outcome.undo(currentWritePress())).toBe(true);
+      expect(deleted.named()).toEqual([file.hash]);
+      expect(await keptBySweep(file.hash)).toBe(true);
+
+      // Back in the draft, the file is the draft's to keep and nothing else's.
+      deleted.drop();
+      expect(await keptBySweep(file.hash)).toBe(false);
+    },
+  );
+
+  it.each(FILE_DRAFTS)(
+    "goes once the offer to undo a $kind draft's delete expires",
+    async ({ remove }) => {
+      const file = await keptFile();
+      const { outcome } = await remove(file.content);
+      file.end();
+      if (!outcome.deleted || outcome.expireUndo === undefined) {
+        throw new Error("expected an Undo that expires");
+      }
+
+      expect(await keptBySweep(file.hash)).toBe(true);
+      outcome.expireUndo();
+      expect(await keptBySweep(file.hash)).toBe(false);
+    },
+  );
+
+  it("is not held by a delete that deletes nothing", async () => {
+    const file = await keptFile();
+    useComposerDraftStore.getState().setSnapshot(ADDRESS, file.content, null);
+    file.end();
+    const draftId = readComposerDraftSnapshot(ADDRESS).draftId;
+    if (draftId === null) throw new Error("expected a draft id");
+
+    // A browser refuses a hosted row listed without its delete witness.
+    const outcome = await deleteComposerDraftRow(
+      { ...ADDRESS, draftId, ownerHostId: HOST_ID, foreign: false },
+      null,
+    );
+
+    expect(outcome).toEqual({ deleted: false });
+    expect(await keptBySweep(file.hash)).toBe(true);
+    useComposerDraftStore.setState({ drafts: {} });
+    expect(await keptBySweep(file.hash)).toBe(false);
+  });
+
+  it("releases held files when deleting a chat draft throws", async () => {
+    const file = await keptFile();
+    useComposerDraftStore.getState().setSnapshot(ADDRESS, file.content, null);
+    file.end();
+    const draftId = readComposerDraftSnapshot(ADDRESS).draftId;
+    if (draftId === null) throw new Error("expected a draft id");
+
+    await expect(
+      deleteComposerDraftRow(
+        {
+          ...ADDRESS,
+          draftId,
+          ownerHostId: HOST_ID,
+          foreign: false,
+          deleteWitness: {
+            verify: () => Promise.reject(new Error("delete failed")),
+          },
+        },
+        null,
+      ),
+    ).rejects.toThrow("delete failed");
+
+    useComposerDraftStore.setState({ drafts: {} });
+    expect(await keptBySweep(file.hash)).toBe(false);
+  });
+
+  it("releases held files when deleting a chat draft has no Undo to offer", async () => {
+    const file = await keptFile();
+    useComposerDraftStore.getState().setSnapshot(ADDRESS, file.content, null);
+    file.end();
+    const draftId = readComposerDraftSnapshot(ADDRESS).draftId;
+    if (draftId === null) throw new Error("expected a draft id");
+
+    const outcome = await deleteComposerDraftRow(
+      { ...ADDRESS, draftId, ownerHostId: null, foreign: true },
+      null,
+    );
+
+    expect(outcome).toEqual({ deleted: true, undo: null });
+    expect(await keptBySweep(file.hash)).toBe(false);
   });
 });

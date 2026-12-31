@@ -15,7 +15,7 @@ import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { hostRpcRegistry, type DraftDocument } from "@traycer/protocol/host";
-import { draftsUpsertRequestSchema } from "@traycer/protocol/host/drafts/schemas";
+import { draftsUpsertRequestSchemaV21 } from "@traycer/protocol/host/drafts/schemas";
 import { QueryClient } from "@tanstack/react-query";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
@@ -154,6 +154,7 @@ describe("landing drafts saved by 1.5.x", () => {
           closed: false,
         },
       };
+      const storeId = crypto.randomUUID();
       const messenger = new MockHostMessenger({
         registry: hostRpcRegistry,
         requestId: () => crypto.randomUUID(),
@@ -163,6 +164,7 @@ describe("landing drafts saved by 1.5.x", () => {
         "drafts.list",
         DRAFT_LIST_OPTIONS.callerVersion,
         () => ({
+          storeId,
           drafts:
             hostState === "tombstone" || switchesAccount ? [] : [document],
           tombstones:
@@ -172,8 +174,14 @@ describe("landing drafts saved by 1.5.x", () => {
       );
       messenger.setHandlerAtVersion(
         "drafts.upsert",
-        RELEASED_DRAFT_UPSERT_OPTIONS.callerVersion,
-        ({ draft }) => {
+        { major: 2, minor: 1 },
+        ({ draft, expectedRevision, storeId: requestedStore }) => {
+          if (
+            requestedStore !== storeId ||
+            (draft.draftId === document.draftId &&
+              expectedRevision !== document.revision)
+          )
+            return { outcome: "conflict", draft: document };
           if (draft.kind !== "landing")
             throw new Error("expected a landing upsert");
           document = { ...document, ...draft, revision: document.revision + 1 };
@@ -240,6 +248,9 @@ describe("landing drafts saved by 1.5.x", () => {
             contextMetadata: { userId: ACCOUNT_B, username: ACCOUNT_B },
           });
         }
+        const { checkedLandingHost } =
+          await import("@/lib/drafts/__tests__/checked-landing-host");
+        checkedLandingHost(entry.hostId);
         const session = renderer.mirror.acquireDraftMirrorSession({
           hostId: entry.hostId,
           streamClient: fakeDraftStreamClient(),
@@ -257,7 +268,8 @@ describe("landing drafts saved by 1.5.x", () => {
               .filter(({ method }) => method === "drafts.upsert")
               .filter(
                 ({ params }) =>
-                  draftsUpsertRequestSchema.parse(params).draft.draftId === id,
+                  draftsUpsertRequestSchemaV21.parse(params).draft.draftId ===
+                  id,
               )
               .map(({ authority }) => authority.bearer.identity.userId);
           expect(accountsWriting(draftId)).toEqual(accountsWriting(authoredId));
@@ -286,9 +298,11 @@ describe("landing drafts saved by 1.5.x", () => {
                 {
                   method: "drafts.upsert",
                   params: {
+                    expectedRevision: 1,
+                    storeId,
                     draft: {
                       draftId,
-                      revision: reopens ? 0 : 1,
+                      revision: 1,
                       lastTouchedAt,
                       portable: { content: localContent },
                     },
@@ -323,7 +337,7 @@ it("applies a published chat draft after renderer reload without replaying the s
     firstRow.draftId,
     3,
     firstRow.generation,
-    OWNER_HOST_ID,
+    { ownerHostId: OWNER_HOST_ID },
   );
   await firstMain.flush();
   await firstMain.quit();

@@ -52,30 +52,27 @@ export function SandboxSetupOffer(props: SetupOfferProps) {
 
 function ReadableOffer(props: SetupOfferProps) {
   const { repository, target, settings, showDescription } = props;
-  const openFor = useOpenSandboxSetupDraft(target.environmentId, null);
-  const open = openFor(target.os);
   const turnOnCount = settings.setup.turnOnCount;
   const offer = useSandboxSetupDecline(target, repository, turnOnCount);
   const decline = useDeclineSandboxSetup(target.environmentId);
   const reply = offer.data;
-  // Mounted under Settings that said on, so a first failure shows; after an
-  // answer, a failed read keeps that answer with the error beside it.
-  if (reply === undefined)
-    return offer.isError ? <SandboxSetupError operation="load" /> : null;
   // A decline is of one generation: one sent before setup was turned on
   // again does not hide this generation's offer.
   const declinedNow =
     decline.data?.declined === true &&
     decline.variables?.turnOnCount === turnOnCount;
-  if (
-    open === null ||
-    reply === null ||
-    !isSandboxSetupOn(reply) ||
-    reply.declined ||
-    reply.setup.turnOnCount !== turnOnCount ||
-    declinedNow
-  )
-    return null;
+  const offered =
+    reply !== undefined &&
+    reply !== null &&
+    isSandboxSetupOn(reply) &&
+    !reply.declined &&
+    reply.setup.turnOnCount === turnOnCount &&
+    !declinedNow;
+  const openFor = useOpenSandboxSetupDraft(target.environmentId, null, offered);
+  const open = openFor(target.os);
+  if (reply === undefined)
+    return offer.isError ? <SandboxSetupError operation="load" /> : null;
+  if (!offered || open === null) return null;
 
   return (
     <>

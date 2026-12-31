@@ -1,3 +1,5 @@
+import { useSettingsScopeStore } from "@/stores/settings/settings-scope-store";
+import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 import "./team-provider-profiles-test-support";
 import {
   act,
@@ -9,7 +11,8 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
+
+import { AMBIENT_PROFILE_ID_SENTINEL } from "@traycer/protocol/host/agent/shared";
 import { ANTIGRAVITY_NATIVE_MUTATE_REQUIRED_HOST_VERSION } from "@traycer/protocol/host";
 import type {
   ProviderCliState,
@@ -24,10 +27,12 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   admitCurrentUserToTeamWindow,
   configurationItem,
+  hostIdsOf,
   mountTeamPageThroughBoundary,
   mountVerifiedTeamProvidersPage,
   personalPoolSource,
   registerBorrowableRemoteSession,
+  setTeamPageHostDirectoryAvailability,
   teamAwaitLoginSignInRequestAnswer,
   teamLoginStartedAnswer,
   teamProfileRecord,
@@ -230,8 +235,8 @@ describe("an environment's Providers page follows cloud items and the viewed com
 
     await openTab("CLI & Args");
 
-    const managed = await screen.findByTestId("environment-cli-managed");
-    expect(within(managed).getByText("Managed")).toBeTruthy();
+    const managed = await screen.findByTestId("environment-cli-version-row");
+    expect(within(managed).getByText("Managed by Traycer.")).toBeTruthy();
     expect(within(managed).getByText("1.2.0")).toBeTruthy();
     expect(screen.queryByLabelText("claude pinned version")).toBeNull();
     expect(
@@ -320,8 +325,8 @@ describe("an environment's Providers page follows cloud items and the viewed com
 
       const cliPane = await openTab("CLI & Args");
       expect(cliPane.hasAttribute("inert")).toBe(false);
-      const managed = await screen.findByTestId("environment-cli-managed");
-      expect(within(managed).getByText("Managed")).toBeTruthy();
+      const managed = await screen.findByTestId("environment-cli-version-row");
+      expect(within(managed).getByText("Managed by Traycer.")).toBeTruthy();
       expect(within(managed).getByText("1.2.0")).toBeTruthy();
       expect(
         screen.queryByRole("button", { name: /Add custom path/i }),
@@ -361,10 +366,14 @@ describe("an environment's Providers page follows cloud items and the viewed com
       ).toBe("active");
 
       act(() => {
-        useProvidersFocusStore.setState({
-          focusHarnessId: "claude",
-          focusTab: "general",
-          startSignIn: false,
+        useSettingsScopeStore.getState().open("providers");
+        useSettingsHostScopeStore.setState({
+          providerRequest: {
+            hostId: null,
+            harnessId: "claude",
+            tab: "general",
+            startSignIn: false,
+          },
         });
       });
 
@@ -520,13 +529,27 @@ async function mountReadOnlyPersonal(
   render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 }
 
+/** Asks for the computer's own sign-in, as a chat's Sign in does. */
+function requestLocalSignIn(): void {
+  act(() => {
+    useSettingsScopeStore.getState().open("providers");
+    useSettingsHostScopeStore.setState({
+      providerRequest: {
+        harnessId: "claude",
+        hostId: LOCAL_SIGN_IN_HOST.hostId,
+        profileId: AMBIENT_PROFILE_ID_SENTINEL,
+        startSignIn: true,
+      },
+    });
+  });
+}
+
 describe("a local sign-in on an environment's Providers page", () => {
   it("drops a request whose permission is lost, and starts none when it returns", async () => {
     const harness = await mountSignIn("editor");
 
-    await userEvent.click(
-      await screen.findByRole("button", { name: "Sign in on Mac mini" }),
-    );
+    await screen.findByText("not signed in");
+    requestLocalSignIn();
     await screen.findByRole("dialog", { name: "Sign in on Mac mini" });
     await waitFor(() => {
       expect(harness.paramsOf("providers.startLogin")).toHaveLength(1);
@@ -542,27 +565,129 @@ describe("a local sign-in on an environment's Providers page", () => {
 
     harness.environmentListState.currentRole = "editor";
     await harness.rereadEnvironmentList();
-    await screen.findByRole("button", { name: "Sign in on Mac mini" });
+    await waitFor(() => {
+      expect(
+        screen
+          .getByRole("switch", { name: "Claude Code enabled" })
+          .hasAttribute("disabled"),
+      ).toBe(false);
+    });
     expect(
       screen.queryByRole("dialog", { name: "Sign in on Mac mini" }),
     ).toBeNull();
     expect(harness.paramsOf("providers.startLogin")).toHaveLength(1);
 
-    await userEvent.click(
-      screen.getByRole("button", { name: "Sign in on Mac mini" }),
-    );
+    requestLocalSignIn();
     await screen.findByRole("dialog", { name: "Sign in on Mac mini" });
     await waitFor(() => {
       expect(harness.paramsOf("providers.startLogin")).toHaveLength(2);
     });
   });
 
+  it("offers a signed-out OpenCode no sign-in and no empty limits card", async () => {
+    const harness = mountTeamPageThroughBoundary(
+      "editor",
+      {
+        ...handlers(() => [providerEnabledItem("opencode", true, 1)]),
+        "environment.host.list": () => ({ hosts: [LOCAL_SIGN_IN_HOST] }),
+        "providers.list": () => ({
+          providers: [{ ...signedOutLocally(), providerId: "opencode" }],
+          native: null,
+          offersSignIns: true,
+        }),
+      },
+      "providers",
+    );
+    const methods = {
+      "providers.list": { major: 10, minor: 20 },
+      ...LOGIN_METHODS,
+    };
+    negotiateMethods(methods);
+    negotiateMethodsOn(LOCAL_SIGN_IN_HOST.hostId, methods);
+    await admit();
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
+
+    await userEvent.click(
+      await screen.findByRole("button", { name: /^OpenCode/ }),
+    );
+
+    expect(await screen.findByText("not signed in")).toBeTruthy();
+    expect(screen.queryByText("Local sign-ins")).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Sign in on Mac mini" }),
+    ).toBeNull();
+    expect(screen.queryByText("No rate limits reported.")).toBeNull();
+  });
+
+  it("keeps a non-default provider disabled in environment settings when only a computer local sign-in exists", async () => {
+    const harness = mountTeamPageThroughBoundary(
+      "editor",
+      {
+        ...handlers(() => []),
+        "environment.host.list": () => ({ hosts: [LOCAL_SIGN_IN_HOST] }),
+        "providers.list": () => ({
+          providers: [
+            {
+              ...claudeLoginProviderRow(),
+              providerId: "opencode",
+              localSignIn: { status: "signed-in", needsSignIn: false },
+            },
+          ],
+          native: null,
+          offersSignIns: true,
+        }),
+        "environment.configuration.items.put": () => ({
+          outcome: "saved" as const,
+          revision: 1,
+        }),
+      },
+      "providers",
+    );
+    const methods = { "providers.list": { major: 10, minor: 20 } };
+    negotiateMethods(methods);
+    negotiateMethodsOn(LOCAL_SIGN_IN_HOST.hostId, methods);
+    await admit();
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
+
+    await waitFor(() => {
+      expect(hostIdsOf(harness, "providers.list")).toEqual([
+        LOCAL_SIGN_IN_HOST.hostId,
+      ]);
+    });
+
+    const openCodeRow = await screen.findByRole("button", {
+      name: /^OpenCode/,
+    });
+    expect(openCodeRow.getAttribute("data-settings-provider-enabled")).toBe(
+      "false",
+    );
+    expect(railPieces("OpenCode").subtitle).toBe("off");
+
+    await userEvent.click(openCodeRow);
+    const toggle = await screen.findByRole("switch", {
+      name: "OpenCode enabled",
+    });
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+
+    await userEvent.click(toggle);
+    await waitFor(() => {
+      expect(
+        harness.paramsOf("environment.configuration.items.put"),
+      ).toContainEqual(
+        expect.objectContaining({
+          kind: "provider_enabled",
+          key: "opencode",
+          value: { enabled: true },
+        }),
+      );
+    });
+  });
+
   it("is offered to Personal on a computer that serves the window read-only", async () => {
     await mountReadOnlyPersonal("owner");
 
-    await userEvent.click(
-      await screen.findByRole("button", { name: "Sign in on Mac mini" }),
-    );
+    await screen.findByText("not signed in");
+    requestLocalSignIn();
 
     expect(
       await screen.findByRole("dialog", { name: "Sign in on Mac mini" }),
@@ -572,9 +697,15 @@ describe("a local sign-in on an environment's Providers page", () => {
   it("is not offered to a viewer on the same read-only computer", async () => {
     await mountReadOnlyPersonal("viewer");
 
-    await screen.findByText("Not signed in");
+    await screen.findByText("not signed in");
+    requestLocalSignIn();
+
+    // The request is consumed, and opens nothing.
+    await waitFor(() => {
+      expect(useSettingsHostScopeStore.getState().providerRequest).toBeNull();
+    });
     expect(
-      screen.queryByRole("button", { name: "Sign in on Mac mini" }),
+      screen.queryByRole("dialog", { name: "Sign in on Mac mini" }),
     ).toBeNull();
   });
 
@@ -610,6 +741,50 @@ describe("a local sign-in on an environment's Providers page", () => {
     ).toBeTruthy();
     expect(screen.queryByText(/You have view-only access\./)).toBeNull();
   });
+});
+
+describe("which computers an environment's Providers page reads", () => {
+  it.each(["personal", "sandbox"] as const)(
+    "reads an online %s computer this window has no open connection to, and keeps its report once it is offline",
+    async (kind) => {
+      const harness = mountTeamPageThroughBoundary(
+        "editor",
+        {
+          ...handlers(() => []),
+          "environment.host.list": () => ({
+            hosts: [{ ...reachableHost, kind }],
+          }),
+          "providers.list": () => ({
+            providers: [
+              {
+                ...claudeLoginProviderRow(),
+                localSignIn: { status: "signed-in", needsSignIn: false },
+              },
+            ],
+            native: null,
+            offersSignIns: true,
+          }),
+        },
+        "providers",
+      );
+      const methods = { "providers.list": { major: 10, minor: 20 } };
+      negotiateMethods(methods);
+      negotiateMethodsOn(reachableHost.hostId, methods);
+      await admit();
+      render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
+
+      await screen.findByText("local sign-in");
+      expect(hostIdsOf(harness, "providers.list")).toEqual([
+        reachableHost.hostId,
+      ]);
+
+      setTeamPageHostDirectoryAvailability(reachableHost.hostId, false);
+      await act(() => harness.queryClient.invalidateQueries());
+
+      expect(screen.getByText("local sign-in")).toBeTruthy();
+      expect(hostIdsOf(harness, "providers.list")).toHaveLength(1);
+    },
+  );
 });
 
 describe("Profiles & Limits scopes config and rate limits to the selected profile", () => {

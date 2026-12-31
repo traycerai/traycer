@@ -8,10 +8,6 @@ import type {
   EpicReadArtifactObjectRequest,
   EpicReadArtifactObjectResponse,
 } from "@traycer/protocol/host/epic/artifact-objects";
-import type {
-  ReadChatAttachmentRequest,
-  ReadChatAttachmentResponse,
-} from "@traycer/protocol/host/epic/chat-attachment";
 import type { ArtifactHead } from "@traycer/protocol/persistence/epic/artifacts";
 import type { EpicEditArtboardRequest } from "@traycer/protocol/host/epic/artboard-edit";
 import type { HtmlArtifactVersion } from "@traycer/protocol/host/epic/html-artifact-versions";
@@ -53,6 +49,10 @@ import {
   type MessengerFactory,
 } from "@/lib/host";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
+import { requestCommentThreadAnchorReveal } from "@/lib/comments/comment-editor-registry";
+import { putTileInFront } from "@/lib/comments/__tests__/comment-tile-test-support";
+import { TileFindContext } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
+import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
 import { createAppQueryClient } from "@/lib/query-client";
 import { holdFullscreenBlocker } from "@/lib/sandbox/overlay-owner";
 import { parseArtifactAddress } from "@/lib/sandbox/artifact-serving/artifact-address";
@@ -62,6 +62,7 @@ import {
 } from "@/lib/registries/epic-session-registry";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type {
   ChatMessage,
   SubagentSegment,
@@ -83,18 +84,20 @@ import "@/index.css";
  *
  * `window.__chatCardProbe` is the spec's handle: it serves the pages, gives an
  * artifact a new head (a save), holds the blocker a pending approval holds,
- * and makes the next create fail. Counters live on `body` data attributes.
+ * makes the next create fail, reveals a comment thread and lists the artifacts
+ * opened in tiles. Counters live on `body` data attributes.
  *
- * `?tall` makes every page several transcript viewports tall, and `?nested`
- * puts card A's tool call inside a subagent card within another.
+ * `?tall` makes every page several transcript viewports tall, `?controls`
+ * gives it a link and a disclosure, `?nested` puts card A's tool call inside a
+ * subagent card within another, and `?last` makes it the chat's last message.
+ * `?late` has each page draw most of itself a moment after it has loaded, and
+ * `?gone` loses the files each card captured, so it shows the latest ones.
  */
 const EPIC_ID = "chat-card-epic";
 const CHAT_ID = "chat-card-chat";
 const VIEW_TAB_ID = "chat-card-view";
 const HOST_ID = "chat-card-host";
 const ENTRY_PATH = "index.html";
-const TURNS = 40;
-const CARD_A_MESSAGE = 3;
 const CARD_B_MESSAGE = 7;
 
 interface CardSpec {
@@ -104,11 +107,24 @@ interface CardSpec {
   readonly sha: string;
 }
 
+const PARAMS = new URLSearchParams(window.location.search);
+const TURNS = 40;
+const LAST_MESSAGE = TURNS * 2 - 1;
+const TALL_PAGES = PARAMS.has("tall");
+const PAGE_CONTROLS = PARAMS.has("controls");
+const NESTED_CARD = PARAMS.has("nested");
+const CARD_A_LAST = PARAMS.has("last");
+const LATE_PAGES = PARAMS.has("late");
+const CAPTURES_GONE = PARAMS.has("gone");
+const CRASH_ONCE = PARAMS.has("crash-once");
+const SAMPLE = PARAMS.has("sample");
+const CARD_A_MESSAGE = SAMPLE ? LAST_MESSAGE - 2 : 3;
+
 const CARDS: readonly CardSpec[] = [
   {
     id: "report-a",
     title: "Report A",
-    messageIndex: CARD_A_MESSAGE,
+    messageIndex: CARD_A_LAST ? LAST_MESSAGE : CARD_A_MESSAGE,
     sha: "a".repeat(64),
   },
   {
@@ -120,8 +136,14 @@ const CARDS: readonly CardSpec[] = [
 ];
 
 const CAPTURED_AT = 1_000;
-const TALL_PAGES = new URLSearchParams(window.location.search).has("tall");
-const NESTED_CARD = new URLSearchParams(window.location.search).has("nested");
+/** A digest the fixture holds no bytes for. */
+const GONE_SHA = "d".repeat(64);
+
+/** Draws a screenful after the page's preview has had time to settle. */
+const LATE_SCRIPT = `<script>addEventListener("load",()=>setTimeout(()=>document.body.insertAdjacentHTML("beforeend",'<div style="height:900px">Drawn later</div>'),650))</script>`;
+
+/** A link that records being followed, and a disclosure that opens in place. */
+const CONTROLS_HTML = `<a id="link" href="#plain" onclick="document.body.dataset.followed='yes'">Read the paragraph</a><details id="more"><summary>More</summary>Detail</details>`;
 
 function pageHtml(title: string, version: number): string {
   return `<!doctype html><html><head><meta charset="utf-8"><style>
@@ -130,10 +152,12 @@ body{font:16px/1.4 sans-serif;padding:8px 16px}
 #known,#plain{display:block;margin:0 0 8px;padding:12px 16px;background:#e8eef8}
 #plain{background:#f4f0e6}
 ${TALL_PAGES ? "body{min-height:1800px}" : ""}
-</style></head><body><h2 id="known" data-tid="known">${title} version ${String(version)}</h2><p id="plain">A paragraph with no comment id yet.</p></body></html>`;
+</style></head><body><h2 id="known" data-tid="known">${title} version ${String(version)}</h2>${PAGE_CONTROLS ? CONTROLS_HTML : ""}<p id="plain">A paragraph with no comment id yet.</p>${LATE_PAGES ? LATE_SCRIPT : ""}</body></html>`;
 }
 
 const bytesBySha = new Map<string, Uint8Array>();
+let appendNextReply: (() => void) | null = null;
+let crashReadServed = false;
 function storeBytes(sha: string, html: string): Uint8Array {
   const bytes = new TextEncoder().encode(html);
   bytesBySha.set(sha, bytes);
@@ -209,7 +233,7 @@ for (const card of CARDS) {
     manifest: {
       files: {
         [ENTRY_PATH]: {
-          sha256: card.sha,
+          sha256: CAPTURES_GONE ? GONE_SHA : card.sha,
           byteLength: bytes.length,
           mediaType: "text/html",
         },
@@ -243,6 +267,7 @@ for (const card of CARDS) threadsByArtifact[card.id] = [];
 epicHandle.store.setState({
   durabilityStatus: "local",
   recordsTransportStatus: "open",
+  hostTransportStatus: "open",
   artifacts: {
     byId: { ...projections },
     allIds: CARDS.map((card) => card.id),
@@ -263,6 +288,11 @@ let headCounter = 1;
 let failCreateOnce = false;
 let createdCount = 0;
 let stampCount = 0;
+/**
+ * The head a stamped page becomes. A host captures its own write after it has
+ * answered, so it waits for the comment the id was written for.
+ */
+let headAfterStamp: (() => void) | null = null;
 
 /** The artifact's head moves to `sha`, a new version in its history. */
 function moveHead(card: CardSpec, sha: string, bytes: Uint8Array): void {
@@ -314,6 +344,14 @@ interface ChatCardProbe {
   readonly releaseBlocker: () => void;
   /** The next `epic.createCommentThread` rejects, once. */
   readonly failNextCreate: () => void;
+  /**
+   * Opens a comment thread on the artifact's heading, as a press on the thread
+   * elsewhere in the app does.
+   */
+  readonly revealThread: (artifactId: string) => void;
+  readonly appendNextReply: () => void;
+  /** The ids of the artifacts that have a tile on a task's canvas. */
+  readonly openedArtifacts: () => readonly string[];
 }
 declare global {
   interface Window {
@@ -415,14 +453,73 @@ window.__chatCardProbe = {
   failNextCreate: () => {
     failCreateOnce = true;
   },
+  revealThread: (artifactId) => {
+    const threadId = `thread-on-${artifactId}`;
+    threadsByArtifact[artifactId] = [
+      {
+        threadId,
+        resolved: false,
+        createdAt: 1,
+        comments: [],
+        data: {
+          createdByUserId: "user-1",
+          anchorKind: "element",
+          artboard: ENTRY_PATH,
+          elementId: "known",
+          label: "Heading",
+        },
+      },
+    ];
+    publishThreads();
+    useCommentThreadsStore.getState().setActiveThread(EPIC_ID, threadId);
+    requestCommentThreadAnchorReveal(
+      {
+        epicId: EPIC_ID,
+        artifactId,
+        viewTabId: VIEW_TAB_ID,
+        tileInstanceId: INSTANCE_ID,
+      },
+      threadId,
+    );
+  },
+  appendNextReply: () => {
+    if (appendNextReply === null)
+      throw new Error("chat transcript is not mounted");
+    appendNextReply();
+  },
+  openedArtifacts: () =>
+    Object.values(useEpicCanvasStore.getState().canvasByTabId).flatMap(
+      (canvas) =>
+        Object.values(canvas?.tilesByInstanceId ?? {}).flatMap((tile) =>
+          tile?.type === "html" ? [tile.id] : [],
+        ),
+    ),
 };
 
 /** The card's own byte reads, which the page's frame is served from. */
 function readObject(
   request: EpicReadArtifactObjectRequest,
 ): EpicReadArtifactObjectResponse {
-  const bytes = bytesBySha.get(request.sha256);
-  if (bytes === undefined) return { kind: "unavailable", reason: "missing" };
+  if (
+    PARAMS.has("hold") &&
+    request.sha256 === CARDS[0].sha &&
+    !document.body.hasAttribute("data-arrived")
+  )
+    return { kind: "unavailable", reason: "not-downloaded" };
+  const stored = bytesBySha.get(request.sha256);
+  if (stored === undefined) return { kind: "unavailable", reason: "missing" };
+  let bytes = stored;
+  if (CRASH_ONCE && request.sha256 === CARDS[0].sha && !crashReadServed) {
+    crashReadServed = true;
+    bytes = new Uint8Array(stored.byteLength);
+    bytes.fill(32);
+    bytes.set(
+      new TextEncoder().encode(
+        '<!doctype html><html><head><script>throw new Error("fixture crash")</script></head><body></body></html>',
+      ),
+    );
+  }
+
   if (request.want.kind === "text") {
     return {
       kind: "text",
@@ -443,28 +540,9 @@ function readObject(
   };
 }
 
-function requestWithSignal(
-  method: "epic.readArtifactObject",
-  params: EpicReadArtifactObjectRequest,
-  signal: AbortSignal | undefined,
-): Promise<EpicReadArtifactObjectResponse>;
-function requestWithSignal(
-  method: "epic.readChatAttachment",
-  params: ReadChatAttachmentRequest,
-  signal: AbortSignal | undefined,
-): Promise<ReadChatAttachmentResponse>;
-function requestWithSignal(
-  method: "epic.readArtifactObject" | "epic.readChatAttachment",
-  params: EpicReadArtifactObjectRequest | ReadChatAttachmentRequest,
-): Promise<EpicReadArtifactObjectResponse | ReadChatAttachmentResponse> {
-  if (method === "epic.readArtifactObject" && "sha256" in params)
-    return Promise.resolve(readObject(params));
-  return Promise.reject(new Error(`Unexpected read: ${method}`));
-}
-
 const readClient: ChatAttachmentReadClient = {
-  requestWithSignal,
-  requestWithSignalRequiringHostMethodVersion() {
+  requestWithSignal: (_method, params) => Promise.resolve(readObject(params)),
+  requestWithOptions() {
     return Promise.reject(new Error("Unexpected attachment read"));
   },
 };
@@ -475,6 +553,7 @@ const scope: ChatAttachmentScopeValue = {
   hostId: HOST_ID,
   servingHostId: HOST_ID,
   computerOutOfReach: false,
+  imageWaitsFor: null,
   hostVersion: null,
   client: readClient,
 };
@@ -568,7 +647,7 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
         }
         stampCount += 1;
         bump("edits");
-        const tid = `comment-${String(stampCount)}`;
+        const tid = crypto.randomUUID();
         const edited = insertTid(
           new TextDecoder().decode(current),
           request.locator,
@@ -584,8 +663,8 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
         const sha256After = stampCount.toString(16).padStart(64, "e");
         const stamped = new TextEncoder().encode(edited.text);
         bytesBySha.set(sha256After, stamped);
-        // The host's write moves the artifact's head to the stamped page.
-        moveHead(cardOf(request.artifactId), sha256After, stamped);
+        headAfterStamp = () =>
+          moveHead(cardOf(request.artifactId), sha256After, stamped);
         return {
           ok: true as const,
           tid,
@@ -594,6 +673,8 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
         };
       },
       "epic.createCommentThread": (request: CreateCommentThreadRequest) => {
+        headAfterStamp?.();
+        headAfterStamp = null;
         if (failCreateOnce) {
           failCreateOnce = false;
           throw new Error("The comment could not be saved.");
@@ -630,7 +711,7 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
           ];
           publishThreads();
         }
-        return { threadId };
+        return { threadId, commentId: `${threadId}-c1` };
       },
     },
   });
@@ -772,7 +853,8 @@ function underSubagents(message: ChatMessage): ChatMessage {
 }
 
 function initialMessages(): ChatMessage[] {
-  return Array.from({ length: TURNS * 2 }, (_unused, index) => {
+  const count = SAMPLE ? LAST_MESSAGE : TURNS * 2;
+  return Array.from({ length: count }, (_unused, index) => {
     const card = CARDS.findIndex(
       (candidate) => candidate.messageIndex === index,
     );
@@ -786,10 +868,15 @@ function initialMessages(): ChatMessage[] {
 const INSTANCE_ID = "chat-card-tile";
 
 function Transcript(): ReactNode {
-  const [messages] = useState<ChatMessage[]>(initialMessages);
+  const [messages, setMessages] = useState<ChatMessage[]>(initialMessages);
   const subagentDrillIn = useSubagentDrillIn(true);
   useLayoutEffect(() => {
     setInstanceLive(INSTANCE_ID, true);
+    appendNextReply = () =>
+      setMessages((previous) => [...previous, fillerMessage(previous.length)]);
+    return () => {
+      appendNextReply = null;
+    };
   }, []);
   return (
     <div
@@ -829,6 +916,13 @@ function Transcript(): ReactNode {
   );
 }
 
+/** The chat's tile, which holds its cards and is the one in front. */
+const CHAT_TILE = {
+  tileInstanceId: INSTANCE_ID,
+  registerAdapter: () => () => undefined,
+};
+putTileInFront(VIEW_TAB_ID, INSTANCE_ID);
+
 export function ChatArtifactCardFixture(): ReactNode {
   return (
     <QueryClientProvider client={queryClient}>
@@ -847,8 +941,13 @@ export function ChatArtifactCardFixture(): ReactNode {
                 <TabHostContext.Provider value={HOST_ID}>
                   <ChatAttachmentScopeContext.Provider value={scope}>
                     <TooltipProvider>
-                      <div className="flex h-full w-full flex-col">
-                        <Transcript />
+                      <div
+                        data-chat-pane
+                        className="flex h-full w-full flex-col [container-type:size]"
+                      >
+                        <TileFindContext value={CHAT_TILE}>
+                          <Transcript />
+                        </TileFindContext>
                         {/* Outside the transcript, as a pending approval is. */}
                         <div className="flex shrink-0 items-center gap-2 border-t p-2">
                           <button

@@ -42,6 +42,8 @@ import {
 } from "@/providers/keybinding-context";
 import { LEADER_SCOPE_HEADER_TABS } from "@/lib/keybindings/leader-scope";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { useTaskMoveDialogStore } from "@/stores/task-move/task-move-dialog-store";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@traycer/protocol/host";
 import { poolEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
@@ -53,6 +55,7 @@ import {
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { useCloudEpicTasksPagesStore } from "@/stores/epics/cloud-epic-tasks-pages-store";
 import type { ListTasksResponse } from "@traycer/protocol/host/epic/unary-schemas";
+import { assistantTaskIdFor } from "@traycer/protocol/host/epic/assistant-task";
 import { toast } from "sonner";
 import { HOST_UNKNOWN_OUTCOME_NOTICE } from "@/lib/host-error-toast";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -88,7 +91,10 @@ import {
   createRealSignInBinding,
   type RealSignInBinding,
 } from "@/hooks/environment/__tests__/real-sign-in-binding";
-import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import {
+  emptyWorkspaceContext,
+  silentLaneFactories,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 const titleRequesterState = vi.hoisted(() => ({
   client: null as HostClient<HostRpcRegistry> | null,
@@ -147,14 +153,23 @@ vi.mock("@/hooks/epic/use-epic-pin-local-home-support", () => ({
 // task-context query, which also reads a host client and throws outside a
 // `<HostRuntimeProvider>`. No case here supplies an organization host or
 // asserts that submenu's data, so keep it inert at its host-query boundary.
-vi.mock("@/hooks/epic/use-epic-get-task-contexts-query", () => ({
-  useEpicGetTaskContexts: () => ({
+vi.mock("@/hooks/epic/use-epic-get-task-contexts-query", () => {
+  const emptyResult = () => ({
     tasksById: new Map(),
+    resolutionsById: new Map(),
+    pendingTaskIds: new Set(),
+    homeAnsweredTaskIds: new Set(),
     localHomedTaskIds: new Set(),
     isFetching: false,
     error: null,
-  }),
-}));
+    refetch: () => Promise.resolve(),
+    refetchBatches: [],
+  });
+  return {
+    useEpicGetTaskContexts: emptyResult,
+    useEpicGetTaskContextsForClient: emptyResult,
+  };
+});
 
 vi.mock(
   "@/hooks/epic/use-epic-task-pinned-states-query",
@@ -210,6 +225,7 @@ const NO_PROMPT_LIT_INDICATORS: SurfaceNotificationIndicators = {
       ...EMPTY_NOTIFICATION_INDICATOR_STATE,
       pendingFork: false,
       unreadCount: 0,
+      unreadWorthReading: false,
     },
   },
   chats: {},
@@ -391,6 +407,7 @@ afterEach(() => {
   cleanup();
   vi.useRealTimers();
   useAuthStore.setState({ status: "signed-out" });
+  useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   titleRequesterState.client = null;
   bound.binding = null;
   vi.unstubAllGlobals();
@@ -575,6 +592,88 @@ describe("useStripTabItem through a bare presentation", () => {
     expect(await screen.findByText("Pin")).toBeDefined();
   });
 
+  it("shows a pending rename while the task reconnects", async () => {
+    const writes: EpicWriteCommandIntent[] = [];
+    const { handle, lanes } = registerEditableEpicSession({
+      epicId: EPIC_ID,
+      title: EPIC_TAB.name,
+      userId: null,
+      hostId: "host-a",
+      writes,
+    });
+    lanes.stateCallbacks().onConnectionStatus("reconnecting", null, null, null);
+    await handle.flush();
+    await handle.store.getState().submitWriteCommand({
+      kind: "update-epic-title",
+      title: "Renamed while down",
+      updatedAt: 1,
+    });
+    await handle.flush();
+    expect(handle.store.getState()).toMatchObject({
+      snapshotLoaded: true,
+      hostTransportStatus: "reconnecting",
+      occupiedWriteFields: { "epic-title": true },
+    });
+    expect(writes).toEqual([]);
+    await renderInApp(
+      <BareRow input={makeInput()} />,
+      IDLE_LEADER,
+      NO_PROMPT_LIT_INDICATORS,
+    );
+    expect(screen.getByText("Renamed while down")).toBeDefined();
+  });
+
+  it("shows the workspace title before the first task snapshot", async () => {
+    const handle = openStoreForTest({
+      epicId: EPIC_ID,
+      userId: null,
+      factories: silentLaneFactories(),
+      writeCommand: null,
+    });
+    __getOpenEpicRegistryForTests().acquire(EPIC_ID, () => handle);
+    handle.store.setState({
+      hostTransportStatus: "open",
+      snapshotMeta: {
+        ...emptyWorkspaceContext({
+          epicId: EPIC_ID,
+          title: "Early title",
+          permissionRole: "owner",
+        }),
+        schemaVersion: "2.0.0",
+        roomId: EPIC_ID,
+        hostStateVectorBase64: "AA==",
+      },
+    });
+    await renderInApp(
+      <BareRow input={makeInput()} />,
+      IDLE_LEADER,
+      NO_PROMPT_LIT_INDICATORS,
+    );
+    expect(screen.getByText("Early title")).toBeDefined();
+  });
+
+  it("shows the saved tab title when the registered session disconnects", async () => {
+    const { handle } = registerEditableEpicSession({
+      epicId: EPIC_ID,
+      title: "Session title",
+      userId: null,
+      hostId: "host-a",
+      writes: [],
+    });
+    handle.store.setState({
+      snapshotLoaded: true,
+      hostTransportStatus: "open",
+    });
+    await renderInApp(
+      <BareRow input={makeInput()} />,
+      IDLE_LEADER,
+      NO_PROMPT_LIT_INDICATORS,
+    );
+    expect(screen.getByText("Session title")).toBeDefined();
+    act(() => handle.store.setState({ hostTransportStatus: "reconnecting" }));
+    expect(screen.getByText(EPIC_TAB.name)).toBeDefined();
+  });
+
   it("renames through Edit Title and commits on the epic's write path", async () => {
     const writes: EpicWriteCommandIntent[] = [];
     const requesterFixture = createTitleRequesterFixture();
@@ -621,6 +720,40 @@ describe("useStripTabItem through a bare presentation", () => {
     ).toBeNull();
   });
 
+  it("sends no rename when a move starts after the title edit opened", async () => {
+    const writes: EpicWriteCommandIntent[] = [];
+    registerEditableEpicSession({
+      epicId: EPIC_ID,
+      title: "Row task",
+      userId: null,
+      hostId: "host-a",
+      writes,
+    });
+    await renderInApp(
+      <BareRow input={makeInput()} />,
+      IDLE_LEADER,
+      NO_PROMPT_LIT_INDICATORS,
+    );
+    const input = await beginStripTitleRename();
+    const frozen = useTaskMoveDialogStore.getState();
+    frozen.setFrozenTask(EPIC_ID, {
+      moveId: "move-1",
+      toName: "Acme",
+      line: "Moving to Acme",
+    });
+    try {
+      submitStripTitleRename(input, "Renamed during move");
+      await waitFor(() => {
+        expect(
+          screen.queryByTestId(`tab-title-input-epic-${EPIC_TAB.id}`),
+        ).toBeNull();
+      });
+      expect(writes).toEqual([]);
+    } finally {
+      frozen.setFrozenTask(EPIC_ID, null);
+    }
+  });
+
   it("routes a detached cloud rename to its pool History row after home goes offline", async () => {
     const queryClient = new QueryClient({
       defaultOptions: {
@@ -633,6 +766,9 @@ describe("useStripTabItem through a bare presentation", () => {
     signInTaskTitleTestUser();
     mountPoolServingWithHomeOffline();
     seedPoolCloudHistoryRow(queryClient, EPIC_ID);
+    const canvasTabId = useEpicCanvasStore
+      .getState()
+      .openEpicTabInBackground(EPIC_ID, EPIC_TAB.name);
     const writes: EpicWriteCommandIntent[] = [];
     const session = registerEditableEpicSession({
       epicId: EPIC_ID,
@@ -680,6 +816,9 @@ describe("useStripTabItem through a bare presentation", () => {
       poolPage?.tasks.find((task) => task.epic?.light?.id === EPIC_ID)?.epic
         ?.light?.title,
     ).toBe("Pool task title");
+    expect(useEpicCanvasStore.getState().tabsById[canvasTabId]?.name).toBe(
+      "Pool task title",
+    );
   });
 
   it.each([
@@ -1117,6 +1256,39 @@ describe("useStripTabItem through a bare presentation", () => {
     fireEvent.contextMenu(row);
     expect(screen.queryByRole("menuitem", { name: "Edit Title" })).toBeNull();
   });
+
+  it.each([
+    { task: "an ordinary task", epicId: EPIC_ID, offered: true },
+    {
+      task: "the assistant task",
+      epicId: assistantTaskIdFor(TITLE_TEST_USER_ID),
+      offered: false,
+    },
+  ])(
+    "offers Edit Title on the row of $task: $offered",
+    async ({ epicId, offered }) => {
+      signInTaskTitleTestUser();
+      registerEditableEpicSession({
+        epicId,
+        title: "Row task",
+        userId: TITLE_TEST_USER_ID,
+        hostId: "host-a",
+        writes: [],
+      });
+      await renderInApp(
+        <BareRow input={{ ...makeInput(), tab: { ...EPIC_TAB, epicId } }} />,
+        IDLE_LEADER,
+        NO_PROMPT_LIT_INDICATORS,
+      );
+      const row = await screen.findByTestId(`tab-epic-${EPIC_TAB.id}`);
+      fireEvent.contextMenu(row);
+      await screen.findByRole("menuitem", { name: "Close Tab" });
+
+      expect(
+        screen.queryByRole("menuitem", { name: "Edit Title" }) !== null,
+      ).toBe(offered);
+    },
+  );
 
   it("shows the Alt-digit badge only while the header-tab scope owns alt", async () => {
     await renderInApp(

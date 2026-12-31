@@ -13,7 +13,7 @@ import type {
   EpicStateSnapshotFrame,
   EpicStateStreamCallbacks,
 } from "@traycer-clients/shared/host-transport/epic-state-stream-client";
-import type { EpicLaneCursor } from "@traycer/protocol/host/epic/lane-cursor";
+import type { EpicStateResume } from "@traycer-clients/shared/host-transport/epic-state-stream-client";
 import {
   ARTIFACT_TOMBSTONE_REMOVE_REASON,
   artifactRowId,
@@ -218,7 +218,7 @@ interface FakeStreamClient extends EpicStateLaneStreamClient {
 
 interface FakeHandle {
   readonly callbacks: EpicStateStreamCallbacks;
-  readonly resumeProvider: () => EpicLaneCursor | null;
+  readonly resumeProvider: () => EpicStateResume | null;
   readonly client: FakeStreamClient;
 }
 

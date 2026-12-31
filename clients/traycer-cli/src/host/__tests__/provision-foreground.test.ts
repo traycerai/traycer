@@ -296,7 +296,7 @@ function sampleRecord(version: string): HostInstallRecord {
     signatureVerifiedAt: "2026-01-01T00:00:00.000Z",
     signatureKeyId: "test-key",
     sizeBytes: 1,
-    executablePath: "/tmp/traycer-host",
+    executablePath: process.execPath,
     executableSha256: null,
   };
 }
@@ -308,6 +308,7 @@ function sampleStaged(version: string): StagedHostInstallSource {
     archiveIsTemporary: true,
     acquiredFromLocalSource: false,
     executablePath: "/tmp/staging-dir/traycer-host",
+    executableSha256: "c".repeat(64),
     version,
     runtimeVersion: null,
     source: { kind: "registry", value: version },

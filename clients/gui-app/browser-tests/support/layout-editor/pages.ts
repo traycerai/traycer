@@ -34,8 +34,8 @@ const MOUSE_INPUT_ARGS = [
 
 /**
  * The mouse premise as launch options. `test.use({ launchOptions })` REPLACES
- * the config's options one level deep, so a run under `CHROME_BIN` would lose
- * its `executablePath`; `chromeLaunchOptions` carries it across.
+ * the config's options one level deep; `chromeLaunchOptions` carries them
+ * across.
  */
 export function mouseLaunchOptions(): LaunchOptions {
   return chromeLaunchOptions(MOUSE_INPUT_ARGS);
@@ -69,7 +69,7 @@ export function layoutEditorUse(): {
  * listener recording the last `pointermove` the page has DISPATCHED, which is
  * what `awaitPointerAt` waits on.
  */
-const PAGE_TOOLS = `(() => {
+export const PAGE_TOOLS = `(() => {
   const decode = async (base64) => {
     const image = new Image();
     await new Promise((resolve, reject) => {

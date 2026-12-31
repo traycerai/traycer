@@ -349,6 +349,12 @@ function buildHelpMenu(
         click: () => actions.openExternal(TRAYCER_DOCUMENTATION_URL),
       },
       {
+        label: "What's New",
+        enabled: state.authSession.status === "signed-in",
+        click: (_item, browserWindow) =>
+          actions.command("app.whatsNew", browserWindow ?? null),
+      },
+      {
         label: "Release Notes",
         click: () => actions.openExternal(TRAYCER_RELEASE_NOTES_URL),
       },

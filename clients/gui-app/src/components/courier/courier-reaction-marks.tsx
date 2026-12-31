@@ -1,6 +1,7 @@
 import {
   memo,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type ComponentProps,
@@ -8,6 +9,11 @@ import {
   type ReactNode,
 } from "react";
 import { SmilePlus } from "lucide-react";
+import { toast } from "sonner";
+import {
+  OFF_WITH_REASON_CLASS_NAME,
+  useChatSendOffReason,
+} from "@/components/chat/chat-send-off-reason-context";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -16,6 +22,9 @@ import {
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
   DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import {
@@ -40,7 +49,14 @@ import {
 import { useCourierSkin } from "@/components/courier/courier-skin-context";
 import { CourierReactionChoices } from "@/components/courier/courier-reaction-choices";
 import { CourierFocusReactions } from "@/components/courier/courier-focus-menu";
+import {
+  useCourierActionPlacement,
+  useCourierActionPopup,
+  useCourierDotsMenu,
+} from "@/components/courier/use-courier-action-room";
+import { useDotsSubmenu } from "@/components/courier/use-dots-submenu";
 import { useCourierFocusMenu } from "@/components/courier/use-courier-focus-menu";
+import { scrollParent } from "@/components/courier/scroll-parent";
 import {
   COURIER_REACTION_EMOJI,
   courierReactionName,
@@ -85,6 +101,7 @@ function ReactionPicture(
       {...rest}
       role="img"
       aria-label={label}
+      data-courier-reaction-picture=""
       data-testid={testId}
       className={className}
     >
@@ -224,7 +241,7 @@ function nearestReactTrigger(
   from: HTMLElement,
   blockId: string,
 ): HTMLElement | null {
-  const selector = `[${REACT_TRIGGER_ATTRIBUTE}="${CSS.escape(blockId)}"]`;
+  const selector = `[${REACT_TRIGGER_ATTRIBUTE}="${CSS.escape(blockId)}"], [data-courier-action-dots]`;
   for (
     let scope = from.parentElement;
     scope !== null;
@@ -269,9 +286,10 @@ function returnFocusInPlace(trigger: HTMLElement): void {
 
 /**
  * React, in a bot's bubble's actions after Reply: off a touch screen a row of
- * the six reactions over the button ({@link CourierReactionRow}), on one a menu
- * of them ({@link CourierReactionMenu}). Sized and named like the line's other
- * buttons.
+ * the six reactions over the button ({@link CourierReactionRow}), or behind the
+ * three dots a submenu of them ({@link CourierReactionSubmenu}); on a touch
+ * screen a menu of them ({@link CourierReactionMenu}). Sized and named like the
+ * line's other buttons.
  */
 export function CourierReactionPicker(props: {
   /** The bot's send the bubble draws, which names this button for focus. */
@@ -280,6 +298,11 @@ export function CourierReactionPicker(props: {
   readonly onPick: (emoji: CourierReactionEmoji | null) => void;
 }): ReactNode {
   const { size } = useCourierActionLine();
+  if (useCourierDotsMenu() !== null) {
+    return (
+      <CourierReactionSubmenu current={props.current} onPick={props.onPick} />
+    );
+  }
   return size === "icon-sm-touch" ? (
     <CourierReactionMenu
       blockId={props.blockId}
@@ -297,11 +320,11 @@ export function CourierReactionPicker(props: {
 
 /**
  * How a row of reactions closed, for where the focus goes: back to React
- * after a pick or Escape, on along the page's order after Tab (`"next"`) or
+ * after a pick, Escape or a position change, along the page after Tab or
  * Shift+Tab (`"previous"`), and nowhere after anything else (a scroll of the
  * list, a click elsewhere, the message or React going away).
  */
-type RowClose = "back" | "next" | "previous" | null;
+type RowClose = "back" | "moved" | "next" | "previous" | null;
 
 /**
  * A row of the six reactions over React, the one the person gave pressed. One
@@ -321,12 +344,23 @@ function CourierReactionRow(props: {
   const rowRef = useRef<HTMLDivElement>(null);
   const picked = useRef(false);
   const closing = useRef<RowClose>(null);
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useCourierActionPopup(size);
+  const placement = useCourierActionPlacement();
+  // A position change closes the picker without a dismissal event. Check
+  // focus before the row leaves the DOM, while Layout may already hold it.
+  useLayoutEffect(() => {
+    if (
+      closing.current === null &&
+      rowRef.current?.contains(document.activeElement)
+    )
+      closing.current = "moved";
+  }, [placement]);
   // The part of the conversation the row stays inside, found as it opens:
   // the list, so it flips under the button rather than covering the pane's
   // header, and keeps 8px from the list's edges.
   const [boundary, setBoundary] = useState<HTMLElement | null>(null);
   const [labelOpen, setLabelOpen] = useState(false);
+  const offReason = useChatSendOffReason();
   useCloseOnScroll(open, boundary, setOpen);
   const close = (how: RowClose): void => {
     closing.current = how;
@@ -344,6 +378,10 @@ function CourierReactionRow(props: {
     <Popover
       open={open}
       onOpenChange={(next) => {
+        if (next && offReason !== null) {
+          toast(offReason);
+          return;
+        }
         if (next) {
           picked.current = false;
           closing.current = null;
@@ -359,7 +397,7 @@ function CourierReactionRow(props: {
           the row is open. */}
       <PopoverTrigger asChild>
         <TooltipWrapper
-          label="React"
+          label={offReason ?? "React"}
           side="top"
           sideOffset={undefined}
           align={undefined}
@@ -381,6 +419,8 @@ function CourierReactionRow(props: {
             size={size}
             tabIndex={actionTabIndex(size)}
             aria-label="React"
+            aria-disabled={offReason !== null || undefined}
+            className={OFF_WITH_REASON_CLASS_NAME}
             data-courier-react-trigger={blockId}
           >
             <SmilePlus className="size-3.5" aria-hidden />
@@ -416,9 +456,14 @@ function CourierReactionRow(props: {
           picked.current = false;
           const trigger = buttonRef.current;
           if (trigger === null || how === null) return;
-          if (how === "back") {
-            // After a pick or Escape, focus goes back to React with its
-            // label shut, and the list stays where it is.
+          if (how === "moved") {
+            // A click during the exit animation may already have put focus
+            // in the composer or another control.
+            const active = document.activeElement;
+            if (active !== document.body && active?.isConnected) return;
+          }
+          if (how === "back" || how === "moved") {
+            // Keep the label shut and the list where it is.
             returnFocusInPlace(trigger);
             return;
           }
@@ -538,7 +583,9 @@ function CourierReactionMenu(props: {
   const { blockId, current, onPick } = props;
   const buttonRef = useRef<HTMLButtonElement>(null);
   const picked = useRef(false);
+  const [open, setOpen] = useState(false);
   const [labelOpen, setLabelOpen] = useState(false);
+  const offReason = useChatSendOffReason();
   // One opening sends at most once: a second click or Enter while the menu
   // closes would otherwise send again and undo the first (set, then clear).
   const choose = (emoji: CourierReactionEmoji | null): void => {
@@ -558,12 +605,18 @@ function CourierReactionMenu(props: {
   }
   return (
     <DropdownMenu
-      onOpenChange={(open) => {
-        if (open) picked.current = false;
+      open={open}
+      onOpenChange={(next) => {
+        if (next && offReason !== null) {
+          toast(offReason);
+          return;
+        }
+        if (next) picked.current = false;
+        setOpen(next);
       }}
     >
       <TooltipWrapper
-        label="React"
+        label={offReason ?? "React"}
         side="top"
         sideOffset={undefined}
         align={undefined}
@@ -583,6 +636,8 @@ function CourierReactionMenu(props: {
             size={size}
             tabIndex={actionTabIndex(size)}
             aria-label="React"
+            aria-disabled={offReason !== null || undefined}
+            className={OFF_WITH_REASON_CLASS_NAME}
             data-courier-react-trigger={blockId}
           >
             <SmilePlus className="size-3.5" aria-hidden />
@@ -600,51 +655,105 @@ function CourierReactionMenu(props: {
           returnFocusTo(trigger);
         }}
       >
-        <DropdownMenuRadioGroup value={current ?? ""}>
-          {COURIER_REACTION_EMOJI.map((emoji) => (
-            <DropdownMenuRadioItem
-              key={emoji}
-              value={emoji}
-              data-testid="courier-reaction-choice"
-              onSelect={() => {
-                choose(emoji === current ? null : emoji);
-              }}
-            >
-              <span aria-hidden>{emoji}</span>
-              <span className="whitespace-nowrap">
-                {capitalized(courierReactionName(emoji))}
-              </span>
-            </DropdownMenuRadioItem>
-          ))}
-        </DropdownMenuRadioGroup>
-        {current === null ? null : (
-          <>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem
-              data-testid="courier-reaction-remove"
-              onSelect={() => {
-                choose(null);
-              }}
-            >
-              Remove reaction
-            </DropdownMenuItem>
-          </>
-        )}
+        <CourierReactionRows current={current} onChoose={choose} />
       </DropdownMenuContent>
     </DropdownMenu>
   );
 }
 
-function capitalized(text: string): string {
-  return text.charAt(0).toUpperCase() + text.slice(1);
+/**
+ * React behind a bubble's three dots: a submenu of the reactions. While
+ * reacting is off its row stays, and a press says why, as the button does.
+ */
+function CourierReactionSubmenu(props: {
+  readonly current: CourierReactionEmoji | null;
+  readonly onPick: (emoji: CourierReactionEmoji | null) => void;
+}): ReactNode {
+  const offReason = useChatSendOffReason();
+  // One opening sends at most once, as in `CourierReactionMenu`.
+  const picked = useRef(false);
+  const { rowRef, submenuRef, boundary } = useDotsSubmenu();
+  if (offReason !== null) {
+    return (
+      <DropdownMenuItem
+        aria-disabled
+        onSelect={() => {
+          toast(offReason);
+        }}
+      >
+        <SmilePlus className="size-3.5" aria-hidden />
+        React
+      </DropdownMenuItem>
+    );
+  }
+  return (
+    <DropdownMenuSub>
+      <DropdownMenuSubTrigger ref={rowRef}>
+        <SmilePlus className="size-3.5" aria-hidden />
+        React
+      </DropdownMenuSubTrigger>
+      <DropdownMenuSubContent
+        ref={submenuRef}
+        collisionBoundary={boundary}
+        aria-label="Reactions"
+      >
+        <CourierReactionRows
+          current={props.current}
+          onChoose={(emoji) => {
+            if (picked.current) return;
+            picked.current = true;
+            props.onPick(emoji);
+          }}
+        />
+      </DropdownMenuSubContent>
+    </DropdownMenuSub>
+  );
 }
 
-function scrollParent(element: HTMLElement): HTMLElement | null {
-  for (let at = element.parentElement; at !== null; at = at.parentElement) {
-    const overflow = getComputedStyle(at).overflowY;
-    if (overflow === "auto" || overflow === "scroll") return at;
-  }
-  return null;
+/** The six reactions as named rows of a menu, and taking the current one back. */
+function CourierReactionRows(props: {
+  readonly current: CourierReactionEmoji | null;
+  readonly onChoose: (emoji: CourierReactionEmoji | null) => void;
+}): ReactNode {
+  const { current, onChoose } = props;
+  return (
+    <>
+      <DropdownMenuRadioGroup value={current ?? ""}>
+        {COURIER_REACTION_EMOJI.map((emoji) => (
+          <DropdownMenuRadioItem
+            key={emoji}
+            value={emoji}
+            data-testid="courier-reaction-choice"
+            onSelect={() => {
+              onChoose(emoji === current ? null : emoji);
+            }}
+          >
+            <span aria-hidden>{emoji}</span>
+            <span className="whitespace-nowrap">
+              {capitalized(courierReactionName(emoji))}
+            </span>
+          </DropdownMenuRadioItem>
+        ))}
+      </DropdownMenuRadioGroup>
+      {current === null ? null : (
+        <>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem
+            data-testid="courier-reaction-remove"
+            onSelect={() => {
+              onChoose(null);
+            }}
+          >
+            Remove reaction
+          </DropdownMenuItem>
+        </>
+      )}
+    </>
+  );
+}
+
+function capitalized(text: string): string {
+  return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
 /**
@@ -745,10 +854,15 @@ export function CourierPersonReactionLines(props: {
  * list, and these redraw only when the chat's reactions do.
  */
 export const CourierSendReactions = memo(function CourierSendReactions(props: {
+  readonly sourceMessageId?: string;
   readonly blockId: string;
 }): ReactNode {
   const { blockId } = props;
-  const { own, ownPending, others, pick } = useCourierSendReactions(blockId);
+  const { own, ownPending, others, pick } = useCourierSendReactions(
+    props.sourceMessageId === undefined
+      ? blockId
+      : { blockId, sourceMessageId: props.sourceMessageId },
+  );
   return (
     <CourierPersonReactionMarks
       own={own}
@@ -775,9 +889,14 @@ export const CourierSendReactions = memo(function CourierSendReactions(props: {
  */
 export const CourierSendReactPicker = memo(
   function CourierSendReactPicker(props: {
+    readonly sourceMessageId?: string;
     readonly blockId: string;
   }): ReactNode {
-    const { own, pick } = useCourierSendReactions(props.blockId);
+    const { own, pick } = useCourierSendReactions(
+      props.sourceMessageId === undefined
+        ? props.blockId
+        : { blockId: props.blockId, sourceMessageId: props.sourceMessageId },
+    );
     if (pick === null) return null;
     return (
       <CourierReactionPicker

@@ -34,10 +34,15 @@ export const COMPATIBLE_HOST_START_SCRIPT_PREFIX =
 /**
  * Service definitions update independently of the CLI binary they point at,
  * and the slot is a user-owned symlink that can be an N-1 build. Ask the
- * binary whether it understands the identity flag before passing it: a
- * current CLI answers with exit 0 and receives `--service-label`; an N-1 CLI
- * has no `host capabilities` subcommand, exits non-zero, and starts the host
- * exactly as it always did. Neither direction can fail to start.
+ * binary what it understands before passing it a flag. Neither direction can
+ * fail to start:
+ *
+ * - A current CLI answers the first question with exit 0, takes the label and
+ *   reads the adoption nonce itself. That is one launch before the start; a
+ *   launch costs 0.4 s, and seconds on a machine that must fetch the binary.
+ * - An older CLI is asked step by step. `--has` keeps its last value there
+ *   too, so the first question reads as the token it doesn't know.
+ * - A CLI without `host capabilities` starts the host as it always did.
  *
  * The probe is an exit code, not text: no `grep` (hardcoding `/usr/bin/grep`
  * breaks on NixOS) and no help-output layout to accidentally freeze.
@@ -52,10 +57,11 @@ export const COMPATIBLE_HOST_START_SCRIPT_PREFIX =
  */
 export function buildCompatibleHostStartScript(serviceLabel: string): string {
   const label = posixShellQuote(serviceLabel);
+  const findsAdoption = `${COMPATIBLE_HOST_START_SCRIPT_PREFIX} --has host-start-finds-adoption >/dev/null 2>&1`;
   const capability = `${COMPATIBLE_HOST_START_SCRIPT_PREFIX} >/dev/null 2>&1`;
   const adoptionCapability = `"$0" "$@" host capabilities --has host-start-adoption-v2 >/dev/null 2>&1`;
   const adoptionNonce = `"$0" "$@" host adoption-nonce --service-label ${label} 2>/dev/null`;
-  return `${capability} && ${adoptionCapability} && nonce="$(${adoptionNonce})" && [ -n "$nonce" ] && exec "$0" "$@" host start --service-label ${label} --adoption-nonce "$nonce" || ${capability} && exec "$0" "$@" host start --service-label ${label} || exec "$0" "$@" host start`;
+  return `${findsAdoption} && exec "$0" "$@" host start --service-label ${label} --find-adoption-nonce || ${capability} && ${adoptionCapability} && nonce="$(${adoptionNonce})" && [ -n "$nonce" ] && exec "$0" "$@" host start --service-label ${label} --adoption-nonce "$nonce" || ${capability} && exec "$0" "$@" host start --service-label ${label} || exec "$0" "$@" host start`;
 }
 
 /**
@@ -96,7 +102,7 @@ export function buildHostStartLauncherScript(serviceLabel: string): string {
 # LaunchAgent plist executes this file with the CLI invocation as its
 # arguments. It exists as a FILE (not an inline 'sh -c' program) so macOS
 # names the login item after it instead of after /bin/sh.
-"$@" host capabilities --has service-label >/dev/null 2>&1 && "$@" host capabilities --has host-start-adoption-v2 >/dev/null 2>&1 && nonce="$("$@" host adoption-nonce --service-label ${label} 2>/dev/null)" && [ -n "$nonce" ] && exec "$@" host start --service-label ${label} --adoption-nonce "$nonce" || "$@" host capabilities --has service-label >/dev/null 2>&1 && exec "$@" host start --service-label ${label} || exec "$@" host start
+"$@" host capabilities --has service-label --has host-start-finds-adoption >/dev/null 2>&1 && exec "$@" host start --service-label ${label} --find-adoption-nonce || "$@" host capabilities --has service-label >/dev/null 2>&1 && "$@" host capabilities --has host-start-adoption-v2 >/dev/null 2>&1 && nonce="$("$@" host adoption-nonce --service-label ${label} 2>/dev/null)" && [ -n "$nonce" ] && exec "$@" host start --service-label ${label} --adoption-nonce "$nonce" || "$@" host capabilities --has service-label >/dev/null 2>&1 && exec "$@" host start --service-label ${label} || exec "$@" host start
 `;
 }
 

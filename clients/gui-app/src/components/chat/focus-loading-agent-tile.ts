@@ -1,11 +1,12 @@
+import { publicIdsEqual } from "@/stores/epics/canvas/types";
 import { useSyncExternalStore } from "react";
 import {
   openAgreesWithHeldExpectation,
-  publicIdsEqual,
   readChatOpenExpectation,
   subscribeChatOpenExpectations,
 } from "@/lib/chats/chat-open-expectations";
 import {
+  readChatTileSurfaceMounted,
   readChatTileSurfaceOwner,
   readMountedChatTileBinding,
   subscribeChatTileSurface,
@@ -29,7 +30,8 @@ import { collectPanes, findPaneById } from "@/stores/epics/canvas/tile-tree";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import type { ReferencedAgent } from "@traycer/protocol/host/agent/reference";
-import { listedAgentMatch } from "./located-agent-open";
+import { listedAgentMatch, listedAgentMatchIn } from "./located-agent-open";
+import { agentOpenTaskServed } from "./agent-artifact-record-hold";
 import { listedOwnersOf } from "./use-listed-chat-rows";
 
 interface LoadingFocusTarget {
@@ -37,6 +39,14 @@ interface LoadingFocusTarget {
   readonly paneId: string;
   readonly binding: MountedChatTileBinding;
   readonly token: string | null;
+}
+
+/** The agent's tile open in the visible header: `loading` is null while nothing is mounted for it. */
+interface OpenTileTarget {
+  readonly tabId: string;
+  readonly paneId: string;
+  readonly instanceId: string;
+  readonly loading: Pick<LoadingFocusTarget, "binding" | "token"> | null;
 }
 
 interface FocusLoadingAgentInput {
@@ -107,10 +117,7 @@ function namesOccurrence(
 function loadingBinding(
   ref: EpicCanvasTileRef,
   agent: ReferencedAgent,
-): {
-  readonly binding: MountedChatTileBinding;
-  readonly token: string | null;
-} | null {
+): OpenTileTarget["loading"] {
   const binding = readMountedChatTileBinding(ref.instanceId);
   if (binding === null || !namesOccurrence(ref, binding.occurrence))
     return null;
@@ -139,7 +146,36 @@ function loadingBinding(
   return { binding, token };
 }
 
-function findTarget(input: FocusLoadingAgentInput): LoadingFocusTarget | null {
+/**
+ * What a selection of the tile starts from: its loading body, null for a tile
+ * with no body mounted, as one the app restored and has not shown yet, or
+ * undefined when it may not be selected this way.
+ */
+function selectionStart(
+  ref: EpicCanvasTileRef,
+  agent: ReferencedAgent,
+): OpenTileTarget["loading"] | undefined {
+  const loading = loadingBinding(ref, agent);
+  if (loading !== null) return loading;
+  const { taskId, chatId, ownerUserId } = agent.identity;
+  const held = readChatOpenExpectation({
+    epicId: taskId,
+    chatId,
+    hostId: agent.ownerHostId,
+  });
+  return readMountedChatTileBinding(ref.instanceId) === null &&
+    !readChatTileSurfaceMounted(ref.instanceId) &&
+    openAgreesWithHeldExpectation(held?.expected ?? null, {
+      ownerUserId,
+      publicId: agent.publicId,
+    })
+    ? null
+    : undefined;
+}
+
+function findTarget(
+  input: Omit<FocusLoadingAgentInput, "navigate">,
+): OpenTileTarget | null {
   const { agent, task, taskHostId } = input;
   const { taskId: epicId, chatId, ownerUserId } = agent.identity;
   const state = useEpicCanvasStore.getState();
@@ -149,7 +185,8 @@ function findTarget(input: FocusLoadingAgentInput): LoadingFocusTarget | null {
     !state.openTabOrder.includes(tabId) ||
     state.tabsById[tabId]?.epicId !== epicId ||
     task.epicId !== epicId ||
-    listedAgentMatch(task.store.getState(), agent, taskHostId) !== "same"
+    !agentOpenTaskServed(task) ||
+    listedAgentMatchIn(task, agent, taskHostId) !== "same"
   )
     return null;
   const canvas = state.canvasByTabId[tabId];
@@ -170,9 +207,30 @@ function findTarget(input: FocusLoadingAgentInput): LoadingFocusTarget | null {
   const pane = collectPanes(canvas.root).find((candidate) =>
     candidate.tabInstanceIds.includes(ref.instanceId),
   );
-  const loading = loadingBinding(ref, agent);
-  if (pane === undefined || loading === null) return null;
-  return { tabId, paneId: pane.id, ...loading };
+  const loading = selectionStart(ref, agent);
+  if (pane === undefined || loading === undefined) return null;
+  return { tabId, paneId: pane.id, instanceId: ref.instanceId, loading };
+}
+
+/**
+ * The agent's own tile, open in the header `tabId` while it is in front but
+ * showing nothing yet, with no body mounted or one that has loaded nothing, or
+ * `null`: what an open by address selects, to be judged once it shows
+ * something ({@link observeOpenedAgentTile}). A body that had loaded and is
+ * connecting again is not one: that open waits for it.
+ */
+export function pendingAgentTileIn(
+  tabId: string,
+  agent: ReferencedAgent,
+  task: OpenEpicStoreHandle,
+  fallbackHostId: string | null,
+): string | null {
+  const taskHostId = getEpicSessionHandleHostId(task) ?? fallbackHostId;
+  if (agent.publicId === null || taskHostId === null) return null;
+  const target = findTarget({ agent, task, taskHostId });
+  if (target?.tabId !== tabId) return null;
+  const shown = target.loading?.binding.handle.store.getState().snapshotLoaded;
+  return shown === true ? null : target.instanceId;
 }
 
 function stillSelected(target: LoadingFocusTarget): boolean {
@@ -206,8 +264,11 @@ function observeSelection(
   const taskRegistry = getOpenEpicRegistry();
   const { occurrence } = target.binding;
   const { ownerTag, instanceId } = occurrence;
+  // The lane's answer for the chat id is kept current while the check runs.
+  const releaseRecord = task.holdArtifactRecord(agent.identity.chatId);
   const stop = (): void => {
     for (const unsubscribe of subscriptions) unsubscribe();
+    releaseRecord();
     if (activeCheck?.stop !== stop) return;
     activeCheck = null;
     setMismatch(null);
@@ -227,7 +288,12 @@ function observeSelection(
     });
     if (owner === null) return;
     const listed = task.store.getState();
-    const match = listedAgentMatch(listed, agent, taskHostId);
+    const match = listedAgentMatch(
+      listed,
+      agent,
+      taskHostId,
+      task.pinnedArtifactRecordIn(listed, agent.identity.chatId),
+    );
     if (owner !== agent.identity.ownerUserId || match === "public-id-changed") {
       setMismatch(instanceId);
       return;
@@ -254,6 +320,7 @@ function observeSelection(
     target.binding.handle.store.subscribe(evaluate),
     taskRegistry.subscribe(evaluate),
     task.store.subscribe(evaluate),
+    task.subscribeArtifactRecords(evaluate),
   ];
   activeCheck = { target, agent, stop };
   evaluate();
@@ -304,7 +371,7 @@ function isRepeatedSelection(
     pending.target.binding === target.binding &&
     pending.target.token === target.token &&
     pending.agent.identity.ownerUserId === agent.identity.ownerUserId &&
-    pending.agent.publicId === agent.publicId &&
+    publicIdsEqual(pending.agent.publicId, agent.publicId) &&
     stillSelected(target)
   );
 }
@@ -318,13 +385,7 @@ export function focusLoadingAgentTile(args: {
   readonly navigate: NavigateNestedFocus;
 }): boolean {
   const { agent, task, canvasHostId, modifiers, navigate } = args;
-  if (
-    agent.publicId === null ||
-    task === null ||
-    modifiers.middle ||
-    modifiers.shift ||
-    modifiers.alt
-  )
+  if (agent.publicId === null || task === null || opensWithModifier(modifiers))
     return false;
   const taskHostId = getEpicSessionHandleHostId(task) ?? canvasHostId;
   if (taskHostId === null) return false;
@@ -334,31 +395,35 @@ export function focusLoadingAgentTile(args: {
     activeCheck?.stop();
     return false;
   }
-  if (isRepeatedSelection(target, agent)) return true;
-  const instanceId = target.binding.occurrence.instanceId;
+  const { tabId, paneId, instanceId, loading } = target;
+  const selection = loading === null ? null : { tabId, paneId, ...loading };
+  if (selection !== null && isRepeatedSelection(selection, agent)) return true;
   const focused = input.navigate(
     input.task.epicId,
-    target.tabId,
+    tabId,
     () => {
       const current = findTarget(input);
       if (
-        current?.binding !== target.binding ||
-        current.tabId !== target.tabId ||
-        current.paneId !== target.paneId ||
-        current.token !== target.token
+        current?.instanceId !== instanceId ||
+        current.tabId !== tabId ||
+        current.paneId !== paneId ||
+        current.loading?.binding !== loading?.binding ||
+        current.loading?.token !== loading?.token
       ) {
         return null;
       }
       return useEpicCanvasStore
         .getState()
-        .prepareSetActiveTileTabFocusTarget(
-          target.tabId,
-          target.paneId,
-          instanceId,
-        );
+        .prepareSetActiveTileTabFocusTarget(tabId, paneId, instanceId);
     },
     "user",
   );
-  if (focused?.tileInstanceId === instanceId) observeSelection(input, target);
+  if (focused?.tileInstanceId !== instanceId) return true;
+  if (selection === null) observeOpenedAgentTile(task, agent, instanceId);
+  else observeSelection(input, selection);
   return true;
+}
+
+function opensWithModifier(modifiers: TileOpenModifiers): boolean {
+  return modifiers.middle || modifiers.shift || modifiers.alt;
 }

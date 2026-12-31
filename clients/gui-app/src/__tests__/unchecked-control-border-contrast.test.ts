@@ -14,7 +14,8 @@ import {
 } from "@/../__tests__/contrast";
 
 /**
- * Checkbox and RadioGroupItem outline their unchecked box in a colour token
+ * Checkbox, RadioGroupItem and a pictured option outline their unchecked box
+ * in a colour token
  * rather than `--input` (~1.2:1 on the default light background), so the box
  * stays visible on every surface, including a selected layout row's
  * `bg-foreground/6` tint - the surface it originally vanished on. The token
@@ -22,11 +23,10 @@ import {
  * here against every palette instead of silently reopening the bug.
  */
 
-const uiDir = path.resolve(
+const componentsDir = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   "..",
   "components",
-  "ui",
 );
 
 interface UncheckedBorder {
@@ -34,10 +34,11 @@ interface UncheckedBorder {
   readonly alpha: number;
 }
 
-/** The `border border-<token>[/<alpha>]` pair on the unchecked box. */
+/** The `border border-<token>[/<alpha>]` pair on the `shrink-0` unchecked box. */
 function uncheckedBorder(componentFile: string): UncheckedBorder {
-  const source = readFileSync(path.join(uiDir, componentFile), "utf8");
-  const match = /\bborder border-([a-z-]+)(?:\/(\d+))?\s/.exec(source);
+  const source = readFileSync(path.join(componentsDir, componentFile), "utf8");
+  const match =
+    /\bshrink-0 [^"]*?\bborder border-([a-z-]+)(?:\/(\d+))?[\s"]/.exec(source);
   if (match === null) {
     throw new Error(
       `${componentFile}: expected a "border border-<token>" pair`,
@@ -59,7 +60,10 @@ function switchOffTokens(): {
   readonly border: string;
   readonly thumb: string;
 } {
-  const source = readFileSync(path.join(uiDir, "switch.tsx"), "utf8");
+  const source = readFileSync(
+    path.join(componentsDir, "ui/switch.tsx"),
+    "utf8",
+  );
   const border = /data-\[state=unchecked\]:border-([a-z-]+)\s/.exec(source);
   const thumbs = [
     ...source.matchAll(/data-\[state=unchecked\]:bg-([a-z-]+)(?=[\s"])/g),
@@ -73,8 +77,12 @@ function switchOffTokens(): {
 
 const SWITCH_OFF = switchOffTokens();
 const UNCHECKED_OUTLINES: ReadonlyArray<readonly [string, UncheckedBorder]> = [
-  ["checkbox", uncheckedBorder("checkbox.tsx")],
-  ["radio", uncheckedBorder("radio-group.tsx")],
+  ["checkbox", uncheckedBorder("ui/checkbox.tsx")],
+  ["radio", uncheckedBorder("ui/radio-group.tsx")],
+  [
+    "pictured option",
+    uncheckedBorder("layout-editor/inspector/pictured-options.tsx"),
+  ],
 ];
 const MIN_CONTRAST = 3;
 

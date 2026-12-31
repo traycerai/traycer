@@ -3,13 +3,13 @@ import { useSettingsStore } from "@/stores/settings/settings-store";
 import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
 import { SidebarProvider } from "@/components/ui/sidebar";
 import { ColumnEdgeContext } from "@/components/layout/column-edge-context";
+import { BotsDepthView } from "@/components/task-bots/bots-depth/bots-depth-view";
 import { TaskPanel } from "@/components/task-bots/task-panel/task-panel";
 import { TaskPanelDrawerContext } from "@/components/task-bots/task-panel/task-panel-drawer-context";
 import {
   CHAT_ARCHIVE_VISIBILITY,
   type ChatArchiveVisibility,
 } from "@/stores/epics/left-panel-store";
-import { QueryClient } from "@tanstack/react-query";
 import {
   createNotificationIndicatorsStore,
   NotificationIndicatorsContext,
@@ -28,12 +28,14 @@ import {
   BrowserSessionsContext,
   type BrowserSessionsState,
 } from "@/components/epic-canvas/renderers/browser-sessions-context";
+import { PaneDropZone } from "@/components/epic-canvas/dnd/pane-drop-zone";
 import { RootDndProvider } from "@/components/epic-canvas/dnd/root-dnd-provider";
 import { EpicSidebarColumn } from "@/components/epic-canvas/sidebar/epic-sidebar-column";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import { chatRow } from "@/components/task-bots/chat-rows";
 import { revealChatInTaskPanel } from "@/components/task-bots/task-panel/task-panel-reveal";
 import { useAgentActivityStore } from "@/stores/agent-activity-store";
+import { useHostNotificationsStore } from "@/stores/notifications/host-notifications-store";
 import { useTabsStore } from "@/stores/tabs/store";
 import {
   EpicSessionContext,
@@ -41,6 +43,12 @@ import {
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { makeBotsDepthTileRef } from "@/stores/epics/canvas/tile-schema/bots-depth-tile";
+import {
+  collectPanes,
+  type TileLayoutNode,
+} from "@/stores/epics/canvas/tile-tree";
+import { registerInitialChatHandoff } from "@/stores/epics/initial-chat-handoff-store";
 import {
   chatRecordsSlice,
   projectTreeSlice,
@@ -63,6 +71,7 @@ import {
 import { useAuthStore } from "@/stores/auth/auth-store";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * THE BOTS PANEL, in real Chrome: the real `EpicSidebarColumn` on its Bots
@@ -74,6 +83,17 @@ import "@/index.css";
  * agent-activity store is seeded as a host's state frame leaves it.
  * `window.__botsPanelProbe` sets the task's archive view and which workers
  * have an unread failure.
+ *
+ * `?pending=` picks what waits on the person: `none`; `all`, two unread
+ * replies, a worker's failure and a bot's approval; or `hidden`, an unread
+ * archived thread and 24 unread workers, none of which the unfiltered list
+ * draws.
+ *
+ * `?depth=1` draws the task's bots in 3D (`BotsDepthView`) beside the column,
+ * over the same task, as the body of the view's one pane, which takes a
+ * dropped tile. `?inventory=loading` holds the bot list after the
+ * task snapshot. `empty` and `failed` give it an empty answer or a failure.
+ * Add `handoff=1` for a first Send whose bot has no chat record yet.
  */
 interface BotsPanelProbe {
   readonly ready: true;
@@ -84,6 +104,11 @@ interface BotsPanelProbe {
   readonly reveal: (chatId: string) => void;
   /** The chats open as tiles on the task's canvas. */
   readonly openedChatIds: () => ReadonlyArray<string>;
+  /**
+   * The canvas's layout, by its tiles' names: a pane as `[a, b]`, a split as
+   * `horizontal([a] [b])`.
+   */
+  readonly layout: () => string;
 }
 
 declare global {
@@ -97,18 +122,22 @@ const EPIC_ID = "bots-panel-epic";
 const HOST_ID = "bots-panel-host";
 const VIEWER_ID = "bots-panel-viewer";
 const NOW = Date.now();
+const INVENTORY = new URLSearchParams(window.location.search).get("inventory");
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 const runnerHost = createFixtureRunnerHost();
 // The host serves the legacy terminal list: its rows rename through
 // `terminal.rename`.
 recordNegotiatedHostManifest(HOST_ID, {
+  ...(INVENTORY === null
+    ? {}
+    : { "epic.listChatRecords": { major: 1, minor: 8 } }),
   "epic.createChat": { major: 1, minor: 6 },
+  "epic.listCloudChats": { major: 1, minor: 6 },
   "epic.setChatArchived": { major: 1, minor: 0 },
 });
 const TERMINAL_HANDLERS: MockHandlerMap<HostRpcRegistry> = {
+  "epic.listCloudChats": () => ({ chats: [] }),
   "terminal.list": () => ({
     sessions: [
       {
@@ -134,18 +163,34 @@ const TERMINAL_HANDLERS: MockHandlerMap<HostRpcRegistry> = {
 
 const NEEDS_YOU_CHAT = "wp-anchor-check";
 
+const PENDING = new URLSearchParams(window.location.search).get("pending");
+/** Workers that join an unread archived thread, all unread. */
+const HIDDEN_WORKERS = Array.from(
+  { length: PENDING === "hidden" ? 24 : 0 },
+  (_, index) => `wp-hidden-${String(index)}`,
+);
+
 /** The workers with an unread failure; the probe changes it. */
-let failedChatIds: ReadonlySet<string> = new Set(["wp-glossary"]);
+let failedChatIds: ReadonlySet<string> = new Set(
+  PENDING === null || PENDING === "all" ? ["wp-glossary"] : [],
+);
 
 /**
  * `?unread=1`: the bot "Docs writer", one of whose workers failed, and the
  * thread "Rollout timing question" each hold a message to the person they
  * have not read.
  */
-const UNREAD_CHAT_IDS: ReadonlySet<string> =
-  new URLSearchParams(window.location.search).get("unread") === "1"
+const UNREAD_CHAT_IDS: ReadonlySet<string> = unreadChatIds();
+
+function unreadChatIds(): ReadonlySet<string> {
+  if (PENDING === "hidden") {
+    return new Set(["wp-old-thread", ...HIDDEN_WORKERS]);
+  }
+  const unread = new URLSearchParams(window.location.search).get("unread");
+  return PENDING === "all" || unread === "1"
     ? new Set(["wp-docs-bot", "wp-thread"])
     : new Set();
+}
 
 function indicatorAnswer() {
   const flags = (chatId: string) => ({
@@ -155,6 +200,7 @@ function indicatorAnswer() {
     unreadFailure: failedChatIds.has(chatId),
     unreadDone: UNREAD_CHAT_IDS.has(chatId),
     unreadCount: 1,
+    unreadWorthReading: UNREAD_CHAT_IDS.has(chatId),
   });
   return {
     epics: {},
@@ -221,6 +267,8 @@ function makeMeta(): EarlyMetaEpic {
 // A thread row is the person's once someone is signed in. The chats name no
 // owner and no starter, so each counts as theirs through the viewer owning it.
 useAuthStore.setState({
+  status: "signed-in",
+  contextMetadata: { userId: VIEWER_ID, username: VIEWER_ID },
   profile: {
     userId: VIEWER_ID,
     userName: "Person",
@@ -458,6 +506,27 @@ const BASE_CHATS = [
     age: 400,
     archived: true,
   }),
+  ...(PENDING === "hidden"
+    ? [
+        chat({
+          id: "wp-old-thread",
+          title: "Write tests for the exporter",
+          kind: "thread",
+          parentId: "wp-release-bot",
+          age: 10,
+          archived: true,
+        }),
+      ]
+    : []),
+  ...HIDDEN_WORKERS.map((id, index) =>
+    chat({
+      id,
+      title: `Exporter check ${String(index + 1)}`,
+      kind: "agent",
+      parentId: "wp-release-bot",
+      age: 20 + index,
+    }),
+  ),
 ];
 
 const NESTED_CASE = (() => {
@@ -504,10 +573,8 @@ const NESTED_FAMILY_ROWS: ReadonlyArray<HeldChatRecordRow> =
         });
 
 const nestedChats = chatRecordsSlice(NESTED_FAMILY_ROWS, VIEWER_ID, null);
-const CHATS: ReadonlyArray<(typeof BASE_CHATS)[number]> = [
-  ...BASE_CHATS,
-  ...Object.values(nestedChats.byId),
-];
+const CHATS: ReadonlyArray<(typeof BASE_CHATS)[number]> =
+  INVENTORY === null ? [...BASE_CHATS, ...Object.values(nestedChats.byId)] : [];
 const CHATS_SLICE: ChatsSlice = {
   allIds: CHATS.map((chat) => chat.id),
   byId: Object.fromEntries(CHATS.map((chat) => [chat.id, chat])),
@@ -531,9 +598,7 @@ useAgentActivityStore.setState((state) => {
     servedBy: null,
     connectionStatus: "open",
     cloudSyncStatus: null,
-    byEpic: new Map([
-      [EPIC_ID, { working: WORKING, turn: WORKING, doing: new Map() }],
-    ]),
+    byEpic: new Map([[EPIC_ID, { working: WORKING, turn: WORKING }]]),
     stateFrameSeenThisEpoch: true,
     settled: true,
   });
@@ -541,10 +606,66 @@ useAgentActivityStore.setState((state) => {
 });
 
 SESSION.store.setState({
+  chatRecordListAuthoritative: INVENTORY === null || INVENTORY === "empty",
+  chatRecordListFailed: INVENTORY === "failed",
+  snapshotLoaded: true,
   tree: TREE,
   artifacts: ARTIFACTS_SLICE,
   chats: CHATS_SLICE,
 });
+
+if (new URLSearchParams(window.location.search).has("handoff")) {
+  registerInitialChatHandoff({
+    hostId: HOST_ID,
+    userId: VIEWER_ID,
+    epicId: EPIC_ID,
+    chatId: "opening-bot",
+    content: {
+      type: "doc",
+      content: [
+        { type: "paragraph", content: [{ type: "text", text: "Start" }] },
+      ],
+    },
+    settings: runSettings("codex"),
+    worktreeIntent: null,
+    placement: null,
+    opensNewTask: true,
+    messageId: "opening-message",
+    clientActionId: "opening-action",
+    createdAt: NOW,
+  });
+}
+
+if (PENDING === "all")
+  useHostNotificationsStore.getState().applySnapshot({
+    attention: { entries: [], nextCursor: null },
+    recent: {
+      entries: [
+        {
+          id: "bots-panel-approval",
+          updatedAt: NOW,
+          readAt: null,
+          kind: "approval.requested",
+          sourceRef: "bots-panel-approval",
+          severity: "needs_action",
+          outcome: null,
+          resolvedAt: null,
+          epicId: EPIC_ID,
+          chatId: "wp-release-bot",
+          payload: {
+            kind: "approval",
+            epicId: EPIC_ID,
+            chatId: "wp-release-bot",
+            chatTitle: "Release helper",
+            taskTitle: "Task",
+            approvalId: "bots-panel-approval",
+          },
+        },
+      ],
+      nextCursor: null,
+    },
+    summary: { unreadCount: 1, attentionCount: 0 },
+  });
 
 // One open browser, so the Browsers panel has something to search: the header's
 // search button waits for a row.
@@ -604,6 +725,11 @@ useTabsStore.getState().ensurePresent({ kind: "epic", id: VIEW_TAB_ID });
 
 const DRAWER =
   new URLSearchParams(window.location.search).get("drawer") === "1";
+const DEPTH = new URLSearchParams(window.location.search).get("depth") === "1";
+if (DEPTH)
+  useEpicCanvasStore
+    .getState()
+    .openTileInTab(VIEW_TAB_ID, makeBotsDepthTileRef(EPIC_ID));
 useLeftPanelStore.getState().setActivePanelIdAndExpand(VIEW_TAB_ID, "bots");
 if (!DRAWER)
   useLeftPanelStore.getState().togglePanelSectionCollapsed("artifacts");
@@ -617,6 +743,10 @@ const ARCHIVE_VIEWS: Readonly<
 };
 
 export function Column(): ReactNode {
+  const pane = useEpicCanvasStore((state) => {
+    const canvas = state.canvasByTabId[VIEW_TAB_ID];
+    return canvas === undefined ? null : (collectPanes(canvas.root)[0] ?? null);
+  });
   useEffect(() => {
     window.__botsPanelProbe = {
       ready: true,
@@ -643,7 +773,18 @@ export function Column(): ReactNode {
         Object.values(
           useEpicCanvasStore.getState().canvasByTabId[VIEW_TAB_ID]
             ?.tilesByInstanceId ?? {},
-        ).flatMap((tile) => (tile === undefined ? [] : [tile.id])),
+        ).flatMap((tile) => (tile?.type === "chat" ? [tile.id] : [])),
+      layout: () => {
+        const canvas = useEpicCanvasStore.getState().canvasByTabId[VIEW_TAB_ID];
+        if (canvas === undefined || canvas.root === null) return "";
+        const described = (node: TileLayoutNode): string =>
+          node.kind === "pane"
+            ? `[${node.tabInstanceIds
+                .map((id) => canvas.tilesByInstanceId[id]?.name ?? id)
+                .join(", ")}]`
+            : `${node.direction}(${node.children.map(described).join(" ")})`;
+        return described(canvas.root);
+      },
     };
     return () => {
       window.__botsPanelProbe = undefined;
@@ -681,7 +822,20 @@ export function Column(): ReactNode {
     <div className="flex h-safe-dvh w-full bg-canvas text-canvas-foreground">
       <RootDndProvider>
         <EpicSidebarColumn epicId={EPIC_ID} tabId={VIEW_TAB_ID} side="left" />
-        <main data-testid="bots-panel-main" className="min-w-0 flex-1" />
+        <main data-testid="bots-panel-main" className="relative min-w-0 flex-1">
+          {DEPTH ? (
+            <>
+              <BotsDepthView epicId={EPIC_ID} viewTabId={VIEW_TAB_ID} />
+              {pane === null ? null : (
+                <PaneDropZone
+                  paneId={pane.id}
+                  viewTabId={VIEW_TAB_ID}
+                  tabCount={pane.tabInstanceIds.length}
+                />
+              )}
+            </>
+          ) : null}
+        </main>
       </RootDndProvider>
     </div>
   );

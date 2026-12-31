@@ -5,12 +5,11 @@ import {
 } from "@/markdown/traycer-next-steps";
 import { withMemberAdded } from "@/lib/immutable-set";
 import { SPOKEN_TEXT_ATTR } from "@/lib/speech/spoken-reply-dom";
+import { useOutsideConversation } from "@/components/courier/outside-conversation-context";
 import type { AssistantMarkdownImageContext } from "@/stores/composer/chat-store";
 import { AgentReferenceMarkdown } from "./agent-reference-markdown";
-import {
-  AssistantMarkdownImageNode,
-  AssistantMarkdownImageProvider,
-} from "./assistant-markdown-image";
+import { ASSISTANT_IMAGE_COMPONENTS } from "./assistant-image-components";
+import { AssistantMarkdownImageProvider } from "./assistant-markdown-image";
 import {
   NextStepsActionGroup,
   type NextStepActionHandler,
@@ -23,13 +22,6 @@ interface TextSegmentProps {
   nextStepActions: NextStepActionHandler | null;
   imageContext?: AssistantMarkdownImageContext;
 }
-
-const ASSISTANT_IMAGE_COMPONENTS: Record<
-  string,
-  ComponentType<Record<string, unknown>>
-> = {
-  img: AssistantMarkdownImageNode as ComponentType<Record<string, unknown>>,
-};
 
 function nextStepOptionLockKey(blockId: string, optionId: string): string {
   return `${blockId}:${optionId}`;
@@ -91,12 +83,14 @@ interface TextSegmentPartProps {
 
 function TextSegmentPart(props: TextSegmentPartProps) {
   const { part } = props;
+  // In an open conversation the answer is as small as the fields over it.
+  const inConversation = useOutsideConversation();
   if (part.kind === "markdown") {
     return (
       <AgentReferenceMarkdown
         isStreaming={props.isStreaming}
         markdown={part.markdown}
-        proseSize="normal"
+        proseSize={inConversation ? "compact" : "normal"}
         quotable
         components={props.markdownComponents}
         imageRendering={props.imageRendering}
@@ -139,6 +133,7 @@ function TextSegmentPart(props: TextSegmentPartProps) {
         // Inside a bubble when there is one, whose own rule is a smaller,
         // concentric corner (`COURIER_BOT_BUBBLE`).
         rowCorner={null}
+        findUnitId={null}
       />
     </div>
   );

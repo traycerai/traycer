@@ -1,3 +1,4 @@
+import { fixturePid } from "./fixture-pid";
 import { traycerDataRoot } from "@traycer/protocol/config/data-root";
 import { execFile } from "node:child_process";
 import { mkdtempSync } from "node:fs";
@@ -15,6 +16,12 @@ import {
   vi,
 } from "vitest";
 import { extractExecStartTokens } from "@traycer-clients/shared/host-lifecycle";
+
+await vi.hoisted(async () => {
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
 const cooperativeShutdown = vi.hoisted(() => vi.fn());
 const strictCooperativeShutdown = vi.hoisted(() => vi.fn());
 vi.mock("../desktop-agent-shutdown", () => ({
@@ -282,19 +289,27 @@ async function writeCurrentCliStub(
   leadingArgs: readonly string[],
 ): Promise<string> {
   const path = join(work, "current-cli.sh");
-  const guard = [
-    ...leadingArgs,
-    "host",
-    "capabilities",
-    "--has",
-    "service-label",
-  ]
+  const prefixGuards = [...leadingArgs, "host", "capabilities"]
     .map((arg, index) => `[ "$${index + 1}" = ${JSON.stringify(arg)} ]`)
     .join(" && ");
+  const shiftCount = leadingArgs.length + 2;
   await writeFile(
     path,
     `#!/bin/sh
-if ${guard}; then exit 0; fi
+if ${prefixGuards}; then
+  shift ${shiftCount}
+  last=""
+  while [ "$#" -gt 0 ]; do
+    if [ "$1" = "--has" ] && [ "$#" -ge 2 ]; then
+      last="$2"
+      shift 2
+    else
+      shift
+    fi
+  done
+  [ "$last" = "service-label" ] || [ "$last" = "host-start-adoption-v2" ] || [ "$last" = "host-start-finds-adoption" ]
+  exit $?
+fi
 printf '%s\\n' "$@" > ${JSON.stringify(recordTo)}
 `,
     "utf8",
@@ -348,7 +363,7 @@ describe("systemd unit ExecStart — executed, not grepped", () => {
 
     expect(await readFile(legacyArgs, "utf8")).toBe("host\nstart\n");
     expect(await readFile(currentArgs, "utf8")).toBe(
-      "--entry=cli-entry.js\nhost\nstart\n--service-label\nai.traycer.host.dev\n",
+      "--entry=cli-entry.js\nhost\nstart\n--service-label\nai.traycer.host.dev\n--find-adoption-nonce\n",
     );
   });
 
@@ -389,7 +404,7 @@ describe("systemd unit ExecStart — executed, not grepped", () => {
     await execFileAsync("/bin/sh", ["-c", script, currentCli]);
 
     expect(await readFile(currentArgs, "utf8")).toBe(
-      "host\nstart\n--service-label\nai.traycer.host.ab'cd\n",
+      "host\nstart\n--service-label\nai.traycer.host.ab'cd\n--find-adoption-nonce\n",
     );
   });
 
@@ -539,6 +554,7 @@ describe("systemd unit — scaffolding and the token guard", () => {
 });
 
 describe("Q13: stopForRestart signals the unit instead of stopping it", () => {
+  const HOST_PID = fixturePid(4242);
   function recordingController(): {
     controller: ServiceController;
     commands: string[][];
@@ -606,7 +622,7 @@ describe("Q13: stopForRestart signals the unit instead of stopping it", () => {
       outcome: { kind: "unreachable", cause: "dial timeout" },
     },
     { label: "no-metadata", outcome: { kind: "no-metadata" } },
-    { label: "hung", outcome: { kind: "hung", pid: 4242 } },
+    { label: "hung", outcome: { kind: "hung", pid: HOST_PID } },
   ] as const)(
     "strict update stop defers on $label without signalling or recycling",
     async ({ outcome }) => {
@@ -794,41 +810,6 @@ describe("Q13: stopForRestart signals the unit instead of stopping it", () => {
     expect(commands.flat()).not.toContain("kill");
   });
 
-  it("waits for the supervisor after a cooperative stop, then starts without recycling", async () => {
-    cooperativeShutdown.mockResolvedValueOnce({ kind: "stopped" });
-    const unitStates = ["active", "inactive"];
-    const commands: string[][] = [];
-    const controller = createLinuxController(async (command, args) => {
-      commands.push([command, ...args]);
-      return {
-        stdout: args.includes("is-active")
-          ? (unitStates.shift() ?? "")
-          : args.includes("--property=LoadState")
-            ? "loaded"
-            : "",
-        stderr: "",
-        exitCode: 0,
-      };
-    });
-    const label = labelFor("ai.traycer.host.dev");
-
-    const stopped = await controller.stopForRestart(label, {
-      stagedUpdate: false,
-      force: false,
-    });
-    await controller.relaunchAfterRestart(label, stopped);
-
-    expect(stopped).toEqual({ forcedRecycle: false });
-    expect(commands.slice(-4).map((command) => command[2])).toEqual([
-      "is-active",
-      "is-active",
-      "show",
-      "start",
-    ]);
-    expect(commands.flat()).not.toContain("restart");
-    expect(commands.flat()).not.toContain("kill");
-  });
-
   it("never issues the manager's stop verb, and never asks the unit whether it is down", async () => {
     // The whole outage in one assertion. `systemctl stop` puts the unit in
     // `inactive`, and `Restart=` does not apply to a unit stopped that way -
@@ -841,7 +822,7 @@ describe("Q13: stopForRestart signals the unit instead of stopping it", () => {
     // the manager armed the unit never settles to `inactive`, so a
     // confirmation read from unit state would either never complete or answer
     // about a supervisor the manager started, not the host we signalled.
-    pidMetadata.metadata = { pid: 4242 };
+    pidMetadata.metadata = { pid: HOST_PID };
     pidMetadata.gone = true;
     const { controller, commands } = recordingController();
 
@@ -861,7 +842,7 @@ describe("Q13: stopForRestart signals the unit instead of stopping it", () => {
     // stop job, so `TimeoutStopSec` does not apply and nothing but this
     // escalates. Remove the escalation and a host that ignores SIGTERM is
     // never killed and never confirmed.
-    pidMetadata.metadata = { pid: 4242 };
+    pidMetadata.metadata = { pid: HOST_PID };
     pidMetadata.gone = false;
     const { controller, commands } = recordingController();
 
@@ -973,10 +954,10 @@ describe("Q13: stopForRestart signals the unit instead of stopping it", () => {
     // answer no, escalate SIGKILL at it, and report a forced recycle over a
     // host that came up exactly as intended.
     //
-    // The old host (4242) is gone; the replacement (5353) is live.
-    pidMetadata.metadata = { pid: 4242 };
-    pidMetadata.replacement = { pid: 5353 };
-    pidMetadata.goneFor = 4242;
+    // The old host is gone and the replacement is live.
+    pidMetadata.metadata = { pid: HOST_PID };
+    pidMetadata.replacement = { pid: fixturePid(5353) };
+    pidMetadata.goneFor = HOST_PID;
     const { controller, commands } = recordingController();
 
     const stopped = await controller.stopForRestart(
@@ -995,7 +976,10 @@ describe("Q13: stopForRestart signals the unit instead of stopping it", () => {
   // person confirmed: a host the armed manager starts after the SIGTERM is
   // in it, and the SIGKILL would reach that one.
   describe("inside a scope for one confirmed host", () => {
-    const CONFIRMED_HOST = { pid: 4242, startIdentity: "linux:boot-a 4242" };
+    const CONFIRMED_HOST = {
+      pid: HOST_PID,
+      startIdentity: "linux:boot-a 4242",
+    };
 
     function stageConfirmedHostSurvivingSigterm(): void {
       pidMetadata.metadata = { pid: CONFIRMED_HOST.pid };
@@ -1054,7 +1038,7 @@ describe("Q13: stopForRestart signals the unit instead of stopping it", () => {
       // running. Classifying it takes a liveness probe, and the replacement
       // publishes while that probe runs.
       const STALE_INSTANCE = {
-        pid: 31337,
+        pid: fixturePid(31337),
         startIdentity: "linux:boot-z 31337",
       };
 

@@ -1,12 +1,13 @@
 import { useEffect } from "react";
 import { useRouter } from "@tanstack/react-router";
-import { modalLayerCoversApp } from "@/components/layout/shell/shell-gestures";
+import { blockingLayerClaimed } from "@/components/layout/shell/blocking-layer-claim";
 import {
   goBack,
   resolveEligibleHistoryTarget,
   type HistoryNavRouter,
 } from "@/lib/commands/actions";
 import { getHistoryController } from "@/lib/persistent-history";
+import { answerClaimedSystemBack } from "@/lib/system-back-claims";
 import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 import { useMobileNavStore } from "@/stores/layout/mobile-nav-store";
 
@@ -15,15 +16,18 @@ import { useMobileNavStore } from "@/stores/layout/mobile-nav-store";
  * means in this app, in the order the platform's users expect and one answer
  * per press:
  *
- * 1. An open navigation drawer closes.
- * 2. A modal layer covering the app, an open popover, or the guide's coachmark
+ * 1. A modal layer covering the app, an open popover, or the guide's coachmark
  *    is asked to dismiss - through the same Escape its own primitive already
  *    answers, so nothing has to be enumerated and a surface that refuses Escape
- *    (a required dialog) keeps refusing.
- * 3. A composer pulled open collapses.
- * 4. Otherwise the app's history steps back through the SAME `goBack` the
- *    edge swipe and the desktop arrows call. One implementation of "go back".
- * 5. With nothing behind, the shell is asked to step out of the way.
+ *    (a required dialog) keeps refusing. A browser tile's link sheet is one.
+ * 2. The navigation drawer closes before a task dialog it made inert.
+ * 3. What the screen shows takes its own step (`system-back-claims.ts`): a
+ *    browser tile's text selection is dismissed, on the page too, as the
+ *    phone's own browser does, or an unsent comment asks before it goes.
+ * 4. A composer pulled open collapses.
+ * 5. Otherwise the app's history steps back through the SAME `goBack` the
+ *    desktop arrows call. One implementation of "go back".
+ * 6. With nothing behind, the shell is asked to step out of the way.
  *
  * Gated on the capability alone: shells with no OS back request pass `null`
  * and this attaches nothing. No platform is named here. A missing runner host
@@ -38,14 +42,22 @@ export function useSystemBack(): void {
     if (systemBack === null) return;
     const subscription = systemBack.onBack(() => {
       const nav = useMobileNavStore.getState();
+      // A task dialog keeps its blocking claim even while the drawer makes
+      // it inert. Sending Escape then would let it swallow the drawer's Back.
+      if (
+        document.body.style.pointerEvents === "none" ||
+        anchoredLayerOpen() ||
+        coachmarkShown() ||
+        (!nav.open && blockingLayerClaimed())
+      ) {
+        dismissCoveringLayer();
+        return;
+      }
       if (nav.open) {
         nav.setOpen(false);
         return;
       }
-      if (modalLayerCoversApp() || anchoredLayerOpen() || coachmarkShown()) {
-        dismissCoveringLayer();
-        return;
-      }
+      if (answerClaimedSystemBack()) return;
       const composerSheetToggle = document.querySelector<HTMLButtonElement>(
         "[data-composer-expanded] > button[aria-expanded='true']",
       );
@@ -68,12 +80,14 @@ export function useSystemBack(): void {
 /**
  * A non-modal popover leaves the app under it live, so it claims no modal
  * layer, yet a back press with one open has to close it, not leave the screen.
- * Its dismissable layer answers the same Escape.
+ * Its dismissable layer answers the same Escape. A browser tile's selection
+ * bar belongs to the selection, which Back clears below. The navigation
+ * drawer makes portals behind it inert while it is open.
  */
 function anchoredLayerOpen(): boolean {
   return (
     document.querySelector(
-      "[data-radix-popper-content-wrapper] [data-state='open']:not([role='tooltip'])",
+      "[data-radix-popper-content-wrapper] [data-state='open']:not([role='tooltip']):not([data-touch-selection-bar]):not([inert], [inert] *)",
     ) !== null
   );
 }
@@ -86,7 +100,7 @@ function anchoredLayerOpen(): boolean {
 function coachmarkShown(): boolean {
   return (
     document.querySelector(
-      ".first-task-coachmark-floater[data-state='entered']",
+      ".first-task-coachmark-floater[data-state='entered']:not([inert], [inert] *)",
     ) !== null
   );
 }

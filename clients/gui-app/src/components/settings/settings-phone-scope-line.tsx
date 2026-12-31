@@ -18,7 +18,7 @@ export function SettingsPhoneScopeLine(): ReactNode {
   const group = SETTINGS_SECTIONS.find((entry) => entry.id === section)?.group;
   if (!mobile || section === "environments" || group !== "personal")
     return null;
-  return section === "host" ? (
+  return section === "host" || section === "worktrees" ? (
     <PhoneHostScopeLine />
   ) : (
     <PhoneScopeLine prefix host={null} />
@@ -26,7 +26,7 @@ export function SettingsPhoneScopeLine(): ReactNode {
 }
 
 /**
- * A Host page's line. A host Settings shows from its account row has no
+ * Hosts' and Worktrees' line, naming the host each shows. A host Settings shows from its account row has no
  * environment known to run it, so the line names the host alone.
  */
 function PhoneHostScopeLine(): ReactNode {

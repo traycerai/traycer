@@ -9,6 +9,11 @@ import {
   type AuthService,
 } from "@/lib/auth/auth-service";
 import { HostDirectoryService } from "@/lib/host/host-directory-service";
+import {
+  readRememberedHosts,
+  rememberHosts,
+} from "@/lib/host/remembered-hosts";
+import { isMobileApp } from "@/lib/mobile-app";
 
 /**
  * The production `RemoteHostFetcher` used whenever a caller does not override
@@ -71,13 +76,13 @@ export function buildDefaultRemoteFetcher(
   auth: AuthService,
   runnerHost: IRunnerHost,
 ): RemoteHostFetcher {
-  return async (era) => {
+  return async (era, read) => {
     // Read in the same synchronous run as the bearer gate it explains:
     // `fetchRegisteredHosts` refuses (or sends) before its first await, so the
     // projection cannot end between this read and that refusal.
     const awaitingVerdict = auth.isProjectingVerdictFor(era);
     try {
-      const response = await auth.fetchRegisteredHosts(era);
+      const response = await auth.fetchRegisteredHosts(era, read);
       if (response === null) {
         // See the mapping contract above: only a refresh issued for a
         // signed-out era may read `null` as the authoritative clear. For an era
@@ -110,6 +115,9 @@ export function buildDefaultRemoteFetcher(
       const entries = pinned.hosts.map((item) =>
         hostListItemToDirectoryEntry(item, runnerHost.relayBaseUrl),
       );
+      if (isMobileApp() && era.identity !== null) {
+        rememberHosts(era.identity, pinned.hosts);
+      }
       // Asked of THIS response object, the one the person is about to see:
       // an in-process shell adopted it into the selection fleet before
       // resolving, so the directory needs no second read of the registry to
@@ -125,6 +133,33 @@ export function buildDefaultRemoteFetcher(
   };
 }
 
+/**
+ * Puts the last launch's computers in a directory whose registry has not
+ * answered yet (`remembered-hosts.ts`), through the same key pins a listing
+ * passes. The phone app only: a desktop's main process keeps its list, and the
+ * key pins that would check a remembered row, outside the window.
+ */
+export async function seedRememberedHosts(
+  auth: AuthService,
+  runnerHost: IRunnerHost,
+  directory: HostDirectoryService,
+): Promise<void> {
+  const { identity } = auth.currentAuthEra();
+  if (!isMobileApp() || identity === null) return;
+  const remembered = readRememberedHosts(identity);
+  if (remembered === null) return;
+  const isCurrent = (): boolean => auth.currentAuthEra().identity === identity;
+  const pinned = await applyHostKeyPinsGuarded(remembered, isCurrent);
+  if (!isCurrent()) return;
+  pinned.notify();
+  directory.seedRememberedRows(
+    identity,
+    pinned.hosts.map((item) =>
+      hostListItemToDirectoryEntry(item, runnerHost.relayBaseUrl),
+    ),
+  );
+}
+
 export interface AuthBoundHostDirectoryOptions {
   readonly auth: AuthService;
   readonly runnerHost: IRunnerHost;
@@ -132,7 +167,9 @@ export interface AuthBoundHostDirectoryOptions {
   readonly remoteFetcher: RemoteHostFetcher | null;
   readonly localHostIdSeeder: () => Promise<string | null>;
   /** Forwarded to {@link HostDirectoryService}; see its own doc (F22). */
-  readonly onRegistryPollTick: (() => void) | null;
+  readonly onRegistryPollTick:
+    | ((reason: "timer" | "ring" | "focus") => void)
+    | null;
 }
 
 /**

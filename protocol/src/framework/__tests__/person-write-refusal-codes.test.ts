@@ -6,7 +6,7 @@ import { HostRpcError } from "@traycer/protocol/host-transport/remote/rpc-types"
 
 /**
  * The codes a person's own sign-in message gets when the chat it was sent
- * to is closed to people: they travel the wire as their own codes, and a client
+ * to is closed to people, or its task is moving: they travel the wire as their own codes, and a client
  * that predates them reads each as RPC_ERROR with the sentence kept.
  */
 
@@ -27,6 +27,10 @@ const REFUSALS = [
   [
     "CHAT_ACCESS_UNAVAILABLE",
     "We couldn't load access details for this chat. It's read-only for now.",
+  ],
+  [
+    "TASK_MOVING",
+    "This task is moving. You can change it again when the move is done.",
   ],
 ] as const;
 

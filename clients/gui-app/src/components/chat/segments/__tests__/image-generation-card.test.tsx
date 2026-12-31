@@ -1,4 +1,8 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { ToolPictures } from "../chat-picture";
+import { AttachmentImageFailure } from "../attachment-image";
+import { ChatRowSendRecordContext } from "../../chat-row-turn-context";
+import { ChatAttachmentScopeContext } from "../../chat-attachment-scope-context";
+import { cleanup, render, screen, fireEvent } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ComponentProps } from "react";
@@ -108,6 +112,124 @@ afterEach(() => {
 });
 
 describe("<ImageGenerationCard /> lifecycle states", () => {
+  const scope = {
+    hostId: "h",
+    servingHostId: "h",
+    epicId: "e",
+    chatId: "c",
+    computerOutOfReach: false,
+    hostVersion: null,
+    imageWaitsFor: null,
+    client: { requestWithSignal: vi.fn(), requestWithOptions: vi.fn() },
+  };
+  function pictures(...hashes: string[]) {
+    return (
+      <ChatAttachmentScopeContext value={scope}>
+        <ToolPictures
+          id="gallery"
+          results={hashes.map((attachmentHash) =>
+            imageResult({ attachmentHash }),
+          )}
+        >
+          {({ attachmentHash: hash }) => {
+            if (hash === "unavailable")
+              return <AttachmentImageFailure alt={hash} reason="Offline" />;
+            if (hash === "waiting") return <span>Loading</span>;
+            return <img alt={hash} src={"blob:" + hash} />;
+          }}
+        </ToolPictures>
+      </ChatAttachmentScopeContext>
+    );
+  }
+
+  it("never uses the result array to borrow a cover from a different tagged owner", () => {
+    const fallback = vi.fn(() => "a");
+    const shared = [imageResult({ attachmentHash: "shared" })];
+    function picture(sourceMessageId: string, results: typeof shared) {
+      return (
+        <ChatAttachmentScopeContext value={scope}>
+          <ChatRowSendRecordContext value={fallback}>
+            <ToolPictures
+              id="tool"
+              sourceMessageId={sourceMessageId}
+              results={results}
+            >
+              {({ attachmentHash }) => (
+                <img alt={attachmentHash} src={"blob:" + attachmentHash} />
+              )}
+            </ToolPictures>
+          </ChatRowSendRecordContext>
+        </ChatAttachmentScopeContext>
+      );
+    }
+    const view = render(picture("a", shared));
+    fireEvent.load(screen.getByAltText("shared"));
+    const next = [imageResult({ attachmentHash: "new" })];
+    view.rerender(picture("a", next));
+    expect(screen.getByAltText("shared")).toBeTruthy();
+    view.rerender(picture("b", next));
+    expect(screen.queryByAltText("shared")).toBeNull();
+    expect(fallback).not.toHaveBeenCalled();
+  });
+
+  it("does not move a removed picture over a failed neighbour", () => {
+    const view = render(pictures("a", "b"));
+    fireEvent.load(screen.getByAltText("a"));
+    const failed = screen.getByAltText("b");
+    fireEvent.error(failed);
+    view.rerender(pictures("b"));
+    expect(screen.queryByAltText("a")).toBeNull();
+    expect(screen.getByAltText("b")).toBe(failed);
+  });
+
+  it("keeps the same cover for a pending neighbour after failure and redraw", () => {
+    const view = render(pictures("a", "b"));
+    fireEvent.load(screen.getByAltText("a"));
+    const kept = screen.getByAltText("b");
+    fireEvent.load(kept);
+    view.rerender(pictures("unavailable", "waiting"));
+    expect(screen.queryByAltText("a")).toBeNull();
+    expect(kept.isConnected).toBe(true);
+    view.rerender(pictures("unavailable", "waiting"));
+    expect(screen.getByAltText("b")).toBe(kept);
+    expect(kept.closest(".hidden")).toBeNull();
+    expect(screen.getByText("Offline").closest(".hidden")).toBeNull();
+  });
+
+  it("keeps a temporary result through replacement and an open zoom when saved", () => {
+    const client = new QueryClient();
+    function card(record: string | null, hash: string) {
+      return (
+        <QueryClientProvider client={client}>
+          <ChatAttachmentScopeContext value={scope}>
+            <ChatRowSendRecordContext value={() => record}>
+              <ImageGenerationCard
+                id="tool"
+                inputSummary="plot"
+                inputDetail={null}
+                error={null}
+                isStreaming={false}
+                endState={null}
+                stopped={false}
+                imageResults={[
+                  imageResult({ attachmentHash: hash, alt: "chart" }),
+                ]}
+              />
+            </ChatRowSendRecordContext>
+          </ChatAttachmentScopeContext>
+        </QueryClientProvider>
+      );
+    }
+    const view = render(card(null, "first"));
+    const image = screen.getByAltText("chart");
+    fireEvent.load(image);
+    view.rerender(card(null, "second"));
+    expect(image.isConnected).toBe(true);
+    view.rerender(card(null, "first"));
+    fireEvent.click(screen.getByRole("button", { name: "Open chart" }));
+    view.rerender(card("saved", "first"));
+    expect(screen.getByRole("dialog")).toBeTruthy();
+  });
   it("maps a streaming zero-result call to the capped generating state", () => {
     renderCard({ isStreaming: true, imageResults: [] });
 
@@ -161,9 +283,6 @@ describe("<ImageGenerationCard /> lifecycle states", () => {
     expect(img.className).toContain("w-auto");
     expect(img.className.split(" ")).not.toContain("w-full");
     expect(img.getAttribute("style")).toContain("min(90vw, 42rem)");
-    expect(
-      screen.queryByRole("button", { name: "Add image to artifact" }),
-    ).toBeNull();
   });
 
   it("keeps a small generated image intrinsic instead of stretching it", () => {
@@ -310,7 +429,7 @@ describe("<ImageGenerationCard /> lifecycle states", () => {
 
     const card = screen.getByRole("region", { name: "Image generation" });
     const frame = card.querySelector("[data-image-generation-media]");
-    expect(screen.getByText("Waiting for image sync")).toBeTruthy();
+    expect(screen.getByText("Loading image…")).toBeTruthy();
     expect(screen.getByText("400 × 300")).toBeTruthy();
     expect(frame?.getAttribute("style")).toMatch(/aspect-ratio:\s*1\.333/);
     expect(frame?.getAttribute("style")).not.toMatch(/aspect-ratio:\s*1\.777/);
@@ -326,7 +445,7 @@ describe("<ImageGenerationCard /> lifecycle states", () => {
       ],
     });
 
-    expect(screen.getByText("Waiting for image sync")).toBeTruthy();
+    expect(screen.getByText("Loading image…")).toBeTruthy();
     expect(screen.queryByText(/^\d+ × \d+$/)).toBeNull();
   });
 
@@ -341,10 +460,10 @@ describe("<ImageGenerationCard /> lifecycle states", () => {
       ],
     });
 
-    expect(screen.queryByText("Waiting for image sync")).toBeNull();
+    expect(screen.queryByText("Loading image…")).toBeNull();
     expect(
       screen.getByRole("status", {
-        name: "missing generated image: This image is no longer available.",
+        name: "missing generated image: Image unavailable",
       }),
     ).toBeTruthy();
   });

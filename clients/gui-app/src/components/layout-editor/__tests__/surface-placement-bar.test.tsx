@@ -84,16 +84,6 @@ async function pressAndHoldArrowKey(
 }
 
 /** The shipped strip is vertical; this is the other placement. */
-function withTopTabs(): void {
-  useLayoutStore.setState({
-    ...DEFAULT_LAYOUT_SNAPSHOT,
-    arrangement: {
-      ...DEFAULT_LAYOUT_SNAPSHOT.arrangement,
-      tabStripPlacement: "top",
-    },
-  });
-}
-
 beforeEach(() => {
   window.localStorage.clear();
   useLayoutStore.setState({
@@ -165,7 +155,7 @@ describe("<SurfacePlacementBar />", () => {
     expect(
       Array.from(options).map((option) => option.getAttribute("aria-label")),
     ).toEqual(["Left", "Right"]);
-    expect(pictogram("Left").getAttribute("aria-checked")).toBe("true");
+    expect(pictogram("Right").getAttribute("aria-checked")).toBe("true");
   });
 
   describe.each([
@@ -185,10 +175,10 @@ describe("<SurfacePlacementBar />", () => {
     },
     {
       surface: "sidebar" as const,
-      label: "Right",
+      label: "Left",
       field: "sidebarSide" as const,
-      value: "right" as const,
-      revert: "left" as const,
+      value: "left" as const,
+      revert: "right" as const,
     },
   ])(
     "clicking $label on the $surface bar",
@@ -211,7 +201,7 @@ describe("<SurfacePlacementBar />", () => {
 
   describe.each([
     { surface: "topBar" as const, label: "Left" },
-    { surface: "sidebar" as const, label: "Left" },
+    { surface: "sidebar" as const, label: "Right" },
   ])(
     "clicking the already-checked $label on the $surface bar",
     ({ surface, label }) => {
@@ -318,50 +308,8 @@ describe("<SurfacePlacementBar />", () => {
 
     expect(placementBar()).toBe(bar);
   });
-});
 
-describe("the tab strip bar's View pair", () => {
-  it("is absent while the strip is at the top", () => {
-    withTopTabs();
-    beginSession();
-    selectSurfaceWithNode("topBar");
-
-    render(<SurfacePlacementBar />);
-
-    expect(screen.queryByRole("radiogroup", { name: "Tabs view" })).toBeNull();
-  });
-
-  it("is present while the strip is vertical, the shipped placement", () => {
-    beginSession();
-    selectSurfaceWithNode("topBar");
-
-    render(<SurfacePlacementBar />);
-
-    const options = screen
-      .getByRole("radiogroup", { name: "Tabs view" })
-      .querySelectorAll("[role='radio']");
-    expect(Array.from(options).map((option) => option.textContent)).toEqual([
-      "Tabs only",
-      "Tabs and agents",
-    ]);
-  });
-
-  it("is never drawn on the sidebar's bar, even with a vertical strip", () => {
-    beginSession();
-    selectSurfaceWithNode("sidebar");
-
-    render(<SurfacePlacementBar />);
-
-    expect(screen.queryByRole("radiogroup", { name: "Tabs view" })).toBeNull();
-  });
-
-  // The bar withholds itself entirely once its own surface row is
-  // unavailable (the installed mobile app, `isSurfacePlacementRowAvailable`)
-  // - the same predicate `sideStripView`'s own row reads, mirroring how
-  // `surface-placement-rows.test.tsx` controls availability. There is no
-  // context in which the surface's own row is available while the View row
-  // alone is not: both rows are gated by the identical availability check.
-  it("is absent, with the whole bar, when the availability context says unavailable", () => {
+  it("is absent in the installed mobile app, which offers no placement", () => {
     setMobileApp(true);
     beginSession();
     selectSurfaceWithNode("topBar");
@@ -369,21 +317,5 @@ describe("the tab strip bar's View pair", () => {
     render(<SurfacePlacementBar />);
 
     expect(placementBar()).toBeNull();
-  });
-
-  it("writes sideStripView as one recorded gesture, and undo restores it", () => {
-    beginSession();
-    selectSurfaceWithNode("topBar");
-    render(<SurfacePlacementBar />);
-
-    fireEvent.click(screen.getByRole("radio", { name: "Tabs only" }));
-
-    expect(useLayoutStore.getState().arrangement.sideStripView).toBe("layered");
-    expect(historyDepth()).toBe(1);
-
-    useLayoutEditorStore.getState().undo();
-    expect(useLayoutStore.getState().arrangement.sideStripView).toBe(
-      "activity",
-    );
   });
 });

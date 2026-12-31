@@ -1,14 +1,17 @@
 import { useState } from "react";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { assistantTaskIdFor } from "@traycer/protocol/host/epic/assistant-task";
 import {
   DropdownMenu,
   DropdownMenuContent,
 } from "@/components/ui/dropdown-menu";
 import {
   EpicSweepMenuFlow,
-  EpicSweepMenuItem,
+  EpicSweepAction,
+  EpicSweepLabelledButton,
 } from "@/components/epic-canvas/panels/epic-sweep-action";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { mountWriteGateFleet } from "@/lib/host/test-support/write-gate-fleet";
 
@@ -117,7 +120,8 @@ function SweepMenuHarness() {
     <>
       <DropdownMenu open>
         <DropdownMenuContent>
-          <EpicSweepMenuItem
+          <EpicSweepAction
+            surface="menu"
             epicId={EPIC_ID}
             tabId={TAB_ID}
             onSelect={() => setOpen(true)}
@@ -141,7 +145,7 @@ function renderAction(): void {
   render(<SweepMenuHarness />);
 }
 
-describe("EpicSweepMenuItem and EpicSweepMenuFlow resolve through the Epic session host", () => {
+describe("EpicSweepAction and EpicSweepMenuFlow resolve through the Epic session host", () => {
   beforeEach(() => {
     state.worktreeCount = 1;
     state.nodeHostIds = new Set();
@@ -228,7 +232,7 @@ describe("EpicSweepMenuItem and EpicSweepMenuFlow resolve through the Epic sessi
   });
 });
 
-describe("EpicSweepMenuItem on a task served by Traycer cloud", () => {
+describe("EpicSweepAction on a task served by Traycer cloud", () => {
   beforeEach(() => {
     state.worktreeCount = 0;
     state.nodeHostIds = new Set(["host-b"]);
@@ -270,4 +274,64 @@ describe("EpicSweepMenuItem on a task served by Traycer cloud", () => {
     fireEvent.click(item);
     expect(captured.flowProps.length).toBeGreaterThan(0);
   });
+});
+
+describe("the worktree cleanup controls in the assistant task", () => {
+  const USER_ID = "user-1";
+
+  beforeEach(() => {
+    state.worktreeCount = 1;
+    state.nodeHostIds = new Set();
+    useAuthStore.setState({
+      contextMetadata: { userId: USER_ID, username: "User" },
+    });
+  });
+  afterEach(() => {
+    cleanup();
+    captured.metadataClients = [];
+    useAuthStore.setState(useAuthStore.getInitialState(), true);
+  });
+
+  it.each([
+    {
+      what: "the menu row",
+      testId: "epic-sweep-menu-item",
+      control: (epicId: string) => (
+        <DropdownMenu open>
+          <DropdownMenuContent>
+            <EpicSweepAction
+              surface="menu"
+              epicId={epicId}
+              tabId={TAB_ID}
+              onSelect={() => undefined}
+            />
+          </DropdownMenuContent>
+        </DropdownMenu>
+      ),
+    },
+    {
+      what: "the labelled button",
+      testId: "epic-sweep-labelled-button",
+      control: (epicId: string) => (
+        <EpicSweepLabelledButton
+          epicId={epicId}
+          tabId={TAB_ID}
+          onSelect={() => undefined}
+        />
+      ),
+    },
+  ])(
+    "offers $what in an ordinary task and not in the assistant task",
+    ({ testId, control }) => {
+      render(control(EPIC_ID));
+      const offered = screen.getByTestId(testId);
+      expect(offered.getAttribute("aria-disabled")).toBeNull();
+      expect(offered.hasAttribute("disabled")).toBe(false);
+      cleanup();
+
+      render(control(assistantTaskIdFor(USER_ID)));
+
+      expect(screen.queryByTestId(testId)).toBeNull();
+    },
+  );
 });

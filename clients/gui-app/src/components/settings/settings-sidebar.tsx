@@ -5,7 +5,7 @@ import {
 } from "@/stores/onboarding/onboarding-store";
 import { SidebarArtwork } from "@/components/layout/sidebar-artwork";
 import { Fragment, useEffect, type ReactNode } from "react";
-import { Link, useRouterState } from "@tanstack/react-router";
+import { Link } from "@tanstack/react-router";
 import { ChevronRight } from "lucide-react";
 import { AnimatePresence } from "motion/react";
 import { cn } from "@/lib/utils";
@@ -29,22 +29,27 @@ import {
 } from "@/components/settings/host-scope/use-host-scope";
 import { AddHostDialog } from "@/components/settings/host-scope/add-host-dialog";
 import { useRegisteredHostsPollLiveness } from "@/hooks/auth/use-registered-hosts-query";
+import { useConnectorSearchEntries } from "./environment/use-connector-search-entries";
 import { SettingsSearch } from "@/components/settings/settings-search-box";
 import { isSettingsSearchActive } from "@/lib/settings-search/settings-search";
 import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
 import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 import { EnvironmentSidebarGroupTop } from "@/components/settings/environment/environment-sidebar-switcher";
 import { HostsSidebarMeta } from "@/components/settings/hosts/hosts-sidebar-meta";
-import { useGettingStartedGuideIsComplete } from "@/components/onboarding/getting-started-checklist";
 import {
   environmentSectionShown,
   type EnvironmentPick,
 } from "@/lib/settings-environment-pages";
+import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { useEnvironmentPick } from "@/stores/settings/settings-environment-pick-store";
 import { SkillsSidebarCount } from "@/components/settings/skill-store/skills-sidebar-count";
 
 export type SettingsSidebarMode =
-  | { readonly kind: "route" }
+  | {
+      readonly kind: "route";
+      /** The section beside the rail, or `null` where the list is all there is. */
+      readonly activeSection: SettingsSectionId | null;
+    }
   | {
       readonly kind: "modal";
       readonly activeSection: SettingsSectionId;
@@ -63,6 +68,17 @@ export interface SettingsSidebarProps {
   readonly variant: SettingsSidebarVariant;
 }
 
+function useCanReviewMessages(pick: EnvironmentPick): boolean {
+  const list = useEnvironmentListQuery(pick.kind === "team");
+  if (pick.kind !== "team" || !list.isEnabled || !list.isSuccess) return false;
+  return list.data.environments.some(
+    (row) =>
+      row.environmentId === pick.environmentId &&
+      row.ownerKind === "organization" &&
+      row.effectiveRole === "admin",
+  );
+}
+
 /**
  * The sidebar carries the scope model.
  *
@@ -79,10 +95,10 @@ export function SettingsSidebar(props: SettingsSidebarProps) {
   const searching = isSettingsSearchActive(query);
   const sections = visibleSettingsSections();
   const environmentPick = useEnvironmentPick();
-  const guideComplete = useGettingStartedGuideIsComplete();
-  const groups = guideComplete
-    ? SETTINGS_SECTION_GROUPS.filter((group) => group.id !== "guide")
-    : SETTINGS_SECTION_GROUPS;
+  const canReviewMessages = useCanReviewMessages(environmentPick);
+  const connectorEntries = useConnectorSearchEntries(
+    searching ? environmentPick : null,
+  );
   // Keeps account-level host liveness fresh while Settings is open.
   useRegisteredHostsPollLiveness();
   return (
@@ -92,14 +108,19 @@ export function SettingsSidebar(props: SettingsSidebarProps) {
         "flex shrink-0 flex-col gap-1 overflow-y-auto bg-background p-4",
         props.variant === "rail"
           ? "w-[clamp(13rem,20vw,17rem)] border-r border-border/60"
-          : "w-full",
+          : "@container/sections w-full",
       )}
     >
       <SidebarArtwork />
-      <SettingsSearch query={query} onQueryChange={setQuery} />
+      <SettingsSearch
+        connectorEntries={connectorEntries}
+        canReviewMessages={canReviewMessages}
+        query={query}
+        onQueryChange={setQuery}
+      />
       {searching
         ? null
-        : groups.map((group, groupIndex) => (
+        : SETTINGS_SECTION_GROUPS.map((group, groupIndex) => (
             <Fragment key={group.id}>
               {groupIndex === 0 ? null : <SettingsSidebarGroupRule />}
               {renderSidebarGroupHeader(
@@ -112,6 +133,7 @@ export function SettingsSidebar(props: SettingsSidebarProps) {
                 {sections.map((section, index) =>
                   section.group === group.id &&
                   section.id !== "environments" &&
+                  (section.id !== "message-review" || canReviewMessages) &&
                   (group.id !== "personal" ||
                     environmentSectionShown(environmentPick, section.id)) ? (
                     <SettingsSidebarItem
@@ -132,18 +154,6 @@ export function SettingsSidebar(props: SettingsSidebarProps) {
       <AddHostDialog />
     </aside>
   );
-}
-
-/**
- * Whether `pathname` is this section's route, matching on whole path segments
- * rather than by prefix, so no section id can ever light up another's row.
- */
-function isSectionPathname(
-  pathname: string,
-  sectionId: SettingsSectionId,
-): boolean {
-  const base = `/settings/${sectionId}`;
-  return pathname === base || pathname.startsWith(`${base}/`);
 }
 
 function SettingsSidebarGroupRule(): ReactNode {
@@ -199,10 +209,12 @@ function SettingsSidebarItem(props: SettingsSidebarItemProps) {
       : section.label;
   const baseClass = cn(
     "inline-flex items-center gap-3 rounded-md px-3 text-ui-sm transition-colors",
-    variant === "mobile-list" ? "py-3" : "py-2",
+    variant === "mobile-list"
+      ? "py-3 @max-xs/sections:gap-2 @max-xs/sections:px-1"
+      : "py-2",
   );
   const badge = (
-    <span className="flex min-w-5 justify-end">
+    <span className="flex min-w-5 justify-end @max-xs/sections:empty:hidden">
       <AnimatePresence initial={false}>
         {badgeModifier === null ? null : (
           <LeaderDigitBadge
@@ -222,15 +234,23 @@ function SettingsSidebarItem(props: SettingsSidebarItemProps) {
       </AnimatePresence>
     </span>
   );
-  const label = (
-    <>
-      <span className="min-w-0 flex-1 truncate">{displayLabel}</span>
-      {section.id === "host" ? <HostsSidebarMeta /> : null}
-      {section.id === "skills" ? <SkillsSidebarCount /> : null}
-    </>
-  );
+  const label =
+    section.id === "host" && environmentPick.kind === "local" ? (
+      <span className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-x-1">
+        <span>{displayLabel}</span>
+        <HostsSidebarMeta />
+      </span>
+    ) : (
+      <>
+        <span className="min-w-0 flex-1 truncate @max-xs/sections:whitespace-normal @max-xs/sections:wrap-anywhere">
+          {displayLabel}
+        </span>
+        {section.id === "host" ? <HostsSidebarMeta /> : null}
+        {section.id === "skills" ? <SkillsSidebarCount /> : null}
+      </>
+    );
+  const active = mode.activeSection === section.id;
   if (mode.kind === "modal") {
-    const active = mode.activeSection === section.id;
     return (
       <button
         type="button"
@@ -263,6 +283,7 @@ function SettingsSidebarItem(props: SettingsSidebarItemProps) {
   return (
     <SettingsSidebarRouteItem
       section={section}
+      active={active}
       label={label}
       badge={badge}
       baseClass={baseClass}
@@ -273,15 +294,14 @@ function SettingsSidebarItem(props: SettingsSidebarItemProps) {
 
 function SettingsSidebarRouteItem(props: {
   readonly section: SettingsSection;
+  readonly active: boolean;
   readonly label: ReactNode;
   readonly badge: ReactNode;
   readonly baseClass: string;
   readonly variant: SettingsSidebarVariant;
 }) {
-  const { section, label, badge, baseClass, variant } = props;
+  const { section, active, label, badge, baseClass, variant } = props;
   const Icon = section.icon;
-  const pathname = useRouterState({ select: (s) => s.location.pathname });
-  const active = isSectionPathname(pathname, section.id);
   return (
     <Link
       to={`/settings/${section.id}`}

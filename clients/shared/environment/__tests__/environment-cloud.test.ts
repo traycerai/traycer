@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { sendEnvironmentRequestWithBearer } from "../environment-cloud";
+import {
+  EnvironmentTransportError,
+  sendEnvironmentRequestWithBearer,
+} from "../environment-cloud";
 import { createEnvironmentCloud } from "./environment-cloud-test-support";
 
 afterEach(() => {
@@ -46,6 +49,7 @@ describe("environment authn request body limit", () => {
       "GET",
       "api/v3/environments/team-a/items",
       null,
+      null,
     );
 
     expect(pulledBytes).toBe(262_145);
@@ -66,8 +70,36 @@ describe("environment authn request body limit", () => {
       "GET",
       "api/v3/environments/team-a/revision",
       null,
+      null,
     );
 
     expect(sent.answer).toEqual({ status: 200, body });
+  });
+});
+
+describe("an environment authn request nothing answers", () => {
+  it("ends at 15 seconds as a failed request, its caller still waiting", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.spyOn(globalThis, "fetch").mockReturnValue(new Promise(() => {}));
+      const caller = new AbortController();
+      const rejected = expect(
+        sendEnvironmentRequestWithBearer(
+          createEnvironmentCloud("test-bearer"),
+          "secrets",
+          "GET",
+          "api/v3/environments/team-a/secrets",
+          null,
+          caller.signal,
+        ),
+      ).rejects.toBeInstanceOf(EnvironmentTransportError);
+
+      await vi.advanceTimersByTimeAsync(15_000);
+
+      await rejected;
+      expect(caller.signal.aborted).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -1,3 +1,4 @@
+import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 import "../../../../../__tests__/test-browser-apis";
 import {
   act,
@@ -19,7 +20,7 @@ import {
 } from "@/lib/settings-details-entry";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
-import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
+
 import type { ConfigurationSource } from "@/components/settings/environment/configuration-source";
 import {
   negotiateMethods,
@@ -31,12 +32,14 @@ import type { SettingsSectionId } from "@/lib/settings-sections";
 import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
 import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import {
+  configurationItem,
   hostIdsOf,
   mountTeamPage,
   mountVerifiedTeamProvidersPage,
   personalPoolSource,
   poolSource,
   registerBorrowableRemoteSession,
+  setTeamPageHostDirectoryAvailability,
   requireTeamEnvironmentAuthnBinding,
   requireTeamHostClient,
   resetTeamPageHarness,
@@ -55,6 +58,12 @@ import {
   profileTriggerName,
   handlers,
 } from "./team-providers-test-support";
+import {
+  askedKinds,
+  itemReadsCloud,
+  PROVIDERS_PAGE_KINDS,
+  rowsOfEveryKind,
+} from "./every-kind-items-test-support";
 
 function phoneProviderButton(providerId: string): HTMLButtonElement {
   const button = document.querySelector<HTMLButtonElement>(
@@ -154,6 +163,7 @@ function seedLegacyProviderRecords(
   harness.queryClient.setQueryDefaults(queryKey, { staleTime: Infinity });
   harness.queryClient.setQueryData<EnvironmentProfileRecords>(queryKey, {
     profileSyncEnabled: false,
+    environmentRevision: null,
     providers: [],
     removedProfiles: [],
     providerKeys: [],
@@ -168,8 +178,8 @@ afterEach(() => {
   resetNegotiatedManifests();
   apiKeyPageHost.hostId = null;
   useSettingsEnvironmentPickStore.setState({ pick: null });
-  useProvidersFocusStore.getState().clearFocusHarnessId();
-  useProvidersFocusStore.getState().clearFocusTab();
+  useSettingsHostScopeStore.setState({ providerRequest: null });
+
   setSystemTabModalApi(null);
   vi.restoreAllMocks();
 });
@@ -746,8 +756,8 @@ describe("Provider settings for an environment", () => {
     await userEvent.click(
       await screen.findByRole("tab", { name: "CLI & Args" }),
     );
-    const managed = await screen.findByTestId("environment-cli-managed");
-    expect(within(managed).getByText("Managed")).toBeTruthy();
+    const managed = await screen.findByTestId("environment-cli-version-row");
+    expect(within(managed).getByText("Managed by Traycer.")).toBeTruthy();
     expect(within(managed).getByText("1.2.0")).toBeTruthy();
     const updates = screen.getByRole("switch", {
       name: "Download updates automatically",
@@ -1052,6 +1062,8 @@ describe("Provider settings for an environment", () => {
       );
       negotiateMethodsOn(studioHost.hostId, negotiated);
       registerBorrowableRemoteSession(studioHost.hostId);
+      // This window has no route to the first computer: it is offline here.
+      setTeamPageHostDirectoryAvailability(primaryHost.hostId, false);
       seedLegacyProviderRecords(harness, source);
       render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
@@ -1202,6 +1214,60 @@ describe("Provider settings for an environment", () => {
     }
   });
 
+  it("opens Details on the stored claude-code key while titling the drawer with the canonical claude key", async () => {
+    useSettingsEnvironmentPickStore.setState({
+      pick: { kind: "team", environmentId: "env-a" },
+    });
+    const provider = vi.fn<DetailsProvider>(() =>
+      Promise.reject(new Error("no evidence")),
+    );
+    const unregister = registerDetailsProvider("env_override", provider);
+    try {
+      const storedOldForm = configurationItem({
+        kind: "env_override",
+        key: "claude-code:ANTHROPIC_BASE_URL",
+        os: "any",
+        value: { value: "https://old.example" },
+        revision: 7,
+      });
+      const harness = mountVerifiedTeamProvidersPage(
+        poolSource("viewer"),
+        {
+          ...handlers(() => [storedOldForm]),
+          "providers.list": () => ({
+            providers: [providerState("claude-code", null)],
+            native: null,
+          }),
+        },
+        null,
+      );
+      render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
+
+      await userEvent.click(await screen.findByRole("tab", { name: "Env" }));
+      await userEvent.click(
+        await screen.findByRole("button", { name: "Details" }),
+      );
+
+      const drawer = await screen.findByRole("dialog");
+      expect(
+        within(drawer).getByRole("heading", {
+          name: "claude:ANTHROPIC_BASE_URL",
+        }),
+      ).toBeTruthy();
+
+      await waitFor(() => {
+        expect(provider).toHaveBeenCalled();
+      });
+      expect(provider.mock.calls[0]?.[0]).toEqual({
+        environmentId: "env-a",
+        kind: "env_override",
+        key: "claude-code:ANTHROPIC_BASE_URL",
+      });
+    } finally {
+      unregister();
+    }
+  });
+
   it("lists every provider on the phone before opening its detail", async () => {
     // The phone's provider list is built only at a phone width.
     const previousWidth = window.innerWidth;
@@ -1254,17 +1320,19 @@ describe("Provider settings for an environment", () => {
       ...handlers(() => []),
       "environment.host.list": () => hosts.promise,
     });
-    useProvidersFocusStore.getState().setProfileFocus({
-      harnessId: "codex",
-      hostId: "host-b",
-      profileId: "work",
-      startSignIn: true,
+    useSettingsHostScopeStore.setState({
+      providerRequest: {
+        harnessId: "codex",
+        hostId: "host-b",
+        profileId: "work",
+        startSignIn: true,
+      },
     });
     render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
     await screen.findByRole("navigation", { name: "Providers" });
     await userEvent.click(railButton("Cursor"));
     expect(railButton("Cursor").getAttribute("aria-current")).toBe("true");
-    expect(useProvidersFocusStore.getState().focusHarnessId).toBeNull();
+    expect(useSettingsHostScopeStore.getState().providerRequest).toBeNull();
     await act(async () => {
       hosts.resolve({ hosts: [] });
       await hosts.promise;
@@ -1277,13 +1345,14 @@ describe("Provider settings for an environment", () => {
     // serves the team, or could not be entered): the computer is spent, the
     // provider, account, sign-in and tab are not. This target cannot be
     // selected here, so a later visit must find nothing left.
-    useProvidersFocusStore.setState({
-      focusHarnessId: "cursor",
-      focusHostId: null,
-      focusTargetHostId: "host-chat",
-      focusProfileId: "profile-work",
-      startSignIn: true,
-      focusTab: "env",
+    useSettingsHostScopeStore.setState({
+      providerRequest: {
+        harnessId: "cursor",
+        hostId: "host-chat",
+        profileId: "profile-work",
+        startSignIn: true,
+        tab: "env",
+      },
     });
     const harness = mountTeamPage(
       poolSource("editor"),
@@ -1293,13 +1362,41 @@ describe("Provider settings for an environment", () => {
 
     await screen.findByRole("navigation", { name: "Providers" });
     expect(railButton("Cursor").getAttribute("aria-current")).toBe("true");
-    expect(useProvidersFocusStore.getState()).toMatchObject({
-      focusHarnessId: null,
-      focusHostId: null,
-      focusTargetHostId: null,
-      focusProfileId: null,
-      startSignIn: false,
-      focusTab: null,
-    });
+    expect(useSettingsHostScopeStore.getState().providerRequest).toBeNull();
+  });
+
+  it("draws from its own kinds what it draws from every kind", async () => {
+    const open = async (widened: boolean) => {
+      const source = poolSource("editor");
+      const harness = mountTeamPage(
+        source,
+        handlers(() => rowsOfEveryKind()),
+      );
+      seedLegacyProviderRecords(harness, source);
+      const service = itemReadsCloud(
+        harness.auth.environmentCloud(),
+        widened ? rowsOfEveryKind() : null,
+      );
+      harness.auth.environmentCloud = () => service.cloud;
+      render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
+      await screen.findByRole("navigation", { name: "Providers" });
+      await waitFor(() => {
+        expect(service.reads().length).toBeGreaterThan(0);
+        expect(harness.queryClient.isFetching()).toBe(0);
+        expect(document.querySelector("[data-settings-loading]")).toBeNull();
+      });
+      return {
+        page: document.body.textContent,
+        kinds: askedKinds(service.reads()),
+      };
+    };
+    const own = await open(false);
+    cleanup();
+    resetTeamPageHarness();
+
+    const every = await open(true);
+
+    expect(every.page).toBe(own.page);
+    expect(own.kinds).toEqual([...PROVIDERS_PAGE_KINDS].sort());
   });
 });

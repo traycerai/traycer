@@ -19,7 +19,16 @@
  * It drives a real push delta into the store from inside the RPC handler, which
  * is the only place a write genuinely lands mid-flight.
  */
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useRailTeammates } from "@/components/task-bots/task-panel/use-teammate-task-bots";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import {
   createElement,
   useEffect,
@@ -42,7 +51,8 @@ import {
   chatRecordSummaryStreamV112Schema,
   chatRecordSummaryV113Schema,
   type ChatRecordSummaryStreamV112,
-  type ChatRecordSummaryV18,
+  type ChatRecordSummaryV113,
+  type ChatRecordSummaryV116,
   type ChatRecordWatermark,
 } from "@traycer/protocol/host/epic/chat-records";
 import { epicListChatRecordsV113 } from "@traycer/protocol/host/epic/contracts";
@@ -200,18 +210,20 @@ vi.mock(
   }),
 );
 
-type ChatRow = ChatRecordSummaryV18 & {
+type ChatRow = ChatRecordSummaryV116 & {
   readonly ownerEpoch: ChatRecordWatermark;
 };
 
 function chatRow(overrides: Partial<ChatRow>): ChatRow {
+  const parentChatId = overrides.parentChatId ?? null;
   return {
     chatId: "chat-1",
     ownerUserId: VIEWER_ID,
     originHostId: HOST_ID,
     title: "",
     isTitleEditedByUser: false,
-    parentChatId: null,
+    parentChatId,
+    parentKind: parentChatId === null ? "none" : "chat",
     createdAt: 1,
     updatedAt: 2,
     archived: false,
@@ -227,6 +239,11 @@ function chatRow(overrides: Partial<ChatRow>): ChatRow {
     ownerEpoch: 0,
     ...overrides,
   };
+}
+
+/** What a `@1.13` host's row becomes at `@1.16`: its parent kind is unconfirmed. */
+function upgradedFromV113(row: ChatRecordSummaryV113): ChatRecordSummaryV116 {
+  return { ...row, parentKind: "unconfirmed" };
 }
 
 /** An open-epic session whose lanes are open but have served nothing yet. */
@@ -1184,7 +1201,7 @@ describe("external metadata waits for a revision-confirmable B list", () => {
       kind: "snapshot",
       publicationRedirectRevision: null,
       listStamp: stampA,
-      chats: [h1A],
+      chats: [upgradedFromV113(h1A)],
     });
     recordNegotiatedHostManifest(HOST_ID, {
       "epic.listChatRecords": epicListChatRecordsV113.schemaVersion,
@@ -1215,11 +1232,13 @@ describe("external metadata waits for a revision-confirmable B list", () => {
         if (viewerId !== "viewer-b" || bDeltaFired.value) return;
         bDeltaFired.value = true;
         beforeBDeltaSeq.value = store.getState().peekChatIngestSeq();
-        store.getState().applyChatRecordDelta({
-          kind: "upsert",
-          epicId: EPIC_ID,
-          record: bH1Delta,
-        });
+        store.getState().applyChatRecordDeltas([
+          {
+            kind: "upsert",
+            epicId: EPIC_ID,
+            record: bH1Delta,
+          },
+        ]);
         streamSeq.value = store.getState().peekChatIngestSeq();
       }, [viewerId]);
     };
@@ -1275,7 +1294,7 @@ describe("external metadata waits for a revision-confirmable B list", () => {
         kind: "snapshot",
         publicationRedirectRevision: null,
         listStamp: stampBFirst,
-        chats: [h1B5Legacy],
+        chats: [upgradedFromV113(h1B5Legacy)],
       });
       await waitForRecordEvent(() => {
         expect(store.getState().chatSnapshotIncompleteSeq).toBe(1);
@@ -1297,10 +1316,12 @@ describe("external metadata waits for a revision-confirmable B list", () => {
         publicationRedirectRevision: null,
         listStamp: { epoch: "E", revision: 6, touchRevision: 1 },
         chats: [
-          chatRecordSummaryV113Schema.parse({
-            ...h1B,
-            title: "B H1 r6 stream",
-          }),
+          upgradedFromV113(
+            chatRecordSummaryV113Schema.parse({
+              ...h1B,
+              title: "B H1 r6 stream",
+            }),
+          ),
         ],
       });
       repollChatRecords(fixture.queryClient);
@@ -1388,11 +1409,13 @@ describe("R8 - an answer the store did not take whole does not license `unchange
           revision: 9,
           title: "renamed",
         });
-        fixture.handle.store.getState().applyChatRecordDelta({
-          kind: "upsert",
-          epicId: EPIC_ID,
-          record: streamRow,
-        });
+        fixture.handle.store.getState().applyChatRecordDeltas([
+          {
+            kind: "upsert",
+            epicId: EPIC_ID,
+            record: streamRow,
+          },
+        ]);
       }
       return {
         kind: "snapshot",
@@ -1520,8 +1543,10 @@ describe("R10 - the push stream's stamp", () => {
       epicId: EPIC_ID,
       record: streamRow,
     };
-    fixture.handle.store.getState().applyChatRecordDelta(delta);
-    fixture.handle.store.getState().applyChatRecordRefDelta(delta, VIEWER_ID);
+    fixture.handle.store.getState().applyChatRecordDeltas([delta]);
+    fixture.handle.store
+      .getState()
+      .applyChatRecordRefDeltas([delta], VIEWER_ID);
     publishRecordListDeltaStamp(EPIC_ID, { epoch: "E", revision: 6 });
     await waitForRecordEvent(() => {
       expect(fixture.handle.store.getState().chats.byId["chat-b"]?.title).toBe(
@@ -1953,11 +1978,13 @@ describe("R10 - the push stream's stamp", () => {
           revision: 9,
           title: "renamed",
         });
-        fixture.handle.store.getState().applyChatRecordDelta({
-          kind: "upsert",
-          epicId: EPIC_ID,
-          record: streamRow,
-        });
+        fixture.handle.store.getState().applyChatRecordDeltas([
+          {
+            kind: "upsert",
+            epicId: EPIC_ID,
+            record: streamRow,
+          },
+        ]);
       }
       return {
         kind: "snapshot",
@@ -2603,6 +2630,73 @@ describe("publication targets follow the real chat-record revision", () => {
     return view;
   }
 
+  it("completes the pool bot list from the task snapshot without a computer", async () => {
+    const pool = poolHostDirectoryEntry("wss://pool.example.test");
+    if (pool === null) throw new Error("expected the pool requester");
+    fixture.handle.dispose();
+    fixture = createFixture(false, pool);
+    handleHostIds.set(fixture.handle, pool.hostId);
+    const thread = (fields: Partial<ChatRow>) =>
+      chatRow({
+        chatKind: "thread",
+        threadOf: "shared",
+        parentChatId: "shared",
+        ownerUserId: "teammate",
+        origin: "foreign",
+        visibility: "task",
+        ...fields,
+      });
+    fixture.chatHandler.impl = () => ({
+      kind: "snapshot",
+      publicationRedirectRevision: null,
+      listStamp: null,
+      chats: [
+        chatRow({ chatId: "mine", chatKind: "bot" }),
+        chatRow({
+          chatId: "shared",
+          chatKind: "bot",
+          visibility: "task",
+          ownerUserId: "teammate",
+          origin: "foreign",
+        }),
+        thread({ chatId: "empty", firstMessageAt: null }),
+        thread({ chatId: "written", firstMessageAt: 2 }),
+        thread({
+          chatId: "anchored",
+          firstMessageAt: null,
+          anchorMessageId: "message",
+          anchorAt: 1,
+        }),
+        thread({ chatId: "legacy" }),
+        thread({ chatId: "time-only", firstMessageAt: null, anchorAt: 1 }),
+      ],
+    });
+    const { result } = renderHook(
+      () => {
+        const records = useEpicSyncChatRecords(EPIC_ID);
+        const team = useRailTeammates(EPIC_ID, undefined);
+        return { records, team };
+      },
+      { wrapper: fixture.Wrapper },
+    );
+    await vi.waitFor(() => {
+      expect(result.current.records).toHaveLength(7);
+      expect(result.current.team.status).not.toBe("pending");
+    });
+    expect(
+      fixture.messenger.calls.filter((c) => c.method === "epic.listCloudChats"),
+    ).toHaveLength(0);
+    expect(result.current.team.status).toBe("complete");
+    expect(
+      result.current.team.bots.map((bot) => bot.chat.identity.chatId),
+    ).toEqual(["shared"]);
+    expect(
+      result.current.team.bots[0]?.threads
+        .map((row) => row.identity.chatId)
+        .sort(),
+    ).toEqual(["anchored", "legacy", "time-only", "written"]);
+  });
+
   it("withholds the cached pool rows after a viewer change and failed refresh", async () => {
     const pool = poolHostDirectoryEntry("wss://pool.example.test");
     if (pool === null) throw new Error("expected the pool requester");
@@ -2638,12 +2732,50 @@ describe("publication targets follow the real chat-record revision", () => {
       viewChangesTo("viewer-b");
       viewChangesTo(VIEWER_ID);
     });
+    expect(store.getState().poolChatList).toBeNull();
     expect(view.result.current).toBeNull();
     await waitForRecordEvent(() => {
       expect(store.getState().chatRecordListFailed).toBe(true);
     });
     expect(store.getState().chatRecordRefs.byKey).toEqual({});
     expect(view.result.current).toBeNull();
+  });
+
+  it("says who started a team's chat the pool lists as another's", async () => {
+    const pool = poolHostDirectoryEntry("wss://pool.example.test");
+    if (pool === null) throw new Error("expected the pool requester");
+    fixture.handle.dispose();
+    fixture = createFixture(false, pool);
+    handleHostIds.set(fixture.handle, pool.hostId);
+    const starters = { mine: VIEWER_ID, theirs: "teammate", nobody: "system" };
+    fixture.chatHandler.impl = () => ({
+      kind: "snapshot",
+      publicationRedirectRevision: null,
+      listStamp: null,
+      chats: Object.entries(starters).map(([chatId, starterUserId]) => ({
+        ...chatRow({ chatId, ownerUserId: "env_team" }),
+        origin: "foreign" as const,
+        visibility: "task" as const,
+        starterUserId,
+      })),
+    });
+    const view = renderHook(() => useEpicSyncChatRecords(EPIC_ID), {
+      wrapper: fixture.Wrapper,
+    });
+    await vi.waitFor(() => {
+      expect(view.result.current).toHaveLength(3);
+    });
+
+    expect(
+      view.result.current?.map((row) => [
+        row.identity.chatId,
+        row.creatorUserId,
+      ]),
+    ).toEqual([
+      ["mine", VIEWER_ID],
+      ["theirs", "teammate"],
+      ["nobody", undefined],
+    ]);
   });
 
   it("asks for a snapshot, and gets the chat refs back, when the viewer changes and changes back within the stale time with the first viewer's cached answer still held", async () => {
@@ -3049,11 +3181,13 @@ describe("publication targets follow the real chat-record revision", () => {
   it("retries a same-revision partial map only after another record answer", async () => {
     vi.useFakeTimers();
     const store = fixture.handle.store;
-    store.getState().applyChatRecordDelta({
-      kind: "upsert",
-      epicId: EPIC_ID,
-      record: chatRow({ chatId: "chat-a" }),
-    });
+    store.getState().applyChatRecordDeltas([
+      {
+        kind: "upsert",
+        epicId: EPIC_ID,
+        record: chatRow({ chatId: "chat-a" }),
+      },
+    ]);
     fixture.chatHandler.impl = () => {
       throw new HostRpcError({
         code: "RPC_ERROR",
@@ -3132,11 +3266,13 @@ describe("publication targets follow the real chat-record revision", () => {
   it("re-arms an initial no-data target failure on a later null-revision list answer", async () => {
     vi.useFakeTimers();
     const store = fixture.handle.store;
-    store.getState().applyChatRecordDelta({
-      kind: "upsert",
-      epicId: EPIC_ID,
-      record: chatRow({ chatId: "chat-a" }),
-    });
+    store.getState().applyChatRecordDeltas([
+      {
+        kind: "upsert",
+        epicId: EPIC_ID,
+        record: chatRow({ chatId: "chat-a" }),
+      },
+    ]);
     fixture.targetFailure.value = true;
     fixture.chatHandler.impl = () => {
       throw new HostRpcError({
@@ -3550,11 +3686,13 @@ describe("publication targets follow the real chat-record revision", () => {
         evicted: _evicted,
         ...streamRow
       } = chatRow({ chatId: "chat-x", revision: 9, title: "delta row" });
-      fixture.handle.store.getState().applyChatRecordDelta({
-        kind: "upsert",
-        epicId: EPIC_ID,
-        record: streamRow,
-      });
+      fixture.handle.store.getState().applyChatRecordDeltas([
+        {
+          kind: "upsert",
+          epicId: EPIC_ID,
+          record: streamRow,
+        },
+      ]);
       return {
         kind: "snapshot",
         publicationRedirectRevision: "redirect-r2",
@@ -4163,11 +4301,13 @@ describe("R11 - a delta that introduces an unstated row declines the stamp", () 
       chatId: "chat-new",
       revision: 9,
     });
-    fixture.handle.store.getState().applyChatRecordDelta({
-      kind: "upsert",
-      epicId: EPIC_ID,
-      record: streamRow,
-    });
+    fixture.handle.store.getState().applyChatRecordDeltas([
+      {
+        kind: "upsert",
+        epicId: EPIC_ID,
+        record: streamRow,
+      },
+    ]);
     publishRecordListDeltaStamp(EPIC_ID, { epoch: "E", revision: 5 });
 
     // The row is here and its home is unknown - the state the whole case is
@@ -4207,6 +4347,74 @@ describe("R11 - a delta that introduces an unstated row declines the stamp", () 
     view.unmount();
   });
 
+  it("brings back a chat whose access came back, from the host's upsert alone", async () => {
+    const shared = chatRow({
+      chatId: "chat-shared",
+      ownerUserId: "owner-1",
+      origin: "foreign",
+      visibility: "task",
+      head: { headSha256: "a".repeat(64), throughRecordSeq: 3, publishedAt: 1 },
+    });
+    const headKey = chatRecordKey("owner-1", HOST_ID, "chat-shared");
+    fixture.chatHandler.impl = () => ({
+      kind: "snapshot",
+      publicationRedirectRevision: null,
+      listStamp: { epoch: "E", revision: 4, touchRevision: 1 },
+      chats: [shared],
+    });
+    const view = renderHook(useBothRecordSyncHooks, {
+      wrapper: fixture.Wrapper,
+    });
+    const state = () => fixture.handle.store.getState();
+    /** Both halves of a frame, as the stream mount applies them. */
+    const push = (delta: ChatRecordDelta, revision: number): void => {
+      state().applyChatRecordDeltas([delta]);
+      state().applyChatRecordRefDeltas([delta], VIEWER_ID);
+      publishRecordListDeltaStamp(EPIC_ID, { epoch: "E", revision });
+    };
+    await waitForRecordEvent(() => {
+      expect(state().chatRecordHeads).toHaveProperty([headKey]);
+    });
+
+    push(
+      {
+        kind: "remove",
+        epicId: EPIC_ID,
+        chatId: "chat-shared",
+        ownerUserId: shared.ownerUserId,
+        originHostId: shared.originHostId,
+        ownerEpoch: 0,
+        reason: "revoked",
+      },
+      5,
+    );
+    await waitForRecordEvent(() => {
+      expect(state().chatRetractions).toHaveProperty("chat-shared");
+    });
+    expect(state().chatRecordHeads).toEqual({});
+    expect(chatCalls(fixture.messenger)).toHaveLength(1);
+
+    // The host holds the same copy again and says so once on the stream.
+    fixture.chatHandler.impl = () => ({
+      kind: "snapshot",
+      publicationRedirectRevision: null,
+      listStamp: { epoch: "E", revision: 6, touchRevision: 1 },
+      chats: [shared],
+    });
+    const { docResident: _home, ...streamRow } = shared;
+    push({ kind: "upsert", epicId: EPIC_ID, record: streamRow }, 6);
+
+    await waitForRecordEvent(() => {
+      expect(state().chatRetractions).toEqual({});
+    });
+    expect(state().chatRecordHeads).toHaveProperty([headKey]);
+    expect(state().chatRecordRefs.byKey).toHaveProperty([headKey]);
+    expect(chatCalls(fixture.messenger)).toHaveLength(2);
+    expect(chatCalls(fixture.messenger)[1]?.knownRevision).toBeNull();
+
+    view.unmount();
+  });
+
   it("a delta carrying a KNOWN home forward costs no snapshot", async () => {
     // The steady state, and the saving this epic exists for. If this
     // re-read, every rename on every chat would cost a full list.
@@ -4235,11 +4443,13 @@ describe("R11 - a delta that introduces an unstated row declines the stamp", () 
       revision: 9,
       title: "renamed",
     });
-    fixture.handle.store.getState().applyChatRecordDelta({
-      kind: "upsert",
-      epicId: EPIC_ID,
-      record: streamRow,
-    });
+    fixture.handle.store.getState().applyChatRecordDeltas([
+      {
+        kind: "upsert",
+        epicId: EPIC_ID,
+        record: streamRow,
+      },
+    ]);
     publishRecordListDeltaStamp(EPIC_ID, { epoch: "E", revision: 5 });
 
     // No re-read: the home rode forward, so the representation stayed whole.
@@ -4318,11 +4528,13 @@ describe("R11 - a delta that introduces an unstated row declines the stamp", () 
       chatId: "chat-new",
       revision: 9,
     });
-    fixture.handle.store.getState().applyChatRecordDelta({
-      kind: "upsert",
-      epicId: EPIC_ID,
-      record: streamRow,
-    });
+    fixture.handle.store.getState().applyChatRecordDeltas([
+      {
+        kind: "upsert",
+        epicId: EPIC_ID,
+        record: streamRow,
+      },
+    ]);
     publishRecordListDeltaStamp(EPIC_ID, { epoch: "E", revision: 5 });
     repollChatRecords(fixture.queryClient);
 
@@ -4359,6 +4571,80 @@ describe("R11 - a delta that introduces an unstated row declines the stamp", () 
     view.unmount();
   });
 
+  // The first read of a converted task: its host announces every chat as new
+  // while the list is still being read. Cancelling cannot recall an answer the
+  // host already wrote, so a read per announcement queues whole lists there.
+  it("chats introduced while a snapshot is being read share one further read", async () => {
+    const listed = [chatRow({ chatId: "chat-seed" })];
+    const release: (() => void)[] = [];
+    fixture.chatHandler.impl = () => {
+      const answer = {
+        kind: "snapshot" as const,
+        publicationRedirectRevision: null,
+        listStamp: null,
+        chats: [...listed],
+      };
+      if (release.length === 0 && listed.length === 1) return answer;
+      return new Promise((resolve) => {
+        release.push(() => resolve(answer));
+      });
+    };
+    const view = renderHook(useBothRecordSyncHooks, {
+      wrapper: fixture.Wrapper,
+    });
+    await waitForRecordEvent(() => {
+      expect(fixture.handle.store.getState().chats.allIds).toContain(
+        "chat-seed",
+      );
+    });
+
+    const introduce = async (chatId: string): Promise<void> => {
+      const row = chatRow({ chatId, revision: 9, docResident: false });
+      listed.push(row);
+      const { docResident: _home, ...streamRow } = row;
+      fixture.handle.store.getState().applyChatRecordDeltas([
+        {
+          kind: "upsert",
+          epicId: EPIC_ID,
+          record: streamRow,
+        },
+      ]);
+      await waitForRecordEvent(() => {
+        expect(fixture.handle.store.getState().chats.allIds).toContain(chatId);
+      });
+    };
+    await introduce("chat-0");
+    await waitForRecordEvent(() => {
+      expect(release).toHaveLength(1);
+    });
+    for (const chatId of ["chat-1", "chat-2", "chat-3", "chat-4"]) {
+      await introduce(chatId);
+    }
+    expect(chatCalls(fixture.messenger)).toHaveLength(2);
+
+    release[0]();
+    await waitForRecordEvent(() => {
+      expect(release).toHaveLength(2);
+    });
+    release[1]();
+    await waitForRecordEvent(() => {
+      const { byId } = fixture.handle.store.getState().chats;
+      expect(listed.map(({ chatId }) => byId[chatId]?.docResident)).toEqual(
+        listed.map(() => false),
+      );
+    });
+    expect(chatCalls(fixture.messenger)).toHaveLength(3);
+    expect(
+      fixture.messenger.calls.filter(
+        (call) =>
+          call.method === "epic.listChatRecords" &&
+          call.authority.abortSignal.aborted,
+      ),
+    ).toHaveLength(0);
+
+    view.unmount();
+  });
+
   // A session's FIRST observed counter is its baseline, not a move. A tab can
   // render before its epic session exists (counter `null`); when the store
   // arrives already carrying a non-zero counter, the null -> N step is the
@@ -4375,11 +4661,13 @@ describe("R11 - a delta that introduces an unstated row declines the stamp", () 
       chatId: "chat-early",
       revision: 9,
     });
-    arriving.store.getState().applyChatRecordDelta({
-      kind: "upsert",
-      epicId: EPIC_ID,
-      record: streamRow,
-    });
+    arriving.store.getState().applyChatRecordDeltas([
+      {
+        kind: "upsert",
+        epicId: EPIC_ID,
+        record: streamRow,
+      },
+    ]);
     await waitForRecordEventOn(() => {
       expect(arriving.store.getState().chatDeltaIncompleteSeq).toBeGreaterThan(
         0,
@@ -5223,6 +5511,20 @@ describe("R13 - a stream frame's stamp reaches the next dispatch only when the c
   ])(
     "after a frame from a client $client, the next dispatch carries revision $sent.revision",
     async ({ builtFor, taken, sent, opens }) => {
+      // The mount applies a frame in a task it posts; here that task runs at once.
+      vi.stubGlobal(
+        "MessageChannel",
+        class {
+          readonly port1: {
+            onmessage: (() => void) | null;
+            close: () => void;
+          } = { onmessage: null, close: () => undefined };
+          readonly port2 = { postMessage: () => this.port1.onmessage?.() };
+        },
+      );
+      onTestFinished(() => {
+        vi.unstubAllGlobals();
+      });
       fixture.chatHandler.impl = () => ({
         kind: "snapshot",
         publicationRedirectRevision: null,
@@ -5531,7 +5833,26 @@ describe("an ingest-only chat projection still reconciles mounted writers", () =
     });
     await fixture.handle.flush();
 
+    // The writer's artifact is live in the projection: only a live record
+    // lets a lost writer become writable again.
     fixture.handle.store.setState({
+      artifacts: {
+        byId: {
+          [writerId]: {
+            id: writerId,
+            kind: "spec",
+            title: "Mounted writer",
+            folderName: "mounted-writer",
+            parentId: null,
+            artifactRoomId: writerId,
+            createdAt: 1,
+            updatedAt: 1,
+            status: null,
+            createdManually: true,
+          },
+        },
+        allIds: [writerId],
+      },
       artifactRooms: {
         stateByArtifactId: { [writerId]: "ready" },
         bodySyncingByArtifactId: {},
@@ -5541,7 +5862,7 @@ describe("an ingest-only chat projection still reconciles mounted writers", () =
     const observeMountedBody = fixture.handle.observeMountedBody;
     if (observeMountedBody === undefined)
       throw new Error("expected a mounted-body observer");
-    const releaseBody = observeMountedBody(writerId);
+    const releaseBody = observeMountedBody(writerId, "spec");
 
     const { store } = fixture.handle;
     const notified = vi.fn();

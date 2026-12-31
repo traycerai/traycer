@@ -1,6 +1,7 @@
 /**
  * `SideStripFoot`: the account row's name, host line (just the host
- * label - no running-agent count), health dot, collapsed avatar-only state,
+ * label - no running-agent count), health dot and its delayed-messages note,
+ * collapsed avatar-only state,
  * and the signed-out fallback. Mounted through the real `SideTabStrip` so
  * `ColumnEdgeContext` and the real auth/agent-activity/selection-authority
  * stores are exactly what production reads.
@@ -24,6 +25,7 @@ import {
 } from "@tanstack/react-router";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
+import { remoteEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { POOL_HOST_LABEL } from "@traycer-clients/shared/host-client/host-directory";
 import type { IHostMessenger } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -65,9 +67,9 @@ import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
 import { useTitleBarDragStore } from "@/stores/layout/title-bar-drag-store";
 import { __resetAppLocalNotificationsStoreForTests } from "@/stores/notifications/app-local-notifications-store";
 import { __resetHostNotificationsStoreForTests } from "@/stores/notifications/host-notifications-store";
-import { __resetNotificationsStoreForTests } from "@/stores/notifications/notifications-store";
 import { useNotificationsPopoverStore } from "@/stores/notifications/notifications-popover-store";
 import { useTabsStore } from "@/stores/tabs/store";
+import { useVoiceSessionStore } from "@/stores/voice/voice-session-store";
 
 type HostDirectoryLookup = {
   readonly findById: (hostId: string) => typeof mockLocalHostEntry | null;
@@ -237,6 +239,7 @@ function renderStrip(): void {
 
 function resetSharedState(): void {
   stripForm = null;
+  useVoiceSessionStore.setState(useVoiceSessionStore.getInitialState(), true);
   messagingRef.value = null;
   useSelectionAuthorityStore.getState().reset();
   __resetTabNavigationControllerForTesting();
@@ -245,10 +248,8 @@ function resetSharedState(): void {
   useTabsStore.setState(useTabsStore.getInitialState(), true);
   useSideTabStripStore.setState({ widthPx: 240, collapsed: false });
   useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
-  useLayoutStore.getState().setRegionValues("homeTab", { shown: "hidden" });
   useTitleBarDragStore.setState({ suppressors: new Set() });
   useNotificationsPopoverStore.getState().setOpen(false);
-  __resetNotificationsStoreForTests();
   __resetHostNotificationsStoreForTests();
   __resetAppLocalNotificationsStoreForTests();
   __resetAgentActivityStoreForTests();
@@ -289,6 +290,16 @@ function seedHost(
       : { hostId, status, dead: null };
 }
 
+/** The controller's write for a press: a call dialing. */
+function dialCall(): void {
+  useVoiceSessionStore
+    .getState()
+    .sessionConnecting(
+      { epicId: "epic-1", chatId: "chat-1", hostId: "host-a" },
+      "CI bot",
+    );
+}
+
 describe("SideStripFoot", () => {
   beforeEach(() => {
     resetSharedState();
@@ -297,6 +308,7 @@ describe("SideStripFoot", () => {
 
   afterEach(() => {
     cleanup();
+    vi.useRealTimers();
     useAuthStore.getState().setSignedOut();
     resetSharedState();
   });
@@ -487,6 +499,38 @@ describe("SideStripFoot", () => {
     },
   );
 
+  it("names a remote 1.x computer before the lease can connect", async () => {
+    seedHost("host-a", "Old Mac", "connecting");
+    const base = remoteEntry("host-a", null);
+    directoryRef.value = {
+      findById: () => ({
+        ...base,
+        remoteStatus: { ...base.remoteStatus, appVersion: "1.5.4" },
+      }),
+    };
+    renderStrip();
+    const dot = await screen.findByTestId("side-strip-host-health");
+    expect(dot.getAttribute("aria-label")).toBe("Update required");
+    expect(dot.classList.contains("bg-success")).toBe(false);
+  });
+
+  it.each(["connecting", "restarting-expected"] as const)(
+    "keeps the local 1.x host %s while Traycer replaces it",
+    async (status) => {
+      seedHost("host-a", "Old Mac", status);
+      directoryRef.value = {
+        findById: () => ({
+          ...mockLocalHostEntry,
+          hostId: "host-a",
+          version: "1.5.4",
+        }),
+      };
+      renderStrip();
+      const dot = await screen.findByTestId("side-strip-host-health");
+      expect(dot.getAttribute("aria-label")).toBe("Host connecting");
+    },
+  );
+
   const PAUSED = {
     state: "paused",
     pausedSince: 1_700_000_000_000,
@@ -494,26 +538,54 @@ describe("SideStripFoot", () => {
     cause: "breaker-open",
   } as const;
 
-  it("reads a ready lease with paused cross-host messages as degraded, with the visible line", async () => {
-    messagingRef.value = PAUSED;
+  const DELAYED_NOTE =
+    "Messages to and from agents on your other computers are delayed.";
+
+  it.each([
+    ["long ago", PAUSED],
+    ["at an unreported time", { ...PAUSED, pausedSince: null }],
+  ] as const)(
+    "reads a ready lease whose cross-host messages paused %s as degraded, keeping the host name and saying why on the account row",
+    async (_label, messaging) => {
+      messagingRef.value = messaging;
+      seedHost("host-a", "Ada's Mac", "ready");
+      renderStrip();
+      await screen.findByTestId("side-tab-strip");
+
+      expect(healthDot()).toEqual({
+        label: `Host connected. ${DELAYED_NOTE}`,
+        health: "degraded",
+        destructive: false,
+      });
+      expect(screen.getByTestId("side-strip-host-line").textContent).toBe(
+        "Ada's Mac",
+      );
+
+      fireEvent.focus(screen.getByTestId("user-menu-trigger"));
+      expect(screen.getByRole("tooltip").textContent).toBe(DELAYED_NOTE);
+    },
+  );
+
+  it("stays ready until a pause has lasted two minutes, then swaps the tooltip without remounting the account row", async () => {
+    vi.useFakeTimers();
+    messagingRef.value = { ...PAUSED, pausedSince: Date.now() - 60_000 };
     seedHost("host-a", "Ada's Mac", "ready");
     renderStrip();
-    await screen.findByTestId("side-tab-strip");
+    await act(() => vi.advanceTimersByTimeAsync(0));
 
-    const dot = await waitFor(() => {
-      const element = screen.getByTestId("side-strip-host-health");
-      expect(element.getAttribute("data-health")).toBe("degraded");
-      return element;
+    await act(() => vi.advanceTimersByTimeAsync(59_999));
+    expect(healthDot().health).toBe("ready");
+    const trigger = screen.getByTestId("user-menu-trigger");
+    act(() => {
+      trigger.focus();
     });
-    expect(dot.getAttribute("aria-label")).toBe(
-      "Host connected. Degraded: cross-host messages paused",
-    );
-    expect(screen.getByTestId("side-strip-host-degraded").textContent).toBe(
-      "Degraded: cross-host messages paused",
-    );
-    // The fixed-height row has two lines: the degraded line replaces the host
-    // name rather than adding a third.
-    expect(screen.queryByTestId("side-strip-host-line")).toBeNull();
+    expect(screen.getByRole("tooltip").textContent).toBe("Ada Lovelace");
+
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    expect(healthDot().health).toBe("degraded");
+    expect(screen.getByTestId("user-menu-trigger")).toBe(trigger);
+    expect(document.activeElement).toBe(trigger);
+    expect(screen.getByRole("tooltip").textContent).toBe(DELAYED_NOTE);
   });
 
   it.each([
@@ -532,7 +604,6 @@ describe("SideStripFoot", () => {
           .getByTestId("side-strip-host-health")
           .getAttribute("data-health"),
       ).toBe("ready");
-      expect(screen.queryByTestId("side-strip-host-degraded")).toBeNull();
       expect(screen.getByTestId("side-strip-host-line").textContent).toBe(
         "Ada's Mac",
       );
@@ -546,8 +617,6 @@ describe("SideStripFoot", () => {
       seedHost("host-a", "Ada's Mac", status);
       renderStrip();
       await screen.findByTestId("side-tab-strip");
-      // Let the host.status query settle so the paused reading is available.
-      await new Promise((resolve) => setTimeout(resolve, 50));
 
       expect(
         screen
@@ -555,7 +624,6 @@ describe("SideStripFoot", () => {
           .getAttribute("data-health"),
       ).toBe("pending");
       expect(screen.getByRole("img", { name: "Host connecting" })).toBeTruthy();
-      expect(screen.queryByTestId("side-strip-host-degraded")).toBeNull();
       expect(screen.getByTestId("side-strip-host-line").textContent).toBe(
         "Ada's Mac",
       );
@@ -620,6 +688,32 @@ describe("SideStripFoot", () => {
     fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
     const identity = await screen.findByTestId("user-menu-identity");
     expect(identity.textContent).toContain("Ada Lovelace");
+  });
+
+  it.each([
+    { collapsed: false, place: "strip" },
+    { collapsed: true, place: "rail" },
+  ])(
+    "draws the running call in its foot (collapsed: $collapsed)",
+    async ({ collapsed, place }) => {
+      useSideTabStripStore.setState({ collapsed });
+      dialCall();
+      renderStrip();
+
+      const control = await screen.findByTestId("header-call-control");
+
+      expect(control.dataset.place).toBe(place);
+      expect(screen.getByTestId("side-tab-strip").contains(control)).toBe(true);
+    },
+  );
+
+  it("draws no call in the phone shell, whose header draws it", async () => {
+    stripForm = "expanded";
+    dialCall();
+    renderStrip();
+    await screen.findByTestId("side-tab-strip");
+
+    expect(screen.queryByTestId("header-call-control")).toBeNull();
   });
 
   it("draws the readings region on desktop and none in the phone shell, whose header keeps the readings, with the account row in both", async () => {

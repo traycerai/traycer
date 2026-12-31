@@ -1,3 +1,4 @@
+import type { TranscriptRowPart } from "@/stores/chats/assistant-turn-parts";
 import type {
   BackgroundEventEnding,
   ChatMessage,
@@ -104,7 +105,7 @@ type ChatMessageComparableField = Exclude<keyof ChatMessage, "id">;
  * field here would make an actually-changed row look unchanged to LegendList
  * and freeze a row's rendered content mid-stream.
  */
-const CHAT_MESSAGE_FIELD_UNCHANGED: {
+export const CHAT_MESSAGE_FIELD_UNCHANGED: {
   readonly [K in ChatMessageComparableField]: (
     a: ChatMessage,
     b: ChatMessage,
@@ -132,6 +133,10 @@ const CHAT_MESSAGE_FIELD_UNCHANGED: {
       a.foldedBackgroundEvents,
       b.foldedBackgroundEvents,
     ),
+  // Rebuilt by every fold pass, so compared by content.
+  traycerNotices: (a, b) =>
+    sameTraycerNotices(a.traycerNotices, b.traycerNotices),
+  closeToNext: (a, b) => a.closeToNext === b.closeToNext,
   turnId: (a, b) => a.turnId === b.turnId,
   manualRungAnchorId: (a, b) => a.manualRungAnchorId === b.manualRungAnchorId,
   routingSettledNoticeId: (a, b) =>
@@ -147,8 +152,15 @@ const CHAT_MESSAGE_FIELD_UNCHANGED: {
   // Rebuilt every pass for a multi-record turn, so compared by content: an
   // identity check would re-render that turn's rows on every token.
   turnMessageIds: (a, b) => sameMessageIds(a.turnMessageIds, b.turnMessageIds),
+  splitTurnRowIds: (a, b) =>
+    sameSplitOrder(a.splitTurnRowIds, b.splitTurnRowIds),
   // Rebuilt by every fold pass, so compared by content.
   sendRecordIds: (a, b) => sameSendRecordIds(a.sendRecordIds, b.sendRecordIds),
+  imageRecordIds: (a, b) =>
+    sameSendRecordIds(a.imageRecordIds, b.imageRecordIds),
+  // Rebuilt by every fold pass, so compared by content.
+  savedReactions: (a, b) =>
+    sameSavedReactions(a.savedReactions, b.savedReactions),
   senderLabel: (a, b) => a.senderLabel === b.senderLabel,
   // A member's picture can resolve after the row first painted.
   senderAvatarUrl: (a, b) => a.senderAvatarUrl === b.senderAvatarUrl,
@@ -160,7 +172,13 @@ const CHAT_MESSAGE_FIELD_UNCHANGED: {
   // Written once with the row, so carried by reference.
   questionAnswers: (a, b) => a.questionAnswers === b.questionAnswers,
   slackMessage: (a, b) => a.slackMessage === b.slackMessage,
+  excludedOutside: (a, b) => a.excludedOutside === b.excludedOutside,
+  joiningOutside: (a, b) => a.joiningOutside === b.joiningOutside,
+  outsideInputs: (a, b) => a.outsideInputs === b.outsideInputs,
+  queuedPrompt: (a, b) => a.queuedPrompt === b.queuedPrompt,
+  heldOutside: (a, b) => a.heldOutside === b.heldOutside,
   externalMessage: (a, b) => a.externalMessage === b.externalMessage,
+  finishedInTurn: (a, b) => a.finishedInTurn === b.finishedInTurn,
   announcement: (a, b) => a.announcement === b.announcement,
   options: (a, b) => a.options === b.options,
   // A settlement arrives as a new question object on the same row.
@@ -193,6 +211,47 @@ function sameMessageIds(
   return a.every((id, index) => id === b[index]);
 }
 
+// Every slice and steer shares one immutable order. Compare each pair of
+// orders once, otherwise comparing n rows of a streaming reply takes n²
+// id checks. Neither side should keep a previous render alive.
+const splitOrderMatches = new WeakMap<
+  readonly string[],
+  WeakMap<readonly string[], boolean>
+>();
+
+function sameSplitOrder(
+  a: readonly string[] | undefined,
+  b: readonly string[] | undefined,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  let matches = splitOrderMatches.get(a);
+  if (!matches) {
+    matches = new WeakMap();
+    splitOrderMatches.set(a, matches);
+  }
+  const cached = matches.get(b);
+  if (cached !== undefined) return cached;
+  const same = sameMessageIds(a, b);
+  matches.set(b, same);
+  return same;
+}
+
+function sameSavedReactions(
+  a: ChatMessage["savedReactions"],
+  b: ChatMessage["savedReactions"],
+): boolean {
+  if (a === b) return true;
+  if (a === undefined || b === undefined || a.length !== b.length) {
+    return false;
+  }
+  return a.every(
+    (reaction, index) =>
+      reaction.messageId === b[index].messageId &&
+      reaction.emoji === b[index].emoji,
+  );
+}
+
 function sameFoldedBackgroundEvents(
   a: ChatMessage["foldedBackgroundEvents"],
   b: ChatMessage["foldedBackgroundEvents"],
@@ -209,6 +268,22 @@ function sameFoldedBackgroundEvents(
       sameBackgroundEventEnding(event.ending, other.ending)
     );
   });
+}
+
+function sameTraycerNotices(
+  a: ChatMessage["traycerNotices"],
+  b: ChatMessage["traycerNotices"],
+): boolean {
+  if (a === b) return true;
+  if (a === undefined || b === undefined || a.length !== b.length) {
+    return false;
+  }
+  return a.every(
+    (notice, index) =>
+      notice.id === b[index].id &&
+      notice.text === b[index].text &&
+      notice.sentAt === b[index].sentAt,
+  );
 }
 
 function sameBackgroundEventEnding(
@@ -284,6 +359,14 @@ export function didTranscriptListKeySequenceChange(
   );
 }
 
+function sameTurnPart(
+  a: TranscriptRowPart | null,
+  b: TranscriptRowPart | null,
+): boolean {
+  if (a === null || b === null) return a === b;
+  return a.index === b.index && a.count === b.count;
+}
+
 /**
  * Whether two rows under the same key describe the same thing.
  *
@@ -302,15 +385,9 @@ export function isTranscriptListRowUnchanged(
   if (a.ordinal !== b.ordinal) return false;
   if (a.kind === "hydrated") {
     if (b.kind !== "hydrated") return false;
-    if (a.part === null || b.part === null) {
-      // One side splits and the other does not: the row changed shape, so it
-      // is never unchanged however its fields compare.
-      if (a.part !== b.part) return false;
-      return isChatMessageUnchanged(a.model, b.model);
-    }
-    if (a.part.index !== b.part.index || a.part.count !== b.part.count) {
+    if (a.activity !== b.activity || a.activityPieceOf !== b.activityPieceOf)
       return false;
-    }
+    if (!sameTurnPart(a.part, b.part)) return false;
     // A part is compared on the WHOLE turn, not on its own slice of segments.
     // `buildChatActivityTimeline` has whole-turn inputs - the question tools an
     // interview later in the turn suppresses, the trailing group it marks
@@ -382,10 +459,10 @@ export function computeStableTranscriptListRows(
   return previous.byKey === byKey ? previous : { result: prior, byKey };
 }
 
-/** Whether two rows' send-record maps hold the same entries. */
-export function sameSendRecordIds(
-  a: ReadonlyMap<string, string> | undefined,
-  b: ReadonlyMap<string, string> | undefined,
+/** Whether two rows’ record maps hold the same entries. */
+export function sameSendRecordIds<Key>(
+  a: ReadonlyMap<Key, string> | undefined,
+  b: ReadonlyMap<Key, string> | undefined,
 ): boolean {
   if (a === b) return true;
   if (a === undefined || b === undefined || a.size !== b.size) return false;

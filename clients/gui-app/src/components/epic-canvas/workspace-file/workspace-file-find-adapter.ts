@@ -1,4 +1,4 @@
-import { findTextMatches } from "@/lib/find-engine/find-text";
+import { findTextMatches } from "@traycer/protocol/common/find-text";
 import {
   FindEngine,
   isFindEngineSupported,

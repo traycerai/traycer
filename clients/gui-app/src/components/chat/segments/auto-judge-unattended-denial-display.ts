@@ -2,8 +2,7 @@
  * The line an unattended auto-mode refusal paints.
  *
  * Lives apart from the component so chat find can index the text the row
- * RENDERS rather than a second string that happens to agree today - the same
- * arrangement, and the same reason, as `importedChatMarkerLabel`.
+ * RENDERS rather than a second string that happens to agree today.
  */
 
 /**

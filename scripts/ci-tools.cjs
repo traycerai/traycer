@@ -96,17 +96,46 @@ function mirrorTransport(base) {
   return { base: base?.replace(/\/$/, ""), privateReadOptions: [] };
 }
 
+// The waits before each repeat of the upstream read, 17 seconds in all. The
+// mirror gets one attempt, because upstream is its fallback.
+const UPSTREAM_WAITS_SECONDS = [2, 5, 10];
+
+// curl exit codes for a connection that could not be made or broke during the
+// transfer: 6 host not resolved, 7 connect failed, 18 partial transfer, 35 TLS
+// handshake failed, 52 empty reply, 55 send failed, 56 receive failed, 92
+// HTTP/2 stream error. A timeout (28) has already used its whole time budget.
+const BROKEN_CONNECTION_EXITS = new Set([6, 7, 18, 35, 52, 55, 56, 92]);
+
+// Only a 5xx or a broken connection is worth another attempt. A 4xx and a
+// digest mismatch come back the same.
+function isTransientCurlError(error) {
+  if (!Number.isInteger(error.status)) return false;
+  const http = Number(error.stdout);
+  if (http >= 400) return http >= 500;
+  return BROKEN_CONNECTION_EXITS.has(error.status);
+}
+
+function sleepSeconds(seconds) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, seconds * 1000);
+}
+
 function download(entry, destination, mirror) {
   if (mirror !== null && !secureOrigin(mirror))
     throw new Error("Unsafe CI mirror origin");
   const transport = mirrorTransport(mirror);
   const stage = `${destination}.partial`;
   fs.mkdirSync(path.dirname(destination), { recursive: true });
-  for (const [origin, url, seconds] of [
+  // The last item is the wait before the next attempt at the same origin.
+  for (const [origin, url, seconds, wait] of [
     ...(mirror === null
       ? []
-      : [["mirror", `${transport.base}/${objectKey(entry)}`, 30]]),
-    ["upstream", entry.upstreamUrl, 180],
+      : [["mirror", `${transport.base}/${objectKey(entry)}`, 30, null]]),
+    ...[...UPSTREAM_WAITS_SECONDS, null].map((next) => [
+      "upstream",
+      entry.upstreamUrl,
+      180,
+      next,
+    ]),
   ]) {
     try {
       execFileSync(
@@ -122,11 +151,17 @@ function download(entry, destination, mirror) {
           String(seconds),
           "--output",
           stage,
+          "--write-out",
+          "%{http_code}",
           ...(origin === "mirror" ? transport.privateReadOptions : []),
           "--url",
           url,
         ],
-        { stdio: ["ignore", "ignore", "pipe"], timeout: (seconds + 5) * 1000 },
+        {
+          stdio: ["ignore", "pipe", "pipe"],
+          encoding: "utf8",
+          timeout: (seconds + 5) * 1000,
+        },
       );
       if (sha256(stage) !== entry.sha256) throw new Error("SHA-256 mismatch");
       fs.renameSync(stage, destination);
@@ -145,10 +180,20 @@ function download(entry, destination, mirror) {
       console.log(
         `[ci-tools] ${entry.name}: ${origin} failed verification or transport`,
       );
+      if (wait !== null && isTransientCurlError(error)) {
+        console.log(`[ci-tools] ${entry.name}: next attempt in ${wait} s`);
+        sleepSeconds(wait);
+        continue;
+      }
       if (origin === "upstream") {
-        throw new Error(`Both origins failed for ${objectKey(entry)}`, {
-          cause: error,
-        });
+        // The error itself stays out: Node prints a cause with curl's stderr,
+        // and its message for a curl killed by a signal holds that too.
+        const reason = Number.isInteger(error.status)
+          ? `curl exit ${error.status}`
+          : (error.code ?? error.signal ?? error.message);
+        throw new Error(
+          `Both origins failed for ${objectKey(entry)}: ${reason}`,
+        );
       }
     }
   }
@@ -363,7 +408,13 @@ function main(args) {
     return;
   }
   if (command === "cache-paths") {
-    append(process.env.GITHUB_OUTPUT, `lock-digest=${sha256(lockPath)}`);
+    // A saved cache keeps its files for as long as its key lasts, and the ones
+    // under the plain digest have no Electron checksums.
+    const suffix = names.includes("electron") ? "-checksums" : "";
+    append(
+      process.env.GITHUB_OUTPUT,
+      `lock-digest=${sha256(lockPath)}${suffix}`,
+    );
     if (!names.every((name) => /^[a-z0-9-]+$/.test(name)))
       throw new Error("Invalid tool cache name");
     const paths = names.map((name) =>
@@ -412,6 +463,9 @@ function main(args) {
       ? ["electron:x64", "electron:arm64"]
       : [name],
   );
+  // Where the Electron checksums came from, once for both architectures: the
+  // installer looks for each archive under this one address.
+  let checksumsUrl = null;
   for (const request of requests) {
     const [name, requestedArch] = request.split(":");
     if (name === "hooks") {
@@ -482,12 +536,20 @@ function main(args) {
       );
       if (!metadata)
         throw new Error("Electron checksum metadata is missing from the lock");
+      // Beside the archive, in the directory the cache keeps.
       const metadataPath = path.join(
-        cache,
+        path.dirname(archive),
         `${metadata.sha256}-SHASUMS256.txt`,
       );
-      const source = download(metadata, metadataPath, mirror);
-      const remote = new URL(source);
+      if (checksumsUrl === null) {
+        const cached =
+          fs.existsSync(metadataPath) &&
+          sha256(metadataPath) === metadata.sha256;
+        checksumsUrl = cached
+          ? metadata.upstreamUrl
+          : download(metadata, metadataPath, mirror);
+      }
+      const remote = new URL(checksumsUrl);
       remote.pathname = path.posix.dirname(remote.pathname);
       const cacheKey = crypto
         .createHash("sha256")

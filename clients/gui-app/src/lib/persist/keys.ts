@@ -1,3 +1,4 @@
+import type { ChatDraftAddress } from "@traycer-clients/shared/chat-draft-address";
 import type { ChatDraftSendScope } from "@traycer-clients/shared/landing-send-operations";
 
 // Centralized localStorage key construction for the gui-app persisted stores.
@@ -113,11 +114,6 @@ export const openEpicKey = (identity: string | null, epicId: string): string =>
 export const githubMentionFiltersKey = (identity: string | null): string =>
   scopedPersistKey(STORE_KEYS.githubMentionFilters, scopeBucket(identity));
 
-// What Settings ▸ Skills last showed skills for, for one account. Wiped on
-// sign-out with the account's other buckets.
-export const settingsSkillsPickKey = (identity: string | null): string =>
-  scopedPersistKey(STORE_KEYS.settingsSkillsPick, scopeBucket(identity));
-
 // The configuration Settings ▸ Environment shows in one window, for one
 // account: a pick names that account's computers and teams. Wiped on sign-out.
 export const settingsEnvironmentPickKey = (
@@ -130,6 +126,18 @@ export const settingsEnvironmentPickKey = (
     encodeURIComponent(windowId),
   );
 
+// Whether this device last saved one account's drafts for one computer to the
+// cloud. Read while the computer's owner is not known.
+export const draftPlaceKey = (
+  identity: string | null,
+  hostId: string,
+): string =>
+  scopedPersistKey(
+    "draft-place",
+    scopeBucket(identity),
+    encodeURIComponent(hostId),
+  );
+
 // The hostId this machine's OWN local host last published. Unscoped and
 // identity-free like the picker memory: it is a fact about this machine, not
 // about who is signed in. The directory uses it to keep the machine's own
@@ -137,6 +145,11 @@ export const settingsEnvironmentPickKey = (
 // window is exactly when no live local snapshot exists to tell it apart.
 export const lastLocalHostIdKey = (): string =>
   persistKey("last-local-host-id");
+
+// The account's computers as last listed, for a shell with no local host
+// (remembered-hosts.ts). Scoped: the rows are one account's.
+export const rememberedHostsKey = (identity: string): string =>
+  scopedPersistKey("remembered-hosts", scopeBucket(identity));
 
 // The installed mobile app's window identity (browser-tab-identity.ts).
 // Identity-free like the key above: it names the device, not who is signed in,
@@ -244,11 +257,35 @@ export const deliveryRestoreAckKey = (scope: ChatDraftSendScope): string =>
 export const retiredDeliveryRestoreAckKeyPrefix = (): string =>
   `${persistKey("delivery-restore-ack")}:`;
 
+// What is written in a chat's box before its computer lets the person open the
+// chat: one key per window, which appends its own segment, so windows never
+// write over each other's text.
+export const heldComposerDraftKeyPrefix = (
+  accountId: string,
+  address: ChatDraftAddress,
+): string =>
+  `${scopedPersistKey(
+    "held-composer-drafts",
+    encodeURIComponent(accountId),
+    encodeURIComponent(address.epicId),
+    encodeURIComponent(address.chatId),
+  )}:`;
+
 export const readingPositionKeyPrefix = (accountId: string): string =>
   `${scopedPersistKey(
     "reading-position",
     encodeURIComponent(scopeBucket(accountId)),
   )}:`;
+
+export const computerModelLookKey = (
+  viewer: string,
+  computer: string,
+  catalog: string,
+): string =>
+  scopedPersistKey(
+    "computer-model-look",
+    ...[viewer, computer, catalog].map(encodeURIComponent),
+  );
 
 // Host-scoped (not identity-scoped): the worktrees panel's warm-open snapshot
 // of per-path activity entries (worktrees-enrichment-persistence.ts). A host
@@ -331,11 +368,6 @@ export const PERSIST_STORES = [
   {
     camelName: "settingsEnvironmentPick",
     leaf: "settings-environment-pick",
-    kind: "scoped",
-  },
-  {
-    camelName: "settingsSkillsPick",
-    leaf: "settings-skills-pick",
     kind: "scoped",
   },
 
@@ -423,14 +455,23 @@ export const PERSIST_STORES = [
     leaf: "delivery-restore-ack",
     kind: "static",
   },
+  // Enumerated under the `held-composer-drafts` leaf, but persisted as one key
+  // per account, task, chat and window (see `heldComposerDraftKeyPrefix`). The
+  // `traycer-gui-app:` prefix sweep in `wipe.ts` clears every one of them.
   {
-    camelName: "artifactReadState",
-    leaf: "artifact-read-state",
+    camelName: "heldComposerDraft",
+    leaf: "held-composer-drafts",
     kind: "static",
   },
   { camelName: "gitPanel", leaf: "git-panel", kind: "static" },
   { camelName: "prPanel", leaf: "pr-panel", kind: "static" },
   { camelName: "prPresence", leaf: "pr-presence", kind: "static" },
+  {
+    camelName: "dashboardPreferences",
+    leaf: "dashboard-preferences",
+    kind: "static",
+  },
+  { camelName: "workersView", leaf: "workers-view", kind: "static" },
   {
     camelName: "initialChatHandoff",
     leaf: "initial-chat-handoffs",
@@ -449,6 +490,8 @@ export const PERSIST_STORES = [
     leaf: "pending-sandbox-sends",
     kind: "static",
   },
+  // Messages a chat could not deliver, kept there as "Not sent".
+  { camelName: "unsentMessages", leaf: "unsent-messages", kind: "static" },
   { camelName: "leftPanel", leaf: "left-panel", kind: "static" },
   { camelName: "commGraphPanel", leaf: "comm-graph-panel", kind: "static" },
   {
@@ -513,8 +556,9 @@ export const PERSIST_STORES = [
     leaf: "courier-detailed-view",
     kind: "static",
   },
-  // The view this device's next new bot starts in. Its own key, so a pick
-  // here and a chat's switch in another window never overwrite each other.
+  // The view every bot chat and thread the person has not switched shows on
+  // this device. Its own key, so a pick here and a chat's switch in another
+  // window never overwrite each other. Named for the new bots it once covered.
   {
     camelName: "courierNewBotsView",
     leaf: "courier-new-bots-view",
@@ -630,10 +674,17 @@ export const PERSIST_STORES = [
     leaf: "team-continue-caution-seen",
     kind: "static",
   },
-  // Each claim notice is shown once per device.
+  // The people whose Archive or Delete bot no longer asks first
+  // (`bot-rules-list-store.ts`).
   {
-    camelName: "claimNoticesTold",
-    leaf: "claim-notices-told",
+    camelName: "botRulesListHidden",
+    leaf: "bot-rules-list-hidden",
+    kind: "static",
+  },
+  // Each finished task move is told once per device (`task-move-told-store.ts`).
+  {
+    camelName: "taskMovesTold",
+    leaf: "task-moves-told",
     kind: "static",
   },
   // Per device, per signed-in person, per thread chat: whether the person
@@ -650,10 +701,53 @@ export const PERSIST_STORES = [
     leaf: "chat-greetings",
     kind: "static",
   },
+  // The page revision each comment attached to a message on this device was made
+  // on (`attached-comment-revision-store.ts`).
+  {
+    camelName: "attachedCommentRevisions",
+    leaf: "attached-comment-revisions",
+    kind: "static",
+  },
+  // How far the person got in the What's new tour on this device, and the bot
+  // they made in it (`whats-new-progress-store.ts`).
+  {
+    camelName: "whatsNewProgress",
+    leaf: "whats-new-progress",
+    kind: "static",
+  },
+  // The bot somebody is adding to Teams, by environment
+  // (`teams-adding-store.ts`).
+  {
+    camelName: "teamsAdding",
+    leaf: "teams-adding",
+    kind: "static",
+  },
+  // The bots whose removal from Jira somebody dismissed
+  // (`jira-removals-dismissed-store.ts`).
+  {
+    camelName: "jiraRemovalsDismissed",
+    leaf: "jira-removals-dismissed",
+    kind: "static",
+  },
+  // Per device, the Bots order each person was last served for a task
+  // (`bot-order-memory-store.ts`).
+  {
+    camelName: "botOrderMemory",
+    leaf: "bot-order-memory",
+    kind: "static",
+  },
 
   // ── Non-zustand keys ─────────────────────────────────────────────────────
   // `last-route:<windowId>` — per-window router history (persistent-history.ts).
   { camelName: "lastRoute", leaf: "last-route", kind: "static" },
+  // `saved-call-length:<callId>`: the length of a call in progress, for the
+  // next start to report when the app goes away during it
+  // (lib/voice/saved-call-length.ts).
+  {
+    camelName: "savedCallLength",
+    leaf: "saved-call-length",
+    kind: "static",
+  },
   // This machine's own local host id (host-directory-service.ts).
   { camelName: "lastLocalHostId", leaf: "last-local-host-id", kind: "static" },
   // The installed mobile app's per-install window id (browser-tab-identity.ts).
@@ -694,6 +788,11 @@ export const PERSIST_STORES = [
   {
     camelName: "appLocalNotificationDisplayReceipt",
     leaf: "app-local-notification-display-receipt",
+    kind: "scoped",
+  },
+  {
+    camelName: "computerModelLook",
+    leaf: "computer-model-look",
     kind: "scoped",
   },
   // `worktree-activity-cache:<hostId>` — the worktrees panel's warm-open

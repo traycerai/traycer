@@ -168,10 +168,27 @@ function writtenByAnotherPerson(
 }
 
 /**
+ * Whether a message held here follows `messageId`, or `undefined` when that
+ * one is not held. A person's reaction is no message: an edit takes it away
+ * with the rest, but it is not one of the messages the person is warned of.
+ */
+export function messageFollows(
+  messages: ReadonlyArray<OpenMessage>,
+  messageId: string,
+): boolean | undefined {
+  const index = messages.findIndex(
+    (message) => message.role === "user" && message.messageId === messageId,
+  );
+  return index === -1
+    ? undefined
+    : messages
+        .slice(index + 1)
+        .some((message) => !isPersonReactionRecord(message));
+}
+
+/**
  * Whether sending an edit of `messageId` clears any message after it: so
  * when one follows it, or when the window does not hold every row below it.
- * A person's reaction after it is no message: the edit takes it away with the
- * rest, but it is not one of the messages the person is warned of.
  */
 export function editClearsLaterMessages(input: {
   readonly messages: ReadonlyArray<OpenMessage>;
@@ -185,29 +202,31 @@ export function editClearsLaterMessages(input: {
   ) {
     return true;
   }
-  const index = messages.findIndex(
-    (message) => message.role === "user" && message.messageId === messageId,
-  );
-  return (
-    index === -1 ||
-    messages
-      .slice(index + 1)
-      .some((message) => !isPersonReactionRecord(message))
-  );
+  return messageFollows(messages, messageId) ?? true;
+}
+
+interface QuotedMessageQuestion {
+  readonly messages: ReadonlyArray<OpenMessage>;
+  readonly transcriptWindow: TranscriptWindow | null;
+  readonly editedMessageId: string;
+  readonly quoted: CourierQuotedMessage;
 }
 
 /**
  * Whether an edit of `editedMessageId` clears the message a pending reply
  * quotes: a person's message by its id or a bot's bubble by its block id, at
  * or after the edited one. One not loaded here may be below it whenever the
- * window does not hold every row from the edited message.
+ * window does not hold every row from the edited message, so it counts as
+ * cleared.
  */
-export function editClearsQuotedMessage(input: {
-  readonly messages: ReadonlyArray<OpenMessage>;
-  readonly transcriptWindow: TranscriptWindow | null;
-  readonly editedMessageId: string;
-  readonly quoted: CourierQuotedMessage;
-}): boolean {
+export function editClearsQuotedMessage(input: QuotedMessageQuestion): boolean {
+  return quotedMessageCleared(input) ?? true;
+}
+
+/** As above, or `undefined` when these records cannot tell. */
+export function quotedMessageCleared(
+  input: QuotedMessageQuestion,
+): boolean | undefined {
   const { messages: records, quoted, transcriptWindow } = input;
   if (transcriptWindow !== null) {
     const positions = skeletonOrdinalByRowId(transcriptWindow.skeleton);
@@ -242,10 +261,10 @@ export function editClearsQuotedMessage(input: {
         message.blocks.some((block) => block.blockId === quoted.blockId),
   );
   if (edited !== -1 && quotedAt !== -1) return quotedAt >= edited;
-  return (
-    input.transcriptWindow !== null &&
-    !holdsEveryRecordFrom(input.transcriptWindow, input.editedMessageId)
-  );
+  return transcriptWindow === null ||
+    holdsEveryRecordFrom(transcriptWindow, input.editedMessageId)
+    ? false
+    : undefined;
 }
 
 // An assistant record can straddle the edited steer. Use the slice

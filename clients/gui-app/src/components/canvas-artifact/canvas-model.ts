@@ -4,11 +4,20 @@ import type {
   CanvasLayoutSnapshot,
   CanvasNote,
 } from "@traycer/protocol/persistence/epic/canvas-layout";
+import {
+  boardFrame,
+  canvasItemPage,
+} from "@traycer/protocol/comments/canvas-comment-places";
 
 import type { SandboxArtifactBridge } from "@traycer-clients/shared/platform/sandbox-artifacts";
 import { artifactMountsShareSite } from "@/lib/sandbox/artifact-serving/artifact-address";
 
-export const CANVAS_LOCAL_ORIGIN = Symbol("canvas-local");
+export {
+  boardFrame,
+  boardName,
+  canvasItemPage,
+} from "@traycer/protocol/comments/canvas-comment-places";
+
 const LIVE_BOARD_BYTES_PER_SLOT = 40 * 1024;
 /**
  * How many board frames a canvas keeps live, in slots of
@@ -56,9 +65,6 @@ export function canvasDevice(
     ? "phone"
     : "tablet";
 }
-/** The selection/board inspector is parked, not removed: the panels stay in
- * the tree behind this flag until the inspector earns its place in the UI. */
-export const CANVAS_INSPECTOR_ENABLED: boolean = false;
 export const BOARD_HEADER_HEIGHT = 36;
 export type CanvasTool =
   | "select"
@@ -97,14 +103,6 @@ export function canvasToolForKey(key: string): CanvasTool | null {
     ? TOOL_KEYS[key.toLowerCase()]
     : null;
 }
-export function boardFrame(board: CanvasBoard): CanvasBoardFrame {
-  return {
-    x: board.x ?? 0,
-    y: board.y ?? 0,
-    w: Math.max(80, board.w ?? 1280),
-    h: Math.max(60, board.h ?? 800),
-  };
-}
 /**
  * `files` holds the committed manifest's paths. `canvas.json` can name a
  * board whose file was never committed, and such a board is left off the
@@ -116,9 +114,8 @@ export function canvasPageItems(
   page: string,
   files: ReadonlySet<string> | null,
 ): CanvasPageItems {
-  const first = snapshot.pages.at(0)?.id ?? "";
   const onPage = (item: CanvasBoard | CanvasNote): boolean =>
-    (item.page ?? first) === page;
+    canvasItemPage(snapshot.pages, item) === page;
   return {
     boards: snapshot.order.flatMap((path) => {
       const board = snapshot.boards[path];
@@ -129,6 +126,26 @@ export function canvasPageItems(
         : [];
     }),
     notes: Object.entries(snapshot.notes).filter(([, note]) => onPage(note)),
+  };
+}
+/** The pages a canvas has, and the boards drawn on any of them. */
+export interface CanvasDrawnItems {
+  readonly pages: readonly string[];
+  readonly boards: readonly string[];
+}
+/** `files` is as in {@link canvasPageItems}. */
+export function canvasDrawnItems(
+  snapshot: CanvasLayoutSnapshot,
+  files: ReadonlySet<string> | null,
+): CanvasDrawnItems {
+  // A layout that lists no pages is drawn as one, without an id.
+  const pages =
+    snapshot.pages.length === 0 ? [""] : snapshot.pages.map(({ id }) => id);
+  return {
+    pages,
+    boards: pages.flatMap((page) =>
+      canvasPageItems(snapshot, page, files).boards.map(([path]) => path),
+    ),
   };
 }
 /** The boards fullscreen steps through: the reading order, pages included. */
@@ -155,6 +172,7 @@ export function selectLiveBoards({
   viewport,
   fullscreenBoard,
   playingBoard,
+  revealingBoard,
   recentBoards,
   slotBudget,
 }: {
@@ -164,11 +182,16 @@ export function selectLiveBoards({
   readonly viewport: CanvasBoardFrame;
   readonly fullscreenBoard: string | null;
   readonly playingBoard: string | null;
+  readonly revealingBoard: string | null;
   readonly recentBoards: readonly string[];
   readonly slotBudget: number;
-}): ReadonlySet<string> {
-  const live = new Set<string>();
-  if (slotBudget <= 0) return live;
+}): {
+  readonly desired: ReadonlySet<string>;
+  readonly visible: ReadonlySet<string>;
+} {
+  const desired = new Set<string>();
+  const visible = new Set<string>();
+  if (slotBudget <= 0) return { desired, visible };
   const available = (path: string): boolean =>
     Object.hasOwn(boards, path) &&
     (byteLengths === null || Object.hasOwn(byteLengths, path));
@@ -180,16 +203,26 @@ export function selectLiveBoards({
         path,
         order,
         visible:
-          frame.x < viewport.x + viewport.w &&
-          frame.x + frame.w > viewport.x &&
-          frame.y < viewport.y + viewport.h &&
-          frame.y + frame.h > viewport.y,
+          // A play link gets its turn during the glide, even before the camera settles.
+          (path === playingBoard && path === revealingBoard) ||
+          (frame.x < viewport.x + viewport.w &&
+            frame.x + frame.w > viewport.x &&
+            frame.y < viewport.y + viewport.h &&
+            frame.y + frame.h > viewport.y),
         distance:
           (frame.x + frame.w / 2 - viewport.x - viewport.w / 2) ** 2 +
           (frame.y + frame.h / 2 - viewport.y - viewport.h / 2) ** 2,
       };
     })
     .sort((a, b) => a.distance - b.distance || a.order - b.order);
+  // Until the first stage measurement only the page is known.
+  if (fullscreenBoard !== null) visible.add(fullscreenBoard);
+  else {
+    for (const board of nearest) {
+      if (board.visible || viewport.w === 0 || viewport.h === 0)
+        visible.add(board.path);
+    }
+  }
   const candidates = new Set([
     ...(fullscreenBoard === null ? [] : [fullscreenBoard]),
     ...(playingBoard === null ? [] : [playingBoard]),
@@ -203,11 +236,11 @@ export function selectLiveBoards({
     const weight =
       1 + Math.floor((byteLengths?.[path] ?? 0) / LIVE_BOARD_BYTES_PER_SLOT);
     // Even an unusually large board must be viewable when it has priority.
-    if (live.size > 0 && used + weight > slotBudget) continue;
-    live.add(path);
+    if (desired.size > 0 && used + weight > slotBudget) continue;
+    desired.add(path);
     used += weight;
   }
-  return live;
+  return { desired, visible };
 }
 export interface CursorThrottle<T> {
   readonly push: (value: T) => void;
@@ -246,6 +279,16 @@ export function createCursorThrottle<T>(
     },
   };
 }
+
+/**
+ * Radix returns focus to the trigger on a timer after the menu unmounts.
+ * A press in between can already have given the keyboard to a playing board
+ * or another control. Let the trigger take it back only if it is free.
+ */
+export function preserveFocusOnCanvasMenuClose(event: Event): void {
+  if (document.activeElement !== document.body) event.preventDefault();
+}
+
 export function isCanvasTextInput(
   target: EventTarget | null,
   surface: HTMLElement,
@@ -254,9 +297,9 @@ export function isCanvasTextInput(
   // React portals bubble through the surface, but their controls own focus.
   if (!surface.contains(target)) return true;
   const control = target.closest(
-    "input,textarea,select,[contenteditable=true],[role=textbox],[role=menu],[role=dialog],[data-canvas-note-controls]",
+    "input,textarea,select,[contenteditable=true],[role=textbox],[role=menu],[role=dialog],dialog,[data-canvas-note-controls]",
   );
-  // A settings dialog containing the whole canvas is not a canvas input.
+  // A dialog containing the whole canvas is not a canvas input.
   return control !== null && surface.contains(control);
 }
 export function noteDimensions(note: CanvasNote): {
@@ -282,7 +325,67 @@ export function noteDimensions(note: CanvasNote): {
     height: Math.max(12, note.h ?? (note.type === "title" ? 64 : 160)),
   };
 }
-/** "boards/sign-in.html" reads as "sign-in" when the agent gave no title. */
-export function boardName(path: string): string {
-  return (path.split("/").at(-1) ?? path).replace(/\.html?$/i, "");
+
+export function notePosition(note: CanvasNote): CanvasPoint {
+  return {
+    x: Math.min(note.x ?? 0, note.x2 ?? note.x ?? 0),
+    y: Math.min(note.y ?? 0, note.y2 ?? note.y ?? 0),
+  };
+}
+
+export function noteFrame(note: CanvasNote): CanvasBoardFrame {
+  const { width, height } = noteDimensions(note);
+  return { ...notePosition(note), w: width, h: height };
+}
+
+/**
+ * A mark that is ink alone: an outline, a line or a pen stroke. Only its ink
+ * takes the pointer, so what it is drawn around stays in reach.
+ */
+export function isInkNote(note: CanvasNote): boolean {
+  return (
+    note.type === "rect" ||
+    note.type === "oval" ||
+    note.type === "line" ||
+    note.type === "arrow" ||
+    note.type === "pen"
+  );
+}
+/**
+ * The colour a note shows: its own, or else the ink of a mark or a Text and
+ * the fill of a Note, which is also what a note of no type is.
+ */
+export function shownNoteColor(note: CanvasNote): string {
+  if (note.color !== undefined) return note.color;
+  return isInkNote(note) || note.type === "title"
+    ? "var(--foreground)"
+    : "var(--card)";
+}
+/** The one line a Text shows, a line break in it as a space. */
+export function titleLine(text: string | undefined): string {
+  return (text ?? "").replace(/\s*\n\s*/g, " ");
+}
+/** What stands in for the words of an empty Text or Note. */
+export const NO_WORDS = "Type something";
+/** How large a Text's words are, unless it sets a size. */
+export const TITLE_FONT_SIZE = 30;
+/** A drawn item where the canvas shows it, a move or resize under way included. */
+export interface PlacedNote {
+  readonly note: CanvasNote;
+  readonly frame: CanvasBoardFrame;
+}
+/** A board drawn on the canvas: its page, and where on it the board is. */
+export interface PlacedBoard {
+  readonly page: string;
+  readonly frame: CanvasBoardFrame;
+}
+/** What is drawn on one page of the canvas, by its id or path. */
+export interface PlacedCanvasItems {
+  readonly notes: ReadonlyMap<string, PlacedNote>;
+  readonly boards: ReadonlyMap<string, PlacedBoard>;
+}
+/** The drawn item a comment is on: its key under `notes`, and how it is quoted. */
+export interface CommentedNote {
+  readonly noteId: string;
+  readonly quote: string;
 }

@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -20,6 +20,8 @@ import type { TaskSandboxPlan } from "../../store/task-create-keys";
 import type { CommandContext } from "../../runner/runner";
 import { noopLogger } from "../../logger";
 import { CLI_ERROR_CODES, CliError } from "../../runner/errors";
+import { recordingOutput } from "./task-cloud-test-support";
+import { disposeAndRemoveCredentialsDirectory } from "./credentials-reserve-test-support";
 
 const paths = vi.hoisted(() => ({ credentials: "" }));
 const USER_ID = "sandbox-send-recovery-user";
@@ -87,7 +89,9 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   vi.unstubAllGlobals();
-  await rm(home, { recursive: true, force: true });
+  const dir = home;
+  home = "";
+  await disposeAndRemoveCredentialsDirectory(dir, []);
 });
 
 function catalogue(): SandboxCatalogue {
@@ -253,10 +257,15 @@ describe("task sandbox request bearer recovery", () => {
     const sent = installRecoveryFetch("/api/sandboxes/catalogue", () =>
       Response.json({ ...catalogue(), offeredAgents: ["traycer"] }),
     );
-    const result = await planTaskSandbox(await cloud(), null, {
-      harnessId: "codex",
-      model: "test",
-    });
+    const result = await planTaskSandbox(
+      await cloud(),
+      null,
+      {
+        harnessId: "codex",
+        model: "test",
+      },
+      recordingOutput(),
+    );
     expect(result.teamId).toBeNull();
     expect(sent).toEqual(bearerPair);
   });
@@ -285,10 +294,15 @@ describe("task sandbox request bearer recovery", () => {
         return Response.json({}, { status: 404 });
       }),
     );
-    await planTaskSandbox(await cloud(), null, {
-      harnessId: "traycer",
-      model: "traycer:test-model",
-    });
+    await planTaskSandbox(
+      await cloud(),
+      null,
+      {
+        harnessId: "traycer",
+        model: "traycer:test-model",
+      },
+      recordingOutput(),
+    );
     expect(modelCalls).toBe(2);
     expect(sent).toEqual(bearerPair);
   });
@@ -366,10 +380,15 @@ describe("task sandbox request bearer recovery", () => {
       }),
     );
     await expect(
-      planTaskSandbox(await cloud(), null, {
-        harnessId: "codex",
-        model: "test",
-      }),
+      planTaskSandbox(
+        await cloud(),
+        null,
+        {
+          harnessId: "codex",
+          model: "test",
+        },
+        recordingOutput(),
+      ),
     ).rejects.toThrow();
     expect(sent).toEqual([`Bearer ${tokenA}`]);
   });

@@ -16,12 +16,18 @@ import { describe, expect, it } from "vitest";
  * patch file, so what it certifies is the code the renderer loads.
  */
 describe("@xterm/addon-canvas cursor layer patch", () => {
+  const require = createRequire(import.meta.url);
+  const source = readFileSync(require.resolve("@xterm/addon-canvas"), "utf8");
+
   it("skips the off-RenderService cursor paints while synchronized output is on", () => {
-    const require = createRequire(import.meta.url);
-    const source = readFileSync(require.resolve("@xterm/addon-canvas"), "utf8");
     expect(source).toContain("_render(e){/* Local patch (traycer):");
     expect(source).toContain(
       "if(this._coreService.decPrivateModes.synchronizedOutput)return;if(!this._coreService.isCursorInitialized||this._coreService.isCursorHidden)return void this._clearCursor();",
     );
+  });
+
+  // What it does is decided in `browser-tests/caret-rests.spec.ts`.
+  it("stops the blink of a cursor left untouched for five minutes", () => {
+    expect(source).toContain("_restWhenUntouched(){");
   });
 });

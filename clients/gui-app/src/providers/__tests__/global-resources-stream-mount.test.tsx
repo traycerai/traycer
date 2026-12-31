@@ -99,6 +99,7 @@ describe("GlobalResourcesStreamMount", () => {
     __setResourcesStreamClientFactoryForTests(() => ({
       close: () => undefined,
       setDemand: (demand) => demands.push(demand),
+      refreshNames: () => undefined,
     }));
 
     const view = render(<GlobalResourcesStreamMount interactive={false} />);
@@ -121,6 +122,7 @@ describe("GlobalResourcesStreamMount", () => {
     __setResourcesStreamClientFactoryForTests(() => ({
       close: () => undefined,
       setDemand: (demand) => demands.push(demand),
+      refreshNames: () => undefined,
     }));
     render(<GlobalResourcesStreamMount interactive={false} />);
     expect(demands).toEqual(["background"]);
@@ -144,7 +146,11 @@ describe("GlobalResourcesStreamMount", () => {
     let builds = 0;
     __setResourcesStreamClientFactoryForTests((_scope, _callbacks) => {
       builds += 1;
-      return { close: () => undefined, setDemand: () => undefined };
+      return {
+        close: () => undefined,
+        setDemand: () => undefined,
+        refreshNames: () => undefined,
+      };
     });
 
     render(<GlobalResourcesStreamMount interactive={false} />);
@@ -176,7 +182,11 @@ describe("GlobalResourcesStreamMount", () => {
     __setResourcesStreamClientFactoryForTests((_scope, callbacks) => {
       builds += 1;
       captured = callbacks;
-      return { close: () => undefined, setDemand: () => undefined };
+      return {
+        close: () => undefined,
+        setDemand: () => undefined,
+        refreshNames: () => undefined,
+      };
     });
 
     render(<GlobalResourcesStreamMount interactive={false} />);
@@ -213,7 +223,11 @@ describe("GlobalResourcesStreamMount", () => {
     __setResourcesStreamClientFactoryForTests((_scope, callbacks) => {
       builds += 1;
       captured = callbacks;
-      return { close: () => undefined, setDemand: () => undefined };
+      return {
+        close: () => undefined,
+        setDemand: () => undefined,
+        refreshNames: () => undefined,
+      };
     });
 
     render(<GlobalResourcesStreamMount interactive={false} />);
@@ -246,7 +260,11 @@ describe("GlobalResourcesStreamMount", () => {
     __setResourcesStreamClientFactoryForTests((_scope, callbacks) => {
       builds += 1;
       captured = callbacks;
-      return { close: () => undefined, setDemand: () => undefined };
+      return {
+        close: () => undefined,
+        setDemand: () => undefined,
+        refreshNames: () => undefined,
+      };
     });
 
     render(<GlobalResourcesStreamMount interactive={false} />);
@@ -284,6 +302,7 @@ describe("GlobalResourcesStreamMount · demand across holders (desktop)", () => 
       return {
         close: () => undefined,
         setDemand: (demand) => demands.push(demand),
+        refreshNames: () => undefined,
       };
     });
   });

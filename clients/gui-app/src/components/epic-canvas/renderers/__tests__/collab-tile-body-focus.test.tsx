@@ -1,3 +1,4 @@
+import { EpicSurfaceActiveContext } from "@/components/epic-tabs/epic-surface-route-context";
 import {
   act,
   fireEvent,
@@ -116,6 +117,10 @@ vi.mock("@/hooks/artifacts/use-artifact-image-paste", () => ({
 vi.mock("@/components/epic-canvas/panels/epic-usage-entry-point", () => ({
   EpicUsageRequestDialog: () => null,
 }));
+vi.mock(
+  "@/components/factory-dashboard/changes/dashboard-drafted-requests",
+  () => ({ DashboardDraftedRequests: () => null }),
+);
 vi.mock("@/providers/resources-stream-mount", () => ({
   EpicResourcesFallbackMount: () => null,
 }));
@@ -177,7 +182,9 @@ function FocusSurface(props: {
         }}
       >
         <ArtifactContext.Provider value={rig.documents[0].artifactId}>
-          <EpicShell epicId={rig.epicId} tabId={rig.tabId} active={false} />
+          <EpicSurfaceActiveContext value={false}>
+            <EpicShell epicId={rig.epicId} tabId={rig.tabId} />
+          </EpicSurfaceActiveContext>
         </ArtifactContext.Provider>
       </EpicSessionPresentationContext.Provider>
       <input aria-label="Chat input" />

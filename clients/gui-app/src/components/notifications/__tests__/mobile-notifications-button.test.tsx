@@ -8,13 +8,14 @@ const testState: { bellState: NotificationBellState; unread: number } = {
 };
 
 vi.mock("@/stores/notifications/merged-notifications", async () => {
-  // `notificationBellAccessibleLabel` is a pure helper on the real module -
-  // keep it, so the label assertions exercise the shipped copy.
+  // The rest of the real module is kept, so the label assertions exercise the
+  // shipped copy.
   const actual = await vi.importActual<
     typeof import("@/stores/notifications/merged-notifications")
   >("@/stores/notifications/merged-notifications");
   return {
-    notificationBellAccessibleLabel: actual.notificationBellAccessibleLabel,
+    // The Needs you count reads the real row selectors over empty stores.
+    ...actual,
     useMergedNotificationUnreadCount: () => testState.unread,
     useNotificationBellState: () => testState.bellState,
     useNotificationCenterHostState: () => ({ isPartial: false }),
@@ -43,6 +44,8 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MobileNotificationsButton } from "@/components/notifications/mobile-notifications-button";
+import { DEFAULT_NOTIFICATION_NOTIFY } from "@/lib/notifications/notification-notify";
+import { useSettingsStore } from "@/stores/settings/settings-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useNotificationsPopoverStore } from "@/stores/notifications/notifications-popover-store";
 import {
@@ -138,9 +141,15 @@ describe("MobileNotificationsButton", () => {
 
   describe("over waiting skill rows and changed-without-approval lines", () => {
     beforeEach(() => {
+      useSettingsStore.setState({
+        notificationNotify: { ...DEFAULT_NOTIFICATION_NOTIFY, info: true },
+      });
       signInAsSkillBellUser();
     });
     afterEach(() => {
+      useSettingsStore.setState({
+        notificationNotify: DEFAULT_NOTIFICATION_NOTIFY,
+      });
       resetSkillBell();
       useAuthStore.getState().setSignedOut();
     });

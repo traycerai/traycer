@@ -1,6 +1,9 @@
 import {
   artifactSeedCoverageSchema,
+  artifactSessionRecordSchemaV18,
+  type ArtifactPlacing,
   type ArtifactSeedCoverage,
+  type ArtifactSessionRecordV18,
 } from "@traycer/protocol/host/epic/artifact-subscribe";
 /**
  * The main-thread <-> runtime-worker message contract.
@@ -193,6 +196,7 @@ import type { ChatRecordDelta } from "../../host-transport/chat-records-stream-c
  *
  * Version 28 adds `retry-chat-migration` and its `main/lane-unary` request. A
  * v27 worker throws on the unknown command, which is fatal for the runtime.
+ * (It was 26 until main took 26 and 27.)
  *
  * Version 29 removes the root-state transfer calls and direct root mutations,
  * scopes endpoint-change refresh requests to refused task lanes, and carries
@@ -200,8 +204,46 @@ import type { ChatRecordDelta } from "../../host-transport/chat-records-stream-c
  *
  * Version 30 adds the remote archive confirmation variant. A v29 worker
  * would dispatch it as a confirmed removal.
+ *
+ * Version 31 removes the attachment calls. A v30 renderer's picture read would
+ * come back `unserved` and reject, where it used to answer `null`.
+ *
+ * Version 32 adds the session records call. A v31 worker would leave it
+ * unserved, and every held edit would be placed again.
+ *
+ * Version 33 adds `body/placed-refused`, the position of a materialized copy
+ * and what a carry or replay states of the edits it places. A v32 renderer
+ * would keep showing a copy the host refused.
+ *
+ * Version 34 carries both state-resume candidates in provider-form params.
+ * Main chooses by wire major and reports each state declaration to the worker.
+ *
+ * Version 35 adds `observe-lane-pins`, the index lane's pin answers for this
+ * device's lane writes and main's dispatch marks, the attempt on
+ * `main/write-command`, and on its reply what main's pin showed of a lane
+ * write's artifact. An older worker throws on the unknown command, which is
+ * fatal for the runtime.
+ *
+ * Version 36 adds `proven` to the `command/adopt-replacement` activation: the
+ * carried lane writes main's pins proved as its wait ended. An older worker
+ * would send the rest.
+ *
+ * Version 37 binds a task-authorized state line to the status subscription
+ * cycle that selected it.
+ *
+ * Version 38 adds `taskStateSelectionSupported` to the bootstrap, the page's
+ * answer for the worker's lane selection.
+ *
+ * Version 39 adds `apply-unlisted-chat-rows`. An older worker throws on the
+ * unknown command, which is fatal for the runtime.
+ *
+ * Version 40 adds `fieldValues` to `main/write-command`: what a lane write's
+ * field may show with no peer's edit, for main to judge the write on. Its
+ * failed reply gains `mayHaveRun` and `attemptDidNotRun`.
+ *
+ * Version 41 adds the artifact membership refresh call and its projection.
  */
-export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 30;
+export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 41;
 
 /**
  * The runtime facts main's books read between settlements.
@@ -326,6 +368,16 @@ export interface RuntimeWorkerBootstrap {
    * of log lines that are otherwise indistinguishable.
    */
   readonly windowLabel: string;
+  /**
+   * Whether the page offers the task state stream that carries no artifact
+   * rows. The reader is the worker's lane selection, which asks the status
+   * stream for its selection proof only when this is true.
+   *
+   * Handed over rather than computed in the worker: the answer needs the list
+   * of every host method, and importing that list would more than double the
+   * code each task's worker loads before it can answer.
+   */
+  readonly taskStateSelectionSupported: boolean;
 }
 
 export interface RuntimeWorkerLogEntry {
@@ -357,6 +409,7 @@ export type MainToWorkerEvent =
       readonly version: StreamProxySessionVersion;
     }
   | { readonly kind: "stream/status"; readonly status: StreamProxyStatus }
+  | { readonly kind: "stream/state-declaration"; readonly streamId: number }
   | {
       /**
        * Client-wide versions, per-method support, and the doc arm - one event
@@ -459,6 +512,11 @@ export interface BodyCutCoverage {
    */
   readonly sequences: readonly number[];
   /**
+   * Edits acknowledged before without a position, which the version at
+   * `acknowledgement`'s position holds.
+   */
+  readonly savedSequences?: readonly number[];
+  /**
    * Present only when a `docAck` or a whole copy covered them; absent for a
    * delta seed or a replay.
    */
@@ -473,6 +531,15 @@ export interface BodyCutCoverage {
 export interface BodyOffered {
   readonly docKey: string;
   readonly offered: boolean;
+}
+
+/**
+ * The host refused a placing in `docGuid`. None of what this client placed
+ * there or typed on it since is in the document.
+ */
+export interface BodyPlacedRefused {
+  readonly docKey: string;
+  readonly docGuid: string;
 }
 
 export type WorkerToMainEvent =
@@ -547,6 +614,7 @@ export type WorkerToMainEvent =
     }
   | ({ readonly kind: "body/cuts-covered" } & BodyCutCoverage)
   | ({ readonly kind: "body/offered" } & BodyOffered)
+  | ({ readonly kind: "body/placed-refused" } & BodyPlacedRefused)
   | {
       /** A remote presence frame for one body, for main's `Awareness`. */
       readonly kind: "body/awareness-in";
@@ -631,9 +699,122 @@ export type ConfirmedChatMutation =
       readonly chatId: string;
     };
 
+/** One held chat row, by its full identity. */
+export interface ChatRowIdentity {
+  readonly ownerUserId: string;
+  readonly originHostId: string;
+  readonly chatId: string;
+}
+
+/**
+ * A change to the rows held beside the task's chat list. A list answer that
+ * leaves such a row out does not end it.
+ */
+export interface UnlistedChatRows {
+  /** Rows reads by id brought. */
+  readonly read: readonly CompatibleChatRecordSummary[];
+  /** Rows held now that the next list answer leaves out. */
+  readonly kept: readonly ChatRowIdentity[];
+  /**
+   * Rows the next list answer leaves out that the stream named after it was
+   * asked. They stay through that answer. A row nothing else holds makes the
+   * answer incomplete.
+   */
+  readonly streamed: readonly ChatRowIdentity[];
+  /** Rows that go. That is no word on whether their chats still exist. */
+  readonly ended: readonly ChatRowIdentity[];
+}
+
 export interface ArtifactPublishedSeqDemand {
   readonly docGuid: string;
   readonly minPublishedSeq: number;
+}
+
+/**
+ * What makes a live artifact the one a write was made against: a row with
+ * the same id and different identity is another artifact's.
+ */
+export interface LaneArtifactIdentity {
+  readonly kind: string;
+  readonly createdAt: number;
+}
+
+/** One artifact's row pin as the index lane answers it now. */
+export interface LanePinObservation {
+  readonly artifactId: string;
+  /**
+   * Main's order of this answer: when main first heard it. A resend keeps it,
+   * so an answer heard before a request went out never reads as newer than
+   * that request's {@link LaneDispatchMark}.
+   */
+  readonly seq: number;
+  /**
+   * The record mode main first heard this answer under, kept with `seq` on
+   * a resend; `null` where none was current. Only an answer heard under the
+   * mode its evidence is sent under can show an attempt.
+   */
+  readonly heardUnder: {
+    readonly authorityEpoch: string;
+    readonly cycle: number;
+  } | null;
+  readonly answer:
+    | {
+        readonly state: "live";
+        readonly identity: LaneArtifactIdentity;
+        readonly title: string;
+        /** `null` for a kind that has no status. */
+        readonly status: number | null;
+        readonly parentId: string | null;
+      }
+    | { readonly state: "deleted" }
+    | { readonly state: "unknownId" }
+    /** No current answer: waiting, or its coverage was lost. */
+    | { readonly state: "unanswered" };
+}
+
+/**
+ * What main's pin showed of a lane write's artifact as the host's reply to
+ * one attempt came back: what the client saw then, not which artifact the
+ * host changed, since the request names only the id. Main's own checks read
+ * this same sighting, so main and the queue judge the attempt alike.
+ */
+export interface LaneReplySighting {
+  /** The attempt the reply answers. */
+  readonly attempt: number;
+  /** The record mode current then, `null` where none was. */
+  readonly heardUnder: LanePinObservation["heardUnder"];
+  /** The artifact's row pin as main held it then. */
+  readonly answer: LanePinObservation["answer"];
+}
+
+export interface LanePinEvidence {
+  /** The index lane authority the answers come from. */
+  readonly authorityEpoch: string;
+  /**
+   * The worker's artifact-record cycle main held when it sent this: answers
+   * sent under an earlier declaration of the same authority judge nothing.
+   * Evidence sent under the declaration the worker held just before its
+   * current one, still in transit when the worker left it, may show only
+   * the attempts its answers show.
+   */
+  readonly cycle: number;
+  /** Each named artifact's current answer, where it changed. */
+  readonly pins: readonly LanePinObservation[];
+  readonly dispatches: readonly LaneDispatchMark[];
+}
+
+/**
+ * The transport took attempt `attempt` of a lane write to send it, past every
+ * check that could stop it, when main had heard every answer up to
+ * `observedThrough`. Only an answer with a greater
+ * {@link LanePinObservation.seq} was heard after that request could run. An
+ * attempt stopped wherever it waited before that has no mark.
+ */
+export interface LaneDispatchMark {
+  readonly commandId: string;
+  /** The worker's attempt, as `main/write-command` named it. */
+  readonly attempt: number;
+  readonly observedThrough: number;
 }
 
 export interface RuntimeCommandMap {
@@ -655,9 +836,12 @@ export interface RuntimeCommandMap {
   "apply-chat-record-touches": {
     readonly touched: readonly RecordListRecencyPatch[];
   };
-  "apply-chat-record-delta": { readonly delta: ChatRecordDelta };
+  "apply-chat-record-deltas": { readonly deltas: readonly ChatRecordDelta[] };
   "apply-confirmed-chat-mutation": { readonly mutation: ConfirmedChatMutation };
+  "apply-unlisted-chat-rows": { readonly change: UnlistedChatRows };
   "mark-chat-records-authoritative": Record<string, never>;
+  /** Which status cycle the list answer applied just before it was asked under. */
+  "note-chat-record-list-cycle": { readonly statusCycle: number };
   "mark-chat-records-not-authoritative": Record<string, never>;
   /**
    * `pending` is `unknown` for the same reason `projectionCounts` and the
@@ -704,6 +888,13 @@ export interface RuntimeCommandMap {
   "retry-write-command": { readonly commandId: string };
   "discard-write-command": { readonly commandId: string };
   /**
+   * The row pins of the artifacts this device's index-lane writes name, as
+   * the lane answers them now: the evidence the write queue judges those
+   * writes' echo and supersession on. Raw answers only, never a drawn value,
+   * and FIFO with the enqueues, so a write's evidence follows its admission.
+   */
+  "observe-lane-pins": LanePinEvidence;
+  /**
    * End the TRANSPORT while the replica lives on - the retained-dirty /
    * window-repoint path.
    *
@@ -737,9 +928,11 @@ const RUNTIME_COMMAND_COVERAGE: {
 } = {
   "apply-chat-records": true,
   "apply-chat-record-touches": true,
-  "apply-chat-record-delta": true,
+  "apply-chat-record-deltas": true,
   "apply-confirmed-chat-mutation": true,
+  "apply-unlisted-chat-rows": true,
   "mark-chat-records-authoritative": true,
+  "note-chat-record-list-cycle": true,
   "mark-chat-records-not-authoritative": true,
   "begin-pending-chat-creation": true,
   "carry-pending-chat-creations": true,
@@ -758,6 +951,7 @@ const RUNTIME_COMMAND_COVERAGE: {
   "artifact-published-seq-demand": true,
   "retry-write-command": true,
   "discard-write-command": true,
+  "observe-lane-pins": true,
   "detach-transport": true,
 };
 
@@ -910,6 +1104,7 @@ const MAIN_TO_WORKER_EVENT_COVERAGE: {
   "stream/frame": true,
   "stream/session-version": true,
   "stream/status": true,
+  "stream/state-declaration": true,
   "stream/manifest": true,
   "accounting/demote": true,
   "runtime/command": true,
@@ -934,6 +1129,7 @@ const WORKER_TO_MAIN_EVENT_COVERAGE: {
   "body/doc-in": true,
   "body/cuts-covered": true,
   "body/offered": true,
+  "body/placed-refused": true,
   "body/awareness-in": true,
 };
 
@@ -987,51 +1183,23 @@ export function isStreamProxyEvent(
  * Every call the main thread may issue, paired with its answer.
  *
  * One map rather than two parallel unions so a request and its response cannot
- * drift: `call("attachment/read", ...)` is typed by construction, and adding a
+ * drift: `call("body/demote", ...)` is typed by construction, and adding a
  * member without its response arm does not compile.
  */
 export type RuntimeWriteAdoptionRequest =
   | { readonly phase: "prepare"; readonly commands: readonly unknown[] }
-  | { readonly phase: "activate" }
+  | {
+      readonly phase: "activate";
+      /**
+       * The ids of the prepared prefix's carried lane writes that main proved
+       * as its wait ended. The worker abandons every other carried lane write
+       * before it sends any.
+       */
+      readonly proven: readonly string[];
+    }
   | { readonly phase: "cancel" };
 
 export interface RuntimeWorkerCallMap {
-  /**
-   * Attachment bytes, WAITING for a hash that has not replicated yet.
-   *
-   * The other half of the attachment class, and not a flag on
-   * `attachment/read`: `lib/epic-replica-reads.ts`'s header says outright that
-   * the two "look like one function with a flag and they are not - collapsing
-   * them is a regression one way and a hang the other". Guarding the waiting
-   * leg turns "still replicating" into "missing" for exactly the images the
-   * design expects to be late; dropping the guard on the other parks the chat
-   * chain forever.
-   *
-   * `awaitId` is the CALLER's, minted per read, because the wait has to be
-   * cancellable and a call in flight has no other name. Without cancellation
-   * this is the indefinite park that `attachment/read` was fixed to avoid - a
-   * call slot held for the life of the worker.
-   */
-  "attachment/await": {
-    request: { readonly awaitId: number; readonly hash: string };
-    /** `null` when cancelled or when the runtime tore down. */
-    response: { readonly bytes: Uint8Array | null };
-  };
-  /**
-   * Stop waiting. The pending `attachment/await` settles `null`.
-   *
-   * Its own CALL rather than a `runtime/command` push, and the difference is
-   * delivery: a dropped push leaves the worker holding a wait forever, which
-   * is the exact leak this pair exists to prevent, while a call has an answer
-   * that says it arrived. `cancelled: false` for an id that was never pending
-   * or has already settled - that race is inherent (bytes can land while the
-   * cancel is in flight) and is a no-op, not a fault.
-   */
-  "attachment/cancel": {
-    request: { readonly awaitId: number };
-    response: { readonly cancelled: boolean };
-  };
-
   /**
    * The chat creations the worker holds open, for a session swap to carry.
    *
@@ -1045,6 +1213,12 @@ export interface RuntimeWorkerCallMap {
     request: Record<string, never>;
     response: { readonly creations: readonly unknown[] };
   };
+  /** The whole list is ready only after the replacement snapshot is applied. */
+  "artifact-membership/refresh": {
+    request: Record<string, never>;
+    response: { readonly applied: boolean };
+  };
+
   /**
    * Enqueue one epic write command on the runtime's queue.
    *
@@ -1095,19 +1269,6 @@ export interface RuntimeWorkerCallMap {
   };
 
   /**
-   * Content-addressed attachment bytes out of the worker-held root replica.
-   *
-   * The response carries bytes, so it is the call that exercises the transfer
-   * path. `bytes: null` means the worker cannot answer for this hash - either
-   * it holds no replica yet, or the hash is not in the one it holds. The
-   * caller cannot tell those apart and must not: both mean "not available from
-   * here", and the surviving read paths already treat that as a skip.
-   */
-  readonly "attachment/read": {
-    readonly request: { readonly hash: string };
-    readonly response: { readonly bytes: Uint8Array | null };
-  };
-  /**
    * Materialize an artifact body: the worker hands back the cold bytes, the
    * main thread builds the live `Y.Doc` from them.
    *
@@ -1152,6 +1313,8 @@ export interface RuntimeWorkerCallMap {
        * ruled that a null watermark is a state with its own meaning.
        */
       readonly hostStateVector: string | null;
+      /** The position the server named for the copy these bytes are. */
+      readonly publishedSeq?: number;
       /**
        * The room's currently-known REMOTE peers, for main's fresh `Awareness`.
        *
@@ -1265,7 +1428,22 @@ export interface RuntimeWorkerCallMap {
       readonly docGuid: string;
       readonly generation: number;
       readonly update: Uint8Array | null;
+      /**
+       * `update` as the edits it was joined from, in their order. The body's
+       * queue sends them apart where one write would be too large.
+       */
+      readonly parts?: readonly Uint8Array[];
       readonly seedSnapshot: Uint8Array;
+      /** What `update` places of earlier documents, when that can be said. */
+      readonly placed?: ArtifactPlacing;
+      /**
+       * What the parts up to and including `part` place of earlier documents:
+       * stated with a write that ends there while later parts still wait.
+       */
+      readonly placedThrough?: readonly {
+        readonly part: number;
+        readonly placed: ArtifactPlacing;
+      }[];
     } & (
       | { readonly admission?: undefined; readonly attemptId?: undefined }
       | {
@@ -1304,6 +1482,30 @@ export interface RuntimeWorkerCallMap {
       readonly cursor: number | null | "release";
     };
     readonly response: { readonly seed: ArtifactBodyTakeoverSeed | null };
+  };
+  /**
+   * What the server holds of the documents held edits were made in, as said of
+   * the document `docGuid` it serves now. Only what it states: an empty answer
+   * proves nothing. `heldSince` is a saved version from before all held edits.
+   */
+  readonly "body/session-records": {
+    readonly request: {
+      readonly artifactId: string;
+      readonly docGuid: string;
+      readonly sessions: readonly string[];
+      readonly heldSince?: number;
+    };
+    readonly response: {
+      readonly records: readonly ArtifactArrivalRecord[];
+      /** Only the live opening on which the server said nothing arrived. */
+      readonly opening?: BodyRecordsOpening;
+      /** Set when at least one asked document came back `unread` with `askAgain: true`. */
+      readonly askAgain?: true;
+      /** Set when the answer contained an entry this app could not read. */
+      readonly unreadableEntry?: true;
+      /** Set when a `@1.10` server answered without naming an asked document. */
+      readonly missingAsked?: true;
+    };
   };
   readonly "body/read-carry": {
     readonly request: {
@@ -1366,6 +1568,17 @@ export interface RuntimeWorkerCallMap {
  */
 export type ArtifactBodySeedMode = "full" | "delta-against-offer";
 
+/** The life of an answer on the worker lane that received it. */
+export interface BodyRecordsOpening {
+  readonly stamp: string;
+  readonly docGuid: string;
+  readonly expires: number;
+}
+/** What a server says of held edits of one document: what it has, or nothing. */
+export type ArtifactArrivalRecord =
+  | ArtifactSeedCoverage
+  | Extract<ArtifactSessionRecordV18, { readonly result: "nothing" }>;
+
 /** Same cut of the retired document, before and after its uncovered local edits. */
 export interface ArtifactBodyReplaySource {
   /** The individual authored frame, when this source represents a single edit. */
@@ -1374,6 +1587,16 @@ export interface ArtifactBodyReplaySource {
   readonly baseUpdate: Uint8Array;
   readonly localUpdate: Uint8Array;
   readonly includedLocalSequence: number;
+  /**
+   * Read back from the device: the app closed since the edit was typed, and no
+   * longer knows whether it had placed it in a later document already.
+   */
+  readonly restored?: true | undefined;
+  /**
+   * A saved version of the artifact whose text the window showed before the
+   * edit was typed, so one that cannot hold it. Absent when it knew none.
+   */
+  readonly knownSeq?: number | undefined;
 }
 
 export interface ArtifactBodyTakeoverSeed {
@@ -1417,6 +1640,8 @@ export type CutUse = Readonly<{
 export type ReplayCompletion = Readonly<{
   id: CompletionId;
   target: BodyTarget;
+  /** What is stated of the edits placed here, for the server. */
+  placed?: ArtifactPlacing;
   sources: readonly CutUse[];
   rendererSequences: readonly number[];
   rendererUpdates?: readonly Readonly<{
@@ -1531,6 +1756,16 @@ export interface MainCallMap {
       readonly commandId: string;
       /** The intent, already reduced to its clonable wire form by the caller. */
       readonly intent: unknown;
+      /** The queue's attempt this request is, which a lane write's mark names. */
+      readonly attempt: number;
+      /**
+       * Every value a lane write's field may show with no peer's edit: the one
+       * the person started from, and those this device's earlier writes of the
+       * field may have set. `null` where the queue does not know what the
+       * person started from, and for any other write. The queue judges nothing
+       * on them: it can be behind the pin, and main holds the pin's answer.
+       */
+      readonly fieldValues: readonly (string | number | null)[] | null;
     };
     readonly response: WriteCommandOutcome;
   };
@@ -1637,8 +1872,25 @@ export type WriteCommandOutcome =
       readonly ok: true;
       readonly hostId: string;
       readonly deleted?: boolean;
+      /** For a lane write main marked, `null` for any other. */
+      readonly lane: LaneReplySighting | null;
     }
-  | { readonly ok: false; readonly failure: CommandSendFailure };
+  | {
+      readonly ok: false;
+      readonly failure: CommandSendFailure;
+      /**
+       * Whether this attempt may have run at the host, or for a lane write
+       * any attempt of it. A `queued` failure says only that the write waits
+       * to go again.
+       */
+      readonly mayHaveRun?: boolean;
+      /**
+       * For a lane write, whether it waits to go again and this attempt is
+       * known not to have run: it never left, or the host answered so.
+       * `mayHaveRun` cannot say so where an earlier attempt may have run.
+       */
+      readonly attemptDidNotRun?: boolean;
+    };
 
 export type MainCallKind = keyof MainCallMap;
 
@@ -1697,10 +1949,14 @@ export const MAIN_CALL_RESPONSE_PARSERS: {
   "main/write-command": (value) => {
     if (!isRecord(value)) return null;
     if (value.ok === true) {
-      return typeof value.hostId === "string"
+      const lane =
+        value.lane === null ? null : parseLaneReplySighting(value.lane);
+      return typeof value.hostId === "string" &&
+        (value.lane === null || lane !== null)
         ? {
             ok: true,
             hostId: value.hostId,
+            lane,
             ...(typeof value.deleted === "boolean"
               ? { deleted: value.deleted }
               : {}),
@@ -1709,7 +1965,18 @@ export const MAIN_CALL_RESPONSE_PARSERS: {
     }
     if (value.ok !== false) return null;
     const failure = parseCommandSendFailure(value.failure);
-    return failure === null ? null : { ok: false, failure };
+    return failure === null
+      ? null
+      : {
+          ok: false,
+          failure,
+          ...(typeof value.mayHaveRun === "boolean"
+            ? { mayHaveRun: value.mayHaveRun }
+            : {}),
+          ...(typeof value.attemptDidNotRun === "boolean"
+            ? { attemptDidNotRun: value.attemptDidNotRun }
+            : {}),
+        };
   },
   "main/lane-unary": (value) => {
     if (!isRecord(value)) return null;
@@ -1742,6 +2009,65 @@ export const MAIN_CALL_RESPONSE_PARSERS: {
       : null;
   },
 };
+
+function parseLaneReplySighting(value: unknown): LaneReplySighting | null {
+  if (!isRecord(value) || typeof value.attempt !== "number") return null;
+  const heardUnder = parseRecordScope(value.heardUnder);
+  const answer = parseLanePinAnswer(value.answer);
+  return heardUnder === undefined || answer === null
+    ? null
+    : { attempt: value.attempt, heardUnder, answer };
+}
+
+/** A record mode's scope, `null` for none, `undefined` where malformed. */
+function parseRecordScope(
+  value: unknown,
+): LanePinObservation["heardUnder"] | undefined {
+  if (value === null) return null;
+  return isRecord(value) &&
+    typeof value.authorityEpoch === "string" &&
+    typeof value.cycle === "number"
+    ? { authorityEpoch: value.authorityEpoch, cycle: value.cycle }
+    : undefined;
+}
+
+function parseLanePinAnswer(
+  value: unknown,
+): LanePinObservation["answer"] | null {
+  if (!isRecord(value)) return null;
+  switch (value.state) {
+    case "deleted":
+      return { state: "deleted" };
+    case "unknownId":
+      return { state: "unknownId" };
+    case "unanswered":
+      return { state: "unanswered" };
+    case "live":
+      return parseLiveLaneAnswer(value);
+    default:
+      return null;
+  }
+}
+
+function parseLiveLaneAnswer(
+  value: Record<string, unknown>,
+): LanePinObservation["answer"] | null {
+  const { identity, title, status, parentId } = value;
+  return isRecord(identity) &&
+    typeof identity.kind === "string" &&
+    typeof identity.createdAt === "number" &&
+    typeof title === "string" &&
+    (status === null || typeof status === "number") &&
+    (parentId === null || typeof parentId === "string")
+    ? {
+        state: "live",
+        identity: { kind: identity.kind, createdAt: identity.createdAt },
+        title,
+        status,
+        parentId,
+      }
+    : null;
+}
 
 /**
  * Narrows the classifier's verdict without asserting.
@@ -1784,12 +2110,14 @@ function parseCommandSendFailure(value: unknown): CommandSendFailure | null {
 /**
  * Narrows a command resolution, arm by arm.
  *
- * Three arms, all plain data - checked at source rather than assumed, because
+ * Every arm is plain data - checked at source rather than assumed, because
  * `rejected` is the one that would have carried a live object across if the
- * authority's answer had ever been wrapped.
+ * authority's answer had ever been wrapped. `abandoned` is main's refusal to
+ * send a lane write at its last check.
  */
 function parseCommandResolution(value: unknown): CommandResolution | null {
   if (!isRecord(value)) return null;
+  if (value.kind === "abandoned") return { kind: "abandoned" };
   if (value.kind === "committed") {
     const { hostId, entityVersion } = value;
     if (typeof hostId !== "string") return null;
@@ -1826,21 +2154,20 @@ export type RuntimeWorkerCallKind = keyof RuntimeWorkerCallMap;
 const RUNTIME_WORKER_CALL_COVERAGE: {
   readonly [K in RuntimeWorkerCallKind]: true;
 } = {
-  "attachment/read": true,
   "body/materialize": true,
   "body/release": true,
   "body/demote": true,
   "body/accept-carry": true,
   "body/takeover-seed": true,
+  "body/session-records": true,
   "body/read-carry": true,
   "body/pause-sending": true,
   "body/update": true,
   "mutation/apply": true,
+  "artifact-membership/refresh": true,
   "command/enqueue": true,
   "command/adopt-replacement": true,
   "chat-creations/read": true,
-  "attachment/await": true,
-  "attachment/cancel": true,
 };
 
 export const RUNTIME_WORKER_CALL_KINDS: readonly RuntimeWorkerCallKind[] =
@@ -1877,7 +2204,7 @@ export type RuntimeWorkerCallByKind = {
  * A call as it travels: the kind and its request, in one clonable value.
  *
  * Distributed over the map's keys so `kind` and `request` stay correlated
- * inside the union - a frame naming `"attachment/read"` cannot carry
+ * inside the union - a frame naming `"body/release"` cannot carry
  * `body/demote`'s request.
  */
 export type RuntimeWorkerCall = RuntimeWorkerCallByKind[RuntimeWorkerCallKind];
@@ -1888,7 +2215,7 @@ export type RuntimeWorkerCall = RuntimeWorkerCallByKind[RuntimeWorkerCallKind];
  * One line per call rather than one generic builder, and the repetition is the
  * safety. Inside each arrow `K` is a concrete literal, so TypeScript checks the
  * object against that call's own member of {@link RuntimeWorkerCallByKind} -
- * meaning a constructor that paired `"attachment/read"` with the probe's
+ * meaning a constructor that paired `"body/demote"` with the probe's
  * request would not compile. The generic alternative can only be made to
  * compile with an assertion, and an assertion here is the worst possible
  * place for one: the envelope's discriminant is the single point where a
@@ -1900,16 +2227,23 @@ const CALL_BUILDERS: {
     request: RuntimeWorkerCallRequest<K>,
   ) => RuntimeWorkerCallByKind[K];
 } = {
-  "attachment/read": (request) => ({ kind: "attachment/read", request }),
   "body/materialize": (request) => ({ kind: "body/materialize", request }),
   "body/release": (request) => ({ kind: "body/release", request }),
   "body/demote": (request) => ({ kind: "body/demote", request }),
   "body/accept-carry": (request) => ({ kind: "body/accept-carry", request }),
   "body/takeover-seed": (request) => ({ kind: "body/takeover-seed", request }),
+  "body/session-records": (request) => ({
+    kind: "body/session-records",
+    request,
+  }),
   "body/read-carry": (request) => ({ kind: "body/read-carry", request }),
   "body/pause-sending": (request) => ({ kind: "body/pause-sending", request }),
   "body/update": (request) => ({ kind: "body/update", request }),
   "mutation/apply": (request) => ({ kind: "mutation/apply", request }),
+  "artifact-membership/refresh": (request) => ({
+    kind: "artifact-membership/refresh",
+    request,
+  }),
   "command/enqueue": (request) => ({ kind: "command/enqueue", request }),
   "command/adopt-replacement": (request) => ({
     kind: "command/adopt-replacement",
@@ -1917,11 +2251,6 @@ const CALL_BUILDERS: {
   }),
   "chat-creations/read": (request) => ({
     kind: "chat-creations/read",
-    request,
-  }),
-  "attachment/await": (request) => ({ kind: "attachment/await", request }),
-  "attachment/cancel": (request) => ({
-    kind: "attachment/cancel",
     request,
   }),
 };
@@ -2053,6 +2382,8 @@ export function isWorkerToMainFrame(
         isBodyIdentity(value.event.docKey) &&
         typeof value.event.offered === "boolean"
       );
+    if (kind === "body/placed-refused")
+      return isBodyIdentity(value.event.docKey) && isBodyIdentity(docGuid);
     if (
       (kind === "body/doc-in" || kind === "body/awareness-in") &&
       attachment !== undefined
@@ -2078,7 +2409,7 @@ export function isWorkerToMainFrame(
 /**
  * Per-call response parsers, keyed by call kind.
  *
- * These exist so the endpoint can hand a caller of `call("attachment/read",
+ * These exist so the endpoint can hand a caller of `call("body/demote",
  * …)` a value of that call's response type without an assertion anywhere. The
  * pending-call table is keyed by call id and therefore cannot carry each
  * entry's response type; a parser indexed by the kind restores it, and does so
@@ -2095,17 +2426,6 @@ export const CALL_RESPONSE_PARSERS: {
     value: unknown,
   ) => RuntimeWorkerCallResponse<K> | null;
 } = {
-  "attachment/await": (value) => {
-    if (!isRecord(value)) return null;
-    if (value.bytes === null) return { bytes: null };
-    return isUint8Array(value.bytes) ? { bytes: value.bytes } : null;
-  },
-  "attachment/cancel": (value) => {
-    if (!isRecord(value)) return null;
-    return typeof value.cancelled === "boolean"
-      ? { cancelled: value.cancelled }
-      : null;
-  },
   "chat-creations/read": (value) => {
     if (!isRecord(value)) return null;
     const creations: unknown = value.creations;
@@ -2117,6 +2437,10 @@ export const CALL_RESPONSE_PARSERS: {
       ? { accepted: value.accepted }
       : null;
   },
+  "artifact-membership/refresh": (value) =>
+    isRecord(value) && typeof value.applied === "boolean"
+      ? { applied: value.applied }
+      : null,
   "command/enqueue": (value) => {
     if (!isRecord(value)) return null;
     if (value.outcome === "refused") return { outcome: "refused" };
@@ -2150,12 +2474,6 @@ export const CALL_RESPONSE_PARSERS: {
     }
     return null;
   },
-
-  "attachment/read": (value) => {
-    if (!isRecord(value)) return null;
-    if (value.bytes === null) return { bytes: null };
-    return isUint8Array(value.bytes) ? { bytes: value.bytes } : null;
-  },
   "body/materialize": (value) => {
     if (!isRecord(value)) return null;
     const {
@@ -2164,6 +2482,7 @@ export const CALL_RESPONSE_PARSERS: {
       docGuid,
       seedMode,
       hostStateVector,
+      publishedSeq,
       awarenessFrames,
       replay,
       hold,
@@ -2177,6 +2496,8 @@ export const CALL_RESPONSE_PARSERS: {
       authoritySnapshot !== undefined &&
       (!isUint8Array(authoritySnapshot) || attachment === undefined)
     )
+      return null;
+    if (publishedSeq !== undefined && !isBodySequence(publishedSeq))
       return null;
     if (docKey !== null && typeof docKey !== "string") return null;
     if (update !== null && !isUint8Array(update)) return null;
@@ -2251,6 +2572,7 @@ export const CALL_RESPONSE_PARSERS: {
       docGuid,
       seedMode,
       hostStateVector,
+      ...(publishedSeq === undefined ? {} : { publishedSeq }),
       awarenessFrames: frames,
       ...(hold === undefined ? {} : { hold }),
       ...(attachment === undefined ? {} : { attachment }),
@@ -2336,6 +2658,40 @@ export const CALL_RESPONSE_PARSERS: {
         receipt: receipt.success ? receipt.data : undefined,
         ...(positioned === null ? {} : { publishedSeq: positioned }),
       },
+    };
+  },
+  "body/session-records": (value) => {
+    if (!isRecord(value) || !Array.isArray(value.records)) return null;
+    const records = value.records.flatMap(
+      (entry: unknown): ArtifactArrivalRecord[] => {
+        const record = artifactSeedCoverageSchema.safeParse(entry);
+        if (record.success) return [record.data];
+        const stated = artifactSessionRecordSchemaV18.safeParse(entry);
+        return stated.success && stated.data.result === "nothing"
+          ? [stated.data]
+          : [];
+      },
+    );
+    return {
+      records,
+      ...(isRecord(value.opening) &&
+      typeof value.opening.stamp === "string" &&
+      typeof value.opening.docGuid === "string" &&
+      typeof value.opening.expires === "number" &&
+      Number.isFinite(value.opening.expires)
+        ? {
+            opening: {
+              stamp: value.opening.stamp,
+              docGuid: value.opening.docGuid,
+              expires: value.opening.expires,
+            },
+          }
+        : {}),
+      ...(value.askAgain === true ? { askAgain: true as const } : {}),
+      ...(value.unreadableEntry === true
+        ? { unreadableEntry: true as const }
+        : {}),
+      ...(value.missingAsked === true ? { missingAsked: true as const } : {}),
     };
   },
   "body/pause-sending": (value) => (isRecord(value) ? {} : null),

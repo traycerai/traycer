@@ -1,8 +1,10 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import { transform } from "lightningcss";
 import { describe, expect, it } from "vitest";
 
 import { baseThemeColors } from "@/lib/themes/builtin-palettes";
+import platformFloor from "../../../../mobile/platform-floor.json";
 
 const FALLBACK_CSS = readFileSync(
   path.resolve(__dirname, "../theme-fallback.css"),
@@ -86,5 +88,27 @@ describe("theme fallback stylesheet", () => {
     expect(INDEX_CSS).toMatch(
       /@custom-variant dark \(&:is\(\.dark \*, \.theme-base-dark \*\)\);/,
     );
+  });
+});
+
+describe("a theme picture's scheme on the oldest iOS the app runs on", () => {
+  // That build turns `light-dark()` into variables which only a stylesheet's
+  // `color-scheme` sets, so an inline scheme would colour nothing there.
+  it("is set by the stylesheet, where the phone build lowers it", () => {
+    const [major, minor] = platformFloor.ios.split(".").map(Number);
+    const lowered = transform({
+      filename: "index.css",
+      code: Buffer.from(INDEX_CSS),
+      errorRecovery: true,
+      targets: { safari: (major << 16) | (minor << 8) },
+    }).code.toString();
+
+    for (const mode of ["light", "dark"]) {
+      expect(lowered).toMatch(
+        new RegExp(
+          `\\[data-theme-scope="?${mode}"?\\]\\s*\\{[^}]*--lightningcss-${mode}:`,
+        ),
+      );
+    }
   });
 });

@@ -9,11 +9,8 @@ import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/moc
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { FakeStreamClient } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
-import {
-  draftsUpsertRequestSchema,
-  hostRpcRegistry,
-  type DraftDocument,
-} from "@traycer/protocol/host";
+import { hostRpcRegistry, type DraftDocument } from "@traycer/protocol/host";
+import { draftsUpsertRequestSchemaV21 } from "@traycer/protocol/host/drafts/schemas";
 import type { DraftHeadReaderRecord } from "@traycer/protocol/persistence/draft/schemas";
 import { DRAFT_HEAD_DIALECT } from "@traycer/protocol/persistence/draft/version";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
@@ -22,10 +19,8 @@ import type {
   DesktopPerWindowStatePatch,
 } from "@/lib/windows/types";
 import type { HostStreamClientBinding } from "@/hooks/host/use-host-stream-client-for";
-import {
-  DRAFT_LIST_OPTIONS,
-  RELEASED_DRAFT_UPSERT_OPTIONS,
-} from "@/lib/drafts/draft-capability";
+import { CHECKED_DRAFT_MANIFEST } from "@/lib/drafts/__tests__/listing-draft-host";
+import { DRAFT_LIST_OPTIONS } from "@/lib/drafts/draft-capability";
 import { remoteAwareOwnerIdentity } from "@/lib/host/transport-key";
 import { landingDraftKey } from "@/lib/persist";
 
@@ -86,7 +81,7 @@ function savedDraft(id: string, mirrored: boolean, edited: boolean) {
 }
 
 const saved = [
-  savedDraft("outgoing-clean", true, false),
+  { ...savedDraft("outgoing-clean", true, false), lastTouchedAt: 3 },
   savedDraft("outgoing-dirty", true, true),
   savedDraft("device-draft", false, false),
 ];
@@ -251,7 +246,36 @@ export async function savedWindowFileWithAccountBindings() {
 
   follow(file.windows);
   closeWindows.push(() => admissions.dispose());
-  return { ...file, admissions, admit, follow };
+  const signOut = (): void => {
+    const snapshot = session.get();
+    if (snapshot.status !== "signed-in" || snapshot.token === null) return;
+    const accountId = snapshot.profile?.userId;
+    if (accountId !== undefined)
+      session.endRemovedToken(accountId, snapshot.token);
+  };
+  return {
+    ...file,
+    admissions,
+    admit,
+    follow,
+    signOut,
+    projectInto: (windowId: string) => {
+      const projection = file.projectInto(windowId);
+      return {
+        ...projection,
+        update: (patch: DesktopPerWindowStatePatch) => {
+          const admission = admissions.current();
+          return projection.update({
+            ...patch,
+            landingAdmissionId:
+              patch.landingAdmissionId ??
+              admission.writeAdmissionId ??
+              admission.admissionId,
+          });
+        },
+      };
+    },
+  };
 }
 
 export const savedProjection = {
@@ -268,10 +292,15 @@ export function distinctListing(owner: string | null): DraftDocument[] {
 
 export const acknowledgedProjection = { update: () => Promise.resolve(true) };
 
+// Every renderer and relaunch sees the same computer store.
+const storeId = crypto.randomUUID();
+
+type Listing = (account: string | null) => DraftDocument[];
+
 export async function openWindow(
   accountId: string,
   projection: DesktopPerWindowSnapshot,
-  listing: (account: string | null) => DraftDocument[],
+  source: Listing | { checked: Listing },
   projectionTarget: {
     update: (patch: DesktopPerWindowStatePatch) => Promise<unknown>;
     flushDisk?: () => Promise<void>;
@@ -280,13 +309,24 @@ export async function openWindow(
   // Each desktop renderer has its own store and session registry. Drive only
   // the transport selection seam, where a committed render can still receive
   // its prior binding even after the unary context has moved.
+  const checked = typeof source !== "function";
+  const listing = checked ? source.checked : source;
   vi.resetModules();
   const { useAuthStore } = await import("@/stores/auth/auth-store");
+  const { draftQueryWrapper, registerPersonalDraftComputers } =
+    await import("@/lib/drafts/__tests__/draft-computers");
+  // The computer is the first account's own, so its drafts stay on it.
+  registerPersonalDraftComputers(previous, [host.hostId]);
+  const wrapper = draftQueryWrapper();
   const messenger = new MockHostMessenger({
     registry: hostRpcRegistry,
     requestId: () => crypto.randomUUID(),
     handlers: {},
   });
+  const { recordNegotiatedHostManifest } =
+    await import("@traycer-clients/shared/host-transport/negotiated-manifest-registry");
+  if (checked)
+    recordNegotiatedHostManifest(host.hostId, CHECKED_DRAFT_MANIFEST);
   const spine = new HostClient({
     registry: hostRpcRegistry,
     invalidator: { invalidateHostScope: () => undefined },
@@ -304,7 +344,12 @@ export async function openWindow(
       try {
         const drafts = listing(owner);
         successfulListings.push(owner);
-        return { drafts, tombstones: [], snapshotSeq: 1 };
+        return {
+          drafts,
+          tombstones: [],
+          snapshotSeq: 1,
+          ...(checked && { storeId }),
+        };
       } catch (error) {
         failedListings.push(owner);
         throw error;
@@ -314,10 +359,16 @@ export async function openWindow(
   const oldWrite = Promise.withResolvers<void>();
   messenger.setHandlerAtVersion(
     "drafts.upsert",
-    RELEASED_DRAFT_UPSERT_OPTIONS.callerVersion,
-    async ({ draft }) => {
+    CHECKED_DRAFT_MANIFEST["drafts.upsert"],
+    async ({ draft, expectedRevision, storeId: requestedStore }) => {
       const owner = client.getRequestContextUserId();
+      if (requestedStore !== storeId) throw new Error("Expected checked store");
+      const current = listing(owner).find(
+        (row) => row.draftId === draft.draftId,
+      );
       if (owner === previous) await oldWrite.promise;
+      if (current && current.revision !== expectedRevision)
+        return { outcome: "conflict" as const, draft: current };
       if (draft.kind !== "landing") throw new Error("Expected a landing draft");
       return {
         draft: {
@@ -373,6 +424,7 @@ export async function openWindow(
   const { useDraftMirrorForHost } =
     await import("@/hooks/drafts/use-draft-mirror-for-host");
   const mirror = await import("@/lib/drafts/draft-mirror-coordinator");
+  const { tabSourceRefs } = await import("@/stores/tabs/source-refs");
   const {
     applyLandingDraftDesktopProjection,
     emptyLandingDraftWorkspaceSnapshot,
@@ -384,7 +436,9 @@ export async function openWindow(
     await import("@/lib/windows/per-window-projection-debounce");
   const { draftRuntimeRegistry } =
     await import("@/stores/home/draft-runtime-registry");
-  const { tabSourceRefs } = await import("@/stores/tabs/source-refs");
+  const { useTabsStore } = await import("@/stores/tabs/store");
+  const { __resetTabSyncCoordinatorForTesting, installTabSyncCoordinator } =
+    await import("@/lib/tab-sync/tab-sync-coordinator");
   const { listDraftInventory } = await import("@/lib/drafts/draft-inventory");
   resetLandingDraftsForTests();
   const bridge =
@@ -394,14 +448,18 @@ export async function openWindow(
   setLandingDraftDesktopProjectionBridge(bridge);
   applyLandingDraftDesktopProjection(projection);
   mirror.bindLandingAdoptionHost(host.hostId);
-  const view = renderHook(() => {
-    useDraftMirrorForHost(host.hostId);
-    useDraftMirrorForHost(host.hostId);
-  });
+  const view = renderHook(
+    () => {
+      useDraftMirrorForHost(host.hostId);
+      useDraftMirrorForHost(host.hostId);
+    },
+    { wrapper },
+  );
   closeWindows.push(() => {
     oldWrite.resolve();
     view.unmount();
     draftRuntimeRegistry.resetForTesting();
+    __resetTabSyncCoordinatorForTesting();
     bridge?.dispose();
     mirror.resetDraftMirrorCoordinatorForTests();
     spine.dispose();
@@ -410,7 +468,7 @@ export async function openWindow(
     messenger.calls
       .filter(({ method }) => method === "drafts.upsert")
       .map(({ params, authority }) => ({
-        draft: draftsUpsertRequestSchema.parse(params).draft,
+        draft: draftsUpsertRequestSchemaV21.parse(params).draft,
         owner: authority.bearer.identity.userId,
       }));
   const hostCalls = () =>
@@ -425,6 +483,19 @@ export async function openWindow(
     tabSourceRefs()
       .filter((ref) => ref.kind === "draft")
       .map(({ id }) => id);
+  const tabs = () =>
+    useTabsStore
+      .getState()
+      .stripOrder.filter((ref) => ref.kind === "draft")
+      .map(({ id }) => id);
+  const installTabStrip = async (): Promise<void> => {
+    __resetTabSyncCoordinatorForTesting();
+    const readyPromise = Promise.resolve();
+    installTabSyncCoordinator({ readyPromise });
+    // The coordinator waits on the same promise and asked first, so it is
+    // ready once this resolves.
+    await readyPromise;
+  };
   const chip = () =>
     listDraftInventory({
       scope: {
@@ -456,7 +527,11 @@ export async function openWindow(
     rows,
     row,
     strip,
+    tabs,
+    installTabStrip,
     chip,
+    openDraft: (id: string) =>
+      act(() => useLandingDraftStore.getState().openDraft(id)),
     hostCalls,
     writes,
     transport,
@@ -528,7 +603,10 @@ export async function openWindow(
       }));
       const { useCloudDraftsIngest } =
         await import("@/hooks/drafts/use-cloud-drafts-ingest");
-      const cloud = renderHook(() => useCloudDraftsIngest(client, host.hostId));
+      const cloud = renderHook(
+        () => useCloudDraftsIngest(client, host.hostId),
+        { wrapper },
+      );
       closeWindows.unshift(() => cloud.unmount());
     },
     cloudHeadReading: mirror.cloudDraftHeadReading,

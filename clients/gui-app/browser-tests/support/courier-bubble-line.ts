@@ -98,14 +98,23 @@ export async function rowBoxes(page: Page): Promise<Record<string, string>> {
 
 /** Presses Tab, at most a few times, until the button named `name` holds focus. */
 export async function tabUntilFocused(page: Page, name: string): Promise<void> {
+  const seen: string[] = [];
   for (let press = 0; press < 4; press += 1) {
     await page.keyboard.press("Tab");
-    const focused = await page.evaluate(
-      () => document.activeElement?.getAttribute("aria-label") ?? null,
-    );
-    if (focused === name) return;
+    const focused = await page.evaluate(() => {
+      const element = document.activeElement;
+      if (element === null) return { label: null, description: "none" };
+      return {
+        label: element.getAttribute("aria-label"),
+        description: `${element.tagName.toLowerCase()}[${element.getAttribute("aria-label") ?? ""}]:${element.textContent.trim().slice(0, 40)}`,
+      };
+    });
+    seen.push(focused.description);
+    if (focused.label === name) return;
   }
-  throw new Error(`Tab did not reach ${name} within 4 presses`);
+  throw new Error(
+    `Tab did not reach ${name} within 4 presses: ${seen.join(" → ")}`,
+  );
 }
 
 /** The actions have faded in: the pill is what the reader sees. */
@@ -163,15 +172,20 @@ export async function settledBubble(
     })
     .toBe(true);
   const bubble = group.locator(ANY_BUBBLE_IN_GROUP).first();
-  await bubble.scrollIntoViewIfNeeded();
-  await expect(bubble).toBeVisible();
-  await expect
-    .poll(async () => {
-      const before = await boxOf(bubble);
-      await nextFrames(page, 20);
-      return before.top === (await boxOf(bubble)).top;
-    })
-    .toBe(true);
+  await expect(async () => {
+    // Each time: rows above it that this draws first are measured after it,
+    // which can move the message out of view again.
+    await bubble.scrollIntoViewIfNeeded();
+    const before = await boxOf(bubble);
+    await nextFrames(page, 20);
+    const after = await boxOf(bubble);
+    expect(after.top).toBe(before.top);
+    // All of it, or as much as the view holds: a sliver under the header is in
+    // the viewport too, and a tap on it can reach the header.
+    const viewHeight = await scroller.evaluate((el) => el.clientHeight);
+    const most = Math.min(1, viewHeight / (after.bottom - after.top));
+    await expect(bubble).toBeInViewport({ ratio: most * 0.99, timeout: 1 });
+  }).toPass();
   return { group, bubble };
 }
 

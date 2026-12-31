@@ -241,7 +241,7 @@ export type WindowNarrationState =
       readonly kind: "narrating";
       readonly cause: WindowNarrationCause;
       readonly variant: WindowNarrationVariant;
-      readonly keepConnectingCard?: true;
+      readonly noPeerWait?: true;
     };
 
 export interface WindowNarrationInput {
@@ -255,6 +255,12 @@ export interface WindowNarrationInput {
    * unreachable computer included. Absent in a build with no pool address.
    */
   readonly servedByPool?: boolean;
+  /**
+   * Whether the authority's serving peer is a computer whose lease is serving,
+   * the effective one or another. While this machine's host starts, a second
+   * computer can serve the window, and that start is then nothing to report.
+   */
+  readonly servedByComputer: boolean;
   /**
    * The authority's card for a window of a pool build that neither a
    * computer nor the pool can serve (see `NoPeerPresentation`): today's
@@ -348,15 +354,15 @@ export interface WindowNarrationInput {
  * ATTEMPT HAS CONCLUDED - the ∅ that is a vacuum rather than a verdict.
  *
  * ONE definition, two readers, in the image of `gateCardReadiness`: the
- * narrator returns `silent` on it, and the gate's attach-pending cover keeps
- * the boot surface up for exactly the same window. A second derivation of "is
+ * narrator returns `silent` on it, and the gate keeps the launch mark up for
+ * exactly the same window. A second derivation of "is
  * the narrator able to speak" is how a frame ends up with two cards, or with
  * none.
  *
  * Five conjuncts, each of which is load-bearing:
  *
  *  - `attached`: while the kernel has not attached the narrator is silent
- *    anyway, and the gate's cover already owns that window. Answering `true`
+ *    anyway, and the gate already holds that window. Answering `true`
  *    here would only make two arms claim one state.
  *  - `effectiveHostId === null`: this is a statement about ∅ ALONE. A window
  *    that has been given a host is not waiting for discovery, whatever the
@@ -565,6 +571,22 @@ function heldClearingCover(input: WindowNarrationInput): DoorNarration | null {
       };
 }
 
+/**
+ * While this machine's own host is away the app tries the account's other
+ * computers. Nobody being signed in on one of those is nothing this person has
+ * to act on here.
+ */
+export function isFallbackNobodySignedInOn(
+  targetHostId: string | null,
+  state: HostDoorState | null,
+): boolean {
+  return (
+    state?.kind === "nobody-signed-in" &&
+    targetHostId !== null &&
+    state.hostId !== targetHostId
+  );
+}
+
 function doorStateCover(input: WindowNarrationInput): DoorNarration | null {
   const clearing = heldClearingCover(input);
   if (clearing !== null) return clearing;
@@ -572,7 +594,8 @@ function doorStateCover(input: WindowNarrationInput): DoorNarration | null {
   if (
     state === null ||
     state.kind === "local-record-stalled" ||
-    !HOST_DOOR_STATE_POLICY[state.kind].blocks
+    !HOST_DOOR_STATE_POLICY[state.kind].blocks ||
+    isFallbackNobodySignedInOn(input.targetHostId, state)
   )
     return null;
   const alreadyServing =
@@ -655,7 +678,7 @@ function noPeerNarration(
         kind: "narrating",
         cause: "cold-start",
         variant: { kind: "offline" },
-        keepConnectingCard: true,
+        noPeerWait: true,
       }
     : {
         kind: "narrating",
@@ -665,6 +688,27 @@ function noPeerNarration(
             ? { kind: "update-client-for-pool" }
             : verdictVariant(scanned, input.discoveryFailed),
       };
+}
+
+/**
+ * What the serving peer or a door cover settles before the arms of
+ * {@link deriveWindowNarration}, or `null` to leave the window to them.
+ */
+function peerOrCoverNarration(
+  input: WindowNarrationInput,
+): WindowNarrationState | null {
+  const doorCover = doorStateCover(input);
+  const pooled = poolBuildNarration(input, doorCover !== null);
+  if (pooled !== null) return pooled;
+  // A cover that needs a person (a sign-in, a team, an update) stays; an
+  // `offline` one would report a computer the window is not waiting on.
+  if (
+    input.servedByComputer &&
+    (doorCover === null || doorCover.variant.kind === "offline")
+  ) {
+    return { kind: "silent" };
+  }
+  return doorCover === null ? null : { kind: "narrating", ...doorCover };
 }
 
 /**
@@ -679,18 +723,16 @@ export function deriveWindowNarration(
   input: WindowNarrationInput,
 ): WindowNarrationState {
   if (!input.attached) return { kind: "silent" };
-  const doorCover = doorStateCover(input);
-  const pooled = poolBuildNarration(input, doorCover !== null);
-  if (pooled !== null) return pooled;
-  if (doorCover !== null) return { kind: "narrating", ...doorCover };
+  const peerOrCover = peerOrCoverNarration(input);
+  if (peerOrCover !== null) return peerOrCover;
   // NOBODY HAS ASKED YET, so nothing may report a verdict. An ∅ derived from a
   // fleet no attempt has concluded for is indistinguishable from an ∅ derived
   // from an account that owns no hosts - both are an empty lease list - and on
   // a shell with no local host the pre-serve grace below does not soften it, so
   // the second reading would be narrated as fact.
   //
-  // The frame is not left empty: the gate's attach-pending cover holds the
-  // shared boot surface over exactly this window, gated on the same predicate
+  // The frame is not left empty: the gate holds the launch mark over exactly
+  // this window, gated on the same predicate
   // (see `windowNarrationAwaitsDiscovery`).
   //
   // OUTSIDE the pre-serve grace below, and not gated on `hasBeenServed`: the
@@ -736,11 +778,9 @@ export function deriveWindowNarration(
     // has no clock: it reads a lease status the outage signal can hold for
     // `LOCAL_EXPECTED_OUTAGE_CEILING_MS` (15 minutes), far past the authority's
     // 20-second hold, so anything it hides it can hide for the whole outage. On
-    // `offline` there is nothing to hide - the startup card carries the same
-    // recovery, promoting to Retry + Open settings at
-    // `LOCAL_HOST_SLOW_START_THRESHOLD_MS` and adding Report issue once the
-    // install settles in failure - and "Starting Traycer…" is the truer
-    // sentence while the boot is genuinely running. `update-host` is the
+    // `offline` there is nothing to hide - a start in progress draws nothing,
+    // the app stays usable meanwhile, and still waiting is the truer picture
+    // while the boot is genuinely running. `update-host` is the
     // opposite: a version fix the user could walk NOW (arm 2 of the scan - an
     // incompatible OTHER host while the target cycles), and a local restart is
     // not a reason to withhold it for a quarter of an hour.

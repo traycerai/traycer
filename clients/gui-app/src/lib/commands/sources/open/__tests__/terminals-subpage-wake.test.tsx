@@ -35,12 +35,7 @@ const ctx: CommandContext = {
   focusedComposerKind: null,
 };
 
-function sleeping(
-  hostId: string,
-  owner: string,
-  awakeMc: number,
-  burst: boolean,
-) {
+function sleeping(hostId: string, owner: string, awakeMc: number) {
   const state = "suspended";
   return hostScopeOptionFixture({
     hostId,
@@ -63,7 +58,6 @@ function sleeping(
         id: `box-${hostId}`,
         hostId,
         state,
-        burst,
         priceMcPerHour: { awakeMc, suspendedMc: 4, stoppedMc: 2 },
       }),
     },
@@ -71,8 +65,8 @@ function sleeping(
 }
 
 const offered = [
-  sleeping("Alpha", "team-a", 120, false),
-  sleeping("Beta", "team-a", 120, false),
+  sleeping("Alpha", "team-a", 120),
+  sleeping("Beta", "team-a", 120),
 ];
 let live: readonly HostScopeOption[];
 const close = vi.fn();
@@ -221,12 +215,8 @@ it("keeps a refused wake retryable on the same page without exposing cached fold
 });
 
 it.each([
-  ["payer with the same name", [sleeping("Alpha", "team-b", 120, false)]],
-  [
-    "rate with the same rounded price",
-    [sleeping("Alpha", "team-a", 121, false)],
-  ],
-  ["burst ownership", [sleeping("Alpha", "team-a", 120, true)]],
+  ["payer with the same name", [sleeping("Alpha", "team-b", 120)]],
+  ["rate with the same rounded price", [sleeping("Alpha", "team-a", 121)]],
   ["removal", []],
 ] as const)(
   "refuses a stale terminal wake after a change in %s",

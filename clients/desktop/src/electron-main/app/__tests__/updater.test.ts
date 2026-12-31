@@ -1,3 +1,4 @@
+import { stubHome } from "../../../../../../scripts/test-home";
 import { execFile } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -29,6 +30,7 @@ class FakeAutoUpdater extends EventEmitter {
   logger: unknown = null;
   autoDownload = false;
   autoInstallOnAppQuit = false;
+  autoRunAppAfterInstall = true;
   // electron-updater auto-derives this to `true` for a prerelease app version;
   // installAutoUpdater must force it back to `false`.
   allowPrerelease = true;
@@ -105,7 +107,20 @@ let lastChannelManifest: {
 } | null = null;
 let unstubbedFetchCalls: string[] = [];
 
+let noNewPrivileges = false;
 beforeEach(() => {
+  // A runner may itself be restricted. Never inherit that state in tests.
+  noNewPrivileges = false;
+  vi.doMock("node:fs", async (original) => {
+    const fs = await original<typeof import("node:fs")>();
+    return {
+      ...fs,
+      readFileSync: (path: string, encoding: BufferEncoding) =>
+        path === "/proc/self/status"
+          ? `State:\tR\nNoNewPrivs:\t${noNewPrivileges ? 1 : 0}\nSeccomp:\t2\n`
+          : fs.readFileSync(path, encoding),
+    };
+  });
   lastChannelManifest = null;
   unstubbedFetchCalls = [];
   vi.stubGlobal(
@@ -152,6 +167,8 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.doUnmock("electron");
+  vi.doUnmock("node:child_process");
+  vi.doUnmock("node:fs");
   vi.doUnmock("electron-updater");
   vi.doUnmock("../../../config");
   vi.doUnmock("node:fs/promises");
@@ -500,6 +517,17 @@ describe("desktop app updater", () => {
       status: "ready",
       lastCheckIntent: "manual",
     });
+  });
+
+  it("disarms a downloaded Windows installer for an authorized host reopen", async () => {
+    setPlatform("win32");
+    const { autoUpdater, updater } = await loadUpdater(NOT_LINUX_GUIDANCE);
+    await updater.installAutoUpdater(true, makeDeps(true));
+    autoUpdater.emit("update-downloaded", { version: "2.0.0" });
+    expect(updater.isInstallingUpdate()).toBe(false);
+    expect(autoUpdater.autoInstallOnAppQuit).toBe(true);
+    updater.disarmQuitInstall();
+    expect(autoUpdater.autoInstallOnAppQuit).toBe(false);
   });
 
   it("does not flag an update install before the user requests a restart", async () => {
@@ -2164,6 +2192,177 @@ describe("channel-change queue ordering", () => {
 });
 
 describe("Linux deb/rpm silent-install gating", () => {
+  const originalArgv = process.argv;
+  const launchArgs = [
+    "--user-data-dir=custom profile",
+    "--lang=de",
+    "literal $HOME %h",
+  ];
+  afterEach(() => {
+    process.argv = originalArgv;
+    vi.unstubAllEnvs();
+  });
+
+  async function readyPackage(type: "deb" | "rpm", restricted: boolean) {
+    setPlatform("linux");
+    process.argv = [process.execPath, ...launchArgs];
+    const execFileSync =
+      vi.fn<
+        (file: string, args: string[], options: { stdio: string }) => void
+      >();
+    const unref = vi.fn();
+    const spawn = vi.fn(() => ({ unref, once: vi.fn(), pid: 123 }));
+    vi.doMock("node:child_process", async (original) => ({
+      ...(await original<typeof import("node:child_process")>()),
+      execFileSync,
+      spawn,
+    }));
+    noNewPrivileges = restricted;
+    const loaded = await loadUpdater({
+      packageType: type,
+      silentInstallSupported: true,
+      isEscalationError: false,
+    });
+    const { app } = await import("electron");
+    loaded.autoUpdater.checkForUpdates.mockImplementation(() => {
+      loaded.autoUpdater.emit("update-available", { version: "2.0.1" });
+      return Promise.resolve(null);
+    });
+    await loaded.updater.installAutoUpdater(true, makeDeps(true));
+    await loaded.updater.checkForUpdatesNow(false, "automatic");
+    const file = `/home/user/Cache $HOME/Traycer's update.${type}`;
+    loaded.autoUpdater.emit("update-downloaded", {
+      version: "2.0.1",
+      downloadedFile: file,
+    });
+    expect(loaded.updater.getAppUpdateSnapshot().status).toBe("ready");
+    return { ...loaded, app, execFileSync, spawn, unref, file };
+  }
+
+  it.each(["deb", "rpm"] as const)(
+    "restarts a successful %s after releasing the single-instance lock",
+    async (type) => {
+      const { updater, autoUpdater, nativeAutoUpdater, app, spawn, unref } =
+        await readyPackage(type, false);
+      updater.installDownloadedUpdate();
+      expect(autoUpdater.quitAndInstall).toHaveBeenCalledOnce();
+      expect(autoUpdater.autoRunAppAfterInstall).toBe(false);
+      nativeAutoUpdater.emit("before-quit-for-update");
+      expect(spawn).not.toHaveBeenCalled();
+      app.emit("quit");
+      expect(app.releaseSingleInstanceLock).toHaveBeenCalledBefore(spawn);
+      expect(spawn).toHaveBeenCalledWith(process.execPath, launchArgs, {
+        detached: true,
+        stdio: "ignore",
+      });
+      expect(unref).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each([
+    ["deb", "dpkg", "-i"],
+    ["rpm", "rpm", "-U"],
+  ] as const)(
+    "hands a restricted %s to polkit once and reopens through the desktop session",
+    async (type, manager, action) => {
+      vi.stubEnv(
+        "XDG_CONFIG_HOME",
+        type === "deb" ? "/tmp/custom config" : undefined,
+      );
+      stubHome("/tmp/custom home", vi);
+      const { updater, autoUpdater, app, execFileSync, spawn, file } =
+        await readyPackage(type, true);
+      updater.installDownloadedUpdate();
+      updater.installDownloadedUpdate();
+      expect(autoUpdater.quitAndInstall).not.toHaveBeenCalled();
+      expect(execFileSync).toHaveBeenCalledExactlyOnceWith(
+        "/usr/bin/systemd-run",
+        [
+          "--user",
+          "--quiet",
+          "--collect",
+          "--service-type=exec",
+          "--expand-environment=no",
+          "--wait",
+          "--",
+          "/usr/bin/pkexec",
+          "--disable-internal-agent",
+          `/usr/bin/${manager}`,
+          action,
+          file,
+        ],
+        { stdio: "ignore" },
+      );
+      expect(app.quit).toHaveBeenCalledOnce();
+      app.emit("quit");
+      const restart = execFileSync.mock.lastCall?.[1];
+      expect(restart?.slice(-launchArgs.length - 2)).toEqual([
+        "--",
+        process.execPath,
+        ...launchArgs,
+      ]);
+      expect(execFileSync).toHaveBeenLastCalledWith(
+        "/usr/bin/systemd-run",
+        expect.arrayContaining([
+          "--user",
+          "--same-dir",
+          "--expand-environment=no",
+          "--setenv=HOME",
+          type === "deb"
+            ? "--setenv=XDG_CONFIG_HOME"
+            : "--property=UnsetEnvironment=XDG_CONFIG_HOME",
+        ]),
+        { stdio: "ignore" },
+      );
+      expect(spawn).not.toHaveBeenCalled();
+    },
+  );
+
+  it("asks the user to reopen if the session fails to start the installed app", async () => {
+    const { updater, app, execFileSync } = await readyPackage("rpm", true);
+    const { dialog } = await import("electron");
+    updater.installDownloadedUpdate();
+    execFileSync.mockImplementation(() => {
+      throw new Error("Service unavailable");
+    });
+    app.emit("quit");
+    expect(dialog.showErrorBox).toHaveBeenCalledWith(
+      "Traycer updated",
+      expect.stringContaining("Open Traycer again"),
+    );
+  });
+
+  it.each([
+    ["deb", { status: 126 }, "sudo dpkg -i"],
+    ["rpm", { status: 127 }, "sudo rpm -U"],
+    ["deb", { status: 1 }, "sudo dpkg -i"],
+    ["rpm", { code: "ENOENT" }, "sudo rpm -U"],
+  ] as const)(
+    "keeps manual %s instructions if the restricted install fails (%j)",
+    async (type, failure, command) => {
+      const { updater, autoUpdater, app, execFileSync, spawn, file } =
+        await readyPackage(type, true);
+      execFileSync.mockImplementation(() => {
+        throw Object.assign(new Error("install failed"), failure);
+      });
+      expect(updater.installDownloadedUpdate()).toMatchObject({
+        status: "error",
+        installInFlight: false,
+        installGuidance: {
+          command: `${command} "${file.replace("$HOME", "\\$HOME")}"`,
+        },
+        errorMessage: expect.stringContaining(
+          "Quit and reopen Traycer, then update",
+        ),
+      });
+      expect(app.quit).not.toHaveBeenCalled();
+      expect(autoUpdater.quitAndInstall).not.toHaveBeenCalled();
+      app.emit("quit");
+      expect(execFileSync).toHaveBeenCalledOnce();
+      expect(spawn).not.toHaveBeenCalled();
+    },
+  );
+
   it("keeps autoInstallOnAppQuit enabled off Linux", async () => {
     setPlatform("darwin");
     const { autoUpdater, updater } = await loadUpdater(NOT_LINUX_GUIDANCE);
@@ -2180,6 +2379,7 @@ describe("Linux deb/rpm silent-install gating", () => {
     await updater.installAutoUpdater(true, makeDeps(true));
 
     expect(autoUpdater.autoInstallOnAppQuit).toBe(true);
+    expect(autoUpdater.autoRunAppAfterInstall).toBe(true);
   });
   it("disables autoInstallOnAppQuit for a Linux deb build regardless of registration", async () => {
     setPlatform("linux");
@@ -2401,6 +2601,29 @@ describe("compat recovery: staged-artifact policy", () => {
     expect(autoUpdater.autoInstallOnAppQuit).toBe(false);
     expect(updater.getAppUpdateSnapshot().status).toBe("idle");
     expect(updater.getAppUpdateSnapshot().latestCompatibilityEpoch).toBeNull();
+  });
+
+  it("keeps the manual steps of a failed Linux install whose build clears the floor", async () => {
+    setPlatform("linux");
+    const { autoUpdater, updater } = await loadUpdater({
+      packageType: "deb",
+      silentInstallSupported: true,
+      isEscalationError: true,
+    });
+    await stageReadyBuild(updater, autoUpdater);
+    updater.installDownloadedUpdate();
+    autoUpdater.emit("error", new Error("Command pkexec exited with code 127"));
+    const failed = updater.getAppUpdateSnapshot();
+    expect(failed.status).toBe("error");
+    expect(failed.installGuidance).not.toBeNull();
+
+    const plan = await updater.resolveCompatRecovery({
+      minimumEpoch: 1,
+      hostAllowsRcRecovery: true,
+    });
+
+    expect(plan.route).toBe("update-available");
+    expect(updater.getAppUpdateSnapshot()).toEqual(failed);
   });
 
   it("on darwin, an insufficient staged build routes restart-to-clear-staged and mutates nothing", async () => {
@@ -4673,10 +4896,14 @@ async function loadUpdaterWithControls(
     error: vi.fn(),
   };
   const preferences = { allowPrerelease: false };
+  const app = Object.assign(new EventEmitter(), {
+    getVersion: () => appVersion,
+    quit: vi.fn(),
+    releaseSingleInstanceLock: vi.fn(),
+  });
   vi.doMock("electron", () => ({
-    app: {
-      getVersion: () => appVersion,
-    },
+    app,
+    dialog: { showErrorBox: vi.fn() },
     autoUpdater: nativeAutoUpdater,
   }));
   if (releaseChannel === "staging") {
@@ -4731,25 +4958,11 @@ async function loadUpdaterWithControls(
       return allowPrerelease;
     }),
   }));
-  vi.doMock("../linux-update-guidance", () => ({
+  vi.doMock("../linux-update-guidance", async (original) => ({
+    ...(await original<typeof import("../linux-update-guidance")>()),
     readLinuxPackageType: vi.fn(() => linuxGuidance.packageType),
     resolveLinuxSilentInstallSupported: vi.fn(() =>
       Promise.resolve(linuxGuidance.silentInstallSupported),
-    ),
-    buildLinuxUpdateGuidance: vi.fn(
-      (
-        packageType: "deb" | "rpm",
-        latestVersion: string | null,
-        downloadedFile: string | null,
-      ) => ({
-        summary: `guidance for ${packageType} (${latestVersion ?? "unknown"})`,
-        steps: ["Open a terminal.", "Run the command.", "Restart Traycer."],
-        command:
-          downloadedFile === null
-            ? null
-            : `sudo ${packageType === "deb" ? "dpkg -i" : "rpm -U"} "${downloadedFile}"`,
-        releaseUrl: "https://example.test/releases",
-      }),
     ),
     isLinuxEscalationError: vi.fn(() => linuxGuidance.isEscalationError),
   }));

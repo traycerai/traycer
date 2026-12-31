@@ -16,6 +16,11 @@ import {
 } from "../../app/security";
 import { parseSandboxArtifactReply } from "../ipc-parsers";
 
+/** A span's identity, shared by every span of one response. */
+const REPRESENTATION = "a".repeat(64);
+/** The same size and media type under another identity: a replacement. */
+const REPLACEMENT = "b".repeat(64);
+
 type ProtocolHandler = (request: { readonly url: string }) => Promise<Response>;
 
 const protocolState = vi.hoisted(() => ({
@@ -101,6 +106,7 @@ function buildAutoRespondingServer(
           offset: request.offset,
           totalBytes,
           mediaType,
+          representationId: REPRESENTATION,
         },
         windowId,
       );
@@ -557,6 +563,7 @@ describe("SandboxArtifactServer: fetch full (non-range) responses", () => {
             // The second span disagrees with the first about the file's size.
             totalBytes: thisCall === 1 ? totalBytes : totalBytes + 1,
             mediaType: "text/html",
+            representationId: REPRESENTATION,
           },
           windowId,
         );
@@ -605,6 +612,7 @@ describe("SandboxArtifactServer: fetch full (non-range) responses", () => {
             totalBytes,
             // The second span disagrees with the first about the media type.
             mediaType: thisCall === 1 ? "text/html" : "application/json",
+            representationId: REPRESENTATION,
           },
           windowId,
         );
@@ -627,6 +635,148 @@ describe("SandboxArtifactServer: fetch full (non-range) responses", () => {
       })(),
     ).rejects.toThrow("Artifact stream unavailable");
   });
+
+  it("errors the stream when a held continuation answers an equal-size, same-type replacement under another identity", async () => {
+    const totalBytes = ARTIFACT_OBJECT_SPAN_BYTES + 100;
+    let held: SandboxArtifactRequest | null = null;
+    let resolveHeld: () => void = () => undefined;
+    const continuationHeld = new Promise<void>((resolve) => {
+      resolveHeld = resolve;
+    });
+    const server = new SandboxArtifactServer((windowId, _channel, payload) => {
+      if (!isArtifactRequest(payload)) return true;
+      if (payload.offset === 0) {
+        queueMicrotask(() => {
+          server.respond(
+            {
+              requestId: payload.requestId,
+              kind: "bytes",
+              bytes: new Uint8Array(ARTIFACT_OBJECT_SPAN_BYTES).fill(1),
+              offset: 0,
+              totalBytes,
+              mediaType: "text/html",
+              representationId: REPRESENTATION,
+            },
+            windowId,
+          );
+        });
+        return true;
+      }
+      // The continuation stays unanswered until the file has been swapped.
+      held = payload;
+      resolveHeld();
+      return true;
+    });
+    server.register("mount1", "window-a");
+    const response = await server.fetch(
+      new Request("traycer-sandbox://artifact-report--mount1/report.html"),
+    );
+    expect(response.status).toBe(200);
+    const reader = response.body?.getReader();
+    if (reader === undefined) throw new Error("response has no body reader");
+    await reader.read(); // the first span, of the original file
+    const continuation = reader.read();
+    await continuationHeld;
+    if (held === null) throw new Error("the continuation was not requested");
+    const request: SandboxArtifactRequest = held;
+
+    server.respond(
+      {
+        requestId: request.requestId,
+        kind: "bytes",
+        bytes: new Uint8Array(100).fill(2),
+        offset: request.offset,
+        totalBytes,
+        mediaType: "text/html",
+        representationId: REPLACEMENT,
+      },
+      "window-a",
+    );
+
+    await expect(continuation).rejects.toThrow("Artifact stream unavailable");
+  });
+
+  it("lets an independent request load the replacement, each response keeping the one identity it began with", async () => {
+    const totalBytes = 20;
+    let calls = 0;
+    const server = new SandboxArtifactServer((windowId, _channel, payload) => {
+      if (!isArtifactRequest(payload)) return true;
+      calls += 1;
+      const replaced = calls > 1;
+      queueMicrotask(() => {
+        server.respond(
+          {
+            requestId: payload.requestId,
+            kind: "bytes",
+            bytes: new Uint8Array(totalBytes).fill(replaced ? 2 : 1),
+            offset: 0,
+            totalBytes,
+            mediaType: "text/html",
+            representationId: replaced ? REPLACEMENT : REPRESENTATION,
+          },
+          windowId,
+        );
+      });
+      return true;
+    });
+    server.register("mount1", "window-a");
+
+    const original = await server.fetch(
+      new Request("traycer-sandbox://artifact-report--mount1/report.html"),
+    );
+    const replacement = await server.fetch(
+      new Request("traycer-sandbox://artifact-report--mount1/report.html"),
+    );
+
+    expect(original.status).toBe(200);
+    expect(replacement.status).toBe(200);
+    expect(Array.from(new Uint8Array(await original.arrayBuffer()))).toEqual(
+      Array.from(new Uint8Array(totalBytes).fill(1)),
+    );
+    expect(Array.from(new Uint8Array(await replacement.arrayBuffer()))).toEqual(
+      Array.from(new Uint8Array(totalBytes).fill(2)),
+    );
+  });
+
+  it.each([
+    ["empty", ""],
+    ["short", "a".repeat(63)],
+    ["long", "a".repeat(65)],
+    ["uppercase", "A".repeat(64)],
+    ["not hex", "g".repeat(64)],
+  ])(
+    "answers 503 before any byte when the first span's identity is %s",
+    async (_label, representationId) => {
+      const server = new SandboxArtifactServer(
+        (windowId, _channel, payload) => {
+          if (!isArtifactRequest(payload)) return true;
+          queueMicrotask(() => {
+            server.respond(
+              {
+                requestId: payload.requestId,
+                kind: "bytes",
+                bytes: new Uint8Array(10).fill(7),
+                offset: 0,
+                totalBytes: 10,
+                mediaType: "text/html",
+                representationId,
+              },
+              windowId,
+            );
+          });
+          return true;
+        },
+      );
+      server.register("mount1", "window-a");
+
+      const response = await server.fetch(
+        new Request("traycer-sandbox://artifact-report--mount1/report.html"),
+      );
+
+      expect(response.status).toBe(503);
+      expect(await response.text()).toBe("Invalid artifact span");
+    },
+  );
 
   it.each([
     ["short", (length: number) => length - 1],
@@ -651,6 +801,7 @@ describe("SandboxArtifactServer: fetch full (non-range) responses", () => {
                 offset: request.offset,
                 totalBytes,
                 mediaType: "text/html",
+                representationId: REPRESENTATION,
               },
               windowId,
             );
@@ -684,6 +835,7 @@ describe("SandboxArtifactServer: fetch full (non-range) responses", () => {
             offset: request.offset + 1,
             totalBytes,
             mediaType: "text/html",
+            representationId: REPRESENTATION,
           },
           windowId,
         );
@@ -814,6 +966,7 @@ describe("SandboxArtifactServer: respond", () => {
           offset: 0,
           totalBytes: 1,
           mediaType: "text/html",
+          representationId: REPRESENTATION,
         },
         "window-a",
       ),
@@ -939,6 +1092,7 @@ describe("SandboxArtifactServer: cancellation", () => {
               offset: 0,
               totalBytes,
               mediaType: "text/html",
+              representationId: REPRESENTATION,
             },
             windowId,
           );
@@ -1015,6 +1169,7 @@ describe("SandboxArtifactServer: cancellation", () => {
         offset: 0,
         totalBytes: 1,
         mediaType: "text/html",
+        representationId: REPRESENTATION,
       },
       "window-a",
     );
@@ -1033,6 +1188,7 @@ describe("SandboxArtifactServer: cancellation", () => {
         offset: 0,
         totalBytes: 10,
         mediaType: "text/html",
+        representationId: REPRESENTATION,
       },
       "window-a",
     );
@@ -1052,6 +1208,7 @@ describe("parseSandboxArtifactReply", () => {
         offset: 0,
         totalBytes: 3,
         mediaType: "text/html",
+        representationId: REPRESENTATION,
       }),
     ).toEqual({
       requestId: "r1",
@@ -1060,8 +1217,37 @@ describe("parseSandboxArtifactReply", () => {
       offset: 0,
       totalBytes: 3,
       mediaType: "text/html",
+      representationId: REPRESENTATION,
     });
   });
+
+  it.each([
+    ["missing", undefined],
+    ["empty", ""],
+    ["short", "a".repeat(63)],
+    ["uppercase", "A".repeat(64)],
+    ["not a string", 7],
+  ])(
+    "settles a bytes reply with a %s identity as an unavailable span, never as bytes",
+    (_label, representationId) => {
+      expect(
+        parseSandboxArtifactReply({
+          requestId: "r1",
+          kind: "bytes",
+          bytes: new Uint8Array([1, 2, 3]),
+          offset: 0,
+          totalBytes: 3,
+          mediaType: "text/html",
+          representationId,
+        }),
+      ).toEqual({
+        requestId: "r1",
+        kind: "unavailable",
+        status: 503,
+        reason: "Invalid artifact span",
+      });
+    },
+  );
 
   it("accepts a well-formed unavailable reply", () => {
     expect(
@@ -1079,12 +1265,19 @@ describe("parseSandboxArtifactReply", () => {
     });
   });
 
+  const SETTLED_UNAVAILABLE = {
+    requestId: "r1",
+    kind: "unavailable",
+    status: 503,
+    reason: "Invalid artifact span",
+  };
+
   it.each([
     "text/html\r\nX-Injected: 1",
     "text/html\nX-Injected: 1",
     "text/html; charset=é", // non-ASCII
   ])(
-    "rejects a mediaType carrying CRLF or non-ASCII bytes: %s",
+    "settles a mediaType carrying CRLF or non-ASCII bytes as an unavailable span: %s",
     (mediaType) => {
       expect(
         parseSandboxArtifactReply({
@@ -1094,8 +1287,59 @@ describe("parseSandboxArtifactReply", () => {
           offset: 0,
           totalBytes: 1,
           mediaType,
+          representationId: REPRESENTATION,
         }),
-      ).toBeNull();
+      ).toEqual(SETTLED_UNAVAILABLE);
+    },
+  );
+
+  it.each([
+    ["a negative offset", { offset: -1 }],
+    ["a fractional offset", { offset: 0.5 }],
+    ["a negative total", { totalBytes: -1 }],
+    ["bytes that are not binary", { bytes: "abc" }],
+    [
+      "too many bytes",
+      { bytes: new Uint8Array(ARTIFACT_OBJECT_SPAN_BYTES + 2048) },
+    ],
+    ["no media type", { mediaType: "" }],
+  ])(
+    "settles %s as an unavailable span for the request it names, with or without an identity",
+    (_label, malformed) => {
+      const reply = {
+        requestId: "r1",
+        kind: "bytes",
+        bytes: new Uint8Array(1),
+        offset: 0,
+        totalBytes: 1,
+        mediaType: "text/html",
+        ...malformed,
+      };
+      expect(
+        parseSandboxArtifactReply({
+          ...reply,
+          representationId: REPRESENTATION,
+        }),
+      ).toEqual(SETTLED_UNAVAILABLE);
+      expect(parseSandboxArtifactReply(reply)).toEqual(SETTLED_UNAVAILABLE);
+    },
+  );
+
+  it.each([
+    ["not an object", "reply"],
+    ["null", null],
+    ["no request id", { kind: "unavailable", status: 503, reason: "x" }],
+    ["an empty request id", { requestId: "", kind: "bytes" }],
+    [
+      "a request id past 128 characters",
+      { requestId: "r".repeat(129), kind: "bytes" },
+    ],
+    ["a request id that is not a string", { requestId: 7, kind: "bytes" }],
+    ["an unknown variant", { requestId: "r1", kind: "stream" }],
+  ])(
+    "ignores a reply with %s, there being no request to settle",
+    (_label, value) => {
+      expect(parseSandboxArtifactReply(value)).toBeNull();
     },
   );
 

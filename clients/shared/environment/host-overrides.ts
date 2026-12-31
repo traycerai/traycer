@@ -8,7 +8,12 @@ import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import { GITHUB_CONNECT_CAPABILITY } from "@traycer/protocol/environment/connector-installs";
 import type { EnvironmentConfigurationItemPutRequest } from "@traycer/protocol/host/environment/configuration-contracts";
-import { ITEM_OS_VALUES } from "./authn-environment-schemas";
+import {
+  ITEM_OS_VALUES,
+  authnMcpServersResponseSchema,
+  hasMcpServerOwnCredential,
+  isMcpServerOAuthConnected,
+} from "./authn-environment-schemas";
 import {
   EnvironmentCloudError,
   NEEDS_PERMISSION_MESSAGE,
@@ -33,12 +38,10 @@ export const HOST_OVERRIDE_KINDS = [
   "provider_options",
   "model_provider_config",
   "mcp_server_toggle",
-  "skill_provider_toggle",
   "cli_path",
   "host_variable",
   "host_env_override",
   "host_mcp_server",
-  "host_skill",
 ] as const;
 export type HostOverrideKind = (typeof HOST_OVERRIDE_KINDS)[number];
 
@@ -49,11 +52,9 @@ const PROVIDER_SCOPED_KINDS: ReadonlySet<HostOverrideKind> = new Set([
   "provider_options",
   "model_provider_config",
   "mcp_server_toggle",
-  "skill_provider_toggle",
   "cli_path",
   "host_env_override",
   "host_mcp_server",
-  "host_skill",
 ]);
 
 export function isHostOverrideKind(value: string): value is HostOverrideKind {
@@ -87,6 +88,7 @@ const hostOverrideRowSchema = lazySchema(() =>
     hostId: z.string().min(1),
     kind: z.enum(HOST_OVERRIDE_KINDS),
     key: z.string().min(1),
+    origin: z.literal("provider_config").optional(),
     value: z.json(),
     revision: revisionSchema,
     updatedAt: z.string().min(1),
@@ -94,12 +96,20 @@ const hostOverrideRowSchema = lazySchema(() =>
 );
 export type HostOverrideRow = z.infer<typeof hostOverrideRowSchema>;
 
+/** A provider's own connectors travel with it. A separate host toggle still counts. */
+export function isOwnHostSetting(
+  row: Pick<HostOverrideRow, "kind" | "origin">,
+): boolean {
+  return row.kind !== "host_mcp_server" || row.origin !== "provider_config";
+}
+
 const hostOverridesListSchema = lazySchema(() =>
   z.object({ overrides: z.array(z.unknown()) }),
 );
 
 const hostOverrideSummaryEntrySchema = lazySchema(() =>
   z.object({
+    origin: z.literal("provider_config").optional(),
     kind: z.string().min(1),
     key: z.string().min(1),
     /**
@@ -123,6 +133,7 @@ const hostOverrideSummarySchema = lazySchema(() =>
 );
 
 export interface HostOverrideSummaryEntryRead {
+  readonly origin?: "provider_config";
   readonly kind: HostOverrideKind;
   readonly key: string;
   readonly effectiveEnvOs: (typeof ITEM_OS_VALUES)[number] | null;
@@ -202,6 +213,7 @@ export async function readHostOverridesSummary(
         isHostOverrideKind(entry.kind)
           ? [
               {
+                ...(entry.origin === undefined ? {} : { origin: entry.origin }),
                 kind: entry.kind,
                 key: entry.key,
                 effectiveEnvOs: entry.effectiveEnvOs,
@@ -300,15 +312,10 @@ export async function deleteHostOverride(
   return writeRefusal(answer) ?? { outcome: "saved", row: null };
 }
 
-const mcpServerNamesSchema = lazySchema(() =>
-  z.object({
-    servers: z.array(z.object({ id: z.string().min(1), name: z.string() })),
-  }),
-);
-
 export interface McpServerName {
   readonly id: string;
   readonly name: string;
+  readonly oauthDisconnected: boolean;
 }
 
 /** The environment's connectors by id, for naming a host's connector switch. */
@@ -318,13 +325,19 @@ export async function listMcpServerNames(
 ): Promise<readonly McpServerName[]> {
   const answer = await readSettings(
     cloud,
-    `${environmentPath(environmentId)}/mcp-servers`,
+    `${environmentPath(environmentId)}/mcp-servers?include=delivery`,
     [GITHUB_CONNECT_CAPABILITY],
     null,
   );
   throwIfNotReadable(answer);
-  return parseSettings(answer, mcpServerNamesSchema).servers.map((server) => ({
-    id: server.id,
-    name: server.name,
-  }));
+  return parseSettings(answer, authnMcpServersResponseSchema)
+    .servers.filter((server) => !server.omittedFromComputers)
+    .map((server) => ({
+      id: server.id,
+      name: server.name,
+      oauthDisconnected:
+        server.authType === "OAUTH" &&
+        !isMcpServerOAuthConnected(server) &&
+        !hasMcpServerOwnCredential(server),
+    }));
 }

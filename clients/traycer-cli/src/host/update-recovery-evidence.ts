@@ -13,10 +13,6 @@ import { isValidHostVersion } from "@traycer-clients/shared/host-version/compare
 import type { InstallGenerationIdentity } from "@traycer-clients/shared/host-version/install-generation";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { finalRefusalOf } from "@traycer-clients/shared/host-transport/retrying-messenger";
-import {
-  callHostUpdateRpcAtEndpoint,
-  hostRpcGateEndingOf,
-} from "../internal/host-rpc";
 import { isRefusalAfterRejectedSignIn } from "../internal/sign-in-rejection";
 import { readHostInstallRecord } from "../manifest/host-install";
 import {
@@ -538,9 +534,10 @@ async function readRunningObservation(
     }
   }
 
+  const hostRpc = await import("../internal/host-rpc");
   let status;
   try {
-    status = await callHostUpdateRpcAtEndpoint(
+    status = await hostRpc.callHostUpdateRpcAtEndpoint(
       "host.status",
       {},
       {
@@ -566,7 +563,7 @@ async function readRunningObservation(
     // A call the CLI's own gate ended on a rejected sign-in is no unreachable
     // host: the next poll repeats it. It is read from the gate's typed ending,
     // never from the error's words. Every other ending stays on the arm below.
-    const ending = hostRpcGateEndingOf(err);
+    const ending = hostRpc.hostRpcGateEndingOf(err);
     if (ending?.kind === "sign-in-rejected")
       return refusedRunning(ending.kind, true);
     const refusal = authenticatedRefusalReason(err);

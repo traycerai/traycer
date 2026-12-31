@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { RunnerHostEvent } from "../../ipc-contracts/ipc-channels";
 import {
   ARTIFACT_OBJECT_SPAN_BYTES,
+  isSandboxArtifactRepresentationId,
   type SandboxArtifactReply,
   type SandboxArtifactCancel,
   type SandboxArtifactRequest,
@@ -241,6 +242,7 @@ export class SandboxArtifactServer {
       return errorResponse(503, "Invalid artifact span");
     const totalBytes = first.totalBytes;
     const mediaType = first.mediaType;
+    const representationId = first.representationId;
     // A range reply covers everything asked for, span by span: the media
     // loader opens a recording with `bytes=N-` and treats a 206 that stops
     // short of the file's end as a failed source, not as an invitation to ask
@@ -274,6 +276,7 @@ export class SandboxArtifactServer {
               next.kind !== "bytes" ||
               next.totalBytes !== totalBytes ||
               next.mediaType !== mediaType ||
+              next.representationId !== representationId ||
               !validSpan(next, position, length)
             ) {
               // Headers have already left; an interrupted stream must fail, never look complete.
@@ -299,6 +302,7 @@ function validSpan(
   length: number,
 ): boolean {
   return (
+    isSandboxArtifactRepresentationId(reply.representationId) &&
     reply.offset === offset &&
     Number.isSafeInteger(reply.totalBytes) &&
     reply.totalBytes >= offset &&

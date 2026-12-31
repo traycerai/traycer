@@ -23,10 +23,8 @@ const captured = vi.hoisted(() => ({
   toolbarStore: null as ComposerToolbarStore | null,
 }));
 
-// A chat composer on a sandbox host refuses an unrunnable agent at Send;
-// nothing in this suite sits on one, nor on a resting sandbox's chat.
+// A resting sandbox's chat can be refused at Send; nothing here is one.
 vi.mock("@/hooks/sandboxes/use-sandbox-agent-gate", () => ({
-  useSandboxAgentGate: () => ({ blocked: false, hint: null, notice: null }),
   useRestingSandboxAgentGate: () => ({
     blocked: false,
     hint: null,
@@ -34,6 +32,7 @@ vi.mock("@/hooks/sandboxes/use-sandbox-agent-gate", () => ({
   }),
 }));
 vi.mock("@/hooks/sandboxes/use-sandbox-list-query", () => ({
+  useSandboxHostListed: () => false,
   useSandboxRow: () => undefined,
 }));
 
@@ -98,12 +97,7 @@ vi.mock(
 vi.mock("@/hooks/composer/use-workspace-mention-roots", () => ({
   useWorkspaceMentionRoots: () => ["/repo"],
 }));
-vi.mock("@/lib/attachments/use-attachment-blob-src", () => ({
-  useEpicAttachmentBytesPresence: () => null,
-}));
-vi.mock("@/components/epic-tabs/pane-visibility-context", () => ({
-  usePaneFocused: () => true,
-}));
+vi.mock("@/lib/attachments/use-attachment-blob-src", () => ({}));
 vi.mock("@/components/epic-canvas/canvas/tab-body-selected-context", () => ({
   useTabBodySelected: () => true,
 }));
@@ -150,6 +144,7 @@ vi.mock("@/hooks/composer/use-composer-paste", async (importOriginal) => ({
     onDragLeave: () => undefined,
     attachImageFiles: () => undefined,
     attachFiles: () => undefined,
+    resumeFileUpload: null,
     dragOverlayVariant: null,
     isIngestingImages: false,
     isResolvingFilePaths: false,
@@ -213,18 +208,23 @@ vi.mock("../use-task-profile-rate-limit-switch", () => ({
     switchOtherTaskChats: () => undefined,
   }),
 }));
-vi.mock("../use-chat-composer-submit", () => ({
-  useChatComposerSubmit: () => ({
-    submitDraft: () => undefined,
-    steerConflict: {
-      open: false,
-      onOpenChange: () => undefined,
-      onRestart: () => undefined,
-      changed: null,
-    },
-    annotationPreparationPending: false,
-  }),
-}));
+vi.mock("../use-chat-composer-submit", async () => {
+  const { IDLE_HANDOVER } =
+    await import("./chat-composer-submit-mock-fixtures");
+  return {
+    useChatComposerSubmit: () => ({
+      handover: IDLE_HANDOVER,
+      submitDraft: () => undefined,
+      steerConflict: {
+        open: false,
+        onOpenChange: () => undefined,
+        onRestart: () => undefined,
+        changed: null,
+      },
+      annotationPreparationPending: false,
+    }),
+  };
+});
 
 vi.mock("@/components/chat/fallback/chat-composer-fallback-banners", () => ({
   ChatComposerFallbackBanners: () => null,
@@ -300,6 +300,7 @@ function mountEditingComposer(input: {
         isActive
         sendDisabled={false}
         sendDisabledHint={null}
+        sendDisabledNotice="toast"
         mentionRoots={["/repo"]}
         runWorkingDirectory={null}
         fallbackToGlobalMentionRoots={false}
@@ -316,6 +317,7 @@ function mountEditingComposer(input: {
         steerProtocolSupported
         autoPermissionModeProtocolSupported={null}
         ultracodeProtocolSupported={false}
+        supplyFiles={() => null}
         getDraftBlobBridgeSupported={() => false}
         getActiveTurnForSteer={() => null}
         editingQueueItemId="queue-item-1"

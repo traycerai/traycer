@@ -36,10 +36,10 @@
  *
  * `unavailable / staleAuthorityEpoch` is the one code that is a statement about
  * the EPIC rather than about this body: the client's whole epic view is void.
- * So the adapter both emits the doc event (the tile has to stop claiming to
- * show a live body) and asks the runtime to replace the replica. Rendering it
- * as a merely-unavailable body would leave the epic silently stale, which is
- * the failure the seam's own doc on that code calls out.
+ * The adapter emits the doc event (the tile has to stop claiming to show a
+ * live body), and its consumer asks the runtime to replace the replica.
+ * Rendering it as a merely-unavailable body would leave the epic silently
+ * stale, which is the failure the seam's own doc on that code calls out.
  *
  * The adapter never re-attaches itself under a new epoch. An attach is bound to
  * one `authorityEpoch` for life - that is the open request's contract - so the
@@ -61,20 +61,21 @@ import type {
   ResumeOffer,
   SendOutcome,
 } from "@traycer-clients/shared/replica-runtime";
-import {
-  authorityEpochTransition,
-  createGenerationGuard,
-} from "@traycer-clients/shared/replica-runtime";
+import { createGenerationGuard } from "@traycer-clients/shared/replica-runtime";
 import type {
   ArtifactAwarenessFrame,
   ArtifactBodySyncFrame,
   ArtifactDocAckFrame,
   ArtifactDocFrame,
   ArtifactDocUpdateFrame,
+  ArtifactPlacedRefusedFrame,
+  ArtifactSessionRecordsFrame,
   ArtifactStreamCallbacks,
   ArtifactUnavailableFrame,
 } from "@traycer-clients/shared/host-transport/artifact-stream-client";
 import type {
+  ArtifactPlacing,
+  ArtifactSessionRecordV110,
   ArtifactSubscribeSeedOffer,
   ArtifactSubscribeUnavailableCodeV12,
 } from "@traycer/protocol/host/epic/artifact-subscribe";
@@ -82,9 +83,20 @@ import { artifactLaneId, type ArtifactLaneRequest } from "./lane-events";
 
 /** The subset of the body lane's stream client this adapter drives. */
 export interface ArtifactLaneStreamClient {
-  applyUpdate(docGuid: string, updateBytes: Uint8Array): void;
+  applyUpdate(
+    docGuid: string,
+    updateBytes: Uint8Array,
+    placed: ArtifactPlacing | null,
+    expires: number | null,
+  ): void | false;
   awareness(awarenessBytes: Uint8Array): void;
   needPublishedSeq?(docGuid: string, minPublishedSeq: number): boolean;
+  needSessionRecords?(
+    docGuid: string,
+    requestId: string,
+    sessions: readonly string[],
+    heldSince: number | undefined,
+  ): boolean;
   close(): void;
 }
 
@@ -155,7 +167,28 @@ export interface ArtifactLaneAdapter
    */
   openTransport(): void;
   needPublishedSeq(docGuid: string, minPublishedSeq: number): boolean;
+  /**
+   * What saved revisions hold of the documents in `sessions`, as the host says
+   * of the document `docGuid` it serves on this connection. No records when the
+   * host cannot be asked, does not answer within `waitMs`, or the document or
+   * the connection ends before it does: an answer never outlives either.
+   */
+  readSessionRecords(
+    question: SessionRecordsQuestion,
+  ): Promise<SessionRecordsAnswer>;
 }
+
+export interface SessionRecordsQuestion {
+  readonly docGuid: string;
+  readonly sessions: readonly string[];
+  /** A saved version from before all held edits, or undefined. */
+  readonly heldSince?: number | undefined;
+  readonly waitMs: number;
+}
+
+/** An entry this app cannot read is `null`. */
+export type SessionRecordsAnswer =
+  readonly (ArtifactSessionRecordV110 | null)[];
 
 /**
  * The wire's closed reason code, in the seam's vocabulary.
@@ -214,7 +247,21 @@ export function createArtifactLaneAdapter(
    */
   let finished = false;
 
+  /** The questions this connection has still to answer, by request id. */
+  const recordQuestions = new Map<
+    string,
+    {
+      readonly docGuid: string;
+      readonly end: (answer: SessionRecordsAnswer) => void;
+    }
+  >();
+
+  function endRecordQuestions(): void {
+    for (const { end } of [...recordQuestions.values()]) end([]);
+  }
+
   function closeStreamClient(): void {
+    endRecordQuestions();
     if (client === null) return;
     const active = client;
     client = null;
@@ -235,6 +282,7 @@ export function createArtifactLaneAdapter(
     return {
       onDoc: (frame: ArtifactDocFrame, bytes: Uint8Array) => {
         if (!accepts(generation)) return;
+        endRecordQuestions();
         if (!ready) {
           ready = true;
           emit({
@@ -314,6 +362,7 @@ export function createArtifactLaneAdapter(
       onUnavailable: (frame: ArtifactUnavailableFrame) => {
         if (!accepts(generation)) return;
         ready = false;
+        endRecordQuestions();
         if (frame.terminal) finished = true;
         emit({
           kind: "doc-unavailable",
@@ -323,16 +372,6 @@ export function createArtifactLaneAdapter(
           terminal: frame.terminal,
           reason: frame.reason,
         });
-        if (frame.code === "staleAuthorityEpoch") {
-          // The epoch on the refusal, which is the one the host IS serving -
-          // the same string the state and status lanes fold for this
-          // transition, so a body discovering it collapses with them instead
-          // of asking for a second rebuild of the replica they just rebuilt.
-          host?.requestReplacement(
-            "authority-epoch-changed",
-            authorityEpochTransition(frame.authorityEpoch),
-          );
-        }
       },
       onBodySync: (frame: ArtifactBodySyncFrame) => {
         // Forwarded as the wire states it. Pairing it with the body it
@@ -345,8 +384,25 @@ export function createArtifactLaneAdapter(
           state: frame.state,
         });
       },
+      onSessionRecords: (frame: ArtifactSessionRecordsFrame) => {
+        if (!accepts(generation)) return;
+        const question = recordQuestions.get(frame.requestId);
+        if (question?.docGuid === frame.docGuid) question.end(frame.records);
+      },
+      onPlacedRefused: (frame: ArtifactPlacedRefusedFrame) => {
+        if (!accepts(generation)) return;
+        endRecordQuestions();
+        emit({
+          kind: "doc-placed-refused",
+          authorityEpoch: frame.authorityEpoch,
+          docId: artifactId,
+          docGuid: frame.docGuid,
+          placedId: frame.placedId,
+        });
+      },
       onConnectionStatus: (status, reason, _retryCause, continuity) => {
         if (!accepts(generation)) return;
+        if (status !== "open") endRecordQuestions();
         if (status !== "open" && continuity !== "held") {
           // A body that is not connected is not being served, so the next
           // `doc` frame is a recovery transition and must re-announce
@@ -430,6 +486,34 @@ export function createArtifactLaneAdapter(
       );
     },
 
+    readSessionRecords({
+      docGuid,
+      sessions,
+      heldSince,
+      waitMs,
+    }): Promise<SessionRecordsAnswer> {
+      const requestId = crypto.randomUUID();
+      const sent =
+        !finished &&
+        client?.needSessionRecords?.(
+          docGuid,
+          requestId,
+          sessions,
+          heldSince,
+        ) === true;
+      if (!sent || host === null) return Promise.resolve([]);
+      const { promise, resolve } =
+        Promise.withResolvers<SessionRecordsAnswer>();
+      const end = (answer: SessionRecordsAnswer): void => {
+        recordQuestions.delete(requestId);
+        timer.cancel();
+        resolve(answer);
+      };
+      const timer = host.environment.scheduler.schedule(waitMs, () => end([]));
+      recordQuestions.set(requestId, { docGuid, end });
+      return promise;
+    },
+
     send(request: ArtifactLaneRequest): SendOutcome {
       if (finished) {
         return { kind: "dropped", reason: "lane-terminal" };
@@ -444,7 +528,15 @@ export function createArtifactLaneAdapter(
       }
       switch (request.kind) {
         case "apply-update":
-          active.applyUpdate(request.docGuid, request.update);
+          if (
+            active.applyUpdate(
+              request.docGuid,
+              request.update,
+              request.placed,
+              request.placingExpires ?? null,
+            ) === false
+          )
+            return { kind: "dropped", reason: "placing-unavailable" };
           break;
         case "awareness":
           active.awareness(request.frame);

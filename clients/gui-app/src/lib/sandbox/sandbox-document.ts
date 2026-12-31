@@ -25,13 +25,17 @@ export interface LoaderTheme {
  * A served plain-html artifact is a folder of pages: `"found"` lets a link to
  * a sibling page navigate the frame and reports which page is showing, and
  * `"missing"` is the stand-in the artifact server composes for a page the
- * folder lacks, which also says so. `"unreachable"` is the second stand-in,
- * for a page the folder HAS whose bytes the host would not give up; the two
- * are separate roles because the app answers them with different sentences and
- * a different offer. `null` for loader documents and canvas boards, whose
+ * folder lacks. A listed page whose bytes have yet to arrive is `"waiting"`;
+ * a refusal is `"unreachable"` and only the reader may try it again.
+ * `null` for loader documents and canvas boards, whose
  * links the app handles itself.
  */
-export type ArtifactPageRole = "found" | "missing" | "unreachable" | null;
+export type ArtifactPageRole =
+  | "found"
+  | "missing"
+  | "waiting"
+  | "unreachable"
+  | null;
 
 export interface LoaderResource {
   readonly canvas?: boolean;
@@ -43,7 +47,7 @@ export interface LoaderResource {
   readonly theme: LoaderTheme;
   readonly shortcuts: readonly LoaderShortcut[];
   readonly artifactPage: ArtifactPageRole;
-  readonly artifactRootPath?: string;
+  readonly artifactPageFolders?: readonly string[];
 }
 
 interface BootstrapConfig {
@@ -54,7 +58,7 @@ interface BootstrapConfig {
   /** False for an MCP App, which applies the host context's theme itself. */
   readonly applyTheme: boolean;
   readonly artifactPage: ArtifactPageRole;
-  readonly artifactRootPath: string | null;
+  readonly artifactPageFolders: readonly string[];
   /** The page's starting `--traycer-page-inset-top`, or `""` for none. */
   readonly pageInset: string;
   readonly pictureInPictureSettleMs: number;
@@ -80,9 +84,21 @@ function bootstrapMain(config: BootstrapConfig): void {
   const notify = (method: string, params: Record<string, unknown>): void => {
     send({ jsonrpc: "2.0", method, params });
   };
+  // Load waits for media. Only the app knows when the load budget is paused.
+  if (config.artifactPage !== null || config.canvas) {
+    const interval = window.setInterval(tick, 5_000);
+    function tick(): void {
+      notify("traycer/notifications/document-loading", { nonce: config.nonce });
+    }
+    tick();
+    window.addEventListener("load", () => window.clearInterval(interval), {
+      once: true,
+    });
+  }
   let loaded = false;
   let lastWidth = -1;
   let lastHeight = -1;
+  let lastOverflow: boolean | undefined;
   let linkRequestId = 0;
   // While the app holds the window's fullscreen, bare Escape is the host's:
   // it is how the reader (and the phone's back button) leaves.
@@ -108,12 +124,27 @@ function bootstrapMain(config: BootstrapConfig): void {
   };
 
   const reportSize = (): void => {
+    // A stand-in has no page content to measure.
+    if (config.artifactPage !== null && config.artifactPage !== "found") return;
     const height = measureHeight();
     const width = Math.ceil(document.documentElement.scrollWidth);
-    if (height === lastHeight && width === lastWidth) return;
+    // The body box is measured before zoom. The viewport's actual scroll
+    // range also accounts for zoom and the browser's pixel rounding.
+    const root = document.scrollingElement ?? document.documentElement;
+    const overflows =
+      config.artifactPage === "found" && root.clientHeight > 0
+        ? root.scrollHeight > root.clientHeight
+        : undefined;
+    if (
+      height === lastHeight &&
+      width === lastWidth &&
+      overflows === lastOverflow
+    )
+      return;
     lastHeight = height;
     lastWidth = width;
-    notify("ui/notifications/size-changed", { width, height });
+    lastOverflow = overflows;
+    notify("ui/notifications/size-changed", { width, height, overflows });
   };
 
   // An artifact page in a tile opens below the app's floating controls. The
@@ -757,24 +788,27 @@ function bootstrapMain(config: BootstrapConfig): void {
     : (mountInPath.exec(location.pathname)?.[0] ?? "");
 
   // Links the frame follows itself: an anchor within this page, and on a
-  // served artifact page another `.html` page of the same folder, which loads
-  // through the same server and prelude. Any other file would load without
-  // the prelude and never prove itself to the app.
+  // served artifact page a `.html` page in a folder that holds this artifact's
+  // pages, which loads through the same server and prelude. Any other file
+  // would load without the prelude and never prove itself to the app, and so
+  // would an artifact nested inside this one, which has a folder of its own.
   const followsInFrame = (url: URL): boolean => {
     if (url.protocol !== location.protocol || url.host !== location.host) {
       return false;
     }
     if (url.pathname === location.pathname) return url.hash !== "";
-    if (config.artifactPage === null || config.artifactRootPath === null)
-      return false;
+    if (config.artifactPage === null) return false;
     let targetPath: string;
     try {
       targetPath = decodeURIComponent(url.pathname);
     } catch {
       return false;
     }
+    const targetFolder = targetPath.slice(0, targetPath.lastIndexOf("/") + 1);
     return (
-      targetPath.startsWith(mountPrefix + config.artifactRootPath) &&
+      config.artifactPageFolders.some(
+        (folder) => mountPrefix + folder === targetFolder,
+      ) &&
       (/\.html?$/i.test(targetPath) || targetPath.endsWith("/"))
     );
   };
@@ -824,7 +858,7 @@ function bootstrapMain(config: BootstrapConfig): void {
     }
     event.preventDefault();
     // Another place in the artifacts tree, or a file of this artifact that is
-    // not a page. The app opens it: it can see the tree, and the frame cannot
+    // not a page. The app answers it: it can see the tree, and the frame cannot
     // load another artifact's page with this prelude in it. The href goes as
     // authored, because the resolved URL has already lost any `../` that
     // walked above the tree's root. A link to this same page (`#`, `?tab=2`)
@@ -862,10 +896,33 @@ function bootstrapMain(config: BootstrapConfig): void {
   document.addEventListener(
     "DOMContentLoaded",
     () => {
-      const observer = new ResizeObserver(reportSize);
+      // A fixed-height wrapper can gain or lose overflow without the root
+      // or body resizing. Combine every cause into one layout read per frame.
+      let pending = false;
+      const scheduleSize = (): void => {
+        if (pending) return;
+        pending = true;
+        requestAnimationFrame(() => {
+          pending = false;
+          reportSize();
+        });
+      };
+      const page = config.artifactPage === "found";
+      const observer = new ResizeObserver(page ? scheduleSize : reportSize);
       observer.observe(document.documentElement);
       const body = document.querySelector("body");
       if (body !== null) observer.observe(body);
+      if (page) {
+        new MutationObserver(scheduleSize).observe(document, {
+          subtree: true,
+          childList: true,
+          characterData: true,
+          attributes: true,
+        });
+        document.addEventListener("load", scheduleSize, true);
+        document.addEventListener("transitionend", scheduleSize);
+        window.addEventListener("resize", scheduleSize);
+      }
       reportSize();
     },
     { once: true },
@@ -881,7 +938,12 @@ function bootstrapMain(config: BootstrapConfig): void {
         "traycer/notifications/document-ready",
         config.artifactPage === null && !config.canvas
           ? { nonce: config.nonce, height: lastHeight }
-          : { nonce: config.nonce, height: lastHeight, url: location.href },
+          : {
+              nonce: config.nonce,
+              height: lastHeight,
+              url: location.href,
+              ...(config.artifactPage === "waiting" ? { waiting: true } : {}),
+            },
       );
       if (config.artifactPage === "missing") {
         notify("traycer/notifications/page-missing", { nonce: config.nonce });
@@ -951,7 +1013,7 @@ export const buildDocument = (resource: LoaderResource): string => {
       resource.theme.appliesToRoot && resource.theme.background !== null,
     applyTheme: resource.theme.appliesToRoot,
     artifactPage: resource.artifactPage,
-    artifactRootPath: resource.artifactRootPath ?? null,
+    artifactPageFolders: resource.artifactPageFolders ?? [],
     pageInset:
       resource.theme.variables.find(
         ([name]) => name === PAGE_INSET_TOP_VARIABLE,

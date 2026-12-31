@@ -9,6 +9,7 @@ import {
   copyReadKey,
   useCloudChatViewerId,
 } from "@/hooks/chats/use-cloud-chat-queries";
+import { CHAT_CONTENT_READ_RESPONSE_TIMEOUT_MS } from "@/lib/host-rpc-policy/chat-content-read-response-timeout";
 import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
 
 export type ChatReplicaReadResult =
@@ -79,6 +80,7 @@ export function useChatReplicaRead(
     },
     client: args.client,
     method: "epic.chatReplicaRead",
+    responseTimeoutMs: CHAT_CONTENT_READ_RESPONSE_TIMEOUT_MS,
     copyReadRetryId: args.retryId,
     params,
     options: {

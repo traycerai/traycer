@@ -66,8 +66,8 @@ function gitEnv(): NodeJS.ProcessEnv {
   for (const [name, value] of Object.entries(process.env)) {
     if (!/^GIT_/iu.test(name)) env[name] = value;
   }
-  env.HOME = gitHome;
-  env.USERPROFILE = gitHome;
+  env.HOME = gitHome; // home-use HOME child isolated Git configuration
+  env.USERPROFILE = gitHome; // home-use USERPROFILE child isolated Git configuration
   env.GIT_CONFIG_NOSYSTEM = "1";
   env.GIT_CONFIG_GLOBAL = join(gitHome, "gitconfig");
   env.GIT_TERMINAL_PROMPT = "0";
@@ -152,7 +152,11 @@ describe.skipIf(process.platform === "win32" || !gitSupportsRepair())(
       gitHome = await realpath(
         await mkdtemp(join(tmpdir(), "traycer-engine-githome-")),
       );
-      await writeFile(join(gitHome, "gitconfig"), "");
+      // A commit's background maintenance can race removal of the fixture.
+      await writeFile(
+        join(gitHome, "gitconfig"),
+        "[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n",
+      );
     });
 
     afterAll(async () => {

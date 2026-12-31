@@ -4,6 +4,7 @@
  * `leased` and are never demoted; evictionEffectiveness is read through
  * collectReplicaMemoryTelemetry against a real eviction.
  */
+import { createArtifactIndexRowBook } from "@/stores/replica-memory/artifact-index-rows";
 import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
 import * as Y from "yjs";
 import type {
@@ -21,10 +22,10 @@ import {
 import type { PermissionRole } from "@traycer/protocol/host/epic/unary-schemas";
 import type { StreamConnectionStatus } from "@traycer-clients/shared/host-transport/i-stream-session";
 import {
-  ARTIFACT_ROOM_LEASE_POLICY,
-  createArtifactRoomTier,
-  type ArtifactRoomTier,
-} from "@/stores/epics/open-epic/runtime/artifact-room-tier";
+  ARTIFACT_BODY_LEASE_POLICY,
+  createArtifactBodyTier,
+  type ArtifactBodyTier,
+} from "@/stores/epics/open-epic/runtime/artifact-body-tier";
 import type { EpicSessionFacts } from "@/stores/epics/open-epic/runtime/session-facts";
 import { encodeDocStateVectorBase64 } from "@/stores/epics/open-epic/runtime/dirty-watermark";
 import type { EpicOutboundRequest } from "@/stores/epics/open-epic/runtime/epic-runtime-events";
@@ -142,7 +143,7 @@ function leaseOf(grant: LeaseGrant<unknown>): LeaseHandle {
 }
 
 interface BudgetedHarness {
-  readonly tier: ArtifactRoomTier;
+  readonly tier: ArtifactBodyTier;
   readonly accountant: MemoryAccountant;
   readonly demote: Mock<(overBytes: number) => HotDocEvictionOutcome>;
   readonly settle: Mock<(id: string, bytes: number) => void>;
@@ -220,7 +221,7 @@ function createBudgetedHarness(softLimitBytes: number): BudgetedHarness {
     },
   };
   const sent: EpicOutboundRequest[] = [];
-  const tier = createArtifactRoomTier({
+  const tier = createArtifactBodyTier({
     environment,
     session,
     send: (request) => {
@@ -250,6 +251,7 @@ function createBudgetedHarness(softLimitBytes: number): BudgetedHarness {
     chatWindows,
     hotDocs,
     epicReplicas,
+    artifactIndexes: createArtifactIndexRowBook(),
     observedCeilingBytes: 10_000_000,
     recency,
     nextRuntimeToken(): string {
@@ -274,7 +276,7 @@ function createBudgetedHarness(softLimitBytes: number): BudgetedHarness {
 }
 
 function seedUnpinned(
-  tier: ArtifactRoomTier,
+  tier: ArtifactBodyTier,
   roomId: string,
   text: string,
 ): void {
@@ -382,7 +384,7 @@ describe("hot-doc byte budget with a real tier", () => {
       HOT_DOCS_MAX_MATERIALIZED,
     );
     expect(harness.tier.materializedIds().length).toBeLessThan(
-      ARTIFACT_ROOM_LEASE_POLICY.maxMaterialized,
+      ARTIFACT_BODY_LEASE_POLICY.maxMaterialized,
     );
 
     const telemetry: ReplicaMemoryTelemetry = collectReplicaMemoryTelemetry(

@@ -1,16 +1,45 @@
-import { use, useCallback, type ReactNode } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import {
+  use,
+  useCallback,
+  useLayoutEffect,
+  useRef,
+  type ReactNode,
+} from "react";
+import { v4 as uuidv4 } from "uuid";
 import { toast } from "sonner";
 import {
   artifactLinkPathRootAgnostic,
+  deriveArtifactPathLayoutRootAgnostic,
   EPIC_ARTIFACT_INDEX_FILENAME,
+  type ArtifactPathLayout,
 } from "@traycer/protocol/common/artifact-path";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { useArtifactTreeOnlyOpener } from "@/components/epic-canvas/renderers/use-artifact-link-opener";
-import { artifactMountPath } from "@/lib/sandbox/artifact-serving/artifact-address";
+import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
+import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
+import type { PagePlacement } from "@/hooks/epic/use-index-artifact-content";
+import { useIndexArtifactPathSource } from "@/hooks/epic/use-index-artifact-path-source";
+import { tileIntent } from "@/lib/canvas/tile-open/intent";
+import { displayTitle } from "@/lib/display-title";
+import {
+  resolveIndexArtifactPath,
+  type IndexArtifactPathSource,
+} from "@/lib/host/resolve-index-artifact-path";
+import {
+  beginPagedLinkClick,
+  type PagedLinkClick,
+} from "@/lib/links/paged-link-click";
+import {
+  artifactMountPath,
+  parseArtifactAddress,
+} from "@/lib/sandbox/artifact-serving/artifact-address";
 import type { SandboxArtifactLink } from "@/lib/sandbox/bridge-host";
 import { classifyHref } from "@/markdown/links/classify-href";
 import { resolveArtifactRelativeLinkPath } from "@/markdown/links/resolve-artifact-relative-link";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import { useArtifactIndexDisplaySession } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { HtmlArtifactLinkContext } from "./html-artifact-link-context";
 
 /**
@@ -161,6 +190,8 @@ function treeLinkFor(
 ): {
   readonly path: string;
   readonly folderChain: readonly string[];
+  readonly rooted: boolean;
+  readonly lookup: string;
 } | null {
   if (
     SEPARATOR_READ_OTHERWISE.test(link.href) ||
@@ -181,20 +212,22 @@ function treeLinkFor(
     lookup !== resolveArtifactRelativeLinkPath(epicId, [], framePath)
   )
     return null;
-  return target;
+  return { ...target, lookup };
 }
 
 /**
  * The place {@link treeLinkFor} reads from the href as written. A relative
  * href is read from the page's own folder in the tree. A rooted one
  * (`/research/`), or one written out in full on the page's own origin, is read
- * from the tree's root, as the frame's own URL space reads it. An href that
- * names no file, or that markdown would read as an artifact's path on disk
+ * from the tree's root, as the frame's own URL space reads it, and names the
+ * same place whichever folder the page is in. An href that names no file, or
+ * that markdown would read as an artifact's path on disk
  * (`…/epics/<id>/artifacts/…`), is `null`.
  */
 function authoredTreeLinkFor(link: SandboxArtifactLink): {
   readonly path: string;
   readonly folderChain: readonly string[];
+  readonly rooted: boolean;
 } | null {
   const href = hrefFromTreeRoot(link.href, link.pageUrl);
   if (href === null) return null;
@@ -211,27 +244,54 @@ function authoredTreeLinkFor(link: SandboxArtifactLink): {
   // `epics/<id>/artifacts` inside it, which the gate would never let match.
   if (artifactLinkPathRootAgnostic(path, null) !== null) return null;
   if (path.startsWith("/")) {
-    return { path: path.replace(/^\/+/u, ""), folderChain: [] };
+    return { path: path.replace(/^\/+/u, ""), folderChain: [], rooted: true };
   }
-  return { path, folderChain: link.pagePath.split("/").slice(0, -1) };
+  return {
+    path,
+    folderChain: link.pagePath.split("/").slice(0, -1),
+    rooted: false,
+  };
 }
 
 /**
- * Gives the html artifact frames inside it a way to open what their pages link
- * to elsewhere in the artifacts tree, the way a markdown artifact opens its
- * links. A surface outside an Epic's tab, or one with no task or tile host
- * around it, has no tree to resolve against and nowhere to open a tile, so its
- * frames are left without one.
+ * Gives frames in an open task tab a way to open links within its artifact
+ * tree. Indexed destinations follow the task session's serving peer.
+ *
+ * The wrapper is chosen by the retained session: another component here would
+ * remount the frame, and reload its page, each time the index is withheld and
+ * given back. A link still opens only through the active one.
  */
 export function HtmlArtifactLinks(props: {
   readonly epicId: string;
   readonly viewTabId: string | null;
+  /**
+   * Where the page is held to be, so its relative links resolve against the
+   * folder its artifact is in now: a click on a relative link ends the first
+   * time the page doesn't hold it. A rooted link needs no placement. `null`
+   * where the page's place needs no check.
+   */
+  readonly pagePlacement: PagePlacement | null;
   readonly children: ReactNode;
 }): ReactNode {
   const tileHost = use(TabHostContext);
   const epicHandle = useMaybeOpenEpicHandle();
-  if (props.viewTabId === null || tileHost === null || epicHandle === null)
-    return props.children;
+  const source = useIndexArtifactPathSource();
+  const onLane = useArtifactIndexDisplaySession() !== null;
+  if (props.viewTabId === null || epicHandle === null) return props.children;
+  if (onLane) {
+    return (
+      <IndexedTreeLinks
+        handle={epicHandle}
+        epicId={props.epicId}
+        viewTabId={props.viewTabId}
+        source={source}
+        pagePlacement={props.pagePlacement}
+      >
+        {props.children}
+      </IndexedTreeLinks>
+    );
+  }
+  if (tileHost === null) return props.children;
   return (
     <TreeLinks epicId={props.epicId} viewTabId={props.viewTabId}>
       {props.children}
@@ -254,17 +314,165 @@ function TreeLinks(props: {
   const openPageLink = useCallback(
     (link: SandboxArtifactLink): void => {
       const target = treeLinkFor(link, props.epicId);
-      if (target === null) {
+      const page = parseArtifactAddress(link.pageUrl);
+      if (target === null || page === null) {
         toast("Couldn't open link");
         return;
       }
-      openTreePath(target.path, target.folderChain);
+      openTreePath({ ...target, pageArtifactId: page.artifactId });
     },
     [openTreePath, props.epicId],
   );
   return (
     <HtmlArtifactLinkContext value={openPageLink}>
       {props.children}
+    </HtmlArtifactLinkContext>
+  );
+}
+
+/**
+ * The artifact a page's link names in the tree, and the placement its
+ * lookup is held to: the page's own for a relative link, none for a rooted
+ * one, which names the same place whichever folder the page is in. `null`
+ * for a link that names no artifact in this Epic's tree.
+ */
+function indexedLinkTarget(
+  link: SandboxArtifactLink,
+  epicId: string,
+  pagePlacement: PagePlacement | null,
+): {
+  readonly layout: ArtifactPathLayout;
+  readonly placement: PagePlacement | null;
+} | null {
+  const target = treeLinkFor(link, epicId);
+  const layout =
+    target === null
+      ? null
+      : deriveArtifactPathLayoutRootAgnostic(target.lookup, epicId);
+  if (target === null || layout === null) return null;
+  return { layout, placement: target.rooted ? null : pagePlacement };
+}
+
+function reportUnopened(): void {
+  toast("Couldn't open link");
+}
+
+/** The pane a page is shown in, and the last click made there. */
+interface IndexedLinkView {
+  readonly epicId: string;
+  readonly viewTabId: string;
+  click: PagedLinkClick | null;
+}
+
+function IndexedTreeLinks({
+  handle,
+  epicId,
+  viewTabId,
+  source,
+  pagePlacement,
+  children,
+}: {
+  readonly handle: OpenEpicStoreHandle;
+  readonly epicId: string;
+  readonly viewTabId: string;
+  /** `null` while the index is withheld. */
+  readonly source: IndexArtifactPathSource | null;
+  readonly pagePlacement: PagePlacement | null;
+  readonly children: ReactNode;
+}) {
+  const queryClient = useQueryClient();
+  const { openTile } = useEpicTileNavigation();
+  const visible = use(PaneVisibilityContext);
+  const current = useRef<IndexedLinkView | null>(null);
+
+  useLayoutEffect(() => {
+    if (!visible) return;
+    const view: IndexedLinkView = { epicId, viewTabId, click: null };
+    current.current = view;
+    return () => {
+      view.click?.drop();
+      current.current = null;
+    };
+  }, [epicId, viewTabId, visible]);
+
+  const openPageLink = useCallback(
+    (link: SandboxArtifactLink, documentSignal: AbortSignal): void => {
+      const view = current.current;
+      if (
+        documentSignal.aborted ||
+        view === null ||
+        view.epicId !== epicId ||
+        view.viewTabId !== viewTabId
+      ) {
+        return;
+      }
+      view.click?.drop();
+      const click = beginPagedLinkClick({
+        handle,
+        session: source?.session ?? null,
+        namesOtherTask: false,
+        reportFailure: reportUnopened,
+      });
+      view.click = click;
+      documentSignal.addEventListener("abort", click.drop, {
+        once: true,
+        signal: click.signal,
+      });
+      const target = indexedLinkTarget(link, epicId, pagePlacement);
+      if (
+        target === null ||
+        source === null ||
+        source.session.epicId !== epicId
+      ) {
+        click.settle(reportUnopened);
+        return;
+      }
+      const { layout, placement } = target;
+      // A relative link from a page no longer where its artifact is would
+      // name the wrong place.
+      if (placement !== null) click.requires(placement.holds);
+      if (click.signal.aborted) return;
+
+      void resolveIndexArtifactPath(
+        queryClient,
+        source,
+        [...layout.parentSegments, layout.folderName].join("/"),
+        click.signal,
+      ).then((result) => {
+        if (
+          result.kind !== "answer" ||
+          !result.isCurrent() ||
+          result.path.result !== "artifact"
+        ) {
+          click.settle(reportUnopened);
+          return;
+        }
+        const { artifactId, artifactKind, title } = result.path;
+        click.settle(() =>
+          openTile(
+            tileIntent(
+              {
+                id: artifactId,
+                instanceId: uuidv4(),
+                type: artifactKind,
+                name: displayTitle(title, artifactKind),
+                hostId: result.hostId,
+              },
+              { tabId: viewTabId },
+              "explicit",
+              "direct_ui",
+            ),
+            "user",
+          ),
+        );
+      });
+    },
+    [handle, epicId, viewTabId, source, pagePlacement, queryClient, openTile],
+  );
+
+  return (
+    <HtmlArtifactLinkContext value={openPageLink}>
+      {children}
     </HtmlArtifactLinkContext>
   );
 }

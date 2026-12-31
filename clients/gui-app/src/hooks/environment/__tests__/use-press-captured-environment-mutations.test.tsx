@@ -305,26 +305,16 @@ function moveWithSaves(fixture: MoveSavesFixture): MoveSavesRun {
         ...cloud,
         transport: (request) => {
           const path = new URL(request.url).pathname;
-          if (request.method === "GET" && path.endsWith("/items")) {
-            return Promise.resolve({
-              status: 200,
-              text: JSON.stringify({
-                items: fixture.personalMcpServers.map((name) => ({
-                  kind: "mcp_server",
-                  key: name,
-                  os: null,
-                  value: { mcpServerId: `server-${name}`, toolToggles: {} },
-                  revision: 1,
-                  updatedAt: 1,
-                  writtenBy: { source: "test", hostId: null, hostName: null },
-                })),
-              }),
-            });
-          }
           if (request.method === "POST" && path.endsWith("/mcp-servers")) {
             const body = request.body as { readonly name: string };
             events.push("post:mcp_server");
             puts.push(request.body);
+            if (fixture.personalMcpServers.includes(body.name)) {
+              return Promise.resolve({
+                status: 409,
+                text: JSON.stringify({ code: "name_taken" }),
+              });
+            }
             return Promise.resolve({
               status: 201,
               text: JSON.stringify({
@@ -686,12 +676,14 @@ describe("saving the executables the stage answers before a Move", () => {
     expect(run.puts).toEqual([
       expect.objectContaining({
         toolToggles: { codex: { search: false } },
-      }),
-      expect.objectContaining({
-        value: {
-          mcpServerId: "server-new",
-          toolToggles: { codex: { search: false } },
-          offFor: ["claude"],
+        item: {
+          key: "docs",
+          value: {
+            toolToggles: { codex: { search: false } },
+            offFor: ["claude"],
+          },
+          revision: null,
+          retire: null,
         },
       }),
     ]);
@@ -716,7 +708,6 @@ describe("saving the executables the stage answers before a Move", () => {
     expect(run.events).toEqual([
       "stage",
       "post:mcp_server",
-      "put:mcp_server",
       "put:shell",
       "put:variable",
       "put:env_override",
@@ -725,13 +716,6 @@ describe("saving the executables the stage answers before a Move", () => {
       "start",
     ]);
     expect(run.puts.slice(1)).toEqual([
-      {
-        key: "docs",
-        os: null,
-        value: { mcpServerId: "server-new", toolToggles: {} },
-        revision: null,
-        upload: null,
-      },
       {
         key: "shell",
         os: "any",
@@ -756,7 +740,7 @@ describe("saving the executables the stage answers before a Move", () => {
     ]);
   });
 
-  it("lets Personal's server of the same name stand: a name_taken refusal is no failure and nothing is posted for it", async () => {
+  it("lets Personal's server of the same name stand: a name_taken refusal is no failure and nothing more is sent for it", async () => {
     const run = moveWithSaves({
       ...BOUNDARY,
       setupScripts: [],
@@ -772,6 +756,7 @@ describe("saving the executables the stage answers before a Move", () => {
 
     expect(run.events).toEqual([
       "stage",
+      "post:mcp_server",
       "put:variable",
       "handover",
       "acceptance",

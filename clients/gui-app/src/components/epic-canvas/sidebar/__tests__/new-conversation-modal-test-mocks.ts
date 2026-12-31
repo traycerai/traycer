@@ -80,7 +80,11 @@ vi.mock(
   }),
 );
 vi.mock("@/components/composer/use-staged-sandbox-send", () => ({
-  useStagedSandboxSend: () => ({ intercept: () => false, line: null }),
+  useStagedSandboxSend: () => ({
+    intercept: () => false,
+    preparation: null,
+    line: null,
+  }),
   useStagedSandboxHandoff: () => undefined,
 }));
 vi.mock("@/components/composer/pool-composer-actions", () => ({
@@ -150,6 +154,9 @@ vi.mock("@/hooks/host/use-composer-placement", () => ({
       submitTarget: target,
       hostLabelFor: () => target.hostLabel,
       followsEffective: true,
+      nothingCanTake: false,
+      ownerPending: false,
+      thisComputerAllowed: true,
     };
   },
 }));
@@ -167,9 +174,6 @@ vi.mock("@/hooks/epic/use-epic-chat-mutations", () => ({
     isPending: false,
     mutateAsync: testState.createChat,
   }),
-}));
-vi.mock("@/hooks/sandboxes/use-sandbox-agent-gate", () => ({
-  useSandboxAgentGate: () => ({ blocked: false, hint: null, notice: null }),
 }));
 vi.mock("@/hooks/sandboxes/use-staged-send-sign-in-check", () => ({
   useStagedSendSignInCheck: () => ({
@@ -341,6 +345,7 @@ vi.mock("@/hooks/use-epic-store", () => ({
   useEpicStore: () => ({
     chats: { byId: {}, allIds: [] },
   }),
+  useMaybeEpicStore: (_selector: unknown, fallback: unknown) => fallback,
 }));
 vi.mock("@/providers/use-runner-host", () => ({
   useRunnerHost: () => ({
@@ -389,7 +394,6 @@ vi.mock(
 );
 vi.mock("@/lib/attachments/use-attachment-blob-src", () => ({
   useEpicImageFetcher: () => vi.fn(),
-  useEpicAttachmentBytesPresence: () => null,
 }));
 vi.mock("@/stores/epics/canvas/store", () => ({
   useEpicCanvasStore: {
@@ -398,6 +402,7 @@ vi.mock("@/stores/epics/canvas/store", () => ({
         if (testState.titleWriteError !== null) throw testState.titleWriteError;
       }),
       clearChatTitlePending: vi.fn(),
+      closeConfirmedDeletedAgentTiles: vi.fn(),
     }),
   },
 }));

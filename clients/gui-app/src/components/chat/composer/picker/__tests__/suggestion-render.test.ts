@@ -1,3 +1,4 @@
+import { PluginKey } from "@tiptap/pm/state";
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
@@ -26,7 +27,7 @@ function openedMentionRender() {
     kind: "mention",
     slashTrigger: null,
     slashScopeForProps: null,
-    suggestionPluginKey: null,
+    suggestionPluginKey: new PluginKey("test-mention"),
   })();
   pickerStore.getState().openPicker({
     sessionId: 1,
@@ -40,7 +41,7 @@ function openedMentionRender() {
     focusEditor: null,
     clientRect: null,
   });
-  return render;
+  return { render, pickerStore };
 }
 
 function shiftTabEvent(): KeyboardEvent {
@@ -68,7 +69,7 @@ describe("createComposerSuggestionRender onKeyDown - Shift+Tab chrome handoff", 
     chrome.appendChild(button);
     document.body.appendChild(chrome);
 
-    const render = openedMentionRender();
+    const { render } = openedMentionRender();
     const consumed = render.onKeyDown({ event: shiftTabEvent() });
 
     expect(consumed).toBe(true);
@@ -79,11 +80,22 @@ describe("createComposerSuggestionRender onKeyDown - Shift+Tab chrome handoff", 
     // The control: no `[data-mention-step-chrome]` node anywhere in the
     // document, so there is nothing to focus and the key must not be
     // swallowed.
-    const render = openedMentionRender();
+    const { render } = openedMentionRender();
     const consumed = render.onKeyDown({ event: shiftTabEvent() });
 
     expect(consumed).toBe(false);
     expect(document.activeElement).not.toBeNull();
     expect(document.activeElement?.tagName).not.toBe("BUTTON");
+  });
+
+  it("lets plain Tab through when the menu is empty and fetching with no pick pending", () => {
+    const { render, pickerStore } = openedMentionRender();
+    pickerStore.getState().setFetching(true);
+
+    const consumed = render.onKeyDown({
+      event: new KeyboardEvent("keydown", { key: "Tab" }),
+    });
+
+    expect(consumed).toBe(false);
   });
 });

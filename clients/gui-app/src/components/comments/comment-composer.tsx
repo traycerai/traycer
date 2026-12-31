@@ -1,4 +1,4 @@
-import type { SharedCommentComposerDraft } from "./canvas-comment-drafts";
+import type { SharedCommentComposerDraft } from "./thread-drafts";
 import {
   useCallback,
   useEffectEvent,
@@ -18,10 +18,12 @@ import Mention from "@tiptap/extension-mention";
 import { PluginKey } from "@tiptap/pm/state";
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { exitSuggestion } from "@tiptap/suggestion";
+import { readEditorSelection } from "@/editor-core/read-editor-selection";
 import { mountedEditorView } from "@/editor-core/observe-mounted-editor-view";
 import {
   editorOverlayAttachment,
   onEditorOverlayDetach,
+  readEditorOverlayAnchor,
 } from "@/editor-core/editor-overlay-scope";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -31,6 +33,8 @@ import { Button } from "@/components/ui/button";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import type { HostRpcRegistry } from "@/lib/host";
 import { useEpicDraftGuard } from "@/lib/epics/use-epic-draft-guard";
+import { useStayInViewWhileTyping } from "./use-stay-in-view-while-typing";
+import { useShortKeyboardViewport } from "@/hooks/ui/use-keyboard-focus-layout";
 import { useMentionCollaboratorsForClient } from "@/hooks/comments/use-mention-collaborators";
 import {
   CommentMentionPortal,
@@ -66,6 +70,8 @@ function readMentionAttrs(attrs: unknown): MentionAttrs {
 export interface CommentComposerProps {
   readonly interactionBlocked?: boolean;
   readonly canInteract?: () => boolean;
+  /** Nothing can be sent for now. The text can still be written. */
+  readonly submitBlocked?: boolean;
   /** Epic the composer is mounted under - drives the mention picker source. */
   readonly epicId: string;
   /** The host serving the surface this composer was mounted from - the tab's
@@ -77,16 +83,23 @@ export interface CommentComposerProps {
   /** Initial JSONContent. Pass `null` for a blank composer (most flows). */
   readonly initialContent: JsonContent | null;
   readonly sharedDraft?: SharedCommentComposerDraft;
+  /** Unsent text to take back once the box is empty; newer text stays. */
+  readonly returned?: {
+    readonly content: JsonContent;
+    readonly onTaken: () => void;
+  } | null;
   readonly onContentChange?: () => void;
   readonly placeholder: string;
   /** Whether to grab focus on mount. Used by the floating draft popover and
    *  by inline reply composers. */
   readonly focusOnMount: boolean;
   readonly submitLabel: string;
+  /** A save that Submit started is under way, which its button shows. While
+   *  `sharedDraft` is pending for anything else, the button is only off. */
   readonly isPending: boolean;
   /** Called with the parsed JSONContent on submit. The composer leaves
-   *  network state to the caller - it does not clear itself, so the caller
-   *  should `reset()` via the imperative handle on success. */
+   *  network state to the caller, and does not clear itself: the caller
+   *  empties `sharedDraft`. */
   readonly onSubmit: (content: JsonContent) => Promise<void>;
   /** Optional cancel hook. Receives `isDirty` so callers can decide whether
    *  to confirm before discarding. */
@@ -101,14 +114,19 @@ export interface CommentComposerProps {
 }
 
 export interface CommentComposerHandle {
-  /** Empty the editor doc back to a single empty paragraph. */
-  reset(): void;
   isDirty(): boolean;
   /** The document as typed so far, for a destination other than Submit. */
   getContent(): JsonContent;
-  /** Imperatively focus the editor (used after Submit so the user can keep
-   *  typing in the next reply slot without click-fishing). */
+  /** Imperatively focus the editor, with the caret where it was (used after
+   *  Submit so the user can keep typing in the next reply slot without
+   *  click-fishing, and after a press that leaves the box open). */
   focus(): void;
+  /** The same at once, where `focus` does it a frame later. */
+  focusNow(): void;
+  /** Take the latest native selection before the hidden box loses focus. */
+  rememberSelection(): void;
+  /** Focus the editor with the caret behind the text, to go on writing it. */
+  focusEnd(): void;
 }
 
 interface SuggestionRenderState {
@@ -119,6 +137,35 @@ interface SuggestionRenderState {
   }>;
   readonly command: (attrs: { id: string; label: string }) => void;
   readonly clientRect: (() => DOMRect | null) | null;
+}
+
+function takesNoSubmit(props: CommentComposerProps): boolean {
+  return props.sharedDraft?.pending === true || props.submitBlocked === true;
+}
+
+function SubmitButton(props: {
+  readonly label: string;
+  readonly isPending: boolean;
+  readonly disabled: boolean;
+  readonly onSubmit: () => void;
+}) {
+  return (
+    <Button
+      type="button"
+      size="sm"
+      disabled={props.disabled || props.isPending}
+      onClick={props.onSubmit}
+    >
+      {props.isPending ? (
+        <AgentSpinningDots
+          className={undefined}
+          testId={undefined}
+          variant={undefined}
+        />
+      ) : null}
+      {props.label}
+    </Button>
+  );
 }
 
 /**
@@ -197,6 +244,7 @@ export function CommentComposer(props: CommentComposerProps) {
   // keyboard shortcuts. Keep the latch until the caller finishes saving.
   const submittingRef = useRef(false);
   const isPendingRef = useRef(isPending);
+  const submitBlockedRef = useRef(props.submitBlocked);
   const onCancelRef = useRef(onCancel);
   // Editor's `handleKeyDown` is captured under `useEditor`'s `[]` deps so it
   // would see a stale `suggestionState`. Mirror it in a ref so Escape can
@@ -212,7 +260,8 @@ export function CommentComposer(props: CommentComposerProps) {
 
   useEffect(() => {
     isPendingRef.current = isPending;
-  }, [isPending]);
+    submitBlockedRef.current = props.submitBlocked;
+  }, [isPending, props.submitBlocked]);
 
   useEffect(() => {
     onCancelRef.current = onCancel;
@@ -305,8 +354,9 @@ export function CommentComposer(props: CommentComposerProps) {
           codeBlock: false,
         }),
         Placeholder.configure({
-          placeholder,
-          showOnlyCurrent: false,
+          // A line left empty in a written comment takes no hint.
+          placeholder: ({ editor: current }) =>
+            current.isEmpty ? placeholder : "",
           emptyEditorClass: "is-editor-empty",
         }),
         mentionExtension,
@@ -398,6 +448,17 @@ export function CommentComposer(props: CommentComposerProps) {
     editor.setEditable(!draft.pending, false);
   }, [editor, props.sharedDraft]);
 
+  const takeReturned = useEffectEvent(() => {
+    const returned = props.returned;
+    if (editor === null || returned === null || returned === undefined) return;
+    if (!editor.isEmpty || submittingRef.current) return;
+    // As typed, so it is guarded and shared like any draft. No focus: the
+    // person may be anywhere by now.
+    editor.commands.setContent(returned.content, { emitUpdate: true });
+    returned.onTaken();
+  });
+  useEffect(() => takeReturned(), [editor, props.returned?.content, isEmpty]);
+
   const submitFromEditor = useCallback(async () => {
     const e = editor;
     if (
@@ -405,6 +466,7 @@ export function CommentComposer(props: CommentComposerProps) {
       e.isEmpty ||
       submittingRef.current ||
       isPendingRef.current ||
+      submitBlockedRef.current === true ||
       sharedDraftRef.current?.pending === true
     )
       return;
@@ -445,33 +507,59 @@ export function CommentComposer(props: CommentComposerProps) {
       getContent() {
         return editor?.getJSON() ?? { type: "doc", content: [] };
       },
-      reset() {
-        if (editor === null || sharedDraftRef.current !== undefined) return;
-        editor.commands.clearContent();
-        // AFTER the command: whether `clearContent` emits an update is
-        // Tiptap's business, and if it does,
-        // its `onUpdate` has already latched `hasUserEdits` by the time this
-        // line runs. Stating the post-reset answer here is what makes the
-        // caller's success path withdraw the park veto rather than hold it
-        // over an editor that is now empty.
-        setHasUserEdits(false);
-      },
       focus() {
+        // A composer that is opening is about to take the keyboard by itself.
+        // Asked as well, it would take it twice, the second time from whatever
+        // was given it in between.
+        if (editor === null || (focusOnMount && !editor.isInitialized)) return;
+        editor.commands.focus();
+      },
+      focusNow() {
+        if (editor === null || !editor.isInitialized) return;
+        readEditorOverlayAnchor(editor, (view) => view.focus());
+        editor.commands.scrollIntoView();
+      },
+      rememberSelection() {
+        if (editor === null || !editor.isInitialized) return;
+        readEditorOverlayAnchor(editor, (view) => {
+          const selection = readEditorSelection(view);
+          if (!selection.eq(view.state.selection))
+            view.dispatch(view.state.tr.setSelection(selection));
+        });
+      },
+      focusEnd() {
         editor?.commands.focus("end");
       },
     }),
-    [editor],
+    [editor, focusOnMount],
   );
+
+  // A phone on its side has little height left over its keyboard. One of two
+  // tiles on a tablet is as short of width, so there the buttons go below.
+  const buttonsBesideText = useShortKeyboardViewport();
+  const [box, setBox] = useState<HTMLElement | null>(null);
+  useStayInViewWhileTyping(box);
 
   if (editor === null) return null;
 
   return (
     <div
+      ref={setBox}
       data-slot="comment-composer"
-      className={cn("flex w-full flex-col gap-2", className)}
+      // The phone app closes the keyboard on a tap outside the text. For a tap
+      // on these buttons that would move them from under the finger before the
+      // tap's click, and the first press would do nothing.
+      data-text-entry-popup=""
+      className={cn(
+        "flex w-full scroll-mb-2 gap-2",
+        buttonsBesideText
+          ? "items-end @max-xl/comment-box:flex-col @max-xl/comment-box:items-stretch **:data-[slot=comment-composer-editor]:max-h-16 **:data-[slot=comment-composer-editor]:min-h-0"
+          : "flex-col",
+        className,
+      )}
     >
-      <EditorContent editor={editor} />
-      <div className="flex items-center justify-end gap-2">
+      <EditorContent editor={editor} className="min-w-32 flex-1" />
+      <div className="flex min-w-0 items-center justify-end gap-2">
         {leadingActions === null ? null : (
           <div className="flex min-w-0 flex-1 items-center">
             {leadingActions}
@@ -487,21 +575,12 @@ export function CommentComposer(props: CommentComposerProps) {
             Cancel
           </Button>
         )}
-        <Button
-          type="button"
-          size="sm"
-          disabled={isEmpty || isPending}
-          onClick={() => void submitFromEditor()}
-        >
-          {isPending ? (
-            <AgentSpinningDots
-              className={undefined}
-              testId={undefined}
-              variant={undefined}
-            />
-          ) : null}
-          {submitLabel}
-        </Button>
+        <SubmitButton
+          label={submitLabel}
+          isPending={isPending}
+          disabled={isEmpty || takesNoSubmit(props)}
+          onSubmit={() => void submitFromEditor()}
+        />
       </div>
       {suggestionState === null ? null : (
         <CommentMentionPortal

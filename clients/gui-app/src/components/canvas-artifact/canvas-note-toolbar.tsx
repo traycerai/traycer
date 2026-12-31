@@ -3,6 +3,7 @@ import type { CSSProperties } from "react";
 import type { CanvasNote } from "@traycer/protocol/persistence/epic/canvas-layout";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import { isInkNote, shownNoteColor } from "./canvas-model";
 import { useCanvasNodeActions } from "./canvas-node-context";
 
 const TEXT_SIZES = [
@@ -28,16 +29,11 @@ const INK_COLORS = [
   { name: "Purple", value: "#a879d9" },
 ] as const;
 
-function isTextNote(note: CanvasNote): boolean {
-  return (
-    note.type === undefined || note.type === "sticky" || note.type === "title"
-  );
-}
-
-function noteColorLabel(note: CanvasNote): string {
-  if (note.type === undefined || note.type === "sticky") return "Note colour";
-  if (note.type === "title") return "Text colour";
-  return "Stroke colour";
+function noteColorChoices(note: CanvasNote) {
+  if (isInkNote(note)) return { label: "Drawing colour", colors: INK_COLORS };
+  if (note.type === "title")
+    return { label: "Text colour", colors: INK_COLORS };
+  return { label: "Note colour", colors: NOTE_COLORS };
 }
 
 function CanvasNoteSizes({
@@ -54,7 +50,7 @@ function CanvasNoteSizes({
     <div
       role="group"
       aria-label="Text size"
-      className="flex items-center gap-0.5"
+      className="flex items-center gap-0.5 border-r pr-1"
     >
       {TEXT_SIZES.map((preset) => {
         const value = title ? preset.title : preset.sticky;
@@ -92,10 +88,8 @@ function CanvasNoteColors({
   readonly note: CanvasNote;
 }) {
   const actions = useCanvasNodeActions();
-  const sticky = note.type === undefined || note.type === "sticky";
-  const label = noteColorLabel(note);
-  const colors = sticky ? NOTE_COLORS : INK_COLORS;
-  const color = note.color ?? colors[0].value;
+  const { label, colors } = noteColorChoices(note);
+  const color = shownNoteColor(note);
   return (
     <div
       role="group"
@@ -140,13 +134,14 @@ export function CanvasNoteToolbar({
   readonly note: CanvasNote;
   readonly visible: boolean;
 }) {
-  if (!isTextNote(note)) return null;
+  if (note.type === "image") return null;
+  const drawing = isInkNote(note);
   return (
     <NodeToolbar isVisible={visible} position={Position.Top} offset={12}>
       <div
         role="toolbar"
         tabIndex={-1}
-        aria-label="Note formatting"
+        aria-label={drawing ? "Drawing formatting" : "Note formatting"}
         data-canvas-note-controls=""
         className="touch-auto canvas-nopan canvas-nowheel flex items-center gap-1 rounded-lg border bg-popover p-1 text-popover-foreground shadow-md"
         // Keep the caret in the note while applying its formatting.
@@ -156,42 +151,9 @@ export function CanvasNoteToolbar({
         }}
         onKeyDown={(event) => event.stopPropagation()}
       >
-        <CanvasNoteSizes id={id} note={note} />
-        <div className="border-l pl-1">
-          <CanvasNoteColors id={id} note={note} />
-        </div>
-      </div>
-    </NodeToolbar>
-  );
-}
-
-export function CanvasNoteProperties({
-  id,
-  note,
-}: {
-  readonly id: string;
-  readonly note: CanvasNote;
-}) {
-  if (note.type === "image") return null;
-  return (
-    <div
-      role="group"
-      aria-label="Note properties"
-      data-canvas-note-controls=""
-      className="flex flex-col gap-4"
-    >
-      {isTextNote(note) ? (
-        <div className="space-y-2">
-          <p className="text-ui-xs text-muted-foreground">Text size</p>
-          <CanvasNoteSizes id={id} note={note} />
-        </div>
-      ) : null}
-      <div className="space-y-2">
-        <p className="text-ui-xs text-muted-foreground">
-          {noteColorLabel(note)}
-        </p>
+        {drawing ? null : <CanvasNoteSizes id={id} note={note} />}
         <CanvasNoteColors id={id} note={note} />
       </div>
-    </div>
+    </NodeToolbar>
   );
 }

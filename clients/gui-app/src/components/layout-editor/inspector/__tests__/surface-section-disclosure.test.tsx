@@ -41,7 +41,7 @@ function chevronOf(rowNode: HTMLElement): SVGElement | null {
   return rowNode.querySelector("svg.lucide-chevron-right");
 }
 
-/** The page's real open/close wiring (`layout-settings-panel.tsx`'s own). */
+/** The page's real open/close wiring (`appearance-settings-panel.tsx`'s own). */
 function Card(props: {
   readonly surface: SurfaceGroupId;
   readonly onToggle?: (id: string) => void;
@@ -84,20 +84,6 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   useLayoutEditorStore.getState().endSession();
-});
-
-describe("a row with nothing to disclose (G6)", () => {
-  it("draws no chevron and no detail for a region with neither detail rows nor a hint", () => {
-    // Home tab: rows: [], hint: null - the case the audit named.
-    expect(regionFacts("homeTab").hint).toBeNull();
-
-    render(<Card surface="topBar" />);
-    const node = row("homeTab");
-
-    expect(chevronOf(node)).toBeNull();
-    expect(grabOf(node).getAttribute("aria-expanded")).toBeNull();
-    expect(node.querySelector("[data-sortable-detail]")).toBeNull();
-  });
 });
 
 describe("a row with a detail row discloses (G6)", () => {
@@ -162,20 +148,21 @@ describe("a hint alone is enough to disclose (G6)", () => {
   });
 });
 
-describe("every chevron opens something with content (G6, all five areas)", () => {
+describe("every chevron opens something with content (G6, every area)", () => {
   // The browser driver asked this of every row of every area, by opening each
   // one and reading its detail text. The per-region cases above name three
   // regions; this is the same claim over the whole registry, so a region whose
   // detail draws nothing (a row kind that returns null, a hint-only region
   // with an empty hint) is a failure here rather than a chevron that opens
   // onto blank space.
-  // Task tabs (Home tab is its only row and has no detail) and Usage and
-  // resources (its readings are always-open sections) have nothing to
+  // Task tabs (Tracy is its only row and has no detail), Agent (one choice)
+  // and Usage and resources (its readings are always-open sections) have nothing to
   // disclose, so they are asserted to draw none; the others draw at least one, which is what keeps a broken selector from passing vacuously.
   const DISCLOSING_ROWS_AT_LEAST: Readonly<Record<SurfaceGroupId, number>> = {
     topBar: 0,
     sidebar: 1,
     chat: 1,
+    agent: 0,
     composer: 1,
     // The two readings are always-open sections, not disclosures.
     statusBar: 0,

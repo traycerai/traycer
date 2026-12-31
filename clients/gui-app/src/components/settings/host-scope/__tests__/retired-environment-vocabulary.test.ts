@@ -44,6 +44,7 @@ const COPY_ATTRIBUTES = new Set([
   "label",
   "message",
   "placeholder",
+  "subtitle",
   "title",
   "tooltip",
 ]);
@@ -54,8 +55,10 @@ const COPY_PROPERTIES = new Set([
   "label",
   "loading",
   "message",
+  "metaLine",
   "pending",
   "problem",
+  "subtitle",
   "success",
   "title",
 ]);
@@ -90,7 +93,8 @@ const VOCABULARY: ReadonlyArray<VocabularyCell> = [
   {
     replaces: "Individual, Teams",
     matches: [{ copy: "Individual", kind: "exact-label" }],
-    guidance: "Teams remains the Environments page group heading.",
+    guidance:
+      "Teams remains the Environments page group heading. Individual is retired as a name for Personal; it is still the kind line under Personal, as Team is under a team.",
   },
   {
     replaces:
@@ -152,36 +156,35 @@ const ADDITIONAL_PHRASES = [
 const ALLOWED_COPY: ReadonlyArray<VocabularyAllowance> = [
   // Worktree inactivity is not retired browser/terminal state.
   {
-    file: "components/settings/panels/worktree-auto-cleanup-chip.tsx",
-    texts: [
-      "Removes worktrees on this host that have been inactive and stay proven safe to delete. Age alone never makes one safe.",
-      "Inactive for",
-    ],
+    file: "components/settings/panels/inactive-days-field.tsx",
+    texts: ["Inactive for"],
+  },
+  {
+    file: "components/settings/panels/worktrees-settings-panel.tsx",
+    texts: ["No worktrees have been inactive for"],
   },
   // This is a captured log snapshot, not a sandbox state.
   {
     file: "components/layout/dialogs/desktop/report-issue-dialog.tsx",
     texts: ["Loading frozen tail...", "Could not load the frozen log tail."],
   },
-  // The Skills store uses Frozen for a skill's approval policy.
+  // The Skills store uses Frozen for a skill nothing changes.
   {
     file: "components/settings/skill-store/skill-dialog-words.ts",
     texts: [
-      "Frozen",
-      "Self-evolving: agents' changes apply at once. Frozen: they wait for approval.",
-      "Agents will use these edits again, and this skill will move to Frozen so future changes wait for your approval.",
-      "Agents will use these edits again, and this skill will move to Frozen so future changes wait for approval.",
-      "Accepting moves this skill to Frozen so future changes wait for your approval.",
-      "Accepting moves this skill to Frozen so future changes wait for approval.",
+      "Frozen. Change the mode to edit it.",
+      "Frozen. Change the mode to save it.",
+      "Frozen. Change the mode to restore it.",
     ],
   },
+  // Whose folders the Installed tab lists, inside a sentence.
   {
-    file: "components/settings/skill-store/skill-list-tab.tsx",
-    texts: ["Frozen", "start Frozen, so new ones wait here."],
+    file: "components/settings/skill-store/installed-tab.tsx",
+    texts: ["this computer"],
   },
-  // The picker leads with the host name. On non-Macs this is a trailing status.
+  // Local identity accompanies the host name. It never replaces that name.
   {
-    file: "components/settings/environment/environment-host-controls-model.ts",
+    file: "components/settings/host-scope/this-computer-label.ts",
     texts: ["This computer"],
   },
   // This single-row badge identifies the physical computer, not an environment scope.
@@ -189,34 +192,37 @@ const ALLOWED_COPY: ReadonlyArray<VocabularyAllowance> = [
     file: "components/settings/host-scope/host-choice-list.tsx",
     texts: ["Local"],
   },
-  // Approved Round 3 Environments UX prototype copy for Local environments and local folder skills.
+  // Approved Round 3 Environments UX prototype copy for Local environments.
+  // "Individual" is the kind line under Personal, as "Team" is under a team.
   {
     file: "components/settings/environment/environment-sidebar-switcher.tsx",
-    texts: ["Local"],
+    texts: ["Individual", "Local"],
   },
   {
     file: "components/settings/environments/environments-page.tsx",
-    texts: ["Local"],
+    texts: ["Individual", "Local"],
   },
   {
     file: "components/settings/environments/environments-page-model.ts",
-    texts: ["Local"],
-  },
-  {
-    file: "components/settings/panels/provider-skill-source-badge.ts",
-    texts: ["Local"],
+    texts: ["Individual", "Local"],
   },
   // A still-local host seen from Personal: the Local environment it still runs on.
   {
     file: "components/settings/panels/host-overview-panel.tsx",
     texts: ["Local"],
   },
-  // Approved Environments UX prototype copy: the host Skills segment and the
-  // model-provider source column name a source that lives on the computer.
+  // The Environment row's value under the host's own name, where Personal and a
+  // team's name also stand alone, so the row keeps to one line.
   {
-    file: "components/settings/hosts/tabs/providers/host-skills-segment.tsx",
+    file: "components/settings/panels/host-overview-settings-card.tsx",
     texts: ["Local"],
   },
+  {
+    file: "components/settings/hosts/tabs/host-overview-main-tab.tsx",
+    texts: ["Local"],
+  },
+  // Approved Environments UX prototype copy: the model-provider source column
+  // names a source that lives on the computer.
   {
     file: "components/settings/environment/cloud-model-providers-section.tsx",
     texts: ["Local"],
@@ -237,9 +243,10 @@ const ALLOWED_COPY: ReadonlyArray<VocabularyAllowance> = [
     file: "components/settings/move/one-plan/move-review-model.ts",
     texts: ["Local"],
   },
+  // The approved claim dialog offers Local alongside Personal as a destination.
   {
-    file: "components/settings/skill-store/new-skills-control.tsx",
-    texts: ["Frozen"],
+    file: "components/settings/team/team-computer-claim-dialog.tsx",
+    texts: ["Local"],
   },
 ];
 
@@ -725,7 +732,7 @@ describe("retired environment vocabulary", () => {
     ]);
     expect(
       hasExactAllowance({
-        file: "components/settings/panels/worktree-auto-cleanup-chip.tsx",
+        file: "components/settings/panels/inactive-days-field.tsx",
         line: 1,
         text: "Inactive for",
         context: "Inactive for",
@@ -733,7 +740,7 @@ describe("retired environment vocabulary", () => {
     ).toBe(true);
     expect(
       hasExactAllowance({
-        file: "components/settings/panels/worktree-auto-cleanup-chip.tsx",
+        file: "components/settings/panels/inactive-days-field.tsx",
         line: 1,
         text: "Inactive for these terminals",
         context: "Inactive for these terminals",
@@ -767,6 +774,22 @@ describe("retired environment vocabulary", () => {
         .filter((hit) => !hasExactAllowance(hit))
         .map((hit) => hit.copy),
     ).toEqual(["Local"]);
+  });
+
+  it("allows Individual only as the kind line under Personal", () => {
+    const kindLines =
+      'const row = { subtitle: "Individual", metaLine: "Individual" }; const Row = () => <Item subtitle="Individual" />;';
+    const unallowedIn = (file: string): string[] =>
+      scanSourceText(kindLines, file)
+        .filter((hit) => !hasExactAllowance(hit))
+        .map((hit) => hit.copy);
+
+    expect(
+      unallowedIn("components/settings/environments/environments-page.tsx"),
+    ).toEqual([]);
+    expect(
+      unallowedIn("components/settings/host-scope/host-switcher.tsx"),
+    ).toEqual(["Individual", "Individual", "Individual"]);
   });
 
   it("finds no retired person-facing copy in host chooser and sandbox surfaces", () => {

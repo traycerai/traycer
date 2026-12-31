@@ -35,6 +35,7 @@ function renderPanel(input: {
         ? input.response(request)
         : input.response,
     null,
+    null,
   );
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
@@ -335,5 +336,69 @@ describe("<UsageSummaryPanel /> host scope", () => {
     expect(
       await screen.findByTestId("usage-host-filter-option-host-b"),
     ).toBeTruthy();
+  });
+});
+
+describe("<UsageSummaryPanel /> metric", () => {
+  it("sits in the daily chart's header and drives the chart and the activity calendar", async () => {
+    // The dearest day used the fewest tokens, so the two metrics shade the
+    // calendar's days the opposite way round.
+    const bucket = (day: string, costUsd: number, outputTokens: number) => ({
+      day,
+      harnessId: "claude",
+      model: "claude-sonnet-5",
+      factCount: 1,
+      tokens: {
+        uncachedInputTokens: 0,
+        cacheReadInputTokens: 0,
+        cacheCreationTokens: 0,
+        outputTokens,
+      },
+      knownCostUsd: costUsd,
+      knownCacheSavingsUsd: 0,
+      knownReasoningTokens: 0,
+      costProvenance: "providerReported" as const,
+    });
+    const base = response({
+      servedBy: "cloud",
+      hostBuckets: [hostBucket("host-a", 101)],
+    });
+    renderPanel({
+      response: {
+        ...base,
+        summary: {
+          ...base.summary,
+          buckets: [
+            bucket("2026-08-08", 100, 10),
+            bucket("2026-08-09", 1, 1_000_000),
+          ],
+        },
+      },
+      hostNames: new Map(),
+    });
+    const user = userEvent.setup();
+    const chart = await screen.findByTestId("usage-daily-chart");
+    await screen.findByTestId("usage-activity-heatmap");
+    const header = chart.previousElementSibling;
+    if (!(header instanceof HTMLElement)) throw new Error("missing header");
+    expect(
+      within(header).getByRole("tablist", { name: "Group chart by" }),
+    ).toBeDefined();
+    const metric = within(header).getByRole("tablist", { name: "Metric" });
+    const levelOf = (day: string): number => {
+      const tile = screen
+        .getAllByTestId("usage-activity-day")
+        .find((entry) => entry.getAttribute("data-day") === day);
+      return Number(tile?.getAttribute("data-level"));
+    };
+    const table = () =>
+      screen.getByTestId("usage-daily-chart-data-table").textContent;
+    expect(table()).toContain("$100.00");
+    expect(levelOf("2026-08-08")).toBeGreaterThan(levelOf("2026-08-09"));
+
+    await user.click(within(metric).getByRole("tab", { name: "Tokens" }));
+
+    expect(table()).not.toContain("$100.00");
+    expect(levelOf("2026-08-09")).toBeGreaterThan(levelOf("2026-08-08"));
   });
 });

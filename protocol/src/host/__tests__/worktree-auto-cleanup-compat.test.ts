@@ -9,6 +9,8 @@ import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-flo
 import {
   worktreeGetAutoCleanupRunRequestSchema,
   worktreeGetAutoCleanupRunResponseSchema,
+  worktreeGetAutoCleanupRunResponseSchemaV10,
+  projectAutoCleanupRunResponseToV10,
   worktreeListAutoCleanupRunsRequestSchema,
   worktreeListAutoCleanupRunsResponseSchema,
   worktreeAutoCleanupPausedReasonSchema,
@@ -17,6 +19,7 @@ import {
   WORKTREE_AUTO_CLEANUP_RUNS_PAGE_LIMIT_DEFAULT,
   WORKTREE_AUTO_CLEANUP_RUNS_PAGE_LIMIT_MAX,
 } from "@traycer/protocol/host/worktree-auto-cleanup-schemas";
+import { worktreeSetAutoCleanupPolicyUpgradeV10ToV11 } from "@traycer/protocol/host/index";
 import { releasedMethodNames } from "@traycer/protocol/host/__tests__/__fixtures__/released-method-names";
 
 /**
@@ -44,9 +47,14 @@ describe("worktree auto-cleanup methods are optional, not floor", () => {
     },
   );
 
-  it.each(AUTO_CLEANUP_METHODS)(
-    "%s advertises on the optional manifest at 1.0, never the floor manifest",
-    (method) => {
+  it.each([
+    ["worktree.getAutoCleanupPolicy", 1],
+    ["worktree.setAutoCleanupPolicy", 1],
+    ["worktree.listAutoCleanupRuns", 0],
+    ["worktree.getAutoCleanupRun", 1],
+  ] as const)(
+    "%s advertises on the optional manifest at 1.%i, never the floor manifest",
+    (method, minor) => {
       const split = splitConnectionManifest(
         hostRpcRegistry,
         RELEASED_FLOOR_METHOD_NAMES,
@@ -54,7 +62,7 @@ describe("worktree auto-cleanup methods are optional, not floor", () => {
       );
       expect(split.optionalManifest[method]).toEqual({
         major: 1,
-        minor: 0,
+        minor,
       });
       expect(split.manifest[method]).toBeUndefined();
     },
@@ -75,6 +83,7 @@ describe("auto-cleanup policy schemas", () => {
   const policyState = {
     enabled: true,
     inactivityDays: 30,
+    scope: "proven",
     revision: 4,
     updatedAt: 1_700_000_000_000,
     updatedByUserId: "user-1",
@@ -168,6 +177,7 @@ describe("auto-cleanup policy schemas", () => {
     const write = {
       enabled: true,
       inactivityDays: 30,
+      scope: "proven",
       expectedRevision: 4,
     };
     expect(
@@ -196,12 +206,32 @@ describe("auto-cleanup policy schemas", () => {
     ).toBe(true);
   });
 
+  it("reads a 1.0 client's write as `proven`", () => {
+    expect(
+      worktreeSetAutoCleanupPolicyUpgradeV10ToV11.upgradeRequest({
+        enabled: true,
+        inactivityDays: 30,
+        expectedRevision: 4,
+      }),
+    ).toEqual({
+      enabled: true,
+      inactivityDays: 30,
+      scope: "proven",
+      expectedRevision: 4,
+    });
+  });
+
   it("has a typed revision-conflict code so a stale write is not retried blind", () => {
     expect(RPC_ERROR_CODES).toContain("AUTO_CLEANUP_POLICY_REVISION_CONFLICT");
   });
 
   it("admits no unconditional write lane - every write states the revision it believed", () => {
-    const write = { enabled: true, inactivityDays: 30, expectedRevision: 4 };
+    const write = {
+      enabled: true,
+      inactivityDays: 30,
+      scope: "proven",
+      expectedRevision: 4,
+    };
     // The race this closes: a client reads the untouched revision 0, another
     // surface enables cleanup (revision 1), and the first client writes with
     // "no expectation" - silently re-enabling or re-thresholding scheduled
@@ -217,6 +247,7 @@ describe("auto-cleanup policy schemas", () => {
       worktreeSetAutoCleanupPolicyRequestSchema.safeParse({
         enabled: write.enabled,
         inactivityDays: write.inactivityDays,
+        scope: "proven",
       }).success,
     ).toBe(false);
     expect(
@@ -380,13 +411,27 @@ describe("auto-cleanup history schemas", () => {
     ).toBe(false);
   });
 
-  it("only admits the three green tiers as a selection tier", () => {
-    // Automatic cleanup never removes a Review, Orphaned, or In-use worktree.
-    // A wider enum here would advertise a capability that does not exist.
+  it("serves a 1.0 caller a `review` target under a tier its schema accepts", () => {
+    const response = worktreeGetAutoCleanupRunResponseSchema.parse({
+      run,
+      targets: [{ ...target, tierAtSelection: "review" }],
+    });
+
+    const projected = projectAutoCleanupRunResponseToV10(response);
+
+    expect(
+      worktreeGetAutoCleanupRunResponseSchemaV10.parse(projected).targets,
+    ).toEqual([{ ...target, tierAtSelection: "unreferenced" }]);
+  });
+
+  it("admits the green tiers and `review` as a selection tier", () => {
+    // Automatic cleanup never removes an Orphaned or In-use worktree. A wider
+    // enum here would advertise a capability that does not exist.
     for (const tierAtSelection of [
       "merged",
       "at-base-commit",
       "unreferenced",
+      "review",
     ] as const) {
       expect(
         worktreeGetAutoCleanupRunResponseSchema.safeParse({
@@ -395,7 +440,7 @@ describe("auto-cleanup history schemas", () => {
         }).success,
       ).toBe(true);
     }
-    for (const tierAtSelection of ["review", "orphaned", "in-use"]) {
+    for (const tierAtSelection of ["orphaned", "in-use"]) {
       expect(
         worktreeGetAutoCleanupRunResponseSchema.safeParse({
           run,

@@ -23,7 +23,7 @@ const itemRead = vi.hoisted(() => ({
 // follow itself remembers nothing here, so only the wait is under test.
 vi.mock("@/hooks/environment/use-settings-save", () => ({
   useSettingsItemExists: () => itemRead.exists,
-  useSettingsSave: () => () =>
+  useKeptSettingsSave: () => () =>
     Promise.resolve({
       kind: "send",
       answered: () => undefined,

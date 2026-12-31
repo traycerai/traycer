@@ -78,7 +78,12 @@ import { teamSubscription } from "@/lib/sandboxes/__tests__/auth-user-fixture";
 import { serveEnvironmentList } from "@/hooks/sandboxes/__tests__/sandbox-environment-list-fixture";
 import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
-import { closeSandboxDetails } from "@/stores/sandboxes/sandbox-details-store";
+import {
+  clearSandboxPageRequest,
+  useSandboxPageRequestStore,
+} from "@/stores/sandboxes/sandbox-page-request-store";
+import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
+import { systemTabModalApiFixture } from "@/stores/tabs/__tests__/system-tab-modal-api-fixture";
 import { resetSandboxesPage } from "@/stores/sandboxes/sandboxes-page-store";
 import { useThemeLibraryStore } from "@/stores/settings/theme-library-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
@@ -87,6 +92,7 @@ import {
   composerSurfaceKey,
   useSurfaceHostSelectionStore,
 } from "@/stores/host/surface-host-selection-store";
+import { useToolOpenStore } from "@/stores/chats/tool-open-store";
 import { useSandboxUsageNavigation } from "@/stores/sandboxes/sandbox-usage-navigation";
 import { useEndedSandboxHostsStore } from "@/stores/sandboxes/ended-sandbox-hosts-store";
 import { useGuestResourceReadings } from "@/stores/resources/guest-resource-readings";
@@ -94,6 +100,7 @@ import { useGuestResourceReadings } from "@/stores/resources/guest-resource-read
 const NOW = 1_800_000_000_000;
 const PERSONAL_ENV = "env-personal";
 const TEAM_ENV = "env-team";
+const TILE = "sandbox-card-tile";
 const SURFACE = composerSurfaceKey("window-test");
 const CARD_HOST: RemoteHostDirectoryEntry = {
   ...keylessDirectoryPq,
@@ -205,11 +212,9 @@ vi.mock("@/hooks/host/use-host-directory-entry", () => ({
 }));
 // The running sessions the Stop confirmation names come from the app's whole
 // focus model, which this card does not feed.
-vi.mock("@/hooks/home-focus/use-focus-model", async () => {
-  const { EMPTY_FOCUS_MODEL } =
-    await import("@/lib/home-focus/build-focus-model");
-  return { useFocusModel: () => EMPTY_FOCUS_MODEL };
-});
+vi.mock("@/hooks/host/use-running-agents", () => ({
+  useRunningAgents: () => [],
+}));
 vi.mock("@/hooks/host/use-composer-surface-host-pin", () => ({
   useComposerSurfaceHostKey: () => SURFACE,
 }));
@@ -275,7 +280,8 @@ beforeEach(() => {
     }),
   });
   useSandboxUsageNavigation.setState({ request: null });
-  closeSandboxDetails();
+  clearSandboxPageRequest();
+  setSystemTabModalApi(systemTabModalApiFixture(() => undefined));
   resetSandboxesPage();
   useSettingsEnvironmentPickStore.setState({ pick: null, acts: 0 });
   useStagedSandboxStore.setState({ bySurface: {} });
@@ -297,6 +303,9 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  clearSandboxPageRequest();
+  setSystemTabModalApi(null);
+  useToolOpenStore.getState().reset(TILE);
   useGuestResourceReadings.setState({
     byHost: new Map(),
     publishers: new Map(),
@@ -483,13 +492,24 @@ function CardRuntimeHarness(): ReactNode {
 
 function chatTile(children: ReactNode): ReactNode {
   return (
-    <ChatExpansionTestProviders tileInstanceId="sandbox-card-tile">
+    <ChatExpansionTestProviders tileInstanceId={TILE}>
       {children}
     </ChatExpansionTestProviders>
   );
 }
 
+/** Mounts the lines and opens each, as a press does. */
 function mount(children: ReactNode): void {
+  mountClosed(children);
+  for (const line of screen.queryAllByRole("button", { name: GROUP_LINE })) {
+    // Two lines of one group open together.
+    if (line.getAttribute("aria-expanded") === "false") fireEvent.click(line);
+  }
+}
+
+const GROUP_LINE = /^\d+ sandbox/;
+
+function mountClosed(children: ReactNode): void {
   const router = createRouter({
     routeTree: createRootRoute(),
     history: createMemoryHistory(),
@@ -546,10 +566,18 @@ async function confirmOnCard(
   await userEvent.click(await screen.findByRole("menuitem", { name: label }));
   // A wake acts at once, as Settings' does.
   if (verb === "resume" || verb === "start") return;
+  await answerConfirmation(label, sandboxId);
+}
+
+/** Confirms the open question, typing the name where it asks for it. */
+async function answerConfirmation(
+  label: string,
+  sandboxId: string,
+): Promise<void> {
   const dialog = await screen.findByRole("dialog", {
     name: `${label} ${sandboxId}?`,
   });
-  if (verb === "destroy") {
+  if (label === "Destroy") {
     await userEvent.type(within(dialog).getByRole("textbox"), sandboxId);
   }
   await userEvent.click(within(dialog).getByRole("button", { name: label }));
@@ -557,19 +585,22 @@ async function confirmOnCard(
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 }
 
-/** Opens the line of a card whose sandboxes were all destroyed; its rows. */
+/** The rows an open line has once all its sandboxes were destroyed. */
 async function destroyedLinesOf(label: string): Promise<(string | null)[]> {
-  await userEvent.click(
-    await region(label).findByRole("button", { name: /Destroyed$/ }),
-  );
+  await region(label).findByRole("button", { name: /Destroyed$/ });
   return region(label)
     .getAllByRole("listitem")
     .map((line) => line.textContent);
 }
 
+/** A group's line, as it reads. */
+function lineOf(label: string): string | null {
+  return region(label).getByRole("button", { name: GROUP_LINE }).textContent;
+}
+
 function buttonsOf(sandboxId: string): (string | null)[] {
   return region(sandboxId)
-    .queryAllByRole("button")
+    .queryAllByRole("button", { name: /^(?!\d+ sandbox)/ })
     .map((button) => button.getAttribute("aria-label"));
 }
 
@@ -899,7 +930,7 @@ describe("the sandbox card", () => {
     serveList([row(sandboxId, { state: "awake" })]);
     mount(<CreateCallRegion sandboxId={sandboxId} />);
 
-    expect(await region(sandboxId).findByText("Awake")).toBeDefined();
+    await waitFor(() => expect(statesOf(sandboxId)).toEqual(["Awake"]));
     expect(auth.getSandbox).not.toHaveBeenCalled();
   });
 
@@ -920,7 +951,7 @@ describe("the sandbox card", () => {
       }),
     ]);
     mount(<CreateCallRegion sandboxId={sandboxId} />);
-    expect(await region(sandboxId).findByText("Destroying")).toBeDefined();
+    await waitFor(() => expect(statesOf(sandboxId)).toEqual(["Destroying"]));
 
     serveList([]);
     await act(() => queryClient.refetchQueries());
@@ -956,7 +987,7 @@ describe("the sandbox card", () => {
       ).toBeNull(),
     );
 
-    expect(region(sandboxId).getByText("Suspended")).toBeDefined();
+    expect(statesOf(sandboxId)).toEqual(["Suspended"]);
     expect(
       region(sandboxId).getByRole("button", {
         name: `View usage for ${sandboxId}`,
@@ -1057,10 +1088,9 @@ describe("the sandbox card", () => {
 
     await act(() => queryClient.refetchQueries());
 
-    expect(
-      await region("sbx-stale").findByText("Status unavailable"),
-    ).toBeDefined();
-    expect(statesOf("sbx-stale")).toEqual(["Status unavailable"]);
+    await waitFor(() =>
+      expect(statesOf("sbx-stale")).toEqual(["Status unavailable"]),
+    );
     expect(region("sbx-stale").getByText("kept-name")).toBeDefined();
     expect(buttonsOf("sbx-stale")).toEqual(["View usage for kept-name"]);
     await userEvent.click(
@@ -1229,9 +1259,14 @@ describe("the sandbox card", () => {
       expect(
         within(failure).getByRole("button", { name: "Retry" }),
       ).toBeDefined();
-      expect(
+      await userEvent.click(
         within(failure).getByRole("button", { name: "Details" }),
-      ).toBeDefined();
+      );
+      expect(useSandboxPageRequestStore.getState().request).toEqual({
+        sandboxId,
+        created: null,
+        returnTo: null,
+      });
       expect(buttonsOf("viewer")).toEqual([`View usage for ${sandboxId}`]);
       expect(region("viewer").queryByRole("alert")).toBeNull();
     },
@@ -1240,13 +1275,11 @@ describe("the sandbox card", () => {
   it.each([
     { verb: "suspend", state: "awake" },
     { verb: "resume", state: "suspended" },
-    { verb: "destroy", state: "awake" },
   ] as const)("retries a failed $verb as a $verb", async ({ verb, state }) => {
     const sandboxId = "sbx-retry";
     serveList([row(sandboxId, { state })]);
     const offline = { kind: "network-error", detail: "offline" } as const;
     auth.runSandboxVerb.mockResolvedValueOnce(offline);
-    auth.destroySandbox.mockResolvedValueOnce(offline);
     mount(<CreateCallRegion sandboxId={sandboxId} />);
     await confirmOnCard(verb, sandboxId);
 
@@ -1257,14 +1290,41 @@ describe("the sandbox card", () => {
     await waitFor(() =>
       expect(region(sandboxId).queryByRole("alert")).toBeNull(),
     );
-    expect({
-      verbs: auth.runSandboxVerb.mock.calls.map(([, sent]) => sent),
-      destroys: auth.destroySandbox.mock.calls.map(([id]) => id),
-    }).toEqual(
-      verb === "destroy"
-        ? { verbs: [], destroys: [sandboxId, sandboxId] }
-        : { verbs: [verb, verb], destroys: [] },
+    expect(auth.runSandboxVerb.mock.calls.map(([, sent]) => sent)).toEqual([
+      verb,
+      verb,
+    ]);
+    expect(auth.destroySandbox).not.toHaveBeenCalled();
+  });
+
+  it("asks before a failed destroy is tried again, and sends one once confirmed", async () => {
+    const sandboxId = "sbx-retry";
+    serveList([row(sandboxId, {})]);
+    auth.destroySandbox.mockResolvedValueOnce({
+      kind: "network-error",
+      detail: "offline",
+    });
+    mount(<CreateCallRegion sandboxId={sandboxId} />);
+    await confirmOnCard("destroy", sandboxId);
+    const retry = await region(sandboxId).findByRole("button", {
+      name: "Retry",
+    });
+    auth.destroySandbox.mockClear();
+
+    await userEvent.click(retry);
+    await screen.findByRole("dialog", { name: `Destroy ${sandboxId}?` });
+    expect(auth.destroySandbox).not.toHaveBeenCalled();
+
+    await answerConfirmation("Destroy", sandboxId);
+    await waitFor(() =>
+      expect(region(sandboxId).queryByRole("alert")).toBeNull(),
     );
+    expect(auth.destroySandbox).toHaveBeenCalledExactlyOnceWith(
+      sandboxId,
+      false,
+      true,
+    );
+    expect(auth.runSandboxVerb).not.toHaveBeenCalled();
   });
 
   it("says a guarded Destroy skipped a sandbox that woke, on no card that only shows", async () => {
@@ -1282,7 +1342,7 @@ describe("the sandbox card", () => {
     await region(sandboxId).findByRole("button", {
       name: `View usage for ${sandboxId}`,
     });
-    // The idle-only destroy Settings sends for a sandbox it saw resting.
+    // The guarded destroy Settings sends for a sandbox it saw resting.
     const { result } = renderHook(() => useSandboxDestroy(sandbox), {
       wrapper: ({ children }) => (
         <QueryClientProvider client={queryClient}>
@@ -1291,7 +1351,7 @@ describe("the sandbox card", () => {
       ),
     });
 
-    act(() => result.current.mutate({ idleOnly: true, startedBy: "u1" }));
+    act(() => result.current.mutate({ startedBy: "u1", guard: "idle" }));
 
     expect((await region(sandboxId).findByRole("status")).textContent).toBe(
       `Skipped ${sandboxId} · no longer idle, left as it is`,
@@ -1834,14 +1894,117 @@ describe("a card of several sandboxes", () => {
   const cardRegion = (sandboxIds: readonly string[]) => (
     <section aria-label="card">{card(sandboxIds)}</section>
   );
+  /** A group that a second sandbox joins. */
+  function Growing(): ReactNode {
+    const [ids, setIds] = useState<readonly string[]>(["a"]);
+    return (
+      <>
+        <button type="button" onClick={() => setIds(["a", "b"])}>
+          Create another
+        </button>
+        {cardRegion(ids)}
+      </>
+    );
+  }
   const names = () =>
     region("card")
       .getAllByTestId("sandbox-status-row-name")
       .map((name) => name.textContent);
-  const headerStatus = () =>
-    region("card").queryByTestId("sandbox-group-status")?.textContent ?? null;
 
-  it("counts them, states their shared size once, and counts those coming up until they cost", async () => {
+  it("is one closed line until it is pressed, and keeps what was pressed when it draws again", async () => {
+    serveList([row("a", {}), row("b", { state: "suspended" })]);
+    mountClosed(cardRegion(["a", "b"]));
+
+    await waitFor(() =>
+      expect(lineOf("card")).toBe("2 sandboxes·1 awake·1 suspended"),
+    );
+    expect(region("card").queryAllByTestId("sandbox-tile")).toEqual([]);
+
+    const line = () => region("card").getByRole("button", { name: GROUP_LINE });
+    await userEvent.click(line());
+    expect(names()).toEqual(["a", "b"]);
+
+    // As a row the transcript drops while it is scrolled away.
+    cleanup();
+    mountClosed(cardRegion(["a", "b"]));
+    expect(line().getAttribute("aria-expanded")).toBe("true");
+    await userEvent.click(line());
+    expect(region("card").queryAllByTestId("sandbox-tile")).toEqual([]);
+  });
+
+  it("says on the closed line which sandboxes failed, ran out of credits or are gone", async () => {
+    serveList([
+      row("a", { state: "failed" }),
+      row("b", { state: "suspended", frozen: true }),
+    ]);
+    useEndedSandboxHostsStore.setState({
+      byHostId: {
+        "host-c": {
+          name: "c",
+          at: NOW,
+          actor: { userId: "u1", displayName: "Ada" },
+        },
+      },
+    });
+    mountClosed(cardRegion(["a", "b", "c"]));
+
+    await waitFor(() =>
+      expect(lineOf("card")).toBe(
+        "3 sandboxes·1 suspended·1 failed·1 destroyed·1 out of credits",
+      ),
+    );
+  });
+
+  it("counts a destroyed sandbox once, whether or not the list still holds its row", async () => {
+    const getSandboxCosts = vi.fn(() =>
+      Promise.resolve(refusal(404, "sandbox_not_found")),
+    );
+    Object.assign(auth, { getSandboxCosts });
+    serveList([row("a", { state: "destroyed" })]);
+    useEndedSandboxHostsStore.setState({
+      byHostId: {
+        "host-b": {
+          name: "b",
+          at: NOW,
+          actor: { userId: "u1", displayName: "Ada" },
+        },
+      },
+    });
+    mountClosed(cardRegion(["a", "b"]));
+
+    await waitFor(() => expect(lineOf("card")).toBe("2 sandboxes·Destroyed"));
+    // The line has no total to show, so it asks for no costs.
+    expect(getSandboxCosts).not.toHaveBeenCalled();
+  });
+
+  it("says the status is unavailable for rows kept through a failed refresh", async () => {
+    serveList([row("a", {}), row("b", {})]);
+    mountClosed(cardRegion(["a", "b"]));
+    await waitFor(() => expect(lineOf("card")).toBe("2 sandboxes·Awake"));
+    auth.listSandboxes.mockImplementation(() =>
+      Promise.resolve({ kind: "network-error", detail: "offline" }),
+    );
+
+    await act(() => queryClient.refetchQueries());
+
+    await waitFor(() =>
+      expect(lineOf("card")).toBe("2 sandboxes·Status unavailable"),
+    );
+  });
+
+  it("keeps the focus on the line when another sandbox joins it", () => {
+    serveList([row("a", {}), row("b", {})]);
+    mountClosed(<Growing />);
+    const line = region("card").getByRole("button", { name: GROUP_LINE });
+    line.focus();
+
+    fireEvent.click(screen.getByRole("button", { name: "Create another" }));
+
+    expect(lineOf("card")).toMatch(/^2 sandboxes/);
+    expect(document.activeElement).toBe(line);
+  });
+
+  it("counts them, states their shared size once, and totals what they cost", async () => {
     Object.assign(auth, {
       getSandboxCosts: () =>
         Promise.resolve({
@@ -1861,8 +2024,11 @@ describe("a card of several sandboxes", () => {
     serveList([row("a", {}), row("b", { state: "creating" })]);
     mount(cardRegion(["a", "b"]));
 
-    await region("card").findByText("1 creating");
-    expect(region("card").getByText("2 sandboxes")).toBeDefined();
+    await waitFor(() =>
+      expect(lineOf("card")).toBe(
+        "2 sandboxes·1 awake·1 creating·$0.037 today",
+      ),
+    );
     expect(
       region("card").getByText("Linux · 2 vCPU · 4 GB each"),
     ).toBeDefined();
@@ -1871,7 +2037,9 @@ describe("a card of several sandboxes", () => {
     serveList([row("a", {}), row("b", {})]);
     await act(() => queryClient.refetchQueries());
 
-    await waitFor(() => expect(headerStatus()).toBe("$0.037 today"));
+    await waitFor(() =>
+      expect(lineOf("card")).toBe("2 sandboxes·Awake·$0.037 today"),
+    );
     expect(
       region("card")
         .getAllByTestId("sandbox-tile-cost")
@@ -1882,7 +2050,7 @@ describe("a card of several sandboxes", () => {
     serveList([row("a", {})]);
     await act(() => queryClient.refetchQueries());
     await waitFor(() => expect(names()).toEqual(["a", "stamped-b"]));
-    expect(headerStatus()).toBeNull();
+    expect(lineOf("card")).toBe("2 sandboxes·1 awake");
   });
 
   it("puts the size on each tile when they differ", async () => {
@@ -1898,7 +2066,7 @@ describe("a card of several sandboxes", () => {
     ).toEqual([" · Linux · 2 vCPU · 4 GB", " · Linux · 8 vCPU · 16 GB"]);
   });
 
-  it("keeps its tiles while one sandbox is left, and is one line once all were destroyed", async () => {
+  it("keeps its tiles while one sandbox is left, and lists what ended each once all were destroyed", async () => {
     const ended = (name: string) => ({
       name,
       at: NOW,
@@ -1924,8 +2092,10 @@ describe("a card of several sandboxes", () => {
     await region("card").findByText("2 sandboxes");
     for (const blockId of ["block-a", "block-b"]) {
       expect(
-        queryMountedChatBlock(document.body, blockId)?.textContent,
-      ).toContain("2 sandboxes");
+        region("card")
+          .getByTestId("sandbox-group-card")
+          .contains(queryMountedChatBlock(document.body, blockId)),
+      ).toBe(true);
     }
     expect(await destroyedLinesOf("card")).toEqual([
       "stamped-aBy you",
@@ -1955,12 +2125,15 @@ describe("a card of several sandboxes", () => {
     serveList([row("a", {}), row("b", {}), row("c", {})]);
     mount(cardRegion(["a", "b", "c"]));
 
-    await region("card").findByText("No worker yet");
+    await region("card").findByRole("button", { name: "View usage for c" });
     expect(
       region("card")
         .getAllByRole("button", { name: /^Open / })
         .map((link) => link.textContent),
     ).toEqual(["Worker one", "Worker three"]);
+    expect(
+      region("card").getAllByTestId("sandbox-tile")[2].textContent,
+    ).toMatch(/^cAwake/);
     expect(region("card").getByText("+1")).toBeDefined();
 
     await userEvent.click(
@@ -1971,17 +2144,6 @@ describe("a card of several sandboxes", () => {
       "user",
     );
     expect(useSandboxUsageNavigation.getState().request).toBeNull();
-  });
-
-  it.each([
-    ["failed", "Failed"],
-    ["destroying", "Destroying"],
-  ] as const)("does not promise a %s sandbox a worker", async (state, word) => {
-    serveList([row("a", { state })]);
-    mount(cardRegion(["a"]));
-
-    await region("card").findByText(word);
-    expect(region("card").queryByText("No worker yet")).toBeNull();
   });
 
   it("says how long beside the state it counts, before what else holds", async () => {
@@ -1995,7 +2157,9 @@ describe("a card of several sandboxes", () => {
       </>,
     );
 
-    await region("card").findByText("Out of credits");
+    await waitFor(() =>
+      expect(statesOf("card")).toEqual(["Awake", "Out of credits"]),
+    );
     expect(region("card").getByTestId("sandbox-tile").textContent).toMatch(
       /Awake \d.* · Out of credits/,
     );
@@ -2004,26 +2168,19 @@ describe("a card of several sandboxes", () => {
     );
   });
 
-  it("does not tell a viewer that a sandbox has no worker", async () => {
-    serveList([row("a", {})]);
-    mount(<ChatViewerContext value>{cardRegion(["a"])}</ChatViewerContext>);
-
-    await region("card").findByText("Awake");
-    expect(region("card").queryByText("No worker yet")).toBeNull();
-  });
-
   it.each([
-    { panelAnimations: true, opened: ["block-b"] },
+    { panelAnimations: true, opened: ["b"] },
     { panelAnimations: false, opened: [] },
   ])(
-    "opens only a tile added after the card drew, with panel animations $panelAnimations",
+    "brings in only a tile added after the line opened, with panel animations $panelAnimations",
     async ({ panelAnimations, opened }) => {
       const before = useThemeLibraryStore.getState().panelAnimations;
       useThemeLibraryStore.setState({ panelAnimations });
       const animated: (string | null | undefined)[] = [];
       const animate = vi.fn(function (this: HTMLElement) {
         animated.push(
-          this.querySelector("[data-block-id]")?.getAttribute("data-block-id"),
+          this.querySelector('[data-testid="sandbox-status-row-name"]')
+            ?.textContent,
         );
       });
       Object.defineProperty(HTMLElement.prototype, "animate", {
@@ -2035,17 +2192,6 @@ describe("a card of several sandboxes", () => {
         Reflect.deleteProperty(HTMLElement.prototype, "animate");
       });
       serveList([row("a", {}), row("b", {})]);
-      function Growing(): ReactNode {
-        const [ids, setIds] = useState<readonly string[]>(["a"]);
-        return (
-          <>
-            <button type="button" onClick={() => setIds(["a", "b"])}>
-              Create another
-            </button>
-            {cardRegion(ids)}
-          </>
-        );
-      }
       mount(<Growing />);
       await region("card").findByRole("button", { name: "View usage for a" });
       expect(animated).toEqual([]);

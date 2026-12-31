@@ -4,16 +4,18 @@
  * drafts, and the helpers that read the draft tabs a press opens.
  */
 import "fake-indexeddb/auto";
-import { mockChatDraftStoreCreate } from "./start-thread-stubs";
+import { hostRowsRef, mockChatDraftStoreCreate } from "./start-thread-stubs";
 import { IDBFactory } from "fake-indexeddb";
 import { afterEach, beforeEach, vi } from "vitest";
 import { cleanup } from "@testing-library/react";
-import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
   ChatRecordSummaryV110,
   ChatRecordWatermark,
   CompatibleChatRecordSummary,
 } from "@traycer/protocol/host/epic/chat-records";
+import type { HostFleetEntry } from "@traycer-clients/shared/host-selection/selection-authority-contract";
+import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
+import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
 import type { ChatDraft } from "@/stores/task-bots/chat-draft-store";
 import type { ChatDraftTileRef } from "@/stores/epics/canvas/types";
 import type {
@@ -87,33 +89,45 @@ export interface App {
   readonly startFreshThread: () => void;
   /** The person branches a thread from the bot's message with `text`. */
   readonly startThreadFrom: (messageId: string, text: string) => void;
-  /** The person branches a thread from a message and quotes it into the draft. */
-  readonly startThreadWithDraft: (
-    anchor: { readonly messageId: string; readonly text: string } | null,
-    start: {
-      readonly draft: JsonContent | null;
-      readonly fork: ThreadFork | null;
-    },
-  ) => void;
-  /** The person forks the bot into a thread, as Cross Question does at a card. */
-  readonly startForkedThread: (
-    anchor: { readonly messageId: string; readonly text: string } | null,
-    fork: ThreadFork,
-  ) => void;
+  /** The person forks a sibling thread of the bot. */
+  readonly startForkedThread: (fork: ThreadFork) => void;
   /** Where a `/btw` asked in `chatId`, shown on `hostId`, goes. */
   readonly sideConversationOf: (
     chatId: string,
     hostId: string,
   ) => SideConversation;
+  /** The same for a chat whose own session names the team `env_team`. */
+  readonly teamSideConversationOf: (
+    chatId: string,
+    hostId: string,
+  ) => SideConversation;
+  /** The same for a chat whose own session has named no owner yet. */
+  readonly loadingSideConversationOf: (
+    chatId: string,
+    hostId: string,
+  ) => SideConversation;
+  /**
+   * The account's hosts and the computer that serves, as the rule reads them.
+   * `ready` hosts have a live lease; the others have none.
+   */
+  readonly listHosts: (
+    hosts: ReadonlyArray<HostScopeOption>,
+    serving: string | null,
+    ready: ReadonlyArray<string>,
+  ) => Promise<void>;
   readonly putRows: (
     rows: ReadonlyArray<
       (hostId: string) => ChatRecordSummaryV110 | CompatibleChatRecordSummary
     >,
   ) => void;
+  /** The app shows a chat it just made, before the task's list has it. */
+  readonly standIn: (chatId: string, threadOf: string | null) => void;
   /** Every chat the task's store shows. */
   readonly taskChatIds: () => string[];
   /** Every draft tab in the task's canvas, in the order the panes hold them. */
   readonly draftTabs: () => DraftTab[];
+  /** The instance id of the tab the task's focused pane shows. */
+  readonly focusedInstanceId: () => string | null;
   /** Whether any tab of the task's canvas is a chat. */
   readonly hasChatTab: () => boolean;
   /** The stored draft a tab's id names, or `undefined` once it is gone. */
@@ -127,9 +141,11 @@ async function bootApp(): Promise<App> {
   vi.resetModules();
   globalThis.indexedDB = new IDBFactory();
   mockChatDraftStoreCreate();
+  // Alone first: its imports reach back into the stores below, and a
+  // concurrent first load of that cycle never settles.
+  const startThread = await import("@/lib/bots-in-tasks/start-thread");
   const [
     manifests,
-    startThread,
     { useEpicCanvasStore },
     { collectPanes, findPaneByRole },
     epicRegistry,
@@ -138,7 +154,6 @@ async function bootApp(): Promise<App> {
     { readChatDraft },
   ] = await Promise.all([
     import("@traycer-clients/shared/host-transport/negotiated-manifest-registry"),
-    import("@/lib/bots-in-tasks/start-thread"),
     import("@/stores/epics/canvas/store"),
     import("@/stores/epics/canvas/tile-tree"),
     import("@/lib/registries/epic-session-registry"),
@@ -175,6 +190,39 @@ async function bootApp(): Promise<App> {
       }),
     );
   };
+  const listHosts = async (
+    hosts: ReadonlyArray<HostScopeOption>,
+    serving: string | null,
+    ready: ReadonlyArray<string>,
+  ): Promise<void> => {
+    hostRowsRef.value = hosts;
+    const { mountTestSelectionAuthority } =
+      await import("@/lib/host/test-support/selection-authority-fixture");
+    // The serving computer is the first one listed that has a live session.
+    const listed = [
+      ...hosts.filter(({ hostId }) => hostId === serving),
+      ...hosts.filter(({ hostId }) => hostId !== serving),
+    ];
+    const first = ready.find((id) => id === serving) ?? ready[0];
+    const authority = mountTestSelectionAuthority({
+      accountId: OWNER_ID,
+      hosts: listed.map(({ hostId }): HostFleetEntry => ({
+        hostId,
+        kind: "remote",
+        teamOwned: false,
+        route: "relay",
+      })),
+      readyComputers: ready.length === 0 ? [] : [first],
+    });
+    // The first session serves; later ones join without taking over.
+    for (const id of ready) if (id !== first) authority.connectComputer(id);
+  };
+  // The task's own computer is listed, ready and serving unless a case says otherwise.
+  await listHosts(
+    [hostScopeOptionFixture({ hostId, isLocalMachine: false })],
+    hostId,
+    [hostId],
+  );
   const draftTabs = (): DraftTab[] => {
     const tabCanvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
     if (tabCanvas === undefined) return [];
@@ -241,31 +289,26 @@ async function bootApp(): Promise<App> {
       startThread.startFreshThread(TASK_ID, BOT_ID);
     },
     startThreadFrom: (messageId, text) => {
-      startThread.createBotThread(
-        TASK_ID,
-        BOT_ID,
-        { messageId, at: 1_000, text },
-        null,
-      );
+      startThread.createBotThread(TASK_ID, BOT_ID, {
+        messageId,
+        at: 1_000,
+        text,
+        from: "bot",
+      });
     },
-    startThreadWithDraft: (anchor, start) => {
-      startThread.createBotThreadWithDraft(
-        TASK_ID,
-        BOT_ID,
-        anchor === null ? null : { ...anchor, at: 1_000 },
-        start,
-      );
-    },
-    startForkedThread: (anchor, fork) => {
-      startThread.createBotThread(
-        TASK_ID,
-        BOT_ID,
-        anchor === null ? null : { ...anchor, at: 1_000 },
+    startForkedThread: (fork) => {
+      startThread.createForkedBotThread(TASK_ID, BOT_ID, {
         fork,
-      );
+        startMessage: null,
+      });
     },
     sideConversationOf: (chatId, chatHostId) =>
-      startThread.sideConversationOf(TASK_ID, chatId, chatHostId),
+      startThread.sideConversationOf(TASK_ID, chatId, chatHostId, OWNER_ID),
+    teamSideConversationOf: (chatId, chatHostId) =>
+      startThread.sideConversationOf(TASK_ID, chatId, chatHostId, "env_team"),
+    loadingSideConversationOf: (chatId, chatHostId) =>
+      startThread.sideConversationOf(TASK_ID, chatId, chatHostId, null),
+    listHosts,
     putRows: (rows) => {
       const state = epic.store.getState();
       state.applyChatRecords(
@@ -273,8 +316,29 @@ async function bootApp(): Promise<App> {
         state.peekChatIngestSeq(),
       );
     },
+    standIn: (chatId, threadOf) => {
+      epic.store.getState().beginPendingChatCreation({
+        chatId,
+        hostId,
+        parentChatId: threadOf,
+        title: "",
+        ownerUserId: OWNER_ID,
+        thread:
+          threadOf === null
+            ? undefined
+            : { botChatId: threadOf, anchorMessageId: null, anchorAt: null },
+      });
+    },
     taskChatIds: () => epic.store.getState().chats.allIds.slice(),
     draftTabs,
+    focusedInstanceId: () => {
+      const tabCanvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+      if (tabCanvas === undefined || tabCanvas.root === null) return null;
+      const pane = collectPanes(tabCanvas.root).find(
+        (candidate) => candidate.id === tabCanvas.activePaneId,
+      );
+      return pane?.activeTabId ?? null;
+    },
     hasChatTab: () => {
       const tabCanvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
       return (
@@ -300,6 +364,7 @@ async function bootApp(): Promise<App> {
     dispose: () => {
       epicRegistry.__getOpenEpicRegistryForTests().disposeAll();
       manifests.resetNegotiatedManifests();
+      hostRowsRef.value = [];
     },
   };
 }

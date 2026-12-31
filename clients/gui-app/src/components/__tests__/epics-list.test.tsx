@@ -374,15 +374,6 @@ function countTask(
   };
 }
 
-/** What the Tasks tab shows after its label: "2+", "Searching" or "". */
-function tasksBadge(): string {
-  const tab = screen
-    .getAllByRole("tab")
-    .find((candidate) => candidate.textContent.startsWith("Tasks"));
-  if (tab === undefined) throw new Error("no Tasks tab");
-  return tab.textContent.slice("Tasks".length);
-}
-
 /** The live status line's task half, e.g. "Searching tasks…" or "1+ tasks". */
 function tasksStatusText(): string {
   const line = screen
@@ -391,6 +382,16 @@ function tasksStatusText(): string {
     .find((text) => text.includes("tasks"));
   if (line === undefined) throw new Error("no tasks status line");
   return line;
+}
+
+/** Refresh from History's "More" menu, which stays open once used. */
+function clickRefresh(): void {
+  fireEvent.keyDown(screen.getByRole("button", { name: "More" }), {
+    key: "Enter",
+  });
+  fireEvent.click(screen.getByRole("menuitem", { name: "Refresh" }));
+  // Closed again, so the list behind it is readable.
+  fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
 }
 
 function searchHistoryFor(query: string): void {
@@ -494,10 +495,12 @@ describe("<EpicsList />", () => {
     expect(await screen.findByTestId("epics-list-rows")).not.toBeNull();
     expect(screen.queryByTestId("epics-list-loading")).toBeNull();
     expect(screen.getByText("Legacy Phase")).not.toBeNull();
-    expect(screen.getByText("activity 1 minute ago")).not.toBeNull();
     expect(screen.getByText("First Epic")).not.toBeNull();
-    expect(screen.getByText("activity 2 minutes ago")).not.toBeNull();
-    expect(screen.getAllByTestId("epics-list-row")).toHaveLength(2);
+    expect(
+      screen
+        .getAllByTestId("epics-list-row")
+        .map((row) => row.querySelector("time")?.getAttribute("datetime")),
+    ).toEqual(["2026-04-22T11:58:00.000Z", "2026-04-22T11:59:00.000Z"]);
     expect(listTasksRequests).toEqual([
       expectedDefaultHistoryRequest(undefined),
     ]);
@@ -691,7 +694,7 @@ describe("<EpicsList />", () => {
         listTasksRequests.some((request) => request.filters?.query === "beta"),
       ).toBe(true);
     });
-    await screen.findByText("Beta Epic");
+    await screen.findByRole("link", { name: "Open task Beta Epic" });
 
     act(() => {
       resolveOldPage({
@@ -709,7 +712,9 @@ describe("<EpicsList />", () => {
     await waitFor(() => {
       expect(screen.queryByText("Stale Page Two Epic")).toBeNull();
     });
-    expect(screen.getByText("Beta Epic")).not.toBeNull();
+    expect(
+      screen.getByRole("link", { name: "Open task Beta Epic" }),
+    ).not.toBeNull();
     result.cleanupOnly();
   });
 
@@ -799,8 +804,7 @@ describe("<EpicsList />", () => {
     await screen.findByTestId("epics-list-empty");
     const before = messengerRequestCount;
 
-    const refresh = screen.getByTestId("epics-list-refresh");
-    fireEvent.click(refresh);
+    clickRefresh();
 
     await waitFor(() => {
       expect(messengerRequestCount).toBeGreaterThan(before);
@@ -844,7 +848,7 @@ describe("<EpicsList />", () => {
     expect(screen.queryByTestId("epics-list-error")).toBeNull();
     result.cleanupOnly();
   });
-  describe("the Tasks count while a search is still provisional", () => {
+  describe("the task count while a search is still provisional", () => {
     const cachedPage: ListTasksResponse = {
       tasks: [
         countTask("epic-alpha", "Alpha"),
@@ -877,7 +881,6 @@ describe("<EpicsList />", () => {
         expect(listTasksRequests.some((r) => r.filters?.query === query)).toBe(
           false,
         );
-        expect(tasksBadge()).toBe("Searching");
         expect(tasksStatusText()).toContain("Searching tasks");
 
         // The request is out and its response is deferred: the old page is
@@ -887,7 +890,6 @@ describe("<EpicsList />", () => {
             listTasksRequests.some((r) => r.filters?.query === query),
           ).toBe(true);
         });
-        expect(tasksBadge()).toBe("Searching");
         expect(tasksStatusText()).toContain("Searching tasks");
         expect(tasksStatusText()).not.toMatch(/\b[01] tasks?\b/);
 
@@ -900,9 +902,8 @@ describe("<EpicsList />", () => {
         });
 
         await waitFor(() => {
-          expect(tasksBadge()).toBe("1+");
+          expect(tasksStatusText()).toContain("1+ tasks");
         });
-        expect(tasksStatusText()).toContain("1+ tasks");
         result.cleanupOnly();
       },
     );
@@ -927,24 +928,23 @@ describe("<EpicsList />", () => {
       await screen.findByText("Gamma");
       searchHistoryFor("alpha");
       await waitFor(() => {
-        expect(tasksBadge()).toBe("1+");
+        expect(tasksStatusText()).toContain("1+ tasks");
       });
 
-      fireEvent.click(screen.getByTestId("epics-list-refresh"));
+      clickRefresh();
       await waitFor(() => {
         expect(searchRequests).toBe(2);
       });
 
       // The refresh is outstanding for the SAME query: the count is still the
       // loaded one, not a flash back to the spinner.
-      expect(tasksBadge()).toBe("1+");
       expect(tasksStatusText()).toContain("1+ tasks");
 
       await act(async () => {
         resolveRefresh(searchResponse);
         await refreshPage;
       });
-      expect(tasksBadge()).toBe("1+");
+      expect(tasksStatusText()).toContain("1+ tasks");
       result.cleanupOnly();
     });
   });

@@ -11,6 +11,7 @@ import { logBrowserOpenSpan } from "@/lib/browser-view/sessions/browser-open-per
 import {
   type ReactNode,
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -30,6 +31,10 @@ import {
 } from "./browser-native-elsewhere-surface";
 import { offersContinueHere } from "./browser-native-elsewhere";
 import {
+  BrowserTileRebuildContext,
+  useBrowserTileRebuild,
+} from "./browser-tile-rebuild";
+import {
   BrowserPeekTile,
   type BrowserPeekCompleteMeaning,
   type BrowserPeekNode,
@@ -42,6 +47,7 @@ import {
 } from "./browser-tile-placement";
 import { useBrowserSessionsContext } from "@/components/epic-canvas/renderers/browser-sessions-context";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import { usePaneFocused } from "@/components/epic-tabs/pane-visibility-context";
 import { Button } from "@/components/ui/button";
 import {
   useElectronTabBindingOnHost,
@@ -54,6 +60,10 @@ import {
   useBrowserPeekFrameOwner,
   useLastBrowserPeekFrame,
 } from "@/lib/browser-view/sessions/peek-frame-cache";
+import {
+  takePersonTileOpening,
+  usePersonOpenedTile,
+} from "@/lib/browser-view/tiles/person-tile-opening";
 import { useDesktopWindowId } from "@/lib/windows/desktop-window-id";
 import {
   hostLabelAtSentenceStart,
@@ -418,6 +428,44 @@ function streamsTab(
   );
 }
 
+/**
+ * What a person's opening of this tile still has to do. `"move"`: its browser
+ * is live headless on the host, which moves it here for a `moveTab`, whether
+ * this tab is awake in it or not. `"wait"`: the tab is not known, or its
+ * browser is not placed, yet. `"done"`: it is native, crashed, or this client
+ * cannot take it.
+ */
+function personOpeningStep(args: {
+  readonly sessions: BrowserSessionsState;
+  readonly session: BrowserSessionInfo | undefined;
+  readonly tab: BrowserSessionInfo["tabs"][number] | undefined;
+}): "move" | "wait" | "done" {
+  const { sessions, session, tab } = args;
+  if (!sessions.inventoryReady) return "wait";
+  if (
+    !sessions.canMaterializeElectron ||
+    sessions.remoteDesktopAcceptance !== null
+  ) {
+    return "done";
+  }
+  if (session === undefined || tab === undefined) return "wait";
+  if (session.runtime.kind === "electron" || tab.status === "crashed") {
+    return "done";
+  }
+  return session.runtime.kind === "headless" ? "move" : "wait";
+}
+
+/**
+ * A person's opening the host has not answered yet. It stands in for the tab's
+ * own attach only until then: the host may answer without moving the browser,
+ * and the tab must still ask for this window when it next goes to sleep.
+ */
+interface TabMoveUnderWay {
+  readonly tabId: string;
+  /** An attach became due meanwhile. A refused move sends it. */
+  attachDue: boolean;
+}
+
 interface StreamedTabPresentation {
   readonly identity: string;
   readonly frameGeneration: number;
@@ -522,6 +570,28 @@ function BrowserTabTileSurface(props: BrowserTabTileSurfaceProps) {
   );
   if (!loss && !sameStreamedTab(current, retained)) setRetained(current);
   const retainedOnLoss = retainedStreamOnLoss(retained, props, loss);
+  const paneFocused = usePaneFocused();
+  const rebuild = useBrowserTileRebuild({
+    activation: JSON.stringify([
+      browserPeekFrameKey(props.node),
+      props.visible,
+      paneFocused,
+    ]),
+    shown: !loss && (current !== null || props.binding !== null),
+    loss,
+  });
+  return (
+    <BrowserTileRebuildContext.Provider value={rebuild}>
+      {renderTabTile(props, current, retainedOnLoss)}
+    </BrowserTileRebuildContext.Provider>
+  );
+}
+
+function renderTabTile(
+  props: BrowserTabTileSurfaceProps,
+  current: StreamedTabPresentation | null,
+  retainedOnLoss: StreamedTabPresentation | null,
+) {
   // A held frame bridges a loss that may recover; a host that serves no
   // browsers will not, so its message wins over the frame.
   if (retainedOnLoss !== null && props.unsupportedReason === null)
@@ -622,6 +692,8 @@ function BrowserTabMissingBindingSurface(props: {
   readonly wakeRequested: boolean;
   readonly wakeExpired: boolean;
 }) {
+  // Both presses open the tab here, whatever the lost connection left.
+  const { end: endRebuild } = useContext(BrowserTileRebuildContext);
   // Below the `canMaterializeElectron` gate above, so a remote viewer never
   // reaches it - a viewer has no window for the tab to be "elsewhere" from,
   // and its own branch already says `native-elsewhere`. Before the wait
@@ -658,11 +730,21 @@ function BrowserTabMissingBindingSurface(props: {
   if (
     tabBoundInAnotherWindow(props.session, props.tab, props.desktopWindowId)
   ) {
-    return <BrowserTabOtherWindowNote onShowHere={props.onShowHere} />;
+    return (
+      <BrowserTabOtherWindowNote
+        onShowHere={() => {
+          endRebuild();
+          return props.onShowHere();
+        }}
+      />
+    );
   }
   return (
     <BrowserTabRebindWait
-      onWake={props.onRequestWake}
+      onWake={() => {
+        endRebuild();
+        props.onRequestWake();
+      }}
       wakeRequested={props.wakeRequested}
       wakeExpired={props.wakeExpired}
     />
@@ -1405,6 +1487,7 @@ export function BrowserTabTile(props: BrowserTabTileProps) {
       wakeExpired,
     });
   const attachRequestedTabIdRef = useRef<string | null>(null);
+  const moveUnderWayRef = useRef<TabMoveUnderWay | null>(null);
   const shouldRequestAttach = shouldRequestTabAttach({
     canMaterializeElectron: sessions.canMaterializeElectron,
     inventoryReady: sessions.inventoryReady,
@@ -1417,6 +1500,43 @@ export function BrowserTabTile(props: BrowserTabTileProps) {
     hostReachable: reachability.status !== "unreachable",
     suppressRemoteTabAttach,
   });
+  const openedByPerson = usePersonOpenedTile(props.node.instanceId);
+  const openingStep = personOpeningStep({ sessions, session, tab });
+  // Before the attach below, which only wakes a dormant tab where its browser
+  // is: the page would load there first and again on this desktop.
+  useLayoutEffect(() => {
+    if (!openedByPerson || !props.visible || openingStep === "wait") return;
+    const current = takePersonTileOpening(props.node.instanceId);
+    if (!current || openingStep !== "move") return;
+    const move: TabMoveUnderWay = { tabId: props.node.tabId, attachDue: false };
+    moveUnderWayRef.current = move;
+    void sendMoveTab().then(
+      () => {
+        if (moveUnderWayRef.current === move) moveUnderWayRef.current = null;
+      },
+      () => {
+        if (moveUnderWayRef.current !== move) return;
+        moveUnderWayRef.current = null;
+        if (!move.attachDue) return;
+        attachRequestedTabIdRef.current = move.tabId;
+        sendAttachTab();
+      },
+    );
+  }, [
+    openedByPerson,
+    openingStep,
+    props.node.instanceId,
+    props.node.tabId,
+    props.visible,
+    sendAttachTab,
+    sendMoveTab,
+  ]);
+  useLayoutEffect(
+    () => () => {
+      moveUnderWayRef.current = null;
+    },
+    [],
+  );
   // A LAYOUT effect, and that one word is the whole ordering guarantee.
   //
   // On the activation this effect exists for - a dormant tab, in the window
@@ -1437,15 +1557,20 @@ export function BrowserTabTile(props: BrowserTabTileProps) {
   // streams (`browser.sessions` and `browser.screencast`), so this buys ISSUE
   // order, not host-side arrival order; the host is what closes the remainder.
   useLayoutEffect(() => {
+    const move = moveUnderWayRef.current;
     if (!shouldRequestAttach) {
       attachRequestedTabIdRef.current = null;
+      if (move !== null) move.attachDue = false;
       return;
     }
     if (attachRequestedTabIdRef.current === props.node.tabId) return;
+    if (move?.tabId === props.node.tabId) {
+      move.attachDue = true;
+      return;
+    }
     attachRequestedTabIdRef.current = props.node.tabId;
     sendAttachTab();
   }, [props.node.tabId, sendAttachTab, shouldRequestAttach]);
-
   const onRequestClose = props.onRequestClose;
   useEffect(() => {
     if (session !== undefined && tab !== undefined) return;

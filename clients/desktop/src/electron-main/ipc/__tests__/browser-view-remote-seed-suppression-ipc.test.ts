@@ -118,6 +118,7 @@ const fixture = vi.hoisted(() => ({
     | ((
         input: BrowserViewEnsureTab,
         webContents: { readonly session: object },
+        isWanted: () => boolean,
       ) => Promise<BrowserStorageState | null>)
     | null,
 }));
@@ -322,6 +323,10 @@ const managedWindow: IpcManagedWindow = {
   webContents: { send: () => undefined },
 };
 
+// Loading these takes seconds, so it happens here and not on a hook's clock.
+const { registerBrowserViewIpc } = await import("../browser-view-ipc");
+const { RunnerIpcBridge } = await import("../runner-ipc-bridge");
+
 describe("browser-view-ipc wrapObservedRemoteSeedSession self-seed suppression (RT-5B)", () => {
   const disposers: Array<() => void> = [];
 
@@ -334,8 +339,6 @@ describe("browser-view-ipc wrapObservedRemoteSeedSession self-seed suppression (
     fixture.observedSession = null;
     fixture.seedStorageState = null;
 
-    const { registerBrowserViewIpc } = await import("../browser-view-ipc");
-    const { RunnerIpcBridge } = await import("../runner-ipc-bridge");
     const bridge = new RunnerIpcBridge({
       host: new IdleHost(),
       hostController: new FakeHostController(),
@@ -367,6 +370,7 @@ describe("browser-view-ipc wrapObservedRemoteSeedSession self-seed suppression (
 
     const deltas: BrowserPrimaryProfileDelta[] = [];
     const observer = new BrowserCookieChangeObserver({
+      isJustUsed: () => false,
       cookies: jar.cookies,
       emit: (delta) => deltas.push(delta),
       now: () => Date.now(),
@@ -428,6 +432,7 @@ describe("browser-view-ipc wrapObservedRemoteSeedSession self-seed suppression (
         },
       },
       { session: remoteSession },
+      () => true,
     );
 
     expect(seeded).not.toBeNull();
@@ -472,6 +477,7 @@ describe("browser-view-ipc wrapObservedRemoteSeedSession self-seed suppression (
         },
       },
       { session: remoteSession },
+      () => true,
     );
     await vi.advanceTimersByTimeAsync(BROWSER_COOKIE_DELTA_WINDOW_MS);
     expect(deltas).toEqual([]);

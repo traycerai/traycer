@@ -5,6 +5,11 @@ export function readSyncString(channel: string, fallback: string): string {
   return typeof value === "string" && value.length > 0 ? value : fallback;
 }
 
+/** A synchronous string read; anything but a non-empty string is null. */
+export function readSyncNullableString(channel: string): string | null {
+  return nullableStringOf(ipcRenderer.sendSync(channel));
+}
+
 export function readSyncBoolean(channel: string, fallback: boolean): boolean {
   const value = ipcRenderer.sendSync(channel);
   return typeof value === "boolean" ? value : fallback;
@@ -33,8 +38,7 @@ export function readSyncNullableStringFor(
   channel: string,
   argument: string,
 ): string | null {
-  const value: unknown = ipcRenderer.sendSync(channel, argument);
-  return typeof value === "string" && value.length > 0 ? value : null;
+  return nullableStringOf(ipcRenderer.sendSync(channel, argument));
 }
 
 /** A synchronous numeric read for one argument; anything but a safe integer is null. */
@@ -43,6 +47,10 @@ export function readSyncNullableNumberFor(
   argument: string,
 ): number | null {
   return syncNumberOf(ipcRenderer.sendSync(channel, argument), null);
+}
+
+function nullableStringOf(value: unknown): string | null {
+  return typeof value === "string" && value.length > 0 ? value : null;
 }
 
 function syncNumberOf<F>(value: unknown, fallback: F): number | F {

@@ -10,6 +10,7 @@ import {
 import { ChatStreamClient } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import {
   IDS,
+  recordSnapshot,
   snapshotEnvelope,
   stubClientAtVersion,
 } from "@traycer-clients/shared/host-transport/__tests__/chat-stream-client-test-support";
@@ -29,6 +30,7 @@ import {
   hostRpcRegistry,
   hostStreamRpcRegistry,
 } from "@traycer/protocol/host/registry";
+import { openChatSubscribeWindowedServerFrameSchemaV183 } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
 import { buildStreamManifest } from "@traycer/protocol/framework/stream-compat";
 import { SERVES_EVERY_INSTALLED_MAJOR } from "@traycer/protocol/framework/capability-manifest";
@@ -130,7 +132,10 @@ it("logs the first task and chat frames once and ignores a superseded subscripti
     kind: "stream/open",
     open: {
       method: "epic.state.subscribe",
-      params: { epicId: IDS.epicId, resume: null },
+      params: {
+        state1: { epicId: IDS.epicId, resume: null },
+        state2: { epicId: IDS.epicId, resume: null },
+      },
       streamId: 1,
       withParamsProvider: true,
     },
@@ -288,7 +293,9 @@ it.each(["eager", "lazy", "replay"])(
         });
         await host.sendStreamFrame(
           host.subscribeStreamIds[1],
-          snapshotEnvelope([], []),
+          openChatSubscribeWindowedServerFrameSchemaV183.parse(
+            recordSnapshot([]),
+          ),
           null,
           QosClass.INTERACTIVE,
         );
@@ -433,7 +440,10 @@ it("drops an uninstalled worker's frame and fatal close before its successor is 
       open: {
         streamId,
         method: "epic.state.subscribe",
-        params: { epicId: IDS.epicId, resume: null },
+        params: {
+          state1: { epicId: IDS.epicId, resume: null },
+          state2: { epicId: IDS.epicId, resume: null },
+        },
         withParamsProvider: true,
       },
     });
@@ -795,7 +805,10 @@ describe("streams issued before the selection microtask", () => {
       open: {
         streamId: 1,
         method: "epic.state.subscribe",
-        params: { epicId: IDS.epicId, resume: null },
+        params: {
+          state1: { epicId: IDS.epicId, resume: null },
+          state2: { epicId: IDS.epicId, resume: null },
+        },
         withParamsProvider: true,
       },
     });

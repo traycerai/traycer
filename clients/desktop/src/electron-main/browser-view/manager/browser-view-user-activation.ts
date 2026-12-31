@@ -31,6 +31,8 @@ export class BrowserViewUserActivation {
     { at: number; held: boolean }
   >();
   private readonly activatedAt = new WeakMap<BrowserViewEntry, number>();
+  /** The activation of an address that waits to load ({@link hold}). */
+  private readonly heldActivations = new WeakSet<BrowserViewEntry>();
   private readonly activatedNavigations = new WeakSet<BrowserViewEntry>();
   private readonly inFlight = new WeakMap<
     BrowserViewEntry,
@@ -91,13 +93,29 @@ export class BrowserViewUserActivation {
   }
 
   /**
+   * The person's address waits before it loads. Its activation is kept for
+   * it, so a navigation of the page still shown neither takes nor bears it.
+   */
+  hold(entry: BrowserViewEntry): void {
+    if (this.activatedAt.delete(entry)) this.heldActivations.add(entry);
+    else this.heldActivations.delete(entry);
+  }
+
+  /** The held address loads now: its activation counts from here. */
+  release(entry: BrowserViewEntry): void {
+    if (this.heldActivations.delete(entry)) {
+      this.activatedAt.set(entry, this.now());
+    }
+  }
+
+  /**
    * Something other than the person acted on `entry`'s guest, or may have: a
    * dialog answer, a press not read as theirs, a control from outside the
    * tile's chrome.
    */
   driven(entry: BrowserViewEntry): void {
     this.clearTileGesture(entry);
-    this.activatedAt.delete(entry);
+    this.clearActivation(entry);
   }
 
   /** Runs a host-relayed command that can act on `entry`'s guest. */
@@ -106,7 +124,7 @@ export class BrowserViewUserActivation {
     cause: "viewport" | "command",
     run: () => Promise<T>,
   ): Promise<T> {
-    this.activatedAt.delete(entry);
+    this.clearActivation(entry);
     if (cause === "command") this.clearTileGesture(entry);
     const active = this.inFlight.get(entry) ?? { command: 0, viewport: 0 };
     active[cause]++;
@@ -117,7 +135,7 @@ export class BrowserViewUserActivation {
       active[cause]--;
       if (active.command === 0 && active.viewport === 0)
         this.inFlight.delete(entry);
-      this.activatedAt.delete(entry);
+      this.clearActivation(entry);
     }
   }
 
@@ -161,6 +179,11 @@ export class BrowserViewUserActivation {
     return this.reportingCommitOf === entry;
   }
 
+  private clearActivation(entry: BrowserViewEntry): void {
+    this.activatedAt.delete(entry);
+    this.heldActivations.delete(entry);
+  }
+
   private isDriven(entry: BrowserViewEntry): boolean {
     return this.inFlight.has(entry);
   }
@@ -175,10 +198,21 @@ export function cdpCommandDrivesGuest(command: BrowserCdpCommand): boolean {
   switch (command.kind) {
     case "cdpApplyTextEdit":
       return command.operation.kind !== "read";
+    case "cdpTouchMenuAction":
+      return (
+        command.action === "cut" ||
+        command.action === "paste" ||
+        command.action === "selectAll" ||
+        command.action === "clearSelection" ||
+        command.action === "openLink"
+      );
+    case "cdpDropTouchSelectionHandle":
+    case "cdpRefreshTouchSelection":
     case "cdpCaptureScreenshot":
     case "cdpGetFrameTree":
     case "cdpGetNavigationHistory":
     case "cdpDescribeNode":
+    case "cdpResolveClosedRoot":
     case "cdpReleaseObject":
       return false;
     default:

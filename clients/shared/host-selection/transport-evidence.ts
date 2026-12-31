@@ -24,7 +24,10 @@
  * could pass. Callers state the outcome they observed, from the error the
  * attempt itself produced.
  */
+import type { RemoteSessionEvidence } from "@traycer/protocol/host-transport/remote/session";
 import type {
+  HostSignIn,
+  LiveSessionAnnouncement,
   SelectionIncompatibility,
   SelectionTransportKind,
 } from "./selection-authority-contract";
@@ -53,6 +56,8 @@ export interface TransportEvidenceReporter {
     sessionId: string,
     transportKind: SelectionTransportKind,
   ): void;
+  /** Only a healthy relay connection whose last consumer left. */
+  relayRetired?(hostId: string, sessionId: string): void;
   /** A dial that reached the host. Clears the host's death streak. */
   reportDialSuccess(
     hostId: string,
@@ -65,6 +70,7 @@ export interface TransportEvidenceReporter {
     hostId: string,
     attemptId: string,
     transportKind: SelectionTransportKind,
+    beforeRelayOpen: boolean,
   ): void;
   /**
    * A refusal the relay gave by saying no leg for the host is attached at
@@ -130,6 +136,20 @@ export interface TransportEvidenceReporter {
 }
 
 /**
+ * What the relay hands on to: everything a transport reports, and what a
+ * host's door answered, which the app's one door observer reports.
+ */
+export interface SelectionEvidenceTarget extends TransportEvidenceReporter {
+  acceptSession(session: LiveSessionAnnouncement): void;
+  reportHostSignIn(
+    hostId: string,
+    sessionId: string,
+    hostSignIn: HostSignIn,
+  ): void;
+  reportNobodySignedIn(hostId: string): void;
+}
+
+/**
  * For shells that have no selection authority to feed - the CLI, and every
  * test that builds a transport to exercise something else. Named rather than
  * defaulted: the transports take their reporter as a required option, so a new
@@ -177,7 +197,7 @@ export const NO_TRANSPORT_EVIDENCE: TransportEvidenceReporter = {
 export type RemoteDialAttemptOutcome = "failed" | "succeeded";
 
 export class TransportEvidenceRelay implements TransportEvidenceReporter {
-  private target: TransportEvidenceReporter | null = null;
+  private target: SelectionEvidenceTarget | null = null;
   /**
    * The live sessions this relay has been told about, and the reason it holds
    * state at all (redesign P1.3, review finding F2 half B).
@@ -206,14 +226,7 @@ export class TransportEvidenceRelay implements TransportEvidenceReporter {
    * a different question (what is this host's session CALLED), and which no
    * caller may turn into a liveness test.
    */
-  private readonly liveSessions = new Map<
-    string,
-    {
-      readonly hostId: string;
-      readonly transportKind: SelectionTransportKind;
-      readonly hostInstanceId: string | null | undefined;
-    }
-  >();
+  private readonly liveSessions = new Map<string, LiveSessionAnnouncement>();
   /**
    * Hears a remote-relay dial attempt settle. A failure here is the same
    * report the session makes beside its dial-failure line (refusal,
@@ -295,16 +308,10 @@ export class TransportEvidenceRelay implements TransportEvidenceReporter {
    * socket dies), so a host that legitimately holds both reproduces the same
    * verdict it would have reached live.
    */
-  bind(target: TransportEvidenceReporter): () => void {
+  bind(target: SelectionEvidenceTarget): () => void {
     this.target = target;
-    for (const [sessionId, session] of this.liveSessions) {
-      target.sessionEstablished(
-        session.hostId,
-        sessionId,
-        session.transportKind,
-        session.hostInstanceId,
-      );
-    }
+    for (const session of this.liveSessions.values())
+      this.forwardSession(target, session);
     // CONSUMED, not re-announced. The semantics are "this was dropped on the
     // floor; hand it to whoever binds next", not "re-open an episode on every
     // bind". A redundant delivery would be inert anyway - the engine dedups on
@@ -332,7 +339,78 @@ export class TransportEvidenceRelay implements TransportEvidenceReporter {
     transportKind: SelectionTransportKind,
     hostInstanceId: string | null | undefined,
   ): void {
-    this.liveSessions.set(sessionId, { hostId, transportKind, hostInstanceId });
+    this.acceptSession({
+      hostId,
+      sessionId,
+      transportKind,
+      ...(hostInstanceId === undefined ? {} : { hostInstanceId }),
+    });
+  }
+
+  /**
+   * One reporter per local mux. The host can answer before subscriptions
+   * reopen, when the relay has no live session yet. Hold that answer on
+   * this opening only, and discard it even if the socket never gets ready.
+   */
+  localSessionEvidence(
+    isCurrent: () => boolean,
+  ): RemoteSessionEvidence<"local-ws"> & {
+    reportHostSignIn(
+      hostId: string,
+      sessionId: string,
+      hostSignIn: HostSignIn,
+    ): void;
+    endOpening(): void;
+  } {
+    let opening:
+      | { hostId: string; sessionId: string; hostSignIn: HostSignIn }
+      | undefined;
+    return {
+      reportHostSignIn: (hostId, sessionId, hostSignIn) => {
+        if (!isCurrent()) return;
+        if (this.liveSessions.has(sessionId))
+          this.reportHostSignIn(hostId, sessionId, hostSignIn);
+        else opening = { hostId, sessionId, hostSignIn };
+      },
+      endOpening: () => {
+        opening = undefined;
+      },
+      sessionEstablished: (
+        hostId,
+        sessionId,
+        transportKind,
+        hostInstanceId,
+      ) => {
+        const pending = opening;
+        opening = undefined;
+        this.acceptSession({
+          hostId,
+          sessionId,
+          transportKind,
+          ...(hostInstanceId === undefined ? {} : { hostInstanceId }),
+          ...(pending?.hostId === hostId &&
+          pending.sessionId === sessionId &&
+          isCurrent()
+            ? { hostSignIn: pending.hostSignIn }
+            : {}),
+        });
+      },
+      sessionLost: (...args) => this.sessionLost(...args),
+      relayRetired: (hostId, sessionId) => this.relayRetired(hostId, sessionId),
+      reportDialSuccess: (...args) => this.reportDialSuccess(...args),
+      reportDialRefusal: (...args) => this.reportDialRefusal(...args),
+      reportDialHostAbsent: (...args) => this.reportDialHostAbsent(...args),
+      reportHostAbsenceEnded: (...args) => this.reportHostAbsenceEnded(...args),
+      reportDialIndeterminate: (...args) =>
+        this.reportDialIndeterminate(...args),
+      reportRestartIntent: (...args) => this.reportRestartIntent(...args),
+      reportFinalStop: (...args) => this.reportFinalStop(...args),
+    };
+  }
+
+  private acceptSession(session: LiveSessionAnnouncement): void {
+    const { hostId, sessionId } = session;
+    this.liveSessions.set(sessionId, session);
     // Newest established wins outright: a host that opens a second session
     // while the first is still up is a host whose CURRENT session is the new
     // one, and a verdict produced from here on names it.
@@ -343,12 +421,31 @@ export class TransportEvidenceRelay implements TransportEvidenceReporter {
     // there - which is what makes this copy incapable of disagreeing with the
     // authority's.
     this.retainedRestartIntents.delete(hostId);
-    this.target?.sessionEstablished(
-      hostId,
-      sessionId,
-      transportKind,
-      hostInstanceId,
-    );
+    if (this.target) this.forwardSession(this.target, session);
+  }
+
+  private forwardSession(
+    target: SelectionEvidenceTarget,
+    session: LiveSessionAnnouncement,
+  ): void {
+    // A connection stays live across binds. Its sign-in is a one-time
+    // observation: another window may already have heard the opposite.
+    const announcement = { ...session };
+    delete session.hostSignIn;
+    target.acceptSession(announcement);
+  }
+
+  reportHostSignIn(
+    hostId: string,
+    sessionId: string,
+    hostSignIn: HostSignIn,
+  ): void {
+    const session = this.liveSessions.get(sessionId);
+    if (session?.hostId !== hostId || session.transportKind !== "local-ws")
+      return;
+    if (this.target)
+      this.target.reportHostSignIn(hostId, sessionId, hostSignIn);
+    else session.hostSignIn = hostSignIn;
   }
 
   sessionLost(
@@ -356,6 +453,17 @@ export class TransportEvidenceRelay implements TransportEvidenceReporter {
     sessionId: string,
     transportKind: SelectionTransportKind,
   ): void {
+    this.removeSession(hostId, sessionId);
+    this.target?.sessionLost(hostId, sessionId, transportKind);
+  }
+
+  relayRetired(hostId: string, sessionId: string): void {
+    this.removeSession(hostId, sessionId);
+    if (this.target?.relayRetired) this.target.relayRetired(hostId, sessionId);
+    else this.target?.sessionLost(hostId, sessionId, "remote-relay");
+  }
+
+  private removeSession(hostId: string, sessionId: string): void {
     // Dropped from the inventory whether or not a target is bound. A session
     // lost during an unbound window must never be replayed as live - that is
     // the phantom-LIVENESS direction of blocker 6, and it is worse than the
@@ -388,7 +496,6 @@ export class TransportEvidenceRelay implements TransportEvidenceReporter {
         this.currentSessionIds.set(hostId, survivor);
       }
     }
-    this.target?.sessionLost(hostId, sessionId, transportKind);
   }
 
   /**
@@ -450,8 +557,14 @@ export class TransportEvidenceRelay implements TransportEvidenceReporter {
     hostId: string,
     attemptId: string,
     transportKind: SelectionTransportKind,
+    beforeRelayOpen: boolean,
   ): void {
-    this.target?.reportDialRefusal(hostId, attemptId, transportKind);
+    this.target?.reportDialRefusal(
+      hostId,
+      attemptId,
+      transportKind,
+      beforeRelayOpen,
+    );
     this.publishRemoteDialAttempt(hostId, transportKind, "failed");
   }
 
@@ -539,5 +652,10 @@ export class TransportEvidenceRelay implements TransportEvidenceReporter {
       return;
     }
     this.target.reportFinalStop(hostId, hostInstanceId);
+  }
+
+  /** Not kept while unbound: the computer's session asks again on its ladder. */
+  reportNobodySignedIn(hostId: string): void {
+    this.target?.reportNobodySignedIn(hostId);
   }
 }

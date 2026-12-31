@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { renderHook } from "@testing-library/react";
+import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -21,18 +21,22 @@ import {
   type ChatAttachmentReadClient,
   type ChatAttachmentScopeValue,
 } from "@/components/chat/chat-attachment-scope-context";
-import type {
-  EpicReadArtifactObjectRequest,
-  EpicReadArtifactObjectResponse,
-} from "@traycer/protocol/host/epic/artifact-objects";
-import type { ImageBytesResult } from "@/lib/attachments/image-blob-cache";
+import { useChatAttachmentBlobSrc } from "@/lib/attachments/use-attachment-blob-src";
+import {
+  imageBlobCache,
+  type ImageBytesResult,
+} from "@/lib/attachments/image-blob-cache";
 import {
   createMemoryTranscriptImageBytesBackend,
   installTranscriptImageBytesBackend,
   readTranscriptImageBytes,
 } from "@/lib/attachments/transcript-image-bytes-store";
+import { CHAT_CONTENT_READ_RESPONSE_TIMEOUT_MS } from "@/lib/host-rpc-policy/chat-content-read-response-timeout";
+import { ImageSourceNotReadyError } from "@/lib/attachments/can-image-still-come";
 import {
+  chatImageWaitsFor,
   LANDING_FALLBACK_TIMEOUT_MS,
+  OWN_IMAGE_HEAD_START_MS,
   READ_CHAT_ATTACHMENT_LOCAL_ONLY_MINOR,
   resetChatAttachmentHostSupport,
   useChatAttachmentByteReader,
@@ -45,22 +49,10 @@ const CONTEXT = { userId: "user-1", username: "U" };
 
 /**
  * The chat-plane byte chain: `epic.readChatAttachment` on the tile's host
- * first, the epic doc replica only as the legacy fallback.
- *
- * The load-bearing case is a chat whose doc `attachments` map is EMPTY - which
- * is every chat once bytes stop being written into the document - so most of
- * these tests hold `hasAttachmentBytes` at false and assert the image resolves
- * anyway. The second load-bearing case is the inverse: `readAttachmentBytes`
- * waits indefinitely for a hash the replica does not hold, so the chain must
- * never reach it without the presence guard passing first.
+ * first, then this window's own image store.
  */
 
-const docMocks = vi.hoisted(() => ({
-  hasAttachmentBytes: vi.fn((_hash: string) => false),
-  readAttachmentBytes: vi.fn(
-    (_hash: string, _signal: AbortSignal): Promise<Uint8Array | null> =>
-      Promise.resolve(null),
-  ),
+const sessionMocks = vi.hoisted(() => ({
   present: true,
   /** The session's durability status, read live by the verdict gate. */
   durabilityStatus: null as "local" | "promoting" | "cloud" | null,
@@ -70,15 +62,13 @@ const docMocks = vi.hoisted(() => ({
 
 vi.mock("@/providers/use-open-epic-handle", () => ({
   useMaybeOpenEpicHandle: () =>
-    docMocks.present
+    sessionMocks.present
       ? {
           epicId: "epic-1",
           store: {
             getState: () => ({
-              hasAttachmentBytes: docMocks.hasAttachmentBytes,
-              readAttachmentBytes: docMocks.readAttachmentBytes,
-              durabilityStatus: docMocks.durabilityStatus,
-              retainedDurabilityStatus: docMocks.retainedDurabilityStatus,
+              durabilityStatus: sessionMocks.durabilityStatus,
+              retainedDurabilityStatus: sessionMocks.retainedDurabilityStatus,
             }),
           },
         }
@@ -101,7 +91,7 @@ vi.mock("@/lib/composer/landing-image-store", async (importOriginal) => ({
 const HASH = "a".repeat(64);
 const CHAT_ID = "chat-1";
 const CHAT_PLANE_BYTES = new Uint8Array([1, 2, 3]);
-const DOC_BYTES = new Uint8Array([9, 9]);
+const LOCAL_BYTES = new Uint8Array([9, 9]);
 /** base64 of CHAT_PLANE_BYTES. */
 const CHAT_PLANE_BASE64 = "AQID";
 
@@ -115,11 +105,9 @@ const request =
   >();
 
 /**
- * The floor-bearing leg. Kept as a SEPARATE mock from `request` (the plain
- * `requestWithSignal` leg) rather than one spy dispatching on an extra
- * argument: the two are different capabilities on the wire client, and a test
- * asserting "the floor leg was not called" must be able to fail independently
- * of whether the plain leg was.
+ * The floor-bearing leg. Kept as a SEPARATE mock from `request` (the read
+ * without a floor), so that a test asserting "the floor leg was not called"
+ * can fail independently of whether the plain leg was.
  */
 const requestFloor =
   vi.fn<
@@ -131,35 +119,19 @@ const requestFloor =
     ) => Promise<ReadChatAttachmentResponse>
   >();
 
-function requestWithSignal(
-  method: "epic.readChatAttachment",
-  params: ReadChatAttachmentRequest,
-  signal: AbortSignal | undefined,
-): Promise<ReadChatAttachmentResponse>;
-function requestWithSignal(
-  method: "epic.readArtifactObject",
-  params: EpicReadArtifactObjectRequest,
-  signal: AbortSignal | undefined,
-): Promise<EpicReadArtifactObjectResponse>;
-function requestWithSignal(
-  method: "epic.readChatAttachment" | "epic.readArtifactObject",
-  params: ReadChatAttachmentRequest | EpicReadArtifactObjectRequest,
-  signal: AbortSignal | undefined,
-): Promise<ReadChatAttachmentResponse | EpicReadArtifactObjectResponse> {
-  if (method === "epic.readChatAttachment" && "chatId" in params) {
-    return request(method, params, signal);
-  }
-  throw new Error("Unexpected artifact read in chat image test");
-}
+const waited = vi.fn<(responseTimeoutMs: number | null) => void>();
 
 const stubClient: ChatAttachmentReadClient = {
-  requestWithSignal,
-  requestWithSignalRequiringHostMethodVersion: (
-    method,
-    params,
-    signal,
-    requirement,
-  ) => requestFloor(method, params, signal, requirement),
+  requestWithSignal: () => {
+    throw new Error("Unexpected artifact read in chat image test");
+  },
+  requestWithOptions: (method, params, options) => {
+    waited(options.responseTimeoutMs);
+    const floor = options.requiredHostMethodVersion;
+    return floor === null
+      ? request(method, params, options.signal)
+      : requestFloor(method, params, options.signal, floor);
+  },
 };
 
 const HOST_VERSION = "1.4.0";
@@ -182,6 +154,7 @@ function scopeAt(
     hostId,
     servingHostId: hostId,
     computerOutOfReach: false,
+    imageWaitsFor: null,
     hostVersion,
     client: withClient ? stubClient : null,
   };
@@ -229,17 +202,13 @@ beforeEach(() => {
   // a local-homed epic); every case models a verified session unless it says
   // otherwise.
   useAuthStore.getState().setSignedIn(PROFILE, CONTEXT, []);
-  docMocks.durabilityStatus = null;
-  docMocks.retainedDurabilityStatus = null;
+  sessionMocks.durabilityStatus = null;
+  sessionMocks.retainedDurabilityStatus = null;
   resetChatAttachmentHostSupport();
   request.mockReset();
   requestFloor.mockReset();
   resetNegotiatedManifests();
-  docMocks.present = true;
-  docMocks.hasAttachmentBytes.mockReset();
-  docMocks.hasAttachmentBytes.mockReturnValue(false);
-  docMocks.readAttachmentBytes.mockReset();
-  docMocks.readAttachmentBytes.mockResolvedValue(null);
+  sessionMocks.present = true;
   landingMocks.getImageBytes.mockReset();
   landingMocks.getImageBytes.mockResolvedValue(undefined);
 });
@@ -251,7 +220,7 @@ afterEach(() => {
 });
 
 describe("useChatImageFetcher", () => {
-  it("serves a sent message's image from the host while the doc map is empty", async () => {
+  it("serves a sent message's image from the host", async () => {
     request.mockResolvedValue({
       ok: true,
       bytesBase64: CHAT_PLANE_BASE64,
@@ -267,9 +236,8 @@ describe("useChatImageFetcher", () => {
       { epicId: "epic-1", chatId: CHAT_ID, hash: HASH },
       expect.any(AbortSignal),
     );
-    // The doc replica is not consulted at all on a chat-plane hit.
-    expect(docMocks.hasAttachmentBytes).not.toHaveBeenCalled();
-    expect(docMocks.readAttachmentBytes).not.toHaveBeenCalled();
+    // The image store is not consulted at all on a chat-plane hit.
+    expect(landingMocks.getImageBytes).not.toHaveBeenCalled();
   });
 
   it("delivers hash-only preview bytes without persistence, while transcript mode writes the cache", async () => {
@@ -308,60 +276,119 @@ describe("useChatImageFetcher", () => {
     }
   });
 
-  it("falls back to the doc replica when the host answers missing", async () => {
+  it("waits as long as the computer may need for the old room", async () => {
     request.mockResolvedValue({ ok: false, reason: "missing" });
-    docMocks.hasAttachmentBytes.mockReturnValue(true);
-    docMocks.readAttachmentBytes.mockResolvedValue(DOC_BYTES);
-
-    await expect(bytesOnce(scopeValue("host-1", true))).resolves.toEqual(
-      DOC_BYTES,
+    await bytesOnce(scopeValue("host-1", true)).catch(() => null);
+    expect(waited).toHaveBeenLastCalledWith(
+      CHAT_CONTENT_READ_RESPONSE_TIMEOUT_MS,
     );
-    // ONE argument, no signal. `readHeldEpicAttachmentBytes` says why at its
-    // own site: "there is nothing to abort. The waiting is what a signal
-    // bounded, and this leg does not wait." A pin still demanding a signal is
-    // asserting the pre-relocation shape of a call that deliberately lost it.
-    expect(docMocks.readAttachmentBytes).toHaveBeenCalledWith(HASH);
   });
 
-  it("never calls the indefinitely-waiting doc read without a presence hit", async () => {
+  describe("while the computer takes its time", () => {
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("shows this window's own copy and cancels the read", async () => {
+      request.mockReturnValue(new Promise(() => undefined));
+      landingMocks.getImageBytes.mockResolvedValue(LOCAL_BYTES);
+
+      const pending = fetchOnce(scopeValue("host-1", true), false);
+      await vi.advanceTimersByTimeAsync(OWN_IMAGE_HEAD_START_MS - 1);
+      expect(landingMocks.getImageBytes).not.toHaveBeenCalled();
+      expect(request.mock.calls[0]?.[2]?.aborted).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(pending).resolves.toEqual({
+        bytes: LOCAL_BYTES,
+        mediaType: null,
+      });
+      expect(request.mock.calls[0]?.[2]?.aborted).toBe(true);
+    });
+
+    it.each([
+      ["has no copy", () => Promise.resolve(undefined)],
+      ["cannot read its store", () => Promise.reject(new Error("closed"))],
+      ["gets no answer from its store", () => new Promise<undefined>(() => {})],
+    ] as const)(
+      "goes on waiting for the computer when this window %s",
+      async (_name, lookup) => {
+        const answer = Promise.withResolvers<ReadChatAttachmentResponse>();
+        request.mockReturnValue(answer.promise);
+        landingMocks.getImageBytes.mockImplementation(lookup);
+
+        const pending = fetchOnce(scopeValue("host-1", true), true);
+        await vi.advanceTimersByTimeAsync(
+          CHAT_CONTENT_READ_RESPONSE_TIMEOUT_MS - 1,
+        );
+        expect(landingMocks.getImageBytes).toHaveBeenCalledTimes(1);
+        expect(request.mock.calls[0]?.[2]?.aborted).toBe(false);
+
+        answer.resolve({
+          ok: true,
+          bytesBase64: CHAT_PLANE_BASE64,
+          mediaType: "image/png",
+        });
+        await expect(pending).resolves.toEqual({
+          bytes: CHAT_PLANE_BYTES,
+          mediaType: "image/png",
+        });
+      },
+    );
+
+    it("cancels the read when the picture is no longer wanted", async () => {
+      request.mockImplementation(
+        (_method, _params, signal) =>
+          new Promise((_resolve, reject) => {
+            signal?.addEventListener("abort", () =>
+              reject(new Error("cancelled")),
+            );
+          }),
+      );
+      const controller = new AbortController();
+      const { result } = renderHook(() => useChatImageFetcher(false), {
+        wrapper: wrapperFor(scopeValue("host-1", true)),
+      });
+      const pending = result.current.fetch(HASH, controller.signal);
+      const settled = expect(pending).rejects.toThrow("cancelled");
+      controller.abort();
+      await settled;
+      await vi.advanceTimersByTimeAsync(OWN_IMAGE_HEAD_START_MS);
+      expect(landingMocks.getImageBytes).not.toHaveBeenCalled();
+    });
+  });
+
+  it("falls back to this window's image store when the host answers missing", async () => {
     request.mockResolvedValue({ ok: false, reason: "missing" });
-    docMocks.hasAttachmentBytes.mockReturnValue(false);
+    landingMocks.getImageBytes.mockResolvedValue(LOCAL_BYTES);
+
+    await expect(bytesOnce(scopeValue("host-1", true))).resolves.toEqual(
+      LOCAL_BYTES,
+    );
+    expect(landingMocks.getImageBytes).toHaveBeenCalledWith(HASH);
+  });
+
+  it("reports a hash held nowhere as unavailable", async () => {
+    request.mockResolvedValue({ ok: false, reason: "missing" });
 
     await expect(bytesOnce(scopeValue("host-1", true))).rejects.toThrow(
       /unavailable/,
     );
-    // The PROPERTY survives; the mechanism it used to name does not. This leg
-    // was guarded by a separate `hasAttachmentBytes` pre-check, and the guard
-    // moved INTO the worker - `readAttachmentBytes` answers `null` for a hash
-    // the replica does not hold rather than waiting for one to arrive, so
-    // there is one call where there were two, and main no longer calls the
-    // predicate at all. Asserting the old pre-check here would pin a
-    // construction that was deleted on purpose.
-    //
-    // What must stay true is what the test's NAME claims: the caller never
-    // parks. The rejection above is that, and this is the read that answered
-    // null to produce it.
-    expect(docMocks.hasAttachmentBytes).not.toHaveBeenCalled();
-    expect(docMocks.readAttachmentBytes).toHaveBeenCalledWith(HASH);
   });
 
   it("propagates a transient RPC failure so the blob cache retries it", async () => {
     request.mockRejectedValue(rpcError("RPC_ERROR"));
-    docMocks.hasAttachmentBytes.mockReturnValue(true);
-    docMocks.readAttachmentBytes.mockResolvedValue(DOC_BYTES);
 
     await expect(bytesOnce(scopeValue("host-1", true))).rejects.toThrow(
       "socket died",
     );
-    // A dropped socket is not "these bytes moved to the doc" - the fallback
-    // must not silently absorb it into a legacy read.
-    expect(docMocks.readAttachmentBytes).not.toHaveBeenCalled();
   });
 
-  it("serves a transient RPC failure from the local landing store without the doc replica", async () => {
+  it("serves a transient RPC failure from the local landing store", async () => {
     request.mockRejectedValue(rpcError("RPC_ERROR"));
-    docMocks.hasAttachmentBytes.mockReturnValue(true);
-    docMocks.readAttachmentBytes.mockResolvedValue(DOC_BYTES);
     landingMocks.getImageBytes.mockResolvedValue(CHAT_PLANE_BYTES);
 
     await expect(bytesOnce(scopeValue("host-1", true))).resolves.toEqual(
@@ -369,7 +396,6 @@ describe("useChatImageFetcher", () => {
     );
 
     expect(landingMocks.getImageBytes).toHaveBeenCalledWith(HASH);
-    expect(docMocks.readAttachmentBytes).not.toHaveBeenCalled();
   });
 
   it("bounds a stalled landing lookup after an RPC error and rethrows the original error", async () => {
@@ -415,44 +441,42 @@ describe("useChatImageFetcher", () => {
 
   it("skips the RPC leg permanently for a host that answers E_HOST_UNSUPPORTED", async () => {
     request.mockRejectedValue(rpcError("E_HOST_UNSUPPORTED"));
-    docMocks.hasAttachmentBytes.mockReturnValue(true);
-    docMocks.readAttachmentBytes.mockResolvedValue(DOC_BYTES);
+    landingMocks.getImageBytes.mockResolvedValue(LOCAL_BYTES);
 
     await expect(bytesOnce(scopeValue("host-1", true))).resolves.toEqual(
-      DOC_BYTES,
+      LOCAL_BYTES,
     );
     expect(request).toHaveBeenCalledTimes(1);
 
     // Second image, same build: the verdict is cached, not re-derived.
     await expect(bytesOnce(scopeValue("host-1", true))).resolves.toEqual(
-      DOC_BYTES,
+      LOCAL_BYTES,
     );
     expect(request).toHaveBeenCalledTimes(1);
 
     // A different host is a different build - it gets its own probe.
     await expect(bytesOnce(scopeValue("host-2", true))).resolves.toEqual(
-      DOC_BYTES,
+      LOCAL_BYTES,
     );
     expect(request).toHaveBeenCalledTimes(2);
   });
 
   it("re-probes once the same host id is running a newer build", async () => {
     request.mockRejectedValue(rpcError("E_HOST_UNSUPPORTED"));
-    docMocks.hasAttachmentBytes.mockReturnValue(true);
-    docMocks.readAttachmentBytes.mockResolvedValue(DOC_BYTES);
+    landingMocks.getImageBytes.mockResolvedValue(LOCAL_BYTES);
 
     await expect(bytesOnce(scopeAt("host-1", "1.4.0", true))).resolves.toEqual(
-      DOC_BYTES,
+      LOCAL_BYTES,
     );
     await expect(bytesOnce(scopeAt("host-1", "1.4.0", true))).resolves.toEqual(
-      DOC_BYTES,
+      LOCAL_BYTES,
     );
     expect(request).toHaveBeenCalledTimes(1);
 
     // Traycer can install and activate a newer host under the SAME id with no
     // renderer reload. Keyed on the id alone the verdict would outlive the
-    // build that produced it, and chat-plane-only images - whose bytes are not
-    // in the doc replica at all - would stay unavailable until a full reload.
+    // build that produced it, and images only the host
+    // holds would stay unavailable until a full reload.
     request.mockReset();
     request.mockResolvedValue({
       ok: true,
@@ -473,11 +497,10 @@ describe("useChatImageFetcher", () => {
     // first host's permanent negative suppressed the second's RPC leg for the
     // rest of the renderer session.
     request.mockRejectedValue(rpcError("E_HOST_UNSUPPORTED"));
-    docMocks.hasAttachmentBytes.mockReturnValue(true);
-    docMocks.readAttachmentBytes.mockResolvedValue(DOC_BYTES);
+    landingMocks.getImageBytes.mockResolvedValue(LOCAL_BYTES);
 
     await expect(bytesOnce(scopeAt("h", "a\nb", true))).resolves.toEqual(
-      DOC_BYTES,
+      LOCAL_BYTES,
     );
     expect(request).toHaveBeenCalledTimes(1);
 
@@ -497,14 +520,13 @@ describe("useChatImageFetcher", () => {
 
   it("never pins a verdict for a host whose build is not yet known", async () => {
     request.mockRejectedValue(rpcError("E_HOST_UNSUPPORTED"));
-    docMocks.hasAttachmentBytes.mockReturnValue(true);
-    docMocks.readAttachmentBytes.mockResolvedValue(DOC_BYTES);
+    landingMocks.getImageBytes.mockResolvedValue(LOCAL_BYTES);
 
     await expect(bytesOnce(scopeAt("host-1", null, true))).resolves.toEqual(
-      DOC_BYTES,
+      LOCAL_BYTES,
     );
     await expect(bytesOnce(scopeAt("host-1", null, true))).resolves.toEqual(
-      DOC_BYTES,
+      LOCAL_BYTES,
     );
 
     // An unknown version cannot name a build, so remembering under it would be
@@ -528,50 +550,71 @@ describe("useChatImageFetcher", () => {
     });
   });
 
-  it("offers no media-type verdict for a doc-replica read", async () => {
+  it("offers no media-type verdict for a read from the image store", async () => {
     request.mockResolvedValue({ ok: false, reason: "missing" });
-    docMocks.hasAttachmentBytes.mockReturnValue(true);
-    docMocks.readAttachmentBytes.mockResolvedValue(DOC_BYTES);
+    landingMocks.getImageBytes.mockResolvedValue(LOCAL_BYTES);
 
     await expect(fetchOnce(scopeValue("host-1", true), true)).resolves.toEqual({
-      bytes: DOC_BYTES,
+      bytes: LOCAL_BYTES,
       mediaType: null,
     });
   });
 
   it("skips the RPC leg entirely with no chat scope", async () => {
-    docMocks.hasAttachmentBytes.mockReturnValue(true);
-    docMocks.readAttachmentBytes.mockResolvedValue(DOC_BYTES);
+    landingMocks.getImageBytes.mockResolvedValue(LOCAL_BYTES);
 
-    await expect(bytesOnce(null)).resolves.toEqual(DOC_BYTES);
+    await expect(bytesOnce(null)).resolves.toEqual(LOCAL_BYTES);
     expect(request).not.toHaveBeenCalled();
   });
 
   it("skips the RPC leg when the tile's host client is not resolved", async () => {
-    docMocks.hasAttachmentBytes.mockReturnValue(true);
-    docMocks.readAttachmentBytes.mockResolvedValue(DOC_BYTES);
+    landingMocks.getImageBytes.mockResolvedValue(LOCAL_BYTES);
 
     await expect(bytesOnce(scopeValue("host-1", false))).resolves.toEqual(
-      DOC_BYTES,
+      LOCAL_BYTES,
     );
     expect(request).not.toHaveBeenCalled();
   });
+
+  it("says nothing about the image while there is no client to ask", async () => {
+    await expect(bytesOnce(scopeValue("host-1", false))).rejects.toBeInstanceOf(
+      ImageSourceNotReadyError,
+    );
+  });
+
+  it.each([
+    ["its own computer is asked", "host-1", "loading"],
+    ["Traycer cloud is asked and hasn't got it", "cloud", "unavailable"],
+  ] as const)(
+    "waits for the chat's computer while it is offline and %s",
+    (_name, servingHostId, status) => {
+      const scope = {
+        ...scopeValue("host-1", true),
+        servingHostId,
+        imageWaitsFor: "It's offline.",
+      };
+      for (const other of ["loading", "unavailable", "ready"] as const)
+        expect(chatImageWaitsFor(scope, other)).toBe(
+          other === status ? "It's offline." : null,
+        );
+    },
+  );
 
   it("skips the chat-plane leg for a cloud-homed epic once the cloud verdict is withdrawn", async () => {
     // The host's leg is a bearer pass-through to the cloud blob for an
     // attachment another host published, and the request has no plane
     // selector - so without a verdict the leg is not dispatched at all, and
-    // the doc replica is the only remaining source.
+    // this window's image store is the only remaining source.
     request.mockResolvedValue({
       ok: true,
       bytesBase64: CHAT_PLANE_BASE64,
       mediaType: "image/png",
     });
-    docMocks.readAttachmentBytes.mockResolvedValue(DOC_BYTES);
+    landingMocks.getImageBytes.mockResolvedValue(LOCAL_BYTES);
     useAuthStore.getState().setUnverifiedSession(PROFILE, CONTEXT);
 
     await expect(bytesOnce(scopeValue("host-1", true))).resolves.toEqual(
-      DOC_BYTES,
+      LOCAL_BYTES,
     );
     expect(request).not.toHaveBeenCalled();
   });
@@ -584,7 +627,7 @@ describe("useChatImageFetcher", () => {
       bytesBase64: CHAT_PLANE_BASE64,
       mediaType: "image/png",
     });
-    docMocks.durabilityStatus = "local";
+    sessionMocks.durabilityStatus = "local";
     useAuthStore.getState().setUnverifiedSession(PROFILE, CONTEXT);
 
     await expect(bytesOnce(scopeValue("host-1", true))).resolves.toEqual(
@@ -602,8 +645,8 @@ describe("useChatImageFetcher", () => {
       bytesBase64: CHAT_PLANE_BASE64,
       mediaType: "image/png",
     });
-    docMocks.durabilityStatus = null;
-    docMocks.retainedDurabilityStatus = "local";
+    sessionMocks.durabilityStatus = null;
+    sessionMocks.retainedDurabilityStatus = "local";
     useAuthStore.getState().setUnverifiedSession(PROFILE, CONTEXT);
 
     await expect(bytesOnce(scopeValue("host-1", true))).resolves.toEqual(
@@ -683,22 +726,21 @@ describe("useChatImageFetcher", () => {
     expect(requestFloor).not.toHaveBeenCalled();
   });
 
-  it("propagates a dispatch-time floor refusal instead of falling back to the doc replica", async () => {
+  it("propagates a dispatch-time floor refusal instead of falling back to the image store", async () => {
     // The capability read admitted the leg off a render-time / cached
     // negotiation of `@1.1`; the process behind the connection carrying THIS
     // frame has since dropped to `@1.0` and refuses the pinned request - the
-    // dispatch-time gap `requestWithSignalRequiringHostMethodVersion` exists
-    // to close. `HostMethodVersionUnsatisfiedError` is not
-    // `E_HOST_UNSUPPORTED` (`isHostUnsupported` only matches that code), so it
-    // must NOT be swallowed into the "this build predates the method"
-    // degrade, and it must not be treated as "missing" either - both would
-    // quietly serve a doc-replica image in place of a refused disk-only read.
+    // dispatch-time gap `requiredHostMethodVersion` exists to close.
+    // `HostMethodVersionUnsatisfiedError` is not `E_HOST_UNSUPPORTED`
+    // (`isHostUnsupported` only matches that code), so it must NOT be swallowed
+    // into the "this build predates the method" degrade, and it must not be
+    // treated as "missing" either - both would quietly serve a stored image in
+    // place of a refused disk-only read.
     recordNegotiatedHostManifest("host-1", {
       "epic.readChatAttachment": { major: 1, minor: 1 },
     });
     useAuthStore.getState().setUnverifiedSession(PROFILE, CONTEXT);
-    docMocks.hasAttachmentBytes.mockReturnValue(true);
-    docMocks.readAttachmentBytes.mockResolvedValue(DOC_BYTES);
+    landingMocks.getImageBytes.mockResolvedValue(LOCAL_BYTES);
     const refusal = new HostMethodVersionUnsatisfiedError({
       requirement: {
         method: "epic.readChatAttachment",
@@ -713,14 +755,13 @@ describe("useChatImageFetcher", () => {
 
     await expect(bytesOnce(scopeValue("host-1", true))).rejects.toBe(refusal);
 
-    // Not a quiet fallback: the doc replica is never consulted for this hash.
-    expect(docMocks.readAttachmentBytes).not.toHaveBeenCalled();
+    // Not a quiet fallback: the image store is never consulted for this hash.
+    expect(landingMocks.getImageBytes).not.toHaveBeenCalled();
     // Nor remembered as "this build lacks the method" - a floor refusal says
     // nothing about whether the method exists, only that this connection
     // will not serve it below the pinned minor.
     await expect(bytesOnce(scopeValue("host-1", true))).rejects.toBe(refusal);
     expect(requestFloor).toHaveBeenCalledTimes(2);
-    expect(landingMocks.getImageBytes).not.toHaveBeenCalled();
   });
 });
 
@@ -745,5 +786,128 @@ describe("useChatAttachmentByteReader", () => {
     });
 
     await expect(result.current(HASH)).resolves.toBeNull();
+  });
+});
+
+describe("a sent picture published after its message", () => {
+  const usePicture = () => useChatAttachmentBlobSrc(HASH, "image/png", null);
+  const mount = (host: string) =>
+    renderHook(usePicture, { wrapper: wrapperFor(scopeValue(host, true)) });
+  const advance = async (ms: number) =>
+    act(() => vi.advanceTimersByTimeAsync(ms));
+  const publish = () =>
+    request.mockResolvedValue({
+      ok: true,
+      bytesBase64: CHAT_PLANE_BASE64,
+      mediaType: "image/png",
+    });
+
+  beforeEach(() => {
+    // The host is the only source. Keep the handle stable across renders.
+    sessionMocks.present = false;
+    vi.useFakeTimers();
+    vi.stubGlobal(
+      "URL",
+      class extends URL {
+        static override createObjectURL() {
+          return "blob:sent";
+        }
+        static override revokeObjectURL() {}
+      },
+    );
+    request.mockResolvedValue({ ok: false, reason: "missing" });
+  });
+  afterEach(() => {
+    cleanup();
+    imageBlobCache.clear();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  it("stays loading while the picture is on its way, then shows it", async () => {
+    const thumb = mount("late");
+    await advance(1800);
+    expect(request).toHaveBeenCalledTimes(4);
+    expect(thumb.result.current.status).toBe("loading");
+    publish();
+    await advance(2000);
+    expect(thumb.result.current.status).toBe("ready");
+    await advance(60_000);
+    expect(request).toHaveBeenCalledTimes(5);
+  });
+
+  it("says a picture is unavailable once it is missing for 16 seconds", async () => {
+    const thumb = mount("gone");
+    await advance(15_000);
+    expect(thumb.result.current.status).toBe("loading");
+    await advance(1_000);
+    expect(thumb.result.current.status).toBe("unavailable");
+  });
+
+  it("stops the timer and releases the listener when the thumbnail leaves", async () => {
+    const thumb = mount("unmounted");
+    await advance(1800);
+    thumb.unmount();
+    publish();
+    await advance(60_000);
+    expect(request).toHaveBeenCalledTimes(4);
+  });
+
+  it.each([
+    [4, 1000, 1800],
+    [5, 2000, 1800],
+    [8, 20000, 12000],
+  ])(
+    "ignores a local miss settling after the account cleared during read %i",
+    async (attempt, before, during) => {
+      const thumb = mount("late-miss");
+      await advance(before);
+      const gate = Promise.withResolvers<undefined>();
+      landingMocks.getImageBytes.mockImplementationOnce(() => gate.promise);
+      await advance(during);
+      expect(request).toHaveBeenCalledTimes(attempt);
+      imageBlobCache.clear();
+      publish();
+      gate.resolve(undefined);
+      await advance(120_000);
+      expect(request).toHaveBeenCalledTimes(attempt);
+      const viewer = mount("late-miss");
+      await advance(1);
+      expect(viewer.result.current.status).toBe("ready");
+      expect(thumb.result.current.status).not.toBe("ready");
+    },
+  );
+
+  it("drops a pending retry when the outgoing account's image cache clears", async () => {
+    const thumb = mount("outgoing");
+    await advance(1800);
+    imageBlobCache.clear();
+    publish();
+    await advance(60_000);
+    expect(request).toHaveBeenCalledTimes(4);
+    expect(thumb.result.current.status).not.toBe("ready");
+  });
+
+  it("stops asking for a gone image, but wakes when the viewer finds it in the same chat", async () => {
+    const thumb = mount("first");
+    await advance(120_000);
+    const attempts = request.mock.calls.length;
+    expect(attempts).toBe(8);
+    expect(thumb.result.current.status).toBe("unavailable");
+    await advance(120_000);
+    expect(request).toHaveBeenCalledTimes(attempts);
+    publish();
+    const other = mount("other");
+    await advance(1);
+    expect(other.result.current.status).toBe("ready");
+    expect(thumb.result.current.status).toBe("unavailable");
+    const dialog = mount("first");
+    await advance(1);
+    expect(dialog.result.current.status).toBe("ready");
+    expect(thumb.result.current).toEqual(dialog.result.current);
+    dialog.unmount();
+    await advance(20_000);
+    expect(thumb.result.current.status).toBe("ready");
+    expect(request).toHaveBeenCalledTimes(attempts + 2);
   });
 });

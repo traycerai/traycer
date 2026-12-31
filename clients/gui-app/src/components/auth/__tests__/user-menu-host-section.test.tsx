@@ -197,6 +197,7 @@ describe("<UserMenu /> host section", () => {
               email="test@example.com"
               avatarUrl={null}
               showAppSettings={false}
+              triggerTooltip={null}
               trigger={null}
             />
             <LandingComposer
@@ -253,6 +254,7 @@ describe("<UserMenu /> host section", () => {
         email="ada@example.com"
         avatarUrl={null}
         showAppSettings
+        triggerTooltip={null}
         trigger={null}
       />,
     );

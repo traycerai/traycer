@@ -82,8 +82,8 @@ it("preserves both duplicate seed blocks and a peer key on the second", () => {
   if (staged.kind !== "placed" || staged.update === null)
     throw new Error("expected staged placement");
   expect([
+    blockId(paragraph(seed, 1).block),
     blockId(paragraph(seed, 2).block),
-    blockId(paragraph(seed, 3).block),
   ]).toEqual(ids);
   for (const order of ["carry-first", "peer-first"] as const) {
     const recipient = makeDoc(order === "carry-first" ? 914 : 915, []);
@@ -94,28 +94,24 @@ it("preserves both duplicate seed blocks and a peer key on the second", () => {
         : [peerUpdate, staged.update];
     for (const update of updates) Y.applyUpdate(recipient, update);
     expect([
+      blockId(paragraph(recipient, 1).block),
       blockId(paragraph(recipient, 2).block),
-      blockId(paragraph(recipient, 3).block),
     ]).toEqual(ids);
-    expect(paragraph(recipient, 0).text.toString()).toBe(
-      "alpha middle bravo seed",
-    );
-    expect(paragraph(recipient, 1).text.toString()).toBe(
-      "local alpha middle bravo",
-    );
-    expect(paragraph(recipient, 5).text.toString()).toBe(
-      "local charlie middle delta",
-    );
-    expect(paragraph(recipient, 2).text.toString()).toBe("dup");
-    expect(paragraph(recipient, 3).text.toString()).toBe("dPEERup");
-    expect(paragraph(recipient, 4).text.toString()).toBe(
-      "charlie middle delta seed",
-    );
+    expect(
+      [0, 1, 2, 3].map((index): unknown =>
+        paragraph(recipient, index).text.toString(),
+      ),
+    ).toEqual([
+      "local alpha middle bravo seed",
+      "dup",
+      "dPEERup",
+      "local charlie middle delta seed",
+    ]);
   }
 });
 
 it.each([0, 1])(
-  "keeps a peer edit on duplicate slot %i beside the person's changed twin",
+  "keeps a peer edit on duplicate slot %i and the person's change of the second twin",
   (peerIndex) => {
     const source = makeDoc(916, ["same", "same"]);
     const baseUpdate = Y.encodeStateAsUpdate(source);
@@ -147,7 +143,7 @@ it.each([0, 1])(
     const expected =
       peerIndex === 0
         ? ["same peer", "same local"]
-        : ["same", "same peer", "same local"];
+        : ["same", "same peer local"];
     for (const [index, updates] of [
       [staged.update, peerUpdate],
       [peerUpdate, staged.update],
@@ -165,7 +161,7 @@ it.each([0, 1])(
   },
 );
 
-it("keeps a changed following paragraph beside the peer version after deleting its predecessor", () => {
+it("puts a changed following paragraph into the peer version after deleting its predecessor", () => {
   const source = makeDoc(920, ["A", "B"]);
   const baseUpdate = Y.encodeStateAsUpdate(source);
   source.getXmlFragment(BODY).delete(0, 1);
@@ -202,11 +198,9 @@ it("keeps a changed following paragraph beside the peer version after deleting i
     Y.applyUpdate(recipient, baseSeed);
     for (const update of updates) Y.applyUpdate(recipient, update);
     expect(blockId(paragraph(recipient, 0).block)).toEqual(peerBlock);
-    expect(
-      [0, 1].map((blockIndex): unknown =>
-        paragraph(recipient, blockIndex).text.toString(),
-      ),
-    ).toEqual(["B peer", "B local"]);
+    expect(recipient.getXmlFragment(BODY).toJSON()).toBe(
+      "<paragraph>B peer local</paragraph>",
+    );
   }
 });
 

@@ -9,7 +9,7 @@
  * no loading state, and no way to fail.
  *
  * The output is a visible-id SET, not a result list: matches feed the same
- * `SidebarFilterVisibilityContext` the interface/ownership filters use, so the
+ * visible-id plumbing the interface/ownership filters use, so the
  * tree itself narrows and every row keeps its live chrome (progress icon,
  * notification indicators, archive/share menus, drag-drop). See
  * `epic-sidebar-filter.ts` for that plumbing.

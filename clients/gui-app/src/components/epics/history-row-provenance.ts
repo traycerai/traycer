@@ -38,7 +38,7 @@ export function historyRowProvenance(
   // not co-occur today, but a row carrying both would still be the deleted
   // one - that is the fact with a consequence.
   if (item.isPreservedOrphan === true) return "preserved-orphan";
-  if (item.isLocalHome === true) return "local-only";
+  if (item.isLocalHome === true || item.syncPending) return "local-only";
   return null;
 }
 

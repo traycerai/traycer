@@ -1,3 +1,4 @@
+import { markedLine } from "@/components/chat/__tests__/marked-line-matcher";
 import {
   ENVIRONMENT_ID,
   VIEWER_ID,
@@ -12,7 +13,13 @@ import {
   mountedServicesQuery,
   githubServices,
 } from "@/components/chat/segments/__tests__/connector-proposal-live-test-support";
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { QueryClient } from "@tanstack/react-query";
 import { expect, vi } from "vitest";
 import type {
@@ -26,8 +33,6 @@ import {
   EMPTY_ACTION_SNAPSHOT,
   GITHUB_AUTHORIZE_URL,
   githubAccount,
-  githubCandidate,
-  githubChooseResult,
   githubRow,
 } from "@/components/settings/environment/__tests__/environment-connectors-support";
 import {
@@ -45,18 +50,17 @@ import type {
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import type { Disposable } from "@traycer-clients/shared/platform/uri-callback";
 import {
+  DIRECTORY_URL,
   createOwnEnvironmentAuthRuntime,
   installOwnEnvironmentTransport,
   jsonResponse,
   signInOwnEnvironmentAs,
   type OwnEnvironmentTransportRequest,
 } from "@/hooks/environment/__tests__/own-environment-authn-test-support";
+import { useAuthStore } from "@/stores/auth/auth-store";
 
 const FAMILY_ID = "test-session-family";
-export const PHASE_TWO = "33333333-3333-4333-8333-333333333333";
-export const PHASE_THREE = "44444444-4444-4444-8444-444444444444";
 // 43 canonical unpadded base64url bytes: the last digit must be one of AEIMQUYcgkosw048.
-export const SECOND_NONCE = `${"B".repeat(42)}A`;
 export const RECEIPT = "E".repeat(43);
 export const OTHER_ATTEMPT_ID = "88888888-8888-4888-8888-888888888888";
 const SLACK_INSTALL_KEY = "99999999-9999-4999-8999-999999999998";
@@ -99,11 +103,11 @@ function base64url(text: string): string {
   return btoa(text).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
-/** A syntactic session token naming a family; its signature is never checked. */
-function familyToken(): string {
+/** A syntactic session token naming a family and its issue; its signature is never checked. */
+function familyToken(issue: number): string {
   const header = base64url(JSON.stringify({ alg: "RS256", typ: "JWT" }));
   const payload = base64url(
-    JSON.stringify({ id: VIEWER_ID, familyId: FAMILY_ID }),
+    JSON.stringify({ id: VIEWER_ID, familyId: FAMILY_ID, iat: issue }),
   );
   return `${header}.${payload}.signature`;
 }
@@ -112,7 +116,23 @@ function familyToken(): string {
 async function signInWithFamily(): Promise<void> {
   harness.runtime?.dispose();
   harness.runtime = createOwnEnvironmentAuthRuntime();
-  await signInOwnEnvironmentAs(harness.runtime, VIEWER_ID, familyToken());
+  await signInOwnEnvironmentAs(harness.runtime, VIEWER_ID, familyToken(1));
+}
+
+/** Replaces the session's token with a later one for the same person and family. */
+export async function refreshSession(): Promise<void> {
+  const auth = harness.runtime?.auth;
+  if (auth === undefined) throw new Error("auth runtime was not started");
+  const { profile, contextMetadata } = useAuthStore.getState();
+  await act(() =>
+    auth.ingestProjectedSessionSnapshot({
+      status: "signed-in",
+      token: familyToken(2),
+      profile,
+      contextMetadata,
+      signedOutCause: null,
+    }),
+  );
 }
 
 class MemoryReturnStore implements ConnectorReturnStore {
@@ -228,13 +248,21 @@ interface ReturnCall {
 }
 
 /** The connect-return wire as the test serves it; an answer may be a result or a whole response. */
-interface ReturnsWire {
+export interface ReturnsWire {
   readonly calls: ReturnCall[];
   readonly providers: readonly string[];
   phaseId: string;
+  /** The person's role in a team environment, as its member list answers it. */
+  teamRole: "editor" | "viewer";
+  /** Holds the environment list until it settles. */
+  directoryGate: Promise<void> | null;
   /** Holds the prepare answer until it settles. */
   prepareGate: Promise<void> | null;
-  start: ((provider: string) => unknown) | null;
+  draftExpiresAtMs: () => number;
+  /** Holds the start answer until it settles. */
+  startGate: Promise<void> | null;
+  /** The start's answer, or null for the usual sign-in page. */
+  start: (provider: string) => unknown;
   status: () => unknown;
   redeem: () => unknown;
   choose: () => unknown;
@@ -246,8 +274,12 @@ export function newReturnsWire(providers: readonly string[]): ReturnsWire {
     calls: [],
     providers,
     phaseId: WIRE_PHASE_ID,
+    teamRole: "viewer",
+    directoryGate: null,
     prepareGate: null,
-    start: null,
+    draftExpiresAtMs: () => Date.now() + 60_000,
+    startGate: null,
+    start: () => null,
     status: () => ({ kind: "waiting" }),
     redeem: () => ({ kind: "pending" }),
     choose: () => ({ kind: "pending" }),
@@ -285,20 +317,51 @@ function attemptEnvelope(
   });
 }
 
+async function directoryAnswer(
+  wire: ReturnsWire,
+  directory: EnvironmentListResponseV11,
+): Promise<Response> {
+  await wire.directoryGate;
+  return jsonResponse(200, directory);
+}
+
 async function preparedAnswer(
   wire: ReturnsWire,
   attemptId: string,
 ): Promise<Response> {
   await wire.prepareGate;
-  return jsonResponse(200, { attemptId, expiresAtMs: Date.now() + 60_000 });
+  return jsonResponse(200, {
+    attemptId,
+    expiresAtMs: wire.draftExpiresAtMs(),
+  });
+}
+
+async function startedAnswer(
+  wire: ReturnsWire,
+  provider: string,
+  attemptId: string,
+): Promise<Response> {
+  await wire.startGate;
+  return attemptEnvelope(
+    wire,
+    attemptId,
+    wire.start(provider) ?? {
+      kind: "authorize",
+      url: authorizeUrl(provider),
+      launchNonce: WIRE_LAUNCH_NONCE,
+    },
+  );
 }
 
 function returnsRoute(
   wire: ReturnsWire,
   request: OwnEnvironmentTransportRequest,
 ): Response | Promise<Response> | undefined {
-  const prefix = `/api/v3/environments/${ENVIRONMENT_ID}/connector-returns/`;
+  const environment = `/api/v3/environments/${ENVIRONMENT_ID}`;
+  const prefix = `${environment}/connector-returns/`;
   const path = request.url.pathname;
+  if (path === `${environment}/members`)
+    return jsonResponse(200, { viewer: { effectiveRole: wire.teamRole } });
   if (!path.startsWith(prefix)) return undefined;
   const body = bodyRecord(request.body);
   wire.calls.push({
@@ -318,17 +381,8 @@ function returnsRoute(
     });
   }
   if (operation === "prepare") return preparedAnswer(wire, attemptIdOf(body));
-  if (operation === "start") {
-    const answer =
-      wire.start === null
-        ? {
-            kind: "authorize",
-            url: authorizeUrl(subject),
-            launchNonce: WIRE_LAUNCH_NONCE,
-          }
-        : wire.start(subject);
-    return attemptEnvelope(wire, attemptIdOf(body), answer);
-  }
+  if (operation === "start")
+    return startedAnswer(wire, subject, attemptIdOf(body));
   if (operation === "status") {
     return attemptEnvelope(wire, subject, wire.status());
   }
@@ -480,24 +534,39 @@ export interface MountedCard {
   readonly botRefreshes: () => number;
 }
 
-/** Renders the card over the signed-in app's own Connect runtime and the served wire. */
-export async function mountCard(input: {
+interface CardInput {
   readonly wire: ReturnsWire;
   readonly catalogueId: string;
   readonly directory: EnvironmentListResponseV11;
-}): Promise<MountedCard> {
+}
+
+/** Renders the card over the signed-in app's own Connect runtime and the served wire. */
+export function mountCard(input: CardInput): Promise<MountedCard> {
+  return mountCards({ ...input, peer: null });
+}
+
+/** The same, with a second service's card in the chat when `peer` names one. */
+export async function mountCards(
+  input: CardInput & { readonly peer: string | null },
+): Promise<MountedCard> {
   await signInWithFamily();
   const recording = recordingRunner();
   harness.transport?.restore();
   harness.transport = installOwnEnvironmentTransport(
-    (request) => servicesAnswer(request) ?? returnsRoute(input.wire, request),
-    { environments: input.directory.environments },
+    (request) =>
+      request.url.toString() === DIRECTORY_URL
+        ? directoryAnswer(input.wire, input.directory)
+        : (servicesAnswer(request) ?? returnsRoute(input.wire, request)),
+    input.directory,
   );
   const live = renderLive({
     environmentResolver: environmentAnswer(ENVIRONMENT_ID),
     connect: undefined,
     dismiss: vi.fn(),
     catalogueId: input.catalogueId,
+    ...(input.peer === null
+      ? {}
+      : { peerBlockId: "block-peer", peerCatalogueId: input.peer }),
     runner: recording.runner,
   });
   const invalidate = vi.spyOn(live.queryClient, "invalidateQueries");
@@ -515,15 +584,69 @@ export async function mountCard(input: {
   };
 }
 
+/** The one card proposing `name`. */
+export function proposalCard(name: string): HTMLElement {
+  const card = screen
+    .getByText(markedLine(`Connect ${name} to Personal`))
+    .closest<HTMLElement>('[data-testid="connector-proposal"]');
+  if (card === null) throw new Error(`no card proposes ${name}`);
+  return card;
+}
+
+export async function pressOnCard(name: string, button: string): Promise<void> {
+  const control = await waitFor(() => {
+    const found = within(proposalCard(name)).getByRole("button", {
+      name: button,
+    });
+    expect(found).toHaveProperty("disabled", false);
+    return found;
+  });
+  fireEvent.click(control);
+}
+
+interface HeldServices {
+  readonly asked: () => Promise<void>;
+  readonly release: () => void;
+}
+
+/** Holds the next services read; its answer is what the route serves at release. */
+export function holdNextServices(): HeldServices {
+  const served = harness.servicesRoute;
+  const gate = Promise.withResolvers<void>();
+  let asked = false;
+  harness.servicesRoute = async (environmentId, nth) => {
+    harness.servicesRoute = served;
+    asked = true;
+    await gate.promise;
+    const answer = await harness.servicesRoute(environmentId, nth);
+    if (answer === undefined) throw new Error("no services are served");
+    return answer;
+  };
+  return {
+    asked: () => waitFor(() => expect(asked).toBe(true)),
+    release: gate.resolve,
+  };
+}
+
+/** Every press and every read it started has finished. */
+export async function settled(card: MountedCard): Promise<void> {
+  await waitFor(() => {
+    expect(card.live.queryClient.isMutating()).toBe(0);
+    expect(card.live.queryClient.isFetching()).toBe(0);
+  });
+}
+
 export async function pressConnect(name: string): Promise<void> {
-  expect(await screen.findByText(`Connect ${name} to Personal`)).toBeTruthy();
+  expect(
+    await screen.findByText(markedLine(`Connect ${name} to Personal`)),
+  ).toBeTruthy();
   const button = await screen.findByRole("button", { name: "Connect" });
   await waitFor(() => expect(button).toHaveProperty("disabled", false));
   fireEvent.click(button);
 }
 
 /**
- * Presses Connect and waits for the launcher to open: "Waiting for" also shows
+ * Presses Connect and waits for the launcher to open: the browser trip line shows
  * while the attempt is still starting, so only the dispatched launch proves the
  * prepare and start were answered.
  */
@@ -533,7 +656,9 @@ export async function pressUntilWaiting(
 ): Promise<void> {
   await pressConnect(name);
   await waitFor(() => expect(card.runner.launchUrls).toHaveLength(1));
-  expect(await screen.findByText(`Waiting for ${name}`)).toBeTruthy();
+  expect(
+    await screen.findByText("Finish connecting in your browser"),
+  ).toBeTruthy();
 }
 
 export function deliverReturn(card: MountedCard, wire: ReturnsWire): void {
@@ -581,35 +706,6 @@ export async function githubReturn(input: {
   return { card, wire, trace };
 }
 
-/** A GitHub press whose return is the picker over two approved accounts. */
-export async function githubPicker(allowAnother: boolean): Promise<{
-  readonly card: MountedCard;
-  readonly wire: ReturnsWire;
-  readonly serve: (accounts: readonly GithubConnectorAccount[]) => void;
-}> {
-  let served: readonly GithubConnectorAccount[] = [];
-  harness.servicesRoute = () => githubServices(served);
-  const wire = newReturnsWire(["github"]);
-  wire.redeem = () =>
-    githubChooseResult([githubCandidate(1), githubCandidate(2)], allowAnother);
-  const card = await mountCard({
-    wire,
-    catalogueId: "github",
-    directory: proposalDirectory,
-  });
-  await pressUntilWaiting(card, "GitHub");
-  wire.phaseId = PHASE_TWO;
-  deliverReturn(card, wire);
-  expect(await screen.findByText("Choose a GitHub account")).toBeTruthy();
-  return {
-    card,
-    wire,
-    serve: (accounts) => {
-      served = accounts;
-    },
-  };
-}
-
 export const teamViewerDirectory: EnvironmentListResponseV11 = {
   environments: [
     {
@@ -625,3 +721,31 @@ export const teamViewerDirectory: EnvironmentListResponseV11 = {
     },
   ],
 };
+
+function eventsRow(catalogueId: string): EnvironmentConnectorSummary {
+  return {
+    catalogueId,
+    tools: null,
+    events: { status: "disconnected", installs: [] },
+    actionSnapshot: EMPTY_ACTION_SNAPSHOT,
+  };
+}
+
+export function rowOf(catalogueId: string): EnvironmentConnectorSummary {
+  return catalogueId === "github"
+    ? githubRow([], false)
+    : eventsRow(catalogueId);
+}
+
+export function serveUnconnected(catalogueId: string): void {
+  harness.servicesRoute = () =>
+    jsonResponse(200, { connectors: [rowOf(catalogueId)] });
+}
+
+/** Holds the answers of `stage` until the returned release. */
+export function holdStage(wire: ReturnsWire, stage: string): () => void {
+  const gate = Promise.withResolvers<void>();
+  if (stage === "prepare") wire.prepareGate = gate.promise;
+  else wire.startGate = gate.promise;
+  return gate.resolve;
+}

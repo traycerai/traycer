@@ -21,6 +21,7 @@ import {
 import { getDetailsProvider } from "@/lib/settings-details-entry";
 import { useDetailsRecovery } from "@/components/settings/details/use-details-recovery";
 import { useSecretRemovalRetry } from "@/components/settings/details/use-secret-removal-retry";
+import { DETAILS_LOAD_FAILED } from "@/components/settings/details/details-copy";
 import { serializeDetailsExport } from "@/components/settings/details/details-export";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useHostBinding, useHostClient } from "@/lib/host";
@@ -31,8 +32,6 @@ import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import type { DetailsSubject } from "@/lib/settings-details-entry";
 import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 import { useAuthStore } from "@/stores/auth/auth-store";
-
-const DETAILS_LOAD_FAILED = "Couldn't load details.";
 
 const NO_ITEM_RETRY: DetailsItemRetry = {
   onRetry: () => {},

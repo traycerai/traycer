@@ -1,6 +1,10 @@
 import {
   use,
   useContext,
+  useLayoutEffect,
+  useMemo,
+  useReducer,
+  useRef,
   type ComponentProps,
   type MouseEvent,
   type ReactNode,
@@ -9,18 +13,36 @@ import { QueryClientContext } from "@tanstack/react-query";
 import { useNavigate, useRouter } from "@tanstack/react-router";
 import { toast } from "sonner";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import type { ListedChatRow } from "@/components/chat/agent-reference-resolution";
 import type { MentionTarget } from "@/components/chat/mention-target";
+import { useFileLinkDragSource } from "@/components/chat/use-file-link-drag-source";
+import { useTaskArtifactLookup } from "@/components/chat/use-task-artifact-lookup";
 import { useTaskReference } from "@/components/chat/use-task-reference";
 import { useClickNotDrag } from "@/components/chat/use-click-not-drag";
-import { useListedChatRows } from "@/components/chat/use-listed-chat-rows";
+import type { ListedChatRow } from "@/components/chat/agent-reference-resolution";
+import {
+  listedChatRowsOf,
+  useListedChatRows,
+} from "@/components/chat/use-listed-chat-rows";
 import { useMaybeBrowserSessionsContext } from "@/components/epic-canvas/renderers/browser-sessions-context";
 import { isLiveBrowserInventory } from "@/components/epic-canvas/sidebar/use-browser-list-model";
 import {
   useEpicTerminalRowOpen,
+  useEpicTerminalRowTile,
   useEpicTerminalRows,
 } from "@/components/epic-canvas/sidebar/use-epic-terminals-panel";
+import {
+  BROWSER_TILE_DND_TYPE,
+  CHAT_ARTIFACT_DND_TYPE,
+  TERMINAL_TILE_DND_TYPE,
+  type EpicCanvasDragSourceData,
+} from "@/components/epic-canvas/dnd/dnd";
+import {
+  pointerDragSource,
+  usePointerDragSource,
+  type PointerDragSource,
+} from "@/components/epic-canvas/dnd/use-pointer-drag-source";
 import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
+import { useTaskChatNameDrag } from "@/components/task-bots/task-panel/use-task-panel-chat-drag";
 import {
   openListedTaskChat,
   openTaskArtifact,
@@ -29,27 +51,43 @@ import {
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { useTaskRecordRequester } from "@/hooks/epic/use-task-record-requester";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
+import { isEpicArtifactKind } from "@/lib/artifacts/node-display";
 import { browserSessionsCoordinatorsForEpic } from "@/lib/browser-view/sessions/browser-sessions-coordinator";
 import {
   modifiersFromMouseEvent,
   tileIntent,
 } from "@/lib/canvas/tile-open/intent";
-import { MobileTileOpenTargetContext } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
+import {
+  MobileTileOpenTargetContext,
+  type MobileTileOpenTarget,
+} from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
+import {
+  chatAnswerIsComing,
+  chatLookupVerdict,
+  chatMayArrive,
+  lookUpChatAgain,
+  whenChatAnswered,
+  type ChatLookupSession,
+} from "@/lib/chats/ensure-chats-held";
 import { openEpicFromList } from "@/lib/commands/actions/open-epic-from-list";
 import { openEpicInBackground } from "@/lib/commands/actions/open-epic-in-background";
 import {
   useEpicChatRecordListAuthoritative,
   useMaybeOpenEpicId,
 } from "@/lib/epic-selectors";
+import { displayTitle } from "@/lib/display-title";
 import { useOptionalHostClient, type HostRpcRegistry } from "@/lib/host";
 import { useOpenLink } from "@/lib/links/open-link";
-import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { activateTabIntent } from "@/lib/tab-navigation";
+import { mergeRefs } from "@/lib/merge-refs";
 import { openEpicFromListIntent } from "@/lib/tab-navigation/intents";
 import { cn } from "@/lib/utils";
-import { MarkdownLinkContext } from "@/markdown/links/markdown-link-context";
+import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import {
+  MarkdownLinkContext,
+  type MarkdownFileLink,
+} from "@/markdown/links/markdown-link-context";
 import { makeBrowserSessionTileRef } from "@/stores/epics/canvas/tile-schema/browser-tile";
-import { isOpenableEpicNodeKind } from "@/stores/epics/canvas/types";
 
 /**
  * What a click on a mention comes to, decided at the click from what the
@@ -61,6 +99,8 @@ type MentionOpening =
       readonly run: (
         event: MouseEvent<HTMLButtonElement>,
       ) => "opened" | "refused" | "file-link";
+      /** What a drag carries; left out where a click opens no tile here. */
+      readonly drag?: EpicCanvasDragSourceData;
     }
   | { readonly kind: "gone"; readonly notice: string }
   | { readonly kind: "not-allowed"; readonly notice: string }
@@ -78,6 +118,11 @@ const CHAT_GONE: MentionOpening = {
   kind: "gone",
   notice: "This chat is no longer in the task",
 };
+/** A click while an earlier one still waits for its chat. */
+const CHAT_CLICK_WAITS: MentionOpening = {
+  kind: "open",
+  run: () => "refused",
+};
 const CHAT_AMBIGUOUS: MentionOpening = {
   kind: "not-allowed",
   notice: "This mention could name more than one chat",
@@ -86,14 +131,6 @@ const CHAT_NOT_READY = {
   kind: "not-ready",
   notice: "This chat can't be opened yet",
 } as const satisfies MentionOpening;
-const ARTIFACT_GONE: MentionOpening = {
-  kind: "gone",
-  notice: "This artifact is no longer in the task",
-};
-const ARTIFACT_NOT_HERE: MentionOpening = {
-  kind: "not-allowed",
-  notice: "This artifact can't be opened here",
-};
 const TERMINAL_GONE: MentionOpening = {
   kind: "gone",
   notice: "This terminal is no longer open",
@@ -140,8 +177,9 @@ type ChipProps = ComponentProps<"button"> & {
  * and says why:
  * - nothing of a task the person cannot open, or whose answer is not in;
  * - a task as a task's chip in a message does;
- * - a chat of the open task once the task's chat list has answered and names
- *   exactly one chat by that id, as a chat of the task panel opens;
+ * - a chat of the open task, as a chat of the task panel opens, once the
+ *   task's chat list has answered and the task holds exactly one chat by that
+ *   id, read by id at the click where it holds none;
  * - an artifact of the open task as its row in the task panel does;
  * - a terminal of the open task once every computer of the task has listed
  *   its terminals and exactly one row has that id, as the terminals panel
@@ -240,16 +278,68 @@ export function MentionOpenButton(
   }
 }
 
+/** The tile a drag of the chip carries, or `null` where it has none. */
+function dragOf(opening: MentionOpening): EpicCanvasDragSourceData | null {
+  return opening.kind === "open" ? (opening.drag ?? null) : null;
+}
+
+/**
+ * A chip that also drags what its click opens, read as the click reads it: each
+ * time the pointer reaches the chip, whenever the chip is drawn again after
+ * that, and at the press. A list can finish loading, or what the chip names can
+ * close, while the pointer rests on it.
+ */
+function ChipButton(
+  props: ChipProps & { readonly resolve: () => MentionOpening },
+): ReactNode {
+  const { resolve } = props;
+  const [looks, look] = useReducer((count: number) => count + 1, 0);
+  const { onPointerDown: startDrag, ...drag } = usePointerDragSource(
+    looks === 0 ? null : dragOf(resolve()),
+  );
+  return (
+    <ChipControl
+      {...props}
+      drag={{
+        ...drag,
+        onPointerDown: (event) => {
+          look();
+          if (dragOf(resolve()) !== null) startDrag?.(event);
+        },
+      }}
+      onPointed={look}
+    />
+  );
+}
+
 /**
  * The one button every kind draws, which acts on what the click resolves
  * to, with a mention's press rules (`useClickNotDrag`).
  */
-function ChipButton(
+function ChipControl(
   props: ChipProps & {
     readonly resolve: () => MentionOpening;
+    readonly drag: PointerDragSource;
+    /** The pointer has reached the chip. */
+    readonly onPointed: (() => void) | undefined;
   },
 ): ReactNode {
-  const { resolve, className, onClick, onMouseDown, ...rest } = props;
+  const {
+    resolve,
+    drag: { setNodeRef, onPointerDown: startDrag, cursorClass },
+    onPointed,
+    className,
+    onClick,
+    onMouseDown,
+    onPointerDown,
+    onPointerEnter,
+    ref,
+    ...rest
+  } = props;
+  const buttonRef = useMemo(
+    () => mergeRefs<HTMLButtonElement>(ref, setNodeRef),
+    [ref, setNodeRef],
+  );
   const links = use(MarkdownLinkContext);
   const press = useClickNotDrag((event) => {
     const opening = resolve();
@@ -264,11 +354,23 @@ function ChipButton(
   return (
     <button
       type="button"
+      // A chip's name is a word of the message it stands in.
+      data-find-include="true"
       {...rest}
+      ref={buttonRef}
       className={cn(
         className,
         "cursor-pointer focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none",
+        cursorClass,
       )}
+      onPointerEnter={(event) => {
+        onPointerEnter?.(event);
+        onPointed?.();
+      }}
+      onPointerDown={(event) => {
+        onPointerDown?.(event);
+        startDrag?.(event);
+      }}
       onMouseDown={(event) => {
         onMouseDown?.(event);
         press.onMouseDown(event);
@@ -381,9 +483,11 @@ function TaskChip(
 }
 
 /**
- * A chat of the open task, found among the chats its list names under every
- * owner once the list has answered. A chat it names under no owner is gone,
- * and one it names under several could be either; neither opens.
+ * A chat of the open task, found among the chats it holds under every owner
+ * once its list has answered. One it holds under several could be either, and
+ * does not open. One it holds under none is read by id at the click, and is
+ * gone when that finds no chat. Until that click ends, another does nothing:
+ * the rows of the chat it waits for may be only partly in.
  */
 function ChatChip(
   props: ChipProps & {
@@ -396,42 +500,140 @@ function ChatChip(
   const rows = useListedChatRows();
   const listAnswered = useEpicChatRecordListAuthoritative();
   const mobileTarget = use(MobileTileOpenTargetContext);
+  const read = useReadThenOpenChat(taskId, chatId, mobileTarget);
+  const matches = rows.filter((listed) => listed.record.id === chatId);
+  const own = matches.length === 1 && isOwnListedChat(matches[0]);
   const resolve = (): MentionOpening => {
     if (access.kind === "refused") return access.opening;
     if (!listAnswered) return CHAT_NOT_READY;
-    const matches = rows.filter((row) => row.record.id === chatId);
-    if (matches.length === 0) return CHAT_GONE;
-    if (matches.length > 1) return CHAT_AMBIGUOUS;
-    const row: ListedChatRow = matches[0];
-    if (row.pendingMove) return CHAT_NOT_READY;
-    // The person's own chat is the projection's, which knows a bot from a
-    // thread; another person's is opened as the list names it.
-    const own =
-      row.projectionOwnerUserId !== undefined &&
-      row.projectionOwnerUserId === row.ownerUserId;
-    const opened = (): boolean =>
-      own
-        ? openTaskChat(taskId, chatId, mobileTarget)
-        : openListedTaskChat(
-            taskId,
-            {
-              chatId,
-              name: row.record.name,
-              ownerHostId: row.record.hostId,
-              ownerUserId: row.ownerUserId,
-            },
-            mobileTarget,
-          );
+    return matches.length === 0
+      ? read.opening()
+      : heldChatOpening(taskId, matches, mobileTarget);
+  };
+  // A drop opens a chat from the projection, which holds no teammate's.
+  const drag = useTaskChatNameDrag({
+    chatId: own && resolve().kind === "open" ? chatId : null,
+    hostId: null,
+    jump: null,
+  });
+  return (
+    <ChipControl
+      {...rest}
+      resolve={() => (read.waits() ? CHAT_CLICK_WAITS : resolve())}
+      drag={drag}
+      onPointed={undefined}
+    />
+  );
+}
+
+/**
+ * Whether a chat is the person's own, which the projection holds and knows a
+ * bot from a thread; another person's is opened as the list names it.
+ */
+function isOwnListedChat(row: ListedChatRow): boolean {
+  return (
+    row.projectionOwnerUserId !== undefined &&
+    row.projectionOwnerUserId === row.ownerUserId
+  );
+}
+
+/** What a click opens of the rows held under one chat id, of which there is one. */
+function heldChatOpening(
+  taskId: string,
+  matches: ReadonlyArray<ListedChatRow>,
+  mobileTarget: MobileTileOpenTarget | null,
+): MentionOpening {
+  if (matches.length > 1) return CHAT_AMBIGUOUS;
+  const [row] = matches;
+  if (row.pendingMove) return CHAT_NOT_READY;
+  const opened = (): boolean =>
+    isOwnListedChat(row)
+      ? openTaskChat(taskId, row.record.id, mobileTarget) !== null
+      : openListedTaskChat(
+          taskId,
+          {
+            chatId: row.record.id,
+            name: row.record.name,
+            ownerHostId: row.record.hostId,
+            ownerUserId: row.ownerUserId,
+          },
+          mobileTarget,
+        );
+  return {
+    kind: "open",
+    run: () => {
+      if (opened()) return "opened";
+      toast.error(CHAT_NOT_READY.notice);
+      return "refused";
+    },
+  };
+}
+
+/**
+ * What a click comes to on a chat the task holds no row of. It is read by id,
+ * and the click ends with what that found, or without an answer after the
+ * reader's own wait. A chip that is gone by then opens nothing.
+ */
+function useReadThenOpenChat(
+  taskId: string,
+  chatId: string,
+  mobileTarget: MobileTileOpenTarget | null,
+): {
+  readonly opening: () => MentionOpening;
+  /** Whether a click still waits for its answer. */
+  readonly waits: () => boolean;
+} {
+  const session = useMaybeOpenEpicHandle();
+  const pending = useRef<AbortController | null>(null);
+  useLayoutEffect(
+    () => () => {
+      pending.current?.abort();
+      pending.current = null;
+    },
+    [],
+  );
+  const opening = (): MentionOpening => {
+    if (
+      session === null ||
+      chatLookupVerdict(session, chatId, session.hostId) === "removed"
+    ) {
+      return CHAT_GONE;
+    }
     return {
       kind: "open",
-      run: () => {
-        if (opened()) return "opened";
-        toast.error(CHAT_NOT_READY.notice);
-        return "refused";
+      run: (event) => {
+        const click = new AbortController();
+        pending.current = click;
+        lookUpChatAgain(session, chatId);
+        const answered = chatAnswerIsComing(session, chatId)
+          ? whenChatAnswered(session, chatId)
+          : Promise.resolve();
+        void answered.then(() => {
+          if (click.signal.aborted) return;
+          pending.current = null;
+          const matches = listedChatRowsOf(session.store.getState()).filter(
+            (row) => row.record.id === chatId,
+          );
+          const found =
+            matches.length > 0
+              ? heldChatOpening(taskId, matches, mobileTarget)
+              : unheldChatNotice(session, chatId);
+          if (found.kind === "open") found.run(event);
+          else toast.error(found.notice);
+        });
+        return "opened";
       },
     };
   };
-  return <ChipButton {...rest} resolve={resolve} />;
+  return { opening, waits: () => pending.current !== null };
+}
+
+/** Gone once a read has found no such chat; otherwise nothing has said so. */
+function unheldChatNotice(
+  session: ChatLookupSession,
+  chatId: string,
+): MentionOpening {
+  return chatMayArrive(session, chatId) ? CHAT_NOT_READY : CHAT_GONE;
 }
 
 function ArtifactChip(
@@ -442,20 +644,33 @@ function ArtifactChip(
   },
 ): ReactNode {
   const { access, taskId, artifactId, ...rest } = props;
+  const lookUp = useTaskArtifactLookup(taskId, artifactId);
+  const viewTabId = useEpicViewTabId();
   const resolve = (): MentionOpening => {
     if (access.kind === "refused") return access.opening;
-    const handle = getOpenEpicRegistry().peek(taskId);
-    if (handle === null) return ARTIFACT_GONE;
-    const artifacts = handle.store.getState().artifacts.byId;
-    if (!Object.hasOwn(artifacts, artifactId)) return ARTIFACT_GONE;
-    const artifact = artifacts[artifactId];
-    if (!isOpenableEpicNodeKind(artifact.kind)) return ARTIFACT_NOT_HERE;
+    const found = lookUp();
+    if (found.kind !== "live") return found;
+    const { artifact, hostId } = found;
     return {
       kind: "open",
       run: () => {
-        openTaskArtifact(taskId, artifact, handle.hostId);
+        openTaskArtifact(taskId, artifact, hostId);
         return "opened";
       },
+      drag:
+        viewTabId !== null && isEpicArtifactKind(artifact.kind)
+          ? {
+              kind: CHAT_ARTIFACT_DND_TYPE,
+              epicId: taskId,
+              viewTabId,
+              artifact: {
+                id: artifactId,
+                type: artifact.kind,
+                name: displayTitle(artifact.title, artifact.kind),
+                hostId,
+              },
+            }
+          : undefined,
     };
   };
   return <ChipButton {...rest} resolve={resolve} />;
@@ -477,6 +692,7 @@ function TerminalChip(
   const { access, taskId, terminalId, ...rest } = props;
   const read = useEpicTerminalRows(taskId);
   const prepareOpenRow = useEpicTerminalRowOpen(taskId);
+  const rowTile = useEpicTerminalRowTile(taskId);
   const { openTile } = useEpicTileNavigation();
   const viewTabId = useEpicViewTabId();
   const resolve = (): MentionOpening => {
@@ -497,8 +713,18 @@ function TerminalChip(
     if (matches.length === 0) return TERMINAL_GONE;
     if (matches.length > 1) return TERMINAL_AMBIGUOUS;
     const row = matches[0];
+    const dragTile = rowTile(row);
     return {
       kind: "open",
+      drag:
+        dragTile === null
+          ? undefined
+          : {
+              kind: TERMINAL_TILE_DND_TYPE,
+              epicId: taskId,
+              viewTabId,
+              tile: dragTile,
+            },
       run: (event) => {
         const tile = prepareOpenRow(row);
         if (tile === null) return "refused";
@@ -521,27 +747,38 @@ function TerminalChip(
   return <ChipButton {...rest} resolve={resolve} />;
 }
 
+/** A file, which opens and drags as a link to it in the chat does. */
 function FileChip(props: ChipProps & { readonly path: string }): ReactNode {
   const { path, ...rest } = props;
   const links = use(MarkdownLinkContext);
+  const link: MarkdownFileLink = {
+    path,
+    line: null,
+    col: null,
+    isDirectory: false,
+    mustExist: true,
+  };
+  const { isDraggable, setNodeRef, listeners, isDragging, onPointerEnter } =
+    useFileLinkDragSource(link);
   const resolve = (): MentionOpening => {
     if (links === null) return FILE_NOT_HERE;
     return {
       kind: "open",
       run: () => {
-        const handled = links.openFileLink({
-          path,
-          line: null,
-          col: null,
-          isDirectory: false,
-          mustExist: true,
-        });
+        const handled = links.openFileLink(link);
         if (!handled) toast.error(FILE_NOT_HERE.notice);
         return handled ? "file-link" : "refused";
       },
     };
   };
-  return <ChipButton {...rest} resolve={resolve} />;
+  return (
+    <ChipControl
+      {...rest}
+      resolve={resolve}
+      drag={pointerDragSource(listeners, setNodeRef, isDragging, !isDraggable)}
+      onPointed={onPointerEnter}
+    />
+  );
 }
 
 function LinkChip(props: ChipProps & { readonly url: string }): ReactNode {
@@ -599,16 +836,13 @@ function BrowserTabChip(
     if (hostIds.size === 0) return BROWSER_TAB_GONE;
     if (hostIds.size > 1) return BROWSER_TAB_AMBIGUOUS;
     const [hostId] = hostIds;
+    const tile = makeBrowserSessionTileRef({ hostId, sessionId, tabId });
     return {
       kind: "open",
+      drag: { kind: BROWSER_TILE_DND_TYPE, epicId: taskId, viewTabId, tile },
       run: () => {
         openTile(
-          tileIntent(
-            makeBrowserSessionTileRef({ hostId, sessionId, tabId }),
-            { tabId: viewTabId },
-            "single",
-            "direct_ui",
-          ),
+          tileIntent(tile, { tabId: viewTabId }, "single", "direct_ui"),
           "user",
         );
         return "opened";

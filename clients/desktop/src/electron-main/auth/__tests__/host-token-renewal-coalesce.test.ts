@@ -115,6 +115,7 @@ function testWindowRegistry(): IpcWindowRegistry {
       windowId: `window-${webContentsId}`,
       webContentsId,
       window: testWindow(),
+      initialRoute: null,
     }),
   );
   return {

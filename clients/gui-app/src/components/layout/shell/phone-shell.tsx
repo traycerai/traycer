@@ -15,13 +15,10 @@ export function PhoneNavDrawer(): ReactNode {
 }
 
 /**
- * The active tab's keybindings while no tab strip is drawn (the phone held
- * upright), with the close flow's dialog: closing a task with unsynced edits
- * still asks first. Mounted by the shell, outside the drawer, so it holds
- * whether the drawer is open or shut.
+ * Own the active tab keybindings while the strip is hidden.
  */
 export function PhoneTabCommands(): ReactNode {
   const closeTabFlow = useCloseTabFlow();
   useTabStripCommands(closeTabFlow);
-  return closeTabFlow.unsyncedDialog;
+  return null;
 }

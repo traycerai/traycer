@@ -9,6 +9,10 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { focusReturnTarget } from "@/components/ui/overlay-focus-return";
+import { PHONE_SHEET_CLASSES } from "@/components/ui/phone-sheet";
+import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import { useIsTextTruncated } from "@/hooks/ui/use-is-text-truncated";
+import { cn } from "@/lib/utils";
 
 export interface ConfirmDestructiveDialogProps {
   children?: ReactNode;
@@ -25,8 +29,21 @@ export interface ConfirmDestructiveDialogProps {
   onPresent?: () => void;
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  title: string;
-  /** Text, or text with an inline link; it reads as one paragraph. */
+  /** For a long name, keep the action and punctuation visible at both ends. */
+  title:
+    | string
+    | {
+        readonly prefix: string;
+        readonly name: string;
+        readonly suffix: string;
+      };
+  /**
+   * Text, or text with an inline link; it reads as one paragraph.
+   *
+   * `null` with no cascade summary, no blocked reason to show and no children
+   * is a question its title asks in full: the dialog is then the title and
+   * the buttons, with no paragraph and nothing naming one as its description.
+   */
   description: ReactNode;
   /** Optional cascade summary inlined into the description. Omit when no descendants. */
   cascadeSummary: string | null;
@@ -39,8 +56,20 @@ export interface ConfirmDestructiveDialogProps {
    * word rather than a count because the word is all the sentence needs.
    */
   cascadeNestedUnder?: "it" | "them";
+  /** Omitted means "Cancel"; for a question where staying is the answer, its words. */
+  cancelLabel?: string;
   /** Label for the destructive action button (e.g. "Delete" or "Remove"). */
   actionLabel: string;
+  /** Replace only the action when a held press would confirm different targets. */
+  actionKey?: string;
+  /** Omitted means "destructive"; "default" for an action that can be undone. */
+  actionVariant?: "default" | "destructive";
+  /**
+   * The question is asked by the lists in `children`, which name the dialog's
+   * description themselves: no warning mark, the focus starts on Cancel, and
+   * on a phone the two buttons share its width.
+   */
+  asksInLists?: boolean;
   isPending: boolean;
   /**
    * Keep Cancel, Escape and the overlay live while `isPending`, with Cancel
@@ -56,6 +85,8 @@ export interface ConfirmDestructiveDialogProps {
    * hold a modal over the app until it settles.
    */
   dismissableWhilePending?: boolean;
+  /** On a phone it is a bottom sheet, its two buttons side by side. */
+  phoneSheet?: boolean;
   /**
    * Why this action cannot be performed at all, or `null` when it can.
    *
@@ -75,19 +106,45 @@ export interface ConfirmDestructiveDialogProps {
   onConfirm: () => void;
 }
 
+/** What a caller's `phoneSheet` adds to the dialog's parts. */
+const SHEET = {
+  mark: "",
+  content: PHONE_SHEET_CLASSES,
+  buttons:
+    "max-[28rem]:pb-safe-bottom-gutter max-[28rem]:*:min-h-11 max-[28rem]:*:flex-1",
+  cancel: "max-[28rem]:border-border",
+} as const;
+const NO_SHEET = {
+  mark: undefined,
+  content: undefined,
+  buttons: undefined,
+  cancel: undefined,
+} as const;
+
+/** Whether the dialog has nothing to draw between its title and its buttons. */
+function asksInTitleAlone(props: ConfirmDestructiveDialogProps): boolean {
+  return (
+    props.description === null &&
+    props.cascadeSummary === null &&
+    (props.blockedReason === null || props.blockedReason.length === 0) &&
+    (props.children === undefined || props.children === null)
+  );
+}
+
 export function ConfirmDestructiveDialog(props: ConfirmDestructiveDialogProps) {
   const {
     open,
     onOpenChange,
     title,
-    description,
-    cascadeSummary,
     actionLabel,
     isPending,
     blockedReason,
     onConfirm,
   } = props;
   const closeLocked = isPending && props.dismissableWhilePending !== true;
+  const titleOnly = asksInTitleAlone(props);
+  const sheet = props.phoneSheet === true ? SHEET : NO_SHEET;
+  const inLists = props.asksInLists === true;
 
   /**
    * The control the dialog was opened FROM, so Escape and Cancel have somewhere
@@ -111,16 +168,23 @@ export function ConfirmDestructiveDialog(props: ConfirmDestructiveDialogProps) {
    * only after the child scope had already taken it.
    */
   const openerRef = useRef<HTMLElement | null>(null);
+  const cancelRef = useRef<HTMLButtonElement | null>(null);
 
   return (
     <Dialog open={open} onOpenChange={closeLocked ? undefined : onOpenChange}>
       <DialogContent
         layout="banded"
         showCloseButton={false}
-        className="flex w-[min(92vw,28rem)] flex-col sm:max-w-md"
+        className={cn(
+          "flex w-[min(92vw,28rem)] flex-col sm:max-w-md",
+          sheet.content,
+          inLists &&
+            "max-h-[calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom)-2rem)]",
+        )}
+        data-phone-sheet={sheet.mark}
         data-testid="confirm-destructive-dialog"
         returnFocusTo={props.returnFocusTo}
-        onOpenAutoFocus={() => {
+        onOpenAutoFocus={(event) => {
           const active = props.returnFocusTo ?? document.activeElement;
           // `document.body` is what "nothing was focused" looks like, not an
           // opener. Capturing it would make the close handler preventDefault
@@ -130,6 +194,12 @@ export function ConfirmDestructiveDialog(props: ConfirmDestructiveDialogProps) {
             active instanceof HTMLElement && active !== document.body
               ? active
               : null;
+          if (inLists) {
+            // The first control in the lists' place can be a choice, which a
+            // key meant for the question must not make.
+            event.preventDefault();
+            cancelRef.current?.focus();
+          }
           props.onPresent?.();
         }}
         onFocusReturnComplete={props.onFocusReturnComplete}
@@ -144,7 +214,7 @@ export function ConfirmDestructiveDialog(props: ConfirmDestructiveDialogProps) {
           // Radix runs this handler from a `setTimeout(0)`, so it fires AFTER
           // the commit in which the confirmed action re-rendered. A caller that
           // focuses something itself on that render (`repo-branch-prefix-section`
-          // does, and so does `fallback-danger-zone`) would have it stolen back
+          // does) would have it stolen back
           // a tick later - except that the reason such a caller needs its own
           // mechanism at all is that its confirmed action REPLACED the subtree
           // holding the opener. So the opener is detached exactly when the
@@ -168,47 +238,37 @@ export function ConfirmDestructiveDialog(props: ConfirmDestructiveDialogProps) {
           target.focus();
         }}
       >
-        <div className="flex shrink-0 items-start gap-3 px-5 pt-5">
-          <div className="flex size-9 shrink-0 items-center justify-center rounded-full bg-destructive/10 text-destructive">
-            <AlertTriangle className="size-4" aria-hidden />
-          </div>
-          <DialogTitle className="min-w-0 wrap-anywhere">{title}</DialogTitle>
+        <div
+          className={cn(
+            "flex shrink-0 items-start gap-3 px-5 pt-5",
+            titleOnly && "pb-5",
+          )}
+        >
+          {inLists ? null : <WarningMark />}
+          <ConfirmationTitle title={title} />
         </div>
-        <div className="min-h-0 overflow-y-auto">
-          <div className="space-y-1.5 px-5 pt-1.5 pb-5">
-            <DialogDescription className="wrap-anywhere">
-              {description}
-            </DialogDescription>
-            {cascadeSummary !== null ? (
-              <p
-                className="text-ui-sm leading-relaxed text-muted-foreground"
-                data-testid="confirm-cascade-meta"
-              >
-                This will also delete{" "}
-                <span className="font-medium text-foreground">
-                  {cascadeSummary}
-                </span>{" "}
-                nested under {props.cascadeNestedUnder ?? "it"}.
-              </p>
-            ) : null}
-            {blockedReason !== null && blockedReason.length > 0 ? (
-              <p
-                className="text-ui-sm leading-relaxed font-medium text-destructive wrap-anywhere"
-                data-testid="confirm-blocked-reason"
-              >
-                {blockedReason}
-              </p>
-            ) : null}
+        {titleOnly ? null : (
+          <div className="min-h-0 overflow-y-auto">
+            <Question {...props} />
+            {props.children}
           </div>
-          {props.children}
-        </div>
+        )}
 
-        <div className="flex shrink-0 justify-end gap-2 border-t border-border/60 bg-foreground/3 px-5 py-3">
+        <div
+          className={cn(
+            "flex shrink-0 justify-end gap-2 border-t border-border/60 bg-foreground/3 px-5 py-3",
+            sheet.buttons,
+            inLists &&
+              "max-sm:*:h-11 max-sm:*:flex-1 max-sm:*:data-[variant=ghost]:border-border",
+          )}
+        >
           <Button
+            ref={cancelRef}
             type="button"
             variant="ghost"
             size="sm"
             disabled={closeLocked}
+            className={sheet.cancel}
             onClick={() => {
               onOpenChange(false);
             }}
@@ -216,11 +276,14 @@ export function ConfirmDestructiveDialog(props: ConfirmDestructiveDialogProps) {
           >
             {/* Once dispatched there is nothing left to cancel: the action
                 runs regardless and this button only closes the dialog. */}
-            {isPending && !closeLocked ? "Close" : "Cancel"}
+            {isPending && !closeLocked
+              ? "Close"
+              : (props.cancelLabel ?? "Cancel")}
           </Button>
           <Button
             type="button"
-            variant="destructive"
+            key={props.actionKey}
+            variant={props.actionVariant ?? "destructive"}
             size="sm"
             disabled={blockedReason !== null}
             aria-disabled={
@@ -244,5 +307,85 @@ export function ConfirmDestructiveDialog(props: ConfirmDestructiveDialogProps) {
         </div>
       </DialogContent>
     </Dialog>
+  );
+}
+
+function ConfirmationTitle({
+  title,
+}: Pick<ConfirmDestructiveDialogProps, "title">) {
+  if (typeof title === "string") {
+    return <DialogTitle className="min-w-0 wrap-anywhere">{title}</DialogTitle>;
+  }
+  return <NamedConfirmationTitle {...title} />;
+}
+
+function NamedConfirmationTitle({
+  prefix,
+  name,
+  suffix,
+}: Exclude<ConfirmDestructiveDialogProps["title"], string>) {
+  const { ref, isTruncated } = useIsTextTruncated<HTMLSpanElement>(name);
+  return (
+    <DialogTitle
+      className="flex min-w-0 whitespace-nowrap"
+      aria-label={prefix + name + suffix}
+    >
+      {prefix}
+      <TooltipWrapper
+        label={isTruncated ? name : null}
+        side="top"
+        sideOffset={4}
+        align="center"
+      >
+        <span
+          ref={ref}
+          className="truncate pointer-coarse:line-clamp-2 pointer-coarse:whitespace-normal pointer-coarse:wrap-anywhere"
+        >
+          {name}
+        </span>
+      </TooltipWrapper>
+      <span className="self-end">{suffix}</span>
+    </DialogTitle>
+  );
+}
+
+function WarningMark() {
+  return (
+    <div className="flex size-9 shrink-0 items-center justify-center rounded-full bg-destructive/10 text-destructive">
+      <AlertTriangle className="size-4" aria-hidden />
+    </div>
+  );
+}
+
+/** What the dialog asks in sentences, and why it can't be confirmed. */
+function Question(props: ConfirmDestructiveDialogProps) {
+  const { description, cascadeSummary, blockedReason } = props;
+  const inLists = props.asksInLists === true;
+  return (
+    <div className={cn("space-y-1.5 px-5 pt-1.5", inLists ? null : "pb-5")}>
+      {inLists ? null : (
+        <DialogDescription className="wrap-anywhere">
+          {description}
+        </DialogDescription>
+      )}
+      {cascadeSummary !== null ? (
+        <p
+          className="text-ui-sm leading-relaxed text-muted-foreground"
+          data-testid="confirm-cascade-meta"
+        >
+          This will also delete{" "}
+          <span className="font-medium text-foreground">{cascadeSummary}</span>{" "}
+          nested under {props.cascadeNestedUnder ?? "it"}.
+        </p>
+      ) : null}
+      {blockedReason !== null && blockedReason.length > 0 ? (
+        <p
+          className="text-ui-sm leading-relaxed font-medium text-destructive wrap-anywhere"
+          data-testid="confirm-blocked-reason"
+        >
+          {blockedReason}
+        </p>
+      ) : null}
+    </div>
   );
 }

@@ -1,6 +1,6 @@
 import { useEffect, useId, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { LazyMotion, domAnimation } from "motion/react";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
@@ -33,6 +33,7 @@ import {
   SAMPLE_BACKGROUND_ITEMS,
   SAMPLE_CHAT_ID,
   SAMPLE_DOCK,
+  SAMPLE_QUEUE_CHIP,
   SAMPLE_EPIC_ID,
   SAMPLE_HOST_ID,
   SAMPLE_NO_PENDING_STOPS,
@@ -63,6 +64,7 @@ import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
 import "@/lib/theme-applier";
 import "@/index.css";
 import "@/components/layout-editor/layout-editor.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * THE PARITY REGRESSION (L-11, L-53, L-85), in real Chrome with the real
@@ -105,8 +107,8 @@ import "@/components/layout-editor/layout-editor.css";
  * the gap is stated by a person rather than discovered by a count.
  */
 const NO_LIVE_LEAF: Readonly<Partial<Record<RegionId, string>>> = {
-  homeTab:
-    "the real Home item is drawn by the tab strip, which reads the tabs store and the router",
+  tracyTab:
+    "the real Tracy item is drawn by the tab strip, which reads the tabs store and the router",
   usageLimits:
     "the status bar's usage cluster resolves the watched host's rate-limit subscription",
   resourceMonitor:
@@ -121,6 +123,8 @@ const NO_LIVE_LEAF: Readonly<Partial<Record<RegionId, string>>> = {
     "a reasoning row reads its open state from the transcript's per-chat stores, which this fixture does not mount; the canvas phase drives the sample scene's real rows",
   timestamps:
     "the stamp lives in a transcript row's sender overline, which only the canvas phase's sample scene mounts",
+  messageButtons:
+    "the actions live on a focused transcript bubble, which the editor's static depiction does not mount",
   railArtifacts:
     "the shipped rail stacks Artifacts under Bots, and a stack draws only its top panel's icon (G3), so Artifacts has no live leaf of its own; the driver's groups phase covers the pair on the real rail",
 };
@@ -270,6 +274,10 @@ function LiveToolbar(): ReactNode {
  * live side is too - the state is not what is being compared here.
  */
 function LiveDockChips(): ReactNode {
+  const queue = useLayoutRegion({
+    regionId: "messageQueue",
+    instanceId: SAMPLE_TILE_ID,
+  });
   const files = useLayoutRegion({
     regionId: "changedFiles",
     instanceId: SAMPLE_TILE_ID,
@@ -308,11 +316,14 @@ function LiveDockChips(): ReactNode {
     todo: todo.ref,
     goal: goal.ref,
   };
-  const chips = SAMPLE_DOCK.map((chip) => ({
-    ...chip,
-    working: false,
-    hotspotRef: refs[chip.section],
-  }));
+  const chips = [
+    { ...SAMPLE_QUEUE_CHIP, hotspotRef: queue.ref },
+    ...SAMPLE_DOCK.map((chip) => ({
+      ...chip,
+      working: false,
+      hotspotRef: refs[chip.section],
+    })),
+  ];
   return (
     <ChatDockCompactStripProvider
       value={{
@@ -397,9 +408,7 @@ function ClipFadeCase(): ReactNode {
  * - the whole fixture inside a `LazyMotion` would also hand `contextUsage` a
  * live leaf it is excused from having.
  */
-const dockMetricQueryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const dockMetricQueryClient = createPageQueryClient();
 
 const dockMetricRunnerHost = new MockRunnerHost({
   signInUrl: "http://127.0.0.1:9/sign-in",
@@ -676,7 +685,6 @@ function applyPlacementQuery(): void {
     ...arrangement,
     tabStripPlacement: tabs === "left" || tabs === "right" ? tabs : "top",
     sidebarSide: sidebar === "right" ? "right" : "left",
-    sideStripView: params.get("view") === "activity" ? "activity" : "layered",
   });
   useSideTabStripStore.getState().setCollapsed(params.get("collapsed") === "1");
 }

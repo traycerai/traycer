@@ -1,3 +1,4 @@
+import { useConfigurationTarget } from "./use-configuration-target";
 import { environmentReadData } from "@/hooks/environment/environment-read-data";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
@@ -6,9 +7,8 @@ import type { EnvironmentInvitation } from "@traycer/protocol/host/environment/c
 import {
   ConfigurationSourceContext,
   canManageTeamProviderAccounts,
-  configurationRoleOf,
+  configurationSourceOf,
   mayChangeConfiguration,
-  personalReadOnlyOnTeamComputer,
   type ConfigurationSource,
 } from "@/components/settings/environment/configuration-source";
 import { seeButNotChangeLine } from "@/components/settings/members/copy";
@@ -26,15 +26,21 @@ import type { SettingsSectionId } from "@/lib/settings-sections";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { TeamReadFailed } from "./team-read-failed";
 import { useConfigurationRevision } from "@/hooks/environment/use-configuration-revision";
+import { useRegisteredHosts } from "@/hooks/auth/use-registered-hosts-query";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import {
   usePhysicalHostOwnership,
   useWindowHostOwnership,
 } from "@/hooks/environment/use-window-host-is-team-computer";
 
-/** The team is gone from the person's memberships: they were removed from it. */
-function noLongerInLine(teamName: string): string {
-  return `You're no longer in ${teamName}.`;
+/**
+ * The team isn't in the person's memberships. One this window never read the
+ * name of, such as a link's, may be a team they were never in.
+ */
+function notInLine(teamName: string | null): string {
+  return teamName === null
+    ? "You're not in that environment."
+    : `You're no longer in ${teamName}.`;
 }
 
 /**
@@ -86,19 +92,6 @@ export type CloudConfigurationTarget =
   | { readonly kind: "team"; readonly environmentId: string }
   | { readonly kind: "personal" };
 
-function useConfigurationTarget(target: CloudConfigurationTarget) {
-  const list = useEnvironmentListQuery(
-    target.kind === "personal" ? "personal" : true,
-  );
-  const descriptor = environmentReadData(list)?.environments.find((entry) =>
-    target.kind === "team"
-      ? entry.environmentId === target.environmentId &&
-        entry.ownerKind === "organization"
-      : entry.ownerKind === "user",
-  );
-  return { list, descriptor };
-}
-
 /**
  * Pages read `target` from the cloud. Nothing mounts with the host source
  * while its descriptor loads, so a team or Personal page never falls through
@@ -125,32 +118,22 @@ export function ConfigurationSourceBoundary(props: {
   // computer.
   const windowOwnership = useWindowHostOwnership();
   const physicalOwnership = usePhysicalHostOwnership();
-  const onTeamComputer =
-    (props.section === "permissions" || props.section === "fallback"
+  const ownership =
+    props.section === "permissions" || props.section === "fallback"
       ? physicalOwnership
-      : windowOwnership) !== "not-team";
+      : windowOwnership;
+  const onTeamComputer = ownership !== "not-team";
+  const registryPending = useRegisteredHosts().isPending;
+  const ownershipPending = ownership === "unknown" && registryPending;
   const { list, descriptor } = useConfigurationTarget(target);
   const listFailed = list.isError;
-  const source = useMemo<ConfigurationSource>(() => {
-    if (descriptor === undefined) return { kind: "host" };
-    const configuration = descriptor.ownerKind === "user" ? "personal" : "team";
-    return {
-      kind: "pool",
-      configuration,
-      environmentId: descriptor.environmentId,
-      roomId: descriptor.roomId,
-      providerHandle: descriptor.providerHandle,
-      // A failed re-read makes a team role unknown, whatever an earlier answer said.
-      effectiveRole:
-        listFailed && configuration === "team"
-          ? null
-          : configurationRoleOf(descriptor),
-      transportReadOnly: personalReadOnlyOnTeamComputer(
-        configuration,
-        onTeamComputer,
-      ),
-    };
-  }, [descriptor, listFailed, onTeamComputer]);
+  const source = useMemo<ConfigurationSource>(
+    () =>
+      descriptor === undefined
+        ? { kind: "host" }
+        : configurationSourceOf(descriptor, { listFailed, onTeamComputer }),
+    [descriptor, listFailed, onTeamComputer],
+  );
   useConfigurationRevision(descriptor?.environmentId ?? null, target.kind);
   const gone = useGoneConfiguration({
     target,
@@ -199,7 +182,7 @@ export function ConfigurationSourceBoundary(props: {
   const lines = authorityLinesOf(
     source,
     props.section,
-    listFailed,
+    { failed: listFailed, ownershipPending },
     descriptor.label,
   );
   return (
@@ -207,20 +190,23 @@ export function ConfigurationSourceBoundary(props: {
       key={JSON.stringify([viewerId, descriptor.environmentId])}
       value={source}
     >
-      {lines.readFailed ? (
-        <div className="px-5 pt-5">
-          <TeamReadFailed
-            message="Couldn't read these settings."
-            onRetry={() => void list.refetch()}
-          />
-        </div>
-      ) : null}
-      {lines.above === null ? null : (
-        <p className="px-5 pt-5 text-ui-sm text-muted-foreground">
-          {lines.above}
-        </p>
-      )}
-      {props.children}
+      {/* A page as tall as the pane gives up the line's height, not its foot. */}
+      <div className="flex h-full flex-col">
+        {lines.readFailed ? (
+          <div className="shrink-0 px-5 pt-5">
+            <TeamReadFailed
+              message="Couldn't read these settings."
+              onRetry={() => void list.refetch()}
+            />
+          </div>
+        ) : null}
+        {lines.above === null ? null : (
+          <p className="shrink-0 px-5 pt-5 text-ui-sm text-muted-foreground">
+            {lines.above}
+          </p>
+        )}
+        <div className="min-h-0 flex-1">{props.children}</div>
+      </div>
     </ConfigurationSourceContext.Provider>
   );
 }
@@ -241,8 +227,12 @@ interface AuthorityLines {
 function authorityLinesOf(
   source: ConfigurationSource,
   section: SettingsSectionId | null,
-  /** The configuration list's last re-read failed. */
-  readFailed: boolean,
+  read: {
+    /** The configuration list's last re-read failed. */
+    readonly failed: boolean;
+    /** Whether this computer is a team's is still being read. */
+    readonly ownershipPending: boolean;
+  },
   label: string,
 ): AuthorityLines {
   const none = { readFailed: false, above: null };
@@ -251,9 +241,11 @@ function authorityLinesOf(
     return none;
   if (mayChangeConfiguration(source.effectiveRole) && !source.transportReadOnly)
     return none;
-  if (readFailed && source.configuration === "team")
+  if (read.failed && source.configuration === "team")
     return { ...none, readFailed: true };
   if (section === "skills") return none;
+  // Personal is read-only until that is known, but nobody has said it is.
+  if (read.ownershipPending && source.configuration === "personal") return none;
   return { ...none, above: seeButNotChangeLine(label) };
 }
 
@@ -494,10 +486,8 @@ function useGoneConfiguration(input: {
 
   useEffect(() => {
     if (goneId === null) return;
-    // Said before the selection moves, and only with a name something read:
-    // nothing else can say which team it was.
-    if (label !== null)
-      toast(noLongerInLine(label), { id: leftToastId(goneId) });
+    // Said before the selection moves.
+    toast(notInLine(label), { id: leftToastId(goneId) });
     // The selection is a store every page and the picker's trigger read, so
     // it moves after the render that found the team gone, never during it. It
     // moves whether or not the team can be named: no page can read it. The

@@ -45,7 +45,7 @@ import {
   resolveChatSandbox,
   type ChatSandboxState,
   type RestingChatSandbox,
-  wakeOf,
+  boxSandboxOf,
 } from "@/lib/sandboxes/chat-sandbox-state";
 import {
   MESSAGE_CONTENT,
@@ -53,11 +53,12 @@ import {
 } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
-  newConversationSurfaceKey,
+  newBotSurfaceKey,
   useSurfaceHostSelectionStore,
 } from "@/stores/host/surface-host-selection-store";
 import { usePendingSandboxSendStore } from "@/stores/sandboxes/pending-sandbox-send-store";
 import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
+import { useChangeHostDialogStore } from "@/stores/chats/change-host-dialog-store";
 import { persistKey, STORE_KEYS } from "@/lib/persist";
 
 const CHAT_ADDRESS = { epicId: "epic-1", chatId: "chat-1" };
@@ -88,6 +89,7 @@ const poolActionHarness = vi.hoisted(() => {
       attachTaskEnvironment: vi.fn(),
     },
     directory: {
+      awaitsFirstListing: () => false,
       knownHostIds: () => [],
       getLocalHostId: () => null,
       refresh: vi.fn(),
@@ -126,6 +128,16 @@ const chatSandboxStateHarness = vi.hoisted(
     },
   }),
 );
+const moveHarness = vi.hoisted(() => ({ mayMove: false }));
+vi.mock("../use-chat-clone-offer", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../use-chat-clone-offer")>()),
+  useChatCloneOffer: () => ({
+    sourceOwnerUserId: "user-1",
+    sourceTitle: "Review chat",
+    offer: { cloning: false, hasOtherComputer: false, clone: () => undefined },
+  }),
+  useMayMoveChat: () => moveHarness.mayMove,
+}));
 vi.mock("@/components/chat/composer/chat-composer", () => ({
   ChatComposer: (props: {
     readonly taskId: string;
@@ -150,6 +162,7 @@ vi.mock("@/components/chat/composer/chat-composer", () => ({
           onClick={() =>
             props.onSubmitMessage({
               content: MESSAGE_CONTENT,
+              files: NO_FILES,
               contentText: "continue the review",
               attachments: [],
               settings: PICKED_SETTINGS,
@@ -288,6 +301,7 @@ import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { useChatSandboxState } from "@/hooks/sandboxes/use-chat-sandbox-state";
 import { readinessCatalogue } from "@/lib/sandboxes/__tests__/sandbox-catalogue-fixture";
 import { createFakeRunnerHost } from "../../../../../__tests__/create-fake-runner-host";
+import { NO_FILES } from "@/lib/composer/message-files";
 
 const EMPTY_BACKGROUND_STOP_TASK_IDS: ReadonlySet<string> = new Set();
 const RESTING_CHAT: RestingChatSandbox = {
@@ -437,6 +451,7 @@ function props(
     },
     composer: {
       sessionSettingsSeed: null,
+      supplyFiles: () => null,
       fallbackSettingsSeed: null,
       nodeId: "chat-1",
       isActive: true,
@@ -473,7 +488,6 @@ function interviewState(): ChatLowerInterviewState {
     unanswerableBusy: false,
     onAnswer: () => null,
     onSkip: () => null,
-    onFork: null,
     highlightedBlockId: null,
   };
 }
@@ -593,7 +607,8 @@ const FROZEN_MOVING_STATE_CASES = MOVING_STATE_CASES.flatMap(
       name: `${name} with unresolved billing configuration`,
       state,
       resolvedConfiguration: false,
-      expectedSlotLine: "frozen busy sandbox is suspended",
+      expectedSlotLine:
+        "frozen busy sandbox is suspended. Checking whose credits it uses before it can resume.",
       expectedFooterLine: null,
     },
     {
@@ -628,6 +643,7 @@ beforeEach(() => {
     complete: false,
     personalEnvironmentId: null,
   };
+  moveHarness.mayMove = false;
   poolActionHarness.directoryEntry = null;
   poolActionHarness.directoryListeners.clear();
   poolActionHarness.auth.createSandbox.mockReset();
@@ -669,6 +685,7 @@ afterEach(() => {
   });
   window.localStorage.removeItem(COMPOSER_DRAFT_STORAGE_KEY);
   useEpicCanvasStore.getState().discardTabState("tab-1");
+  useChangeHostDialogStore.setState({ byTabId: {} });
 });
 
 /** `notice` is shown, and above the pool's offer of a computer. */
@@ -710,6 +727,7 @@ function ResolvedChatLowerSurface(props: {
     reachable: chatSandboxStateHarness.reachable,
     ownedByViewer: true,
     environmentOwned: false,
+    startAsked: false,
   });
   const stateLine = chatSandboxStateLine(view.line, null);
   const footerBlocksComposer =
@@ -724,7 +742,7 @@ function ResolvedChatLowerSurface(props: {
           <ChatLowerInteractionSurfaces {...props.lower} />
         </ChatStateLineContext.Provider>
       </ChatSandboxFooterBlocksComposerContext.Provider>
-      <ChatSandboxFooter line={view.line} />
+      <ChatSandboxFooter line={view.line} typingStarts changeHost={null} />
     </>
   );
 }
@@ -766,7 +784,6 @@ describe("the composer of an evicted chat the pool serves", () => {
         expect(
           screen.queryByRole("button", { name: /^Clone( agent)?$/ }),
         ).toBeNull();
-        expect(screen.queryByTestId("host-workspace-selector")).toBeNull();
       }
       expect(
         screen.getByRole("button", { name: "Start a sandbox" }),
@@ -836,6 +853,141 @@ describe("the composer of an evicted chat the pool serves", () => {
     expectSaidBeforeComputer(chatPowersNotice("updating", "chat"));
   });
 
+  it("offers Change host beside the pool's actions and opens its dialog for this chat", () => {
+    moveHarness.mayMove = true;
+    mountColdChatOwner("remote");
+    render(
+      <ChatLowerInteractionSurfaces
+        {...props({
+          ...evictedAccess(false),
+          isViewer: false,
+          ownerHostId: "owner-computer",
+        })}
+      />,
+    );
+    expect(
+      screen.getByRole("button", { name: "Start a sandbox" }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Connect a computer" }),
+    ).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Change host" }));
+
+    expect(useChangeHostDialogStore.getState().byTabId["tab-1"]).toMatchObject({
+      chat: {
+        epicId: "epic-1",
+        chatId: "chat-1",
+        tabId: "tab-1",
+        sourceHostId: "owner-computer",
+      },
+      name: "Review chat",
+      pickedHostId: null,
+    });
+  });
+
+  it("offers no Change host to someone who may not move the chat", () => {
+    mountColdChatOwner("remote");
+    render(
+      <ChatLowerInteractionSurfaces
+        {...props({
+          ...evictedAccess(false),
+          ownerHostId: "owner-computer",
+        })}
+      />,
+    );
+
+    expect(
+      screen.getByRole("button", { name: "Start a sandbox" }),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Change host" })).toBeNull();
+  });
+
+  describe("over the saved copy of a chat whose computer is offline", () => {
+    const OFFLINE_COPY = "This bot lives on Studio, which is offline.";
+    const copyAccess = {
+      ownerHostId: "owner-computer",
+      isCopy: true,
+      isViewer: true,
+      sandboxesReadOnly: true,
+      canAct: false,
+      readOnlyNotice: OFFLINE_COPY,
+    };
+
+    it("offers Change host beside Clone and opens its dialog for this chat", () => {
+      moveHarness.mayMove = true;
+      render(
+        <ChatLowerInteractionSurfaces
+          {...props({ ...copyAccess, noticeOffersMove: true })}
+        />,
+      );
+      expect(screen.getByText(OFFLINE_COPY)).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Clone" })).toBeTruthy();
+
+      fireEvent.click(screen.getByRole("button", { name: "Change host" }));
+
+      expect(
+        useChangeHostDialogStore.getState().byTabId["tab-1"],
+      ).toMatchObject({
+        chat: {
+          epicId: "epic-1",
+          chatId: "chat-1",
+          tabId: "tab-1",
+          sourceHostId: "owner-computer",
+        },
+        name: "Review chat",
+        pickedHostId: null,
+      });
+    });
+
+    it.each([
+      ["someone who may not move the chat", false, true, OFFLINE_COPY],
+      ["a copy whose banner offers the move", true, false, OFFLINE_COPY],
+      ["a viewer told nothing about the computer", true, true, null],
+    ])(
+      "offers only Clone for %s",
+      (_, mayMove, noticeOffersMove, readOnlyNotice) => {
+        moveHarness.mayMove = mayMove;
+        render(
+          <ChatLowerInteractionSurfaces
+            {...props({ ...copyAccess, noticeOffersMove, readOnlyNotice })}
+          />,
+        );
+
+        expect(screen.getByRole("button", { name: "Clone" })).toBeTruthy();
+        expect(
+          screen.queryByRole("button", { name: "Change host" }),
+        ).toBeNull();
+      },
+    );
+  });
+
+  it("leaves Change host to the state line above the pool's actions", () => {
+    moveHarness.mayMove = true;
+    mountColdChatOwner("remote");
+    render(
+      <ChatStateLineContext
+        value={{
+          allowsPoolActions: true,
+          line: "This sandbox was destroyed.",
+          actions: null,
+        }}
+      >
+        <ChatLowerInteractionSurfaces
+          {...props({
+            ...evictedAccess(false),
+            ownerHostId: "owner-computer",
+          })}
+        />
+      </ChatStateLineContext>,
+    );
+
+    expect(
+      screen.getByRole("button", { name: "Start a sandbox" }),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Change host" })).toBeNull();
+  });
+
   it("preserves the archived chat's state line actions on the pool", () => {
     mountColdChatOwner("remote");
     render(
@@ -867,6 +1019,7 @@ describe("the composer of an evicted chat the pool serves", () => {
         reachable: false,
         ownedByViewer: true,
         environmentOwned: false,
+        startAsked: false,
       });
       const stateLine = chatSandboxStateLine(
         view.line,
@@ -899,7 +1052,6 @@ describe("the composer of an evicted chat the pool serves", () => {
       expect(
         screen.queryByRole("button", { name: /^Clone( agent)?$/ }),
       ).toBeNull();
-      expect(screen.queryByTestId("host-workspace-selector")).toBeNull();
       expect(screen.queryByTestId("composer-stub")).toBeNull();
       if (state.kind === "failed") {
         expect(screen.getByRole("button", { name: "Details" })).toBeTruthy();
@@ -1335,7 +1487,7 @@ describe("the composer of an evicted chat the pool serves", () => {
     await waitFor(() =>
       expect(
         useSurfaceHostSelectionStore.getState().selections[
-          newConversationSurfaceKey(source.epicId)
+          newBotSurfaceKey(source.epicId)
         ],
       ).toBe(PERSONAL_SANDBOX_HOST_ID),
     );
@@ -1361,10 +1513,11 @@ describe("the composer of an evicted chat the pool serves", () => {
       reachable: false,
       ownedByViewer: true,
       environmentOwned: false,
+      startAsked: false,
     });
     expect(view.line).toMatchObject({ place: "footer", state: RESTING_CHAT });
-    const target = wakeOf(view);
-    if (target === undefined)
+    const target = boxSandboxOf(view);
+    if (target?.kind !== "resting")
       throw new Error("the known configuration did not permit wake");
 
     const BoundRestingComposer = () => {

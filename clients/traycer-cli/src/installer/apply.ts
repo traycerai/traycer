@@ -9,7 +9,16 @@ import {
   readHostInstallRecord,
   type HostInstallRecord,
 } from "../manifest/host-install";
-import { readHostStagedRecord } from "../manifest/host-staged";
+import {
+  readHostStagedRecord,
+  type HostStagedRecord,
+} from "../manifest/host-staged";
+import {
+  diskFullRefusal,
+  hostPackageRoomBytes,
+  hostSwitchRoomBytes,
+  volumeFreeBytes,
+} from "../store/disk-room";
 import { hostHomeDir, hostStagedDir } from "../store/paths";
 import { resolveChatStoreSurveyRoots } from "../host/chat-store-survey-roots";
 import { assertHostNotBusy } from "../host/busy-check";
@@ -28,13 +37,19 @@ import type { ServiceState, UpdateShutdownOptions } from "../service";
 import { createServiceInstallLifecycle } from "../service/install-lifecycle";
 import { releasedHostUpdateShutdown } from "../service/platforms/required-cooperative-stop";
 import type { ServiceRegistrationWarning } from "../service/registration-owner";
-import { reconcileHostStageWithAttempt } from "./stage-reconcile";
+import {
+  purgeHostStage,
+  reconcileHostStageWithAttempt,
+  requireSafeStageMutation,
+} from "./stage-reconcile";
 import { refuseOlderHostWhileDataMoved } from "./moved-data-root-guard";
 import {
   commitInstallFromSource,
   currentInstallPlatform,
   type InstallPhaseHooks,
 } from "./install";
+import { damagedProgramError } from "./extract";
+import { hashFileSha256 } from "./sha256";
 import { readExtractedStoreFormats } from "./version-sidecar";
 
 // `host apply` core - Host Update Layer Redesign Tech Plan, "New/changed
@@ -252,6 +267,84 @@ export type ApplyHostOutcome =
       readonly actualStagedVersion: string;
     };
 
+export async function checkStagedHostFloor(
+  environment: Environment,
+  installed: HostInstallRecord,
+  staged: HostStagedRecord,
+  stagedDir: string,
+  acceptStoreFormatLoss: boolean,
+): Promise<string> {
+  const logger = createCliLogger(environment);
+  const installedBuildVersion = installedFloorVersion(installed);
+  // The one stage reconcile keeps that is not strictly newer is one it
+  // cannot order against the install (a registry build over `local-*`,
+  // staged by `host download`): not promoted while the data folder is moved.
+  if (staged.source.kind === "registry") {
+    refuseOlderHostWhileDataMoved({
+      command: "host apply",
+      environment,
+      installedVersion: installedBuildVersion,
+      targetVersion: staged.version,
+    });
+  }
+
+  // BEFORE the busy gate and before `onWillCommitStaged`: a stage the target
+  // could not read is refused with nothing announced, nothing stopped and the
+  // stage left exactly where its promoter put it.
+  //
+  // Unlike the pre-stage gates, this one CAN read the archive's own
+  // declaration - the tree is already extracted - so an off-ladder stage is
+  // judged here rather than standing aside until the commit tail.
+  const stagedRuntimeDir = dirname(join(stagedDir, staged.executablePath));
+  // The stage's own stamp outranks the version it was recorded under, unless
+  // `floorTargetStamp` withholds it, for the same reason it does at the commit
+  // tail: a stage promoted from a local archive carries a `local-…` record
+  // version that no table can place, and the sidecar is what names the build.
+  // Resolved once and reused as the evidence's `clearedVersion` below, so the
+  // tail - which resolves it the same way from the same two values - agrees
+  // with this gate by construction.
+  const floorTargetVersion = storeFormatFloorBuildVersion(
+    floorTargetStamp(staged),
+    staged.version,
+  );
+  await assertHostStoreFormatFloor({
+    environment,
+    // Both ends: a stage promoted from a signed registry download over an
+    // install that was one too keeps the version shortcuts; a local file on
+    // either end (an `ensure --from` install records the CLI's version) means
+    // the declaration judges.
+    targetIdentity: storeFloorTargetIdentity(staged, installed),
+    surveyRoots: await resolveChatStoreSurveyRoots(environment),
+    targetVersion: floorTargetVersion,
+    publishedStoreFormats: null,
+    declaredStoreFormats: await readExtractedStoreFormats(
+      stagedRuntimeDir,
+      environment,
+      logger,
+    ),
+    installedVersion: installedBuildVersion,
+    // Read off the tree that is actually installed, not looked up: `host
+    // apply` runs on a machine whose install may be build-stamped, and the
+    // table cannot place one of those - so without this the short-circuit is
+    // missed and even a forward apply walks every epic.
+    installedStoreFormats: await readExtractedStoreFormats(
+      dirname(installed.executablePath),
+      environment,
+      logger,
+    ),
+    provenance: {
+      installed: installedProvenanceOf(installed),
+      // The promoted stage's record names no manifest entry.
+      targetEntry: null,
+      sameArchive: isSameArchive(staged.archiveSha256, installed.archiveSha256),
+    },
+    acceptStoreFormatLoss,
+    site: "host apply",
+    logger,
+  });
+  return floorTargetVersion;
+}
+
 export async function applyHost(
   opts: ApplyHostOptions,
 ): Promise<ApplyHostOutcome> {
@@ -266,7 +359,7 @@ export async function applyHost(
     });
   }
 
-  await reconcileHostStageWithAttempt(
+  const reconciliation = await reconcileHostStageWithAttempt(
     opts.environment,
     opts.verifyMutationCapability,
   );
@@ -281,13 +374,8 @@ export async function applyHost(
     });
   }
 
-  // Reconcile above already applies the Version Identity policy for us:
-  // its own "stale-or-equal-version" deletion rule removes a `comparable
-  // staged <= installed` stage before this read ever sees it, and its
-  // orphan rule guarantees a surviving stage never outlives its install
-  // record. So if a stage is still here, it's already either incomparable
-  // to `installed` (proceeds - D6 parity) or strictly newer - there is no
-  // separate "staged but not newer" case left to check.
+  // Only a completed reconciliation has ruled out stale or invalid stages.
+  await requireSafeStageMutation(opts.environment, reconciliation);
   const staged = await readHostStagedRecord(opts.environment);
   const expectedStageFingerprint = opts.expectedStageFingerprint;
   if (
@@ -331,74 +419,14 @@ export async function applyHost(
       actualStagedVersion: staged.version,
     };
   }
-  const installedBuildVersion = installedFloorVersion(installed);
-  // The one stage reconcile keeps that is not strictly newer is one it
-  // cannot order against the install (a registry build over `local-*`,
-  // staged by `host download`): not promoted while the data folder is moved.
-  if (staged.source.kind === "registry") {
-    refuseOlderHostWhileDataMoved({
-      command: "host apply",
-      environment: opts.environment,
-      installedVersion: installedBuildVersion,
-      targetVersion: staged.version,
-    });
-  }
-
   const stagedDir = hostStagedDir(opts.environment);
-  // BEFORE the busy gate and before `onWillCommitStaged`: a stage the target
-  // could not read is refused with nothing announced, nothing stopped and the
-  // stage left exactly where its promoter put it.
-  //
-  // Unlike the pre-stage gates, this one CAN read the archive's own
-  // declaration - the tree is already extracted - so an off-ladder stage is
-  // judged here rather than standing aside until the commit tail.
-  const stagedRuntimeDir = dirname(join(stagedDir, staged.executablePath));
-  // The stage's own stamp outranks the version it was recorded under, unless
-  // `floorTargetStamp` withholds it, for the same reason it does at the commit
-  // tail: a stage promoted from a local archive carries a `local-…` record
-  // version that no table can place, and the sidecar is what names the build.
-  // Resolved once and reused as the evidence's `clearedVersion` below, so the
-  // tail - which resolves it the same way from the same two values - agrees
-  // with this gate by construction.
-  const floorTargetVersion = storeFormatFloorBuildVersion(
-    floorTargetStamp(staged),
-    staged.version,
+  const floorTargetVersion = await checkStagedHostFloor(
+    opts.environment,
+    installed,
+    staged,
+    stagedDir,
+    opts.acceptStoreFormatLoss,
   );
-  await assertHostStoreFormatFloor({
-    environment: opts.environment,
-    // Both ends: a stage promoted from a signed registry download over an
-    // install that was one too keeps the version shortcuts; a local file on
-    // either end (an `ensure --from` install records the CLI's version) means
-    // the declaration judges.
-    targetIdentity: storeFloorTargetIdentity(staged, installed),
-    surveyRoots: await resolveChatStoreSurveyRoots(opts.environment),
-    targetVersion: floorTargetVersion,
-    publishedStoreFormats: null,
-    declaredStoreFormats: await readExtractedStoreFormats(
-      stagedRuntimeDir,
-      opts.environment,
-      logger,
-    ),
-    installedVersion: installedBuildVersion,
-    // Read off the tree that is actually installed, not looked up: `host
-    // apply` runs on a machine whose install may be build-stamped, and the
-    // table cannot place one of those - so without this the short-circuit is
-    // missed and even a forward apply walks every epic.
-    installedStoreFormats: await readExtractedStoreFormats(
-      dirname(installed.executablePath),
-      opts.environment,
-      logger,
-    ),
-    provenance: {
-      installed: installedProvenanceOf(installed),
-      // The promoted stage's record names no manifest entry.
-      targetEntry: null,
-      sameArchive: isSameArchive(staged.archiveSha256, installed.archiveSha256),
-    },
-    acceptStoreFormatLoss: opts.acceptStoreFormatLoss,
-    site: "host apply",
-    logger,
-  });
 
   // Past every no-op decision and BEFORE the busy gate, `--force` included: a
   // desktop apply never stops a host a person started in a terminal, and a
@@ -415,6 +443,8 @@ export async function applyHost(
   if (!opts.noService && !opts.force) {
     await assertHostNotBusy(opts.environment);
   }
+  await requireRoomToSwitch(opts, staged);
+  await requireStagedProgram(opts, staged);
   if (opts.onWillCommitStaged !== null) {
     await opts.onWillCommitStaged(staged.version);
   }
@@ -459,6 +489,7 @@ export async function applyHost(
     environment: opts.environment,
     sourceDir: stagedDir,
     executablePath: join(stagedDir, staged.executablePath),
+    executableSha256: staged.executableSha256,
     version: staged.version,
     runtimeVersion: staged.runtimeVersion,
     acquiredFromLocalSource: false,
@@ -540,4 +571,48 @@ export async function applyHost(
       : {}),
     postSwapWarning,
   };
+}
+
+/**
+ * Refuses, with the host still running, a switch its disk has no room for.
+ * The refused stage goes: kept, it would hold the room a new try needs. The
+ * refusal names what that try needs, because it starts from the download.
+ */
+async function requireRoomToSwitch(
+  opts: ApplyHostOptions,
+  staged: HostStagedRecord,
+): Promise<void> {
+  const hostHome = hostHomeDir(opts.environment);
+  const freeBytes = await volumeFreeBytes(hostHome);
+  if (freeBytes === null || freeBytes >= hostSwitchRoomBytes(staged.sizeBytes))
+    return;
+  await purgeHostStage(
+    opts.environment,
+    staged.stageId,
+    opts.verifyMutationCapability,
+  );
+  throw await diskFullRefusal(
+    hostHome,
+    hostPackageRoomBytes(staged.sizeBytes, 0),
+  );
+}
+
+/**
+ * Refuses, with the host still running, a stage whose program is no longer the
+ * one its record attests to. The stage goes, or every new try would find it
+ * again instead of downloading.
+ */
+async function requireStagedProgram(
+  opts: ApplyHostOptions,
+  staged: HostStagedRecord,
+): Promise<void> {
+  if (staged.executableSha256 === null) return;
+  const path = join(hostStagedDir(opts.environment), staged.executablePath);
+  if ((await hashFileSha256(path, null)) === staged.executableSha256) return;
+  await purgeHostStage(
+    opts.environment,
+    staged.stageId,
+    opts.verifyMutationCapability,
+  );
+  throw damagedProgramError(path);
 }

@@ -27,18 +27,27 @@ import { useIsMobileViewportWhen } from "@/hooks/ui/use-mobile-viewport";
 
 import { EMPTY_CHAT_RECORD_STARTERS } from "@/stores/epics/open-epic/chat-record-starters";
 import { useMaybeEpicStore, useEpicStore } from "@/hooks/use-epic-store";
-import { censusOf, taskArtifactIds } from "@/lib/bots-in-tasks";
+import { useChatsDrawnAhead } from "@/providers/open-chat-rows-context";
+import { censusOf, type TaskChatCensus } from "@/lib/bots-in-tasks";
+import {
+  EMPTY_EPIC_AGENT_ACTIVITY,
+  type EpicAgentActivity,
+} from "@/lib/agent-activity";
 import { isPhoneLayoutOnly } from "@/lib/mobile-app";
 import { useEpicAgentActivity } from "@/stores/agent-activity-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   EMPTY_PROJECTED_SLICES,
+  type ChatProjection,
   type ChatsSlice,
 } from "@/stores/epics/open-epic/types";
+import { changedRows } from "@/stores/epics/open-epic/runtime/changed-rows";
+import { keepHeldValues } from "@/stores/epics/open-epic/runtime/keep-held-values";
 import { collectPanes, findPaneByRole } from "@/stores/epics/canvas/tile-tree";
 import {
   isPublishedChatTileRef,
   type EpicCanvasState,
+  type EpicCanvasTileRef,
   type MobileSecondaryTile,
 } from "@/stores/epics/canvas/types";
 import { useNeedsYouPrompts } from "@/stores/task-bots/needs-you-prompts";
@@ -52,6 +61,7 @@ import {
   summarizeTaskBots,
   taskAgentsOutsideBots,
   taskBotAgents,
+  summariesWithRow,
   taskChatRowOf,
   type ArchivedTaskBot,
   type BotGroup,
@@ -71,6 +81,26 @@ import {
 const rowsByChats = new WeakMap<
   ChatsSlice,
   {
+    readonly starters: Readonly<Record<string, string>>;
+    readonly rows: ReadonlyArray<TaskChatRow>;
+  }
+>();
+/** Each chat's row, the same one while the chat and the starters are. */
+const rowByChat = new WeakMap<
+  ChatProjection,
+  {
+    readonly starters: Readonly<Record<string, string>>;
+    readonly row: TaskChatRow;
+  }
+>();
+/**
+ * The last rows read for each list of chat ids, which stays the same list
+ * until a chat comes or goes: a change to one chat replaces its row alone.
+ */
+const lastRowsByIds = new WeakMap<
+  readonly string[],
+  {
+    readonly byId: ChatsSlice["byId"];
     readonly starters: Readonly<Record<string, string>>;
     readonly rows: ReadonlyArray<TaskChatRow>;
   }
@@ -107,7 +137,7 @@ function sameNeedsYou(
  * Keeping an equal map per consumer would carry separate empty maps into
  * the first render with chats.
  */
-function useTaskNeedsYou(
+export function useTaskNeedsYou(
   taskId: string,
   rows: ReadonlyArray<TaskChatRow>,
 ): ReadonlyMap<string, NeedsYouReason> {
@@ -138,13 +168,34 @@ function useTaskNeedsYou(
   }, [prompts, rows, taskId]);
 }
 
-const summariesByRows = new WeakMap<
-  ReadonlyArray<TaskChatRow>,
-  {
-    readonly inputs: readonly unknown[];
-    readonly result: ReadonlyArray<TaskBotSummary>;
-  }
->();
+interface SummaryCaches {
+  readonly byRows: WeakMap<
+    ReadonlyArray<TaskChatRow>,
+    {
+      readonly inputs: readonly unknown[];
+      readonly result: ReadonlyArray<TaskBotSummary>;
+    }
+  >;
+  /** The last bots derived for each census, which a changed chat leaves as it is. */
+  readonly lastByCensus: WeakMap<
+    TaskChatCensus,
+    {
+      readonly rows: ReadonlyArray<TaskChatRow>;
+      readonly inputs: readonly unknown[];
+      readonly bots: ReadonlyArray<TaskBotSummary>;
+    }
+  >;
+}
+const summaryCaches: SummaryCaches = {
+  byRows: new WeakMap(),
+  lastByCensus: new WeakMap(),
+};
+/** Apart from `summaryCaches`: one task can have readers of both at once. */
+const failedCountCaches: SummaryCaches = {
+  byRows: new WeakMap(),
+  lastByCensus: new WeakMap(),
+};
+const NO_ROWS: ReadonlyArray<TaskChatRow> = [];
 const agentsByRows = new WeakMap<
   ReadonlyArray<TaskChatRow>,
   {
@@ -169,7 +220,6 @@ const archivedByRows = new WeakMap<
 const NO_CHAT_IDS: readonly string[] = [];
 const EMPTY_TASK_CENSUS = censusOf({
   chatIds: NO_CHAT_IDS,
-  artifactIds: NO_CHAT_IDS,
   uncheckedChatIds: NO_CHAT_IDS,
 });
 const NO_ARCHIVED_BOTS: ReadonlyArray<ArchivedTaskBot> = [];
@@ -221,21 +271,132 @@ export function taskChatRows(
   if (cached !== undefined && cached.starters === starters) {
     return cached.rows;
   }
-  const rows: TaskChatRow[] = [];
-  for (const id of chats.allIds) {
-    if (!Object.hasOwn(chats.byId, id)) continue;
-    rows.push(taskChatRowOf(chats.byId[id], starters));
-  }
+  const { allIds, byId } = chats;
+  const last = lastRowsByIds.get(allIds);
+  const changed =
+    last !== undefined && last.starters === starters
+      ? changedRows(last.byId, byId)
+      : null;
+  const rows =
+    last === undefined || changed === null
+      ? allIds.flatMap((id) =>
+          Object.hasOwn(byId, id) ? [heldChatRow(byId[id], starters)] : [],
+        )
+      : rowsWithChanges(last.rows, changed, (id) =>
+          heldChatRow(byId[id], starters),
+        );
+  lastRowsByIds.set(allIds, { byId, starters, rows });
   rowsByChats.set(chats, { starters, rows });
   return rows;
 }
 
-/** Starts each thread among `bots` this device has not met yet as read. */
+function heldChatRow(
+  chat: ChatProjection,
+  starters: Readonly<Record<string, string>>,
+): TaskChatRow {
+  const held = rowByChat.get(chat);
+  if (held !== undefined && held.starters === starters) return held.row;
+  const row = taskChatRowOf(chat, starters);
+  rowByChat.set(chat, { starters, row });
+  return row;
+}
+
+/** `held` with the rows of `changed` read again; `held` itself if all read the same. */
+function rowsWithChanges(
+  held: ReadonlyArray<TaskChatRow>,
+  changed: ReadonlyArray<string>,
+  read: (id: string) => TaskChatRow,
+): ReadonlyArray<TaskChatRow> {
+  const ids = new Set(changed);
+  const rows = held.map((row) =>
+    ids.has(row.id) ? keepHeldValues(row, read(row.id)) : row,
+  );
+  if (rows.every((row, index) => row === held[index])) return held;
+  const sameEntities = rows.every((row, index) =>
+    sameFailureEntity(held[index], row),
+  );
+  const entities = entitiesByRows.get(held);
+  if (sameEntities && entities !== undefined)
+    entitiesByRows.set(rows, entities);
+  return rows;
+}
+
+/** Whether two rows of a chat are read for a failure alike, or both not at all. */
+function sameFailureEntity(left: TaskChatRow, right: TaskChatRow): boolean {
+  return (
+    left.hostId === right.hostId &&
+    (left.archivedAt === null) === (right.archivedAt === null)
+  );
+}
+
+/** How many changed chats are worth carrying over one by one. */
+const FEW_CHANGED_ROWS = 16;
+
+/**
+ * The task's bots, derived again only when a change can move more than a
+ * chat's own line: a new title replaces that chat's row in the last answer. A
+ * bot that reads as it did before stays the same object either way.
+ */
+function heldSummaries(
+  held: {
+    readonly lastByCensus: SummaryCaches["lastByCensus"];
+    readonly census: TaskChatCensus;
+  },
+  rows: ReadonlyArray<TaskChatRow>,
+  inputs: readonly unknown[],
+  derive: () => ReadonlyArray<TaskBotSummary>,
+): ReadonlyArray<TaskBotSummary> {
+  const { lastByCensus, census } = held;
+  const last = lastByCensus.get(census);
+  const sameInputs =
+    last !== undefined &&
+    inputs.every((input, index) => Object.is(input, last.inputs[index]));
+  const bots =
+    (sameInputs ? carriedSummaries(last.bots, last.rows, rows) : null) ??
+    keepHeldValues(last?.bots, derive());
+  lastByCensus.set(census, { rows, inputs, bots });
+  return bots;
+}
+
+function carriedSummaries(
+  bots: ReadonlyArray<TaskBotSummary>,
+  held: ReadonlyArray<TaskChatRow>,
+  rows: ReadonlyArray<TaskChatRow>,
+): ReadonlyArray<TaskBotSummary> | null {
+  if (held.length !== rows.length) return null;
+  const moved = rows.flatMap((row, index) =>
+    row === held[index] ? [] : [index],
+  );
+  if (moved.length > FEW_CHANGED_ROWS) return null;
+  let carried: ReadonlyArray<TaskBotSummary> | null = bots;
+  for (const index of moved) {
+    if (carried === null) return null;
+    carried = summariesWithRow(carried, held[index], rows[index]);
+  }
+  return carried;
+}
+
+/**
+ * What a reading of the open task's chats needs beside their rows: the chats
+ * not checked yet. None before the task's session opens.
+ */
+export function useOpenTaskHoldings(): {
+  readonly uncheckedChatIds: ReadonlyArray<string>;
+} {
+  const uncheckedChatIds = useMaybeEpicStore(uncheckedTaskChatIds, NO_CHAT_IDS);
+  return { uncheckedChatIds };
+}
+
+/**
+ * Starts each thread among `bots` this device has not met yet as read, once
+ * the task's own list is in.
+ */
 export function useMeetThreads(bots: ReadonlyArray<TaskBotSummary>): void {
   const meetThreads = useThreadReadStore((state) => state.meetThreads);
+  const ahead = useChatsDrawnAhead();
   useEffect(() => {
-    meetThreads(threadsOf(bots).map((thread) => thread.chat));
-  }, [bots, meetThreads]);
+    if (!ahead) meetThreads(threadsOf(bots).map((thread) => thread.chat));
+  }, [ahead, bots, meetThreads]);
 }
 
 /**
@@ -337,14 +498,29 @@ export function useOpenTaskBots(epicId: string): ReadonlyArray<TaskBotSummary> {
  * unread failure, as their rows read it: a bot whose own chat or direct worker
  * failed (`TaskBotState.failed`), plus each thread whose own chat or worker
  * failed (`TaskThreadSummary.failed`). Reads without meeting the task's
- * threads, so a row that only shows the task leaves its threads unread.
+ * threads, so a row that only shows the task leaves its threads unread. A
+ * failure does not depend on what runs or waits, so neither is read here: an
+ * agent starting or stopping counts nothing again. A bot or thread in `drawn`
+ * is left out: a row of its own shows its failure.
  */
-export function useOpenTaskFailedCount(epicId: string): number {
+export function useOpenTaskFailedCount(
+  epicId: string,
+  drawn: ReadonlySet<string>,
+): number {
+  const rows = useOpenTaskChatRows();
+  const failures = useTaskChatFailures(epicId, rows);
+  const anyFailed = [...failures.values()].includes(true);
+  const bots = useBotSummariesFrom(failedCountCaches, epicId, {
+    activity: EMPTY_EPIC_AGENT_ACTIVITY,
+    rows: anyFailed ? rows : NO_ROWS,
+    failures,
+    needsYou: NO_NEEDS_YOU,
+  });
   let count = 0;
-  for (const bot of useOpenTaskBotSummaries(epicId)) {
-    if (bot.state.failed) count += 1;
+  for (const bot of bots) {
+    if (bot.state.failed && !drawn.has(bot.chat.id)) count += 1;
     for (const thread of bot.threads) {
-      if (thread.failed) count += 1;
+      if (thread.failed && !drawn.has(thread.chat.id)) count += 1;
     }
   }
   return count;
@@ -358,28 +534,53 @@ export function useOpenTaskBotSummaries(
   epicId: string,
 ): ReadonlyArray<TaskBotSummary> {
   const rows = useOpenTaskChatRows();
-  const census = useMaybeEpicStore(taskChatCensus, EMPTY_TASK_CENSUS);
   const activity = useEpicAgentActivity(epicId);
-  const needsYou = useTaskNeedsYou(epicId, rows);
   const failures = useTaskChatFailures(epicId, rows);
+  const needsYou = useTaskNeedsYou(epicId, rows);
+  return useBotSummariesFrom(summaryCaches, epicId, {
+    activity,
+    rows,
+    failures,
+    needsYou,
+  });
+}
+
+function useBotSummariesFrom(
+  caches: SummaryCaches,
+  epicId: string,
+  input: {
+    readonly activity: EpicAgentActivity;
+    readonly rows: ReadonlyArray<TaskChatRow>;
+    readonly failures: ReadonlyMap<string, boolean>;
+    readonly needsYou: ReadonlyMap<string, NeedsYouReason>;
+  },
+): ReadonlyArray<TaskBotSummary> {
+  const { activity, failures, rows, needsYou } = input;
+  const census = useMaybeEpicStore(taskChatCensus, EMPTY_TASK_CENSUS);
   return useMemo(
     () =>
       sharedTaskDerivation(
-        summariesByRows,
+        caches.byRows,
         rows,
         [activity, census, epicId, failures, needsYou],
         () =>
-          writtenThreadsOnly(
-            summarizeTaskBots({
-              chats: rows,
-              census,
-              activity,
-              needsYou,
-              failures,
-            }),
+          heldSummaries(
+            { lastByCensus: caches.lastByCensus, census },
+            rows,
+            [activity, epicId, failures, needsYou],
+            () =>
+              writtenThreadsOnly(
+                summarizeTaskBots({
+                  chats: rows,
+                  census,
+                  activity,
+                  needsYou,
+                  failures,
+                }),
+              ),
           ),
       ),
-    [activity, census, epicId, failures, needsYou, rows],
+    [activity, caches, census, epicId, failures, needsYou, rows],
   );
 }
 
@@ -393,8 +594,6 @@ export function useOpenTaskBotAgents(
   bots: ReadonlyArray<TaskBotSummary>,
 ): ReadonlyArray<TaskBotAgents> {
   const rows = useOpenTaskChatRows();
-  const artifacts = useEpicStore((state) => state.artifacts);
-  const deletedArtifacts = useEpicStore((state) => state.deletedArtifacts);
   const uncheckedChatIds = useEpicStore(uncheckedTaskChatIds);
   const activity = useEpicAgentActivity(epicId);
   const needsYou = useTaskNeedsYou(epicId, rows);
@@ -404,38 +603,18 @@ export function useOpenTaskBotAgents(
       sharedTaskDerivation(
         agentsByRows,
         rows,
-        [
-          activity,
-          artifacts,
-          bots,
-          deletedArtifacts,
-          uncheckedChatIds,
-          epicId,
-          failures,
-          needsYou,
-        ],
+        [activity, bots, uncheckedChatIds, epicId, failures, needsYou],
         () =>
           taskBotAgents({
             bots,
             chats: rows,
-            artifactIds: taskArtifactIds({ artifacts, deletedArtifacts }),
             uncheckedChatIds,
             activity,
             needsYou,
             failures,
           }),
       ),
-    [
-      activity,
-      artifacts,
-      bots,
-      deletedArtifacts,
-      uncheckedChatIds,
-      epicId,
-      failures,
-      needsYou,
-      rows,
-    ],
+    [activity, bots, uncheckedChatIds, epicId, failures, needsYou, rows],
   );
 }
 
@@ -448,8 +627,6 @@ export function useOpenTaskAgentsOutsideBots(
   placed: ReadonlyArray<TaskBotAgents>,
 ): ReadonlyArray<TaskAgentRow> {
   const rows = useOpenTaskChatRows();
-  const artifacts = useEpicStore((state) => state.artifacts);
-  const deletedArtifacts = useEpicStore((state) => state.deletedArtifacts);
   const uncheckedChatIds = useEpicStore(uncheckedTaskChatIds);
   const activity = useEpicAgentActivity(epicId);
   const needsYou = useTaskNeedsYou(epicId, rows);
@@ -459,90 +636,53 @@ export function useOpenTaskAgentsOutsideBots(
       sharedTaskDerivation(
         outsideByRows,
         rows,
-        [
-          activity,
-          artifacts,
-          deletedArtifacts,
-          uncheckedChatIds,
-          epicId,
-          failures,
-          needsYou,
-          placed,
-        ],
+        [activity, uncheckedChatIds, epicId, failures, needsYou, placed],
         () =>
           taskAgentsOutsideBots({
             placed,
             chats: rows,
-            artifactIds: taskArtifactIds({ artifacts, deletedArtifacts }),
             uncheckedChatIds,
             activity,
             needsYou,
             failures,
           }),
       ),
-    [
-      activity,
-      artifacts,
-      deletedArtifacts,
-      uncheckedChatIds,
-      epicId,
-      failures,
-      needsYou,
-      placed,
-      rows,
-    ],
+    [activity, uncheckedChatIds, epicId, failures, needsYou, placed, rows],
   );
 }
 
-/** The open task's archived bots, each with its archived threads and agents. */
+/** The open task's archived bots, each with its archived threads. */
 export function useArchivedTaskBots(
   enabled: boolean,
 ): ReadonlyArray<ArchivedTaskBot> {
   const rows = useOpenTaskChatRows();
-  const artifacts = useMaybeEpicStore(
-    (state) => state.artifacts,
-    EMPTY_PROJECTED_SLICES.artifacts,
-  );
-  const deletedArtifacts = useMaybeEpicStore(
-    (state) => state.deletedArtifacts,
-    EMPTY_PROJECTED_SLICES.deletedArtifacts,
-  );
-  const uncheckedChatIds = useMaybeEpicStore(uncheckedTaskChatIds, NO_CHAT_IDS);
+  const { uncheckedChatIds } = useOpenTaskHoldings();
   return useMemo(
     () =>
       enabled
-        ? sharedTaskDerivation(
-            archivedByRows,
-            rows,
-            [artifacts, deletedArtifacts, uncheckedChatIds],
-            () =>
-              archivedTaskBots({
-                chats: rows,
-                artifactIds: taskArtifactIds({ artifacts, deletedArtifacts }),
-                uncheckedChatIds,
-              }),
+        ? sharedTaskDerivation(archivedByRows, rows, [uncheckedChatIds], () =>
+            archivedTaskBots({
+              chats: rows,
+              uncheckedChatIds,
+            }),
           )
         : NO_ARCHIVED_BOTS,
-    [artifacts, deletedArtifacts, enabled, rows, uncheckedChatIds],
+    [enabled, rows, uncheckedChatIds],
   );
 }
 
 /** The threads and agents of one of the open task's bots that are not archived. */
 export function useActiveBotGroup(botId: string): BotGroup {
   const rows = useOpenTaskChatRows();
-  const artifacts = useEpicStore((state) => state.artifacts);
-  const deletedArtifacts = useEpicStore((state) => state.deletedArtifacts);
   const uncheckedChatIds = useEpicStore(uncheckedTaskChatIds);
   return useMemo(
     () =>
       botGroup({
         botId,
         chats: rows,
-        artifactIds: taskArtifactIds({ artifacts, deletedArtifacts }),
         uncheckedChatIds,
-        archived: false,
       }),
-    [artifacts, botId, deletedArtifacts, rows, uncheckedChatIds],
+    [botId, rows, uncheckedChatIds],
   );
 }
 
@@ -682,6 +822,11 @@ export function useChatInActivePane(
 
 /** The chat whose tab from the task's bots pane is on screen, if any. */
 export function useFrontBotChatId(tabId: string): string | null {
+  const front = useFrontBotTile(tabId);
+  return front?.type === "chat" ? front.id : null;
+}
+
+export function useFrontBotTile(tabId: string): EpicCanvasTileRef | null {
   const screen = usePanelCanvasScreen();
   return useEpicCanvasStore((state) => {
     const canvas = state.canvasByTabId[tabId];
@@ -693,6 +838,6 @@ export function useFrontBotChatId(tabId: string): string | null {
       state.mobileSecondaryTileByTabId[tabId],
       screen,
     ).find((tile) => tile.paneId === pane.id);
-    return front?.ref.type === "chat" ? front.ref.id : null;
+    return front?.ref ?? null;
   });
 }

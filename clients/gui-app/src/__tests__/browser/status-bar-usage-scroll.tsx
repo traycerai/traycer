@@ -1,5 +1,5 @@
 import { createRoot } from "react-dom/client";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { Popover } from "@/components/ui/popover";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { StatusBarUsageTrigger } from "@/components/layout/status-bar/status-bar-rate-limit-cluster";
@@ -13,6 +13,7 @@ import type {
 } from "@/hooks/rate-limits/use-status-bar-rate-limit-segments";
 import type { RateLimitWindowSeverity } from "@/lib/rate-limits/window-severity";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * Real-layout fixture for the status bar's usage cluster: does it OVERFLOW
@@ -139,9 +140,7 @@ export function StatusBarUsageScrollFixture(props: {
 const accountCount = Number(
   new URLSearchParams(window.location.search).get("accounts") ?? "6",
 );
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 const container = document.querySelector("#root");
 if (container === null) throw new Error("probe root missing");
 createRoot(container).render(

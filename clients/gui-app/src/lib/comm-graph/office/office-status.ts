@@ -8,7 +8,12 @@
  * exactly the statuses that were true at that moment, with no "now" leaking in.
  */
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
-import { openCommGraphRequests } from "@/lib/comm-graph/comm-graph-model";
+import {
+  commGraphLocalEnds,
+  openCommGraphRequests,
+  type CommGraphForeignEndOf,
+} from "@/lib/comm-graph/comm-graph-model";
+import { commGraphArchivedAsOf } from "@/lib/comm-graph/comm-graph-picture";
 import type { OfficeAgentStatus } from "@/lib/comm-graph/office/office-types";
 import type { AgentActivityTier } from "@/lib/agent-activity";
 
@@ -55,25 +60,6 @@ export function isOfficeHotStatus(
   return status !== undefined && OFFICE_STATUS_IS_HOT[status];
 }
 
-/**
- * Whether a record is archived AS OF a cursor.
- *
- * `archivedAt` is a moment on the same timeline the cursor sits on, so a
- * record archived AFTER the cursor is still at its desk in that view. The
- * present-day boolean cannot answer this: it is true from the moment the
- * archive happens, for every point in history the person scrubs back to.
- *
- * Shared with the scene rather than restated there, so the desk a floor draws
- * and the status the floor reads cannot disagree about the same agent.
- */
-export function officeArchivedAsOf(
-  archivedAt: number | null,
-  cursorMs: number | null,
-): boolean {
-  if (archivedAt === null) return false;
-  return cursorMs === null || archivedAt <= cursorMs;
-}
-
 export interface OfficeAgentStatusInput {
   readonly agents: ReadonlyArray<{
     readonly id: string;
@@ -84,6 +70,7 @@ export interface OfficeAgentStatusInput {
   readonly cursorMs: number | null;
   /** The as-of-cursor prefix, already sliced by the timeline. */
   readonly events: ReadonlyArray<CommGraphEvent>;
+  readonly foreignEndOf: CommGraphForeignEndOf;
   readonly visibleAgentIds: ReadonlySet<string>;
   readonly activityTiers: ReadonlyMap<string, AgentActivityTier>;
   readonly attentionAgentIds: ReadonlySet<string>;
@@ -102,10 +89,11 @@ export interface OfficeAgentStatusInput {
 export function officeOpenRequestCounts(
   events: ReadonlyArray<CommGraphEvent>,
   visibleAgentIds: ReadonlySet<string>,
+  foreignEndOf: CommGraphForeignEndOf,
 ): ReadonlyMap<string, number> {
   const counts = new Map<string, number>();
   for (const request of openCommGraphRequests(events)) {
-    const receiver = request.receiverAgentId;
+    const receiver = commGraphLocalEnds(request, foreignEndOf).receiverAgentId;
     if (receiver === null) continue;
     if (!visibleAgentIds.has(receiver)) continue;
     counts.set(receiver, (counts.get(receiver) ?? 0) + 1);
@@ -123,10 +111,11 @@ export function officeOpenRequestCounts(
 function awaitingSenderIds(
   events: ReadonlyArray<CommGraphEvent>,
   visibleAgentIds: ReadonlySet<string>,
+  foreignEndOf: CommGraphForeignEndOf,
 ): ReadonlySet<string> {
   const awaiting = new Set<string>();
   for (const request of openCommGraphRequests(events)) {
-    const sender = request.senderAgentId;
+    const sender = commGraphLocalEnds(request, foreignEndOf).senderAgentId;
     if (sender === null) continue;
     if (!visibleAgentIds.has(sender)) continue;
     awaiting.add(sender);
@@ -167,7 +156,7 @@ function statusFor(
   if (sources.awaiting.has(agent.id)) return "awaiting";
   const tier = sources.activityTiers.get(agent.id);
   if (tier === "turn") return "working";
-  if (officeArchivedAsOf(agent.archivedAt, cursorMs)) return "archived";
+  if (commGraphArchivedAsOf(agent.archivedAt, cursorMs)) return "archived";
   if (tier === "background") return "background";
   return "idle";
 }
@@ -190,7 +179,11 @@ export function officeAgentStatuses(
 ): ReadonlyMap<string, OfficeAgentStatus> {
   const live = args.cursorMs === null;
   const sources: OfficeStatusSources = {
-    awaiting: awaitingSenderIds(args.events, args.visibleAgentIds),
+    awaiting: awaitingSenderIds(
+      args.events,
+      args.visibleAgentIds,
+      args.foreignEndOf,
+    ),
     activityTiers: live ? args.activityTiers : NO_TIERS,
     attentionAgentIds: live ? args.attentionAgentIds : NO_AGENT_IDS,
     failureAgentIds: live ? args.failureAgentIds : NO_AGENT_IDS,

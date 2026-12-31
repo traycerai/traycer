@@ -468,6 +468,7 @@ describe("native browser tab IPC", () => {
         parentFrameId: "root-frame",
       },
       command: { kind: "cdpInsertText", text: "hello" },
+      sendsFingerPairs: false,
       refusal: () => null,
     };
 

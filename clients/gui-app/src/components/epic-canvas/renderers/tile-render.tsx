@@ -8,6 +8,7 @@
  * no per-kind branching outside this table.
  */
 import type { ReactNode } from "react";
+import { readProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import type { SandboxVerbGesture } from "@traycer/protocol/host/sandbox-control";
 import { SandboxTileStateFrame } from "@/components/hosts/sandbox-tile-state-frame";
 import { SandboxWakeOnTileOpen } from "@/components/hosts/sandbox-wake-on-tile-open";
@@ -36,9 +37,13 @@ import { GitDiffTile } from "./git-diff-tile";
 import { SnapshotDiffTile } from "./snapshot-diff-tile";
 import { ManagedCommandOutputTile } from "./managed-command-output-tile";
 import { CommGraphTile } from "./comm-graph-tile";
+import { TaskDashboardTile } from "@/components/factory-dashboard/task-dashboard-dialog";
+import { BotsDepthView } from "@/components/task-bots/bots-depth/bots-depth-view";
 import { DeletedArtifactsTile } from "./deleted-artifacts-tile";
 import { AgentConversationTile } from "@/components/agent-conversation/agent-conversation-tile";
+import { OutsideActivityTile } from "@/components/courier/outside-activity-tile";
 import { ChatDraftTile } from "./chat-draft-tile";
+import { ChatOpeningTile } from "./chat-opening-tile";
 import { PublishedChatTile } from "./published-chat-tile";
 import { PrDetailTile } from "./pr-detail-tile";
 import { PrDiffTile } from "./pr-diff-tile";
@@ -160,11 +165,31 @@ const TILE_RENDERERS: TileRendererRegistry = {
   "comm-graph": ({ node, viewTabId }) => (
     <CommGraphTile node={node} viewTabId={viewTabId} />
   ),
+  // Epic-scoped as the communication graph is: it reads the open task's chats.
+  "bots-depth": ({ epicId, viewTabId }) => (
+    <BotsDepthView epicId={epicId} viewTabId={viewTabId} />
+  ),
+  dashboard: ({ node, epicId, viewTabId }) => (
+    <TaskDashboardTile node={node} epicId={epicId} viewTabId={viewTabId} />
+  ),
   "deleted-artifacts": ({ node }) => <DeletedArtifactsTile node={node} />,
   // Epic-scoped like the communication graph, whose log it reads: the
   // surrounding `TabHostProvider` carries the ref's inert placeholder.
   "chat-draft": ({ node, epicId, isActive }) => (
     <ChatDraftTile node={node} epicId={epicId} isActive={isActive} />
+  ),
+  "chat-opening": ({ node, epicId, viewTabId, tileId, isActive }) => (
+    <ChatOpeningTile
+      key={node.instanceId}
+      node={node}
+      epicId={epicId}
+      viewTabId={viewTabId}
+      paneId={tileId}
+      isActive={isActive}
+    />
+  ),
+  "outside-activity": ({ node, viewTabId, epicId }) => (
+    <OutsideActivityTile node={node} viewTabId={viewTabId} epicId={epicId} />
   ),
   "agent-conversation": ({ node, viewTabId, tileId, isActive }) => (
     <AgentConversationTile
@@ -228,6 +253,29 @@ function tileRenderer<K extends TileKindId>(
 }
 
 /**
+ * Whether opening the tile leaves its sandbox asleep: a chat, which Traycer
+ * cloud shows until something needs the sandbox. In a build without the cloud's
+ * host only the sandbox can show it.
+ */
+function opensAsleep(node: EpicCanvasTileRef): boolean {
+  return node.type === "chat" && readProcessHostRpcTierPlan().pool !== null;
+}
+
+/**
+ * Whether the tile stays readable and usable while its sandbox is not awake: a
+ * conversation, or the box that starts one. Each that sends to the sandbox says
+ * its state in its own place.
+ */
+function staysOpenWhileAsleep(node: EpicCanvasTileRef): boolean {
+  return (
+    node.type === "chat" ||
+    node.type === "chat-draft" ||
+    node.type === "published-chat" ||
+    node.type === "agent-conversation"
+  );
+}
+
+/**
  * The gesture a tile's open wake is recorded under: Open terminal for a
  * terminal, Open files for a workspace file, none for any other tile.
  */
@@ -253,9 +301,10 @@ function tileWakeGesture(node: EpicCanvasTileRef): SandboxVerbGesture | null {
  * leaves its floating picture-in-picture window.
  *
  * `<SandboxTileStateFrame>` carries the bound host's team disclosure. On a
- * sandbox host it greys a non-chat tile's last screen under the sandbox's
- * state while frozen, asleep or waking. Live chat tiles own their lifecycle
- * surfaces and stay interactive; personal hosts have no lifecycle overlay.
+ * sandbox host it greys a machine tile's last screen (a terminal, a file)
+ * under the sandbox's state while frozen, asleep or waking. Conversations and
+ * the New bot box say it themselves and stay interactive; personal hosts have
+ * no lifecycle overlay.
  *
  * Accepted cost: the coordinator is acquired EAGERLY while the tile is
  * mounted if its transport is ready, or retained if it already exists - a lazy one would not be live at click time, so the first link
@@ -277,11 +326,13 @@ function renderBoundTile(
 ): ReactNode {
   return (
     <TabHostProvider hostId={hostId}>
-      <SandboxWakeOnTileOpen
-        hostId={hostId}
-        instanceId={args.node.instanceId}
-        gesture={tileWakeGesture(args.node)}
-      />
+      {opensAsleep(args.node) ? null : (
+        <SandboxWakeOnTileOpen
+          hostId={hostId}
+          instanceId={args.node.instanceId}
+          gesture={tileWakeGesture(args.node)}
+        />
+      )}
       <BrowserSessionsHostBoundary
         hostId={hostId}
         scope={{ kind: "epic", epicId: args.epicId }}
@@ -297,11 +348,7 @@ function renderBoundTile(
             <TileMinimapScope tileInstanceId={args.node.instanceId}>
               <CanvasTileErrorBoundary node={args.node}>
                 <SandboxTileStateFrame
-                  chat={
-                    args.node.type === "chat"
-                      ? { epicId: args.epicId, chatId: args.node.id }
-                      : null
-                  }
+                  staysOpen={staysOpenWhileAsleep(args.node)}
                 >
                   <HostTeamPeopleProvider hostId={hostId}>
                     <ReturnToVideoTileProvider

@@ -3,6 +3,7 @@ import type { WorktreeBinding } from "@traycer/protocol/host/worktree-schemas";
 import type { SandboxSetupTaskCard } from "@traycer/protocol/host/sandbox-setup";
 import type { SandboxSetupBuild } from "@traycer-clients/shared/platform/sandbox-setup-builds";
 import { CHAT_TRANSCRIPT_COLUMN_CLASS } from "@/components/chat/chat-transcript-column";
+import { useTileBodyVisible } from "@/components/epic-canvas/hooks/use-tile-body-visible";
 import { useReadingWidthStyle } from "@/lib/layout-overrides";
 import { cn } from "@/lib/utils";
 import type { SandboxSetupDraftOrigin } from "@/stores/home/landing-draft-store";
@@ -24,7 +25,10 @@ import {
 import { SandboxSetupOffer } from "./sandbox-setup-offer";
 import { SandboxSetupProposalCard } from "./sandbox-setup-proposal-card";
 import { SandboxSetupTaskLink } from "./sandbox-setup-task-link";
-import { SandboxSetupTranscriptContext } from "./sandbox-setup-transcript-context";
+import {
+  SandboxSetupSelectedContext,
+  SandboxSetupTranscriptContext,
+} from "./sandbox-setup-transcript-context";
 
 type TaskCard = Extract<SandboxSetupTaskCard, { kind: "offer" | "review" }>;
 type Origin = Pick<SandboxSetupDraftOrigin, "hostId" | "epicId">;
@@ -32,7 +36,6 @@ type Origin = Pick<SandboxSetupDraftOrigin, "hostId" | "epicId">;
 export function SandboxSetupTaskTranscript(
   props: Origin & {
     readonly chatId: string;
-    readonly visible: boolean;
     readonly canAct: boolean;
     readonly worktreeBinding: WorktreeBinding | null;
     readonly children: ReactNode;
@@ -40,7 +43,7 @@ export function SandboxSetupTaskTranscript(
 ) {
   const { hostId, epicId, chatId, children, worktreeBinding, canAct } = props;
   const readingWidth = useReadingWidthStyle();
-  const target = useChatSandboxTarget(hostId, props.visible);
+  const target = useChatSandboxTarget(hostId, useTileBodyVisible());
   const subscription = useSandboxSetupSubscription(
     hostId,
     epicId,
@@ -106,21 +109,17 @@ export function SandboxSetupTaskTranscript(
       readingWidth.maxWidth,
     ],
   );
-  const transcript = useMemo(() => {
-    const toolSwitches = answer === null ? [] : (task?.toolSwitches ?? []);
-    const showCards = cards.length > 0 && answer !== null;
-    return showCards || toolSwitches.length > 0
-      ? {
-          cards: showCards ? renderCards : null,
-          binding: worktreeBinding,
-          toolSwitches,
-        }
-      : null;
-  }, [answer, cards.length, renderCards, task, worktreeBinding]);
+  const showCards = cards.length > 0 && answer !== null;
+  const transcript = useMemo(
+    () => (showCards ? { cards: renderCards, binding: worktreeBinding } : null),
+    [renderCards, showCards, worktreeBinding],
+  );
   return (
-    <SandboxSetupTranscriptContext value={transcript}>
-      {children}
-    </SandboxSetupTranscriptContext>
+    <SandboxSetupSelectedContext value={task?.selected ?? null}>
+      <SandboxSetupTranscriptContext value={transcript}>
+        {children}
+      </SandboxSetupTranscriptContext>
+    </SandboxSetupSelectedContext>
   );
 }
 

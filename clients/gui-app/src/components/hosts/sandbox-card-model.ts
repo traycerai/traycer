@@ -5,18 +5,26 @@ import {
 } from "@traycer/protocol/host/host-status";
 import {
   parseSandboxHeartbeatPhase,
+  sandboxFilesStillSavingMessage,
   sandboxSupportReference,
+  sandboxWakeUnansweredMessage,
   type SandboxKind,
   type SandboxLifecycleVerb,
-  type SandboxMember,
   type SandboxSummary,
 } from "@traycer/protocol/host/sandbox-control";
+import {
+  sandboxSettingsEvidence,
+  sandboxSettingsSteps,
+  type SandboxSettingsSteps,
+} from "@traycer/protocol/host/sandbox-settings";
 import {
   sandboxImageVerificationStoppedMessage,
   sandboxWakeRefusalMessage,
 } from "@traycer-clients/shared/host-client/sandbox-control";
 import type { HostHealthState } from "@/components/settings/host-scope/host-health";
+import type { HostScopeSandbox } from "@/components/settings/host-scope/host-scope-model";
 import { frozenDestroyAt } from "@/lib/sandboxes/sandbox-balance";
+import { formatMemory } from "@/lib/sandboxes/sandbox-pricing";
 import {
   SANDBOX_DEFAULT_IDLE_MINUTES,
   formatSandboxDate,
@@ -25,12 +33,14 @@ import {
   type SandboxIdleKind,
   sandboxFailedToStart,
   sandboxFrozenClock,
+  sandboxKeepOffered,
   sandboxPeriodLabel,
   sandboxRestingUnreported,
   sandboxRetentionIsWithdrawn,
   sandboxWakeCancelled,
 } from "@/lib/sandboxes/sandbox-row-lines";
 import {
+  KEPT_UNTIL_YOU_DESTROY_IT,
   NODE_DELETED_STOPPED_LINE,
   PROVIDER_LOST_STOPPED_LINE,
   SANDBOX_NODE_DELETED_CODE,
@@ -117,18 +127,12 @@ export function sandboxCardActions(
   return actions;
 }
 
-/** The one inline verb; all other allowed verbs stay in More. */
+/** The verb that brings the sandbox back; all other verbs stay in the menu. */
 export function sandboxHeaderPrimaryAction(
   actions: readonly SandboxCardAction[],
 ): SandboxCardAction | null {
   return (
-    actions.find(
-      (action) =>
-        action === "suspend" ||
-        action === "resume" ||
-        action === "start" ||
-        action === "stop",
-    ) ?? null
+    actions.find((action) => action === "resume" || action === "start") ?? null
   );
 }
 
@@ -198,20 +202,6 @@ export function sandboxWithdrawalLine(
     : `This sandbox stops running and ${rebuilt}`;
 }
 
-/**
- * Who made a team sandbox, as the words that follow "Created by", or `null`
- * when the server does not say (a personal sandbox, or a server before the
- * field).
- */
-export function sandboxCreatorName(
-  summary: SandboxSummary,
-  viewerUserId: string | null,
-): string | null {
-  const creator = summary.createdBy;
-  if (creator === null) return null;
-  return memberWords(creator, viewerUserId, CREATOR_WORDS);
-}
-
 /** A frozen team sandbox: the team's bundle ran out, whoever woke it last. */
 export function sandboxTeamFrozenLine(teamName: string): string {
   return `${HOST_FROZEN_WORD}: ${teamPossessive(teamName)} bundle is out.`;
@@ -242,40 +232,37 @@ export function sandboxCardShowsCostView(teamOwned: boolean): boolean {
   return !teamOwned;
 }
 
-/** How a line names a member: the viewer, a named member, an unnamed one. */
-interface MemberWords {
-  readonly viewer: string;
-  readonly named: (displayName: string) => string;
-  readonly unnamed: string;
+/** Whether there is a cost to show: a team's unpriced sandbox has none. */
+export function sandboxHasCost(sandbox: HostScopeSandbox): boolean {
+  const { summary, teamOwned } = sandbox;
+  return (
+    summary !== null &&
+    (sandboxCardShowsCostView(teamOwned) || summary.priceMcPerHour !== null)
+  );
 }
 
-const CREATOR_WORDS: MemberWords = {
-  viewer: "you",
-  named: (displayName) => displayName,
-  unnamed: "a team member",
-};
-
-function memberWords(
-  member: SandboxMember,
-  viewerUserId: string | null,
-  words: MemberWords,
-): string {
-  if (viewerUserId !== null && member.userId === viewerUserId) {
-    return words.viewer;
-  }
-  return member.displayName === null
-    ? words.unnamed
-    : words.named(member.displayName);
+/** An agent's sandbox has its idle rule only from a list that answered. */
+export function sandboxIdleRuleKnown(sandbox: HostScopeSandbox): boolean {
+  const { summary, state } = sandbox;
+  if (summary === null) return false;
+  return (
+    !summary.burst ||
+    summary.setupBuild === true ||
+    (state !== null && sandbox.cachedListOnly !== true)
+  );
 }
 
 /** The control plane's code for a host that refused a newer `chat.db`. */
 const CHAT_STORE_NEWER_CODE = "chat-store-newer";
 
 /** Why a stopped sandbox's last start did not complete, in the person's terms. */
-function stoppedFailureLine(failureCode: string): string {
+function stoppedFailureLine(
+  failureCode: string,
+  filesStillSaving: boolean,
+): string {
   const refusal =
     sandboxImageVerificationStoppedMessage(failureCode) ??
-    sandboxWakeRefusalMessage(failureCode);
+    sandboxWakeRefusalMessage(failureCode, filesStillSaving);
   if (refusal !== null) return refusal;
   if (failureCode === CHAT_STORE_NEWER_CODE) {
     return "This sandbox's data was saved by a newer version of Traycer, so it can't start yet. Start it again after the next Traycer update.";
@@ -290,7 +277,34 @@ function stoppedFailureLine(failureCode: string): string {
     : `The last start didn't finish (${reference}). Start tries again.`;
 }
 
-/** Operational facts stay on Installation; the header owns state and rate. */
+/** Why nothing runs on a sandbox that is not awake; `null` when it is. */
+export function sandboxRestingTitle(
+  state: HostSandboxState | null,
+): string | null {
+  switch (state) {
+    case null:
+    case "awake":
+      return null;
+    case "suspending":
+    case "suspended":
+      return "Nothing runs while this sandbox is suspended";
+    case "stopping":
+    case "stopped":
+    case "released":
+      return "Nothing runs while this sandbox is stopped";
+    case "creating":
+    case "starting":
+    case "resuming":
+      return "Nothing runs until this sandbox has started";
+    case "failed":
+      return "Nothing runs until this sandbox starts again";
+    case "destroying":
+    case "destroyed":
+      return "Nothing runs on a destroyed sandbox";
+  }
+}
+
+/** What a sandbox that is not awake does next, under Running. */
 export function sandboxOperationalLine(
   state: HostSandboxState | null,
   frozen: boolean,
@@ -366,57 +380,88 @@ export function sandboxCardIdleKind(
   );
 }
 
-export function sandboxCardRestingRetentionLine(
+/**
+ * How long the sandbox is kept once suspended or stopped, as a rule. `null`
+ * where something else decides: an Automations row is never suspended, a failed
+ * agent's sandbox and a setup build's end by their idle rule, a withdrawn one on
+ * its announced day and one out of credits on its credit deadline; and where the
+ * server does not report the rule.
+ */
+function sandboxAsleepLine(
   summary: SandboxSummary,
   state: HostSandboxState | null,
   frozen: boolean,
-  summaryStale: boolean,
 ): string | null {
-  // After a failed refresh the cached deadline may belong to an earlier rest.
-  if (summaryStale || frozen || summary.frozen) return null;
-  const effectiveState = state ?? summary.state;
-  if (effectiveState !== "suspended" && effectiveState !== "stopped")
-    return null;
   if (
+    frozen ||
+    summary.frozen ||
     summary.kind === "automation" ||
     sandboxCardIdleKind(summary, state) !== "suspends" ||
-    sandboxRetentionIsWithdrawn(summary)
+    sandboxRetentionIsWithdrawn(summary) ||
+    sandboxRestingUnreported(summary)
   )
     return null;
-  if (summary.destroyAt !== null) {
-    return `Will be removed on ${formatSandboxDate(summary.destroyAt, true)}`;
-  }
-  if (sandboxRestingUnreported(summary)) return null;
   const period = summary.destroyAfterRestingMinutes;
-  if (period === null || period === 0) return "Kept until you destroy it";
-  return `Destroyed after ${sandboxPeriodLabel(period)} suspended or stopped`;
+  // `0` is never, as the server spells it.
+  return period === null || period === 0
+    ? KEPT_UNTIL_YOU_DESTROY_IT
+    : `destroyed after ${sandboxPeriodLabel(period)} asleep`;
+}
+
+/** Whether the idle settings can be changed: on a sandbox that suspends when idle, once it is awake or at rest. */
+export function sandboxCardIdleSettingsOffered(
+  summary: SandboxSummary,
+  state: HostSandboxState | null,
+  frozen: boolean,
+): boolean {
+  return (
+    summary.kind !== "automation" &&
+    !frozen &&
+    sandboxCardIdleKind(summary, state) === "suspends" &&
+    (state === "awake" || state === "suspended" || state === "stopped")
+  );
+}
+
+/** Keep claims an agent's sandbox that can still be used, so not one out of credits, failed or ending. */
+export function sandboxCardKeepOffered(
+  summary: SandboxSummary,
+  state: HostSandboxState | null,
+  frozen: boolean,
+): boolean {
+  return (
+    sandboxKeepOffered(summary) &&
+    !frozen &&
+    state !== null &&
+    state !== "failed" &&
+    state !== "destroying" &&
+    state !== "destroyed"
+  );
 }
 
 /**
- * The idle rule as the card states it. A sandbox suspends once idle for its
- * period; a failed agent's sandbox is destroyed instead, and a setup build's
- * is removed when its build ends. The Automations
- * row is released, its files kept, once no shell has run for its period.
- * Once released, the state line already says the files are kept and the next
- * shell starts it, so the rule keeps only its period.
+ * How long a sandbox stays on, and what ends it. At rest, the day it is
+ * destroyed, where one is set and `destroyedOn` still vouches for it.
  */
-export function sandboxIdleLine(
+export function sandboxStaysOnLine(
   summary: SandboxSummary,
   state: HostSandboxState | null,
+  frozen: boolean,
+  destroyedOn: string | null,
 ): string {
-  const minutes = summary.idleMinutes ?? SANDBOX_DEFAULT_IDLE_MINUTES;
+  if (destroyedOn !== null) return `Destroyed on ${destroyedOn}`;
+  const idle = `Until ${formatMinutes(summary.idleMinutes ?? SANDBOX_DEFAULT_IDLE_MINUTES)} idle`;
   if (summary.kind === "automation") {
-    return state === "released"
-      ? `Stops after ${formatMinutes(minutes)} idle`
-      : `Stops after ${formatMinutes(minutes)} idle · files kept · the next shell starts it`;
+    return state === "released" ? idle : `${idle} · files kept`;
   }
   switch (sandboxCardIdleKind(summary, state)) {
     case "destroys":
-      return `Destroyed after ${formatMinutes(minutes)} idle`;
+      return `${idle}, then destroyed`;
     case "setup-build":
       return SETUP_BUILD_REMOVAL_LINE;
-    case "suspends":
-      return `Suspends after ${formatMinutes(minutes)} idle`;
+    case "suspends": {
+      const asleep = sandboxAsleepLine(summary, state, frozen);
+      return asleep === null ? idle : `${idle} · ${asleep}`;
+    }
   }
 }
 
@@ -440,17 +485,43 @@ export function sandboxSuspendKeepsLine(
   }
 }
 
+/**
+ * The settings steps that landed, and how many there are with those still
+ * arriving. A step of several settings has not applied while one is arriving.
+ */
+export function sandboxSettingsProgress(
+  items: readonly { readonly kind: string; readonly status: string }[],
+  guestConfigured: boolean | null,
+): { readonly steps: SandboxSettingsSteps; readonly total: number } {
+  // The shared step names, read by naming every arriving setting as landed.
+  const arriving = sandboxSettingsSteps(
+    items
+      .filter(({ status }) => status === "pending" || status === "received")
+      .map(({ kind }) => ({ kind, status: "applied" })),
+  ).applied;
+  const landed = sandboxSettingsEvidence(items, guestConfigured);
+  const applied = landed.applied.filter((step) => !arriving.includes(step));
+  return {
+    steps: { applied, notApplied: landed.notApplied },
+    total: new Set([...applied, ...landed.notApplied, ...arriving]).size,
+  };
+}
+
 /** The translated setup failure, absent once settings apply or before a report. */
 export function sandboxGuestConfigFailure(
   summary: SandboxSummary,
+  canStop: boolean,
 ): string | null {
   return summary.guestConfigured === false
-    ? sandboxGuestConfigFailureReason(summary.guestConfigFailureReason)
+    ? sandboxGuestConfigFailureReason(summary.guestConfigFailureReason, canStop)
     : null;
 }
 
 /** Setup reasons are diagnostic tokens; the banner and repair result share copy. */
-export function sandboxGuestConfigFailureReason(reason: string | null): string {
+export function sandboxGuestConfigFailureReason(
+  reason: string | null,
+  canStop: boolean,
+): string {
   switch (reason) {
     case "guest-config":
       return "Sandbox settings couldn't be applied.";
@@ -458,9 +529,25 @@ export function sandboxGuestConfigFailureReason(reason: string | null): string {
       return "The sandbox couldn't connect to Traycer.";
     case "guest-runtime-unavailable":
       return "Sandbox setup isn't available right now.";
+    case "disk-full":
+      return "This sandbox's disk is full. Agents can't start here until you free up space.";
+    case "outside-service":
+      return canStop
+        ? "The host runs outside its service. Save your work, then stop the sandbox and start it again."
+        : "The host runs outside its service.";
     default:
       return "Settings did not apply. Agents can't start here until they do.";
   }
+}
+
+/** `null` while there is room, and while the card already says that the disk is full. */
+export function sandboxLowDiskLine(summary: SandboxSummary): string | null {
+  const freeMb = summary.lowDiskFreeMb ?? null;
+  if (freeMb === null || summary.guestConfigFailureReason === "disk-full")
+    return null;
+  // The host reports in steps of 100 MB, so 0 is any smaller rest.
+  const left = freeMb < 100 ? "less than 100 MB" : formatMemory(freeMb);
+  return `This sandbox's disk is almost full: ${left} left.`;
 }
 
 /**
@@ -607,7 +694,24 @@ export function sandboxHeaderFailureLine(sandbox: {
     summary.failureCode !== null &&
     !sandboxWakeCancelled(summary)
   )
-    return stoppedFailureLine(summary.failureCode);
+    return stoppedFailureLine(
+      summary.failureCode,
+      summary.operation?.filesStillSaving === true,
+    );
+  // A rolled-back resume lands back at suspended; show only the new N7 lines so
+  // a server without them keeps the suspended card's existing behaviour.
+  if (
+    sandbox.state === "suspended" &&
+    summary !== null &&
+    summary.failureCode !== null &&
+    !sandboxWakeCancelled(summary)
+  )
+    return (
+      sandboxFilesStillSavingMessage(
+        summary.failureCode,
+        summary.operation?.filesStillSaving === true,
+      ) ?? sandboxWakeUnansweredMessage(summary.failureCode)
+    );
   return null;
 }
 
@@ -676,6 +780,21 @@ const awakeSessionNotices: ReadonlyMap<string, string> = new Map([
   ],
 ]);
 
+const CONVERTING_SESSION_NOTICE =
+  "Your paused session has expired. Your sandbox is being stopped.";
+
+function wakingSessionNotice(
+  state: "starting" | "resuming",
+  detail: string,
+): string | null {
+  if (detail === "wake-retry") return "Restarting your sandbox";
+  if (state === "resuming" && detail === "starting-from-saved-disk")
+    return "Your sandbox is starting from its saved files. Running programs couldn't be kept.";
+  return detail === "suspended-session-expiry"
+    ? CONVERTING_SESSION_NOTICE
+    : null;
+}
+
 export function sandboxSessionNotice(
   summary: SandboxSummary,
   state: HostSandboxState | null,
@@ -683,15 +802,14 @@ export function sandboxSessionNotice(
   filesOutcomeStated: boolean,
 ): string | null {
   const detail = summary.operation?.outcomeDetail ?? "";
-  const converting =
-    "Your paused session has expired. Your sandbox is being stopped.";
   switch (state) {
     case "starting":
     case "resuming":
-      if (detail === "wake-retry") return "Restarting your sandbox";
-      return detail === "suspended-session-expiry" ? converting : null;
+      return wakingSessionNotice(state, detail);
     case "stopping":
-      return detail === "suspended-session-lost" ? converting : null;
+      return detail === "suspended-session-lost"
+        ? CONVERTING_SESSION_NOTICE
+        : null;
     case "awake":
       return awakeSessionNotices.get(detail) ?? null;
     case "stopped":

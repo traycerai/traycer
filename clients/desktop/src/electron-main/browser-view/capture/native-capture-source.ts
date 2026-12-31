@@ -1,4 +1,8 @@
-import type { NativeCaptureFocusObservation } from "@traycer/protocol/host/browser/native-capture";
+import type {
+  NativeCaptureFocusObservation,
+  NativeCaptureTouchGestureReport,
+  NativeCaptureVideoHelperCdpMethod,
+} from "@traycer/protocol/host/browser/native-capture";
 import type {
   BrowserScreencastMetadata,
   NativeCaptureParams,
@@ -19,10 +23,15 @@ export interface NativeCaptureSourceFrame {
 
 /**
  * The guest's top frame changing documents, as the browser sees it: `start`
- * for a cross-document navigation beginning, `commit` for a document (or an
+ * for a cross-document navigation beginning, `ready` for one about to commit,
+ * which has replaced all that began before it, `commit` for a document (or an
  * error page) committing, `stop` for the guest's loading stopping.
  */
-export type NativeCaptureNavigationEvent = "start" | "commit" | "stop";
+export type NativeCaptureNavigationEvent =
+  | "start"
+  | "ready"
+  | "commit"
+  | "stop";
 
 /**
  * `drawing`: the guest can paint, so silence means an idle page. `blocked`:
@@ -46,7 +55,46 @@ export interface NativeCaptureSourceSink {
 }
 
 /** One way of reading a guest's pixels. Started once, stopped once. */
+export interface NativeCaptureTouchGestureSink {
+  readonly pageScale: (
+    navigationGeneration: number,
+    pageScaleFactor: number,
+  ) => void;
+  readonly touchGesture: (
+    navigationGeneration: number,
+    report: NativeCaptureTouchGestureReport,
+  ) => void;
+  readonly touchGlide: (navigationGeneration: number, active: boolean) => void;
+  readonly tapSettled: (navigationGeneration: number) => void;
+}
+
+export interface NativeCaptureVideoHelperCallbacks {
+  readonly onCdpEvent: (
+    helperId: string,
+    method: "Runtime.bindingCalled",
+    params: { readonly name: string; readonly payload: string },
+  ) => void;
+  readonly onClosed: (helperId: string, reason: string) => void;
+}
+
+export interface NativeCaptureVideoHelperController {
+  open(
+    helperId: string,
+    url: string,
+    callbacks: NativeCaptureVideoHelperCallbacks,
+  ): Promise<void>;
+  sendCdp(
+    helperId: string,
+    method: NativeCaptureVideoHelperCdpMethod,
+    params: Record<string, unknown>,
+  ): Promise<unknown>;
+  repaint(helperId: string): void;
+  close(helperId: string): void;
+}
+
 export interface NativeCaptureSource {
+  enableTouchGestures?(sink: NativeCaptureTouchGestureSink): void;
+  readonly videoHelper?: NativeCaptureVideoHelperController;
   enableTextFocus?(
     report: (observation: NativeCaptureFocusObservation | null) => void,
     ready: (supported: boolean) => void,
@@ -72,6 +120,11 @@ export interface NativeCaptureSource {
    * (from its start until a frame shows the settled one) and once stopped.
    */
   settledNavigationGeneration(): number | null;
+  /**
+   * The same, but only `null` from a commit on: until then the document on
+   * screen is still the one in use.
+   */
+  documentGeneration(): number | null;
   /**
    * The newest frame's view generation; `null` before one, while the page may
    * have moved since it (a zoom, a scroll), and once stopped.

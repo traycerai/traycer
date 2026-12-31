@@ -3,7 +3,7 @@
  * fake and the window `window.open` returns is a same-origin frame's, so the
  * page is a real document with its own scripts.
  */
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { openCanvasPage } from "../src/canvas-page";
 
 const { setSharpness, setTouchAreas } = vi.hoisted(() => ({
@@ -13,6 +13,31 @@ const { setSharpness, setTouchAreas } = vi.hoisted(() => ({
 vi.mock("@capacitor/core", () => ({
   registerPlugin: () => ({ setSharpness, setTouchAreas }),
 }));
+
+/** jsdom measures nothing, so a test says when the app's size was measured. */
+const sizeWatchers = new Set<() => void>();
+
+class FakeResizeObserver implements ResizeObserver {
+  private readonly measured: () => void;
+
+  constructor(callback: ResizeObserverCallback) {
+    this.measured = () => callback([], this);
+  }
+
+  observe(): void {
+    sizeWatchers.add(this.measured);
+  }
+
+  unobserve(): void {}
+
+  disconnect(): void {
+    sizeWatchers.delete(this.measured);
+  }
+}
+
+beforeEach(() => {
+  vi.stubGlobal("ResizeObserver", FakeResizeObserver);
+});
 
 /** Every page a test opened, closed after it so none keeps following. */
 const closers: (() => void)[] = [];
@@ -76,7 +101,9 @@ afterEach(() => {
   for (const name of document.documentElement.getAttributeNames())
     document.documentElement.removeAttribute(name);
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   vi.useRealTimers();
+  sizeWatchers.clear();
   setSharpness.mockClear();
   setTouchAreas.mockClear();
 });
@@ -177,6 +204,19 @@ describe("openCanvasPage", () => {
         ?.getAttribute("content"),
     ).toMatch(/^width=812,/);
     expect(setSharpness).not.toHaveBeenCalled();
+  });
+
+  it("lays the page out anew when the app's width changes with no resize event", () => {
+    const { page } = open();
+
+    vi.spyOn(window, "innerWidth", "get").mockReturnValue(1180);
+    for (const measured of sizeWatchers) measured();
+
+    expect(
+      page.document
+        .querySelector('meta[name="viewport"]')
+        ?.getAttribute("content"),
+    ).toMatch(/^width=1180,/);
   });
 
   it("lets go of its boards every time the app's page takes the focus, until closed", () => {

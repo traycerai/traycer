@@ -1,4 +1,9 @@
 import {
+  displayMoveRow,
+  isGithubConnector,
+} from "@/components/settings/move/connector-labels";
+import { useMoveGithubLogins } from "@/components/settings/move/use-move-github-logins";
+import {
   Fragment,
   useCallback,
   useEffect,
@@ -318,6 +323,7 @@ function MoveSheetBody(props: {
       <DialogHeader>
         <DialogTitle>Move {target.hostName} to Personal?</DialogTitle>
         <DialogDescription data-testid="move-sheet-description">
+          <span className="block empty:hidden">{target.purpose}</span>
           {MOVE_SHEET_DESCRIPTION}
         </DialogDescription>
       </DialogHeader>
@@ -378,6 +384,7 @@ function MoveSheetBody(props: {
         ) : null}
         {shownPlan === null ? null : (
           <MovePlanDetails
+            environmentId={environmentId}
             plan={shownPlan}
             choices={choices}
             reachedHostNames={reachedHostNames}
@@ -677,6 +684,7 @@ function MovePlanSummary(props: {
 
 /** Every row, closed under `Details`: the sheet's one fold. */
 function MovePlanDetails(props: {
+  readonly environmentId: string | null;
   readonly plan: MovePlan;
   readonly choices: MoveChoices;
   readonly reachedHostNames: readonly string[];
@@ -686,8 +694,19 @@ function MovePlanDetails(props: {
 }): ReactNode {
   const { plan, choices } = props;
   const { rows } = plan;
+  const needsGithub = Object.values(rows).some((section) =>
+    section.some(isGithubConnector),
+  );
+  const logins = useMoveGithubLogins(
+    needsGithub ? props.environmentId : null,
+    null,
+  );
+  const display = (row: MoveRow) => displayMoveRow(row, logins);
   const movesNothing = planMovesNothing(plan);
-  const moving = movesSectionRows(plan, choices);
+  const moving = movesSectionRows(plan, choices).map((entry) => ({
+    ...entry,
+    row: display(entry.row),
+  }));
   const leftHere = rowsLeftHere(plan, choices);
   const storesASecret = planMovesASecret(plan, choices);
   return (
@@ -710,7 +729,7 @@ function MovePlanDetails(props: {
         {MOVE_SECTIONS.map((section) => {
           // Stays lists the rows the person left here after the plan's own.
           const stays = section.rows === "staysOnThisComputer";
-          const sectionRows = rows[section.rows];
+          const sectionRows = rows[section.rows].map(display);
           const chosen = stays ? leftHere : [];
           // A sheet that moves nothing says so in its own line instead.
           const hidden =

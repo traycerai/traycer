@@ -50,7 +50,7 @@ export const INVITATION_GONE = "This invitation is no longer open.";
 export const RETRY_LABEL = "Retry";
 
 /** A preview row with nothing to show. */
-const NONE = "None.";
+export const NONE = "None.";
 
 export function membersReadFailed(teamName: string): string {
   return `Couldn't load ${teamName}'s members.`;
@@ -333,11 +333,27 @@ export function removeSharedSignInConsequence(
   return `${teamName}'s sandboxes get a replacement sign-in for the team's connected services; it is complete when each host and the provider confirm.`;
 }
 
+/** `secretNames`: the secrets that computers this person gave already got. */
 export function removeCannotRecall(
   memberName: string,
   teamName: string,
+  secretNames: readonly string[],
 ): string {
-  return `Files ${memberName} already copied off a host and work already done upstream with ${teamName}'s services. What ${memberName} started stays, labelled "started by a former member".`;
+  const secrets =
+    secretNames.length === 0
+      ? ""
+      : ` Secrets that computers ${memberName} gave already got: ${secretNames.join(", ")}.`;
+  return `Files ${memberName} already copied off a host and work already done upstream with ${teamName}'s services.${secrets} What ${memberName} started stays, labelled "started by a former member".`;
+}
+
+export function removeComputersLabel(memberName: string): string {
+  return `Computers ${memberName} gave`;
+}
+
+export const GIVER_UNKNOWN_LABEL = "Not known who gave these";
+
+export function removeComputersStay(teamName: string): string {
+  return `They stay with ${teamName} and keep getting its secrets until someone claims them.`;
 }
 
 export function removeConfirmLabel(firstName: string): string {

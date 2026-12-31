@@ -150,6 +150,7 @@ describe("every pre-commit hook runs in a pre-commit.yml job that can execute it
       'echo "executed=true" >> "$GITHUB_OUTPUT"',
     ]);
     expect([...skipped].sort()).toEqual([
+      "format-staged",
       "local-definition-ratchet",
       "workspace-checks",
     ]);
@@ -364,8 +365,15 @@ jobs:
             .trim()
             .split("\n")
             .map(normalize);
-          const installIndex = lines.indexOf("bun install --frozen-lockfile");
-          if (installIndex === -1) continue;
+          const installIndices = lines
+            .map((line, index) =>
+              line === "bun install --frozen-lockfile" ||
+              line.startsWith("bun install --frozen-lockfile ")
+                ? index
+                : -1,
+            )
+            .filter((index) => index !== -1);
+          if (installIndices.length === 0) continue;
 
           const electronIndex = lines.indexOf(
             "bun run --cwd clients/desktop install-electron",
@@ -373,9 +381,20 @@ jobs:
           const executedIndex = lines.indexOf(
             'echo "executed=true" >> "$GITHUB_OUTPUT"',
           );
-          expect(electronIndex, `${fileName} dependency install`).toBe(
-            installIndex + 1,
-          );
+          const lastInstallIndex = Math.max(...installIndices);
+          if (
+            installIndices.length === 1 &&
+            lines[lastInstallIndex] === "bun install --frozen-lockfile"
+          ) {
+            expect(electronIndex, `${fileName} dependency install`).toBe(
+              lastInstallIndex + 1,
+            );
+          } else {
+            expect(
+              electronIndex,
+              `${fileName} filtered dependency install`,
+            ).toBeGreaterThan(lastInstallIndex);
+          }
           expect(
             executedIndex,
             `${fileName} acquisition marker`,
@@ -384,7 +403,7 @@ jobs:
         }
       }
     }
-    expect(installSteps).toBeGreaterThan(0);
+    expect(installSteps).toBe(6);
   });
 
   it("limits the cold bootstrap proof to explicit dispatch across every platform and origin", () => {
@@ -462,7 +481,10 @@ jobs:
       'test "$BUN_ORIGIN" = "$EXPECTED_ORIGIN"',
     );
     expect(originAssertion.run).toContain(
-      'test "$(bunx --no-install node --version)" = v24.20.0',
+      'test "$(node --version)" = v24.24.0',
+    );
+    expect(originAssertion.run).toContain(
+      'test "$(bunx --no-install node --version)" = v24.24.0',
     );
 
     const aggregate = testWorkflow.jobs.tests;
@@ -524,8 +546,7 @@ jobs:
     expect(run.map((hook) => hook.id)).toEqual([]);
   });
 
-  // CI splits the hook into lanes: the matrix runs the script once per lane,
-  // and the format check its `all` lane runs is its own job.
+  // CI runs the workspace script once per matrix lane.
   it("workspace-checks runs every lane of its script", () => {
     const hook = hooks.find(({ id }) => id === "workspace-checks");
     const runner = runnerOf(hook);
@@ -547,16 +568,12 @@ jobs:
       ({ lane }) => lane,
     );
     expect([...matrix].sort()).toEqual([...lanes].sort());
-    const formatJob = jobs.find((job) =>
-      job.steps.some((step) => runsCommand(step.run, "bun run format:check")),
-    );
-    expect(formatJob, "no step runs: bun run format:check").toBeDefined();
-    expectFailsRequiredCheck({
-      job: formatJob,
-      step: formatJob.steps.find((step) =>
-        runsCommand(step.run, "bun run format:check"),
-      ),
-    });
+  });
+
+  it("sets up Bun before running the format hook in CI", () => {
+    const hook = hooks.find(({ id }) => id === "format-staged");
+    const { job, step } = runnerOf(hook);
+    expect(setsUpBefore(job, step, "bun")).toBe(true);
   });
 
   for (const hook of preCommitHooks.filter((hook) => skipped.has(hook.id))) {

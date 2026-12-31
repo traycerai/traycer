@@ -75,6 +75,15 @@ export const hostNotificationKindSchema = lazySchema(() =>
     "collab.thread.deleted",
     "a2a.review.decided",
     "a2a.review.pending",
+    "task.move.requested",
+    "task.move.ended",
+    "setup.image.failed",
+    "setup.proposal.sent",
+    "bot.service",
+    "bot.told",
+    "connector.approved",
+    "connector.request.ended",
+    "team.computer.claimed",
   ]),
 );
 export type HostNotificationKind = z.infer<typeof hostNotificationKindSchema>;
@@ -419,7 +428,7 @@ export type HostNotificationEntryV23 = z.infer<
  * The environments redesign's kinds: `environment.move.stalled`,
  * `environment.apply.failed`, `team.role.changed`, `team.host.returned` and
  * `secret.removed`. The server no longer writes these kinds and readers drop
- * them, except `team.role.changed` — the center's one named exception, which
+ * them, except `team.role.changed` — a named exception of the center's, which
  * is written and shown; see its payload schema.
  */
 const environmentMoveStalledEntryArm = lazySchema(() =>
@@ -813,8 +822,7 @@ const a2aReviewPendingEntryArm = lazySchema(() =>
   }),
 );
 
-/** Latest cloud entry union: cloudFeed `@1.11`'s arms plus
- * `a2a.review.pending`; cloudFeed `@1.12`. */
+/** CloudFeed `@1.12`: `@1.11`'s arms plus `a2a.review.pending`. FROZEN. */
 export const hostNotificationCloudEntrySchemaV212 = lazySchema(() =>
   z.discriminatedUnion("kind", [
     ...hostNotificationCloudEntrySchemaV211.options,
@@ -826,6 +834,206 @@ export type HostNotificationCloudEntryV212 = z.infer<
 >;
 
 /**
+ * A team asks the person to take one of its tasks; it waits for their answer.
+ * Server-written, cloud feed only.
+ */
+const taskMoveRequestedEntryArm = lazySchema(() =>
+  z.object({
+    ...hostNotificationEntryBaseFields,
+    kind: z.literal("task.move.requested"),
+    outcome: z.literal("completed"),
+    payload: hostNotificationPayloadSchema,
+  }),
+);
+
+/**
+ * A task move the person took part in ended: moved, cancelled, declined,
+ * expired or cancelled for lack of progress. Server-written, cloud feed only.
+ */
+const taskMoveEndedEntryArm = lazySchema(() =>
+  z.object({
+    ...hostNotificationEntryBaseFields,
+    kind: z.literal("task.move.ended"),
+    outcome: z.literal("completed"),
+    payload: hostNotificationPayloadSchema,
+  }),
+);
+
+/** CloudFeed `@1.13`: `@1.12`'s arms plus the two task move kinds. FROZEN. */
+export const hostNotificationCloudEntrySchemaV213 = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...hostNotificationCloudEntrySchemaV212.options,
+    taskMoveRequestedEntryArm,
+    taskMoveEndedEntryArm,
+  ]),
+);
+export type HostNotificationCloudEntryV213 = z.infer<
+  typeof hostNotificationCloudEntrySchemaV213
+>;
+
+/**
+ * The image of a sandbox setup the person saved did not build. Server-written,
+ * cloud feed only.
+ */
+const setupImageFailedEntryArm = lazySchema(() =>
+  z.object({
+    ...hostNotificationEntryBaseFields,
+    kind: z.literal("setup.image.failed"),
+    outcome: z.literal("errored"),
+    payload: hostNotificationPayloadSchema,
+  }),
+);
+
+/**
+ * A sandbox setup was sent to the person, who can save it. Cleared once it no
+ * longer waits. Server-written, cloud feed only.
+ */
+const setupProposalSentEntryArm = lazySchema(() =>
+  z.object({
+    ...hostNotificationEntryBaseFields,
+    kind: z.literal("setup.proposal.sent"),
+    outcome: z.literal("completed"),
+    payload: hostNotificationPayloadSchema,
+  }),
+);
+
+/** CloudFeed `@1.14`: `@1.13`'s arms plus the two sandbox setup kinds. FROZEN. */
+export const hostNotificationCloudEntrySchemaV214 = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...hostNotificationCloudEntrySchemaV213.options,
+    setupImageFailedEntryArm,
+    setupProposalSentEntryArm,
+  ]),
+);
+export type HostNotificationCloudEntryV214 = z.infer<
+  typeof hostNotificationCloudEntrySchemaV214
+>;
+
+/**
+ * A bot can't answer in a service outside Traycer until a person acts: it is
+ * out of credits, or its sign-in ran out. Or a message of it did not reach the
+ * service (`post_failed`). One row per bot, service and cause,
+ * written on the bot's computer and resolved there once the cause is gone.
+ *
+ * Shaped exactly like the released `needs_action` arms (`outcome: null` plus a
+ * `resolvedAt` lifecycle), as `request.opened` is.
+ */
+const botServiceEntryArm = lazySchema(() =>
+  z.object({
+    ...hostNotificationEntryBaseFields,
+    kind: z.literal("bot.service"),
+    outcome: z.null(),
+    resolvedAt: z.number().int().nonnegative().nullable(),
+    payload: hostNotificationPayloadSchema,
+  }),
+);
+
+/**
+ * A bot found something worth telling a person: the answer it names. The bot
+ * decides which answers are.
+ */
+const botToldEntryArm = lazySchema(() =>
+  z.object({
+    ...hostNotificationEntryBaseFields,
+    kind: z.literal("bot.told"),
+    outcome: z.literal("completed"),
+    payload: hostNotificationPayloadSchema,
+  }),
+);
+
+/**
+ * An admin of a service approved a connection the person asked for, which they
+ * can connect now. Server-written, cloud feed only.
+ */
+const connectorApprovedEntryArm = lazySchema(() =>
+  z.object({
+    ...hostNotificationEntryBaseFields,
+    kind: z.literal("connector.approved"),
+    outcome: z.literal("completed"),
+    payload: hostNotificationPayloadSchema,
+  }),
+);
+
+/**
+ * `@2.7`'s arms plus `bot.service` and `bot.told`; list `@2.8` / feed
+ * `@1.12`. A NEW minor because a GUI that negotiated list `@2.7` or feed `@1.11` cannot absorb an
+ * unknown arm.
+ */
+export const hostNotificationEntrySchemaV29 = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...hostNotificationEntrySchemaV28.options,
+    botServiceEntryArm,
+    botToldEntryArm,
+  ]),
+);
+export type HostNotificationEntryV29 = z.infer<
+  typeof hostNotificationEntrySchemaV29
+>;
+
+/** CloudFeed `@1.15`: `@1.14`'s arms plus `bot.service`, `bot.told` and
+ * `connector.approved`. FROZEN. */
+export const hostNotificationCloudEntrySchemaV215 = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...hostNotificationCloudEntrySchemaV214.options,
+    botServiceEntryArm,
+    botToldEntryArm,
+    connectorApprovedEntryArm,
+  ]),
+);
+export type HostNotificationCloudEntryV215 = z.infer<
+  typeof hostNotificationCloudEntrySchemaV215
+>;
+
+/**
+ * The person's request to an organization's owner, for a connector, ended.
+ * Server-written, cloud feed only.
+ */
+const connectorRequestEndedEntryArm = lazySchema(() =>
+  z.object({
+    ...hostNotificationEntryBaseFields,
+    kind: z.literal("connector.request.ended"),
+    outcome: z.literal("completed"),
+    payload: hostNotificationPayloadSchema,
+  }),
+);
+
+/** CloudFeed `@1.16`: `@1.15`'s arms plus `connector.request.ended`. FROZEN. */
+export const hostNotificationCloudEntrySchemaV216 = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...hostNotificationCloudEntrySchemaV215.options,
+    connectorRequestEndedEntryArm,
+  ]),
+);
+export type HostNotificationCloudEntryV216 = z.infer<
+  typeof hostNotificationCloudEntrySchemaV216
+>;
+
+/**
+ * A member claimed one of the team's computers, told to the team's other
+ * members. Server-written, cloud feed only.
+ */
+const teamComputerClaimedEntryArm = lazySchema(() =>
+  z.object({
+    ...hostNotificationEntryBaseFields,
+    kind: z.literal("team.computer.claimed"),
+    outcome: z.literal("completed"),
+    payload: hostNotificationPayloadSchema,
+  }),
+);
+
+/** Latest cloud entry union: cloudFeed `@1.16`'s arms plus
+ * `team.computer.claimed`; cloudFeed `@1.17`. */
+export const hostNotificationCloudEntrySchemaV217 = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...hostNotificationCloudEntrySchemaV216.options,
+    teamComputerClaimedEntryArm,
+  ]),
+);
+export type HostNotificationCloudEntryV217 = z.infer<
+  typeof hostNotificationCloudEntrySchemaV217
+>;
+
+/**
  * Narrows a widest-union entry to the released union. Derived from
  * {@link RELEASED_HOST_NOTIFICATION_KINDS} rather than listing the exclusions:
  * this predicate is the downgrade bridge's last guard against an
@@ -833,7 +1041,7 @@ export type HostNotificationCloudEntryV212 = z.infer<
  * excluded by DEFAULT, not by remembering to name it here.
  */
 export function isReleasedHostNotificationEntry(
-  entry: HostNotificationCloudEntryV212,
+  entry: HostNotificationCloudEntryV217,
 ): entry is HostNotificationEntry {
   return RELEASED_HOST_NOTIFICATION_KINDS.includes(entry.kind);
 }
@@ -854,6 +1062,7 @@ export const HOST_NOTIFICATION_PENDING_PROMPT_KINDS: readonly HostNotificationKi
     "browser.human.needed",
     "feedback.drafted",
     "request.opened",
+    "bot.service",
   ];
 
 /** The kinds addressed to a team's admins (and, joined, to its newcomer). */
@@ -959,10 +1168,16 @@ export const V27_CLOUD_NOTIFICATION_KINDS: readonly HostNotificationKind[] = [
   ...V26_CLOUD_NOTIFICATION_KINDS,
   "feedback.drafted",
 ];
-/** Origin-store vocabulary from list @2.7 / feed @1.11 onward. */
+/** Origin-store vocabulary of list @2.7 / feed @1.11. */
 export const V28_HOST_NOTIFICATION_KINDS: readonly HostNotificationKind[] = [
   ...V27_HOST_NOTIFICATION_KINDS,
   "request.opened",
+];
+/** Origin-store vocabulary from list @2.8 / feed @1.12 onward. */
+export const V29_HOST_NOTIFICATION_KINDS: readonly HostNotificationKind[] = [
+  ...V28_HOST_NOTIFICATION_KINDS,
+  "bot.service",
+  "bot.told",
 ];
 /** Frozen cloudFeed @1.8 vocabulary. */
 export const V28_CLOUD_NOTIFICATION_KINDS: readonly HostNotificationKind[] = [
@@ -990,10 +1205,39 @@ export const V211_CLOUD_NOTIFICATION_KINDS: readonly HostNotificationKind[] = [
   ...V210_CLOUD_NOTIFICATION_KINDS,
   "a2a.review.decided",
 ];
-/** Every kind this build can carry, on the newest version of each surface. */
-export const ALL_HOST_NOTIFICATION_KINDS: readonly HostNotificationKind[] = [
+/** Frozen cloudFeed @1.12 vocabulary. */
+export const V212_CLOUD_NOTIFICATION_KINDS: readonly HostNotificationKind[] = [
   ...V211_CLOUD_NOTIFICATION_KINDS,
   "a2a.review.pending",
+];
+/** Frozen cloudFeed @1.13 vocabulary. */
+export const V213_CLOUD_NOTIFICATION_KINDS: readonly HostNotificationKind[] = [
+  ...V212_CLOUD_NOTIFICATION_KINDS,
+  "task.move.requested",
+  "task.move.ended",
+];
+/** Frozen cloudFeed @1.14 vocabulary. */
+export const V214_CLOUD_NOTIFICATION_KINDS: readonly HostNotificationKind[] = [
+  ...V213_CLOUD_NOTIFICATION_KINDS,
+  "setup.image.failed",
+  "setup.proposal.sent",
+];
+/** Frozen cloudFeed @1.15 vocabulary. */
+export const V215_CLOUD_NOTIFICATION_KINDS: readonly HostNotificationKind[] = [
+  ...V214_CLOUD_NOTIFICATION_KINDS,
+  "bot.service",
+  "bot.told",
+  "connector.approved",
+];
+/** Frozen cloudFeed @1.16 vocabulary. */
+export const V216_CLOUD_NOTIFICATION_KINDS: readonly HostNotificationKind[] = [
+  ...V215_CLOUD_NOTIFICATION_KINDS,
+  "connector.request.ended",
+];
+/** Every kind this build can carry, on the newest version of each surface. */
+export const ALL_HOST_NOTIFICATION_KINDS: readonly HostNotificationKind[] = [
+  ...V216_CLOUD_NOTIFICATION_KINDS,
+  "team.computer.claimed",
 ];
 
 /**
@@ -1033,7 +1277,8 @@ export function visibleHostNotificationKinds(
     case "host.notifications.list":
       if (schemaVersion.major === 1) return RELEASED_HOST_NOTIFICATION_KINDS;
       if (schemaVersion.major === 2) {
-        if (schemaVersion.minor >= 7) return V28_HOST_NOTIFICATION_KINDS;
+        if (schemaVersion.minor >= 8) return V29_HOST_NOTIFICATION_KINDS;
+        if (schemaVersion.minor === 7) return V28_HOST_NOTIFICATION_KINDS;
         if (schemaVersion.minor === 6) return V27_HOST_NOTIFICATION_KINDS;
         if (schemaVersion.minor === 5) return V26_HOST_NOTIFICATION_KINDS;
         if (schemaVersion.minor === 4) return V24_HOST_NOTIFICATION_KINDS;
@@ -1046,7 +1291,8 @@ export function visibleHostNotificationKinds(
       return RELEASED_HOST_NOTIFICATION_KINDS;
     case "host.notifications.feed.subscribe":
       if (schemaVersion.major === 1) {
-        if (schemaVersion.minor >= 11) return V28_HOST_NOTIFICATION_KINDS;
+        if (schemaVersion.minor >= 12) return V29_HOST_NOTIFICATION_KINDS;
+        if (schemaVersion.minor === 11) return V28_HOST_NOTIFICATION_KINDS;
         if (schemaVersion.minor >= 8) return V27_HOST_NOTIFICATION_KINDS;
         if (schemaVersion.minor === 7) return V26_HOST_NOTIFICATION_KINDS;
         if (schemaVersion.minor === 6) return V24_HOST_NOTIFICATION_KINDS;
@@ -1068,7 +1314,12 @@ export function visibleHostNotificationKinds(
     // compatibility buckets from here rather than re-deciding `minor >= 1`.
     case "host.notifications.cloudFeed.subscribe":
       if (schemaVersion.major === 1) {
-        if (schemaVersion.minor >= 12) return ALL_HOST_NOTIFICATION_KINDS;
+        if (schemaVersion.minor >= 17) return ALL_HOST_NOTIFICATION_KINDS;
+        if (schemaVersion.minor === 16) return V216_CLOUD_NOTIFICATION_KINDS;
+        if (schemaVersion.minor === 15) return V215_CLOUD_NOTIFICATION_KINDS;
+        if (schemaVersion.minor === 14) return V214_CLOUD_NOTIFICATION_KINDS;
+        if (schemaVersion.minor === 13) return V213_CLOUD_NOTIFICATION_KINDS;
+        if (schemaVersion.minor === 12) return V212_CLOUD_NOTIFICATION_KINDS;
         if (schemaVersion.minor === 11) return V211_CLOUD_NOTIFICATION_KINDS;
         if (schemaVersion.minor === 10) return V210_CLOUD_NOTIFICATION_KINDS;
         if (schemaVersion.minor === 9) return V29_CLOUD_NOTIFICATION_KINDS;
@@ -1470,6 +1721,16 @@ export const hostNotificationsListResponseSchemaV27 = lazySchema(() =>
 );
 export type HostNotificationsListResponseV27 = z.infer<
   typeof hostNotificationsListResponseSchemaV27
+>;
+
+export const hostNotificationsListResponseSchemaV28 = lazySchema(() =>
+  z.object({
+    entries: z.array(hostNotificationEntrySchemaV29),
+    nextCursor: hostNotificationsCursorSchema.nullable(),
+  }),
+);
+export type HostNotificationsListResponseV28 = z.infer<
+  typeof hostNotificationsListResponseSchemaV28
 >;
 
 export const hostNotificationsListResponseSchemaV26 = lazySchema(() =>
@@ -2628,6 +2889,88 @@ export type HostNotificationsSubscribeServerFrameV111 = z.infer<
   typeof hostNotificationsSubscribeServerFrameSchemaV111
 >;
 
+/**
+ * Feed `@1.12` server frames: `@1.11`'s frame kinds and summaries, every entry
+ * slot widened to `hostNotificationEntrySchemaV29` (`bot.service`,
+ * `bot.told`). Written out in full for the reason `@1.4` is.
+ */
+const hostNotificationsSnapshotSchemaV112 = lazySchema(() =>
+  z.object({
+    kind: z.literal("snapshot"),
+    ...textFrameFields,
+    attention: z.object({
+      entries: z.array(hostNotificationEntrySchemaV29),
+      nextCursor: hostNotificationsAttentionCursorSchema.nullable(),
+    }),
+    recent: z.object({
+      entries: z.array(hostNotificationEntrySchemaV29),
+      nextCursor: hostNotificationsChronologicalCursorSchema.nullable(),
+    }),
+    summary: hostNotificationsSummarySchemaV110,
+  }),
+);
+const hostNotificationsLocalPartitionSnapshotSchemaV112 = lazySchema(() =>
+  hostNotificationsSnapshotSchemaV112.extend({
+    kind: z.literal("partitionSnapshot"),
+    partition: hostNotificationsLocalPartitionSchema,
+  }),
+);
+export const hostNotificationsSubscribeServerFrameSchemaV112 = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    hostNotificationsLocalPartitionSnapshotSchemaV112,
+    hostNotificationsSnapshotSchemaV112,
+    z.object({
+      kind: z.literal("upserted"),
+      ...textFrameFields,
+      entry: hostNotificationEntrySchemaV29,
+      removedIds: nonDuplicateIdArraySchema(0),
+      summary: hostNotificationsSummarySchemaV110,
+    }),
+    z.object({
+      kind: z.literal("readStateChanged"),
+      ...textFrameFields,
+      ids: z.array(z.string()).min(1),
+      entityRefs: z.array(hostNotificationsEntityRefSchema),
+      readAt: z.number().int().nonnegative().nullable(),
+      resolvedAt: z.number().int().nonnegative().nullable(),
+      removedIds: nonDuplicateIdArraySchema(0),
+      summary: hostNotificationsSummarySchemaV110,
+    }),
+    z.object({
+      kind: z.literal("removed"),
+      ...textFrameFields,
+      removedIds: nonDuplicateIdArraySchema(1),
+      summary: hostNotificationsSummarySchemaV110,
+    }),
+    z.object({
+      kind: z.literal("cleared"),
+      ...textFrameFields,
+      beforeUpdatedAt: z.number().int().nonnegative(),
+      removedIds: nonDuplicateIdArraySchema(0),
+      summary: hostNotificationsSummarySchemaV110,
+    }),
+    z.object({
+      kind: z.literal("channelEmission"),
+      ...textFrameFields,
+      emissionId: z.string(),
+      channelId: hostNotificationChannelIdSchema,
+      severity: hostNotificationSeveritySchema,
+      rows: z.array(hostNotificationEntrySchemaV29).min(1),
+      reason: hostNotificationsChannelEmissionReasonSchema,
+    }),
+    z.object({
+      kind: z.literal("pong"),
+      ...textFrameFields,
+    }),
+    hostNotificationsCopyDeltaFrameSchemaV19.extend({
+      rows: z.array(hostNotificationEntrySchemaV29),
+    }),
+  ]),
+);
+export type HostNotificationsSubscribeServerFrameV112 = z.infer<
+  typeof hostNotificationsSubscribeServerFrameSchemaV112
+>;
+
 /** Released `indicatorState@1.0` entity flags. FROZEN. */
 export const hostNotificationsIndicatorStateSchemaV10 = lazySchema(() =>
   z.object({
@@ -2655,14 +2998,30 @@ export type HostNotificationsIndicatorStateV11 = z.infer<
 >;
 
 /**
- * `indicatorState@1.2`: how many of the entity's visible notifications are
- * unread and cleared by reading it (prompts, failures and completions; an
- * informational row is neither), beside the flags. `null` only when an `@1.1`
- * host answered, which did not count: a client keeps the flags then.
+ * Released `indicatorState@1.2` entity flags: how many of the entity's visible
+ * notifications are unread and cleared by reading it (prompts, failures and
+ * completions; an informational row is neither), beside the flags. `null` only
+ * when an `@1.1` host answered, which did not count: a client keeps the flags
+ * then. FROZEN.
  */
-export const hostNotificationsIndicatorStateSchema = lazySchema(() =>
+export const hostNotificationsIndicatorStateSchemaV12 = lazySchema(() =>
   hostNotificationsIndicatorStateSchemaV11.extend({
     unreadCount: z.number().int().nonnegative().nullable(),
+  }),
+);
+export type HostNotificationsIndicatorStateV12 = z.infer<
+  typeof hostNotificationsIndicatorStateSchemaV12
+>;
+
+/**
+ * `indicatorState@1.3`: whether, of the unread rows that light `unreadDone`,
+ * at least one is not a reply its sender marked `skippable`. A row without a
+ * mark counts as worth reading. `null` only when an `@1.2` host answered,
+ * which did not say: a client goes by `unreadDone` then.
+ */
+export const hostNotificationsIndicatorStateSchema = lazySchema(() =>
+  hostNotificationsIndicatorStateSchemaV12.extend({
+    unreadWorthReading: z.boolean().nullable(),
   }),
 );
 export type HostNotificationsIndicatorState = z.infer<
@@ -2717,11 +3076,24 @@ export type HostNotificationsIndicatorStateResponseV11 = z.infer<
 >;
 
 /**
- * `@1.2` also says whether the answer is the host's whole origin (`complete:
- * true`), or the empty local partition it serves while its cloud lane carries
- * its rows (`false`). `null` only when an `@1.1` host answered, which did not
- * say: a client keeps what the cloud lane told it then.
+ * Released `indicatorState@1.2` response. It also says whether the answer is
+ * the host's whole origin (`complete: true`), or the empty local partition it
+ * serves while its cloud lane carries its rows (`false`). `null` only when an
+ * `@1.1` host answered, which did not say: a client keeps what the cloud lane
+ * told it then. FROZEN.
  */
+export const hostNotificationsIndicatorStateResponseSchemaV12 = lazySchema(() =>
+  z.object({
+    epics: z.record(z.string(), hostNotificationsIndicatorStateSchemaV12),
+    chats: z.record(z.string(), hostNotificationsIndicatorStateSchemaV12),
+    complete: z.boolean().nullable(),
+  }),
+);
+export type HostNotificationsIndicatorStateResponseV12 = z.infer<
+  typeof hostNotificationsIndicatorStateResponseSchemaV12
+>;
+
+/** `@1.3`: `@1.2`'s answer with each entity's `unreadWorthReading`. */
 export const hostNotificationsIndicatorStateResponseSchema = lazySchema(() =>
   z.object({
     epics: z.record(z.string(), hostNotificationsIndicatorStateSchema),
@@ -2813,6 +3185,13 @@ export const hostNotificationsListV27 = defineRpcContract({
   schemaVersion: { major: 2, minor: 7 } as const,
   requestSchema: hostNotificationsListRequestSchemaV22,
   responseSchema: hostNotificationsListResponseSchemaV27,
+});
+
+export const hostNotificationsListV28 = defineRpcContract({
+  method: "host.notifications.list",
+  schemaVersion: { major: 2, minor: 8 } as const,
+  requestSchema: hostNotificationsListRequestSchemaV22,
+  responseSchema: hostNotificationsListResponseSchemaV28,
 });
 
 export const hostNotificationsListUpgradeV10ToV20 = defineUpgradePath<
@@ -3056,11 +3435,22 @@ export const hostNotificationsListUpgradeV26ToV27 = defineUpgradePath<
   upgradeResponse: (response) => response,
 });
 
-export const hostNotificationsListDowngradeV27ToV10 = defineDowngradePath<
+export const hostNotificationsListUpgradeV27ToV28 = defineUpgradePath<
   typeof hostNotificationsListV27,
-  typeof hostNotificationsListV10
+  typeof hostNotificationsListV28
 >({
   from: hostNotificationsListV27.schemaVersion,
+  to: hostNotificationsListV28.schemaVersion,
+  // A `@2.7` response is a valid `@2.8` response: the union only gains arms.
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
+export const hostNotificationsListDowngradeV28ToV10 = defineDowngradePath<
+  typeof hostNotificationsListV28,
+  typeof hostNotificationsListV10
+>({
+  from: hostNotificationsListV28.schemaVersion,
   to: hostNotificationsListV10.schemaVersion,
   downgradeRequest: (request) => {
     if ("home" in request) {
@@ -3947,6 +4337,251 @@ export const hostNotificationsCloudFeedSubscribeV112 = defineStreamRpcContract({
   clientFrameSchema: hostNotificationsCloudFeedSubscribeClientFrameSchemaV10,
 });
 
+export const hostNotificationsCloudFeedRowSchemaV113 = lazySchema(() =>
+  z.object({
+    ...hostNotificationsCloudFeedRowSchema.shape,
+    entry: hostNotificationCloudEntrySchemaV213,
+  }),
+);
+export type HostNotificationsCloudFeedRowV113 = z.infer<
+  typeof hostNotificationsCloudFeedRowSchemaV113
+>;
+
+const hostNotificationsCloudFeedSnapshotSchemaV113 = lazySchema(() =>
+  z.object({
+    kind: z.literal("snapshot"),
+    ...textFrameFields,
+    connectionState: z.literal("connected"),
+    version: z.number().int().nonnegative(),
+    rows: z.array(hostNotificationsCloudFeedRowSchemaV113),
+    summary: hostNotificationsCloudFeedSummarySchema,
+  }),
+);
+const hostNotificationsCloudFeedPartitionSnapshotSchemaV113 = lazySchema(() =>
+  hostNotificationsCloudFeedSnapshotSchemaV113.extend({
+    kind: z.literal("partitionSnapshot"),
+    partition: hostNotificationsCloudPartitionSchema,
+  }),
+);
+export const hostNotificationsCloudFeedSubscribeServerFrameSchemaV113 =
+  lazySchema(() =>
+    z.discriminatedUnion("kind", [
+      hostNotificationsCloudFeedPartitionSnapshotSchemaV113,
+      hostNotificationsCloudFeedSnapshotSchemaV113,
+      hostNotificationsCloudFeedConnectionStateSchemaV10,
+      hostNotificationsCloudFeedPongSchemaV10,
+    ]),
+  );
+export type HostNotificationsCloudFeedSubscribeServerFrameV113 = z.infer<
+  typeof hostNotificationsCloudFeedSubscribeServerFrameSchemaV113
+>;
+
+/** Additive minor: `@1.12`'s open request and client frames; the entry union
+ * widens by `task.move.requested` and `task.move.ended`. */
+export const hostNotificationsCloudFeedSubscribeV113 = defineStreamRpcContract({
+  method: "host.notifications.cloudFeed.subscribe",
+  schemaVersion: { major: 1, minor: 13 } as const,
+  openRequestSchema: hostNotificationsCloudFeedSubscribeOpenRequestSchemaV10,
+  serverFrameSchema: hostNotificationsCloudFeedSubscribeServerFrameSchemaV113,
+  clientFrameSchema: hostNotificationsCloudFeedSubscribeClientFrameSchemaV10,
+});
+
+export const hostNotificationsCloudFeedRowSchemaV114 = lazySchema(() =>
+  z.object({
+    ...hostNotificationsCloudFeedRowSchema.shape,
+    entry: hostNotificationCloudEntrySchemaV214,
+  }),
+);
+export type HostNotificationsCloudFeedRowV114 = z.infer<
+  typeof hostNotificationsCloudFeedRowSchemaV114
+>;
+
+const hostNotificationsCloudFeedSnapshotSchemaV114 = lazySchema(() =>
+  z.object({
+    kind: z.literal("snapshot"),
+    ...textFrameFields,
+    connectionState: z.literal("connected"),
+    version: z.number().int().nonnegative(),
+    rows: z.array(hostNotificationsCloudFeedRowSchemaV114),
+    summary: hostNotificationsCloudFeedSummarySchema,
+  }),
+);
+const hostNotificationsCloudFeedPartitionSnapshotSchemaV114 = lazySchema(() =>
+  hostNotificationsCloudFeedSnapshotSchemaV114.extend({
+    kind: z.literal("partitionSnapshot"),
+    partition: hostNotificationsCloudPartitionSchema,
+  }),
+);
+export const hostNotificationsCloudFeedSubscribeServerFrameSchemaV114 =
+  lazySchema(() =>
+    z.discriminatedUnion("kind", [
+      hostNotificationsCloudFeedPartitionSnapshotSchemaV114,
+      hostNotificationsCloudFeedSnapshotSchemaV114,
+      hostNotificationsCloudFeedConnectionStateSchemaV10,
+      hostNotificationsCloudFeedPongSchemaV10,
+    ]),
+  );
+export type HostNotificationsCloudFeedSubscribeServerFrameV114 = z.infer<
+  typeof hostNotificationsCloudFeedSubscribeServerFrameSchemaV114
+>;
+
+/** Additive minor: `@1.13`'s open request and client frames; the entry union
+ * widens by `setup.image.failed` and `setup.proposal.sent`. */
+export const hostNotificationsCloudFeedSubscribeV114 = defineStreamRpcContract({
+  method: "host.notifications.cloudFeed.subscribe",
+  schemaVersion: { major: 1, minor: 14 } as const,
+  openRequestSchema: hostNotificationsCloudFeedSubscribeOpenRequestSchemaV10,
+  serverFrameSchema: hostNotificationsCloudFeedSubscribeServerFrameSchemaV114,
+  clientFrameSchema: hostNotificationsCloudFeedSubscribeClientFrameSchemaV10,
+});
+
+export const hostNotificationsCloudFeedRowSchemaV115 = lazySchema(() =>
+  z.object({
+    ...hostNotificationsCloudFeedRowSchema.shape,
+    entry: hostNotificationCloudEntrySchemaV215,
+  }),
+);
+export type HostNotificationsCloudFeedRowV115 = z.infer<
+  typeof hostNotificationsCloudFeedRowSchemaV115
+>;
+
+const hostNotificationsCloudFeedSnapshotSchemaV115 = lazySchema(() =>
+  z.object({
+    kind: z.literal("snapshot"),
+    ...textFrameFields,
+    connectionState: z.literal("connected"),
+    version: z.number().int().nonnegative(),
+    rows: z.array(hostNotificationsCloudFeedRowSchemaV115),
+    summary: hostNotificationsCloudFeedSummarySchema,
+  }),
+);
+const hostNotificationsCloudFeedPartitionSnapshotSchemaV115 = lazySchema(() =>
+  hostNotificationsCloudFeedSnapshotSchemaV115.extend({
+    kind: z.literal("partitionSnapshot"),
+    partition: hostNotificationsCloudPartitionSchema,
+  }),
+);
+export const hostNotificationsCloudFeedSubscribeServerFrameSchemaV115 =
+  lazySchema(() =>
+    z.discriminatedUnion("kind", [
+      hostNotificationsCloudFeedPartitionSnapshotSchemaV115,
+      hostNotificationsCloudFeedSnapshotSchemaV115,
+      hostNotificationsCloudFeedConnectionStateSchemaV10,
+      hostNotificationsCloudFeedPongSchemaV10,
+    ]),
+  );
+export type HostNotificationsCloudFeedSubscribeServerFrameV115 = z.infer<
+  typeof hostNotificationsCloudFeedSubscribeServerFrameSchemaV115
+>;
+
+/** Additive minor: `@1.14`'s open request and client frames; the entry union
+ * widens by `bot.service`, `bot.told` and `connector.approved`. */
+export const hostNotificationsCloudFeedSubscribeV115 = defineStreamRpcContract({
+  method: "host.notifications.cloudFeed.subscribe",
+  schemaVersion: { major: 1, minor: 15 } as const,
+  openRequestSchema: hostNotificationsCloudFeedSubscribeOpenRequestSchemaV10,
+  serverFrameSchema: hostNotificationsCloudFeedSubscribeServerFrameSchemaV115,
+  clientFrameSchema: hostNotificationsCloudFeedSubscribeClientFrameSchemaV10,
+});
+
+export const hostNotificationsCloudFeedRowSchemaV116 = lazySchema(() =>
+  z.object({
+    ...hostNotificationsCloudFeedRowSchema.shape,
+    entry: hostNotificationCloudEntrySchemaV216,
+  }),
+);
+export type HostNotificationsCloudFeedRowV116 = z.infer<
+  typeof hostNotificationsCloudFeedRowSchemaV116
+>;
+
+const hostNotificationsCloudFeedSnapshotSchemaV116 = lazySchema(() =>
+  z.object({
+    kind: z.literal("snapshot"),
+    ...textFrameFields,
+    connectionState: z.literal("connected"),
+    version: z.number().int().nonnegative(),
+    rows: z.array(hostNotificationsCloudFeedRowSchemaV116),
+    summary: hostNotificationsCloudFeedSummarySchema,
+  }),
+);
+const hostNotificationsCloudFeedPartitionSnapshotSchemaV116 = lazySchema(() =>
+  hostNotificationsCloudFeedSnapshotSchemaV116.extend({
+    kind: z.literal("partitionSnapshot"),
+    partition: hostNotificationsCloudPartitionSchema,
+  }),
+);
+export const hostNotificationsCloudFeedSubscribeServerFrameSchemaV116 =
+  lazySchema(() =>
+    z.discriminatedUnion("kind", [
+      hostNotificationsCloudFeedPartitionSnapshotSchemaV116,
+      hostNotificationsCloudFeedSnapshotSchemaV116,
+      hostNotificationsCloudFeedConnectionStateSchemaV10,
+      hostNotificationsCloudFeedPongSchemaV10,
+    ]),
+  );
+export type HostNotificationsCloudFeedSubscribeServerFrameV116 = z.infer<
+  typeof hostNotificationsCloudFeedSubscribeServerFrameSchemaV116
+>;
+
+/** Additive minor: `@1.15`'s open request and client frames; the entry union
+ * widens by `connector.request.ended`. */
+export const hostNotificationsCloudFeedSubscribeV116 = defineStreamRpcContract({
+  method: "host.notifications.cloudFeed.subscribe",
+  schemaVersion: { major: 1, minor: 16 } as const,
+  openRequestSchema: hostNotificationsCloudFeedSubscribeOpenRequestSchemaV10,
+  serverFrameSchema: hostNotificationsCloudFeedSubscribeServerFrameSchemaV116,
+  clientFrameSchema: hostNotificationsCloudFeedSubscribeClientFrameSchemaV10,
+});
+
+export const hostNotificationsCloudFeedRowSchemaV117 = lazySchema(() =>
+  z.object({
+    ...hostNotificationsCloudFeedRowSchema.shape,
+    entry: hostNotificationCloudEntrySchemaV217,
+  }),
+);
+export type HostNotificationsCloudFeedRowV117 = z.infer<
+  typeof hostNotificationsCloudFeedRowSchemaV117
+>;
+
+const hostNotificationsCloudFeedSnapshotSchemaV117 = lazySchema(() =>
+  z.object({
+    kind: z.literal("snapshot"),
+    ...textFrameFields,
+    connectionState: z.literal("connected"),
+    version: z.number().int().nonnegative(),
+    rows: z.array(hostNotificationsCloudFeedRowSchemaV117),
+    summary: hostNotificationsCloudFeedSummarySchema,
+  }),
+);
+const hostNotificationsCloudFeedPartitionSnapshotSchemaV117 = lazySchema(() =>
+  hostNotificationsCloudFeedSnapshotSchemaV117.extend({
+    kind: z.literal("partitionSnapshot"),
+    partition: hostNotificationsCloudPartitionSchema,
+  }),
+);
+export const hostNotificationsCloudFeedSubscribeServerFrameSchemaV117 =
+  lazySchema(() =>
+    z.discriminatedUnion("kind", [
+      hostNotificationsCloudFeedPartitionSnapshotSchemaV117,
+      hostNotificationsCloudFeedSnapshotSchemaV117,
+      hostNotificationsCloudFeedConnectionStateSchemaV10,
+      hostNotificationsCloudFeedPongSchemaV10,
+    ]),
+  );
+export type HostNotificationsCloudFeedSubscribeServerFrameV117 = z.infer<
+  typeof hostNotificationsCloudFeedSubscribeServerFrameSchemaV117
+>;
+
+/** Additive minor: `@1.16`'s open request and client frames; the entry union
+ * widens by `team.computer.claimed`. */
+export const hostNotificationsCloudFeedSubscribeV117 = defineStreamRpcContract({
+  method: "host.notifications.cloudFeed.subscribe",
+  schemaVersion: { major: 1, minor: 17 } as const,
+  openRequestSchema: hostNotificationsCloudFeedSubscribeOpenRequestSchemaV10,
+  serverFrameSchema: hostNotificationsCloudFeedSubscribeServerFrameSchemaV117,
+  clientFrameSchema: hostNotificationsCloudFeedSubscribeClientFrameSchemaV10,
+});
+
 /**
  * The whole of a per-entry mutation: WHICH entry.
  *
@@ -4198,6 +4833,16 @@ export const hostNotificationsFeedSubscribeV111 = defineStreamRpcContract({
   clientFrameSchema: hostNotificationsSubscribeClientFrameSchemaV19,
 });
 
+/** Additive minor: `@1.11`'s open request, client frames and frame kinds; the
+ * entry union widens by `bot.service` and `bot.told`. */
+export const hostNotificationsFeedSubscribeV112 = defineStreamRpcContract({
+  method: "host.notifications.feed.subscribe",
+  schemaVersion: { major: 1, minor: 12 } as const,
+  openRequestSchema: hostNotificationsSubscribeOpenRequestSchemaV19,
+  serverFrameSchema: hostNotificationsSubscribeServerFrameSchemaV112,
+  clientFrameSchema: hostNotificationsSubscribeClientFrameSchemaV19,
+});
+
 export const hostNotificationsIndicatorStateV10 = defineRpcContract({
   method: "host.notifications.indicatorState",
   schemaVersion: { major: 1, minor: 0 } as const,
@@ -4227,6 +4872,14 @@ export const hostNotificationsIndicatorStateV12 = defineRpcContract({
   method: "host.notifications.indicatorState",
   schemaVersion: { major: 1, minor: 2 } as const,
   requestSchema: hostNotificationsIndicatorStateRequestSchemaV11,
+  responseSchema: hostNotificationsIndicatorStateResponseSchemaV12,
+});
+
+/** `@1.3` adds each entity's `unreadWorthReading`; the request is `@1.1`'s. */
+export const hostNotificationsIndicatorStateV13 = defineRpcContract({
+  method: "host.notifications.indicatorState",
+  schemaVersion: { major: 1, minor: 3 } as const,
+  requestSchema: hostNotificationsIndicatorStateRequestSchemaV11,
   responseSchema: hostNotificationsIndicatorStateResponseSchema,
 });
 
@@ -4238,7 +4891,7 @@ export const hostNotificationsIndicatorStateV12 = defineRpcContract({
  * registry's `typeof` entries would then disagree about which is canonical.
  */
 export const hostNotificationsIndicatorState =
-  hostNotificationsIndicatorStateV12;
+  hostNotificationsIndicatorStateV13;
 
 /**
  * A v1.0 peer predates fork indicators. Default the new pending-class flag to
@@ -4300,11 +4953,41 @@ export const hostNotificationsIndicatorStateUpgradeV11ToV12 = defineUpgradePath<
 
 function addUnknownUnreadCount(
   states: Readonly<Record<string, HostNotificationsIndicatorStateV11>>,
-): Record<string, HostNotificationsIndicatorState> {
+): Record<string, HostNotificationsIndicatorStateV12> {
   return Object.fromEntries(
     Object.entries(states).map(([id, state]) => [
       id,
       { ...state, unreadCount: null },
+    ]),
+  );
+}
+
+/**
+ * A v1.2 peer did not say which unread rows are worth reading. Its entities
+ * say `unreadWorthReading: null`, never `false`: a `false` would take the
+ * highlight from an unread answer that `unreadDone` still lights.
+ */
+export const hostNotificationsIndicatorStateUpgradeV12ToV13 = defineUpgradePath<
+  typeof hostNotificationsIndicatorStateV12,
+  typeof hostNotificationsIndicatorStateV13
+>({
+  from: hostNotificationsIndicatorStateV12.schemaVersion,
+  to: hostNotificationsIndicatorStateV13.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => ({
+    epics: addUnknownWorthReading(response.epics),
+    chats: addUnknownWorthReading(response.chats),
+    complete: response.complete,
+  }),
+});
+
+function addUnknownWorthReading(
+  states: Readonly<Record<string, HostNotificationsIndicatorStateV12>>,
+): Record<string, HostNotificationsIndicatorState> {
+  return Object.fromEntries(
+    Object.entries(states).map(([id, state]) => [
+      id,
+      { ...state, unreadWorthReading: null },
     ]),
   );
 }

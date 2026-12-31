@@ -1,10 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect } from "react";
+import { useCallback } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import {
-  BROWSER_CATALOG_HEAD_WAKE_MAP_KEY,
-  readBrowserCatalogHeadWakeVersion,
-} from "@traycer/protocol/host/browser/catalog-head-wake-room";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import type { BrowserCatalogRecord } from "@traycer/protocol/host/browser/catalog-contracts";
 import { usePaneVisible } from "@/components/epic-tabs/pane-visibility-context";
@@ -12,7 +8,7 @@ import { useRequestContextUserId } from "@/hooks/host/use-request-context-user-i
 import { useHostQueryWithResponseMap } from "@/hooks/host/use-host-query";
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
 import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
-import { useNotificationsStore } from "@/stores/notifications/notifications-store";
+import { useCatalogInvalidation } from "@/hooks/host/use-catalog-invalidation";
 import { withoutClosedBrowserCatalogTabs } from "./browser-catalog-closed-tabs";
 
 type BrowserCatalogScope = "cloud" | "local-only" | "inaccessible";
@@ -43,6 +39,7 @@ export function useBrowserCatalogInventory(args: {
   const userId = useRequestContextUserId(readerClient);
   const readiness = useReactiveHostReadiness(readerClient);
   const queryClient = useQueryClient();
+  const enabled = visible && userId !== null;
   const query = useHostQueryWithResponseMap<
     HostRpcRegistry,
     "browser.catalog.read",
@@ -86,38 +83,20 @@ export function useBrowserCatalogInventory(args: {
       }
     },
     options: {
-      enabled: visible && userId !== null,
+      enabled,
       poll: visible,
       refetchOnWindowFocus: true,
       retry: false,
     },
   });
-  const doc = useNotificationsStore((state) => state.doc);
-  useEffect(() => {
-    if (userId === null) return;
-    const hints = doc.getMap<unknown>(BROWSER_CATALOG_HEAD_WAKE_MAP_KEY);
-    let observed: number | null = null;
-    const wake = (): void => {
-      const version = readBrowserCatalogHeadWakeVersion(
-        doc,
-        epicId,
-        Date.now(),
-      );
-      if (version === null || version === observed) return;
-      observed = version;
-      void queryClient.invalidateQueries({
-        queryKey: hostQueryKeys.browserCatalog(
-          readiness.hostId,
-          epicId,
-          userId,
-        ),
-        exact: true,
-      });
-    };
-    hints.observe(wake);
-    wake();
-    return () => hints.unobserve(wake);
-  }, [doc, epicId, queryClient, readiness.hostId, userId]);
+  useCatalogInvalidation({
+    catalog: "browser",
+    epicId,
+    hostId: readiness.hostId,
+    userId,
+    enabled,
+    query,
+  });
 
   const { refetch: refetchQuery } = query;
   const refetch = useCallback(() => {

@@ -14,6 +14,12 @@ import {
   withWindowsEnsureUntilMutate,
 } from "../windows-host-stop-handoff";
 
+await vi.hoisted(async () => {
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 // Finding 1 (ticket-2 review round 1): a lock-free fast read can predict
 // "no install needed" (register/start only) and skip staging; if the
 // locked re-read then discovers install IS needed (a genuinely concurrent
@@ -97,7 +103,9 @@ vi.mock("../../installer/install", () => ({
     ...callArgs: Parameters<typeof mocks.commitHostInstallSourceMock>
   ) => {
     mocks.callOrder.push("commit");
-    return mocks.commitHostInstallSourceMock(...callArgs);
+    const result = await mocks.commitHostInstallSourceMock(...callArgs);
+    mocks.readHostInstallRecordMock.mockResolvedValueOnce(result.record);
+    return result;
   },
 }));
 
@@ -122,6 +130,13 @@ vi.mock("../store-format-floor", async (importOriginal) => {
     ) => mocks.gateStoreFormatFloorMock(...callArgs),
   };
 });
+
+// Keep unrelated provision fixtures off the real scheduler on Windows.
+// The two task cases below opt into the gate with simulated reads.
+vi.mock("../../service/platforms/windows", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../service/platforms/windows")>()),
+  readWindowsServiceTaskOwnership: vi.fn(async () => ({ kind: "absent" })),
+}));
 
 vi.mock("../../service", () => ({
   createServiceController: mocks.createServiceControllerMock,
@@ -209,6 +224,11 @@ const {
   holdVersionOnSwapCommittedMock,
 } = mocks;
 
+import { SERVICE_TASK_NOT_OWNED_MESSAGE } from "../../service/platforms/windows-task-gate";
+import { SERVICE_TASK_OWNER_UNCONFIRMED_MESSAGE } from "@traycer-clients/shared/platform/host-service-notices";
+import { ensureHost } from "../ensure";
+import { readWindowsServiceTaskOwnership } from "../../service/platforms/windows";
+import { simulateWindowsTask } from "../../__tests__/support/windows-task-conflict";
 import { provisionHost, type ProvisionHostOptions } from "../provision";
 import type { HostInstallRecord } from "../../manifest/host-install";
 import type { StagedHostInstallSource } from "../../installer";
@@ -281,7 +301,7 @@ function sampleRecord(version: string): HostInstallRecord {
     signatureVerifiedAt: "2026-01-01T00:00:00.000Z",
     signatureKeyId: "test-key",
     sizeBytes: 1,
-    executablePath: "/tmp/traycer-host",
+    executablePath: process.execPath,
     executableSha256: null,
   };
 }
@@ -293,6 +313,7 @@ function sampleStaged(version: string): StagedHostInstallSource {
     archiveIsTemporary: true,
     acquiredFromLocalSource: false,
     executablePath: "/tmp/staging-dir/traycer-host",
+    executableSha256: "c".repeat(64),
     version,
     runtimeVersion: null,
     source: { kind: "registry", value: version },
@@ -1044,6 +1065,65 @@ describe("provisionHost - beforeMutate gate", () => {
     expect(beforeMutateMock).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["readable", "other-owner"],
+    ["hidden", "unconfirmed"],
+  ] as const)(
+    "refuses a %s Windows task conflict before staging or mutating the host",
+    async (visibility, reason) => {
+      simulateWindowsTask(visibility);
+      const windows = await vi.importActual<
+        typeof import("../../service/platforms/windows")
+      >("../../service/platforms/windows");
+      vi.mocked(readWindowsServiceTaskOwnership).mockImplementationOnce(
+        windows.readWindowsServiceTaskOwnership,
+      );
+      createServiceControllerMock.mockReturnValue({
+        status: async () => ({
+          state: "not-installed",
+          version: null,
+          listenUrl: null,
+          pid: null,
+        }),
+      });
+      readHostInstallRecordMock.mockResolvedValue(null);
+      const beforeMutate = vi.fn(async () => {
+        throw new Error(
+          "provisioning reached mutation for another user's task",
+        );
+      });
+      await expect(
+        ensureHost({
+          runtime: makeRuntime(),
+          versionRequest: "2.0.0",
+          fromPath: null,
+          enableLinger: true,
+          allowSelfInvocation: false,
+          noServiceRegister: false,
+          force: false,
+          acceptStoreFormatLoss: false,
+          yankLookup: { isVersionYanked: mocks.isVersionYankedMock },
+          keepInstalled: false,
+          onProgress: null,
+          beforeMutate,
+          beforeLifecycleMutation: null,
+          adoption: undefined,
+          lifecycleOrigin: "terminal",
+        }),
+      ).rejects.toMatchObject({
+        code: "E_SERVICE_TASK_NOT_OWNED",
+        message:
+          visibility === "readable"
+            ? SERVICE_TASK_NOT_OWNED_MESSAGE
+            : SERVICE_TASK_OWNER_UNCONFIRMED_MESSAGE,
+        details: { reason },
+      });
+      expect(beforeMutate).not.toHaveBeenCalled();
+      expect(stageHostInstallSourceMock).not.toHaveBeenCalled();
+      expect(commitHostInstallSourceMock).not.toHaveBeenCalled();
+    },
+  );
+
   it("invokes beforeMutate before the install branch's work, and before staging, when work is required", async () => {
     createServiceControllerMock.mockReturnValue({
       status: async () => ({
@@ -1605,9 +1685,9 @@ describe("provisionHost - Ticket 1: viability satisfaction (downgrade-revert RCA
 // hold itself after the call returns; a committed downgrade's write could be
 // lost. Instead it hands the committer an `onSwapCommitted` OBSERVER (built by
 // `holdVersionOnSwapCommitted`, which the committer fires right after the
-// atomic swap, still inside its own try/catch), only when
-// `opts.holdExplicitDowngrade` is set - the flag `host ensure --release
-// <concrete>` passes. This suite pins the PROPAGATION - which observer
+// atomic swap, still inside its own try/catch), for an explicit release.
+// A missing executable can also need a hold transferred during repair.
+// This suite pins the PROPAGATION - which observer
 // (a function, or `null`) reaches the (mocked) committer, and when - not the
 // observer's own write/no-write matrix (covered in `held-host-version.test.ts`,
 // alongside `holdVersionOnSwapCommitted` itself).

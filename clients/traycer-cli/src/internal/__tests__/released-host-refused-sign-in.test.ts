@@ -1,9 +1,18 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import { nameReason } from "./released-memory-test-support";
 import { processReleasedHosts } from "@traycer-clients/shared/host-transport/released-sign-on";
 import type { HostTokenTable } from "../../../../shared/auth/host-token-store";
 import { CLI_ERROR_CODES } from "../../runner/errors";
 import { callHostRpcAtEndpoint, toAgentCliError } from "../host-rpc";
+import { loadHostContract } from "../host-contract";
 import { nextCasePerson } from "./case-person-test-support";
 
 // The unary call, over the real client and its real recovery, against a host
@@ -153,6 +162,11 @@ const params = {
   senderAgentId: "agent-1",
   scope: "user" as const,
 };
+
+// The first call loads it, and fake time would run on while it does.
+beforeAll(async () => {
+  await loadHostContract();
+});
 
 beforeEach(() => {
   USER_ID = nextCasePerson().userId;

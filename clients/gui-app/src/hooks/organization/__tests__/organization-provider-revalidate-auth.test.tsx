@@ -38,6 +38,7 @@ const state = vi.hoisted(() => {
   const client = {
     getActiveHostId: () => identity.hostId,
     getRequestContextUserId: () => identity.userId,
+    onChange: () => () => undefined,
   };
   const support: { current: boolean | null } = { current: true };
   const mutateAsync = vi.fn();

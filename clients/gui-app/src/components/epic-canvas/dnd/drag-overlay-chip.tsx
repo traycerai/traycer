@@ -20,8 +20,11 @@ import {
   Globe,
   Lock,
   Smartphone,
+  BotMessageSquare,
+  LayoutDashboard,
   Trash2,
   ArrowLeftRight,
+  type LucideIcon,
 } from "lucide-react";
 import { LeftPanelRailIcon } from "@/components/epic-canvas/sidebar/left-panel-rail-icon";
 import { LEFT_PANEL_RAIL_TILE_CLASS } from "@/components/epic-canvas/sidebar/left-panel-rail-tile";
@@ -54,14 +57,16 @@ import {
   EpicSessionContext,
   getOpenEpicRegistry,
 } from "@/lib/registries/epic-session-registry";
+import { BotMascot } from "@/components/task-bots/bot-mascot";
+import { ChatDraftMark } from "@/components/task-bots/chat-draft-mark";
 import { TaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
 import type { HeaderTabDragData } from "@/components/layout/tabs/header-tab-dnd";
 import {
   isBlankTileRef,
   isBrowserSessionTileRef,
   isCommGraphTileRef,
-  isDeletedArtifactsTileRef,
   isAgentConversationTileRef,
+  isChatOpeningTileRef,
   isPublishedChatTileRef,
   isDiffTileRef,
   isGitDiffTileRef,
@@ -70,7 +75,10 @@ import {
   isPrDiffTileRef,
   isSimulatorTileRef,
   type BlankTileRef,
+  type BotsDepthTileRef,
   type BrowserSessionTileRef,
+  type DashboardTileRef,
+  type DeletedArtifactsTileRef,
   type ManagedCommandOutputTileRef,
   type EpicCanvasTileRef,
   type EpicNodeRef,
@@ -86,6 +94,22 @@ import {
   gitStageLabel,
 } from "@/lib/git/git-diff-tile";
 import { getBasename } from "@/lib/path/cross-platform-path";
+
+type TaskViewTileRef =
+  | DashboardTileRef
+  | DeletedArtifactsTileRef
+  | BotsDepthTileRef;
+
+/** The task's own views, each a plain icon beside its name. */
+const TASK_VIEW_ICONS: Readonly<Record<TaskViewTileRef["type"], LucideIcon>> = {
+  dashboard: LayoutDashboard,
+  "deleted-artifacts": Trash2,
+  "bots-depth": BotMessageSquare,
+};
+
+function isTaskViewTileRef(node: EpicCanvasTileRef): node is TaskViewTileRef {
+  return Object.hasOwn(TASK_VIEW_ICONS, node.type);
+}
 
 const CHIP_CLASS =
   "pointer-events-none flex h-9 w-max max-w-[min(80vw,24rem)] cursor-grabbing select-none items-center gap-1.5 rounded-md border border-canvas-border/80 bg-canvas px-3 text-ui-sm text-canvas-foreground shadow-lg";
@@ -328,11 +352,23 @@ function EpicCanvasNodeDragOverlay(props: {
   if (props.node.type === "chat-draft") {
     return (
       <m.div {...CHIP_MOTION} className={cn(CHIP_CLASS)}>
-        {props.node.name}
+        <ChatDraftMark draftId={props.node.id} />
+        <span className="min-w-0 truncate font-medium">{props.node.name}</span>
       </m.div>
     );
   }
-  if (isAgentConversationTileRef(props.node)) {
+  if (isChatOpeningTileRef(props.node)) {
+    return (
+      <m.div {...CHIP_MOTION} className={cn(CHIP_CLASS)}>
+        <BotMascot chatId={props.node.id} appearance={null} taskId={null} />
+        <span className="min-w-0 truncate font-medium">{props.node.name}</span>
+      </m.div>
+    );
+  }
+  if (
+    isAgentConversationTileRef(props.node) ||
+    props.node.type === "outside-activity"
+  ) {
     return (
       <m.div {...CHIP_MOTION} className={cn(CHIP_CLASS)}>
         <ArrowLeftRight className="size-3.5 shrink-0 text-muted-foreground" />
@@ -340,10 +376,11 @@ function EpicCanvasNodeDragOverlay(props: {
       </m.div>
     );
   }
-  if (isDeletedArtifactsTileRef(props.node)) {
+  if (isTaskViewTileRef(props.node)) {
+    const Icon = TASK_VIEW_ICONS[props.node.type];
     return (
       <m.div {...CHIP_MOTION} className={cn(CHIP_CLASS)}>
-        <Trash2 className="size-3.5 shrink-0 text-muted-foreground" />
+        <Icon className="size-3.5 shrink-0 text-muted-foreground" />
         <span className="min-w-0 truncate font-medium">{props.node.name}</span>
       </m.div>
     );
@@ -461,8 +498,7 @@ function ArtifactNodeDragOverlay(props: {
       {props.node.type === "chat" ? (
         <ChatTabDragMark
           epicId={props.epicId}
-          chatId={props.node.id}
-          hostId={props.node.hostId}
+          tile={props.node}
           fallback={icon}
         />
       ) : (
@@ -476,23 +512,22 @@ function ArtifactNodeDragOverlay(props: {
 /**
  * A chat tab's mark on its drag chip, read from the task the chip names: the
  * overlay is drawn above every task, outside the dragged tab's own session.
+ * With that task not open, the mark the tab last wore.
  */
 function ChatTabDragMark(props: {
   readonly epicId: string;
-  readonly chatId: string;
-  readonly hostId: string;
+  readonly tile: EpicNodeRef;
   readonly fallback: ReactNode;
 }) {
-  const handle = getOpenEpicRegistry().peek(props.epicId);
-  if (handle === null) return props.fallback;
   return (
-    <EpicSessionContext value={handle}>
+    <EpicSessionContext value={getOpenEpicRegistry().peek(props.epicId)}>
       <TaskChatMark
         chat={{
-          chatId: props.chatId,
+          chatId: props.tile.id,
           ownerUserId: null,
-          hostId: props.hostId,
+          hostId: props.tile.hostId,
         }}
+        tile={props.tile}
         className="size-3.5"
         fallback={props.fallback}
       />

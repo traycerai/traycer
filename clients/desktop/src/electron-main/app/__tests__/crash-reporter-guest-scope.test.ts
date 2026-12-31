@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { desktopSentryBeforeSend } from "../crash-reporter-guest-scope";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import {
   scrubSentryBreadcrumbInPlace,
   scrubSentrySpanInPlace,
@@ -79,6 +80,28 @@ describe("desktopSentryBeforeSend", () => {
   it("never drops an ordinary JavaScript error event", () => {
     const event = { tags: { origin: "uncaughtException" } };
     expect(desktopSentryBeforeSend(event, {})).toBe(event);
+  });
+
+  it("cuts a host error's text out of the event it reports", () => {
+    const failure = new HostRpcError({
+      code: "RPC_ERROR",
+      message: "could not open the secret plan for the launch",
+      requestId: "req-77",
+      method: "epic.get",
+      fatalDetails: null,
+    });
+    const event = {
+      tags: {},
+      exception: { values: [{ value: failure.message }] },
+    };
+
+    desktopSentryBeforeSend(event, { originalException: failure });
+
+    expect(event.exception.values).toEqual([
+      {
+        value: `code=RPC_ERROR method=epic.get requestId=req-77 <${failure.message.length} chars>`,
+      },
+    ]);
   });
 
   it("scrubs the `crashed_url` the SDK writes into `contexts`", () => {

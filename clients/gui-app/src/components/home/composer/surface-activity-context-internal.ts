@@ -7,3 +7,10 @@ import { createContext } from "react";
  * provider at all.
  */
 export const SurfaceActivityContext = createContext<boolean>(true);
+
+/**
+ * `true` where a component of its own asks the hosts for the lists the
+ * composer below shows (`ChatComposerListReads`), so the composer and its
+ * model picker only follow the cache. See `useListActivity`.
+ */
+export const ListsAskedApartContext = createContext<boolean>(false);

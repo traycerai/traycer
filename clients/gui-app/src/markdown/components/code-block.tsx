@@ -12,11 +12,15 @@ import { flushSync } from "react-dom";
 import {
   STREAMING_HIGHLIGHT_SETTLE_MS,
   STREAMING_HIGHLIGHT_THROTTLE_MS,
-  useIsMarkdownStreaming,
   type HighlightOutput,
 } from "@tailmark/react";
+import { useIsTraycerMarkdownStreaming } from "../markdown-streaming-context";
 import { useChatRowTurnId } from "@/components/chat/chat-row-turn-context";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
+import {
+  watchAfterLayout,
+  type AfterLayoutWatch,
+} from "@/lib/dom/after-layout";
 import { cn } from "@/lib/utils";
 import { MAX_HIGHLIGHT_CHARS } from "../shiki-highlighter";
 import { extractText } from "./extract-react-node-text";
@@ -74,7 +78,7 @@ function FencedCodeBlock({
   // through it once the block commits, and given up when the block moves on
   // or unmounts. Declared before the highlight hook so these effects run first.
   const [highlighter] = useState(createCodeBlockHighlighter);
-  const isStreaming = useIsMarkdownStreaming();
+  const isStreaming = useIsTraycerMarkdownStreaming();
   useEffect(() => {
     highlighter.setStreaming(isStreaming);
   }, [highlighter, isStreaming]);
@@ -114,6 +118,8 @@ function FencedCodeBlock({
       )}
     >
       <div
+        // The language is the app's label for the code, not part of the reply.
+        data-find-skip=""
         className={cn(
           "flex items-center justify-between gap-2 px-3 py-1.5",
           "border-b border-border/40",
@@ -127,6 +133,7 @@ function FencedCodeBlock({
           type="button"
           onClick={handleCopy}
           aria-label={copied ? "Copied" : "Copy code"}
+          data-before-access=""
           className={cn(
             "inline-flex size-6 shrink-0 items-center justify-center rounded-md",
             "text-muted-foreground/70 transition-all",
@@ -143,19 +150,10 @@ function FencedCodeBlock({
         </button>
       </div>
 
-      <div className="overflow-x-auto px-3.5 py-3 font-mono text-code">
-        {highlightedNodes !== null || (inReply && cold && !isStreaming) ? (
-          <div className="traycer-md-shiki">
-            {highlightedNodes ?? (
-              // Keep the highlighted pre's line height and margins during loading.
-              <pre ref={fallback}>
-                <code>{code}</code>
-              </pre>
-            )}
-          </div>
-        ) : (
-          <pre className="m-0 bg-transparent p-0">
-            <code className="font-mono text-code text-foreground">{code}</code>
+      <div className="traycer-md-shiki overflow-x-auto px-3.5 py-3 font-mono text-code">
+        {highlightedNodes ?? (
+          <pre ref={inReply && cold && !isStreaming ? fallback : null}>
+            <code className="text-foreground">{code}</code>
           </pre>
         )}
       </div>
@@ -226,26 +224,49 @@ function subscribeToHighlight(
 ): () => void {
   let frame: number | null = null;
   let frames = 0;
+  let afterLayout: AfterLayoutWatch | null = null;
   let waitingForSelection = false;
 
-  function draw(): void {
-    frame = null;
-    waitingForSelection = false;
+  function selected(): boolean {
     const plain = fallback.current;
     const selection = document.getSelection();
-    // Replacing the selected nodes would silently drop a copy or quote.
-    if (
-      plain &&
-      selection &&
+    return (
+      plain !== null &&
+      selection !== null &&
       !selection.isCollapsed &&
       selection.containsNode(plain, true)
-    ) {
-      waitingForSelection = true;
-      document.addEventListener("selectionchange", draw, { once: true });
+    );
+  }
+
+  function draw(keepSelection: boolean): void {
+    // Replacing the selected nodes would silently drop a copy or quote.
+    waitingForSelection = keepSelection;
+    if (keepSelection) {
+      document.addEventListener("selectionchange", selectionChanged, {
+        once: true,
+      });
       return;
     }
     // Commit the replacement before another selection can start in the plain text.
     flushSync(notify);
+  }
+
+  function selectionChanged(): void {
+    draw(selected());
+  }
+
+  function drawAfterLayout(): void {
+    frame = null;
+    // Even rangeCount can force layout on an empty selection. Read every
+    // fence after layout, before any replacement dirties the page again.
+    afterLayout = watchAfterLayout([document.documentElement], () => {
+      const keepSelection = selected();
+      return () => {
+        afterLayout?.stop();
+        afterLayout = null;
+        draw(keepSelection);
+      };
+    });
   }
 
   function afterReveal(): void {
@@ -254,9 +275,9 @@ function subscribeToHighlight(
       plain &&
         ++frames < MAX_REVEAL_FRAMES &&
         typeof plain.checkVisibility === "function" &&
-        !plain.checkVisibility({ opacityProperty: true })
+        !plain.checkVisibility({ checkOpacity: true })
         ? afterReveal
-        : draw,
+        : drawAfterLayout,
     );
   }
 
@@ -265,7 +286,7 @@ function subscribeToHighlight(
       notify();
       return;
     }
-    if (frame !== null || waitingForSelection) return;
+    if (frame !== null || afterLayout !== null || waitingForSelection) return;
     frames = 0;
     frame = requestAnimationFrame(afterReveal);
   }
@@ -275,7 +296,8 @@ function subscribeToHighlight(
   return () => {
     unsubscribe();
     if (frame !== null) cancelAnimationFrame(frame);
-    document.removeEventListener("selectionchange", draw);
+    afterLayout?.stop();
+    document.removeEventListener("selectionchange", selectionChanged);
   };
 }
 

@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { use, useCallback, useMemo, useState } from "react";
 import type { Viewport } from "@xyflow/react";
 import type { CanvasLayoutSnapshot } from "@traycer/protocol/persistence/epic/canvas-layout";
 import {
@@ -8,10 +8,14 @@ import {
 import {
   adjacentFullscreenBoard,
   boardFrame,
+  fullscreenBoardSequence,
   selectLiveBoards,
   type CanvasPageItems,
 } from "./canvas-model";
 import { useTabBodySelected } from "@/components/epic-canvas/canvas/tab-body-selected-context";
+import { useSilenceTileFind } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
+import { useNativeKeyboardOpen } from "@/hooks/ui/use-native-keyboard-open";
+import { CanvasCommentedSpotContext } from "./canvas-commented-spot-context";
 import { useCanvasBoardMounts } from "./use-canvas-board-mounts";
 import type { CanvasFullscreenSizing } from "./canvas-fullscreen";
 import { useCanvasFullscreenSurface } from "./use-canvas-fullscreen-surface";
@@ -21,6 +25,56 @@ function currentFullscreen(
   path: string | null,
 ): string | null {
   return path !== null && Object.hasOwn(boards, path) ? path : null;
+}
+
+/**
+ * The boards in the order they stand in the document. Those already there keep
+ * their order among themselves, whatever page is shown and however the canvas
+ * orders them since: a frame that changes places there loads again, which a
+ * board's page refuses. While no board has a frame, they stand in reading
+ * order, which is the order Tab goes through them.
+ */
+function useFrameOrder(
+  boards: readonly string[],
+  liveBoards: ReadonlySet<string>,
+): readonly string[] {
+  const [frames, setFrames] = useState({ boards, order: boards });
+  if (frames.boards === boards) return frames.order;
+  const settled = liveBoards.size === 0 ? boards : frames.order;
+  const order = settled.filter((path) => boards.includes(path));
+  // A new frame goes before the board that follows it in reading order, which
+  // moves none that is there. From the last, so that one has its place.
+  for (let index = boards.length - 1; index >= 0; index -= 1) {
+    if (order.includes(boards[index])) continue;
+    const isLast = index === boards.length - 1;
+    const place = isLast ? order.length : order.indexOf(boards[index + 1]);
+    order.splice(place, 0, boards[index]);
+  }
+  setFrames({ boards, order });
+  return order;
+}
+
+interface StageSize {
+  readonly width: number;
+  readonly height: number;
+}
+
+/**
+ * The size a board in full view is fitted to. While a phone's keyboard or a
+ * comment box takes height from the stage it is the size from before, so the
+ * board stays as large as it was and scrolls, instead of shrinking under what
+ * is being typed.
+ */
+function useFullViewFitSize(size: StageSize): StageSize {
+  const keyboardOpen = useNativeKeyboardOpen();
+  const commenting = use(CanvasCommentedSpotContext) !== null;
+  const [fitted, setFitted] = useState(size);
+  const held =
+    (keyboardOpen || commenting) &&
+    size.width === fitted.width &&
+    size.height < fitted.height;
+  if (!held && fitted !== size) setFitted(size);
+  return held ? fitted : size;
 }
 
 export function useCanvasPresentation({
@@ -44,15 +98,17 @@ export function useCanvasPresentation({
 }) {
   const [fullscreen, setFullscreen] = useState<string | null>(null);
   const [sizing, setSizing] = useState<CanvasFullscreenSizing>("fit");
+  const [revealingBoard, setRevealingBoard] = useState<string | null>(null);
   const [recentBoards, setRecentBoards] = useState<readonly string[]>([]);
   const [surface, setSurface] = useState<HTMLDivElement | null>(null);
   const paneFocused = usePaneFocused();
   const paneVisible = usePaneVisible();
   const tabSelected = useTabBodySelected();
-  const activeFullscreen =
-    paneFocused && tabSelected
-      ? currentFullscreen(snapshot.boards, fullscreen)
-      : null;
+  const keptFullscreen = currentFullscreen(snapshot.boards, fullscreen);
+  const activeFullscreen = paneFocused && tabSelected ? keptFullscreen : null;
+  // Only a board in full view is searched. A tab the reader left in full view
+  // keeps its search for their return.
+  useSilenceTileFind(keptFullscreen === null);
   const closeFullscreen = useCallback(() => setFullscreen(null), []);
   const rememberBoard = useCallback(
     (path: string): void => {
@@ -85,7 +141,7 @@ export function useCanvasPresentation({
     closeFullscreen,
     stepFullscreen,
   );
-  const desiredBoards = useMemo(
+  const { desired, visible } = useMemo(
     () =>
       selectLiveBoards({
         boards: snapshot.boards,
@@ -99,6 +155,7 @@ export function useCanvasPresentation({
         },
         fullscreenBoard: activeFullscreen,
         playingBoard,
+        revealingBoard,
         recentBoards,
         slotBudget: liveSlotBudget,
       }),
@@ -110,41 +167,42 @@ export function useCanvasPresentation({
       settledViewport,
       activeFullscreen,
       playingBoard,
+      revealingBoard,
       recentBoards,
       liveSlotBudget,
     ],
   );
-  const { liveBoards, onBoardStatus } = useCanvasBoardMounts(
-    desiredBoards,
+  const { liveBoards, activeBoards, onBoardStatus } = useCanvasBoardMounts(
+    desired,
+    visible,
     paneVisible && tabSelected,
   );
+  const framedBoards = useMemo(() => {
+    const onPage = new Set(items.boards.map(([path]) => path));
+    return fullscreenBoardSequence(snapshot).filter(
+      (path) => onPage.has(path) || liveBoards.has(path),
+    );
+  }, [items.boards, liveBoards, snapshot]);
+  const frameOrder = useFrameOrder(framedBoards, liveBoards);
   const renderedBoards = useMemo(
-    () => [
-      ...items.boards,
-      ...[...liveBoards]
-        .filter(
-          (path) =>
-            Object.hasOwn(snapshot.boards, path) &&
-            !items.boards.some(([item]) => item === path),
-        )
-        .map((path) => [path, snapshot.boards[path]] as const),
-    ],
-    [items.boards, liveBoards, snapshot.boards],
+    () => frameOrder.map((path) => [path, snapshot.boards[path]] as const),
+    [frameOrder, snapshot.boards],
   );
   const fullscreenFrame =
     activeFullscreen === null
       ? null
       : boardFrame(snapshot.boards[activeFullscreen]);
+  const fitSize = useFullViewFitSize(size);
   const fullscreenZoom =
     fullscreenFrame === null
       ? 1
       : Math.max(
           0.01,
           sizing === "fill"
-            ? size.width / fullscreenFrame.w
+            ? fitSize.width / fullscreenFrame.w
             : Math.min(
-                size.width / fullscreenFrame.w,
-                size.height / fullscreenFrame.h,
+                fitSize.width / fullscreenFrame.w,
+                fitSize.height / fullscreenFrame.h,
               ),
         );
   const fullscreenHeight =
@@ -182,7 +240,9 @@ export function useCanvasPresentation({
     setSizing,
     setSurface,
     rememberBoard,
+    setRevealingBoard,
     liveBoards,
+    activeBoards,
     onBoardStatus,
     renderedBoards,
     shownViewport,

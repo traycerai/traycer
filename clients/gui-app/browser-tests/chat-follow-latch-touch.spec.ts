@@ -212,16 +212,22 @@ test.describe("touch", () => {
   }) => {
     await loadFollowingAtEnd(page);
     await swipe(page, SWIPE_FROM, SWIPE_TO, 12);
-    await waitForScrollSettle(page);
-    expect(await following(page)).toBe("false");
-    await swipe(page, { x: 195, y: 550 }, { x: 195, y: 100 }, 12);
-    const afterFirst = await waitForScrollSettle(page);
-    if (
-      afterFirst.scrollHeight - afterFirst.scrollTop - afterFirst.clientHeight >
-      1
-    ) {
+    const away = await waitForScrollSettle(page);
+    let gap = away.scrollHeight - away.scrollTop - away.clientHeight;
+    expect(gap).toBeGreaterThan(1);
+
+    // Momentum varies with frame delivery. Budget for half a finger stroke
+    // of travel per swipe, and require each swipe to make progress.
+    const to = { x: 195, y: 100 };
+    const limit = Math.ceil(gap / ((SWIPE_TO.y - to.y) / 2));
+    for (let i = 0; i < limit && gap > 1; i++) {
       expect(await following(page)).toBe("false");
-      await swipe(page, { x: 195, y: 550 }, { x: 195, y: 100 }, 12);
+      await swipe(page, SWIPE_TO, to, 12);
+      const settled = await waitForScrollSettle(page);
+      const remaining =
+        settled.scrollHeight - settled.scrollTop - settled.clientHeight;
+      expect(remaining).toBeLessThan(gap);
+      gap = remaining;
     }
     await expectAtTail(page);
     expect(await following(page)).toBe("true");

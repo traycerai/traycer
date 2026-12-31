@@ -8,6 +8,8 @@ import * as actions from "../new-conversation-actions";
 // The composer's host when a draft opens.
 vi.mock("@/lib/composer/composer-host-snapshot", () => ({
   readComposerHostIdSnapshot: () => "host-a",
+  readComposerPickSnapshot: () => "host-a",
+  readComposerPlacementSnapshot: () => ({ hostId: "host-a", byRule: false }),
 }));
 
 const navigation = vi.hoisted(() => ({

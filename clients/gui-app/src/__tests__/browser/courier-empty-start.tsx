@@ -1,6 +1,5 @@
 import type { ReactNode } from "react";
 import { useCallback, useLayoutEffect } from "react";
-import { QueryClient } from "@tanstack/react-query";
 import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { ChatMessages } from "@/components/chat/chat-messages";
 import { useSubagentDrillIn } from "@/components/chat/segments/subagent-open-as-chat";
@@ -25,6 +24,7 @@ import { setInstanceLive } from "./chat-scroll-model-support";
 import "@/lib/theme-applier";
 import "@/index.css";
 import "@/components/layout/shell/mobile-shell-touch-targets.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * AN EMPTY BOT, AND A NEW THREAD, IN THEIR BOTS-VIEW CHAT, in real Chrome.
@@ -126,9 +126,7 @@ SESSION.store.setState({
   },
 });
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 const runnerHost = createFixtureRunnerHost();
 const messengerFactory = createFixtureMessengerFactory({
   requestIdPrefix: "courier-empty-start",

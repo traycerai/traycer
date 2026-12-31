@@ -1,8 +1,19 @@
+import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { StrictMode, type ReactNode } from "react";
-import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render,
+  renderHook,
+  waitFor,
+} from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { chatProjection } from "@/components/chat/__tests__/agent-reference-chip-support";
+import { sideChatSlashCommands } from "@/lib/chats/side-chat-command";
 import type { WorkspaceEntry } from "@/lib/composer/types";
+import { createAppQueryClient } from "@/lib/query-client";
 import type { MentionFlowStep } from "@/lib/composer/mentions";
 import type { UseEpicMentionEntriesParams } from "@/hooks/composer/use-epic-mention-entries";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
@@ -20,6 +31,7 @@ import {
   useMentionItems,
   type UseMentionItemsParams,
 } from "../use-mention-items";
+import { ComposerPickerItems } from "../composer-picker-items";
 
 interface WorkspaceResult {
   readonly data: ReadonlyArray<WorkspaceEntry>;
@@ -82,7 +94,10 @@ const stableMocks = vi.hoisted(() => {
       checking: false,
       errored: false,
     },
-    cloudTasksResult: { tasks: [] },
+    cloudTasksResult: {
+      tasks: [],
+      refetchOnScreen: () => Promise.resolve(undefined),
+    },
     worktreeResult: { rows: [] },
     terminalResult: {
       data: undefined,
@@ -206,6 +221,7 @@ vi.mock("@/stores/auth/auth-store", () => ({
 }));
 
 vi.mock("@/lib/host", () => ({
+  useHostBinding: () => null,
   useHostDirectory: () => stableMocks.hostDirectory,
 }));
 
@@ -286,8 +302,16 @@ const FILE_STEP: MentionFlowStep = {
   workspacePath: null,
 };
 
+const queryClient = createAppQueryClient();
+
 function StrictWrapper(props: { readonly children: ReactNode }): ReactNode {
-  return <StrictMode>{props.children}</StrictMode>;
+  return (
+    <StrictMode>
+      <QueryClientProvider client={queryClient}>
+        {props.children}
+      </QueryClientProvider>
+    </StrictMode>
+  );
 }
 
 function renderMentionItems(
@@ -362,6 +386,7 @@ function openEpicHandleHolding(
 
 afterEach(() => {
   cleanup();
+  queryClient.clear();
   mentionDirectory.data = [];
   stableMocks.epicMentionRequests.length = 0;
   teamLookup.error = null;
@@ -426,7 +451,7 @@ describe("useMentionItems mounted publication", () => {
     await waitFor(() => expect(mentionDirectory.subscribed).toBe(false));
   });
 
-  it("lists Hosts once, after Artifacts and before the workspace categories", async () => {
+  it("lists Hosts once, after Artifacts and Task and before the workspace categories", async () => {
     mentionDirectory.data = [
       { hostId: "studio-1", label: "Studio", kind: "personal" },
     ];
@@ -436,12 +461,12 @@ describe("useMentionItems mounted publication", () => {
     await waitFor(() => {
       expect(pickerStore.getState().items.map((item) => item.id)).toEqual([
         "provider:artifacts",
+        "provider:epic",
         "provider:hosts",
         "provider:files",
         "provider:folders",
         "provider:worktree",
         "provider:git",
-        "provider:epic",
       ]);
     });
   });
@@ -638,6 +663,51 @@ describe("useMentionItems mounted publication", () => {
     ]);
   });
 
+  it.each(["workers", "artifacts"])(
+    "reads newly added %s on the next opening with the same query",
+    (kind) => {
+      stableMocks.authState.status = "signed-in";
+      const epicId = "epic-1";
+      const handle = openStoreForTest({
+        epicId,
+        userId: null,
+        factories: silentLaneFactories(),
+        writeCommand: null,
+      });
+      epicHandleMock.handle = handle;
+      const picker = createComposerPickerStore();
+      const step = kind === "workers" ? WORKERS_STEP : ARTIFACTS_STEP;
+      function open(sessionId: number) {
+        openMention(picker, sessionId, "");
+        picker.getState().setStep(step);
+      }
+      open(1);
+      const mounted = renderMentionItems(picker, epicId);
+      const id = kind === "workers" ? "chat:epic-1:worker" : "spec:epic-1:doc";
+      const ids = () => picker.getState().items.map((item) => item.id);
+      expect(ids()).not.toContain(id);
+      act(() => picker.getState().closeSession(1));
+      const bot = localChat("bot", "Bot", { chatKind: "bot" });
+      const worker = localChat("worker", "Worker", {
+        chatKind: "agent",
+        parentId: "bot",
+      });
+      act(() =>
+        handle.store.setState({
+          chats: { byId: { bot, worker }, allIds: ["bot", "worker"] },
+          artifacts: {
+            byId: { doc: localArtifact("doc", "spec") },
+            allIds: ["doc"],
+          },
+        }),
+      );
+      act(() => open(2));
+      expect(ids()).toContain(id);
+      mounted.unmount();
+      handle.dispose();
+    },
+  );
+
   it("offers the current epic's html, canvas and file artifacts only when the host advertises epic.mentionArtifacts", async () => {
     stableMocks.authState.status = "signed-in";
     const epicId = "epic-1";
@@ -718,5 +788,49 @@ describe("useMentionItems mounted publication", () => {
         ]);
       });
     });
+  });
+});
+
+describe("ComposerPickerItems", () => {
+  it("lists items for @ and for /", async () => {
+    const localCommands = sideChatSlashCommands("claude", "chat");
+    const pickerStore = createComposerPickerStore();
+    const ids = () => pickerStore.getState().items.map((item) => item.id);
+    render(
+      <ComposerPickerItems
+        pickerStore={pickerStore}
+        hostClient={null}
+        settingsPending={false}
+        harnessId="claude"
+        profileId={null}
+        mentionRoots={["/repo"]}
+        currentEpicId={null}
+        currentChatId={null}
+        agentSkills={null}
+        isActive
+        localSlashCommands={localCommands}
+      />,
+      { wrapper: StrictWrapper },
+    );
+
+    act(() => openMention(pickerStore, 1, ""));
+    await waitFor(() => expect(ids()).toContain("provider:files"));
+
+    act(() => pickerStore.getState().closeSession(1));
+    act(() =>
+      pickerStore.getState().openPicker({
+        sessionId: 2,
+        kind: "slash",
+        slashScope: "all",
+        slashTrigger: "/",
+        range: { from: 0, to: 1 },
+        query: "",
+        commit: vi.fn(),
+        dismiss: null,
+        focusEditor: null,
+        clientRect: null,
+      }),
+    );
+    await waitFor(() => expect(ids()).toEqual(["slash:btw", "slash:side"]));
   });
 });

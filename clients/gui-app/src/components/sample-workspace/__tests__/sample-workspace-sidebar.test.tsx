@@ -255,17 +255,17 @@ describe("the sample sidebar's icon rail", () => {
     expect(useLayoutStore.getState().overrides).toEqual({});
   });
 
-  it("offers 'Move sidebar to right' for the default (left) side, and writes sidebarSide on click", () => {
+  it("offers 'Move sidebar to left' for the default (right) side, and writes sidebarSide on click", () => {
     render(<SampleWorkspaceSidebar />);
 
     fireEvent.contextMenu(toolbar());
     expect(screen.getByTestId("epic-rail-move-sidebar").textContent).toBe(
-      "Move sidebar to right",
+      "Move sidebar to left",
     );
 
     fireEvent.click(screen.getByTestId("epic-rail-move-sidebar"));
 
-    expect(useLayoutStore.getState().arrangement.sidebarSide).toBe("right");
+    expect(useLayoutStore.getState().arrangement.sidebarSide).toBe("left");
     expect(useLayoutEditorStore.getState().history.past).toHaveLength(0);
   });
 

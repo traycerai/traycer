@@ -388,7 +388,7 @@ function invalidateAutoJudgeOnAutomaticInputs(
 export function useGuiHarnessesQueryForClient(
   client: HostClient<HostRpcRegistry> | null,
   activity: QueryActivityOptions,
-): UseQueryResult<CachedGuiHarnessesResponse, HostRpcError> {
+): SingleHostQueryResult<CachedGuiHarnessesResponse> {
   return useHostQueryWithResponseMap<
     HostRpcRegistry,
     "agent.gui.listHarnesses",
@@ -465,9 +465,13 @@ export function useGuiHarnessModelsQueryForClient(
   client: HostClient<HostRpcRegistry> | null,
   harnessId: GuiHarnessId,
   workingDirectory: string | null,
-  activity: QueryActivityOptions & { readonly profileId: string | null },
+  activity: QueryActivityOptions & {
+    readonly profileId: string | null;
+    readonly line?: OpencodeLine | null;
+  },
 ): SingleHostQueryResult<ListGuiAgentModelsResponse> {
-  const opencodeLine = useChatOpencodeLine();
+  const chatLine = useChatOpencodeLine();
+  const opencodeLine = activity.line ?? chatLine;
   const params = useMemo(
     () => ({
       harnessId,
@@ -646,14 +650,15 @@ export function useGuiHarnessCatalogForClientLine(
   // them.
   const attached = activity.subscribed;
 
+  const catalogHarnesses = harnessesQuery.data?.harnesses;
   const harnessIds = useMemo(() => {
     if (!attached) return EMPTY_GUI_HARNESS_IDS;
     return (
-      harnessesQuery.data?.harnesses.flatMap((harness) =>
+      catalogHarnesses?.flatMap((harness) =>
         harness.available ? [harness.id] : [],
       ) ?? EMPTY_GUI_HARNESS_IDS
     );
-  }, [attached, harnessesQuery.data?.harnesses]);
+  }, [attached, catalogHarnesses]);
 
   const requests = useMemo(() => {
     if (harnessIds.length === 0) return EMPTY_GUI_MODEL_REQUESTS;
@@ -699,7 +704,7 @@ export function useGuiHarnessCatalogForClientLine(
   const pendingRequests = useMemo(
     () =>
       attached
-        ? (harnessesQuery.data?.harnesses.flatMap((harness) =>
+        ? (catalogHarnesses?.flatMap((harness) =>
             harness.enabled &&
             harness.availabilityPending &&
             harness.lastSettledAvailable !== false &&
@@ -723,7 +728,7 @@ export function useGuiHarnessCatalogForClientLine(
         : EMPTY_GUI_MODEL_REQUESTS,
     [
       attached,
-      harnessesQuery.data?.harnesses,
+      catalogHarnesses,
       workingDirectory,
       opencodeLine,
       activity.modelProfile,
@@ -833,6 +838,7 @@ const REFRESHABLE_CATALOG_METHODS = [
   "agent.gui.listHarnesses",
   "agent.gui.listModels",
   "agent.gui.listCommands",
+  "agent.gui.listAgentSkills",
 ] as const;
 
 /**

@@ -1,3 +1,4 @@
+import { drainLandingSiblingSaves } from "@/stores/home/landing-draft-store";
 import { flushTabRecoveryHistory } from "@/lib/tab-recovery/history";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -9,20 +10,25 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
+import { finishCanvasTyping } from "@/components/canvas-artifact/finish-canvas-typing";
 import { UnsyncedCloseDialog } from "@/components/layout/dialogs/unsynced-close-dialog";
 import {
   boundedFlushHeldBodyJournal,
   getOpenEpicRegistry,
 } from "@/lib/registries/epic-session-registry";
-import {
-  useRegistryUnsyncedEdits,
-  type OpenEpicSessionRegistry,
-  type UnsyncedEditsEntry,
-} from "@/stores/epics/open-epic/session-registry";
+import type { UnsyncedEditsEntry } from "@/stores/epics/open-epic/session-registry";
 import { flushActiveDesktopPerWindowProjection } from "@/lib/windows/per-window-projection-debounce";
+import {
+  readWindowUnsyncedEdits,
+  readWindowUnsyncedEditsAfterFlush,
+  subscribeToWindowUnsyncedEdits,
+  useWindowUnsyncedEdits,
+} from "@/lib/windows/window-unsynced-edits";
 import { drainDesktopTabsPersistence } from "@/stores/tabs/desktop-tabs-persistence";
 import { appLogger } from "@/lib/logger";
 import { flushLiveReadingPositions } from "@/lib/reading-position";
+import { saveBeforeQuit } from "@/lib/windows/window-going";
+import { signedInUserId, useAuthStore } from "@/stores/auth/auth-store";
 import { fileEditRuntimeRegistry } from "@/lib/workspace/file-edit-runtime-registry";
 
 /**
@@ -103,6 +109,7 @@ interface AppLifecycleWindowBridge {
     handler: (request: {
       readonly requestId: string;
       readonly reviewOnly?: boolean;
+      readonly saveFileEdits?: boolean;
     }) => void,
   ) => { dispose: () => void };
   respondFreshUnsyncedSnapshot?: (
@@ -132,12 +139,12 @@ const REVIEW_JOURNAL_FLUSH_TIMEOUT_MS = 150;
 const TEARDOWN_JOURNAL_FLUSH_TIMEOUT_MS = 250;
 
 /**
- * Bridges the renderer's live Open-Epic registry with the Electron main
- * process so Cmd+Q / "Quit Traycer" can block on unsynced Tiptap edits and
- * the user can opt to wait-for-sync or quit-and-discard. Mounts once per
- * window in `RootSurface`, above the split between `AppShell` and the
- * standalone shell (sign-in and the onboarding tour), so every window answers
- * Quit from its live registry across sign-in and shell transitions.
+ * Bridges the edits only this window holds with the Electron main process so
+ * Cmd+Q / "Quit Traycer" can block on them and the user can opt to wait or to
+ * quit and discard. Mounts once per window in `RootSurface`, above the split
+ * between `AppShell` and the standalone shell (sign-in and the onboarding
+ * tour), so every window answers Quit from its live edits across sign-in and
+ * shell transitions.
  *
  * Outside Electron the component is a no-op: `window.runnerHost.appLifecycle`
  * is not installed by mobile or gui-app-dev shells, so the feature-detect
@@ -145,7 +152,7 @@ const TEARDOWN_JOURNAL_FLUSH_TIMEOUT_MS = 250;
  */
 export function QuitInterceptBridge(): null | React.ReactElement {
   const registry = getOpenEpicRegistry();
-  const liveUnsynced = useRegistryUnsyncedEdits(registry);
+  const liveUnsynced = useWindowUnsyncedEdits();
   const appLifecycle = useMemo(() => readAppLifecycle(), []);
   const currentRequest = useRef<QuitRequest | null>(null);
   const cancelButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -163,12 +170,7 @@ export function QuitInterceptBridge(): null | React.ReactElement {
     noteSent: () => undefined,
   });
 
-  useDebouncedPushSnapshot(
-    appLifecycle,
-    registry,
-    liveUnsynced,
-    ambientPushRef,
-  );
+  useDebouncedPushSnapshot(appLifecycle, liveUnsynced, ambientPushRef);
 
   // Respond to main's fresh-snapshot query from the live registry. Cancel any
   // in-flight ambient debounce so main does not observe a stale push right
@@ -176,21 +178,23 @@ export function QuitInterceptBridge(): null | React.ReactElement {
   //
   // In review mode (`reviewOnly: true`), only the bounded held-body journal
   // flush runs before reading the live registry so pre-check polls stay fast.
-  // On teardown (`reviewOnly !== true`), flush reading positions, held-body
-  // journal, per-window projection, tabs, tab recovery, and file recovery
-  // before replying.
+  // On teardown (`reviewOnly !== true`), flush reading positions, words held
+  // for a chat that has not answered, held-body journal, per-window
+  // projection, tabs, tab recovery, and file recovery before replying.
   useEffect(() => {
     if (appLifecycle === null) return;
     const onGet = appLifecycle.onGetFreshUnsyncedSnapshot;
     const respond = appLifecycle.respondFreshUnsyncedSnapshot;
     if (onGet === undefined || respond === undefined) return;
     const subscription = onGet((request) => {
+      // First: what follows reads the edits.
+      finishCanvasTyping(document);
       ambientPushRef.current.cancel();
       const reply = (): Promise<void> => {
         // Cancel any ambient debounce scheduled while the bounded flush was in
         // flight so a stale pre-flush push cannot overwrite our fresh reply.
         ambientPushRef.current.cancel();
-        const snapshot = registry.getUnsyncedEditsAfterFlush();
+        const snapshot = readWindowUnsyncedEditsAfterFlush();
         ambientPushRef.current.noteSent(snapshot);
         return respond({
           requestId: request.requestId,
@@ -213,15 +217,21 @@ export function QuitInterceptBridge(): null | React.ReactElement {
         return;
       }
       flushLiveReadingPositions(null);
+      saveBeforeQuit();
       void Promise.allSettled([
         boundedFlushHeldBodyJournal(
           registry,
           TEARDOWN_JOURNAL_FLUSH_TIMEOUT_MS,
         ),
         flushActiveDesktopPerWindowProjection(),
+        drainLandingSiblingSaves(),
         drainDesktopTabsPersistence(),
         flushTabRecoveryHistory(),
-        fileEditRuntimeRegistry.flushRecovery(),
+        request.saveFileEdits === true
+          ? fileEditRuntimeRegistry.flushForWindowClose(
+              signedInUserId(useAuthStore.getState()),
+            )
+          : fileEditRuntimeRegistry.flushRecovery(),
       ])
         .then(reply)
         .catch((error: unknown) => {
@@ -273,7 +283,7 @@ export function QuitInterceptBridge(): null | React.ReactElement {
         request.snapshot.length === 0 ||
         (request.kind !== null &&
           !request.aggregated &&
-          registry.getUnsyncedEdits().length === 0)
+          readWindowUnsyncedEdits().length === 0)
       ) {
         void appLifecycle.respondToQuitRequest(
           buildQuitDecisionPayload(
@@ -294,7 +304,7 @@ export function QuitInterceptBridge(): null | React.ReactElement {
       // Advertising readiness after the first debounce leaves a newly
       // mounted bridge out of quit's fresh query.
       ambientPushRef.current.cancel();
-      const initial = registry.getUnsyncedEdits();
+      const initial = readWindowUnsyncedEdits();
       ambientPushRef.current.noteSent(initial);
       void appLifecycle.setUnsyncedEditsSnapshot(initial);
     }
@@ -342,11 +352,11 @@ export function QuitInterceptBridge(): null | React.ReactElement {
         respond("userCancelled", quitRequest.snapshotRevision);
         return;
       }
-      if (!quitRequest.aggregated && registry.getUnsyncedEdits().length === 0) {
+      if (!quitRequest.aggregated && readWindowUnsyncedEdits().length === 0) {
         respond("proceed", quitRequest.snapshotRevision);
       }
     };
-    const unsubscribe = registry.subscribe(check);
+    const unsubscribe = subscribeToWindowUnsyncedEdits(check);
     check();
     return unsubscribe;
   }, [quitRequest, registry, respond]);
@@ -375,7 +385,6 @@ export function QuitInterceptBridge(): null | React.ReactElement {
     return (
       <UnsyncedCloseDialog
         open
-        epicId={null}
         mode="close-window"
         onWait={handleCancel}
         onDiscard={handleDiscard}
@@ -650,7 +659,6 @@ function mergeEntries(
  */
 function useDebouncedPushSnapshot(
   appLifecycle: AppLifecycleWindowBridge | null,
-  registry: OpenEpicSessionRegistry,
   snapshot: ReadonlyArray<UnsyncedEditsEntry>,
   controlRef: React.RefObject<{
     cancel: () => void;
@@ -691,7 +699,7 @@ function useDebouncedPushSnapshot(
       return;
     }
     const timer = setTimeout(() => {
-      const latest = registry.getUnsyncedEdits();
+      const latest = readWindowUnsyncedEdits();
       noteSent(latest);
       void appLifecycle.setUnsyncedEditsSnapshot(latest);
     }, SNAPSHOT_DEBOUNCE_MS);
@@ -705,5 +713,5 @@ function useDebouncedPushSnapshot(
       clearTimeout(timer);
       controlRef.current = { cancel: () => undefined, noteSent };
     };
-  }, [appLifecycle, registry, snapshot, controlRef]);
+  }, [appLifecycle, snapshot, controlRef]);
 }

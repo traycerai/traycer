@@ -5,7 +5,9 @@ import type { SetTaskKindRequest } from "@traycer/protocol/host/epic/task-kind";
 import { useHostMutation } from "@/hooks/host/use-host-query";
 import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
 import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
+import type { ListedTaskKind } from "@/lib/epics/listed-task-kind";
 import { toastFromHostError } from "@/lib/host-error-toast";
+import { overMenu } from "@/lib/toast/over-menu";
 import {
   cloudEpicTasksQueryKeyMatchesScope,
   epicListPinnedQueryKeyMatchesScope,
@@ -19,15 +21,17 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 
 /** The request, plus the host that serves the task. */
 export interface SetTaskKindVariables extends SetTaskKindRequest {
+  readonly kind: ListedTaskKind;
   readonly hostId: string;
 }
 
 /**
  * Refetch every task list the person holds, and every read of `epicId` on
- * its own. A task's kind decides where it is listed and how it is drawn, and
- * a read before the write still names the old one.
+ * its own. A task's kind (or its owner, after a move) decides where it is
+ * listed and how it is drawn, and a read before the write still names the
+ * old one.
  */
-function invalidateTaskListsAfterKindChange(
+export function invalidateTaskListsAfterTaskChange(
   queryClient: QueryClient,
   userId: string | null,
   epicId: string,
@@ -63,7 +67,7 @@ function readsTask(queryKey: readonly unknown[], epicId: string): boolean {
 }
 
 /** What a failed change of kind says, by the kind asked for. */
-function setTaskKindFailed(kind: SetTaskKindRequest["kind"]): string {
+function setTaskKindFailed(kind: ListedTaskKind): string {
   return kind === "factory"
     ? "Couldn't make this task a factory."
     : "Couldn't make this factory a task.";
@@ -102,7 +106,7 @@ export function useEpicSetTaskKind() {
         return auth.profile?.userId ?? auth.contextMetadata?.userId ?? null;
       },
       onSuccess: (_data, variables, userId) => {
-        invalidateTaskListsAfterKindChange(
+        invalidateTaskListsAfterTaskChange(
           queryClient,
           userId,
           variables.epicId,
@@ -111,14 +115,14 @@ export function useEpicSetTaskKind() {
       onError: (error, variables) => {
         const failed = setTaskKindFailed(variables.kind);
         if (error.code === "FORBIDDEN") {
-          toast.error(failed);
+          overMenu(() => toast.error(failed));
           return;
         }
         if (error.code === "E_WRITE_NOT_APPLIED") {
-          toast.error(`${failed} Try again.`);
+          overMenu(() => toast.error(`${failed} Try again.`));
           return;
         }
-        toastFromHostError(error, failed);
+        overMenu(() => toastFromHostError(error, failed));
       },
     },
   });

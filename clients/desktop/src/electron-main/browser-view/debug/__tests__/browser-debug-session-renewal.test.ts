@@ -124,7 +124,9 @@ describe("BrowserDebugSession attachment renewal", () => {
           (command) => command.method === "Emulation.setTouchEmulationEnabled",
         )
         .at(-1),
-    ).toEqual(expect.objectContaining({ params: { enabled: true } }));
+    ).toEqual(
+      expect.objectContaining({ params: { enabled: true, maxTouchPoints: 5 } }),
+    );
     newerLease.release();
     session.dispose();
   });
@@ -204,7 +206,7 @@ describe("BrowserDebugSession attachment renewal", () => {
       expect(webContents.debugger.commands).toContainEqual(
         expect.objectContaining({
           method: "Emulation.setTouchEmulationEnabled",
-          params: { enabled: true },
+          params: { enabled: true, maxTouchPoints: 5 },
         }),
       );
 
@@ -218,7 +220,11 @@ describe("BrowserDebugSession attachment renewal", () => {
             (command) =>
               command.method === "Emulation.setTouchEmulationEnabled",
           ),
-      ).toContainEqual(expect.objectContaining({ params: { enabled: true } }));
+      ).toContainEqual(
+        expect.objectContaining({
+          params: { enabled: true, maxTouchPoints: 5 },
+        }),
+      );
 
       lease.release();
       expect(webContents.debugger.commands).toContainEqual(

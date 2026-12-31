@@ -22,7 +22,6 @@ function element(overrides: Partial<CanvasElement>): CanvasElement {
     elementId: null,
     classNames: ["a"],
     textPreview: "naïve",
-    inlineStyle: "",
     ariaRole: null,
     accessibleName: null,
     box: { x: 10, y: 20, width: 30, height: 40 },

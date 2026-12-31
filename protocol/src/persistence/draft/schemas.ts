@@ -395,12 +395,20 @@ export type DraftWorkspaceSnapshot = z.infer<
  * of an ordinary draft only when the row's current head carries it, so a host
  * that would republish its older text over the edit never gets one. Absent on
  * every head such a host did not publish; parsers that predate it strip it.
+ *
+ * `supersedes` is the id of the draft that this one is a copy of, set by the
+ * copy's first save and kept by every later one: a device that still holds the
+ * old draft moves to the copy, however late it reads the head. Absent on a
+ * draft that is no copy, and on every head a host publishes, because a host
+ * settles the pointer itself (`DraftWrite.supersedes`). Parsers that predate it
+ * strip it.
  */
 export const draftHostLocalSchema = lazySchema(() =>
   z.object({
     hostId: z.string().min(1),
     workspace: draftWorkspaceSnapshotSchema.nullable(),
     handsBackPoolEdits: z.literal(true).optional(),
+    supersedes: z.string().min(1).optional(),
   }),
 );
 export type DraftHostLocal = z.infer<typeof draftHostLocalSchema>;

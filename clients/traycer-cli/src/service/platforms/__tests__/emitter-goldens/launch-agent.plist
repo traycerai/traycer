@@ -40,7 +40,7 @@
     <key>PATH</key>
     <string>/home/golden-user/bin:/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin:/opt/homebrew/bin</string>
     <key>NODE_OPTIONS</key>
-    <string>--max-semi-space-size=64</string>
+    <string>--max-semi-space-size=16</string>
   </dict>
 </dict>
 </plist>

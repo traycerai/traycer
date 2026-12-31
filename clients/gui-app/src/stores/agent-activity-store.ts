@@ -463,14 +463,40 @@ export interface OpenAgentActivityStreamInput {
 }
 
 /** One reopen per open activity stream, for {@link rereadAgentActivity}. */
-const liveStreamRereads = new Set<() => void>();
+const liveStreamRereads = new Map<(redial: boolean) => void, string>();
 
 /**
  * Reopens every open activity stream now, so each serving host sends a fresh
  * state frame: the person's Retry on `Couldn't check running tasks.`.
  */
 export function rereadAgentActivity(): void {
-  for (const reread of [...liveStreamRereads]) reread();
+  for (const reread of [...liveStreamRereads.keys()]) reread(true);
+}
+
+/** After placement only the affected stream must attest its state again. */
+export function refreshPlacedActivity(
+  hostId: string,
+  signal: AbortSignal,
+): Promise<boolean> {
+  const streams = [...liveStreamRereads].filter(([, id]) => id === hostId);
+  if (!streams.length) return Promise.resolve(true);
+  retireHostEpochHealthClaim(hostId);
+  for (const [reread] of streams) reread(false);
+  return new Promise<boolean>((resolve) => {
+    const finish = (ok: boolean) => {
+      stop();
+      signal.removeEventListener("abort", cancel);
+      resolve(ok);
+    };
+    const cancel = () => finish(false);
+    const check = () => {
+      const host = useAgentActivityStore.getState().byHost.get(hostId);
+      if (host?.stateFrameSeenThisEpoch) finish(true);
+    };
+    const stop = useAgentActivityStore.subscribe(check);
+    signal.addEventListener("abort", cancel, { once: true });
+    check();
+  });
 }
 
 /**
@@ -541,14 +567,15 @@ export function openAgentActivityStream(
   }
 
   openClient();
-  const reread = (): void => {
-    redialHostForRetry(hostId);
+  const reread = (redial: boolean): void => {
+    if (redial) redialHostForRetry(hostId);
     const client = currentClient;
     currentClient = null;
     client?.close();
+    retireHostEpochHealthClaim(hostId);
     openClient();
   };
-  liveStreamRereads.add(reread);
+  liveStreamRereads.set(reread, hostId);
   return () => {
     disposed = true;
     liveStreamRereads.delete(reread);
@@ -575,6 +602,22 @@ export function useEpicAgentActivity(
 ): Pick<EpicAgentActivity, "working" | "turn"> {
   const selector = useMemo(() => makeSelectEpicAgentActivity(epicId), [epicId]);
   return useAgentActivityStore(selector);
+}
+
+const NO_RUN_STARTS: ReadonlyMap<string, number> = new Map();
+
+/**
+ * When each working agent's run started, epoch ms, by agent id. An agent is
+ * missing while its host has not said, and a host before that field never
+ * does.
+ */
+export function useEpicAgentRunStarts(
+  epicId: string,
+): ReadonlyMap<string, number> {
+  return useAgentActivityStore(
+    (state) =>
+      selectEpicAgentActivity(state.byHost, epicId).since ?? NO_RUN_STARTS,
+  );
 }
 
 function makeSelectEpicAgentActivity(
@@ -663,25 +706,21 @@ export function useAttestedEpicsWorkingCounts(
 }
 
 /**
- * Working-agent counts for many epics, unioned across hosts the way a single
- * epic's `useEpicAgentActivity` is, of the agents `counts` admits. One
- * subscription, so a list of every task does not mount a hook per row.
+ * Whether an agent `counts` admits is working in any of `epicIds`, unioned
+ * across hosts the way a single epic's `useEpicAgentActivity` is.
  */
-export function useEpicsWorkingCounts(
+export function useAnyEpicWorking(
   epicIds: ReadonlyArray<string>,
   counts: (epicId: string, agentId: string) => boolean,
-): ReadonlyArray<number> {
-  return useAgentActivityStore(
-    useShallow((state) =>
-      epicIds.map((epicId) => {
-        let count = 0;
-        const { working } = selectEpicAgentActivity(state.byHost, epicId);
-        for (const agentId of working) {
-          if (counts(epicId, agentId)) count += 1;
-        }
-        return count;
-      }),
-    ),
+): boolean {
+  return useAgentActivityStore((state) =>
+    epicIds.some((epicId) => {
+      const { working } = selectEpicAgentActivity(state.byHost, epicId);
+      for (const agentId of working) {
+        if (counts(epicId, agentId)) return true;
+      }
+      return false;
+    }),
   );
 }
 

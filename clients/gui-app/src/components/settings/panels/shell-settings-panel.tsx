@@ -1,3 +1,4 @@
+import { HostSettingsEntry } from "../environment/host-settings-entry";
 import { SettingsPageLoading } from "@/components/settings/settings-page-loading";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import {
@@ -223,6 +224,13 @@ const SHELL_CONFIG_GATE_METHOD = "config.shell.get";
  * local truth about it to fall back to.
  */
 export function ShellSettingsPanel() {
+  return (
+    <HostSettingsEntry>
+      <ShellForSource />
+    </HostSettingsEntry>
+  );
+}
+function ShellForSource() {
   const source = useConfigurationSource();
   // Keyed by configuration: a draft or a write's outcome stays with the
   // configuration it was made in.
@@ -264,7 +272,10 @@ function HostShellSettingsPanel() {
     scope.host.name.trim().length > 0
       ? scope.host.name.trim()
       : null;
-  const localReachLine = useEnvironmentReachLine(localHostName);
+  const localReachLine = useEnvironmentReachLine({
+    localHostName,
+    usedOnHostName: null,
+  });
   const description =
     localReachLine ??
     (pick.kind === "personal" ? PERSONAL_PANEL_DESCRIPTION : PANEL_DESCRIPTION);
@@ -1266,7 +1277,10 @@ function ServiceShellSettingsPanel(props: {
   readonly chooseHost: (hostId: string) => void;
 }): ReactNode {
   const environmentId = useConfigurationEnvironmentId();
-  const reachLine = useEnvironmentReachLine(null);
+  const reachLine = useEnvironmentReachLine({
+    localHostName: null,
+    usedOnHostName: null,
+  });
   const { hosts: overrideHosts, complete: hostsComplete } =
     useEnvironmentOverrideHostList();
   const overrideSummary = useHostOverridesSummaryReadQuery({

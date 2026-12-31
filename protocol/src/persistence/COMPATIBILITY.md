@@ -120,6 +120,28 @@ change (#6233) and its removal here. No release carried it: host-v1.5.1 cut
 epic 3.0 before that change, and epic 4.0 is uncut. The generated fixture removes
 only that property and its required-key entry; no released record changes.
 
+### Logged removal: a ticket's and a story's assignee
+
+The contracts no release carries have no assignee: epic 5.0 (the rows and the
+deleted rows), the scalars of a markdown revision and of the head that names it,
+`epic.state.subscribe` from 1.7, and the confirmed and local references of
+`epic.index.subscribe`, which carry that head.
+
+- **A stored row can still hold one.** A reader drops it. What stores a row it
+  has read has to take the name from the stored row, or the name is lost.
+- **The revision format stays 1.** A revision's id is the hash of its bytes, so
+  a stored one keeps the field for good. The canonical check runs on the bytes
+  as they are, and only then is the name dropped
+  (`markdownRevisionScalarsFromStoredSchema` reads scalars that lie outside a
+  revision). That schema accepts the field, so the `storage` surface lists it as
+  optional in a head. A new revision that names an assignee is refused.
+- **Older rows are unchanged.** A ticket and a story of epic 2.0, 3.0 and 4.0
+  and of stream minors through 1.6 require the field in the row. Epic 4.0 and
+  stream 1.6 also require it in the scalars of a ticket's or a story's markdown
+  head; the older ones carry no markdown head. The arms down from 5.0 give a row
+  an empty assignee, and the arm to 4.0 a head too. The revision that the head
+  names keeps its bytes and its id.
+
 ### Logged change: the delivery stamp's offline hint
 
 `tool_call.agentMessageDelivery` gained `targetHostOffline` (traycer#2421), a
@@ -242,6 +264,29 @@ answer upgrades with `changedChats` absent. A share refused because the chat's
 bot or thread is private answers the new `CHAT_PARENT_PRIVATE` error code
 (409), which an older peer narrows to `RPC_ERROR` with the status kept. Both
 methods stay optional capabilities that degrade `unsupported`.
+
+### Logged change: a cloud chat row states the chat's public id
+
+`epic.listCloudChats` 1.7 and `environment.chats.subscribe` 1.2 add `publicId`
+to a cloud chat row, with the meaning it has on `epic.listChatRecords` since
+1.8: `null` when the chat's public id is its storage id or it has none yet,
+never the storage id itself. The key is required and nullable at these minors. A
+1.6 list peer's rows upgrade to `null`; a 1.1 stream's frames carry no key, which
+a caller reads as `null`. An older peer's schema strips the key. No record
+changes: the host and the pool read the id from the cloud row and store nothing.
+
+### Logged change: a chat's history fact says where the chat stood before
+
+`oldHistory` on a chat's list row and cloud summary takes two optional keys on
+`new`, `unfolded` and `folded`: `parentBefore`, the parent the chat had before
+its place first changed (`null` for none), and `madeNew`, `true` when the chat
+was `new` at that moment. No released host states the fact, so the lines that
+carry it grow in place and no minor opens: `epic.listChatRecords` from 1.10,
+`host.chatRecords.subscribe` from 1.9, `epic.listCloudChats` from 1.3,
+`epic.resolveCloudChatHead` 1.3 and `epic.setCloudChatVisibility` 1.2. A reader
+that predates the keys drops them. A caller reads an absent `parentBefore`, from
+an older host too, as today's place, never as `null`. `chat.subscribe`'s live
+fact does not carry them, and no record changes.
 
 ### Logged change: a steer with other settings ends the turn
 
@@ -1009,3 +1054,55 @@ set of fields and states. Extending it needs a new minor, frozen stream
 leaves and a reader floor on affected publications, because a 1.27 reader
 rejects unknown fields or states in this known block. Preserve the
 standalone-card refinement when extending a live leaf with `.safeExtend()`.
+
+### Conversations outside Traycer and webhook cards (chat-sync 1.28)
+
+A tool block may carry `connectorPost` (the post the call made in a service,
+and whether it arrived), `connectorLine` (a quiet line, such as a changed
+listening level) and `answersEvent` (the outside message the call answers); a
+text or question block may carry `answersEvent` too. An external message may
+carry its `place`, a `note` of what happened there, the `event` a trigger
+brought, `ended`, its `writer` (what the server and the bot's team say about
+the person who wrote it), and `before` (what was written there before it, which
+the bot reads and no row draws). A request stamp may carry `change`,
+`listening` and `answersEvent`, a settlement `byName` and `byUserId`, a
+connector proposal `channel` (with the Discord `server` it asks for) or
+`place`, and a trigger proposal `to`, `heldBecause` and `instruction` (what
+the bot does with each event). The deferred stamp is closed, so none of the
+three is on it: the host keeps them beside its queue and writes them on the
+verified replacement.
+
+`webhook` is an optional key in two places:
+
+- on a tool block, the card of a webhook the bot asked for or showed, with its
+  name, instruction, receiving chat and state. Only the host writes it, on a
+  block of its own. It holds no address and no key, and it decides nothing: a
+  press is checked against the webhook itself;
+- on an external message, what a webhook's request is drawn from. The bot
+  reads the message's `content`.
+
+`chat.subscribe` 1.74 carries them all, on rows in full snapshots, tails and
+ranges and on `tool_call.completed`. Every line through 1.73 keeps its frozen
+tool, text and question leaves, blocks and events. For those lines outbound
+projection removes the three keys, and sends no webhook card: the host drops
+its completion and the projection drops its block from rows. Only these
+top-level stamps are stripped. Keys added inside a row or a tool call, such as
+an external message's `sender` and `event` or a settlement's `byUserId`, are
+still sent to older readers, which drop them: they sit on objects those
+readers already strip unknown keys from, so nothing is frozen or removed for
+them. An outside-conversation key whose value
+a reader does not know reads as absent.
+
+An approval block may carry `connectorLine` too, for a change whose request
+was settled before the change was made. Its leaf is frozen through 1.73, the
+projection removes the key, and `connector_line.stamped` is not sent below 1.74.
+
+No new reader floor: an older chat-sync reader keeps the raw block, which its
+preserved variant re-emits verbatim, and an external message keeps the floor
+of 1.22. The deferred trigger proposal, which is closed, is unchanged. The
+legacy epic record is unchanged and never carries the keys.
+
+An assistant-settled request can also carry optional `via: "assistant"` on
+this unreleased 1.28 line. Old records lack the key and retain their actor
+and outcome. Older readers keep the raw block, so the reader floor stays
+unchanged.

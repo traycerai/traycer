@@ -4,11 +4,12 @@ import * as React from "react";
 import { Select as SelectPrimitive } from "radix-ui";
 
 import { cn } from "@/lib/utils";
+import { DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { PopoverTrigger } from "@/components/ui/popover";
 import { ChevronDownIcon, CheckIcon, ChevronUpIcon } from "lucide-react";
 import {
-  usePaneAwareContentGuard,
-  usePaneFocused,
+  usePaneCloseAutoFocusGuard,
+  usePaneFocusedWhileOpen,
 } from "@/components/epic-tabs/pane-visibility-context";
 import { usePortalConcealed } from "@/components/ui/portal-concealment-context";
 import { useSafeAreaCollisionPadding } from "@/components/ui/safe-area-collision-padding";
@@ -35,31 +36,26 @@ function Select({
   defaultOpen = false,
   ...props
 }: React.ComponentProps<typeof SelectPrimitive.Root>) {
-  const paneFocused = usePaneFocused();
   const controlled = open !== undefined;
   const [uncontrolledOpen, setUncontrolledOpen] = React.useState(defaultOpen);
-  const [wasPaneFocused, setWasPaneFocused] = React.useState(paneFocused);
+  const presented = usePaneFocusedWhileOpen(open ?? uncontrolledOpen);
+  const [wasPresented, setWasPresented] = React.useState(presented);
 
   // Adjust during render rather than in an effect (the pattern `useMountedSurfaceKeys`
   // uses): settling the remembered state on blur makes backgrounding a real close, so
   // the menu does not spring back open when the pane is refocused. An effect here would
   // be a cascading render, and Radix does not call `onOpenChange` for a controlled
   // close, so nothing else would clear it.
-  if (wasPaneFocused !== paneFocused) {
-    setWasPaneFocused(paneFocused);
-    if (!paneFocused && uncontrolledOpen) setUncontrolledOpen(false);
+  if (wasPresented !== presented) {
+    setWasPresented(presented);
+    if (!presented && uncontrolledOpen) setUncontrolledOpen(false);
   }
-
-  const requestedOpen = open ?? uncontrolledOpen;
 
   return (
     <SelectPrimitive.Root
       data-slot="select"
       {...props}
-      // Explicit ternary, not `paneFocused && requestedOpen`:
-      // `react/jsx-no-leaked-render` autofixes that `&&` to `... : null`, which
-      // would hand Radix a null `open` and silently make the root uncontrolled.
-      open={paneFocused ? requestedOpen : false}
+      open={presented}
       onOpenChange={(next) => {
         if (!controlled) setUncontrolledOpen(next);
         props.onOpenChange?.(next);
@@ -87,26 +83,50 @@ function SelectValue({
   return <SelectPrimitive.Value data-slot="select-value" {...props} />;
 }
 
+const SELECT_TRIGGERS = {
+  listbox: SelectPrimitive.Trigger,
+  dialog: PopoverTrigger,
+  menu: DropdownMenuTrigger,
+};
+
 function SelectTrigger({
   className,
   size = "default",
+  variant = "outline",
   popup = "listbox",
   children,
   ...props
 }: React.ComponentProps<typeof SelectPrimitive.Trigger> & {
+  /**
+   * `quiet`, for one in every row of a table: a box only while it is pointed at,
+   * focused or open. `word`, for one in running text: the same, and hardly wider
+   * than its value. `field`, for one in a form: as wide as its column. The value
+   * of `quiet` and `field` can take two lines.
+   */
+  variant?: "outline" | "quiet" | "word" | "field";
   // `xs` is the toolbar-chip step: three call sites were writing `text-ui-xs`
   // back on a `sm` trigger to get it.
   size?: "xs" | "sm" | "default";
-  /** Use the same closed control when a searchable picker opens a popover. */
-  popup?: "listbox" | "dialog";
+  /**
+   * Use the same closed control when a searchable picker opens a popover
+   * (`dialog`), or a list where any number can be ticked opens a `menu`.
+   */
+  popup?: keyof typeof SELECT_TRIGGERS;
 }) {
-  const Trigger = popup === "dialog" ? PopoverTrigger : SelectPrimitive.Trigger;
+  const Trigger = SELECT_TRIGGERS[popup];
   return (
     <Trigger
       data-slot="select-trigger"
       data-size={size}
       className={cn(
-        "flex w-fit items-center justify-between gap-1.5 rounded-md border border-input bg-transparent py-2 pr-2 pl-2.5 text-ui-sm whitespace-nowrap transition-colors outline-none select-none active:press-scrim focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 data-placeholder:text-muted-foreground data-[size=default]:h-8 data-[size=sm]:h-7 data-[size=sm]:rounded-sm data-[size=xs]:h-7 data-[size=xs]:rounded-sm data-[size=xs]:text-ui-xs *:data-[slot=select-value]:line-clamp-1 *:data-[slot=select-value]:flex *:data-[slot=select-value]:items-center *:data-[slot=select-value]:gap-1.5 dark:bg-input/30 dark:hover:bg-input/50 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
+        "flex w-fit items-center justify-between gap-1.5 rounded-md border border-input bg-transparent py-2 pr-2 pl-2.5 text-ui-sm whitespace-nowrap transition-colors outline-none select-none active:press-scrim focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 aria-disabled:cursor-not-allowed aria-disabled:opacity-50 aria-disabled:active:bg-none aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 data-placeholder:text-muted-foreground data-[size=default]:h-8 data-[size=sm]:h-7 data-[size=sm]:rounded-sm data-[size=xs]:h-7 data-[size=xs]:rounded-sm data-[size=xs]:text-ui-xs *:data-[slot=select-value]:line-clamp-1 *:data-[slot=select-value]:flex *:data-[slot=select-value]:items-center *:data-[slot=select-value]:gap-1.5 dark:bg-input/30 dark:hover:bg-input/50 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
+        (variant === "quiet" || variant === "word") &&
+          "max-w-full min-w-0 not-hover:not-focus-visible:not-data-[state=open]:border-transparent not-hover:not-focus-visible:not-data-[state=open]:bg-transparent",
+        variant === "quiet" && "h-auto! min-h-7 py-0",
+        variant === "word" &&
+          // Its ring goes inside, or it would cover the end of the word before it.
+          "h-6! gap-0.5 px-1 py-0 text-foreground focus-visible:ring-inset [&>svg]:size-3.5",
+        variant === "field" && "h-9! w-full min-w-0 py-0",
         className,
       )}
       {...props}
@@ -128,13 +148,14 @@ function SelectContent({
   sideOffset = 4,
   collisionPadding,
   onCloseAutoFocus,
+  onKeyDown,
   ...props
 }: React.ComponentProps<typeof SelectPrimitive.Content>) {
-  // Deliberately NOT `if (!paneFocused) return null` like the sibling wrappers:
+  // Deliberately NOT in a `PaneFocusedContent` like the sibling wrappers' content:
   // the closed content is what feeds the trigger's label (see `Select` above).
   // The root forces itself closed in a background pane, which is what actually
   // drops the focus trap / `hideOthers` / scroll lock.
-  const { handleCloseAutoFocus } = usePaneAwareContentGuard(onCloseAutoFocus);
+  const handleCloseAutoFocus = usePaneCloseAutoFocusGuard(onCloseAutoFocus);
   // Concealment DOES unmount, unlike the pane decision above: an unfocused
   // pane stays visible, so the closed content must keep feeding the trigger's
   // label — but a concealed region is display:none in its entirety, nothing
@@ -169,6 +190,14 @@ function SelectContent({
         align={align}
         sideOffset={sideOffset}
         onCloseAutoFocus={handleCloseAutoFocus}
+        onKeyDown={(event) => {
+          onKeyDown?.(event);
+          // An item is chosen as Enter goes down. Left to the browser, the same
+          // press then clicks what the choice focused, such as Cancel in a
+          // question it opened. Radix's menus stop this themselves; its select
+          // only does for Space.
+          if (event.key === "Enter") event.preventDefault();
+        }}
         {...props}
       >
         <SelectScrollUpButton />
@@ -221,18 +250,36 @@ function SelectLabel({
 function SelectItem({
   className,
   children,
+  align,
+  retainEnabledAppearance = false,
+  roomForCheck = true,
   ...props
-}: React.ComponentProps<typeof SelectPrimitive.Item>) {
+}: React.ComponentProps<typeof SelectPrimitive.Item> & {
+  /** `start` keeps the check beside the first line of an option that has two. */
+  align?: "center" | "start";
+  /** Not dimmed while disabled, for an item that says why it is off and dims its own name. */
+  retainEnabledAppearance?: boolean;
+  /** False for an item that is never the chosen one, so that another can stand right beside it. */
+  roomForCheck?: boolean;
+}) {
   return (
     <SelectPrimitive.Item
       data-slot="select-item"
       className={cn(
-        "relative flex w-full cursor-default items-center gap-1.5 rounded-md py-1 pr-8 pl-1.5 text-ui-sm outline-hidden select-none focus:bg-accent focus:text-accent-foreground not-data-[variant=destructive]:focus:**:text-accent-foreground data-disabled:pointer-events-none data-disabled:opacity-50 pointer-coarse:min-h-11 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 [&>span:last-child]:flex [&>span:last-child]:items-center [&>span:last-child]:gap-2",
+        "relative flex w-full cursor-default items-center gap-1.5 rounded-md py-1 pl-1.5 text-ui-sm outline-hidden select-none focus:bg-accent focus:text-accent-foreground not-data-[variant=destructive]:focus:**:text-accent-foreground data-disabled:pointer-events-none data-disabled:opacity-50 pointer-coarse:min-h-11 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 [&>span:last-child]:flex [&>span:last-child]:items-center [&>span:last-child]:gap-2",
+        align === "start" && "items-start",
+        roomForCheck ? "pr-8" : "pr-1.5",
+        retainEnabledAppearance && "data-disabled:opacity-100",
         className,
       )}
       {...props}
     >
-      <span className="pointer-events-none absolute right-2 flex size-4 items-center justify-center">
+      <span
+        className={cn(
+          "pointer-events-none absolute right-2 flex size-4 items-center justify-center",
+          align === "start" && "h-lh",
+        )}
+      >
         <SelectPrimitive.ItemIndicator>
           <CheckIcon className="pointer-events-none" />
         </SelectPrimitive.ItemIndicator>

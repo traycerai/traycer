@@ -96,6 +96,14 @@ const ALLOWED_UNANALYSED: ReadonlyMap<
     },
   ],
   [
+    "parse-runs-callbacks commentClientIdSchema.safeParse (protocol/src/host/epic/unary-schemas.ts)",
+    {
+      count: 1,
+      reason:
+        "the schema is z.uuid() with no refine or transform callback; the call sits in the 1.4 comment anchor's refine callback, so it runs at parse time, not at build",
+    },
+  ],
+  [
     "parse-runs-callbacks creditOfferSchema.safeParse (protocol/src/auth/credit-offers.ts)",
     {
       count: 1,
@@ -104,11 +112,139 @@ const ALLOWED_UNANALYSED: ReadonlyMap<
     },
   ],
   [
+    "parse-runs-callbacks connectorChatMentionProviderSchema.safeParse (protocol/src/environment/connector-mentions.ts)",
+    {
+      count: 2,
+      reason:
+        "the schema is a z.enum with no refine or transform callback; both calls sit in refine callbacks, so they run at parse time, not at build",
+    },
+  ],
+  [
+    "parse-runs-callbacks connectorGitlabConnectedSchema.safeParse (protocol/src/environment/connector-mentions.ts)",
+    {
+      count: 1,
+      reason:
+        "the call parses only the schema's `state` member, a z.enum with no refine or transform callback; it sits in a refine callback, so it runs at parse time, not at build",
+    },
+  ],
+  [
+    "parse-runs-callbacks chatServiceReaderSchema.safeParse (protocol/src/environment/connector-chat-services.ts)",
+    {
+      count: 1,
+      reason:
+        "the schema is a z.object of plain fields with no refine or transform callback; the call sits in a transform callback, so it runs at parse time, not at build",
+    },
+  ],
+  [
+    "parse-runs-callbacks waitingBotReaderSchema.safeParse (protocol/src/environment/connector-chat-services.ts)",
+    {
+      count: 1,
+      reason:
+        "the schema is a z.object of plain fields, one with a constant catch, with no refine or transform callback; the call sits in a transform callback, so it runs at parse time, not at build",
+    },
+  ],
+  [
+    "parse-runs-callbacks rowReaderSchema.safeParse (protocol/src/environment/connector-places.ts)",
+    {
+      count: 1,
+      reason:
+        "the schema is a z.object of plain fields, one with a constant catch, with no refine or transform callback; the call sits in a transform callback, so it runs at parse time, not at build",
+    },
+  ],
+  [
+    "parse-runs-callbacks placeLevelSchema.safeParse (protocol/src/environment/connector-places.ts)",
+    {
+      count: 1,
+      reason:
+        "the schema is a z.enum with no refine or transform callback; the call sits in a transform callback, so it runs at parse time, not at build",
+    },
+  ],
+  [
+    "parse-runs-callbacks countNameSchema.safeParse (protocol/src/environment/connector-bot-settings.ts)",
+    {
+      count: 1,
+      reason:
+        "the schema is a z.enum with no refine or transform callback; the call sits in a transform callback, so it runs at parse time, not at build",
+    },
+  ],
+  [
+    "parse-runs-callbacks rowKindSchema.safeParse (clients/shared/environment/one-plan-move.ts)",
+    {
+      count: 1,
+      reason:
+        "the schema is a z.object of one z.string with no refine or transform callback; the call sits in a preprocess callback, so it runs at parse time, not at build",
+    },
+  ],
+  [
+    "parse-runs-callbacks moveRowSettingKindSchema.safeParse (clients/shared/environment/one-plan-move.ts)",
+    {
+      count: 1,
+      reason:
+        "the schema is a z.enum with no refine or transform callback; the call sits in a preprocess callback, so it runs at parse time, not at build",
+    },
+  ],
+  [
     "method-on-non-schema admitted.includes (protocol/src/host/factory-dashboard/schemas.ts)",
     {
       count: 1,
       reason:
         "The metric query refinement checks membership in a readonly list of origin strings for the selected traffic filter. Array.includes only reads that list at parse time.",
+    },
+  ],
+  [
+    "method-on-non-schema FACTORY_BUILT_IN_TAB_IDS.some (protocol/src/host/factory-dashboard/default-tabs.ts)",
+    {
+      count: 1,
+      reason:
+        "a readonly `as const` tuple; `.some` only reads it, in isFactoryBuiltInTabId, which the tab and edit schemas call from refine callbacks, at parse time",
+    },
+  ],
+  [
+    "method-on-non-schema FACTORY_BUILT_IN_TAB_IDS.join (protocol/src/host/factory-dashboard/default-tabs.ts)",
+    {
+      count: 1,
+      reason:
+        "a readonly `as const` tuple; `.join` only reads it, for the message of the tab schema's superRefine callback, at parse time",
+    },
+  ],
+  [
+    "method-on-non-schema KNOWN_SOURCES.has (protocol/src/host/factory-dashboard/widgets-v2.ts)",
+    {
+      count: 2,
+      reason:
+        "a module-level ReadonlySet that nothing writes to; `.has` only reads it, in the unknown-source refine and in isKnownFactoryWidgetV2, which the readers of widgets and of a preview's edits call from transform callbacks, at parse time",
+    },
+  ],
+  [
+    "method-on-non-schema knownStates.has (protocol/src/environment/github-accounts.ts)",
+    {
+      count: 1,
+      reason:
+        "a module-level ReadonlySet that nothing writes to; `.has` only reads it, in the refine that tells an account's unknown state, at parse time",
+    },
+  ],
+  [
+    "method-on-non-schema uniqueColumns.max (protocol/src/host/factory-dashboard/widgets-v2.ts)",
+    {
+      count: 1,
+      reason:
+        "uniqueColumns returns a z.array it builds on each call, and `.max` clones it",
+    },
+  ],
+  [
+    "method-on-unknown-provenance names.includes (protocol/src/environment/connector-installs.ts)",
+    {
+      count: 3,
+      reason:
+        "githubRefusalNames returns a fresh array of string literals for the refusal's code; the calls sit in validGithubRefusal, which only a refine callback runs, and Array.includes only reads that array at parse time.",
+    },
+  ],
+  [
+    "method-on-unknown-provenance names.includes (protocol/src/environment/connector-returns.ts)",
+    {
+      count: 3,
+      reason:
+        "githubRefusalNames returns a fresh array of string literals for the refusal's code; the calls sit in the envelope reader's transform callback, and Array.includes only reads that array at parse time.",
     },
   ],
   [
@@ -125,6 +261,14 @@ const ALLOWED_UNANALYSED: ReadonlyMap<
       count: 1,
       reason:
         "The guide refinement uses a stateless TextEncoder at parse time and reads the byte length of the fresh output.",
+    },
+  ],
+  [
+    "method-on-non-schema utf8.encode (protocol/src/host/epic/index-questions.ts)",
+    {
+      count: 1,
+      reason:
+        "The selection frame-size refinement uses a stateless TextEncoder at parse time and reads the byte length of the fresh output.",
     },
   ],
   [
@@ -149,6 +293,14 @@ const ALLOWED_UNANALYSED: ReadonlyMap<
       count: 1,
       reason:
         "a string constant; `.indexOf` only reads it, in the upload schema's refine callback, at parse time",
+    },
+  ],
+  [
+    "param-method known.some (protocol/src/environment/connector-bindings.ts)",
+    {
+      count: 3,
+      reason:
+        "The bot channels reader passes BOT_CHANNEL_PROVIDERS. The chat services and trigger descriptors readers pass CONNECTOR_PROVIDER_IDS. Both are readonly tuples of strings. In the failedServicesReader transform, Array.some only compares each provider with the parsed ID at parse time.",
     },
   ],
   [
@@ -189,6 +341,70 @@ const ALLOWED_UNANALYSED: ReadonlyMap<
       count: 1,
       reason:
         "a regex literal with no g or y flag, so `.test` keeps no lastIndex",
+    },
+  ],
+  [
+    "argument-of-unknown-provenance tags (protocol/src/host/agent/gui/subscribe-records.ts)",
+    {
+      count: 3,
+      reason:
+        "At parse time completeRoster passes its fresh ownership maps for the tail and opening rows, and validReply for the reply bodies. The owned helper only checks membership.",
+    },
+  ],
+  [
+    "method-on-unknown-provenance tags.get (protocol/src/host/agent/gui/subscribe-records.ts)",
+    {
+      count: 1,
+      reason:
+        "validReply reads the expected tag for an unchanged record from the maps ownership allocated for this reply.",
+    },
+  ],
+  [
+    "mutation-on-unknown-provenance tags (protocol/src/host/agent/gui/subscribe-records.ts)",
+    {
+      count: 4,
+      reason:
+        "validReply removes supplied messages, events, unchanged records and unavailable keys to catch duplicate outcomes. Both maps are fresh for each parse and share no mutable state with the input.",
+    },
+  ],
+  [
+    "method-on-unknown-provenance record.refine (protocol/src/host/agent/gui/subscribe-records.ts)",
+    {
+      count: 2,
+      reason:
+        "records returns a fresh Zod record frame for each of the open and closed unions. Both attach matchesOwner, which only compares the record kind and ID at parse time.",
+    },
+  ],
+  [
+    "method-on-non-schema chatSubscribeV182.filter (protocol/src/host/agent/gui/subscribe.ts)",
+    {
+      count: 1,
+      reason:
+        "filter copies the prior server frame options selected by controlFrame, which only reads each schema's literal kind.",
+    },
+  ],
+  [
+    "method-on-non-schema relayedRequestFrames.extend (protocol/src/host/agent/gui/subscribe.ts)",
+    {
+      count: 1,
+      reason:
+        "The first option of windowedFramesSinceOutsideActivity is the snapshot frame. Zod extend clones that frame with the new snapshot schema.",
+    },
+  ],
+  [
+    "method-on-non-schema relayedRequestFrames.safeExtend (protocol/src/host/agent/gui/subscribe.ts)",
+    {
+      count: 1,
+      reason:
+        "The prior snapshot is a Zod object. safeExtend creates a new schema with the turn roster, tagged tail and opening rows, preserving the prior refinements.",
+    },
+  ],
+  [
+    "method-on-non-schema relayedRequestFrames.refine (protocol/src/host/agent/gui/subscribe.ts)",
+    {
+      count: 1,
+      reason:
+        "Zod refine attaches completeRoster to the extended snapshot. The roster check uses a fresh ID set and ownership maps at parse time.",
     },
   ],
   [
@@ -264,17 +480,17 @@ const ALLOWED_UNANALYSED: ReadonlyMap<
   [
     "method-on-non-schema PROVIDER_AUTH_STATUS_SCHEMA.catch (protocol/src/host/provider-schemas.ts)",
     {
-      count: 5,
+      count: 6,
       reason:
-        "an alias of PROVIDER_AUTH_STATUS_SCHEMA_V20; `.catch` clones (the third site is the listHarnesses@9.1 freeze copy, the fourth the listHarnesses@9.2 freeze copy, the fifth the listHarnesses@10.0 freeze copy)",
+        "an alias of PROVIDER_AUTH_STATUS_SCHEMA_V20; `.catch` clones (the third site is the listHarnesses@9.1 freeze copy, the fourth the listHarnesses@9.2 freeze copy, the fifth the listHarnesses@10.0 freeze copy, the sixth the listHarnesses@10.1 freeze copy)",
     },
   ],
   [
     "method-on-non-schema PROVIDER_AUTH_STATUS_SCHEMA.optional (protocol/src/host/provider-schemas.ts)",
     {
-      count: 5,
+      count: 6,
       reason:
-        "an alias of PROVIDER_AUTH_STATUS_SCHEMA_V20; `.optional` clones (the third site is the listHarnesses@9.1 freeze copy, the fourth the listHarnesses@9.2 freeze copy, the fifth the listHarnesses@10.0 freeze copy)",
+        "an alias of PROVIDER_AUTH_STATUS_SCHEMA_V20; `.optional` clones (the third site is the listHarnesses@9.1 freeze copy, the fourth the listHarnesses@9.2 freeze copy, the fifth the listHarnesses@10.0 freeze copy, the sixth the listHarnesses@10.1 freeze copy)",
     },
   ],
   [
@@ -360,6 +576,78 @@ const ALLOWED_UNANALYSED: ReadonlyMap<
     {
       count: 1,
       reason: "an alias of an earlier schema; `.extend` clones",
+    },
+  ],
+  [
+    "method-on-non-schema SPRITE_SHEET_FILE_NAME_PATTERN.exec (protocol/src/host/environment/sprite-sheets.ts)",
+    {
+      count: 1,
+      reason:
+        "the regex is a module-scope literal with only the i flag, so `.exec` keeps no lastIndex between calls; the call sits in spriteSheetGridOf, which the file-name schema's refine callback calls at parse time, not at build",
+    },
+  ],
+  [
+    "method-on-unknown-provenance match.toLowerCase (protocol/src/host/environment/sprite-sheets.ts)",
+    {
+      count: 1,
+      reason:
+        "`match[4]` is the extension the regex captured, a string, and `.toLowerCase()` returns a new string",
+    },
+  ],
+  [
+    "method-on-non-schema parseUrl.get (protocol/src/environment/connector-linear-app.ts)",
+    {
+      count: 1,
+      reason:
+        "parseUrl returns a fresh URL or null; `.get` only reads its query, in the naming URL's refine callback, at parse time",
+    },
+  ],
+  [
+    "method-on-non-schema parseUrl.split (protocol/src/environment/connector-linear-app.ts)",
+    {
+      count: 1,
+      reason:
+        "parseUrl returns a fresh URL or null; `.split` returns a fresh array from the scope it holds, in the naming URL's refine callback, at parse time",
+    },
+  ],
+  [
+    "method-on-unknown-provenance params.get (protocol/src/environment/connector-linear-app.ts)",
+    {
+      count: 5,
+      reason:
+        "params is the query of the fresh URL that parseUrl builds for the value; `.get` only reads it, in the authorize URL's refine callback, at parse time",
+    },
+  ],
+  [
+    "method-on-unknown-provenance params.getAll (protocol/src/environment/connector-linear-app.ts)",
+    {
+      count: 2,
+      reason:
+        "params is the query of the fresh URL that parseUrl builds for the value; `.getAll` returns a fresh array, in the authorize URL's refine callback, at parse time",
+    },
+  ],
+  [
+    "method-on-unknown-provenance params.has (protocol/src/environment/connector-linear-app.ts)",
+    {
+      count: 1,
+      reason:
+        "params is the query of the fresh URL that parseUrl builds for the value; `.has` only reads it, in the authorize URL's refine callback, at parse time",
+    },
+  ],
+  [
+    "method-on-unknown-provenance params.split (protocol/src/environment/connector-linear-app.ts)",
+    {
+      count: 1,
+      reason:
+        "params is the query of the fresh URL that parseUrl builds for the value; `.split` returns a fresh array from its scope string, so sorting it changes nothing else, in the authorize URL's refine callback, at parse time",
+    },
+  ],
+  [
+    "method-on-unknown-provenance params.trim (protocol/src/environment/connector-linear-app.ts)",
+    {
+      count: 1,
+      reason:
+        "params is the query of the fresh URL that parseUrl builds for the value; `.trim` returns a new string from one of its values, in the authorize URL's refine callback, at parse time",
     },
   ],
 ]);
@@ -1392,6 +1680,10 @@ const REGEX_PREMISES: readonly {
     file: "protocol/src/host/workspace/unary-schemas.ts",
     name: "ABSOLUTE_HOST_PATH",
   },
+  {
+    file: "protocol/src/host/environment/sprite-sheets.ts",
+    name: "SPRITE_SHEET_FILE_NAME_PATTERN",
+  },
 ];
 const CALLBACK_METHODS = [
   "refine",
@@ -1408,7 +1700,7 @@ const CALLBACK_METHODS = [
 ];
 
 describe("allow-list premises", () => {
-  it("each module-scope regex the allow-list calls `.test` on is a literal with neither a g nor a y flag", () => {
+  it("each module-scope regex the allow-list calls `.test` or `.exec` on is a literal with neither a g nor a y flag", () => {
     for (const { file, name } of REGEX_PREMISES) {
       const initializer = topLevelInitializer(file, name);
       expect(ts.isRegularExpressionLiteral(initializer), name).toBe(true);
@@ -1428,7 +1720,7 @@ describe("allow-list premises", () => {
     );
   });
 
-  it("absoluteHostPathSchema and sha256HexSchema are each a lazySchema with no callback-running method in its initialiser", () => {
+  it("absoluteHostPathSchema, sha256HexSchema, commentClientIdSchema, the two connector-mentions schemas, the connector readers and the move-plan row kinds are each a lazySchema with no callback-running method in its initialiser", () => {
     for (const { file, name } of [
       {
         file: "protocol/src/host/workspace/unary-schemas.ts",
@@ -1437,6 +1729,46 @@ describe("allow-list premises", () => {
       {
         file: "protocol/src/persistence/chat-sync/version.ts",
         name: "sha256HexSchema",
+      },
+      {
+        file: "protocol/src/host/epic/unary-schemas.ts",
+        name: "commentClientIdSchema",
+      },
+      {
+        file: "protocol/src/environment/connector-mentions.ts",
+        name: "connectorChatMentionProviderSchema",
+      },
+      {
+        file: "protocol/src/environment/connector-mentions.ts",
+        name: "connectorGitlabConnectedSchema",
+      },
+      {
+        file: "protocol/src/environment/connector-chat-services.ts",
+        name: "chatServiceReaderSchema",
+      },
+      {
+        file: "protocol/src/environment/connector-chat-services.ts",
+        name: "waitingBotReaderSchema",
+      },
+      {
+        file: "clients/shared/environment/one-plan-move.ts",
+        name: "rowKindSchema",
+      },
+      {
+        file: "protocol/src/environment/move-plan.ts",
+        name: "moveRowSettingKindSchema",
+      },
+      {
+        file: "protocol/src/environment/connector-places.ts",
+        name: "rowReaderSchema",
+      },
+      {
+        file: "protocol/src/environment/connector-places.ts",
+        name: "placeLevelSchema",
+      },
+      {
+        file: "protocol/src/environment/connector-bot-settings.ts",
+        name: "countNameSchema",
       },
     ]) {
       const initializer = topLevelInitializer(file, name);

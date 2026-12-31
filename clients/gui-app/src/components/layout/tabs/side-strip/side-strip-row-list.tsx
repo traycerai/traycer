@@ -1,4 +1,3 @@
-import { useFixedSystemItems } from "./fixed-system-items";
 import { useMemo, useState, type ReactNode } from "react";
 import { VERTICAL_STRIP_AXIS } from "@/components/epic-canvas/dnd/strip-axis";
 import { resolveMinimapRailMaskClassName } from "@/components/minimap/minimap-rail-mask";
@@ -6,9 +5,9 @@ import type { EdgeSide } from "@/lib/layout/layout-arrangement";
 import { cn } from "@/lib/utils";
 import { HEADER_STRIP_SCROLL_TEST_ID } from "../header-strip-geometry";
 import type { TabStripController } from "../tab-strip-controller";
-import { stripRowsOf } from "../tab-strip-rows";
+import { stripRowsDropLine, stripRowsOf } from "../tab-strip-rows";
 import { useStripScroller } from "../use-strip-scroller";
-import { rowDropSide, stripDropLine } from "../strip-drop-line";
+import { rowDropSide } from "../strip-drop-line";
 import { SideStripItem } from "./side-strip-item";
 import { SideStripSections } from "./side-strip-sections";
 import { moveFocusByArrow, useSideStripHandlers } from "./side-strip-handlers";
@@ -27,9 +26,9 @@ import { useSectionScroll } from "./use-section-scroll";
  * active row in view (L-146). There is no hidden-tabs menu: the column
  * scrolls, and every row is reachable by wheel and by the leader badges.
  *
- * The Layered view lists the rows in the user's order; the Activity view lists
- * them in its sections, where the expanded list fades at its bottom edge while
- * more lies below, and the rail runs its tiles in the same sections.
+ * The phone's strip lists the rows in the user's order. The desktop's collapsed
+ * rail runs its tiles in sections (`useSectionedStrip`); an expanded list in
+ * sections fades at its bottom edge while more lies below.
  */
 export function SideStripRowList(props: {
   readonly controller: TabStripController;
@@ -43,17 +42,11 @@ export function SideStripRowList(props: {
     activeItemId,
     dropIndicatorIndex,
     dragSourceItemId,
+    tracyItemIds,
   } = controller;
-  const fixedSystemItems = useFixedSystemItems();
-  // The drop line is placed by strip index, so it reads every row; only the
-  // drawn rows leave out the fixed Settings and History items.
-  const stripRows = useMemo(
-    () => stripRowsOf(headerItemIds, layoutItems),
-    [headerItemIds, layoutItems],
-  );
   const rows = useMemo(
-    () => stripRows.filter((row) => !fixedSystemItems.has(row.itemId)),
-    [fixedSystemItems, stripRows],
+    () => stripRowsOf(headerItemIds, layoutItems, tracyItemIds),
+    [headerItemIds, layoutItems, tracyItemIds],
   );
   const handlers = useSideStripHandlers(controller);
   const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
@@ -63,32 +56,10 @@ export function SideStripRowList(props: {
     itemCount: headerItemIds.length,
     extraRef: setScroller,
   });
-  const dropLine = useMemo(() => {
-    const sourceIndex = stripRows.findIndex(
-      (row) => row.itemId === dragSourceItemId,
-    );
-    const line = stripDropLine(
-      stripRows.length,
-      dropIndicatorIndex,
-      sourceIndex < 0 ? null : sourceIndex,
-    );
-    // A line on a hidden fixed row is drawn on the nearest drawn row on its
-    // side instead; the drop keeps its strip index.
-    const lineRow = line === null ? undefined : stripRows.at(line.index);
-    if (line === null || lineRow === undefined) return line;
-    if (!fixedSystemItems.has(lineRow.itemId)) return line;
-    // Never the dragged row: it leaves its own slot, as `stripDropLine` has it.
-    const candidates = rows.filter((row) => row.itemId !== dragSourceItemId);
-    const before = candidates.findLast((row) => row.stripIndex < line.index);
-    const after = candidates.find((row) => row.stripIndex > line.index);
-    if (line.side === "before" && after !== undefined)
-      return { index: after.stripIndex, side: "before" as const };
-    if (before !== undefined)
-      return { index: before.stripIndex, side: "after" as const };
-    return after === undefined
-      ? null
-      : { index: after.stripIndex, side: "before" as const };
-  }, [stripRows, rows, fixedSystemItems, dropIndicatorIndex, dragSourceItemId]);
+  const dropLine = useMemo(
+    () => stripRowsDropLine(rows, dropIndicatorIndex, dragSourceItemId),
+    [rows, dropIndicatorIndex, dragSourceItemId],
+  );
   const sectioned = useSectionedStrip();
   // Only the expanded list has section headers to stick, fold and scroll to.
   const sectionedList = sectioned && variant === "expanded";
@@ -110,7 +81,7 @@ export function SideStripRowList(props: {
       onKeyDown={moveFocusByArrow}
       className={cn(
         SIDE_STRIP_LIST_CLASS[variant],
-        "no-scrollbar min-h-0 flex-[0_1_auto] overflow-y-auto overscroll-y-contain [-webkit-app-region:no-drag]",
+        "no-scrollbar min-h-0 flex-[0_1_auto] overflow-x-hidden overflow-y-auto overscroll-y-contain [-webkit-app-region:no-drag]",
         sectionedList && SIDE_STRIP_SECTIONED_SCROLL_PADDING_CLASS,
         sectionedList &&
           resolveMinimapRailMaskClassName(false, scroll.moreBelow),
@@ -126,7 +97,7 @@ export function SideStripRowList(props: {
           stuck={scroll.stuck}
         />
       ) : (
-        rows.map((row) => (
+        rows.map((row, index) => (
           <SideStripItem
             key={row.itemId}
             itemId={row.itemId}
@@ -134,7 +105,7 @@ export function SideStripRowList(props: {
             offset={controller.offsets.get(row.itemId) ?? 0}
             memberOffset={row.memberOffset}
             isActive={row.itemId === activeItemId}
-            dropIndicator={rowDropSide(dropLine, row.stripIndex)}
+            dropIndicator={rowDropSide(dropLine, index)}
             variant={variant}
             lane={null}
             members={null}

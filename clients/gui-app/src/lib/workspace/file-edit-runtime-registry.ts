@@ -39,7 +39,7 @@ export class FileEditRuntimeRegistry {
     const key = fileEditIdentityKey(identity);
     const existing = this.runtimes.get(key);
     if (existing !== undefined) {
-      existing.refreshCleanDisk(initialDisk);
+      existing.refreshCleanDisk(initialDisk, null);
       return existing;
     }
 
@@ -84,6 +84,21 @@ export class FileEditRuntimeRegistry {
     return Promise.all(
       Array.from(this.runtimes.values(), (runtime) => runtime.flushRecovery()),
     ).then(() => undefined);
+  }
+
+  async flushForWindowClose(userId: string | null): Promise<void> {
+    await Promise.allSettled(
+      Array.from(this.runtimes.values(), (runtime) => {
+        const state = runtime.store.getState();
+        // A recovered draft without an editor must still wait for the person to resume.
+        return userId !== null &&
+          state.identity.userId === userId &&
+          state.ownerSurfaceId !== null &&
+          state.isDirty
+          ? runtime.flush()
+          : runtime.flushRecovery();
+      }),
+    );
   }
 
   teardown(): Promise<void> {

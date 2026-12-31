@@ -67,31 +67,35 @@
 }
 
 /* The boot mark's shimmer wrapper is a box, not a line box: an inline span
-   around an SVG reserves descender space under it and would shift the card by
+   around an SVG reserves descender space under it and would shift the mark by
    a few pixels depending on whether the motion rule below is applied. */
 .brand-entrance-mark-shimmer {
   display: flex;
 }
 
 @media (prefers-reduced-motion: no-preference) {
+  /* `--brand-arrival-elapsed` is how much of the arrival an earlier boot
+     surface already played: a negative delay resumes it there instead of
+     flying the pieces in again at every hand-off (`useBootWaitElapsedMs`). */
   .brand-entrance-mark g > path {
     transform-box: fill-box;
     transform-origin: center;
     animation: brand-mark-arrive 560ms cubic-bezier(0.22, 1, 0.36, 1) both;
+    animation-delay: calc(0ms - var(--brand-arrival-elapsed, 0ms));
   }
 
   .brand-entrance-mark g > path:nth-child(1) {
     --mark-arrival-x: -30%;
     --mark-arrival-y: 30%;
 
-    animation-delay: 140ms;
+    animation-delay: calc(140ms - var(--brand-arrival-elapsed, 0ms));
   }
 
   .brand-entrance-mark g > path:nth-child(2) {
     --mark-arrival-x: 14%;
     --mark-arrival-y: -14%;
 
-    animation-delay: 100ms;
+    animation-delay: calc(100ms - var(--brand-arrival-elapsed, 0ms));
   }
 
   .brand-entrance-mark g > path:nth-child(3) {
@@ -103,21 +107,22 @@
     --mark-arrival-x: -14%;
     --mark-arrival-y: 14%;
 
-    animation-delay: 60ms;
+    animation-delay: calc(60ms - var(--brand-arrival-elapsed, 0ms));
   }
 
   .brand-entrance-copy {
-    animation: brand-copy-arrive 600ms 120ms cubic-bezier(0.22, 1, 0.36, 1) both;
+    animation: brand-copy-arrive 600ms cubic-bezier(0.22, 1, 0.36, 1) both;
+    animation-delay: calc(120ms - var(--brand-arrival-elapsed, 0ms));
   }
 
-  /* The boot card mark's highlight sweep - the STATIC half. The mask is three
+  /* The boot mark's highlight sweep - the STATIC half. The mask is three
      times the box wide: the mark at a lowered alpha throughout, rising to full
      in a narrow diagonal band around the centre (~30% of the mark's width
      once the 115deg lean is accounted for). `BootMarkShimmer` slides
      `mask-position` from 100% to 0% as an inline style from the shared status
      animation clock; there is deliberately no `animation:` here - see
      `status-animation-clock.ts` for what an always-on CSS animation costs on a
-     card that can stay up for minutes. 0% parks the band off the right edge,
+     surface that can stay up for minutes. 0% parks the band off the right edge,
      which is where it rests between sweeps and before the first write.
 
      Inside the no-preference block on purpose: under reduced motion nothing

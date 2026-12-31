@@ -33,6 +33,7 @@ import { paneActivationDeferProps } from "@/components/epic-canvas/pane-activati
 import { cn } from "@/lib/utils";
 
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import "@/components/layout/shell/mobile-shell-touch-targets.css";
 // @pierre/diffs gutter indicator styles, mapped to a representative icon.
 const INDICATOR_OPTIONS: ReadonlyArray<{
   readonly value: GitDiffIndicatorStyle;
@@ -254,7 +255,7 @@ export function DiffTabToolbar(props: DiffTabToolbarProps) {
                 }
               />
             ))}
-            <div className="flex items-center justify-between gap-3 px-2 py-1.5 text-ui-sm">
+            <div className="flex items-center justify-between gap-3 px-2 py-1.5 text-ui-sm pointer-coarse:min-h-[44px]">
               <span>Gutter marks</span>
               <IndicatorStyleControl
                 value={view.indicatorStyle}
@@ -272,7 +273,7 @@ export function DiffTabToolbar(props: DiffTabToolbarProps) {
                   size="sm"
                   onClick={openFile.onClick}
                   disabled={openFile.disabled}
-                  className="h-7 w-full justify-start font-normal"
+                  className="h-7 w-full justify-start font-normal pointer-coarse:h-[44px]"
                 >
                   {openFile.pending ? (
                     <AgentSpinningDots
@@ -324,6 +325,7 @@ function IndicatorStyleControl(props: {
     <div
       role="radiogroup"
       aria-label="Gutter marks"
+      data-mobile-shell-touch-scope=""
       // muted-fill-ok: segmented track on bg-canvas (tile-canvas canvas-token-scope); --canvas never equals --muted
       className="relative flex items-center rounded-md bg-muted p-0.5"
     >

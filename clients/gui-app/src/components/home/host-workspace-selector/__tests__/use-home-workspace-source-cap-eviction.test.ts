@@ -97,7 +97,7 @@ afterEach(() => {
 describe("useHomeWorkspaceSource addResolvedFolders - cap eviction unstages the evicted secondary", () => {
   it("unstages the staged intent entry of a folder evicted by the 50-folder cap", () => {
     const { result } = renderHook(() =>
-      useHomeWorkspaceSource(STAGING_KEY, null, TEST_HOST_ID),
+      useHomeWorkspaceSource(STAGING_KEY, null, TEST_HOST_ID, null),
     );
 
     // Fill to the cap with 50 folders (0..49). Folder 0 implicitly resolves
@@ -182,7 +182,7 @@ describe("useHomeWorkspaceSource addResolvedFolders - cap eviction unstages the 
       draftId,
     };
     const { result } = renderHook(() =>
-      useHomeWorkspaceSource(stagingKey, null, TEST_HOST_ID),
+      useHomeWorkspaceSource(stagingKey, null, TEST_HOST_ID, null),
     );
     const survivingEntry = stagedWorktreeEntry(numberedFolder(1).path, SCRIPTS);
     act(() => {

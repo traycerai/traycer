@@ -20,7 +20,11 @@ import {
 type ProfileRecordEnablementFailure =
   | { readonly kind: "forbidden" }
   | { readonly kind: "conflict" }
-  | { readonly kind: "failed" };
+  | {
+      readonly kind: "failed";
+      /** Whether the edit may be saved all the same: it went out, and no refusal came back. */
+      readonly mayHaveLanded: boolean;
+    };
 
 export type ProfileRecordEnablementResult =
   | { readonly kind: "ok" }
@@ -129,7 +133,7 @@ export async function setProfileRecordColorViaHttp(
     callerSignal,
   });
   if (result.kind === "unauthorized" || result.kind === "not-found")
-    return { kind: "failed" };
+    return { kind: "failed", mayHaveLanded: false };
   return result.kind === "ok" ? { kind: "ok" } : result;
 }
 
@@ -177,7 +181,9 @@ async function writeProfileRecordItemIn(
     patch,
     callerSignal,
   } = input;
-  if (!PATH_ID_PATTERN.test(environmentId)) return { kind: "failed" };
+  if (!PATH_ID_PATTERN.test(environmentId))
+    return { kind: "failed", mayHaveLanded: false };
+  let mayHaveLanded = false;
   const abort = composeRequestAbort(callerSignal, 15_000);
   try {
     const base = authnBaseUrl.endsWith("/") ? authnBaseUrl : `${authnBaseUrl}/`;
@@ -206,12 +212,12 @@ async function writeProfileRecordItemIn(
     if (listed.status === 401) return { kind: "unauthorized" };
     if (listed.status === 403) return { kind: "forbidden" };
     if (listed.status === 404) return { kind: "not-found" };
-    if (!listed.ok) return { kind: "failed" };
+    if (!listed.ok) return { kind: "failed", mayHaveLanded };
     const body: unknown = JSON.parse(
       await untilAborted(listed.text(), abort.signal),
     );
     const parsed = itemsSchema.safeParse(body);
-    if (!parsed.success) return { kind: "failed" };
+    if (!parsed.success) return { kind: "failed", mayHaveLanded };
     const itemOf = (id: string) =>
       parsed.data.items.find(
         (entry) =>
@@ -224,10 +230,11 @@ async function writeProfileRecordItemIn(
     if (item === undefined) return { kind: "conflict" };
     const value = item.value;
     if (value === null || typeof value !== "object" || Array.isArray(value)) {
-      return { kind: "failed" };
+      return { kind: "failed", mayHaveLanded };
     }
     // The read went out on this sign-in; the edit goes only while it is current.
     if (!input.signInCurrent()) throw new WriteSignInEndedError();
+    mayHaveLanded = true;
     const written = await untilAborted(
       fetch(new URL(`${itemsUrl.pathname}/managed_profile`, base), {
         method: "PUT",
@@ -258,18 +265,20 @@ async function writeProfileRecordItemIn(
         ? { kind: "host-not-bound" }
         : { kind: "conflict" };
     }
-    if (!written.ok) return { kind: "failed" };
+    if (written.status >= 400 && written.status < 500)
+      return { kind: "failed", mayHaveLanded: false };
+    if (!written.ok) return { kind: "failed", mayHaveLanded };
     if ("color" in patch || written.status === 204)
       return { kind: "ok", enabled: null };
-    if (written.status !== 200) return { kind: "failed" };
+    if (written.status !== 200) return { kind: "failed", mayHaveLanded };
     const confirmed = writtenEnablementSchema.safeParse(
       JSON.parse(await untilAborted(written.text(), abort.signal)),
     );
-    if (!confirmed.success) return { kind: "failed" };
+    if (!confirmed.success) return { kind: "failed", mayHaveLanded };
     return { kind: "ok", enabled: confirmed.data.item.value.enabled };
   } catch (error) {
     if (error instanceof WriteSignInEndedError) throw error;
-    return { kind: "failed" };
+    return { kind: "failed", mayHaveLanded };
   } finally {
     abort.clear();
   }

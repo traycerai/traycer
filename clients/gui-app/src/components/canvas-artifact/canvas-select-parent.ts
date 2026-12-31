@@ -1,11 +1,14 @@
-import type { CanvasFrameRegistry } from "./canvas-frame-registry";
+import {
+  isBoardOnShow,
+  type CanvasFrameRegistry,
+} from "./canvas-frame-registry";
 import {
   isCanvasBoardRoot,
   useCanvasSelectionStore,
   type CanvasSelection,
 } from "./canvas-selection-store";
 import { canvasSelectionIsCurrent } from "./use-canvas-edit-action";
-import { frameLocator } from "./canvas-structure-identity";
+import { frameLocator } from "./canvas-element-locator";
 
 /**
  * Moves the selection to the selected element's nearest literal ancestor, the
@@ -29,13 +32,14 @@ export async function selectCanvasParentElement(
     if (
       registry.get(selection.boardPath).bridge !== bridge ||
       useCanvasSelectionStore.getState().generation !== generation ||
-      !canvasSelectionIsCurrent(selection)
+      !canvasSelectionIsCurrent(selection) ||
+      !isBoardOnShow(registry, selection.boardPath)
     )
       return false;
     if (element === null || isCanvasBoardRoot(element))
       useCanvasSelectionStore.getState().clear();
     else
-      useCanvasSelectionStore.getState().select({
+      useCanvasSelectionStore.getState().pick({
         ...selection,
         element,
         textRange: null,

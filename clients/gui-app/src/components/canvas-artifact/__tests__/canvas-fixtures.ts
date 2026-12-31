@@ -1,12 +1,6 @@
-import * as Y from "yjs";
-import {
-  applyCanvasJson,
-  canvasJsonV1Schema,
-  openCanvasLayout,
-  readCanvasLayout,
-  type CanvasLayoutSnapshot,
-} from "@traycer/protocol/persistence/epic/canvas-layout";
-import { CanvasLayoutStore } from "../canvas-layout-store";
+import type { CanvasLayoutSnapshot } from "@traycer/protocol/persistence/epic/canvas-layout";
+import { RecordsCanvasLayoutStore } from "../records-canvas-layout-store";
+import { FakePeer } from "./canvas-peer-test-support";
 
 export const ARTIFACT_ID = "artifact-1";
 
@@ -40,26 +34,49 @@ export interface CanvasFixtureFile {
   readonly order: readonly string[];
 }
 
-/** A real Y.Doc seeded through the same projection the host uses. */
-export function docFromFixture(file: CanvasFixtureFile): Y.Doc {
-  const doc = new Y.Doc();
-  const layout = openCanvasLayout(doc, ARTIFACT_ID);
-  const parsed = canvasJsonV1Schema.parse({ v: 1, title: "Study", ...file });
-  doc.transact(() => {
-    applyCanvasJson(layout, parsed, {
-      protectedBoardPaths: [],
-      baseline: null,
-    });
-  });
-  return doc;
+/** The canvas as a server sends it. */
+export function snapshotFromFixture({
+  pages,
+  boards,
+  notes,
+  order,
+}: CanvasFixtureFile): CanvasLayoutSnapshot {
+  const pos = (index: number): string => String(index).padStart(2, "0");
+  return {
+    v: 1,
+    title: "Study",
+    pages: pages.map((page, index) => ({ ...page, pos: pos(index) })),
+    boards: Object.fromEntries(
+      order.map((path, index) => [path, { ...boards[path], pos: pos(index) }]),
+    ),
+    notes,
+    order,
+    extra: {},
+  };
 }
 
-export function snapshotFromFixture(
-  file: CanvasFixtureFile,
-): CanvasLayoutSnapshot {
-  return readCanvasLayout(openCanvasLayout(docFromFixture(file), ARTIFACT_ID));
+/** The product's store, open on a fake peer that answers when a test says so. */
+export class FixtureCanvasStore extends RecordsCanvasLayoutStore {
+  readonly peer = new FakePeer(1, "computer");
+
+  constructor(file: CanvasFixtureFile) {
+    super("epic-1", ARTIFACT_ID);
+    this.setPeer(this.peer);
+    this.peer.last.snapshot(snapshotFromFixture(file), 1, 0);
+  }
+
+  /** Someone else changes the canvas, which already has this person's edits. */
+  changeElsewhere(
+    change: (layout: CanvasLayoutSnapshot) => CanvasLayoutSnapshot,
+  ): void {
+    this.peer.last.snapshot(
+      change(this.getLatestLayout()),
+      1,
+      this.peer.last.edits().length,
+    );
+  }
 }
 
-export function storeFromFixture(file: CanvasFixtureFile): CanvasLayoutStore {
-  return new CanvasLayoutStore(docFromFixture(file), ARTIFACT_ID);
+export function storeFromFixture(file: CanvasFixtureFile): FixtureCanvasStore {
+  return new FixtureCanvasStore(file);
 }

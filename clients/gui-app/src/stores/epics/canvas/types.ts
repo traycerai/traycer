@@ -1,3 +1,4 @@
+import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import type { HtmlArtifactVersionSelection } from "@traycer/protocol/host/epic/html-artifact-versions";
 import type { FileArtifactVersion } from "@traycer/protocol/host/epic/file-artifact-versions";
 import type { PendingBrowserTabRequest } from "@/lib/browser-view/sessions/browser-sessions-coordinator";
@@ -13,6 +14,8 @@ import type { DesktopJsonValue } from "@/lib/windows/types";
 import type { GitStage } from "@traycer/protocol/host";
 import type { BrowserViewViewportPresetId } from "@traycer-clients/shared/platform/browser-view";
 import type { SimulatorPlatform } from "@traycer/protocol/host/simulator/schemas";
+import type { ChatModelLook } from "./tile-schema/chat-model-look";
+import type { ChatTileMark } from "./tile-schema/chat-tile-mark";
 import type {
   EdgeDropPosition,
   SizesByGroupId,
@@ -22,8 +25,12 @@ import {
   TILE_KIND_BLANK,
   TILE_KIND_BROWSER_SESSION,
   TILE_KIND_COMM_GRAPH,
+  TILE_KIND_DASHBOARD,
+  TILE_KIND_BOTS_DEPTH,
   TILE_KIND_DELETED_ARTIFACTS,
   TILE_KIND_AGENT_CONVERSATION,
+  TILE_KIND_OUTSIDE_ACTIVITY,
+  TILE_KIND_CHAT_OPENING,
   TILE_KIND_GIT_DIFF,
   TILE_KIND_MANAGED_COMMAND_OUTPUT,
   TILE_KIND_PR_DETAIL,
@@ -109,10 +116,12 @@ export type TerminalTitleSource = "default" | "manual";
  * `instanceId` is the per-tab identity (a fresh uuid minted when the tab
  * is opened), decoupled from the content `id`. Tab identity - active /
  * preview selection, React keys, DnD, close / move - keys on
- * `instanceId`; dedup and rename stay keyed on the content `id`. Two tabs
- * may share an `id` (same content) while holding distinct `instanceId`s.
+ * `instanceId`. Existing chat tabs match by public ID or backing address.
+ * Other artifacts use the content `id`. Multiple tabs can show the same content.
  */
 export interface EpicArtifactRef {
+  /** The chat identity stated when the tile was built. */
+  readonly publicId?: string | null | undefined;
   /** The published row selected at open time, when the tile can read from the pool. */
   readonly ownerUserId?: string;
   /** The account whose live local chat confirmed ownership of this tile's draft. */
@@ -121,6 +130,10 @@ export interface EpicArtifactRef {
   readonly htmlVersion?: HtmlArtifactVersionSelection;
   /** A chosen earlier version of a file; absent means follow Latest. Per tab instance. */
   readonly fileVersion?: FileArtifactVersion;
+  /** The chat's model as its message box last drew it. Only that box reads it. */
+  readonly modelLabel?: ChatModelLook;
+  /** The mark a chat's tab last wore. Only its icon reads it. */
+  readonly chatMark?: ChatTileMark | undefined;
   readonly id: string;
   readonly instanceId: string;
   readonly type: RecordBackedEpicNodeKind;
@@ -421,6 +434,9 @@ export interface GitDiffRepositoryContext {
  *   edits, which carry their hashes on the `artifact_operation` block (artifacts
  *   have no `file_change` block), so the card / change row can open the same
  *   merged diff full-screen in the canvas.
+ * - `snapshot-text`: the one kind that carries its two texts, for a change
+ *   whose content is in no snapshot store. It reads neither the chat nor its
+ *   host.
  */
 export interface SnapshotSegmentDiffTilePayload {
   readonly kind: "snapshot-segment";
@@ -465,6 +481,17 @@ export interface SnapshotHashDiffTilePayload {
   readonly title: string | null;
 }
 
+export interface SnapshotTextDiffTilePayload {
+  readonly kind: "snapshot-text";
+  readonly chatId: string;
+  /** What the texts are of; the tile's identity within the chat. */
+  readonly textId: string;
+  readonly filePath: string;
+  readonly beforeContent: string;
+  readonly afterContent: string;
+  readonly title: string;
+}
+
 export type GitDiffTilePayload =
   | GitDiffFileTilePayload
   | GitDiffBundleTilePayload;
@@ -473,7 +500,8 @@ export type SnapshotDiffTilePayload =
   | SnapshotSegmentDiffTilePayload
   | SnapshotCumulativeDiffTilePayload
   | SnapshotCumulativeBundleDiffTilePayload
-  | SnapshotHashDiffTilePayload;
+  | SnapshotHashDiffTilePayload
+  | SnapshotTextDiffTilePayload;
 
 export interface GitDiffTileRef {
   readonly id: string;
@@ -640,6 +668,32 @@ export interface DeletedArtifactsTileRef {
 }
 
 /**
+ * A task's Bots list drawn with each row's workers behind it, one per task:
+ * its id is the task's, so opening it again focuses the open one. It reads
+ * the open task's chats and no host, so `hostId` is the same inert
+ * placeholder the communication graph carries.
+ */
+export interface BotsDepthTileRef {
+  readonly id: string;
+  readonly instanceId: string;
+  readonly type: typeof TILE_KIND_BOTS_DEPTH;
+  readonly name: string;
+  readonly hostId: string;
+  readonly epicId: string;
+}
+
+export interface DashboardTileRef {
+  readonly type: typeof TILE_KIND_DASHBOARD;
+  readonly id: string;
+  readonly instanceId: string;
+  readonly name: string;
+  readonly hostId: string;
+  readonly epicId: string;
+  /** The dashboard's own tab on show; `null` is its first. */
+  readonly dashboardTabId: string | null;
+}
+
+/**
  * A chat rendered from the last copy its owning host published.
  *
  * ## The identity is the cloud row, not the chat id
@@ -670,9 +724,12 @@ export interface PublishedChatTileRef {
   readonly hostId: string;
   readonly taskId: string;
   readonly chatId: string;
+  readonly publicId?: string | null | undefined;
   readonly ownerUserId: string;
   /** The host that owns the chat. Row metadata; nothing is bound to it. */
   readonly ownerHostId: string;
+  /** The mark the copy's tab last wore. Only its icon reads it. */
+  readonly chatMark?: ChatTileMark | undefined;
 }
 
 /**
@@ -692,6 +749,19 @@ export interface AgentConversationTileRef {
   readonly epicId: string;
   readonly fromChatId: string;
   readonly toChatId: string;
+}
+
+/**
+ * A task's first chat while its first message waits for a computer. `id` is
+ * the chat's own id, and `hostId` the inert placeholder: a chat's tile keeps
+ * its host for life, and this one has none yet.
+ */
+export interface ChatOpeningTileRef {
+  readonly id: string;
+  readonly instanceId: string;
+  readonly type: typeof TILE_KIND_CHAT_OPENING;
+  readonly name: string;
+  readonly hostId: string;
 }
 
 /**
@@ -793,6 +863,29 @@ export interface ChatDraftTileRef {
   readonly name: string;
 }
 
+export type OutsideActivityFilter = "all" | "failed";
+
+/** A single stretch of activity, bound to the chat and view it came from. */
+export interface OutsideActivityTileRef {
+  readonly id: string;
+  readonly instanceId: string;
+  readonly type: typeof TILE_KIND_OUTSIDE_ACTIVITY;
+  readonly name: string;
+  readonly hostId: string;
+  readonly epicId: string;
+  readonly chatId: string;
+  readonly ownerUserId: string | undefined;
+  readonly courier: boolean;
+  readonly lineId: string;
+  /** A member of the selected line survives a change of its preceding boundary. */
+  readonly memberKey?: string;
+  /** Other arrivals from this place if the selected held message is cancelled. */
+  readonly siblingKeys?: readonly string[];
+  readonly day: number;
+  readonly place: string | null;
+  readonly filter: OutsideActivityFilter;
+}
+
 export type EpicCanvasTileRef =
   | ChatDraftTileRef
   | EpicNodeRef
@@ -801,9 +894,13 @@ export type EpicCanvasTileRef =
   | SnapshotDiffTileRef
   | ManagedCommandOutputTileRef
   | CommGraphTileRef
+  | BotsDepthTileRef
+  | DashboardTileRef
   | DeletedArtifactsTileRef
   | PublishedChatTileRef
   | AgentConversationTileRef
+  | OutsideActivityTileRef
+  | ChatOpeningTileRef
   | PrDetailTileRef
   | PrDiffTileRef
   | SimulatorTileRef
@@ -821,10 +918,95 @@ export function isPublishedChatTileRef(
   return value.type === TILE_KIND_PUBLISHED_CHAT;
 }
 
+export type ChatIdentity = {
+  readonly hostId?: string | null | undefined;
+  readonly ownerHostId?: string | null | undefined;
+  readonly publicId?: string | null | undefined;
+  readonly ownerUserId?: string | null | undefined;
+} & ({ readonly id: string } | { readonly chatId: string });
+
+function chatStorageId(chat: ChatIdentity): string {
+  return "chatId" in chat ? chat.chatId : chat.id;
+}
+
+function hasChatComputer(hostId: string | null | undefined): hostId is string {
+  return (
+    typeof hostId === "string" &&
+    hostId.length > 0 &&
+    hostId !== UNKNOWN_HOST_PLACEHOLDER
+  );
+}
+
+function chatOrigin(chat: ChatIdentity): string | null | undefined {
+  return chat.ownerHostId === undefined ? chat.hostId : chat.ownerHostId;
+}
+
+/** With only one stated ID, compare addresses. Copies match on their reader. */
+export function sameChat(left: ChatIdentity, right: ChatIdentity): boolean {
+  if (typeof left.publicId === "string" && typeof right.publicId === "string") {
+    return !hasConflictingChatPublicIds(left.publicId, right.publicId);
+  }
+  if (chatStorageId(left) !== chatStorageId(right)) return false;
+  // The caller applies the binding its legacy open path requires.
+  if (
+    typeof left.ownerUserId !== "string" ||
+    typeof right.ownerUserId !== "string"
+  )
+    return true;
+  if (left.ownerUserId !== right.ownerUserId) return false;
+  const copies =
+    typeof left.ownerHostId === "string" &&
+    typeof right.ownerHostId === "string" &&
+    left.hostId !== undefined &&
+    right.hostId !== undefined;
+  const leftHost = copies ? left.hostId : chatOrigin(left);
+  const rightHost = copies ? right.hostId : chatOrigin(right);
+  return (
+    !hasChatComputer(leftHost) ||
+    !hasChatComputer(rightHost) ||
+    leftHost === rightHost
+  );
+}
+
+/** Public IDs name one chat regardless of their letter case. */
+export function publicIdsEqual(
+  left: string | null,
+  right: string | null,
+): boolean {
+  if (left === null || right === null) return left === right;
+  return left.toLowerCase() === right.toLowerCase();
+}
+
+export function hasConflictingChatPublicIds(
+  left: string | null | undefined,
+  right: string | null | undefined,
+): boolean {
+  return (
+    typeof left === "string" &&
+    typeof right === "string" &&
+    !publicIdsEqual(left, right)
+  );
+}
+
+/** A tile that shows a chat, so its tab wears the chat's mark. */
+export type ChatTabTileRef = EpicArtifactRef | PublishedChatTileRef;
+
+export function isChatTabTileRef(
+  value: EpicCanvasTileRef,
+): value is ChatTabTileRef {
+  return value.type === "chat" || isPublishedChatTileRef(value);
+}
+
 export function isAgentConversationTileRef(
   value: EpicCanvasTileRef,
 ): value is AgentConversationTileRef {
   return value.type === TILE_KIND_AGENT_CONVERSATION;
+}
+
+export function isChatOpeningTileRef(
+  value: EpicCanvasTileRef,
+): value is ChatOpeningTileRef {
+  return value.type === TILE_KIND_CHAT_OPENING;
 }
 
 export function isBlankTileRef(
@@ -843,6 +1025,12 @@ export function isCommGraphTileRef(
   value: EpicCanvasTileRef,
 ): value is CommGraphTileRef {
   return value.type === TILE_KIND_COMM_GRAPH;
+}
+
+export function isBotsDepthTileRef(
+  value: EpicCanvasTileRef,
+): value is BotsDepthTileRef {
+  return value.type === TILE_KIND_BOTS_DEPTH;
 }
 
 export function isDeletedArtifactsTileRef(

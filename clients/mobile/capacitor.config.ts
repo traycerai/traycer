@@ -26,7 +26,7 @@ import platformFloor from "./platform-floor.json";
  * guard here - it accepts loopback `http:` and `https:` identically, so it is
  * neutral between them.
  *
- * Note how little this setting actually reaches. Under `--live-reload`
+ * Note how little this setting actually reaches. Under `--url`
  * Capacitor sets `server.url`, so the document origin is the dev server's
  * regardless of this value; `androidScheme` governs only the packaged build,
  * which nobody has run yet. It is nevertheless settled NOW rather than later,
@@ -93,6 +93,10 @@ const config: CapacitorConfig = {
   // included. Nothing here reads that log, and page inspection above is how
   // a build is debugged, so no build writes it.
   loggingBehavior: "none",
+  // What the native web view shows until the page first draws: the ground of
+  // the launch screen before it and of the launch cover after it
+  // (`vite.config.ts`). Left out, it is white on a phone in light mode.
+  backgroundColor: "#09090b",
   ios: pageInspection,
   // Below this WebView the bundle cannot run (`platform-floor.json`), so
   // Capacitor opens `server.errorPath` instead of the app.
@@ -108,6 +112,8 @@ const config: CapacitorConfig = {
     errorPath: "start-failure.html",
   },
   plugins: {
+    // Keep v8 CSS insets for installed and live-reload pages on Android.
+    SystemBars: { insetsHandling: "css" },
     CapacitorHttp: {
       enabled: true,
     },

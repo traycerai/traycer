@@ -8,8 +8,8 @@ import type { RegionId } from "@/lib/layout/region-id";
  *
  * The line this file draws is the one that makes L-20 a type-level fact rather
  * than a promise: a preset is a complete `LayoutValues`, and `LayoutValues`
- * contains no order, no side and no host - so a density can only ever change
- * how much a region says, never where it lives. Everything positional is in
+ * contains no order, side or host. The position of actions within a message
+ * is a display choice. Placement of regions across the app belongs to
  * `layout-arrangement.ts`.
  *
  * The shapes and the per-key comparisons only. The three presets and the
@@ -48,6 +48,8 @@ export type ToolbarStyle = "flat" | "bordered";
 
 /** How the model picker's footer sets the thinking effort. */
 export type ReasoningControl = "slider" | "list";
+
+export type MessageButtonsPosition = "above" | "beside" | "below";
 
 /** How the context chip draws what is left of the window. */
 export type ContextStyle = "text" | "ring" | "ring-only";
@@ -101,6 +103,10 @@ export const LAYOUT_VALUE_ENUM_MEMBERS: ReadonlyArray<string> = Object.keys({
     ContextStyle,
     true
   >),
+  ...({ above: true, beside: true, below: true } satisfies Record<
+    MessageButtonsPosition,
+    true
+  >),
   ...({ used: true, remaining: true } satisfies Record<AmountMode, true>),
   ...({ auto: true, compact: true, detailed: true } satisfies Record<
     ReadingDensity,
@@ -134,6 +140,14 @@ export interface AccessValues {
  * the same rows and hiding them would hide what the user must act on.
  */
 export interface ToolActivityValues {
+  readonly size: RegionSize;
+}
+
+/**
+ * The message queue: a size and no Shown. It holds messages the person sent
+ * and can still change, so the chip is its floor and it is never hidden.
+ */
+export interface MessageQueueValues {
   readonly size: RegionSize;
 }
 
@@ -209,7 +223,7 @@ export interface ModelValues {
 }
 
 export interface LayoutValues {
-  readonly homeTab: ShownValues;
+  readonly tracyTab: ShownValues;
   readonly usageLimits: UsageLimitsValues;
   readonly resourceMonitor: ResourceMonitorValues;
   readonly minimap: ShownValues;
@@ -219,6 +233,8 @@ export interface LayoutValues {
   /** Reasoning blocks: open by default, folded, or not drawn at all. */
   readonly thinking: SizedValues;
   readonly timestamps: ShownValues;
+  readonly messageButtons: { readonly position: MessageButtonsPosition };
+  readonly messageQueue: MessageQueueValues;
   readonly runningAgents: SizedValues;
   readonly changedFiles: SizedValues;
   readonly background: SizedValues;
@@ -229,6 +245,7 @@ export interface LayoutValues {
   readonly access: AccessValues;
   readonly model: ModelValues;
   readonly mic: ShownValues;
+  readonly call: ShownValues;
   readonly railBots: ShownValues;
   readonly railTerminals: ShownValues;
   readonly railBrowsers: ShownValues;
@@ -242,8 +259,7 @@ export interface LayoutValues {
 }
 
 /**
- * The regions that can be hidden: every one with a `shown` leaf. Access, Model
- * and Tool activity are the three without - each is a floor that always draws.
+ * Only regions with a `shown` leaf can be hidden.
  */
 export type HideableRegionId = {
   [K in RegionId]: LayoutValues[K] extends { readonly shown: unknown }
@@ -270,7 +286,7 @@ export type LayoutOverrides = {
  * Every key some region's value bag has, as one union.
  *
  * The UNION and not the intersection, which is what `keyof LayoutValues[RegionId]`
- * gives (`shown`, the only key all twenty-six share). It is the type a caller
+ * gives (no key at all is shared by every region). It is the type a caller
  * walking every region can still name a control's key with - the registry's
  * own `ControlSpec<K>.key` stays tied to its region - so `region-control-io.ts`
  * takes this rather than a bare `string` and a typo cannot be passed at all.

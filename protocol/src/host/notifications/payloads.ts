@@ -27,7 +27,13 @@ import {
   hostNotificationOutcomeSchema,
   type HostNotificationKind,
 } from "@traycer/protocol/host/notifications/host-notifications";
+import { epicArtifactKindSchema } from "@traycer/protocol/common/registry";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
+import { sandboxOsSchema } from "@traycer/protocol/host/sandbox-control";
+import {
+  taskMoveEndReasonSchema,
+  taskMoveIdSchema,
+} from "@traycer/protocol/host/epic/task-move-cloud";
 import { worktreeBindingOwnerKindSchema } from "@traycer/protocol/host/worktree-schemas";
 import { chatKindSchema } from "@traycer/protocol/host/bot/schemas";
 import { chatAppearanceSchema } from "@traycer/protocol/host/epic/chat-appearance";
@@ -238,6 +244,15 @@ export const hostNotificationChatStoppedPayloadSchema = lazySchema(() =>
             .optional(),
           blockId: idSchema.optional(),
           count: z.number().int().positive(),
+          /**
+           * What the sender said this reply is worth to the person. Absent
+           * reads as `must_read`. A word this build does not know is absent,
+           * so it costs the row its mark and not its preview.
+           */
+          reading: z
+            .enum(["must_read", "skippable"])
+            .optional()
+            .catch(undefined),
         })
         .optional(),
       messageId: idSchema.optional(),
@@ -423,6 +438,8 @@ export const hostNotificationAgentRequestPayloadSchema = lazySchema(() =>
       taskTitle: z.string(),
       requestId: idSchema,
       requestKind: z.enum(["input", "permission", "secret"]),
+      /** The block that draws the request; absent on a row written before it. */
+      blockId: idSchema.optional(),
       /** {@link parseHostNotificationChatSender} reads it. */
       sender: z.unknown().optional(),
     })
@@ -430,6 +447,44 @@ export const hostNotificationAgentRequestPayloadSchema = lazySchema(() =>
 );
 export type HostNotificationAgentRequestPayload = z.infer<
   typeof hostNotificationAgentRequestPayloadSchema
+>;
+
+/**
+ * `bot.service` payload: the bot's own chat, the service it can't answer in,
+ * and why. For `sign_in`, `account` is the signed-out account's name as the
+ * person knows it, and `providerId` with `profileId` say which sign-in to open.
+ *
+ * `post_failed` asks nothing of the person: a message of the bot, or of a
+ * thread or worker of it, did not reach the service, and nobody has sent it
+ * again or closed it. Such a row is born read, and shows the bot as failed.
+ *
+ * `access_ended` is written by the server: `service` ended the connection
+ * `installKey`, so nothing arrives from it. It names the first of the reader's
+ * bots that waited for it, and `otherBots` counts the rest.
+ */
+export const hostNotificationBotServicePayloadSchema = lazySchema(() =>
+  z
+    .object({
+      kind: z.literal("bot_service"),
+      epicId: idSchema,
+      chatId: idSchema,
+      chatTitle: z.string(),
+      taskTitle: z.string(),
+      /** The connector's provider id, such as `slack`. */
+      service: idSchema,
+      cause: z.enum(["credits", "sign_in", "post_failed", "access_ended"]),
+      account: z.string().nullable(),
+      providerId: z.string().optional(),
+      profileId: z.string().optional(),
+      installKey: idSchema.optional(),
+      otherBots: z.number().int().positive().optional(),
+      /** {@link parseHostNotificationChatSender} reads it. */
+      sender: z.unknown().optional(),
+    })
+    .catchall(z.unknown()),
+);
+export type HostNotificationBotServicePayload = z.infer<
+  typeof hostNotificationBotServicePayloadSchema
 >;
 
 /**
@@ -511,6 +566,13 @@ export function isBotThreadVerdictNotification(entry: {
     payload.operation === HOST_OPERATION_BOT_THREAD_VERDICT
   );
 }
+
+/**
+ * The `operation` of the server's notice that a task was updated to a version
+ * which 1.5.x can only read. 1.5.x doesn't know it, so it shows the payload's
+ * title and message. Later versions leave it out as a retired operation.
+ */
+export const HOST_OPERATION_TASK_UPDATED = "task.updated";
 
 /** The `operation` of a reply in a bot's thread. */
 export const HOST_OPERATION_BOT_REPLY = "bot.reply";
@@ -1159,7 +1221,7 @@ export type HostNotificationEnvironmentApplyFailedPayload = z.infer<
 
 /**
  * `team.role.changed`: a member's own role moved. The notification center
- * carries agent states only, and this is its one named exception — a member is
+ * carries agent states only, and this is a named exception — a member is
  * told their role changed the way a task's collaborators are told theirs did —
  * so the server writes it and readers show it. It announces itself nowhere:
  * no toast, no chime, no push. No notification hook sees it either: hooks
@@ -1354,16 +1416,12 @@ export type HostNotificationCollabRevokedPayload = z.infer<
   typeof hostNotificationCollabRevokedPayloadSchema
 >;
 
-const collabCommentArtifactTypeSchema = lazySchema(() =>
-  z.enum(["spec", "ticket", "story", "review"]),
-);
-
 export const hostNotificationCollabThreadCreatedPayloadSchema = lazySchema(() =>
   z
     .object({
       kind: z.literal("collab_thread_created"),
       epicId: idSchema,
-      artifactType: collabCommentArtifactTypeSchema,
+      artifactType: epicArtifactKindSchema,
       artifactId: idSchema,
       threadId: idSchema,
       actorName: z.string().min(1).max(200),
@@ -1379,7 +1437,7 @@ export const hostNotificationCollabCommentAddedPayloadSchema = lazySchema(() =>
     .object({
       kind: z.literal("collab_comment_added"),
       epicId: idSchema,
-      artifactType: collabCommentArtifactTypeSchema,
+      artifactType: epicArtifactKindSchema,
       artifactId: idSchema,
       threadId: idSchema,
       actorName: z.string().min(1).max(200),
@@ -1396,7 +1454,7 @@ export const hostNotificationCollabThreadResolvedPayloadSchema = lazySchema(
       .object({
         kind: z.literal("collab_thread_resolved"),
         epicId: idSchema,
-        artifactType: collabCommentArtifactTypeSchema,
+        artifactType: epicArtifactKindSchema,
         artifactId: idSchema,
         threadId: idSchema,
         actorName: z.string().min(1).max(200),
@@ -1412,7 +1470,7 @@ export const hostNotificationCollabThreadDeletedPayloadSchema = lazySchema(() =>
     .object({
       kind: z.literal("collab_thread_deleted"),
       epicId: idSchema,
-      artifactType: collabCommentArtifactTypeSchema,
+      artifactType: epicArtifactKindSchema,
       artifactId: idSchema,
       threadId: idSchema,
       actorName: z.string().min(1).max(200),
@@ -1469,6 +1527,197 @@ export type HostNotificationA2aReviewPendingPayload = z.infer<
   typeof hostNotificationA2aReviewPendingPayloadSchema
 >;
 
+/**
+ * A team asks the person to take one of its tasks (the entry's `epicId`).
+ * The person answers the move `moveId` within 7 days. Strict: no name or
+ * account id rides.
+ */
+export const hostNotificationTaskMoveRequestedPayloadSchema = lazySchema(() =>
+  z
+    .object({
+      kind: z.literal("task_move_requested"),
+      moveId: taskMoveIdSchema,
+    })
+    .strict(),
+);
+export type HostNotificationTaskMoveRequestedPayload = z.infer<
+  typeof hostNotificationTaskMoveRequestedPayloadSchema
+>;
+
+/**
+ * The move of the entry's task ended for `endReason`. `to` says
+ * whether it was going to a person's own tasks or a team's.
+ * `readerLostAccess` is true for a reader who can no longer open the task (not
+ * in its new place, no other grant). Strict: no name or account id rides.
+ */
+export const hostNotificationTaskMoveEndedPayloadSchema = lazySchema(() =>
+  z
+    .object({
+      kind: z.literal("task_move_ended"),
+      to: z.enum(["personal", "team"]),
+      endReason: taskMoveEndReasonSchema,
+      readerLostAccess: z.boolean(),
+    })
+    .strict(),
+);
+export type HostNotificationTaskMoveEndedPayload = z.infer<
+  typeof hostNotificationTaskMoveEndedPayloadSchema
+>;
+
+/**
+ * The chat a sandbox setup was proposed in, on the host it is bound to.
+ * `surface` as {@link hostNotificationA2aReviewDecidedPayloadSchema} has it.
+ */
+const setupOriginSchema = lazySchema(() =>
+  z
+    .object({
+      epicId: idSchema,
+      chatId: idSchema,
+      hostId: idSchema,
+      surface: z.enum(["chat", "terminal"]),
+    })
+    .strict(),
+);
+
+/**
+ * The image of a setup the reader saved did not build. Versions are numbered
+ * per `os`, so `versionNumber` names one only beside it; it is null for a setup
+ * saved before setups were numbered. `origin` is null when the setup was saved
+ * outside a chat, or the reader could not open that chat when the notice was
+ * written: the row then opens `environmentId`'s setup in Settings. Strict: no
+ * build output, name or account id rides.
+ */
+export const hostNotificationSetupImageFailedPayloadSchema = lazySchema(() =>
+  z
+    .object({
+      kind: z.literal("setup_image_failed"),
+      environmentId: idSchema,
+      os: sandboxOsSchema,
+      versionNumber: z.number().int().positive().nullable(),
+      origin: setupOriginSchema.nullable(),
+    })
+    .strict(),
+);
+export type HostNotificationSetupImageFailedPayload = z.infer<
+  typeof hostNotificationSetupImageFailedPayloadSchema
+>;
+
+/**
+ * Version `versionId` of `environmentId`'s setup was sent to the reader, who
+ * can save it. `actorName` is who sent it, null when they have no name to
+ * show. `repositories` are the names to show, a name two owners share as
+ * `owner/repo`. Strict: the sender's note stays on the version, and no account
+ * id rides.
+ */
+export const hostNotificationSetupProposalSentPayloadSchema = lazySchema(() =>
+  z
+    .object({
+      kind: z.literal("setup_proposal_sent"),
+      environmentId: idSchema,
+      versionId: idSchema,
+      actorName: z.string().min(1).max(200).nullable(),
+      repositories: z.array(z.string().min(1)),
+    })
+    .strict(),
+);
+export type HostNotificationSetupProposalSentPayload = z.infer<
+  typeof hostNotificationSetupProposalSentPayloadSchema
+>;
+
+/**
+ * `bot.told` payload: the answer a bot thought worth telling, which the row
+ * opens. `title` is the bot's name and its own few words ("Incident triage
+ * found a cause"), `message` the start of the answer. Both are plain text: a
+ * reader shows them as they come, so the writer takes the Markdown out.
+ */
+export const hostNotificationBotToldPayloadSchema = lazySchema(() =>
+  z
+    .object({
+      kind: z.literal("bot_told"),
+      epicId: idSchema,
+      chatId: idSchema,
+      messageId: idSchema,
+      /** The block of that message with the answer. */
+      blockId: idSchema.optional(),
+      title: z.string().min(1),
+      message: z.string().min(1),
+      /** {@link parseHostNotificationChatSender} reads it. */
+      sender: z.unknown().optional(),
+    })
+    .catchall(z.unknown()),
+);
+export type HostNotificationBotToldPayload = z.infer<
+  typeof hostNotificationBotToldPayloadSchema
+>;
+
+/**
+ * `connector.approved` payload: the environment and the service the reader can
+ * now connect. `title` says who approved what ("A Sentry admin approved
+ * Acme"), `message` is the service's name. No account id rides.
+ */
+export const hostNotificationConnectorApprovedPayloadSchema = lazySchema(() =>
+  z
+    .object({
+      kind: z.literal("connector_approved"),
+      environmentId: idSchema,
+      catalogueId: idSchema,
+      title: z.string().min(1),
+      message: z.string().min(1),
+    })
+    .catchall(z.unknown()),
+);
+export type HostNotificationConnectorApprovedPayload = z.infer<
+  typeof hostNotificationConnectorApprovedPayloadSchema
+>;
+
+export const connectorRequestOutcomeSchema = lazySchema(() =>
+  z.enum(["connected", "approved", "declined"]),
+);
+
+/**
+ * The reader's request to the owner of `accountName`, for `service`, ended:
+ * the account is connected in `environmentId`, it is approved and somebody
+ * still has to connect it, or it was not approved. `teamName` is null in the
+ * reader's personal environment. Strict: no name of who approved it and no
+ * account id rides.
+ */
+export const hostNotificationConnectorRequestEndedPayloadSchema = lazySchema(
+  () =>
+    z
+      .object({
+        kind: z.literal("connector_request_ended"),
+        environmentId: idSchema,
+        teamName: z.string().min(1).max(200).nullable(),
+        service: z.enum(["github"]),
+        accountName: z.string().min(1).max(200),
+        outcome: connectorRequestOutcomeSchema,
+      })
+      .strict(),
+);
+export type HostNotificationConnectorRequestEndedPayload = z.infer<
+  typeof hostNotificationConnectorRequestEndedPayloadSchema
+>;
+
+/**
+ * `team.computer.claimed`: a member moved one of the team's computers to their
+ * own. Told to the team's other members, never to the claimant. `computerName`
+ * is null for a computer that had none.
+ */
+export const hostNotificationTeamComputerClaimedPayloadSchema = lazySchema(() =>
+  z
+    .object({
+      kind: z.literal("team_computer_claimed"),
+      environmentId: idSchema,
+      teamName: z.string(),
+      claimantName: z.string(),
+      computerName: z.string().min(1).nullable(),
+    })
+    .catchall(z.unknown()),
+);
+export type HostNotificationTeamComputerClaimedPayload = z.infer<
+  typeof hostNotificationTeamComputerClaimedPayloadSchema
+>;
+
 export const hostNotificationKnownPayloadSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     hostNotificationChatStoppedPayloadSchema,
@@ -1504,6 +1753,7 @@ export const hostNotificationKnownPayloadSchema = lazySchema(() =>
     hostNotificationHooksRemovedPayloadSchema,
     hostNotificationFeedbackDraftPayloadSchema,
     hostNotificationAgentRequestPayloadSchema,
+    hostNotificationBotServicePayloadSchema,
     hostNotificationCollabInvitedPayloadSchema,
     hostNotificationCollabRoleChangedPayloadSchema,
     hostNotificationCollabRevokedPayloadSchema,
@@ -1513,6 +1763,14 @@ export const hostNotificationKnownPayloadSchema = lazySchema(() =>
     hostNotificationCollabThreadDeletedPayloadSchema,
     hostNotificationA2aReviewDecidedPayloadSchema,
     hostNotificationA2aReviewPendingPayloadSchema,
+    hostNotificationTaskMoveRequestedPayloadSchema,
+    hostNotificationTaskMoveEndedPayloadSchema,
+    hostNotificationSetupImageFailedPayloadSchema,
+    hostNotificationSetupProposalSentPayloadSchema,
+    hostNotificationBotToldPayloadSchema,
+    hostNotificationConnectorApprovedPayloadSchema,
+    hostNotificationConnectorRequestEndedPayloadSchema,
+    hostNotificationTeamComputerClaimedPayloadSchema,
   ]),
 );
 export type HostNotificationKnownPayload = z.infer<
@@ -1624,6 +1882,8 @@ function payloadKindMatchesNotificationKind(
       return payloadKind === "feedback_draft";
     case "request.opened":
       return payloadKind === "agent_request";
+    case "bot.service":
+      return payloadKind === "bot_service";
     case "collab.invited":
       return payloadKind === "collab_invited";
     case "collab.role.changed":
@@ -1642,5 +1902,21 @@ function payloadKindMatchesNotificationKind(
       return payloadKind === "a2a_review_decided";
     case "a2a.review.pending":
       return payloadKind === "a2a_review_pending";
+    case "task.move.requested":
+      return payloadKind === "task_move_requested";
+    case "task.move.ended":
+      return payloadKind === "task_move_ended";
+    case "setup.image.failed":
+      return payloadKind === "setup_image_failed";
+    case "setup.proposal.sent":
+      return payloadKind === "setup_proposal_sent";
+    case "bot.told":
+      return payloadKind === "bot_told";
+    case "connector.approved":
+      return payloadKind === "connector_approved";
+    case "connector.request.ended":
+      return payloadKind === "connector_request_ended";
+    case "team.computer.claimed":
+      return payloadKind === "team_computer_claimed";
   }
 }

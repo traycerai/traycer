@@ -107,6 +107,53 @@ function mergeBrowserSessions(
   ];
 }
 
+/**
+ * Whether {@link useBrowserListModel} would list any row. An agent using a
+ * browser has its owner restate the session on every action, so a caller that
+ * needs only this answer does not build the list for each one.
+ */
+export function useTaskHasBrowsers(epicId: string): boolean {
+  const catalog = useBrowserCatalogContext();
+  const { hosts } = useHostOptions();
+  const getSnapshot = useCallback(() => {
+    const removed = new Set(
+      hosts.flatMap((host) =>
+        host.health.state === "removed" ? [host.hostId] : [],
+      ),
+    );
+    const owners = new Set<string>();
+    for (const { state } of browserSessionsCoordinatorsForEpic(epicId)) {
+      if (!isLiveBrowserInventory(state) || state.hostId === null) continue;
+      owners.add(state.hostId);
+      if (hasListedTab(state.items, removed)) return true;
+    }
+    return (
+      catalog?.scope === "cloud" &&
+      hasListedTab(
+        catalog.records.filter((record) => !owners.has(record.hostId)),
+        removed,
+      )
+    );
+  }, [catalog, epicId, hosts]);
+  return useSyncExternalStore(
+    subscribeToBrowserSessionsCoordinators,
+    getSnapshot,
+    getSnapshot,
+  );
+}
+
+function hasListedTab(
+  sessions: ReadonlyArray<{
+    readonly hostId: string;
+    readonly tabs: readonly unknown[];
+  }>,
+  removed: ReadonlySet<string>,
+): boolean {
+  return sessions.some(
+    (session) => session.tabs.length > 0 && !removed.has(session.hostId),
+  );
+}
+
 function matchesReveal(
   row: BrowserSidebarTabRow,
   revealNodeId: string | null,

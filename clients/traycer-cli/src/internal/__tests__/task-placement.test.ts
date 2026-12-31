@@ -190,7 +190,11 @@ describe("readTaskHosts", () => {
       response: { hosts: rows },
     });
     expect(await readTaskHosts(taskCloud(TASK_CLOUD_EMAIL))).toEqual(rows);
-    expect(hostsMock).toHaveBeenCalledWith("https://authn.test", "tok");
+    expect(hostsMock).toHaveBeenCalledWith(
+      "https://authn.test",
+      "tok",
+      "cli-placement:user-action",
+    );
   });
 
   it("preserves the K a current answer carries", async () => {
@@ -224,6 +228,7 @@ describe("readTaskHosts", () => {
           return pins.get(hostId) ?? key;
         },
         readPq: async () => null,
+        readAllPq: () => Promise.reject(new Error("no shared reading")),
         pinPq: async (_hostId, _publicKey, key) => key,
         describeLocation: () => "/tmp/host-key-pins.json",
       },

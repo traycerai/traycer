@@ -90,6 +90,7 @@ export async function openModalWindow(
                   parentId={null}
                   hostId={null}
                   dismissPickerRef={dismissPickerRef}
+                  inTile={false}
                   onSubmitted={() => undefined}
                 />
               </NewConversationTransientContext.Provider>

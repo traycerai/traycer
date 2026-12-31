@@ -10,6 +10,7 @@ import {
   cleanup,
   fireEvent,
   render,
+  screen,
   waitFor,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -24,6 +25,8 @@ import {
   type MockInstance,
 } from "vitest";
 import { toast } from "sonner";
+import type { ChatRecordSummaryV116 } from "@traycer/protocol/host/epic/chat-records";
+import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import {
   mentionAttachmentFromAttrs,
   type MentionAttachment,
@@ -44,10 +47,30 @@ import {
   warmEpic,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { dragWithMouse } from "@/components/epic-canvas/dnd/__tests__/drag-gesture-test-support";
+import { DragSurface } from "@/components/epic-canvas/dnd/__tests__/drag-surface-test-support";
+import type { EpicCanvasDragSourceData } from "@/components/epic-canvas/dnd/dnd";
+import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import {
   selectMobileSecondaryTile,
   selectMobileTile,
 } from "@/components/epic-canvas/mobile/mobile-tile-selection";
+import { CHAT_ANSWER_WAIT_MS } from "@/lib/chats/chat-answer-wait";
+import {
+  LOOKUP_HOST_ID,
+  lookupComputer,
+  lookupRow,
+  negotiateChatList,
+  rowsAnswer,
+  type LookupComputer,
+  type LookupReply,
+} from "@/lib/chats/__tests__/chat-lookup-fixture";
+import { attachChatLookupSender } from "@/lib/chats/ensure-chats-held";
+import {
+  openStoreForTestAtHost,
+  type OpenedStoreForTest,
+} from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import { MobileTileOpenTargetContext } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
 import {
   __getOpenEpicRegistryForTests,
@@ -79,6 +102,7 @@ const mocks = vi.hoisted(() => {
     activateTabIntent: vi.fn<(navigate: unknown, intent: unknown) => void>(),
     operations: [] as Array<Promise<unknown>>,
     twoTilesFit: false,
+    dragged: vi.fn<(source: EpicCanvasDragSourceData | null) => void>(),
   };
 });
 
@@ -86,7 +110,10 @@ vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
   useOptionalHostClient: () => mocks.client,
 }));
-vi.mock("@/hooks/host/use-reactive-host-readiness", () => ({
+vi.mock("@/hooks/host/use-reactive-host-readiness", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/host/use-reactive-host-readiness")
+  >()),
   useReactiveHostReadiness: () => ({
     hostId: "host-test",
     isReady: true,
@@ -131,6 +158,7 @@ vi.mock("@/lib/query/host-query-error-boundary", async (importOriginal) => {
 });
 
 const OPEN_TASK = "open-task";
+const VIEW_TAB = "view-tab";
 const MORE_THAN_ONE = "This mention could name more than one chat";
 const GONE = "This chat is no longer in the task";
 const NOT_YET = "This chat can't be opened yet";
@@ -264,19 +292,23 @@ function Surroundings(props: {
 }): ReactNode {
   const handle = __getOpenEpicRegistryForTests().peek(OPEN_TASK);
   const body = (
-    <QueryClientProvider client={queryClient}>
-      <TooltipProvider>
-        <MobileTileOpenTargetContext
-          value={
-            props.tabId === null
-              ? null
-              : { tabId: props.tabId, slot: "secondary" }
-          }
-        >
-          {props.children}
-        </MobileTileOpenTargetContext>
-      </TooltipProvider>
-    </QueryClientProvider>
+    <DragSurface onDrag={mocks.dragged}>
+      <QueryClientProvider client={queryClient}>
+        <TooltipProvider>
+          <EpicViewTabContext value={VIEW_TAB}>
+            <MobileTileOpenTargetContext
+              value={
+                props.tabId === null
+                  ? null
+                  : { tabId: props.tabId, slot: "secondary" }
+              }
+            >
+              {props.children}
+            </MobileTileOpenTargetContext>
+          </EpicViewTabContext>
+        </TooltipProvider>
+      </QueryClientProvider>
+    </DragSurface>
   );
   if (!props.inOpenTask) return body;
   if (handle === null) throw new Error("the task is not warm");
@@ -525,6 +557,32 @@ describe.each(RENDERERS)(
         { role: "bots", tabs: ["bot"] },
       ]);
       expect(toastError).not.toHaveBeenCalled();
+    });
+
+    it("opens the migrated chat named by a saved phase mention", async () => {
+      warmAnsweredTask([]);
+      const tabId = openTaskTab();
+      const chatId = "c8f38387-e5f8-5019-8f4f-a609a3f4f27e";
+      applyListedChats([
+        { chatId, ownerUserId: "teammate", pendingMove: false },
+      ]);
+      await drawn(
+        draw(
+          chatAttrs(
+            OPEN_TASK,
+            "0b6f0c1e-7d52-4c3a-9a11-2f5d8e4b7c90-phase-conversation",
+          ),
+        ),
+        {
+          inOpenTask: true,
+          tabId: null,
+        },
+      );
+      await userEvent.click(chip());
+      expect(paneLayout(canvasOf(tabId))).toEqual([
+        { role: "bots", tabs: ["bot"] },
+        { role: "threads", tabs: [chatId] },
+      ]);
     });
 
     it("opens a teammate's chat the task's list names but its own chats do not", async () => {
@@ -893,5 +951,358 @@ describe("where a mention's chip is not a control", () => {
     );
 
     expect(chip().tagName).toBe("SPAN");
+  });
+});
+
+describe.each(RENDERERS)("dragging a sent chat mention, %s", (_name, draw) => {
+  const OWN = chatProjection("mine", { userId: USER_ID, hostId: "host-a" });
+
+  /** Points at the chip and drags it away, as a mouse does. */
+  async function pointAndDrag(): Promise<void> {
+    await userEvent.hover(chip());
+    dragWithMouse(chip(), document.body);
+  }
+
+  it("carries the person's own chat, as the tile its click opens", async () => {
+    warmAnsweredTask([OWN]);
+    const tabId = openTaskTab();
+    await drawn(draw(chatAttrs(OPEN_TASK, "mine")), {
+      inOpenTask: true,
+      tabId: null,
+    });
+
+    await pointAndDrag();
+
+    expect(mocks.dragged.mock.calls).toEqual([
+      [
+        {
+          kind: "sidebar-node",
+          epicId: OPEN_TASK,
+          viewTabId: VIEW_TAB,
+          hostId: "host-a",
+          nodeId: "mine",
+          ownerUserId: USER_ID,
+          chatRow: true,
+          mentionOnly: false,
+          rowKind: null,
+          title: null,
+        },
+      ],
+    ]);
+    const opened = () =>
+      Object.values(canvasOf(tabId).tilesByInstanceId).filter(
+        (tile) => tile?.id === "mine",
+      );
+    expect(opened()).toEqual([]);
+    await userEvent.click(chip());
+    expect(opened()).toMatchObject([{ type: "chat", hostId: "host-a" }]);
+  });
+
+  it.each([
+    {
+      chat: "a teammate's chat",
+      arrange: () => {
+        warmOpenTask([]);
+        applyListedChats([
+          { chatId: "other", ownerUserId: "teammate", pendingMove: false },
+        ]);
+      },
+    },
+    {
+      chat: "a chat before the task's list has answered",
+      arrange: () => {
+        warmOpenTask([chatProjection("other", { userId: USER_ID })]);
+      },
+    },
+  ])("offers no drag on $chat", async ({ arrange }) => {
+    arrange();
+    await drawn(draw(chatAttrs(OPEN_TASK, "other")), {
+      inOpenTask: true,
+      tabId: null,
+    });
+
+    await pointAndDrag();
+
+    expect(chip().classList).not.toContain("cursor-grab");
+    expect(mocks.dragged).not.toHaveBeenCalled();
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
+  it("offers no drag on the person's own chat before its parent has arrived, which a click refuses", async () => {
+    warmAnsweredTask([
+      chatProjection("child", { userId: USER_ID, parentId: "absent" }),
+    ]);
+    await drawn(draw(chatAttrs(OPEN_TASK, "child")), {
+      inOpenTask: true,
+      tabId: null,
+    });
+
+    await pointAndDrag();
+
+    expect(chip().classList).not.toContain("cursor-grab");
+    expect(mocks.dragged).not.toHaveBeenCalled();
+    await userEvent.click(chip());
+    expect(toastError).toHaveBeenCalledExactlyOnceWith(NOT_YET);
+  });
+
+  it("closes its tooltip on a press, though the press can start a drag", async () => {
+    warmAnsweredTask([OWN]);
+    await drawn(draw(chatAttrs(OPEN_TASK, "mine")), {
+      inOpenTask: true,
+      tabId: null,
+    });
+    await userEvent.hover(chip());
+    expect(chip().classList).toContain("cursor-grab");
+    expect(await screen.findByRole("tooltip")).toBeTruthy();
+
+    const press = { pointerType: "mouse", isPrimary: true, button: 0 };
+    fireEvent.pointerDown(chip(), press);
+
+    await waitFor(() => {
+      expect(screen.queryByRole("tooltip")).toBeNull();
+    });
+    fireEvent.pointerUp(chip(), press);
+  });
+});
+
+describe("a mention of a chat the open task holds no row of", () => {
+  let computer: LookupComputer;
+  let detach: () => void = () => undefined;
+  let tabId: string;
+  let session: OpenedStoreForTest;
+
+  /** The open task on a computer that lists chats at `minor`, drawn and ready. */
+  async function mentioned(minor: number): Promise<void> {
+    negotiateChatList(minor);
+    session = openStoreForTestAtHost(
+      {
+        epicId: OPEN_TASK,
+        userId: USER_ID,
+        factories: silentLaneFactories(),
+        writeCommand: null,
+      },
+      LOOKUP_HOST_ID,
+    );
+    session.store.setState({ hostTransportStatus: "open" });
+    session.store.getState().markChatRecordListAuthoritative();
+    __getOpenEpicRegistryForTests().acquire(OPEN_TASK, () => session);
+    computer = lookupComputer(USER_ID);
+    detach = attachChatLookupSender(session, {
+      client: computer.client,
+      viewerUserId: USER_ID,
+    });
+    tabId = openTaskTab();
+    await drawn(PLAIN(chatAttrs(OPEN_TASK, "w")), {
+      inOpenTask: true,
+      tabId: null,
+    });
+  }
+
+  afterEach(() => {
+    cleanup();
+    detach();
+    resetNegotiatedManifests();
+    vi.useRealTimers();
+  });
+
+  const row = rowsAnswer({
+    chats: [
+      lookupRow("w", { ownerUserId: USER_ID, originHostId: LOOKUP_HOST_ID }),
+    ],
+  });
+
+  function opened(): boolean {
+    return Object.values(canvasOf(tabId).tilesByInstanceId).some(
+      (tile) => tile?.id === "w",
+    );
+  }
+
+  /** Holds the computer's answer until the returned function is called. */
+  function holdAnswer(): (reply: LookupReply) => Promise<void> {
+    let release: (reply: LookupReply) => void = () => undefined;
+    computer.answer = () =>
+      new Promise<LookupReply>((resolve) => {
+        release = resolve;
+      });
+    return async (reply) => {
+      await waitFor(() => {
+        expect(computer.asked()).toEqual([["w"]]);
+      });
+      await act(() => {
+        release(reply);
+        return Promise.resolve();
+      });
+    };
+  }
+
+  it("reads it at the click and opens it", async () => {
+    await mentioned(17);
+    computer.answer = () => row;
+
+    await userEvent.click(chip());
+
+    await waitFor(() => {
+      expect(opened()).toBe(true);
+    });
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
+  /** Answers the read with `w`, and keeps the worker's rows back. */
+  function answerWithRowsHeldBack(
+    overrides: Partial<ChatRecordSummaryV116>,
+  ): () => void {
+    computer.answer = () =>
+      rowsAnswer({
+        chats: [
+          lookupRow("w", {
+            originHostId: LOOKUP_HOST_ID,
+            chatKind: "bot",
+            ...overrides,
+          }),
+        ],
+      });
+    return session.holdMainFramesFrom((message) =>
+      JSON.stringify(message).includes("apply-unlisted-chat-rows"),
+    );
+  }
+
+  function referenced(): boolean {
+    return Object.values(session.store.getState().chatRecordRefs.byKey).some(
+      (ref) => ref.chatId === "w",
+    );
+  }
+
+  it("waits for the person's own bot, and opens it as a bot", async () => {
+    await mentioned(17);
+    const publish = answerWithRowsHeldBack({ ownerUserId: USER_ID });
+
+    await userEvent.click(chip());
+    await waitFor(() => {
+      expect(referenced()).toBe(true);
+    });
+    expect(opened()).toBe(false);
+
+    await act(async () => {
+      publish();
+      await session.flush();
+    });
+    await waitFor(() => {
+      expect(paneLayout(canvasOf(tabId))).toEqual([
+        { role: "bots", tabs: ["bot", "w"] },
+      ]);
+    });
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
+  it("does nothing for a second click before the bot's own row lands", async () => {
+    await mentioned(17);
+    const publish = answerWithRowsHeldBack({ ownerUserId: USER_ID });
+    await userEvent.click(chip());
+    await waitFor(() => {
+      expect(referenced()).toBe(true);
+    });
+
+    await userEvent.click(chip());
+    expect(opened()).toBe(false);
+
+    await act(async () => {
+      publish();
+      await session.flush();
+    });
+    await waitFor(() => {
+      expect(paneLayout(canvasOf(tabId))).toEqual([
+        { role: "bots", tabs: ["bot", "w"] },
+      ]);
+    });
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
+  it("opens a teammate's chat from its reference alone", async () => {
+    await mentioned(17);
+    const publish = answerWithRowsHeldBack({
+      ownerUserId: "teammate",
+      origin: "foreign",
+      visibility: "task",
+    });
+
+    await userEvent.click(chip());
+
+    await waitFor(() => {
+      expect(opened()).toBe(true);
+    });
+    publish();
+  });
+
+  it.each([
+    { answer: "absent", reply: rowsAnswer({ absent: ["w"] }), notice: GONE },
+    {
+      answer: "undecided",
+      reply: rowsAnswer({ undecided: ["w"] }),
+      notice: NOT_YET,
+    },
+  ])(
+    "opens nothing and says why once a read answers $answer",
+    async ({ reply, notice }) => {
+      await mentioned(17);
+      computer.answer = () => reply;
+
+      await userEvent.click(chip());
+
+      await waitFor(() => {
+        expect(toastError).toHaveBeenCalledExactlyOnceWith(notice);
+      });
+      expect(opened()).toBe(false);
+    },
+  );
+
+  it("says it can't be opened yet when no answer comes in time", async () => {
+    await mentioned(17);
+    holdAnswer();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+
+    fireEvent.click(chip());
+    await act(() => vi.advanceTimersByTimeAsync(CHAT_ANSWER_WAIT_MS - 1));
+    expect(toastError).not.toHaveBeenCalled();
+    await act(() => vi.advanceTimersByTimeAsync(1));
+
+    expect(toastError).toHaveBeenCalledExactlyOnceWith(NOT_YET);
+  });
+
+  it("opens nothing for a chip that is gone before the answer", async () => {
+    await mentioned(17);
+    const answer = holdAnswer();
+
+    fireEvent.click(chip());
+    await waitFor(() => {
+      expect(computer.asked()).toEqual([["w"]]);
+    });
+    cleanup();
+    await answer(row);
+
+    expect(opened()).toBe(false);
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
+  it("does nothing for a second click while the first waits", async () => {
+    await mentioned(17);
+    const answer = holdAnswer();
+
+    fireEvent.click(chip());
+    fireEvent.click(chip());
+    await answer(rowsAnswer({ absent: ["w"] }));
+
+    await waitFor(() => {
+      expect(toastError).toHaveBeenCalled();
+    });
+    expect(toastError).toHaveBeenCalledExactlyOnceWith(GONE);
+  });
+
+  it("says it is gone at once on a computer that cannot read by id", async () => {
+    await mentioned(16);
+
+    fireEvent.click(chip());
+
+    expect(toastError).toHaveBeenCalledExactlyOnceWith(GONE);
+    expect(computer.asked()).toEqual([]);
   });
 });

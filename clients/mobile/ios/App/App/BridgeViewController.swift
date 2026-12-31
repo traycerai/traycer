@@ -1,7 +1,7 @@
 import Capacitor
 import WebKit
 
-/// The storyboard's bridge controller. `cap sync` auto-registers only the npm
+/// The SwiftUI scene's bridge controller. `cap sync` auto-registers only the npm
 /// plugins in `packageClassList`; a plugin that lives in this app target is
 /// registered here.
 ///
@@ -41,6 +41,8 @@ class BridgeViewController: CAPBridgeViewController {
         bridge?.registerPluginInstance(PushBindingPlugin())
         bridge?.registerPluginInstance(TextCompositionPlugin())
         bridge?.registerPluginInstance(CrashContextPlugin())
+        bridge?.registerPluginInstance(TouchFeedbackPlugin())
+        bridge?.registerPluginInstance(CoveredAreasPlugin())
         installSandboxGuards()
         installCanvasPage()
         forwardStatusBarTaps()
@@ -130,13 +132,50 @@ class BridgeViewController: CAPBridgeViewController {
     /// `src/status-bar-tap.ts` hands to the GUI as its scroll-to-top gesture.
     /// It reaches the app's own document only: evaluating script on the web
     /// view runs in the main frame, never in a sandboxed page.
+    ///
+    /// The event says how far across the screen the tap was, since the page
+    /// gets no touch there: the button in the top left corner is reached that
+    /// way too.
     private func forwardStatusBarTaps() {
+        UIStatusBarManager.keepTapPositions()
         statusBarTapObserver = NotificationCenter.default.addObserver(
             forName: .capacitorStatusBarTapped,
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            self?.bridge?.triggerWindowJSEvent(eventName: "statusTap")
+            guard let x = UIStatusBarManager.lastTapX else {
+                self?.bridge?.triggerWindowJSEvent(eventName: "statusTap")
+                return
+            }
+            self?.bridge?.triggerWindowJSEvent(eventName: "statusTap", data: "{\"tapX\": \(x)}")
         }
+    }
+}
+
+extension UIStatusBarManager {
+    /// The tap being handled, in points from the screen's left edge; `nil` when
+    /// iOS does not say.
+    fileprivate static var lastTapX: Double?
+
+    /// Wraps Capacitor's own wrapper of `handleTapAction:`, whose notification
+    /// leaves the tap out, so the position is known when that is posted.
+    fileprivate static func keepTapPositions() {
+        _ = wrapped
+    }
+
+    private static let wrapped: Void = {
+        guard let original = class_getInstanceMethod(UIStatusBarManager.self, NSSelectorFromString("handleTapAction:")),
+              let wrapper = class_getInstanceMethod(UIStatusBarManager.self, #selector(traycer_handleTapAction(_:)))
+        else { return }
+        method_exchangeImplementations(original, wrapper)
+    }()
+
+    @objc private func traycer_handleTapAction(_ action: NSObject?) {
+        let key = "xPosition"
+        let known = action?.responds(to: NSSelectorFromString(key)) == true
+        let x = known ? (action?.value(forKey: key) as? NSNumber)?.doubleValue : nil
+        UIStatusBarManager.lastTapX = x.flatMap { $0.isFinite ? $0 : nil }
+        traycer_handleTapAction(action)
+        UIStatusBarManager.lastTapX = nil
     }
 }

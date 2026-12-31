@@ -8,6 +8,7 @@ import type {
 } from "@traycer/protocol/host/environment-schemas";
 import {
   SUPPORT_ENVIRONMENT_TEXT_MAX,
+  supportEnvironmentRotations,
   supportEnvironmentSection,
   type SupportEnvironmentReads,
   type SupportEnvironmentRotationRead,
@@ -170,7 +171,6 @@ function reads(
       teamState: null,
       teamPolicyVersion: null,
     },
-    rotations: [rotationRead("STRIPE_KEY", [WORKER_PRODUCER, HOST_PRODUCER])],
     reachDiagnostics: null,
     ...overrides,
   };
@@ -263,7 +263,10 @@ describe("supportEnvironmentSection", () => {
 
   it("never carries what the ruling rules out, even when the host sent it", () => {
     const section = supportEnvironmentSection(reads({}));
-    const serialized = JSON.stringify(section);
+    const rotations = supportEnvironmentRotations([
+      rotationRead("STRIPE_KEY", [WORKER_PRODUCER, HOST_PRODUCER]),
+    ]);
+    const serialized = JSON.stringify({ ...section, rotations });
     // Pending uploads (and the other status members the section leaves out).
     expect(section).not.toHaveProperty("pendingUploads");
     expect(serialized).not.toContain(PENDING_UPLOAD_KEY);
@@ -315,30 +318,30 @@ describe("supportEnvironmentSection", () => {
 
   it("truncates an item key to 3072 and a secret name to 128 characters", () => {
     const section = supportEnvironmentSection(
-      reads({
-        status: status({ items: [item({ key: "k".repeat(4000) })] }),
-        rotations: [rotationRead("s".repeat(200), [WORKER_PRODUCER])],
-      }),
+      reads({ status: status({ items: [item({ key: "k".repeat(4000) })] }) }),
     );
+    const rotations = supportEnvironmentRotations([
+      rotationRead("s".repeat(200), [WORKER_PRODUCER]),
+    ]);
     expect(section.items[0]?.key).toHaveLength(
       SUPPORT_ENVIRONMENT_TEXT_MAX.itemKey,
     );
     expect(section.items[0]?.key).toHaveLength(3072);
-    expect(section.rotations?.[0]?.secretName).toHaveLength(
+    expect(rotations[0]?.secretName).toHaveLength(
       SUPPORT_ENVIRONMENT_TEXT_MAX.secretName,
     );
-    expect(section.rotations?.[0]?.secretName).toHaveLength(128);
+    expect(rotations[0]?.secretName).toHaveLength(128);
   });
 
   it("leaves a name at exactly its limit whole", () => {
     const section = supportEnvironmentSection(
-      reads({
-        status: status({ items: [item({ key: "k".repeat(3072) })] }),
-        rotations: [rotationRead("s".repeat(128), [WORKER_PRODUCER])],
-      }),
+      reads({ status: status({ items: [item({ key: "k".repeat(3072) })] }) }),
     );
+    const rotations = supportEnvironmentRotations([
+      rotationRead("s".repeat(128), [WORKER_PRODUCER]),
+    ]);
     expect(section.items[0]?.key).toBe("k".repeat(3072));
-    expect(section.rotations?.[0]?.secretName).toBe("s".repeat(128));
+    expect(rotations[0]?.secretName).toBe("s".repeat(128));
   });
 
   it("truncates a code to 64, a hash to 128 and an opaque id to 256 characters", () => {
@@ -353,23 +356,25 @@ describe("supportEnvironmentSection", () => {
             attemptId: "a".repeat(300),
           },
         ],
-        rotations: [
-          rotationRead("STRIPE_KEY", [
-            { ...HOST_PRODUCER, hostId: "p".repeat(300) },
-          ]),
-        ],
       }),
     );
+    const rotations = supportEnvironmentRotations([
+      rotationRead("STRIPE_KEY", [
+        { ...HOST_PRODUCER, hostId: "p".repeat(300) },
+      ]),
+    ]);
     expect(section.hostId).toHaveLength(256);
     expect(section.reachability).toHaveLength(64);
     expect(section.setupAttempts?.[0]?.scriptHash).toHaveLength(128);
     expect(section.setupAttempts?.[0]?.attemptId).toHaveLength(256);
-    expect(section.rotations?.[0]?.producers[0]?.hostId).toHaveLength(256);
+    expect(rotations[0]?.producers[0]?.hostId).toHaveLength(256);
   });
 
   it("builds producers in the secret.rotated shape: hostName null, workerClass and hostId per arm", () => {
-    const section = supportEnvironmentSection(reads({}));
-    expect(section.rotations).toEqual([
+    const rotations = supportEnvironmentRotations([
+      rotationRead("STRIPE_KEY", [WORKER_PRODUCER, HOST_PRODUCER]),
+    ]);
+    expect(rotations).toEqual([
       {
         secretName: "STRIPE_KEY",
         state: "enforcing",
@@ -399,25 +404,19 @@ describe("supportEnvironmentSection", () => {
   });
 
   it("leaves a secret whose rotation is null out of the section", () => {
-    const section = supportEnvironmentSection(
-      reads({
-        rotations: [
-          { secretName: "NEVER_ROTATED", rotation: null },
-          rotationRead("STRIPE_KEY", [WORKER_PRODUCER]),
-        ],
-      }),
-    );
-    expect(section.rotations?.map((entry) => entry.secretName)).toEqual([
-      "STRIPE_KEY",
+    const rotations = supportEnvironmentRotations([
+      { secretName: "NEVER_ROTATED", rotation: null },
+      rotationRead("STRIPE_KEY", [WORKER_PRODUCER]),
     ]);
-    expect(JSON.stringify(section)).not.toContain("NEVER_ROTATED");
+    expect(rotations.map((entry) => entry.secretName)).toEqual(["STRIPE_KEY"]);
   });
 
   it("gives an empty list, not null, when every listed secret has no rotation", () => {
-    const section = supportEnvironmentSection(
-      reads({ rotations: [{ secretName: "NEVER_ROTATED", rotation: null }] }),
-    );
-    expect(section.rotations).toEqual([]);
+    expect(
+      supportEnvironmentRotations([
+        { secretName: "NEVER_ROTATED", rotation: null },
+      ]),
+    ).toEqual([]);
   });
 
   it("maps two denials and the served task, with ids capped at 256 and codes at 64", () => {
@@ -539,13 +538,12 @@ describe("supportEnvironmentSection", () => {
     expect(section.servedTask).toBeNull();
   });
 
-  it("passes unread setup attempts, policy and rotations through as null", () => {
+  it("passes unread setup attempts and policy through as null", () => {
     const section = supportEnvironmentSection(
-      reads({ setupAttempts: null, policy: null, rotations: null }),
+      reads({ setupAttempts: null, policy: null }),
     );
     expect(section.setupAttempts).toBeNull();
     expect(section.policy).toBeNull();
-    expect(section.rotations).toBeNull();
   });
 
   it("carries a team host's policy state and version through, and null for a personal host", () => {

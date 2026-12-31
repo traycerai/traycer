@@ -15,13 +15,9 @@
  * `tile-surface-membership.ts`'s canvas-wide membership derivation and this
  * module's render-routing decision are structurally incapable of disagreeing
  * (they used to drift on remote-deletion,
- * producing two simultaneous owners for the same instance). `surfaceOwnerFor`
- * layers the switch check on top - membership itself is switch-independent
- * by design (see `stable-tile-surface-host-switch.ts`: "membership and the
- * environment registry are always live; only the host's own mount is gated").
+ * producing two simultaneous owners for the same instance).
  */
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
-import { STABLE_TILE_SURFACE_HOST_ENABLED } from "@/components/epic-canvas/surface-host/stable-tile-surface-host-switch";
 
 export type TileSurfaceOwner = "hosted" | "inline";
 
@@ -38,6 +34,5 @@ export function surfaceOwnerFor(args: {
   readonly node: EpicCanvasTileRef;
   readonly isRemoteDeleted: boolean;
 }): TileSurfaceOwner {
-  if (!STABLE_TILE_SURFACE_HOST_ENABLED) return "inline";
   return isHostedSurfaceEligible(args) ? "hosted" : "inline";
 }

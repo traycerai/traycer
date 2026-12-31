@@ -332,6 +332,7 @@ function describedReasonText(button: HTMLElement): string | null {
 
 afterEach(() => {
   cleanup();
+  vi.mocked(toast.success).mockClear();
   resetNegotiatedManifests();
   scopeOverrides.current = {};
   hostBindingMock.current = null;
@@ -395,7 +396,9 @@ describe("Overview ▸ Installation ▸ OS service ▸ Re-register during a fore
     fireEvent.click(button);
 
     const dialog = await screen.findByTestId("confirm-destructive-dialog");
-    expect(dialog.textContent).toContain("Re-register this host's OS service?");
+    expect(dialog.textContent).toContain(
+      "Re-register this host's background service?",
+    );
 
     act(() => {
       lifecycle.pushChange(lifecycleView("foreground"));
@@ -460,7 +463,7 @@ describe("Overview ▸ Installation ▸ OS service ▸ Deregister's confirm copy
     expect(dialog.textContent).not.toContain("This stops");
   });
 
-  it("GREEN control: confirming under foreground still dispatches host.service.deregister once", async () => {
+  it("removes the login registration once without claiming the foreground host is stopping", async () => {
     let deregisterCalls = 0;
     renderInstallation({
       hostId: "host-local",
@@ -482,8 +485,11 @@ describe("Overview ▸ Installation ▸ OS service ▸ Deregister's confirm copy
     fireEvent.click(screen.getByTestId("confirm-action"));
 
     await waitFor(() => {
-      expect(deregisterCalls).toBe(1);
+      expect(toast.success).toHaveBeenCalledWith(
+        "Removing the login registration for host-local",
+      );
     });
+    expect(deregisterCalls).toBe(1);
   });
 
   it("GREEN control: admittedAs null — today's copy, starting 'This stops'", async () => {

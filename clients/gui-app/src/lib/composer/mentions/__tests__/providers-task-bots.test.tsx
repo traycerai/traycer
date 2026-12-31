@@ -48,6 +48,7 @@ function context(
       now: 0,
     },
     recentPicks: new Map(),
+    titleSearchRanks: new Map(),
     hostCount: 0,
     ...overrides,
   };
@@ -71,6 +72,7 @@ function chatEntry(
     parentId: null,
     updatedAt,
     archived: false,
+    cloudRole: null,
   };
 }
 
@@ -132,7 +134,7 @@ const THREADS = [
 const WORKER = chatEntry("worker-1", "Review worker", "Auth epic", 50);
 
 describe("Bots and Threads root rows", () => {
-  it("leads the root list with Bots, then Artifacts and Hosts, and keeps Threads before Workers", () => {
+  it("leads the root list with Bots, then Artifacts, Task and Hosts, and keeps Threads before Workers", () => {
     const entries = mentionProviderRegistry.entries(
       ROOT_MENTION_STEP,
       context({
@@ -145,6 +147,7 @@ describe("Bots and Threads root rows", () => {
     expect(labels(entries)).toEqual([
       "Bots",
       "Artifacts",
+      "Task",
       "Hosts",
       "Files",
       "Folders",
@@ -152,7 +155,6 @@ describe("Bots and Threads root rows", () => {
       "Git",
       "Pull requests",
       "Issues",
-      "Task",
       "Threads",
       "Workers",
       "Terminals",
@@ -328,6 +330,7 @@ describe("the @ menu of a real task", () => {
       epicId: "epic-1",
       epicTitle: "Auth epic",
       currentChatId: input.currentChatId,
+      cloudOnly: { bots: [], threads: new Map() },
     });
     return context({
       query: input.query,

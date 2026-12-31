@@ -1,3 +1,5 @@
+import { useHostCredentialStatusStore } from "@/stores/host/host-credential-status-store";
+import { localHostCredential } from "@/lib/host/test-support/local-host-credential";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DefaultRequestContextProvider } from "@traycer-clients/shared/auth/request-context-provider";
@@ -20,6 +22,7 @@ import {
   RELAY_FUSE_MAX_ATTACH_MS,
   type RemoteHostFetchOutcome,
   type RemoteHostFetcher,
+  type DirectoryRead,
 } from "@traycer-clients/shared/host-client/remote-fetcher";
 import {
   HostDirectoryService,
@@ -1053,6 +1056,103 @@ describe("HostDirectoryService", () => {
     expect(directory.hasSettledFleet()).toBe(false);
   });
 
+  it("lists no computers until the list is read, though this machine is there", async () => {
+    const { fetcher } = queuedFetcher([{ kind: "failed" }]);
+    const directory = makeDirectory({
+      authContextId: null,
+      credentialGeneration: null,
+      runnerHost: makeHost(localSnapshot),
+      localHostIdSeeder: null,
+      remoteFetcher: fetcher,
+    });
+    await directory.start();
+
+    expect(await directory.list()).toHaveLength(1);
+    expect(directory.listedEntries()).toBeNull();
+  });
+
+  it("lists this machine without an owner after an answer with no row for it, and with the owner of its row after one that has it", async () => {
+    const owner: HostOwnerPrincipal = {
+      kind: "team",
+      id: "team-a",
+      name: "Alpha",
+    };
+    const { fetcher } = queuedFetcher([
+      { kind: "hosts", entries: [] },
+      {
+        kind: "hosts",
+        entries: [
+          { ...mockRemoteHostEntry, hostId: localSnapshot.hostId, owner },
+        ],
+      },
+    ]);
+    const directory = makeDirectory({
+      authContextId: null,
+      credentialGeneration: null,
+      runnerHost: makeHost(localSnapshot),
+      localHostIdSeeder: null,
+      remoteFetcher: fetcher,
+    });
+    await directory.start();
+
+    const unclaimed = directory.listedEntries();
+    expect(unclaimed).toMatchObject([
+      { hostId: localSnapshot.hostId, owner: null },
+    ]);
+    expect(directory.listedEntries()).toBe(unclaimed);
+
+    await directory.refresh();
+
+    expect(directory.listedEntries()).toMatchObject([
+      { hostId: localSnapshot.hostId, owner },
+    ]);
+  });
+
+  it("lists no computers again once a fetch comes back signed-out", async () => {
+    const { fetcher } = queuedFetcher([
+      { kind: "hosts", entries: [mockRemoteHostEntry] },
+      { kind: "signed-out" },
+    ]);
+    const directory = makeDirectory({
+      authContextId: null,
+      credentialGeneration: null,
+      runnerHost: makeHost(localSnapshot),
+      localHostIdSeeder: null,
+      remoteFetcher: fetcher,
+    });
+    await directory.start();
+    expect(directory.listedEntries()).toHaveLength(2);
+
+    await directory.refresh();
+
+    expect(directory.listedEntries()).toBeNull();
+  });
+
+  it("lists no computers for another account until its own list is read, though that has the same rows", async () => {
+    const { fetcher } = queuedFetcher([
+      { kind: "hosts", entries: [mockRemoteHostEntry] },
+      { kind: "hosts", entries: [mockRemoteHostEntry] },
+    ]);
+    let identity = "user-a";
+    const directory = makeDirectory({
+      authContextId: () => identity,
+      credentialGeneration: null,
+      runnerHost: makeHost(localSnapshot),
+      localHostIdSeeder: null,
+      remoteFetcher: fetcher,
+    });
+    await directory.start();
+    expect(directory.listedEntries()).toHaveLength(2);
+
+    identity = "user-b";
+
+    expect(directory.listedEntries()).toBeNull();
+
+    await directory.refresh();
+
+    expect(directory.listedEntries()).toHaveLength(2);
+  });
+
   it("withdraws the settled fleet when a later fetch comes back signed-out", async () => {
     // Same rule as the cardinality arm below: a bearer rotating out is not the
     // registry saying those hosts are gone, so the fleet re-closes rather than
@@ -1289,6 +1389,37 @@ describe("HostDirectoryService", () => {
       { count: 1, hasLocal: true },
       { count: 0, hasLocal: false },
     ]);
+  });
+
+  it("forgets a sign-in report on host stop, restart or address change", async () => {
+    const host = makeHost(localSnapshot);
+    const directory = makeDirectory({
+      authContextId: null,
+      credentialGeneration: null,
+      runnerHost: host,
+      localHostIdSeeder: null,
+      remoteFetcher: null,
+    });
+    await directory.start();
+    const computer = localHostCredential(localSnapshot.hostId);
+    const report = () =>
+      useHostCredentialStatusStore.getState().reports[localSnapshot.hostId];
+    computer.report("needs-reauth", false);
+    host.setLocalHost({ ...localSnapshot, displayName: "renamed" });
+    expect(report()).toBeDefined();
+    host.setLocalHost(null);
+    expect(report()).toBeUndefined();
+    host.setLocalHost(localSnapshot);
+    computer.report("needs-reauth", false);
+    host.setLocalHost({ ...localSnapshot, pid: localSnapshot.pid + 1 });
+    expect(report()).toBeUndefined();
+    computer.report("needs-reauth", false);
+    host.setLocalHost({
+      ...localSnapshot,
+      pid: localSnapshot.pid + 1,
+      websocketUrl: "ws://127.0.0.1:4918/rpc",
+    });
+    expect(report()).toBeUndefined();
   });
 
   it("makes a new released-host instance when the local host id is published under another pid, and not for the same pid", async () => {
@@ -2678,7 +2809,9 @@ describe("HostDirectoryService", () => {
     it("a push with a MATCHING identityKey drives both refresh() and onRegistryPollTick()", async () => {
       const { host, push } = makeHostWithRegistryPush(null);
       let fetchCalls = 0;
-      const fetcher: RemoteHostFetcher = () => {
+      const reads: (DirectoryRead | void)[] = [];
+      const fetcher: RemoteHostFetcher = (_era, read) => {
+        reads.push(read);
         fetchCalls += 1;
         return Promise.resolve({ kind: "hosts", entries: [] });
       };
@@ -2699,6 +2832,7 @@ describe("HostDirectoryService", () => {
 
       expect(fetchCalls).toBe(fetchCallsAfterStart + 1);
       expect(onRegistryPollTick).toHaveBeenCalledTimes(1);
+      expect(reads.at(-1)).toBe("registry-directory:ring");
     });
 
     it("a push arriving while the window is HIDDEN is held, and acted on once when the window becomes visible", async () => {
@@ -2708,7 +2842,9 @@ describe("HostDirectoryService", () => {
       // main's ticks - the fetch the removed per-window timer used to skip.
       const { host, push } = makeHostWithRegistryPush(null);
       let fetchCalls = 0;
-      const fetcher: RemoteHostFetcher = () => {
+      const reads: (DirectoryRead | void)[] = [];
+      const fetcher: RemoteHostFetcher = (_era, read) => {
+        reads.push(read);
         fetchCalls += 1;
         return Promise.resolve({ kind: "hosts", entries: [] });
       };
@@ -2738,6 +2874,7 @@ describe("HostDirectoryService", () => {
       await flushPromises();
       expect(fetchCalls).toBe(fetchCallsAfterStart + 1);
       expect(onRegistryPollTick).toHaveBeenCalledTimes(1);
+      expect(reads.at(-1)).toBe("registry-directory:focus");
 
       // A resume with nothing missed does nothing.
       document.dispatchEvent(new Event("visibilitychange"));

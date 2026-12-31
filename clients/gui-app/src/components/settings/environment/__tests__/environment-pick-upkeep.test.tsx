@@ -1,8 +1,16 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  hashKey,
+  QueryClient,
+  QueryClientProvider,
+} from "@tanstack/react-query";
+import { useOnePlanMoveStore } from "@/stores/settings/one-plan-move-store";
 import type { ReactElement, ReactNode } from "react";
 import { useEffect, useLayoutEffect } from "react";
 import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environment/contracts";
-import type { EnvironmentStatusResponseV11 } from "@traycer/protocol/host/environment-schemas";
+import type {
+  EnvironmentStatusResponseV11,
+  EnvironmentStatusResponseV14,
+} from "@traycer/protocol/host/environment-schemas";
 import {
   act,
   cleanup,
@@ -65,6 +73,7 @@ const reads = vi.hoisted(
     }>;
     environments: EnvironmentDescriptorV11[];
     invitationReads: number;
+    listHash: string | null;
     scope: HostScope | null;
   } => ({
     statuses: new Map<string, EnvironmentStatusResponseV11 | null>(),
@@ -73,6 +82,7 @@ const reads = vi.hoisted(
     invitations: [],
     environments: [],
     invitationReads: 0,
+    listHash: null,
     scope: null,
   }),
 );
@@ -92,13 +102,14 @@ vi.mock(
         }),
         isMemberAtDispatch: () => false,
       },
-      listEntryHash: null,
+      listEntryHash: reads.listHash,
       refusalIdentity: null,
       refusalCount: 0,
     }),
   }),
 );
 vi.mock("@/hooks/environment/use-registered-host-environment-statuses", () => ({
+  useRegisteredHostEnvironmentAnswers: () => reads.statuses,
   useRegisteredHostEnvironmentStatuses: () => ({
     statuses: reads.statuses,
     failedHostIds: new Set(),
@@ -301,6 +312,7 @@ beforeEach(() => {
   reads.invitations = [];
   reads.environments = [];
   reads.invitationReads = 0;
+  reads.listHash = null;
   reads.scope = null;
   runningOn([], {});
   useSelectionAuthorityStore.getState().reset();
@@ -316,6 +328,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  useOnePlanMoveStore.getState().close();
   useMoveProgressDialogStore.getState().closeDialog();
 });
 
@@ -341,7 +354,7 @@ describe("useEnvironmentPickerModel, EnvironmentSidebarGroupTop, and Environment
 
     expect(
       screen.getByTestId("environment-picker-trigger").textContent,
-    ).toMatch(/^PersonalCloud/);
+    ).toMatch(/^PersonalIndividual/);
     expect(useSettingsEnvironmentPickStore.getState().defaultPick).toEqual(
       PERSONAL_PICK,
     );
@@ -404,7 +417,7 @@ describe("useEnvironmentPickerModel, EnvironmentSidebarGroupTop, and Environment
     );
     expect(
       screen.getByTestId("environment-picker-trigger").textContent,
-    ).toMatch(/^PersonalCloud/);
+    ).toMatch(/^PersonalIndividual/);
   });
 
   it("keeps the window's own computer as the default while its running move has planes left on it", () => {
@@ -509,7 +522,7 @@ describe("useEnvironmentPickerModel, EnvironmentSidebarGroupTop, and Environment
       answer("old", running, V11);
       view.rerender(pickerElement("mac"));
       expect(store.getState().pick).toEqual(PERSONAL_PICK);
-      expect(trigger.textContent).toMatch(/^PersonalCloud/);
+      expect(trigger.textContent).toMatch(/^PersonalIndividual/);
       if (macAnswersFirst) {
         expect(store.getState().defaultPick).toEqual(macLocal);
         return;
@@ -519,7 +532,7 @@ describe("useEnvironmentPickerModel, EnvironmentSidebarGroupTop, and Environment
       view.rerender(pickerElement("mac"));
       expect(store.getState().defaultPick).toEqual(macLocal);
       expect(store.getState().pick).toEqual(PERSONAL_PICK);
-      expect(trigger.textContent).toMatch(/^PersonalCloud/);
+      expect(trigger.textContent).toMatch(/^PersonalIndividual/);
     },
   );
 
@@ -559,7 +572,7 @@ describe("useEnvironmentPickerModel, EnvironmentSidebarGroupTop, and Environment
         PERSONAL_PICK,
       );
     });
-    expect(trigger.textContent).toMatch(/^PersonalCloud/);
+    expect(trigger.textContent).toMatch(/^PersonalIndividual/);
   });
 
   it("gives this window's own computer its Local row while the account's host list leaves it out, and no other unlisted computer", () => {
@@ -729,6 +742,43 @@ describe("useEnvironmentPickerModel, EnvironmentSidebarGroupTop, and Environment
     });
   });
 
+  it("keeps the covered computer when a fresh team list only names the second host", async () => {
+    const queryKey = ["hosts", "env-a"];
+    reads.listHash = hashKey(queryKey);
+    reads.environments = [teamDescriptor("env-a", "Acme")];
+    const selected = { hostId: "other", name: "Atlas" };
+    useSettingsEnvironmentPickStore.setState({
+      pick: { kind: "team", environmentId: "env-a" },
+    });
+    useSettingsHostScopeStore.setState({
+      hostByEnvironment: { "team:env-a": selected },
+    });
+    const dialog = useOnePlanMoveStore;
+    dialog.getState().open({
+      hostId: selected.hostId,
+      from: "team",
+      to: { kind: "personal" },
+    });
+    const { client } = render(<EnvironmentPickUpkeep />);
+    const readList = async () => {
+      await client.fetchQuery({
+        queryKey,
+        queryFn: () => ({ hosts: [{ hostId: "spare" }] }),
+      });
+    };
+    const shown = () =>
+      useSettingsHostScopeStore.getState().hostByEnvironment["team:env-a"];
+    await act(async () => {
+      dialog.setState({ coveredBy: dialog.getState().request });
+      await readList();
+    });
+    expect(shown()).toEqual(selected);
+    act(() => dialog.getState().close());
+    expect(shown()).toEqual(selected);
+    await act(readList);
+    expect(shown()).toBeUndefined();
+  });
+
   it("asks for no invitations while the membership list names the pick", () => {
     reads.environments = [teamDescriptor("env-a", "Acme")];
     useSettingsEnvironmentPickStore.setState({
@@ -842,6 +892,45 @@ describe("a Local pick whose computer moved to Personal", () => {
       view.client.setQueryData(queryKey, running);
     });
     expect(store.getState().defaultPick).toEqual(PERSONAL_PICK);
+    expect(shownUnderPersonal()).toEqual(oldShown);
+  });
+
+  it("holds a confirmed Local pick outside Overview until a later move settles on the same computer", () => {
+    const store = useSettingsEnvironmentPickStore;
+    store.getState().followMove({
+      act: store.getState().startMove(oldLocal.hostId),
+      hostId: oldLocal.hostId,
+      configuration: oldLocal,
+      commitGeneration: 2,
+    });
+    runningOn(["old", "mac"], {});
+    showMacUnderPersonal();
+    const view = renderPicker("mac");
+    const queryKey = queryKeys.hostMethod<
+      HostRpcRegistry,
+      "environment.status"
+    >(oldLocal.hostId, "environment.status", {});
+    const answerPersonal = (sharingGeneration: number, pending: boolean) => {
+      act(() => {
+        const status = view.client.setQueryData<EnvironmentStatusResponseV14>(
+          queryKey,
+          environmentStatusFixture({
+            sharingGeneration,
+            moveDestination: pending ? { kind: "personal" } : null,
+          }),
+        );
+        answer(oldLocal.hostId, status ?? null, V11);
+      });
+      view.rerender(pickerElement("mac"));
+    };
+    answerPersonal(1, false);
+    expect(store.getState().pick).toEqual(oldLocal);
+    answerPersonal(2, false);
+    expect(store.getState().pick).toEqual(oldLocal);
+    answerPersonal(3, true);
+    expect(store.getState().pick).toEqual(oldLocal);
+    answerPersonal(3, false);
+    expect(store.getState().pick).toEqual(PERSONAL_PICK);
     expect(shownUnderPersonal()).toEqual(oldShown);
   });
 
@@ -1228,7 +1317,7 @@ describe("a Local pick whose computer moved to Personal", () => {
     view.rerender(pickerElement("old"));
 
     expect(store.getState().defaultPick).toEqual(PERSONAL_PICK);
-    expect(trigger.textContent).toBe("PersonalCloud");
+    expect(trigger.textContent).toBe("PersonalIndividual");
     expect(shownUnderPersonal()).toEqual(oldShown);
   });
 

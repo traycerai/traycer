@@ -19,14 +19,18 @@ import {
 } from "@/lib/left-panel-ids";
 
 export const COMMENTS_AUTO_HINT =
-  "Auto: appears after you open or start a comment on the active artifact.";
+  "Auto: appears when the active artifact has an open thread, or after you open or start one.";
 
 export const SIMULATORS_AUTO_HINT =
   "Auto: appears when this machine can run simulators or this task has one open.";
 
 export interface LeftPanelAvailabilityContext {
+  /** The open task is the person's assistant task. */
+  readonly assistantTask: boolean;
   readonly commentsPanelRevealed: boolean;
   readonly hasActiveCommentableArtifact: boolean;
+  /** The active artifact has a thread nobody has resolved. */
+  readonly hasOpenCommentThread: boolean;
   /** At least one PR was discovered from this epic's chats. */
   readonly hasPullRequests: boolean;
   /** This machine's host reports a simulator platform it can run. */
@@ -35,7 +39,8 @@ export interface LeftPanelAvailabilityContext {
   readonly hasSimulatorRecords: boolean;
   /**
    * Explicit show/hide the user chose from the rail context menu. Wins over
-   * `isAutoVisible`; an absent entry means the panel follows its own rule.
+   * `isAutoVisible`, never over {@link isLeftPanelAvailable}; an absent entry
+   * means the panel follows its own rule.
    */
   readonly visibilityOverrideById: PanelVisibilityOverrideById;
 }
@@ -158,7 +163,8 @@ export const LEFT_PANEL_DEFINITIONS: ReadonlyArray<LeftPanelMetadataDefinition> 
       title: "Comments",
       icon: MessageSquareText,
       isAutoVisible: (context) =>
-        context.commentsPanelRevealed && context.hasActiveCommentableArtifact,
+        context.hasOpenCommentThread ||
+        (context.commentsPanelRevealed && context.hasActiveCommentableArtifact),
       forcedOnHint: "Needs an open artifact",
       supportsHeaderSearch: false,
     },
@@ -181,14 +187,37 @@ export function getLeftPanelDefinition(
   return PANEL_DEFINITION_BY_ID.get(panelId) ?? LEFT_PANEL_DEFINITIONS[0];
 }
 
+/** The assistant task has one bot, no folders, and is not shared. */
+const PANELS_NOT_IN_ASSISTANT_TASK: ReadonlySet<RailPanelId> = new Set([
+  "bots",
+  "simulators",
+  "git-diff",
+  "pull-requests",
+  "file-tree",
+  "sharing",
+]);
+
 /**
- * The one visibility answer every render path uses: the user's explicit choice
- * if they made one, the panel's own rule otherwise.
+ * Whether the task has the panel at all. The person's show/hide choices are
+ * kept for every task at once, so they cannot add a panel a task does not have.
+ */
+export function isLeftPanelAvailable(
+  panelId: RailPanelId,
+  assistantTask: boolean,
+): boolean {
+  return !assistantTask || !PANELS_NOT_IN_ASSISTANT_TASK.has(panelId);
+}
+
+/**
+ * The one visibility answer every render path uses: never a panel the task
+ * does not have, else the user's explicit choice if they made one, the panel's
+ * own rule otherwise.
  */
 export function isLeftPanelVisible(
   definition: LeftPanelMetadataDefinition,
   context: LeftPanelAvailabilityContext,
 ): boolean {
+  if (!isLeftPanelAvailable(definition.id, context.assistantTask)) return false;
   const override = context.visibilityOverrideById[definition.id];
   if (override !== undefined) return override;
   return definition.isAutoVisible(context);

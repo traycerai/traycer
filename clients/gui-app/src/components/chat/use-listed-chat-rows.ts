@@ -1,6 +1,8 @@
 import { useMemo } from "react";
 import type { ReferencedAgent } from "@traycer/protocol/host/agent/reference";
 import { useEpicStore } from "@/hooks/use-epic-store";
+import { chatTitleKindIn } from "@/lib/bots-in-tasks/task-chat-census";
+import { displayTitle } from "@/lib/display-title";
 import {
   useEpicArtifactRecords,
   type EpicTreeRecord,
@@ -103,6 +105,17 @@ export function useListedChatRows(): ReadonlyArray<ListedChatRow> {
   return useMemo(
     () => listedChatRows(refs, chatsById, treeRecords),
     [refs, chatsById, treeRecords],
+  );
+}
+
+/** {@link useListedChatRows} as `state` stands, outside a render. */
+export function listedChatRowsOf(
+  state: OpenEpicState,
+): ReadonlyArray<ListedChatRow> {
+  return listedChatRows(
+    state.chatRecordRefs.byKey,
+    state.chats.byId,
+    chatTreeRecordsOf(state),
   );
 }
 
@@ -209,15 +222,9 @@ export function listedChipStillNamedAt(input: {
   readonly ownerUserId: string | null;
   readonly hostId: string | null;
 }): boolean {
-  const { state } = input;
-  const records = chatTreeRecordsOf(state);
   const resolution = resolveAgentReference({
     referenceId: input.text,
-    chats: listedChatRows(
-      state.chatRecordRefs.byKey,
-      state.chats.byId,
-      records,
-    ),
+    chats: listedChatRowsOf(input.state),
   });
   return (
     resolution.kind === "listed-chat" &&
@@ -233,7 +240,7 @@ function chatTreeRecordsOf(state: OpenEpicState): EpicTreeRecord[] {
     return {
       id,
       parentId: chat.parentId,
-      name: chat.title,
+      name: displayTitle(chat.title, chatTitleKindIn(state, id)),
       type: "chat",
       status: null,
       hostId: chat.hostId ?? "",

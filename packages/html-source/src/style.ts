@@ -1,4 +1,5 @@
 import { finishAttributeEdit, setAttribute } from "./edits";
+import { toHtmlSource, type HtmlSource } from "./html-source";
 import { decodeMapped, mappedRange, type MappedText } from "./mapped-text";
 import { asciiLower } from "./parse";
 import { applySplices, escapeAttribute, locateElement } from "./source";
@@ -339,12 +340,14 @@ export function declarationSplices(
 
 /** Edits inline CSS only. Semantic CSS validation belongs to the browser UI. */
 export function setStyleDeclaration(
-  text: string,
+  input: string | HtmlSource,
   locator: ElementLocator,
   property: string,
   value: string | null,
 ): EditResult {
-  const located = locateElement(text, locator);
+  const source = toHtmlSource(input);
+  const { text } = source;
+  const located = locateElement(source, locator);
   if (!located.ok) return located;
   const { element } = located;
   if (!element.startTag) return { ok: false, reason: "not-literal" };
@@ -360,8 +363,8 @@ export function setStyleDeclaration(
   const attr = attrs[0];
   if (!attr?.valueRange) {
     return value === null
-      ? finishAttributeEdit(text, element, [])
-      : setAttribute(text, locator, "style", `${property}: ${value}`);
+      ? finishAttributeEdit(source, element, [])
+      : setAttribute(source, locator, "style", `${property}: ${value}`);
   }
   const mapped = decodeMapped(
     text.slice(attr.valueRange.start, attr.valueRange.end),
@@ -375,7 +378,7 @@ export function setStyleDeclaration(
   const plan = declarationSplices(mapped.value, property, value);
   if (!plan.ok) return plan;
   const decodedSplices = plan.splices;
-  if (!decodedSplices.length) return finishAttributeEdit(text, element, []);
+  if (!decodedSplices.length) return finishAttributeEdit(source, element, []);
   // An unquoted attribute must acquire delimiters when CSS adds whitespace.
   // Keep its authored value bytes; only new CSS needs HTML escaping.
   if (!attr.quote) {
@@ -406,7 +409,7 @@ export function setStyleDeclaration(
       attr.valueRange.start,
       attr.valueRange.end + delta,
     );
-    return finishAttributeEdit(text, element, [
+    return finishAttributeEdit(source, element, [
       { ...attr.valueRange, replacement: `"${raw.replaceAll('"', "&quot;")}"` },
     ]);
   }
@@ -419,5 +422,5 @@ export function setStyleDeclaration(
       replacement: escapeAttribute(splice.replacement, attr.quote),
     });
   }
-  return finishAttributeEdit(text, element, splices);
+  return finishAttributeEdit(source, element, splices);
 }

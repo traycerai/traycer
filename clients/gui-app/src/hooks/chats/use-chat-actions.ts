@@ -19,6 +19,7 @@ import type {
 } from "@/stores/chats/chat-session-store";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
+import { takeRequestsFromQueue } from "@/lib/factory-dashboard/drafted-requests";
 
 /**
  * The store's own input, not a copy of it. A hand-typed restatement here drifts
@@ -220,8 +221,18 @@ export function useChatActions(handle: ChatSessionStoreHandle): ChatActions {
         }),
       queueSettingsUpdate: (queueItemId, settings) =>
         handle.store.getState().queueSettingsUpdate(queueItemId, settings),
-      submitQueueEdit: (input) =>
-        tracked(handle.store.getState().submitQueueEdit(input), () => {
+      submitQueueEdit: (input) => {
+        const { queue, submitQueueEdit } = handle.store.getState();
+        const row = queue.items.find(
+          (item) => item.queueItemId === input.queueItemId,
+        );
+        return tracked(submitQueueEdit(input), () => {
+          if (row?.kind === "prompt")
+            takeRequestsFromQueue(
+              handle.epicId,
+              row.message.content,
+              input.content,
+            );
           Analytics.getInstance().track(
             AnalyticsEvent.ChatQueueItemEdited,
             null,
@@ -233,7 +244,8 @@ export function useChatActions(handle: ChatSessionStoreHandle): ChatActions {
               settings_changed: true,
             });
           }
-        }),
+        });
+      },
       checkSendDelivery: () => handle.store.getState().checkSendDelivery(),
       restampQueuedItemSettings: (settings, excludeQueueItemId) =>
         handle.store
@@ -327,7 +339,7 @@ export function useChatActions(handle: ChatSessionStoreHandle): ChatActions {
       messageDeliveryRestored: (input) =>
         handle.store.getState().messageDeliveryRestored(input),
     }),
-    [handle.store],
+    [handle.epicId, handle.store],
   );
 }
 

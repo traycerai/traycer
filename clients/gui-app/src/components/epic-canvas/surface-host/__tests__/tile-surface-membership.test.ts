@@ -1019,8 +1019,8 @@ describe("design-review F1: global MRU cap spans every top-level kind, not just 
       openTabOrder: ["epic-old", "epic-mid", "epic-new"],
       activeTabId: "epic-old",
     });
-    // The device keeps one open draft, so the other recency slots are the
-    // other top-level kinds.
+    // This case opens one draft, so the other recency slots are the other
+    // top-level kinds.
     useTabsStore.setState({
       systemTabs: {
         history: {

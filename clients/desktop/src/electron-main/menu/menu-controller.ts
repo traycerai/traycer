@@ -614,6 +614,7 @@ function isRendererHostedCommand(command: MenuCommandId): boolean {
     command === "app.openLogs" ||
     command === "app.aboutDetails" ||
     command === "app.reportIssue" ||
+    command === "app.whatsNew" ||
     command === "epic.openInNewWindow" ||
     command === "epic.closeTab" ||
     command === "view.findInPage" ||

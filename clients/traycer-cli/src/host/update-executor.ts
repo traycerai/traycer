@@ -306,10 +306,11 @@ export function runDesktopStagedApply(
             installed !== null &&
             installGeneration !== null
           ) {
-            await parkDesktopStagedApply(
+            await parkStagedApply(
               options,
               capability,
               staged,
+              null,
               installed.version,
               installGeneration,
             );
@@ -337,23 +338,27 @@ export function runDesktopStagedApply(
   );
 }
 
-async function parkDesktopStagedApply(
+export async function parkStagedApply(
   options: WithCliAttemptExecutorOptions,
   capability: UpdateMutationCapability,
-  staged: DesktopStagedApply,
+  staged: Pick<
+    DesktopStagedApply,
+    "targetVersion" | "stageFingerprint" | "acceptStoreFormatLoss"
+  >,
+  replacing: HostUpdateAttemptIdentity | null,
   installedVersion: string,
   installGeneration: string,
 ): Promise<void> {
   const nowIso = new Date().toISOString();
   const parked = await commitCliExecutorAttemptMutation(capability, options, {
-    kind: "park-staged-apply",
+    kind: replacing === null ? "park-staged-apply" : "replace-automatic-park",
     request: {
       nowIso,
       action: "start",
-      expected: null,
+      expected: replacing,
       newAttemptId: randomUUID(),
       targetVersion: staged.targetVersion,
-      trigger: "manual",
+      trigger: replacing === null ? "manual" : "automatic",
       initialPhase: "preparing",
       initialContinuation: null,
       claim: {
@@ -455,12 +460,23 @@ function unwrapExecutorContenderOutcome<T>(
   }
 }
 
+export type ExecutorCompletionOutcome =
+  | AttemptCommitOutcome
+  /**
+   * The observation under the inner lock did not find the target installed and
+   * running. Nothing was written, and the completion can be called again.
+   */
+  | {
+      readonly kind: "host-not-verified";
+      readonly observation: AttemptRecoveryEvidenceObservation;
+    };
+
 /**
  * The execution callback gets this lexical operation, not a completion
  * observation or proof. It captures the claimed identity and re-observes the
  * installed/running target itself immediately before the sole terminal write.
  */
-export type CompleteExecutorSegment = () => Promise<AttemptCommitOutcome>;
+export type CompleteExecutorSegment = () => Promise<ExecutorCompletionOutcome>;
 
 /**
  * The execution callback's NON-terminal write, and its only one.
@@ -545,7 +561,12 @@ export interface RunAttemptExecutorClaimOptions {
 export type RunLocalAttemptExecutorSegmentOptions = Omit<
   RunAttemptExecutorClaimOptions,
   "readRecoveryEvidence"
->;
+> & {
+  /** Additional constraints on both locked observations, before any recovery write. */
+  readonly validateRecoveryEvidence?: (
+    observation: AttemptRecoveryEvidenceObservation,
+  ) => void;
+};
 
 export type ExecutorClaimOutcome =
   | {
@@ -602,7 +623,7 @@ async function completeAttemptExecutorSegment(
     readonly verification: HostUpdateAttemptVerification;
     readonly nowIso: string;
   }) => Promise<AttemptCommitOutcome>,
-): Promise<AttemptCommitOutcome> {
+): Promise<ExecutorCompletionOutcome> {
   const home = options.hostHomeDir ?? hostHomeDir(options.environment);
   // The final phase/identity read, live process proof, sealing and durable
   // write all run inside the caller's short inner CLI lock. The claim fixes
@@ -649,11 +670,7 @@ async function completeAttemptExecutorSegment(
     evidence.running.kind !== "verified" ||
     evidence.running.version !== canonical.value.targetVersion
   ) {
-    return {
-      kind: "rejected",
-      reason: "intent-not-legal",
-      canonical,
-    };
+    return { kind: "host-not-verified", observation };
   }
   await faults.hit("before-terminal-write");
   await faults.hit("after-terminal-evidence-before-write");
@@ -1161,12 +1178,15 @@ export async function runLocalAttemptExecutorSegment<T>(
   return runAttemptExecutorSegment(
     {
       ...options,
-      readRecoveryEvidence: () =>
-        observeAttemptRecoveryEvidence(
+      readRecoveryEvidence: async () => {
+        const observation = await observeAttemptRecoveryEvidence(
           options.contender.environment,
           home,
           "identity-required",
-        ),
+        );
+        options.validateRecoveryEvidence?.(observation);
+        return observation;
+      },
     },
     acknowledge,
     execute,

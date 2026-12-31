@@ -58,7 +58,6 @@ const SONNET: ModelOption = {
 
 vi.mock("@/hooks/sandboxes/use-on-team-sandbox", () => ({
   useHostOwnerTeamId: (): string | null => null,
-  useSandboxHostConfiguration: (): null => null,
 }));
 vi.mock("@/hooks/providers/use-resolved-seeded-profile-id", () => ({
   useResolvedSeededProfileId: (_harnessId: string, profileId: string | null) =>

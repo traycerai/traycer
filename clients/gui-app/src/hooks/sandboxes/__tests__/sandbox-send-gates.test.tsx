@@ -1,19 +1,11 @@
 /**
- * The two Send-time agent checks a sandbox adds to a composer:
+ * The Send-time check a staged sandbox adds to a composer:
+ * `useStagedSendSignInCheck` checks credits and the selected Traycer model
+ * before create or wake. The destination host checks agent readiness.
  *
- * - `useSandboxAgentGate`: the composer's host IS a sandbox, so the agent the
- *   person picked stays selected and is checked against that host's readiness.
- * - `useStagedSendSignInCheck`: checks credits and the selected Traycer model
- *   before create or wake. The destination host checks agent readiness.
- *
- * Real hooks and the real host directory; only the host reads are answered.
+ * Real hook; only the host reads are answered.
  */
-import {
-  QueryClient,
-  QueryClientProvider,
-  type QueryObserverResult,
-} from "@tanstack/react-query";
-import { renderHook } from "@testing-library/react";
+import type { QueryObserverResult } from "@tanstack/react-query";
 import { renderHookWithQueryClient } from "@/components/composer/__tests__/composer-query-wrapper";
 import type { SandboxCatalogue } from "@traycer/protocol/host/sandbox-control";
 import type { AuthenticatedUser } from "@traycer/protocol/auth";
@@ -22,42 +14,17 @@ import {
   userSubscription,
   userWith,
 } from "@/lib/sandboxes/__tests__/auth-user-fixture";
-import type { ReactNode } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
-import {
-  hostRpcRegistry,
-  type GuiHarnessId,
-  type GuiHarnessOption,
-  type HostRpcRegistry,
-} from "@traycer/protocol/host/index";
-import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
-import {
-  harnessRow,
-  opencodeProviderRow,
-  providerRow,
-} from "@/lib/sandboxes/__tests__/pending-send-fixtures";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { harnessRow } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import { autoSizingListedNoRatesCatalogue } from "@/lib/sandboxes/__tests__/sandbox-auto-sizing-fixture";
-import {
-  installHostDirectoryRows,
-  plainHostEntry,
-  resetHostDirectoryRows,
-  sandboxHostEntry,
-} from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 import {
   readStagedSandbox,
   useStagedSandboxStore,
   type StagedSandbox,
 } from "@/stores/composer/staged-sandbox-store";
 
-const SANDBOX_HOST = "sbx-host";
-const TEAM_SANDBOX_HOST = "team-sbx-host";
-const LAPTOP_HOST = "laptop-host";
-
 const answers = vi.hoisted(() => ({
   harnesses: undefined as ReadonlyArray<unknown> | undefined,
-  providers: undefined as ReadonlyArray<unknown> | undefined,
   catalogue: undefined as SandboxCatalogue | undefined,
   user: null as AuthenticatedUser | null,
   refetchUser:
@@ -71,19 +38,8 @@ const answers = vi.hoisted(() => ({
   catalogueError: false,
   catalogueFetching: false,
   refetchCatalogue: vi.fn<() => Promise<unknown>>(),
-  principal: { kind: "personal" } as
-    | { readonly kind: "personal" }
-    | { readonly kind: "team"; readonly teamName: string },
-  environments: [] as Array<{
-    readonly environmentId: string;
-    readonly ownerKind: "user" | "organization";
-    readonly ownerId: string;
-  }>,
-  openEnvironmentPage:
-    vi.fn<(address: { configurationId: string; pageId: string }) => void>(),
   onOpenTerminalInstead: vi.fn<() => void>(),
   onChooseAnotherHost: vi.fn<() => void>(),
-  openForHarness: vi.fn<(harnessId: GuiHarnessId) => void>(),
 }));
 
 vi.mock("@/providers/use-runner-host", () => ({
@@ -116,14 +72,6 @@ vi.mock("@/hooks/harnesses/use-gui-harness-catalog", () => ({
         : { harnesses: answers.harnesses },
   }),
 }));
-vi.mock("@/hooks/providers/use-providers-list-query", () => ({
-  useProvidersListForClient: () => ({
-    data:
-      answers.providers === undefined
-        ? undefined
-        : { providers: answers.providers },
-  }),
-}));
 vi.mock("@/hooks/sandboxes/use-sandbox-traycer-models-query", () => ({
   useSandboxTraycerModels: () => ({ data: undefined, isFetching: false }),
 }));
@@ -135,59 +83,7 @@ vi.mock("@/hooks/sandboxes/use-sandbox-catalogue-query", () => ({
     refetch: answers.refetchCatalogue,
   }),
 }));
-vi.mock("@/hooks/environment/use-environment-reads", () => ({
-  useEnvironmentStatusRead: () => ({
-    supported: true,
-    data: { principal: answers.principal },
-    isError: false,
-  }),
-}));
-vi.mock("@/hooks/environment/use-environment-list-query", () => ({
-  useEnvironmentListQuery: () => ({
-    data: { environments: answers.environments },
-  }),
-}));
-vi.mock("@/components/settings/environment/open-environment-page", () => ({
-  openEnvironmentPage: answers.openEnvironmentPage,
-}));
-vi.mock("@/lib/host", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/host")>()),
-  useHostClient: () => null,
-}));
-
-import { useSandboxAgentGate } from "@/hooks/sandboxes/use-sandbox-agent-gate";
-import { ChatOpencodeLineContext } from "@/hooks/harnesses/chat-opencode-line-context";
 import { useStagedSendSignInCheck } from "@/hooks/sandboxes/use-staged-send-sign-in-check";
-import {
-  registerActiveModelPicker,
-  resetActiveModelPickerForTests,
-} from "@/lib/commands/active-model-picker-registry";
-
-function buildClient(hostId: string): HostClient<HostRpcRegistry> {
-  const entry = plainHostEntry(hostId);
-  const spine = new HostClient<HostRpcRegistry>({
-    registry: hostRpcRegistry,
-    invalidator: { invalidateHostScope: () => {} },
-    findHostById: (id) => (id === hostId ? entry : null),
-    messenger: new MockHostMessenger<HostRpcRegistry>({
-      registry: hostRpcRegistry,
-      requestId: () => `req-${hostId}`,
-      handlers: {},
-    }),
-  });
-  return spine.createRequester(entry);
-}
-
-const CLIENT = buildClient("client-host");
-
-const CODEX_SIGNED_OUT: ReadonlyArray<GuiHarnessOption> = [
-  harnessRow("codex", { available: false, availabilityPending: false }),
-  harnessRow("claude", { available: true }),
-];
-const PACKS_INSTALLED: ReadonlyArray<ProviderCliState> = [
-  providerRow("codex", { status: "installed" }),
-  providerRow("claude-code", { status: "installed" }),
-];
 
 beforeEach(() => {
   answers.user = null;
@@ -195,315 +91,14 @@ beforeEach(() => {
   answers.freshTeamBalancesMc = new Map();
   answers.refetchUser.mockReset();
   answers.refetchUser.mockResolvedValue({ data: null, isError: false });
-  answers.harnesses = CODEX_SIGNED_OUT;
-  answers.providers = PACKS_INSTALLED;
+  answers.harnesses = undefined;
   answers.catalogue = undefined;
   answers.catalogueError = false;
   answers.catalogueFetching = false;
-  answers.principal = { kind: "personal" };
-  answers.environments = [
-    { environmentId: "env-acme", ownerKind: "organization", ownerId: "team-9" },
-  ];
-  answers.openEnvironmentPage.mockReset();
   answers.onOpenTerminalInstead.mockReset();
   answers.onChooseAnotherHost.mockReset();
-  answers.openForHarness.mockReset();
   answers.refetchCatalogue.mockReset();
   answers.refetchCatalogue.mockResolvedValue(undefined);
-  resetActiveModelPickerForTests();
-  installHostDirectoryRows([
-    sandboxHostEntry(SANDBOX_HOST, null),
-    sandboxHostEntry(TEAM_SANDBOX_HOST, { id: "team-9", name: "Acme" }),
-    plainHostEntry(LAPTOP_HOST),
-  ]);
-});
-
-afterEach(() => {
-  resetHostDirectoryRows();
-});
-
-function gateOn(
-  hostId: string | null,
-  harnessId: "codex" | "claude" | "traycer" | null,
-) {
-  return renderHookWithQueryClient(() =>
-    useSandboxAgentGate({
-      hostId,
-      client: CLIENT,
-      harnessId,
-      active: true,
-      onOpenTerminalInstead: answers.onOpenTerminalInstead,
-      onChooseAnotherHost: answers.onChooseAnotherHost,
-    }),
-  ).result.current;
-}
-
-/** The focused composer's picker, which a refusal's Choose a model opens. */
-function registerOpenForHarness(): void {
-  registerActiveModelPicker({
-    toggle: vi.fn(),
-    openForHarness: answers.openForHarness,
-    getSelectionSummary: () => null,
-  });
-}
-
-describe("useSandboxAgentGate", () => {
-  it("holds Send until Traycer's actual engine is ready, including missing line facts", () => {
-    answers.harnesses = [harnessRow("traycer", {})];
-    answers.providers = [providerRow("traycer", { status: "installed" })];
-    const { result, rerender } = renderHookWithQueryClient(() =>
-      useSandboxAgentGate({
-        hostId: SANDBOX_HOST,
-        client: CLIENT,
-        harnessId: "traycer",
-        active: true,
-      }),
-    );
-    expect(result.current).toMatchObject({
-      blocked: true,
-      notice: { pending: true },
-    });
-
-    answers.providers = [
-      providerRow("traycer", { status: "installed" }),
-      opencodeProviderRow({ status: "downloading", percent: 40 }, {}),
-    ];
-    rerender();
-    expect(result.current.blocked).toBe(true);
-
-    answers.providers = [
-      providerRow("traycer", { status: "installed" }),
-      opencodeProviderRow(
-        {
-          status: "error",
-          reason: "disk-full",
-          message: "ENOSPC",
-          retryAtMs: null,
-        },
-        {},
-      ),
-    ];
-    rerender();
-    expect(result.current.notice).toMatchObject({
-      kind: "refused",
-      action: { label: "Choose a model" },
-      secondaryActions: [{ label: "Open Personal's Providers" }],
-    });
-    expect(result.current.notice?.message).toContain("disk space");
-    result.current.notice?.secondaryActions?.[0]?.onAction();
-    expect(answers.openEnvironmentPage).toHaveBeenCalledWith({
-      configurationId: "personal",
-      pageId: "providers",
-    });
-
-    answers.providers = [
-      providerRow("traycer", { status: "installed" }),
-      opencodeProviderRow({ status: "installed" }, {}),
-    ];
-    rerender();
-    expect(result.current).toEqual({
-      blocked: false,
-      hint: null,
-      notice: null,
-    });
-  });
-
-  it("checks a bound chat's recorded line while a new chat would wait on Managed 2", () => {
-    answers.harnesses = [harnessRow("traycer", {})];
-    answers.providers = [
-      opencodeProviderRow({ status: "downloading", percent: 40 }, {}),
-    ];
-    expect(gateOn(SANDBOX_HOST, "traycer").blocked).toBe(true);
-
-    const client = new QueryClient({
-      defaultOptions: { queries: { retry: false, gcTime: 0 } },
-    });
-    const { result } = renderHook(
-      () =>
-        useSandboxAgentGate({
-          hostId: SANDBOX_HOST,
-          client: CLIENT,
-          harnessId: "traycer",
-          active: true,
-        }),
-      {
-        wrapper: ({ children }: { readonly children: ReactNode }) => (
-          <QueryClientProvider client={client}>
-            <ChatOpencodeLineContext value={1}>
-              {children}
-            </ChatOpencodeLineContext>
-          </QueryClientProvider>
-        ),
-      },
-    );
-    expect(result.current.blocked).toBe(false);
-  });
-
-  // Traycer Inference is each computer's own switch, and no Settings page
-  // reaches a sandbox's, so the refusal names it and links nowhere. Choose a
-  // model still opens on Traycer's cloud models, as on every refusal.
-  it.each([
-    ["Traycer", SANDBOX_HOST, "traycer"],
-    ["Traycer on a team's sandbox", TEAM_SANDBOX_HOST, "traycer"],
-  ] as const)(
-    "refuses %s when the sandbox's own Traycer Inference is off, with a model picker remedy",
-    (_label, hostId, harnessId) => {
-      answers.harnesses = [harnessRow("traycer", { enabled: false })];
-      answers.providers = [
-        { ...providerRow("traycer", { status: "installed" }), enabled: false },
-      ];
-      registerOpenForHarness();
-
-      const gate = gateOn(hostId, harnessId);
-
-      expect(gate).toMatchObject({
-        blocked: true,
-        hint: "Traycer Inference is off on this sandbox.",
-        notice: {
-          kind: "refused",
-          message: "Traycer Inference is off on this sandbox.",
-          action: { label: "Choose a model" },
-          secondaryActions: [
-            { label: "Open terminal instead" },
-            { label: "Choose another host" },
-          ],
-        },
-      });
-      gate.notice?.action?.onAction();
-      expect(answers.openForHarness).toHaveBeenCalledWith("traycer");
-    },
-  );
-
-  it.each([
-    ["Personal's", SANDBOX_HOST],
-    ["a team's", TEAM_SANDBOX_HOST],
-  ] as const)(
-    "offers the model picker when Traycer Inference is enabled but unavailable on %s sandbox",
-    (_label, hostId) => {
-      answers.harnesses = [harnessRow("traycer", { available: false })];
-      answers.providers = [providerRow("traycer", { status: "installed" })];
-      registerOpenForHarness();
-
-      const gate = gateOn(hostId, "traycer");
-
-      expect(gate.notice).toMatchObject({
-        kind: "refused",
-        message: "Traycer Inference can't run on Sandbox.",
-        action: { label: "Choose a model" },
-        secondaryActions: [
-          { label: "Open terminal instead" },
-          { label: "Choose another host" },
-        ],
-      });
-      gate.notice?.action?.onAction();
-      expect(answers.openForHarness).toHaveBeenCalledWith("traycer");
-    },
-  );
-
-  it("refuses a failed install with Choose a model, the exits, then the configuration's Providers", () => {
-    answers.harnesses = [harnessRow("traycer", {})];
-    answers.providers = [
-      providerRow("traycer", { status: "installed" }),
-      opencodeProviderRow(
-        {
-          status: "error",
-          reason: "disk-full",
-          message: "ENOSPC",
-          retryAtMs: null,
-        },
-        {},
-      ),
-    ];
-    registerOpenForHarness();
-
-    const gate = gateOn(SANDBOX_HOST, "traycer");
-
-    expect(gate.notice).toMatchObject({
-      kind: "refused",
-      action: { label: "Choose a model" },
-      secondaryActions: [
-        { label: "Open terminal instead" },
-        { label: "Choose another host" },
-        { label: "Open Personal's Providers" },
-      ],
-    });
-    gate.notice?.action?.onAction();
-    expect(answers.openForHarness).toHaveBeenCalledWith("traycer");
-  });
-
-  it("offers no Providers link for a failed install while the team's environment is unread", () => {
-    answers.environments = [];
-    answers.harnesses = [harnessRow("traycer", {})];
-    answers.providers = [
-      providerRow("traycer", { status: "installed" }),
-      opencodeProviderRow(
-        {
-          status: "error",
-          reason: "disk-full",
-          message: "ENOSPC",
-          retryAtMs: null,
-        },
-        {},
-      ),
-    ];
-
-    const gate = gateOn(TEAM_SANDBOX_HOST, "traycer");
-
-    expect(gate.blocked).toBe(true);
-    expect(gate.notice?.message).toContain("disk space");
-    expect(gate.notice?.secondaryActions?.map(({ label }) => label)).toEqual([
-      "Open terminal instead",
-      "Choose another host",
-    ]);
-  });
-
-  it.each([
-    ["a host that is not a sandbox", LAPTOP_HOST, "codex", CODEX_SIGNED_OUT],
-    ["an agent that can run there", SANDBOX_HOST, "claude", CODEX_SIGNED_OUT],
-  ] as const)(
-    "holds nothing for %s",
-    (_label, hostId, harnessId, harnesses) => {
-      answers.harnesses = harnesses;
-
-      expect(gateOn(hostId, harnessId)).toEqual({
-        blocked: false,
-        hint: null,
-        notice: null,
-      });
-    },
-  );
-
-  it("holds Send while the requested agent's availability is still being probed", () => {
-    answers.harnesses = [
-      harnessRow("codex", { available: true, availabilityPending: true }),
-    ];
-    expect(gateOn(SANDBOX_HOST, "codex")).toMatchObject({
-      blocked: true,
-      notice: { pending: true },
-    });
-  });
-
-  it("holds Send while the pack is still downloading", () => {
-    answers.providers = [
-      providerRow("codex", { status: "downloading", percent: 40 }),
-      providerRow("claude-code", { status: "installed" }),
-    ];
-
-    expect(gateOn(SANDBOX_HOST, "codex")).toMatchObject({
-      blocked: true,
-      notice: { pending: true },
-    });
-  });
-
-  it("holds Send before the host has answered its lists", () => {
-    answers.harnesses = undefined;
-    answers.providers = undefined;
-
-    expect(gateOn(SANDBOX_HOST, "codex")).toMatchObject({
-      blocked: true,
-      notice: { pending: true },
-    });
-  });
 });
 
 function stageIn(

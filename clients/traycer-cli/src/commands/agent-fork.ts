@@ -7,10 +7,10 @@ import {
   callAgentHostRpc,
   callAgentHostRpcWithDispatch,
   PLAIN_DISPATCH,
-  parseCanonicalHostResponse,
   parseUserInput,
   toAgentCliError,
 } from "../internal/host-rpc";
+import { parseCanonicalHostResponse } from "../internal/canonical-host-response";
 import { resolveEpicId, resolveSenderAgentId } from "../internal/agent-context";
 import { parseForkProfileSelection } from "../internal/profile-selection";
 import { parseAgentCreateWorkspace } from "./agent-create";

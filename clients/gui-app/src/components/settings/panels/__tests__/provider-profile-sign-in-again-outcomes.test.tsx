@@ -16,7 +16,6 @@ import {
   PROFILE_LABEL,
   REAUTH_DEFAULTS,
   renderReauth,
-  SIGN_IN_AGAIN,
   SIGN_IN_TO_LABEL,
   SWITCH_ACCOUNT,
   UNPROVEN,
@@ -161,21 +160,8 @@ const SETTLED_CLOSE = [
 }>;
 
 describe("ProfileEditDialog startInReauth sign-in outcomes", () => {
-  it("names the header Sign in again when offersSignIns is true", async () => {
-    renderReauth({
-      ...REAUTH_DEFAULTS,
-      offers: true,
-      outcome: null,
-      holdAwait: false,
-    });
-    expect(
-      await screen.findByRole("dialog", { name: SIGN_IN_AGAIN }),
-    ).toBeTruthy();
-    expect(screen.queryByRole("dialog", { name: SIGN_IN_TO_LABEL })).toBeNull();
-  });
-
-  it.each([false, "absent"] as const)(
-    "keeps today's Sign in to label header when offersSignIns is %s",
+  it.each([true, false, "absent"] as const)(
+    "names the profile in the header when offersSignIns is %s",
     async (offers) => {
       renderReauth({
         ...REAUTH_DEFAULTS,
@@ -186,7 +172,6 @@ describe("ProfileEditDialog startInReauth sign-in outcomes", () => {
       expect(
         await screen.findByRole("dialog", { name: SIGN_IN_TO_LABEL }),
       ).toBeTruthy();
-      expect(screen.queryByRole("dialog", { name: SIGN_IN_AGAIN })).toBeNull();
     },
   );
 
@@ -496,7 +481,7 @@ describe("ProfileEditDialog startInReauth sign-in outcomes", () => {
       holdAwait: true,
     });
     expect(await screen.findByText(BROWSER_WAIT)).toBeTruthy();
-    expect(screen.getByRole("dialog", { name: SIGN_IN_AGAIN })).toBeTruthy();
+    expect(screen.getByRole("dialog", { name: SIGN_IN_TO_LABEL })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Close" })).toBeNull();
     expect(harness.cancelCount()).toBe(0);
   });

@@ -2,8 +2,20 @@ import { showHostUpdateNeededForGesture } from "@/lib/host-error-toast";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { hostNameFromLabel } from "@/lib/host/host-name";
-import { use, useRef, useState, type ReactNode } from "react";
-import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
+import {
+  use,
+  useCallback,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import {
+  EpicSessionPresentationContext,
+  getEpicSessionHandleHostId,
+} from "@/lib/registries/epic-session-registry";
 import {
   AlertTriangleIcon,
   ArrowLeftIcon,
@@ -22,6 +34,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import { ArtifactShareAction } from "@/components/epic-canvas/artifact-share/artifact-share-action";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { ArtifactVersionHistoryErrorBoundary } from "@/components/epic-canvas/renderers/artifact-version-history-error-boundary";
 import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
@@ -52,6 +65,8 @@ import {
   useArtifactVersionHistoryPanelStore,
   useArtifactVersionHistoryPanelWidthPx,
 } from "@/stores/epics/artifact-version-history-panel-store";
+import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
+import { usePersonIdentityResolver } from "@/hooks/identity/use-person-identity";
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import { useHostScopedMutationForClient } from "@/hooks/host/use-host-scoped-mutation";
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
@@ -103,11 +118,12 @@ const RESTORE_UNAVAILABLE_COPY: Readonly<
   missing_images: "Some referenced images are missing.",
 };
 
+type Provenance = ArtifactVersionObservationEntry["provenance"];
+
 const PROVENANCE_LABELS: Readonly<
-  Record<ArtifactVersionObservationEntry["provenance"]["kind"], string>
+  Record<Exclude<Provenance["kind"], "user_session">, string>
 > = {
   agent: "Agent edit",
-  user_session: "Your edit",
   multiple_agents: "Several agents",
   external: "External edit",
   system: "System capture",
@@ -157,7 +173,19 @@ function dayLabel(value: number): string {
   return DAY_FORMATTER.format(value);
 }
 
-type Provenance = ArtifactVersionObservationEntry["provenance"];
+/** Whose version this is, for the person looking at the list. */
+function useProvenanceLabel(): (provenance: Provenance) => string {
+  const viewerId = useCloudChatViewerId();
+  const resolvePerson = usePersonIdentityResolver();
+  return (provenance) => {
+    if (provenance.kind !== "user_session")
+      return PROVENANCE_LABELS[provenance.kind];
+    if (viewerId === "") return "User edit";
+    if (provenance.userId === viewerId) return "Your edit";
+    const name = resolvePerson(provenance.userId)?.displayName;
+    return `${name ?? "Someone else"}'s edit`;
+  };
+}
 
 function UserSessionDetail(props: {
   readonly provenance: Extract<Provenance, { readonly kind: "user_session" }>;
@@ -315,6 +343,7 @@ function mergeObservationPages(
   return merged;
 }
 
+/** A Markdown artifact's corner: sharing it, and its version history. */
 export function ArtifactVersionHistoryEntryPoint(props: {
   readonly artifactId: string;
 }): ReactNode {
@@ -337,32 +366,41 @@ function ArtifactVersionHistoryEntryPointContent(props: {
   const client = useTabHostClient();
   const [open, setOpen] = useState(false);
 
-  if (availability === "hidden" || openEpicHandle === null) return null;
+  if (openEpicHandle === null) return null;
 
-  if (!open || availability === "disabled") {
+  if (!open || availability !== "available") {
     return (
       <div
         inert={readOnly}
         className="pointer-events-none absolute top-2 right-2 z-10 flex items-center"
       >
-        <span className="pointer-events-auto flex shrink-0 items-center rounded-md border border-border/60 bg-canvas px-0.5 shadow-sm">
-          <TooltipWrapper
-            label="Version history"
-            side="bottom"
-            sideOffset={undefined}
-            align={undefined}
+        <span className="pointer-events-auto flex shrink-0 items-center rounded-md border border-border/60 bg-canvas px-0.5 shadow-sm empty:hidden">
+          <ArtifactShareAction
+            epicId={openEpicHandle.epicId}
+            artifactId={props.artifactId}
+            appearance="icon"
           >
-            <Button
-              variant="muted"
-              size="icon-sm"
-              aria-label="Version history"
-              data-testid="artifact-version-history-entry"
-              disabled={availability === "disabled"}
-              onClick={() => setOpen(true)}
+            {(shareButton) => shareButton}
+          </ArtifactShareAction>
+          {availability === "hidden" ? null : (
+            <TooltipWrapper
+              label="Version history"
+              side="bottom"
+              sideOffset={undefined}
+              align={undefined}
             >
-              <HistoryIcon className="size-3.5" />
-            </Button>
-          </TooltipWrapper>
+              <Button
+                variant="muted"
+                size="icon-sm"
+                aria-label="Version history"
+                data-testid="artifact-version-history-entry"
+                disabled={availability === "disabled"}
+                onClick={() => setOpen(true)}
+              >
+                <HistoryIcon className="size-3.5" />
+              </Button>
+            </TooltipWrapper>
+          )}
         </span>
       </div>
     );
@@ -398,10 +436,6 @@ function ArtifactVersionHistoryPanel(props: {
     props.hostId,
     "epic.artifactVersions.restore",
   );
-  const supportsSettings = useHostSupportsMethod(
-    props.hostId,
-    "epic.artifactVersionSettings.get",
-  );
   const permissionRole = useEpicPermissionRole();
   const canRestore =
     !props.readOnly && supportsRestore && isEditableRole(permissionRole);
@@ -416,6 +450,11 @@ function ArtifactVersionHistoryPanel(props: {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [restoreTarget, setRestoreTarget] =
     useState<ArtifactVersionObservationEntry | null>(null);
+  const activeRestore = useRef<ArtifactVersionObservationEntry | null>(null);
+  const restorePresses = useRef(
+    new WeakMap<object, ArtifactVersionObservationEntry>(),
+  );
+  const [restoreFailure, setRestoreFailure] = useState<string | null>(null);
   const [preflight, setPreflight] = useState<RestorePreflight | null>(null);
   const [preflightRefreshing, setPreflightRefreshing] = useState(false);
   const [preflightFailed, setPreflightFailed] = useState(false);
@@ -433,13 +472,6 @@ function ArtifactVersionHistoryPanel(props: {
     },
     cacheKeyIdentity: undefined,
     options: { enabled: !props.readOnly },
-  });
-  const settings = useHostQuery({
-    client: props.client,
-    method: "epic.artifactVersionSettings.get",
-    params: {},
-    cacheKeyIdentity: undefined,
-    options: { enabled: !props.readOnly && supportsSettings },
   });
   const loadOlder = useHostScopedMutationForClient(props.client, {
     method: "epic.artifactVersions.list",
@@ -474,6 +506,7 @@ function ArtifactVersionHistoryPanel(props: {
   const availableEntries = entries.filter((entry) => entry.available);
   const unavailableCount = entries.length - availableEntries.length;
   const selected =
+    restoreTarget ??
     entries.find((entry) => entry.observationId === selectedId) ??
     availableEntries.at(0) ??
     null;
@@ -517,92 +550,156 @@ function ArtifactVersionHistoryPanel(props: {
     },
   });
 
+  const queryClient = useQueryClient();
   const restore = useHostScopedMutationForClient(props.client, {
     method: "epic.artifactVersions.restore",
     mutationKey: epicMutationKeys.restoreArtifactVersion(),
     errorMessage: "Couldn't restore this version",
     invalidateMethods: [],
+    onSuccess: (response, _request, hostId) => {
+      if (response.kind !== "outcome" || hostId === null) return;
+      void queryClient.invalidateQueries({
+        queryKey: hostQueryKeys.methodScope(
+          hostId,
+          "epic.artifactVersions.list",
+        ),
+      });
+    },
+    admitDispatch: (params) => {
+      const press = restorePresses.current.get(params);
+      return Promise.resolve({
+        signal: guardHostDispatch(
+          new AbortController().signal,
+          () => press !== undefined && activeRestore.current === press,
+        ),
+        release: () => restorePresses.current.delete(params),
+      });
+    },
   });
-  const queryClient = useQueryClient();
+  const resetRestoreState = useCallback(() => {
+    setRestoreTarget(null);
+    setPreflight(null);
+    setPreflightFailed(false);
+    setPreflightRefreshing(false);
+    setUnavailable(null);
+  }, []);
+  const clearRestore = useCallback(() => {
+    activeRestore.current = null;
+    resetRestoreState();
+  }, [resetRestoreState]);
+  const listedTarget =
+    restoreTarget === null
+      ? undefined
+      : entries.find(
+          (entry) => entry.observationId === restoreTarget.observationId,
+        );
+  const targetGone =
+    restoreTarget !== null &&
+    (listedTarget?.available === false ||
+      (history.data !== undefined &&
+        !history.isFetching &&
+        !history.isError &&
+        nextCursor === null &&
+        listedTarget === undefined));
+  let targetFailure: string | null = null;
+  if (targetGone) targetFailure = RESTORE_UNAVAILABLE_COPY.target_not_found;
+  else if (restoreTarget !== null && selectedBlob.isError)
+    targetFailure = RESTORE_UNAVAILABLE_COPY.missing_blob;
+  const targetReady = selectedBlob.data !== undefined && !selectedBlob.isError;
+  if (targetFailure !== null) {
+    resetRestoreState();
+    setRestoreFailure(targetFailure);
+  }
+  useLayoutEffect(() => {
+    if (restoreTarget === null) activeRestore.current = null;
+  }, [restoreTarget]);
+  useLayoutEffect(
+    () => () => {
+      activeRestore.current = null;
+    },
+    [],
+  );
 
   const requestPreflight = (
     entry: ArtifactVersionObservationEntry,
     conflict: boolean,
   ): void => {
-    if (!canRestore) return;
+    if (!canRestore || activeRestore.current !== entry) return;
     setRestoreTarget(entry);
     setUnavailable(null);
     setPreflightFailed(false);
     setPreflightRefreshing(conflict);
-    restore.mutate(
-      {
-        epicId: props.epicId,
-        artifactId: props.artifactId,
-        targetObservationId: entry.observationId,
-        mode: "preflight",
-      },
-      {
-        onSuccess: (response) => {
-          setPreflightRefreshing(false);
-          setPreflightFailed(false);
-          if (response.kind === "preflight") {
-            setPreflight(response);
-            return;
-          }
-          if (response.kind === "unavailable") {
-            setPreflight(null);
-            setUnavailable(RESTORE_UNAVAILABLE_COPY[response.reason]);
-          }
-        },
-        onError: () => {
-          setPreflightRefreshing(false);
+    const request = {
+      epicId: props.epicId,
+      artifactId: props.artifactId,
+      targetObservationId: entry.observationId,
+      mode: "preflight" as const,
+    };
+    restorePresses.current.set(request, entry);
+    restore.mutate(request, {
+      onSuccess: (response) => {
+        if (activeRestore.current !== entry) return;
+        setPreflightRefreshing(false);
+        setPreflightFailed(false);
+        if (response.kind === "preflight") {
+          setPreflight(response);
+          return;
+        }
+        if (response.kind === "unavailable") {
           setPreflight(null);
-          setPreflightFailed(true);
-          setUnavailable("Couldn't check the current artifact. Try again.");
-        },
+          setUnavailable(RESTORE_UNAVAILABLE_COPY[response.reason]);
+        }
       },
-    );
+      onError: () => {
+        if (activeRestore.current !== entry) return;
+        setPreflightRefreshing(false);
+        setPreflight(null);
+        setPreflightFailed(true);
+        setUnavailable("Couldn't check the current artifact. Try again.");
+      },
+    });
   };
 
   const executeRestore = (): void => {
-    if (!canRestore || restoreTarget === null || preflight === null) return;
-    restore.mutate(
-      {
-        epicId: props.epicId,
-        artifactId: props.artifactId,
-        targetObservationId: restoreTarget.observationId,
-        mode: "execute",
-        expectedCurrentHash: preflight.currentHash,
-        bodyOnly: preflight.imagesMissing.length > 0,
+    if (
+      !canRestore ||
+      restoreTarget === null ||
+      activeRestore.current !== restoreTarget ||
+      preflight === null ||
+      targetFailure !== null ||
+      !targetReady
+    )
+      return;
+    const request = {
+      epicId: props.epicId,
+      artifactId: props.artifactId,
+      targetObservationId: restoreTarget.observationId,
+      mode: "execute" as const,
+      expectedCurrentHash: preflight.currentHash,
+      bodyOnly: preflight.imagesMissing.length > 0,
+    };
+    restorePresses.current.set(request, restoreTarget);
+    restore.mutate(request, {
+      onSuccess: (response) => {
+        if (activeRestore.current !== restoreTarget) return;
+        if (response.kind === "conflict") {
+          requestPreflight(restoreTarget, true);
+          return;
+        }
+        if (response.kind === "unavailable") {
+          setPreflightFailed(false);
+          setUnavailable(RESTORE_UNAVAILABLE_COPY[response.reason]);
+          return;
+        }
+        if (response.kind !== "outcome") return;
+        setOutcome({
+          status: response.status,
+          observationId: response.newObservationId,
+        });
+        setSelectedId(response.newObservationId);
+        clearRestore();
       },
-      {
-        onSuccess: (response) => {
-          if (response.kind === "conflict") {
-            requestPreflight(restoreTarget, true);
-            return;
-          }
-          if (response.kind === "unavailable") {
-            setPreflightFailed(false);
-            setUnavailable(RESTORE_UNAVAILABLE_COPY[response.reason]);
-            return;
-          }
-          if (response.kind !== "outcome") return;
-          setOutcome({
-            status: response.status,
-            observationId: response.newObservationId,
-          });
-          setSelectedId(response.newObservationId);
-          setRestoreTarget(null);
-          setPreflight(null);
-          void queryClient.invalidateQueries({
-            queryKey: hostQueryKeys.methodScope(
-              props.hostId,
-              "epic.artifactVersions.list",
-            ),
-          });
-        },
-      },
-    );
+    });
   };
 
   const openProvenanceChat = (chatId: string): void => {
@@ -611,6 +708,7 @@ function ArtifactVersionHistoryPanel(props: {
       props.openEpicHandle.store.getState(),
       chatId,
       props.hostId,
+      getEpicSessionHandleHostId(props.openEpicHandle),
     );
     if (ref === null) return;
     // A `single` gesture is what the resolver reads as a PREVIEW open, which
@@ -704,16 +802,6 @@ function ArtifactVersionHistoryPanel(props: {
               !showList && "hidden",
             )}
           >
-            {settings.data?.settings.enabled === false ? (
-              <div className="m-3 rounded-lg border border-info/30 bg-info/10 p-3 text-ui-sm">
-                <p className="font-medium">
-                  Version history is off — turn it on in Settings.
-                </p>
-                <p className="mt-1 text-muted-foreground">
-                  Existing versions remain available below.
-                </p>
-              </div>
-            ) : null}
             {history.isLoading ? (
               <p className="p-4 text-muted-foreground">Loading history…</p>
             ) : null}
@@ -751,6 +839,7 @@ function ArtifactVersionHistoryPanel(props: {
               selectedId={selected === null ? null : selected.observationId}
               outcome={outcome}
               onSelect={(observationId) => {
+                if (restoreTarget !== null) return;
                 if (
                   !props.readOnly &&
                   showHostUpdateNeededForGesture(props.hostId)
@@ -781,7 +870,7 @@ function ArtifactVersionHistoryPanel(props: {
                 </Button>
               </div>
             )}
-            {unavailableCount > 0 ? (
+            {props.hostId !== POOL_HOST_ID && unavailableCount > 0 ? (
               <p className="border-t p-3 text-ui-xs text-muted-foreground">
                 {unavailableCount} older{" "}
                 {unavailableCount === 1 ? "version is" : "versions are"}{" "}
@@ -838,27 +927,39 @@ function ArtifactVersionHistoryPanel(props: {
                 if (comparisonBlob.isError) void comparisonBlob.refetch();
               }}
               onRestore={() => {
-                if (selected !== null) requestPreflight(selected, false);
+                if (
+                  selected === null ||
+                  !canRestore ||
+                  activeRestore.current !== null
+                )
+                  return;
+                const press = { ...selected };
+                activeRestore.current = press;
+                setRestoreFailure(null);
+                requestPreflight(press, false);
               }}
               onBack={phone ? () => setDetailOpen(false) : null}
             />
           ) : null}
         </div>
+        {restoreFailure === null ? null : (
+          <p
+            role="status"
+            className="border-t p-3 text-ui-sm text-muted-foreground"
+          >
+            {restoreFailure}
+          </p>
+        )}
       </aside>
 
       <RestoreVersionDialog
-        target={restoreTarget}
+        target={targetFailure === null ? restoreTarget : null}
         preflight={preflight}
         unavailable={unavailable}
         retryable={preflightFailed}
         refreshing={preflightRefreshing}
-        pending={restore.isPending}
-        onCancel={() => {
-          setRestoreTarget(null);
-          setPreflight(null);
-          setPreflightFailed(false);
-          setUnavailable(null);
-        }}
+        pending={restore.isPending || (restoreTarget !== null && !targetReady)}
+        onCancel={clearRestore}
         onRetry={() => {
           redialHostForRetry(props.hostId);
           if (restoreTarget !== null) requestPreflight(restoreTarget, false);
@@ -990,7 +1091,7 @@ function VersionObservationList(props: {
   readonly onSelect: (observationId: string) => void;
   readonly onOpenChat: (chatId: string) => void;
 }): ReactNode {
-  let previousDay: string | null = null;
+  const labelOf = useProvenanceLabel();
   return props.entries.map((entry, index) => {
     const olderEntry = props.entries.at(index + 1);
     const badges: {
@@ -1031,8 +1132,9 @@ function VersionObservationList(props: {
     const capturedAt = ACCESSIBLE_CAPTURED_AT_FORMATTER.format(
       entry.capturedAt,
     );
+    const label = labelOf(entry.provenance);
     const versionName = [
-      PROVENANCE_LABELS[entry.provenance.kind],
+      label,
       formatCapturedTime(entry.capturedAt),
       ...badges.map((badge) => badge.text),
       capturedAt,
@@ -1042,8 +1144,8 @@ function VersionObservationList(props: {
         ? `${entry.provenance.chatTitle?.trim() || "Untitled agent"}, ${capturedAt}`
         : undefined;
     const day = dayLabel(entry.capturedAt);
-    const showDay = day !== previousDay;
-    previousDay = day;
+    const showDay =
+      index === 0 || day !== dayLabel(props.entries[index - 1].capturedAt);
     return (
       <div key={entry.observationId}>
         {showDay ? (
@@ -1066,9 +1168,7 @@ function VersionObservationList(props: {
             className="w-full px-3 py-2.5 text-left"
           >
             <span className="flex items-baseline justify-between gap-2">
-              <span className="text-ui-sm font-medium">
-                {PROVENANCE_LABELS[entry.provenance.kind]}
-              </span>
+              <span className="text-ui-sm font-medium">{label}</span>
               <span className="shrink-0 text-ui-xs text-muted-foreground tabular-nums">
                 {formatCapturedTime(entry.capturedAt)}
               </span>
@@ -1260,8 +1360,7 @@ function VersionDiffBody(props: {
   if (props.unchanged) {
     return (
       <p className="p-4 text-muted-foreground">
-        The body matches the compared version — this capture recorded a metadata
-        change (title, status, or kind).
+        The body matches the compared version.
       </p>
     );
   }

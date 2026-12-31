@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createOpaqueRedirectResponse } from "../../test-fixtures/opaque-redirect";
 import {
+  claimWhatsNewViaHttp,
   listUserSessionsViaHttp,
   mintHostCredentialViaHttp,
   requestStepUpChallengeViaHttp,
@@ -49,6 +50,44 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+describe("claimWhatsNewViaHttp", () => {
+  const CLAIM = { show: true, earlierUse: "computer" };
+
+  it("asks for the release with the person's bearer", async () => {
+    const fetchMock = vi.fn(
+      async (_url: string, _init: RequestInit | undefined) =>
+        jsonResponse(200, CLAIM),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(
+      claimWhatsNewViaHttp(AUTHN, "jwt-abc", "2.0"),
+    ).resolves.toEqual({ kind: "ok", response: CLAIM });
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe("https://authn.example.test/api/v3/user/whats-new");
+    expect(init?.method).toBe("POST");
+    expect(init?.body).toBe(JSON.stringify({ release: "2.0" }));
+    expect(new Headers(init?.headers).get("authorization")).toBe(
+      "Bearer jwt-abc",
+    );
+  });
+
+  it.each([
+    [401, {}, "unauthorized"],
+    // A server from before the route.
+    [404, {}, "network-error"],
+    [200, { show: "yes" }, "network-error"],
+  ] as const)("answers a %i of %o as %s", async (status, body, kind) => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => jsonResponse(status, body)),
+    );
+    await expect(
+      claimWhatsNewViaHttp(AUTHN, "jwt-abc", "2.0"),
+    ).resolves.toEqual({ kind });
+  });
+});
+
 describe("devices/sessions authn fetcher", () => {
   it("GETs /api/v3/user/sessions with the user bearer and parses the session list", async () => {
     // Typed args (not `vi.fn(async () => …)`) so `mock.calls[0]` is a real
@@ -66,7 +105,9 @@ describe("devices/sessions authn fetcher", () => {
       expect(result.response.sessions[0]?.familyId).toBe("family-1");
     }
     const [url, init] = fetchMock.mock.calls[0];
-    expect(url).toBe("https://authn.example.test/api/v3/user/sessions");
+    expect(url).toBe(
+      "https://authn.example.test/api/v3/user/sessions?include=sandbox",
+    );
     expect(init?.method).toBe("GET");
     expect((init?.headers as Record<string, string>).Authorization).toBe(
       "Bearer jwt-abc",
@@ -159,6 +200,28 @@ describe("devices/sessions authn fetcher", () => {
     const result = await revokeUserSessionViaHttp(AUTHN, "jwt", "family-1");
 
     expect(result.kind).toBe("step-up-required");
+  });
+
+  it.each([
+    [
+      "a sandbox's session refusal",
+      { statusCode: 409, code: "sandbox_session", hostId: "host-1" },
+      { kind: "sandbox", hostId: "host-1" },
+    ],
+    [
+      "any other 409",
+      { statusCode: 409, code: "revision_conflict" },
+      { kind: "network-error" },
+    ],
+  ])("maps %s to a session revoke's result", async (_name, body, expected) => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => jsonResponse(409, body)),
+    );
+
+    await expect(
+      revokeUserSessionViaHttp(AUTHN, "jwt-abc", "family-1"),
+    ).resolves.toEqual(expected);
   });
 
   it("maps global revoke 401 step_up_required to step-up-required", async () => {

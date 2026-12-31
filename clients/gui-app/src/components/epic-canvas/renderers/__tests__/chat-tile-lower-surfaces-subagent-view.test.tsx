@@ -46,6 +46,9 @@ vi.mock("@/hooks/agent/use-stop-agent-mutation", () => ({
 vi.mock("@/hooks/host/use-tab-host-client", () => ({
   useTabHostClient: () => null,
 }));
+vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
+  useHostClientForHostId: () => null,
+}));
 
 import {
   ChatLowerInteractionSurfaces,
@@ -90,7 +93,6 @@ const QUESTION: InterviewQuestion = {
 const ANSWERABLE_CARD: PendingInterviewView = {
   blockId: "streaming-block",
   questions: [QUESTION],
-  assistantMessageId: null,
 };
 
 function render(ui: ReactElement) {
@@ -171,6 +173,7 @@ function props(
     },
     composer: {
       sessionSettingsSeed: null,
+      supplyFiles: () => null,
       fallbackSettingsSeed: null,
       nodeId: "chat-1",
       isActive: true,
@@ -209,7 +212,6 @@ function interviewState(
     unanswerableBusy: false,
     onAnswer: () => null,
     onSkip: () => null,
-    onFork: null,
     highlightedBlockId: null,
     ...overrides,
   };
@@ -542,6 +544,45 @@ describe("a chat whose stated kind is agent", () => {
         .some((button) => !button.hasAttribute("disabled")),
     ).toBe(true);
   });
+
+  it.each([
+    { who: "its owner", isViewer: false, isCopy: false, shown: true },
+    { who: "a viewer", isViewer: true, isCopy: false, shown: true },
+    {
+      who: "a copy's viewer with nothing last known",
+      isViewer: true,
+      isCopy: true,
+      shown: false,
+    },
+    {
+      who: "a copy's viewer with its last known row",
+      isViewer: true,
+      isCopy: true,
+      shown: true,
+    },
+  ])(
+    "says where the worker runs to $who: $shown",
+    ({ isViewer, isCopy, shown }) => {
+      const base = agentProps(isViewer);
+      render(
+        <ChatLowerInteractionSurfaces
+          {...base}
+          access={{ ...base.access, isCopy }}
+          composer={{
+            ...base.composer,
+            workspaceControls: shown ? (
+              <div data-testid="workspace-controls-stub" />
+            ) : null,
+          }}
+        />,
+      );
+
+      expect(screen.getByText(AGENT_NOTICE)).toBeTruthy();
+      expect(screen.queryByTestId("workspace-controls-stub") !== null).toBe(
+        shown,
+      );
+    },
+  );
 
   it("still takes an answer to a question already pending", () => {
     render(

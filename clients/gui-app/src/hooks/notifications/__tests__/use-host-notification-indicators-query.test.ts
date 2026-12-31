@@ -269,6 +269,7 @@ describe("useHostNotificationIndicators recovery", () => {
           pendingInterview: false,
           unreadDone: true,
           unreadCount: 1,
+          unreadWorthReading: true,
         },
       },
       chats: {},
@@ -404,18 +405,22 @@ describe("useHostNotificationIndicators recovery", () => {
 });
 
 describe("useHostNotificationIndicators across crossed chunks", () => {
-  it("counts an entity once when two requests about it answer with the same rows", async () => {
+  it("counts an entity once, and joins whether it is worth reading, when two requests about it answer", async () => {
     const queryClient = createAppQueryClient();
     queryClient.setDefaultOptions({
       queries: { ...queryClient.getDefaultOptions().queries, retry: false },
     });
-    const counted = (unreadCount: number): HostNotificationsIndicatorState => ({
+    const counted = (
+      unreadCount: number,
+      unreadWorthReading: boolean | null,
+    ): HostNotificationsIndicatorState => ({
       unreadFailure: false,
       pendingFork: false,
       pendingApproval: false,
       pendingInterview: false,
       unreadDone: true,
       unreadCount,
+      unreadWorthReading,
     });
     const requests: Array<{
       readonly epicIds: ReadonlyArray<string>;
@@ -436,15 +441,20 @@ describe("useHostNotificationIndicators across crossed chunks", () => {
               epicIds: params.epicIds,
               chatIds: params.chatIds,
             });
-            // The epic's rows do not depend on which chats rode along. The
+            const isFirst = requests.length === 1;
+            // An epic's rows do not depend on which chats rode along. The
             // first chunk answers its whole origin, the second the empty
             // partition.
             return {
-              epics: { "epic-a": counted(2) },
+              epics: {
+                "epic-a": counted(2, isFirst),
+                "epic-b": counted(1, !isFirst),
+                "epic-c": counted(1, isFirst ? null : false),
+              },
               chats: Object.fromEntries(
-                params.chatIds.map((chatId) => [chatId, counted(1)]),
+                params.chatIds.map((chatId) => [chatId, counted(1, false)]),
               ),
-              complete: requests.length === 1,
+              complete: isFirst,
             };
           },
         },
@@ -473,7 +483,7 @@ describe("useHostNotificationIndicators across crossed chunks", () => {
         useHostNotificationIndicators({
           freshnessMode: "base",
           hostId: mockLocalHostEntry.hostId,
-          epicIds: ["epic-a"],
+          epicIds: ["epic-a", "epic-b", "epic-c"],
           chatIds,
           enabled: true,
         }),
@@ -490,6 +500,11 @@ describe("useHostNotificationIndicators across crossed chunks", () => {
     // A partition among the chunks makes the combined answer a partition.
     expect(result.current.data.complete).toBe(false);
     expect(result.current.data.epics["epic-a"].unreadCount).toBe(2);
+    // Worth reading when either answer says so, whichever came first, and
+    // unknown when neither does and one cannot tell.
+    expect(result.current.data.epics["epic-a"].unreadWorthReading).toBe(true);
+    expect(result.current.data.epics["epic-b"].unreadWorthReading).toBe(true);
+    expect(result.current.data.epics["epic-c"].unreadWorthReading).toBeNull();
     expect(Object.keys(result.current.data.chats)).toHaveLength(chatIds.length);
     expect(
       Object.values(result.current.data.chats).every(
@@ -516,6 +531,7 @@ describe("useHostNotificationIndicators across crossed chunks", () => {
       pendingInterview: false,
       unreadDone: true,
       unreadCount: 3,
+      unreadWorthReading: true,
     };
     let issuedRequestIds = 0;
     const spine = new HostClient<HostRpcRegistry>({

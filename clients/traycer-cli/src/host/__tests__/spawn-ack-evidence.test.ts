@@ -19,7 +19,7 @@ import {
 } from "@traycer-clients/shared/host-start-adoption/spawn-acknowledgement-error";
 import { withUpdateContender } from "@traycer-clients/shared/host-update";
 
-// The grant window's 50 s ack wait, shrunk the way the other timeout tests do:
+// The grant window's 76 s ack wait, shrunk the way the other timeout tests do:
 // every wait runs on the real clock against a small budget. The SHARED leaf is
 // what `waitForSpawn` reads, so it is the one mocked.
 vi.mock(

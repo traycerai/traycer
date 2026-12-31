@@ -24,7 +24,7 @@ import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
 import { POOL_HOST_ID as POOL_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 
-installPublishedChatTileHooks();
+installPublishedChatTileHooks(undefined);
 
 describe("TabGroupView with the live and published chat renderers", () => {
   const canvas = mountPublishedChatCanvas();
@@ -146,6 +146,7 @@ describe("TabGroupView with the live and published chat renderers", () => {
       expect(poolA.peer.subscribeFrames).toHaveLength(0);
       let refusedPoolCopyObserved = false;
       let notificationIdsAtFatalClose: readonly string[] | null = null;
+      let poolRefusalReason: string | undefined;
       const stopPoolObservation = poolHandle.store.subscribe(() => {
         const state = poolHandle.store.getState();
         if (
@@ -153,6 +154,7 @@ describe("TabGroupView with the live and published chat renderers", () => {
           state.poolCopyRefusal !== null
         ) {
           refusedPoolCopyObserved = true;
+          poolRefusalReason ??= state.fatalClose.reason;
           notificationIdsAtFatalClose ??= [
             ...useAppLocalNotificationsStore.getState().orderedIds,
           ];
@@ -318,7 +320,6 @@ describe("TabGroupView with the live and published chat renderers", () => {
       expectNoEarlySubscribe(poolBBeforeA);
       act(() => poolA.acknowledgeOpen());
       await waitFor(() => expect(refusedPoolCopyObserved).toBe(true));
-      const poolRefusalReason = poolHandle.store.getState().fatalClose?.reason;
       expectOrdinaryFailure(notificationIdsAtFatalClose, poolRefusalReason);
       await waitFor(() => {
         expect(cloudResolverRequests).toContainEqual({

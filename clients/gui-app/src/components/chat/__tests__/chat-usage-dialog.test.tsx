@@ -519,7 +519,7 @@ describe("<ChatUsageDialog /> marks its chat from the task named by epicId", () 
     const drawn = (element: Element): string =>
       element.outerHTML.replace(/_r_[a-z0-9]+_/g, "id");
     const { container, unmount } = render(
-      <BotMascot chatId="bot" appearance={LOOK} />,
+      <BotMascot chatId="bot" appearance={LOOK} taskId={null} />,
     );
     const standalone = drawn(within(container).getByTestId("bot-mascot-bot"));
     unmount();

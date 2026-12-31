@@ -71,6 +71,7 @@ describe("<OpeningBehaviorPanel /> links", () => {
     choose("Images", "In default browser");
 
     expect(useSettingsStore.getState().linkOpen).toEqual({
+      chosen: true,
       default: "per-kind",
       markdown: "external",
       terminal: "external",
@@ -206,8 +207,8 @@ describe("<OpeningBehaviorPanel /> search targets", () => {
         phoneLayout: false,
         soundtrackOffered: false,
         soundtrackRecordingOffered: false,
-        soundtrackSetPiecesOffered: false,
         soundtrackOn: false,
+        tracyOn: false,
       },
       container,
     );

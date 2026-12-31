@@ -67,6 +67,7 @@ describe("CourierQuoteStrip without the coloured left bar", () => {
             transcriptWindow={null}
           >
             <CourierQuoteStrip
+              findUnitId={null}
               side={side}
               author="Release helper"
               text="The build is green."
@@ -99,6 +100,7 @@ describe("CourierQuoteStrip without the coloured left bar", () => {
   it("falls back to var(--foreground) for --qc outside a bot chat", () => {
     render(
       <CourierQuoteStrip
+        findUnitId={null}
         side="bot"
         author="You"
         text="Outside a bot chat"
@@ -123,6 +125,7 @@ describe("CourierQuoteStrip without the coloured left bar", () => {
           transcriptWindow={null}
         >
           <CourierQuoteStrip
+            findUnitId={null}
             side="bot"
             author={null}
             text="Quoted without a known author"

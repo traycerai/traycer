@@ -7,7 +7,15 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { use } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
@@ -69,7 +77,10 @@ function peerAt(hostId: string, queryClient: QueryClient): Peer {
     registry: hostRpcRegistry,
     requestId: () => `req-${hostId}`,
     handlers: {
-      "epic.createCommentThread": () => ({ threadId: `thread-${hostId}` }),
+      "epic.createCommentThread": () => ({
+        threadId: `thread-${hostId}`,
+        commentId: "comment-1",
+      }),
       "epic.listCommentThreads": () => ({ threads: [] }),
       "epic.listCollaborators": () => ({
         collaborators: [],
@@ -93,7 +104,7 @@ function methodsAt(peer: Peer): string[] {
   return peer.messenger.calls.map((call) => call.method);
 }
 
-/** What the chat row's surface gives the provider's events: a pin and its draft box. */
+/** What the chat row's surface gives the provider's events: the page's frame, a pin and its draft box. */
 function ChatRowSurface() {
   const events = use(CanvasFrameEventsContext);
   if (events === null) throw new Error("Expected the provider's events");
@@ -103,15 +114,16 @@ function ChatRowSurface() {
         type="button"
         onClick={() =>
           events.onPaneComment?.({
-            screen: { x: 10, y: 10 },
             canvas: { x: 1, y: 2 },
             page: "index.html",
+            on: null,
           })
         }
       >
         Pin a comment
       </button>
-      {events.renderCommentDraft?.()}
+      <iframe title="Page" />
+      {events.renderCommentDraft?.(null)}
     </>
   );
 }
@@ -158,39 +170,48 @@ afterEach(() => {
   useCommentThreadsStore.setState(useCommentThreadsStore.getInitialState());
 });
 
+function renderChatRow(): void {
+  render(
+    <QueryClientProvider client={queryClient}>
+      <TooltipProvider>
+        <EpicSessionContext.Provider value={handle}>
+          <EpicSessionHostClientContext.Provider value={pool.client}>
+            <TabHostContext.Provider value={COMPUTER_HOST_ID}>
+              <CanvasSelectionProvider
+                draftOwner="chat-tile"
+                epicId={EPIC_ID}
+                artifactId={ARTIFACT_ID}
+                artifactTitle="Site"
+                artifactType="html"
+                hostId={COMPUTER_HOST_ID}
+                viewTabId="tab-1"
+              >
+                <ChatRowSurface />
+              </CanvasSelectionProvider>
+            </TabHostContext.Provider>
+          </EpicSessionHostClientContext.Provider>
+        </EpicSessionContext.Provider>
+      </TooltipProvider>
+    </QueryClientProvider>,
+  );
+}
+
+/** A comment opened on the page, with words typed into it. */
+async function writeComment(): Promise<void> {
+  fireEvent.click(screen.getByRole("button", { name: "Pin a comment" }));
+  await screen.findByRole("dialog", { name: "New comment" });
+  composerEditorAt(0).commands.insertContent("Looks good");
+}
+
 describe("<CanvasSelectionProvider /> under a chat tile bound to a computer", () => {
   it("lists and creates comments through the task's session, and sends the chat's computer nothing", async () => {
-    render(
-      <QueryClientProvider client={queryClient}>
-        <TooltipProvider>
-          <EpicSessionContext.Provider value={handle}>
-            <EpicSessionHostClientContext.Provider value={pool.client}>
-              <TabHostContext.Provider value={COMPUTER_HOST_ID}>
-                <CanvasSelectionProvider
-                  draftOwner="chat-tile"
-                  epicId={EPIC_ID}
-                  artifactId={ARTIFACT_ID}
-                  artifactTitle="Site"
-                  artifactType="html"
-                  hostId={COMPUTER_HOST_ID}
-                  viewTabId="tab-1"
-                >
-                  <ChatRowSurface />
-                </CanvasSelectionProvider>
-              </TabHostContext.Provider>
-            </EpicSessionHostClientContext.Provider>
-          </EpicSessionContext.Provider>
-        </TooltipProvider>
-      </QueryClientProvider>,
-    );
+    renderChatRow();
 
     await waitFor(() => {
       expect(methodsAt(pool)).toContain("epic.listCommentThreads");
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "Pin a comment" }));
-    await screen.findByRole("dialog", { name: "New comment" });
-    composerEditorAt(0).commands.insertContent("Looks good");
+    await writeComment();
     fireEvent.click(await screen.findByRole("button", { name: /^Comment/ }));
 
     await waitFor(() => {
@@ -202,5 +223,18 @@ describe("<CanvasSelectionProvider /> under a chat tile bound to a computer", ()
       ),
     ).toHaveLength(1);
     expect(methodsAt(computer)).toEqual([]);
+  });
+
+  // A page that takes the keyboard reaches the app as a press on its frame.
+  it("asks before a press on the page's frame drops the words typed on it", async () => {
+    renderChatRow();
+    await writeComment();
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    onTestFinished(() => confirm.mockRestore());
+
+    fireEvent.pointerDown(screen.getByTitle("Page"));
+
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(composerEditorAt(0).getText()).toBe("Looks good");
   });
 });

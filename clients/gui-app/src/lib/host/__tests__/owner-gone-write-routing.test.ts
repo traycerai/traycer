@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { HostSandboxState } from "@traycer/protocol/host/host-status";
 import type { HostLeaseSnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import {
   recordNegotiatedHostManifest,
@@ -8,8 +9,26 @@ import {
   pickLiveHostId,
   recordWriteServingHostId,
   routeOwnerGoneWrite,
+  subscribeRecordWriteRouting,
 } from "@/lib/host/owner-gone-write-routing";
 import type { SurfacePinFleetView } from "@/stores/host/surface-host-selection-store";
+import {
+  forgetEndedSandboxes,
+  forgetListedSandboxStates,
+  recordEndedSandboxes,
+  useListedSandboxStatesStore,
+} from "@/stores/sandboxes/listed-sandbox-states-store";
+
+const sessions = vi.hoisted(() => ({ ready: new Set<string>() }));
+vi.mock(
+  "@traycer-clients/shared/host-transport/remote",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@traycer-clients/shared/host-transport/remote")
+    >()),
+    hasReadyRemoteSession: (hostId: string) => sessions.ready.has(hostId),
+  }),
+);
 
 function ready(hostId: string): HostLeaseSnapshot {
   return { hostId, status: "ready", dead: null };
@@ -156,6 +175,83 @@ describe("routeOwnerGoneWrite", () => {
         fallbackAccepts: acceptAny,
       }),
     ).toEqual({ hostId: "owner", fellBack: false });
+  });
+});
+
+describe("routeOwnerGoneWrite for a sandbox", () => {
+  function routeWith(
+    state: HostSandboxState,
+    ownerLease: HostLeaseSnapshot,
+  ): string {
+    useListedSandboxStatesStore.setState({ byHostId: { owner: state } });
+    return routeOwnerGoneWrite({
+      ownerHostId: "owner",
+      fleet: fleet(ownerLease, ready("session")),
+      preferredHostIds: () => ["session"],
+      fallbackAccepts: acceptAny,
+    }).hostId;
+  }
+
+  afterEach(() => {
+    forgetListedSandboxStates();
+    forgetEndedSandboxes();
+    sessions.ready.clear();
+  });
+
+  it.each(["suspended", "stopped", "destroyed"] as const)(
+    "goes past one listed as %s, whose lease only reads connecting",
+    (state) => {
+      expect(routeWith(state, connecting("owner"))).toBe("session");
+    },
+  );
+
+  it("waits for one that is awake or on its way up", () => {
+    for (const state of ["awake", "resuming", "starting"] as const)
+      expect(routeWith(state, connecting("owner"))).toBe("owner");
+  });
+
+  it("keeps one whose session is still up, whatever the list says", () => {
+    expect(routeWith("suspended", ready("owner"))).toBe("owner");
+  });
+
+  it("keeps one that is connected again before the list or its lease says so", () => {
+    sessions.ready.add("owner");
+
+    for (const lease of [connecting("owner"), dead("owner")])
+      expect(routeWith("suspended", lease)).toBe("owner");
+  });
+
+  it("goes past one a task says is destroyed, which the list has dropped", () => {
+    recordEndedSandboxes([
+      {
+        hostId: "owner",
+        sandboxEnd: {
+          state: "destroyed",
+          destroyedAt: 1,
+          cause: "verb",
+          actor: "you",
+          idleMinutes: null,
+        },
+      },
+    ]);
+    const { hostId } = routeOwnerGoneWrite({
+      ownerHostId: "owner",
+      fleet: fleet(connecting("owner"), ready("session")),
+      preferredHostIds: () => ["session"],
+      fallbackAccepts: acceptAny,
+    });
+
+    expect(hostId).toBe("session");
+  });
+
+  it("tells a gate when a sandbox falls asleep", () => {
+    const changed = vi.fn();
+    const stop = subscribeRecordWriteRouting(changed);
+    useListedSandboxStatesStore.setState({ byHostId: { owner: "suspended" } });
+    stop();
+    useListedSandboxStatesStore.setState({ byHostId: { owner: "awake" } });
+
+    expect(changed).toHaveBeenCalledOnce();
   });
 });
 

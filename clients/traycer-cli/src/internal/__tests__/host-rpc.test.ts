@@ -9,11 +9,13 @@ import {
   callHostRpcAtEndpoint,
   callHostRpcAtResolvedEndpoint,
   callHostRpcWithDispatch,
-  canonicalResponseSchemaFor,
-  parseCanonicalHostResponse,
   PLAIN_DISPATCH,
   toAgentCliError,
 } from "../host-rpc";
+import {
+  canonicalResponseSchemaFor,
+  parseCanonicalHostResponse,
+} from "../canonical-host-response";
 import { buildAgentSendCommand } from "../../commands/agent-send";
 import { resolveHostAuth } from "../host-auth";
 import { nextCasePerson, type CasePerson } from "./case-person-test-support";
@@ -76,16 +78,17 @@ import {
   agentGetProviderProfileRateLimitsResponseSchemaV8,
 } from "@traycer/protocol/host/agent/profiles";
 import { worktreeListAllForHostResponseSchemaV16 } from "@traycer/protocol/host";
+import { browserScreencastServerFrameSchema } from "@traycer/protocol/host/browser/contracts";
 import { listTerminalsResponseSchemaV23 } from "@traycer/protocol/host/terminal/unary-schemas";
 import {
-  hostNotificationsCloudFeedSubscribeServerFrameSchemaV112,
-  hostNotificationsSubscribeServerFrameSchemaV111,
+  hostNotificationsCloudFeedSubscribeServerFrameSchemaV117,
+  hostNotificationsSubscribeServerFrameSchemaV112,
 } from "@traycer/protocol/host/notifications/host-notifications";
 import {
   simulatorSessionsServerFrameSchemaV11,
   simulatorStreamServerFrameSchemaV10,
 } from "@traycer/protocol/host/simulator/stream-contracts";
-import { artifactSubscribeServerFrameSchemaV15 } from "@traycer/protocol/host/epic/artifact-subscribe";
+import { artifactSubscribeServerFrameSchemaV110 } from "@traycer/protocol/host/epic/artifact-subscribe";
 
 /**
  * Mirrors `getLatestContract`'s traversal (highest major -> its
@@ -235,7 +238,7 @@ vi.mock("../cli-host-tokens", async (importOriginal) => {
 
 vi.mock("node:os", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:os")>();
-  return { ...actual, homedir: () => testHome.path ?? actual.homedir() };
+  return { ...actual, homedir: () => testHome.path ?? actual.homedir() }; // home-use homedir read fallback before the mock home is set
 });
 
 const loggerMock = vi.hoisted(() => ({
@@ -600,7 +603,8 @@ describe("agent command capability", () => {
 
     expect(error).toMatchObject({
       code: CLI_ERROR_CODES.AUTH_NO_CREDENTIALS,
-      message: "traycer: not signed in - run `traycer login` to authenticate.",
+      message:
+        "traycer: this shell is missing the agent session credential.\nRun it from the agent's Traycer chat. Task and agent IDs alone don’t grant access.",
     });
     expect(agentEnvironment.names).toEqual([
       "TRAYCER_AGENT_SESSION_CAPABILITY",
@@ -1557,6 +1561,11 @@ describe("callHostRpc", () => {
       wire: "CHAT_ACCESS_UNAVAILABLE" as const,
       message:
         "We couldn't verify access to this chat right now. It's read-only for now.",
+    },
+    {
+      wire: "TASK_MOVING" as const,
+      message:
+        "This task is moving. You can change it again when the move is done.",
     },
   ])(
     "maps the host's $wire refusal of a person's message to E_CHAT_READ_ONLY with its sentence",
@@ -2823,6 +2832,16 @@ describe("versioned stream frame schemas in commands", () => {
   });
 });
 
+describe("canonical stream frame pairing (browser screencast)", () => {
+  it("browserScreencastServerFrameSchema is the canonical serverFrameSchema for browser.screencast", () => {
+    expect(
+      latestStreamServerFrameSchema(
+        hostStreamRpcRegistry["browser.screencast"],
+      ),
+    ).toBe(browserScreencastServerFrameSchema);
+  });
+});
+
 describe("canonical stream frame pairing (simulator streams)", () => {
   // The shared `simulator-*-stream-client.ts` wrappers parse with these two
   // explicit versioned schemas (sessions `V11`, stream `V10`); a later minor
@@ -2845,29 +2864,29 @@ describe("canonical stream frame pairing (simulator streams)", () => {
 });
 
 describe("canonical stream frame pairing (artifact stream)", () => {
-  it("artifactSubscribeServerFrameSchemaV15 is the canonical serverFrameSchema for artifact.subscribe", () => {
+  it("artifactSubscribeServerFrameSchemaV110 is the canonical serverFrameSchema for artifact.subscribe", () => {
     expect(
       latestStreamServerFrameSchema(
         hostStreamRpcRegistry["artifact.subscribe"],
       ),
-    ).toBe(artifactSubscribeServerFrameSchemaV15);
+    ).toBe(artifactSubscribeServerFrameSchemaV110);
   });
 });
 
 describe("canonical stream frame pairing (notification feeds)", () => {
-  it("hostNotificationsSubscribeServerFrameSchemaV111 is the canonical serverFrameSchema for host.notifications.feed.subscribe", () => {
+  it("hostNotificationsSubscribeServerFrameSchemaV112 is the canonical serverFrameSchema for host.notifications.feed.subscribe", () => {
     expect(
       latestStreamServerFrameSchema(
         hostStreamRpcRegistry["host.notifications.feed.subscribe"],
       ),
-    ).toBe(hostNotificationsSubscribeServerFrameSchemaV111);
+    ).toBe(hostNotificationsSubscribeServerFrameSchemaV112);
   });
 
-  it("hostNotificationsCloudFeedSubscribeServerFrameSchemaV112 is the canonical serverFrameSchema for host.notifications.cloudFeed.subscribe", () => {
+  it("hostNotificationsCloudFeedSubscribeServerFrameSchemaV117 is the canonical serverFrameSchema for host.notifications.cloudFeed.subscribe", () => {
     expect(
       latestStreamServerFrameSchema(
         hostStreamRpcRegistry["host.notifications.cloudFeed.subscribe"],
       ),
-    ).toBe(hostNotificationsCloudFeedSubscribeServerFrameSchemaV112);
+    ).toBe(hostNotificationsCloudFeedSubscribeServerFrameSchemaV117);
   });
 });

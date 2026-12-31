@@ -16,8 +16,9 @@
  * Chat message rows are owned by `chat.subscribe`; do not project them through
  * this root Epic store.
  */
-import { useCallback, useSyncExternalStore } from "react";
+import { use, useCallback, useSyncExternalStore } from "react";
 import { useStore } from "zustand";
+import { OpenChatRowsContext } from "@/providers/open-chat-rows-context";
 import {
   useMaybeOpenEpicHandle,
   useOpenEpicHandle,
@@ -26,7 +27,13 @@ import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 
 export function useEpicStore<T>(selector: (state: OpenEpicState) => T): T {
   const handle = useOpenEpicHandle();
-  return useStore(handle.store, selector);
+  const rows = use(OpenChatRowsContext);
+  return useStore(
+    handle.store,
+    rows === null
+      ? selector
+      : (state: OpenEpicState) => selector(rows.read(state)),
+  );
 }
 
 /**
@@ -45,7 +52,17 @@ export function useMaybeEpicStore<T>(
   selector: (state: OpenEpicState) => T,
   fallback: T,
 ): T {
-  const handle = useMaybeOpenEpicHandle();
+  return useMaybeEpicStoreWhen(selector, fallback, true);
+}
+
+/** Drop the session listener while a retained view has no use for its rows. */
+export function useMaybeEpicStoreWhen<T>(
+  selector: (state: OpenEpicState) => T,
+  fallback: T,
+  enabled: boolean,
+): T {
+  const current = useMaybeOpenEpicHandle();
+  const handle = enabled ? current : null;
   const subscribe = useCallback(
     (onChange: () => void) => {
       if (handle === null) return () => undefined;
@@ -53,9 +70,11 @@ export function useMaybeEpicStore<T>(
     },
     [handle],
   );
-  const getSnapshot = useCallback(
-    () => (handle === null ? fallback : selector(handle.store.getState())),
-    [handle, selector, fallback],
-  );
+  const rows = use(OpenChatRowsContext);
+  const getSnapshot = useCallback(() => {
+    if (handle === null) return fallback;
+    const state = handle.store.getState();
+    return selector(rows === null ? state : rows.read(state));
+  }, [handle, rows, selector, fallback]);
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }

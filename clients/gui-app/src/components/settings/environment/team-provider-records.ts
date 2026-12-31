@@ -1,18 +1,5 @@
-import {
-  createContext,
-  useContext,
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useSyncExternalStore,
-} from "react";
-import {
-  notifyManager,
-  useMutation,
-  useQuery,
-  useQueryClient,
-} from "@tanstack/react-query";
+import { createContext, useContext, useCallback, useId, useMemo } from "react";
+import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { EnvironmentProfileRecords } from "@traycer-clients/shared/host-client/profile-record-actions";
 import {
   removedProfilesForProvider,
@@ -24,6 +11,7 @@ import {
   useCloudProviderKeyScope,
 } from "@/hooks/providers/use-cloud-provider-api-key-query";
 import { useRereadConfigurationOnFocus } from "@/hooks/environment/use-reread-configuration-on-focus";
+import { useQueryAnswers, type QueryAnswers } from "@/hooks/use-query-answers";
 import { useWindowAttended } from "@/hooks/ui/use-window-attended";
 import { useAuthService } from "@/lib/host";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
@@ -39,19 +27,9 @@ export interface TeamProviderRecordsRead {
   readonly removedProfiles: EnvironmentProfileRecords["removedProfiles"];
 }
 
-/** The entry's answer counts when a read was asked of it. */
-export interface TeamProviderRecordsQuestion {
-  readonly entryHash: string;
-  readonly answers: number;
-  readonly failures: number;
-}
-
-export interface TeamProviderRecords extends TeamProviderRecordsRead {
-  /** The cache entry these rows came from; an answer is evidence about that entry only. */
-  readonly entryHash: string;
-  /** Successful and failed answers the entry has had, as of these rows. */
-  readonly answers: number;
-  readonly failures: number;
+/** The rows, with the answers their cache entry has had as of these rows. */
+export interface TeamProviderRecords
+  extends TeamProviderRecordsRead, QueryAnswers {
   readonly readPending: boolean;
   readonly readFetching: boolean;
   readonly readFailed: boolean;
@@ -63,7 +41,7 @@ export interface TeamProviderRecords extends TeamProviderRecordsRead {
    * was asked at: rows whose `answers` exceed them come from a request made
    * after the call.
    */
-  readonly ask: () => Promise<TeamProviderRecordsQuestion>;
+  readonly ask: () => Promise<QueryAnswers>;
 }
 
 /** An id names its row, the row it was folded into, its removal, or nothing the read knows. */
@@ -100,29 +78,30 @@ export function useTeamProviderSignInRead(
     scope.identityGeneration,
     environmentId,
   );
-  const read = useMutation({
-    mutationKey: queryKey,
-    retry: false,
-    mutationFn: async (): Promise<EnvironmentProfileRecords | null> => {
-      if (records === null) return null;
-      try {
-        if ((await records.reread()) === null) return null;
-        return (
-          queries.getQueryData<EnvironmentProfileRecords>(queryKey) ?? null
-        );
-      } catch {
-        return null;
-      }
-    },
-  });
-  const requested = useRef(false);
-  const reread = read.mutate;
-  useEffect(() => {
-    if (!enabled || requested.current) return;
-    requested.current = true;
-    reread();
-  }, [enabled, reread]);
-  return read;
+  const opening = useId();
+  return useQuery(
+    // The records context changes with every answer. Its key and the dialog
+    // opening identify the one answer this form needs.
+    // eslint-disable-next-line @tanstack/query/exhaustive-deps
+    queryOptions({
+      queryKey: cloudProviderKeyKeys.signInRead(queryKey, opening),
+      enabled,
+      staleTime: "static",
+      gcTime: 0,
+      retry: false,
+      queryFn: async (): Promise<EnvironmentProfileRecords | null> => {
+        if (records === null) return null;
+        try {
+          if ((await records.reread()) === null) return null;
+          return (
+            queries.getQueryData<EnvironmentProfileRecords>(queryKey) ?? null
+          );
+        } catch {
+          return null;
+        }
+      },
+    }),
+  );
 }
 
 /** Every team row comes from the app's session, including on a team's own computer. */
@@ -158,8 +137,6 @@ export function useTeamProviderRecordsRead(): TeamProviderRecords | null {
       ),
     [scope.viewerId, scope.identityGeneration, scope.environmentId],
   );
-  // Hashed by the client so it is spelled the way the cache files the entry.
-  const entryHash = queries.defaultQueryOptions({ queryKey }).queryHash;
   const current = useCallback((): TeamProviderRecordsRead | null => {
     const data = queries.getQueryData<EnvironmentProfileRecords>(queryKey);
     return data === undefined
@@ -171,48 +148,24 @@ export function useTeamProviderRecordsRead(): TeamProviderRecords | null {
     const answer = await refetch();
     return answer.isError ? null : (answer.data?.providers ?? null);
   }, [refetch]);
-  const ask = useCallback(async (): Promise<TeamProviderRecordsQuestion> => {
-    // Cancelled and asked in one step: a read in flight may carry a list from
-    // before the question, and Query.fetch joins it instead of replacing it
-    // when the entry has no data. The counts are sampled between the two, with
-    // nothing in flight, so only a request made after this call raises them. A
-    // count cannot tie, or run backward with the clock, the way a Date.now()
-    // stamp can.
-    void queries.cancelQueries({ queryKey, exact: true });
-    const asked = queries.getQueryCache().get(entryHash)?.state;
-    const question = {
-      entryHash,
-      answers: asked?.dataUpdateCount ?? 0,
-      failures: asked?.errorUpdateCount ?? 0,
-    };
-    await refetch({ cancelRefetch: true });
-    return question;
-  }, [queries, queryKey, entryHash, refetch]);
-  // The counts are read in the render that reads the rows, so the two are the
-  // same answer. A rows-only read would not re-render on an answer whose list
-  // is unchanged, which structural sharing hands back as the same data.
-  const subscribeEntry = useCallback(
-    (onChange: () => void) => {
-      const notify = notifyManager.batchCalls(onChange);
-      return queries.getQueryCache().subscribe((event) => {
-        if (event.query.queryHash === entryHash) notify();
-      });
-    },
-    [queries, entryHash],
+  const {
+    entryHash,
+    answers,
+    failures,
+    ask: askEntry,
+  } = useQueryAnswers(queryKey);
+  const ask = useCallback(
+    () => askEntry(() => refetch({ cancelRefetch: true })),
+    [askEntry, refetch],
   );
-  const readEntry = useCallback(
-    () => queries.getQueryCache().get(entryHash)?.state,
-    [queries, entryHash],
-  );
-  const entry = useSyncExternalStore(subscribeEntry, readEntry, readEntry);
   if (environmentId === null || list.data?.profileSyncEnabled === false)
     return null;
   return {
     providers: list.data?.providers ?? [],
     removedProfiles: list.data?.removedProfiles ?? [],
     entryHash,
-    answers: entry?.dataUpdateCount ?? 0,
-    failures: entry?.errorUpdateCount ?? 0,
+    answers,
+    failures,
     readPending: list.isPending,
     readFetching: list.isFetching,
     readFailed: list.isError,

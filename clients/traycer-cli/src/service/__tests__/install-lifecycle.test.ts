@@ -23,6 +23,12 @@ import { atServiceSpawnEdge } from "../spawn-edge";
 import { reportServiceInstallKeptDisabled } from "../registration-repair";
 import { SERVICE_KEPT_DISABLED_WARNING } from "../registration-owner";
 
+await vi.hoisted(async () => {
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 vi.mock("../home-binding", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../home-binding")>();
   const os = await import("node:os");
@@ -30,7 +36,7 @@ vi.mock("../home-binding", async (importOriginal) => {
     ...actual,
     OS_HOME_PROBE: {
       ...actual.OS_HOME_PROBE,
-      accountHome: () => os.homedir(),
+      accountHome: () => os.homedir(), // home-use homedir fixture service account probe
     },
   };
 });
@@ -84,7 +90,8 @@ it("refuses the Windows update lifecycle before stop when the task file is hidde
       hooks: NO_INSTALL_PHASE_HOOKS,
     });
     await expect(lifecycle.beforeSwap()).rejects.toMatchObject({
-      code: CLI_ERROR_CODES.SERVICE_DEFINITION_REFRESH_FAILED,
+      code: CLI_ERROR_CODES.SERVICE_TASK_NOT_OWNED,
+      details: { reason: "unconfirmed" },
     });
     expect(queryTaskXml).toHaveBeenCalledTimes(2);
     expect(hiddenTaskFile).toHaveBeenCalledTimes(2);

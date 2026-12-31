@@ -23,6 +23,20 @@ export const hostOverrideQueryKeys = {
     ["host-overrides", environmentId, "model-provider-keys", viewerId] as const,
 };
 
+/** The connector names of one environment, under any viewer. */
+export function matchesConnectorNamesRead(
+  queryKey: readonly unknown[],
+  environmentId: string,
+): boolean {
+  const [scope, env, segment] = hostOverrideQueryKeys.connectorNames(
+    environmentId,
+    "",
+  );
+  return (
+    queryKey[0] === scope && queryKey[1] === env && queryKey[2] === segment
+  );
+}
+
 export const hostOverrideMutationKeys = {
   put: () => ["host-overrides.put"] as const,
   delete: () => ["host-overrides.delete"] as const,

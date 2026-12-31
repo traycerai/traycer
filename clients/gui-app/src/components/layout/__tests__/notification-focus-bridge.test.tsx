@@ -391,6 +391,7 @@ describe("NotificationFocusBridge", () => {
     expect(markCloudEntryRead).not.toHaveBeenCalled();
     expect(useCloudNotificationsStore.getState().occurrenceReads).toEqual({
       "removed-row": {
+        readAt: expect.any(Number) as number,
         accountId: "user-a",
         delivery: "pending",
         attempt: null,
@@ -659,14 +660,22 @@ describe("NotificationFocusBridge", () => {
     expect(markCloudEntryRead).not.toHaveBeenCalled();
     expect(useCloudNotificationsStore.getState().occurrenceReads).toEqual({
       "painted-row": {
+        readAt: expect.any(Number) as number,
         accountId: "user-a",
         delivery: "pending",
         attempt: null,
         sentInGeneration: null,
       },
     });
+    const paintedReadAt = (): number | null | undefined =>
+      useCloudNotificationsStore.getState().rows[
+        cloudNotificationFeedId("painted-row")
+      ]?.entry.readAt;
+    expect(paintedReadAt()).toBeTypeOf("number");
+    expect(useCloudNotificationsStore.getState().summary?.unreadCount).toBe(0);
 
     serveCloudLane("user-a", [painted]);
+    expect(paintedReadAt()).toBeTypeOf("number");
     await settleMarks();
 
     expect(markCloudEntryRead).toHaveBeenCalledOnce();
@@ -683,6 +692,7 @@ describe("NotificationFocusBridge", () => {
     act(() => useCloudNotificationsStore.getState().reset());
     expect(useCloudNotificationsStore.getState().occurrenceReads).toEqual({
       "cold-start-row": {
+        readAt: expect.any(Number) as number,
         accountId: "user-a",
         delivery: "pending",
         attempt: null,
@@ -703,6 +713,7 @@ describe("NotificationFocusBridge", () => {
     recordSuccessfulCloudClick("pre-sign-in-row");
     expect(useCloudNotificationsStore.getState().occurrenceReads).toEqual({
       "pre-sign-in-row": {
+        readAt: expect.any(Number) as number,
         accountId: null,
         delivery: "pending",
         attempt: null,
@@ -1530,5 +1541,124 @@ describe("NotificationFocusBridge", () => {
       ]);
       trackSpy.mockRestore();
     });
+  });
+});
+
+describe("a push that names who it was sent to", () => {
+  // The server's format: the first 16 lowercase hex characters of the SHA-256
+  // of the user id's UTF-8 bytes. These are "user-a" and "user-b".
+  const TO_A = "fc95297aa4f56781";
+  const TO_B = "eb1c58aa404f0ada";
+
+  type Step =
+    | { readonly signIn: "user-a" | "user-b" }
+    | { readonly tap: string | null; readonly chatId: string };
+
+  function take(step: Step): void {
+    if ("signIn" in step) {
+      setSignedInUser(step.signIn);
+      return;
+    }
+    useNotificationEventsStore.getState().recordClick({
+      ...buildNotificationActivationEnvelope({
+        route: { kind: "chat", epicId: "epic-1", chatId: step.chatId },
+        feed: { source: "cloud", id: step.chatId },
+        chimeEventType: "done",
+        originHostId: null,
+        sender: null,
+      }),
+      recipient: step.tap,
+    });
+  }
+
+  /** The chats opened so far, then the notification list if it was opened. */
+  function shown(): string {
+    return [
+      ...activate.mock.calls.map(([input]) =>
+        input.payload.kind === "chat" ? input.payload.chatId : "other",
+      ),
+      ...(useNotificationsPopoverStore.getState().open ? ["list"] : []),
+    ].join(" ");
+  }
+
+  const tapA = { tap: TO_A, chatId: "first" };
+  const laterTapA = { tap: TO_A, chatId: "second" };
+  const signInA = { signIn: "user-a" } as const;
+  const signInB = { signIn: "user-b" } as const;
+
+  beforeEach(() => {
+    __resetTabNavigationControllerForTesting();
+    useAuthStore.getState().setSignedOut();
+    useNotificationEventsStore.getState().clear();
+    useNotificationsPopoverStore.getState().setOpen(false);
+    activate.mockReset();
+  });
+
+  afterEach(() => {
+    cleanup();
+    useNotificationEventsStore.getState().clear();
+    useNotificationsPopoverStore.getState().setOpen(false);
+    useAuthStore.getState().setSignedOut();
+  });
+
+  it.each<{
+    readonly order: string;
+    readonly steps: readonly Step[];
+    readonly after: readonly string[];
+  }>([
+    {
+      order: "A's push, A signs in",
+      steps: [tapA, signInA],
+      after: ["", "first"],
+    },
+    {
+      order: "A's push, B signs in",
+      steps: [tapA, signInB],
+      after: ["", "list"],
+    },
+    {
+      order: "B signed in, A's push",
+      steps: [signInB, tapA],
+      after: ["", "list"],
+    },
+    {
+      order: "A signed in, A's push",
+      steps: [signInA, tapA],
+      after: ["", "first"],
+    },
+    {
+      order: "a push naming nobody, A signs in",
+      steps: [{ tap: null, chatId: "first" }, signInA],
+      after: ["first", "first"],
+    },
+    {
+      order: "A signed in, a push naming nobody",
+      steps: [signInA, { tap: null, chatId: "first" }],
+      after: ["", "first"],
+    },
+    {
+      order: "A's push, another of A's, A signs in",
+      steps: [tapA, laterTapA, signInA],
+      after: ["", "", "second"],
+    },
+    {
+      order: "A's push, B's push, A signs in",
+      steps: [tapA, { tap: TO_B, chatId: "second" }, signInA],
+      after: ["", "", "list"],
+    },
+    {
+      order: "A's push, a push naming nobody, A signs in",
+      steps: [tapA, { tap: null, chatId: "second" }, signInA],
+      after: ["", "second", "second"],
+    },
+  ])("$order", ({ steps, after }) => {
+    renderBridge();
+
+    expect(
+      steps.map((step) => {
+        act(() => take(step));
+        return shown();
+      }),
+    ).toEqual(after);
   });
 });

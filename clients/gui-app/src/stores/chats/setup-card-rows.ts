@@ -12,7 +12,11 @@ import {
 // per window - see `row-projection.ts`.
 import {
   partitionSetupCardWindows,
+  setupEventsByWorkspace,
+  setupFailureUnsettled,
+  setupWorkspaceState,
   type SetupCardWindow,
+  type SetupWorkspaceState,
 } from "@traycer/protocol/persistence/chat-transcript/setup-card-windows";
 import type { SetupCardWindowIdentity } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
 import { setupCardRowId } from "@traycer/protocol/persistence/chat-transcript/row-projection";
@@ -21,7 +25,6 @@ import type { TranscriptWindow } from "@/stores/chats/transcript-window";
 import type {
   SetupCardViewModel,
   SetupCardWorkspace,
-  SetupWorkspaceState,
 } from "@/components/chat/segments/setup-card-segment";
 
 import type { OpenChatEvent } from "@traycer/protocol/host/agent/gui/open-harness-wire";
@@ -201,7 +204,7 @@ function collectSetupMembership(
  * `@traycer/protocol`'s `partitionSetupCardWindows`, because a setup card is a
  * transcript ROW: the host reserves an ordinal for it and must fold the same
  * events into the same number of windows. What stays here is the view model -
- * per-workspace state rollup, retry routing, terminal liveness - which the host
+ * the card's rolled-up state, retry routing, terminal liveness - which the host
  * has no use for. That split is what let the windowing become shared code
  * without dragging component types into the protocol package.
  */
@@ -717,21 +720,9 @@ function deriveViewModel(
   createdAt: number,
   isActive: boolean,
 ): SetupCardViewModel {
-  // Group by `workspacePath`, preserving first-seen order so the consolidated
-  // card lists workspaces in the order their lifecycle began.
-  const groups = new Map<string, OpenChatEvent[]>();
-  for (const event of windowEvents) {
-    const key = readMetadataString(event, "workspacePath") ?? "";
-    const bucket = groups.get(key);
-    if (bucket === undefined) {
-      groups.set(key, [event]);
-    } else {
-      bucket.push(event);
-    }
-  }
-
-  const workspaces = [...groups.entries()].map(([workspacePath, groupEvents]) =>
-    deriveWorkspace(workspacePath, groupEvents),
+  const workspaces = [...setupEventsByWorkspace(windowEvents)].map(
+    ([workspacePath, groupEvents]) =>
+      deriveWorkspace(workspacePath, groupEvents),
   );
 
   return {
@@ -754,12 +745,9 @@ function deriveWorkspace(
   workspacePath: string,
   groupEvents: ReadonlyArray<OpenChatEvent>,
 ): SetupCardWorkspace {
-  // The host appends setup events in order, so the last one in array order is
-  // the workspace's current state - a retry's `setup.running` lands after an
-  // earlier `setup.failed`/`setup.cancelled` and supersedes it (retry-in-place,
-  // same consolidated card).
+  // The event the workspace's state is read from.
   const latest = groupEvents[groupEvents.length - 1];
-  const state = workspaceStateFor(latest.type);
+  const state = setupWorkspaceState(groupEvents);
   return {
     workspacePath,
     // The old strip labelled each pill with `workspaceFolderName`; fold that in.
@@ -767,6 +755,7 @@ function deriveWorkspace(
     // a real folder name (the card shows it as a secondary "· <folder>" detail).
     label: workspaceFolderName(workspacePath),
     state,
+    failureUnsettled: setupFailureUnsettled(groupEvents),
     // Only a `failed` state surfaces an exit code; the failing event carries it.
     setupExitCode:
       state === "failed" ? readMetadataNumber(latest, "setupExitCode") : null,
@@ -822,25 +811,6 @@ function latestMetadataString(
     if (value !== null && value.length > 0) return value;
   }
   return null;
-}
-
-function workspaceStateFor(type: OpenChatEvent["type"]): SetupWorkspaceState {
-  switch (type) {
-    case "setup.creating":
-      // `git worktree add` is in flight (emitted before the add starts). The
-      // card shows the "Creating worktree" step spinning, "Setting up" pending.
-      return "creating";
-    case "setup.succeeded":
-      return "ready";
-    case "setup.failed":
-      return "failed";
-    case "setup.cancelled":
-      return "cancelled";
-    // `setup.running` (and any non-setup type, which `buildSetupCardRows`
-    // filters out before this is reached) maps to the script-running state.
-    default:
-      return "setting-up";
-  }
 }
 
 /**

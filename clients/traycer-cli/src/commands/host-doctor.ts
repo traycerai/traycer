@@ -23,11 +23,8 @@ import {
   readPreviousAccount,
   REMOVE_PREVIOUS_COMMAND,
 } from "../host/previous-account";
-import {
-  callHostRpcWithDispatch,
-  parseCanonicalHostResponse,
-  PLAIN_DISPATCH,
-} from "../internal/host-rpc";
+import { callHostRpcWithDispatch, PLAIN_DISPATCH } from "../internal/host-rpc";
+import { parseCanonicalHostResponse } from "../internal/canonical-host-response";
 import { MANAGED_ACCOUNT_UNCONFIRMED } from "../internal/managed-host-auth";
 import { createCliLogger, errorFromUnknown } from "../logger";
 import type { CommandFn, CommandResult } from "../runner/runner";

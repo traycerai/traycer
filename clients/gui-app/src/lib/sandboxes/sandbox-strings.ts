@@ -1,14 +1,13 @@
 /**
  * Every user-facing sandbox string the redesign's spec fixes, spelled once.
- * The pickers, the consequences block, the setup line, the hover card and
- * Settings › Sandboxes import from here and never retype a sentence; the
- * environments pages import {@link moveClause} and {@link LOCAL_SUB_LINE}.
+ * Shared by the pickers, setup line, hover card and Settings › Sandboxes.
  *
  * Amounts are millicredits; a credit is a dollar, so a price reads `$0.12`.
  */
 import type {
   SandboxGrowth,
   SandboxLifecycleVerb,
+  SandboxOperation,
   SandboxCreditSource,
   SandboxOs,
   SandboxPriceOffer,
@@ -25,14 +24,7 @@ import {
   formatMemory,
 } from "@/lib/sandboxes/sandbox-pricing";
 
-/**
- * The version of the consequences block's wording. A full render is recorded
- * as shown against it, so changing a clause's words re-opens the block for
- * everyone once.
- */
-export const CONSEQUENCES_WORDING_VERSION = 4;
-
-export const WAITING_FOR_CAPACITY = "Waiting for room in this region";
+export const WAITING_FOR_CAPACITY = "Waiting for room";
 
 /**
  * A rest a wake fell back to because it failed: `Stopped after a failed
@@ -42,11 +34,23 @@ export function sandboxAfterFailedWake(rest: string): string {
   return `${rest} after a failed wake`;
 }
 
+/**
+ * Whether a failure stopped a sandbox that was awake. Nobody tried a wake, and
+ * the operation doesn't say whether it was a Suspend or a Stop, so its copy
+ * says only that it stopped and names no one.
+ */
+export function sandboxStoppedFromAwakeByFailure(
+  operation: SandboxOperation,
+): boolean {
+  return (
+    operation.fromState === "awake" &&
+    operation.state === "stopped" &&
+    operation.outcomeCause === "failure"
+  );
+}
+
 export const WINDOWS_SANDBOX_LIMITATION =
   "Windows sandboxes have no desktop or Computer Use.";
-
-export const SANDBOX_SETUP_CHARGES =
-  "Running the sandbox is charged separately from build work. Build work is charged once, even if the build fails. Keeping the result is charged as storage for as long as you keep it.";
 
 /** The control plane's code for a stop that the deletion of the sandbox's node caused. */
 export const SANDBOX_NODE_DELETED_CODE = "node-deleted";
@@ -135,8 +139,22 @@ export function sandboxShapeLabel(cpus: number, memoryMb: number): string {
 }
 
 /**
- * `2 vCPU · 4 GB, grows to 16 vCPU · 64 GB`. A fixed shape (`grows` `null`),
- * or a start already at what it grows to, reads as its size alone.
+ * `grows to 16 vCPU · 64 GB`; `null` for a fixed shape (`grows` `null`) or a
+ * start already at what it grows to.
+ */
+export function sandboxGrowthLabel(
+  cpus: number,
+  memoryMb: number,
+  grows: SandboxGrowth | null,
+): string | null {
+  return grows === null || (grows.cpus === cpus && grows.memoryMb === memoryMb)
+    ? null
+    : `grows to ${sandboxShapeLabel(grows.cpus, grows.memoryMb)}`;
+}
+
+/**
+ * `2 vCPU · 4 GB, grows to 16 vCPU · 64 GB`, or the size alone where it does
+ * not grow.
  */
 export function sandboxSizeLabel(
   cpus: number,
@@ -144,9 +162,8 @@ export function sandboxSizeLabel(
   grows: SandboxGrowth | null,
 ): string {
   const start = sandboxShapeLabel(cpus, memoryMb);
-  return grows === null || (grows.cpus === cpus && grows.memoryMb === memoryMb)
-    ? start
-    : `${start}, grows to ${sandboxShapeLabel(grows.cpus, grows.memoryMb)}`;
+  const growth = sandboxGrowthLabel(cpus, memoryMb, grows);
+  return growth === null ? start : `${start}, ${growth}`;
 }
 
 /**
@@ -365,13 +382,6 @@ export function needsCreditsRow(
 
 export const ADD_CREDITS_LINK = "Add credits ↗";
 
-/** Not shown yet: `shown` is the one switch that shows it. */
-export const ONLY_TEAM_ADMINS_CAN_ADD_CREDITS =
-  "Only team admins can add credits.";
-export const ONLY_TEAM_ADMINS_LINE: { readonly shown: boolean } = {
-  shown: false,
-};
-
 // Only a team's Admin can buy its credits, so anyone else reads these instead of
 // being told to add credits. A wake refused by an older server, which does not say
 // whose credits were short, keeps the add-credits sentence.
@@ -395,7 +405,7 @@ export function onceTeamHasCreditsLine(teamName: string): string {
 export const TEAM_CREDITS_DONT_COVER_AN_HOUR =
   "The team's credits don't cover an hour of this sandbox.";
 
-// ── The consequences block ────────────────────────────────────────────────
+// ── Sandbox access ──────────────────────────────────────────────────────
 
 /** The audience clause: the task has or may gain readers beyond the person. */
 export function audienceClause(
@@ -428,21 +438,6 @@ export function teamAccessClause(teamName: string): string {
   return `Everyone in ${teamName} can use it; another member's agent can read what yours can.`;
 }
 
-export const RESTING_STORAGE_CLAUSE =
-  "Storage while it's suspended or stopped, on the same credits.";
-export function restingStorageClause(): string {
-  return RESTING_STORAGE_CLAUSE;
-}
-
-/** The move clause: `computer` still holds settings not in Personal yet. */
-export function moveClause(computer: string): string {
-  return `Starts with Personal's settings. ${computer}'s are not in Personal yet.`;
-}
-export const MOVE_THEM_FIRST = "Move them first";
-
-export const WHAT_THIS_MEANS = "What this means";
-export const SHOW_LESS = "Show less";
-
 // ── Wake strings and resting ──────────────────────────────────────────────
 
 export const WAKE_STRING_MEMORY = "Suspend keeps memory";
@@ -468,14 +463,6 @@ export function wakeString(suspendFidelity: string): string | null {
 /** A clause that starts a line: `suspends after 10 idle min` → `Suspends after 10 idle min`. */
 export function sentenceCase(clause: string): string {
   return clause.charAt(0).toUpperCase() + clause.slice(1);
-}
-
-/** `Suspends after 10 idle min · destroyed after 7 days suspended or stopped`. */
-export function idleAndRestingLine(
-  idleMinutes: number,
-  destroyAfterRestingMinutes: number | null,
-): string {
-  return `${idleLine(idleMinutes)} · ${restingClause(destroyAfterRestingMinutes)}`;
 }
 
 /** `destroyed after 7 days suspended or stopped`, or `kept until you destroy it`. */
@@ -522,7 +509,6 @@ export function restingPeriodLabel(minutes: number): string {
 }
 
 export const KEPT_UNTIL_YOU_DESTROY_IT = "kept until you destroy it";
-export const CHANGE_LABEL = "Change";
 
 // ── Chip ──────────────────────────────────────────────────────────────────
 
@@ -562,17 +548,39 @@ export function awakePickLabel(name: string): string {
 
 /** No provider here can create a sandbox: the New rows and the shape sheet. */
 export const SANDBOXES_CANT_BE_CREATED =
-  "Sandboxes can't be created on this account right now.";
+  "New sandboxes aren't available right now.";
 
 /** The sandbox catalogue read failed: the New rows and the Start a sandbox press. */
 export const SANDBOX_SIZES_NOT_LOADED = "Sizes and regions couldn't be loaded.";
 
 // ── Shape sheet ───────────────────────────────────────────────────────────
 
-export const SHAPE_SHEET_DESCRIPTION =
-  "Used for this sandbox and remembered for your next one.";
-export const SANDBOX_REGION_LABEL = "Sandbox region";
-export const USE_THIS_SHAPE = "Use this shape";
+export const SHAPE_SHEET_NOTE =
+  "Created when you start it or send a message. Remembered for your next sandbox.";
+export const USE_THESE_SETTINGS = "Use these settings";
+/** {@link WINDOWS_SANDBOX_LIMITATION}, under the switch that says Windows. */
+export const NO_DESKTOP_ON_WINDOWS = "No desktop or Computer Use on Windows.";
+export const DISK_SET_BY_SIZE = "Set by the size.";
+
+/** `Between 10 and 200 GB.`: a disk outside what the provider offers. */
+export function diskOutOfRangeLine(minGb: number, maxGb: number): string {
+  return `Between ${minGb} and ${maxGb} GB.`;
+}
+
+/** Whose credits pay, as a value: `Your credits`, `Acme's credits`. */
+export function paidFromLabel(configuration: SandboxConfigurationCopy): string {
+  return configuration.kind === "personal"
+    ? "Your credits"
+    : `${teamPossessive(configuration.teamName)} credits`;
+}
+
+/** `$0.03`, or `under $0.01` where that would read `$0.00`. */
+export function restingRateDollars(mcPerHour: number): string {
+  const dollars = formatSandboxDollars(mcPerHour);
+  return mcPerHour > 0 && dollars === formatSandboxDollars(0)
+    ? UNDER_A_CENT
+    : dollars;
+}
 
 // ── Refusals at send ──────────────────────────────────────────────────────
 
@@ -734,9 +742,6 @@ export function sandboxAgentUnavailableLine(
 export function readyButNotSentLine(name: string): string {
   return `${name} is ready, but nothing was sent.`;
 }
-export function openProvidersLabel(configuration: string): string {
-  return `Open ${configuration}'s Providers`;
-}
 
 export const RETRY = "Retry";
 export const CHOOSE_ANOTHER_HOST = "Choose another host";
@@ -770,18 +775,21 @@ export function stoppedSandboxLine(
 }
 /** A Stop on a task with no chat: its composer isn't on screen. */
 export function stoppedAddBotLine(name: string): string {
-  return `Stopped ${name}. Your message wasn't sent; it's in Add bot.`;
+  return `Stopped ${name}. Your message wasn't sent. It's in Add bot.`;
 }
 export function returnedSandboxMessageLine(savedInDrafts: boolean): string {
-  return `Your message wasn't sent; ${savedInDrafts ? "it's saved in your drafts." : "it's back in the composer."}`;
+  return `Your message wasn't sent. ${savedInDrafts ? "It's saved in your drafts." : "It's back in the composer."}`;
 }
-/** A rest's give-back the composer had no room for, after its state line. */
-export function restedDraftLine(restingLine: string): string {
-  return `${restingLine}. ${returnedSandboxMessageLine(true)}`;
+/** A rest's state line, then where the message it gave back is. */
+export function restedMessageLine(
+  restingLine: string,
+  savedInDrafts: boolean,
+): string {
+  return `${restingLine}. ${returnedSandboxMessageLine(savedInDrafts)}`;
 }
 /** A task with no chat, whose message waits in a composer that isn't on screen. */
 export function restedTaskMessageLine(name: string, stopped: boolean): string {
-  return `${name} is ${stopped ? "stopped" : "suspended"}. Your message wasn't sent; it's in Add bot.`;
+  return `${name} is ${stopped ? "stopped" : "suspended"}. Your message wasn't sent. It's in Add bot.`;
 }
 export function couldntStopLine(name: string): string {
   return `Couldn't stop ${name}`;
@@ -889,7 +897,7 @@ export const STOP = "Stop";
 
 /** The settled line's idle rule, with the configured period. */
 export function idleRuleLine(idleMinutes: number): string {
-  return `After ${idleMinutes} minutes with no agent turn, running shell or browser tab on screen, this sandbox suspends. Closing this tab does not stop running work or immediately stop charges; storage is charged while it's suspended or stopped.`;
+  return `After ${idleMinutes} minutes with no agent turn, command at work, forwarded port in use or browser tab on screen, this sandbox suspends. Closing this tab does not stop running work or immediately stop charges; storage is charged while it's suspended or stopped.`;
 }
 
 // ── Who: started, kept, paid ──────────────────────────────────────────────

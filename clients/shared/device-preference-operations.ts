@@ -1,4 +1,3 @@
-import { epicArtifactKindSchema } from "@traycer/protocol/common/registry";
 import { z } from "zod";
 import {
   COMPOSER_DRAFTS_KEY,
@@ -66,35 +65,6 @@ export const devicePreferenceOperationSchema = z.discriminatedUnion("kind", [
     list: devicePreferenceListSchema,
   }),
   z.strictObject({ kind: z.literal("notification-filters-reset") }),
-  z.strictObject({
-    kind: z.literal("artifact-read"),
-    epicId: z.string(),
-    seedAt: finite.nullable(),
-    artifacts: z
-      .array(z.strictObject({ id: z.string(), updatedAt: finite }))
-      .readonly(),
-  }),
-  z.strictObject({
-    kind: z.literal("artifact-filter"),
-    epicId: z.string(),
-    change: z.discriminatedUnion("field", [
-      z.strictObject({
-        field: z.literal("statuses"),
-        item: z.literal([0, 1, 2]),
-        included: z.boolean(),
-      }),
-      z.strictObject({
-        field: z.literal("kinds"),
-        item: epicArtifactKindSchema,
-        included: z.boolean(),
-      }),
-      z.strictObject({
-        field: z.literal("read"),
-        read: z.enum(["all", "read", "unread"]),
-      }),
-      z.strictObject({ field: z.literal("clear"), resetSort: z.boolean() }),
-    ]),
-  }),
   z.strictObject({
     kind: z.literal("workspace-folders-add"),
     hostId: z.string(),
@@ -193,10 +163,6 @@ export function devicePreferenceOperationKey(
     case "list-remove":
     case "list-clear":
       return LIST_ROUTES[operation.list];
-    case "artifact-read":
-      return "traycer-gui-app:artifact-read-state";
-    case "artifact-filter":
-      return "traycer-gui-app:left-panel";
     case "notification-filters-reset":
       return "traycer-gui-app:notifications-filter";
     case "workspace-folders-add":
@@ -270,11 +236,6 @@ export const PREFERENCE_FIELD_POLICIES: Readonly<
   "traycer-gui-app:settings": [operations("browserDevOrigins")],
   "traycer-gui-app:side-tab-strip": [operations("foldedSectionKeys")],
   "traycer-gui-app:worktrees-settings-view": [operations("tierFilters")],
-  "traycer-gui-app:artifact-read-state": [
-    operations("seedAtByEpic"),
-    operations("lastSeenByArtifact"),
-  ],
-  "traycer-gui-app:left-panel": [operations("artifactFilterByEpicId")],
   "traycer-gui-app:notifications-filter": [operations("categories")],
   // One pick each, whose fields describe each other: a field-by-field merge of
   // two windows' picks would store a value neither window chose (Personal with

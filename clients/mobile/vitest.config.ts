@@ -25,6 +25,7 @@ const bakedConfig = {
 } satisfies TraycerMobileBakedConfig;
 
 export default defineConfig({
+  root: import.meta.dirname,
   plugins: [vitestRunTemp()],
   define: {
     __TRAYCER_MOBILE_CONFIG__: JSON.stringify(bakedConfig),
@@ -73,6 +74,7 @@ export default defineConfig({
         import.meta.dirname,
         "../../scripts/test-worker-environment.ts",
       ),
+      resolveTestSetup(import.meta.dirname, "./__tests__/test-browser-apis.ts"),
     ],
     // Vitest 5 flipped clearMocks to true; keep the v4 behavior (mock call history persists across tests).
     clearMocks: false,

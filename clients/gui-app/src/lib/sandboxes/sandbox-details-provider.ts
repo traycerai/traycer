@@ -1,3 +1,4 @@
+import { withListTrigger } from "@/lib/list-reads";
 import { SANDBOX_CAPACITY_WAIT_CANCELLED } from "@traycer/protocol/host/sandbox-control";
 import { sandboxCapacityWait } from "@traycer-clients/shared/host-client/sandbox-control";
 import { sandboxCostQueryOptions } from "@/hooks/sandboxes/use-sandbox-cost-query";
@@ -49,17 +50,17 @@ import {
   formatSandboxCost,
   idleClause,
   sandboxAfterFailedWake,
+  sandboxStoppedFromAwakeByFailure,
   sandboxStoppedUnexpectedly,
 } from "@/lib/sandboxes/sandbox-strings";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 /**
- * The sandbox provider of the Details drawer: Status, History and a
- * sanitized Export for ONE sandbox, read from the control plane's row and
- * its cost ledger, never from the host. Reading it never wakes or spends.
+ * Status, History and a sanitized Export for ONE sandbox, read from the
+ * control plane's row and its cost ledger, never from the host. Reading it
+ * never wakes or spends.
  *
- * `sandbox-details-drawer.tsx` renders it wherever a sandbox's Details opens
- * (a row, the setup line, the hover card, a notification);
+ * Settings ▸ Hosts ▸ Overview draws it for a sandbox, and
  * `sandboxDetailsProvider` hands the same entry to the Settings Details
  * drawer as its `sandbox` kind.
  */
@@ -122,7 +123,9 @@ const SEGMENT_LABEL: Record<SandboxCostSegment["state"], string> = {
 };
 
 /** Who created the sandbox, or `null` when the row does not say. */
-function creatorName(input: SandboxDetailsInput): string | null {
+function creatorName(
+  input: Pick<SandboxDetailsInput, "summary" | "viewerUserId" | "personal">,
+): string | null {
   const { summary } = input;
   if (summary.createdBy !== null) {
     return sandboxMemberName(summary.createdBy, input.viewerUserId);
@@ -133,9 +136,12 @@ function creatorName(input: SandboxDetailsInput): string | null {
 /** What starts Automations: its row is made by the first shell opened on it. */
 const AUTOMATIONS_STARTER = "the first shell";
 
-function starter(input: SandboxDetailsInput): string | null {
+/** Who or what started it, inside a line; `null` when the row does not say. */
+export function sandboxStarter(
+  input: Pick<SandboxDetailsInput, "summary" | "viewerUserId" | "personal">,
+): string | null {
   if (input.summary.kind === "automation") return AUTOMATIONS_STARTER;
-  if (input.summary.burst) return "An agent";
+  if (input.summary.burst) return "an agent";
   return creatorName(input);
 }
 
@@ -183,6 +189,45 @@ function idleRows(summary: SandboxSummary): SandboxDetailsRow[] {
   ];
 }
 
+/**
+ * The day the server destroys this sandbox, or `null` while none is set.
+ *
+ * `destroyAt` wins wherever the server sends one, because it is the day the
+ * server will actually act on. A withdrawal does not suppress every
+ * `destroyAt`: a FROZEN row keeps its day-30 deadline, which is its own
+ * approved policy and is decided before the withdrawal is consulted
+ * (`destroyAtOf`), so a frozen withdrawn row carries both. Reading the
+ * withdrawal first there would name the later day while the Frozen row
+ * just below named the earlier one, and the server destroyed on the
+ * earlier one.
+ *
+ * The announced day answers only when there is no `destroyAt` to state,
+ * which is the ordinary withdrawn row: unfrozen, its resting deadline
+ * held.
+ *
+ * `unless used` belongs to ONE of these days: the resting deadline, which
+ * a wake really does reset — landing awake clears `restingSince`, so the
+ * clock starts over. It is false on the other two, for different reasons.
+ *
+ * Nothing the person does postpones a withdrawal. And a frozen row's
+ * day-30 day belongs to the freeze EPISODE, counted from its `frozenAt`:
+ * nothing moves that day later. What can remove it — a top-up, or, on a
+ * team row, a wake its payer's gate admits (`thawForWake`) — ENDS the
+ * episode and the deadline with it rather than deferring the day. So
+ * there is no postponement to offer: use either leaves this date exactly
+ * where it is or clears it outright, and the row states the bare day here
+ * exactly as the Frozen row below states it.
+ */
+export function sandboxDestroyedOn(summary: SandboxSummary): string | null {
+  if (summary.destroyAt !== null) {
+    const day = formatSandboxDate(summary.destroyAt, true);
+    return summary.frozen ? day : `${day} unless used`;
+  }
+  return summary.withdrawalEndsAt === null
+    ? null
+    : formatSandboxUtcDay(summary.withdrawalEndsAt);
+}
+
 function statusRows(input: SandboxDetailsInput): SandboxDetailsRow[] {
   const { summary, now, viewerUserId } = input;
   const reportedAt = sandboxReportedAt(summary.lastActivityAt);
@@ -210,7 +255,7 @@ function statusRows(input: SandboxDetailsInput): SandboxDetailsRow[] {
   if (input.wakeString !== null) {
     rows.push({ label: "Suspend", value: input.wakeString });
   }
-  const startedBy = starter(input);
+  const startedBy = sandboxStarter(input);
   if (startedBy !== null) rows.push({ label: "Started by", value: startedBy });
   if (summary.keptBy !== null) {
     rows.push({
@@ -219,42 +264,9 @@ function statusRows(input: SandboxDetailsInput): SandboxDetailsRow[] {
     });
   }
   rows.push(...idleRows(summary));
-  // `destroyAt` wins wherever the server sends one, because it is the day the
-  // server will actually act on. A withdrawal does not suppress every
-  // `destroyAt`: a FROZEN row keeps its day-30 deadline, which is its own
-  // approved policy and is decided before the withdrawal is consulted
-  // (`destroyAtOf`), so a frozen withdrawn row carries both. Reading the
-  // withdrawal first there would name the later day while the Frozen row
-  // just below named the earlier one, and the server destroyed on the
-  // earlier one.
-  //
-  // The announced day answers only when there is no `destroyAt` to state,
-  // which is the ordinary withdrawn row: unfrozen, its resting deadline
-  // held.
-  //
-  // `unless used` belongs to ONE of these days: the resting deadline, which
-  // a wake really does reset — landing awake clears `restingSince`, so the
-  // clock starts over. It is false on the other two, for different reasons.
-  //
-  // Nothing the person does postpones a withdrawal. And a frozen row's
-  // day-30 day belongs to the freeze EPISODE, counted from its `frozenAt`:
-  // nothing moves that day later. What can remove it — a top-up, or, on a
-  // team row, a wake its payer's gate admits (`thawForWake`) — ENDS the
-  // episode and the deadline with it rather than deferring the day. So
-  // there is no postponement to offer: use either leaves this date exactly
-  // where it is or clears it outright, and the row states the bare day here
-  // exactly as the Frozen row below states it.
-  if (summary.destroyAt !== null) {
-    const day = formatSandboxDate(summary.destroyAt, true);
-    rows.push({
-      label: "Destroyed on",
-      value: summary.frozen ? day : `${day} unless used`,
-    });
-  } else if (summary.withdrawalEndsAt !== null) {
-    rows.push({
-      label: "Destroyed on",
-      value: formatSandboxUtcDay(summary.withdrawalEndsAt),
-    });
+  const destroyedOn = sandboxDestroyedOn(summary);
+  if (destroyedOn !== null) {
+    rows.push({ label: "Destroyed on", value: destroyedOn });
   }
   if (summary.frozen && summary.frozenAt !== null) {
     rows.push({
@@ -375,6 +387,7 @@ function stoppedUnasked(entry: SandboxOperation): boolean {
  */
 function stoppedVerb(entry: SandboxOperation): string {
   if (stoppedUnasked(entry)) return STOPPED_UNEXPECTEDLY_VERB;
+  if (sandboxStoppedFromAwakeByFailure(entry)) return "Stopped";
   return entry.outcomeCause === "failure"
     ? sandboxAfterFailedWake("Stopped")
     : "Stopped";
@@ -425,7 +438,7 @@ function operationCause(
 ): string | null {
   const { summary, viewerUserId } = input;
   if (stoppedUnasked(entry)) return null;
-  if (entry.actor !== null) {
+  if (entry.actor !== null && !sandboxStoppedFromAwakeByFailure(entry)) {
     const who = `by ${sandboxMemberName(entry.actor, viewerUserId)}`;
     return entry.gesture === null
       ? who
@@ -680,11 +693,11 @@ function exportStatusEntries(
  * earlier account's entry, never stands in for the control plane's word.
  * `null` when the refetch failed or no query answered.
  */
-async function freshAnswers<T>(
+async function freshAnswers(
   context: DetailsProviderContext,
   family: readonly unknown[],
   userId: string | null,
-): Promise<T[] | null> {
+): Promise<SandboxListResponse[] | null> {
   const startedAt = Date.now();
   // The family's per-account keys end with the account service and the user.
   const filters = {
@@ -693,23 +706,39 @@ async function freshAnswers<T>(
       query.queryKey.length === family.length + 2 &&
       query.queryKey.at(-1) === userId,
   };
+  const { queryClient } = context;
+  const cache = queryClient.getQueryCache();
+  const queries = cache.findAll(filters);
   try {
-    await context.queryClient.refetchQueries(filters, { throwOnError: true });
+    const answers = await Promise.all(
+      queries.map(async (query) => {
+        // The old entry and this load can share a millisecond. Require an
+        // update from the refetch or its own replacement before reading it.
+        const updates = query.state.dataUpdateCount;
+        await withListTrigger(queryClient, "sandbox-query:user-action", () =>
+          queryClient.refetchQueries(
+            { queryKey: query.queryKey, exact: true },
+            { throwOnError: true },
+          ),
+        );
+        if (
+          cache.get(query.queryHash) !== query ||
+          query.state.dataUpdateCount <= updates ||
+          query.state.dataUpdatedAt < startedAt
+        )
+          return null;
+        return queryClient.getQueryData<SandboxListResponse | null>(
+          query.queryKey,
+        );
+      }),
+    );
+    const fresh = answers.filter(
+      (answer) => answer !== null && answer !== undefined,
+    );
+    return fresh.length === 0 ? null : fresh;
   } catch {
     return null;
   }
-  const answers = context.queryClient
-    .getQueryCache()
-    .findAll(filters)
-    .flatMap((query) => {
-      const data = context.queryClient.getQueryData<T | null>(query.queryKey);
-      return query.state.dataUpdatedAt < startedAt ||
-        data === undefined ||
-        data === null
-        ? []
-        : [data];
-    });
-  return answers.length === 0 ? null : answers;
 }
 
 /** Why the sandbox needs attention, or `null` when nothing does. */
@@ -805,11 +834,7 @@ export async function sandboxDetailsProvider(
 ): Promise<DetailsEntry> {
   const viewerUserId = useAuthStore.getState().contextMetadata?.userId ?? null;
   const [lists, cost] = await Promise.all([
-    freshAnswers<SandboxListResponse>(
-      context,
-      sandboxQueryKeys.listAll(),
-      viewerUserId,
-    ),
+    freshAnswers(context, sandboxQueryKeys.listAll(), viewerUserId),
     readSandboxLedger(context, viewerUserId, subject.key),
   ]);
   if (

@@ -18,6 +18,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ArtifactSyncReading } from "@/lib/epic-sync-pill-state";
 import { MobileAppHeader } from "@/components/layout/header/mobile-app-header";
+import {
+  MobileStripFormContext,
+  type MobileStripForm,
+} from "@/components/layout/tabs/mobile-strip-form-context";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { useVoiceSessionStore } from "@/stores/voice/voice-session-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
@@ -106,6 +112,9 @@ vi.mock("@/lib/epic-selectors", () => ({
   useRegisteredEpicArtifactSyncReading: () => headerTitleState.reading,
 }));
 
+/** The strip beside the header on a phone turned sideways; `null` is upright. */
+let stripForm: MobileStripForm | null = null;
+
 function renderAt(path: string) {
   const rootRoute = createRootRoute({
     component: () => (
@@ -152,7 +161,11 @@ function renderAt(path: string) {
   // that dependency.
   render(
     <QueryClientProvider client={new QueryClient()}>
-      <RouterProvider router={router} />
+      <TooltipProvider>
+        <MobileStripFormContext.Provider value={stripForm}>
+          <RouterProvider router={router} />
+        </MobileStripFormContext.Provider>
+      </TooltipProvider>
     </QueryClientProvider>,
   );
 }
@@ -450,13 +463,10 @@ describe("MobileAppHeader", () => {
     ).not.toBeNull();
   });
 
-  // Notifications moved out of the hamburger drawer into this cluster; the
-  // drawer no longer carries a bell at all.
-  it("always renders the notifications control", async () => {
+  it("never draws the bell, which the menu holds", async () => {
     renderAt("/");
-    expect(
-      await screen.findByRole("button", { name: "Notifications" }),
-    ).not.toBeNull();
+    await screen.findByRole("button", { name: "Open menu" });
+    expect(screen.queryByRole("button", { name: "Notifications" })).toBeNull();
   });
 
   // The phone header drew the usage glyph whatever the switch said, the
@@ -647,6 +657,40 @@ describe("MobileAppHeader", () => {
   });
 });
 
+describe("MobileAppHeader while a call runs", () => {
+  beforeEach(() => {
+    setViewportWidth(PHONE_VIEWPORT_WIDTH);
+    useVoiceSessionStore
+      .getState()
+      .sessionConnecting(
+        { epicId: "epic-1", chatId: "chat-1", hostId: "host-1" },
+        "CI bot",
+      );
+  });
+  afterEach(() => {
+    cleanup();
+    stripForm = null;
+    useVoiceSessionStore.setState(useVoiceSessionStore.getInitialState(), true);
+    setViewportWidth(DESKTOP_VIEWPORT_WIDTH);
+  });
+
+  it.each([
+    { held: "upright", form: null, place: "row", inRow: false },
+    { held: "sideways", form: "expanded", place: "phone", inRow: true },
+  ] as const)(
+    "draws the call once on a phone held $held",
+    async ({ form, place, inRow }) => {
+      stripForm = form;
+      renderAt("/");
+
+      const control = await screen.findByTestId("header-call-control");
+
+      expect(control.dataset.place).toBe(place);
+      expect(screen.getByTestId("app-header").contains(control)).toBe(inRow);
+    },
+  );
+});
+
 describe("MobileAppHeader on a draft whose Send is pending", () => {
   const DRAFT_ID = "sending-draft";
 
@@ -701,9 +745,6 @@ describe("MobileAppHeader on a draft whose Send is pending", () => {
       true,
     );
     expect(isInert(screen.getByRole("button", { name: "Open menu" }))).toBe(
-      false,
-    );
-    expect(isInert(screen.getByRole("button", { name: "Notifications" }))).toBe(
       false,
     );
   });

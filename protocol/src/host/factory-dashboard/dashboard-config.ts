@@ -11,6 +11,9 @@ import {
  * A Bot changes a dashboard through its tools; a person reads it and resets
  * local overrides back to the inherited widgets. History is untouched by
  * either.
+ *
+ * Frozen: released apps read these. `@1` is the Work tab alone; every tab
+ * is `get@2.0` and `reset@2.0` in `dashboard-tabs.ts`.
  */
 
 const nonNegativeIntSchema = lazySchema(() => z.number().int().nonnegative());

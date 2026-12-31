@@ -7,8 +7,11 @@ import {
   type DictationPreparingStatus,
 } from "@/hooks/composer/use-dictation-availability";
 import { useDictationHotkey } from "@/hooks/composer/use-dictation-hotkey";
+import { hasPendingDictation } from "@/hooks/composer/use-send-once-ready";
 import { useVoiceDictation } from "@/hooks/composer/use-voice-dictation";
+import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useRunnerHost } from "@/providers/use-runner-host";
+import { useDictationInTask } from "@/lib/epics/writing-in-task";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
 import { createReportIssueDraftContext } from "@/lib/report-issue-draft-context";
@@ -28,6 +31,8 @@ export interface ComposerDictation {
   readonly dictationPreparing: DictationPreparingStatus | null;
   /** A speech session can still write a transcript into this composer. */
   readonly dictationSessionOpen: boolean;
+  /** Ends the session: no transcript of it is written any more. */
+  readonly cancelDictation: () => void;
 }
 
 /**
@@ -162,9 +167,18 @@ export function useComposerDictation(
     cancel: dictation.cancel,
   });
 
+  useDictationInTask(
+    useMaybeOpenEpicHandle()?.epicId ?? null,
+    hasPendingDictation({
+      dictationControl,
+      dictationSessionOpen: dictation.sessionOpen,
+    }),
+  );
+
   return {
     dictationControl,
     dictationPreparing: dictationAvailability.preparing,
     dictationSessionOpen: dictation.sessionOpen,
+    cancelDictation: dictation.cancel,
   };
 }

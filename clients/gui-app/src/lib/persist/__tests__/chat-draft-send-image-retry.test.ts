@@ -12,6 +12,7 @@ import {
   confirmTaskMessage,
   restartImageLedger,
 } from "./chat-draft-send-recovery.fixture";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 const harness = createMirroredDraftDeliveryHarness();
 const { openRenderer, start } = harness;
@@ -53,19 +54,19 @@ it("permits the same image bytes on an inline retry and refuses different bytes"
     ...renderer.mirror.captureComposerDraftDeliveries(address, "host-a"),
   };
   expect(
-    session.sendSeededUserMessage({ ...send, content: original }),
+    session.sendSeededUserMessage({ ...send, content: sendable(original) }),
   ).not.toBeNull();
   const inline = imagePrompt({
     b64content: Buffer.from(bytes).toString("base64"),
   });
   expect(
-    session.sendSeededUserMessage({ ...send, content: inline }),
+    session.sendSeededUserMessage({ ...send, content: sendable(inline) }),
   ).not.toBeNull();
   const changed = imagePrompt({
     b64content: Buffer.from([3, 2, 1]).toString("base64"),
   });
   expect(
-    session.sendSeededUserMessage({ ...send, content: changed }),
+    session.sendSeededUserMessage({ ...send, content: sendable(changed) }),
   ).toBeNull();
   expect(
     renderer.session.sent.filter((frame) => frame.kind === "send"),
@@ -121,7 +122,7 @@ async function startImageSend() {
     settings: PICKED_SETTINGS,
     attachments: [],
     deliveryPolicy: "auto",
-    content,
+    content: sendable(content),
     restore: {
       content,
       browserAnnotations: [],

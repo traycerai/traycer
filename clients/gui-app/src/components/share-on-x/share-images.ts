@@ -27,6 +27,9 @@ export async function captureAppWindow(): Promise<Blob | null> {
     y: 0,
     width: window.innerWidth,
     height: window.innerHeight,
+    // The window's size here is cut down to whole CSS pixels, so on a zoomed
+    // window it ends short of the last row and column.
+    edges: "cover",
   });
   if (bytes === null) return null;
   return new Blob([bytes], { type: "image/png" });

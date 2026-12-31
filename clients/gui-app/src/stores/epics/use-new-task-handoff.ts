@@ -3,6 +3,7 @@ import { useState } from "react";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   selectNewTaskHandoff,
+  selectOpeningHandoff,
   useInitialChatHandoffStore,
 } from "./initial-chat-handoff-store";
 
@@ -11,6 +12,23 @@ export function useNewTaskHandoff(epicId: string | null) {
   const userId = useAuthStore((state) => state.profile?.userId ?? null);
   return useInitialChatHandoffStore((state) =>
     selectNewTaskHandoff(state, epicId, userId),
+  );
+}
+
+/**
+ * The signed-in person's first message still on its way to this chat, from a
+ * new task or from a New bot or New thread tab.
+ */
+export function useFirstMessageHandoff(
+  epicId: string,
+  chat: { readonly id: string; readonly hostId: string | null },
+) {
+  const userId = useAuthStore((state) => state.profile?.userId ?? null);
+  const { id: chatId, hostId } = chat;
+  return useInitialChatHandoffStore((state) =>
+    hostId === null
+      ? null
+      : selectOpeningHandoff(state, { userId, hostId, epicId, chatId }),
   );
 }
 

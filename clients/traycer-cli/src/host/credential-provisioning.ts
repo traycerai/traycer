@@ -11,10 +11,8 @@ import {
   type CliRefusalEvidence,
   type CliSignInHandle,
 } from "../internal/cli-host-tokens";
-import {
-  hostStreamRpcRegistry,
-  type HostStreamRpcRegistry,
-} from "@traycer/protocol/host/registry";
+import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
+import { remoteCodeForLog } from "@traycer/protocol/framework/remote-code-for-log";
 import type { HostCredentialState } from "@traycer/protocol/framework/stream-ws-protocol";
 import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
 import {
@@ -54,6 +52,7 @@ import {
 } from "./pid-metadata";
 import { CLI_CLIENT_IDENTITY } from "../cli-version";
 import { generationsAgree } from "@traycer-clients/shared/host-client/host-ownership";
+import { loadHostContract } from "../internal/host-contract";
 import {
   callHostRpcAtResolvedEndpoint,
   PLAIN_DISPATCH,
@@ -138,6 +137,8 @@ export interface ClaimedHostHandoff {
   readonly allowCurrentProcess: boolean;
   /** The ownership the claim ended, `null` when the computer cannot name it. */
   readonly endedGeneration: number | null;
+  readonly requestedPersonal?: boolean;
+  readonly alreadyPersonal?: boolean;
 }
 
 export interface ProvisionHostCredentialOptions {
@@ -378,6 +379,7 @@ export async function provisionInstalledHostCredential(
     // so the first dial presents the held one.
     signIn = await acquireCliSignIn(options.auth, probeAbort.signal);
     const { lease, revalidator, tokens } = signIn;
+    const { hostStreamRpcRegistry } = await loadHostContract();
 
     const innerMint =
       afterClaim === undefined
@@ -758,15 +760,21 @@ export async function provisionInstalledHostCredential(
           // A personal binding at another generation than the claim's is an
           // earlier tenure's process, not the one this claim brought back.
           if (
-            binding.explicit ||
             binding.environment.ownerKind !== "user" ||
             binding.environment.ownerId !== claimantUserId ||
-            !generationsAgree(
-              binding.sharingGeneration,
-              afterClaim.endedGeneration === null
-                ? null
-                : afterClaim.endedGeneration + 1,
-            )
+            (binding.explicit
+              ? afterClaim.endedGeneration === null ||
+                (!afterClaim.requestedPersonal &&
+                  !afterClaim.alreadyPersonal) ||
+                binding.sharingGeneration !==
+                  afterClaim.endedGeneration +
+                    (afterClaim.requestedPersonal ? 2 : 1)
+              : !generationsAgree(
+                  binding.sharingGeneration,
+                  afterClaim.endedGeneration === null
+                    ? null
+                    : afterClaim.endedGeneration + 1,
+                ))
           )
             return null;
         } catch {
@@ -961,7 +969,7 @@ export async function provisionInstalledHostCredential(
               reasonKind: observation.reason?.kind ?? null,
               fatalCode:
                 observation.reason?.kind === "fatalError"
-                  ? observation.reason.details.code
+                  ? remoteCodeForLog(observation.reason.details.code)
                   : null,
             },
           );

@@ -1,3 +1,4 @@
+import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 import { useCallback, useEffect, useMemo } from "react";
 import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
@@ -5,7 +6,9 @@ import type { HostClient } from "@traycer-clients/shared/host-client/host-client
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
 
 import { useSlashCommands } from "@/hooks/composer/use-slash-commands";
+import type { AgentSkillsScope } from "@/hooks/harnesses/use-agent-skills-query";
 import type { HostRpcRegistry } from "@/lib/host";
+import { useHostAsleep } from "@/lib/host/asleep-sandbox-context";
 import type { SlashCommand } from "@/lib/composer/types";
 
 import type {
@@ -22,6 +25,8 @@ export interface UseSlashItemsParams {
   readonly harnessId: GuiHarnessId;
   readonly profileId: string | null;
   readonly workingDirectories: ReadonlyArray<string>;
+  /** See `UseSlashCommandsParams.agentSkills`. */
+  readonly agentSkills: AgentSkillsScope | null;
   /** See `UseSlashCommandsParams.localCommands`. */
   readonly localCommands: ReadonlyArray<SlashCommand>;
 }
@@ -59,6 +64,7 @@ export function useSlashItems(params: UseSlashItemsParams): void {
     harnessId,
     profileId,
     workingDirectories,
+    agentSkills,
     localCommands,
   } = params;
 
@@ -76,9 +82,16 @@ export function useSlashItems(params: UseSlashItemsParams): void {
     harnessId,
     profileId,
     workingDirectories,
+    agentSkills,
     enabled: active,
     localCommands,
   });
+
+  // Nothing reads a sleeping sandbox's commands: none are loading, and there
+  // is no read to try again.
+  const asleep = useHostAsleep(useRequesterHostId(hostClient));
+  const loading = (isLoading && !asleep) || Boolean(params.sandboxPending);
+  const loadFailed = error !== null && !asleep;
 
   const retryLoad = useCallback(() => {
     const hostId = hostClient?.getActiveHostId() ?? null;
@@ -103,18 +116,17 @@ export function useSlashItems(params: UseSlashItemsParams): void {
       slashScope,
       step: STATIC_STEP,
       items,
-      loading: isLoading || Boolean(params.sandboxPending),
+      loading,
       // A failed catalog fetch must render as an error with a retry, never as
       // "No matching commands" - an empty catalog and a dead provider are
       // different states.
-      loadFailed: error !== null,
-      retryLoad: error !== null ? retryLoad : null,
+      loadFailed,
+      retryLoad: loadFailed ? retryLoad : null,
     });
   }, [
     active,
-    error,
-    isLoading,
-    params.sandboxPending,
+    loadFailed,
+    loading,
     items,
     pickerStore,
     query,

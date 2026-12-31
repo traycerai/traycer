@@ -28,6 +28,13 @@ export interface ReplicaMemoryTelemetry {
   readonly rawChatOwnedStateBytes: number;
   readonly estimatedChatOwnedStateHeapBytes: number;
   readonly projectionRowCounts: EpicReplicaProjectionCounts;
+  /**
+   * Rows the artifact index stores hold (level rows plus pins), for tasks read
+   * through the index lane, whose projections hold no artifacts.
+   */
+  readonly artifactIndexRows: number;
+  /** The heap estimate those stores are charged on the epic-replicas plane. */
+  readonly estimatedArtifactIndexHeapBytes: number;
   readonly evictionEffectiveness: {
     readonly evictionsRequested: number;
     readonly bytesReclaimed: number;
@@ -84,6 +91,9 @@ export function collectReplicaMemoryTelemetry(
     estimatedChatOwnedStateHeapBytes:
       runtime.chatWindows.estimatedOwnedStateHeapBytes(),
     projectionRowCounts: runtime.epicReplicas.projectionRowCounts(),
+    artifactIndexRows: runtime.artifactIndexes.rowCount(),
+    estimatedArtifactIndexHeapBytes:
+      runtime.epicReplicas.estimatedArtifactIndexHeapBytes(),
     evictionEffectiveness: {
       evictionsRequested,
       bytesReclaimed,

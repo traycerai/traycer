@@ -3,13 +3,11 @@ import type {
   ProviderMcpServer,
   ProviderMcpTool,
   ProviderPlugin,
-  ProviderSkill,
 } from "@traycer/protocol/host/provider-native-schemas";
 import {
   filterProviderMcpServers,
   filterProviderMcpTools,
   filterProviderPlugins,
-  filterProviderSkills,
   isProviderListSearchActive,
 } from "@/components/settings/panels/provider-list-search-filter";
 
@@ -57,21 +55,6 @@ const TOOLS: readonly ProviderMcpTool[] = [
   },
 ];
 
-const SKILLS: readonly ProviderSkill[] = [
-  {
-    name: "find-skills",
-    description: "Helps users discover and install agent skills.",
-    path: "/Users/dev/.agents/skills/find-skills",
-    source: "shared",
-  },
-  {
-    name: "release-notes",
-    description: "Write release notes from a changeset.",
-    path: "/Users/dev/.traycer/managed-skills/release-notes",
-    source: "managed",
-  },
-];
-
 const PLUGINS: readonly ProviderPlugin[] = [
   {
     id: "pdf@openai-primary-runtime",
@@ -103,13 +86,12 @@ describe("provider resource fuzzy filters", () => {
   it("returns each input unchanged while search is inactive", () => {
     expect(filterProviderMcpServers(SERVERS, "   ")).toBe(SERVERS);
     expect(filterProviderMcpTools(TOOLS, "")).toBe(TOOLS);
-    expect(filterProviderSkills(SKILLS, "")).toBe(SKILLS);
     expect(filterProviderPlugins(PLUGINS, " ")).toBe(PLUGINS);
   });
 
   it("identifies whether a trimmed query is active", () => {
     expect(isProviderListSearchActive("  ")).toBe(false);
-    expect(isProviderListSearchActive("skill")).toBe(true);
+    expect(isProviderListSearchActive("plugin")).toBe(true);
   });
 
   it("fuzzily matches MCP server names", () => {
@@ -121,15 +103,6 @@ describe("provider resource fuzzy filters", () => {
   it("fuzzily matches deferred MCP tool inventory", () => {
     expect(filterProviderMcpTools(TOOLS, "seach code")).toEqual([TOOLS[0]]);
     expect(filterProviderMcpTools(TOOLS, "reachable")).toEqual([TOOLS[1]]);
-  });
-
-  it("matches skill descriptions and their stable path identity", () => {
-    expect(
-      filterProviderSkills(SKILLS, "discover").map((row) => row.name),
-    ).toEqual(["find-skills"]);
-    expect(
-      filterProviderSkills(SKILLS, ".agents").map((row) => row.name),
-    ).toEqual(["find-skills"]);
   });
 
   it("matches plugin manifest copy and the stable install id", () => {
@@ -155,7 +128,6 @@ describe("provider resource fuzzy filters", () => {
 
   it("returns no rows when the query matches nothing", () => {
     expect(filterProviderMcpServers(SERVERS, "zzzz-nope")).toEqual([]);
-    expect(filterProviderSkills(SKILLS, "zzzz-nope")).toEqual([]);
     expect(filterProviderPlugins(PLUGINS, "zzzz-nope")).toEqual([]);
   });
 });

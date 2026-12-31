@@ -384,6 +384,24 @@ describe("the state the caller resolved, not the summary's", () => {
     expect(sandboxSessionNotice(fallback, "resuming", NOW, false)).toBeNull();
   });
 
+  it("tells a resuming sandbox when it falls back to starting from its saved files, and says nothing while starting or without that detail", () => {
+    const diskResume = summaryOf("resuming", {
+      operation: operationOf("resuming", "starting-from-saved-disk"),
+    });
+    expect(sandboxSessionNotice(diskResume, "resuming", NOW, false)).toBe(
+      "Your sandbox is starting from its saved files. Running programs couldn't be kept.",
+    );
+    expect(sandboxSessionNotice(diskResume, "starting", NOW, false)).toBeNull();
+    expect(
+      sandboxSessionNotice(
+        summaryOf("resuming", { operation: null }),
+        "resuming",
+        NOW,
+        false,
+      ),
+    ).toBeNull();
+  });
+
   it("takes the stopped loss sentence from the resolved state alone", () => {
     const summary = summaryOf("awake", {
       operation: operationOf("stopped", lostDetail),

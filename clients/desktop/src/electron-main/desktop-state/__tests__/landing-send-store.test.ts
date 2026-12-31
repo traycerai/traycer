@@ -18,8 +18,10 @@ import {
 import {
   nodeUndeliveredSendsFs,
   type UndeliveredSendsFs,
+  type WriteAtEnd,
 } from "../undelivered-sends-store";
 import { FakeClock } from "./desktop-state-test-support";
+import { savedLandingSends } from "./saved-landing-sends";
 
 interface LogLine {
   readonly level: "info" | "warn" | "error";
@@ -65,6 +67,19 @@ class DeniedReadFs implements UndeliveredSendsFs {
         { code: "EACCES", path },
       );
     nodeUndeliveredSendsFs.writeFile(path, data);
+  }
+
+  writeUnforced(path: string, data: string): void {
+    nodeUndeliveredSendsFs.writeUnforced(path, data);
+  }
+
+  writeAt(path: string, at: number, data: string, end: WriteAtEnd): void {
+    if (this.deniedWrites)
+      throw Object.assign(
+        new Error(`EACCES: permission denied, open '${path}'`),
+        { code: "EACCES", path },
+      );
+    nodeUndeliveredSendsFs.writeAt(path, at, data, end);
   }
 
   rename(from: string, to: string): void {
@@ -348,11 +363,7 @@ it("retires with the delivery commit and keeps the ID after host confirmation, p
   expect(repeated.response.kind).toBe("stale");
   expect(repeated.changed).toBe(false);
   fs.deniedWrites = false;
-  const beforeWindowProof = await readFile(
-    join(directory, LANDING_SENDS_FILE_NAME),
-    "utf8",
-  );
-  expect(JSON.parse(beforeWindowProof)).toMatchObject({
+  expect(JSON.parse(savedLandingSends(directory))).toMatchObject({
     body: {
       deliveries: [
         {
@@ -475,11 +486,7 @@ it("retries a confirmed Send receipt after Clear without treating an older windo
   ).toBe("delete-confirmed");
   store.removalsWritten(receipt.revision);
   expect(store.view()?.deliveries).toEqual([]);
-  expect(
-    JSON.parse(
-      await readFile(join(directory, LANDING_SENDS_FILE_NAME), "utf8"),
-    ),
-  ).toMatchObject({
+  expect(JSON.parse(savedLandingSends(directory))).toMatchObject({
     body: {
       retirements: {
         entries: {
@@ -1035,6 +1042,122 @@ it("at the retention limit evicts the oldest eligible retirement and protects re
   store.dispose();
 });
 
+it.each([1, 2])(
+  "keeps the submitted landing version through restart and binds revision %d only once",
+  async (chosen) => {
+    const clock = new FakeClock(1000);
+    const logger = new LinesLogger();
+    const ledger = new DesktopStateService({
+      directory,
+      routes: DESKTOP_STATE_ROUTES,
+      fs: nodeDesktopStateFs,
+      clock,
+      logger,
+    });
+    service = ledger;
+    await ledger.load();
+    const open = () => {
+      const store = new LandingSendStore({
+        directory,
+        fs: nodeUndeliveredSendsFs,
+        clock,
+        logger,
+        ledger,
+      });
+      store.load();
+      store.attachWindows(() => ["w1"]);
+      return store;
+    };
+    const target = {
+      hostId: "host-a",
+      accountId: "account-a",
+      landing: {
+        storeId: crypto.randomUUID(),
+        expectedRevision: 2,
+        operationId: crypto.randomUUID(),
+        baseRevision: 1,
+        baseDigest: "b".repeat(64),
+        outstandingDigest: "a".repeat(64),
+        contentFingerprint: "submitted",
+      },
+    };
+    const draftId = "sent";
+    const first = open();
+    expect(
+      first.call(
+        {
+          kind: "retire-draft",
+          draftId,
+          clearRevision: 0,
+          deleteTarget: target,
+          hostDelivered: true,
+          hostDeleted: false,
+        },
+        "w1",
+        NO_COPIES,
+      ).response.kind,
+    ).toBe("draft-retired");
+    first.dispose();
+    const binding = open();
+    expect(binding.view()?.deliveries).toMatchObject([
+      { deleteTarget: target, sentLanding: target },
+    ]);
+    const bind = (store: LandingSendStore, revision: number) =>
+      store.call(
+        {
+          kind: "resolve-delete-target",
+          draftId,
+          hostId: target.hostId,
+          accountId: target.accountId,
+          bind: { operationId: target.landing.operationId, revision },
+        },
+        "w1",
+        NO_COPIES,
+      ).response.kind;
+    expect(bind(binding, 3)).toBe("stale");
+    expect(bind(binding, chosen)).toBe("delete-target-resolved");
+    binding.dispose();
+    const next = open();
+    expect(bind(next, chosen === 1 ? 2 : 1)).toBe("stale");
+    const frozen = {
+      ...target,
+      landing: { ...target.landing, boundRevision: chosen },
+    };
+    expect(next.view()?.deliveries).toMatchObject([
+      { deleteTarget: frozen, sentLanding: frozen },
+    ]);
+    const revision = next.view()?.deliveryRevision;
+    if (!revision) throw new Error("missing retirement");
+    next.call({ kind: "ack", revision }, "w1", NO_COPIES);
+    const settle = {
+      kind: "confirm-delete" as const,
+      draftId,
+      revision,
+      ...target,
+    };
+    expect(
+      next.call(
+        {
+          ...settle,
+          landing: { ...target.landing, operationId: crypto.randomUUID() },
+        },
+        "w1",
+        NO_COPIES,
+      ).response.kind,
+    ).toBe("stale");
+    expect(next.call(settle, "w1", NO_COPIES).response.kind).toBe(
+      "delete-confirmed",
+    );
+    next.removalsWritten(revision);
+    next.dispose();
+    const last = open();
+    expect(last.view()?.deliveries).toMatchObject([
+      { deleteTarget: null, sentLanding: frozen },
+    ]);
+    last.dispose();
+  },
+);
+
 it("holds an ambiguous retirement until the directory sync makes it durable", async () => {
   const clock = new FakeClock(1_000);
   const options = {
@@ -1437,14 +1560,13 @@ it.each([
     expect(store.call(confirm, "w1", NO_COPIES).response.kind).toBe(
       "delete-confirmed",
     );
-    const path = join(directory, LANDING_SENDS_FILE_NAME);
-    expect(await readFile(path, "utf8")).not.toContain(scope.accountId);
+    expect(savedLandingSends(directory)).not.toContain(scope.accountId);
     const fence = ledger.clearFence();
     if (fence === null) throw new Error("expected a readable Clear fence");
     const account = credentialAccountHash(scope.accountId);
     store.retireAccount(account, fence);
     store.load();
-    expect(await readFile(path, "utf8")).not.toContain(scope.accountId);
+    expect(savedLandingSends(directory)).not.toContain(scope.accountId);
     expect(store.retiredState(draftId)).toBe("retired");
     store.resumeAccount(account);
     expect(

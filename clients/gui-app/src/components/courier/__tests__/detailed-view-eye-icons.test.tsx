@@ -1,11 +1,11 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
-import { NewBotsDetailedViewToggle } from "@/components/courier/courier-detailed-view-toggle";
-import { setNewBotsDetailedView } from "@/stores/courier/courier-detailed-view-store";
+import { DefaultViewToggle } from "@/components/courier/courier-detailed-view-toggle";
+import { setDefaultDetailedView } from "@/stores/courier/courier-detailed-view-store";
 
 afterEach(() => {
   cleanup();
-  setNewBotsDetailedView(false);
+  setDefaultDetailedView(false);
 });
 
 function expectIcon(button: HTMLElement, expected: string): void {
@@ -16,8 +16,8 @@ function expectIcon(button: HTMLElement, expected: string): void {
 
 describe("New task Detailed view eye icon", () => {
   it("tracks Focused and Detailed view across a click", () => {
-    setNewBotsDetailedView(false);
-    render(<NewBotsDetailedViewToggle />);
+    setDefaultDetailedView(false);
+    render(<DefaultViewToggle />);
     const button = screen.getByTestId("courier-detailed-view-toggle");
     expectIcon(button, "lucide-eye-closed");
 

@@ -1,683 +1,230 @@
-import type { ReactNode } from "react";
-import type { UseQueryResult } from "@tanstack/react-query";
-import { Bot, ChevronRight, Lock, Search } from "lucide-react";
-import { skillsReadFailed } from "@/components/settings/environment/mcp-skills-copy";
-import { useConfigurationEnvironmentId } from "@/components/settings/environment/configuration-source";
-import { DiffersOnLink } from "@/components/settings/environment/environment-host-controls";
-import {
-  diffingHostIdsForKeySuffix,
-  useEnvironmentOverrideHosts,
-  type EnvironmentOverrideHost,
-} from "@/components/settings/environment/environment-host-controls-model";
-import { useHostOverridesSummaryReadQuery } from "@/hooks/environment/use-host-overrides-summary-query";
-import type { HostOverrideSummaryHostRead } from "@traycer-clients/shared/environment/host-overrides";
-import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
-import { BotMascot } from "@/components/task-bots/bot-mascot";
-import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
-import { Badge } from "@/components/ui/badge";
+import { useRef, type ReactNode } from "react";
+import { isSandboxHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
+import { ArrowUpDown, ChevronRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import {
-  InputGroup,
-  InputGroupAddon,
-  InputGroupInput,
-} from "@/components/ui/input-group";
-import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
-import { useNewSkillsSettingChanging } from "@/hooks/skill-store/use-new-skills-setting-mutation";
-import { useCompactRelativeTime } from "@/lib/relative-time";
-import {
-  skillName,
-  type Author,
-  type ListedSkill,
-  type SkillList,
+import { useIsTeamTask } from "@/hooks/epic/use-is-team-task";
+import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
+import { isCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
+import type {
+  SkillWithCopy,
+  WaitingChange,
 } from "@/lib/skill-store/skill-store-answers";
 import {
-  authorIsAgent,
-  authorName,
-  authorWhere,
-  frozenLockTooltip,
-  reachesWholeEnvironment,
-  sourceUpdatePublisher,
+  runsOnYourOwn,
+  type BotPlace,
 } from "@/lib/skill-store/skill-store-words";
+import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
+import type { ListRow } from "./skill-list-model";
+import { SkillListRead } from "./skill-list-read";
 import {
-  skillsPickKey,
-  skillsPickName,
-  type SkillsPick,
-} from "@/lib/skill-store/skills-pick";
-import { cn } from "@/lib/utils";
-import { useJustAddedSkillStore } from "@/stores/settings/just-added-skill-store";
+  NO_TICKS,
+  type ChangeSkillListView,
+  type SkillListView,
+} from "./skill-list-view";
 import type { OpenOverList } from "./skill-open-selection";
-import { AuthorChatMark } from "./author-chat-mark";
-import { InfoTip } from "./info-tip";
-import { NeedsApproval } from "./needs-approval";
-import { customizedTooltipFor, sourceMark } from "./skill-dialog-words";
+import { SkillTable } from "./skill-table";
+import { SkillValueMark } from "./skill-value-mark";
 import {
-  FROM_TRAYCER,
-  listedRows,
-  rowMatches,
-  type ListRow,
-  type PickList,
-  type SubGroup,
-} from "./skill-list-model";
-import { SkillPlaceChip } from "./skill-place-chip";
-import { SkillWaitingDot } from "./skill-waiting-dot";
-import type { PickListing, ShippedRead } from "./use-pick-listing";
+  botTableContents,
+  filterColumns,
+  matchingRows,
+  placeValue,
+  sortChoices,
+  tableContents,
+  ticksInTable,
+} from "./skill-table-model";
+import { TableFilter, TableFilterChips } from "./table-filter";
+import { TableChoice } from "./table-choice";
+import { TableGroupBy } from "./table-group-by";
+import { TableSearch, TableTally, TableToolbar } from "./table-tools";
+import { ALL_OPEN, foldingOnSearch } from "./table-values";
+import { useHeldRows } from "./use-held-rows";
 
-/**
- * The Skills tab: Needs approval, the search and the pick's three groups. A
- * read that fails keeps the last list on screen, with what is open over it;
- * the failure is said only when there is nothing to show.
- */
-export function SkillListTab(props: {
-  readonly pick: SkillsPick;
-  readonly list: UseQueryResult<SkillList | null>;
-  readonly listing: PickListing;
-  /** The list or Deleted could not be read; said beside the last list, or alone with none. */
+/** A bot whose table shows. */
+export interface TableBot extends BotPlace {
+  readonly taskId: string;
+  /** The computer it runs on, null where its task names none. */
+  readonly hostId: string | null;
+}
+
+interface SkillListTabProps {
+  readonly environment: SkillsPickEnvironment;
+  /** The environment's; undefined until the list has answered. */
+  readonly rows: readonly ListRow[] | undefined;
+  /** The list could not be read; said beside the last list, or alone with none. */
   readonly failed: boolean;
   readonly onRetry: () => void;
-  readonly search: string;
-  readonly onSearch: (search: string) => void;
-  readonly onPick: (pick: SkillsPick) => void;
-  readonly onChangeNewSkills: () => void;
+  /** Whose skills the table holds; null for the whole list. */
+  readonly bot: TableBot | null;
+  /** Goes back from a bot's table to the whole list. */
+  readonly onWholeList: () => void;
+  /** The shown table's. */
+  readonly view: SkillListView;
+  readonly onView: ChangeSkillListView;
   readonly onOpen: (selection: OpenOverList) => void;
-}): ReactNode {
-  const { list, listing } = props;
-  const environmentId = useConfigurationEnvironmentId();
-  const isEnvPick = props.pick.kind === "environment" && environmentId !== null;
-  const overrideHosts = useEnvironmentOverrideHosts();
-  const overrideSummary = useHostOverridesSummaryReadQuery({
-    environmentId,
-    enabled: isEnvPick,
-  });
-  const rowOverrides = isEnvPick
-    ? { hosts: overrideHosts, summary: overrideSummary.data }
-    : null;
-  const changingNewSkills = useNewSkillsSettingChanging(
-    props.pick.environment.environmentId,
-  );
-  const readFailure = (
-    <TeamReadFailed
-      message={skillsReadFailed(props.pick.environment.name)}
+  /** Opens a change that has to be decided on before the skill's mode can be set. */
+  readonly onReview: (skill: SkillWithCopy, change: WaitingChange) => void;
+}
+
+/** The Shared tab: the skills of the environment, or of one bot, in one table, with its search, its filter, its grouping and its sort over it. */
+export function SkillListTab(props: SkillListTabProps): ReactNode {
+  const { environment, bot, rows } = props;
+  const list = (
+    <SkillListRead
+      environmentName={environment.name}
+      failed={props.failed}
       onRetry={props.onRetry}
-    />
+    >
+      {rows === undefined ? null : <SkillList {...props} rows={rows} />}
+    </SkillListRead>
   );
-  if (
-    list.data !== undefined &&
-    list.data !== null &&
-    listing.list !== undefined
-  )
-    return (
-      <div className="flex flex-col gap-4">
-        {/* A failed re-read of the list or Deleted keeps the last list, with
-            Retry beside it: built-in actions stay off until both read again. */}
-        {props.failed ? readFailure : null}
-        <NeedsApproval
-          pickKey={skillsPickKey(props.pick)}
-          environment={props.pick.environment}
-          rows={listing.list.waiting}
-          newSkillsFrozen={list.data.newSkillsFrozen}
-          newSkillsDisabled={list.isError || changingNewSkills}
-          onChangeNewSkills={props.onChangeNewSkills}
-          onOpenReview={(row) =>
-            props.onOpen({
-              kind: "review",
-              skillId: row.skill.skillId,
-              version: row.changes[0].version,
-            })
-          }
-        />
-        <SkillSearch value={props.search} onChange={props.onSearch} />
-        <div
-          aria-label="Skills"
-          className="@container/skills flex flex-col overflow-hidden rounded-lg border border-border/60"
-        >
-          {props.search.trim() === "" ? (
-            <PickGroups
-              pick={props.pick}
-              list={listing.list.groups}
-              shipped={listing.shipped}
-              rowOverrides={rowOverrides}
-              onPick={props.onPick}
-              onOpen={props.onOpen}
-            />
-          ) : (
-            <>
-              <SearchedRows
-                list={listing.list.groups}
-                search={props.search}
-                rowOverrides={rowOverrides}
-                onOpen={props.onOpen}
-              />
-              {/* Built-ins not yet read are not searched; say so, with its Retry. */}
-              <ShippedState
-                shipped={listing.shipped}
-                environmentName={props.pick.environment.name}
-              />
-            </>
-          )}
-        </div>
-      </div>
-    );
-  if (props.failed) return readFailure;
+  if (bot === null) return list;
   return (
-    <p role="status" className="flex items-center">
-      <MutedAgentSpinner />
+    <div className="flex min-w-0 flex-col gap-3">
+      <div className="flex min-w-0 flex-col gap-1">
+        <BotCrumb
+          environment={environment}
+          bot={bot}
+          onWholeList={props.onWholeList}
+        />
+        {environment.personal ? (
+          <RunsOnLine bot={bot} personalId={environment.environmentId} />
+        ) : null}
+      </div>
+      {list}
+    </div>
+  );
+}
+
+/** Over a bot's table: whose it is, after the way back to the whole list. */
+function BotCrumb(props: {
+  readonly environment: SkillsPickEnvironment;
+  readonly bot: BotPlace;
+  readonly onWholeList: () => void;
+}): ReactNode {
+  const { environment, bot } = props;
+  const { mark, label } = placeValue(environment, bot);
+  return (
+    <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-ui-sm text-muted-foreground">
+      <Button
+        type="button"
+        variant="plain-link"
+        size="inline"
+        className="max-w-full min-w-0 shrink"
+        onClick={props.onWholeList}
+      >
+        <span className="truncate">Skills in {environment.name}</span>
+      </Button>
+      <ChevronRight aria-hidden className="size-3.5 shrink-0" />
+      <span className="flex min-w-0 items-center gap-1.5">
+        {mark === null ? null : <SkillValueMark mark={mark} />}
+        <span className="truncate font-medium text-foreground">{label}</span>
+      </span>
+    </div>
+  );
+}
+
+/**
+ * Why a bot that works in a team's task has the person's own skills. Nothing
+ * for a computer the person's list no longer has, such as a destroyed sandbox.
+ */
+function RunsOnLine(props: {
+  readonly bot: TableBot;
+  readonly personalId: string;
+}): ReactNode {
+  const { taskId, hostId } = props.bot;
+  const teamTask = useIsTeamTask(taskId, props.personalId);
+  const computer = useHostDirectoryEntry(hostId);
+  if (!teamTask || computer === null) return null;
+  return (
+    <p className="text-ui-sm text-muted-foreground">
+      {runsOnYourOwn(isSandboxHostDirectoryEntry(computer))}
     </p>
   );
 }
 
-function SkillSearch(props: {
-  readonly value: string;
-  readonly onChange: (value: string) => void;
-}): ReactNode {
-  return (
-    <InputGroup className="h-8 w-full sm:max-w-60">
-      <InputGroupAddon align="inline-start">
-        <Search className="size-3.5" aria-hidden />
-      </InputGroupAddon>
-      <InputGroupInput
-        type="search"
-        value={props.value}
-        onChange={(event) => props.onChange(event.target.value)}
-        placeholder="Search skills"
-        aria-label="Search skills"
-        autoComplete="off"
-        spellCheck={false}
-      />
-    </InputGroup>
+function SkillList(
+  props: SkillListTabProps & { readonly rows: readonly ListRow[] },
+): ReactNode {
+  const { environment, bot, onView } = props;
+  const table =
+    bot === null
+      ? tableContents(environment, props.rows)
+      : botTableContents(environment, bot, props.rows);
+  const view = { ...props.view, ticks: ticksInTable(table, props.view.ticks) };
+  const listed = useHeldRows(
+    table.rows,
+    matchingRows(table, view.search, view.ticks, null),
+    props.view,
   );
-}
-
-interface SkillRowOverrides {
-  readonly hosts: readonly EnvironmentOverrideHost[];
-  readonly summary: readonly HostOverrideSummaryHostRead[] | undefined;
-}
-
-/** The three groups, each heading with its line, in the words of the pick. */
-function PickGroups(props: {
-  readonly pick: SkillsPick;
-  readonly list: PickList;
-  readonly shipped: ShippedRead;
-  readonly rowOverrides: SkillRowOverrides | null;
-  readonly onPick: (pick: SkillsPick) => void;
-  readonly onOpen: (selection: OpenOverList) => void;
-}): ReactNode {
-  const { pick, list } = props;
-  const name = skillsPickName(pick);
-  const whole = pick.kind === "environment";
+  const searchField = useRef<HTMLInputElement>(null);
+  const filters = filterColumns(table, view, onView);
+  const clear = () =>
+    onView((set) => ({ ...set, search: "", ticks: NO_TICKS }));
+  // What was pressed goes with what it cleared, so the keyboard goes on from
+  // the search. On a touch screen that would open the keyboard over the list.
+  const focusSearch = () => {
+    if (!isCoarsePointer()) searchField.current?.focus();
+  };
   return (
     <>
-      <GroupHeading
-        text={whole ? `For all of ${name}` : `For ${name}`}
-        help={
-          pick.kind === "bot"
-            ? `Skills only ${name} uses.`
-            : `Skills every agent in ${name} uses.`
-        }
-      />
-      {list.own.length === 0 ? (
-        <p className="px-3 py-2.5 text-ui-xs text-muted-foreground">
-          Nothing here yet.
-        </p>
-      ) : (
-        <Rows
-          rows={list.own}
-          rowOverrides={props.rowOverrides}
-          onOpen={props.onOpen}
+      <TableToolbar>
+        <TableSearch
+          field={searchField}
+          label="Search skills"
+          beside={34.25}
+          value={view.search}
+          onChange={(search) =>
+            onView((set) => ({
+              ...set,
+              search,
+              folding: foldingOnSearch(set.folding, search),
+            }))
+          }
         />
-      )}
-      {list.inside.length === 0 ? null : (
-        <>
-          <GroupHeading
-            text={
-              whole
-                ? `For specific tasks and bots in ${name}`
-                : `For specific bots in ${name}`
-            }
-            help={`Skills that only specific ${whole ? "tasks or bots" : "bots"} in ${name} use.`}
-          />
-          {list.inside.map((group) => (
-            <SubGroupRows
-              key={group.key}
-              group={group}
-              environmentId={pick.environment.environmentId}
-              notice={null}
-              rowOverrides={null}
-              onPick={props.onPick}
-              onOpen={props.onOpen}
-            />
-          ))}
-        </>
-      )}
-      {list.outside.length === 0 ? null : (
-        <>
-          <GroupHeading
-            text={`From outside ${name}`}
-            help={`Skills that reach ${name} from somewhere else.`}
-          />
-          {list.outside.map((group) => (
-            <SubGroupRows
-              key={group.key}
-              group={group}
-              environmentId={pick.environment.environmentId}
-              rowOverrides={
-                group.key === FROM_TRAYCER ? props.rowOverrides : null
-              }
-              notice={
-                group.key === FROM_TRAYCER ? (
-                  <ShippedState
-                    shipped={props.shipped}
-                    environmentName={pick.environment.name}
-                  />
-                ) : null
-              }
-              onPick={props.onPick}
-              onOpen={props.onOpen}
-            />
-          ))}
-        </>
-      )}
-    </>
-  );
-}
-
-function GroupHeading(props: {
-  readonly text: string;
-  readonly help: string;
-}): ReactNode {
-  return (
-    <div className="flex items-center gap-1.5 border-t border-border/60 bg-foreground/3 px-3 pt-3 pb-1.5 text-ui-xs font-semibold first:border-t-0">
-      {props.text}
-      <InfoTip label={props.help} mark="info" side="bottom" />
-    </div>
-  );
-}
-
-/** A heading can only narrow the sidebar's current environment. */
-function SubGroupRows(props: {
-  readonly group: SubGroup;
-  readonly environmentId: string;
-  /** Said under the rows: why Traycer's built-ins are not all listed. */
-  readonly notice: ReactNode;
-  readonly rowOverrides: SkillRowOverrides | null;
-  readonly onPick: (pick: SkillsPick) => void;
-  readonly onOpen: (selection: OpenOverList) => void;
-}): ReactNode {
-  const { group } = props;
-  const { picks } = group;
-  return (
-    <>
-      <div className="border-t border-border/60 px-3 pt-2.5 pb-1 pl-6 text-ui-xs font-semibold text-muted-foreground">
-        {picks === null ||
-        picks.environment.environmentId !== props.environmentId ? (
-          group.heading
-        ) : (
-          <Button
-            type="button"
-            variant="plain-link"
-            size="inline-xs"
-            onClick={() => props.onPick(picks)}
-          >
-            {picks.kind === "bot" ? (
-              <BotMascot
-                chatId={picks.chatId}
-                appearance={picks.appearance}
-                size={14}
-              />
-            ) : null}
-            {group.heading}
-            <ChevronRight data-icon="inline-end" aria-hidden />
-          </Button>
-        )}
-      </div>
-      <Rows
-        rows={group.rows}
-        rowOverrides={props.rowOverrides}
-        onOpen={props.onOpen}
-      />
-      {props.notice}
-    </>
-  );
-}
-
-/** Under Traycer's built-ins: why the app's own are not listed, while they are not. */
-function ShippedState(props: {
-  readonly shipped: ShippedRead;
-  readonly environmentName: string;
-}): ReactNode {
-  const { shipped } = props;
-  if (shipped.kind === "listed") return null;
-  return (
-    <div className="border-t border-border/60 px-3 py-2.5">
-      {shipped.kind === "reading" ? <MutedAgentSpinner /> : null}
-      {/* The rest of the page is read from the cloud and needs no computer;
-          only Traycer's built-ins come from one. So this says when they
-          show, and sends nobody off to start a computer for them. */}
-      {shipped.kind === "needs-host" ? (
-        <p role="status" className="text-ui-sm text-muted-foreground">
-          Built-in skills show when a computer in {props.environmentName} is
-          online.
-        </p>
-      ) : null}
-      {shipped.kind === "failed" ? (
-        <TeamReadFailed
-          message={skillsReadFailed(props.environmentName)}
-          onRetry={shipped.retry}
+        <TableFilter columns={filters} />
+        <TableGroupBy
+          columns={filters.map(({ id, label }) => ({ id, label }))}
+          groupBy={view.groupBy}
+          onGroupBy={(groupBy) =>
+            onView((set) => ({ ...set, groupBy, folding: ALL_OPEN }))
+          }
+          onFold={(folding) => onView((set) => ({ ...set, folding }))}
         />
-      ) : null}
-    </div>
-  );
-}
-
-/** While the search has text: the rows it leaves, each once, without headings. */
-function SearchedRows(props: {
-  readonly list: PickList;
-  readonly search: string;
-  readonly rowOverrides: SkillRowOverrides | null;
-  readonly onOpen: (selection: OpenOverList) => void;
-}): ReactNode {
-  const seen = new Set<string>();
-  const rows = listedRows(props.list).filter((row) => {
-    if (seen.has(row.key) || !rowMatches(row, props.search)) return false;
-    seen.add(row.key);
-    return true;
-  });
-  if (rows.length === 0)
-    return (
-      <p className="px-3 py-4 text-ui-sm text-muted-foreground">
-        No skills match.
-      </p>
-    );
-  return (
-    <Rows rows={rows} rowOverrides={props.rowOverrides} onOpen={props.onOpen} />
-  );
-}
-
-function Rows(props: {
-  readonly rows: readonly ListRow[];
-  readonly rowOverrides: SkillRowOverrides | null;
-  readonly onOpen: (selection: OpenOverList) => void;
-}): ReactNode {
-  return props.rows.map((row) => (
-    <SkillListEntry
-      key={row.key}
-      row={row}
-      rowOverrides={props.rowOverrides}
-      onOpen={() => props.onOpen(row.opens)}
-    />
-  ));
-}
-
-function skillOverrideSuffix(row: ListRow): string | null {
-  if (row.skill !== null) return `:store:${row.skill.skillId}`;
-  if (row.builtIn !== null) return `:builtin:${row.builtIn.id}`;
-  return null;
-}
-
-function resolveSkillRowDiffingIds(
-  row: ListRow,
-  rowOverrides: SkillRowOverrides | null,
-): readonly string[] {
-  if (rowOverrides === null || !reachesWholeEnvironment(row.places)) return [];
-  const suffix = skillOverrideSuffix(row);
-  if (suffix === null) return [];
-  return diffingHostIdsForKeySuffix(
-    rowOverrides.summary,
-    ["skill_provider_toggle"],
-    suffix,
-  );
-}
-
-function SkillRowChips(props: { readonly row: ListRow }): ReactNode {
-  const { row } = props;
-  const mark = row.source === null ? null : sourceMark(row.source);
-  return (
-    <span className="col-span-2 col-start-1 row-start-3 flex min-w-0 items-center gap-1.5 overflow-hidden @min-[28rem]/skills:col-span-1 @min-[28rem]/skills:col-start-3 @min-[28rem]/skills:row-start-1 @min-[28rem]/skills:justify-end">
-      {row.notInUse === null ? null : (
-        <NotInUse row={row} usedInstead={row.notInUse.usedInstead} />
-      )}
-      {mark === null ? null : (
-        <>
-          <TextChip
-            text={mark.label}
-            tooltip={mark.tooltip}
-            truncate={row.source?.kind !== "built_in"}
-          />
-          {row.customized ? (
-            <TextChip
-              text="Customized"
-              tooltip={customizedTooltipFor(row.source)}
-              truncate={false}
-            />
-          ) : null}
-        </>
-      )}
-      {/* A built-in says only where it reaches less or more than all of its environment. */}
-      {row.builtIn !== null && reachesWholeEnvironment(row.places) ? null : (
-        <SkillPlaceChip places={row.places} owner={row.owner} />
-      )}
-    </span>
-  );
-}
-
-/**
- * A row opens its skill. The optional Differs link sits beside the button.
- * Wide, the name's column is as wide on every row, so the descriptions start
- * together. Under 28rem the name keeps the row's width beside who changed it,
- * and the description and the chips each take a line of their own. There the
- * name's column is sized to the name first and who changed it takes the rest:
- * a grid fills a content-sized column before a `1fr` one, so the other way
- * round a long author squeezed the name to nothing. Who changed it keeps
- * 4.5rem, as on the wide row, for its mark and age.
- */
-function SkillListEntry(props: {
-  readonly row: ListRow;
-  readonly rowOverrides: SkillRowOverrides | null;
-  readonly onOpen: () => void;
-}): ReactNode {
-  const { row } = props;
-  const justAdded = useJustAddedSkillStore(
-    (state) => row.skill !== null && state.skillIds.has(row.skill.skillId),
-  );
-  const sourceUpdate = row.waiting
-    .map(sourceUpdatePublisher)
-    .find((publisher): publisher is string => publisher !== null);
-  const diffingIds = resolveSkillRowDiffingIds(row, props.rowOverrides);
-  const mainButton = (
-    <button
-      type="button"
-      onClick={props.onOpen}
-      className={cn(
-        justAdded && "skill-row-added",
-        diffingIds.length === 0
-          ? "w-full border-t border-border/60"
-          : "min-w-0 flex-1",
-        "grid grid-cols-[minmax(0,max-content)_minmax(4.5rem,1fr)] items-center gap-x-4 gap-y-0.5 px-3 py-1.5 text-left text-ui-sm outline-none hover:bg-foreground/5 focus-visible:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset @min-[28rem]/skills:h-10 @min-[28rem]/skills:grid-cols-[min(12rem,30%)_minmax(0,1fr)_auto_minmax(4.5rem,min(24%,12rem))] @min-[28rem]/skills:py-0",
-      )}
-    >
-      <span className="col-start-1 row-start-1 flex min-w-0 items-center gap-1.5 font-medium">
-        {row.waiting.length === 0 ? null : (
-          <SkillWaitingDot sourcePublisher={sourceUpdate ?? null} />
-        )}
-        <span
-          className={cn(
-            "truncate",
-            row.notInUse !== null && "text-muted-foreground",
-          )}
+        <TableChoice
+          icon={ArrowUpDown}
+          label="Sort by"
+          options={sortChoices(table)}
+          value={view.sort.column}
+          onChoose={(column) =>
+            onView((set) => ({ ...set, sort: { column, reversed: false } }))
+          }
         >
-          {row.name}
-        </span>
-        {row.mode === "frozen" ? (
-          <TooltipWrapper
-            label={frozenLockTooltip(row.owner.kind === "user")}
-            side="top"
-            sideOffset={undefined}
-            align="center"
-          >
-            <Lock
-              role="img"
-              aria-label="Frozen"
-              className="size-3 shrink-0 text-muted-foreground"
-            />
-          </TooltipWrapper>
-        ) : null}
-      </span>
-      <span className="col-span-2 col-start-1 row-start-2 min-w-0 truncate text-muted-foreground @min-[28rem]/skills:col-span-1 @min-[28rem]/skills:col-start-2 @min-[28rem]/skills:row-start-1">
-        {row.descriptionLine}
-      </span>
-      <SkillRowChips row={row} />
-      <span className="col-start-2 row-start-1 flex min-w-0 justify-end @min-[28rem]/skills:col-start-4">
-        {row.lastChange === null ? (
-          <TooltipWrapper
-            label="Shipped with the app."
-            side="top"
-            sideOffset={undefined}
-            align="end"
-          >
-            <span className="text-ui-xs text-muted-foreground">Traycer</span>
-          </TooltipWrapper>
-        ) : (
-          <ChangedBy
-            event="Last changed"
-            by={row.lastChange.by}
-            at={row.lastChange.at}
-          />
-        )}
-      </span>
-    </button>
-  );
-  if (diffingIds.length === 0 || props.rowOverrides === null) {
-    return mainButton;
-  }
-  return (
-    <div className="flex items-center border-t border-border/60">
-      {mainButton}
-      <div className="shrink-0 pr-3">
-        <DiffersOnLink
-          hosts={props.rowOverrides.hosts}
-          diffingHostIds={diffingIds}
-          tab="providers"
-          providerId={null}
-          segment="skills"
-          focusKey={row.skill?.skillId ?? row.builtIn?.id ?? row.name}
-          returnTo={{
-            section: "skills",
-            label: "Skills",
-          }}
-          hostFilterLabel={row.name}
-          className={undefined}
+          {null}
+        </TableChoice>
+        <TableTally
+          shown={listed.length}
+          all={table.rows.length}
+          as={{ one: "skill", many: "skills" }}
         />
-      </div>
-    </div>
-  );
-}
-
-function TextChip(props: {
-  readonly text: string;
-  readonly tooltip: string;
-  readonly truncate: boolean;
-}): ReactNode {
-  return (
-    <TooltipWrapper
-      label={props.tooltip}
-      side="top"
-      sideOffset={undefined}
-      align="end"
-    >
-      {props.truncate ? (
-        <Badge variant="muted" className="min-w-0 max-w-full shrink">
-          <span className="truncate">{props.text}</span>
-        </Badge>
-      ) : (
-        <Badge variant="muted" className="shrink-0">
-          {props.text}
-        </Badge>
-      )}
-    </TooltipWrapper>
-  );
-}
-
-/** The "not in use" mark: another skill of this name wins for every agent this one reaches. */
-function NotInUse(props: {
-  readonly row: ListRow;
-  readonly usedInstead: ListedSkill | null;
-}): ReactNode {
-  const { usedInstead, row } = props;
-  const line =
-    usedInstead === null ||
-    usedInstead.owner.name === null ||
-    (usedInstead.owner.kind === row.owner.kind &&
-      usedInstead.owner.name === row.owner.name)
-      ? "Another skill with this name is used instead."
-      : `${usedInstead.owner.name}'s ${skillName(usedInstead)} is used instead.`;
-  return (
-    <TooltipWrapper label={line} side="top" sideOffset={undefined} align="end">
-      <span className="shrink-0 text-ui-xs text-muted-foreground">
-        not in use
-        <span className="sr-only"> {line}</span>
-      </span>
-    </TooltipWrapper>
-  );
-}
-
-/**
- * Who did something to a skill and how long ago: on a row, who made the text
- * in use, which a first reader would otherwise take for whoever created the
- * skill, so the tooltip says which `event` it was, and where an agent works.
- * A leaf, so the minute clock repaints only this.
- */
-export function ChangedBy(props: {
-  readonly event: "Last changed" | "Removed";
-  readonly by: Author | null;
-  readonly at: number;
-}): ReactNode {
-  const age = useCompactRelativeTime(props.at);
-  const when = age === "now" ? "just now" : `${age} ago`;
-  if (props.by === null)
-    return (
-      <span className="text-ui-xs text-muted-foreground tabular-nums">
-        {age}
-      </span>
-    );
-  const where = authorWhere(props.by);
-  const said = `${props.event} by ${authorName(props.by)}, ${when}.${where === null ? "" : ` ${where}`}`;
-  // The sentence is also the byline's accessible text: a row is one button,
-  // so a keyboard never lands on the tooltip's trigger inside it.
-  return (
-    <TooltipWrapper label={said} side="top" sideOffset={undefined} align="end">
-      <span className="flex min-w-0 items-center text-ui-xs whitespace-nowrap text-muted-foreground">
-        <span aria-hidden className="flex min-w-0 items-center">
-          <AuthorName
-            author={props.by}
-            words={authorName(props.by)}
-            chatMark={props.event === "Last changed"}
-          />
-          <span className="shrink-0 tabular-nums">&nbsp;·&nbsp;{age}</span>
-        </span>
-        <span className="sr-only">{said}</span>
-      </span>
-    </TooltipWrapper>
-  );
-}
-
-/**
- * Words led by an author's name, with the bot mark before them when an agent,
- * a bot or its worker, made it; a long one is cut at its end. `chatMark`: a
- * skill's last change draws instead the mark the app gives that agent's chat
- * where it names a task's chats (`AuthorChatMark`), keeping the bot mark for
- * an agent that has none.
- */
-function AuthorName(props: {
-  readonly author: Author;
-  readonly words: string;
-  readonly chatMark: boolean;
-}): ReactNode {
-  const agentMark = authorIsAgent(props.author) ? (
-    <Bot className="size-3 shrink-0" aria-hidden />
-  ) : null;
-  return (
-    <span className="flex min-w-0 items-center gap-0.5">
-      {props.chatMark ? <AuthorChatMark author={props.author} /> : agentMark}
-      <span className="min-w-0 truncate">{props.words}</span>
-    </span>
+      </TableToolbar>
+      <TableFilterChips
+        columns={filters}
+        onClear={() => onView((set) => ({ ...set, ticks: NO_TICKS }))}
+        onFocusSearch={focusSearch}
+      />
+      <SkillTable
+        table={table}
+        listed={listed}
+        view={view}
+        onView={onView}
+        onClear={() => {
+          clear();
+          focusSearch();
+        }}
+        onOpen={(row) => props.onOpen(row.opens)}
+        onReview={props.onReview}
+      />
+    </>
   );
 }

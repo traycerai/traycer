@@ -15,7 +15,7 @@ describe("FindMirror", () => {
 
     const mirror = container.querySelector(`[${FIND_MIRROR_ATTR}]`);
     if (mirror === null) throw new Error("Expected a rendered find mirror.");
-    expect(mirror.textContent).toBe("graph TD\n A[Save now]");
+    expect(mirror.textContent).toBe("graph TD\nA[Save now]");
     expect(mirror.hasAttribute("inert")).toBe(true);
   });
 

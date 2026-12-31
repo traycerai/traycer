@@ -1,3 +1,4 @@
+import { useAuthStore } from "@/stores/auth/auth-store";
 import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
 import { getChatSessionRegistry } from "@/lib/registries/chat-session-registry";
 import {
@@ -11,6 +12,7 @@ import {
   WAKE_RETRY_EPISODE_MS,
 } from "@traycer-clients/shared/host-client/host-connection-reconnect-engine";
 import { appLogger, describeLogError } from "@/lib/logger";
+import { remoteCodeForLog } from "@traycer/protocol/framework/remote-code-for-log";
 
 /**
  * THE wake-episode window now lives in the reconnect engine
@@ -61,15 +63,29 @@ export function retryClosedChatSessions(
     if (state.connectionStatus !== "closed") {
       continue;
     }
+    const fatalCode = state.fatalClose?.code;
+    // A loaded chat refused by the task has one shared access check on
+    // admission or window return. Wake must not spend another attempt.
+    if (state.snapshotLoaded && fatalCode === "EPIC_ACCESS_DENIED") continue;
     appLogger.info("[chat-session] wake retry for closed session", {
       reason,
       epicId: handle.epicId,
       chatId: handle.chatId,
-      fatalCode: state.fatalClose?.code ?? null,
+      fatalCode: fatalCode === undefined ? null : remoteCodeForLog(fatalCode),
     });
     attempted.push(handle);
     try {
-      state.retry();
+      // Keep the last owner snapshot for the copy's reconnect notice. A
+      // different viewer must open their own session from scratch.
+      if (
+        state.snapshotLoaded &&
+        state.subscriberMayAct === true &&
+        state.access?.ownerUserId === handle.userId &&
+        handle.userId === useAuthStore.getState().profile?.userId &&
+        (fatalCode === "TEAM_MEMBER_REMOVED" || fatalCode === "UNAUTHORIZED")
+      )
+        state.retryAfterComputerReturn();
+      else state.retry();
     } catch (cause) {
       // `retry()` restored the session to a retryable closed state before
       // rethrowing; a later pulse can attempt it again.

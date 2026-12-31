@@ -23,6 +23,7 @@
   "include": [
     "vitest.config.ts",
     "vitest.react-compiler.config.ts",
+    "vitest.hidden-screens.config.ts",
     "vite.browser-tests.config.ts",
     "playwright.config.ts",
     "scripts",

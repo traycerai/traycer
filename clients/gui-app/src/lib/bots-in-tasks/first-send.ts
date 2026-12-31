@@ -1,9 +1,22 @@
+import { imageBlobCache } from "@/lib/attachments/image-blob-cache";
+import { rememberSentPictures } from "@/lib/attachments/sent-chat-pictures";
+import {
+  confirmDraftDestination,
+  releaseDraftStop,
+  closeSentDraft,
+} from "@/stores/epics/initial-chat-handoff-store";
+import { bindDraftFollowUps, returnDraftFollowUps } from "./draft-follow-ups";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type {
+  ChatRunSettingsOverrideValues,
+  ChatSettingsOverrideMask,
   CreateChatRequestV18,
   CreateChatResponseV18,
 } from "@traycer/protocol/host/epic/unary-schemas";
-import type { WorktreeBindingWorkspaceMode } from "@traycer/protocol/host/worktree-schemas";
+import type {
+  WorktreeBindingWorkspaceMode,
+  WorktreeIntent,
+} from "@traycer/protocol/host/worktree-schemas";
 import {
   HostMethodVersionUnsatisfiedError,
   HostRpcError,
@@ -12,8 +25,12 @@ import {
 import { readLocalHostIdSnapshot } from "@/lib/host/local-host-id-snapshot";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { keepThreadStartMessage } from "@/stores/courier/thread-start-message-store";
 import {
   changeChatDraft,
+  useChatDrafts,
+  knownUnsentDraft,
+  noteDraftRefusal,
   type ChatDraft,
 } from "@/stores/task-bots/chat-draft-store";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
@@ -28,14 +45,19 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 import { v4 as uuid } from "uuid";
 import { OlderComputerError } from "./older-computer";
 import { base64ToBytes } from "@/lib/composer/image-base64";
-import { startImageRestore } from "@/lib/composer/landing-image-store";
+import {
+  startDraftFileWrite,
+  startImageRestore,
+} from "@/lib/composer/landing-image-store";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import {
   appendImageAttachmentAtoms,
   stripInlineImageHashes,
 } from "@/lib/composer/image-atoms";
-import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
-import { prefixedThreadTitle } from "./thread-title";
+import { buildQuoteBlockquote } from "@/components/chat/quote/append-quote-to-draft";
+
+/** The most of an anchor message a thread away from its bot quotes. */
+const ANCHOR_QUOTE_MAX_CHARS = 4096;
 
 export class FirstSendValidationError extends Error {
   constructor(message: string) {
@@ -47,39 +69,99 @@ export class FirstSendValidationError extends Error {
 export interface PendingLocalDraftEdit {
   readonly content: JsonContent;
   readonly selection: ChatDraft["selection"];
-  readonly markSaved: () => void;
+  /** Called with the draft that now holds the edit. */
+  readonly markSaved: (saved: ChatDraft) => void;
 }
 
 export interface RecoverChatDraftOptions {
-  readonly uploadFiles: ((files: ChatDraft["files"]) => Promise<void>) | null;
   readonly flushLocalDraft: (() => Promise<void> | void) | null;
   readonly readPendingEdit: (() => PendingLocalDraftEdit | null) | null;
 }
 
+/** Every setting of the thread is the one sent, none is its bot's. */
+const OVERRIDES_EVERY_SETTING: ChatSettingsOverrideMask = {
+  harnessId: true,
+  model: true,
+  permissionMode: true,
+  reasoningEffort: true,
+  serviceTier: true,
+  agentMode: true,
+  profileId: true,
+  ultracode: true,
+};
+
 interface FirstSend {
   settings: ChatRunSettings | null;
+  /**
+   * Whether `settings` name an agent or model shown because the draft's own
+   * cannot run on this computer. The chat starts on the one shown. The draft
+   * keeps its picks, and a thread's bot its settings.
+   */
+  showsAnotherPick: boolean;
+  /**
+   * Whether this is a thread on another computer than its bot's, which can read
+   * neither the bot's settings and folders nor the message the thread is from.
+   */
+  threadIsAway: boolean;
+  /** The chat's own folders, or both `null` for a thread that takes its bot's. */
   workspaceMode: WorktreeBindingWorkspaceMode | null;
+  worktreeIntent?: WorktreeIntent | null;
+  deferWorktreeProvisioning?: boolean;
   content?: JsonContent;
   flushLocalDraft: (() => Promise<void> | void) | null;
-  readPendingEdit: (() => PendingLocalDraftEdit | null) | null;
+  /**
+   * The edit to save with the outcome in `current`: `destination` is the chat
+   * the message reached, or `null` when it reached none.
+   */
+  readPendingEdit:
+    | ((
+        current: ChatDraft,
+        destination: string | null,
+      ) => PendingLocalDraftEdit | null)
+    | null;
+  /**
+   * What was typed since the press, from a sender that hands it to the chat
+   * this draft creates. It is saved as the draft's `later` until then, and the
+   * draft owes that chat only an edit made elsewhere, such as in another window.
+   */
+  readLaterText?: () => JsonContent | null;
   onFlushError: (() => void) | null;
-  dispatch: (
-    request: CreateChatRequestV18,
-    files: ChatDraft["files"],
-  ) => Promise<CreateChatResponseV18>;
+  dispatch: (request: CreateChatRequestV18) => Promise<CreateChatResponseV18>;
 }
 
 function openingSettings(
   draft: ChatDraft,
   input: FirstSend,
-): Pick<CreateChatRequestV18, "settings"> {
-  if (!draft.thread) {
-    if (input.settings === null || input.workspaceMode === null)
+): {
+  readonly settings: ChatRunSettingsOverrideValues | null;
+  /** Which of `settings` a thread takes in place of its bot's. */
+  readonly overrideMask: ChatSettingsOverrideMask | null;
+} {
+  const { settings } = input;
+  if (!draft.thread || input.threadIsAway) {
+    if (settings === null || input.workspaceMode === null)
       throw new FirstSendValidationError(
-        "Check the bot's settings and task folders before sending.",
+        "Check the model and folders before sending.",
       );
-    return { settings: input.settings };
+    return { settings, overrideMask: null };
   }
+  if (input.showsAnotherPick) {
+    if (!settings?.model)
+      throw new FirstSendValidationError("Choose a model before sending.");
+    return { settings, overrideMask: OVERRIDES_EVERY_SETTING };
+  }
+  const picks = threadPicks(draft, settings);
+  return {
+    settings: Object.keys(picks).length > 0 ? picks : null,
+    overrideMask: draft.overrideMask,
+  };
+}
+
+/** What the person set for a thread; its bot's settings fill in the rest. */
+function threadPicks(
+  draft: ChatDraft,
+  shown: ChatRunSettings | null,
+): ChatRunSettingsOverrideValues {
   const { overrideMask } = draft;
   const picks = { ...draft.overrides };
   for (const key of CHAT_SETTINGS_OVERRIDE_MASK_KEYS) {
@@ -93,21 +175,64 @@ function openingSettings(
   // A reload can interrupt a provider switch before that provider's model
   // list answers. Only the selected provider can complete the masked pick.
   if (picks.model === "") {
-    if (!input.settings?.model || input.settings.harnessId !== picks.harnessId)
+    if (!shown?.model || shown.harnessId !== picks.harnessId)
       throw new FirstSendValidationError("Choose a model before sending.");
-    picks.model = input.settings.model;
+    picks.model = shown.model;
   }
-  return Object.keys(picks).length > 0 ? { settings: picks } : {};
+  return picks;
 }
 
-function draftTitle(draft: ChatDraft, content: JsonContent): string {
-  const prefix = draft.fork?.titlePrefix ?? null;
-  // A draft saved by a build before `anchorTitle` reads as untitled.
-  if (prefix === null) return draft.anchorTitle ?? "";
-  return prefixedThreadTitle(
-    prefix,
-    extractPlainTextFromComposerJSONContent(content),
+function ownWorkspace(
+  input: FirstSend,
+): Pick<
+  CreateChatRequestV18,
+  "workspaceMode" | "worktreeIntent" | "deferWorktreeProvisioning"
+> {
+  const { workspaceMode, worktreeIntent, deferWorktreeProvisioning } = input;
+  if (workspaceMode === null) return {};
+  return {
+    workspaceMode,
+    ...(worktreeIntent ? { worktreeIntent } : {}),
+    ...(deferWorktreeProvisioning === true
+      ? { deferWorktreeProvisioning: true }
+      : {}),
+  };
+}
+
+/** The first message `content` sends: its captures as images, under the message a thread is from. */
+export function firstMessageContent(
+  draft: ChatDraft,
+  content: JsonContent,
+  threadIsAway: boolean,
+): JsonContent {
+  return withAnchorQuote(draft, threadIsAway, withCaptures(draft, content));
+}
+
+function withCaptures(draft: ChatDraft, content: JsonContent): JsonContent {
+  return stripInlineImageHashes(
+    appendImageAttachmentAtoms(content, draft.crops),
   );
+}
+
+/** `content` under the message a thread is from, when only it can carry it. */
+function withAnchorQuote(
+  draft: ChatDraft,
+  threadIsAway: boolean,
+  content: JsonContent,
+): JsonContent {
+  const anchor = draft.anchorText?.trim() ?? "";
+  if (!threadIsAway || anchor.length === 0) return content;
+  const text =
+    anchor.length <= ANCHOR_QUOTE_MAX_CHARS
+      ? anchor
+      : `${anchor.slice(0, ANCHOR_QUOTE_MAX_CHARS)}…`;
+  return {
+    ...content,
+    content: [
+      buildQuoteBlockquote({ text, fenceLanguage: null }),
+      ...(content.content ?? []),
+    ],
+  };
 }
 
 function freeze(
@@ -116,7 +241,6 @@ function freeze(
 ): NonNullable<ChatDraft["submission"]> {
   const {
     thread,
-    overrideMask,
     epicId,
     hostId,
     chatId,
@@ -125,23 +249,24 @@ function freeze(
     userId,
     browserAnnotations,
   } = draft;
-  const opening = openingSettings(draft, input);
-  const content = stripInlineImageHashes(
-    appendImageAttachmentAtoms(input.content ?? draft.content, draft.crops),
-  );
+  const { settings, overrideMask } = openingSettings(draft, input);
+  const opening = settings === null ? {} : { settings };
+  const content = withCaptures(draft, input.content ?? draft.content);
   return {
     revision: draft.revision,
+    typed: draft.content,
     files: attachedFiles(draft, content),
     request: {
       epicId,
       hostId,
       chatId,
-      title: draftTitle(draft, content),
+      // A draft saved by a build before `anchorTitle` reads as untitled.
+      title: draft.anchorTitle ?? "",
       parentId: thread?.botChatId ?? null,
       ...opening,
-      ...(thread === null
-        ? { workspaceMode: input.workspaceMode ?? undefined }
-        : { thread, overrideMask }),
+      ...ownWorkspace(input),
+      ...(thread === null ? {} : { thread }),
+      ...(overrideMask === null ? {} : { overrideMask }),
       ...(draft.fork === null
         ? {}
         : {
@@ -152,7 +277,7 @@ function freeze(
         messageId,
         clientActionId,
         sender: { type: "user", userId },
-        content,
+        content: withAnchorQuote(draft, input.threadIsAway, content),
         sentFromHostId: readLocalHostIdSnapshot(),
         accountContext: useAccountContextStore.getState().accountContext,
         ...opening,
@@ -321,8 +446,83 @@ function withFoldedEdit(
         ...current,
         content: edit.content,
         selection: edit.selection,
+        later: null,
         revision: current.revision + 1,
       };
+}
+
+/** A definite refusal ends the press even when Retry keeps the frozen
+ * request. A lost RPC answer can still belong to a running message. */
+function draftWasRefused(error: unknown, outcome: Outcome): boolean {
+  if (
+    error instanceof FirstSendValidationError ||
+    error instanceof HostMethodVersionUnsatisfiedError ||
+    error instanceof OlderComputerError ||
+    outcome.issue?.retryable === false
+  )
+    return true;
+  if (!(error instanceof HostRpcError)) return false;
+  switch (error.code) {
+    case "THREAD_WORKSPACE_PENDING":
+    case "E_WRITE_NOT_STARTED":
+    case "TASK_UPDATING":
+    case "CHAT_BEING_UPDATED":
+    case "UNAUTHORIZED":
+      return true;
+    default:
+      return false;
+  }
+}
+
+async function acceptDestination(
+  pending: ChatDraft,
+  destination: string,
+  imageGeneration: number,
+) {
+  confirmDraftDestination(pending, destination);
+  rememberDraftPictures(pending, destination, imageGeneration);
+  if (destination !== pending.chatId)
+    await bindDraftFollowUps(pending, destination);
+  keepStartMessage(pending, destination);
+}
+
+async function dispatchDraft(
+  pending: ChatDraft,
+  firstAttempt: boolean,
+  input: FirstSend,
+  signedIn: () => boolean,
+) {
+  if (!pending.submission) return null;
+  const imageGeneration = imageBlobCache.generation;
+  keepStartMessage(pending, pending.chatId);
+  let beforeDispatch = true;
+  let refusedAttempt = false;
+  let releaseClaim = false;
+  let outcome: Outcome;
+  let mismatch: ChatDraftAddress | null = null;
+  try {
+    await bindDraftFollowUps(pending, pending.chatId);
+    if (!signedIn()) return null;
+    beforeDispatch = false;
+    const result = await input.dispatch(pending.submission.request);
+    outcome = settle(pending, result);
+    refusedAttempt = result.refusal !== undefined;
+    if (outcome.destination !== null && signedIn())
+      await acceptDestination(pending, outcome.destination, imageGeneration);
+    if (result.refusal?.kind === "mismatch")
+      mismatch = result.refusal.destination;
+  } catch (error) {
+    // Only a local validation refusal before the first RPC proves that no
+    // message was issued. A retry must keep its frozen request and IDs.
+    releaseClaim = firstAttempt && error instanceof FirstSendValidationError;
+    outcome = failure(error);
+    refusedAttempt = beforeDispatch || draftWasRefused(error, outcome);
+  }
+  const returned =
+    (releaseClaim || outcome.issue?.retryable === false) && signedIn()
+      ? await returnDraftFollowUps(pending)
+      : null;
+  return { outcome, mismatch, returned, releaseClaim, refusedAttempt };
 }
 
 /** The proposal remains the retry address, even after a claim redirects it. */
@@ -333,43 +533,96 @@ export async function sendChatDraft(
   const signedIn = () =>
     useAuthStore.getState().profile?.userId === draft.userId;
   if (!signedIn()) return;
+  const previouslyUnsent = knownUnsentDraft(draft);
   const pending = await claim(draft, input);
   if (!pending?.submission || !signedIn()) return;
-  let outcome: Outcome;
-  let mismatch: ChatDraftAddress | null = null;
+  const result = await dispatchDraft(
+    pending,
+    draft.submission === null,
+    input,
+    signedIn,
+  );
+  if (!result) return;
+  if (previouslyUnsent && result.refusedAttempt) noteDraftRefusal(pending);
   try {
-    const result = await input.dispatch(
-      pending.submission.request,
-      pending.submission.files,
-    );
-    outcome = settle(pending, result);
-    if (result.refusal?.kind === "mismatch")
-      mismatch = result.refusal.destination;
-  } catch (error) {
-    outcome = failure(error);
+    await saveDraftResult(draft, pending, input, result);
+  } finally {
+    // A mismatch transfers an edit to the other chat's draft. Even if its
+    // address matches the proposal, that is not a receipt for our message.
+    if (result.mismatch) {
+      releaseDraftStop(pending);
+      // A pending transfer still needs the draft box to restore its text
+      // before returnSentText closes the preview.
+      if (useChatDrafts.getState().get(pending.id)?.destination !== null)
+        closeSentDraft(pending.id);
+    }
   }
+}
+
+async function saveDraftResult(
+  draft: ChatDraft,
+  pending: ChatDraft,
+  input: FirstSend,
+  result: {
+    outcome: Outcome;
+    mismatch: ChatDraftAddress | null;
+    returned: (() => Promise<void>) | null;
+    releaseClaim: boolean;
+  },
+) {
+  const { outcome, mismatch, returned } = result;
   const flushFailed = await tryFlushLocalDraft(input.flushLocalDraft);
+  const { readLaterText } = input;
   const folded: { edit: PendingLocalDraftEdit | null } = { edit: null };
   const saved = await changeChatDraft(pending, (current) => {
     if (current.token !== pending.token) {
       folded.edit = null;
       return current;
     }
-    folded.edit = input.readPendingEdit ? input.readPendingEdit() : null;
-    return recordOutcome(
-      withFoldedEdit(current, folded.edit),
-      outcome,
-      mismatch,
-    );
+    const handsOver =
+      readLaterText !== undefined &&
+      mismatch === null &&
+      outcome.destination === current.chatId &&
+      current.revision === draft.revision &&
+      capturesWereSent(current);
+    folded.edit =
+      handsOver || input.readPendingEdit === null
+        ? null
+        : input.readPendingEdit(current, outcome.destination);
+    if (result.releaseClaim)
+      return withFoldedEdit(
+        { ...current, later: null, issue: null, submission: null },
+        folded.edit,
+      );
+    return handsOver
+      ? { ...current, ...outcome, later: readLaterText() }
+      : recordOutcome(
+          withFoldedEdit({ ...current, later: null }, folded.edit),
+          outcome,
+          mismatch,
+        );
   });
   if (saved !== undefined && folded.edit !== null) {
-    folded.edit.markSaved();
+    folded.edit.markSaved(saved);
   } else if (flushFailed) {
     input.onFlushError?.();
   }
+  if (
+    returned &&
+    saved?.token === pending.token &&
+    saved.content === folded.edit?.content
+  )
+    await returned();
   if (canAutoRecover(saved)) {
     await recoverChatDraft(saved, null);
   }
+}
+
+/** Keeps the message a thread from one starts on, for the thread to show. */
+function keepStartMessage(draft: ChatDraft, chatId: string): void {
+  if (!draft.startMessage || (draft.thread?.anchorMessageId ?? null) === null)
+    return;
+  keepThreadStartMessage(draft.epicId, chatId, draft.startMessage);
 }
 
 function canAutoRecover(saved: ChatDraft | undefined): saved is ChatDraft {
@@ -420,6 +673,18 @@ function recordOutcome(
     };
   }
   return { ...current, ...outcome };
+}
+
+/** A capture attached after the press is still the draft's to move. */
+function capturesWereSent(draft: ChatDraft): boolean {
+  const sent = new Set(
+    draft.submission?.request.initialMessage?.browserAnnotations?.map(
+      (record) => record.annotationId,
+    ),
+  );
+  return draft.browserAnnotations.every((record) =>
+    sent.has(record.annotationId),
+  );
 }
 
 export function canRecoverChatDraft(
@@ -487,7 +752,8 @@ function commitRecoveredDraft(
 }
 
 /** Only the draft transfer may be repeated after a receipt, never the send.
- * Keep the source intact until the destination can take all of the edit. */
+ * Keep the source intact until the destination can take all of the edit. Its
+ * files move to the device's store, which the chat's composer sends from. */
 export async function recoverChatDraft(
   draft: ChatDraft,
   options: RecoverChatDraftOptions | null,
@@ -495,12 +761,12 @@ export async function recoverChatDraft(
   const address = pendingTransferAddress(draft);
   if (!address || !canRecoverChatDraft(draft, address)) return;
   const restore = draft.crops.length ? startImageRestore() : null;
+  const files = attachedFiles(draft, draft.content);
+  const kept = files.length ? startDraftFileWrite() : null;
   try {
-    const files = attachedFiles(draft, draft.content);
-    if (files.length) {
-      if (!options?.uploadFiles) return;
-      await options.uploadFiles(files);
-    }
+    // One at a time: each can be 64 MiB.
+    for (const { hash, file } of files)
+      await kept?.put(hash, new Uint8Array(await file.arrayBuffer()));
     if (restore)
       await Promise.all(
         draft.crops.map(async (crop) => {
@@ -516,14 +782,34 @@ export async function recoverChatDraft(
       readPendingEdit: options ? options.readPendingEdit : null,
       edit: null,
     };
-    await changeChatDraft(draft, (current) =>
+    const saved = await changeChatDraft(draft, (current) =>
       commitRecoveredDraft(current, context),
     );
-    context.edit?.markSaved();
+    if (saved !== undefined) context.edit?.markSaved(saved);
   } catch {
     // The durable unsent state offers another transfer, including after restart.
     return;
   } finally {
     restore?.end();
+    kept?.end();
   }
+}
+
+function rememberDraftPictures(
+  pending: ChatDraft,
+  destination: string,
+  imageGeneration: number,
+): void {
+  const initial = pending.submission?.request.initialMessage;
+  if (initial && imageGeneration === imageBlobCache.generation)
+    rememberSentPictures(
+      {
+        hostId: pending.hostId,
+        epicId: pending.epicId,
+        chatId: destination,
+      },
+      initial,
+      initial.content,
+      undefined,
+    );
 }

@@ -1,3 +1,4 @@
+import { useHome } from "../../../../../scripts/test-home";
 import {
   chmodSync,
   existsSync,
@@ -94,6 +95,9 @@ const utimesControl = vi.hoisted(() => ({ noop: false }));
 const statControl = vi.hoisted(() => ({
   failEaccesForPath: null as string | null,
 }));
+// What reached the disk and what moved, in order: a `sync:<path>` once a
+// flush returned, a `rename:<from>><to>` once a rename did.
+const disk = vi.hoisted(() => ({ events: [] as string[] }));
 const openControl = vi.hoisted(() => ({
   watchedPath: null as string | null,
   attempts: 0,
@@ -102,9 +106,15 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   return {
     ...actual,
-    open: (...args: Parameters<typeof actual.open>) => {
+    open: async (...args: Parameters<typeof actual.open>) => {
       if (args[0] === openControl.watchedPath) openControl.attempts += 1;
-      return actual.open(...args);
+      const handle = await actual.open(...args);
+      const sync = handle.sync.bind(handle);
+      handle.sync = async () => {
+        await sync();
+        disk.events.push(`sync:${String(args[0])}`);
+      };
+      return handle;
     },
     rename: async (oldPath: PathLike, newPath: PathLike): Promise<void> => {
       renameControl.callCount += 1;
@@ -120,6 +130,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
       if (renameControl.failPublishTarget === to && from.includes(".old-"))
         renameControl.restoreAttempts += 1;
       await actual.rename(oldPath, newPath);
+      disk.events.push(`rename:${from}>${to}`);
     },
     copyFile: async (src: PathLike, dest: PathLike): Promise<void> => {
       await actual.copyFile(src, dest);
@@ -271,16 +282,14 @@ vi.mock("node:child_process", async (importOriginal) => {
   return { ...actual, execFile: mockExecFile };
 });
 
-const ORIGINAL_HOME = process.env.HOME;
-const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
+let restoreHome: (() => void) | undefined;
 const ENVIRONMENT: Environment = "production";
 let workHome: string;
 
 beforeEach(() => {
   workHome = mkdtempSync(join(tmpdir(), "traycer-cli-well-known-test-"));
   osHome.current = workHome;
-  process.env.HOME = workHome;
-  process.env.USERPROFILE = workHome;
+  restoreHome = useHome(workHome);
   seaState.current = false;
   renameControl.callCount = 0;
   renameControl.publishAttempts = 0;
@@ -298,16 +307,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  if (ORIGINAL_HOME === undefined) {
-    delete process.env.HOME;
-  } else {
-    process.env.HOME = ORIGINAL_HOME;
-  }
-  if (ORIGINAL_USERPROFILE === undefined) {
-    delete process.env.USERPROFILE;
-  } else {
-    process.env.USERPROFILE = ORIGINAL_USERPROFILE;
-  }
+  restoreHome?.();
   rmSync(workHome, { recursive: true, force: true });
 });
 
@@ -362,6 +362,37 @@ describe("isInterpreterDistribution", () => {
 });
 
 describe("stageWellKnownCliBinary", () => {
+  // Windows opens no folder, so it has no folder flush.
+  it.skipIf(process.platform === "win32")(
+    "has the copy on the disk before it takes the slot, and the folder after",
+    async () => {
+      const { stageWellKnownCliBinary, wellKnownCliBinaryPath } =
+        await import("../well-known-cli");
+      const target = join(workHome, "real-binary");
+      writeFileSync(target, "binary-one");
+      disk.events = [];
+
+      await stageWellKnownCliBinary({
+        environment: ENVIRONMENT,
+        binaryPath: target,
+      });
+
+      const slot = wellKnownCliBinaryPath(ENVIRONMENT);
+      const published = disk.events.findIndex(
+        (event) => event.startsWith("rename:") && event.endsWith(`>${slot}`),
+      );
+      expect(published).toBeGreaterThanOrEqual(0);
+      const copy = disk.events[published].slice(
+        "rename:".length,
+        -`>${slot}`.length,
+      );
+      expect(disk.events.slice(0, published)).toContain(`sync:${copy}`);
+      expect(disk.events.slice(published + 1)).toContain(
+        `sync:${dirname(slot)}`,
+      );
+    },
+  );
+
   it("stages a regular-file copy of the binary's bytes at the well-known path", async () => {
     const { stageWellKnownCliBinary, wellKnownCliBinaryPath } =
       await import("../well-known-cli");

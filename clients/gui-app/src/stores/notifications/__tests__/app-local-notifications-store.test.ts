@@ -166,6 +166,33 @@ describe("app-local notifications store", () => {
     expect(hasAppLocalDisplayReceipt(version)).toBe(true);
   });
 
+  it("preserves the live-end jump when decoding a completed chat from an older bucket", () => {
+    const key = appLocalNotificationsKey("user-a");
+    const done = {
+      ...entry("done", 10, null),
+      payload: {
+        kind: "chat",
+        epicId: "epic-1",
+        chatId: "0b6f0c1e-7d52-4c3a-9a11-2f5d8e4b7c90-phase-conversation",
+        outcome: "completed",
+        messageId: "obsolete",
+      },
+    };
+    window.localStorage.setItem(
+      key,
+      JSON.stringify({
+        version: 3,
+        state: { byId: { done }, orderedIds: ["done"], unreadCount: 1 },
+      }),
+    );
+    const store = createAppLocalNotificationsStore(key);
+    expect(store.getState().byId.done.payload).toMatchObject({
+      kind: "chat",
+      chatId: "c8f38387-e5f8-5019-8f4f-a609a3f4f27e",
+      scrollToEnd: true,
+    });
+  });
+
   it("treats legacy unread rows without a receipt as already displayed", () => {
     const key = appLocalNotificationsKey("user-a");
     const persisted = {
@@ -192,6 +219,48 @@ describe("app-local notifications store", () => {
       store.getState().byId[persisted.id].displayedUpdatedAt,
     ).toBeUndefined();
   });
+
+  it.each([
+    {
+      scope: "the named host",
+      originHostId: "host-a",
+      kept: ["current", "host-error", "other-chat", "third"],
+    },
+    {
+      scope: "every host but the current one",
+      originHostId: null,
+      kept: ["current", "host-error", "other-chat"],
+    },
+  ])(
+    "withdraws a moved chat's stream failures from $scope",
+    ({ originHostId, kept }) => {
+      const store = createAppLocalNotificationsStore(
+        appLocalNotificationsKey("user-a"),
+      );
+      store.getState().activateIdentity("user-a");
+      const rows: ReadonlyArray<AppLocalNotificationEntry> = [
+        entry("left", 1, null),
+        { ...entry("third", 2, null), originHostId: "host-c" },
+        { ...entry("current", 3, null), originHostId: "host-b" },
+        {
+          ...entry("other-chat", 4, null),
+          payload: { kind: "chat", epicId: "epic-1", chatId: "chat-2" },
+        },
+        { ...entry("host-error", 5, null), kind: "host.error" },
+      ];
+      for (const row of rows) store.getState().upsert(row);
+
+      store.getState().removeChatStreamFailures({
+        epicId: "epic-1",
+        chatId: "chat-1",
+        originHostId,
+        excludeHostId: "host-b",
+      });
+
+      expect(Object.keys(store.getState().byId).sort()).toEqual(kept);
+      expect(store.getState().unreadCount).toBe(kept.length);
+    },
+  );
 
   it("does not write entries before an identity is active", () => {
     const store = createAppLocalNotificationsStore(
@@ -1040,6 +1109,134 @@ describe("chat stream error notification row", () => {
     expect({ title: row.title, body: row.body }).toEqual({
       title: "Agent stream closed unexpectedly.",
       body: row.reason,
+    });
+  });
+
+  it("releases an open task on ordinary close and a revoked one on account switch", () => {
+    const store = useAppLocalNotificationsStore.getState();
+    store.setEpicAccessNoticeOwner("e1", "task");
+    store.stopWatchingEpicAccess("e1");
+    expect(rowFor("EPIC_ACCESS_DENIED", null).title).toBe(
+      "You don't have access to this task.",
+    );
+
+    store.clearAll();
+    store.noteEpicClosedForLostAccess("e1");
+    store.stopWatchingEpicAccess("e1");
+    store.activateIdentity("user-b");
+    expect(rowFor("EPIC_ACCESS_DENIED", null).title).toBe(
+      "You don't have access to this task.",
+    );
+  });
+
+  it("does not raise the chat-stream access-denied notice once the app closed that task for lost access", () => {
+    const store = useAppLocalNotificationsStore.getState();
+    store.noteEpicClosedForLostAccess("e1");
+
+    emitChatStreamErrorNotification({
+      hostId: "h1",
+      epicId: "e1",
+      chatId: "c1",
+      details: {
+        code: "EPIC_ACCESS_DENIED",
+        reason: "EPIC_ACCESS_DENIED: denied",
+        incompatibleMethods: null,
+        upgradeGuidance: null,
+      },
+    });
+    expect(useAppLocalNotificationsStore.getState().orderedIds).toEqual([]);
+
+    // Another task that the app did NOT close keeps today's stream notice.
+    emitChatStreamErrorNotification({
+      hostId: "h1",
+      epicId: "e-other",
+      chatId: "c-other",
+      details: {
+        code: "EPIC_ACCESS_DENIED",
+        reason: "EPIC_ACCESS_DENIED: denied",
+        incompatibleMethods: null,
+        upgradeGuidance: null,
+      },
+    });
+    expect(useAppLocalNotificationsStore.getState().orderedIds).toEqual([
+      "stream.transport.error:h1:c-other:EPIC_ACCESS_DENIED",
+    ]);
+
+    // Host-update guidance on the closed task still surfaces.
+    emitChatStreamErrorNotification({
+      hostId: "h1",
+      epicId: "e1",
+      chatId: "c2",
+      details: {
+        code: "EPIC_ACCESS_DENIED",
+        reason: "EPIC_ACCESS_DENIED: host too old",
+        incompatibleMethods: null,
+        upgradeGuidance: {
+          hostShouldUpgrade: true,
+          clientShouldUpgrade: false,
+        },
+      },
+    });
+    expect(
+      useAppLocalNotificationsStore.getState().byId[
+        "stream.transport.error:h1:c2:EPIC_ACCESS_DENIED"
+      ]?.message,
+    ).toBe("Agent stream closed unexpectedly.");
+
+    // A fresh link that has never admitted this viewer keeps its own notice.
+    store.setEpicAccessNoticeOwner("e1", "chat");
+    emitChatStreamErrorNotification({
+      hostId: "h1",
+      epicId: "e1",
+      chatId: "c1",
+      details: {
+        code: "EPIC_ACCESS_DENIED",
+        reason: "EPIC_ACCESS_DENIED: denied again",
+        incompatibleMethods: null,
+        upgradeGuidance: null,
+      },
+    });
+    expect(
+      useAppLocalNotificationsStore.getState().byId[
+        "stream.transport.error:h1:c1:EPIC_ACCESS_DENIED"
+      ]?.message,
+    ).toBe("You don't have access to this task.");
+  });
+
+  it("writes the task-removal bell entry already marked displayed so no second toast fires", () => {
+    const now = vi.spyOn(Date, "now").mockReturnValue(4_200);
+    useAppLocalNotificationsStore.getState().recordEpicAccessLostNotification({
+      epicId: "e1",
+      message: 'You no longer have access to "Quarterly roadmap"',
+    });
+    now.mockRestore();
+
+    const state = useAppLocalNotificationsStore.getState();
+    const id = "host.error:epic-access:e1";
+    const stored = state.byId[id];
+    expect(stored).toMatchObject({
+      id,
+      updatedAt: 4_200,
+      readAt: null,
+      kind: "host.error",
+      sourceRef: "e1",
+      payload: null,
+      message: 'You no longer have access to "Quarterly roadmap"',
+      detail: "Ask someone with access to share it with you.",
+      displayedUpdatedAt: 4_200,
+    });
+    expect(
+      hasAppLocalDisplayReceipt({
+        userId: "user-a",
+        notificationId: id,
+        updatedAt: 4_200,
+      }),
+    ).toBe(true);
+    expect(rowFromAppLocalEntry(stored)).toMatchObject({
+      title: 'You no longer have access to "Quarterly roadmap"',
+      body: "Ask someone with access to share it with you.",
+      payload: null,
+      readAt: null,
     });
   });
 });

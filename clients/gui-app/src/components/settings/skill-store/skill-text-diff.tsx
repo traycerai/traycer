@@ -22,7 +22,7 @@ export function SkillTextDiff(props: {
   readonly whole: boolean;
   /** Names this pair of texts, so a rendered diff is reused only for the same pair. */
   readonly cacheScope: string;
-  readonly onDrawn: (() => void) | undefined;
+  readonly onDrawn: () => void;
 }): ReactNode {
   const patch = props.whole
     ? wholeFilePatch(props.path, props.before, props.after)

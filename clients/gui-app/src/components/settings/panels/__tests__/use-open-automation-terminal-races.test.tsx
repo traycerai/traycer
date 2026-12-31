@@ -136,8 +136,14 @@ vi.mock("@/hooks/sandboxes/use-sandbox-automation-query", () => ({
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
   useHostBinding: () => ({
-    auth: { openSandboxAutomation: network.openSandboxAutomation },
-    directory: { refresh: network.refreshDirectory },
+    auth: {
+      openSandboxAutomation: network.openSandboxAutomation,
+      chosenSignIn: () => ({ userId: null }),
+      signInCurrent: () => true,
+      supportsCapacityWait: () => false,
+      listSandboxes: () => new Promise(() => undefined),
+    },
+    directory: { refresh: network.refreshDirectory, findById: () => null },
   }),
 }));
 vi.mock("@/lib/auth-error-toast", () => ({

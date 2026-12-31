@@ -4,10 +4,13 @@ import {
   type ChatSkeletonResume,
 } from "@traycer/protocol/persistence/chat-transcript/skeleton-resume";
 import { persistKey } from "@/lib/persist/keys";
+import type { TranscriptIndex } from "@/stores/chats/transcript-window";
 
 /** A fixed, account-partitioned origin store. Keys never enter logs or telemetry. */
 export const SKELETON_RESUME_DB_NAME = persistKey("chat-skeleton-resume-v1");
 const PRESENCE_KEY = persistKey("chat-skeleton-resume-present-v1");
+// Each index has these bounds to itself, so saving one of a chat's two indexes
+// never puts the other, or another chat's, out.
 const MAX_CHARS = 4 * 1024 * 1024; // UTF-16: at most 8 MiB of entry strings.
 const MAX_CHATS = 8;
 const MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
@@ -23,11 +26,10 @@ const metaSchema = z.object({
   chars: z.number().int().nonnegative(),
   touchedAt: z.number().int().nonnegative(),
 });
-const storageKeySchema = z.tuple([
-  z.string(),
-  z.string(),
-  z.string(),
-  z.string(),
+const chatKeyParts = [z.string(), z.string(), z.string(), z.string()] as const;
+const storageKeySchema = z.union([
+  z.tuple([...chatKeyParts]),
+  z.tuple([...chatKeyParts, z.literal("focused")]),
 ]);
 
 function nextTouchedAt(entries: readonly z.infer<typeof metaSchema>[]): number {
@@ -47,18 +49,30 @@ function isCurrentGeneration(stamp: number): boolean {
   return stamp === generation;
 }
 
-export function skeletonResumeStorageKey(input: {
-  readonly userId: string | null;
-  readonly hostId: string;
-  readonly epicId: string;
-  readonly chatId: string;
-}): string {
-  return JSON.stringify([
-    input.userId,
-    input.hostId,
-    input.epicId,
-    input.chatId,
-  ]);
+/** The chat alone names its index of every row; its Focused index adds a word. */
+export function skeletonResumeStorageKey(
+  input: {
+    readonly userId: string | null;
+    readonly hostId: string;
+    readonly epicId: string;
+    readonly chatId: string;
+  },
+  index: TranscriptIndex,
+): string {
+  const chat = [input.userId, input.hostId, input.epicId, input.chatId];
+  return JSON.stringify(index === "focused" ? [...chat, index] : chat);
+}
+
+function parseStorageKey(key: string): z.infer<typeof storageKeySchema> | null {
+  try {
+    return storageKeySchema.safeParse(JSON.parse(key)).data ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function indexOfStorageKey(key: string): TranscriptIndex {
+  return parseStorageKey(key)?.length === 5 ? "focused" : "detailed";
 }
 
 function presence(): string[] {
@@ -88,29 +102,23 @@ export function hasDurableSkeletonHint(key: string): boolean {
   return presence().includes(key);
 }
 
-/** Account-scoped hints to prewarm before a chat tab opens. */
+/** Account-scoped hints to prewarm before a chat tab opens, one per chat. */
 export function hintedDurableSkeletonKeysForUser(userId: string): readonly {
   readonly userId: string;
   readonly hostId: string;
   readonly epicId: string;
   readonly chatId: string;
 }[] {
-  return presence().flatMap((key) => {
-    try {
-      const parsed = storageKeySchema.safeParse(JSON.parse(key));
-      if (!parsed.success || parsed.data[0] !== userId) return [];
-      return [
-        {
-          userId,
-          hostId: parsed.data[1],
-          epicId: parsed.data[2],
-          chatId: parsed.data[3],
-        },
-      ];
-    } catch {
-      return [];
-    }
-  });
+  const chats = new Map(
+    presence().flatMap((key) => {
+      const parsed = parseStorageKey(key);
+      if (parsed === null || parsed[0] !== userId) return [];
+      const [, hostId, epicId, chatId] = parsed;
+      const chat = { userId, hostId, epicId, chatId };
+      return [[skeletonResumeStorageKey(chat, "detailed"), chat] as const];
+    }),
+  );
+  return [...chats.values()];
 }
 
 function database(): Promise<IDBDatabase | null> {
@@ -232,7 +240,7 @@ async function loadDurableSkeletonBestEffort(
   return { claim: parsed.data.claim, entriesJson: parsed.data.entriesJson };
 }
 
-/** One readwrite transaction makes the eight-chat/8-MiB bound cross-window safe. */
+/** One readwrite transaction makes each index's eight-chat/8-MiB bound cross-window safe. */
 export function saveDurableSkeleton(
   key: string,
   value: DurableSkeleton,
@@ -246,7 +254,9 @@ export function saveDurableSkeleton(
     const tx = db.transaction(["entries", "meta"], "readwrite");
     const entryStore = tx.objectStore("entries");
     const metaStore = tx.objectStore("meta");
+    const index = indexOfStorageKey(key);
     const retainedKeys: string[] = [];
+    let presentKeys: readonly string[] = retainedKeys;
     const request = metaStore.getAll();
     request.onsuccess = () => {
       const parsed = z.array(metaSchema).safeParse(request.result);
@@ -254,10 +264,11 @@ export function saveDurableSkeleton(
         entryStore.clear();
         metaStore.clear();
       }
-      const candidates = (parsed.success ? parsed.data : []).filter(
-        (entry) => entry.key !== key,
+      const saved = parsed.success ? parsed.data : [];
+      const candidates = saved.filter(
+        (entry) => entry.key !== key && indexOfStorageKey(entry.key) === index,
       );
-      const touchedAt = nextTouchedAt(parsed.success ? parsed.data : []);
+      const touchedAt = nextTouchedAt(saved);
       candidates.push({
         key,
         chars: value.entriesJson.length,
@@ -289,9 +300,15 @@ export function saveDurableSkeleton(
         );
         metaStore.put({ key, chars: value.entriesJson.length, touchedAt }, key);
       }
+      presentKeys = [
+        ...retainedKeys,
+        ...saved
+          .map((entry) => entry.key)
+          .filter((other) => indexOfStorageKey(other) !== index),
+      ];
     };
     if ((await transactionDone(tx)) && isCurrentGeneration(writeGeneration))
-      writePresence(retainedKeys);
+      writePresence(presentKeys);
   });
 }
 

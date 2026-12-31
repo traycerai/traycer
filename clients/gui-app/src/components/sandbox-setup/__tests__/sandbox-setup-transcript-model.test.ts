@@ -12,7 +12,6 @@ import type {
   SetupCardViewModel,
   SetupCardWorkspace,
 } from "@/components/chat/segments/setup-card-segment";
-import { sandboxSetupToolSwitch } from "@traycer/protocol/host/__tests__/__fixtures__/sandbox-setup";
 
 function setupMessage(workspace: SetupCardWorkspace): ChatMessageModel {
   const card: SetupCardViewModel = {
@@ -52,7 +51,6 @@ function failedRepositories(
       return null;
     },
     binding,
-    toolSwitches: [],
   };
   setupTranscriptRows(
     setupTranscriptLayout(
@@ -80,6 +78,7 @@ function failedWorkspace(
     workspacePath: "/repo",
     label: "repo",
     state,
+    failureUnsettled: state === "failed",
     setupExitCode: state === "failed" ? 1 : null,
     terminalSessionId: null,
     worktreePath: "/worktrees/repo",
@@ -144,56 +143,11 @@ describe("setupTranscriptRows failed repository context", () => {
   });
 });
 
-describe("setup transcript tool switches", () => {
-  it("places switches before the first later row and keeps only the latest duplicate", () => {
-    const message = setupMessage(failedWorkspace(null, "ready"));
-    const replacement = {
-      ...sandboxSetupToolSwitch,
-      createdAt: 10,
-      changes: [{ tool: "node", previous: "20.0.0", current: "22.0.0" }],
-    };
-    const afterRow = {
-      ...sandboxSetupToolSwitch,
-      switchId: "switch-after",
-      createdAt: 11,
-    };
-    const result = setupTranscriptRows(
-      setupTranscriptLayout(
-        [
-          {
-            kind: "hydrated",
-            key: message.id,
-            ordinal: 0,
-            model: message,
-            part: null,
-          },
-        ],
-        {
-          cards: null,
-          binding: null,
-          toolSwitches: [
-            { ...sandboxSetupToolSwitch, createdAt: 5 },
-            replacement,
-            afterRow,
-          ],
-        },
-        null,
-      ),
-    );
-
-    expect([...result.beforeRows.entries()]).toEqual([
-      [message.id, [replacement]],
-    ]);
-    expect(result.footer).toEqual([afterRow]);
-  });
-});
-
 describe("setup cards once their worktree row is cold", () => {
   const cardMarker = "setup cards";
   const transcript: SandboxSetupTranscript = {
     cards: () => cardMarker,
     binding: null,
-    toolSwitches: [],
   };
   const message = setupMessage(failedWorkspace(null, "ready"));
   const hydrated: TranscriptListRow = {

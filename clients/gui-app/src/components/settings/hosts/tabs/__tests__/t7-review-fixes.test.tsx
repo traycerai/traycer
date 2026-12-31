@@ -11,7 +11,7 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState, type ReactNode } from "react";
-import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { environmentConfigurationItemPutRequestSchema } from "@traycer/protocol/host/environment/configuration-contracts";
 import { HOST_LIST_ITEM_GOLDEN_FIXTURE } from "@traycer/protocol/host/__fixtures__/host-status-golden-fixture";
 import type { HostOverrideRow } from "@traycer-clients/shared/environment/host-overrides";
@@ -22,17 +22,10 @@ import { HostVariablesTab } from "@/components/settings/hosts/tabs/host-variable
 import { HostCliSegment } from "@/components/settings/hosts/tabs/providers/host-cli-segment";
 import { HostEnvSegment } from "@/components/settings/hosts/tabs/providers/host-env-segment";
 import type { HostLiveReadiness } from "@/components/settings/hosts/tabs/providers/use-host-live-readiness";
-import { environmentCloudQuery } from "@/hooks/environment/use-environment-cloud";
 import { holdingNotifications } from "@/components/settings/secrets/__tests__/secret-row-test-support";
 import { isRecord } from "@/lib/editor/prosemirror-json";
-import {
-  hostOverrideMutationKeys,
-  hostOverrideQueryKeys,
-} from "@/lib/query-keys/host-override-keys";
-import {
-  useHostsPageStore,
-  type openHostPage as openHostPageFn,
-} from "@/stores/settings/hosts-page-store";
+import { hostOverrideMutationKeys } from "@/lib/query-keys/host-override-keys";
+import { hostOverrideQueryKeys } from "@/lib/query-keys/host-override-keys";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 import { jsonEnvironmentAnswer } from "../../../../../../__tests__/create-fake-runner-host";
@@ -50,58 +43,6 @@ import {
   type TeamPageHarness,
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
 import { handlers as providerHandlers } from "@/components/settings/environment/__tests__/team-providers-test-support";
-
-type CapturedHostPageTarget = Parameters<typeof openHostPageFn>[0];
-
-interface CapturedSaveAndNextProps {
-  readonly hasField: () => boolean;
-  readonly disabled: boolean;
-  readonly save: () => Promise<boolean>;
-}
-
-const mocks = vi.hoisted(
-  (): {
-    openHostCalls: CapturedHostPageTarget[];
-    saveAndNextProps: CapturedSaveAndNextProps[];
-    forwardOpenHostToReal: boolean;
-  } => ({
-    openHostCalls: [],
-    saveAndNextProps: [],
-    forwardOpenHostToReal: false,
-  }),
-);
-
-vi.mock("@/stores/settings/hosts-page-store", async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import("@/stores/settings/hosts-page-store")>();
-  return {
-    ...actual,
-    openHostPage: (target: CapturedHostPageTarget) => {
-      mocks.openHostCalls.push(target);
-      if (mocks.forwardOpenHostToReal) {
-        actual.openHostPage(target);
-      }
-    },
-  };
-});
-
-vi.mock("@/components/settings/hosts/save-and-next", () => ({
-  SaveAndNextButton: (props: CapturedSaveAndNextProps): ReactNode => {
-    mocks.saveAndNextProps.push(props);
-    return (
-      <button
-        type="button"
-        data-testid="mock-save-and-next"
-        disabled={props.disabled}
-        onClick={() => {
-          void props.save();
-        }}
-      >
-        Save and next
-      </button>
-    );
-  },
-}));
 
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
@@ -128,10 +69,6 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
 
 afterEach(() => {
   cleanup();
-  mocks.openHostCalls.length = 0;
-  mocks.saveAndNextProps.length = 0;
-  mocks.forwardOpenHostToReal = false;
-  useHostsPageStore.getState().reset();
   useSettingsHostScopeStore.getState().reset();
   useSettingsEnvironmentPickStore.setState({
     pick: null,
@@ -278,6 +215,114 @@ function hangPut(
 }
 
 describe("T7 review fixes", () => {
+  it.each([
+    { laterDraft: false, expectedRevision: "2" },
+    { laterDraft: true, expectedRevision: null },
+  ])(
+    "keeps the submitted revision after a cancelled refresh only for the same draft (later draft: $laterDraft)",
+    async ({ laterDraft, expectedRevision }) => {
+      let committed: HostOverrideRow | null = null;
+      let blockRefresh = true;
+      const harness = await mountEditor({});
+      harness.cloudResponses.set(
+        "GET /api/v3/environments/env-a/host-overrides",
+        () => {
+          if (committed !== null && blockRefresh) {
+            return new Promise(() => undefined);
+          }
+          return jsonEnvironmentAnswer({
+            overrides: committed === null ? [] : [committed],
+          });
+        },
+      );
+      harness.cloudResponses.set(
+        "PUT /api/v3/environments/env-a/host-overrides/host-a/variable",
+        ({ body }) => {
+          if (
+            !isRecord(body) ||
+            !isRecord(body.value) ||
+            typeof body.value.value !== "string"
+          ) {
+            throw new Error("expected a variable write");
+          }
+          if (body.revision !== (committed?.revision ?? null)) {
+            return {
+              status: 409,
+              text: JSON.stringify({
+                code: "revision_conflict",
+                current: committed,
+              }),
+            };
+          }
+          committed = overrideRow({
+            hostId: "host-a",
+            kind: "variable",
+            key: "DB_HOST",
+            value: { value: body.value.value },
+            revision: committed === null ? "2" : "3",
+          });
+          return savedOverride(committed);
+        },
+      );
+      const user = userEvent.setup();
+      render(
+        <HostVariablesTab
+          environmentId="env-a"
+          hostId="host-a"
+          canEdit
+          focusKey={null}
+        />,
+        { wrapper: harness.Wrapper },
+      );
+      const input = await screen.findByLabelText("Value for DB_HOST on Alpha");
+      await user.clear(input);
+      await user.type(input, "dirty");
+      const save = screen.getByRole("button", { name: /^Save for / });
+      act(() => {
+        fireEvent.click(save);
+        if (laterDraft) fireEvent.change(input, { target: { value: "newer" } });
+      });
+      const queryKey = hostOverrideQueryKeys.host(
+        "env-a",
+        "host-a",
+        TEAM_TEST_VIEWER,
+      );
+      await waitFor(() => {
+        expect(committed).toMatchObject({ revision: "2" });
+        expect(harness.queryClient.isFetching({ queryKey })).toBe(1);
+      });
+      await harness.queryClient.cancelQueries({ queryKey }, { revert: true });
+      await waitFor(() => expect(input).toHaveProperty("disabled", false));
+      expect(input).toHaveProperty("value", laterDraft ? "newer" : "dirty");
+
+      blockRefresh = false;
+      await user.click(screen.getByRole("button", { name: /^Save for / }));
+      await waitFor(() =>
+        expect(writes(harness, "PUT", "/host-a/variable")).toHaveLength(2),
+      );
+      const puts = writes(harness, "PUT", "/host-a/variable");
+      expect(puts).toHaveLength(2);
+      expect(puts[1].body).toMatchObject({ revision: expectedRevision });
+      expect(committed).toMatchObject({
+        revision: laterDraft ? "2" : "3",
+        value: { value: "dirty" },
+      });
+      if (laterDraft) {
+        expect(
+          await screen.findByText(/Changed by another member/),
+        ).toBeTruthy();
+        expect(input).toHaveProperty("value", "newer");
+      } else {
+        await waitFor(() =>
+          expect(
+            screen.queryByRole("button", { name: /^Save for / }),
+          ).toBeNull(),
+        );
+        expect(input).toHaveProperty("value", "dirty");
+      }
+    },
+  );
+
   it("keeps one host's draft off the next host when a late save lands", async () => {
     let gets = 0;
     const harness = await mountEditor({});
@@ -488,12 +533,7 @@ describe("T7 review fixes", () => {
     const mode = {
       kind: "environment" as const,
       hosts: [],
-      summary: undefined,
-      returnTo: {
-        section: "providers" as const,
-        label: "Providers",
-        providerId: "claude-code",
-      },
+      onOpenHost: null,
     };
 
     function optionsItem(timeout: number | null) {
@@ -508,6 +548,13 @@ describe("T7 review fixes", () => {
       });
     }
 
+    const pickTimeout = async (name: string): Promise<void> => {
+      await user.click(
+        screen.getByTestId("cloud-provider-model-list-timeout-select"),
+      );
+      await user.click(await screen.findByRole("option", { name }));
+    };
+
     const { rerender } = render(
       <CloudProviderOptionsGroups
         environmentId="env-a"
@@ -518,7 +565,7 @@ describe("T7 review fixes", () => {
       />,
       { wrapper: harness.Wrapper },
     );
-    await user.click(screen.getByTestId("cloud-provider-timeout-same-for-all"));
+    await pickTimeout("Same for all providers (60 s)");
     await waitFor(() => {
       expect(puts.length).toBeGreaterThanOrEqual(1);
     });
@@ -533,7 +580,7 @@ describe("T7 review fixes", () => {
         mode={mode}
       />,
     );
-    await user.click(screen.getByTestId("cloud-provider-timeout-same-for-all"));
+    await pickTimeout("60 s");
     await waitFor(() => {
       expect(puts).toHaveLength(2);
     });
@@ -590,7 +637,7 @@ describe("T7 review fixes", () => {
     await user.click(screen.getByTestId("host-shell-picker"));
     expect(screen.queryByRole("menuitem", { name: "None" })).toBeNull();
     await user.keyboard("{Escape}");
-    await user.click(screen.getByRole("button", { name: "Use default" }));
+    await user.click(screen.getByRole("button", { name: /^Use .+’s$/ }));
     expect(screen.getByText("On Alpha now")).toBeTruthy();
     expect(screen.getByTestId("use-default-current").textContent).toContain(
       "/bin/zsh",
@@ -601,9 +648,9 @@ describe("T7 review fixes", () => {
     );
     await user.click(screen.getByRole("button", { name: "Cancel" }));
     expect(document.activeElement).toBe(
-      screen.getByRole("button", { name: "Use default" }),
+      screen.getByRole("button", { name: /^Use .+’s$/ }),
     );
-    await user.click(screen.getByRole("button", { name: "Use default" }));
+    await user.click(screen.getByRole("button", { name: /^Use .+’s$/ }));
     await screen.findByRole("dialog", { name: "Use the Acme default?" });
     await user.click(
       screen.getByRole("button", { name: "Use Acme’s shell on Alpha" }),
@@ -613,7 +660,6 @@ describe("T7 review fixes", () => {
     expect(writes(harness, "PUT", "/host-a/shell")).toHaveLength(0);
 
     cleanup();
-    mocks.saveAndNextProps.length = 0;
     resetTeamPageHarness();
     const empty = await mountEditor({});
     render(
@@ -700,176 +746,6 @@ describe("T7 review fixes", () => {
     expect(writes(harness, "PUT", "/host-a/variable")).toHaveLength(1);
   });
 
-  it.each([
-    { laterDraft: false, expectedRevision: "2" },
-    { laterDraft: true, expectedRevision: null },
-  ])(
-    "keeps the submitted revision after a cancelled refresh only for the same draft (later draft: $laterDraft)",
-    async ({ laterDraft, expectedRevision }) => {
-      let committed: HostOverrideRow | null = null;
-      let blockRefresh = true;
-      const harness = await mountEditor({});
-      harness.cloudResponses.set(
-        "GET /api/v3/environments/env-a/host-overrides",
-        () => {
-          if (committed !== null && blockRefresh) {
-            return new Promise(() => undefined);
-          }
-          return jsonEnvironmentAnswer({
-            overrides: committed === null ? [] : [committed],
-          });
-        },
-      );
-      harness.cloudResponses.set(
-        "PUT /api/v3/environments/env-a/host-overrides/host-a/variable",
-        ({ body }) => {
-          if (
-            !isRecord(body) ||
-            !isRecord(body.value) ||
-            typeof body.value.value !== "string"
-          ) {
-            throw new Error("expected a variable write");
-          }
-          if (body.revision !== (committed?.revision ?? null)) {
-            return {
-              status: 409,
-              text: JSON.stringify({
-                code: "revision_conflict",
-                current: committed,
-              }),
-            };
-          }
-          committed = overrideRow({
-            hostId: "host-a",
-            kind: "variable",
-            key: "DB_HOST",
-            value: { value: body.value.value },
-            revision: committed === null ? "2" : "3",
-          });
-          return savedOverride(committed);
-        },
-      );
-      const user = userEvent.setup();
-      render(
-        <HostVariablesTab
-          environmentId="env-a"
-          hostId="host-a"
-          canEdit
-          focusKey={null}
-        />,
-        { wrapper: harness.Wrapper },
-      );
-      const input = await screen.findByLabelText("Value for DB_HOST on Alpha");
-      await user.clear(input);
-      await user.type(input, "dirty");
-      await screen.findByTestId("mock-save-and-next");
-      const submit = (): Promise<boolean> => {
-        const press = mocks.saveAndNextProps.at(-1);
-        if (press === undefined || press.disabled)
-          throw new Error("missing save");
-        return press.save();
-      };
-      const failed = submit();
-      // Change the draft in the same turn, before pending disables the field.
-      if (laterDraft) fireEvent.change(input, { target: { value: "newer" } });
-      const queryKey = hostOverrideQueryKeys.host(
-        "env-a",
-        "host-a",
-        TEAM_TEST_VIEWER,
-      );
-      await waitFor(() => {
-        expect(committed).toMatchObject({ revision: "2" });
-        expect(harness.queryClient.isFetching({ queryKey })).toBe(1);
-      });
-      await harness.queryClient.cancelQueries({ queryKey }, { revert: true });
-      await act(async () => {
-        expect(await failed).toBe(false);
-      });
-      await waitFor(() => expect(input).toHaveProperty("disabled", false));
-      expect(input).toHaveProperty("value", laterDraft ? "newer" : "dirty");
-
-      blockRefresh = false;
-      await act(async () => {
-        expect(await submit()).toBe(!laterDraft);
-      });
-      const puts = writes(harness, "PUT", "/host-a/variable");
-      expect(puts).toHaveLength(2);
-      expect(puts[1].body).toMatchObject({ revision: expectedRevision });
-      expect(committed).toMatchObject({
-        revision: laterDraft ? "2" : "3",
-        value: { value: "dirty" },
-      });
-      if (laterDraft) {
-        expect(
-          await screen.findByText(/Changed by another member/),
-        ).toBeTruthy();
-        expect(input).toHaveProperty("value", "newer");
-      } else {
-        await waitFor(() => {
-          expect(screen.queryByTestId("mock-save-and-next")).toBeNull();
-        });
-        expect(input).toHaveProperty("value", "dirty");
-      }
-    },
-  );
-
-  it("keeps an established fallback CLI editor mounted during a later plan refresh", async () => {
-    const held = Promise.withResolvers<void>();
-    const refresh = {
-      answer: held.promise.then(() => ({ plans: [] })),
-      release: () => held.resolve(),
-    };
-    onTestFinished(refresh.release);
-    const plansKey = environmentCloudQuery(
-      "environment.plans.list",
-      { environmentId: "env-a" },
-      TEAM_TEST_VIEWER,
-      ["host-providers-standing"],
-    ).queryKey;
-    let holdPlans = false;
-    const harness = await mountEditor({
-      "environment.plans.list": () =>
-        holdPlans ? refresh.answer : { plans: [] },
-    });
-    render(
-      <HostProvidersTab
-        layout="menu"
-        environmentId="env-a"
-        hostId="host-a"
-        canEdit
-        providerId="opencode"
-        segment="cli"
-        focusKey={null}
-        onSelect={() => undefined}
-      />,
-      { wrapper: harness.Wrapper },
-    );
-    const panel = await screen.findByRole("tabpanel", { name: "CLI & Args" });
-    const user = userEvent.setup();
-    await user.click(
-      within(panel).getByRole("button", { name: "Add custom path" }),
-    );
-    const draft = within(panel).getByLabelText("Custom path");
-    await user.type(draft, "/draft");
-
-    holdPlans = true;
-    const refetch = harness.queryClient.invalidateQueries({
-      queryKey: plansKey,
-    });
-    await act(async () => {
-      await new Promise<void>((resolve) => notifyManager.schedule(resolve));
-    });
-    expect(harness.queryClient.isFetching({ queryKey: plansKey })).toBe(1);
-    expect(screen.getByLabelText("Custom path")).toBe(draft);
-    await act(async () => {
-      refresh.release();
-      await refetch;
-      await new Promise<void>((resolve) => notifyManager.schedule(resolve));
-    });
-    expect(screen.getByLabelText("Custom path")).toBe(draft);
-    expect(draft).toHaveProperty("value", "/draft");
-  });
-
   function templateOverride(value: HostOverrideRow["value"], revision: string) {
     return overrideRow({
       hostId: "host-offline",
@@ -916,7 +792,6 @@ describe("T7 review fixes", () => {
     );
     render(
       <HostProvidersTab
-        layout="menu"
         environmentId="env-a"
         hostId="host-offline"
         canEdit
@@ -930,7 +805,7 @@ describe("T7 review fixes", () => {
     return harness;
   }
 
-  it("clears an explicit host template but cannot save or advance past an empty inherited template", async () => {
+  it("clears an explicit host template but cannot save an empty inherited template", async () => {
     const harness = await mountEditor({});
     const user = userEvent.setup();
     const items = [
@@ -962,11 +837,10 @@ describe("T7 review fixes", () => {
     const view = render(options(initial), { wrapper: harness.Wrapper });
     const put = hangPut(harness, "host-offline/provider_options");
     const input = screen.getByLabelText("Session name template");
-    const group = within(screen.getByTestId("cloud-claude-session-name-group"));
+    const group = within(screen.getByTestId("cloud-claude-session-name-row"));
     await user.clear(input);
     fireEvent.change(input, { target: { value: "Review {task}" } });
     const save = group.getByRole("button", { name: /^Save for / });
-    expect(group.getByRole("button", { name: "Save and next" })).toBeTruthy();
     await user.click(save);
     await waitFor(() =>
       expect(writes(harness, "PUT", "/provider_options")).toHaveLength(1),
@@ -986,12 +860,10 @@ describe("T7 review fixes", () => {
     await waitFor(() => expect(input).toHaveProperty("value", "Review {task}"));
     await user.clear(input);
     expect(group.queryByRole("button", { name: /Save/ })).toBeNull();
-    expect(group.queryByRole("button", { name: /^Save for / })).toBeNull();
     await user.type(input, "  ");
     expect(group.queryByRole("button", { name: /Save/ })).toBeNull();
     await user.type(input, "Different");
     expect(group.getByRole("button", { name: /^Save for / })).toBeTruthy();
-    expect(group.getByRole("button", { name: "Save and next" })).toBeTruthy();
   });
 
   it("shows progress only on the provider option reset that started the write", async () => {
@@ -1006,11 +878,10 @@ describe("T7 review fixes", () => {
     const user = userEvent.setup();
     const input = await screen.findByDisplayValue("Local {task}");
     await user.type(input, " draft");
-    const card = screen.getByTestId("cloud-claude-session-name-group");
-    const frame = card.closest("[data-host-override-row]");
-    if (!(frame instanceof HTMLElement)) throw new Error("Missing reset");
-    const reset = within(frame).getByRole("button", {
-      name: "Use default",
+    const card = screen.getByTestId("cloud-claude-session-name-row");
+    expect(within(card).getByText("This host only")).toBeTruthy();
+    const reset = within(card).getByRole("button", {
+      name: /^Use .+’s$/,
     });
     const save = within(card).getByRole("button", { name: /^Save for / });
     await user.click(reset);

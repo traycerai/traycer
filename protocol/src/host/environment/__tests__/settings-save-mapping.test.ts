@@ -466,26 +466,30 @@ function envDelete(): SettingsSave {
   };
 }
 
-function overridePut(os: "linux" | "any"): SettingsSaveMapping {
+function overridePut(
+  os: "linux" | "any",
+  key: string,
+  value: string,
+): SettingsSaveMapping {
   return {
     kind: "proposal",
     edit: {
       kind: "env_override",
-      key: "claude-code:DOCS_TOKEN",
+      key,
       os,
       operation: "put",
-      value: { value: "kept" },
-      canonicalValue: '{"value":"kept"}',
+      value: { value },
+      canonicalValue: JSON.stringify({ value }),
     },
   };
 }
 
-function overrideDelete(os: "linux" | "any"): SettingsSaveMapping {
+function overrideDelete(os: "linux" | "any", key: string): SettingsSaveMapping {
   return {
     kind: "proposal",
     edit: {
       kind: "env_override",
-      key: "claude-code:DOCS_TOKEN",
+      key,
       os,
       operation: "delete",
       value: null,
@@ -1139,7 +1143,7 @@ describe("settingsSaveItemEdit", () => {
   describe("env override", () => {
     it("puts a different override on the host OS row and leaves an equal one local_only", () => {
       expect(settingsSaveItemEdit(overrideSet("kept"), LINUX_NULL)).toEqual(
-        overridePut("linux"),
+        overridePut("linux", "claude:DOCS_TOKEN", "kept"),
       );
       expect(settingsSaveItemEdit(overrideSet("kept"), LINUX_KEPT)).toEqual(
         LOCAL_ONLY,
@@ -1148,7 +1152,7 @@ describe("settingsSaveItemEdit", () => {
 
     it("deletes an override on the host OS row, keeps a null override local_only, and leaves a missing row local_only", () => {
       expect(settingsSaveItemEdit(overrideDeleteSave(), LINUX_NULL)).toEqual(
-        overrideDelete("linux"),
+        overrideDelete("linux", "claude:DOCS_TOKEN"),
       );
       // A null value is not a delete: it masks the override on this host only.
       expect(settingsSaveItemEdit(overrideSet(null), LINUX_NULL)).toEqual(
@@ -1157,6 +1161,132 @@ describe("settingsSaveItemEdit", () => {
       expect(settingsSaveItemEdit(overrideDeleteSave(), EMPTY)).toEqual(
         LOCAL_ONLY,
       );
+    });
+
+    it("creates a new Claude Code variable as claude:NAME at any", () => {
+      expect(settingsSaveItemEdit(overrideSet("kept"), EMPTY)).toEqual(
+        overridePut("any", "claude:DOCS_TOKEN", "kept"),
+      );
+    });
+
+    it("edits and deletes a stored claude-code:NAME row under that key and its stored OS", () => {
+      const legacyLinux: SettingsSaveBase = {
+        rows: [
+          {
+            key: "claude-code:DOCS_TOKEN",
+            os: "linux",
+            value: { value: "old" },
+            revision: "4",
+          },
+        ],
+        hostOs: "linux",
+      };
+      const legacyAny: SettingsSaveBase = {
+        rows: [
+          {
+            key: "claude-code:DOCS_TOKEN",
+            os: "any",
+            value: { value: "old" },
+            revision: "4",
+          },
+        ],
+        hostOs: "linux",
+      };
+      expect(settingsSaveItemEdit(overrideSet("kept"), legacyLinux)).toEqual(
+        overridePut("linux", "claude-code:DOCS_TOKEN", "kept"),
+      );
+      expect(settingsSaveItemEdit(overrideDeleteSave(), legacyLinux)).toEqual(
+        overrideDelete("linux", "claude-code:DOCS_TOKEN"),
+      );
+      expect(settingsSaveItemEdit(overrideSet("kept"), legacyAny)).toEqual(
+        overridePut("any", "claude-code:DOCS_TOKEN", "kept"),
+      );
+      expect(settingsSaveItemEdit(overrideDeleteSave(), legacyAny)).toEqual(
+        overrideDelete("any", "claude-code:DOCS_TOKEN"),
+      );
+    });
+
+    it("addresses the winning form when both exist: own OS, then revision, then claude:", () => {
+      const ownOsBeatsAny: SettingsSaveBase = {
+        rows: [
+          {
+            key: "claude:DOCS_TOKEN",
+            os: "any",
+            value: { value: "canonical" },
+            revision: "9",
+          },
+          {
+            key: "claude-code:DOCS_TOKEN",
+            os: "linux",
+            value: { value: "legacy" },
+            revision: "1",
+          },
+        ],
+        hostOs: "linux",
+      };
+      expect(settingsSaveItemEdit(overrideSet("kept"), ownOsBeatsAny)).toEqual(
+        overridePut("linux", "claude-code:DOCS_TOKEN", "kept"),
+      );
+      expect(settingsSaveItemEdit(overrideDeleteSave(), ownOsBeatsAny)).toEqual(
+        overrideDelete("linux", "claude-code:DOCS_TOKEN"),
+      );
+
+      // Revisions compare as numbers ("10" > "2"); a value equal to the winner's
+      // is unchanged even though the shadow row at the same OS differs.
+      const higherRevisionWins: SettingsSaveBase = {
+        rows: [
+          {
+            key: "claude:DOCS_TOKEN",
+            os: "any",
+            value: { value: "shadow" },
+            revision: "2",
+          },
+          {
+            key: "claude-code:DOCS_TOKEN",
+            os: "any",
+            value: { value: "kept" },
+            revision: "10",
+          },
+        ],
+        hostOs: "linux",
+      };
+      expect(
+        settingsSaveItemEdit(overrideSet("changed"), higherRevisionWins),
+      ).toEqual(overridePut("any", "claude-code:DOCS_TOKEN", "changed"));
+      expect(
+        settingsSaveItemEdit(overrideSet("kept"), higherRevisionWins),
+      ).toEqual(LOCAL_ONLY);
+
+      const equalRevisions: SettingsSaveBase = {
+        rows: [
+          {
+            key: "claude-code:DOCS_TOKEN",
+            os: "any",
+            value: { value: "legacy" },
+            revision: "3",
+          },
+          {
+            key: "claude:DOCS_TOKEN",
+            os: "any",
+            value: { value: "canonical" },
+            revision: "3",
+          },
+        ],
+        hostOs: "linux",
+      };
+      expect(settingsSaveItemEdit(overrideSet("kept"), equalRevisions)).toEqual(
+        overridePut("any", "claude:DOCS_TOKEN", "kept"),
+      );
+      expect(
+        settingsSaveItemEdit(overrideDeleteSave(), equalRevisions),
+      ).toEqual(overrideDelete("any", "claude:DOCS_TOKEN"));
+    });
+
+    it("cannot choose a row while the host OS is unknown", () => {
+      expect(settingsSaveItemEdit(overrideSet("kept"), UNKNOWN_HOST)).toEqual({
+        kind: "unmapped",
+        reason: "host_os_unknown",
+      });
     });
   });
 

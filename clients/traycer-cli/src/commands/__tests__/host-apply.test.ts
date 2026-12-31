@@ -2,6 +2,12 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ApplyHostOutcome } from "../../installer/apply";
 
+await vi.hoisted(async () => {
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 // `host apply`'s success contract: exit 0 means the staged bytes COMMITTED,
 // not that the host is running them. `activation` reports what happened to
 // the service afterwards, without ever claiming health - see the naming note
@@ -778,6 +784,35 @@ describe("host apply - the last-attempt record", () => {
     });
     await expect(runApply(applied(true, null), {})).rejects.toBe(mocks.refusal);
     expect(await last()).toMatchObject({ outcome: "refused" });
+  });
+
+  it("records the desktop-staged target version when apply refuses with E_HOST_UPDATE_UNCHECKED", async () => {
+    mocks.refusal = cliError({
+      code: CLI_ERROR_CODES.HOST_UPDATE_UNCHECKED,
+      message:
+        "The update wasn't installed: its signature could not be checked now. Try again later.",
+      details: null,
+      exitCode: 1,
+    });
+    await expect(
+      buildHostApplyCommand({
+        force: false,
+        noService: false,
+        expectedStageFingerprint: "fp-700",
+        desktopStagedTarget: "2.0.0-staging.700.gec40a57",
+        respectHold: true,
+        attemptAdoption: null,
+        lifecycleOrigin: "desktop",
+        acceptStoreFormatLoss: false,
+      })(fakeCtx()),
+    ).rejects.toBe(mocks.refusal);
+    expect(await last()).toMatchObject({
+      command: "host apply",
+      initiator: "desktop",
+      outcome: "refused",
+      targetVersion: "2.0.0-staging.700.gec40a57",
+      code: CLI_ERROR_CODES.HOST_UPDATE_UNCHECKED,
+    });
   });
 
   it("an apply that throws once it has touched the host is failed", async () => {

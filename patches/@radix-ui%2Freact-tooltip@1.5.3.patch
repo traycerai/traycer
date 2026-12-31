@@ -1,0 +1,56 @@
+diff --git a/dist/index.js b/dist/index.js
+index 2b9b90f..fd17e53 100644
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -83,7 +83,11 @@ function trackInteractions(ownerDocument) {
+       isPointer: false,
+       users: 0,
+       handlePointerDown: /* @__PURE__ */ __name(() => newTracker.isPointer = true, "handlePointerDown"),
+-      handleKeyDown: /* @__PURE__ */ __name(() => newTracker.isPointer = false, "handleKeyDown")
++      handleKeyDown: /* @__PURE__ */ __name((event) => {
++        // The phone's Back action sends a scripted Escape. Keep touch focus from opening a label.
++        if (event.key === "Escape" && !event.isTrusted) return;
++        newTracker.isPointer = false;
++      }, "handleKeyDown")
+     };
+     ownerDocument.addEventListener("pointerdown", newTracker.handlePointerDown, true);
+     ownerDocument.addEventListener("keydown", newTracker.handleKeyDown, true);
+@@ -606,7 +610,9 @@ var TooltipContentImpl = /* @__PURE__ */ React.forwardRef(
+         onEscapeKeyDown,
+         onPointerDownOutside,
+         onFocusOutside: (event) => event.preventDefault(),
+-        onDismiss: onClose,
++        // Patched: a tooltip that has closed is only fading out and has nothing
++        // left to dismiss, so it takes no Escape from the control in use.
++        onDismiss: context.open ? onClose : void 0,
+         children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
+           PopperPrimitive.Content,
+           {
+diff --git a/dist/index.mjs b/dist/index.mjs
+index 45c500d..1ea69f5 100644
+--- a/dist/index.mjs
++++ b/dist/index.mjs
+@@ -43,7 +43,11 @@ function trackInteractions(ownerDocument) {
+       isPointer: false,
+       users: 0,
+       handlePointerDown: /* @__PURE__ */ __name(() => newTracker.isPointer = true, "handlePointerDown"),
+-      handleKeyDown: /* @__PURE__ */ __name(() => newTracker.isPointer = false, "handleKeyDown")
++      handleKeyDown: /* @__PURE__ */ __name((event) => {
++        // The phone's Back action sends a scripted Escape. Keep touch focus from opening a label.
++        if (event.key === "Escape" && !event.isTrusted) return;
++        newTracker.isPointer = false;
++      }, "handleKeyDown")
+     };
+     ownerDocument.addEventListener("pointerdown", newTracker.handlePointerDown, true);
+     ownerDocument.addEventListener("keydown", newTracker.handleKeyDown, true);
+@@ -566,7 +570,9 @@ var TooltipContentImpl = /* @__PURE__ */ React.forwardRef(
+         onEscapeKeyDown,
+         onPointerDownOutside,
+         onFocusOutside: (event) => event.preventDefault(),
+-        onDismiss: onClose,
++        // Patched: a tooltip that has closed is only fading out and has nothing
++        // left to dismiss, so it takes no Escape from the control in use.
++        onDismiss: context.open ? onClose : void 0,
+         children: /* @__PURE__ */ jsxs(
+           PopperPrimitive.Content,
+           {

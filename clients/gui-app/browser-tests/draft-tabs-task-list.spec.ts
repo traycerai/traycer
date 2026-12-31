@@ -27,8 +27,8 @@ async function rowIds(list: Locator): Promise<string[]> {
     );
 }
 
-function expectOneDraftAndNoSystemTabs(ids: readonly string[]): void {
-  expect(ids.filter((id) => id.startsWith("tab-draft"))).toHaveLength(1);
+function expectSixDraftsAndNoSystemTabs(ids: readonly string[]): void {
+  expect(ids.filter((id) => id.startsWith("tab-draft"))).toHaveLength(6);
   expect(ids.filter((id) => /^tab-(settings|history)/.test(id))).toEqual([]);
   expect(ids.filter((id) => id.startsWith("tab-epic")).length).toBeGreaterThan(
     0,
@@ -38,7 +38,7 @@ function expectOneDraftAndNoSystemTabs(ids: readonly string[]): void {
 test.describe("side column at 1280x800", () => {
   test.use({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1 });
 
-  test("lists the tasks and the one draft, not Settings or History", async ({
+  test("lists every open draft with the tasks, not Settings or History", async ({
     page,
   }) => {
     await page.goto(`${fixture("side-tab-strip")}?edge=left&drafts=1`);
@@ -46,6 +46,6 @@ test.describe("side column at 1280x800", () => {
     await nextFrames(page, 6);
     await save(page, "after-1280");
 
-    expectOneDraftAndNoSystemTabs(await rowIds(page.locator("body")));
+    expectSixDraftsAndNoSystemTabs(await rowIds(page.locator("body")));
   });
 });

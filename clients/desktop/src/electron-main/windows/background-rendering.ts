@@ -27,6 +27,10 @@ import { RunnerHostInvoke } from "../../ipc-contracts/ipc-channels";
  * holds the window drawing itself ({@link holdBackgroundRendering}) for that
  * long, and the screen lock no longer stops it.
  *
+ * The last is a window whose page is on its way: until the page arrives its
+ * process would run as a background one (`loadOutOfBackground`,
+ * `window-factory.ts`).
+ *
  * Why not leave throttling off for the whole window, as it was: Electron
  * implements `backgroundThrottling: false` by making
  * `RenderWidgetHostImpl::WasHidden()` return early
@@ -39,21 +43,17 @@ import { RunnerHostInvoke } from "../../ipc-contracts/ipc-channels";
  *
  * Two Electron facts shape the code below.
  *
- * - `setBackgroundThrottling()` re-shows a hidden widget on EVERY call,
- *   whatever the value. So a call that changes nothing is never made: a
- *   redundant `true` on a window launched or reloaded behind another one
- *   would make it paint unseen again.
- * - A release that lands while the window is hidden cannot hide its page:
- *   Chromium hides a widget only on a visibility transition, and the one that
- *   happened while the demand was on was swallowed. The window's display
- *   re-throttles at once, but the page stays `"visible"` - timers, rAF and
- *   frame production - until its next show, restore or occlusion change. That
- *   is a known ceiling of the exception, not of the default. An agent's
- *   one-command hold shares it (owner ruling, 1 Dec 2026): after an agent's
- *   screenshot, pointer move, wheel or viewport change on a tab while its
- *   window is unseen, the window keeps drawing (measured at about the cost of
- *   a shown window) until a person next shows, restores or uncovers it. No
- *   public Electron API re-hides it. A viewport change holds only the window.
+ * - `setBackgroundThrottling(false)` re-shows a hidden widget. So a call that
+ *   changes nothing is made only when a page, or a frame in it, arrives
+ *   (below).
+ * - Allowing throttling again hides the page of a window that is hidden or
+ *   occluded by then. Either value reaches only the hosts of what the window
+ *   shows now. A load's own host, an iframe's too, takes the value it is made
+ *   with, starts hidden, and becomes a current one as its page arrives. So the
+ *   value is said again then: otherwise a page would draw unseen after a hold
+ *   that ended while it was on its way, and not draw under one that did not.
+ *   An iframe that arrives in a hidden window under a hold still does not draw:
+ *   `false` shows iframes only when the page itself was hidden.
  *   When the last reader of a guest (a screenshot, pointer move or wheel, its
  *   deadline included, a remote device's capture or PiP) hands its throttling
  *   back, the guest is put back to sleep the way Chromium holds the window:
@@ -64,6 +64,7 @@ import { RunnerHostInvoke } from "../../ipc-contracts/ipc-channels";
  *   after the hand-back in a window that wants a copy holds the window
  *   drawing until it ends: at most once per hand-back, for at most two
  *   seconds, so after a command's own 15 s the window draws at most two more.
+ *   A viewport change holds only the window, so it has no guest to put back.
  *
  * A document's demand belongs to the document that made it. Each new document
  * re-asserts its own demand when it installs (normally "not required"), and
@@ -77,6 +78,7 @@ import { RunnerHostInvoke } from "../../ipc-contracts/ipc-channels";
 
 /** The slice of `WebContents` this module drives; narrow so tests can fake it. */
 export interface BackgroundRenderingTarget {
+  isDestroyed(): boolean;
   getBackgroundThrottling(): boolean;
   setBackgroundThrottling(allowed: boolean): void;
 }
@@ -97,6 +99,16 @@ export interface BackgroundRenderingIpc {
 
 export interface BackgroundRenderingWindow extends BackgroundRenderingTarget {
   on(event: "did-navigate", listener: () => void): unknown;
+  on(
+    event: "did-frame-navigate",
+    listener: (
+      event: unknown,
+      url: string,
+      httpResponseCode: number,
+      httpStatusText: string,
+      isMainFrame: boolean,
+    ) => void,
+  ): unknown;
   on(
     event: "did-fail-load",
     listener: (
@@ -134,7 +146,9 @@ function demandFor(
   return demand;
 }
 
+/** A closing window's page is destroyed before the window: it needs nothing. */
 function applyDemand(target: BackgroundRenderingTarget): void {
+  if (target.isDestroyed()) return;
   const allowed = !isBackgroundRenderingRequired(target);
   if (target.getBackgroundThrottling() === allowed) return;
   target.setBackgroundThrottling(allowed);
@@ -183,17 +197,27 @@ export function holdBackgroundRendering(target: BackgroundRenderingTarget): {
 export function installBackgroundRenderingReset(
   target: BackgroundRenderingWindow,
 ): void {
-  const reset = (): void => {
-    setDocumentDemand(target, false);
+  const sayAgain = (): void => {
+    target.setBackgroundThrottling(!isBackgroundRenderingRequired(target));
   };
-  target.on("did-navigate", reset);
+  const pageArrived = (): void => {
+    demandFor(target).document = false;
+    sayAgain();
+  };
+  target.on("did-navigate", pageArrived);
+  target.on(
+    "did-frame-navigate",
+    (_event, _url, _httpResponseCode, _httpStatusText, isMainFrame) => {
+      if (!isMainFrame) sayAgain();
+    },
+  );
   target.on(
     "did-fail-load",
     (_event, _errorCode, _errorDescription, _validatedURL, isMainFrame) => {
-      if (isMainFrame) reset();
+      if (isMainFrame) pageArrived();
     },
   );
-  target.on("render-process-gone", reset);
+  target.on("render-process-gone", () => setDocumentDemand(target, false));
 }
 
 /**

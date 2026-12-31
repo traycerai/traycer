@@ -75,6 +75,19 @@ test("a mouse click on a link to another artifact reports it and leaves the fram
   ).toBeVisible();
 });
 
+test("a click on a link to an artifact nested inside this one reports it and leaves the frame on its page", async ({
+  page,
+}) => {
+  await pageFrame(page).locator("#child").click();
+
+  await expect
+    .poll(() => reported(page))
+    .toEqual([{ href: "2-child/", pagePath: PAGE_PATH, pageUrl: PAGE_URL }]);
+  await expect(
+    pageFrame(page).getByRole("heading", { name: "Tree links page" }),
+  ).toBeVisible();
+});
+
 test("Enter on a focused link to another artifact reports it", async ({
   page,
 }) => {

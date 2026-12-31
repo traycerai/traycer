@@ -128,10 +128,10 @@ describe("resolveLandingPlacement", () => {
     );
   });
 
-  // `namedHostDead` is ONLY ever set for a caller-NAMED host (the row-scoped
-  // modal's `overrideHostId`) - never for a pin. Naming a device IS the
-  // request, so a dead one is refused rather than silently substituted.
-  it("refuses a named (override) host that is dead, and names it", () => {
+  // `namedHostDead` is set for a caller-NAMED host (the row-scoped modal's
+  // `overrideHostId`) and for the landing composer's pick. Naming a device IS
+  // the request, so a dead one is refused rather than silently substituted.
+  it("refuses a named or picked host that is dead, and names it", () => {
     const placement = resolveLandingPlacement(
       targetWith({
         isPinned: true,
@@ -202,11 +202,7 @@ describe("resolveLandingPlacement", () => {
     expect(placement.kind).toBe("refused");
   });
 
-  // A pin is never blocked by the `namedHostDead` arm. A pinned host that
-  // dies has already auto-followed to `effective` by the time this runs -
-  // `resolvedHostId` names the live host, `namedHostDead` stays false, and a
-  // good client for it resolves ready, exactly like an unpinned target.
-  it("does not refuse a pinned target through the namedHostDead arm", () => {
+  it("is ready for a pinned target whose host is live", () => {
     const client = clientAddressing("host-a", TEST_WEBSOCKET_URL);
     const placement = resolveLandingPlacement(
       targetWith({ isPinned: true, namedHostDead: false, client }),

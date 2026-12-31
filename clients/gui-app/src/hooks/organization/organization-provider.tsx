@@ -26,8 +26,8 @@ import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
 import { useShallow } from "zustand/react/shallow";
 import { toast } from "sonner";
 import {
-  organizationSubscribeV11,
   organizationSubscribeV12,
+  organizationSubscribeV13,
   type OrganizationCommand,
   type OrganizationView,
 } from "@traycer/protocol/host/organization/contracts";
@@ -46,6 +46,10 @@ import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readine
 import { invalidateEpicListPinned } from "@/hooks/epic/use-epic-list-pinned-query";
 import { useHostMutation, useHostQuery } from "@/hooks/host/use-host-query";
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
+import {
+  useHostNegotiatedMethodVersion,
+  type NegotiatedMethodVersion,
+} from "@/hooks/host/use-host-negotiated-method-version";
 import { useSurfaceHostStreamBinding } from "@/hooks/host/use-surface-host-stream-binding";
 import {
   usePoolTierHostClient,
@@ -57,6 +61,7 @@ import {
 } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useTabsStore } from "@/stores/tabs/store";
+import { rememberBotOrders } from "@/stores/task-bots/bot-order-memory-store";
 import {
   invalidateOrganizationFilteredCloudEpicTasks,
   refreshCloudEpicTasksOnHistoryInvalidation,
@@ -67,6 +72,7 @@ import {
   isSilentHostError,
   toastFromHostError,
 } from "@/lib/host-error-toast";
+import { overMenu } from "@/lib/toast/over-menu";
 import {
   BOT_ORDER_CONFLICT_MESSAGE,
   botOrderAnswer,
@@ -114,6 +120,12 @@ function mayMountOrganizationStreams(
     ownAccount &&
     (readProcessHostRpcTierPlan().pool !== null || hostSupport === true)
   );
+}
+
+/** `organization.command` reads the catalog a created label names from 1.2 on. */
+function commandNamesLabelCatalog(version: NegotiatedMethodVersion): boolean {
+  if (version === null || version === false) return false;
+  return version.major === 1 && version.minor >= 2;
 }
 
 /** One host-owned projection. React only subscribes and sends commands; it never queues edits. */
@@ -204,6 +216,9 @@ export function OrganizationProvider({
   }, [edits, scope]);
   const authorized = useAuthStore((s) => authorizesCloudCapability(s.status));
   const hostSupport = useHostMethodSupport(hostId, "organization.command");
+  const createsTeamLabels = commandNamesLabelCatalog(
+    useHostNegotiatedMethodVersion(client, "organization.command"),
+  );
   // The projection is this account's or it is nobody's. Identity is the only
   // part of `supported` that governs whether the cached view may be SHOWN:
   // losing cloud authorization, or a handshake that has not landed, must not
@@ -228,22 +243,22 @@ export function OrganizationProvider({
       edits.onFailed((save) => {
         const view = queryClient.getQueryData<OrganizationView>(key);
         if (view === undefined) return;
-        queryClient.setQueryData<OrganizationView>(key, {
-          ...view,
-          botOrders: mergeBotOrders(
-            view.botOrders,
-            [
-              {
-                taskId: save.taskId,
-                version: save.version,
-                entries: [...save.shownBefore],
-              },
-            ],
-            [save.taskId],
-          ),
-        });
+        const botOrders = mergeBotOrders(
+          view.botOrders,
+          [
+            {
+              taskId: save.taskId,
+              version: save.version,
+              entries: [...save.shownBefore],
+            },
+          ],
+          [save.taskId],
+        );
+        if (userId !== null)
+          rememberBotOrders(userId, view.botOrders, botOrders);
+        queryClient.setQueryData<OrganizationView>(key, { ...view, botOrders });
       }),
-    [edits, key, queryClient],
+    [edits, key, queryClient, userId],
   );
   const [requests, setRequests] = useState<
     ReadonlyMap<string, readonly string[]>
@@ -412,20 +427,15 @@ export function OrganizationProvider({
         return;
       if (answered === undefined) return;
       const view = queryClient.getQueryData<OrganizationView>(key);
-      if (view === undefined) {
-        const currentLifecycle = lifecycle.current;
-        if (currentLifecycle !== null)
-          currentLifecycle.heldBotOrders = mergeBotOrders(
-            currentLifecycle.heldBotOrders,
-            answered,
-            taskIds,
-          );
-        return;
-      }
-      queryClient.setQueryData<OrganizationView>(key, {
-        ...view,
-        botOrders: mergeBotOrders(view.botOrders, answered, taskIds),
-      });
+      const currentLifecycle = lifecycle.current;
+      const held =
+        view === undefined ? currentLifecycle?.heldBotOrders : view.botOrders;
+      const botOrders = mergeBotOrders(held, answered, taskIds);
+      if (userId !== null) rememberBotOrders(userId, held, botOrders);
+      if (view !== undefined)
+        queryClient.setQueryData<OrganizationView>(key, { ...view, botOrders });
+      else if (currentLifecycle !== null)
+        currentLifecycle.heldBotOrders = botOrders;
     },
     [key, queryClient, client, userId, hostId, viewHostId],
   );
@@ -444,8 +454,9 @@ export function OrganizationProvider({
       const view = queryClient.getQueryData<OrganizationView>(key);
       if (view === undefined) return;
       const botOrders = upgradedBotOrders(view.botOrders, answered);
-      if (botOrders !== view.botOrders)
-        queryClient.setQueryData<OrganizationView>(key, { ...view, botOrders });
+      if (botOrders === view.botOrders) return;
+      if (userId !== null) rememberBotOrders(userId, view.botOrders, botOrders);
+      queryClient.setQueryData<OrganizationView>(key, { ...view, botOrders });
     },
     [key, queryClient, client, userId, hostId, viewHostId],
   );
@@ -481,7 +492,9 @@ export function OrganizationProvider({
           else toastOrganizationFailure("invalid", error.message);
           return;
         }
-        toastFromHostError(error, "Couldn't save organization changes.");
+        overMenu(() =>
+          toastFromHostError(error, "Couldn't save organization changes."),
+        );
       },
     },
   });
@@ -627,6 +640,7 @@ export function OrganizationProvider({
       hostSupport,
       client,
       userId,
+      createsTeamLabels,
       readView: viewSource.readView,
       subscribeView: viewSource.subscribeView,
       register,
@@ -639,6 +653,7 @@ export function OrganizationProvider({
       hostSupport,
       client,
       userId,
+      createsTeamLabels,
       viewSource,
       register,
       command,
@@ -682,9 +697,8 @@ export function OrganizationProvider({
         <OrganizationDialogHost
           dialog={
             // The phone's Labels sheet is the desktop's Labels submenu, which
-            // stays open while edits can't be sent: its Factory row does not
-            // go through organization, and its label rows turn read-only. It
-            // is still never drawn for another account's host.
+            // stays open, its label rows read-only, while edits can't be sent.
+            // It is still never drawn for another account's host.
             dialog?.scope === scope &&
             (supported ||
               (ownAccount && dialog.value.kind === "task-labels-sheet"))
@@ -708,11 +722,13 @@ function toastOrganizationFailure(
   reason: OrganizationView["failures"][number]["reason"],
   message: string,
 ): void {
-  toast.warning(
-    reason === "conflict"
-      ? "Organization changed elsewhere. Your pending edits were discarded."
-      : "An organization edit couldn't be saved.",
-    { description: message },
+  overMenu(() =>
+    toast.warning(
+      reason === "conflict"
+        ? "Organization changed elsewhere. Your pending edits were discarded."
+        : "An organization edit couldn't be saved.",
+      { description: message },
+    ),
   );
 }
 
@@ -862,7 +878,7 @@ function OrganizationSubscription(props: {
     });
     session.onServerFrame((envelope) => {
       const result =
-        organizationSubscribeV11.serverFrameSchema.safeParse(envelope);
+        organizationSubscribeV13.serverFrameSchema.safeParse(envelope);
       if (active && result.success) {
         acceptFrame(result.data.view, streamClient, userId);
       }

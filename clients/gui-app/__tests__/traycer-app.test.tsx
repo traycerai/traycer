@@ -1,8 +1,18 @@
+import { useState } from "react";
+import { toast } from "sonner";
 import {
   installAuthValidationFetch,
   installMockLocalStorage,
 } from "./test-browser-apis";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import {
   act,
   cleanup,
@@ -23,27 +33,49 @@ import {
   type HostRpcRegistry,
   type MessengerFactory,
 } from "../index";
+import { useCloudNotificationsStore } from "@/stores/notifications/cloud-notifications-store";
+import { collabInviteRow } from "@/stores/notifications/__tests__/collab-invite-row-fixture";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useAppDialogStore } from "@/stores/dialogs/app-dialog-store";
 import { useOnboardingStore } from "@/stores/onboarding/onboarding-store";
-import { getHostBindingSnapshot } from "@/lib/host/runtime";
+import { useOnboardingTourOpenStore } from "@/stores/onboarding/onboarding-tour-open-store";
+import {
+  clearModalApi,
+  publishModalApi,
+} from "@/lib/tab-navigation/__tests__/wide-app-window";
+import { getHostBindingSnapshot, useHostClient } from "@/lib/host/runtime";
+import { useHostQuery } from "@/hooks/host/use-host-query";
+import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { queryClient } from "@/lib/query-client";
+import { MOVE_INVITATION_TOAST_ID } from "@/lib/toast/onboarding-reminder-toast";
+import { providersListQueryKey } from "@/lib/query-keys/providers-query-keys";
 import { runnerQueryKeys } from "@/lib/query-keys/runner-mutation-keys";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import * as launchRouterModule from "@/components/host/launch-router";
+import {
+  FirstTaskChatGuide,
+  FirstTaskLandingGuide,
+} from "@/components/onboarding/first-task-guide";
+import {
+  recordNegotiatedHostManifest,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
+import {
+  profile,
+  provider,
+} from "@/components/settings/panels/permissions/__tests__/judge-test-support";
 import { epicCanvasKey } from "@/lib/persist";
 import {
-  __resetNotificationsStoreForTests,
-  useNotificationsStore,
-} from "@/stores/notifications/notifications-store";
+  CARET_REST_DELAY_MS,
+  CARET_RESTING_ATTRIBUTE,
+} from "@/lib/dom/caret-rest";
 import type { ListTasksResponse } from "@traycer/protocol/host/epic/unary-schemas";
 import type {
   GuiHarnessId,
   GuiHarnessOption,
 } from "@traycer/protocol/host/index";
-import {
-  NOTIFICATION_EVENT_TYPES,
-  type NotificationEntry,
-} from "@traycer/protocol/notifications/notification-entry";
 
 // A leaf that always mounts inside the root error boundary. Armed, it crashes
 // the runtime subtree so the root error screen is what the window shows.
@@ -122,16 +154,18 @@ const localSnapshot: LocalHostSnapshot = {
 };
 const TRAYCER_APP_TEST_TIMEOUT_MS = 30_000;
 
+const localHostOptions = {
+  signInUrl: "https://traycer.ai?redirect_uri=traycer%3A%2F%2Fauth",
+  authnBaseUrl: "http://localhost:5005",
+  localHost: localSnapshot,
+  hosts: [],
+  workspaceFolderPickerPaths: undefined,
+  hasLocalHost: undefined,
+  traycerCli: undefined,
+};
+
 function buildHostWithLocalHost(): MockRunnerHost {
-  return new MockRunnerHost({
-    signInUrl: "https://traycer.ai?redirect_uri=traycer%3A%2F%2Fauth",
-    authnBaseUrl: "http://localhost:5005",
-    localHost: localSnapshot,
-    hosts: [],
-    workspaceFolderPickerPaths: undefined,
-    hasLocalHost: undefined,
-    traycerCli: undefined,
-  });
+  return new MockRunnerHost(localHostOptions);
 }
 
 function resetEpicCanvasStore(): void {
@@ -189,7 +223,6 @@ describe("<TraycerApp />", () => {
     installMockLocalStorage();
     window.localStorage.clear();
     resetEpicCanvasStore();
-    __resetNotificationsStoreForTests();
     queryClient.clear();
     document.documentElement.className = "";
     mockMatchMedia();
@@ -207,7 +240,6 @@ describe("<TraycerApp />", () => {
   afterEach(() => {
     cleanup();
     resetEpicCanvasStore();
-    __resetNotificationsStoreForTests();
     queryClient.clear();
     useAuthStore.getState().setSignedOut();
     injectedCrash.armed = false;
@@ -235,6 +267,32 @@ describe("<TraycerApp />", () => {
     // User menu (which now hosts the Switch host action) should not
     // appear while signed-out.
     expect(screen.queryByTestId("user-menu-trigger")).toBeNull();
+  });
+
+  it("rests the caret of a text box left untouched", async () => {
+    render(
+      <TraycerApp
+        runnerHost={buildHost()}
+        registry={hostRpcRegistry}
+        remoteFetcher={null}
+      />,
+    );
+    await screen.findByRole("button", { name: "Sign in" });
+    const box = document.createElement("textarea");
+    document.body.append(box);
+    onTestFinished(() => box.remove());
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    box.focus();
+    act(() => {
+      vi.advanceTimersByTime(CARET_REST_DELAY_MS);
+    });
+    expect(document.documentElement.hasAttribute(CARET_RESTING_ATTRIBUTE)).toBe(
+      true,
+    );
   });
 
   it("starts the device flow and opens the verification page through openExternalLink on sign-in", async () => {
@@ -551,27 +609,25 @@ describe("<TraycerApp />", () => {
       epicCanvasKey("test@example.com"),
     );
 
-    const staleNotification: NotificationEntry = {
-      id: "stale-notification",
-      createdAt: 1,
-      readAt: null,
-      event: {
-        kind: NOTIFICATION_EVENT_TYPES.INVITED,
-        epicId: "stale-epic",
-        actorName: "Alice",
-      },
-    };
-
     act(() => {
       useEpicCanvasStore.getState().openEpicTab("stale-epic", "Stale Epic");
-      useNotificationsStore.setState({
-        entries: [staleNotification],
-        unreadCount: 1,
+      useCloudNotificationsStore.getState().applySnapshot({
+        version: 1,
+        rows: [
+          collabInviteRow({
+            entryId: "stale-notification",
+            epicId: "stale-epic",
+            readAt: null,
+          }),
+        ],
+        summary: { totalCount: 1, unreadCount: 1, attentionCount: 1 },
       });
     });
 
     expect(useEpicCanvasStore.getState().openTabOrder).toHaveLength(1);
-    expect(useNotificationsStore.getState().entries).toHaveLength(1);
+    expect(
+      Object.keys(useCloudNotificationsStore.getState().rows),
+    ).toHaveLength(1);
 
     const binding = getHostBindingSnapshot();
     if (binding === null) {
@@ -585,14 +641,16 @@ describe("<TraycerApp />", () => {
     await waitFor(() => {
       expect(useAuthStore.getState().status).toBe("signed-out");
       expect(useEpicCanvasStore.getState().openTabOrder).toEqual([]);
-      expect(useNotificationsStore.getState().entries).toEqual([]);
+      expect(Object.keys(useCloudNotificationsStore.getState().rows)).toEqual(
+        [],
+      );
     });
     expect(useEpicCanvasStore.persist.getOptions().name).toBe(
       epicCanvasKey(null),
     );
   });
 
-  it("keeps a status push sent while the root error screen is up for the primed reader after Return to Home", async () => {
+  it("keeps a status push sent while the root error screen is up for the primed reader after Return to Start Page", async () => {
     vi.spyOn(console, "error").mockImplementation(() => undefined);
     const subscription: {
       listener: ((status: HostControllerStatus) => void) | null;
@@ -631,13 +689,217 @@ describe("<TraycerApp />", () => {
     expect(queryClient.getQueryData(key)).toEqual(staged);
 
     injectedCrash.armed = false;
-    fireEvent.click(screen.getByRole("button", { name: /return to home/i }));
+    fireEvent.click(
+      screen.getByRole("button", { name: /return to start page/i }),
+    );
     await waitFor(() =>
       expect(screen.queryByTestId("app-error-screen")).toBeNull(),
     );
     expect(queryClient.getQueryData(key)).toEqual(staged);
     expect(management.getHostControllerStatus).toHaveBeenCalledTimes(1);
   });
+
+  it(
+    "shows the move invitation after late local host readiness while a task is open",
+    async () => {
+      const remoteId = "remote-host-b";
+      const localId = localSnapshot.hostId;
+      const host = new MockRunnerHost({
+        ...localHostOptions,
+        localHost: null,
+        lastKnownLocalHostId: localId,
+      });
+      host.tokenStoreEntries.set("traycer.token", {
+        token: "dev-runner-token",
+        refreshToken: "dev-runner-token-refresh",
+        savedAt: "2024-01-01T00:00:00.000Z",
+        user: {
+          id: "user-1",
+          email: "test@example.com",
+          name: "Test User",
+        },
+      });
+
+      const messenger = new MockHostMessenger<HostRpcRegistry>({
+        registry: hostRpcRegistry,
+        requestId: () => "move-toast-req",
+        handlers: {
+          "host.status": () => hostStatusResponse(),
+          "environment.status": () =>
+            environmentStatusFixture({
+              principal: null,
+              planes: { records: "local", broker: "local", room: "local" },
+            }),
+          "providers.list": () => ({
+            native: null,
+            providers: [provider("codex", [profile("ambient", "ambient")])],
+          }),
+        },
+      });
+      const callsFor = (hostId: string) =>
+        messenger.calls
+          .filter((call) => call.authority.endpoint.hostId === hostId)
+          .map((call) => call.method);
+      const messengerFactory: MessengerFactory<HostRpcRegistry> = () =>
+        messenger;
+
+      const launchSpy = vi.spyOn(launchRouterModule, "LaunchRouter");
+      launchSpy.mockImplementation(function TaskAndStart() {
+        const [onStart, setOnStart] = useState(false);
+        const followingClient = useHostClient();
+        const following = useReactiveHostReadiness(followingClient);
+        const status = useHostQuery<HostRpcRegistry, "host.status">({
+          client: followingClient,
+          method: "host.status",
+          params: {},
+          cacheKeyIdentity: undefined,
+          options: { enabled: following.hostId === remoteId },
+        });
+        return (
+          <main>
+            <span data-testid="followed-host">
+              {status.isSuccess ? following.hostId : ""}
+            </span>
+            <FirstTaskChatGuide
+              enabled={!onStart}
+              rootRef={{ current: null }}
+              hostId={following.hostId}
+              chatId="open-chat"
+            />
+            <FirstTaskLandingGuide
+              enabled={onStart}
+              rootRef={{ current: null }}
+              workspaceFolders={null}
+            />
+            {onStart ? null : (
+              <button type="button" onClick={() => setOnStart(true)}>
+                Start
+              </button>
+            )}
+          </main>
+        );
+      });
+      onTestFinished(() => launchSpy.mockRestore());
+
+      onTestFinished(resetNegotiatedManifests);
+      clearModalApi();
+      useOnboardingTourOpenStore.getState().setOpen(false);
+      onTestFinished(clearModalApi);
+      onTestFinished(() =>
+        useOnboardingTourOpenStore.getState().setOpen(false),
+      );
+      render(
+        <TraycerApp
+          runnerHost={host}
+          registry={hostRpcRegistry}
+          remoteFetcher={() =>
+            Promise.resolve({
+              kind: "hosts",
+              entries: [
+                {
+                  hostId: remoteId,
+                  label: "Remote Host B",
+                  kind: "remote",
+                  websocketUrl: "wss://relay.test.invalid/remote-b",
+                  version: "2.0.0",
+                  transportDialability: "dialable",
+                },
+              ],
+            })
+          }
+          messengerFactory={messengerFactory}
+        />,
+      );
+      const start = await screen.findByRole("button", { name: "Start" });
+      await waitFor(() =>
+        expect(useAuthStore.getState().status).toBe("signed-in"),
+      );
+      const invitation = { name: "Move to Personal" };
+      const invitationIsPublished = (): boolean =>
+        toast
+          .getToasts()
+          .some(
+            (card) =>
+              typeof card.id === "string" &&
+              card.id.startsWith(MOVE_INVITATION_TOAST_ID),
+          );
+      act(() => {
+        mountTestSelectionAuthority({
+          hosts: [
+            {
+              hostId: remoteId,
+              kind: "remote",
+              teamOwned: false,
+              route: "relay",
+            },
+          ],
+          accountId: "user-1",
+          readyComputers: [remoteId],
+          pool: "disabled",
+        });
+      });
+      const followedHost = screen.getByTestId("followed-host");
+      await waitFor(() => expect(followedHost.textContent).toBe(remoteId));
+      expect(callsFor(remoteId)).toContain("host.status");
+      expect(screen.queryByRole("button", invitation)).toBeNull();
+
+      const updated = { ...localSnapshot, version: "2.0.1" };
+      act(() => host.setLocalHost(updated));
+      await waitFor(() => expect(callsFor(localId)).toContain("host.status"));
+      expect(followedHost.textContent).toBe(remoteId);
+      expect(callsFor(localId)).not.toContain("environment.status");
+      expect(screen.queryByRole("button", invitation)).toBeNull();
+      act(() =>
+        recordNegotiatedHostManifest(localId, {
+          "environment.status": { major: 1, minor: 1 },
+        }),
+      );
+      await waitFor(() =>
+        expect(
+          queryClient.getQueryState(providersListQueryKey(localId))?.status,
+        ).toBe("success"),
+      );
+      // The local host answered before the What's new claim resolved.
+      expect(invitationIsPublished()).toBe(false);
+      act(() => useOnboardingTourOpenStore.getState().setOpen(true));
+      expect(invitationIsPublished()).toBe(false);
+      act(publishModalApi);
+      expect(invitationIsPublished()).toBe(false);
+      act(() => useOnboardingTourOpenStore.getState().setOpen(false));
+      const onTask = await screen.findByRole("button", invitation);
+      expect(followedHost.textContent).toBe(remoteId);
+      expect(callsFor(localId)).toEqual([
+        "host.status",
+        "environment.status",
+        "providers.list",
+      ]);
+      expect(callsFor(remoteId)).not.toContain("environment.status");
+      const id = onTask
+        .closest("[data-action-toast-id]")
+        ?.getAttribute("data-action-toast-id");
+      act(() => host.setLocalHost(null));
+      expect(toast.getToasts().some((card) => card.id === id)).toBe(true);
+      expect(screen.getByRole("button", invitation)).toBe(onTask);
+      act(() => host.setLocalHost(updated));
+      expect(screen.getByRole("button", invitation)).toBe(onTask);
+      fireEvent.click(start);
+      expect(screen.getByRole("button", invitation)).toBe(onTask);
+
+      act(() =>
+        host.setLocalHost({
+          ...localSnapshot,
+          hostId: "unready-local-host",
+          version: "2.0.2",
+        }),
+      );
+      expect(toast.getToasts().some((card) => card.id === id)).toBe(false);
+      await waitFor(() =>
+        expect(screen.queryByRole("button", invitation)).toBeNull(),
+      );
+      expect(useOnboardingStore.getState().moveInvitationAnswered).toBe(false);
+    },
+    TRAYCER_APP_TEST_TIMEOUT_MS,
+  );
 
   // "routes a custom remoteFetcher through the mounted host picker" is
   // deleted: its subject, the header `HostPicker` dialog (`host-picker`

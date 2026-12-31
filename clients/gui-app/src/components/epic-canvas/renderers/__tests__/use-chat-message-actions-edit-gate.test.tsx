@@ -1,8 +1,8 @@
-import type { ReactNode } from "react";
+import { useReducer, type ReactNode } from "react";
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { toast } from "sonner";
 import type { JsonContent } from "@traycer/protocol/common/registry";
-import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import { personReactionContent } from "@traycer/protocol/host/courier/person-reaction";
 import type { OpenMessage } from "@traycer/protocol/host/agent/gui/open-harness-wire";
 
@@ -11,9 +11,10 @@ import {
   useChatMessageActions,
   type ChatMessageActionsInput,
 } from "@/components/epic-canvas/renderers/use-chat-message-actions";
-import type {
-  ChatTileUiAction,
-  InlineEditState,
+import {
+  chatTileUiReducer,
+  createInitialChatTileUiState,
+  type ChatTileUiAction,
 } from "@/components/epic-canvas/renderers/chat-tile-session-state";
 import { COURIER_REPLY_TO_ATTR } from "@traycer/protocol/host/courier/reply-quote";
 import { courierReplyQuoteNode } from "@/components/courier/courier-reply-quote";
@@ -29,60 +30,13 @@ import type {
   PendingChatAction,
 } from "@/stores/chats/chat-session-store";
 import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
-import { fakeChatActions } from "./use-chat-message-actions-fixtures";
-
-const SETTINGS: ChatRunSettings = {
-  ultracode: false,
-  harnessId: "codex",
-  model: "gpt-5-codex",
-  permissionMode: "supervised",
-  reasoningEffort: null,
-  serviceTier: null,
-  agentMode: "epic",
-  profileId: null,
-};
-
-const CONTENT: JsonContent = {
-  type: "doc",
-  content: [{ type: "paragraph", content: [{ type: "text", text: "hi" }] }],
-};
-
-const PROFILE = { userId: "me", userName: "Me", email: "me@example.com" };
-
-function sentBy(userId: string, messageId: string, at: number): OpenMessage {
-  return {
-    role: "user",
-    messageId,
-    sender: { type: "user", userId },
-    message: { kind: "user", content: CONTENT, browserAnnotations: [] },
-    timestamp: at,
-    sessionAnchor: null,
-  };
-}
-
-function rowFor(messageId: string): ChatMessageModel {
-  return {
-    id: `row-${messageId}`,
-    role: "user",
-    content: "hi",
-    segments: [],
-    structuredContent: CONTENT,
-    attachments: [],
-    settings: null,
-    createdAt: 1,
-    completedAt: null,
-    stopped: null,
-    persistentMessageId: messageId,
-    senderLabel: null,
-    assistantMeta: null,
-    statusLabel: null,
-    agentSenderInfo: null,
-    agentMessage: null,
-    runState: null,
-    sessionAnchor: null,
-    steerBadge: null,
-  };
-}
+import {
+  editOf,
+  fakeChatActions,
+  inputWith,
+  rowFor,
+  sentBy,
+} from "./use-chat-message-actions-fixtures";
 
 vi.mock("@/hooks/host/use-tab-host-client", () => ({
   useTabHostClient: () => null,
@@ -90,54 +44,6 @@ vi.mock("@/hooks/host/use-tab-host-client", () => ({
 
 function wrapper({ children }: { children: ReactNode }): ReactNode {
   return <TabHostProvider hostId="host-1">{children}</TabHostProvider>;
-}
-
-/** A chat where a teammate wrote `theirs`, between two of the viewer's own. */
-const TRANSCRIPT: ReadonlyArray<OpenMessage> = [
-  sentBy("me", "mine-before", 1),
-  sentBy("teammate", "theirs", 2),
-  sentBy("me", "mine-after", 3),
-];
-
-function inputWith(
-  overrides: Partial<ChatMessageActionsInput>,
-): ChatMessageActionsInput {
-  return {
-    dispatchUi: () => undefined,
-    activeInlineEdit: null,
-    canModifyMessages: true,
-    canAct: true,
-    messageDelivery: null,
-    setupCardShown: false,
-    workingRowShown: false,
-    interviewDeliveryRetryProtocolSupported: false,
-    currentComposerSettings: SETTINGS,
-    editSettings: SETTINGS,
-    slashCatalog: null,
-    mentionRoots: [],
-    fallbackToGlobalMentionRoots: false,
-    isActive: true,
-    currentEpicId: "epic-1",
-    node: { id: "chat-1", instanceId: "tile-1", name: "Chat" },
-    chatTitle: null,
-    forkParent: { kind: "known", parentId: null },
-    messages: TRANSCRIPT,
-    events: [],
-    transcriptWindow: null,
-    profile: PROFILE,
-    chatActions: fakeChatActions(() => null),
-    pendingActions: {},
-    acceptedActions: {},
-    confirmingDeleteMessageId: null,
-    setForkTarget: () => undefined,
-    worktreeBinding: null,
-    revertOnEditOpen: false,
-    revertOnEditRevertArtifacts: true,
-    messageInput: true,
-    queuedCount: 0,
-    getDraftBlobBridgeSupported: () => false,
-    ...overrides,
-  };
 }
 
 function onEditOf(
@@ -310,20 +216,6 @@ describe("a Delete armed on a message that loses its gate", () => {
   });
 });
 
-function editOf(messageId: string): InlineEditState {
-  return {
-    sessionId: "edit-session-1",
-    targetMessageId: messageId,
-    originalMessage: rowFor(messageId),
-    initialContent: CONTENT,
-    currentContent: CONTENT,
-    revision: 0,
-    dirty: true,
-    pendingClientActionId: null,
-    pendingMessageId: null,
-  };
-}
-
 /** The open edit's actions for `messageId`, from the real hook. */
 function openEdit(input: ChatMessageActionsInput, messageId: string) {
   const { result } = renderHook(() => useChatMessageActions(input), {
@@ -335,6 +227,129 @@ function openEdit(input: ChatMessageActionsInput, messageId: string) {
   }
   return { editing: actions.editing, result };
 }
+
+describe("an open edit while the chat's agent is being installed", () => {
+  function pressSave(sendWaits: boolean) {
+    const editUserMessage = vi.fn<ChatActions["editUserMessage"]>(() => null);
+    const input = inputWith({
+      sendWaits,
+      // Unchanged, so it does not lock the other messages' actions.
+      activeInlineEdit: { ...editOf("mine-after"), dirty: false },
+      chatActions: fakeChatActions(editUserMessage),
+      messages: [sentBy("me", "mine", 1), sentBy("me", "mine-after", 2)],
+    });
+    const { editing, result } = openEdit(input, "mine-after");
+    act(() => {
+      editing.onSubmit();
+    });
+    return { editing, editUserMessage, result };
+  }
+
+  it("holds Save and sends nothing, while Delete and another message's Edit stay", () => {
+    const { editing, editUserMessage, result } = pressSave(true);
+
+    expect(editing.canSubmit).toBe(false);
+    expect(editUserMessage).not.toHaveBeenCalled();
+    const open = result.current.messageActionsFor(rowFor("mine-after"));
+    const other = result.current.messageActionsFor(rowFor("mine"));
+    if (open?.type !== "user" || other?.type !== "user") {
+      throw new Error("Expected user actions");
+    }
+    expect(open.onDeleteRequest).toBeInstanceOf(Function);
+    expect(other.onEdit).toBeInstanceOf(Function);
+  });
+
+  it("sends the edit once it is installed", () => {
+    const { editing, editUserMessage } = pressSave(false);
+
+    expect(editing.canSubmit).toBe(true);
+    expect(editUserMessage).toHaveBeenCalledTimes(1);
+  });
+
+  /**
+   * An edit whose Save has asked the revert question while the agent was
+   * ready, over the tile's own UI state.
+   */
+  function askRevertQuestion() {
+    const { window, messages } = windowWithAGap();
+    const editUserMessage = vi.fn<ChatActions["editUserMessage"]>(() => null);
+    const input = inputWith({
+      messages,
+      transcriptWindow: window,
+      chatActions: fakeChatActions(editUserMessage),
+    });
+    const { result, rerender } = renderHook(
+      (props: { readonly agentInstalling: boolean }) => {
+        const [ui, dispatchUi] = useReducer(chatTileUiReducer, {
+          ...createInitialChatTileUiState(),
+          inlineEdit: editOf("m-1"),
+        });
+        return useChatMessageActions({
+          ...input,
+          sendWaits: props.agentInstalling,
+          sendWaitsRefusal: () =>
+            props.agentInstalling ? "Preparing Codex… 40%" : null,
+          dispatchUi,
+          activeInlineEdit: ui.inlineEdit,
+          revertOnEditOpen: ui.revertOnEditOpen,
+          revertOnEditRevertArtifacts: ui.revertOnEditRevertArtifacts,
+        });
+      },
+      { wrapper, initialProps: { agentInstalling: false } },
+    );
+    const actions = result.current.messageActionsFor(rowFor("m-1"));
+    if (actions?.type !== "user" || actions.editing === null) {
+      throw new Error("Expected the open edit");
+    }
+    const { onSubmit } = actions.editing;
+    act(() => {
+      onSubmit();
+    });
+    expect(result.current.revertOnEdit.open).toBe(true);
+    expect(editUserMessage).not.toHaveBeenCalled();
+    return { editUserMessage, result, rerender };
+  }
+
+  interface RevertAnswers {
+    readonly onRevert: (revertArtifacts: boolean) => void;
+    readonly onDontRevert: () => void;
+  }
+
+  it.each([
+    ["Revert", (question: RevertAnswers) => question.onRevert(true)],
+    ["Don't revert", (question: RevertAnswers) => question.onDontRevert()],
+  ] as const)(
+    "says why and keeps the edit when %s answers a question asked before the install began",
+    (_name, answer) => {
+      const { editUserMessage, result, rerender } = askRevertQuestion();
+      rerender({ agentInstalling: true });
+      const toastsBefore = toast.getToasts().length;
+
+      act(() => {
+        answer(result.current.revertOnEdit);
+      });
+
+      expect(editUserMessage).not.toHaveBeenCalled();
+      expect(toast.getToasts().slice(toastsBefore)).toEqual([
+        expect.objectContaining({ title: "Preparing Codex… 40%" }),
+      ]);
+      expect(result.current.revertOnEdit.open).toBe(false);
+      const actions = result.current.messageActionsFor(rowFor("m-1"));
+      if (actions?.type !== "user") throw new Error("Expected user actions");
+      expect(actions.editing).not.toBeNull();
+    },
+  );
+
+  it("sends the edit once when the revert question is answered with no install", () => {
+    const { editUserMessage, result } = askRevertQuestion();
+
+    act(() => {
+      result.current.revertOnEdit.onDontRevert();
+    });
+
+    expect(editUserMessage).toHaveBeenCalledTimes(1);
+  });
+});
 
 describe("a message whose rows below are not all loaded", () => {
   it("still offers Edit, and sending its edit asks the revert question instead of sending", () => {

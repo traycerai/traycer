@@ -1,4 +1,4 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import type { Editor } from "@tiptap/core";
 import { TextSelection } from "@tiptap/pm/state";
 import { fixTablesKey, TableMap } from "@tiptap/pm/tables";
@@ -18,6 +18,7 @@ import type {
   ViewportProbeWindow,
   ViewportResult,
 } from "../../../browser-tests/support/artifact-handoff-viewport";
+import { createPageQueryClient } from "./page-query-client";
 
 type Scenario = "mermaid" | "table" | "index";
 
@@ -299,7 +300,7 @@ async function run(): Promise<ViewportResult> {
 const root = document.getElementById("root");
 if (root === null) throw new Error("Missing fixture root");
 createRoot(root).render(
-  <QueryClientProvider client={new QueryClient()}>
+  <QueryClientProvider client={createPageQueryClient()}>
     {names.map((name) => (
       <Fixture key={name} name={name} binding={clone(base)} />
     ))}

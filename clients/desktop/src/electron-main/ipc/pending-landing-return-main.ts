@@ -4,6 +4,7 @@ import {
   UNDELIVERED_SEND_TOMBSTONE,
   dispatchRetryHolds,
   undeliveredSendRecordKey,
+  undeliveredSendRecordPrefix,
   undeliveredSendImageHashes,
 } from "@traycer-clients/shared/undelivered-sends-operations";
 import {
@@ -164,7 +165,8 @@ type ReturnWindows = Pick<
   | "stagedLandingSourceAbsent"
   | "stagedLandingSourceRetired"
   | "stagedSourceRemovalInstalled"
->;
+> &
+  Partial<Pick<PerWindowState, "bindPendingLandingSource">>;
 type ReturnPreferences = Pick<
   DesktopStateService,
   "checkPendingLandingRunPick" | "ensurePendingLandingRunPick"
@@ -184,7 +186,37 @@ export class PendingLandingReturnMain {
     private readonly captureNotify: (
       windowId: string,
     ) => (answer: UndeliveredSendsAnswer) => void,
-  ) {}
+  ) {
+    windows.bindPendingLandingSource?.(
+      (windowId, accountId, clearRevision, draftId, hostId) => {
+        const name = UNDELIVERED_SEND_STORE_NAMES[2];
+        const { response } = sends.call({ kind: "list", name }, { windowId });
+        if (response.kind !== "list" || response.revision !== clearRevision)
+          return false;
+        const prefix = undeliveredSendRecordPrefix(name);
+        for (const [key, text] of Object.entries(response.entries)) {
+          if (!key.startsWith(prefix) || text === UNDELIVERED_SEND_TOMBSTONE)
+            continue;
+          let id: string;
+          try {
+            id = decodeURIComponent(key.slice(prefix.length));
+          } catch {
+            continue;
+          }
+          const record =
+            pendingLandingIssueRecord(text, id, accountId, clearRevision) ??
+            pendingLandingReturnRecord(text, id, accountId);
+          if (
+            record?.landingSource?.draftId === draftId &&
+            record.landingSource.clearRevision === clearRevision &&
+            (hostId === undefined || record.raw.sourceMirrorHostId === hostId)
+          )
+            return true;
+        }
+        return false;
+      },
+    );
+  }
 
   private admit(
     windowId: string,
@@ -385,7 +417,7 @@ export class PendingLandingReturnMain {
   }
 
   private settings(admission: Admission, snapshot: Snapshot): boolean {
-    const expected = pendingLandingRunExpectation(snapshot.record.settings);
+    const expected = pendingLandingRunExpectation(snapshot.record.raw);
     if (expected === null) return false;
     try {
       return (
@@ -450,7 +482,7 @@ export class PendingLandingReturnMain {
       if (
         record === null ||
         !pendingLandingIntroAdmitted(record.raw.intro, admission.accountId) ||
-        pendingLandingRunExpectation(record.raw.settings) === null
+        pendingLandingRunExpectation(record.raw) === null
       )
         return false;
       const setup = pendingLandingSetup(record.raw);
@@ -722,7 +754,7 @@ export class PendingLandingReturnMain {
       if (
         record === null ||
         !pendingLandingIntroAdmitted(record.raw.intro, admission.accountId) ||
-        pendingLandingRunExpectation(record.raw.settings) === null
+        pendingLandingRunExpectation(record.raw) === null
       )
         return held;
       const setup = pendingLandingSetup(record.raw);
@@ -935,7 +967,7 @@ export class PendingLandingReturnMain {
         parsed === null ||
         (unissued && parsed.state !== "unclaimed") ||
         !pendingLandingIntroAdmitted(parsed.raw.intro, admission.accountId) ||
-        pendingLandingRunExpectation(parsed.raw.settings) === null
+        pendingLandingRunExpectation(parsed.raw) === null
       )
         return held;
       const setup = pendingLandingSetup(parsed.raw);
@@ -1850,7 +1882,9 @@ export class PendingLandingReturnMain {
           admission.writeId,
           evidence.pendingId,
           evidence.source,
-          "settled-file",
+          // An unrelated window save is nearly always running when an answer
+          // arrives; held here, the receipt would not be recorded.
+          "busy-file",
         ) &&
         this.sends.matchesServedRecord(
           evidence.pendingKey,
@@ -1922,7 +1956,7 @@ export class PendingLandingReturnMain {
       record.landingSource.ownershipEpoch !==
         (expected.ownershipEpoch ?? null) ||
       !pendingLandingIntroAdmitted(record.raw.intro, admission.accountId) ||
-      pendingLandingRunExpectation(record.raw.settings) === null
+      pendingLandingRunExpectation(record.raw) === null
     )
       return null;
     const future = pendingLandingDriverRecord(
@@ -2015,6 +2049,7 @@ export class PendingLandingReturnMain {
         return null;
       if (
         !(await this.windows.removeStagedLandingDraft(
+          request.pendingId,
           windowId,
           admission.accountId,
           admission.writeId,
@@ -2364,7 +2399,7 @@ export class PendingLandingReturnMain {
       )
         return null;
       const accepted = snapshot;
-      const expected = pendingLandingRunExpectation(accepted.record.settings);
+      const expected = pendingLandingRunExpectation(accepted.record.raw);
       if (expected === null) return null;
       const current = (): boolean =>
         slot.isCurrent() &&

@@ -6,7 +6,6 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { QueryClient } from "@tanstack/react-query";
 import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { TaskPanelBotsTab } from "@/components/task-bots/task-panel/task-panel-bots-tab";
 import { chatRow } from "@/components/task-bots/chat-rows";
@@ -42,6 +41,7 @@ import {
 } from "./chat-tree-fixture-session";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 const EPIC_ID = "task-panel-bots-resize-epic";
 const HOST_ID = "task-panel-bots-resize-host";
@@ -79,11 +79,12 @@ function SuspendList(props: { readonly active: boolean }): null {
   return null;
 }
 
+/** Every name but three fits one line beside its "…" at the specs' 220px. */
 function archivedTitle(index: number): string {
   const number = String(index).padStart(3, "0");
   if (index === 40 || index === 60 || index === 89)
-    return `Archived helper ${number} with a naturally wrapping title ${"for the weekly release notes ".repeat(5)}`;
-  return `Archived helper ${number}`;
+    return `Archived bot ${number} with a naturally wrapping title ${"for the weekly release notes ".repeat(5)}`;
+  return `Archived bot ${number}`;
 }
 
 function makeMeta(): EarlyMetaEpic {
@@ -142,9 +143,7 @@ useLeftPanelStore
   .getState()
   .setChatArchiveVisibility(EPIC_ID, CHAT_ARCHIVE_VISIBILITY.All);
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 const runnerHost = createFixtureRunnerHost();
 const messengerFactory = createFixtureMessengerFactory({
   requestIdPrefix: "task-panel-bots-resize",

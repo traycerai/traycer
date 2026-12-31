@@ -504,7 +504,7 @@ export interface OfficeProp {
  */
 export interface OfficeRoom {
   readonly rootAgentId: string;
-  /** The root agent's name, drawn on the wall sign. */
+  /** What its wall sign says: whose people have their desks in it now. */
   readonly name: string;
   /** Outer bounds INCLUDING the cabin's own walls, in tiles. */
   readonly bounds: OfficeTileRect;
@@ -533,7 +533,6 @@ export interface OfficeRoom {
  */
 export interface OfficePod {
   readonly leadAgentId: string;
-  readonly name: string;
   /** 1 for a child of the cabin's root, 2 for a grandchild's pod, and so on. */
   readonly depth: number;
   /** Interior tiles of the pod, excluding the glass outline. */
@@ -564,25 +563,24 @@ export type OfficePodStyle = "glass" | "planters" | "shelves";
  * The help desk and the archive carry no seats. The help desk is the view's
  * existing reception counter wearing this record so that its sign, its name and
  * its kerb come from the same place as the other three; the archive is a door
- * with a counter on it, and a room that kept one crate per archived agent would
- * grow without bound.
+ * that archived agents leave by.
  */
 export interface OfficeCivicRoom {
   /**
    * Stable across plans: `"<host>/civic/<kind>"`, and the host is the only thing
    * outside the kind that names it.
    *
-   * NO FLOOR ORDINAL, which this carried until read X. A floor or district index
-   * is a POSITION in the partition's host-id ordering, so a host arriving
-   * lexically earlier renamed every later floor's rooms and seats, the book
-   * adopted nothing, and patients holding beds were re-seated into each other's.
+   * NO FLOOR ORDINAL. A floor or district index is a POSITION in the partition's
+   * host-id ordering, so a host arriving lexically earlier would rename every
+   * later floor's rooms and seats: the book would adopt nothing, and patients
+   * holding beds would be re-seated into each other's.
    *
    * WHAT THE UNIQUENESS RESTS ON, because it is not a prohibition in this
    * contract: every producer shipped today builds ONE civic pool per host. The
    * Floor groups its rooms once per host; Campus and City build one quarter per
    * partition host; Towers and Building keep one civic plaza per building, with a
    * host-to-building map carrying it across growth; Mission control's hall builds
-   * one set globally, for every host at once (`hostScope: "every-host"`). Nothing
+   * one set globally, for every host at once. Nothing
    * here forbids a producer from wanting TWO rooms of one kind for one host - and
    * the day one does, this id is what it has to extend, with a discriminator that
    * is a fact about the room rather than its rank in a sort.
@@ -590,14 +588,10 @@ export interface OfficeCivicRoom {
   readonly civicRoomId: string;
   readonly kind: OfficeCivicKind;
   /**
-   * Outer bounds, INCLUDING this room's own walls WHERE IT HAS THEM - which is
-   * `enclosure`'s answer and not this field's.
-   *
-   * This doc used to promise the walls outright, "like an amenity's". Measured
-   * across the five views that plan civic rooms, that is true of four of the
-   * twenty rooms: the Floor's infirmary and waiting room, Campus's sick bay and
-   * records hut. The other sixteen are a counter, a bench row, a door or an
-   * area of a hall, and their bounds are the furniture's extent.
+   * Outer bounds. A walled room's include its own walls: the Floor's infirmary
+   * and waiting room, Campus's sick bay and records hut, City's hospital and
+   * warehouse. Any other room is a counter, a bench row, a door or an area of a
+   * hall, and its bounds are the furniture's extent. `enclosure` says which.
    */
   readonly bounds: OfficeTileRect;
   /**
@@ -608,23 +602,11 @@ export interface OfficeCivicRoom {
    * bounds are the extent of FURNITURE standing in a larger space - a reception
    * counter, a row of benches on a lawn, a door in somebody else's wall.
    *
-   * A PAINTER CANNOT WORK THIS OUT FROM THE TILES, which is why it is a field.
-   * Walkability answers "where is the gap in this wall", not "is there a wall":
-   * a counter's tiles are blocked because a counter is solid, exactly as a
-   * wall's are, and a painter reading blockedness alone draws wall pieces round
-   * an open desk. Measured, that is not an edge case - it is what happened.
+   * Only the view knows. A counter's tiles are blocked just as a wall's are, and
+   * the same kind of room is walled in one view and open in another.
    *
-   * NOR CAN THE KIND ANSWER IT. At 309 agents the perimeter blockedness of the
-   * SAME kind is opposite in two views: `waiting-room` is 17/17 across its top
-   * row and 7/7 down its left on the Floor - a walled room - and 0/16 in
-   * Campus, a bench row on open lawn. `infirmary` is 17/17 in Campus and 10/10
-   * on the Floor but 0/16 in Mission control, whose ward is an area in one
-   * hall. Three of the four kinds differ by view, so only the view knows.
-   *
-   * One direction of this is pinned across every view: a room that says
-   * `"walled"` has its first bounds row fully blocked. The reverse is not
-   * pinnable and must not be asserted - an open room's perimeter is blocked by
-   * its own furniture, which is the confusion this field exists to end.
+   * A `"walled"` room's first bounds row is fully blocked. An open room's can be
+   * too, by its own furniture.
    */
   readonly enclosure: "walled" | "open";
   /** The way in; for the archive, where the walk-out ends. */
@@ -636,25 +618,6 @@ export interface OfficeCivicRoom {
   /** Beds or lounge chairs, in seat-id order; empty for the help desk and the archive. */
   readonly seatIds: ReadonlyArray<string>;
   readonly floorIndex: number;
-  readonly hostId: string | null;
-  /**
-   * WHO THIS ROOM SERVES, stated by the plan rather than inferred from
-   * `hostId`.
-   *
-   * `"host"` is a room of one building: its counters count that host's things,
-   * and `hostId` names the host. Every view whose storeys belong to one host
-   * each says this.
-   *
-   * `"every-host"` is a room the whole epic shares - Mission control's hall,
-   * which is ONE floor for every host, so its ward, gallery, dispatch desk and
-   * Records serve all of them. Such a room carries `hostId: null`, and THAT IS
-   * WHY THE SCOPE HAS TO BE A FIELD: `null` already means the unattributed
-   * host, a real host with its own agents and its own archived records, so a
-   * counter reading `null` as "everybody" would report the unattributed host's
-   * count on a shared room and a shared count on the unattributed one. The two
-   * are different answers and only the plan knows which it meant.
-   */
-  readonly hostScope: "host" | "every-host";
   /**
    * Where a vehicle stops for this room - a tile of the floor's `road` - or
    * `null` where nothing drives to it. Carried by the PLAN because the road is
@@ -960,6 +923,17 @@ export interface OfficeSign {
    * declares how it comes down rather than overflowing into the pod beside it.
    */
   readonly rungs?: OfficeSignRungs;
+  /**
+   * A plate with its group's board at its end: how many tiles that board has.
+   * A count that needs more takes it from the plate.
+   */
+  readonly boardTiles?: number;
+  /**
+   * A plate over a single desk, which has no tile to spare for the board its
+   * group is due: whoever of the group sits in this room. The plate counts them
+   * beside the name, and the whole group too where some sit elsewhere.
+   */
+  readonly seatedAgentIds?: ReadonlyArray<string>;
 }
 
 /**
@@ -1064,9 +1038,9 @@ export type OfficeAgentStatus =
   | "idle";
 
 export interface OfficeSceneInput {
-  /** EVERY agent in the epic; the layout runs over the full set. */
+  /** Every agent with a place; the layout runs over the full set. */
   readonly agents: ReadonlyArray<OfficeAgentInput>;
-  /** Agents that exist as of the time cursor; only these have a character. */
+  /** The ones shown as of the cursor; only these have a character. */
   readonly visibleAgentIds: ReadonlySet<string>;
   readonly statusById: ReadonlyMap<string, OfficeAgentStatus>;
   /**
@@ -1096,6 +1070,8 @@ export interface OfficeSceneInput {
    * count as archived AS OF the floor being shown; live compares against now.
    */
   readonly cursorMs: number | null;
+  /** Orders held cloud rows that have the same timestamp. */
+  readonly cursorEventId?: string | null;
   /** What the wall clock shows: the cursor time during replay, local time while live. */
   readonly clockMs: number;
   /**
@@ -1113,12 +1089,10 @@ export interface OfficeSceneInput {
    * its own.
    *
    * An explicit view draws before this is true, because an office is a drawing
-   * of the agent list and the events only say who among them is busy. What it
-   * draws meanwhile is provisional: every status is the one the epic already
-   * knew, so teams read cold and their members are planned into the quiet
-   * cubbies. The scene watches this go true and re-plans once from the settled
-   * partition (`adoptLayout`'s third trigger), because the agent set has not
-   * changed and a status flip alone deliberately never re-plans.
+   * of the agent list and the events only say who among them talks. What it
+   * draws meanwhile is provisional: few messages name anybody yet, so teams are
+   * planned into the quiet cubbies. The scene watches this go true and seats
+   * everybody anew, once, from the settled partition (`adoptLayout`).
    *
    * An INPUT and not a method: a transition the scene reads for itself, beside
    * the cursor rewind and the motion change, cannot be called in the wrong
@@ -1437,14 +1411,8 @@ export interface OfficeFrame {
 }
 
 /**
- * WHAT THE CIVIC SIGNS COUNT, as of this moment.
- *
- * Two numbers with two different sources, which is why they travel together
- * rather than being derived where they are read: a room's occupancy is the
- * SEAT BOOK's - it moves when a claim is made or released, and only the book
- * knows - while the archive's tally is the PARTITION's and the statuses', so
- * that it is right on the first frame and at any cursor rather than counting
- * the walk-outs somebody happened to watch.
+ * WHAT THE CIVIC SIGNS COUNT, as of this moment. It is the SEAT BOOK's: it moves
+ * when a claim is made or released, and only the book knows.
  *
  * Outside the frame because a sign is not culled: the frame is built for the
  * view rect, and a counter on a sign two screens away is still the same
@@ -1453,8 +1421,6 @@ export interface OfficeFrame {
 export interface OfficeCivicTally {
   /** Seats taken right now, by `civicRoomId`; a room with none is absent. */
   readonly occupiedByRoom: ReadonlyMap<string, number>;
-  /** Archived records by host, `null` being the unattributed building's own. */
-  readonly archivedByHost: ReadonlyMap<string | null, number>;
 }
 
 /** Center of a tile, in sprite space. */

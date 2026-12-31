@@ -1,0 +1,705 @@
+import { expect, test, type Locator } from "@playwright/test";
+import {
+  CUSTOM,
+  addTab,
+  buttonIn,
+  connectByKeyboard,
+  connector,
+  expectFocusIn,
+  expectNothingBeyond,
+  expectOpen,
+  heading,
+  ids,
+  item,
+  open,
+  openSettingsDialog,
+  refuse,
+  rows,
+  search,
+  tiles,
+} from "./support/connector-list.ts";
+import { boxOf, settledLayer } from "./support/fixtures.ts";
+
+test("rows and tiles come in their own order", async ({ page }) => {
+  await open(page, "settled");
+
+  await expect
+    .poll(() => ids(rows(page)))
+    .toEqual([
+      `${CUSTOM}1`,
+      "github",
+      "notion",
+      "slack",
+      "sentry",
+      `${CUSTOM}2`,
+    ]);
+  expect(await ids(tiles(page))).not.toContain("pagerduty");
+  expect((await ids(tiles(page))).slice(0, 5)).toEqual([
+    "gitlab",
+    "linear",
+    "atlassian",
+    "teams",
+    "discord",
+  ]);
+});
+
+test("the category filter leaves the rows alone", async ({ page }) => {
+  await open(page, "settled");
+  await expect(rows(page)).toHaveCount(6);
+  const before = await ids(rows(page));
+
+  await addTab(page).click();
+  await page.getByRole("button", { name: "Data", exact: true }).click();
+
+  await expect(connector(page, "gitlab")).toHaveCount(0);
+  await expect(connector(page, "supabase")).toBeVisible();
+  expect(await ids(rows(page))).toEqual(before);
+});
+
+test("a search looks through rows and tiles, past the category", async ({
+  page,
+}) => {
+  await open(page, "settled");
+  await addTab(page).click();
+  await page.getByRole("button", { name: "Data", exact: true }).click();
+
+  await search(page).fill("git");
+
+  await expect.poll(() => ids(tiles(page))).toEqual(["gitlab"]);
+  expect((await ids(rows(page)))[0]).toBe("github");
+  await expect(connector(page, "slack")).toHaveCount(0);
+  await expect(page.getByRole("group", { name: "Category" })).toHaveCount(0);
+});
+
+test("Escape clears connector search before the Settings dialog closes", async ({
+  page,
+}) => {
+  await openSettingsDialog(page, "settled");
+  const dialog = page.getByRole("dialog");
+  const searchBox = search(page);
+  await searchBox.fill("slack");
+
+  await searchBox.press("Escape");
+
+  await expect(searchBox).toHaveValue("");
+  await expect(dialog).toBeVisible();
+
+  await searchBox.press("Escape");
+
+  await expect(dialog).toHaveCount(0);
+});
+
+for (const width of [610, 475, 425, 390, 320]) {
+  test(`Settings Connectors keeps its heading and counted tabs clear at ${String(width)} px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await openSettingsDialog(page, "slackOnly");
+    const dialog = page.getByRole("dialog");
+    const connectorHeader = heading(page, /^Connectors/).locator(
+      "xpath=ancestor::header[1]",
+    );
+    const searchBox = search(page);
+
+    const headerText = (await connectorHeader.textContent()) ?? "";
+    expect(headerText.match(/Studio/gu)).toHaveLength(1);
+    expect((await boxOf(connectorHeader)).y).toBeLessThan(
+      (await boxOf(searchBox)).y,
+    );
+    await expectOpen(page, "yours");
+    const tabs = dialog.getByRole("tab");
+    await expect(tabs).toHaveCount(2);
+    for (const tab of await tabs.all()) {
+      expect(
+        await tab.evaluate(
+          (element) => element.scrollWidth <= element.clientWidth,
+        ),
+      ).toBe(true);
+    }
+    await expect(tabs.nth(0)).toHaveAccessibleName("Your connectors 1");
+    await expect(tabs.nth(1)).toHaveAccessibleName(/^Add a connector \d+$/u);
+    await expectNothingBeyond(page);
+  });
+}
+
+test("Add custom restores keyboard-visible focus for Escape and Cancel only", async ({
+  page,
+}) => {
+  await openSettingsDialog(page, "settled");
+  const addCustom = page.getByRole("button", {
+    name: "Add custom",
+    exact: true,
+  });
+  const dialogs = page.locator('[role="dialog"]');
+  const tabTo = async (target: Locator): Promise<void> => {
+    for (let count = 0; count < 60; count += 1) {
+      if (
+        await target.evaluate((element) => element === document.activeElement)
+      )
+        return;
+      await page.keyboard.press("Tab");
+    }
+    throw new Error(`Tab did not reach ${target.toString()}`);
+  };
+  const keyboardVisible = (target: Locator): Promise<boolean> =>
+    target.evaluate((element) => element.matches(":focus-visible"));
+
+  await search(page).focus();
+  await page.keyboard.press("Tab");
+  await expect(addCustom).toBeFocused();
+  expect(await keyboardVisible(addCustom)).toBe(true);
+  await page.keyboard.press("Enter");
+  await expect(dialogs).toHaveCount(2);
+  await page.keyboard.press("Escape");
+  await expect(dialogs).toHaveCount(1);
+  await expect(addCustom).toBeFocused();
+  expect(await keyboardVisible(addCustom)).toBe(true);
+
+  await page.keyboard.press("Enter");
+  const nested = dialogs.last();
+  const cancel = nested.getByRole("button", { name: "Cancel", exact: true });
+  await tabTo(cancel);
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("dialog")).toHaveCount(1);
+  await expect(addCustom).toBeFocused();
+  expect(await keyboardVisible(addCustom)).toBe(true);
+
+  await addCustom.click();
+  await expect(dialogs).toHaveCount(2);
+  await page.keyboard.press("Escape");
+  await expect(dialogs).toHaveCount(1);
+  await expect(addCustom).toBeFocused();
+  expect(await keyboardVisible(addCustom)).toBe(false);
+
+  await page.keyboard.press("Enter");
+  await expect(dialogs).toHaveCount(2);
+  await page.keyboard.press("Escape");
+  await expect(dialogs).toHaveCount(1);
+  await expect(addCustom).toBeFocused();
+  expect(await keyboardVisible(addCustom)).toBe(true);
+});
+
+test("bots that couldn't be read show the count as unavailable, with nothing to open", async ({
+  page,
+}) => {
+  await open(page, "unreadBots");
+
+  await expect(
+    connector(page, "slack").getByText("Bot count unavailable", {
+      exact: true,
+    }),
+  ).toBeVisible();
+  await expect(
+    connector(page, "slack").getByRole("button", { name: /bots/iu }),
+  ).toHaveCount(0);
+});
+
+for (const width of [320, 390, 768, 1280]) {
+  test(`nothing scrolls sideways at ${String(width)} px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await open(page, "settled");
+    await expect(buttonIn(page, "slack", "3 bots")).toBeVisible();
+    await expectNothingBeyond(page);
+    await addTab(page).click();
+    await expect(buttonIn(page, "gitlab", "Connect GitLab")).toBeVisible();
+    await expectNothingBeyond(page);
+
+    // GitHub's row in each state an account can be in.
+    await open(page, "github");
+    await expect(
+      connector(page, "github").getByText("acme-infra").first(),
+    ).toBeVisible();
+    await expectNothingBeyond(page);
+  });
+}
+
+for (const size of [
+  { width: 390, height: 640 },
+  { width: 1280, height: 600 },
+]) {
+  test(`GitHub's long lists scroll inside their window at ${String(size.width)} px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(size);
+    await open(page, "githubKnown");
+    await buttonIn(page, "github", "Connect GitHub").click();
+    const accounts = await settledLayer(page, page.getByRole("dialog"));
+    await expect(
+      accounts.getByRole("button", { name: "Cancel", exact: true }),
+    ).toBeInViewport({ ratio: 1 });
+    await expectNothingBeyond(page);
+    const lastAccount = accounts.getByText("acme-30", { exact: true });
+    await expect(lastAccount).not.toBeInViewport();
+    await lastAccount.scrollIntoViewIfNeeded();
+    await expect(lastAccount).toBeInViewport({ ratio: 1 });
+    await expect(
+      accounts.getByRole("button", { name: "Cancel", exact: true }),
+    ).toBeInViewport({ ratio: 1 });
+
+    await open(page, "githubLinked");
+    await buttonIn(page, "github", "412 repositories").click();
+    const repositories = await settledLayer(page, page.getByRole("dialog"));
+    const done = repositories.getByRole("button", {
+      name: "Done",
+      exact: true,
+    });
+    await expect(done).toBeInViewport({ ratio: 1 });
+    await expectNothingBeyond(page);
+    const more = repositories.getByText("and 112 more", { exact: true });
+    await expect(more).not.toBeInViewport();
+    await more.scrollIntoViewIfNeeded();
+    await expect(more).toBeInViewport({ ratio: 1 });
+    await expect(done).toBeInViewport({ ratio: 1 });
+  });
+}
+
+for (const scene of ["teamsAsked", "teamsFullAsked", "teamsSignInEnded"]) {
+  test(`nothing scrolls sideways at 320 px with ${scene}`, async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 900 });
+    await open(page, scene);
+    await expect(buttonIn(page, "teams", "Copy request")).toBeVisible();
+
+    await expectNothingBeyond(page);
+  });
+}
+
+test("focus goes to the open part's tab when Teams' request is cancelled", async ({
+  page,
+}) => {
+  await open(page, "teamsAsked");
+
+  await buttonIn(page, "teams", "Cancel request").press("Enter");
+
+  // Teams' tile is in the part that is not open, so focus waits on the tab.
+  await expect(
+    page.getByRole("tab", { name: /^Your connectors/ }),
+  ).toBeFocused();
+});
+
+/** Sentry's row in each of its states, with the buttons that row must show. */
+const SENTRY_SCENES = [
+  {
+    scene: "sentryAsked",
+    line: "Waiting for a Sentry admin · Acme",
+    buttons: ["Copy message", "Cancel"],
+  },
+  {
+    scene: "sentryAsked&asked=teammate",
+    line: "Waiting for a Sentry admin · Acme",
+    buttons: ["Cancel"],
+  },
+  {
+    scene: "sentryAsked&role=viewer",
+    line: "Waiting for a Sentry admin · Acme",
+    buttons: [],
+  },
+  {
+    scene: "sentryLinkEnded",
+    line: "The link has ended · Acme",
+    buttons: ["Copy new message", "Cancel"],
+  },
+  {
+    scene: "sentryApproved",
+    line: "A Sentry admin approved Acme",
+    buttons: ["Connect", "Cancel"],
+  },
+  { scene: "sentryLost", line: "Not connected", buttons: ["Reconnect"] },
+  {
+    scene: "sentryApprovalEnded",
+    line: "Sentry approval ended",
+    buttons: ["Reconnect"],
+  },
+];
+
+for (const { scene, line, buttons } of SENTRY_SCENES) {
+  test(`${scene}: Sentry stands above Slack and fits at 390 px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 900 });
+    await open(page, scene);
+    await expect(
+      connector(page, "sentry").getByText(line, { exact: true }),
+    ).toBeVisible();
+    for (const name of buttons)
+      await expect(buttonIn(page, "sentry", name)).toBeInViewport({ ratio: 1 });
+
+    const order = await ids(rows(page));
+    expect(order.filter((id) => id === "sentry" || id === "slack")).toEqual([
+      "sentry",
+      "slack",
+    ]);
+    for (const button of await connector(page, "sentry")
+      .getByRole("button")
+      .all())
+      await expect(button).toBeInViewport({ ratio: 1 });
+    await expectNothingBeyond(page);
+  });
+}
+
+test("PagerDuty's webhook is switched on from the keyboard on a phone", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 900 });
+  await open(page, "pagerDutyWebhookOff");
+  const row = connector(page, "pagerduty");
+  const line = row.getByText("Webhook switched off in PagerDuty", {
+    exact: true,
+  });
+  const bots = buttonIn(page, "pagerduty", "1 bot");
+  await expect(line).toBeVisible();
+  await expect(bots).toBeVisible();
+  const [lineBox, botsBox] = [
+    await line.boundingBox(),
+    await bots.boundingBox(),
+  ];
+  // The buttons leave the line the row's whole width.
+  expect(botsBox?.y).toBeGreaterThanOrEqual(
+    (lineBox?.y ?? 0) + (lineBox?.height ?? Number.POSITIVE_INFINITY),
+  );
+  for (const button of await row.getByRole("button").all())
+    await expect(button).toBeInViewport({ ratio: 1 });
+  expect((await ids(rows(page)))[0]).toBe("pagerduty");
+  await expectNothingBeyond(page);
+
+  await buttonIn(page, "pagerduty", "Switch on PagerDuty").press("Enter");
+
+  await expect(row.getByText("Connected · acme")).toBeVisible();
+  await expectFocusIn(page, "pagerduty");
+});
+
+test("the message for a PagerDuty admin fits a phone", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 900 });
+  await open(page, "pagerDutyLost");
+  await buttonIn(page, "pagerduty", "Reconnect").press("Enter");
+  await expect(
+    connector(page, "pagerduty")
+      .getByText("Finish connecting in your browser")
+      .first(),
+  ).toBeVisible();
+
+  await page.evaluate(() => {
+    window.__connectorList?.answer("status", {
+      kind: "result",
+      result: {
+        kind: "refused",
+        code: "connector_provider_refused",
+        reason: "app_not_installed",
+        approvalUrl: `https://app.pagerduty.com/oauth_apps/${"traycer".repeat(12)}`,
+        accounts: { signedIn: "acme" },
+      },
+    });
+    window.dispatchEvent(new Event("focus"));
+  });
+
+  const row = connector(page, "pagerduty");
+  await expect(
+    row.getByText("Can you install Traycer in our PagerDuty account (acme)?", {
+      exact: false,
+    }),
+  ).toBeInViewport({ ratio: 1 });
+  for (const button of await row.getByRole("button").all())
+    await expect(button).toBeInViewport({ ratio: 1 });
+  await expectNothingBeyond(page);
+});
+
+test("focus stays in Sentry's row when it turns out an admin has to approve", async ({
+  page,
+}) => {
+  await open(page, "empty");
+  await connectByKeyboard(page, "sentry", "Sentry");
+
+  await page.evaluate(() => {
+    window.__connectorList?.answer("status", {
+      kind: "result",
+      result: { kind: "awaiting_approval" },
+    });
+    window.dispatchEvent(new Event("focus"));
+  });
+
+  await expect(
+    connector(page, "sentry").getByText("Waiting for a Sentry admin · Acme", {
+      exact: true,
+    }),
+  ).toBeVisible();
+  await expectFocusIn(page, "sentry");
+  await expect(connector(page, "sentry")).toBeInViewport();
+});
+
+test("Copy new message keeps focus on its button", async ({
+  page,
+  context,
+}) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await open(page, "sentryLinkEnded");
+
+  await buttonIn(page, "sentry", "Copy new message").press("Enter");
+
+  await expect(
+    connector(page, "sentry").getByText("Waiting for a Sentry admin · Acme", {
+      exact: true,
+    }),
+  ).toBeVisible();
+  await expect(buttonIn(page, "sentry", "Copied")).toBeFocused();
+});
+
+test("focus goes from a pressed tile to its row, and back on Cancel", async ({
+  page,
+}) => {
+  await open(page, "empty");
+
+  await connectByKeyboard(page, "sentry", "Sentry");
+
+  await expect(buttonIn(page, "sentry", "Open the page again")).toBeFocused();
+  await expect(connector(page, "sentry")).toBeInViewport();
+  await buttonIn(page, "sentry", "Cancel").press("Enter");
+  await expect(buttonIn(page, "sentry", "Connect Sentry")).toBeFocused();
+});
+
+test("focus stays on a failed row, and returns to the tile on Dismiss", async ({
+  page,
+}) => {
+  await open(page, "empty");
+  await connectByKeyboard(page, "sentry", "Sentry");
+
+  await refuse(page);
+
+  await expect(
+    connector(page, "sentry")
+      .getByText("Sentry refused the connection")
+      .first(),
+  ).toBeVisible();
+  await expectFocusIn(page, "sentry");
+  await buttonIn(page, "sentry", "Dismiss").press("Enter");
+  await expect(buttonIn(page, "sentry", "Connect Sentry")).toBeFocused();
+});
+
+test("focus stays on the row when the connector connects", async ({ page }) => {
+  await open(page, "empty");
+  await connectByKeyboard(page, "slack", "Slack");
+
+  await page.evaluate(() => {
+    window.__connectorList?.finish("slack", "Acme", 3);
+    window.dispatchEvent(new Event("focus"));
+  });
+
+  await expect(buttonIn(page, "slack", "More for Slack")).toBeVisible();
+  await expectFocusIn(page, "slack");
+});
+
+test("a row lights up when its connector has just connected", async ({
+  page,
+}) => {
+  await open(page, "slackOnly");
+  await addTab(page).click();
+  await connectByKeyboard(page, "sentry", "Sentry");
+
+  await page.evaluate(() => {
+    window.__connectorList?.finish("sentry", "acme", 0);
+    window.dispatchEvent(new Event("focus"));
+  });
+
+  const row = connector(page, "sentry");
+  await expect(row.getByText("Connected · acme")).toBeVisible();
+  await expect(row).toHaveCSS("animation-name", "connector-row-connected");
+  await expect(connector(page, "slack")).toHaveCSS("animation-name", "none");
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await expect(row).toHaveCSS("animation-name", "none");
+});
+
+test("Having trouble? works from the keyboard, and Enter return code puts focus in the field", async ({
+  page,
+}) => {
+  await open(page, "empty");
+  await connectByKeyboard(page, "sentry", "Sentry");
+  const trouble = buttonIn(page, "sentry", "Having trouble?");
+  const openAgain = buttonIn(page, "sentry", "Open the page again");
+  await expect(openAgain).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(trouble).toBeFocused();
+  await expect(openAgain).toBeVisible();
+
+  await page.keyboard.press("Enter");
+  await expect(item(page, "Open again")).toHaveCount(0);
+  await expect(item(page, "Copy link")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(trouble).toBeFocused();
+  await expect(page.getByRole("menu")).toHaveCount(0);
+
+  await page.keyboard.press("Enter");
+  await expect(item(page, "Copy link")).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(item(page, "Enter return code")).toBeFocused();
+  await page.keyboard.press("Enter");
+  // A pointer resting over the closing menu must not take focus back.
+  await page.mouse.move(0, 0);
+  const field = connector(page, "sentry").getByLabel("Return code");
+  await expect(field).toBeFocused();
+
+  // Connect is disabled until a code is recognised, so Tab goes to Back.
+  await page.keyboard.press("Tab");
+  await expect(buttonIn(page, "sentry", "Back")).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(field).toHaveCount(0);
+  await expectFocusIn(page, "sentry");
+});
+
+test("GitHub's list takes focus, and gives it back to Connect", async ({
+  page,
+}) => {
+  await open(page, "githubKnown");
+  const connect = buttonIn(page, "github", "Connect GitHub");
+  await connect.press("Enter");
+  await expect(page.getByRole("dialog").locator(":focus")).toHaveCount(1);
+
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(connect).toBeFocused();
+});
+
+test("closing the list GitHub's tile opened gives focus back to the tile", async ({
+  page,
+}) => {
+  await open(page, "githubKnownBeside");
+  await addTab(page).click();
+  const connect = buttonIn(page, "github", "Connect GitHub");
+  await connect.press("Enter");
+  await expect(page.getByRole("dialog").locator(":focus")).toHaveCount(1);
+
+  await page.keyboard.press("Escape");
+
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(connect).toBeFocused();
+  await expect(connect).toBeInViewport({ ratio: 1 });
+  await expectOpen(page, "add");
+});
+
+test("closing the list GitHub came back with leaves your connectors open", async ({
+  page,
+}) => {
+  await open(page, "githubTripBeside");
+  await buttonIn(page, "github", "More for GitHub").click();
+  await item(page, "Use another account").click();
+  await expect(connector(page, "github")).toContainText(
+    "Finish connecting in your browser",
+  );
+  await addTab(page).click();
+  await expect(addTab(page)).toBeFocused();
+
+  await page.evaluate(() => {
+    window.__connectorList?.answer("status", {
+      kind: "result",
+      result: { kind: "github-accounts" },
+    });
+    window.dispatchEvent(new Event("focus"));
+  });
+  await expect(page.getByRole("dialog").locator(":focus")).toHaveCount(1);
+  await page.keyboard.press("Escape");
+
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expectOpen(page, "yours");
+  // The window gives the focus back to the tab that was pressed, which does
+  // not open its part for that.
+  const focused = page.locator("[role=tab]:focus");
+  await expect(focused).toBeVisible();
+  await expectOpen(page, "yours");
+});
+
+test("an account's windows give focus back to what opened them", async ({
+  page,
+}) => {
+  await open(page, "githubLinked");
+  const names = buttonIn(page, "github", "412 repositories");
+  await names.press("Enter");
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(names).toBeFocused();
+
+  const more = buttonIn(page, "github", "More for GitHub");
+  await more.press("Enter");
+  await expect(item(page, "Use another account")).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(item(page, "Change repositories")).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(item(page, "Agents")).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(more).toBeFocused();
+});
+
+test("Switch user stays available in the chooser after GitHub sign-in ends", async ({
+  page,
+}) => {
+  await open(page, "githubEnded");
+  await buttonIn(page, "github", "More for GitHub").click();
+  await item(page, "Use another account").click();
+
+  const chooser = page.getByRole("dialog", { name: "Choose a GitHub account" });
+  await expect(chooser).toBeVisible();
+  await expect(chooser.getByRole("button", { name: "Sign in" })).toBeVisible();
+  await expect(
+    chooser.getByRole("button", { name: "Switch user" }),
+  ).toBeVisible();
+});
+
+test("opening GitHub accounts from the menu stays in the chooser when the linked list is empty", async ({
+  page,
+}) => {
+  await open(page, "githubLinkedEmpty");
+  await buttonIn(page, "github", "More for GitHub").press("Enter");
+  await expect(item(page, "Use another account")).toBeFocused();
+  await page.keyboard.press("Enter");
+
+  const chooser = await settledLayer(
+    page,
+    page.getByRole("dialog", { name: "Choose a GitHub account" }),
+  );
+  const switchUser = chooser.getByRole("button", { name: "Switch user" });
+  await expect(switchUser).toBeVisible();
+  for (let tab = 0; tab < 10; tab += 1) {
+    if (
+      await switchUser.evaluate((button) => button === document.activeElement)
+    )
+      break;
+    await page.keyboard.press("Tab");
+  }
+  await expect(switchUser).toBeFocused();
+  const scrollBody = chooser.locator("div.overflow-y-auto").first();
+  const bodyBox = await boxOf(scrollBody);
+  const focusBox = await boxOf(switchUser);
+  expect(focusBox.y - bodyBox.y).toBeGreaterThanOrEqual(3);
+  expect(
+    bodyBox.y + bodyBox.height - (focusBox.y + focusBox.height),
+  ).toBeGreaterThanOrEqual(3);
+  await expect(
+    chooser.getByRole("button", { name: "Install on another account" }),
+  ).toBeVisible();
+});
+
+test("a row's ⋯ menu works from the keyboard and gets focus back", async ({
+  page,
+}) => {
+  await open(page, "settled");
+  const more = buttonIn(page, "slack", "More for Slack");
+
+  await more.press("Enter");
+  await expect(item(page, "Tools")).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(item(page, "Disconnect for Acme Team")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(more).toBeFocused();
+  await expect(page.getByRole("menu")).toHaveCount(0);
+
+  await page.keyboard.press("Enter");
+  await expect(item(page, "Tools")).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(item(page, "Disconnect for Acme Team")).toBeFocused();
+  await page.keyboard.press("Enter");
+  // Disconnect asks first, with focus on the way out.
+  const dialog = page.getByRole("dialog").or(page.getByRole("alertdialog"));
+  await expect(
+    dialog.getByRole("button", { name: "Cancel", exact: true }),
+  ).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(more).toBeFocused();
+});

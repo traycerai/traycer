@@ -55,6 +55,7 @@ import { NoMatchingFiles } from "./empty-states/no-matching-files";
 import { SubscriptionErrorState } from "./empty-states/subscription-error-state";
 import { SubmoduleUnavailable } from "./empty-states/submodule-unavailable";
 import { GitErrorBlock } from "./git-error-block";
+import { GitListScroller } from "./git-list-scroller";
 import type { GitDiffSectionCollapseController } from "./git-diff-section";
 
 const GIT_MODULE_SEARCH_DEBOUNCE_MS = 150;
@@ -368,59 +369,27 @@ function allModulesClean(modules: ReadonlyArray<GitModuleGroup>): boolean {
   return modules.length > 0 && modules.every((module) => module.clean);
 }
 
-type GitModuleGroupsEmptyState = "clean-workspace" | "no-query-matches";
-
-function gitModuleGroupsNoQueryMatches(props: {
-  readonly singleRepo: GitModuleGroup | null;
-  readonly queryActive: boolean;
-  readonly visibleModuleCount: number;
-}): boolean {
-  return (
-    props.singleRepo === null &&
-    props.queryActive &&
-    props.visibleModuleCount === 0
-  );
-}
-
-function gitModuleGroupsEmptyState(props: {
+function GitModuleGroupsHeader(props: {
   readonly cleanWorkspace: boolean;
-  readonly noQueryMatches: boolean;
-}): GitModuleGroupsEmptyState | null {
-  if (props.cleanWorkspace) return "clean-workspace";
-  if (props.noQueryMatches) return "no-query-matches";
-  return null;
-}
-
-function GitModuleGroupsEmptyContent(props: {
-  readonly state: GitModuleGroupsEmptyState;
   readonly lastUpdatedAtMs: number | null;
   readonly snapshotError: HostRpcError | null;
   readonly searchVisible: boolean;
   readonly searchQuery: string;
-  readonly trimmedQuery: string;
   readonly placeholder: string;
   readonly ariaLabel: string;
   readonly onSearchQueryChange: (value: string) => void;
   readonly onSearchKeyDown: (event: KeyboardEvent<HTMLInputElement>) => void;
   readonly onClearSearch: () => void;
 }): ReactNode {
-  if (props.state === "clean-workspace") {
-    return (
-      <div className="flex min-h-0 flex-1 flex-col">
-        {props.snapshotError === null ? null : (
-          <GitSnapshotErrorBanner error={props.snapshotError} />
-        )}
-        <NoChangesInWorktree lastUpdatedAtMs={props.lastUpdatedAtMs} />
-      </div>
-    );
-  }
-
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
+    <>
       {props.snapshotError === null ? null : (
         <GitSnapshotErrorBanner error={props.snapshotError} />
       )}
-      {props.searchVisible ? (
+      {props.cleanWorkspace ? (
+        <NoChangesInWorktree lastUpdatedAtMs={props.lastUpdatedAtMs} />
+      ) : null}
+      {props.searchVisible && !props.cleanWorkspace ? (
         <GitModuleSearch
           searchQuery={props.searchQuery}
           placeholder={props.placeholder}
@@ -430,11 +399,7 @@ function GitModuleGroupsEmptyContent(props: {
           onClearSearch={props.onClearSearch}
         />
       ) : null}
-      <NoMatchingFiles
-        query={props.trimmedQuery}
-        onClear={props.onClearSearch}
-      />
-    </div>
+    </>
   );
 }
 
@@ -701,50 +666,27 @@ function GitModuleGroupsView(props: {
 
   const searchVisible = gitModuleSearchVisible(props.modules, singleRepo);
   const cleanWorkspace = !queryActive && allModulesClean(props.modules);
-  const noQueryMatches = gitModuleGroupsNoQueryMatches({
-    singleRepo,
-    queryActive,
-    visibleModuleCount: visibleModules.length,
-  });
-  const emptyState = gitModuleGroupsEmptyState({
-    cleanWorkspace,
-    noQueryMatches,
-  });
+  const noQueryMatches =
+    singleRepo === null && queryActive && visibleModules.length === 0;
 
-  if (emptyState !== null) {
-    return (
-      <GitModuleGroupsEmptyContent
-        state={emptyState}
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <GitModuleGroupsHeader
+        cleanWorkspace={cleanWorkspace}
         lastUpdatedAtMs={props.lastUpdatedAtMs}
         snapshotError={props.snapshotError}
         searchVisible={searchVisible}
         searchQuery={searchQuery}
-        trimmedQuery={trimmedQuery}
         placeholder={searchCopy.placeholder}
         ariaLabel={searchCopy.ariaLabel}
         onSearchQueryChange={handleSearchChange}
         onSearchKeyDown={handleSearchKeyDown}
         onClearSearch={handleClearSearch}
       />
-    );
-  }
-
-  return (
-    <div className="flex min-h-0 flex-1 flex-col">
-      {props.snapshotError === null ? null : (
-        <GitSnapshotErrorBanner error={props.snapshotError} />
-      )}
-      {searchVisible ? (
-        <GitModuleSearch
-          searchQuery={searchQuery}
-          placeholder={searchCopy.placeholder}
-          ariaLabel={searchCopy.ariaLabel}
-          onSearchQueryChange={handleSearchChange}
-          onSearchKeyDown={handleSearchKeyDown}
-          onClearSearch={handleClearSearch}
-        />
+      {noQueryMatches ? (
+        <NoMatchingFiles query={trimmedQuery} onClear={handleClearSearch} />
       ) : null}
-      {singleRepo !== null ? (
+      {!cleanWorkspace && singleRepo !== null ? (
         <SingleRepoChangesView
           epicId={props.epicId}
           viewTabId={props.viewTabId}
@@ -759,11 +701,11 @@ function GitModuleGroupsView(props: {
           onRefresh={props.onRefresh}
           isRefreshing={props.isRefreshing}
         />
-      ) : (
-        <div
-          ref={moduleGroupsRef}
-          className="flex min-h-0 flex-1 flex-col overflow-y-auto pb-1"
-          data-testid="git-module-groups"
+      ) : null}
+      {!cleanWorkspace && singleRepo === null && !noQueryMatches ? (
+        <GitListScroller
+          scrollerRef={moduleGroupsRef}
+          testId="git-module-groups"
         >
           {/* One list: moving header to header hands the card over. */}
           <HoverCardGroup openDelayMs={HOVER_CARD_OPEN_DELAY_MS}>
@@ -821,8 +763,8 @@ function GitModuleGroupsView(props: {
               </button>
             </div>
           ) : null}
-        </div>
-      )}
+        </GitListScroller>
+      ) : null}
     </div>
   );
 }
@@ -901,10 +843,7 @@ function SingleRepoChangesView(props: {
   readonly isRefreshing: boolean;
 }): ReactNode {
   return (
-    <div
-      className="flex min-h-0 flex-1 flex-col overflow-y-auto pb-1"
-      data-testid="git-single-repo-changes"
-    >
+    <GitListScroller scrollerRef={undefined} testId="git-single-repo-changes">
       <GitModuleBody
         epicId={props.epicId}
         viewTabId={props.viewTabId}
@@ -919,7 +858,7 @@ function SingleRepoChangesView(props: {
         onRefresh={props.onRefresh}
         isRefreshing={props.isRefreshing}
       />
-    </div>
+    </GitListScroller>
   );
 }
 

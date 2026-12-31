@@ -22,6 +22,7 @@ export function CourierEmptyStart(props: {
       <BotMascot
         chatId={props.botChatId}
         appearance={props.appearance}
+        taskId={null}
         size="lg"
       />
       <b className="max-w-full min-w-0 text-ui font-bold text-foreground [overflow-wrap:anywhere]">

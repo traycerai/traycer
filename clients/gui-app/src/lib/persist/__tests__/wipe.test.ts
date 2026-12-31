@@ -186,7 +186,7 @@ const LOCAL_SEED: Record<string, string> = {
 };
 
 const SESSION_SEED: Record<string, string> = {
-  "traycer-gui-app:consumed-initial-route:w1:/home": "1",
+  "traycer-gui-app:consumed-initial-route:w1:/draft/new": "1",
   "traycer-gui-app:tabs": "{}",
   "traycer.session": "secret-session",
   "unrelated-session-key": "keep-me-too",

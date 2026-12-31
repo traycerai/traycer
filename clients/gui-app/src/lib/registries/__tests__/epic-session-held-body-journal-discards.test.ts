@@ -19,11 +19,10 @@ import {
   endProcess,
   nextName,
   suite,
-  startWorldWhileJournalHeld,
   typeAndNeverConfirm,
   installHeldBodyJournalSuiteHooks,
 } from "@/lib/registries/test-support/held-body-journal-suite";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { installFaultyIndexedDb } from "@/lib/persist/test-support/faulty-indexed-db";
 import { journalKeys } from "@/lib/persist/test-support/held-body-journal-reader";
 import { waitFor } from "@testing-library/react";
@@ -31,67 +30,58 @@ import { waitFor } from "@testing-library/react";
 installHeldBodyJournalSuiteHooks();
 
 describe("the person's discard and the release of a task", () => {
-  it.each([
-    ["access loss", { accessLost: true }],
-    [
-      "task deletion",
-      {
-        epicDeleted: {
-          deletedByDisplayName: null,
-          deletedByTraycerUserId: null,
-        },
-      },
-    ],
-  ] as const)(
-    "%s purges an unplaced recovery before the next open",
-    async (_label, terminalState) => {
-      const name = nextName();
-      const faulty = (suite.faulty = installFaultyIndexedDb("cuts"));
-      const first = await startWorld({ name, userId: FIRST_ACCOUNT });
-      await typeAndNeverConfirm(first);
-      endProcess();
-
-      const { world: recovering, release } = await startWorldWhileJournalHeld(
-        { name, userId: FIRST_ACCOUNT },
-        () => suite.locks.holdQueries(),
-      );
-      const handle = recovering.peekHandle();
-      if (handle === null) throw new Error("expected the recovery session");
-      if ("accessLost" in terminalState) faulty.arm((write) => write === 1);
-      handle.store.setState(terminalState);
-      if ("accessLost" in terminalState)
-        handle.store.setState({ accessLost: false });
-      await waitFor(async () => expect(await journalKeys()).toEqual([]));
-      if ("accessLost" in terminalState)
-        expect(faulty.writes()).toBeGreaterThan(1);
-      release();
-      await recovering.rig.drive();
-      expect(recovering.rig.snapshot().shown).toEqual(line());
-      endProcess();
-
-      const reopened = await startWorld({ name, userId: FIRST_ACCOUNT });
-      await reopened.rig.drive();
-      expect(reopened.rig.snapshot().shown).toEqual(line());
-      expect(writesToServers(reopened.rig)).toBe(0);
-      expect(await journalKeys()).toEqual([]);
-    },
-    20_000,
-  );
-
-  it("Discard on closing the last task tab removes its device copy", async () => {
+  it("a refusal while the window follows a moved task keeps the words, and the next open shows them again", async () => {
     const name = nextName();
     const first = await startWorld({ name, userId: FIRST_ACCOUNT });
     await typeAndNeverConfirm(first);
-
-    expect(first.registry.epicHasUnsyncedEdits(first.epicId)).toBe(true);
-    first.registry.discardEpicDeviceCopyOnClose(first.epicId, `tab-${name}`);
+    const recordsBefore = (await journalKeys()).length;
+    first.followMovedTask("host-a");
+    // Traycer cloud proves the role while the words are still on their way.
+    first.peekHandle()?.store.setState({
+      permissionRole: "owner",
+      hostTransportStatus: "open",
+    });
+    first.peekHandle()?.store.setState({ accessLost: true });
+    // As the access coordinator ends it.
+    first.registry.releaseOpenEpicSession(first.epicId);
     first.closeTab();
-    await waitFor(async () => expect(await journalKeys()).toEqual([]));
+    await first.rig.drive();
+    expect((await journalKeys()).length).toBe(recordsBefore);
     endProcess();
 
     const second = await startWorld({ name, userId: FIRST_ACCOUNT });
-    expect(second.rig.snapshot().shown).toEqual(line());
-    expect(writesToServers(second.rig)).toBe(0);
+    await waitFor(() =>
+      expect(second.rig.snapshot().shown).toEqual(line(WORDS)),
+    );
+    await second.rig.poolAnswers(undefined, undefined);
+    expect(second.rig.snapshot().pool).toEqual(line(WORDS));
+  }, 20_000);
+
+  it("closing the last task tab silently keeps its device copy, and the next open shows the words again", async () => {
+    const name = nextName();
+    const first = await startWorld({ name, userId: FIRST_ACCOUNT });
+    await typeAndNeverConfirm(first);
+    expect(first.registry.epicHasUnsyncedEdits(first.epicId)).toBe(true);
+    const recordsBefore = (await journalKeys()).length;
+
+    // No prompt and no discard: the tab just closes. Only timeouts are faked,
+    // so the journal's IndexedDB keeps running.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      first.closeTab();
+      await vi.advanceTimersByTimeAsync(30_001);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(first.peekHandle()).toBeNull();
+    expect(recordsBefore).toBeGreaterThan(0);
+    expect((await journalKeys()).length).toBe(recordsBefore);
+    endProcess();
+
+    const second = await startWorld({ name, userId: FIRST_ACCOUNT });
+    await waitFor(() =>
+      expect(second.rig.snapshot().shown).toEqual(line(WORDS)),
+    );
   }, 20_000);
 
   it("a parked original save answers after Discard and leaves the device copy empty", async () => {

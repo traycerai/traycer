@@ -1,3 +1,5 @@
+import { acceptingEpicNavigate } from "@/__tests__/accept-epic-navigation";
+import { postedJumpForChat } from "@/__tests__/posted-transcript-jump";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 import {
   navigationTarget,
@@ -35,15 +37,24 @@ import {
   EMPTY_WORKTREE_TIER_FILTERS,
   useWorktreesSettingsViewStore,
 } from "@/stores/settings/worktrees-settings-view-store";
-import {
-  chatTranscriptJumpKey,
-  useChatTranscriptJumpStore,
-} from "@/stores/chats/chat-transcript-jump-store";
+import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 import { useWorktreeCleanupViewStore } from "@/stores/settings/worktree-cleanup-view-store";
 import {
   setSettingsHostSelection,
   settingsHostSelection,
 } from "@/stores/settings/__tests__/settings-host-scope-test-support";
+import {
+  buildNotificationActivationEnvelope,
+  parseNotificationActivationPayload,
+} from "@/lib/notifications/notification-activation-envelope";
+import {
+  setupImageFailedRow,
+  setupProposalSentRow,
+} from "@/lib/notifications/__tests__/setup-notification-rows";
+import { classifyNotificationLifecycle } from "@/lib/notifications/notification-lifecycle";
+import { useConnectorsPageStore } from "@/stores/settings/connectors-page-store";
+import { useSandboxesPageStore } from "@/stores/sandboxes/sandboxes-page-store";
+import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 
 /** A wide window opens the Settings modal on `section` over the current page. */
 function expectSettingsModal(navigate: Mock, section: string): void {
@@ -71,12 +82,15 @@ describe("host surface notification routing", () => {
       sortMode: DEFAULT_WORKTREE_SORT_MODE,
       tierFilters: EMPTY_WORKTREE_TIER_FILTERS,
     });
-    useChatTranscriptJumpStore.setState({ requestsByChatId: {} });
+    useChatTranscriptJumpStore.setState({ requestsByTileId: {} });
     useWorktreeCleanupViewStore.setState({
       view: "settings",
       focusedRunId: null,
     });
     useSettingsHostScopeStore.getState().reset();
+    useSandboxesPageStore.setState({ requestedConfiguration: null });
+    useConnectorsPageStore.setState({ requested: null });
+    useSettingsEnvironmentPickStore.setState({ pick: null, acts: 0 });
     standControllerOnAPage();
     publishModalApi();
   });
@@ -84,6 +98,92 @@ describe("host surface notification routing", () => {
   afterEach(() => {
     clearModalApi();
   });
+
+  it("opens Settings → Sandboxes on the environment of a failed setup image with no chat", () => {
+    const row = setupImageFailedRow(null, null);
+    expect(row).toMatchObject({
+      title: "Sandbox setup",
+      body: "Setup v4 is saved, but its image did not build. Nothing has changed on any sandbox.",
+    });
+    if (row.payload === null) throw new Error("expected a routable payload");
+    const navigate = vi.fn();
+
+    const routed = routeNotificationForHost(navigate, row.payload, 1_000, {
+      originHostId: row.originHostId,
+      effectiveHostId: "host-this-window",
+    });
+
+    expect(routed).toBe(true);
+    expectSettingsModal(navigate, "sandboxes");
+    expect(useSandboxesPageStore.getState().requestedConfiguration).toEqual({
+      kind: "setup",
+      environmentId: "env-1",
+      anchor: "sandbox-setup-build-windows",
+    });
+  });
+
+  it("opens Settings → Sandboxes on the review of a setup sent to be saved", () => {
+    const row = setupProposalSentRow(null);
+    expect(row).toMatchObject({
+      title: "Ada sent you a setup to save",
+      body: "For web",
+      category: "collaboration",
+    });
+    expect(classifyNotificationLifecycle(row)).toEqual({
+      section: "attention",
+      tier: "invitation",
+    });
+    expect(classifyNotificationLifecycle(setupProposalSentRow(2))).toEqual({
+      section: "recent",
+    });
+    if (row.payload === null) throw new Error("expected a routable payload");
+    const navigate = vi.fn();
+
+    const routed = routeNotificationForHost(navigate, row.payload, 1_000, {
+      originHostId: row.originHostId,
+      effectiveHostId: "host-this-window",
+    });
+
+    expect(routed).toBe(true);
+    expectSettingsModal(navigate, "sandboxes");
+    expect(useSandboxesPageStore.getState().requestedConfiguration).toEqual({
+      kind: "setup",
+      environmentId: "env-1",
+      anchor: "sandbox-setup-review-version-1",
+    });
+  });
+
+  it.each([
+    ["without a chat", null],
+    [
+      "with a chat",
+      {
+        epicId: "epic-1",
+        chatId: "chat-1",
+        hostId: "host-B",
+        surface: "chat" as const,
+      },
+    ],
+  ])(
+    "keeps the route of a setup notice %s through a desktop notification click",
+    (_label, origin) => {
+      const route = setupImageFailedRow(origin, null).payload;
+      if (route === null) throw new Error("expected a routable payload");
+      const envelope = buildNotificationActivationEnvelope({
+        route,
+        feed: { source: "cloud", id: "setup-failed-1" },
+        chimeEventType: "failure",
+        originHostId: null,
+        sender: null,
+      });
+
+      expect(
+        parseNotificationActivationPayload(
+          JSON.parse(JSON.stringify(envelope)),
+        ),
+      ).toMatchObject({ kind: "v1", envelope: { route } });
+    },
+  );
 
   it("opens Settings → Worktrees and remembers the section on the tab", () => {
     const navigate = vi.fn();
@@ -376,7 +476,7 @@ describe("host surface notification routing", () => {
       1_000,
     );
 
-    expect(useChatTranscriptJumpStore.getState().requestsByChatId).toEqual({});
+    expect(useChatTranscriptJumpStore.getState().requestsByTileId).toEqual({});
     expect(navigate).toHaveBeenCalled();
   });
 
@@ -408,12 +508,8 @@ describe("host surface notification routing", () => {
       personReply: { blockId: "first" },
     });
     if (payload === null) throw new Error("missing chat route");
-    routeNotification(vi.fn(), payload, 1000);
-    expect(
-      useChatTranscriptJumpStore.getState().requestsByChatId[
-        chatTranscriptJumpKey("host-a", "chat-1")
-      ],
-    ).toMatchObject({
+    routeNotification(acceptingEpicNavigate, payload, 1000);
+    expect(postedJumpForChat("chat-1", "host-a")).toMatchObject({
       target: { kind: "block", blockId: "first" },
     });
   });
@@ -428,12 +524,10 @@ describe("host surface notification routing", () => {
       personReply: {},
     });
     if (payload === null) throw new Error("missing chat route");
-    routeNotification(vi.fn(), payload, 1000);
-    expect(
-      useChatTranscriptJumpStore.getState().requestsByChatId[
-        chatTranscriptJumpKey("host-a", "chat-1")
-      ],
-    ).toMatchObject({ target: { kind: "end" } });
+    routeNotification(acceptingEpicNavigate, payload, 1000);
+    expect(postedJumpForChat("chat-1", "host-a")).toMatchObject({
+      target: { kind: "end" },
+    });
   });
 
   it("turns only an unqualified completed chat payload into an end jump", () => {
@@ -472,35 +566,145 @@ describe("host surface notification routing", () => {
     });
   });
 
-  it("isolates same-id transcript jumps by origin host", () => {
-    const store = useChatTranscriptJumpStore.getState();
-    store.requestJump("host-a", "chat-1", {
-      kind: "message",
-      messageId: "message-a",
-    });
-    store.requestJump("host-b", "chat-1", {
-      kind: "message",
-      messageId: "message-b",
+  it("opens Settings → Connectors and requests that service in its environment", () => {
+    const route = {
+      kind: "connectors" as const,
+      environmentId: "env-1",
+      catalogueId: "sentry",
+    };
+    expect(isNotificationPayloadRoutable(route)).toBe(true);
+    const navigate = vi.fn();
+
+    const routed = routeNotificationForHost(navigate, route, 1_000, {
+      originHostId: null,
+      effectiveHostId: "host-this-window",
     });
 
-    const state = useChatTranscriptJumpStore.getState();
-    const hostAKey = chatTranscriptJumpKey("host-a", "chat-1");
-    const hostBKey = chatTranscriptJumpKey("host-b", "chat-1");
-    expect(state.requestsByChatId[hostAKey]?.target).toEqual({
-      kind: "message",
-      messageId: "message-a",
+    expect(routed).toBe(true);
+    expectSettingsModal(navigate, "mcp-servers");
+    expect(useConnectorsPageStore.getState().requested).toEqual({
+      environmentId: "env-1",
+      catalogueId: "sentry",
+      act: 1,
     });
-    expect(state.requestsByChatId[hostBKey]?.target).toEqual({
-      kind: "message",
-      messageId: "message-b",
-    });
+  });
 
-    const hostARequestId = state.requestsByChatId[hostAKey]?.requestId;
-    expect(hostARequestId).toBeDefined();
-    if (hostARequestId === undefined) return;
-    state.consumeJump("host-a", "chat-1", hostARequestId);
+  it("hands a link's ask for a bot on to the Connectors page", () => {
+    const navigate = vi.fn();
+
+    routeNotificationForHost(
+      navigate,
+      {
+        kind: "connectors",
+        environmentId: "env-1",
+        catalogueId: "sentry",
+        addToBot: true,
+      },
+      1_000,
+      { originHostId: null, effectiveHostId: "host-this-window" },
+    );
+
+    expect(useConnectorsPageStore.getState().requested).toMatchObject({
+      catalogueId: "sentry",
+      addToBot: true,
+    });
+  });
+
+  it("leaves an ask for a bot out of a connectors notice", () => {
     expect(
-      useChatTranscriptJumpStore.getState().requestsByChatId[hostBKey],
-    ).toBeDefined();
+      parseNotificationPayload({
+        kind: "connectors",
+        environmentId: "env-1",
+        catalogueId: "sentry",
+        addToBot: true,
+      }),
+    ).toStrictEqual({
+      kind: "connectors",
+      environmentId: "env-1",
+      catalogueId: "sentry",
+    });
+  });
+
+  it.each([
+    ["missing", { kind: "connectors", environmentId: "env-1" }],
+    ["empty", { kind: "connectors", environmentId: "env-1", catalogueId: "" }],
+    [
+      "non-string",
+      { kind: "connectors", environmentId: "env-1", catalogueId: 9 },
+    ],
+  ])("rejects a connectors payload whose catalogueId is %s", (_label, raw) => {
+    expect(parseNotificationPayload(raw)).toBeNull();
+  });
+
+  it.each([
+    {
+      label: "an approved connector",
+      route: {
+        kind: "connectors" as const,
+        environmentId: "env-1",
+        catalogueId: "sentry",
+      },
+    },
+    {
+      label: "a told answer with a block",
+      route: {
+        kind: "chat" as const,
+        epicId: "epic-1",
+        chatId: "bot-1",
+        hostId: "host-a",
+        messageId: "answer-1",
+        told: { blockId: "block-7" },
+      },
+    },
+    {
+      label: "a told answer without a block",
+      route: {
+        kind: "chat" as const,
+        epicId: "epic-1",
+        chatId: "bot-1",
+        hostId: "host-a",
+        messageId: "answer-1",
+        told: {},
+      },
+    },
+  ])("round-trips $label through an activation envelope", ({ route }) => {
+    const envelope = buildNotificationActivationEnvelope({
+      route,
+      feed: { source: "cloud", id: "notice-1" },
+      chimeEventType: "done",
+      originHostId: null,
+      sender: null,
+    });
+
+    expect(
+      parseNotificationActivationPayload(JSON.parse(JSON.stringify(envelope))),
+    ).toEqual({ kind: "v1", envelope });
+  });
+
+  it.each([
+    {
+      label: "its block when it names one",
+      told: { blockId: "block-7" },
+      target: { kind: "block", blockId: "block-7" },
+    },
+    {
+      label: "its message otherwise",
+      told: {},
+      target: { kind: "message", messageId: "answer-1" },
+    },
+  ])("routes a told answer to $label", ({ told, target }) => {
+    const payload = parseNotificationPayload({
+      kind: "chat",
+      epicId: "epic-1",
+      chatId: "bot-1",
+      hostId: "host-a",
+      messageId: "answer-1",
+      told,
+    });
+    if (payload === null) throw new Error("missing told route");
+
+    routeNotification(acceptingEpicNavigate, payload, 1_000);
+
+    expect(postedJumpForChat("bot-1", "host-a")?.target).toEqual(target);
   });
 });

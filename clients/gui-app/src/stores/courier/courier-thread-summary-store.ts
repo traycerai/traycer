@@ -77,6 +77,15 @@ export function useCourierThreadSummary(
   );
 }
 
+/** {@link useCourierThreadSummary} as it stands now, for a reader outside render. */
+export function readCourierThreadSummary(
+  key: CourierThreadKey,
+): CourierThreadSummary | null {
+  const { byKey } = useCourierThreadSummaryStore.getState();
+  const id = storeKey(key);
+  return Object.hasOwn(byKey, id) ? byKey[id] : null;
+}
+
 export function publishCourierThreadSummary(
   key: CourierThreadKey,
   summary: CourierThreadSummary,

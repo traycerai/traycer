@@ -1,4 +1,10 @@
-import { useCallback, useId, useRef, type ReactNode } from "react";
+import {
+  useCallback,
+  useId,
+  useRef,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
+} from "react";
 import { Dialog as DialogPrimitive } from "radix-ui";
 import { SquareArrowOutUpRight, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -57,6 +63,30 @@ interface PromotableModalFrameProps {
 // wherever the insets are zero.
 const FRAME_CONTENT_CLASS =
   "fixed top-safe-center-y left-safe-center-x z-50 flex max-w-safe-dvw -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-xl bg-background text-foreground ring-1 ring-foreground/10 shadow-2xl duration-100 outline-none data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95";
+
+/**
+ * Brings Tab round from one end of the frame to the other while a part of it
+ * is `inert`. Radix does so from the outermost control it finds, but counts
+ * the inert ones, which never have the keyboard: Tab then stays where it is.
+ */
+function bringTabRoundInertParts(
+  event: ReactKeyboardEvent<HTMLDivElement>,
+): void {
+  const frame = event.currentTarget;
+  if (event.key !== "Tab" || frame.querySelector("[inert]") === null) return;
+  const stops = [...frame.querySelectorAll<HTMLElement>("*")].filter(
+    (element) =>
+      element.tabIndex >= 0 &&
+      !element.matches(":disabled") &&
+      element.closest("[inert]") === null &&
+      element.getClientRects().length > 0,
+  );
+  const first = stops.at(0);
+  const last = stops.at(-1);
+  if (document.activeElement !== (event.shiftKey ? first : last)) return;
+  event.preventDefault();
+  (event.shiftKey ? last : first)?.focus();
+}
 
 /**
  * Shared floating-modal chrome for the system overlays (Settings, History):
@@ -146,6 +176,7 @@ export function PromotableModalFrame(
         onPointerDownOutside={preventUnlessGenuineBackdropGesture}
         onInteractOutside={preventUnlessGenuineBackdropGesture}
         onEscapeKeyDown={props.onEscapeKeyDown}
+        onKeyDown={bringTabRoundInertParts}
         {...props.dataAttributes}
       >
         <header className="@container/title-strip flex shrink-0 items-center gap-2 border-b border-border/60 bg-secondary px-4 py-2">

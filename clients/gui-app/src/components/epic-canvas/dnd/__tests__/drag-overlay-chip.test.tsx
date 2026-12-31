@@ -1,3 +1,4 @@
+import { makeOutsideActivityTileRef } from "@/stores/epics/canvas/tile-schema/outside-activity-tile";
 import type { ReactNode } from "react";
 import {
   act,
@@ -53,14 +54,14 @@ import {
 } from "@/__tests__/agent-activity-harness";
 import type {
   EpicCanvasArtifactTabDragData,
-  EpicCanvasGitDiffTileDragData,
+  EpicCanvasDiffTileDragData,
   EpicCanvasLeftPanelRailDragData,
   EpicCanvasManagedCommandOutputDragData,
   EpicCanvasWorkspaceFolderDragData,
 } from "@/components/epic-canvas/dnd/dnd";
 import {
   ARTIFACT_TAB_DND_TYPE,
-  GIT_DIFF_TILE_DND_TYPE,
+  DIFF_TILE_DND_TYPE,
   LEFT_PANEL_RAIL_ITEM_DND_TYPE,
   MANAGED_COMMAND_OUTPUT_DND_TYPE,
   WORKSPACE_FOLDER_DND_TYPE,
@@ -71,9 +72,11 @@ import { makeGitBundleDiffTile } from "@/lib/git/git-diff-tile";
 import { makeManagedCommandOutputTileRef } from "@/stores/epics/canvas/tile-schema/managed-command-output-tile";
 import { makeBlankTileRef } from "@/stores/epics/canvas/tile-schema/blank-tile";
 import { makeBrowserSessionTileRef } from "@/stores/epics/canvas/tile-schema/browser-tile";
+import { makeBotsDepthTileRef } from "@/stores/epics/canvas/tile-schema/bots-depth-tile";
 import { makeCommGraphTileRef } from "@/stores/epics/canvas/tile-schema/comm-graph-tile";
 import { makeAgentConversationTileRef } from "@/stores/epics/canvas/tile-schema/agent-conversation-tile";
 import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
+import { makeDashboardTileRef } from "@/stores/epics/canvas/tile-schema/dashboard-tile";
 import { makeDeletedArtifactsTileRef } from "@/stores/epics/canvas/tile-schema/deleted-artifacts-tile";
 import { makeSimulatorTileRef } from "@/stores/epics/canvas/tile-schema/simulator-tile";
 import { makeSnapshotCumulativeDiffTile } from "@/lib/chat/snapshot-diff-tile";
@@ -188,8 +191,8 @@ describe("<EpicRootDragOverlayContent />", () => {
         repositoryLabel: "traycer",
       },
     });
-    const source: EpicCanvasGitDiffTileDragData = {
-      kind: GIT_DIFF_TILE_DND_TYPE,
+    const source: EpicCanvasDiffTileDragData = {
+      kind: DIFF_TILE_DND_TYPE,
       epicId: "epic-1",
       viewTabId: "view-tab-1",
       tile,
@@ -282,6 +285,13 @@ describe("<EpicRootDragOverlayContent />", () => {
         name: "New thread",
         hostId: "host-1",
       },
+      "chat-opening": {
+        type: "chat-opening",
+        id: "chat-opening-1",
+        instanceId: "opening",
+        name: "Fix the build",
+        hostId: "host-1",
+      },
       blank: makeBlankTileRef(),
       "browser-session": makeBrowserSessionTileRef({
         hostId: "host-1",
@@ -304,8 +314,26 @@ describe("<EpicRootDragOverlayContent />", () => {
         hostId: "host-1",
       }),
       "comm-graph": makeCommGraphTileRef("epic-1"),
+      "bots-depth": makeBotsDepthTileRef("epic-1"),
+      dashboard: makeDashboardTileRef({
+        epicId: "epic-1",
+        hostId: "host-1",
+        dashboardTabId: null,
+      }),
       "deleted-artifacts": makeDeletedArtifactsTileRef("epic-1", "host-1"),
       "published-chat": publishedChat,
+      "outside-activity": makeOutsideActivityTileRef({
+        epicId: "epic-1",
+        hostId: "host-1",
+        chatId: "launch",
+        ownerUserId: "viewer",
+        lineId: "line",
+        day: 0,
+        name: "#support",
+        filter: "all",
+        courier: true,
+        place: null,
+      }),
       "agent-conversation": makeAgentConversationTileRef({
         epicId: "epic-1",
         fromChatId: "launch",
@@ -1358,6 +1386,7 @@ describe("<EpicRootDragOverlayContent />", () => {
             unreadDone: true,
             pendingFork: false,
             unreadCount: 1,
+            unreadWorthReading: true,
           },
         },
         chats: {},

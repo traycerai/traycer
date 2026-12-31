@@ -1,3 +1,4 @@
+import { setSegmentSource } from "@/stores/chats/segment-block-ids";
 import { renderHook } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -8,7 +9,7 @@ const mutate = vi.hoisted(() => vi.fn());
 const openLog = vi.hoisted((): string[] => []);
 const cancels = vi.hoisted(() => ({ byChatId: new Map<string, () => void>() }));
 const openCreatedChatWhenProjected = vi.hoisted(() => vi.fn());
-const useHostSupportsMethod = vi.hoisted(() => vi.fn());
+const useHostMethodSchemaVersion = vi.hoisted(() => vi.fn());
 const mutationState = vi.hoisted(() => ({ isPending: false }));
 
 vi.mock("@/hooks/epic/use-epic-continue-subagent-mutation", () => ({
@@ -21,7 +22,7 @@ vi.mock("@/lib/commands/actions/new-chat", () => ({
   openCreatedChatWhenProjected,
 }));
 vi.mock("@/hooks/host/use-host-supports-method", () => ({
-  useHostSupportsMethod,
+  useHostMethodSchemaVersion,
 }));
 
 import { makeMessage } from "@/components/chat/__tests__/chat-message-fixtures";
@@ -161,23 +162,36 @@ describe("useSubagentContinueAsChat", () => {
       },
     );
     close.mockReset();
-    useHostSupportsMethod.mockReset();
-    useHostSupportsMethod.mockReturnValue(true);
+    useHostMethodSchemaVersion.mockReset();
+    useHostMethodSchemaVersion.mockReturnValue({ major: 1, minor: 1 });
     mutationState.isPending = false;
   });
 
   describe("offered", () => {
-    it.each(["codex", "claude"] as const)(
-      "is offered for a finished %s card",
+    it.each(["codex", "claude", "antigravity"] as const)(
+      "is offered for a finished %s card on a 1.1 host",
       (harness) => {
         const { result } = render({ settings: settings(harness) });
         expect(result.current).not.toBeNull();
       },
     );
 
-    it("asks the host support check about the verb for the given host", () => {
+    it("is offered for codex and claude on a 1.0 host, and hidden for antigravity", () => {
+      useHostMethodSchemaVersion.mockReturnValue({ major: 1, minor: 0 });
+      expect(
+        render({ settings: settings("codex") }).result.current,
+      ).not.toBeNull();
+      expect(
+        render({ settings: settings("claude") }).result.current,
+      ).not.toBeNull();
+      expect(
+        render({ settings: settings("antigravity") }).result.current,
+      ).toBeNull();
+    });
+
+    it("asks the host schema-version check about the verb for the given host", () => {
       render({});
-      expect(useHostSupportsMethod).toHaveBeenCalledWith(
+      expect(useHostMethodSchemaVersion).toHaveBeenCalledWith(
         "host-1",
         "epic.continueSubagent",
       );
@@ -282,7 +296,7 @@ describe("useSubagentContinueAsChat", () => {
     });
 
     it("on a host without the verb", () => {
-      useHostSupportsMethod.mockReturnValue(false);
+      useHostMethodSchemaVersion.mockReturnValue(null);
       expect(render({}).result.current).toBeNull();
     });
 
@@ -309,6 +323,20 @@ describe("useSubagentContinueAsChat", () => {
   });
 
   describe("run", () => {
+    it("sends the stored id for a card opened by its local address", () => {
+      const worker = card("worker", null);
+      setSegmentSource(worker, "bravo");
+      const { result } = render({
+        openId: 'part:["bravo","subagent","worker"]',
+        messages: messagesOf(worker),
+      });
+      result.current?.run();
+      expect(mutate.mock.calls[0]?.[0]).toEqual({
+        epicId: "epic-1",
+        chatId: "chat-1",
+        blockId: "worker",
+      });
+    });
     it("continues the open card by its own block id", () => {
       const { result } = render({});
       result.current?.run();

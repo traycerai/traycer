@@ -1,4 +1,4 @@
-import { useMemo, useSyncExternalStore } from "react";
+import { useMemo } from "react";
 import {
   groupInputFromTask,
   type TaskListBadgeColor,
@@ -6,12 +6,9 @@ import {
 } from "@/components/layout/tabs/side-strip/task-list-grouping";
 import { useTaskListing } from "@/components/layout/tabs/side-strip/task-list-tab-rows";
 import { useEpicGetTaskContextsForClient } from "@/hooks/epic/use-epic-get-task-contexts-query";
+import { useTaskSessionHostId } from "@/hooks/epics/use-task-session-host-id";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
-import {
-  getEpicSessionHostId,
-  getOpenEpicRegistry,
-} from "@/lib/registries/epic-session-registry";
 import {
   authorizesCloudCapability,
   useAuthStore,
@@ -35,19 +32,6 @@ export interface ListedTask {
   readonly failed: boolean;
   /** The computer the task is read through and a change is written to. */
   readonly hostId: string | null;
-}
-
-function subscribeTaskSessions(listener: () => void): () => void {
-  return getOpenEpicRegistry().subscribe(listener);
-}
-
-/** The host serving `taskId`'s open session; `null` while it names none. */
-function useTaskSessionHostId(taskId: string): string | null {
-  return useSyncExternalStore(
-    subscribeTaskSessions,
-    () => getEpicSessionHostId(taskId),
-    () => null,
-  );
 }
 
 /**

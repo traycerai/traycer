@@ -1,10 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
+  CANVAS_LIST_SELECTOR_MAX_CHARS,
+  CANVAS_SCROLLED_LISTS_MAX,
   CANVAS_STYLE_PROPERTIES,
   parseCanvasBox,
   parseCanvasElement,
   parseCanvasPageError,
   parseCanvasRelativeLink,
+  parseCanvasScroll,
   parseCanvasTextSelection,
 } from "../canvas-bridge";
 
@@ -20,7 +23,6 @@ function element(overrides: Record<string, unknown>): Record<string, unknown> {
     elementId: "card",
     classNames: ["card", "wide"],
     textPreview: "hello",
-    inlineStyle: "color: red",
     ariaRole: "region",
     accessibleName: "Card",
     box: BOX,
@@ -99,9 +101,6 @@ describe("parseCanvasElement", () => {
     ["an overlong class name", { classNames: ["c".repeat(121)] }],
     ["a non-string class name", { classNames: ["ok", 7] }],
     ["an overlong text preview", { textPreview: "p".repeat(201) }],
-    ["an overlong inline style", { inlineStyle: "s".repeat(16_001) }],
-    ["a missing inline style", { inlineStyle: undefined }],
-    ["a null inline style", { inlineStyle: null }],
     ["an overlong aria role", { ariaRole: "r".repeat(65) }],
     ["an overlong accessible name", { accessibleName: "n".repeat(301) }],
     ["a malformed box", { box: { ...BOX, width: -1 } }],
@@ -121,7 +120,6 @@ describe("parseCanvasElement", () => {
           elementId: "i".repeat(300),
           classNames: Array.from({ length: 30 }, () => "c".repeat(120)),
           textPreview: "p".repeat(200),
-          inlineStyle: "s".repeat(16_000),
           ariaRole: "r".repeat(64),
           accessibleName: "n".repeat(300),
         }),
@@ -197,82 +195,6 @@ describe("parseCanvasElement", () => {
       expect(parseCanvasElement(value)).toBeNull();
     },
   );
-});
-
-describe("parseCanvasElement outerHtml", () => {
-  const LIMIT_BYTES = 65_536;
-  const utf8Bytes = (value: string): number =>
-    new TextEncoder().encode(value).length;
-
-  it("accepts an element that does not carry it", () => {
-    const parsed = parseCanvasElement(element({}));
-    expect(parsed).not.toBeNull();
-    expect(parsed?.outerHtml ?? null).toBeNull();
-  });
-
-  it("accepts null", () => {
-    expect(
-      parseCanvasElement(element({ outerHtml: null }))?.outerHtml,
-    ).toBeNull();
-  });
-
-  it("returns the markup exactly as sent", () => {
-    const markup = '<p class="a">\n  héllo <b>wörld</b>\t\n</p>\n';
-    expect(parseCanvasElement(element({ outerHtml: markup }))?.outerHtml).toBe(
-      markup,
-    );
-  });
-
-  it("accepts markup of exactly 65536 bytes and rejects one byte more", () => {
-    expect(
-      parseCanvasElement(element({ outerHtml: "a".repeat(LIMIT_BYTES) })),
-    ).not.toBeNull();
-    expect(
-      parseCanvasElement(element({ outerHtml: "a".repeat(LIMIT_BYTES + 1) })),
-    ).toBeNull();
-  });
-
-  // The cap is on UTF-8 bytes, so a string far shorter than 65536 characters
-  // can still be over it, and one the length check would have refused can fit.
-  it.each([
-    ["two-byte characters", "é", 2],
-    ["three-byte characters", "€", 3],
-    ["four-byte characters", "😀", 4],
-  ])("counts bytes, not characters, for %s", (_label, character, bytes) => {
-    const fits = character.repeat(Math.floor(LIMIT_BYTES / bytes));
-    expect(utf8Bytes(fits)).toBeLessThanOrEqual(LIMIT_BYTES);
-    expect(parseCanvasElement(element({ outerHtml: fits }))).not.toBeNull();
-
-    const over = character.repeat(Math.floor(LIMIT_BYTES / bytes) + 1);
-    expect(utf8Bytes(over)).toBeGreaterThan(LIMIT_BYTES);
-    expect(parseCanvasElement(element({ outerHtml: over }))).toBeNull();
-  });
-
-  it("rejects the whole element rather than truncating the markup", () => {
-    expect(
-      parseCanvasElement(element({ outerHtml: "<p>".repeat(30_000) })),
-    ).toBeNull();
-  });
-
-  it.each([
-    ["a number", 7],
-    ["a boolean", true],
-    ["an object", { html: "<p></p>" }],
-    ["an array", ["<p></p>"]],
-  ])("rejects %s", (_label, outerHtml) => {
-    expect(parseCanvasElement(element({ outerHtml }))).toBeNull();
-  });
-
-  it("is carried by the element inside a text selection", () => {
-    const selection = parseCanvasTextSelection({
-      element: element({ outerHtml: "<p>hi</p>" }),
-      start: 0,
-      end: 2,
-      quote: "hi",
-      rects: [BOX],
-    });
-    expect(selection?.element.outerHtml).toBe("<p>hi</p>");
-  });
 });
 
 describe("parseCanvasElement textSnapshot", () => {
@@ -454,6 +376,47 @@ describe("parseCanvasTextSelection", () => {
         }),
       ),
     ).not.toBeNull();
+  });
+});
+
+describe("parseCanvasScroll", () => {
+  const list = { selector: "#list", x: 0, y: 40 };
+
+  it("drops malformed lists and keeps the rest", () => {
+    expect(
+      parseCanvasScroll({
+        x: 1,
+        y: 2,
+        lists: [
+          null,
+          { x: 0, y: 1 },
+          { ...list, selector: 7 },
+          { ...list, selector: "a".repeat(CANVAS_LIST_SELECTOR_MAX_CHARS + 1) },
+          { ...list, y: "40" },
+          list,
+        ],
+      }),
+    ).toEqual({ x: 1, y: 2, lists: [list] });
+  });
+
+  it("keeps the page's position when there is no list of lists", () => {
+    expect(parseCanvasScroll({ x: 1, y: 2, lists: list })).toEqual({
+      x: 1,
+      y: 2,
+      lists: [],
+    });
+  });
+
+  it("keeps at most 50 lists", () => {
+    const lists = Array.from(
+      { length: CANVAS_SCROLLED_LISTS_MAX + 1 },
+      () => list,
+    );
+    expect(parseCanvasScroll({ x: 0, y: 0, lists })?.lists).toHaveLength(50);
+  });
+
+  it("is null without the page's position", () => {
+    expect(parseCanvasScroll({ lists: [list] })).toBeNull();
   });
 });
 

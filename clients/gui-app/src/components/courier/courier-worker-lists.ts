@@ -52,9 +52,13 @@ export const NO_WORKER_ROWS: WorkerRows = { chats: [], harnessIds: new Map() };
 
 /**
  * Each worker's model name while its list is open, by its host, then by its
- * chat id (`WorkerModelsReader`).
+ * chat id (`WorkerModelsReader`). `null` is a worker its host was read for and
+ * has no name for; a worker not read yet, or whose read failed, is absent.
  */
-export type WorkerModels = ReadonlyMap<string, ReadonlyMap<string, string>>;
+export type WorkerModels = ReadonlyMap<
+  string,
+  ReadonlyMap<string, string | null>
+>;
 
 export const NO_WORKER_MODELS: WorkerModels = new Map();
 
@@ -65,6 +69,29 @@ export function workerModel(
 ): string | null {
   if (worker.hostId === null) return null;
   return models.get(worker.hostId)?.get(worker.id) ?? null;
+}
+
+/**
+ * The model names read while the chat's list is closed, so an opening list
+ * names them at once (`WorkerModelsPreload`).
+ */
+export const PreloadedWorkerModelsContext =
+  createContext<WorkerModels>(NO_WORKER_MODELS);
+
+/**
+ * `fresh` over `preloaded`: a preloaded name is kept until the open list has
+ * read that worker, and dropped where that read finds no name.
+ */
+export function overlayWorkerModels(
+  preloaded: WorkerModels,
+  fresh: WorkerModels,
+): WorkerModels {
+  if (preloaded.size === 0) return fresh;
+  const merged = new Map(preloaded);
+  for (const [hostId, labels] of fresh) {
+    merged.set(hostId, new Map([...(preloaded.get(hostId) ?? []), ...labels]));
+  }
+  return merged;
 }
 
 /** The lists of the bot or thread chat below, provided by `CourierWorkersProvider`. */

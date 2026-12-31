@@ -69,6 +69,7 @@ function setup() {
       configure: () => undefined,
       stop: () => undefined,
       settledNavigationGeneration: () => null,
+      documentGeneration: () => null,
       newestViewGeneration: () => null,
     }),
     openStream: (capture, streamHandlers) => {

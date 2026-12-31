@@ -48,6 +48,7 @@ function context(
       now: 0,
     },
     recentPicks: new Map(),
+    titleSearchRanks: new Map(),
     hostCount: 0,
     ...overrides,
   };
@@ -89,6 +90,7 @@ function chatEntry(
     parentId: null,
     updatedAt,
     archived: false,
+    cloudRole: null,
   };
 }
 
@@ -154,18 +156,48 @@ function completeEntry(entry: MentionMenuEntry) {
 }
 
 describe("mention provider registry", () => {
+  it("carries a task suggestion's activity through the Tasks menu and root search", () => {
+    const updatedAt = Date.now() - 3 * 60 * 60_000;
+    const taskSuggestion = {
+      kind: "epic" as const,
+      id: "epic:recent-task",
+      token: "epic:recent-task",
+      epicId: "recent-task",
+      label: "Recent task",
+      description: "1 spec",
+      status: "active",
+      updatedAt,
+    };
+    const taskContext = context({ epicEntries: [taskSuggestion] });
+    const taskProvider = entryByLabel(
+      mentionProviderRegistry.entries(ROOT_MENTION_STEP, taskContext),
+      "Task",
+    );
+    const menuRows = mentionProviderRegistry.entries(
+      navigateEntry(taskProvider),
+      taskContext,
+    );
+    const searchRows = mentionProviderRegistry.entries(
+      ROOT_MENTION_STEP,
+      context({ query: "recent", epicEntries: [taskSuggestion] }),
+    );
+
+    expect(entryByLabel(menuRows, "Recent task").updatedAt).toBe(updatedAt);
+    expect(entryByLabel(searchRows, "Recent task").updatedAt).toBe(updatedAt);
+  });
+
   it("returns root providers in the composer order", () => {
     expect(
       labels(mentionProviderRegistry.entries(ROOT_MENTION_STEP, context({}))),
     ).toEqual([
       "Artifacts",
+      "Task",
       "Files",
       "Folders",
       "Worktrees",
       "Git",
       "Pull requests",
       "Issues",
-      "Task",
     ]);
   });
 
@@ -192,11 +224,11 @@ describe("mention provider registry", () => {
 
     expect(labels(entries)).toEqual([
       "Artifacts",
+      "Task",
       "Files",
       "Folders",
       "Worktrees",
       "Git",
-      "Task",
     ]);
   });
 
@@ -233,6 +265,37 @@ describe("mention provider registry", () => {
     expect(unsupportedLabels).not.toContain("Resolve in Pull requests...");
     expect(unsupportedLabels).not.toContain("Resolve in Issues...");
   });
+
+  it.each(["chat", "terminal"])(
+    "counts a pasted %s id as a root match",
+    (kind) => {
+      const query = "dc47f191-8713-46f9-b69d-6254565fca8f";
+      const result = mentionProviderRegistry.entriesWithMatches(
+        ROOT_MENTION_STEP,
+        context({
+          query,
+          currentEpicId: "epic-1",
+          unlistedChatEntries:
+            kind === "chat" ? [chatEntry(query, "Compile", 1)] : [],
+          terminalEntries:
+            kind === "terminal"
+              ? [
+                  terminal({
+                    terminalId: query,
+                    label: "Console",
+                    cwd: "/repo",
+                    updatedAt: 1,
+                  }),
+                ]
+              : [],
+        }),
+      );
+      expect(result.entries.map((entry) => entry.label)).toContain(
+        kind === "chat" ? "Compile" : "Console",
+      );
+      expect(result.matchedCount).toBe(1);
+    },
+  );
 
   it("counts an author-login root match toward the zero-match verdict", () => {
     // `githubMentionMatchScore` matches the author's login, so the source
@@ -398,13 +461,13 @@ describe("mention provider registry", () => {
 
     expect(labels(entries)).toEqual([
       "Artifacts",
+      "Task",
       "Files",
       "Folders",
       "Worktrees",
       "Git",
       "Pull requests",
       "Issues",
-      "Task",
       "Workers",
       "Terminals",
     ]);

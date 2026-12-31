@@ -528,7 +528,7 @@ export async function handleTraceStop(): Promise<string | null> {
     return null;
   }
   const dir = await mkdtemp(join(tmpdir(), "traycer-trace-"));
-  const filePath = join(dir, `trace-${Date.now()}.json`);
+  const filePath = join(dir, `trace-${Date.now()}.pftrace`);
   const written = await contentTracing.stopRecording(filePath);
   activeTraceCategories = null;
   log.info("[diagnostics] trace stopped");

@@ -2,33 +2,53 @@ import {
   SettingsDefaultHost,
   useOpenSettingsHost,
 } from "@/components/settings/settings-default-host";
-import { useRouterState } from "@tanstack/react-router";
+import { useEffect, useRef } from "react";
+import { ChevronLeft } from "lucide-react";
+import { useMobileHeaderActive } from "@/components/layout/header/use-mobile-header-active";
+import { Link, useRouterState } from "@tanstack/react-router";
+import { SettingsPaneContext } from "@/components/settings/settings-pane-context";
+import { useAdoptRetiredLayout } from "@/components/settings/appearance/use-adopt-retired-layout";
 import { SettingsSidebar } from "@/components/settings/settings-sidebar";
 import { SettingsPanelForSection } from "@/components/settings/settings-modal-content";
 import {
   SETTINGS_SECTIONS,
+  shownSettingsSection,
   type SettingsSectionId,
 } from "@/lib/settings-sections";
+import { rememberSettingsTabSection } from "@/lib/settings-navigation";
+import { systemTabHeldAsTab } from "@/lib/tab-navigation";
+import { endRetiredLayoutVisit } from "@/stores/settings/appearance-page-store";
 import { settingsOwnsPath } from "@/stores/tabs/kinds/settings";
-import { useSkillReviewEndsWithSkills } from "@/stores/tabs/settings-open-intent-store";
+import { useSettingsSectionDeparture } from "@/stores/tabs/settings-open-intent-store";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { cn } from "@/lib/utils";
 import "./settings-touch-targets.css";
 
 /** Route-independent Settings body. The current route selects its section. */
 export function SettingsSurface(props: { readonly lastPath: string | null }) {
-  const sectionPath = useRouterState({
+  const routePath = useRouterState({
     select: (state) =>
       settingsOwnsPath(state.location.pathname)
         ? state.location.pathname
-        : props.lastPath,
+        : null,
   });
   // `null` at `/settings` itself - the index, which is depth 0 of the phone
   // drill-down and NOT a section.
-  const section = settingsSectionFromPath(sectionPath);
+  const section = settingsSectionFromPath(routePath ?? props.lastPath);
+  // Only for the path it remembers: `/settings/layout` in the route redirects.
+  useAdoptRetiredLayout(
+    routePath === null ? section : null,
+    rememberSettingsTabSection,
+  );
+  const left = routePath === null;
+  useEffect(() => {
+    // The phone's page only: a tab the person opened is not left when another
+    // tab is in front of it.
+    if (left && !systemTabHeldAsTab("settings")) endRetiredLayoutVisit();
+  }, [left]);
   // Here and not on the panel: the phone's list of sections unmounts the
   // panel, so only the surface sees Skills left for it.
-  useSkillReviewEndsWithSkills(section);
+  useSettingsSectionDeparture(section);
   // Phone rules, unchanged in intent from when they lived on the route shell:
   // the rail is a pointer-width affordance, so below md the surface stacks and
   // drills down instead - the index lists the sections, a section shows its
@@ -44,8 +64,10 @@ export function SettingsSurface(props: { readonly lastPath: string | null }) {
   // Desktop (>=768px) is unaffected: the rail already lists every section, and
   // the index falls through to General exactly as its `<Navigate>` did.
   const isMobile = useIsMobileViewport();
+  const mobileHeader = useMobileHeaderActive();
 
   const held = useOpenSettingsHost();
+  const paneRef = useRef<HTMLDivElement | null>(null);
   const content = (
     <div
       data-settings-touch-scope
@@ -55,19 +77,43 @@ export function SettingsSurface(props: { readonly lastPath: string | null }) {
       )}
     >
       {isMobile ? null : (
-        <SettingsSidebar mode={{ kind: "route" }} variant="rail" />
+        <SettingsSidebar
+          // What this surface draws, which is not the route's section while a
+          // task beside it owns the route.
+          mode={{
+            kind: "route",
+            activeSection: shownSettingsSection(section ?? "general"),
+          }}
+          variant="rail"
+        />
       )}
+      {/* With a native desktop menu the phone header's Settings link is absent. */}
+      {isMobile && !mobileHeader && section !== null ? (
+        <Link
+          to="/settings"
+          className="flex min-h-11 shrink-0 items-center gap-1 self-start px-4 text-ui-sm font-medium text-muted-foreground hover:text-foreground"
+        >
+          <ChevronLeft aria-hidden className="size-4" />
+          Settings
+        </Link>
+      ) : null}
       {/* The pane a page result scrolls to the top: see
           `useSettingsAnchorReveal`. Marked here, by the surface, rather than
           by each panel, so a bespoke panel cannot opt out of it. */}
       <div
+        ref={paneRef}
         data-settings-panel-pane
         className="relative min-h-0 min-w-0 flex-1 overflow-y-auto"
       >
         {isMobile && section === null ? (
-          <SettingsSidebar mode={{ kind: "route" }} variant="mobile-list" />
+          <SettingsSidebar
+            mode={{ kind: "route", activeSection: null }}
+            variant="mobile-list"
+          />
         ) : (
-          <SettingsPanelForSection section={section ?? "general"} />
+          <SettingsPaneContext value={paneRef}>
+            <SettingsPanelForSection section={section ?? "general"} />
+          </SettingsPaneContext>
         )}
       </div>
     </div>

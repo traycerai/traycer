@@ -1,6 +1,6 @@
 import { rmSync } from "node:fs";
 import { mkdir, mkdtemp, rm, unlink, writeFile } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os"; // home-use homedir read verify mocked home
 import { join } from "node:path";
 import {
   afterAll,
@@ -70,7 +70,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 
 beforeAll(async () => {
   expect(osHome.current).not.toBe("");
-  expect(homedir()).toBe(osHome.current);
+  expect(homedir()).toBe(osHome.current); // home-use homedir read verify mocked home
   const paths =
     await vi.importActual<typeof import("../../store/paths")>(
       "../../store/paths",
@@ -173,6 +173,7 @@ const stagedSource: StagedHostInstallSource = {
   archiveIsTemporary: true,
   acquiredFromLocalSource: false,
   executablePath: "/tmp/staging/traycer-host",
+  executableSha256: "c".repeat(64),
   version: "2.0.0",
   runtimeVersion: null,
   source: { kind: "registry", value: "2.0.0" },

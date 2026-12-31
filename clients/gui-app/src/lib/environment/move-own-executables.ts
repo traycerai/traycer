@@ -88,7 +88,7 @@ export async function saveOwnExecutables(
       value: executable.value,
     });
   }
-  await cloud.handOver(environmentId);
+  cloud.handOver(environmentId);
 }
 
 /** A row Personal already holds answers a conflict, and Personal's stands. */

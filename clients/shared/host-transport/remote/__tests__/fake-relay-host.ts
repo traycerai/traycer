@@ -194,6 +194,8 @@ export class FakeRelayHost {
   readonly subscribeParams: unknown[] = [];
   readonly subscribeSchemaVersions: unknown[] = [];
   readonly subscribeStreamIds: number[] = [];
+  /** The frame the host answers each SUBSCRIBE with, on the leg it came by. */
+  subscribeAnswer: Record<string, unknown> | null = null;
   readonly creditGrants: number[] = [];
   onCreditGrant: (() => void) | null = null;
   streamManifest = buildStreamManifest(
@@ -341,6 +343,27 @@ export class FakeRelayHost {
       type: "text",
       data: JSON.stringify({ type, reason }),
     });
+  }
+
+  /** The host's own leg ends: every client leg hears it, and a new one finds no host. */
+  hostLeaves(reason: string): void {
+    this.hostAvailable = false;
+    this.tellEveryLiveConnection({ type: "peer_gone", reason });
+  }
+
+  hostReturns(): void {
+    this.hostAvailable = true;
+    this.tellEveryLiveConnection({ type: "host_attached" });
+  }
+
+  private tellEveryLiveConnection(control: Record<string, string>): void {
+    for (const connection of [...this.connections]) {
+      if (connection.closed) continue;
+      connection.socket.onmessage?.({
+        type: "text",
+        data: JSON.stringify(control),
+      });
+    }
   }
 
   dropCurrentConnection(): void {
@@ -595,6 +618,15 @@ export class FakeRelayHost {
       this.subscribeParams.push(message.json?.params);
       this.subscribeSchemaVersions.push(message.json?.schemaVersion);
       this.subscribeStreamIds.push(message.streamId);
+      if (this.subscribeAnswer !== null) {
+        await this.sendMux(connection, {
+          type: MuxFrameType.STREAM_FRAME,
+          streamId: message.streamId,
+          qos: QosClass.INTERACTIVE,
+          json: this.subscribeAnswer,
+          binary: null,
+        });
+      }
       return;
     }
     if (message.type === MuxFrameType.CLOUD_VERDICT_UPDATE) {

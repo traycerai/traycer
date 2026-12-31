@@ -26,6 +26,8 @@ let focusedAtWindowBlur: EventTarget | null = null;
  * only a person's input does.
  */
 let awayWithoutInput = false;
+/** This window loaded, and nobody has pressed or typed in it yet. */
+let unusedSinceLoad = true;
 
 // Electron returns focus to the parent document only after the opener's
 // webview has been hidden. Carry that focus through one successful link open.
@@ -43,6 +45,7 @@ function clearLinkFocus(): void {
 export function captureBrowserLinkOpener(guest: Element): BrowserLinkSelection {
   clearLinkFocus();
   awayWithoutInput = false;
+  unusedSinceLoad = false;
   focusedAtWindowBlur = null;
   const revision = linkRevision;
   return (target) => {
@@ -79,6 +82,7 @@ if (typeof window !== "undefined") {
     clearLinkFocus();
     focusedAtWindowBlur = null;
     awayWithoutInput = false;
+    unusedSinceLoad = false;
   };
   window.addEventListener("pointerdown", personInput, true);
   window.addEventListener("keydown", personInput, true);
@@ -109,4 +113,14 @@ export function isWindowFocusRestore(target: EventTarget | null): boolean {
  */
 export function isWindowBackWithoutInput(): boolean {
   return awayWithoutInput;
+}
+
+/**
+ * Whether nobody has pressed or typed in this window since it loaded. The
+ * tiles on screen then are the restored layout's, so a page streamed into one
+ * keeps the size, zoom and place its last user left. A phone that opens the
+ * app is a person opening the page, so only the desktop app asks this.
+ */
+export function isWindowUnusedSinceLoad(): boolean {
+  return unusedSinceLoad;
 }

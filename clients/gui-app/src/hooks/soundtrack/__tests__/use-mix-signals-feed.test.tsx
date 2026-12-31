@@ -32,7 +32,6 @@ import {
   __resetHostNotificationsStoreForTests,
   useHostNotificationsStore,
 } from "@/stores/notifications/host-notifications-store";
-import { __resetNotificationsStoreForTests } from "@/stores/notifications/notifications-store";
 import { useMixSignalsFeed } from "../use-mix-signals-feed";
 
 vi.mock("@/lib/notifications/notification-feed-mode", async (importActual) => ({
@@ -186,7 +185,6 @@ beforeEach(() => {
   publish.mockReset();
   __resetHostNotificationsStoreForTests();
   __resetAppLocalNotificationsStoreForTests();
-  __resetNotificationsStoreForTests();
   __resetAgentActivityStoreForTests();
   useCloudNotificationsStore.getState().reset();
 });

@@ -3,6 +3,7 @@ import { displacedDraftRecoverySchema } from "@traycer-clients/shared/landing-se
 import { landingDraftLineageEditSchema } from "@traycer-clients/shared/landing-draft-lineage";
 import {
   ARTIFACT_OBJECT_SPAN_BYTES,
+  isSandboxArtifactRepresentationId,
   type SandboxArtifactReply,
 } from "../../ipc-contracts/sandbox-artifact-types";
 import { log } from "../app/logger";
@@ -451,7 +452,25 @@ function parseLandingDraftEdits(
       return [{ kind: "remove", draftId, ownershipEpoch }];
     if (value.kind !== "set" || !("fields" in value)) return [];
     const fields = parseJsonRecord(value.fields);
-    return [{ kind: "set", draftId, ownershipEpoch, fields, clearRevision }];
+    const siblingSequence =
+      "siblingSequence" in value ? value.siblingSequence : undefined;
+    const siblingDraft =
+      "siblingDraft" in value ? parseLandingDraft(value.siblingDraft) : null;
+    return [
+      {
+        kind: "set",
+        draftId,
+        ownershipEpoch,
+        fields,
+        clearRevision,
+        ...(typeof siblingSequence === "number" &&
+        Number.isSafeInteger(siblingSequence) &&
+        siblingSequence > 0 &&
+        siblingDraft?.id === draftId
+          ? { siblingSequence, siblingDraft }
+          : {}),
+      },
+    ];
   });
 }
 
@@ -684,6 +703,14 @@ export function parseSandboxPatchRequest(value: unknown): SandboxPatchRequest {
   }
   const obj = value as Record<string, unknown>;
   const request: SandboxPatchRequest = {
+    ...(obj.hideDiskWarningForStopId === undefined
+      ? {}
+      : {
+          hideDiskWarningForStopId: requireNonEmptyString(
+            obj.hideDiskWarningForStopId,
+            "patchSandbox.request.hideDiskWarningForStopId",
+          ),
+        }),
     displayName: nullOr(obj.displayName, (v) =>
       requireNonEmptyString(v, "patchSandbox.request.displayName"),
     ),
@@ -879,8 +906,8 @@ export function parseSandboxArtifactReply(
       reason: record.reason,
     };
   }
+  if (record.kind !== "bytes") return null;
   if (
-    record.kind !== "bytes" ||
     !(record.bytes instanceof Uint8Array) ||
     record.bytes.byteLength > ARTIFACT_OBJECT_SPAN_BYTES + 1024 ||
     typeof record.offset !== "number" ||
@@ -892,9 +919,17 @@ export function parseSandboxArtifactReply(
     typeof record.mediaType !== "string" ||
     record.mediaType.length === 0 ||
     record.mediaType.length > 256 ||
-    /[^\x20-\x7e]/.test(record.mediaType)
-  )
-    return null;
+    /[^\x20-\x7e]/.test(record.mediaType) ||
+    !isSandboxArtifactRepresentationId(record.representationId)
+  ) {
+    // The request ID still lets the owner settle this malformed span immediately.
+    return {
+      requestId: record.requestId,
+      kind: "unavailable",
+      status: 503,
+      reason: "Invalid artifact span",
+    };
+  }
   return {
     requestId: record.requestId,
     kind: "bytes",
@@ -902,6 +937,7 @@ export function parseSandboxArtifactReply(
     offset: record.offset,
     totalBytes: record.totalBytes,
     mediaType: record.mediaType,
+    representationId: record.representationId,
   };
 }
 

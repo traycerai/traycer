@@ -80,6 +80,7 @@ import type {
   RequestOfMethod,
   RequiredHostMethodVersion,
 } from "@traycer-clients/shared/host-transport/host-messenger";
+import type { SendableEpicCreate } from "@/lib/composer/message-files";
 
 interface TaskWorkspaceInput {
   readonly hostId: string;
@@ -118,10 +119,7 @@ interface CapturedCreateVariables {
   readonly repairSignal?: AbortSignal;
 }
 
-type CapturedMutationVariables = RequestOfMethod<
-  HostRpcRegistry,
-  "epic.create"
-> & {
+type CapturedMutationVariables = SendableEpicCreate & {
   readonly deadline?: LandingSendDeadline;
   readonly deadlineOwnsOutcome?: true;
   readonly repairSignal?: AbortSignal;
@@ -863,6 +861,75 @@ describe("useEpicCreateForClient", () => {
     ]);
   });
 
+  it.each([
+    { sort: "recent", activity: true },
+    { sort: "recent", activity: false },
+    { sort: "last-viewed", activity: false },
+  ] as const)(
+    "keeps $sort order on creation (activity keys $activity)",
+    ({ sort, activity }) => {
+      const queryClient = new QueryClient();
+      const task = (id: string, updatedAt: number) =>
+        makeTask({
+          id,
+          title: id,
+          createdBy: "user-1",
+          updatedAt,
+          repos: [],
+          workspaces: [],
+        });
+      const queryKey = cloudEpicTasksQueryKey("host-1", "user-1", {
+        ...LIST_CLOUD_TASKS_REQUEST,
+        sort,
+      });
+      queryClient.setQueryData<ListTasksResponse>(queryKey, {
+        tasks: [
+          { ...task("activity-a", 10), ...(activity ? { recentAt: 300 } : {}) },
+          {
+            ...task("activity-b", 200),
+            ...(activity ? { recentAt: 250 } : {}),
+          },
+        ],
+        hasMore: false,
+      });
+      renderHook(() => useEpicCreateForClient(useHostClient()), {
+        wrapper: makeWrapper(queryClient),
+      });
+      const options = testState.capturedOptions;
+      if (options === null) throw new Error("expected mutation options");
+      const stagedVariables = {
+        epic: { id: "epic-1" },
+        chat: null,
+        workspaces: [],
+      };
+      options.onSuccess(
+        { task: task("created", 400) },
+        stagedVariables,
+        options.onMutate(stagedVariables),
+      );
+
+      expect(taskIds(queryClient.getQueryData(queryKey))).toEqual([
+        "created",
+        "activity-a",
+        "activity-b",
+      ]);
+      if (activity) {
+        const delayed = { ...stagedVariables, epic: { id: "delayed" } };
+        options.onSuccess(
+          { task: task("delayed", 275) },
+          delayed,
+          options.onMutate(delayed),
+        );
+        expect(taskIds(queryClient.getQueryData(queryKey))).toEqual([
+          "created",
+          "activity-a",
+          "delayed",
+          "activity-b",
+        ]);
+      }
+    },
+  );
+
   it("lands a new task atop a created-desc page below pinned rows, whatever an existing row's updatedAt", () => {
     const queryClient = new QueryClient();
     const task = (id: string, createdAt: number, updatedAt: number) => {
@@ -1126,7 +1193,7 @@ describe("useEpicCreateForClient", () => {
       LIST_CLOUD_TASKS_REQUEST,
     );
     queryClient.setQueryData<ListTasksResponse>(queryKey, {
-      tasks: [cachedGeneratedTask],
+      tasks: [{ ...cachedGeneratedTask, pinned: true, recentAt: 333 }],
       hasMore: false,
     });
 
@@ -1148,9 +1215,12 @@ describe("useEpicCreateForClient", () => {
     );
 
     expect(
-      queryClient.getQueryData<ListTasksResponse>(queryKey)?.tasks[0]?.epic
-        ?.light?.title,
-    ).toBe("Generated history title");
+      queryClient.getQueryData<ListTasksResponse>(queryKey)?.tasks[0],
+    ).toMatchObject({
+      epic: { light: { title: "Generated history title" } },
+      pinned: true,
+      recentAt: 333,
+    });
   });
 });
 

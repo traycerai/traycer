@@ -15,7 +15,8 @@ export interface CourierSiblingThreads {
    * bubbles is forked through. A row with no entry offers none yet.
    */
   readonly cuts: ReadonlyMap<string, string>;
-  readonly start: (assistantMessageId: string) => void;
+  /** `text` is the pressed bubble's. */
+  readonly start: (assistantMessageId: string, text: string) => void;
 }
 
 /** Set around a thread's conversation, `null` around any other chat's. */
@@ -92,12 +93,13 @@ export function useCourierSiblingThreadsValue(input: {
     if (!isThread || sessionHostId === null) return null;
     return {
       cuts,
-      start: (assistantMessageId: string) => {
+      start: (assistantMessageId: string, text: string) => {
         startThreadFromThreadMessage({
           taskId,
           chatId,
           hostId: sessionHostId,
           assistantMessageId,
+          text,
           worktreeBinding:
             handle !== null && handle.chatId === chatId
               ? handle.store.getState().worktreeBinding

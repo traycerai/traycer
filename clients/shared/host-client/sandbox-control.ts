@@ -1,3 +1,16 @@
+import {
+  LIST_CHECK_HEADER,
+  LIST_CHECK_ROUTES,
+} from "@traycer/protocol/common/list-check";
+import type { ListCheckReader } from "@traycer/protocol/common/list-check-reader";
+import {
+  listVolume,
+  type SandboxPatchCounts,
+} from "@traycer/protocol/common/list-volume";
+import {
+  LIST_READ_HEADER,
+  type ListRead,
+} from "@traycer/protocol/common/list-read";
 import type { HostSandboxState } from "@traycer/protocol/host/host-status";
 import {
   SANDBOX_ANSWER_ONCE_RECORDED_KEY,
@@ -9,8 +22,9 @@ import {
   SANDBOX_REFUSAL_CODE_SHAPE_NOT_OFFERED,
   SANDBOX_REFUSAL_CODE_PROVIDER_FAILED,
   SANDBOX_IMAGE_VERIFICATION_FAILURE_CODE,
-  SANDBOX_START_SLOT_UNAVAILABLE,
-  SANDBOX_RESUME_SLOT_UNAVAILABLE,
+  sandboxFilesStillSavingMessage,
+  sandboxNoRoomMessage,
+  sandboxWakeUnansweredMessage,
   SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT,
   SANDBOX_REFUSAL_CODE_VERB_NOT_AVAILABLE,
   sandboxAutomationOpenResponseSchema,
@@ -36,6 +50,7 @@ import {
   type SandboxCreateRequest,
   type SandboxLifecycleVerb,
   type SandboxListResponse,
+  type SandboxOperation,
   type SandboxPatchRequest,
   type SandboxSummary,
   type SandboxVerbGesture,
@@ -124,6 +139,8 @@ export type SandboxControlFailure =
       /** The code's own detail (`shape_not_offered`'s bound, the gate's verdict). */
       readonly reason: string | null;
       readonly failureCode?: string | null;
+      /** As `SandboxOperation.filesStillSaving`. */
+      readonly filesStillSaving?: true;
       readonly shortfallMc: number | null;
       readonly creditSource?: SandboxCreditSource | null;
       readonly newRateMcPerHour: number | null;
@@ -201,7 +218,7 @@ export type SandboxVerbFetchResult =
   | {
       readonly kind: "ok";
       readonly settled: boolean;
-      /** A destroy's answered row, absent when its body did not carry one. */
+      /** The answered row, absent when the body did not carry one. */
       readonly sandbox?: SandboxSummary;
     }
   | SandboxControlFailure;
@@ -251,10 +268,14 @@ const INVALID_SANDBOX_ID: SandboxControlFailure = {
 };
 
 function sandboxesUrl(serverBaseUrl: string, path: string): string {
+  return serverUrl(serverBaseUrl, `/api/sandboxes${path}`);
+}
+
+function serverUrl(serverBaseUrl: string, path: string): string {
   const base = serverBaseUrl.endsWith("/")
     ? serverBaseUrl
     : `${serverBaseUrl}/`;
-  return new URL(`api/sandboxes${path}`, base).toString();
+  return new URL(path.slice(1), base).toString();
 }
 
 type RawCall =
@@ -266,6 +287,7 @@ type RawCall =
   | { readonly kind: "network-error"; readonly detail: string };
 
 interface CallInit {
+  readonly listRead?: ListRead;
   readonly candidateProof?: string | null;
   readonly method: string;
   readonly body: string | null;
@@ -320,6 +342,8 @@ function requestHeaders(
     proxyToken === null
       ? {}
       : { "Proxy-Authorization": `Bearer ${proxyToken}` };
+  if (init.listRead)
+    headers[LIST_READ_HEADER] = listVolume.header(init.listRead, true);
   if (init.candidateProof != null)
     headers["x-traycer-sandbox-candidate-proof"] = init.candidateProof;
   headers.Authorization = `Bearer ${bearerToken}`;
@@ -328,15 +352,14 @@ function requestHeaders(
   return headers;
 }
 
-async function callWithSignal(
+function dispatchSandboxRequest(
   url: string,
   init: CallInit,
   headers: Record<string, string>,
   signal: AbortSignal,
-): Promise<RawCall> {
-  let response: Response;
-  try {
-    response = await untilAborted(
+): Promise<Response> {
+  return listVolume.dispatch(headers[LIST_READ_HEADER], () =>
+    untilAborted(
       fetchServer(url, {
         method: init.method,
         headers,
@@ -346,27 +369,139 @@ async function callWithSignal(
         redirect: "manual",
       }),
       signal,
+    ),
+  );
+}
+
+export type SandboxListExchange =
+  | {
+      readonly kind: "response";
+      readonly status: number;
+      readonly text: string;
+      readonly hint: string | null;
+    }
+  | Extract<SandboxControlFailure, { kind: "network-error" }>;
+
+export interface SandboxListSend {
+  readonly bearer: string;
+  readonly read: ListRead;
+  readonly body: string | null;
+  readonly timeoutMs: number;
+  readonly fallback: boolean;
+}
+
+/** Prepare the proxy before the renderer makes its last authority check.
+ * Each prepared id is good for one physical send and one adoption decision. */
+export interface SandboxListTransport {
+  /** An in-process shell can share its list budget and fence a storage
+   * commit before the renderer hears about the credential change. */
+  readonly inProcess?: {
+    reader: ListCheckReader;
+    capture(userId: string, bearer: string): () => boolean;
+  };
+  prepare(): Promise<{ id: number; serverBaseUrl: string }>;
+  send(id: number, request: SandboxListSend): Promise<SandboxListExchange>;
+  finish(
+    id: number,
+    outcome: "discard" | "accept" | "accept-whole",
+    patch: SandboxPatchCounts | void,
+  ): Promise<void>;
+}
+
+/** Keep completed invalid JSON distinct from a body interrupted in transit.
+ * The renderer owns validation and adoption for this query. */
+export async function exchangeSandboxList(
+  serverBaseUrl: string,
+  proxyToken: string | null,
+  request: SandboxListSend,
+): Promise<SandboxListExchange> {
+  const { body, bearer, read, timeoutMs } = request;
+  const init = {
+    method: body === null ? "GET" : "POST",
+    body,
+    timeoutMs,
+    listRead: read,
+  };
+  const url =
+    body === null
+      ? sandboxesUrl(serverBaseUrl, "")
+      : serverUrl(serverBaseUrl, LIST_CHECK_ROUTES.sandboxes);
+  const abort = composeRequestAbort(null, timeoutMs);
+  try {
+    if (request.fallback) listVolume.note("sandboxes", "fallbacks");
+    return await exchangeWithSignal(
+      url,
+      init,
+      requestHeaders(init, bearer, proxyToken),
+      abort.signal,
+      body === null ? "list" : "check",
     );
+  } finally {
+    abort.clear();
+  }
+}
+
+async function callWithSignal(
+  url: string,
+  init: CallInit,
+  headers: Record<string, string>,
+  signal: AbortSignal,
+): Promise<RawCall> {
+  const result = await exchangeWithSignal(
+    url,
+    init,
+    headers,
+    signal,
+    "control",
+  );
+  if (result.kind === "network-error") return result;
+  let body: unknown;
+  try {
+    body = JSON.parse(result.text);
+  } catch {
+    body = null;
+  }
+  return { kind: "response", status: result.status, body };
+}
+
+async function exchangeWithSignal(
+  url: string,
+  init: CallInit,
+  headers: Record<string, string>,
+  signal: AbortSignal,
+  mode: "control" | "list" | "check",
+): Promise<SandboxListExchange> {
+  let response: Response;
+  try {
+    response = await dispatchSandboxRequest(url, init, headers, signal);
   } catch (error: unknown) {
     return neverCompleted(error);
   }
-  if (isRedirectAnswer(response.status)) {
+  const { status } = response;
+  if (isRedirectAnswer(status)) {
     await response.body?.cancel().catch(() => undefined);
-    return { kind: "response", status: response.status, body: null };
+    return { kind: "response", status, hint: null, text: "" };
   }
-  let body: unknown = null;
+  let text: string;
   try {
-    // An empty or non-JSON body (a proxy's HTML page, a 204) reads as `null`
-    // rather than throwing before the status is classified.
-    const text = await untilAborted(response.text(), signal);
-    body = text.length === 0 ? null : JSON.parse(text);
+    text = await untilAborted(response.text(), signal);
   } catch (error: unknown) {
-    // A body that never arrived before the deadline is not an empty answer:
-    // the request did not complete, whatever its status said.
-    if (signal.aborted) return neverCompleted(error);
-    body = null;
+    // An interrupted check must never be mistaken for an unsupported route.
+    // Ordinary refusals still use the status when the body is unavailable.
+    if (
+      signal.aborted ||
+      (mode === "check" && status !== 401 && status !== 403) ||
+      (mode === "list" && isSuccess(status))
+    )
+      return neverCompleted(error);
+    text = "";
   }
-  return { kind: "response", status: response.status, body };
+  return {
+    kind: "response",
+    status,
+    hint: mode === "control" ? null : response.headers.get(LIST_CHECK_HEADER),
+    text,
+  };
 }
 
 function neverCompleted(
@@ -380,6 +515,14 @@ function neverCompleted(
         : "the request never completed",
   };
 }
+
+function filesStillSavingOf(
+  operation: SandboxOperation | null | undefined,
+): Pick<SandboxOperation, "filesStillSaving"> {
+  return operation?.filesStillSaving === true ? { filesStillSaving: true } : {};
+}
+
+export { failureOf as sandboxControlFailure };
 
 /** Classifies a non-2xx answer. */
 function failureOf(status: number, body: unknown): SandboxControlFailure {
@@ -407,6 +550,7 @@ function failureOf(status: number, body: unknown): SandboxControlFailure {
       ...(refusal.data.failureCode === undefined
         ? {}
         : { failureCode: refusal.data.failureCode }),
+      ...filesStillSavingOf(refusal.data.sandbox?.operation),
       shortfallMc: refusal.data.shortfallMc ?? null,
       creditSource: refusal.data.creditSource ?? null,
       newRateMcPerHour: refusal.data.newRateMcPerHour ?? null,
@@ -429,12 +573,14 @@ export async function listSandboxesViaHttp(
   serverBaseUrl: string,
   bearerToken: string,
   proxyToken: string | null,
+  read: ListRead | void,
 ): Promise<SandboxListFetchResult> {
   return listSandboxesViaHttpWithSignal(
     serverBaseUrl,
     bearerToken,
     proxyToken,
     null,
+    read,
   );
 }
 
@@ -443,10 +589,12 @@ export async function listSandboxesViaHttpWithSignal(
   bearerToken: string,
   proxyToken: string | null,
   signal: AbortSignal | null,
+  read: ListRead | void,
 ): Promise<SandboxListFetchResult> {
   const raw = await call(
     sandboxesUrl(serverBaseUrl, ""),
     {
+      listRead: read ?? "shared-client:user-action",
       method: "GET",
       body: null,
       timeoutMs: SANDBOX_CONTROL_FETCH_TIMEOUT_MS,
@@ -456,8 +604,18 @@ export async function listSandboxesViaHttpWithSignal(
     proxyToken,
   );
   if (raw.kind === "network-error") return raw;
-  if (!isSuccess(raw.status)) return failureOf(raw.status, raw.body);
-  const parsed = sandboxListResponseSchema.safeParse(raw.body);
+  const result = decodeSandboxList(raw.status, raw.body);
+  if (result.kind === "ok") listVolume.note("sandboxes", "accepted");
+  return result;
+}
+
+/** The query reports acceptance separately, after the renderer adopts the list. */
+export function decodeSandboxList(
+  status: number,
+  body: unknown,
+): SandboxListFetchResult {
+  if (!isSuccess(status)) return failureOf(status, body);
+  const parsed = sandboxListResponseSchema.safeParse(body);
   if (!parsed.success) {
     return {
       kind: "network-error",
@@ -622,14 +780,25 @@ export async function fetchTraycerModelsViaHttp(
   return { kind: "ok", models };
 }
 
+function costUrlWithTimezone(
+  serverBaseUrl: string,
+  suffix: string,
+  timezone: string | null,
+): string {
+  const url = sandboxesUrl(serverBaseUrl, suffix);
+  if (timezone === null || timezone.trim() === "") return url;
+  return `${url}?timezone=${encodeURIComponent(timezone)}`;
+}
+
 /** `GET /api/sandboxes/cost`: the listed rows and the user's awake burn. */
 export async function fetchSandboxCostsViaHttp(
   serverBaseUrl: string,
   bearerToken: string,
   proxyToken: string | null,
+  timezone: string | null,
 ): Promise<SandboxCostsFetchResult> {
   const raw = await call(
-    sandboxesUrl(serverBaseUrl, "/cost"),
+    costUrlWithTimezone(serverBaseUrl, "/cost", timezone),
     { method: "GET", body: null, timeoutMs: SANDBOX_CONTROL_FETCH_TIMEOUT_MS },
     bearerToken,
     proxyToken,
@@ -652,10 +821,11 @@ export async function fetchSandboxCostViaHttp(
   bearerToken: string,
   proxyToken: string | null,
   sandboxId: string,
+  timezone: string | null,
 ): Promise<SandboxCostFetchResult> {
   if (!SANDBOX_ID_PATTERN.test(sandboxId)) return INVALID_SANDBOX_ID;
   const raw = await call(
-    sandboxesUrl(serverBaseUrl, `/${sandboxId}/cost`),
+    costUrlWithTimezone(serverBaseUrl, `/${sandboxId}/cost`, timezone),
     { method: "GET", body: null, timeoutMs: SANDBOX_CONTROL_FETCH_TIMEOUT_MS },
     bearerToken,
     proxyToken,
@@ -1026,6 +1196,12 @@ export async function patchSandboxViaHttp(
   );
   if (raw.kind === "network-error") return raw;
   if (!isSuccess(raw.status)) return failureOf(raw.status, raw.body);
+  // Earlier servers ignore unknown settings and answer 200 without hiding anything.
+  if (request.hideDiskWarningForStopId !== undefined && raw.status !== 204)
+    return {
+      kind: "network-error",
+      detail: "The server did not confirm hiding the disk warning.",
+    };
   return { kind: "ok", settled: raw.status !== 202 };
 }
 
@@ -1162,7 +1338,9 @@ export async function runSandboxVerbViaHttpWithSignal(
     {
       method: "POST",
       body: JSON.stringify({
-        ...(verb === "suspend" && force === true ? { force: true } : {}),
+        ...((verb === "suspend" || verb === "stop") && force === true
+          ? { force: true }
+          : {}),
         ...(gesture === null ? {} : { gesture }),
         ...(waitForCapacity === true && (verb === "start" || verb === "resume")
           ? { waitForCapacity: true }
@@ -1385,6 +1563,8 @@ export type SandboxWakeOutcome =
       readonly kind: "failed";
       readonly detail: string;
       readonly failureCode?: string;
+      /** As `SandboxOperation.filesStillSaving`. */
+      readonly filesStillSaving?: true;
     }
   | {
       readonly kind: "stopped";
@@ -1415,6 +1595,12 @@ export interface EnsureSandboxAwakeDeps {
   readonly initial: SandboxDialFacts;
   readonly supportsCapacityWait?: boolean;
   readonly onCapacityWait?: (sandboxId: string, operationId: string) => void;
+  /**
+   * The wake's own answer said awake, so the wake ends on this row with no
+   * further list read. Awaited before the outcome; a rejection rejects the
+   * wake.
+   */
+  readonly onAnsweredAwake?: (row: SandboxSummary) => Promise<void>;
   /**
    * Calls the wake verb; the runner host's `runSandboxVerb`. `timeoutMs` is
    * what is left of the wake's budget (the verb's own limit with none), and
@@ -1550,22 +1736,26 @@ export function sandboxImageVerificationStoppedMessage(
     : null;
 }
 
-/** What a refused wake says: no room, or an image that failed verification. */
+/** What a wake that didn't happen says: no room, no answer yet, or an image that failed verification. */
 export function sandboxWakeRefusalMessage(
   failureCode: string | null | undefined,
+  filesStillSaving: boolean,
 ): string | null {
-  return failureCode === SANDBOX_START_SLOT_UNAVAILABLE ||
-    failureCode === SANDBOX_RESUME_SLOT_UNAVAILABLE
-    ? "No room to start this sandbox right now. Try again in a few minutes."
-    : sandboxImageVerificationMessage(failureCode);
+  return (
+    sandboxFilesStillSavingMessage(failureCode, filesStillSaving) ??
+    sandboxNoRoomMessage(failureCode) ??
+    sandboxWakeUnansweredMessage(failureCode) ??
+    sandboxImageVerificationMessage(failureCode)
+  );
 }
 
 /**
  * Wakes a sandbox, or waits for one being created: resume a suspended (or
  * suspending) one, start a stopped (or stopping) or released one, then wait
- * until the host list says `awake`. The app calls this at tab open, never
- * from a session's reconnect loop. A reconnect that woke sandboxes would
- * keep a forgotten tab's metered machine awake for as long as the tab exists.
+ * until the verb's own answer or the host list says `awake`. The app calls
+ * this at tab open, never from a session's reconnect loop. A reconnect that
+ * woke sandboxes would keep a forgotten tab's metered machine awake for as
+ * long as the tab exists.
  */
 export async function ensureSandboxAwake(
   deps: EnsureSandboxAwakeDeps,
@@ -1615,7 +1805,10 @@ export async function ensureSandboxAwake(
           return WAKE_REPLACED;
         operationId = result.wakeOperationId;
       }
-      return null;
+      const answered = answeredAwakeRow(initial, result);
+      if (answered === null) return null;
+      await deps.onAnsweredAwake?.(answered);
+      return { kind: "awake" };
     }
     // A lost answer or a concurrent wake can still be resolved by the list.
     if (
@@ -1705,6 +1898,28 @@ export async function ensureSandboxAwake(
   }
 }
 
+/**
+ * The row of a wake's answer when it proves this wake landed awake: the
+ * server holds the request until then. It must be this sandbox's settled,
+ * thawed row, of a new operation and moved on since `initial`. `null` leaves
+ * the outcome to the list: a 202, a rest, an older server's row.
+ */
+function answeredAwakeRow(
+  initial: SandboxDialFacts,
+  result: Extract<WakeReply, { readonly kind: "ok" }>,
+): SandboxSummary | null {
+  const row = result.sandbox;
+  return result.settled &&
+    row !== undefined &&
+    row.id === initial.id &&
+    settledOutcome(row)?.kind === "awake" &&
+    row.wakeOperationId !== undefined &&
+    row.wakeOperationId !== initial.wakeOperationId &&
+    row.lastTransitionAt > initial.lastTransitionAt
+    ? row
+    : null;
+}
+
 const WAKE_REPLACED: SandboxWakeOutcome = {
   kind: "failed",
   detail: "another operation replaced the sandbox wake",
@@ -1730,7 +1945,11 @@ function wakeAtRest(facts: SandboxDialFacts): SandboxWakeOutcome {
       : facts.failureCode;
   return failureCode === null
     ? WAKE_ENDED_AT_REST
-    : { ...WAKE_ENDED_AT_REST, failureCode };
+    : {
+        ...WAKE_ENDED_AT_REST,
+        failureCode,
+        ...filesStillSavingOf(operation),
+      };
 }
 
 async function readWakeFacts(
@@ -1858,7 +2077,12 @@ function outcomeOfWakeFailure(
     detail: `the control plane refused the wake (${failure.code})`,
     ...(failure.code === SANDBOX_REFUSAL_CODE_PROVIDER_FAILED &&
     typeof failure.failureCode === "string"
-      ? { failureCode: failure.failureCode }
+      ? {
+          failureCode: failure.failureCode,
+          ...(failure.filesStillSaving === true
+            ? { filesStillSaving: true }
+            : {}),
+        }
       : {}),
   };
 }

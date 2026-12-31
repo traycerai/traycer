@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { workspaceFolderName } from "@/lib/worktree/workspace-folder-name";
 import type { RecentWorkspacesController } from "./use-recent-workspaces";
+import "@/components/layout/shell/mobile-shell-touch-targets.css";
 
 export function RecentWorkspacesSection(props: {
   readonly entries: readonly WorkspaceRecentEntry[];
@@ -131,7 +132,7 @@ function RecentWorkspaceRow(props: {
   const primaryAction = recentPrimaryAction(pending, props.failed);
   return (
     <div
-      className="flex min-w-0 items-center gap-2 rounded-md px-1.5 py-1.5 hover:bg-foreground/3"
+      className="flex min-w-0 items-center gap-2 rounded-md px-1.5 py-1.5 hover:bg-foreground/3 pointer-coarse:min-h-[44px]"
       aria-busy={pending}
       data-testid="recent-workspace-row"
     >
@@ -159,11 +160,17 @@ function RecentWorkspaceRow(props: {
           </span>
         ) : null}
       </div>
-      <div className="flex shrink-0 items-center gap-0.5">
+      {/* On touch the bin keeps its distance: a missed tap on Add must not
+          land on it. The shell's touch scope gives both their height. */}
+      <div
+        data-mobile-shell-touch-scope=""
+        className="flex shrink-0 items-center gap-0.5 pointer-coarse:-me-2 pointer-coarse:gap-2"
+      >
         <Button
           type="button"
           size="xs"
           variant="ghost"
+          className="pointer-coarse:min-w-[44px]"
           data-recent-primary-action
           disabled={pending || anotherPending}
           aria-label={
@@ -186,6 +193,7 @@ function RecentWorkspaceRow(props: {
               type="button"
               size="icon-sm"
               variant="ghost"
+              className="pointer-coarse:min-w-[44px]"
               aria-label={`Locate ${workspaceFolderName(props.entry.path)}`}
               onClick={() => void props.onLocate()}
             >
@@ -229,6 +237,7 @@ function ForgetButton(props: {
         type="button"
         size="icon-sm"
         variant="muted-destructive"
+        className="pointer-coarse:min-w-[44px]"
         aria-label={`Forget ${name}`}
         onClick={() => void props.onForget()}
       >

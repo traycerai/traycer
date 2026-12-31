@@ -3,6 +3,7 @@ import { createReadStream, createWriteStream, type WriteStream } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { CLI_ERROR_CODES, cliError } from "../runner/errors";
 import { hashFileSha256 } from "../installer/sha256";
+import { isDiskFullError } from "../store/disk-room";
 import { MLDSA_SIDECAR_MAX_BYTES } from "@traycer-clients/shared/release-verify/mldsa";
 import { oversizeMldsaSidecarError, readMldsaSidecarFile } from "./mldsa";
 import { registryFetch } from "./staging-release-auth";
@@ -501,6 +502,8 @@ async function downloadWithRetries(
       if (shutdownCode !== null) {
         throw httpClientShutdownError(opts.url, shutdownCode);
       }
+      // Another try or another origin cannot make room.
+      if (isDiskFullError(err)) throw err;
       // Preserve partial bytes on transport and authentication failures.
       if (opts.signal?.aborted === true)
         throw networkError(attemptOpts.url, opts.signal.reason);
@@ -662,6 +665,14 @@ async function downloadAttempt(
     const writer = createWriteStream(opts.destPath, {
       flags: offset > 0 ? "a" : "w",
     });
+    // A write can fail while the next chunk is awaited, with nobody else
+    // listening: unheard, it would end the process.
+    const writeFailures: Error[] = [];
+    writer.on("error", (err) => writeFailures.push(err));
+    const throwWriteFailure = (): void => {
+      const failure = writeFailures.at(0);
+      if (failure !== undefined) throw failure;
+    };
     let downloadedBytes = offset;
     try {
       const reader = response.body.getReader();
@@ -670,6 +681,7 @@ async function downloadAttempt(
         if (next.done) break;
         const chunk = next.value;
         if (chunk === undefined) continue;
+        throwWriteFailure();
         watchdog.reset();
         downloadedBytes += chunk.byteLength;
         if (
@@ -698,6 +710,7 @@ async function downloadAttempt(
           totalBytes: opts.expectedSizeBytes,
         });
       }
+      throwWriteFailure();
       await finishWriter(writer);
       if (downloadedBytes < opts.expectedSizeBytes) {
         // The body ended early. Most runtimes raise a stream error for a
@@ -745,6 +758,7 @@ async function downloadAttempt(
           // Intentionally ignored; `err` below is the verdict that matters.
         }
       }
+      throwWriteFailure();
       throw err;
     }
   } finally {

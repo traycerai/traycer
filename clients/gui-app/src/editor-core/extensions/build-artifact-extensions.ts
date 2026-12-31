@@ -18,6 +18,11 @@ import { Placeholder } from "@tiptap/extensions";
 import * as Y from "yjs";
 import { Awareness } from "y-protocols/awareness";
 import type { CollabUser } from "../awareness/derive-collab-user";
+import {
+  caretAwareness,
+  refreshCursorText,
+} from "../awareness/cursor-text-position";
+import { renderCollaborationCaret } from "../awareness/render-collaboration-caret";
 import { holdEditorPresence } from "../awareness/editor-presence";
 import { FencePromotionExtension } from "../nodes/shared/fence-promotion-extension";
 import {
@@ -72,10 +77,11 @@ const ArtifactCollaboration = Collaboration.extend({
  * `@tiptap/extension-collaboration-caret` only reads `provider.awareness` off
  * the object it's given - the full Hocuspocus provider surface is not used
  * here because awareness is owned by the per-epic store and shipped through
- * the host stream.
+ * the host stream. `fragment` is the body the carets stand in.
  */
 export interface ArtifactAwarenessProvider {
   awareness: Awareness;
+  readonly fragment: Y.XmlFragment;
 }
 
 interface EditorPresenceLease {
@@ -110,6 +116,7 @@ export const artifactCaretAwarenessKey = new PluginKey<Awareness>(
 
 export function createArtifactCaretAwarenessPlugin(
   awareness: Awareness,
+  fragment: Y.XmlFragment,
   user: object,
   storage: CaretStorage,
 ): Plugin {
@@ -135,6 +142,7 @@ export function createArtifactCaretAwarenessPlugin(
       update();
       awareness.on("update", update);
       return {
+        update: () => refreshCursorText(awareness, fragment),
         destroy: () => {
           awareness.off("update", update);
           storage.users = [];
@@ -153,33 +161,40 @@ const ArtifactCollaborationCaret = CollaborationCaret.extend({
       provider === null ||
       !("awareness" in provider) ||
       !(provider.awareness instanceof Awareness) ||
+      !("fragment" in provider) ||
+      !(provider.fragment instanceof Y.XmlFragment) ||
       typeof user !== "object" ||
       user === null
     )
       throw new Error("Invalid artifact collaboration caret configuration");
     const options = this.options;
-    const cursor: unknown = yCursorPlugin(provider.awareness, {
-      cursorBuilder: (value: Record<string, unknown>) => options.render(value),
+    const { awareness, fragment } = provider;
+    const caret = caretAwareness(awareness, fragment);
+    const cursor: unknown = yCursorPlugin(caret, {
+      cursorBuilder: renderCollaborationCaret,
       selectionBuilder: (value: Record<string, unknown>) =>
         options.selectionRender(value),
     });
     if (!(cursor instanceof Plugin))
       throw new Error("Invalid collaboration cursor plugin");
+    // The cursor first: what it publishes already says where in the text it is.
     return [
+      rebindableCollaborationPlugin(cursor, "cursor"),
       rebindableCollaborationPlugin(
         createArtifactCaretAwarenessPlugin(
-          provider.awareness,
+          awareness,
+          fragment,
           user,
           this.storage,
         ),
         "awareness",
       ),
-      rebindableCollaborationPlugin(cursor, "cursor"),
     ];
   },
 });
 
 export interface BuildArtifactExtensionsParams {
+  readonly epicId?: string | null;
   readonly doc: Y.Doc;
   readonly fragment: Y.XmlFragment;
   readonly awareness: Awareness;
@@ -250,7 +265,7 @@ export function buildArtifactExtensions(
     placeholderText,
     titlePlaceholderText,
   } = params;
-  const provider: ArtifactAwarenessProvider = { awareness };
+  const provider: ArtifactAwarenessProvider = { awareness, fragment };
   // The caret publishes `user` but never withdraws it; this editor's share of
   // the body's presence ends when it is destroyed.
   const EditorPresence = Extension.create({
@@ -276,16 +291,14 @@ export function buildArtifactExtensions(
     // ProseMirror's default textContent, which drops `#` / `-` / `1.` / fences
     // and double-spaces every block. Registered right after `Markdown` so the
     // manager its serializer reads is already in storage.
-    MarkdownClipboard,
+    MarkdownClipboard.configure({ epicId: params.epicId ?? null }),
     ArtifactCollaboration.configure({ document: doc, fragment }),
     ArtifactCollaborationCaret.configure({
       provider,
       user: { name: user.name, color: user.color },
     }),
     EditorPresence,
-    // Promotion plugin watches for `codeBlock(language=mermaid|wireframe)`
-    // (from live typing, paste, or streamed content) and swaps each into
-    // the corresponding rich atom after a ~400ms idle window.
+    // Finish pasted diagrams before their text can become shared.
     FencePromotionExtension,
     // Inline-decoration plugin painting active / hover / resolved / draft
     // visual state over `threadAnchor` ranges. Driven by the React layer via

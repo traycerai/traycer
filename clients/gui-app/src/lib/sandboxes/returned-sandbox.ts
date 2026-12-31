@@ -16,6 +16,8 @@ import type {
 export interface ReturnedSandbox {
   readonly target: StagedSandboxTarget;
   readonly clientRequestId: string | null;
+  /** Omitted on legacy keys. Null is the original pre-task create. */
+  readonly createTaskId?: string | null;
 }
 
 /**
@@ -38,6 +40,9 @@ export function storeReturnedSandbox(
   return {
     target: returned.target,
     clientRequestId: returned.clientRequestId,
+    ...(returned.createTaskId === undefined
+      ? {}
+      : { createTaskId: returned.createTaskId }),
     userId:
       "userId" in returned
         ? returned.userId
@@ -79,10 +84,27 @@ export function onReturnedSandboxSuperseded(
  */
 const restoredBySurface = new Map<string, ReturnedSandbox>();
 
+/** When the person last picked a placement on each surface, in this window. */
+const pickedAtBySurface = new Map<string, number>();
+
 /** A placement the person picked on `surfaceKey` supersedes a returned sandbox. */
 export function supersedeReturnedSandbox(surfaceKey: string): void {
+  pickedAtBySurface.set(surfaceKey, Date.now());
   restoredBySurface.delete(surfaceKey);
   supersedeBySurface.get(surfaceKey)?.();
+}
+
+/** The pick on `surfaceKey` was dropped, so it no longer supersedes one. */
+export function forgetPlacementPick(surfaceKey: string): void {
+  pickedAtBySurface.delete(surfaceKey);
+}
+
+/** Whether the person picked a placement on `surfaceKey` after `since`. */
+export function placementPickedSince(
+  surfaceKey: string,
+  since: number,
+): boolean {
+  return (pickedAtBySurface.get(surfaceKey) ?? 0) > since;
 }
 
 /** Records that `returned` was restored onto `surfaceKey`. */
@@ -130,7 +152,10 @@ export function stageIsReturnedSandbox(
     );
   if (target.kind !== "new") return false;
   if (returned.clientRequestId !== null)
-    return stage.clientRequestId === returned.clientRequestId;
+    return (
+      stage.clientRequestId === returned.clientRequestId &&
+      stage.createTaskId === returned.createTaskId
+    );
   return (
     stage.clientRequestId === null &&
     JSON.stringify(target) === JSON.stringify(returned.target)
@@ -145,6 +170,7 @@ export function sameReturnedSandbox(
   if (a === null || b === null) return a === b;
   return (
     a.clientRequestId === b.clientRequestId &&
+    a.createTaskId === b.createTaskId &&
     JSON.stringify(a.target) === JSON.stringify(b.target)
   );
 }
@@ -164,6 +190,9 @@ export function returnedSandboxToJson(
   return {
     target: stagedTargetToJson(returned.target),
     clientRequestId: returned.clientRequestId,
+    ...(returned.createTaskId === undefined
+      ? {}
+      : { createTaskId: returned.createTaskId }),
     userId: returned.userId,
   };
 }
@@ -208,8 +237,19 @@ export function parseReturnedSandbox(
   if (!isRecord(value)) return null;
   const target = parseStagedTarget(value.target);
   if (target === null) return null;
+  const { createTaskId } = value;
+  if (
+    createTaskId !== undefined &&
+    (target.kind !== "new" ||
+      typeof value.clientRequestId !== "string" ||
+      value.clientRequestId.trim() === "" ||
+      (createTaskId !== null &&
+        (typeof createTaskId !== "string" || createTaskId.trim() === "")))
+  )
+    return null;
   return {
     target,
+    ...(createTaskId === undefined ? {} : { createTaskId }),
     clientRequestId:
       typeof value.clientRequestId === "string" ? value.clientRequestId : null,
     userId: typeof value.userId === "string" ? value.userId : null,

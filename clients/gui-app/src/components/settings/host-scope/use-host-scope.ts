@@ -7,7 +7,12 @@ import {
   useSelectionAuthorityStore,
 } from "@/stores/host/selection-authority-store";
 import { useHostLease } from "@/hooks/host/use-host-lease";
-import { useSettingsDefaultHostId } from "@/components/settings/settings-default-host";
+import { useAwaitsFirstListing } from "@/hooks/host/use-host-discovery-concluded";
+import {
+  readLiveSettingsOwnHostId,
+  useSettingsDefaultHostId,
+  useSettingsEnvironmentDefaultHost,
+} from "@/components/settings/settings-default-host";
 import { useMemo, useSyncExternalStore } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
@@ -30,16 +35,22 @@ import {
   useSettingsHostScopeStore,
   type SettingsHostSelection,
 } from "@/stores/settings/settings-host-scope-store";
-import { useHostsRunningConfiguration } from "@/components/settings/environment/use-hosts-running-configuration";
+import {
+  useHostsRunningConfiguration,
+  type LiveConfigurationMembership,
+} from "@/components/settings/environment/use-hosts-running-configuration";
 import { useSettingsHostEntry } from "@/components/settings/host-scope/use-settings-host-entry";
 import {
   configurationOf,
   environmentPickValue,
   leavesWithConfiguration,
-  type ConfigurationPick,
+  UNRESOLVED_PICK,
   type EnvironmentPick,
 } from "@/lib/settings-environment-pages";
 import {
+  currentConfirmedMove,
+  hostWhileMembershipLoads,
+  resolveEnvironmentDefaultHostId,
   useEnvironmentPick,
   useSettingsEnvironmentPickStore,
 } from "@/stores/settings/settings-environment-pick-store";
@@ -50,6 +61,7 @@ import {
   findHostOption,
   resolveScopedHost,
   transientClientEntry,
+  unlistedHostOption,
   type HostScopeOption,
 } from "@/components/settings/host-scope/host-scope-model";
 import { useServedByCloud } from "@/lib/host/serving-decision";
@@ -107,6 +119,8 @@ export interface HostScope {
   readonly retryEntryStatus: (() => void) | null;
   /** Reference "now" for relative timestamps; ticks once a minute. */
   readonly nowMs: number;
+  /** This machine's host controller state, when backed by `HostOptions`. */
+  readonly localHost?: HostOptions["localHost"];
 }
 
 /**
@@ -161,19 +175,93 @@ export interface SettingsHostScope extends HostScope {
  * than a wait that cannot end. The wait itself, and every pick, pin and
  * entry rule, are unchanged.
  */
-export function useHostScope(): SettingsHostScope {
-  const options = useHostOptions();
+function normalizeOwnComputerHosts(
+  hosts: readonly HostScopeOption[],
+  ownHostId: string | null,
+): readonly HostScopeOption[] {
+  if (ownHostId === null) return hosts;
+  const needsOwnLocal = hosts.some(
+    (host) =>
+      (host.hostId === ownHostId && !host.isLocalMachine) ||
+      (host.hostId !== ownHostId && host.isLocalMachine),
+  );
+  if (!needsOwnLocal) return hosts;
+  return hosts.map((host) => {
+    const shouldBeLocal = host.hostId === ownHostId;
+    return host.isLocalMachine === shouldBeLocal
+      ? host
+      : { ...host, isLocalMachine: shouldBeLocal };
+  });
+}
+
+function normalizeOwnComputerOptions(
+  rawOptions: HostOptions,
+  ownHostId: string | null,
+  followsOwnTarget: boolean,
+): HostOptions {
+  return {
+    ...rawOptions,
+    hosts: normalizeOwnComputerHosts(rawOptions.hosts, ownHostId),
+    readHosts: () => {
+      const liveHosts = rawOptions.readHosts();
+      if (!followsOwnTarget) return liveHosts;
+      const liveOwnHostId = readLiveSettingsOwnHostId({
+        hosts: liveHosts,
+        isLoading: rawOptions.isLoading,
+        listsFailed: rawOptions.listsFailed,
+        localHost: rawOptions.localHost,
+      });
+      return normalizeOwnComputerHosts(liveHosts, liveOwnHostId);
+    },
+  };
+}
+
+function useSettingsHostOptions(): {
+  readonly options: HostOptions;
+  readonly servingHostId: string | null;
+  readonly environmentHostId: string | null;
+  readonly isOwnComputer: boolean;
+} {
+  const rawOptions = useHostOptions();
   const servingHostId = useEffectiveHostId();
-  const pick = useEnvironmentPick();
+  const {
+    hostId: environmentHostId,
+    isOwnComputer,
+    followsOwnTarget,
+  } = useSettingsEnvironmentDefaultHost(rawOptions, servingHostId);
+  const ownHostId = isOwnComputer ? environmentHostId : null;
+  const allowOwnTarget = followsOwnTarget !== false;
+  const options = useMemo(
+    () => normalizeOwnComputerOptions(rawOptions, ownHostId, allowOwnTarget),
+    [allowOwnTarget, ownHostId, rawOptions],
+  );
+  return { options, servingHostId, environmentHostId, isOwnComputer };
+}
+
+export function useHostScope(): SettingsHostScope {
+  const { options, servingHostId, environmentHostId } =
+    useSettingsHostOptions();
+  const targetHostId = useSelectionAuthorityStore((s) => s.targetHostId);
+  const rawPick = useEnvironmentPick();
   const pendingHostId = useSettingsHostScopeStore((s) => s.pendingHostId);
   const pendingAct = useSettingsHostScopeStore((s) => s.pendingAct);
-  const selection = useSettingsHostScopeStore(
-    (s) => s.hostByEnvironment[environmentPickValue(pick)] ?? null,
-  );
   const explicitPick = useSettingsEnvironmentPickStore((s) => s.pick);
   const defaultPick = useSettingsEnvironmentPickStore((s) => s.defaultPick);
   const defaultHostId = useSettingsEnvironmentPickStore((s) => s.defaultHostId);
+  const defaultHostIsOwn = useSettingsEnvironmentPickStore(
+    (s) => s.defaultHostIsOwn,
+  );
   const environmentPicked = explicitPick !== null;
+  const pick =
+    !environmentPicked &&
+    defaultHostIsOwn &&
+    defaultHostId !== environmentHostId
+      ? UNRESOLVED_PICK
+      : rawPick;
+  const editing = useSettingsHostScopeStore((s) => s.editing);
+  const savedSelection = useSettingsHostScopeStore(
+    (s) => s.hostByEnvironment[s.editing ?? environmentPickValue(pick)] ?? null,
+  );
   const viewerGeneration = useSyncExternalStore(
     subscribeViewerGeneration,
     currentViewerGeneration,
@@ -186,7 +274,34 @@ export function useHostScope(): SettingsHostScope {
   );
   const membershipState = settingsMembershipState(pick, membership.state);
   const ready = membershipState === "ready";
+  const confirmedHostId = useSettingsEnvironmentPickStore(
+    (state) => currentConfirmedMove(state)?.hostId,
+  );
+  const arrivingHostId = useSettingsEnvironmentPickStore(
+    hostWhileMembershipLoads,
+  );
+  // The serving host and its binding have already answered. Use that row
+  // while the destination list loads. Dispatch still checks live membership.
   const members = useMemo(() => {
+    if (membershipState === "loading") {
+      if (!arrivingHostId) return [];
+      const row = findHostOption(options.hosts, arrivingHostId);
+      const others = options.hosts.filter(
+        (host) =>
+          host.hostId !== arrivingHostId &&
+          membership.hosts.some((member) => member.hostId === host.hostId),
+      );
+      if (row) return [row, ...others];
+      if (savedSelection?.hostId !== arrivingHostId) return others;
+      return [
+        unlistedHostOption(arrivingHostId, savedSelection.name, {
+          listsResolved: false,
+          listsFailed: false,
+          isLoading: true,
+        }),
+        ...others,
+      ];
+    }
     if (!ready) return [];
     const memberIds = new Set(
       pick.kind === "local"
@@ -194,14 +309,27 @@ export function useHostScope(): SettingsHostScope {
         : membership.hosts.map((host) => host.hostId),
     );
     return options.hosts.filter((host) => memberIds.has(host.hostId));
-  }, [ready, pick, membership.hosts, options.hosts]);
-  const waitingPersonalHost = unreadSavedPersonalHostId(
+  }, [
+    ready,
     pick,
-    selection,
-    membership.unreadListedHostId,
-  );
+    membershipState,
+    membership.hosts,
+    options.hosts,
+    savedSelection,
+    arrivingHostId,
+  ]);
+  const { selection, waitingPersonalHost } = displayedHostSelection({
+    pick,
+    selection: savedSelection,
+    editing,
+    pendingHostId,
+    confirmedHostId,
+    membership,
+    placedOutsidePersonal: entry.placedOutsidePersonal,
+    memberCount: members.length,
+  });
   const held = heldForConfirmation({
-    selection,
+    selection: editing === null ? selection : null,
     pick,
     membershipReady: ready,
     memberIds: membership.hosts.map((host) => host.hostId),
@@ -240,7 +368,7 @@ export function useHostScope(): SettingsHostScope {
       pinned: selection !== null,
       environmentPicked,
       pick,
-      activeHostId: servingHostId,
+      activeHostId: environmentHostId,
     }),
   );
   const { fromRow, retryEntryStatus } = useSettingsHostRow(
@@ -248,16 +376,28 @@ export function useHostScope(): SettingsHostScope {
     options.nowMs,
     entry.retryStatus,
   );
-  const hosts = useMemo(
-    () => settingsRowHosts(fromRow, members, mainOptions.hosts),
-    [fromRow, members, mainOptions.hosts],
+  const hosts = settingsRowHosts(fromRow, members, mainOptions.hosts);
+  // Personal's list names this computer and its own status read failed:
+  // choosing it shows it from its account row, as its saved choice does. A
+  // pending entry's request is never displaced by such a choice.
+  const unreadListed =
+    pendingHostId === null && pick.kind === "personal"
+      ? findHostOption(options.hosts, membership.unreadListedHostId)
+      : null;
+  const liveHost = offeredHostReader(
+    options,
+    unreadListed === null ? members : [...members, unreadListed],
+    viewerGeneration,
   );
-  const liveHost = offeredHostReader(options, hosts, viewerGeneration);
   const renderedConfiguration = formatSettingsPickerConfiguration(
     explicitPick,
     defaultPick,
     defaultHostId,
-    servingHostId,
+    resolveEnvironmentDefaultHostId(
+      defaultHostIsOwn,
+      servingHostId,
+      targetHostId,
+    ),
   );
   const readHostAtDispatch = (hostId: string): HostScopeOption | null => {
     const store = useSettingsHostScopeStore.getState();
@@ -265,12 +405,16 @@ export function useHostScope(): SettingsHostScope {
       renderedConfiguration !== settingsPickerConfiguration() ||
       store.pendingHostId !== pendingHostId ||
       store.pendingAct !== pendingAct ||
-      store.hostByEnvironment[environmentPickValue(pick)]?.hostId !==
-        selection?.hostId
+      store.hostByEnvironment[store.editing ?? environmentPickValue(pick)]
+        ?.hostId !== savedSelection?.hostId
     )
       return null;
+    const unreachableListed =
+      hostId === unreadListed?.hostId &&
+      membership.isUnreachableListedAtDispatch(hostId);
     if (
       hostId !== fromRow?.hostId &&
+      !unreachableListed &&
       configuration !== null &&
       !membership.isMemberAtDispatch(hostId)
     )
@@ -284,12 +428,12 @@ export function useHostScope(): SettingsHostScope {
         // Forget only the pending entry this callback was drawn for.
         const store = useSettingsHostScopeStore.getState();
         if (pendingHostId !== null && store.pendingAct === pendingAct)
-          store.abandonHostEntry(pendingHostId);
+          store.forget(environmentPickValue(pick), pendingHostId);
       }
       return false;
     }
-    // Pinning the displayed account row would cancel its pending placement.
-    if (hostId === fromRow?.hostId) return;
+    // A pending placement owns its row. A fallback row remains selectable.
+    if (hostId === fromRow?.hostId && selection === savedSelection) return;
     const host = readHostAtDispatch(hostId);
     if (host === null) return false;
     chooseHost(pick, { hostId, name: host.name });
@@ -297,27 +441,107 @@ export function useHostScope(): SettingsHostScope {
   };
   const scope = useHostScopeWithOptions(
     {
-      scopedHostId:
-        fromRow?.hostId ?? (selection ?? hosts.at(0))?.hostId ?? null,
+      scopedHostId: resolveSettingsScopedHostId({
+        fromRow,
+        pick,
+        selection,
+        firstHostId: hosts.at(0)?.hostId ?? null,
+      }),
       setScopedHostId,
-      defaultsToFirstHost: true,
+      defaultsToFirstHost: pick.kind !== "local",
     },
     fromRow === null ? mainOptions : { ...options, hosts, retryLists },
     readHostAtDispatch,
-    readsPageHost(configuration, ready),
+    readsPageHost(pick, ready),
   );
   return {
     ...scope,
+    readOnly: isSettingsScopeReadOnly(scope.readOnly, pick),
     retryEntryStatus,
     activeHost: findHostOption(options.hosts, servingHostId),
     vanishedSelection:
       scope.vanishedHostId !== null && selection !== null
-        ? { name: selection.name, forget: () => chooseHost(pick, null) }
+        ? {
+            name: selection.name,
+            forget: () => {
+              useSettingsEnvironmentPickStore.getState().endFollows();
+              useSettingsHostScopeStore
+                .getState()
+                .forget(
+                  editing ?? environmentPickValue(pick),
+                  selection.hostId,
+                );
+            },
+          }
         : null,
     shownFromRow: fromRow !== null,
     waitingPersonalHost: waitingPersonalHost !== null,
     ...accountFacts(options),
   };
+}
+
+function resolveSettingsScopedHostId(input: {
+  readonly fromRow: HostScopeOption | null;
+  readonly pick: EnvironmentPick;
+  readonly selection: SettingsHostSelection | null;
+  readonly firstHostId: string | null;
+}): string | null {
+  if (input.fromRow !== null) return input.fromRow.hostId;
+  if (input.pick.kind === "local") return input.pick.hostId;
+  return input.selection?.hostId ?? input.firstHostId;
+}
+
+// Follow Personal's default without overwriting a choice that can return.
+// A confirmed move into Personal wins over a lagging source status.
+function displayedHostSelection(input: {
+  readonly pick: EnvironmentPick;
+  readonly selection: SettingsHostSelection | null;
+  readonly editing: string | null;
+  readonly pendingHostId: string | null;
+  readonly confirmedHostId: string | undefined;
+  readonly membership: LiveConfigurationMembership;
+  readonly placedOutsidePersonal: (hostId: string) => boolean;
+  readonly memberCount: number;
+}): {
+  selection: SettingsHostSelection | null;
+  waitingPersonalHost: string | null;
+} {
+  const { selection, membership } = input;
+  if (
+    selection !== null &&
+    input.pick.kind === "personal" &&
+    input.editing === null &&
+    input.pendingHostId === null &&
+    selection.hostId !== input.confirmedHostId &&
+    membership.state === "ready" &&
+    !membership.readFailed &&
+    selection.hostId !== membership.unreadListedHostId &&
+    !membership.hosts.some((host) => host.hostId === selection.hostId) &&
+    input.placedOutsidePersonal(selection.hostId)
+  ) {
+    // If the only Personal row is unreachable, show Retry without letting
+    // Hosts auto-select that row over the saved computer.
+    return {
+      selection: null,
+      waitingPersonalHost:
+        input.memberCount === 0 ? membership.unreadListedHostId : null,
+    };
+  }
+  return {
+    selection,
+    waitingPersonalHost: unreadSavedPersonalHostId(
+      input.pick,
+      selection,
+      membership.unreadListedHostId,
+    ),
+  };
+}
+
+function isSettingsScopeReadOnly(
+  readOnly: boolean,
+  pick: EnvironmentPick,
+): boolean {
+  return readOnly || pick.kind === "local";
 }
 
 function formatSettingsPickerConfiguration(
@@ -335,13 +559,18 @@ function formatSettingsPickerConfiguration(
 // Read the same window-local pick stores at the click edge, ahead of React's
 // next render. An implicit configuration also belongs to its default host.
 function settingsPickerConfiguration(): string {
-  const { pick, defaultPick, defaultHostId } =
+  const { pick, defaultPick, defaultHostId, defaultHostIsOwn } =
     useSettingsEnvironmentPickStore.getState();
+  const authority = useSelectionAuthorityStore.getState();
   return formatSettingsPickerConfiguration(
     pick,
     defaultPick,
     defaultHostId,
-    servingComputerHostIdOf(useSelectionAuthorityStore.getState()),
+    resolveEnvironmentDefaultHostId(
+      defaultHostIsOwn,
+      servingComputerHostIdOf(authority),
+      authority.targetHostId,
+    ),
   );
 }
 
@@ -512,8 +741,9 @@ function chooseHost(
   pick: EnvironmentPick,
   host: SettingsHostSelection | null,
 ): void {
-  useSettingsEnvironmentPickStore.getState().endFollows();
+  // Use the pending editor's scope before endFollows retires the named entry.
   useSettingsHostScopeStore.getState().selectHost(pick, host);
+  useSettingsEnvironmentPickStore.getState().endFollows();
 }
 
 // A failed read leaves the directory row visible, but it must not create a
@@ -679,14 +909,14 @@ export function useAccountHostScope(): HostScope {
  * wrongly.
  */
 export function useHostScopeFor(selection: HostScopeSelection): HostScope {
-  return useOfferedHostScope(selection, useHostOptions());
+  return useOfferedHostScope(selection, useSettingsHostOptions().options);
 }
 
 /** A Still local preview has no saved Settings entry of its own to retry. */
 export function useStillLocalHostScope(
   selection: HostScopeSelection,
 ): SettingsHostScope {
-  const options = useHostOptions();
+  const { options } = useSettingsHostOptions();
   const { fromRow, retryEntryStatus } = useSettingsHostRow(
     findHostOption(options.hosts, selection.scopedHostId),
     options.nowMs,
@@ -735,11 +965,8 @@ function useListedAway(host: HostScopeOption | null): boolean {
  * host, and pinned there it read as removed from the account with nothing on
  * the page leading away.
  */
-function readsPageHost(
-  configuration: ConfigurationPick | null,
-  ready: boolean,
-): boolean {
-  return configuration === null || !ready;
+function readsPageHost(pick: EnvironmentPick, ready: boolean): boolean {
+  return pick.kind === "unresolved" || !ready;
 }
 
 /**
@@ -802,6 +1029,7 @@ function useHostScopeWithOptions(
   // The rule itself lives in `transientClientEntry`, where a test can reach it.
   // No client is built for an away computer, so nothing here dials it.
   const listedOffline = useListedAway(host);
+  const awaitsFirstListing = useAwaitsFirstListing();
   const overrideEntry = useMemo(
     () => transientClientEntry(listedOffline ? null : host, isFollowing),
     [isFollowing, host, listedOffline],
@@ -822,6 +1050,7 @@ function useHostScopeWithOptions(
     hasRequestAuthority,
     listsResolved,
     listedOffline,
+    awaitsFirstListing,
   });
 
   // `overrideClient` is null for `connecting`, `unreachable` and `vanished`
@@ -857,6 +1086,7 @@ function useHostScopeWithOptions(
     accountHasRegisteredHost: false,
     retryEntryStatus: null,
     nowMs,
+    localHost: options.localHost,
   };
 }
 

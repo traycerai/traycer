@@ -8,7 +8,9 @@ import type { HostOptions } from "@/components/settings/host-scope/use-host-opti
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostLeaseSnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
+import type { ServiceStatusSnapshot } from "@traycer-clients/shared/platform/runner-host";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
+import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import type { HostRpcRegistry } from "@/lib/host";
 
 /** What the mocked host lists answer, and which stand-in client each computer gets. */
@@ -19,6 +21,10 @@ export const world = {
   activeHostId: null as string | null,
   /** The window's own computer; the active one when unset. */
   localHostId: null as string | null,
+  /** The local host's service state, or `undefined` before it is read. */
+  localService: undefined as ServiceStatusSnapshot | undefined,
+  /** The local host controller is busy, as while an update is queued. */
+  localHostSettingUp: false,
   clients: new Map<string, HostClient<HostRpcRegistry>>(),
   /** Built once per change so every hook sees one list. */
   options: null as HostOptions | null,
@@ -34,8 +40,11 @@ export const world = {
 export const hostBinding: {
   useEffectiveHostId: () => string | null;
   useWindowClient: () => HostClient<HostRpcRegistry>;
+  /** The sandbox list's rows, which the host list shows beside its own. */
+  useSandboxRows: () => readonly SandboxSummary[] | null;
 } = {
   useEffectiveHostId: () => null,
+  useSandboxRows: () => null,
   useWindowClient: () => {
     throw new Error("mount the window harness first");
   },
@@ -83,6 +92,7 @@ export function registeredStatusesModule(
 ): RegisteredStatusesModule {
   return {
     ...actual,
+    useRegisteredHostEnvironmentAnswers: () => new Map(),
     useRegisteredHostEnvironmentStatuses: () => ({
       statuses: new Map(),
       failedHostIds: new Set<string>(),
@@ -105,22 +115,25 @@ export async function hostOptionsModule(): Promise<object> {
     await import("@/components/settings/host-scope/host-scope-fixture");
   const { buildHostScopeOptions } =
     await import("@/components/settings/host-scope/host-scope-model");
+  let shown: readonly SandboxSummary[] | null = null;
   return {
     useHostOptions: (): HostOptions => {
-      if (world.options === null) {
+      const sandboxes = hostBinding.useSandboxRows();
+      if (world.options === null || shown !== sandboxes) {
+        shown = sandboxes;
         const hosts = buildHostScopeOptions({
           directory: world.directory,
           registry: world.registry,
           localHostId: world.localHostId ?? world.activeHostId,
           activeHostId: world.activeHostId,
-          localService: undefined,
+          localService: world.localService,
           localPlatform: null,
           hasLiveSession: () => false,
           leases: world.leases,
           authorityAttached: true,
-          localHostSettingUp: false,
+          localHostSettingUp: world.localHostSettingUp,
           localHostTerminalRunNote: null,
-          sandboxes: null,
+          sandboxes,
           sandboxListFailed: false,
           nowMs: Date.now(),
         });

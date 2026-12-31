@@ -1182,6 +1182,239 @@ describe("SelectionAuthorityEngineImpl - death aggregation", () => {
     authority.dispose();
   });
 
+  it.each([false, true])(
+    "shares pre-open dial evidence across windows with a previous session = %s",
+    (previous) => {
+      const clock = createFakeAuthorityClock(0);
+      const authority = createTestAuthority({
+        initialFleet: {
+          identityGeneration: 0,
+          localHostId: null,
+          hosts: [fleetHost("H", "remote")],
+        },
+        initialIdentityKey: "acct-1",
+        clock,
+      });
+      const { engine } = authority;
+      const a = attachReporter(engine, "A");
+      const b = attachReporter(engine, "B");
+      if (previous) {
+        engine.ingestEvidence(
+          "B",
+          b,
+          sessionEvidence("H", "s1", "established", 0),
+        );
+        engine.ingestEvidence("B", b, sessionEvidence("H", "s1", "lost", 0));
+      }
+      for (let i = 0; i < CONFIRMED_DEATH_REFUSAL_STREAK; i += 1) {
+        engine.ingestEvidence("A", a, {
+          ...dialRefusal("H", `fail-${i}`, i),
+          beforeRelayOpen: true,
+        });
+      }
+      const status = () => findLease(engine.snapshot().leases, "H")?.status;
+      if (previous) {
+        clock.advance(EFFECTIVE_HOST_POST_SESSION_CEILING_MS - 1);
+        expect(status()).toBe("connecting");
+        clock.advance(1);
+      }
+      expect(status()).toBe("dead");
+      engine.ingestEvidence(
+        "A",
+        a,
+        sessionEvidence("H", "s2", "established", clock.now()),
+      );
+      expect(status()).toBe("ready");
+      authority.dispose();
+    },
+  );
+
+  it("keeps a sibling editor's original deadline when the local outage outlasts authentication", async () => {
+    const clock = createFakeAuthorityClock(0);
+    const listeners = new Set<(value: boolean) => void>();
+    let outage = false;
+    const setOutage = (value: boolean) => {
+      outage = value;
+      for (const listener of listeners) listener(value);
+    };
+    const authority = createTestAuthority({
+      initialFleet: {
+        identityGeneration: 0,
+        localHostId: "H",
+        hosts: [fleetHost("H", "local")],
+      },
+      initialIdentityKey: "acct-1",
+      localHostEnsure: readyLocalHostEnsurePort(),
+      localHostOutage: {
+        inExpectedOutage: () => outage,
+        onChanged: (listener) => {
+          listeners.add(listener);
+          return { dispose: () => listeners.delete(listener) };
+        },
+      },
+      clock,
+    });
+    await Promise.resolve();
+    const { engine } = authority;
+    const a = attachReporter(engine, "A");
+    const b = attachReporter(engine, "B");
+    const lease = () => findLease(engine.snapshot().leases, "H")?.status;
+    const deadline = EFFECTIVE_HOST_POST_SESSION_CEILING_MS;
+    const expected = [{ hostId: "H", deadline }];
+    engine.ingestEvidence("A", a, {
+      ...sessionEvidence("H", "s1", "established", clock.now()),
+      hostInstanceId: "first",
+      transportKind: "local-ws",
+    });
+    expect(lease()).toBe("ready");
+    setOutage(true);
+    engine.ingestEvidence(
+      "A",
+      a,
+      sessionEvidence("H", "s1", "lost", clock.now()),
+    );
+    expect(engine.snapshot().editorRecoveries).toEqual(expected);
+    clock.advance(12_000);
+    engine.ingestEvidence("B", b, {
+      ...sessionEvidence("H", "s2", "established", clock.now()),
+      hostInstanceId: "second",
+      transportKind: "local-ws",
+    });
+    expect(lease()).toBe("restarting-expected");
+    expect(engine.snapshot().editorRecoveries).toEqual(expected);
+    setOutage(false);
+    expect(lease()).toBe("ready");
+    clock.advance(deadline - clock.now() - 1);
+    expect(engine.snapshot().editorRecoveries).toEqual(expected);
+    clock.advance(1);
+    expect(engine.snapshot().editorRecoveries).toBeUndefined();
+    expect(lease()).toBe("ready");
+    authority.dispose();
+  });
+
+  it("keeps an offline process in the open session's return window until the original deadline", () => {
+    const clock = createFakeAuthorityClock(0);
+    const authority = createTestAuthority({
+      initialFleet: {
+        identityGeneration: 0,
+        localHostId: "H",
+        hosts: [fleetHost("H", "local")],
+      },
+      initialIdentityKey: "acct-1",
+      clock,
+      poolConfigured: true,
+    });
+    const { engine } = authority;
+    const a = attachReporter(engine, "A");
+    const recovering = () =>
+      parseSelectionChange({
+        ...engine.snapshot(),
+        previousEffectiveHostId: null,
+      })?.editorRecoveries?.map((entry) => entry.hostId) ?? [];
+    expect(recovering()).toEqual([]);
+    engine.ingestEvidence("A", a, {
+      ...sessionEvidence("H", "session", "established", 0),
+      hostInstanceId: "first",
+      transportKind: "local-ws",
+    });
+    engine.ingestEvidence("A", a, {
+      kind: "final-stop",
+      hostId: "H",
+      hostInstanceId: "first",
+      at: 0,
+    });
+    expect(findLease(engine.snapshot().leases, "H")?.status).toBe("dead");
+    clock.advance(EFFECTIVE_HOST_POST_SESSION_CEILING_MS - 1);
+    const second = engine.attach(
+      "B",
+      attachRequest(engine.allocateAttachSeq("B"), []),
+    );
+    const parsed = parseSelectionAttachResult(second);
+    expect(parsed?.ok && parsed.snapshot.editorRecoveries).toEqual([
+      { hostId: "H", deadline: EFFECTIVE_HOST_POST_SESSION_CEILING_MS },
+    ]);
+    expect(recovering()).toEqual(["H"]);
+    clock.advance(1);
+    expect(recovering()).toEqual([]);
+    authority.dispose();
+  });
+
+  it("expires overlapping editor waits separately while the replacement stays healthy", () => {
+    const clock = createFakeAuthorityClock(0);
+    const authority = createTestAuthority({
+      initialFleet: {
+        identityGeneration: 0,
+        localHostId: null,
+        hosts: [fleetHost("H", "remote")],
+      },
+      initialIdentityKey: "acct-1",
+      clock,
+    });
+    const { engine } = authority;
+    const a = attachReporter(engine, "A");
+    const b = attachReporter(engine, "B");
+    const deadlines = () =>
+      engine.snapshot().editorRecoveries?.map((entry) => entry.deadline) ?? [];
+    const limit = EFFECTIVE_HOST_POST_SESSION_CEILING_MS;
+    engine.ingestEvidence("A", a, sessionEvidence("H", "s1", "established", 0));
+    engine.ingestEvidence("A", a, sessionEvidence("H", "s1", "lost", 0));
+    clock.advance(10_000);
+    engine.ingestEvidence(
+      "B",
+      b,
+      sessionEvidence("H", "s2", "established", clock.now()),
+    );
+    clock.advance(10_000);
+    engine.ingestEvidence(
+      "B",
+      b,
+      sessionEvidence("H", "s2", "lost", clock.now()),
+    );
+    engine.ingestEvidence(
+      "B",
+      b,
+      sessionEvidence("H", "s3", "established", clock.now()),
+    );
+    expect(deadlines()).toEqual([limit, limit + 20_000]);
+    clock.advance(limit - 20_000);
+    expect(deadlines()).toEqual([limit + 20_000]);
+    clock.advance(20_000);
+    expect(deadlines()).toEqual([]);
+    expect(findLease(engine.snapshot().leases, "H")?.status).toBe("ready");
+    authority.dispose();
+  });
+
+  it("stops waiting when the relay confirms the missing computer three times", () => {
+    const clock = createFakeAuthorityClock(0);
+    const authority = createTestAuthority({
+      initialFleet: {
+        identityGeneration: 0,
+        localHostId: null,
+        hosts: [fleetHost("H", "remote")],
+      },
+      initialIdentityKey: "acct-1",
+      clock,
+    });
+    const { engine } = authority;
+    const a = attachReporter(engine, "A");
+    engine.ingestEvidence("A", a, sessionEvidence("H", "s1", "established", 0));
+    engine.ingestEvidence("A", a, sessionEvidence("H", "s1", "lost", 0));
+    for (let i = 0; i < 3; i++) {
+      if (i > 0) clock.advance(15000);
+      expect(engine.snapshot().editorRecoveries).toEqual([
+        { hostId: "H", deadline: EFFECTIVE_HOST_POST_SESSION_CEILING_MS },
+      ]);
+      engine.ingestEvidence(
+        "A",
+        a,
+        hostAbsentRefusal("H", String(i), "park", clock.now()),
+      );
+    }
+    expect(engine.snapshot().editorRecoveries).toBeUndefined();
+    expect(findLease(engine.snapshot().leases, "H")?.status).toBe("dead");
+    authority.dispose();
+  });
+
   it("a confirmed-refusal streak derives a dead lease whose reason is offline", () => {
     const clock = createFakeAuthorityClock(0);
     const authority = createTestAuthority({
@@ -2982,6 +3215,46 @@ describe("SelectionAuthorityEngineImpl - hasFleetAnswer distinguishes an answere
     expect(lease?.status).toBe("dead");
     expect(lease?.dead?.reason).toBe("incompatible");
 
+    authority.dispose();
+  });
+
+  it("keeps an early session loss only for computers confirmed by the first fleet answer", () => {
+    const clock = createFakeAuthorityClock(0);
+    const authority = createTestAuthority({
+      initialFleet: { identityGeneration: 0, localHostId: null, hosts: [] },
+      initialIdentityKey: "acct-1",
+      clock,
+    });
+    const { engine, fleet } = authority;
+    const incarnation = attachReporter(engine, "window");
+    for (const id of ["computer", "sandbox", "absent"]) {
+      establish(authority, incarnation, id, id);
+      engine.ingestEvidence(
+        "window",
+        incarnation,
+        sessionEvidence(id, id, "lost", clock.now()),
+      );
+    }
+    clock.advance(EFFECTIVE_HOST_POST_SESSION_CEILING_MS - 1);
+    const hosts = [
+      fleetHost("computer", "remote"),
+      { hostId: "sandbox", kind: "sandbox", teamOwned: false, route: "relay" },
+    ] as const;
+    fleet.publish(0, null, hosts);
+    expect(findLease(engine.snapshot().leases, "computer")?.status).toBe(
+      "connecting",
+    );
+    clock.advance(1);
+    expect(findLease(engine.snapshot().leases, "computer")?.status).toBe(
+      "dead",
+    );
+    expect(findLease(engine.snapshot().leases, "sandbox")?.status).toBe(
+      "connecting",
+    );
+    fleet.publish(0, null, [...hosts, fleetHost("absent", "remote")]);
+    expect(findLease(engine.snapshot().leases, "absent")?.status).toBe(
+      "connecting",
+    );
     authority.dispose();
   });
 
@@ -5744,13 +6017,17 @@ describe("SelectionAuthorityEngineImpl - a dead host reaches `dead` (B1/C6)", ()
     authority.dispose();
   });
 
-  it("does not call a host the app is NOT pointed at dead just because its session ended", () => {
+  it("expires an unselected computer after 90 seconds while keeping a sandbox untouched", () => {
     const clock = createFakeAuthorityClock(0);
     const authority = createTestAuthority({
       initialFleet: {
         identityGeneration: 0,
         localHostId: "L",
-        hosts: [fleetHost("L", "local"), fleetHost("P", "remote")],
+        hosts: [
+          fleetHost("L", "local"),
+          fleetHost("P", "remote"),
+          { hostId: "S", kind: "sandbox", teamOwned: false, route: "relay" },
+        ],
       },
       initialIdentityKey: "acct-1",
       clock,
@@ -5770,18 +6047,38 @@ describe("SelectionAuthorityEngineImpl - a dead host reaches `dead` (B1/C6)", ()
       incarnation,
       sessionEvidence("P", "s1", "lost", 0),
     );
+    engine.ingestEvidence(
+      "A",
+      incarnation,
+      sessionEvidence("S", "sandbox-session", "established", 0),
+    );
+    engine.ingestEvidence(
+      "A",
+      incarnation,
+      sessionEvidence("S", "sandbox-session", "lost", 0),
+    );
 
-    clock.advance(30 * 60_000);
+    clock.advance(EFFECTIVE_HOST_POST_SESSION_CEILING_MS - 1);
+    expect(engine.snapshot().effectiveHostId).toBe("L");
+    expect(findLease(engine.snapshot().leases, "P")?.status).toBe("connecting");
+    expect(findLease(engine.snapshot().leases, "S")?.status).toBe("connecting");
 
-    const after = findLease(engine.snapshot().leases, "P");
-    if (after === undefined) throw new Error("expected a lease for P");
-    expect(after.status).toBe("connecting");
-    expect(after.dead).toBeNull();
+    clock.advance(1);
+
+    expect(engine.snapshot().effectiveHostId).toBe("L");
+    expect(findLease(engine.snapshot().leases, "P")).toMatchObject({
+      status: "dead",
+      dead: { reason: "offline" },
+    });
+    expect(findLease(engine.snapshot().leases, "S")).toMatchObject({
+      status: "connecting",
+      dead: null,
+    });
 
     authority.dispose();
   });
 
-  it("does not kill a host on arrival because its session ended long before it was selected", () => {
+  it("does not select a host on arrival after its lost session deadline elapsed", () => {
     const clock = createFakeAuthorityClock(0);
     const authority = createTestAuthority({
       initialFleet: {
@@ -5807,20 +6104,19 @@ describe("SelectionAuthorityEngineImpl - a dead host reaches `dead` (B1/C6)", ()
       sessionEvidence("P", "s1", "lost", 0),
     );
 
-    clock.advance(30 * 60_000);
+    clock.advance(EFFECTIVE_HOST_POST_SESSION_CEILING_MS);
 
     killHostWithRefusals(engine, "A", incarnation, "A");
-    expect(engine.snapshot().effectiveHostId).toBe("P");
-
     const onArrival = findLease(engine.snapshot().leases, "P");
     if (onArrival === undefined) throw new Error("expected a lease for P");
-    expect(onArrival.status).toBe("connecting");
-    expect(isUsableForSelection(onArrival)).toBe(true);
+    expect(onArrival.status).toBe("dead");
+    expect(onArrival.dead).toEqual({ reason: "offline" });
+    expect(engine.snapshot().effectiveHostId).toBeNull();
 
     authority.dispose();
   });
 
-  it("stops applying the ceiling once the app has moved off that host", async () => {
+  it("applies the deadline after the app has moved off that host", async () => {
     const clock = createFakeAuthorityClock(0);
     const ensure = createDeferredEnsure();
     const authority = createTestAuthority({
@@ -5853,17 +6149,18 @@ describe("SelectionAuthorityEngineImpl - a dead host reaches `dead` (B1/C6)", ()
     clock.advance(RETURN_TO_TARGET_STABILITY_MS);
     expect(engine.snapshot().effectiveHostId).toBe("L");
 
-    clock.advance(30 * 60_000);
+    clock.advance(EFFECTIVE_HOST_POST_SESSION_CEILING_MS);
 
     const after = findLease(engine.snapshot().leases, "P");
     if (after === undefined) throw new Error("expected a lease for P");
-    expect(after.status).toBe("connecting");
-    expect(after.dead).toBeNull();
+    expect(after.status).toBe("dead");
+    expect(after.dead).toEqual({ reason: "offline" });
+    expect(engine.snapshot().effectiveHostId).toBe("L");
 
     authority.dispose();
   });
 
-  it("bounds a host that is selected AGAIN after its ceiling lapsed elsewhere - a fresh window, then dead", async () => {
+  it("does not restart a lost session's deadline when its host is selected again", async () => {
     const clock = createFakeAuthorityClock(0);
     const ensure = createDeferredEnsure();
     const authority = createTestAuthority({
@@ -5899,27 +6196,98 @@ describe("SelectionAuthorityEngineImpl - a dead host reaches `dead` (B1/C6)", ()
     await ensure.resolve(true);
     clock.advance(RETURN_TO_TARGET_STABILITY_MS);
     expect(engine.snapshot().effectiveHostId).toBe("L");
-    clock.advance(30 * 60_000);
 
-    // L leaves the fleet; P (most recently effective remote) is selected again.
+    // Re-select P while it can still return, without renewing its deadline.
     fleet.publish(0, null, [
       fleetHost("P", "remote"),
       fleetHost("Q", "remote"),
     ]);
     expect(engine.snapshot().effectiveHostId).toBe("P");
-    const onArrival = findLease(engine.snapshot().leases, "P");
-    if (onArrival === undefined) throw new Error("expected a lease for P");
-    expect(onArrival.status).toBe("connecting");
+    clock.advance(EFFECTIVE_HOST_POST_SESSION_CEILING_MS - clock.now() - 1);
+    expect(findLease(engine.snapshot().leases, "P")?.status).toBe("connecting");
+    clock.advance(1);
+    expect(engine.snapshot().effectiveHostId).toBe("Q");
+    expect(findLease(engine.snapshot().leases, "P")?.status).toBe("dead");
+
+    authority.dispose();
+  });
+
+  it("arms a 90-second deadline for every computer that loses its last session", () => {
+    const clock = createFakeAuthorityClock(0);
+    const authority = createTestAuthority({
+      initialFleet: {
+        identityGeneration: 0,
+        localHostId: null,
+        hosts: [fleetHost("A", "remote"), fleetHost("B", "remote")],
+      },
+      initialIdentityKey: "acct-1",
+      clock,
+      poolConfigured: true,
+    });
+    const { engine } = authority;
+    const incarnation = attachReporter(engine, "window");
+    const report = (hostId: string, transition: "established" | "lost") =>
+      engine.ingestEvidence(
+        "window",
+        incarnation,
+        sessionEvidence(hostId, `${hostId}-session`, transition, clock.now()),
+      );
+
+    report("pool", "established");
+    report("A", "established");
+    report("B", "established");
+    expect(engine.snapshot().effectiveHostId).toBe("A");
+    report("B", "lost");
+    report("A", "lost");
 
     clock.advance(EFFECTIVE_HOST_POST_SESSION_CEILING_MS - 1);
-    expect(findLease(engine.snapshot().leases, "P")?.status).toBe("connecting");
-    expect(engine.snapshot().effectiveHostId).toBe("P");
+    expect(findLease(engine.snapshot().leases, "A")?.status).toBe("connecting");
+    expect(findLease(engine.snapshot().leases, "B")?.status).toBe("connecting");
+    clock.advance(1);
+
+    expect(findLease(engine.snapshot().leases, "A")?.status).toBe("dead");
+    expect(findLease(engine.snapshot().leases, "B")?.status).toBe("dead");
+    expect(engine.snapshot().effectiveHostId).toBeNull();
+    expect(engine.snapshot().servingPeer).toEqual({ kind: "pool" });
+
+    authority.dispose();
+  });
+
+  it("does not extend the last-session deadline on a bare dial success", () => {
+    const clock = createFakeAuthorityClock(0);
+    const authority = createTestAuthority({
+      initialFleet: {
+        identityGeneration: 0,
+        localHostId: null,
+        hosts: [fleetHost("A", "remote"), fleetHost("B", "remote")],
+      },
+      initialIdentityKey: "acct-1",
+      clock,
+    });
+    const { engine } = authority;
+    const incarnation = attachReporter(engine, "window");
+    engine.ingestEvidence(
+      "window",
+      incarnation,
+      sessionEvidence("A", "a-session", "established", clock.now()),
+    );
+    engine.ingestEvidence(
+      "window",
+      incarnation,
+      sessionEvidence("A", "a-session", "lost", clock.now()),
+    );
+
+    clock.advance(EFFECTIVE_HOST_POST_SESSION_CEILING_MS - 1);
+    engine.ingestEvidence(
+      "window",
+      incarnation,
+      dialOutcome("A", "bare-dial-success", "success", clock.now()),
+    );
+    expect(findLease(engine.snapshot().leases, "A")?.status).toBe("connecting");
 
     clock.advance(1);
-    const after = findLease(engine.snapshot().leases, "P");
-    if (after === undefined) throw new Error("expected a lease for P");
-    expect(isUsableForSelection(after)).toBe(false);
-    expect(engine.snapshot().effectiveHostId).toBe("Q");
+    expect(findLease(engine.snapshot().leases, "A")?.status).toBe("dead");
+    expect(engine.snapshot().effectiveHostId).toBe("B");
 
     authority.dispose();
   });
@@ -8183,7 +8551,12 @@ describe("SelectionAuthorityEngineImpl - a wake settles once, through the eviden
         kernel.sessionEstablished("R", "r-1", "remote-relay", undefined);
         kernel.sessionLost("R", "r-1", "remote-relay");
         for (let i = 0; i < CONFIRMED_DEATH_REFUSAL_STREAK; i += 1) {
-          kernel.reportDialRefusal("R", `r-refused-${i}`, "remote-relay");
+          kernel.reportDialRefusal(
+            "R",
+            `r-refused-${i}`,
+            "remote-relay",
+            false,
+          );
         }
         await wake.flush();
         expect(wake.peers()).toBe(JSON.stringify({ kind: "pool" }));
@@ -8941,6 +9314,56 @@ describe("SelectionAuthorityEngineImpl - Traycer cloud at once while the local c
     authority.dispose();
   });
 
+  it("expires the local session during expected outage, then recovers only after the returned session", async () => {
+    const ensures: PromiseWithResolvers<{ readonly ok: true }>[] = [];
+    const { authority, clock, outage, window } = await ownComputerAuthority({
+      poolConfigured: false,
+      remotes: [],
+      localHostEnsure: {
+        ensureReady: () => {
+          const ensure = Promise.withResolvers<{ readonly ok: true }>();
+          ensures.push(ensure);
+          return ensure.promise;
+        },
+      },
+    });
+    const { engine } = authority;
+    const coldEnsure = ensures[0];
+    if (coldEnsure === undefined) throw new Error("expected cold ensure");
+    establish(authority, window, "L", "l-1");
+    coldEnsure.resolve({ ok: true });
+    await coldEnsure.promise;
+    expect(engine.snapshot().effectiveHostId).toBe("L");
+
+    outage.set(true);
+    engine.ingestEvidence(
+      "window",
+      window,
+      sessionEvidence("L", "l-1", "lost", clock.now()),
+    );
+    expect(outage.signal.inExpectedOutage()).toBe(true);
+
+    clock.advance(EFFECTIVE_HOST_POST_SESSION_CEILING_MS - 1);
+    expect(findLease(engine.snapshot().leases, "L")?.status).not.toBe("dead");
+    clock.advance(1);
+    expect(findLease(engine.snapshot().leases, "L")).toMatchObject({
+      status: "dead",
+      dead: { reason: "offline" },
+    });
+
+    outage.set(false);
+    const postExpiryEnsure = ensures[1];
+    if (postExpiryEnsure === undefined)
+      throw new Error("expected post-expiry ensure after the lane releases");
+    postExpiryEnsure.resolve({ ok: true });
+    await postExpiryEnsure.promise;
+    expect(findLease(engine.snapshot().leases, "L")?.status).toBe("dead");
+
+    establish(authority, window, "L", "l-2");
+    expect(findLease(engine.snapshot().leases, "L")?.status).toBe("ready");
+    authority.dispose();
+  });
+
   it("with no pool configured, holds the local computer through its launch and its restart", async () => {
     const launch = createDeferredEnsure();
     const { authority, clock, outage, window } = await ownComputerAuthority({
@@ -8958,6 +9381,936 @@ describe("SelectionAuthorityEngineImpl - Traycer cloud at once while the local c
     clock.advance(LOCAL_EXPECTED_OUTAGE_CEILING_MS - 1);
     expect(serving(authority)).toEqual(OWN);
     expect(servingTrace(authority.events, from)).toEqual([]);
+    authority.dispose();
+  });
+
+  /** The local host stops for good while the app starts it again, and is back 6 s later. */
+  async function restartLocalHostWithRemote(input: {
+    readonly poolConfigured: boolean;
+    readonly remoteAnswers: "nobody-signed-in" | "signed-in";
+  }) {
+    const ensures: PromiseWithResolvers<{ readonly ok: true }>[] = [];
+    const { authority, clock, window } = await ownComputerAuthority({
+      poolConfigured: input.poolConfigured,
+      remotes: ["Q"],
+      localHostEnsure: {
+        ensureReady: () => {
+          const ensure = Promise.withResolvers<{ readonly ok: true }>();
+          ensures.push(ensure);
+          return ensure.promise;
+        },
+      },
+    });
+    const { engine } = authority;
+    const settleEnsures = async (): Promise<void> => {
+      for (const ensure of ensures.splice(0)) {
+        ensure.resolve({ ok: true });
+        await ensure.promise;
+      }
+    };
+    if (input.poolConfigured) poolOpen(authority, window);
+    establish(authority, window, "L", "l-1");
+    await settleEnsures();
+    expect(engine.snapshot().effectiveHostId).toBe("L");
+
+    clock.advance(1_000);
+    engine.ingestEvidence("window", window, {
+      kind: "final-stop",
+      hostId: "L",
+      hostInstanceId: "l-1",
+      at: clock.now(),
+    });
+    engine.ingestEvidence(
+      "window",
+      window,
+      sessionEvidence("L", "l-1", "lost", clock.now()),
+    );
+    expect(engine.snapshot().effectiveHostId).toBe("Q");
+    if (input.remoteAnswers === "nobody-signed-in") {
+      const report = parseSelectionEvidenceReport({
+        kind: "nobody-signed-in",
+        hostId: "Q",
+        at: clock.now(),
+      });
+      if (report === null) throw new Error("expected evidence to parse");
+      engine.ingestEvidence("window", window, report);
+    } else {
+      establish(authority, window, "Q", "q-1");
+    }
+    const whileAway = engine.snapshot().effectiveHostId;
+    clock.advance(6_000);
+    await settleEnsures();
+    establish(authority, window, "L", "l-2");
+    return { authority, clock, window, whileAway };
+  }
+
+  it("leaves a computer nobody is signed in on, and returns to the local host the moment it is back", async () => {
+    const { authority, whileAway } = await restartLocalHostWithRemote({
+      poolConfigured: false,
+      remoteAnswers: "nobody-signed-in",
+    });
+
+    expect(whileAway).toBeNull();
+    expect(authority.engine.snapshot().effectiveHostId).toBe("L");
+    authority.dispose();
+  });
+
+  it("serves the cloud, never a computer nobody is signed in on, until the local host's return window ends", async () => {
+    const { authority, clock, whileAway } = await restartLocalHostWithRemote({
+      poolConfigured: true,
+      remoteAnswers: "nobody-signed-in",
+    });
+
+    expect(whileAway).toBeNull();
+    expect(authority.engine.snapshot().effectiveHostId).toBeNull();
+    expect(serving(authority)).toEqual({ kind: "pool" });
+    clock.advance(RETURN_TO_TARGET_STABILITY_MS);
+    expect(authority.engine.snapshot().effectiveHostId).toBe("L");
+    expect(serving(authority)).toEqual(OWN);
+    authority.dispose();
+  });
+
+  it("still waits out the return window behind a computer that serves", async () => {
+    const { authority, clock, whileAway } = await restartLocalHostWithRemote({
+      poolConfigured: false,
+      remoteAnswers: "signed-in",
+    });
+
+    expect(whileAway).toBe("Q");
+    expect(authority.engine.snapshot().effectiveHostId).toBe("Q");
+    clock.advance(RETURN_TO_TARGET_STABILITY_MS);
+    expect(authority.engine.snapshot().effectiveHostId).toBe("L");
+    authority.dispose();
+  });
+
+  it("moves on from a computer nobody is signed in on to one that serves, and returns from it after the return window", async () => {
+    const { authority, clock, window } = await ownComputerAuthority({
+      poolConfigured: false,
+      remotes: ["Q", "R"],
+    });
+    const { engine } = authority;
+    establish(authority, window, "L", "l-1");
+    engine.ingestEvidence("window", window, compatCompatible("Q", null));
+    const stopLocalHost = () => {
+      engine.ingestEvidence("window", window, {
+        kind: "final-stop",
+        hostId: "L",
+        hostInstanceId: "l-1",
+        at: clock.now(),
+      });
+      engine.ingestEvidence(
+        "window",
+        window,
+        sessionEvidence("L", "l-1", "lost", clock.now()),
+      );
+    };
+    stopLocalHost();
+    expect(engine.snapshot().effectiveHostId).toBe("Q");
+
+    engine.ingestEvidence("window", window, {
+      kind: "nobody-signed-in",
+      hostId: "Q",
+      at: clock.now(),
+    });
+    expect(engine.snapshot().effectiveHostId).toBe("R");
+    establish(authority, window, "R", "r-1");
+
+    establish(authority, window, "L", "l-2");
+    clock.advance(RETURN_TO_TARGET_STABILITY_MS - 1);
+    expect(engine.snapshot().effectiveHostId).toBe("R");
+    clock.advance(1);
+    expect(engine.snapshot().effectiveHostId).toBe("L");
+    authority.dispose();
+  });
+
+  it("stops naming a computer as serving once nobody is signed in on it", async () => {
+    const { authority, clock, window } = await ownComputerAuthority({
+      poolConfigured: true,
+      remotes: [],
+    });
+    const { engine } = authority;
+    authority.fleet.publish(0, null, [
+      fleetHost("P", "remote"),
+      fleetHost("Q", "remote"),
+    ]);
+    poolOpen(authority, window);
+    establish(authority, window, "P", "p-1");
+    engine.ingestEvidence("window", window, compatCompatible("Q", null));
+    clock.advance(FAILOVER_CANDIDATE_STABILITY_MS);
+    expect(engine.snapshot().effectiveHostId).toBe("Q");
+    expect(serving(authority)).toEqual({ kind: "computer", hostId: "P" });
+
+    engine.ingestEvidence(
+      "window",
+      window,
+      sessionEvidence("P", "p-1", "lost", clock.now()),
+    );
+    expect(serving(authority)).toEqual({ kind: "computer", hostId: "P" });
+    engine.ingestEvidence("window", window, {
+      kind: "nobody-signed-in",
+      hostId: "P",
+      at: clock.now(),
+    });
+    expect(serving(authority)).toEqual({ kind: "pool" });
+    authority.dispose();
+  });
+
+  it("keeps a computer another window still has a session to, until that session is lost", async () => {
+    const { authority, clock, window } = await ownComputerAuthority({
+      poolConfigured: false,
+      remotes: [],
+    });
+    const { engine } = authority;
+    authority.fleet.publish(0, null, [
+      fleetHost("P", "remote"),
+      fleetHost("Q", "remote"),
+    ]);
+    const other = attachReporter(engine, "other");
+    engine.ingestEvidence(
+      "other",
+      other,
+      sessionEvidence("P", "p-1", "established", clock.now()),
+    );
+    expect(engine.snapshot().effectiveHostId).toBe("P");
+
+    engine.ingestEvidence("window", window, {
+      kind: "nobody-signed-in",
+      hostId: "P",
+      at: clock.now(),
+    });
+    expect(engine.snapshot().effectiveHostId).toBe("P");
+    engine.ingestEvidence(
+      "other",
+      other,
+      sessionEvidence("P", "p-1", "lost", clock.now()),
+    );
+    expect(engine.snapshot().effectiveHostId).toBe("Q");
+    authority.dispose();
+  });
+
+  it("picks a computer again once somebody has signed in on it", async () => {
+    const { authority, clock, window } = await restartLocalHostWithRemote({
+      poolConfigured: false,
+      remoteAnswers: "nobody-signed-in",
+    });
+    const { engine } = authority;
+    // The session is gone again by the next stop: the answer has to be too.
+    establish(authority, window, "Q", "q-1");
+    engine.ingestEvidence(
+      "window",
+      window,
+      sessionEvidence("Q", "q-1", "lost", clock.now()),
+    );
+
+    engine.ingestEvidence("window", window, {
+      kind: "final-stop",
+      hostId: "L",
+      hostInstanceId: "l-2",
+      at: clock.now(),
+    });
+    engine.ingestEvidence(
+      "window",
+      window,
+      sessionEvidence("L", "l-2", "lost", clock.now()),
+    );
+
+    expect(engine.snapshot().effectiveHostId).toBe("Q");
+    authority.dispose();
+  });
+
+  it.each([
+    { route: "relay", picked: "Q" },
+    { route: "relay-refused", picked: "P" },
+  ] as const)(
+    "without a computer of its own, leaves one nobody is signed in on for another that is $route: $picked",
+    async ({ route, picked }) => {
+      const { authority, window } = await ownComputerAuthority({
+        poolConfigured: false,
+        remotes: [],
+      });
+      const { engine } = authority;
+      authority.fleet.publish(0, null, [
+        routedHost("P", "relay"),
+        routedHost("Q", route),
+      ]);
+      expect(engine.snapshot().effectiveHostId).toBe("P");
+      engine.ingestEvidence("window", window, {
+        kind: "nobody-signed-in",
+        hostId: "P",
+        at: 0,
+      });
+
+      expect(engine.snapshot().effectiveHostId).toBe(picked);
+      authority.dispose();
+    },
+  );
+
+  it("clears finalStop on a successful local ensure after >64 s away without looping, while keeping the stopped instance fenced", async () => {
+    type EnsureOutcome =
+      | { readonly ok: true }
+      | {
+          readonly ok: false;
+          readonly reason: string;
+          readonly deferred: boolean;
+        };
+    const clock = createFakeAuthorityClock(0);
+    const outage = controllableOutage();
+    const pendingEnsures: PromiseWithResolvers<EnsureOutcome>[] = [];
+    let ensureCalls = 0;
+    const authority = createTestAuthority({
+      initialFleet: {
+        identityGeneration: 0,
+        localHostId: "L",
+        hosts: [fleetHost("L", "local")],
+      },
+      initialIdentityKey: "account",
+      clock,
+      localHostEnsure: {
+        ensureReady: () => {
+          ensureCalls += 1;
+          const request = Promise.withResolvers<EnsureOutcome>();
+          pendingEnsures.push(request);
+          return request.promise;
+        },
+      },
+      localHostOutage: outage.signal,
+      poolConfigured: true,
+    });
+    const { engine } = authority;
+    const window = attachReporter(engine, "window");
+
+    async function settleNextEnsure(outcome: EnsureOutcome): Promise<void> {
+      const request = pendingEnsures.shift();
+      if (request === undefined) throw new Error("expected a pending ensure");
+      outage.set(true);
+      outage.set(false);
+      request.resolve(outcome);
+      await request.promise;
+    }
+
+    function localLeaseTransitions(from: number): string[] {
+      const statuses: string[] = [];
+      for (const event of authority.events.slice(from)) {
+        if (event.kind !== "leases") continue;
+        const status = findLease(event.leases, "L")?.status;
+        if (status !== undefined && statuses[statuses.length - 1] !== status) {
+          statuses.push(status);
+        }
+      }
+      return statuses;
+    }
+
+    poolOpen(authority, window);
+    const fromStart = authority.events.length;
+    establish(authority, window, "L", "instance-1");
+    await settleNextEnsure({ ok: true });
+    expect(serving(authority)).toEqual(OWN);
+    expect(findLease(engine.snapshot().leases, "L")?.status).toBe("ready");
+
+    // Graceful host shutdown: session closes and final-stop arrives for instance-1.
+    clock.advance(1_000);
+    engine.ingestEvidence(
+      "window",
+      window,
+      sessionEvidence("L", "instance-1", "lost", clock.now()),
+    );
+    engine.ingestEvidence("window", window, {
+      kind: "final-stop",
+      hostId: "L",
+      hostInstanceId: "instance-1",
+      at: clock.now(),
+    });
+    expect(serving(authority)).toEqual({ kind: "pool" });
+    expect(engine.snapshot().departedHostIds).toEqual(["L"]);
+
+    // Host stays down for 69 s (> 64 s, so no lingering session survives).
+    clock.advance(9_000);
+    await settleNextEnsure({
+      ok: false,
+      reason: "not-service-run",
+      deferred: true,
+    });
+    clock.advance(LOCAL_ENSURE_RETRY_COOLDOWN_MS);
+    await settleNextEnsure({
+      ok: false,
+      reason: "not-service-run",
+      deferred: true,
+    });
+
+    // At 69 s after final-stop the host is back when the retry hold expires.
+    const ensuresBeforeReturn = ensureCalls;
+    const eventsAtReturn = authority.events.length;
+    clock.advance(LOCAL_ENSURE_RETRY_COOLDOWN_MS);
+
+    let drained = 0;
+    while (pendingEnsures.length > 0 && drained < 20) {
+      drained += 1;
+      await settleNextEnsure({ ok: true });
+    }
+
+    expect(ensureCalls - ensuresBeforeReturn).toBe(1);
+    expect(pendingEnsures).toHaveLength(0);
+    expect(localLeaseTransitions(eventsAtReturn)).toEqual([
+      "restarting-expected",
+      "dead",
+      "connecting",
+    ]);
+    expect(findLease(engine.snapshot().leases, "L")?.status).toBe("connecting");
+
+    // Late frames from the stopped process remain fenced by stoppedHostInstanceIds.
+    engine.ingestEvidence("window", window, {
+      kind: "final-stop",
+      hostId: "L",
+      hostInstanceId: "instance-1",
+      at: clock.now(),
+    });
+    engine.ingestEvidence("window", window, {
+      kind: "dial",
+      hostId: "L",
+      attemptId: "late-old-dial",
+      absentParkId: null,
+      outcome: "success",
+      transportKind: "local-ws",
+      hostInstanceId: "instance-1",
+      at: clock.now(),
+    });
+    establish(authority, window, "L", "instance-1");
+    expect(findLease(engine.snapshot().leases, "L")?.status).toBe("connecting");
+    expect(ensureCalls - ensuresBeforeReturn).toBe(1);
+
+    // A session from the new host process restores readiness and returns servingPeer.
+    establish(authority, window, "L", "instance-2");
+    expect(findLease(engine.snapshot().leases, "L")?.status).toBe("ready");
+    clock.advance(RETURN_TO_TARGET_STABILITY_MS - 1);
+    expect(serving(authority)).toEqual({ kind: "pool" });
+    clock.advance(1);
+    expect(serving(authority)).toEqual(OWN);
+    expect(servingTrace(authority.events, fromStart)).toEqual([
+      "L",
+      "pool",
+      "L",
+    ]);
+    expect(ensureCalls - ensuresBeforeReturn).toBe(1);
+
+    authority.dispose();
+  });
+
+  it("paces local startup after final stop until an authenticated session replaces the draining sockets", async () => {
+    const clock = createFakeAuthorityClock(0);
+    const ensure = createDeferredEnsure();
+    const authority = createTestAuthority({
+      initialFleet: {
+        identityGeneration: 0,
+        localHostId: "L",
+        hosts: [fleetHost("L", "local")],
+      },
+      initialIdentityKey: "account",
+      clock,
+      localHostEnsure: ensure.port,
+      poolConfigured: true,
+    });
+    const { engine } = authority;
+    const window = attachReporter(engine, "window");
+
+    poolOpen(authority, window);
+    establish(authority, window, "L", "instance-1");
+    // Unscoped raw unary /rpc socket (LocalHostLiveness, hostInstanceId === undefined).
+    engine.ingestEvidence("window", window, {
+      kind: "session",
+      hostId: "L",
+      sessionId: "local-ws:rpc-1",
+      transition: "established",
+      transportKind: "local-ws",
+      at: clock.now(),
+    });
+    await ensure.resolve(true);
+    expect(serving(authority)).toEqual(OWN);
+    expect(findLease(engine.snapshot().leases, "L")?.status).toBe("ready");
+
+    // Stream tears down and announces final-stop, while /rpc (and pid.json) is still draining.
+    clock.advance(1_000);
+    engine.ingestEvidence(
+      "window",
+      window,
+      sessionEvidence("L", "instance-1", "lost", clock.now()),
+    );
+    engine.ingestEvidence("window", window, {
+      kind: "final-stop",
+      hostId: "L",
+      hostInstanceId: "instance-1",
+      at: clock.now(),
+    });
+    expect(serving(authority)).toEqual({ kind: "pool" });
+    expect(findLease(engine.snapshot().leases, "L")?.status).toBe("dead");
+    expect(ensure.calls.count).toBe(2);
+
+    // Shutdown-drain window (~400 ms): ensure probes the draining old host and returns ok.
+    // It must NOT clear finalStop or stop retrying; it paces one recheck after the 30 s hold.
+    clock.advance(400);
+    await ensure.resolve(true);
+    expect(ensure.calls.count).toBe(2);
+    expect(findLease(engine.snapshot().leases, "L")?.status).toBe("dead");
+    expect(serving(authority)).toEqual({ kind: "pool" });
+
+    // Old host finishes closing at +200 ms; across two 30 s holds while gone, exactly one ensure fires per hold.
+    clock.advance(200);
+    engine.ingestEvidence(
+      "window",
+      window,
+      sessionEvidence("L", "local-ws:rpc-1", "lost", clock.now()),
+    );
+    clock.advance(LOCAL_ENSURE_RETRY_COOLDOWN_MS - 200);
+    expect(ensure.calls.count).toBe(3);
+    await ensure.resolveDeferred();
+    expect(ensure.calls.count).toBe(3);
+
+    clock.advance(LOCAL_ENSURE_RETRY_COOLDOWN_MS);
+    expect(ensure.calls.count).toBe(4);
+    await ensure.resolveDeferred();
+    expect(ensure.calls.count).toBe(4);
+
+    // After the deadline, neither a successful local launch nor a raw /rpc
+    // socket can bring this lease back before OPEN_ACK.
+    clock.advance(LOCAL_ENSURE_RETRY_COOLDOWN_MS);
+    expect(ensure.calls.count).toBe(5);
+    await ensure.resolve(true);
+    engine.ingestEvidence("window", window, {
+      kind: "session",
+      hostId: "L",
+      sessionId: "local-ws:rpc-2",
+      transition: "established",
+      transportKind: "local-ws",
+      at: clock.now(),
+    });
+    expect(ensure.calls.count).toBe(5);
+    expect(findLease(engine.snapshot().leases, "L")).toMatchObject({
+      status: "dead",
+      dead: { reason: "offline" },
+    });
+    expect(serving(authority)).toEqual({ kind: "pool" });
+
+    // A launch without a session draws one more request after the hold.
+    clock.advance(LOCAL_ENSURE_RETRY_COOLDOWN_MS - 1);
+    expect(ensure.calls.count).toBe(5);
+    clock.advance(1);
+    expect(ensure.calls.count).toBe(6);
+    await ensure.resolve(true);
+    expect(findLease(engine.snapshot().leases, "L")?.status).toBe("dead");
+
+    // Only an authenticated replacement OPEN_ACK lifts the fence and restores readiness.
+    establish(authority, window, "L", "instance-2");
+    expect(findLease(engine.snapshot().leases, "L")?.status).toBe("ready");
+    clock.advance(RETURN_TO_TARGET_STABILITY_MS);
+    expect(serving(authority)).toEqual(OWN);
+    clock.advance(LOCAL_ENSURE_RETRY_COOLDOWN_MS);
+    expect(ensure.calls.count).toBe(6);
+
+    authority.dispose();
+  });
+});
+describe("idle relay retirement", () => {
+  it("only accepts an idle retirement on the loss of a relay session", () => {
+    const report = {
+      ...sessionEvidence("B", "reader", "lost", 1),
+      idleRetirement: true,
+    };
+    expect(parseSelectionEvidenceReport(report)).toMatchObject({
+      idleRetirement: true,
+    });
+    for (const other of [
+      { transportKind: "local-ws" },
+      { transition: "established" },
+      { idleRetirement: "yes" },
+    ]) {
+      expect(
+        parseSelectionEvidenceReport({ ...report, ...other }),
+      ).not.toHaveProperty("idleRetirement");
+    }
+    const demand = { kind: "relay-demand", hostId: "B", at: 1 };
+    expect(parseSelectionEvidenceReport(demand)).toEqual(demand);
+    expect(parseSelectionEvidenceReport({ ...demand, at: null })).toBeNull();
+  });
+
+  const computers = [fleetHost("A", "remote"), fleetHost("B", "remote")];
+
+  function setup() {
+    return setupWithFleet(computers);
+  }
+
+  function setupWithFleet(hosts: readonly HostFleetEntry[]) {
+    const clock = createFakeAuthorityClock(0);
+    const authority = createTestAuthority({
+      initialFleet: { identityGeneration: 0, localHostId: null, hosts },
+      initialIdentityKey: "acct-1",
+      clock,
+    });
+    const { engine } = authority;
+    const first = attachReporter(engine, "main");
+    const second = attachReporter(engine, "other");
+    engine.ingestEvidence(
+      "main",
+      first,
+      sessionEvidence("A", "primary", "established", 0),
+    );
+    const report = (
+      id: string,
+      action: "open" | "lost" | "idle" | "detach",
+    ) => {
+      const window = id === "sibling" ? "other" : "main";
+      if (action === "detach") {
+        engine.reporterDetached(window);
+        return;
+      }
+      engine.ingestEvidence(window, window === "main" ? first : second, {
+        ...sessionEvidence(
+          "B",
+          id,
+          action === "open" ? "established" : "lost",
+          clock.now(),
+        ),
+        ...(action === "idle" ? { idleRetirement: true as const } : {}),
+      });
+    };
+    const demand = () =>
+      engine.ingestEvidence("main", first, {
+        kind: "relay-demand",
+        hostId: "B",
+        at: clock.now(),
+      });
+    const state = () => findLease(engine.snapshot().leases, "B")?.status;
+    const cutoffs = () =>
+      engine
+        .snapshot()
+        .editorRecoveries?.filter((row) => row.hostId === "B")
+        .map((row) => row.deadline) ?? [];
+    report("one", "open");
+    return { authority, clock, report, demand, state, cutoffs };
+  }
+
+  it.each(["lost", "detach", "idle"] as const)(
+    "handles a sibling session ending before the first fleet answer (%s) when the survivor idles",
+    (action) => {
+      const { authority, clock, report, state, cutoffs } = setupWithFleet([]);
+      report("sibling", "open");
+      report("sibling", action);
+      clock.advance(10_000);
+      authority.fleet.publish(0, null, computers);
+      expect(authority.engine.snapshot().effectiveHostId).toBe("A");
+      expect(state()).toBe("ready");
+      clock.advance(50_000);
+      report("one", "idle");
+      expect(cutoffs()).toEqual(action === "idle" ? [] : [150_000]);
+      clock.advance(89_999);
+      expect(state()).toBe("connecting");
+      clock.advance(1);
+      expect(state()).toBe(action === "idle" ? "connecting" : "dead");
+      authority.dispose();
+    },
+  );
+
+  it.each(["lost", "detach", "idle"] as const)(
+    "does not lose a sibling %s when another window idles last",
+    (action) => {
+      const { authority, clock, report, state } = setup();
+      report("sibling", "open");
+      report("sibling", action);
+      clock.advance(20_000);
+      expect(state()).toBe("ready");
+      report("one", "idle");
+      clock.advance(89_999);
+      expect(state()).toBe("connecting");
+      clock.advance(1);
+      expect(state()).toBe(action === "idle" ? "connecting" : "dead");
+      authority.dispose();
+    },
+  );
+
+  it.each(["lost", "detach"] as const)(
+    "bounds a sibling %s after an idle release",
+    (action) => {
+      const { authority, clock, report, state } = setup();
+      report("sibling", "open");
+      report("one", "idle");
+      clock.advance(20_000);
+      report("sibling", action);
+      clock.advance(89_999);
+      expect(state()).toBe("connecting");
+      clock.advance(1);
+      expect(state()).toBe("dead");
+      report("back", "open");
+      expect(state()).toBe("ready");
+      authority.dispose();
+    },
+  );
+
+  it.each(["lost", "idle"] as const)(
+    "forgets the %s session history of a removed computer even if the ID returns",
+    (outcome) => {
+      const { authority, clock, report, demand, state } = setup();
+      if (outcome === "lost") {
+        report("sibling", "open");
+        report("sibling", "lost");
+      } else report("one", "idle");
+      authority.fleet.publish(0, null, [fleetHost("A", "remote")]);
+      expect(state()).toBeUndefined();
+      authority.fleet.publish(0, null, computers);
+      if (outcome === "lost") report("one", "idle");
+      else demand();
+      clock.advance(150_000);
+      expect(state()).toBe("connecting");
+      authority.dispose();
+    },
+  );
+
+  it.each(["waiting", "sibling", "idle"] as const)(
+    "preserves the %s relay bound across an inconclusive registry refresh",
+    (mode) => {
+      const { authority, clock, report, demand, state } = setup();
+      if (mode === "sibling") {
+        report("sibling", "open");
+        report("sibling", "lost");
+      } else report("one", "idle");
+      if (mode === "waiting") demand();
+      clock.advance(10_000);
+      for (const route of ["relay-unconfirmed", "relay"] as const) {
+        authority.fleet.publish(0, null, [
+          fleetHost("A", "remote"),
+          routedHost("B", route),
+        ]);
+      }
+      if (mode === "sibling") report("one", "idle");
+      if (mode === "idle") demand();
+      clock.advance(mode === "waiting" ? 79_999 : 89_999);
+      expect(state()).toBe("connecting");
+      clock.advance(1);
+      expect(state()).toBe("dead");
+      authority.dispose();
+    },
+  );
+
+  it.each([
+    routedHost("B", "direct"),
+    { ...fleetHost("B", "remote"), teamOwned: true },
+  ])(
+    "forgets a dormant relay after its route or owner changes (%o)",
+    (other) => {
+      const { authority, clock, report, demand, state } = setup();
+      report("one", "idle");
+      authority.fleet.publish(0, null, [fleetHost("A", "remote"), other]);
+      demand();
+      clock.advance(150_000);
+      expect(state()).toBe("connecting");
+      authority.dispose();
+    },
+  );
+
+  it.each(["first", "last", "prior loss"] as const)(
+    "preserves loss history when a sibling hands over its live session (%s)",
+    (order) => {
+      const { authority, clock, report, state, cutoffs } = setup();
+      const { engine } = authority;
+      report("sibling", "open");
+      if (order === "prior loss") {
+        report("another", "open");
+        report("another", "lost");
+      }
+      const result = engine.attach(
+        "other",
+        attachRequest(engine.allocateAttachSeq("other"), [
+          liveSession("B", "sibling"),
+        ]),
+      );
+      if (!result.ok) throw new Error("Expected reattachment");
+      if (order === "last") report("one", "idle");
+      engine.ingestEvidence("other", result.incarnationId, {
+        ...sessionEvidence("B", "sibling", "lost", clock.now()),
+        idleRetirement: true,
+      });
+      if (order !== "last") report("one", "idle");
+      expect(cutoffs()).toEqual(order === "prior loss" ? [90_000] : []);
+      clock.advance(90_000);
+      expect(state()).toBe(order === "prior loss" ? "dead" : "connecting");
+      authority.dispose();
+    },
+  );
+
+  it.each([
+    "missing",
+    "malformed",
+    "different session",
+    "different instance",
+  ] as const)(
+    "retains a loss when the handover does not restore a sibling (%s)",
+    (mode) => {
+      const { authority, clock, report, state, cutoffs } = setup();
+      const { engine } = authority;
+      report("sibling", "open");
+      const seq = engine.allocateAttachSeq("other");
+      if (mode === "malformed") {
+        expect(engine.refuseMalformedAttach("other", seq)).toBe(true);
+      } else {
+        const sessions: LiveSessionAnnouncement[] = [];
+        if (mode === "different session")
+          sessions.push(liveSession("B", "new"));
+        if (mode === "different instance")
+          sessions.push({
+            ...liveSession("B", "sibling"),
+            hostInstanceId: "new",
+          });
+        const result = engine.attach("other", attachRequest(seq, sessions));
+        if (!result.ok) throw new Error("Expected reattachment");
+        for (const session of sessions) {
+          engine.ingestEvidence("other", result.incarnationId, {
+            ...sessionEvidence("B", session.sessionId, "lost", clock.now()),
+            idleRetirement: true,
+          });
+        }
+      }
+      report("one", "idle");
+      expect(cutoffs()).toEqual([90_000]);
+      clock.advance(90_000);
+      expect(state()).toBe("dead");
+      authority.dispose();
+    },
+  );
+
+  it.each([30_000, 91_000])(
+    "keeps the original demand deadline when the route changes to direct at %i ms",
+    (elapsed) => {
+      const { authority, clock, report, demand, state, cutoffs } = setup();
+      report("one", "idle");
+      demand();
+      clock.advance(elapsed);
+      authority.fleet.publish(0, null, [
+        fleetHost("A", "remote"),
+        routedHost("B", "direct"),
+      ]);
+      expect(cutoffs()).toEqual([]);
+      if (elapsed < 90_000) {
+        clock.advance(89_999 - elapsed);
+        expect(state()).toBe("connecting");
+        clock.advance(1);
+      }
+      expect(state()).toBe("dead");
+      report("back", "open");
+      expect(state()).toBe("ready");
+      authority.dispose();
+    },
+  );
+
+  it("keeps a real sibling loss across a change to direct and back", () => {
+    const { authority, clock, report, cutoffs, state } = setup();
+    report("sibling", "open");
+    report("sibling", "lost");
+    authority.fleet.publish(0, null, [
+      fleetHost("A", "remote"),
+      routedHost("B", "direct"),
+    ]);
+    authority.fleet.publish(0, null, computers);
+    report("one", "idle");
+    expect(cutoffs()).toEqual([90_000]);
+    clock.advance(90_000);
+    expect(state()).toBe("dead");
+    authority.dispose();
+  });
+
+  it("preserves a pinned editor cutoff across another window's brief return", () => {
+    const { authority, clock, report, cutoffs, state } = setup();
+    report("one", "lost");
+    clock.advance(1_000);
+    report("sibling", "open");
+    clock.advance(60_000);
+    report("sibling", "idle");
+    expect(cutoffs()).toEqual([90_000]);
+    clock.advance(29_000);
+    expect(cutoffs()).toEqual([]);
+    clock.advance(61_000);
+    expect(state()).toBe("connecting");
+    authority.dispose();
+  });
+
+  it.each([true, false])(
+    "expires overlapping editor cutoffs independently of later reader demand (teamOwned=%s)",
+    (teamOwned) => {
+      const { authority, clock, report, demand, cutoffs, state } =
+        setupWithFleet([
+          fleetHost("A", "remote"),
+          { ...fleetHost("B", "remote"), teamOwned },
+        ]);
+      report("one", "lost");
+      clock.advance(20_000);
+      report("two", "open");
+      report("two", "lost");
+      report("three", "open");
+      clock.advance(60_000);
+      report("three", "idle");
+      clock.advance(5_000);
+      demand();
+      expect(cutoffs()).toEqual([90_000, 110_000]);
+      clock.advance(5_000);
+      expect(cutoffs()).toEqual([110_000]);
+      clock.advance(20_000);
+      expect(cutoffs()).toEqual([]);
+      clock.advance(64_999);
+      expect(state()).toBe("connecting");
+      clock.advance(1);
+      expect(state()).toBe("dead");
+      authority.dispose();
+    },
+  );
+
+  it.each(["removed", "sandbox", "account", "refused"] as const)(
+    "clears a prior editor cutoff after idle retirement when %s",
+    (event) => {
+      const { authority, clock, report, cutoffs } = setup();
+      report("one", "lost");
+      report("sibling", "open");
+      clock.advance(60_000);
+      report("sibling", "idle");
+      expect(cutoffs()).toContain(90_000);
+      switch (event) {
+        case "removed":
+          authority.fleet.publish(0, null, [fleetHost("A", "remote")]);
+          break;
+        case "sandbox":
+          authority.fleet.publish(0, null, [
+            fleetHost("A", "remote"),
+            { ...fleetHost("B", "remote"), kind: "sandbox" },
+          ]);
+          break;
+        case "account":
+          authority.identity.set("acct-2");
+          break;
+        case "refused": {
+          const reporter = attachReporter(authority.engine, "refusals");
+          killHostWithRefusals(authority.engine, "refusals", reporter, "B");
+          break;
+        }
+      }
+      expect(cutoffs()).toEqual([]);
+      authority.dispose();
+    },
+  );
+
+  it("bounds a silent reopen just once without making a new editor recovery on a short successful read", () => {
+    const { authority, clock, report, demand, state, cutoffs } = setup();
+    report("one", "idle");
+    clock.advance(180_000);
+    expect(state()).toBe("connecting");
+    demand();
+    expect(cutoffs()).toEqual([]);
+    clock.advance(1_000);
+    report("new", "open");
+    clock.advance(60_000);
+    report("new", "idle");
+    clock.advance(180_000);
+    expect(state()).toBe("connecting");
+    demand();
+    clock.advance(89_999);
+    demand();
+    expect(state()).toBe("connecting");
+    clock.advance(1);
+    expect(state()).toBe("dead");
     authority.dispose();
   });
 });

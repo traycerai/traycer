@@ -82,7 +82,7 @@ const STATE_LOOK: Record<
 };
 
 /** The pill of a destroyed sandbox. */
-const SANDBOX_DESTROYED_PILL: SandboxStatusPill = {
+export const SANDBOX_DESTROYED_PILL: SandboxStatusPill = {
   word: sandboxRowStateWord({ state: "destroyed", updating: false }),
   ...STATE_LOOK.destroyed,
 };
@@ -147,6 +147,13 @@ export function sandboxStatePill(
     : { word: sandboxRowStateWord(summary), ...STATE_LOOK[summary.state] };
 }
 
+/** The pill beside the state of a sandbox that is out of credits. */
+export const SANDBOX_FROZEN_PILL: SandboxStatusPill = {
+  word: HOST_FROZEN_WORD,
+  tone: "warning",
+  dot: "solid",
+};
+
 /**
  * The state's pill, and `Out of credits` beside it on a frozen sandbox:
  * frozen is a condition shown next to the state, never a state of its own.
@@ -158,9 +165,7 @@ export function sandboxStatusPills(
   >,
 ): readonly SandboxStatusPill[] {
   const state = sandboxStatePill(summary);
-  return summary.frozen
-    ? [state, { word: HOST_FROZEN_WORD, tone: "warning", dot: "solid" }]
-    : [state];
+  return summary.frozen ? [state, SANDBOX_FROZEN_PILL] : [state];
 }
 
 /**
@@ -250,7 +255,7 @@ export type SandboxCardWake = "resume" | "start";
 
 export interface SandboxCardOffer {
   readonly open: boolean;
-  /** Suspend, or Stop in its place where Settings offers Stop alone. */
+  /** Stop for an unconfigured guest, Suspend for other awake sandboxes. */
   readonly rest: "suspend" | "stop" | null;
   readonly wake: SandboxCardWake | null;
   readonly destroy: boolean;
@@ -273,14 +278,10 @@ function keepWithheld(
 }
 
 /**
- * Open for every listed sandbox; Suspend, Stop, Resume, Start and Destroy
- * where the Settings row offers them. Where Settings offers Keep and Stop (an agent's
- * own awake sandbox), or withholds Keep from a setup build's awake sandbox,
- * the card offers Suspend instead: a suspended one keeps
- * all a stopped one keeps and wakes on use the same way, so Stop is left to
- * a sandbox Settings offers Stop alone. The card reads no reachability or
- * settings status, so an awake sandbox whose host is offline or whose
- * settings failed to apply offers Suspend here where Settings offers Stop.
+ * The card has room for one rest action. It follows Settings' primary
+ * Suspend, offers Suspend in place of Keep (even when withheld), and keeps
+ * Stop when the guest is unconfigured. The extra Suspend in the failed
+ * setup menu belongs to Settings alone.
  * `frozenOffersAddCredits` is Settings' own answer for the row: an
  * out-of-credits sandbox offers Resume only to someone who cannot add
  * credits.
@@ -298,7 +299,11 @@ export function sandboxCardOffer(
   const offered = (action: SandboxRowAction): boolean =>
     actions.primary === action || actions.menu.includes(action);
   let rest: SandboxCardOffer["rest"] = null;
-  if (offered("suspend") || offered("keep") || keepWithheld(summary, actions))
+  if (
+    actions.primary === "suspend" ||
+    offered("keep") ||
+    keepWithheld(summary, actions)
+  )
     rest = "suspend";
   else if (offered("stop")) rest = "stop";
   let wake: SandboxCardOffer["wake"] = null;

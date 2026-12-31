@@ -1,10 +1,11 @@
-import { useEffect, useEffectEvent, useRef } from "react";
+import { useEffect, useEffectEvent, useRef, type ReactNode } from "react";
 import {
   useRouter,
   useRouterState,
   type HistoryState,
 } from "@tanstack/react-router";
 import { isRecord } from "@/lib/editor/prosemirror-json";
+import { getHistoryController } from "@/lib/persistent-history";
 
 /** Marks the history entry an open review added; not part of the router's own state. */
 const REVIEW_ENTRY_KEY = "__traycerSkillReviewEntry";
@@ -20,17 +21,24 @@ function withReviewEntry(
 }
 
 /**
- * An open review as a history entry on the Skills page it was opened from,
- * for a phone whose Back steps through history: the browser's on the web
- * entry, the edge swipe on iOS. Back closes the review and leaves the page as
- * it was. Closing it any other way takes the entry back off, so the next Back
- * leaves the page as before. Mounted only while a review is open there: a
- * shell with a Back request of its own closes the review through Escape
- * (`useSystemBack`), and a desktop's history is the app's.
+ * An open review as an entry of the browser's history, on a phone whose Back
+ * steps through that. Back closes the review and leaves the page as it was.
+ * Closing it any other way takes the entry back off, so the next Back leaves
+ * the page as before. Mounted only while a review is open. A shell with a Back
+ * request of its own closes the review through Escape (`useSystemBack`). The
+ * desktop and the phone app keep the history themselves and hold one entry for
+ * one address, so there is none here to add, or to step back off.
  */
 export function ReviewHistoryEntry(props: {
   readonly onBack: () => void;
-}): null {
+}): ReactNode {
+  const router = useRouter();
+  return getHistoryController(router.history) === null ? (
+    <BrowserHistoryEntry onBack={props.onBack} />
+  ) : null;
+}
+
+function BrowserHistoryEntry(props: { readonly onBack: () => void }): null {
   const router = useRouter();
   const onTop = useRouterState({
     select: (state) => isReviewEntry(state.location.state),

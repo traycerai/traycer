@@ -1,6 +1,7 @@
 import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { courierDocumentsLayout } from "@/components/courier/courier-documents-rows";
 import { CourierDocumentsList } from "@/components/courier/courier-documents-list";
 import {
   ChatDiffTargetContext,
@@ -51,11 +52,28 @@ afterEach(() => {
 describe("document list diffs", () => {
   it("shows the exact captured hashes inline and opens the same pair in the full diff", async () => {
     const onClick = vi.fn();
-    const hash = vi.fn(() => ({ onClick, onDoubleClick: vi.fn() }));
+    const hash = vi.fn(() => ({
+      onClick,
+      onDoubleClick: vi.fn(),
+      dragData: null,
+    }));
     const opener: ChatSnapshotDiffOpener = {
-      segment: () => ({ onClick: vi.fn(), onDoubleClick: vi.fn() }),
-      cumulative: () => ({ onClick: vi.fn(), onDoubleClick: vi.fn() }),
-      cumulativeBundle: () => vi.fn(),
+      segment: () => ({
+        onClick: vi.fn(),
+        onDoubleClick: vi.fn(),
+        dragData: null,
+      }),
+      cumulative: () => ({
+        onClick: vi.fn(),
+        onDoubleClick: vi.fn(),
+        dragData: null,
+      }),
+      cumulativeBundle: () => ({ onClick: vi.fn(), dragData: null }),
+      text: () => ({
+        onClick: vi.fn(),
+        onDoubleClick: vi.fn(),
+        dragData: null,
+      }),
       hash,
     };
     const session = openDocumentTask([
@@ -67,7 +85,7 @@ describe("document list diffs", () => {
           <CourierDocumentsList
             id="document-list"
             lineId="diff-line"
-            documents={[DOCUMENT]}
+            list={courierDocumentsLayout([DOCUMENT]).list}
           />
         </DocumentTaskContext>
       </ChatDiffTargetContext.Provider>,
@@ -96,10 +114,27 @@ describe("document list diffs", () => {
 
   it("removes every diff affordance when a later change is uncaptured", async () => {
     const opener: ChatSnapshotDiffOpener = {
-      segment: () => ({ onClick: vi.fn(), onDoubleClick: vi.fn() }),
-      cumulative: () => ({ onClick: vi.fn(), onDoubleClick: vi.fn() }),
-      cumulativeBundle: () => vi.fn(),
-      hash: () => ({ onClick: vi.fn(), onDoubleClick: vi.fn() }),
+      segment: () => ({
+        onClick: vi.fn(),
+        onDoubleClick: vi.fn(),
+        dragData: null,
+      }),
+      cumulative: () => ({
+        onClick: vi.fn(),
+        onDoubleClick: vi.fn(),
+        dragData: null,
+      }),
+      cumulativeBundle: () => ({ onClick: vi.fn(), dragData: null }),
+      text: () => ({
+        onClick: vi.fn(),
+        onDoubleClick: vi.fn(),
+        dragData: null,
+      }),
+      hash: () => ({
+        onClick: vi.fn(),
+        onDoubleClick: vi.fn(),
+        dragData: null,
+      }),
     };
     const session = openDocumentTask([
       documentArtifact("edited-doc", "ticket", "Document edited"),
@@ -110,7 +145,7 @@ describe("document list diffs", () => {
           <CourierDocumentsList
             id="document-list"
             lineId="diff-line"
-            documents={[DOCUMENT]}
+            list={courierDocumentsLayout([DOCUMENT]).list}
           />
         </DocumentTaskContext>
       </ChatDiffTargetContext.Provider>,
@@ -129,14 +164,16 @@ describe("document list diffs", () => {
           <CourierDocumentsList
             id="document-list"
             lineId="diff-line"
-            documents={[
-              {
-                ...DOCUMENT,
-                changes: 2,
-                changedAt: 101,
-                diff: { beforeHash: "before-hash", afterHash: null },
-              },
-            ]}
+            list={
+              courierDocumentsLayout([
+                {
+                  ...DOCUMENT,
+                  changes: 2,
+                  changedAt: 101,
+                  diff: { beforeHash: "before-hash", afterHash: null },
+                },
+              ]).list
+            }
           />
         </DocumentTaskContext>
       </ChatDiffTargetContext.Provider>,
@@ -151,11 +188,28 @@ describe("document list diffs", () => {
 
   it("keeps each open full-diff control inside its own row and opens its hashes", async () => {
     const onClick = vi.fn();
-    const hash = vi.fn(() => ({ onClick, onDoubleClick: vi.fn() }));
+    const hash = vi.fn(() => ({
+      onClick,
+      onDoubleClick: vi.fn(),
+      dragData: null,
+    }));
     const opener: ChatSnapshotDiffOpener = {
-      segment: () => ({ onClick: vi.fn(), onDoubleClick: vi.fn() }),
-      cumulative: () => ({ onClick: vi.fn(), onDoubleClick: vi.fn() }),
-      cumulativeBundle: () => vi.fn(),
+      segment: () => ({
+        onClick: vi.fn(),
+        onDoubleClick: vi.fn(),
+        dragData: null,
+      }),
+      cumulative: () => ({
+        onClick: vi.fn(),
+        onDoubleClick: vi.fn(),
+        dragData: null,
+      }),
+      cumulativeBundle: () => ({ onClick: vi.fn(), dragData: null }),
+      text: () => ({
+        onClick: vi.fn(),
+        onDoubleClick: vi.fn(),
+        dragData: null,
+      }),
       hash,
     };
     const session = openDocumentTask([
@@ -174,7 +228,7 @@ describe("document list diffs", () => {
           <CourierDocumentsList
             id="document-list"
             lineId="two-diffs"
-            documents={[DOCUMENT, second]}
+            list={courierDocumentsLayout([DOCUMENT, second]).list}
           />
         </DocumentTaskContext>
       </ChatDiffTargetContext.Provider>,
@@ -234,7 +288,7 @@ describe("document list diffs", () => {
       <CourierDocumentsList
         id="document-list"
         lineId="diff-line"
-        documents={[DOCUMENT]}
+        list={courierDocumentsLayout([DOCUMENT]).list}
       />,
     );
     expect(

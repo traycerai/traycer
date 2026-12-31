@@ -1,4 +1,5 @@
 import {
+  use,
   useCallback,
   useEffect,
   useId,
@@ -12,11 +13,17 @@ import { createPortal } from "react-dom";
 import { RemoveScroll } from "react-remove-scroll";
 import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
-import { autoUpdate, computePosition } from "@floating-ui/dom";
+import {
+  autoUpdate,
+  computePosition,
+  getOverflowAncestors,
+} from "@floating-ui/dom";
+
+import { useComposerFocusSurfaceId } from "@/components/home/composer/composer-focus-surface-context";
 
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
-import { usePaneFocused } from "@/components/epic-tabs/pane-visibility-context";
+import { usePaneFocusedWhileOpen } from "@/components/epic-tabs/pane-visibility-context";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { DialogOverlayBoundaryContext } from "@/providers/dialog-overlay-boundary-context";
 import {
@@ -26,6 +33,7 @@ import {
   type MentionStepChromeStatus,
 } from "@/lib/composer/mentions";
 import type { MentionPreview } from "@/lib/composer/types";
+import { AsleepSandboxContext } from "@/lib/host/asleep-sandbox-context";
 import { subscribeNativeKeyboardState } from "@/lib/native-keyboard";
 import { cn } from "@/lib/utils";
 
@@ -39,6 +47,7 @@ import {
   activePickerItemDisabledReason,
   pickerItemDisabledReason,
   pickerItemPreview,
+  registerComposerMenuElement,
   type ComposerPickerItem,
   type ComposerPickerStore,
   type ComposerSlashTrigger,
@@ -55,6 +64,7 @@ import {
 } from "./composer-menu-middleware";
 import { composerMenuOptionId } from "./composer-menu-option-id";
 import { SlashMenuItem } from "./slash-menu-item";
+import { useDismissMenuOnPhone } from "./use-dismiss-menu-on-phone";
 import { ZERO_DOM_RECT } from "./zero-dom-rect";
 
 const SLASH_MENU_COPY = {
@@ -74,6 +84,7 @@ interface MenuSlice {
   readonly loadFailed: boolean;
   readonly step: MentionFlowStep;
   readonly stepChrome: MentionStepChrome | null;
+  readonly anchorElement: Element | null;
 }
 
 function selectMenuSlice(state: {
@@ -87,6 +98,7 @@ function selectMenuSlice(state: {
   loadFailed: boolean;
   step: MentionFlowStep;
   stepChrome: MentionStepChrome | null;
+  anchorElement: Element | null;
 }): MenuSlice {
   return {
     open: state.open,
@@ -99,6 +111,7 @@ function selectMenuSlice(state: {
     loadFailed: state.loadFailed,
     step: state.step,
     stepChrome: state.stepChrome,
+    anchorElement: state.anchorElement,
   };
 }
 
@@ -129,13 +142,14 @@ export function ComposerMenu(props: ComposerMenuProps) {
     loadFailed,
     step,
     stepChrome,
+    anchorElement,
   } = slice;
-  const paneFocused = usePaneFocused();
+  const presented = usePaneFocusedWhileOpen(open);
 
   const baseMenuId = useId();
   const menuId = listboxId ?? `${baseMenuId}-menu`;
 
-  if (!open || !paneFocused) return null;
+  if (!presented) return null;
   if (typeof document === "undefined") return null;
 
   return (
@@ -152,6 +166,7 @@ export function ComposerMenu(props: ComposerMenuProps) {
       loadFailed={loadFailed}
       step={step}
       stepChrome={stepChrome}
+      anchorElement={anchorElement}
       menuId={menuId}
     />
   );
@@ -170,6 +185,7 @@ interface ComposerMenuPortalProps {
   readonly loadFailed: boolean;
   readonly step: MentionFlowStep;
   readonly stepChrome: MentionStepChrome | null;
+  readonly anchorElement: Element | null;
   readonly menuId: string;
 }
 
@@ -187,12 +203,15 @@ function ComposerMenuPortal(props: ComposerMenuPortalProps) {
     loadFailed,
     step,
     stepChrome,
+    anchorElement,
     menuId,
   } = props;
+  const composerId = useComposerFocusSurfaceId();
   const listRef = useRef<HTMLDivElement | null>(null);
   const floatingRef = useRef<HTMLDivElement | null>(null);
   const previewPanelRef = useRef<HTMLDivElement | null>(null);
   const isMobile = useIsMobileViewport();
+  useDismissMenuOnPhone(() => pickerStore.getState().dismiss?.());
 
   const renderedItems = useMemo<ReadonlyArray<RenderedItem>>(
     () =>
@@ -257,36 +276,43 @@ function ComposerMenuPortal(props: ComposerMenuPortalProps) {
   // software keyboard covers: the keyboard inset is read on every pass, and a
   // keyboard opening or closing - which moves nothing `autoUpdate` observes -
   // repositions it too. On the focus layout's one row it keeps clear of the
-  // row as well, while three rows fit above it (`clearOfRow`).
+  // row as well, and elsewhere on a phone of the line being typed when it opens
+  // above it, while two rows fit there (`clearOfRow`).
   useLayoutEffect(() => {
     const floating = floatingRef.current;
     if (floating === null) return;
+    registerComposerMenuElement(pickerStore, floating);
 
     const virtualReference = {
       getBoundingClientRect: (): DOMRect => {
         const rect = pickerStore.getState().clientRect?.() ?? null;
         return rect ?? ZERO_DOM_RECT;
       },
+      ...(anchorElement === null ? {} : { contextElement: anchorElement }),
     };
 
     const reposition = (): void => {
       const edges = readComposerMenuReservedEdges();
-      const row = replyRow?.current ?? null;
+      const caret = pickerStore.getState().clientRect?.() ?? null;
+      const placement = initialComposerMenuPlacement(
+        caret,
+        window.innerHeight,
+        edges,
+      );
+      const row = replyRow?.current?.getBoundingClientRect() ?? null;
+      const typedLine = isMobile && placement === "top-start" ? caret : null;
+      const keptClear = row ?? typedLine;
       const reserved =
-        row === null
+        keptClear === null
           ? edges
           : clearOfRow(
               edges,
-              row.getBoundingClientRect().top,
+              keptClear.top,
               window.innerHeight,
               firstRowsHeight(floating),
             );
       void computePosition(virtualReference, floating, {
-        placement: initialComposerMenuPlacement(
-          pickerStore.getState().clientRect?.() ?? null,
-          window.innerHeight,
-          reserved,
-        ),
+        placement,
         middleware: composerMenuMiddleware(reserved),
       }).then(({ x, y }) => {
         floating.style.transform = `translate3d(${Math.round(x)}px, ${Math.round(
@@ -295,14 +321,69 @@ function ComposerMenuPortal(props: ComposerMenuPortalProps) {
       });
     };
 
+    // Only a scroll may close the menu. The first placement and layout changes
+    // can read rects from a box that is still being laid out.
+    const scrollers =
+      anchorElement === null
+        ? []
+        : [anchorElement, ...getOverflowAncestors(anchorElement)];
+    const dismissIfScrolledAway = (): void => {
+      if (anchorElement === null) return;
+      const state = pickerStore.getState();
+      const caret = state.caretRect?.() ?? state.clientRect?.() ?? null;
+      if (caret === null || !isCaretClippedByScroller(caret, anchorElement)) {
+        return;
+      }
+      if (state.dismiss !== null) state.dismiss();
+      else state.close();
+    };
     reposition();
     const stopAutoUpdate = autoUpdate(virtualReference, floating, reposition);
     const unsubscribeKeyboard = subscribeNativeKeyboardState(reposition);
+    // `autoUpdate` observes ancestors of `contextElement`, not `anchorElement`
+    // itself; multiline answer editors scroll on the root node itself.
+    anchorElement?.addEventListener("scroll", reposition, { passive: true });
+    for (const scroller of scrollers) {
+      scroller.addEventListener("scroll", dismissIfScrolledAway, {
+        passive: true,
+      });
+    }
     return () => {
+      registerComposerMenuElement(pickerStore, null);
+      anchorElement?.removeEventListener("scroll", reposition);
+      for (const scroller of scrollers) {
+        scroller.removeEventListener("scroll", dismissIfScrolledAway);
+      }
       stopAutoUpdate();
       unsubscribeKeyboard();
     };
-  }, [pickerStore, replyRow]);
+  }, [pickerStore, replyRow, isMobile, anchorElement]);
+
+  // Pressing Escape while focus sits on menu chrome (after Shift+Tab to
+  // Filter/Refresh, with no child popover open) dismisses the menu and returns
+  // focus to the editor, matching Escape inside the editor itself. Capture on
+  // `window` so Radix Tooltip's `document` capture listener on a focused
+  // chrome button does not swallow the first Escape. Radix's open Filter
+  // popover portals to `document.body`, outside `floating`, so Escape there
+  // continues to close only the popover.
+  useEffect(() => {
+    const floating = floatingRef.current;
+    if (floating === null) return;
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (!(event.target instanceof Node) || !floating.contains(event.target)) {
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      const state = pickerStore.getState();
+      state.focusEditor?.(null);
+      if (state.dismiss !== null) state.dismiss();
+      else state.close();
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [pickerStore]);
 
   const headerLabel = copy.header;
   // A step can say something truer than the provider's generic copy - an empty
@@ -346,8 +427,10 @@ function ComposerMenuPortal(props: ComposerMenuPortalProps) {
         role="presentation"
         data-slot="composer-menu"
         // The editor's own popup: tapping it must not dismiss the soft
-        // keyboard (see `isWithinTextEntryPopup`).
+        // keyboard (see `isWithinTextEntryPopup`), and focus moves into it
+        // stay within the owning answer editor surface.
         data-text-entry-popup=""
+        data-composer-menu-owner={composerId ?? undefined}
         // top-0/left-0 so floating-ui's translate3d is the source of truth.
         // Width fits content (w-max) so short menus stay compact and long command
         // names render in full, with a comfortable floor (min-w) and a
@@ -418,8 +501,10 @@ function ComposerMenuPortal(props: ComposerMenuPortalProps) {
             showEmptyLabelWithItems={showEmptyLabelWithItems}
             activeIndex={activeIndex}
             pickerStore={pickerStore}
+            composerId={composerId}
             appendedStatus={chrome?.appendedStatus ?? null}
           />
+          <AsleepSandboxRow />
         </div>
       </div>
     </RemoveScroll>
@@ -453,6 +538,47 @@ function ComposerMenuPortal(props: ComposerMenuPortalProps) {
       )}
     </>
   );
+}
+
+/** Says that the list is what was read before the sandbox went to sleep. */
+function AsleepSandboxRow(): ReactNode {
+  const asleep = use(AsleepSandboxContext);
+  if (asleep === null || !asleep.listsFromIt) return null;
+  return (
+    <div className="px-3 py-2 text-ui-xs text-muted-foreground/80">
+      The rest is listed once {asleep.name} is running.
+    </div>
+  );
+}
+
+/**
+ * Whether `caret` has scrolled completely outside `anchorElement` itself or
+ * a non-zero clipping scroll ancestor, so the portalled menu would otherwise
+ * float over unrelated rows.
+ */
+function isCaretClippedByScroller(
+  caret: DOMRect,
+  anchorElement: Element,
+): boolean {
+  if (caret.width === 0 && caret.height === 0) return false;
+  const containers: Array<Element | Window | VisualViewport> = [
+    anchorElement,
+    ...getOverflowAncestors(anchorElement),
+  ];
+  for (const container of containers) {
+    if (!(container instanceof Element)) continue;
+    const rect = container.getBoundingClientRect();
+    if (rect.width === 0 || rect.height === 0) continue;
+    if (
+      caret.bottom <= rect.top ||
+      caret.top >= rect.bottom ||
+      caret.right <= rect.left ||
+      caret.left >= rect.right
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -536,6 +662,7 @@ interface ComposerMenuBodyProps {
   readonly showEmptyLabelWithItems: boolean;
   readonly activeIndex: number;
   readonly pickerStore: ComposerPickerStore;
+  readonly composerId: string | null;
   /**
    * A status row appended BELOW the rows - `Searching GitHub…` while busy, or
    * a plain failure statement. Distinct from `loading`, which means "nothing
@@ -554,6 +681,7 @@ function ComposerMenuBody(props: ComposerMenuBodyProps): ReactNode {
     showEmptyLabelWithItems,
     activeIndex,
     pickerStore,
+    composerId,
     appendedStatus,
   } = props;
   const loadingRow = (
@@ -623,7 +751,7 @@ function ComposerMenuBody(props: ComposerMenuBodyProps): ReactNode {
         data-active={isActive}
         data-disabled={disabled}
         className={cn(
-          "px-2 py-0.5 text-ui-sm outline-none",
+          "flex items-center px-2 py-0.5 text-ui-sm outline-none pointer-coarse:min-h-11",
           disabled ? "cursor-default opacity-50" : "cursor-pointer",
           rowHighlightClass(isActive, disabled),
         )}
@@ -634,6 +762,13 @@ function ComposerMenuBody(props: ComposerMenuBodyProps): ReactNode {
           event.preventDefault();
           if (disabled) return;
           const state = pickerStore.getState();
+          // Return focus to the editor before committing when focus sits in
+          // menu chrome or its filter popover (e.g. Shift+Tab to Filter then
+          // clicking Back, which unmounts the chrome and would otherwise
+          // strand focus on `document.body`).
+          if (isFocusInOwnedMenu(composerId)) {
+            state.focusEditor?.(null);
+          }
           state.setActiveIndex(index);
           state.commitActiveItem();
         }}
@@ -677,6 +812,22 @@ function ComposerMenuBody(props: ComposerMenuBodyProps): ReactNode {
       {statusRow}
     </>
   );
+}
+
+/**
+ * Whether DOM focus currently sits inside this composer's mention menu or its
+ * filter popover.
+ */
+function isFocusInOwnedMenu(composerId: string | null): boolean {
+  const active = document.activeElement;
+  if (!(active instanceof Element)) return false;
+  const owned = active.closest<HTMLElement>("[data-composer-menu-owner]");
+  if (owned !== null) {
+    return composerId === null
+      ? true
+      : owned.getAttribute("data-composer-menu-owner") === composerId;
+  }
+  return active.closest('[data-slot="composer-menu"]') !== null;
 }
 
 function emptyRow(emptyLabel: string, centered: boolean): ReactNode {

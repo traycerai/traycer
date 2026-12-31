@@ -14,7 +14,11 @@ function checkProofCommands(preflight, builtCli) {
   try {
     execFileSync("bun", [preflight, home, ...(builtCli ? [builtCli] : [])], {
       stdio: "inherit",
-      env: { ...process.env, HOME: home, USERPROFILE: home },
+      env: {
+        ...process.env,
+        HOME: home, // home-use HOME child proof command preflight
+        USERPROFILE: home, // home-use USERPROFILE child proof command preflight
+      },
     });
   } finally {
     rmSync(home, { recursive: true, force: true });
@@ -62,6 +66,7 @@ async function main() {
     tsconfig: join(cli, "tsconfig.json"),
     cwd: cli,
     externals,
+    target: "node24",
   });
   const legacyWriter = join(build, "legacy-writer.cjs");
   await bundleCjs({
@@ -70,6 +75,7 @@ async function main() {
     tsconfig: join(legacy, "tsconfig.json"),
     cwd: legacy,
     externals,
+    target: "node24",
     plugins: [
       {
         name: "legacy-windows-restoration-manifest",

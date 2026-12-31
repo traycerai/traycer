@@ -3,8 +3,10 @@ import type { HostClient } from "@traycer-clients/shared/host-client/host-client
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
 import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
 import type { HostRpcRegistry } from "@/lib/host";
+import { useListActivity } from "@/components/home/composer/surface-activity-hooks";
 import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-query";
 import {
+  newBotPack,
   providerPackBlocksExecution,
   providerPackPreparingByHarnessId,
   providerPackPreparingLabel,
@@ -31,6 +33,12 @@ export interface ProviderPackGate {
   readonly hint: string | null;
   /** Raw state, for surfaces that render their own progress affordance. */
   readonly preparing: ProviderPackPreparing | null;
+}
+
+/** The name a gate's texts call the agent by. */
+export function packAgentName(harnessId: GuiHarnessId): string {
+  const providerId = guiHarnessIdToProviderId(harnessId);
+  return providerId === null ? harnessId : providerDisplayName(providerId);
 }
 
 const NOT_BLOCKED: ProviderPackGate = {
@@ -73,10 +81,10 @@ export function useProviderPackGateForClient(
   harnessId: GuiHarnessId | null,
   active: boolean,
 ): ProviderPackGate {
-  const providersQuery = useProvidersListForClient(client, {
-    enabled: active,
-    subscribed: active,
-  });
+  const providersQuery = useProvidersListForClient(
+    client,
+    useListActivity(active),
+  );
   return usePackGateFromProviders(providersQuery.data?.providers, harnessId);
 }
 
@@ -87,23 +95,24 @@ function usePackGateFromProviders(
   const opencodeLine = useChatOpencodeLine();
   return useMemo(() => {
     if (providers === undefined || harnessId === null) return NOT_BLOCKED;
-    const preparing = providerPackPreparingByHarnessId(
-      providers,
-      opencodeLine,
-    ).get(harnessId);
-    if (preparing === undefined) return NOT_BLOCKED;
+    // The tile's queued and edited sends can use a different provider
+    // from the composer. Check each action against its actual engine.
+    const pack = newBotPack(harnessId, providers, opencodeLine);
+    const preparing = pack
+      ? pack.preparing
+      : providerPackPreparingByHarnessId(providers, opencodeLine).get(
+          harnessId,
+        );
+    if (!preparing) return NOT_BLOCKED;
     // Reported, not hidden: the caller still gets `preparing` so a surface that
     // wants to show background install progress can, without any of them
     // having to re-derive whether it counts as blocking.
     if (!providerPackBlocksExecution(preparing)) {
       return { blocked: false, hint: null, preparing };
     }
-    const providerId = guiHarnessIdToProviderId(harnessId);
-    const label =
-      providerId === null ? harnessId : providerDisplayName(providerId);
     return {
       blocked: true,
-      hint: providerPackPreparingLabel(preparing, label),
+      hint: providerPackPreparingLabel(preparing, packAgentName(harnessId)),
       preparing,
     };
   }, [harnessId, opencodeLine, providers]);

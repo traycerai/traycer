@@ -20,7 +20,7 @@ it("publishes a live row again to a renderer opened while the retirement ledger 
   const { main, ledger, renderer: first } = await start();
   first.composer.useComposerDraftStore
     .getState()
-    .replaceDraft(address, MESSAGE_CONTENT, null);
+    .setSnapshot(address, MESSAGE_CONTENT, null);
   const draftId = first.composer.readComposerDraftSnapshot(address).draftId;
   expect(draftId).not.toBeNull();
   await main.flush();
@@ -49,7 +49,7 @@ it.each(["caret movement", "authored edit"])(
     const { main, ledger, renderer: stale } = await start();
     stale.composer.useComposerDraftStore
       .getState()
-      .replaceDraft(address, editedContent, null);
+      .setSnapshot(address, editedContent, null);
     const { draftId } = stale.composer.readComposerDraftSnapshot(address);
     if (draftId === null) throw new Error("expected original draft");
     await main.flush();
@@ -57,7 +57,7 @@ it.each(["caret movement", "authored edit"])(
     const sending = await openRenderer(main, ledger, "w2");
     sending.composer.useComposerDraftStore
       .getState()
-      .replaceDraft(address, MESSAGE_CONTENT, null);
+      .setSnapshot(address, MESSAGE_CONTENT, null);
     await main.flush();
     expect(stale.composer.readComposerDraftSnapshot(address).content).toEqual(
       editedContent,

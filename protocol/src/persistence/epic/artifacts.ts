@@ -10,7 +10,7 @@ import {
   MARKDOWN_REVISION_HEAD_PATH,
   MARKDOWN_REVISION_HEAD_SCALARS_FIELD,
   MARKDOWN_REVISION_HEAD_SEQ_FIELD,
-  markdownRevisionScalarsSchema,
+  markdownRevisionScalarsFromStoredSchema,
   markdownRevisionScalarsSchemaPreCancelled,
 } from "./markdown-revision";
 
@@ -69,6 +69,29 @@ export const artifactObjectRefSchema = lazySchema(() =>
 export type ArtifactObjectRef = z.infer<typeof artifactObjectRefSchema>;
 
 /**
+ * A head's raw `files` input, refused when it holds an own `__proto__` key:
+ * z.record skips that key before checking its key schema, which would lose a
+ * manifest file silently.
+ */
+export function refuseOwnProtoFilesKey(
+  value: unknown,
+  ctx: z.RefinementCtx,
+): unknown {
+  if (
+    typeof value === "object" &&
+    value !== null &&
+    Object.hasOwn(value, "__proto__")
+  ) {
+    ctx.addIssue({
+      code: "custom",
+      message: "Artifact manifest files must not contain an own __proto__ key",
+    });
+    return z.NEVER;
+  }
+  return value;
+}
+
+/**
  * JSON projection of the Yjs head; Y.Map readers call toJSON before parsing.
  * head is a Y.Map; files is a Y.Map of path -> Y.Map containing sha256,
  * byteLength, mediaType and status. Each per-path map is one capture generation:
@@ -81,23 +104,7 @@ export const artifactHeadSchema = lazySchema(() =>
   z.object({
     files: z
       .preprocess(
-        (value, ctx) => {
-          // z.record skips an own __proto__ before checking its key schema.
-          // Refuse the raw key instead of silently losing a manifest file.
-          if (
-            typeof value === "object" &&
-            value !== null &&
-            Object.hasOwn(value, "__proto__")
-          ) {
-            ctx.addIssue({
-              code: "custom",
-              message:
-                "Artifact manifest files must not contain an own __proto__ key",
-            });
-            return z.NEVER;
-          }
-          return value;
-        },
+        refuseOwnProtoFilesKey,
         z.record(artifactManifestPathSchema, artifactObjectRefSchema),
       )
       // A preprocess accepts unknown; keep files required in the input surface.
@@ -155,7 +162,7 @@ function markdownArtifactHeadWith<Scalars extends z.ZodType>(scalars: Scalars) {
  * they are always the ones of the revision the generation names.
  */
 export const markdownArtifactHeadSchema = lazySchema(() =>
-  markdownArtifactHeadWith(markdownRevisionScalarsSchema),
+  markdownArtifactHeadWith(markdownRevisionScalarsFromStoredSchema),
 );
 export type MarkdownArtifactHead = z.infer<typeof markdownArtifactHeadSchema>;
 
@@ -209,7 +216,6 @@ export const ticketArtifactSchema = lazySchema(() =>
     ...baseEpicArtifactFields,
     ...artifactRoomFields,
     ...markdownHeadFields,
-    assignee: z.string(),
     status: ticketStatusSchema,
   }),
 );
@@ -221,7 +227,6 @@ export const storyArtifactSchema = lazySchema(() =>
     ...baseEpicArtifactFields,
     ...artifactRoomFields,
     ...markdownHeadFields,
-    assignee: z.string(),
     status: ticketStatusSchema,
   }),
 );
@@ -239,8 +244,9 @@ export type ReviewArtifact = z.infer<typeof reviewArtifactSchema>;
 
 /**
  * The rows of epic 4.0 and of state minors through 1.6, which predate
- * Cancelled. Every markdown row is pinned, not only a ticket's: a head carries
- * its revision's scalars, and the scalars union names a status.
+ * Cancelled and require a ticket's and a story's assignee. Every markdown row
+ * is pinned, not only a ticket's: a head carries its revision's scalars, and
+ * the scalars union names a status.
  */
 const markdownHeadFieldsPreCancelled = {
   head: lazySchema(() =>
@@ -255,12 +261,14 @@ export const specArtifactSchemaPreCancelled = lazySchema(() =>
 export const ticketArtifactSchemaPreCancelled = lazySchema(() =>
   ticketArtifactSchema.extend({
     ...markdownHeadFieldsPreCancelled,
+    assignee: z.string(),
     status: TicketStatusSchemaPreCancelled,
   }),
 );
 export const storyArtifactSchemaPreCancelled = lazySchema(() =>
   storyArtifactSchema.extend({
     ...markdownHeadFieldsPreCancelled,
+    assignee: z.string(),
     status: TicketStatusSchemaPreCancelled,
   }),
 );
@@ -470,7 +478,6 @@ const baseDeletedEpicArtifactFields = {
   parentId: lazySchema(() => z.string().nullish()),
   createdAt: lazySchema(() => z.number().nullish()),
   createdManually: lazySchema(() => z.boolean().nullish()),
-  assignee: lazySchema(() => z.string().nullish()),
   status: lazySchema(() => ticketStatusSchema.nullish()),
 } as const;
 
@@ -523,22 +530,24 @@ export type DeletedReviewArtifact = z.infer<typeof deletedReviewArtifactSchema>;
 
 /**
  * The tombstones of epic 4.0 and of state minors through 1.6. Every kind's
- * tombstone has a status slot, so every kind's is pinned.
+ * tombstone has a slot for a status and for an assignee, so every kind's is
+ * pinned.
  */
-const deletedStatusFieldPreCancelled = {
+const deletedFieldsPreCancelled = {
+  assignee: lazySchema(() => z.string().nullish()),
   status: lazySchema(() => z.nullish(TicketStatusSchemaPreCancelled)),
 } as const;
 export const deletedSpecArtifactSchemaPreCancelled = lazySchema(() =>
-  deletedSpecArtifactSchema.extend(deletedStatusFieldPreCancelled),
+  deletedSpecArtifactSchema.extend(deletedFieldsPreCancelled),
 );
 export const deletedTicketArtifactSchemaPreCancelled = lazySchema(() =>
-  deletedTicketArtifactSchema.extend(deletedStatusFieldPreCancelled),
+  deletedTicketArtifactSchema.extend(deletedFieldsPreCancelled),
 );
 export const deletedStoryArtifactSchemaPreCancelled = lazySchema(() =>
-  deletedStoryArtifactSchema.extend(deletedStatusFieldPreCancelled),
+  deletedStoryArtifactSchema.extend(deletedFieldsPreCancelled),
 );
 export const deletedReviewArtifactSchemaPreCancelled = lazySchema(() =>
-  deletedReviewArtifactSchema.extend(deletedStatusFieldPreCancelled),
+  deletedReviewArtifactSchema.extend(deletedFieldsPreCancelled),
 );
 
 // Released tombstones carry no born-object marker.
@@ -599,13 +608,13 @@ export const deletedFileArtifactSchema = lazySchema(() =>
 );
 export type DeletedFileArtifact = z.infer<typeof deletedFileArtifactSchema>;
 export const deletedHtmlArtifactSchemaPreCancelled = lazySchema(() =>
-  deletedHtmlArtifactSchema.extend(deletedStatusFieldPreCancelled),
+  deletedHtmlArtifactSchema.extend(deletedFieldsPreCancelled),
 );
 export const deletedCanvasArtifactSchemaPreCancelled = lazySchema(() =>
-  deletedCanvasArtifactSchema.extend(deletedStatusFieldPreCancelled),
+  deletedCanvasArtifactSchema.extend(deletedFieldsPreCancelled),
 );
 export const deletedFileArtifactSchemaPreCancelled = lazySchema(() =>
-  deletedFileArtifactSchema.extend(deletedStatusFieldPreCancelled),
+  deletedFileArtifactSchema.extend(deletedFieldsPreCancelled),
 );
 
 export const deletedEpicArtifactSchema = lazySchema(() =>
@@ -656,10 +665,6 @@ export function buildDeletedEpicArtifact(
     parentId: artifact.parentId,
     createdAt: artifact.createdAt,
     createdManually: artifact.createdManually,
-    assignee:
-      artifact.kind === "ticket" || artifact.kind === "story"
-        ? artifact.assignee
-        : null,
     status:
       artifact.kind === "ticket" || artifact.kind === "story"
         ? artifact.status

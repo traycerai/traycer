@@ -1,8 +1,11 @@
-import { useEffect, useRef } from "react";
+import { useSettingsScopeStore } from "@/stores/settings/settings-scope-store";
+import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
+import { useLayoutEffect, useRef } from "react";
 import { create } from "zustand";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import type { SettingsSectionId } from "@/lib/settings-sections";
+import type { BotPick } from "@/lib/skill-store/skills-pick";
 import type {
   OpenSettingsModalOpts,
   SettingsRuleDraft,
@@ -17,7 +20,6 @@ import type {
  * only form on a wider window) is not a route at all (its section lives in
  * `useSettingsSectionStore`). `openSettings` arms this before either
  * navigates, so whichever surface mounts the section reads the same intent.
- * It is the `useProvidersFocusStore` shape, one level up.
  *
  * ONE-SHOT, and that is the page's half of the contract: the page applies the
  * intent once (selects the tab, appends the draft) and calls
@@ -39,7 +41,7 @@ export interface SettingsOpenIntent {
   /**
    * The open's act, counted by the Environment pick store when it names a
    * machine or a review: either steers the page only while no later act
-   * happened ({@link settingsOpenIntentHostId}, {@link useSkillReviewAsked}).
+   * happened ({@link useSkillReviewAsked}).
    */
   readonly act: number;
   /** A skill the Skills page opens: itself, its History at a version, or a waiting change's review ({@link armSkillReviewOpenIntent}). */
@@ -49,13 +51,17 @@ export interface SettingsOpenIntent {
 }
 
 /**
- * A bell row about an environment as a whole: its changed-without-approval
- * line opens the environment's Skills page on Activity, and several skills
- * waiting there open it on the Needs approval list.
+ * A place in an environment's Skills page: Activity, for the bell's
+ * changed-without-approval line; the Needs approval list, for the bell's row
+ * of several skills waiting there; and a bot's own skills, for Browse in the
+ * bot's settings and Skills in its menu.
  */
 export interface SkillPageAsked {
   readonly environmentId: string;
-  readonly opens: "activity" | "needs approval";
+  readonly opens:
+    | "activity"
+    | "needs approval"
+    | { readonly skillsOf: BotPick; readonly hostId: string | null };
 }
 
 /**
@@ -98,18 +104,30 @@ export const useSettingsOpenIntentStore = create<SettingsOpenIntentState>(
  */
 export function armSettingsOpenIntent(opts: OpenSettingsModalOpts): void {
   const { section, tab, draft } = opts;
-  // An open names a computer or none. Traycer cloud is no computer: a tab it
-  // serves opens Settings on the page alone, never on a Local row for it.
   const hostId = opts.hostId === POOL_HOST_ID ? null : opts.hostId;
+  const scope = useSettingsHostScopeStore.getState();
+  if (section === "providers" || section === "shell") {
+    if (opts.placement && hostId !== null)
+      scope.editHost(opts.placement.scopeKey, {
+        hostId,
+        name: opts.placement.hostName,
+        destination: opts.provider,
+      });
+    else scope.requestEditor(hostId, opts.provider ?? null);
+    useSettingsScopeStore.getState().open(section);
+    useSettingsOpenIntentStore.setState({ intent: null });
+    return;
+  }
+  if (hostId !== null && (section === "host" || section === "permissions"))
+    scope.requestHost(hostId);
+  else retireProviderDestination();
   if (section === null || (tab === null && draft === null && hostId === null)) {
     useSettingsOpenIntentStore.setState({ intent: null });
     return;
   }
   const id = useSettingsOpenIntentStore.getState().lastId + 1;
-  const act =
-    hostId === null
-      ? 0
-      : useSettingsEnvironmentPickStore.getState().startFollow();
+
+  const act = useSettingsEnvironmentPickStore.getState().acts;
   useSettingsOpenIntentStore.setState({
     intent: {
       id,
@@ -227,20 +245,24 @@ export function skillReviewStillAsked(intent: SkillReviewIntent): boolean {
   return useSettingsEnvironmentPickStore.getState().acts === intent.act;
 }
 
+function retireProviderDestination(): void {
+  // Placement still belongs to the named computer in the next section.
+  if (useSettingsHostScopeStore.getState().providerRequest !== null)
+    useSettingsHostScopeStore.setState({ providerRequest: null });
+}
+
 /**
- * A skill, a review or a page open asked of the Skills page belongs to
- * the Settings visit that went to Skills for it. Moving that visit to another
- * section, or on a phone back to the list of sections (`null`), ends it,
- * before a configuration still being read could hand its Skills page the ask:
- * a later return to Skills opens nothing. Arriving at Skills, the ask's own
- * move, keeps it. Called by each Settings surface, which stays mounted while
- * its section changes.
+ * Leaving a section, including Back to the phone list, retires its pending
+ * destination. Promotion and eviction can unmount the page without leaving
+ * its section, so observe navigation in the surface instead of cleanup.
  */
-export function useSkillReviewEndsWithSkills(
+export function useSettingsSectionDeparture(
   section: SettingsSectionId | null,
 ): void {
   const previous = useRef(section);
-  useEffect(() => {
+  useLayoutEffect(() => {
+    if (previous.current === "providers" && section !== "providers")
+      retireProviderDestination();
     if (previous.current === "skills" && section !== "skills") {
       const { intent } = useSettingsOpenIntentStore.getState();
       if (intent !== null && (intent.review !== null || intent.page !== null))
@@ -248,20 +270,6 @@ export function useSkillReviewEndsWithSkills(
     }
     previous.current = section;
   }, [section]);
-}
-
-/**
- * The machine the intent asked for, while the open is still the newest act:
- * a pick made since then is the person's later choice, and the open no
- * longer steers the page to another machine.
- */
-export function settingsOpenIntentHostId(
-  intent: SettingsOpenIntent,
-): string | null {
-  if (intent.hostId === null) return null;
-  return useSettingsEnvironmentPickStore.getState().acts === intent.act
-    ? intent.hostId
-    : null;
 }
 
 /** Clears the intent the page applied, and only that one. */

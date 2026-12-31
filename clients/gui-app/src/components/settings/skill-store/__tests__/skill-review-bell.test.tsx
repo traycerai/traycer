@@ -16,7 +16,7 @@ import {
   vi,
   type MockInstance,
 } from "vitest";
-import { Toaster } from "sonner";
+import { Toaster, toast } from "sonner";
 import type { EnvironmentDirectoryResult } from "@traycer-clients/shared/host-client/environment-directory";
 import type { SkillsRequestResult } from "@traycer-clients/shared/host-client/skills-request";
 import {
@@ -29,6 +29,7 @@ import { SkillReviewItem } from "@/components/notifications/skill-review-item";
 import { useSkillReviewReader } from "@/hooks/skill-store/use-skill-review-reader";
 import { useSkillListQuery } from "@/hooks/skill-store/use-skill-store-reads";
 import { useSkillSettle } from "@/hooks/skill-store/use-skill-store-writes";
+import { toastFromAuthError } from "@/lib/auth-error-toast";
 import {
   __resetDocumentVisibilitySubscribersForTests,
   __setBrowserDocumentHiddenForTests,
@@ -46,6 +47,7 @@ import {
 } from "@/stores/notifications/skill-review-requests-store";
 import { HOTFIX_TASK, RELEASE_TASK } from "./skill-list-world";
 import {
+  byAgent,
   byBot,
   listedSkill,
   waitingChange,
@@ -220,7 +222,10 @@ function listResult(answer: ListAnswer): SkillsRequestResult {
   return {
     kind: "answered",
     status: 200,
-    text: JSON.stringify({ newSkillsFrozen: false, skills: answer.skills }),
+    text: JSON.stringify({
+      newSkillsMode: "self_evolving",
+      skills: answer.skills,
+    }),
   };
 }
 
@@ -383,16 +388,19 @@ function AcceptChange(props: {
   readonly environmentId: string;
   readonly skill: ListedSkill;
 }): ReactNode {
-  const settle = useSkillSettle(props.environmentId, props.skill);
+  const settle = useSkillSettle(props.environmentId, props.skill, {
+    showFailure: toastFromAuthError,
+    showDone: toast.success,
+  });
   return (
     <button
       type="button"
       onClick={() => {
         const change = props.skill.waiting[0];
-        settle.mutate({ choice: "accept", change, frozen: null });
+        settle.mutate({ choice: "accept", change, mode: null, moved: null });
       }}
     >
-      Accept
+      Approve
     </button>
   );
 }
@@ -724,8 +732,8 @@ describe("the bell's skill requests", () => {
     lists.set(TEAM, settled(notes));
     readGeneration += 1;
 
-    fireEvent.click(screen.getByRole("button", { name: "Accept" }));
-    expect(await waitFor(() => screen.getByText("Accepted"))).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    expect(await waitFor(() => screen.getByText("Approved"))).toBeTruthy();
     // The reads sent after the write answer first; the two from before it
     // answer last.
     await waitFor(() => expect(heldCalls).toHaveLength(2));
@@ -752,10 +760,10 @@ describe("the bell's skill requests", () => {
     );
     holdWrites = true;
 
-    fireEvent.click(screen.getByRole("button", { name: "Accept" }));
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
     await waitFor(() => expect(heldWrites).toHaveLength(1));
     fireEvent.click(screen.getByRole("button", { name: "Close review" }));
-    expect(screen.queryByRole("button", { name: "Accept" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
     lists.set(TEAM, settled(notes));
     lists.set(PERSONAL, { kind: "silent" });
     await act(async () => {
@@ -817,7 +825,7 @@ describe("the bell's skill requests", () => {
     lists.set(TEAM, settled(notes));
     readGeneration += 1;
 
-    fireEvent.click(screen.getByRole("button", { name: "Accept" }));
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
 
     await waitFor(() =>
       expect(heldCalls.map((call) => call.environmentId)).toContain(PERSONAL),
@@ -850,7 +858,7 @@ describe("the bell's skill requests", () => {
     });
     readGeneration += 1;
 
-    fireEvent.click(screen.getByRole("button", { name: "Accept" }));
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
 
     await waitFor(() =>
       expect(
@@ -959,14 +967,23 @@ describe("the bell row's line for a waiting change", () => {
       line: "Change · Scribe",
     },
     {
-      what: "a change of where it applies alone",
+      what: "a change of who gets it alone",
       change: { changes: { text: false, places: true } },
       skill: {},
-      line: "Where it applies · Scribe",
+      line: "Who gets it · Scribe",
     },
     {
-      what: "a change of its text and where it applies",
+      what: "a change of its text and who gets it",
       change: { changes: { text: true, places: true } },
+      skill: {},
+      line: "Change · Scribe",
+    },
+    {
+      what: "a worker's change, named by its bot",
+      change: {
+        by: byAgent({}),
+        changes: { text: true, places: false },
+      },
       skill: {},
       line: "Change · Scribe",
     },
@@ -979,26 +996,41 @@ describe("the bell row's line for a waiting change", () => {
     {
       what: "a skill nobody has shared",
       change: { changes: { text: true, places: true } },
-      skill: { shared: null, inUse: null, builtIn: null },
+      skill: { shared: null, inUse: null },
       line: "New skill · Scribe",
     },
     {
-      what: "a removal that reads as a change of where it applies",
-      change: { gone: true, changes: { text: false, places: true } },
-      skill: {},
-      line: "Removal · Scribe",
+      what: "a restore of a removed skill",
+      change: { changes: { text: true, places: true } },
+      skill: { shared: "v-removed", inUse: null },
+      line: "Restore · Scribe",
     },
     {
-      what: "Traycer's update on a built-in's copy",
+      what: "a change of a skill that is not in use here, though not removed",
+      change: { changes: { text: true, places: false } },
+      skill: { inUse: null },
+      line: "Change · Scribe",
+    },
+    {
+      what: "a deletion already in use here",
+      change: { gone: true, changes: { text: true, places: true } },
+      skill: { inUse: null },
+      line: "Deletion · Scribe",
+    },
+    {
+      what: "a deletion that reads as a change of who gets it",
+      change: { gone: true, changes: { text: false, places: true } },
+      skill: {},
+      line: "Deletion · Scribe",
+    },
+    {
+      what: "an update from the repository it was imported from",
       change: {
-        by: { person: null, bot: null, traycer: true },
+        by: { person: null, bot: null, source: "acme/skills" },
         changes: { text: true, places: false },
       },
-      skill: {
-        builtIn: { name: "traycer-update", settled: "s1" },
-        inUse: null,
-      },
-      line: "Update · Traycer",
+      skill: {},
+      line: "Update · acme/skills",
     },
   ])("says $line for $what", async ({ change, skill, line }) => {
     const [row] = await rowsFor([waitingFromScribe("notes", change, skill)]);
@@ -1057,7 +1089,7 @@ describe("the bell row's line for a waiting change", () => {
     },
   );
 
-  it("adds no place when the change applies to the environment, to Everywhere or to several places", async () => {
+  it("adds no place when the change applies to the environment, to everyone or to several places", async () => {
     const rows = await rowsFor([
       waitingFromScribe(
         "environment-wide",

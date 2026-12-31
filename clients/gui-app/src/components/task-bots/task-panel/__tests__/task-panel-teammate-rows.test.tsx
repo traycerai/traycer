@@ -1,3 +1,4 @@
+import { moveRow } from "@/lib/chats/__tests__/moving-row-fixture";
 /**
  * A teammate's bots and threads in the task panel: listed after the person's
  * own, marked as theirs in the side list's words, read-only, and opened the
@@ -23,6 +24,7 @@ import {
   coolAllEpics,
   warmEpic,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { TooltipsSuppressedProvider } from "@/components/ui/tooltip-wrapper";
 import {
@@ -38,6 +40,7 @@ import {
 } from "@/lib/chats/chat-open-expectations";
 import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
 import {
   makeOpenableNodeRef,
   type EpicCanvasTileRef,
@@ -48,10 +51,17 @@ import {
   useLeftPanelStore,
 } from "@/stores/epics/left-panel-store";
 import { TaskPanelBotsTab } from "../task-panel-bots-tab";
-import { teammateTaskBots } from "../teammate-task-chats";
+import { cloudChatRowKey } from "@/lib/chats/unified-chat-list";
+import {
+  teammateTaskBots,
+  teammateThreadsOfOwnBots,
+} from "../teammate-task-chats";
 import { TaskPanelDrawerContext } from "../task-panel-drawer-context";
 import { useOpenTaskBots } from "../use-task-bots";
-import { TeammateTaskBotsContext } from "../use-teammate-task-bots";
+import {
+  TeammateTaskBotsContext,
+  TeammateThreadsOfOwnBotsContext,
+} from "../use-teammate-task-bots";
 
 vi.mock("@tanstack/react-virtual", async (importOriginal) =>
   (
@@ -64,6 +74,7 @@ const opened = vi.hoisted(() => ({
   inBotsPaneOnLeft: [] as Array<{ epicId: string; ref: unknown }>,
   inSidePane: [] as Array<{ epicId: string; ref: unknown }>,
   poolRef: null as object | null,
+  ownerAnswers: false,
   cloudRefFor: [] as Array<{ chatId: string; name: string }>,
   openLinks: [] as Array<{
     readonly url: string;
@@ -122,6 +133,7 @@ vi.mock(
 
 vi.mock("@/lib/chats/chat-open-tile-ref", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/chats/chat-open-tile-ref")>()),
+  cloudChatOpensLive: () => opened.ownerAnswers,
   makeCloudChatOpenTileRef: (input: {
     readonly chat: CloudChatSummaryV13;
     readonly name: string;
@@ -151,6 +163,7 @@ vi.mock("@/lib/host", async (importOriginal) => ({
 vi.mock("@/hooks/host/use-older-host-update", () => ({
   useOlderHostUpdate: () => ({
     update: () => undefined,
+    stopWork: null,
     pending: false,
     writable: true,
     remotePending: false,
@@ -302,6 +315,15 @@ function ThreadSurfaces(props: {
   );
 }
 
+/** The person's own bot as a team's computer records it. */
+const RECORDED: ReadonlySet<string> = new Set([
+  cloudChatRowKey({
+    taskId: EPIC_ID,
+    ownerUserId: "env_team",
+    chatId: "my-bot",
+  }),
+]);
+
 /** Whether the row's tooltips are off, as on a surface with no hover. */
 let tooltipsSuppressed = false;
 
@@ -329,13 +351,15 @@ function renderTabIn(
             value={__getOpenEpicRegistryForTests().peek(EPIC_ID)}
           >
             <TeammateTaskBotsContext
-              value={teammateTaskBots(teammates, {
-                artifactIds: [],
-              })}
+              value={teammateTaskBots(teammates, RECORDED)}
             >
-              <TaskPanelDrawerContext value={inDrawer}>
-                <BotsTab />
-              </TaskPanelDrawerContext>
+              <TeammateThreadsOfOwnBotsContext
+                value={teammateThreadsOfOwnBots(teammates, RECORDED)}
+              >
+                <TaskPanelDrawerContext value={inDrawer}>
+                  <BotsTab />
+                </TaskPanelDrawerContext>
+              </TeammateThreadsOfOwnBotsContext>
             </TeammateTaskBotsContext>
           </EpicSessionContext>
         </TooltipsSuppressedProvider>
@@ -370,9 +394,7 @@ function renderThreadSurfaces(
         <EpicSessionContext
           value={__getOpenEpicRegistryForTests().peek(EPIC_ID)}
         >
-          <TeammateTaskBotsContext
-            value={teammateTaskBots([], { artifactIds: [] })}
-          >
+          <TeammateTaskBotsContext value={teammateTaskBots([], new Set())}>
             <ThreadSurfaces chatIds={chatIds} ownerUserIds={ownerUserIds} />
           </TeammateTaskBotsContext>
         </EpicSessionContext>
@@ -381,8 +403,7 @@ function renderThreadSurfaces(
   );
 }
 
-const LOCK_LINE =
-  "On Dana's computer, not reachable from here. Opens read-only from the last published copy.";
+const LOCK_LINE = "Dana's bot · Read-only";
 
 beforeEach(() => {
   surfaceOwner.value = null;
@@ -392,9 +413,11 @@ beforeEach(() => {
   opened.inBotsPaneOnLeft = [];
   opened.inSidePane = [];
   opened.poolRef = null;
+  opened.ownerAnswers = false;
   opened.cloudRefFor = [];
   opened.openLinks = [];
   useTaskPanelStore.setState({ threadFilterByTabId: {} });
+  useThreadReadStore.setState({ viewerId: ME });
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   __resetChatOpenExpectationsForTests();
   warmTask([OWN_BOT]);
@@ -402,6 +425,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  useThreadReadStore.setState({ viewerId: null });
   __resetChatOpenExpectationsForTests();
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   coolAllEpics();
@@ -411,7 +435,7 @@ afterEach(() => {
 });
 
 describe("a teammate's bot in the Bots list", () => {
-  it("is listed after the person's own, with the side list's words for a chat on their computer", () => {
+  it("is listed after the person's own, saying whose it is and that it is read-only", () => {
     renderTab("bots", [THEIR_BOT]);
 
     const own = screen.getByTestId("task-panel-bot-row");
@@ -474,6 +498,37 @@ describe("a teammate's bot in the Bots list", () => {
     expect(opened.cloudRefFor).toEqual([]);
   });
 
+  it("takes over a saved copy although a bot with nothing published opens without its owner", () => {
+    const store = useEpicCanvasStore.getState();
+    const tabId = store.openEpicTab(EPIC_ID, "Task");
+    store.openTileInTab(
+      tabId,
+      makePublishedChatTileRef({
+        taskId: EPIC_ID,
+        chatId: "their-bot",
+        ownerUserId: "dana-user",
+        ownerHostId: "dana-host",
+        name: "Their bot",
+        hostId: HOST,
+      }),
+    );
+    opened.poolRef = makeOpenableNodeRef({
+      id: "their-bot",
+      instanceId: "their-bot-tab",
+      type: "chat",
+      name: "Their bot",
+      hostId: "dana-host",
+    });
+    renderTab("bots", [THEIR_BOT]);
+
+    fireEvent.click(screen.getByTestId("task-panel-teammate-bot-row"));
+
+    const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+    expect(Object.values(canvas?.tilesByInstanceId ?? {})).toMatchObject([
+      { type: "chat", id: "their-bot", hostId: "dana-host" },
+    ]);
+  });
+
   it("changes nothing when no teammate's bot is given", () => {
     renderTab("bots", []);
 
@@ -499,7 +554,9 @@ describe("a teammate's bot in the Bots list", () => {
     expect(
       within(theirThread).getByText("Title of their-thread"),
     ).not.toBeNull();
-    expect(within(theirThread).getByText(LOCK_LINE)).not.toBeNull();
+    expect(
+      within(theirThread).getByText("Dana's thread · Read-only"),
+    ).not.toBeNull();
     expect(theirThread.querySelector("svg.lucide-lock")).not.toBeNull();
 
     fireEvent.contextMenu(theirThread);
@@ -514,6 +571,103 @@ describe("a teammate's bot in the Bots list", () => {
       },
     ]);
     expect(opened.inBotsPane).toEqual([]);
+  });
+
+  describe("on a team's computer", () => {
+    const TEAM_BOT = cloudRowForOwner("team-bot", "env_team", {
+      chatKind: "bot",
+    });
+
+    it("lists a colleague's bot, with no lock while that computer answers", () => {
+      opened.ownerAnswers = true;
+      renderTab("bots", [TEAM_BOT]);
+
+      const row = screen.getByTestId("task-panel-teammate-bot-row");
+      expect(within(row).getByText("Title of team-bot")).not.toBeNull();
+      expect(within(row).getByText("Team computer")).not.toBeNull();
+      expect(row.querySelector("svg.lucide-lock")).toBeNull();
+      expect(screen.getByText("Bots").parentElement?.textContent).toContain(
+        "2",
+      );
+    });
+
+    it("shows Moving in place of Team computer on both rows", () => {
+      opened.ownerAnswers = true;
+      renderTab("bots", [
+        TEAM_BOT,
+        cloudRowForOwner("team-thread", "env_team", {
+          chatKind: "thread",
+          threadOf: "team-bot",
+        }),
+      ]);
+      act(() => useTaskPanelStore.getState().setThreadFilter(TAB, "all"));
+      for (const kind of ["bot", "thread"]) {
+        const row = screen.getByTestId(`task-panel-teammate-${kind}-row`);
+        expect(row.textContent).toContain("Team computer");
+        moveRow(EPIC_ID, `team-${kind}`);
+        expect.soft(row.textContent).toContain("Moving");
+        expect.soft(row.textContent).not.toContain("Team computer");
+      }
+    });
+
+    it("locks it, and names no other person, while that computer is out of reach", () => {
+      renderTab("bots", [TEAM_BOT]);
+
+      const row = screen.getByTestId("task-panel-teammate-bot-row");
+      expect(
+        within(row).getByText(
+          "On the team's computer, not reachable from here. Opens read-only from the last published copy.",
+        ),
+      ).not.toBeNull();
+      expect(row.querySelector("svg.lucide-lock")).not.toBeNull();
+    });
+
+    it("lists the person's own threads the records do not have under My threads too, and a colleague's thread of the person's bot under All threads", () => {
+      const team = { isOwnedByViewer: true } as const;
+      renderTab("bots", [
+        TEAM_BOT,
+        cloudRowForOwner("my-bot", "env_team", {
+          ...team,
+          chatKind: "bot",
+          creatorUserId: ME,
+        }),
+        cloudRowForOwner("mine-on-theirs", "env_team", {
+          chatKind: "thread",
+          threadOf: "team-bot",
+          ...team,
+          creatorUserId: ME,
+        }),
+        cloudRowForOwner("theirs-on-mine", "env_team", {
+          ...team,
+          creatorUserId: "teammate",
+          chatKind: "thread",
+          threadOf: "my-bot",
+        }),
+        cloudRowForOwner("mine-on-mine", "env_team", {
+          chatKind: "thread",
+          threadOf: "my-bot",
+          ...team,
+          creatorUserId: ME,
+          createdAt: 1,
+        }),
+      ]);
+      const listed = (): Array<string | null> =>
+        screen
+          .queryAllByTestId("task-panel-teammate-thread-row")
+          .map((row) => row.getAttribute("data-chat-id"));
+
+      expect(listed()).toEqual(["mine-on-mine", "mine-on-theirs"]);
+
+      act(() => {
+        useTaskPanelStore.getState().setThreadFilter(TAB, "all");
+      });
+
+      expect(listed()).toEqual([
+        "theirs-on-mine",
+        "mine-on-mine",
+        "mine-on-theirs",
+      ]);
+    });
   });
 
   it("nests shared thread ids inside each owner's bot block and draws rails past a branch", () => {
@@ -909,7 +1063,7 @@ describe("external thread titles and links", () => {
     expect(opened.inBotsPaneOnLeft).toEqual([]);
   });
 
-  it("rejects known parent host or owner mismatches and keeps legacy bare-id navigation", () => {
+  it("rejects a known parent owner mismatch, and keeps navigation to a parent on another host and legacy bare-id navigation", () => {
     addThreadProjection(
       chatProjection("other-host-parent", {
         title: "Other host parent",
@@ -978,19 +1132,29 @@ describe("external thread titles and links", () => {
     );
 
     const headers = screen.getAllByTestId("courier-thread-header");
-    for (const title of [
-      "Other host parent thread",
-      "Other owner parent thread",
-    ]) {
+    const headerOf = (title: string) => {
       const header = headers.find((item) => item.textContent.includes(title));
       if (header === undefined) throw new Error(`Missing header for ${title}`);
-      const openButton = within(header).getByRole("button", {
-        name: "Open Bot",
-      });
-      expect(openButton.hasAttribute("disabled")).toBe(true);
-      expect(header.querySelector('[data-testid^="bot-mascot-"]')).toBeNull();
-    }
+      return header;
+    };
+    const otherOwner = headerOf("Other owner parent thread");
+    expect(
+      within(otherOwner)
+        .getByRole("button", { name: "Open Bot" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+    expect(otherOwner.querySelector('[data-testid^="bot-mascot-"]')).toBeNull();
     expect(opened.inBotsPaneOnLeft).toEqual([]);
+
+    fireEvent.click(
+      within(headerOf("Other host parent thread")).getByRole("button", {
+        name: "Open Other host parent",
+      }),
+    );
+    expect(opened.inBotsPaneOnLeft.map(({ ref }) => ref)).toMatchObject([
+      { id: "other-host-parent", hostId: "host-b" },
+    ]);
+    opened.inBotsPaneOnLeft.length = 0;
 
     const legacyHeader = headers.find((item) =>
       item.textContent.includes("Legacy parent thread"),
@@ -1046,7 +1210,7 @@ describe("external thread titles and links", () => {
     const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
     if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
     const parent = handle.store.getState().chats.byId["mutable-parent"];
-    Object.assign(parent, { hostId: "host-b" });
+    Object.assign(parent, { userId: "another-user" });
     fireEvent.click(button);
 
     expect(opened.inBotsPaneOnLeft).toEqual([]);
@@ -1175,7 +1339,7 @@ describe("external thread titles and links", () => {
     expect(opened.openLinks).toEqual([
       {
         url: "https://slack.com/archives/C123/p456",
-        kind: "app",
+        kind: "service",
         event: null,
       },
     ]);

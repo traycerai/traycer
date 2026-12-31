@@ -1,13 +1,16 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
+  act,
   cleanup,
   fireEvent,
   render as testingRender,
   screen,
 } from "@testing-library/react";
 import type { ReactElement, ReactNode } from "react";
+import { toast } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { chatProjection } from "@/components/chat/__tests__/agent-reference-chip-support";
+import { ChatSendOffReasonContext } from "@/components/chat/chat-send-off-reason-context";
 import { TextSegment } from "@/components/chat/segments/text-segment";
 import type { EpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
@@ -279,6 +282,67 @@ describe("TextSegment next steps rendering", () => {
 
     expect(onSend).toHaveBeenCalledTimes(2);
   });
+
+  it("leaves a step already sent plainly disabled when the others say why", () => {
+    const segment = (reason: string | null) => (
+      <ChatSendOffReasonContext value={reason}>
+        <TextSegment
+          findUnitId={null}
+          markdown={COMPLETE_BLOCK}
+          isStreaming={false}
+          nextStepActions={{ canSend: reason === null, onSend: () => true }}
+        />
+      </ChatSendOffReasonContext>
+    );
+    const { rerender } = render(segment(null));
+    fireEvent.click(screen.getByRole("button", { name: FIRST_NEXT_STEP }));
+    rerender(segment("Preparing Claude Code… 40%"));
+    const sent = screen.getByRole<HTMLButtonElement>("button", {
+      name: FIRST_NEXT_STEP,
+    });
+    const other = screen.getByRole("button", {
+      name: "Review the changed files with /review-files",
+    });
+    const toastsBefore = toast.getToasts().length;
+
+    expect(other.getAttribute("aria-disabled")).toBe("true");
+    expect(sent.disabled).toBe(true);
+    expect(sent.getAttribute("aria-disabled")).toBeNull();
+    fireEvent.click(sent);
+    expect(toast.getToasts().slice(toastsBefore)).toEqual([]);
+  });
+
+  it.each([true, false])(
+    "locks a pending step only if the send is accepted (%s)",
+    async (accepted) => {
+      const send = Promise.withResolvers<boolean>();
+      render(
+        <TextSegment
+          findUnitId={null}
+          markdown={COMPLETE_BLOCK}
+          isStreaming={false}
+          nextStepActions={{
+            canSend: true,
+            onSend: () => send.promise,
+          }}
+        />,
+      );
+      const step = screen.getByRole("button", { name: FIRST_NEXT_STEP });
+
+      fireEvent.click(step);
+
+      expect(step.hasAttribute("disabled")).toBe(false);
+      await act(async () => {
+        send.resolve(accepted);
+        await send.promise;
+      });
+      expect(
+        screen
+          .getByRole("button", { name: FIRST_NEXT_STEP })
+          .hasAttribute("disabled"),
+      ).toBe(accepted);
+    },
+  );
 
   it("copies a prompt from the trailing next step copy button", () => {
     const onSend = vi.fn(() => true);

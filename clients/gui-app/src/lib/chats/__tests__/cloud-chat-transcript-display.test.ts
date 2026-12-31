@@ -147,6 +147,57 @@ function codexRetryChat(
   };
 }
 
+describe("an emptied to-do list", () => {
+  it.each([
+    {
+      what: "leaves out its card beside other content",
+      withOther: true,
+      assistantRows: [["m:1:m-assistant", ["b:1:other"]]],
+    },
+    {
+      what: "leaves out a message that holds nothing else",
+      withOther: false,
+      assistantRows: [],
+    },
+  ])("$what", async ({ withOther, assistantRows }) => {
+    const presented = await present({ resolvable: null });
+    const other = codexRetryBlock(presented, {
+      blockId: "other",
+      code: "PROVIDER_AUTH_FAILED",
+      message: "Provider authentication failed",
+    });
+    const raw = {
+      blockId: "todo",
+      parentBlockId: null,
+      status: "completed",
+      timestamp: 20,
+      type: "todo",
+      items: [],
+    };
+    const emptied: PresentedContentBlock = {
+      ...other,
+      blockId: "todo",
+      variant: "todo",
+      known: snapshotContentBlockSchema.parse(raw),
+      raw,
+    };
+    const transcript = buildCloudChatTranscript(
+      codexRetryChat(presented, {
+        turnId: "turn-emptied",
+        blocks: withOther ? [emptied, other] : [emptied],
+        events: [],
+      }),
+    );
+
+    expect(
+      transcript.messages
+        .filter((message) => message.key !== "m:3:m-assistant-2")
+        .filter((message) => message.variant === "assistant")
+        .map((message) => [message.key, message.blocks.map(({ key }) => key)]),
+    ).toEqual(assistantRows);
+  });
+});
+
 describe("nothing is dropped", () => {
   it("gives an unknown block type a row of its own", async () => {
     const transcript = buildCloudChatTranscript(

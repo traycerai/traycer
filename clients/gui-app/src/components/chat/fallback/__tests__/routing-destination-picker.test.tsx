@@ -1295,6 +1295,21 @@ describe("RoutingDestinationPicker", () => {
         });
       });
 
+      it("replaces a refusal with the warning for the newly picked destination", async () => {
+        await mountFailedAt(ULTRA_FAILED, []);
+        fireEvent.click(option(/GPT-6-Astra/));
+        kit.mutationResult = { outcome: "rung_unavailable", detail: null };
+        fireEvent.click(footerConfirm());
+        expect(statusLines()).toContain("Couldn't switch just now.");
+
+        fireEvent.click(option(/GPT-6-Sol/));
+
+        expect(statusLines()).toContain(
+          "Ultrafast isn't available on GPT-6-Sol. No Speed tier is selected.",
+        );
+        expect(statusLines()).not.toContain("Couldn't switch just now.");
+      });
+
       it("says availability could not be confirmed when the target model read is unavailable", async () => {
         kit.modelsQueryUnavailableFor = "codex";
         await mountFailedAt(ULTRA_FAILED, []);
@@ -1780,6 +1795,14 @@ describe("RoutingDestinationPicker", () => {
       fireEvent.click(screen.getByRole("tab", { name: "Codex" }));
       expect(option(/GPT-5/)).not.toBeNull();
     });
+  });
+
+  it("still lists a provider the host never judges on", async () => {
+    kit.codexNeverJudges = true;
+    mount(failedTurn(["switch"]));
+    await open();
+
+    expect(catalogGpt5()).not.toBeNull();
   });
 
   describe("the Max Mode label follows the tuple Switch sends", () => {
@@ -2291,6 +2314,7 @@ describe("RoutingDestinationPicker", () => {
         followSelectionRef,
         onOpenChange: null,
         footer: null,
+        listsHarness: null,
       };
 
       render(

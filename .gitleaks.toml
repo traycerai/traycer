@@ -275,3 +275,62 @@ condition = "AND"
 regexTarget = "secret"
 paths = ['''^protocol/src/environment/__tests__/connector-returns\.test\.ts$''']
 regexes = ['''^7c9e6679-7425-40de-944b-e07fc1f90ae7$''']
+
+[[rules.allowlists]]
+description = "Made-up install UUID in the computer Connectors suite: `installKey` `660e8400-e29b-41d4-a716-446655440023` is one of a run of fixture ids (…0021, …0023, …0024) that count up from the RFC 4122 example UUID. It names no real installation; the generic-api-key rule fires on the constant name. Scoped to the exact value and the one suite so any other value there still reports. The full-history Secret scan reads the unmerged branch that introduces it (`connectors/not-connected-word`, #7068), so main needs this before it lands."
+condition = "AND"
+regexTarget = "secret"
+paths = [
+  '''^clients/gui-app/src/components/settings/hosts/tabs/__tests__/host-extension-segments\.test\.tsx$''',
+]
+regexes = ['''^660e8400-e29b-41d4-a716-446655440023$''']
+
+[[rules.allowlists]]
+description = "Made-up secret id in the revision reread suite: `SECRET_ID` `3f2b0c1e-6a55-4d0e-9a39-1c9d6f0b6a11` is the id the test's service gives a secret it creates. The id names a secret and never holds its value; the generic-api-key rule fires on the constant name. Scoped to the exact value and the one suite so any other value there still reports."
+condition = "AND"
+regexTarget = "secret"
+paths = [
+  '''^clients/gui-app/src/hooks/environment/__tests__/revision-rereads\.test\.tsx$''',
+]
+regexes = ['''^3f2b0c1e-6a55-4d0e-9a39-1c9d6f0b6a11$''']
+
+[[rules.allowlists]]
+description = "Made-up install UUID in the Discord connector page suite: `installKey` `4a1f0c52-6d3e-4b7a-9c8d-2e1f0a3b4c5d` is the id of a connector install in the suite's fixture. It names no real installation and is never a credential; the generic-api-key rule fires on the field name. Scoped to the exact value and the one suite so any other value there still reports. The full-history Secret scan reads the unmerged branch that introduces it (`integration/connectors-redesign-discord`), so main needs this before it lands."
+condition = "AND"
+regexTarget = "secret"
+paths = ['''^protocol/src/environment/__tests__/connector-discord\.test\.ts$''']
+regexes = ['''^4a1f0c52-6d3e-4b7a-9c8d-2e1f0a3b4c5d$''']
+
+[[rules.allowlists]]
+description = "Name of a key press in the caret browser test: `Shift+ArrowLeft` in its `key` field is what the test presses on the keyboard, never a credential; the generic-api-key rule fires on the field name. Scoped to the exact value and the one suite so any other value there still reports. The full-history Secret scan reads the unmerged branch that introduces it (`fix/caret-key-after-focus`), so main needs this before it lands."
+condition = "AND"
+regexTarget = "secret"
+paths = [
+  '''^clients/gui-app/browser-tests/caret-input-after-focus\.spec\.ts$''',
+]
+regexes = ['''^Shift\+ArrowLeft$''']
+
+[[rules.allowlists]]
+description = "Made-up key in the custom connector form suite: `sk-test-123456789` is what the test pastes after an address to check that the form takes a key out of the box. It counts up and opens nothing; the generic-api-key rule fires on the word `key:` before it. Scoped to the exact value and the one suite so any other value there still reports. The full-history Secret scan reads the unmerged branch that introduces it (`fix/custom-connector-address`), so main needs this before it lands."
+condition = "AND"
+regexTarget = "secret"
+paths = [
+  '''^protocol/src/environment/__tests__/custom-connector-form\.test\.ts$''',
+]
+regexes = ['''^sk-test-123456789$''']
+
+[[rules.allowlists]]
+description = "Made-up provider key in the Providers settings suite: `sk-9fA3kLm2Qx7ZpR4tVb8NcW1yHd6Je5Gs` is what the tests type into a provider's key field and save. It opens nothing. `.gitleaksignore` accepts the same value at the older commits that moved it; this entry holds when the file is edited or split again. Scoped to the exact value and the one suite so any other value there still reports."
+condition = "AND"
+regexTarget = "secret"
+paths = [
+  '''^clients/gui-app/src/components/settings/panels/__tests__/providers-settings-panel\.test\.tsx$''',
+]
+regexes = ['''^sk-9fA3kLm2Qx7ZpR4tVb8NcW1yHd6Je5Gs$''']
+
+[[rules.allowlists]]
+description = "The packed xterm module on the unmerged prototype/mobile-expo-chat branch initializes its FourKeyMap and TwoKeyMap exports to undefined. The scanner captures part of that assignment as a key."
+condition = "AND"
+regexTarget = "secret"
+paths = ['''^clients/mobile-expo/src/ui/tools/terminal/page/generated\.ts$''']
+regexes = ['''^n\.TwoKeyMap=void$''']

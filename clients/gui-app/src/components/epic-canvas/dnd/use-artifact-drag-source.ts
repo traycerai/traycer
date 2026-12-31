@@ -5,6 +5,7 @@ import {
 } from "@dnd-kit/core";
 import { useId, useMemo } from "react";
 import type { EpicArtifactKind } from "@traycer/protocol/common/registry";
+import type { HtmlArtifactVersionSelection } from "@traycer/protocol/host/epic/html-artifact-versions";
 import {
   CHAT_ARTIFACT_DND_TYPE,
   getChatArtifactDragId,
@@ -13,15 +14,17 @@ import {
 import { useDragSourceDisabled } from "@/components/epic-canvas/dnd/use-drag-source-disabled";
 
 /**
- * Artifact identity a drag source carries. Identity ONLY - no
- * `instanceId` (minted per drop at commit time, constraint C2). `null` when the
- * caller has no draggable identity to offer.
+ * Artifact identity a drag source carries. No `instanceId`: that is minted per
+ * drop at commit time (constraint C2). `null` when the caller has no draggable
+ * identity to offer.
  */
 export interface ArtifactDragIdentity {
   readonly id: string;
   readonly type: EpicArtifactKind;
   readonly name: string;
   readonly hostId: string;
+  /** {@link EpicCanvasChatArtifactDragData.artifact}'s field of this name. */
+  readonly shownHtmlVersion?: HtmlArtifactVersionSelection | null;
 }
 
 /**
@@ -34,8 +37,8 @@ export interface ArtifactDragIdentity {
  *
  * - Callers supply their exact owning `viewTabId`; a missing owner makes the
  *   source non-draggable rather than resolving globally to an active/MRU tab.
- * - C2: the payload carries identity only; the `instanceId` is minted per drop
- *   at commit time, so it is absent here.
+ * - C2: the `instanceId` is minted per drop at commit time, so it is absent
+ *   here.
  * - C3: the drag id keys on `useId()`, not the artifact id, because the same
  *   artifact can appear many times in one thread.
  */
@@ -62,6 +65,7 @@ export function useArtifactDragSource(args: {
   const type = identity === null ? null : identity.type;
   const name = identity === null ? null : identity.name;
   const hostId = identity === null ? null : identity.hostId;
+  const shownHtmlVersion = identity?.shownHtmlVersion;
   const dragData = useMemo<EpicCanvasChatArtifactDragData | undefined>(() => {
     if (!enabled) return undefined;
     if (epicId === undefined || epicId.length === 0) return undefined;
@@ -73,9 +77,9 @@ export function useArtifactDragSource(args: {
       kind: CHAT_ARTIFACT_DND_TYPE,
       epicId,
       viewTabId,
-      artifact: { id, type, name, hostId },
+      artifact: { id, type, name, hostId, shownHtmlVersion },
     };
-  }, [enabled, epicId, viewTabId, id, type, name, hostId]);
+  }, [enabled, epicId, viewTabId, id, type, name, hostId, shownHtmlVersion]);
 
   // Folded into `isDraggable` rather than only into `disabled`, so a caller's
   // grab cursor and drag chrome drop out with the gesture instead of advertising

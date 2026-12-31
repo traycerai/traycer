@@ -1,3 +1,4 @@
+import { useHome } from "../../../../../scripts/test-home";
 import { mkdtempSync, rmSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
@@ -17,6 +18,7 @@ import type { IWebSocketFactory } from "../../../../shared/host-transport/ws-fac
 // test's time budget: on a cold machine that first load alone outlasts it.
 // Each test still evaluates its own copy after `vi.resetModules()`.
 import "../engine";
+import "@traycer/protocol/host/registry";
 
 // `traycer doctor` on a managed machine (a sandbox) asks the host for
 // `host.status` through the managed door. A status check the host never
@@ -28,8 +30,7 @@ vi.mock("node:os", async (importOriginal) => {
   return { ...actual, homedir: () => osHome.current || actual.tmpdir() };
 });
 
-const ORIGINAL_HOME = process.env.HOME;
-const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
+let restoreHome: (() => void) | undefined;
 const VERSION = "1.2.0";
 const HOST_ID = "host-1";
 const LATE_ANSWER =
@@ -189,9 +190,10 @@ function opened(count: number): Promise<void> {
 beforeEach(async () => {
   workHome = mkdtempSync(join(tmpdir(), "traycer-doctor-managed-status-"));
   osHome.current = workHome;
-  process.env.HOME = workHome;
-  process.env.USERPROFILE = workHome;
+  restoreHome = useHome(workHome);
   vi.resetModules();
+  // The first call loads it, and fake time would run on while it does.
+  await (await import("../../internal/host-contract")).loadHostContract();
   doorSockets = [];
   dropAfterRequest = false;
   errorAfterOpen = false;
@@ -217,10 +219,7 @@ afterEach(async () => {
   await new Promise<void>((resolve) => {
     server.close(() => resolve());
   });
-  if (ORIGINAL_HOME === undefined) delete process.env.HOME;
-  else process.env.HOME = ORIGINAL_HOME;
-  if (ORIGINAL_USERPROFILE === undefined) delete process.env.USERPROFILE;
-  else process.env.USERPROFILE = ORIGINAL_USERPROFILE;
+  restoreHome?.();
   rmSync(workHome, { recursive: true, force: true });
   vi.restoreAllMocks();
   for (const module of [

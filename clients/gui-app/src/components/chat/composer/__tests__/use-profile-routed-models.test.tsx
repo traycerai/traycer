@@ -1,4 +1,4 @@
-import { act, renderHook, waitFor } from "@testing-library/react";
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import {
   QueryClient,
   QueryClientProvider,
@@ -131,6 +131,7 @@ describe("default model route evidence", () => {
     });
   });
   afterEach(() => {
+    cleanup();
     vi.useRealTimers();
   });
   it("clears the cold warning once the ambient route resolves to Opus", async () => {
@@ -359,6 +360,7 @@ describe("catalog route for the selected profile's alias", () => {
     });
   });
   afterEach(() => {
+    cleanup();
     vi.useRealTimers();
   });
   it("hides an Opus catalog row when no folder can be asked", () => {

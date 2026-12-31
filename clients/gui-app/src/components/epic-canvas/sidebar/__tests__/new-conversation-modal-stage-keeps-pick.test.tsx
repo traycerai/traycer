@@ -1,3 +1,8 @@
+import {
+  clearPrestartHosts,
+  installPrestartHost,
+} from "@/lib/epics/__tests__/new-chat-prestart-host-mocks";
+import { FakePrestartClient } from "@/lib/epics/__tests__/new-chat-prestart-fixtures";
 import { useRef, useState, type ReactNode } from "react";
 import type { ModelOption } from "@/components/home/data/landing-options";
 import userEvent from "@testing-library/user-event";
@@ -23,6 +28,7 @@ import type { ComposerPromptEditorHandle } from "@/components/chat/composer/comp
 import type { SandboxStagingSurface } from "@/components/composer/use-sandbox-staging";
 import { createComposerEditorIncarnation } from "@/lib/composer/composer-editor-incarnation";
 import type { ComposerToolbarStore } from "@/stores/composer/composer-toolbar-store";
+import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 
 // What the host can run: the person's Codex pick is not among it, so Claude
 // is shown.
@@ -34,6 +40,7 @@ const host = vi.hoisted(() => ({
     ],
   },
   toolbar: null as ComposerToolbarStore | null,
+  authored: undefined as ComposerBodyProps["onAuthoredDocumentChange"],
   bodySubmit: null as (() => void) | null,
   installEditor: null as (() => void) | null,
   sandboxStaging: null as SandboxStagingSurface | null,
@@ -43,10 +50,19 @@ const host = vi.hoisted(() => ({
   traycerHostModels: [{ slug: "traycer-default", label: "traycer-default" }],
   accountSpecificModels: false,
   workModelsLimited: false,
+  /** The computer the dialog is on. */
+  placementHostId: "host-a",
+  /** The task's bots. */
+  chats: {
+    byId: {},
+    allIds: [] as string[],
+  },
   createChat: vi.fn((_input: unknown): Promise<unknown> => Promise.resolve({})),
   providers: undefined as
     | ReadonlyArray<{
         readonly providerId: string;
+        readonly enabled?: boolean;
+        readonly authPending?: boolean;
         readonly auth: { readonly status: string };
         readonly profiles: readonly {
           readonly profileId: string;
@@ -236,6 +252,7 @@ vi.mock("@/hooks/providers/use-providers-list-query", () => {
 vi.mock("@/components/home/composer/composer-body", () => ({
   ComposerBody: (props: ComposerBodyProps) => {
     host.toolbar = props.toolbarStore;
+    host.authored = props.onAuthoredDocumentChange;
     host.bodySubmit = props.onSubmit;
     host.installEditor = () => {
       props.editorRef.current = editorHandle();
@@ -257,14 +274,14 @@ vi.mock("@/components/home/composer/composer-body", () => ({
 }));
 
 const stubHostClient = {
-  getActiveHostId: () => "host-a",
+  getActiveHostId: () => host.placementHostId,
   getRequestContext: () => null,
   getRequestContextUserId: () => null,
 };
 vi.mock("@/hooks/host/use-composer-placement", () => ({
   useEpicConversationPlacement: () => {
     const target = {
-      resolvedHostId: "host-a",
+      resolvedHostId: host.placementHostId,
       client: stubHostClient,
       hostLabel: "Studio Mac",
       isPinned: false,
@@ -275,7 +292,7 @@ vi.mock("@/hooks/host/use-composer-placement", () => ({
         selection: null,
         honoredSelection: null,
         setSelection: () => undefined,
-        resolvedHostId: "host-a",
+        resolvedHostId: host.placementHostId,
         isPinned: false,
         latchOnFirstUse: () => undefined,
       },
@@ -283,14 +300,18 @@ vi.mock("@/hooks/host/use-composer-placement", () => ({
       submitTarget: target,
       hostLabelFor: () => "Studio Mac",
       followsEffective: true,
+      nothingCanTake: false,
+      ownerPending: false,
+      thisComputerAllowed: true,
     };
   },
 }));
-vi.mock("@/hooks/sandboxes/use-sandbox-agent-gate", () => ({
-  useSandboxAgentGate: () => ({ blocked: false, hint: null, notice: null }),
-}));
 vi.mock("@/components/composer/use-staged-sandbox-send", () => ({
-  useStagedSandboxSend: () => ({ intercept: () => false, line: null }),
+  useStagedSandboxSend: () => ({
+    intercept: () => false,
+    preparation: null,
+    line: null,
+  }),
   useStagedSandboxHandoff: () => undefined,
 }));
 vi.mock("@/hooks/composer/use-composer-mirror-line", () => ({
@@ -339,17 +360,23 @@ vi.mock("@/components/settings/host-scope/use-host-options", async () => {
   });
   return { useHostOptions: () => options };
 });
-vi.mock("@/hooks/worktree/use-latest-conversation-workspace-seed", () => ({
-  useLatestConversationWorkspaceSeed: () => ({ seed: null, pending: false }),
-  latestCreatedConversationOwner: () => null,
-}));
+vi.mock(
+  "@/hooks/worktree/use-latest-conversation-workspace-seed",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/worktree/use-latest-conversation-workspace-seed")
+    >()),
+    useLatestConversationWorkspaceSeed: () => ({ seed: null, pending: false }),
+  }),
+);
 vi.mock("@/hooks/worktree/use-owner-workspace-inheritance-seed", () => ({
   useOwnerWorkspaceInheritanceSeed: () => ({ seed: null }),
 }));
 vi.mock("@/hooks/use-epic-store", () => ({
-  useEpicStore: () => ({
-    chats: { byId: {}, allIds: [] },
-  }),
+  useEpicStore: (
+    select: (state: { readonly chats: typeof host.chats }) => unknown,
+  ) => select({ chats: host.chats }),
+  useMaybeEpicStore: (_selector: unknown, fallback: unknown) => fallback,
 }));
 vi.mock("@/providers/use-runner-host", () => ({
   useRunnerHost: () => ({
@@ -422,7 +449,6 @@ vi.mock(
 );
 vi.mock("@/lib/attachments/use-attachment-blob-src", () => ({
   useEpicImageFetcher: () => vi.fn(),
-  useEpicAttachmentBytesPresence: () => null,
 }));
 vi.mock("@/stores/epics/canvas/store", () => ({
   useEpicCanvasStore: {
@@ -524,6 +550,7 @@ function Harness() {
               parentId={null}
               hostId={null}
               dismissPickerRef={dismissPickerRef}
+              inTile={false}
               onSubmitted={vi.fn()}
             />
           </NewConversationTransientContext.Provider>
@@ -584,6 +611,7 @@ function draftSettings(): ChatRunSettings | null | undefined {
 beforeEach(() => {
   localStorage.clear();
   host.toolbar = null;
+  host.authored = undefined;
   host.bodySubmit = null;
   host.installEditor = null;
   host.sandboxStaging = null;
@@ -599,6 +627,8 @@ beforeEach(() => {
   ];
   host.accountSpecificModels = false;
   host.workModelsLimited = false;
+  host.placementHostId = "host-a";
+  host.chats = { byId: {}, allIds: [] };
   host.createChat.mockReset();
   host.providers = [];
   host.providersFetchStatus = "idle";
@@ -621,6 +651,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  clearPrestartHosts();
   useAuthStore.setState({
     status: "signed-out",
     contextMetadata: null,
@@ -923,6 +954,49 @@ describe("a new conversation following the default account", () => {
   afterEach(() => {
     useComposerRunSettingsStore.getState().resetForTests();
     host.providers = [];
+  });
+
+  it("holds a new conversation until the first account check answers, including Enter", async () => {
+    const client = new FakePrestartClient("new-conversation");
+    installPrestartHost(host.placementHostId, client, { held: 0 });
+    const [provider] = claudeListing(["profile-work"]);
+    const auth = { status: "unknown" };
+    host.providers = [
+      {
+        ...provider,
+        auth,
+        enabled: true,
+        authPending: true,
+        profiles: provider.profiles.map((profile) => ({ ...profile, auth })),
+      },
+    ];
+    useNewConversationModalStore.getState().setContent(EPIC_ID, DIRTY_CONTENT);
+    const view = renderModal();
+    act(() => host.installEditor?.());
+    const send = screen.getByRole<HTMLButtonElement>("button", {
+      name: "Send",
+    });
+    expect(send.disabled).toBe(true);
+    act(() => host.authored?.());
+    expect(client.sessions).toHaveLength(0);
+    act(() => host.bodySubmit?.());
+    expect(host.createChat).not.toHaveBeenCalled();
+
+    host.providers = [provider];
+    view.rerender(<Harness />);
+    await waitFor(() => expect(send.disabled).toBe(false));
+    expect(
+      client.sessions.map((session) => session.params.settings.profileId),
+    ).toEqual(["profile-work"]);
+    await userEvent.click(send);
+    await waitFor(() => expect(host.createChat).toHaveBeenCalledTimes(1));
+    expect(
+      payloadAt(host.createChat.mock.calls[0]?.[0], [
+        "initialMessage",
+        "settings",
+        "profileId",
+      ]),
+    ).toBe("profile-work");
   });
 
   const savedWork: ChatRunSettings = {
@@ -1279,7 +1353,7 @@ describe("a new conversation following the default account", () => {
     if (patch === undefined || patch.draftId === null) {
       throw new Error("expected a draft id");
     }
-    newChatDraftRememberSynced(patch.draftId, 2, patch.generation);
+    newChatDraftRememberSynced(patch.draftId, 2, patch.generation, undefined);
     expect(applyNewChatHostDocument(terminalEcho(patch.draftId, 3))).toBe(true);
     const after =
       useNewConversationModalStore.getState().draftPatchesByEpicId[EPIC_ID];
@@ -1356,7 +1430,12 @@ describe("a new conversation following the default account", () => {
       throw new Error("the foreign document dropped the patch");
     expect(held.content).toEqual(localContent);
     expect(held.hostRevision).toBe(ownRevision + 1);
-    newChatDraftRememberSynced(patch.draftId, ownRevision, held.generation);
+    newChatDraftRememberSynced(
+      patch.draftId,
+      ownRevision,
+      held.generation,
+      undefined,
+    );
     expect(
       applyNewChatHostDocument(terminalEcho(patch.draftId, ownRevision + 1)),
     ).toBe(true);
@@ -1427,3 +1506,95 @@ function terminalEcho(draftId: string, revision: number): DraftDocument {
     },
   };
 }
+
+describe("a new-conversation modal on a computer with no last used agent", () => {
+  const CLAUDE_RUN: ChatRunSettings = {
+    ...PICK,
+    harnessId: "claude",
+    model: "sonnet-5.5",
+  };
+
+  beforeEach(() => {
+    host.harnesses = {
+      harnesses: [
+        { id: "claude", available: true },
+        { id: "codex", available: true },
+      ],
+    };
+    useComposerRunSettingsStore.getState().resetForTests();
+    // Nothing picked in the dialog: it shows what it is seeded with.
+    useNewConversationModalStore.getState().resetForTests();
+  });
+
+  function latestBotUsed(settings: ChatRunSettings): void {
+    host.chats = {
+      byId: { "bot-latest": chatProjection("bot-latest", { settings }) },
+      allIds: ["bot-latest"],
+    };
+  }
+
+  function shownAgent() {
+    const { harnessId, modelSlug } = toolbar().getState().selection;
+    return { harnessId, modelSlug };
+  }
+
+  it.each([{ oldRecord: false }, { oldRecord: true }])(
+    "keeps the agent it showed when it moves there, not the latest bot's (old record: $oldRecord)",
+    ({ oldRecord }) => {
+      useComposerRunSettingsStore
+        .getState()
+        .setEpicRunSettings(EPIC_ID, "host-a", CLAUDE_RUN, 1);
+      if (oldRecord) {
+        useComposerRunSettingsStore.setState({
+          legacyEpicRunSettingsByEpicId: {
+            [EPIC_ID]: { settings: PICK, updatedAt: 1 },
+          },
+        });
+      }
+      latestBotUsed(PICK);
+      const view = renderModal();
+      expect(shownAgent()).toEqual({
+        harnessId: "claude",
+        modelSlug: "sonnet-5.5",
+      });
+
+      host.placementHostId = "host-b";
+      view.rerender(<Harness />);
+
+      expect(toolbar().getState().catalog.hostId).toBe("host-b");
+      expect(shownAgent()).toEqual({
+        harnessId: "claude",
+        modelSlug: "sonnet-5.5",
+      });
+    },
+  );
+
+  it("shows the latest bot's agent when it opens there, and keeps it when a newer bot is added", () => {
+    latestBotUsed(CLAUDE_RUN);
+    host.placementHostId = "host-b";
+
+    const view = renderModal();
+
+    expect(shownAgent()).toEqual({
+      harnessId: "claude",
+      modelSlug: "sonnet-5.5",
+    });
+
+    host.chats = {
+      byId: {
+        ...host.chats.byId,
+        "bot-newer": chatProjection("bot-newer", {
+          createdAt: 1,
+          settings: PICK,
+        }),
+      },
+      allIds: ["bot-latest", "bot-newer"],
+    };
+    view.rerender(<Harness />);
+
+    expect(shownAgent()).toEqual({
+      harnessId: "claude",
+      modelSlug: "sonnet-5.5",
+    });
+  });
+});

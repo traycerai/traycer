@@ -37,10 +37,8 @@ function bodies(omitted: readonly HostOverviewTab[]): HostOverviewTabBodies {
   const omittedSet = new Set<HostOverviewTab>(omitted);
   return {
     overview: body("overview", omittedSet),
+    running: body("running", omittedSet),
     updates: body("updates", omittedSet),
-    providers: body("providers", omittedSet),
-    variables: body("variables", omittedSet),
-    worktrees: body("worktrees", omittedSet),
     ports: body("ports", omittedSet),
     simulators: body("simulators", omittedSet),
     data: body("data", omittedSet),
@@ -88,11 +86,11 @@ describe("Host overview tabs and header", () => {
     vi.useRealTimers();
   });
 
-  it("keeps provider focus until a suspended Hosts tab selection commits", async () => {
+  it("keeps the selected tab until a suspended Hosts tab selection commits", async () => {
     const ready = Promise.withResolvers<void>();
-    useHostsPageStore.setState({ tab: "providers", focusKey: "cliPath" });
+    useHostsPageStore.setState({ tab: "running" });
     const content = (
-      <SettingsRetiredHostTabContext value="worktrees">
+      <SettingsRetiredHostTabContext value="diagnostics">
         <Suspense fallback="Opening">
           <SuspendedHostTab ready={ready.promise} />
         </Suspense>
@@ -102,67 +100,45 @@ describe("Host overview tabs and header", () => {
 
     expect(screen.getByText("Opening")).toBeTruthy();
     expect(useHostsPageStore.getState()).toMatchObject({
-      tab: "providers",
-      focusKey: "cliPath",
+      tab: "running",
     });
     await act(async () => {
       ready.resolve();
       await ready.promise;
     });
-    expect(await screen.findByText("worktrees")).toBeTruthy();
+    expect(await screen.findByText("diagnostics")).toBeTruthy();
     expect(useHostsPageStore.getState()).toMatchObject({
-      tab: "worktrees",
-      focusKey: null,
+      tab: "diagnostics",
     });
   });
 
-  it("keeps seven machine tabs whether or not the host has overrides", () => {
+  it("keeps seven machine tabs on the host", () => {
     const onSelectTab = vi.fn();
-    const view = render(
+    render(
       <HostOverviewTabs
         tab="overview"
         onSelectTab={onSelectTab}
         isMobile={false}
         badges={NO_HOST_OVERVIEW_TAB_BADGES}
+        notices={null}
         bodies={bodies([])}
       />,
     );
     expect(triggerTestIds()).toEqual([
       "host-overview-tab-overview",
+      "host-overview-tab-running",
       "host-overview-tab-updates",
-      "host-overview-tab-worktrees",
       "host-overview-tab-ports",
       "host-overview-tab-simulators",
       "host-overview-tab-data",
       "host-overview-tab-diagnostics",
     ]);
-    expect(hostOverviewTabForIntent("secrets")).toBe("overview");
+    expect(hostOverviewTabForIntent("secrets")).toBe("diagnostics");
     expect(hostOverviewTabForIntent("costs")).toBe("overview");
     expect(hostOverviewTabForIntent("status")).toBe("updates");
     expect(hostOverviewTabForIntent("updates")).toBe("updates");
     expect(screen.queryByTestId("host-overview-tab-secrets")).toBeNull();
     expect(screen.queryByTestId("host-overview-tab-costs")).toBeNull();
-
-    view.rerender(
-      <HostOverviewTabs
-        tab="overview"
-        onSelectTab={onSelectTab}
-        isMobile={false}
-        badges={NO_HOST_OVERVIEW_TAB_BADGES}
-        bodies={bodies(["providers", "variables"])}
-      />,
-    );
-    expect(screen.queryByTestId("host-overview-tab-providers")).toBeNull();
-    expect(screen.queryByTestId("host-overview-tab-variables")).toBeNull();
-    expect(triggerTestIds()).toEqual([
-      "host-overview-tab-overview",
-      "host-overview-tab-updates",
-      "host-overview-tab-worktrees",
-      "host-overview-tab-ports",
-      "host-overview-tab-simulators",
-      "host-overview-tab-data",
-      "host-overview-tab-diagnostics",
-    ]);
   });
 
   it("keeps Rename, Restart, Doctor, and Copy ID on the header", async () => {
@@ -172,14 +148,20 @@ describe("Host overview tabs and header", () => {
         <HostOverviewHeaderActions
           hostName="Studio"
           primaryAction={null}
-          restartDegrade={null}
-          doctorDegrade={null}
-          restartPending={false}
-          anyPending={false}
-          onResetName={null}
-          resetNameDegrade={null}
-          onRestart={() => undefined}
-          onOpenDoctor={() => undefined}
+          verbs={null}
+          copyDiagnostics={null}
+          removeItem={null}
+          maintenance={{
+            canEdit: true,
+            restartDegrade: null,
+            doctorDegrade: null,
+            restartPending: false,
+            anyPending: false,
+            onResetName: null,
+            resetNameDegrade: null,
+            onRestart: () => undefined,
+            onOpenDoctor: () => undefined,
+          }}
           onCopyHostId={() => undefined}
         />
       </>,

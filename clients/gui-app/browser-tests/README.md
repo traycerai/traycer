@@ -44,8 +44,17 @@ does, and is the first thing to try when a spec is red on CI and green locally.
   or two worktrees can go at once. Without `--output` they share
   `test-results/`, which Playwright empties at the start of every run.
 - `support/fixtures.ts` holds the helpers every spec may use: `fixture`,
-  `centreOf`, `nextFrames` (the wait for "laid out and painted") and
-  `chromeLaunchOptions` (extra Chrome flags that keep `CHROME_BIN`).
+  `centreOf`, `nextFrames` (the wait for "laid out and painted"),
+  `waitForFiniteAnimations` and `settledLayer` (waiting out an opened overlay's
+  entry motion before measuring or pressing by coordinates), and
+  `chromeLaunchOptions` (a spec's extra Chrome flags, on top of what every
+  test's Chrome starts with).
+
+- `support/electron-app.ts` opens a fixture page in the desktop package's own
+  Electron instead, for claims about the engine the app ships: Electron's zoom
+  (`pierre-tree-zoom.spec.ts`), or a fault of that Chromium version Chrome
+  doesn't show (`chat-panel-drag.spec.ts`). `ELECTRON_OVERRIDE_DIST_PATH` names
+  the folder of an Electron that is already unpacked, so nothing is downloaded.
 
 ## Time
 
@@ -83,7 +92,7 @@ run), and two things read them:
   device-pixel-ratio switch, or any other DevTools command, open
   `page.context().newCDPSession(page)`. Chrome flags (a fine hovering pointer,
   for instance) go through `test.use({ launchOptions:
-chromeLaunchOptions([...]) })`; assert the premise they create positively
+  chromeLaunchOptions([...]) })`; assert the premise they create positively
   before relying on it.
 - **One load per configuration.** A fixture that exposes a probe (for example
   `window.__layoutCanvasProbe`) switches variants live: prefer that to a fresh

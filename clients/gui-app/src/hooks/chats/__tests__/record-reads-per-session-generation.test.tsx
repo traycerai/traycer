@@ -27,7 +27,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createElement, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, renderHook, waitFor } from "@testing-library/react";
-import type { ChatRecordSummaryV113 } from "@traycer/protocol/host/epic/chat-records";
+import type { ChatRecordSummaryV116 } from "@traycer/protocol/host/epic/chat-records";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
@@ -82,15 +82,17 @@ vi.mock("@/lib/host", async (importOriginal) => ({
 }));
 
 function chatRow(
-  overrides: Partial<ChatRecordSummaryV113>,
-): ChatRecordSummaryV113 {
+  overrides: Partial<ChatRecordSummaryV116>,
+): ChatRecordSummaryV116 {
+  const parentChatId = overrides.parentChatId ?? null;
   return {
     chatId: "chat-1",
     ownerUserId: VIEWER_ID,
     originHostId: HOST_ID,
     title: "",
     isTitleEditedByUser: false,
-    parentChatId: null,
+    parentChatId,
+    parentKind: parentChatId === null ? "none" : "chat",
     createdAt: 1,
     updatedAt: 2,
     archived: false,
@@ -137,7 +139,7 @@ interface Fixture {
   readonly queryClient: QueryClient;
   readonly handle: OpenedStoreForTest;
   readonly chatListCalls: { value: number };
-  readonly chatRows: ChatRecordSummaryV113[];
+  readonly chatRows: ChatRecordSummaryV116[];
   readonly Wrapper: (props: { readonly children: ReactNode }) => ReactNode;
 }
 
@@ -163,7 +165,7 @@ function wrapperFor(
 }
 
 function createFixture(): Fixture {
-  const chatRows: ChatRecordSummaryV113[] = [];
+  const chatRows: ChatRecordSummaryV116[] = [];
   const chatListCalls = { value: 0 };
   const requestSeq = { value: 0 };
   const queryClient = new QueryClient({

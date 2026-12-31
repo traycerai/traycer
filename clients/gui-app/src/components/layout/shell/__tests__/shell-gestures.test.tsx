@@ -215,6 +215,16 @@ function mountPull(options: {
   return activations;
 }
 
+/** A finger put down on `target` and lifted where it was. */
+function tap(target: Element): void {
+  dispatchTouch("touchstart", {
+    touches: [{ clientX: 100, clientY: 100 }],
+    target,
+    timeStamp: 0,
+  });
+  dispatchTouchEnd("touchend", 10);
+}
+
 function mountKeyboardDismiss(): void {
   const { unmount } = renderHook(() => useDragToDismissKeyboard());
   activeUnmounts.push(unmount);
@@ -225,6 +235,11 @@ function focusInput(): HTMLInputElement {
   document.body.appendChild(input);
   input.focus();
   return input;
+}
+
+/** What Android would offer to copy: the field's marked text. */
+function markedText(input: HTMLInputElement): string {
+  return input.value.slice(input.selectionStart ?? 0, input.selectionEnd ?? 0);
 }
 
 afterEach(() => {
@@ -810,21 +825,90 @@ describe("useNavDrawerClosePull - what it refuses", () => {
 });
 
 describe("useDragToDismissKeyboard", () => {
-  it("blurs on a tap outside the focused field", () => {
+  // A tap's keyboard waits for its click, so a case about taps runs past the
+  // wait before it claims the field kept the focus.
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("blurs on a tap outside the focused field that sends no click, after waiting for one", () => {
     setMobileApp(true);
     const input = focusInput();
     mountKeyboardDismiss();
     const outside = document.createElement("div");
     document.body.appendChild(outside);
 
-    dispatchTouch("touchstart", {
-      touches: [{ clientX: 100, clientY: 100 }],
-      target: outside,
-      timeStamp: 0,
-    });
-    dispatchTouchEnd("touchend", 10);
+    tap(outside);
+    expect(document.activeElement).toBe(input);
+    vi.runAllTimers();
 
     expect(document.activeElement).not.toBe(input);
+  });
+
+  it("blurs as a tap's click arrives, before the click's own handlers", () => {
+    setMobileApp(true);
+    const input = focusInput();
+    mountKeyboardDismiss();
+    const button = document.createElement("button");
+    document.body.appendChild(button);
+    let focusedForHandler: Element | null = null;
+    button.addEventListener("click", () => {
+      focusedForHandler = document.activeElement;
+      input.focus();
+    });
+
+    tap(button);
+    // A click on an iPhone comes up to about this long after its tap, and the
+    // field still has the focus then.
+    vi.advanceTimersByTime(100);
+    expect(document.activeElement).toBe(input);
+    fireEvent.click(button);
+    vi.runAllTimers();
+
+    expect(focusedForHandler).toBe(document.body);
+    // The click ended the wait, so a handler that puts the caret back keeps it.
+    expect(document.activeElement).toBe(input);
+  });
+
+  it("leaves the keyboard to a tap back into the field made while the last tap waits", () => {
+    setMobileApp(true);
+    const input = focusInput();
+    mountKeyboardDismiss();
+    const outside = document.createElement("div");
+    document.body.appendChild(outside);
+
+    tap(outside);
+    tap(input);
+    fireEvent.click(input);
+    vi.runAllTimers();
+
+    expect(document.activeElement).toBe(input);
+  });
+
+  it("has no text marked once a tap outside ends, so the browser's own blur finds none", () => {
+    setMobileApp(true);
+    const input = focusInput();
+    input.value = "Release plan";
+    input.select();
+    // Read at the blur itself: a mark cleared any later leaves the Copy bar up.
+    const markedAtBlur = vi.fn<(text: string) => void>();
+    input.addEventListener("blur", () => {
+      markedAtBlur(markedText(input));
+    });
+    mountKeyboardDismiss();
+    const outside = document.createElement("div");
+    document.body.appendChild(outside);
+
+    tap(outside);
+    // Android takes the focus itself at `mousedown`, ahead of the click and of
+    // the wait for it.
+    input.blur();
+
+    expect(markedAtBlur).toHaveBeenCalledExactlyOnceWith("");
   });
 
   it("does not blur on a tap inside the focused field", () => {
@@ -838,6 +922,8 @@ describe("useDragToDismissKeyboard", () => {
       timeStamp: 0,
     });
     dispatchTouchEnd("touchend", 10);
+
+    vi.runAllTimers();
 
     expect(document.activeElement).toBe(input);
   });
@@ -870,6 +956,8 @@ describe("useDragToDismissKeyboard", () => {
     });
     dispatchTouchEnd("touchend", 10);
 
+    vi.runAllTimers();
+
     expect(document.activeElement).toBe(editor);
   });
 
@@ -894,6 +982,8 @@ describe("useDragToDismissKeyboard", () => {
       timeStamp: 50,
     });
     dispatchTouchEnd("touchend", 60);
+
+    vi.runAllTimers();
 
     expect(document.activeElement).toBe(input);
   });
@@ -1012,9 +1102,11 @@ describe("useDragToDismissKeyboard", () => {
     expect(document.activeElement).not.toBe(input);
   });
 
-  it("does not blur on a gentle scroll under the velocity threshold", () => {
+  it("does not blur, or unmark the text, on a gentle scroll under the velocity threshold", () => {
     setMobileApp(true);
     const input = focusInput();
+    input.value = "Release plan";
+    input.select();
     mountKeyboardDismiss();
     const scroller = document.createElement("div");
     scroller.style.overflowY = "auto";
@@ -1042,6 +1134,7 @@ describe("useDragToDismissKeyboard", () => {
     dispatchTouchEnd("touchend", 1050);
 
     expect(document.activeElement).toBe(input);
+    expect(markedText(input)).toBe("Release plan");
   });
 
   it("does not blur on two fast scroll events with no live touch sequence", () => {
@@ -1156,6 +1249,8 @@ describe("useDragToDismissKeyboard", () => {
     const fieldB = focusInput();
     dispatchTouchEnd("touchend", 10);
 
+    vi.runAllTimers();
+
     expect(document.activeElement).toBe(fieldB);
   });
 
@@ -1202,6 +1297,8 @@ describe("useDragToDismissKeyboard", () => {
       timeStamp: 0,
     });
     dispatchTouchEnd("touchend", 10);
+
+    vi.runAllTimers();
 
     expect(document.activeElement).toBe(input);
   });
@@ -2452,10 +2549,9 @@ describe("useEdgeNavSwipe", () => {
     /**
      * The OS owns a strip at each viewport edge for its own back gesture, and the
      * native shell reports its width per side. The app's zone starts where the
-     * OS's strip and the sensor-housing inset have BOTH ended, so it begins at the
-     * larger of the two - they are both measured from the viewport edge, which
-     * makes them overlapping claims on the same pixels, not stacked ones. The
-     * zone's own width stays 32px, and the pointer recognizer and the touch
+     * OS's strip ends and runs 32px past the larger of that strip and the
+     * safe-area inset - they are both measured from the viewport edge, which
+     * makes them overlapping claims on the same pixels, not stacked ones. The pointer recognizer and the touch
      * reservation must answer every x the same way, because a reservation that
      * disagrees either cancels a scroll for nothing or lets the browser eat a
      * swipe the recognizer was waiting for.
@@ -2487,8 +2583,8 @@ describe("useEdgeNavSwipe", () => {
           name: "a safe inset larger than the system one, which wins rather than adding",
           safe: { left: 60, right: 60 },
           system: { left: 20, right: 20 },
-          taken: [60, 92, 308, 340],
-          left: [59, 93, 307, 341],
+          taken: [20, 60, 92, 308, 340, 380],
+          left: [19, 93, 307, 381],
         },
         {
           name: "a system inset larger than the safe one, which wins rather than adding",
@@ -2501,8 +2597,8 @@ describe("useEdgeNavSwipe", () => {
           name: "each side taking its larger source independently",
           safe: { left: 60, right: 10 },
           system: { left: 20, right: 50 },
-          taken: [60, 92, 318, 350],
-          left: [59, 93, 317, 351],
+          taken: [20, 60, 92, 318, 350],
+          left: [19, 93, 317, 351],
         },
       ];
 
@@ -2742,14 +2838,11 @@ describe("useEdgeNavSwipe", () => {
   });
 
   /**
-   * The zones are 32px of APP SURFACE, not of screen. In landscape the sensor
-   * housing's inset can be wider than a zone itself, so a recognizer measuring
-   * from raw viewport coordinates puts the whole strip inside the cutout -
-   * reachable by nothing, on the orientation where a navigation gesture is most
-   * useful. These pin the shape of the correction: the inset moves where a zone
-   * begins and does NOT stretch how wide it is.
+   * In landscape a side inset can be wider than a zone itself. A finger that
+   * starts at the glass's edge starts in that inset, and one that starts where
+   * the app surface does is 32px of band further in: both are edge swipes.
    */
-  describe("the zones start where the app surface does", () => {
+  describe("the zones span a side inset", () => {
     const INSET_PX = 60;
 
     function withInsets(): SwipeProbe {
@@ -2767,7 +2860,7 @@ describe("useEdgeNavSwipe", () => {
       return mountOnBareScreen();
     }
 
-    it("moves the leading zone inboard by the left inset", () => {
+    it("takes a swipe from just inside the left inset", () => {
       const probe = withInsets();
 
       swipe({ from: INSET_PX + 8, to: 160, target: document.body, dropY: 0 });
@@ -2775,25 +2868,24 @@ describe("useEdgeNavSwipe", () => {
       expect(probe.navigations).toEqual(["back"]);
     });
 
-    it("refuses a pointer that lands before the app surface begins", () => {
+    it("takes a swipe from the glass's left edge", () => {
       const probe = withInsets();
 
-      swipe({ from: INSET_PX - 1, to: 160, target: document.body, dropY: 0 });
+      swipe({ from: 2, to: 160, target: document.body, dropY: 0 });
 
-      expect(probe.navigations).toEqual([]);
+      expect(probe.navigations).toEqual(["back"]);
     });
 
-    it("keeps the leading zone 32px wide rather than widening it by the inset", () => {
+    it("ends the leading zone 32px past the inset", () => {
       const probe = withInsets();
 
-      // Past 60 + 32. A recognizer that added the inset to the WIDTH instead of
-      // the origin would claim this touch.
+      // Past 60 + 32.
       swipe({ from: INSET_PX + 40, to: 200, target: document.body, dropY: 0 });
 
       expect(probe.navigations).toEqual([]);
     });
 
-    it("moves the trailing zone inboard by the right inset", () => {
+    it("takes a swipe from just inside the right inset", () => {
       const probe = withInsets();
 
       swipe({
@@ -2806,17 +2898,17 @@ describe("useEdgeNavSwipe", () => {
       expect(probe.navigations).toEqual(["forward"]);
     });
 
-    it("refuses a pointer that lands past where the app surface ends", () => {
+    it("takes a swipe from the glass's right edge", () => {
       const probe = withInsets();
 
       swipe({
-        from: VIEWPORT_PX - INSET_PX + 1,
+        from: VIEWPORT_PX - 2,
         to: 200,
         target: document.body,
         dropY: 0,
       });
 
-      expect(probe.navigations).toEqual([]);
+      expect(probe.navigations).toEqual(["forward"]);
     });
   });
 
@@ -2886,28 +2978,6 @@ describe("useEdgeNavSwipe", () => {
       expect(probe.dragStarts).toEqual(["back"]);
       expect(probe.navigations).toEqual(["back"]);
       expect(probe.dragTravel).toEqual([]);
-    });
-
-    // The third answer. A declined gesture is CONSUMED - no follow, and no
-    // instant step either: the decliner is a navigation already in flight,
-    // and falling back to a discrete step would fire a second navigation
-    // under layers still showing the first.
-    it("consumes the gesture entirely when the transition declines it", () => {
-      setMobileApp(true);
-      const probe = mountSwipe({
-        edgesClaimed: NOTHING_CLAIMED,
-        response: "decline",
-      });
-
-      press(8, 0);
-      move(60, 100);
-      move(160, 200);
-      lift("pointerup", 300);
-
-      expect(probe.dragStarts).toEqual(["back"]);
-      expect(probe.navigations).toEqual([]);
-      expect(probe.dragTravel).toEqual([]);
-      expect(probe.releases).toEqual([]);
     });
 
     it("reports travel for the whole drag rather than only its activation", () => {

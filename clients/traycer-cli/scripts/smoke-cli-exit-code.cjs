@@ -363,6 +363,7 @@ async function createFixture() {
         defines: {},
         sourcemap: false,
         plugins: [],
+        target: "node24",
       });
       const bundle = fs
         .readFileSync(bundleFile, "utf8")

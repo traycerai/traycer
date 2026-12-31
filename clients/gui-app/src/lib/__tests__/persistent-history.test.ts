@@ -1310,7 +1310,7 @@ describe("History filters follow the account that saved them", () => {
   const ACCOUNT_B = "history-filter-account-b";
   const FILTERED =
     "/epics?historyQuery=private&historyScope=messages&campaign=keep";
-  const STRIPPED = "/epics?historyScope=messages&campaign=keep";
+  const STRIPPED = "/epics?campaign=keep";
   const TAIL = "/draft/draft-a";
 
   function bindAccount(accountId: string | null): void {
@@ -1439,9 +1439,7 @@ describe("History filters follow the account that saved them", () => {
     bindAccount(ACCOUNT_A);
 
     expect(controller.getEntries()).toEqual(["/", STRIPPED]);
-    expect(history.location.search).toBe(
-      "?historyScope=messages&campaign=keep",
-    );
+    expect(history.location.search).toBe("?campaign=keep");
     expect(readPersisted("window-a")).toEqual({
       entries: ["/", STRIPPED],
       index: 1,

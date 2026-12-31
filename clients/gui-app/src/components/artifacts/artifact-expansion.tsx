@@ -11,12 +11,14 @@ import { XIcon } from "lucide-react";
 
 import { FrameCommentPortalContext } from "@/components/comments/frame-comment-surface-context";
 import { useTabBodySelected } from "@/components/epic-canvas/canvas/tab-body-selected-context";
+import { isFindBox } from "@/components/epic-canvas/tile-find/is-find-box";
 import {
   usePaneFocused,
   usePanePortalHostPresentation,
   usePaneVisible,
 } from "@/components/epic-tabs/pane-visibility-context";
 import { useBlockingLayerClaim } from "@/components/layout/shell/blocking-layer-claim";
+import { RaisedSurfaceCallControl } from "@/components/layout/voice/header-call-control";
 import { BackdropDimSource } from "@/components/ui/backdrop-dim-source";
 import { Button } from "@/components/ui/button";
 import {
@@ -59,6 +61,11 @@ const NESTED_ESCAPE_OWNER = [
   .map((slot) => `${slot}:not([data-state="closed"])`)
   .concat("dialog[open]")
   .join(", ");
+
+/** A search open in the surface takes the focus of a raise and of a return. */
+function openFindBox(surface: HTMLElement | null): HTMLElement | null {
+  return surface?.querySelector<HTMLElement>("search input") ?? null;
+}
 
 /**
  * Raises an artifact surface over the task IN PLACE: the instance that renders
@@ -151,9 +158,10 @@ export function ArtifactExpansion(props: {
    * the collapse.
    */
   const focusToggle = useEffectEvent(() => {
-    surface
-      ?.querySelector<HTMLElement>(`[${EXPAND_TOGGLE_ATTRIBUTE}]`)
-      ?.focus({ preventScroll: true });
+    const toggle = surface?.querySelector<HTMLElement>(
+      `[${EXPAND_TOGGLE_ATTRIBUTE}]`,
+    );
+    (openFindBox(surface) ?? toggle)?.focus({ preventScroll: true });
   });
   const take = (): boolean => {
     if (claimRef.current !== null) return true;
@@ -234,7 +242,9 @@ export function ArtifactExpansion(props: {
         surface.showModal();
       }
       if (!surface.open) surface.setAttribute("open", "");
-      closeRef.current?.focus({ preventScroll: true });
+      (openFindBox(surface) ?? closeRef.current)?.focus({
+        preventScroll: true,
+      });
       return;
     }
     if (canModal && surface.open) surface.close();
@@ -265,6 +275,7 @@ export function ArtifactExpansion(props: {
     // layer counts too. `querySelector` searches descendants only, so the
     // surface's own `dialog[open]` is not a match for itself.
     if (surface.querySelector(NESTED_ESCAPE_OWNER) !== null) return;
+    if (isFindBox(event.target)) return;
     // Then a local mode: a canvas tool disarms, a selection clears, a sticky
     // note commits its text. It reads the real event - the target it came
     // from, and whether to consume it - which is why Escape is taken here and
@@ -379,6 +390,7 @@ export function ArtifactExpansion(props: {
                   <h2 className="min-w-0 flex-1 truncate font-heading text-ui-sm leading-snug font-semibold">
                     {props.title}
                   </h2>
+                  <RaisedSurfaceCallControl />
                   <Button
                     ref={closeRef}
                     type="button"

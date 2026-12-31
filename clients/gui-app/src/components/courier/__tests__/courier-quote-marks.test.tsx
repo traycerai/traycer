@@ -67,7 +67,12 @@ function openSession(): OpenEpicStoreHandle {
 /** The markup the bot's own mascot draws in its saved look. */
 function savedLookMarkup(): string {
   const { container, unmount } = render(
-    <BotMascot chatId={BOT_CHAT_ID} appearance={SAVED_LOOK} size={14} />,
+    <BotMascot
+      chatId={BOT_CHAT_ID}
+      appearance={SAVED_LOOK}
+      taskId={null}
+      size={14}
+    />,
   );
   const markup = container.querySelector(MASCOT)?.outerHTML;
   unmount();
@@ -267,6 +272,7 @@ describe("CourierQuoteStrip marks", () => {
         transcriptWindow={null}
       >
         <CourierQuoteStrip
+          findUnitId={null}
           side={props.side}
           author="Release helper"
           text="the quoted text"
@@ -317,6 +323,7 @@ describe("CourierQuoteStrip marks", () => {
   it("draws no mascot outside a bot's chat", () => {
     render(
       <CourierQuoteStrip
+        findUnitId={null}
         side="person"
         author="Release helper"
         text="the quoted text"

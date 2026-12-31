@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   epicStatusSubscribeServerFrameSchemaV11,
   epicStatusSubscribeServerFrameSchemaV12,
+  epicStatusSubscribeServerFrameSchemaV13,
   type EpicStatusDurabilityLegs,
 } from "@traycer/protocol/host/epic/status-subscribe";
 import type {
@@ -736,6 +737,41 @@ describe("createEpicStatusLaneAdapter - replacement signalling", () => {
     expect(replacementReasons(log)).toEqual(["migration-completed"]);
   });
 
+  it.each(["snapshot", "live"])(
+    "keeps an older pool's ERASURE in flight on %s until publication",
+    (delivery) => {
+      const { factory, latest } = createFakeStreamClientFactory();
+      const adapter = createEpicStatusLaneAdapter(
+        createSources(factory, undefined),
+      );
+      const { host, log } = createRecordingHost();
+      adapter.attach(host);
+      const { callbacks } = latest();
+      callbacks.onSnapshot(
+        snapshotFrame({
+          authorityEpoch: "epoch-1",
+          migration:
+            delivery === "snapshot"
+              ? { state: "failed", reason: "ERASURE" }
+              : null,
+        }),
+        true,
+      );
+      if (delivery === "live")
+        callbacks.onTransition(
+          {
+            kind: "migrationFailed",
+            authorityEpoch: "epoch-1",
+            reason: "ERASURE",
+            hasBinaryPayload: false,
+          },
+          true,
+        );
+      callbacks.onSnapshot(snapshotFrame({ authorityEpoch: "epoch-2" }), true);
+      expect(replacementReasons(log)).toEqual(["migration-completed"]);
+    },
+  );
+
   it("migrationFailed then an epoch-changed snapshot -> authority-epoch-changed (a failed attempt is not in flight)", () => {
     const { factory, latest } = createFakeStreamClientFactory();
     const adapter = createEpicStatusLaneAdapter(
@@ -815,6 +851,68 @@ describe("createEpicStatusLaneAdapter - security epoch fold", () => {
     );
 
     expect(replacementReasons(log)).toEqual(["security-epoch-changed"]);
+  });
+
+  it.each([
+    ["editor", "owner"],
+    ["owner", "editor"],
+    ["owner", "viewer"],
+  ] as const)(
+    "a change from %s to %s requests nothing: both may read and write everything",
+    (from, to) => {
+      const { factory, latest } = createFakeStreamClientFactory();
+      const adapter = createEpicStatusLaneAdapter(
+        createSources(factory, undefined),
+      );
+      const { host, log } = createRecordingHost();
+      adapter.attach(host);
+
+      latest().callbacks.onSnapshot(
+        snapshotFrame({ securityEpoch: 1, permissionRole: from }),
+        true,
+      );
+      latest().callbacks.onTransition(
+        permissionChangedFrame("epoch-1", 2, to),
+        true,
+      );
+      // The same change, heard only from the snapshot after a reconnect.
+      latest().callbacks.onSnapshot(
+        snapshotFrame({ securityEpoch: 3, permissionRole: from }),
+        true,
+      );
+
+      expect(replacementReasons(log)).toEqual([]);
+      expect(
+        emittedEvents(log).filter(({ kind }) => kind === "permission-changed"),
+      ).toHaveLength(3);
+    },
+  );
+
+  it("access that was lost and given back requests a replacement each time", () => {
+    const { factory, latest } = createFakeStreamClientFactory();
+    const adapter = createEpicStatusLaneAdapter(
+      createSources(factory, undefined),
+    );
+    const { host, log } = createRecordingHost();
+    adapter.attach(host);
+
+    latest().callbacks.onSnapshot(
+      snapshotFrame({ securityEpoch: 1, permissionRole: "owner" }),
+      true,
+    );
+    latest().callbacks.onTransition(
+      permissionChangedFrame("epoch-1", 2, null),
+      true,
+    );
+    expect(replacementReasons(log)).toEqual(["security-epoch-changed"]);
+    latest().callbacks.onTransition(
+      permissionChangedFrame("epoch-1", 3, "editor"),
+      true,
+    );
+    expect(replacementReasons(log)).toEqual([
+      "security-epoch-changed",
+      "security-epoch-changed",
+    ]);
   });
 
   it("an equal or lower securityEpoch requests nothing", () => {
@@ -1339,5 +1437,44 @@ describe("artifact sync status", () => {
           : null,
       ),
     ).toEqual([artifactSync, artifactSync]);
+  });
+});
+
+describe("changes refused after they had been accepted", () => {
+  it("carries the host's list off snapshots and transitions, and says nothing when the host does not", () => {
+    const { factory, latest } = createFakeStreamClientFactory();
+    const adapter = createEpicStatusLaneAdapter(
+      createSources(factory, undefined),
+    );
+    const { host, log } = createRecordingHost();
+    adapter.attach(host);
+    const refusedChanges = [
+      { id: "change-1", name: "Auth Spec", commentText: "Please check this" },
+    ];
+    const snapshot = epicStatusSubscribeServerFrameSchemaV13.parse({
+      ...snapshotFrame({}),
+      refusedChanges,
+    });
+    if (snapshot.kind !== "snapshot") throw new Error("expected snapshot");
+    latest().callbacks.onSnapshot(snapshot, true);
+    const transition = epicStatusSubscribeServerFrameSchemaV13.parse({
+      ...cloudSyncStatusFrame("epoch-1", "connected"),
+      refusedChanges: [],
+    });
+    if (transition.kind !== "cloudSyncStatus")
+      throw new Error("expected cloud status");
+    latest().callbacks.onTransition(transition, true);
+    latest().callbacks.onTransition(
+      cloudSyncStatusFrame("epoch-1", "connected"),
+      true,
+    );
+
+    expect(
+      emittedEvents(log).flatMap((event) =>
+        event.kind === "cloud-sync-status"
+          ? [event.durability.refusedChanges]
+          : [],
+      ),
+    ).toEqual([refusedChanges, [], undefined]);
   });
 });

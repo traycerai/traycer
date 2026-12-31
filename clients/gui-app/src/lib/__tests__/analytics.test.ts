@@ -42,7 +42,6 @@ describe("analytics", () => {
       disable_session_recording: true,
       disable_surveys: true,
       disable_surveys_automatic_display: true,
-      disable_product_tours: true,
       disable_web_experiments: true,
       advanced_disable_flags: true,
       advanced_disable_feature_flags: true,
@@ -182,6 +181,21 @@ describe("analytics", () => {
     expect(rejected).toEqual([]);
   });
 
+  it("accepts a usage image exported from every surface that offers it", async () => {
+    const { AnalyticsEvent, sanitizeAnalyticsProperties } =
+      await import("@/lib/analytics");
+
+    for (const source of ["epic_dialog", "settings", "task_dashboard"]) {
+      const exported = { action: "copy", source };
+      expect(
+        sanitizeAnalyticsProperties(
+          AnalyticsEvent.UsageImageExported,
+          exported,
+        ),
+      ).toEqual(exported);
+    }
+  });
+
   it("rejects an allowed key with a value outside its event taxonomy", async () => {
     const { AnalyticsEvent, sanitizeAnalyticsProperties } =
       await import("@/lib/analytics");
@@ -282,6 +296,71 @@ describe("analytics", () => {
     ).toBeNull();
   });
 
+  it("keeps a call's length and how it went, and nothing else about it", async () => {
+    const { AnalyticsEvent, sanitizeAnalyticsProperties } =
+      await import("@/lib/analytics");
+
+    expect(
+      sanitizeAnalyticsProperties(AnalyticsEvent.CallEnded, {
+        reason: "connection",
+        // Longer than any count property may be.
+        duration_seconds: 14_400,
+        chatId: "chat-1",
+        callTitle: "CI bot",
+      }),
+    ).toEqual({ reason: "connection", duration_seconds: 14_400 });
+    for (const notALength of [null, -1, 12.5]) {
+      expect(
+        sanitizeAnalyticsProperties(AnalyticsEvent.CallEnded, {
+          reason: "ended",
+          duration_seconds: notALength,
+        }),
+      ).toBeNull();
+    }
+    // A refusal is not an end, nor an end a refusal.
+    expect(
+      sanitizeAnalyticsProperties(AnalyticsEvent.CallEnded, {
+        reason: "microphone-denied",
+        duration_seconds: 1,
+      }),
+    ).toBeNull();
+    expect(
+      sanitizeAnalyticsProperties(AnalyticsEvent.CallFailed, {
+        reason: "ended",
+      }),
+    ).toBeNull();
+  });
+
+  it("sends an event past the SDK's batch queue when asked to send it now", async () => {
+    vi.resetModules();
+    vi.stubEnv("MODE", "development");
+    vi.stubEnv("VITE_POSTHOG_KEY", "phc_test_project_key");
+    try {
+      const posthog = (await import("posthog-js")).default;
+      vi.spyOn(posthog, "init").mockImplementation(() => posthog);
+      vi.spyOn(posthog, "register").mockImplementation(() => undefined);
+      const capture = vi
+        .spyOn(posthog, "capture")
+        .mockImplementation(() => undefined);
+      const { Analytics, AnalyticsEvent } = await import("@/lib/analytics");
+
+      Analytics.getInstance().trackNow(AnalyticsEvent.CallEnded, {
+        reason: "ended",
+        duration_seconds: 12,
+      });
+
+      expect(capture).toHaveBeenCalledExactlyOnceWith(
+        "call_ended",
+        { reason: "ended", duration_seconds: 12 },
+        { send_instantly: true },
+      );
+    } finally {
+      vi.unstubAllEnvs();
+      vi.restoreAllMocks();
+      vi.resetModules();
+    }
+  });
+
   it("has a runtime schema for every declared event", async () => {
     const { analyticsEventContractIsComplete } =
       await import("@/lib/analytics");
@@ -316,6 +395,54 @@ describe("analytics", () => {
         message: "Request timed out",
       }),
     ).toBe("timeout");
+  });
+
+  it("dates an event back in the real SDK without splitting the session", async () => {
+    vi.resetModules();
+    vi.stubEnv("MODE", "development");
+    vi.stubEnv("VITE_POSTHOG_KEY", "phc_test_project_key");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => Promise.resolve(new Response("{}"))),
+    );
+    try {
+      const posthog = (await import("posthog-js")).default;
+      const { Analytics, AnalyticsEvent } = await import("@/lib/analytics");
+      const analytics = Analytics.getInstance();
+      const captured: CaptureResult[] = [];
+      posthog.on("eventCaptured", (event: CaptureResult) => {
+        captured.push(event);
+      });
+      const at = new Date(Date.now() - 3_600_000);
+
+      analytics.track(AnalyticsEvent.CallStarted, { surface: "chat" });
+      const capture = vi.spyOn(posthog, "capture");
+      analytics.trackAt(
+        AnalyticsEvent.CallEnded,
+        { reason: "app-closed", duration_seconds: 12 },
+        at,
+      );
+      // Its record is gone, so it does not wait in the SDK's batch queue.
+      expect(capture.mock.lastCall?.[2]).toEqual({ send_instantly: true });
+      capture.mockRestore();
+      analytics.track(AnalyticsEvent.CallStarted, { surface: "chat" });
+
+      expect(captured.map(({ event }) => event)).toEqual([
+        "call_started",
+        "call_ended",
+        "call_started",
+      ]);
+      const [before, dated, after] = captured;
+      expect(dated.timestamp).toEqual(at);
+      expect(dated.properties).not.toHaveProperty("$session_id");
+      expect(before.properties.$session_id).toEqual(expect.any(String));
+      expect(after.properties.$session_id).toBe(before.properties.$session_id);
+      expect(after.timestamp).not.toEqual(at);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+      vi.resetModules();
+    }
   });
 
   it("filters real SDK custom and identify CaptureResults after enrichment", async () => {
@@ -355,6 +482,10 @@ describe("analytics", () => {
       favorite_repo: "/Users/alice/secret-repo",
     });
 
+    expect(captured.map(({ event }) => event)).toEqual([
+      "chat_message_sent",
+      "$identify",
+    ]);
     const custom = captured.find(({ event }) => event === "chat_message_sent");
     const identify = captured.find(({ event }) => event === "$identify");
     expect(typeof custom?.properties.distinct_id).toBe("string");
@@ -844,16 +975,11 @@ describe("analytics", () => {
 
       for (const category of ["task", "collaboration", "system"] as const) {
         for (const section of ["attention", "recent"] as const) {
-          // `home` is the fourth surface and it is a REGRESSION guard, not a
-          // completeness one: Home's prompt rows go through the same
-          // `activationResultHandler`, and while the validator listed only the
-          // other three the whole event failed here and never reached
-          // `posthog.capture` - invisibly, because the TYPE already allowed it.
           for (const surface of [
             "center",
             "toast",
             "native",
-            "home",
+            "strip",
           ] as const) {
             for (const outcome of ["success", "failure"] as const) {
               expect(
@@ -1343,21 +1469,10 @@ describe("analytics", () => {
           draft_count: "1",
         }),
       ).toBeNull();
-      // `page` was Home's entry point before H09-H12 retired it; it is not a
-      // member of `AnalyticsDraftEntryPoint` any more.
       expect(
         sanitizeAnalyticsProperties(AnalyticsEvent.DraftsListOpened, {
           surface: "start_page",
           entry_point: "page",
-          draft_count: "1",
-        }),
-      ).toBeNull();
-      // `home` was the surface before H09-H12 moved Drafts to the avatar
-      // menu; it is not a member of `AnalyticsDraftSurface` any more.
-      expect(
-        sanitizeAnalyticsProperties(AnalyticsEvent.DraftsListOpened, {
-          surface: "home",
-          entry_point: "menu",
           draft_count: "1",
         }),
       ).toBeNull();
@@ -1613,6 +1728,40 @@ describe("app surface and platform globals", () => {
   });
 });
 
+describe("release channel", () => {
+  it.each([
+    { staging: false, channel: "production" },
+    { staging: true, channel: "staging" },
+  ])(
+    "is $channel for a production bundle when the phone's staging mark is $staging",
+    async ({ staging, channel }) => {
+      vi.resetModules();
+      vi.stubEnv("MODE", "production");
+      vi.stubEnv("VITE_POSTHOG_KEY", "phc_test_project_key");
+      try {
+        const posthog = (await import("posthog-js")).default;
+        vi.spyOn(posthog, "init").mockImplementation(() => posthog);
+        const register = vi
+          .spyOn(posthog, "register")
+          .mockImplementation(() => undefined);
+        const { Analytics, setPhoneStagingBuild } =
+          await import("@/lib/analytics");
+        setPhoneStagingBuild(staging);
+
+        Analytics.getInstance();
+
+        expect(register).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ release_channel: channel }),
+        );
+      } finally {
+        vi.unstubAllEnvs();
+        vi.restoreAllMocks();
+        vi.resetModules();
+      }
+    },
+  );
+});
+
 describe("app-surface pass-through in the outbound sanitizer", () => {
   function capture(overrides: Record<string, unknown>): {
     uuid: string;
@@ -1651,6 +1800,14 @@ describe("app-surface pass-through in the outbound sanitizer", () => {
     });
   });
 
+  it("passes the staging channel through instead of dropping the event", async () => {
+    const { sanitizePostHogCaptureResult } = await import("@/lib/analytics");
+    const sanitized = sanitizePostHogCaptureResult(
+      capture({ app_surface: "mobile", release_channel: "staging" }),
+    );
+    expect(sanitized?.properties.release_channel).toBe("staging");
+  });
+
   it("drops an event whose surface global is missing or out of vocabulary", async () => {
     const { sanitizePostHogCaptureResult } = await import("@/lib/analytics");
     expect(
@@ -1675,34 +1832,11 @@ describe("Layout page settings analytics", () => {
     ).toEqual({ source: "direct_ui", section: "layout" });
   });
 
-  // Home reported two Layout rows and reports neither now: the view switch
-  // went with the flat reading, and the density segment went because the two
-  // spacings were barely distinguishable (user ruling, 2026-09-12). Nothing
-  // can emit either id - but the runtime allowlist is what a stray emit would
-  // be checked against, so it has to stop ACCEPTING them rather than merely
-  // stop being called. An unallowlisted setting id drops the whole event
-  // rather than the one property.
-  //
-  // The `layout.statusBar.*`, `layout.sidebar.*`, `layout.composer.*` and
-  // `layout.preset.*` ids join the list here for the same reason (L-46, L-54):
-  // Layout fires no per-control `setting_changed` at all now that
-  // `layout_snapshot` reports it (`trackLayoutSetting` and every one of these
-  // ids were deleted with the old visual editor's analytics).
-  //
-  // The five camelCase ids at the top are the LAST emitters of that shape to
-  // go. They were the old Layout page's relocated rows, and when the page
-  // went there was nothing left to fire them - a vocabulary the sanitizer
-  // still accepted and no site could produce. Deleting them from
-  // `AnalyticsSetting` is what makes a future emit a compile error; this is
-  // the runtime half.
   it.each([
     "chatTurnMinimapSide",
-    "homeTabEnabled",
     "pinContextUsageBreakdown",
     "showGlobalResourceMonitor",
     "showNavigatorResourceStats",
-    "layout.home.density",
-    "layout.home.view",
     "layout.preset.compact",
     "layout.preset.default",
     "layout.preset.detailed",

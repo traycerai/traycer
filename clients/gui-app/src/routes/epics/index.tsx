@@ -2,12 +2,11 @@ import { createFileRoute, redirect } from "@tanstack/react-router";
 import { isStaleHistory } from "@/lib/history-search-admission";
 import { getNegotiatedHostMethodVersion } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import {
-  LIST_CLOUD_TASKS_REQUEST,
   cloudEpicTasksFirstPageQueryOptions,
+  historyCreatedSortSupported,
   historySortForHost,
   listCloudTasksRequestForHistorySearch,
   negotiatedListTasksServesLocalFirst,
-  negotiatedListTasksSortsByCreated,
 } from "@/lib/cloud-epic-tasks-query";
 import {
   readHistoryPagePeerId,
@@ -18,25 +17,18 @@ import {
   historySearchParamsSchema,
   parseHistorySearch,
 } from "@/lib/history-search";
-import {
-  historyScopeParamsSchema,
-  historyScopeToParams,
-  parseHistoryScope,
-} from "@/lib/history-scope";
 import { requireSignedIn } from "@/lib/router-auth";
 import {
   admitsLocalPlane,
   authorizesCloudCapability,
 } from "@/stores/auth/auth-store";
-import { EpicsIndexRoute } from "../epics-index-route-components";
 
+/** No component: `TopLevelTabHost` draws History, from the tab kind. */
 export const Route = createFileRoute("/epics/")({
-  validateSearch: (search: Record<string, unknown>) => ({
-    ...historySearchParamsSchema.parse(search),
-    ...historyScopeParamsSchema.parse(
-      historyScopeToParams(parseHistoryScope(search)),
-    ),
-  }),
+  // The router's loading screen would cover it: see `router.tsx`.
+  pendingMs: Infinity,
+  validateSearch: (search: Record<string, unknown>) =>
+    historySearchParamsSchema.parse(search),
   loaderDeps: ({ search }) => ({
     historySearch: parseHistorySearch(search),
   }),
@@ -59,10 +51,13 @@ export const Route = createFileRoute("/epics/")({
     if (isStaleHistory(location, auth.contextMetadata?.userId ?? null))
       return { historyNowMs };
     if (client === null) return { historyNowMs };
+    const baseRequest = listCloudTasksRequestForHistorySearch(
+      deps.historySearch,
+    );
     const listPeerId = readHistoryPagePeerId(
       client,
       client.getActiveHostId(),
-      LIST_CLOUD_TASKS_REQUEST,
+      baseRequest,
     );
     if (listPeerId === null) return { historyNowMs };
     // SURFACE. `beforeLoad` above already admitted this session through
@@ -90,11 +85,12 @@ export const Route = createFileRoute("/epics/")({
     const userId = auth.contextMetadata?.userId ?? null;
     if (userId === null) return { historyNowMs };
     if (client.getRequestContextUserId() !== userId) return { historyNowMs };
-    // The sort `useHistoryQuery` will request on this host, so the prefetch
-    // fills the key the component reads.
+    // The sort `useHistoryQuery` will request on this peer, gated on the actual
+    // answering method (`organization.history` vs `epic.listTasks`), so the
+    // prefetch fills the exact key the component reads.
     const sort = historySortForHost(
       deps.historySearch.sort,
-      negotiatedListTasksSortsByCreated(listTasksVersion),
+      historyCreatedSortSupported(listPeerId, baseRequest),
     );
     const request = listCloudTasksRequestForHistorySearch({
       ...deps.historySearch,
@@ -107,5 +103,4 @@ export const Route = createFileRoute("/epics/")({
     );
     return { historyNowMs };
   },
-  component: EpicsIndexRoute,
 });

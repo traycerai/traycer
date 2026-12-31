@@ -1,5 +1,8 @@
 import type { z } from "zod";
-import { GITHUB_CONNECT_CAPABILITY } from "@traycer/protocol/environment/connector-installs";
+import {
+  CONNECTOR_RETRY_LINK_CAPABILITY,
+  TEAMS_SIGN_IN_FIRST_CAPABILITY,
+} from "@traycer/protocol/environment/connector-installs";
 import {
   connectorReturnAttemptIdSchema,
   connectorReturnCancelBodySchema,
@@ -15,6 +18,7 @@ import {
   connectorReturnRelaunchBodySchema,
   connectorReturnStartBodySchema,
   connectorReturnStatusBodySchema,
+  continuesToEventsProvider,
   isFixedMcpCatalogueId,
   matchesConnectorReturnAuthorization,
   type ConnectorReturnCancelBody,
@@ -41,6 +45,7 @@ import {
   type EnvironmentCloud,
   type EnvironmentErrorKind,
 } from "./environment-cloud";
+import { GITHUB_CAPABILITIES } from "./configuration-github-accounts";
 
 const CONNECT_FAILED = "Couldn't connect. Try again.";
 
@@ -67,6 +72,14 @@ export interface ConnectorReturnAdmission {
   readonly cloud: EnvironmentCloud;
   readonly environmentId: string;
   readonly provider: ConnectorReturnProvider;
+  /** The server can collect this service's tools and events approvals in one trip. */
+  readonly continuesToEvents: boolean;
+  /** The start may name the bot that goes on the service once it ends. */
+  readonly startsForBot: boolean;
+  /** The service connects one Discord server beside another, for a named bot. */
+  readonly discordBots: boolean;
+  /** A Teams trip can connect bots' own apps. */
+  readonly teamsOwnApps: boolean;
 }
 
 function checked<T>(schema: z.ZodType<T>, value: unknown): T {
@@ -82,6 +95,15 @@ function basePath(environmentId: string): string {
   return `${environmentPath(environmentId)}/connector-returns`;
 }
 
+/** What this app says it can do when it prepares and starts a Connect. */
+const CAPABILITIES: readonly string[] = [CONNECTOR_RETRY_LINK_CAPABILITY];
+const PROVIDER_CAPABILITIES: Partial<
+  Record<ConnectorReturnProvider, readonly string[]>
+> = {
+  github: [...GITHUB_CAPABILITIES, ...CAPABILITIES],
+  teams: [TEAMS_SIGN_IN_FIRST_CAPABILITY, ...CAPABILITIES],
+};
+
 // One call even on a 401 or lost response. Never carry a transport exception,
 // validation details or a remote message out of this boundary.
 async function request<T>(
@@ -89,15 +111,20 @@ async function request<T>(
   path: string,
   body: unknown,
   reader: z.ZodType<T>,
-  githubAdmission: boolean,
+  /** Set on prepare and start. */
+  admitted: ConnectorReturnProvider | null,
 ): Promise<T> {
   let answer: EnvironmentAnswer;
   try {
-    answer = githubAdmission
-      ? await postSettingsWithCapabilities(cloud, path, body, [
-          GITHUB_CONNECT_CAPABILITY,
-        ])
-      : await sendSettings(cloud, body === null ? "GET" : "POST", path, body);
+    answer =
+      admitted === null
+        ? await sendSettings(cloud, body === null ? "GET" : "POST", path, body)
+        : await postSettingsWithCapabilities(
+            cloud,
+            path,
+            body,
+            PROVIDER_CAPABILITIES[admitted] ?? CAPABILITIES,
+          );
   } catch {
     throw new EnvironmentCloudError("no_response", CONNECT_FAILED);
   }
@@ -106,7 +133,7 @@ async function request<T>(
   if (!isSuccess(answer)) {
     const refusal = settingsRefusal(answer);
     // A server failure can hide a committed start even when it carries a code.
-    if (githubAdmission && answer.status >= 500) throw refusal;
+    if (admitted === "github" && answer.status >= 500) throw refusal;
     const parsed = connectorReturnErrorReaderSchema.safeParse(answer.body);
     if (parsed.success && parsed.data.statusCode === answer.status)
       throw new ConnectorReturnRefusal(
@@ -140,7 +167,7 @@ export async function requireConnectorReturnCapability(
     `${basePath(environmentId)}/capabilities`,
     null,
     connectorReturnCapabilitiesReaderSchema,
-    false,
+    null,
   );
   if (
     !capabilities.providers.includes(provider) ||
@@ -158,7 +185,20 @@ export async function requireConnectorReturnCapability(
       "oauth_client_unconfigured",
       null,
     );
-  return { [admittedCatalogueId]: catalogueId, cloud, environmentId, provider };
+  const eventsProvider = continuesToEventsProvider(catalogueId);
+  return {
+    [admittedCatalogueId]: catalogueId,
+    cloud,
+    environmentId,
+    provider,
+    continuesToEvents:
+      capabilities.continuesToEvents === true &&
+      eventsProvider !== null &&
+      capabilities.providers.includes(eventsProvider),
+    startsForBot: capabilities.startsForBot === true,
+    discordBots: capabilities.discordBots === true,
+    teamsOwnApps: provider === "teams" && capabilities.teamsOwnApps === true,
+  };
 }
 
 export async function prepareConnectorReturn(
@@ -181,7 +221,7 @@ export async function prepareConnectorReturn(
     `${basePath(environmentId)}/${provider}/prepare`,
     input,
     connectorReturnPrepareResponseReaderSchema,
-    provider === "github",
+    provider,
   );
   if (response.attemptId !== input.attemptId)
     throw new EnvironmentCloudError("unavailable", CLOUD_UNAVAILABLE_MESSAGE);
@@ -210,7 +250,7 @@ async function readEnvelope(
     `${basePath(environmentId)}/${key}/${operation}`,
     body,
     connectorReturnEnvelopeReaderSchema,
-    provider === "github" && operation === "start",
+    operation === "start" ? provider : null,
   );
   const { result } = envelope;
   if (
@@ -222,13 +262,17 @@ async function readEnvelope(
         operation === "preview" ||
         !matchesConnectorReturnAuthorization(provider, result))) ||
     (result.kind === "choose-site" && provider !== "jira") ||
-    ((result.kind === "choose-github" || result.kind === "linked") &&
+    ((result.kind === "github-accounts" ||
+      result.kind === "github-switch" ||
+      result.kind === "linked") &&
       provider !== "github") ||
     (result.kind === "connected" &&
       ((provider === "github") !== (result.githubLink !== null) ||
         (provider === "mcp" && result.actionSnapshot.tools === null) ||
         (provider !== "mcp" &&
           provider !== "github" &&
+          // Bots' own Teams apps connect without the shared app's install.
+          provider !== "teams" &&
           result.actionSnapshot.install === null)))
   )
     throw new EnvironmentCloudError("unavailable", CLOUD_UNAVAILABLE_MESSAGE);
@@ -237,8 +281,13 @@ async function readEnvelope(
     (provider !== "github" ||
       (operation !== "redeem" && operation !== "choose"))
   ) {
-    const { kind, code, reason } = result;
-    return { ...envelope, result: { kind, code, reason } };
+    // Without the GitHub logins, which only those two answers may name.
+    const { kind, code, reason, workspaceLabel, approvalUrl, accounts } =
+      result;
+    return {
+      ...envelope,
+      result: { kind, code, reason, workspaceLabel, approvalUrl, accounts },
+    };
   }
   return envelope;
 }

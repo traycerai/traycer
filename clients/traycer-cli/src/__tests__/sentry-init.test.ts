@@ -13,6 +13,7 @@ import {
 } from "vitest";
 import { dataLocationRecordPath } from "@traycer/protocol/config/data-root";
 import type { ClientSentryEvent } from "@traycer-clients/shared/platform/sentry-scrub";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { config } from "../config";
 import type { Environment } from "../runner/environment";
 import { hostHomeDir } from "../store/paths";
@@ -22,10 +23,13 @@ import {
 } from "./support/sentry-local-ingest";
 
 interface CapturedInitOptions {
-  beforeSend?: (event: ClientSentryEvent) => ClientSentryEvent | null;
+  beforeSend?: (
+    event: ClientSentryEvent,
+    hint: { originalException?: unknown },
+  ) => ClientSentryEvent | null;
   transport?: NodeOptions["transport"];
   tracesSampleRate?: number;
-  profilesSampleRate?: number;
+  profileSessionSampleRate?: number;
 }
 
 const captured: CapturedInitOptions[] = [];
@@ -44,14 +48,18 @@ vi.mock("node:os", async (importOriginal) => {
   return { ...actual, homedir: () => osHome.dir };
 });
 
+const sdk = vi.hoisted(() => ({ startsClient: false }));
+
 // The real module with only `init` replaced, so the captured `transport`
-// factory is the one the CLI would hand the client.
+// factory is the one the CLI would hand the client. A case that needs the
+// client itself has `init` start it too.
 vi.mock("@sentry/node", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@sentry/node")>();
   return {
     ...actual,
-    init: (options: CapturedInitOptions) => {
+    init: (options: CapturedInitOptions & NodeOptions) => {
       captured.push(options);
+      if (sdk.startsClient) actual.init(options);
     },
   };
 });
@@ -109,6 +117,19 @@ const spoolFolder = (): string =>
 
 const MARKER = (): string => join(hostHomeDir(config.environment), "host-kind");
 
+function eventIdIn(envelopeLine: string | undefined): string {
+  const parsed: unknown = JSON.parse(envelopeLine ?? "null");
+  if (
+    typeof parsed !== "object" ||
+    parsed === null ||
+    !("event_id" in parsed) ||
+    typeof parsed.event_id !== "string"
+  ) {
+    throw new Error("the envelope line carries no event_id");
+  }
+  return parsed.event_id;
+}
+
 beforeAll(async () => {
   ingest = await startLocalIngest();
 });
@@ -126,6 +147,7 @@ afterAll(async () => {
 
 afterEach(() => {
   captured.length = 0;
+  sdk.startsClient = false;
   rmSync(dirname(dataLocationRecordPath(osHome.dir)), {
     recursive: true,
     force: true,
@@ -166,7 +188,7 @@ describe("CLI Sentry init", () => {
         ],
       },
     };
-    const result = beforeSend?.(event);
+    const result = beforeSend?.(event, {});
     expect(result?.breadcrumbs?.[0]?.message).toBe(
       "Worker thread errored with 'Cannot find module '/home/<redacted>/.traycer/x.cjs''",
     );
@@ -184,21 +206,47 @@ describe("CLI Sentry init", () => {
     await import("../sentry");
 
     const path = "C:\\Users\\Syn (Work Account)\\.traycer\\cli\\main.js";
-    const result = captured[0]?.beforeSend?.({
-      exception: {
-        values: [
-          {
-            value: `Cannot find module '${path}'`,
-            stacktrace: { frames: [{ filename: path, abs_path: path }] },
-          },
-        ],
+    const result = captured[0]?.beforeSend?.(
+      {
+        exception: {
+          values: [
+            {
+              value: `Cannot find module '${path}'`,
+              stacktrace: { frames: [{ filename: path, abs_path: path }] },
+            },
+          ],
+        },
       },
-    });
+      {},
+    );
     const redacted = "C:\\Users\\<redacted>\\.traycer\\cli\\main.js";
     expect(result?.exception?.values?.[0]).toEqual({
       value: `Cannot find module '${redacted}'`,
       stacktrace: { frames: [{ filename: redacted, abs_path: redacted }] },
     });
+  });
+
+  it("uploads a host's error by its code and length, never its text", async () => {
+    vi.stubEnv("TRAYCER_CLI_SENTRY_DSN", "https://public@sentry.invalid/1");
+    await import("../sentry");
+    const failure = new HostRpcError({
+      code: "RPC_ERROR",
+      message: "could not open the secret plan for the launch",
+      requestId: "req-77",
+      method: "epic.get",
+      fatalDetails: null,
+    });
+
+    const result = captured[0]?.beforeSend?.(
+      { exception: { values: [{ value: failure.message }] } },
+      { originalException: failure },
+    );
+
+    expect(result?.exception?.values).toEqual([
+      {
+        value: `code=RPC_ERROR method=epic.get requestId=req-77 <${failure.message.length} chars>`,
+      },
+    ]);
   });
 
   it.each([
@@ -225,7 +273,7 @@ describe("CLI Sentry init", () => {
 
       expect(captured).toHaveLength(1);
       expect(captured[0]?.tracesSampleRate).toBe(0);
-      expect(captured[0]?.profilesSampleRate).toBe(0);
+      expect(captured[0]?.profileSessionSampleRate).toBeUndefined();
       const spool = await import("@traycer/protocol/config/crash-report-spool");
       sentry.selectSandboxReportSpool(config.environment);
       await sendThroughCapturedTransport();
@@ -307,4 +355,51 @@ describe("CLI Sentry init", () => {
       expect(captured).toHaveLength(1);
     },
   );
+
+  it("gives two reports that enter with one event_id two different ids", async () => {
+    const dsn = "https://public@sentry.invalid/1";
+    vi.stubEnv("TRAYCER_CLI_SENTRY_DSN", dsn);
+    vi.stubEnv("TRAYCER_SANDBOX", "1");
+    sdk.startsClient = true;
+    const sentry = await import("../sentry");
+    const client = await import("@sentry/node");
+    sentry.selectSandboxReportSpool(config.environment);
+    const repeated = "a".repeat(32);
+
+    try {
+      expect(
+        client.getClient()?.getIntegrationByName("Modules"),
+      ).toBeUndefined();
+      expect(
+        client.getClient()?.getIntegrationByName("Dedupe"),
+      ).toBeUndefined();
+      for (let i = 0; i < 2; i++) {
+        client.captureEvent({ event_id: repeated, message: "same failure" });
+      }
+      await client.flush(5_000);
+    } finally {
+      await client.close(2_000);
+    }
+
+    const spool = await import("@traycer/protocol/config/crash-report-spool");
+    const folder = spool.crashReportSpoolDir(hostHomeDir(config.environment));
+    const entries = await spool.listSpooledCrashReports(folder, Date.now());
+    const ids = await Promise.all(
+      entries.map(async (entry) => {
+        const record = await spool.readSpooledCrashReport(folder, entry, [dsn]);
+        if (record?.kind !== "deliver") {
+          throw new Error("expected a record the host would deliver");
+        }
+        const [header, , payload] = Buffer.from(record.body)
+          .toString("utf8")
+          .split("\n");
+        const id = eventIdIn(header);
+        expect(eventIdIn(payload)).toBe(id);
+        expect(id).toMatch(/^[0-9a-f]{32}$/);
+        return id;
+      }),
+    );
+    expect(ids).toHaveLength(2);
+    expect(new Set(ids).size).toBe(2);
+  });
 });

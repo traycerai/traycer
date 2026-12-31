@@ -261,10 +261,9 @@ describe("<ToolSegment /> generic tool image results", () => {
       ],
     });
 
-    expect(screen.getByText("Waiting for image sync")).toBeTruthy();
     expect(
       screen.getByRole("status", {
-        name: "gone: This image is no longer available.",
+        name: "gone: Image unavailable",
       }),
     ).toBeTruthy();
 
@@ -275,6 +274,7 @@ describe("<ToolSegment /> generic tool image results", () => {
         name: "broken: Couldn't display this image.",
       }),
     ).toBeTruthy();
+    expect(screen.getByText("Loading image…")).toBeTruthy();
     expect(captionTexts(view.container)).toEqual(["pending", "gone", "broken"]);
   });
 

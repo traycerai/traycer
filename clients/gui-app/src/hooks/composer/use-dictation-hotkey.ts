@@ -1,4 +1,5 @@
 import { use, useEffect, useRef } from "react";
+import { useSurfacePresence } from "@/components/epic-tabs/surface-presence";
 import { KeyboardOwnerContext } from "@/hooks/use-primary-action-shortcut";
 import { normalizeCode, parseChordString } from "@/lib/keybindings/chord";
 import { isMac } from "@/lib/keybindings/platform";
@@ -197,24 +198,29 @@ export function useDictationHotkey(args: UseDictationHotkeyArgs): void {
   // Latest-value ref so the singleton reads live state/handlers without
   // re-subscribing on every render.
   const argsRef = useRef(args);
+  const presence = useSurfacePresence(enabled);
   useEffect(() => {
     argsRef.current = args;
   });
 
-  useEffect(() => {
-    if (!enabled) return;
-    const getter: DictationTargetGetter = () => argsRef.current;
-    targetStack.push(getter);
-    installListeners();
-    // Note: do NOT reset press state on mount - a sibling composer mounting
-    // must not wipe an in-progress hold owned by another composer.
-    return () => {
-      const index = targetStack.indexOf(getter);
-      if (index >= 0) targetStack.splice(index, 1);
-      // Only clear press state if THIS composer owned the in-flight press (it's
-      // unmounting/disabling), so a dangling keyup/blur can't act on it.
-      if (pressOwner === getter) resetPressState();
-      if (targetStack.length === 0) removeListeners();
-    };
-  }, [enabled]);
+  useEffect(
+    () =>
+      presence.during(() => {
+        const getter: DictationTargetGetter = () => argsRef.current;
+        targetStack.push(getter);
+        installListeners();
+        // Note: do NOT reset press state on mount - a sibling composer mounting
+        // must not wipe an in-progress hold owned by another composer.
+        return () => {
+          const index = targetStack.indexOf(getter);
+          if (index >= 0) targetStack.splice(index, 1);
+          // Only clear press state if THIS composer owned the in-flight press
+          // (it's unmounting/disabling), so a dangling keyup/blur can't act on
+          // it.
+          if (pressOwner === getter) resetPressState();
+          if (targetStack.length === 0) removeListeners();
+        };
+      }),
+    [presence],
+  );
 }

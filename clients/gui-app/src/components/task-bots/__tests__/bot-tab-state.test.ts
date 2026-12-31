@@ -55,6 +55,7 @@ function summary(
       hostId,
       title: id,
       parentId: null,
+      parentKind: "none",
       threadOf: null,
       chatKind: "bot",
       appearance: undefined,
@@ -68,7 +69,6 @@ function summary(
     },
     state: botState,
     threads: [],
-    archivedThreadIds: [],
     failedHostIds: [],
     archivedThreads: [],
   };
@@ -124,6 +124,7 @@ function threadSummary(
       hostId,
       title: id,
       parentId: null,
+      parentKind: "none",
       threadOf: "bot",
       chatKind: "thread",
       appearance: undefined,

@@ -21,17 +21,6 @@ vi.mock("@/components/settings/host-scope/use-host-scope", async () => {
 // The app-wide host client is a real `HostClient` over an in-memory
 // messenger (`buildEnvironmentClient`): only the host on the far side is faked.
 const hostMock = vi.hoisted((): { client: unknown } => ({ client: null }));
-// A host that runs environments, the one the Personal mark is drawn on.
-vi.mock("@/components/settings/panels/use-skill-environment-route", () => ({
-  useSkillEnvironmentRoute: () => ({
-    hostRunsEnvironments: true,
-    served: servedEnvironmentPermission.served,
-    hostClient: null,
-    writing: false,
-    write: () => Promise.resolve(null),
-  }),
-}));
-
 vi.mock("@/hooks/environment/use-environment-host-read-query", () => ({
   useEnvironmentHostReadQuery: () => servedEnvironmentPermission.hostRead,
 }));
@@ -48,7 +37,7 @@ vi.mock("@/lib/host", async (importOriginal) => {
   };
 });
 
-// Which scope the MCP and Skills tabs draw. The tabs' own scope picker needs
+// Which scope the MCP tab draws. The tab's own scope picker needs
 // workspaces and worktrees, which this suite is not about.
 const scopeMock = vi.hoisted((): { scope: "global" | "project" } => ({
   scope: "global",
@@ -74,12 +63,9 @@ vi.mock("@/components/settings/panels/use-provider-native-scope", () => ({
 
 // What each provider's native lists answer. The lists are the host's own
 // config files; the suite says what is in them.
-const listMock = vi.hoisted(
-  (): {
-    servers: ProviderMcpServer[];
-    skills: ProviderSkill[];
-  } => ({ servers: [], skills: [] }),
-);
+const listMock = vi.hoisted((): { servers: ProviderMcpServer[] } => ({
+  servers: [],
+}));
 vi.mock("@/hooks/providers/use-providers-mcp-list-query", () => ({
   useProvidersMcpList: () => ({
     data: { servers: listMock.servers },
@@ -89,17 +75,7 @@ vi.mock("@/hooks/providers/use-providers-mcp-list-query", () => ({
     isFetching: false,
   }),
 }));
-vi.mock("@/hooks/providers/use-providers-skills-list-query", () => ({
-  useProvidersSkillsList: () => ({
-    data: { skills: listMock.skills },
-    isLoading: false,
-    isPending: false,
-    isError: false,
-    error: null,
-  }),
-}));
-
-// The tabs' own row actions are not under test; inert so a stray call shows
+// The tab's own row actions are not under test; inert so a stray call shows
 // up as no request on the host.
 vi.mock("@/hooks/providers/use-providers-mcp-mutate-mutation", () => ({
   useProvidersMcpMutate: () => ({
@@ -122,26 +98,11 @@ vi.mock("@/hooks/providers/use-providers-mcp-discover-mutation", () => ({
 vi.mock("@/hooks/providers/use-providers-mcp-auth-mutation", () => ({
   useProvidersMcpAuth: () => ({ mutate: () => undefined, isPending: false }),
 }));
-vi.mock("@/hooks/providers/use-providers-skills-mutate-mutation", () => ({
-  useProvidersSkillsMutate: () => ({
-    mutate: () => undefined,
-    mutateAsync: () => Promise.resolve(undefined),
-    isPending: false,
-  }),
-}));
 vi.mock("sonner", () => ({
   toast: { success: vi.fn(), error: vi.fn(), info: vi.fn(), message: vi.fn() },
 }));
 vi.mock("@/lib/links/open-link", () => ({
   useOpenLink: () => () => undefined,
-}));
-vi.mock("@/hooks/workspace/use-read-file-query", () => ({
-  useWorkspaceReadFile: () => ({
-    data: undefined,
-    isPending: false,
-    isError: false,
-    error: null,
-  }),
 }));
 
 import {
@@ -174,7 +135,6 @@ import type { EnvironmentItemStatus } from "@traycer/protocol/host/environment-s
 import type {
   ProviderMcpCapabilities,
   ProviderMcpServer,
-  ProviderSkill,
 } from "@traycer/protocol/host/provider-native-schemas";
 import type { ProviderNativeMutateErrorCodeV15 } from "@traycer/protocol/host/provider-native-schemas";
 import type {
@@ -183,11 +143,9 @@ import type {
   EnvironmentListResponseV11,
   EnvironmentOwnerKind,
 } from "@traycer/protocol/host/environment/contracts";
-import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
 import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
 import { useProvidersList } from "@/hooks/providers/use-providers-list-query";
 import { ProviderMcpTab } from "@/components/settings/panels/provider-mcp-tab";
-import { ProviderSkillsTab } from "@/components/settings/panels/provider-skills-tab";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { PersonalPageFrame } from "@/components/settings/personal/personal-page-frame";
 import {
@@ -252,7 +210,6 @@ afterEach(() => {
   hostMock.client = null;
   scopeMock.scope = "global";
   listMock.servers = [];
-  listMock.skills = [];
   vi.mocked(toast.error).mockClear();
 });
 
@@ -296,49 +253,6 @@ function mcpServer(name: string): ProviderMcpServer {
     instructions: null,
     configOnly: false,
     stdioDegraded: false,
-  };
-}
-
-function skill(name: string): ProviderSkill {
-  return {
-    name,
-    description: `${name} skill`,
-    path: `/Users/dev/.codex/skills/${name}`,
-    source: "provider",
-  };
-}
-
-function skillsState(): ProviderCliState {
-  return {
-    providerId: "claude-code",
-    enabled: true,
-    disabledBy: null,
-    nativeCapabilities: {
-      supportedTabs: ["skills"],
-      mcp: null,
-      plugins: null,
-      skills: {
-        actionScopes: {
-          list: ["global", "project"],
-          add: [],
-          create: [],
-          import: [],
-          remove: [],
-        },
-      },
-      modelProviders: null,
-    },
-    selected: { kind: "bundled" },
-    candidates: [],
-    auth: { status: "unknown", badgeText: null, label: null, detail: null },
-    authPending: false,
-    checkedAt: null,
-    apiKey: { supported: false, configured: false, source: null },
-    terminalAgentArgs: "",
-    envOverrides: [],
-    loginCapability: null,
-    availabilityPending: false,
-    profiles: [],
   };
 }
 
@@ -514,7 +428,7 @@ function renderPage(
       if (request.mutation.kind === "promoteToPersonal") {
         rig.applied.push(
           itemStatusFixture({
-            kind: request.mutation.entryKind === "mcp" ? "mcp_server" : "skill",
+            kind: "mcp_server",
             key: request.mutation.name,
             appliedAs: {
               entryKind: request.mutation.entryKind,
@@ -587,10 +501,6 @@ function mcpPage(): ReactNode {
   );
 }
 
-function skillsPage(): ReactNode {
-  return <ProviderSkillsTab state={skillsState()} />;
-}
-
 // On a team the page remounts inside an inert region once the status answers, so
 // rows are found only after it is there.
 async function pageSettled(): Promise<void> {
@@ -605,16 +515,6 @@ async function mcpRow(name: string): Promise<HTMLElement> {
   await pageSettled();
   const row = (
     await screen.findByRole("button", { name: `Expand ${name}` })
-  ).closest("li");
-  if (row === null) throw new Error(`no row for ${name}`);
-  return row;
-}
-
-/** The skill row for `name`: the list item around its open button. */
-async function skillRow(name: string): Promise<HTMLElement> {
-  await pageSettled();
-  const row = (
-    await screen.findByRole("button", { name: new RegExp(`^Open ${name} `) })
   ).closest("li");
   if (row === null) throw new Error(`no row for ${name}`);
   return row;
@@ -722,84 +622,45 @@ describe("A `claude mcp add` entry on a provider's MCP tab", () => {
     },
   );
 
-  it.each(["mcp", "skills"] as const)(
-    "keeps the %s row's host-only mark but hides Add for a served-team Viewer even when Personal is owned",
-    async (entryKind) => {
-      if (entryKind === "mcp") listMock.servers = [mcpServer("github")];
-      else listMock.skills = [skill("deploy")];
-      const rowOptions = {
-        ...READY_HOST,
-        servedEnvironment: teamEnvironment("viewer"),
-      };
-      const page = entryKind === "mcp" ? mcpPage() : skillsPage();
-      renderPage("providers", page, rowOptions);
+  it("keeps a row's host-only mark but hides Add for a served-team Viewer even when Personal is owned", async () => {
+    listMock.servers = [mcpServer("github")];
+    renderPage("providers", mcpPage(), {
+      ...READY_HOST,
+      servedEnvironment: teamEnvironment("viewer"),
+    });
 
-      const row =
-        entryKind === "mcp" ? await mcpRow("github") : await skillRow("deploy");
-      const mark = await within(row).findByTestId(MARK);
-      expect(mark.textContent).toContain(`On ${HOST_NAME} only`);
-      expect(
-        within(mark).queryByRole("button", { name: "Add to Acme" }),
-      ).toBeNull();
-    },
-  );
+    const mark = await within(await mcpRow("github")).findByTestId(MARK);
+    expect(mark.textContent).toContain(`On ${HOST_NAME} only`);
+    expect(
+      within(mark).queryByRole("button", { name: "Add to Acme" }),
+    ).toBeNull();
+  });
 
   it.each([
+    ["host binding is pending", { servedEnvironmentPending: "host-read" }],
     [
-      "mcp",
-      "host binding is pending",
-      { servedEnvironmentPending: "host-read" },
-    ],
-    [
-      "mcp",
       "environment list is pending",
       { servedEnvironmentPending: "environment-list" },
     ],
     [
-      "mcp",
       "served team is missing from the environment list",
       { servedEnvironmentMissing: true },
     ],
     [
-      "mcp",
-      "host does not support environment.host.read",
-      { hostReadSupported: false },
-    ],
-    [
-      "skills",
-      "host binding is pending",
-      { servedEnvironmentPending: "host-read" },
-    ],
-    [
-      "skills",
-      "environment list is pending",
-      { servedEnvironmentPending: "environment-list" },
-    ],
-    [
-      "skills",
-      "served team is missing from the environment list",
-      { servedEnvironmentMissing: true },
-    ],
-    [
-      "skills",
       "host does not support environment.host.read",
       { hostReadSupported: false },
     ],
   ] as const)(
-    "hides Add but keeps the %s row's host-only mark when %s",
-    async (entryKind, _reason, role) => {
-      if (entryKind === "mcp") listMock.servers = [mcpServer("github")];
-      else listMock.skills = [skill("deploy")];
-      const page = entryKind === "mcp" ? mcpPage() : skillsPage();
-      const rig = renderPage("providers", page, {
+    "hides Add but keeps a row's host-only mark when %s",
+    async (_reason, role) => {
+      listMock.servers = [mcpServer("github")];
+      const rig = renderPage("providers", mcpPage(), {
         ...READY_HOST,
         servedEnvironment: teamEnvironment("admin"),
         ...role,
       });
 
-      const row =
-        entryKind === "mcp" ? await mcpRow("github") : await skillRow("deploy");
-      const mark = await within(row).findByTestId(MARK);
+      const mark = await within(await mcpRow("github")).findByTestId(MARK);
       expect(mark.textContent).toContain(`On ${HOST_NAME} only`);
       expect(
         within(mark).queryByRole("button", { name: "Add to Acme" }),
@@ -972,84 +833,6 @@ describe("A `claude mcp add` entry on a provider's MCP tab", () => {
     const row = await mcpRow("github");
     await settle();
     expect(within(row).queryByTestId(MARK)).toBeNull();
-    expect(within(row).queryByTestId(PERSONAL)).toBeNull();
-  });
-});
-
-describe("A skill on a provider's Skills tab", () => {
-  it("reads a built-in skill as Built-in alone, while a shared skill beside it still says where it is", async () => {
-    listMock.skills = [
-      { ...skill("review"), source: "managed" },
-      skill("deploy"),
-    ];
-    renderPage("providers", skillsPage(), READY_HOST);
-
-    const shared = await within(await skillRow("deploy")).findByTestId(MARK);
-    expect(shared.textContent).toContain(`On ${HOST_NAME} only`);
-    const builtIn = await skillRow("review");
-    expect(within(builtIn).getByText("Built-in")).toBeTruthy();
-    expect(within(builtIn).queryByTestId(MARK)).toBeNull();
-    expect(builtIn.textContent).not.toContain("only");
-  });
-
-  it("sits beside the open button, not inside it", async () => {
-    listMock.skills = [skill("deploy")];
-    renderPage("providers", skillsPage(), READY_HOST);
-
-    const row = await skillRow("deploy");
-    const mark = await within(row).findByTestId(MARK);
-    const open = within(row).getByRole("button", { name: /^Open deploy / });
-    // A button inside a button is invalid; the mark's own button must not be
-    // a descendant of the row's open button.
-    expect(open.contains(mark)).toBe(false);
-  });
-
-  it("says where the skill is, with no button, on a host at nativeMutate 1.0", async () => {
-    listMock.skills = [skill("deploy")];
-    const rig = renderPage("providers", skillsPage(), {
-      ...READY_HOST,
-      nativeMutate: { major: 1, minor: 0 },
-    });
-
-    const mark = await within(await skillRow("deploy")).findByTestId(MARK);
-    expect(mark.textContent).toContain(`On ${HOST_NAME} only`);
-    expect(
-      within(mark).queryByRole("button", { name: "Add to Personal" }),
-    ).toBeNull();
-    await settle();
-    expect(rig.sent).toEqual([]);
-  });
-
-  it("shows no mark on a project-scope skill", async () => {
-    scopeMock.scope = "project";
-    listMock.skills = [skill("deploy")];
-    const rig = renderPage("providers", skillsPage(), READY_HOST);
-
-    const row = await skillRow("deploy");
-    await settle();
-    expect(within(row).queryByTestId(MARK)).toBeNull();
-    expect(within(row).queryByTestId(PERSONAL)).toBeNull();
-    expect(rig.sent).toEqual([]);
-  });
-
-  it("marks a skill Personal only when the host applied a skill of that name", async () => {
-    listMock.skills = [skill("deploy")];
-    // An MCP server called `deploy` applied; the skill of that name is not it.
-    renderPage("providers", skillsPage(), {
-      ...READY_HOST,
-      applied: [
-        itemStatusFixture({
-          kind: "mcp_server",
-          key: "deploy",
-          appliedAs: { entryKind: "mcp", name: "deploy" },
-        }),
-      ],
-    });
-
-    const row = await skillRow("deploy");
-    expect((await within(row).findByTestId(MARK)).textContent).toContain(
-      `On ${HOST_NAME} only`,
-    );
     expect(within(row).queryByTestId(PERSONAL)).toBeNull();
   });
 });

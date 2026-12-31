@@ -11,6 +11,7 @@ import {
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type {
   ListTaskLight,
+  ListTasksRequest,
   ListTasksResponse,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import { createIndexedDbViewReplicaBackend } from "@traycer-clients/shared/view-replica/indexeddb-backend";
@@ -24,10 +25,20 @@ import {
   type CloudEpicTasksQueryResult,
 } from "@/hooks/epics/use-cloud-epic-tasks-query";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { LIST_CLOUD_TASKS_REQUEST } from "@/lib/cloud-epic-tasks-query";
+import {
+  cloudEpicTasksQueryKey,
+  LIST_CLOUD_TASKS_REQUEST,
+} from "@/lib/cloud-epic-tasks-query";
+import {
+  directHistoryGrant,
+  poolListedTaskAt16,
+  settledComputerCloudPageAt16,
+  settledComputerCloudTailPageAt16,
+} from "@/lib/history-composition/test-support/history-wire-fixtures";
 import {
   historyReplicaAddress,
   historyReplicaService,
+  readHistoryReplicaPage,
 } from "@/lib/view-replica/history-replica";
 import {
   VIEW_REPLICA_DB_NAME,
@@ -46,7 +57,7 @@ const USER_ID = "user-test";
 
 type PendingRequest = (
   method: string,
-  params: unknown,
+  params: ListTasksRequest,
 ) => Promise<ListTasksResponse>;
 
 const mockHostClient = {
@@ -55,11 +66,11 @@ const mockHostClient = {
   onChange: vi.fn(() => () => undefined),
   request: vi.fn<PendingRequest>(),
   requestWithSignal: vi.fn(
-    (method: string, params: unknown): Promise<ListTasksResponse> =>
+    (method: string, params: ListTasksRequest): Promise<ListTasksResponse> =>
       mockHostClient.request(method, params),
   ),
   requestWithSignalRequiringHostMethodVersion: vi.fn(
-    (method: string, params: unknown): Promise<ListTasksResponse> =>
+    (method: string, params: ListTasksRequest): Promise<ListTasksResponse> =>
       mockHostClient.request(method, params),
   ),
 };
@@ -152,25 +163,113 @@ describe("useCloudEpicTasksQuery with the replica tier", () => {
     await viewReplicaStore.evict({ kind: "identity-retired" });
   });
 
+  interface WarmReader extends RenderHookResult<
+    CloudEpicTasksQueryResult,
+    unknown
+  > {
+    readonly queryClient: QueryClient;
+    /** What every draw of the reader got, oldest first. */
+    readonly draws: readonly CloudEpicTasksQueryResult[];
+  }
+
   async function renderWarmCached(
     tasks: readonly ListTaskLight[],
-  ): Promise<RenderHookResult<CloudEpicTasksQueryResult, unknown>> {
+    enabled: boolean,
+  ): Promise<WarmReader> {
     await seedPreviousSession(tasks);
     const queryClient = new QueryClient({
-      defaultOptions: { queries: { retry: false } },
+      defaultOptions: {
+        queries: { retry: false },
+        mutations: { retry: false },
+      },
     });
+    const draws: CloudEpicTasksQueryResult[] = [];
     const rendered = renderHook(
-      () => useCloudEpicTasksQuery(LIST_CLOUD_TASKS_REQUEST, { enabled: true }),
+      () => {
+        const result = useCloudEpicTasksQuery(LIST_CLOUD_TASKS_REQUEST, {
+          enabled,
+        });
+        draws.push(result);
+        return result;
+      },
       { wrapper: makeWrapper(queryClient) },
     );
     await act(async () => {
       await viewReplicaStore.warm(USER_ID);
     });
-    return rendered;
+    return { ...rendered, queryClient, draws };
+  }
+
+  /** Rewrites this window's saved copy, as a later fetch of the list does. */
+  function rewriteSavedCopy(tasks: readonly ListTaskLight[]): void {
+    const address = historyReplicaAddress(
+      USER_ID,
+      HOST_ID,
+      LIST_CLOUD_TASKS_REQUEST,
+    );
+    if (address === null) throw new Error("Expected a History address");
+    act(() => {
+      viewReplicaStore.write(
+        historyReplicaService,
+        address,
+        historyPage(tasks),
+        { observedAt: Date.now() + 1, sourceGeneration: null },
+      );
+    });
+    // The write has to land for a reader that ignores it to mean anything.
+    const saved = readHistoryReplicaPage(
+      USER_ID,
+      HOST_ID,
+      LIST_CLOUD_TASKS_REQUEST,
+    );
+    expect(saved === null ? null : taskIds(saved)).toEqual(
+      taskIds(historyPage(tasks)),
+    );
+  }
+
+  function ownedCloudRow(id: string): ListTaskLight {
+    return {
+      ...poolListedTaskAt16({
+        id,
+        title: id,
+        grant: directHistoryGrant("owner", USER_ID),
+        pinned: false,
+        updatedAt: 0,
+      }),
+      home: "cloud" as const,
+    };
+  }
+
+  /** The same page, its cloud half now missing, with `pendingId` still owed. */
+  function withoutCloudHalf(
+    page: ListTasksResponse,
+    pendingId: string,
+  ): ListTasksResponse {
+    if (page.completeness === undefined) {
+      throw new Error("Expected a page that states its completeness");
+    }
+    return {
+      ...page,
+      completeness: { ...page.completeness, cloudPage: "unavailable" },
+      syncPendingTaskIds: [pendingId],
+    };
+  }
+
+  function markFirstPageUnavailable(
+    queryClient: QueryClient,
+    page: ListTasksResponse,
+    pendingId: string,
+  ): void {
+    act(() => {
+      queryClient.setQueryData<ListTasksResponse>(
+        cloudEpicTasksQueryKey(HOST_ID, USER_ID, LIST_CLOUD_TASKS_REQUEST),
+        withoutCloudHalf(page, pendingId),
+      );
+    });
   }
 
   it("presents the cached page, stating that it is cached, while the request is pending", async () => {
-    const { result } = await renderWarmCached(CACHED_TASKS);
+    const { result } = await renderWarmCached(CACHED_TASKS, true);
 
     await waitFor(() => expect(idsOf(result.current)).toEqual(CACHED_IDS));
     expect(result.current.presentsCachedPage).toBe(true);
@@ -184,7 +283,7 @@ describe("useCloudEpicTasksQuery with the replica tier", () => {
   it("keeps the cached page, with no error, after the request fails", async () => {
     const failure = deferred();
     mockHostClient.request.mockImplementation(() => failure.promise);
-    const { result } = await renderWarmCached(CACHED_TASKS);
+    const { result } = await renderWarmCached(CACHED_TASKS, true);
     await waitFor(() => expect(idsOf(result.current)).toEqual(CACHED_IDS));
 
     await act(async () => {
@@ -203,7 +302,7 @@ describe("useCloudEpicTasksQuery with the replica tier", () => {
   it("replaces the cached page with a settled answer", async () => {
     const answer = deferred();
     mockHostClient.request.mockImplementation(() => answer.promise);
-    const { result } = await renderWarmCached(CACHED_TASKS);
+    const { result } = await renderWarmCached(CACHED_TASKS, true);
     await waitFor(() => expect(idsOf(result.current)).toEqual(CACHED_IDS));
 
     await act(async () => {
@@ -217,7 +316,7 @@ describe("useCloudEpicTasksQuery with the replica tier", () => {
   });
 
   it("does not present an empty cached page while the request is pending", async () => {
-    const { result } = await renderWarmCached([]);
+    const { result } = await renderWarmCached([], true);
 
     // An empty cached page has nothing to stand in with: the list stays
     // loading until the request answers, never "No tasks yet." from the cache.
@@ -228,5 +327,100 @@ describe("useCloudEpicTasksQuery with the replica tier", () => {
     expect(result.current.presentsCachedPage).toBe(false);
     expect(result.current.firstPagePending).toBe(true);
     expect(result.current.firstPage).toBeUndefined();
+  });
+
+  it("does not draw an answered reader again when the saved copy is rewritten", async () => {
+    mockHostClient.request.mockResolvedValue(
+      historyPage([taskLight("fresh", null)]),
+    );
+    const { result, draws } = await renderWarmCached(CACHED_TASKS, true);
+    await waitFor(() =>
+      expect(result.current.completeness?.cloudPage).toBe("settled"),
+    );
+    await act(async () => {
+      await viewReplicaStore.drain();
+    });
+    const drawn = draws.length;
+    const tasks = result.current.tasks;
+
+    rewriteSavedCopy([taskLight("rewritten", null)]);
+
+    expect(draws).toHaveLength(drawn);
+    expect(result.current.tasks).toBe(tasks);
+  });
+
+  it("does not draw a disabled reader again when the saved copy is rewritten", async () => {
+    const { result, draws } = await renderWarmCached(CACHED_TASKS, false);
+    const drawn = draws.length;
+    const tasks = result.current.tasks;
+    expect(tasks).toEqual([]);
+
+    rewriteSavedCopy([taskLight("rewritten", null)]);
+
+    expect(draws).toHaveLength(drawn);
+    expect(result.current.tasks).toBe(tasks);
+  });
+
+  it("adds the copy's pending rows in the draw that first says the cloud page is unavailable", async () => {
+    const answered = settledComputerCloudPageAt16(
+      [ownedCloudRow("fresh")],
+      { hasMore: false, nextCursor: undefined },
+      USER_ID,
+    );
+    mockHostClient.request.mockResolvedValue(answered);
+    const { result, draws, queryClient } = await renderWarmCached(
+      CACHED_TASKS,
+      true,
+    );
+    await waitFor(() => expect(idsOf(result.current)).toEqual(["fresh"]));
+    rewriteSavedCopy([ownedCloudRow("pending")]);
+
+    markFirstPageUnavailable(queryClient, answered, "pending");
+
+    await waitFor(() =>
+      expect(result.current.completeness?.cloudPage).toBe("unavailable"),
+    );
+    const first = draws.find(
+      (draw) => draw.completeness?.cloudPage === "unavailable",
+    );
+    if (first === undefined) throw new Error("Expected an unavailable draw");
+    expect(idsOf(first)).toEqual(["fresh", "pending"]);
+  });
+
+  it("selects the copy's pending rows when the first page turns unavailable during the walk", async () => {
+    const answered = settledComputerCloudPageAt16(
+      [ownedCloudRow("fresh")],
+      { hasMore: true, nextCursor: "a" },
+      USER_ID,
+    );
+    const tail = deferred();
+    mockHostClient.request.mockImplementation((_method, params) =>
+      params.cursor === undefined ? Promise.resolve(answered) : tail.promise,
+    );
+    const { result, queryClient } = await renderWarmCached(CACHED_TASKS, true);
+    await waitFor(() => expect(result.current.hasNextPage).toBe(true));
+    rewriteSavedCopy([ownedCloudRow("pending")]);
+
+    // Started while the page is settled, so this run saw no copy at its start.
+    const walk = result.current.fetchAllPages(new AbortController().signal);
+    await waitFor(() =>
+      expect(
+        mockHostClient.request.mock.calls.some(
+          ([, params]) => params.cursor === "a",
+        ),
+      ).toBe(true),
+    );
+    markFirstPageUnavailable(queryClient, answered, "pending");
+    await act(async () => {
+      tail.resolve(
+        settledComputerCloudTailPageAt16([ownedCloudRow("tail")], {
+          hasMore: false,
+          nextCursor: undefined,
+        }),
+      );
+      const selected = await walk;
+      const ids = selected?.map((task) => task.epic?.light?.id);
+      expect(ids).toEqual(["fresh", "pending", "tail"]);
+    });
   });
 });

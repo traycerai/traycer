@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { MoreHorizontal } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -9,16 +10,17 @@ import {
   SidebarDropdownMenuItems,
   type SidebarRowMenuEntry,
 } from "@/components/epic-canvas/sidebar/sidebar-row-menu-items";
+import { RowMenuOpenContext } from "@/components/epic-canvas/sidebar/row-menu-open-context";
 import { UndrawnRowMenuTrigger } from "@/components/epic-canvas/sidebar/undrawn-row-menu-trigger";
 import { useSidebarRowDropdownMount } from "@/components/epic-canvas/sidebar/use-sidebar-row-dropdown-mount";
 import { useUndrawnRowMenuTrigger } from "@/components/epic-canvas/sidebar/use-undrawn-row-menu-trigger";
 import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
 import { useMenuAnchorHold } from "@/components/ui/overlay-anchor-hold";
 
-/** Keep an untouched row's trigger accessible without mounting a Radix root. */
-export function SidebarRowMoreMenu(props: {
+interface SidebarRowMoreMenuTrigger {
   readonly nodeId: string;
   readonly label: string;
+  readonly progress?: ReactNode;
   /**
    * How the "…" is drawn; `null` on a touch device, where the row's long press
    * opens the menu (`SidebarRowMenuHost`'s `pressOpensMenu`) and the trigger
@@ -32,8 +34,30 @@ export function SidebarRowMoreMenu(props: {
      */
     readonly size: "icon-xs-row" | "icon-xs" | "icon-sm-touch";
   } | null;
-  readonly entries: ReadonlyArray<SidebarRowMenuEntry>;
-}) {
+}
+
+/** A row's "…" menu of `entries`. */
+export function SidebarRowMoreMenu(
+  props: SidebarRowMoreMenuTrigger & {
+    readonly entries: ReadonlyArray<SidebarRowMenuEntry>;
+  },
+) {
+  const { entries, ...trigger } = props;
+  return (
+    <SidebarRowMoreMenuFrame {...trigger}>
+      <SidebarDropdownMenuItems entries={entries} />
+    </SidebarRowMoreMenuFrame>
+  );
+}
+
+/**
+ * Keep an untouched row's trigger accessible without mounting a Radix root.
+ * The caller renders the items, which mount only while the menu is open or
+ * closing, and read which from `RowMenuOpenContext`.
+ */
+export function SidebarRowMoreMenuFrame(
+  props: SidebarRowMoreMenuTrigger & { readonly children: ReactNode },
+) {
   const {
     mounted,
     open,
@@ -56,6 +80,7 @@ export function SidebarRowMoreMenu(props: {
     ref: triggerRef,
     ...triggerIdProps,
     "aria-label": props.label,
+    "aria-busy": props.progress !== undefined || undefined,
     "aria-haspopup": "menu" as const,
     "aria-expanded": open,
     "data-state": open ? "open" : "closed",
@@ -97,7 +122,7 @@ export function SidebarRowMoreMenu(props: {
           onClick();
         }}
       >
-        <MoreHorizontal className="size-3" />
+        {props.progress ?? <MoreHorizontal className="size-3" />}
       </Button>
     );
 
@@ -111,7 +136,9 @@ export function SidebarRowMoreMenu(props: {
         className="w-max"
         onCloseAutoFocus={onCloseAutoFocus}
       >
-        <SidebarDropdownMenuItems entries={props.entries} />
+        <RowMenuOpenContext.Provider value={open}>
+          {props.children}
+        </RowMenuOpenContext.Provider>
       </DropdownMenuContent>
     </DropdownMenu>
   );

@@ -6,7 +6,11 @@ import type {
   ComposerInlineChipDensity,
 } from "@/components/chat/composer/nodes/composer-inline-chip-classnames";
 
-export type ComposerContentRenderVariant = "message" | "minimap" | "preview";
+export type ComposerContentRenderVariant =
+  | "message"
+  | "minimap"
+  | "preview"
+  | "draft";
 
 export interface ComposerContentRootRenderArgs {
   readonly children: ReactNode;
@@ -62,6 +66,7 @@ export interface ComposerContentRenderProfile {
 }
 
 export interface ComposerContentRenderContext {
+  readonly draft: boolean;
   readonly imageLabelsById: ReadonlyMap<string, ImageAttachmentDisplayLabel>;
   readonly profile: ComposerContentRenderProfile;
 }

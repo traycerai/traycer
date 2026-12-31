@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { useChatCloneOnHostSwitch } from "@/components/epic-canvas/renderers/use-chat-clone-on-host-switch";
 import { Button } from "@/components/ui/button";
 import { useCloneSourceProjection } from "@/hooks/chats/use-clone-source-listing";
+import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { useChatTitleKindForProjection } from "@/lib/bots-in-tasks/use-chat-title-kind";
 
 /** The chat a notice stands for: its task, the view tab it shows in, and its id. */
@@ -17,7 +18,8 @@ export interface NoticeChat {
  * while that computer answers: the same action and words ("Clone"),
  * which make a new chat on the active computer from the chat's history and
  * leave the chat where it is. Only for a chat that states no kind, one its
- * computer has not labelled.
+ * computer has not labelled, and never in the assistant task, which holds one
+ * bot.
  */
 export function OlderComputerCloneAction(props: {
   readonly chat: NoticeChat;
@@ -31,6 +33,7 @@ export function OlderComputerCloneAction(props: {
     sourceOwnerUserId,
   });
   const sourceChatKind = useChatTitleKindForProjection(record);
+  const assistantTask = useIsAssistantTask(props.chat.epicId);
   const offer = useChatCloneOnHostSwitch({
     epicId: props.chat.epicId,
     tabId: props.chat.tabId,
@@ -41,7 +44,7 @@ export function OlderComputerCloneAction(props: {
     sourceChatKind,
     sourceOwnerUserId,
   });
-  if ((record?.chatKind ?? null) !== null) return null;
+  if (assistantTask || (record?.chatKind ?? null) !== null) return null;
   return (
     <Button
       type="button"

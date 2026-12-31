@@ -1,3 +1,13 @@
+import {
+  jsonReader,
+  preserved,
+  utf8Writer,
+  writeJson,
+} from "./markdown-revision-json";
+import {
+  MAX_MARKDOWN_REVISION_BYTES,
+  MarkdownRevisionSizeError,
+} from "./markdown-revision-limits";
 import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import { getRecordSchema } from "@traycer/protocol/framework/versioned-record";
@@ -31,6 +41,11 @@ import {
  */
 
 export const MARKDOWN_REVISION_FORMAT = 1;
+
+export {
+  MAX_MARKDOWN_STRING_UNITS,
+  MAX_MARKDOWN_REVISION_BYTES,
+} from "./markdown-revision-limits";
 
 /** The one file of a markdown head: the revision envelope. */
 export const MARKDOWN_REVISION_HEAD_PATH = "revision.json";
@@ -68,7 +83,14 @@ export const markdownRevisionAuthorSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     z.object({ kind: z.literal("person"), userId: z.string().min(1) }).strict(),
     z.object({ kind: z.literal("agent"), chatId: z.string().min(1) }).strict(),
-    z.object({ kind: z.literal("system") }).strict(),
+    z
+      .object({
+        kind: z.literal("system"),
+        // An external save has no editor session or known person. Absence
+        // preserves the original meaning and bytes of system captures.
+        source: z.literal("watcher").optional(),
+      })
+      .strict(),
     z.object({ kind: z.literal("migration") }).strict(),
   ]),
 );
@@ -125,6 +147,20 @@ export const markdownRevisionManifestSchema = lazySchema(() =>
     })
     .strict()
     .superRefine((manifest, ctx) => {
+      if (
+        manifest.author.kind === "system" &&
+        manifest.author.source === "watcher" &&
+        (manifest.parent === null ||
+          manifest.editorSessionId !== null ||
+          (manifest.merge !== null && manifest.merge.superseded.length !== 0))
+      ) {
+        ctx.addIssue({
+          code: "custom",
+          message:
+            "a watcher save updates tracked Markdown outside an editor session",
+          path: ["author", "source"],
+        });
+      }
       if (manifest.merge !== null && manifest.parent === null) {
         ctx.addIssue({
           code: "custom",
@@ -173,7 +209,9 @@ const ticketStatusSchema = getRecordSchema(
   "latest",
 );
 
-function markdownRevisionScalarsWith<Status extends z.ZodType>(status: Status) {
+function markdownRevisionScalarsWith<Fields extends z.ZodRawShape>(
+  fields: Fields,
+) {
   return z.discriminatedUnion("kind", [
     z
       .object({
@@ -185,8 +223,7 @@ function markdownRevisionScalarsWith<Status extends z.ZodType>(status: Status) {
       .object({
         kind: z.enum(["ticket", "story"]),
         title: z.string(),
-        assignee: z.string(),
-        status,
+        ...fields,
       })
       .strict(),
   ]);
@@ -197,15 +234,44 @@ function markdownRevisionScalarsWith<Status extends z.ZodType>(status: Status) {
  * revision without parsing its body.
  */
 export const markdownRevisionScalarsSchema = lazySchema(() =>
-  markdownRevisionScalarsWith(ticketStatusSchema),
+  markdownRevisionScalarsWith({ status: ticketStatusSchema }),
 );
-/** The scalars of the epic and state lines that predate Cancelled. */
+/**
+ * The scalars of the epic and state lines that predate Cancelled, which require
+ * an assignee.
+ */
 export const markdownRevisionScalarsSchemaPreCancelled = lazySchema(() =>
-  markdownRevisionScalarsWith(TicketStatusSchemaPreCancelled),
+  markdownRevisionScalarsWith({
+    assignee: z.string(),
+    status: TicketStatusSchemaPreCancelled,
+  }),
 );
 export type MarkdownRevisionScalars = z.infer<
   typeof markdownRevisionScalarsSchema
 >;
+
+/** Scalars as stored: those of a ticket or a story can still name an assignee. */
+export const markdownRevisionScalarsAsStoredSchema = lazySchema(() =>
+  markdownRevisionScalarsWith({
+    assignee: z.string().optional(),
+    status: ticketStatusSchema,
+  }),
+);
+
+export function withoutStoredAssignee(
+  scalars: z.infer<typeof markdownRevisionScalarsAsStoredSchema>,
+): MarkdownRevisionScalars {
+  return "status" in scalars
+    ? { kind: scalars.kind, title: scalars.title, status: scalars.status }
+    : scalars;
+}
+
+/** Reads scalars that were stored, less the assignee they can name. */
+export const markdownRevisionScalarsFromStoredSchema = lazySchema(() =>
+  markdownRevisionScalarsAsStoredSchema
+    .transform(withoutStoredAssignee)
+    .pipe(markdownRevisionScalarsSchema),
+);
 
 const jsonContentSchema = getRecordSchema(
   commonRecordRegistry,
@@ -242,11 +308,61 @@ export type MarkdownRevisionEnvelope = z.infer<
   typeof markdownRevisionEnvelopeSchema
 >;
 
+/** An envelope as its stored bytes hold it, which are checked before a name is dropped. */
+const envelopeAsStoredSchema = lazySchema(() =>
+  markdownRevisionEnvelopeSchema.extend({
+    scalars: markdownRevisionScalarsAsStoredSchema,
+  }),
+);
+
+function envelopeFromStored(
+  stored: z.infer<typeof envelopeAsStoredSchema>,
+): MarkdownRevisionEnvelope {
+  return { ...stored, scalars: withoutStoredAssignee(stored.scalars) };
+}
+
 export class InvalidMarkdownRevisionError extends Error {
   constructor(reason: string) {
     super(`Invalid markdown revision: ${reason}`);
     this.name = "InvalidMarkdownRevisionError";
   }
+}
+
+/**
+ * The envelope's canonical bytes: keys sorted at every depth, no whitespace,
+ * UTF-8. The same envelope always encodes to the same bytes, which is what
+ * makes its sha256 a stable revision id.
+ *
+ * Refuses an envelope the schema would not keep whole. The document schema
+ * strips keys it does not know (an unknown node or mark field, an own
+ * `__proto__` in attrs), so encoding the parse would hash a value other than
+ * the caller's, and encoding the argument would store bytes a reader parses
+ * to less. Either way the id would not name the envelope that was written.
+ */
+export function writeMarkdownRevision(
+  envelope: MarkdownRevisionEnvelope,
+  send: (bytes: Uint8Array) => void,
+): void {
+  if (!isJsonValue(envelope)) {
+    throw new InvalidMarkdownRevisionError("not a JSON value");
+  }
+  const parsed = markdownRevisionEnvelopeSchema.safeParse(envelope);
+  if (!parsed.success) {
+    throw new InvalidMarkdownRevisionError(parsed.error.message);
+  }
+  if (!isJsonValue(parsed.data) || !preserved(envelope, parsed.data))
+    throw new InvalidMarkdownRevisionError(
+      "the schema does not keep every field",
+    );
+  let size = 0;
+  const out = utf8Writer((bytes) => {
+    size += bytes.length;
+    if (size > MAX_MARKDOWN_REVISION_BYTES)
+      throw new MarkdownRevisionSizeError();
+    send(bytes);
+  });
+  writeJson(parsed.data, out.write, null);
+  out.flush();
 }
 
 const encoder = new TextEncoder();
@@ -290,27 +406,60 @@ export function encodeMarkdownRevision(
  * canonical encoding of what they parse to: such bytes would hash to a
  * different id than the envelope they carry, so the id would not name it.
  */
-export function decodeMarkdownRevision(
-  bytes: Uint8Array,
-): MarkdownRevisionEnvelope {
+function decodeInMemory(bytes: Uint8Array): MarkdownRevisionEnvelope {
   let raw: unknown;
   try {
     raw = JSON.parse(decoder.decode(bytes));
   } catch {
     throw new InvalidMarkdownRevisionError("not UTF-8 JSON");
   }
-  const parsed = markdownRevisionEnvelopeSchema.safeParse(raw);
+  const parsed = envelopeAsStoredSchema.safeParse(raw);
   if (!parsed.success) {
     throw new InvalidMarkdownRevisionError(parsed.error.message);
   }
-  const canonical = encodeMarkdownRevision(parsed.data);
+  if (!isJsonValue(parsed.data)) {
+    throw new InvalidMarkdownRevisionError("not a JSON value");
+  }
+  const canonical = encoder.encode(canonicalJsonStringify(parsed.data));
   if (
     canonical.byteLength !== bytes.byteLength ||
     canonical.some((byte, index) => byte !== bytes[index])
   ) {
     throw new InvalidMarkdownRevisionError("not canonically encoded");
   }
-  return parsed.data;
+  return envelopeFromStored(parsed.data);
+}
+
+export function decodeMarkdownRevision(
+  bytes: Uint8Array,
+): MarkdownRevisionEnvelope {
+  if (bytes.byteLength <= 64 * 1024 * 1024) return decodeInMemory(bytes);
+  if (bytes.byteLength > MAX_MARKDOWN_REVISION_BYTES)
+    throw new MarkdownRevisionSizeError();
+  const reader = jsonReader([bytes]);
+  let raw: unknown;
+  try {
+    raw = reader.value();
+    if (!reader.end())
+      throw new InvalidMarkdownRevisionError("not canonically encoded");
+  } catch (error) {
+    if (
+      error instanceof MarkdownRevisionSizeError ||
+      error instanceof InvalidMarkdownRevisionError
+    )
+      throw error;
+    if (error instanceof SyntaxError && error.message.includes("canonical"))
+      throw new InvalidMarkdownRevisionError("not canonically encoded");
+    throw new InvalidMarkdownRevisionError("not UTF-8 JSON");
+  } finally {
+    reader.close();
+  }
+  const parsed = envelopeAsStoredSchema.safeParse(raw);
+  if (!parsed.success)
+    throw new InvalidMarkdownRevisionError(parsed.error.message);
+  if (!reader.ordered() || !preserved(raw, parsed.data))
+    throw new InvalidMarkdownRevisionError("not canonically encoded");
+  return envelopeFromStored(parsed.data);
 }
 
 /** The revision id: lowercase hex sha256 of the envelope's canonical bytes. */

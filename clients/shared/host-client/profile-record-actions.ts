@@ -121,6 +121,8 @@ export interface EnvironmentAccountAlias {
 }
 
 export interface EnvironmentProfileRecords {
+  /** The environment's revision these rows were read at; null where it lists none. */
+  readonly environmentRevision: string | null;
   readonly profileSyncEnabled: boolean;
   /** Each row lists the environment's aliases that name it. */
   readonly providers: readonly {
@@ -400,6 +402,7 @@ export async function readProfileRecordsViaHttp(
     return {
       kind: "ok",
       list: {
+        environmentRevision: null,
         profileSyncEnabled: false,
         providers: [],
         removedProfiles: [],
@@ -457,6 +460,7 @@ export async function readProfileRecordsViaHttp(
   return {
     kind: "ok",
     list: {
+      environmentRevision: parsed.data.environmentRevision,
       profileSyncEnabled: true,
       providerKeys: parsed.data.providerKeys,
       providers: [...groups].map(([providerId, profiles]) => ({

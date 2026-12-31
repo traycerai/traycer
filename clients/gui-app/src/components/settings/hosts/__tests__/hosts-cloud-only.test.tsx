@@ -136,7 +136,7 @@ describe("Cloud-only shell and a team viewer", () => {
     expect(screen.getByTestId("configuration-can-edit").textContent).toBe("no");
   });
 
-  it("keeps fleet actions view-only when canEdit is false", async () => {
+  it("lets a team viewer remove offline sandboxes, and refuses a batch update confirmation that was withdrawn", async () => {
     const listed = sandboxSummaryFixture({
       id: "sbx-failed",
       hostId: "host-failed",
@@ -167,11 +167,7 @@ describe("Cloud-only shell and a team viewer", () => {
       envHosts: built.envHosts,
       stillLocalHosts: [],
       query: "",
-      differs: false,
-      hostFilter: null,
-      hostFilterLabel: null,
-      stickHostId: null,
-      summaryByHostId: new Map(),
+      ownOnly: false,
       listSegment: "sandboxes",
       suspendedExpanded: true,
       offlineShown: 20,
@@ -184,25 +180,24 @@ describe("Cloud-only shell and a team viewer", () => {
         presentation={presentation}
         selectedHostId={null}
         query=""
-        differs={false}
+        ownOnly={false}
         listSegment="sandboxes"
-        canEdit={false}
         reveal={null}
         onQueryChange={() => undefined}
-        onToggleDiffers={() => undefined}
-        onClearHostFilter={() => undefined}
+        onOwnOnlyChange={() => undefined}
         onSelectListSegment={() => undefined}
         onSelectHost={() => undefined}
         onExpandSuspended={() => undefined}
         onShowMoreOffline={() => undefined}
         onShowLocalOffline={() => undefined}
+        onFoldGroup={() => undefined}
         onOpenRemoveOffline={onOpenRemoveOffline}
       />,
     );
     const remove = screen.getByTestId("hosts-remove-offline-sandboxes");
-    expect(remove instanceof HTMLButtonElement && remove.disabled).toBe(true);
+    expect(remove instanceof HTMLButtonElement && remove.disabled).toBe(false);
     fireEvent.click(remove);
-    expect(onOpenRemoveOffline).not.toHaveBeenCalled();
+    expect(onOpenRemoveOffline).toHaveBeenCalledTimes(1);
     cleanup();
     restoreLayout();
 

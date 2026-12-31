@@ -1,4 +1,9 @@
 import {
+  activateFixtureTile,
+  placeFixtureTile,
+  postedJumpForChat,
+} from "@/__tests__/posted-transcript-jump";
+import {
   act,
   cleanup,
   fireEvent,
@@ -8,7 +13,16 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { toast } from "sonner";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import type { Mock, MockInstance } from "vitest";
 import { useState, type ReactNode } from "react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -18,6 +32,8 @@ import {
   AGENT_CONTENT,
   agentMessage,
   deliveryUserActions,
+  editingUserActions,
+  INLINE_EDIT_INITIAL_CONTENT,
   NO_BACKGROUND_TOOL_BLOCK_IDS,
   plainUserMessage,
   render,
@@ -31,20 +47,36 @@ import {
   Conversation,
   Stamped,
 } from "@/components/chat/__tests__/chat-message-user-body-fixture-components";
-import { deriveA2AReceivedCollapsibleKey } from "@/components/chat/chat-collapsible-key";
+import {
+  deriveA2AReceivedCollapsibleKey,
+  deriveInterviewCollapsibleKey,
+} from "@/components/chat/chat-collapsible-key";
+import { chatFindMessageContentUnitId } from "@/components/chat/chat-find";
+import {
+  ForceOpenHandle,
+  type ForceOpen,
+} from "@/components/chat/__tests__/chat-find-drawn-units";
 import { UserMessageBody } from "@/components/chat/chat-message-user-body";
+import { ChatSendOffReasonContext } from "@/components/chat/chat-send-off-reason-context";
+import { dragWithMouse } from "@/components/epic-canvas/dnd/__tests__/drag-gesture-test-support";
+import { DragSurface } from "@/components/epic-canvas/dnd/__tests__/drag-surface-test-support";
+import type { EpicCanvasDragSourceData } from "@/components/epic-canvas/dnd/dnd";
+import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import {
   useComposerDropScope,
   useComposerDropScopeTarget,
 } from "@/components/chat/composer/composer-drop-scope";
 import { CHAT_TIMELINE_SCROLLER_MOVED_EVENT } from "@/components/chat/chat-timeline-follow-latch";
-import type { SetupWorkspaceState } from "@/components/chat/segments/setup-card-segment";
+import type { SetupWorkspaceState } from "@traycer/protocol/persistence/chat-transcript/setup-card-windows";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { createStore } from "zustand/vanilla";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
-import { courierClockLabel } from "@/components/courier/courier-time-label";
-import type { TabNavigationIntent } from "@/lib/tab-navigation/intents";
+import {
+  courierBubbleTimeLabel,
+  courierClockLabel,
+} from "@/components/courier/courier-time-label";
+import type { TabActivationIntent } from "@/lib/tab-navigation/intents";
 import {
   chatProjection,
   coolAllEpics,
@@ -71,10 +103,7 @@ import {
   transcriptShowsWorkingRow,
 } from "@/stores/chats/rendered-messages";
 import { useSetA2AReceivedOpen } from "@/stores/chats/a2a-open-store-context";
-import {
-  chatTranscriptJumpKey,
-  useChatTranscriptJumpStore,
-} from "@/stores/chats/chat-transcript-jump-store";
+import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 import {
   useChatCollapsibleTileInstanceId,
   useSetChatFindForcedOpen,
@@ -101,6 +130,9 @@ import {
 } from "@/lib/composer/composer-focus-registry";
 import type { ComposerPickerStore } from "@/components/chat/composer/picker/composer-picker-store";
 import { resetPrimaryFocusCoordinatorForTests } from "@/lib/focus/primary-focus-coordinator";
+import { CHAT_ATTACHMENT_READ_TIMEOUT_MS } from "@/lib/attachments/use-chat-image-fetcher";
+import { RunnerHostContext } from "@/providers/runner-host-context";
+import { createFakeRunnerHost } from "../../../../__tests__/create-fake-runner-host";
 
 // The inline edit composer now runs `reingestPendingImages` on mount and
 // a real file paste through `LandingImageWrite.put` - both write to the window's image
@@ -132,7 +164,6 @@ const attachmentMocks = vi.hoisted(() => {
     // returning a fresh object each render re-runs that effect forever.
     epicFetcher: { scopeKey: "test-epic-scope", fetch },
     chatFetcher: { scopeKey: "test-chat-scope", fetch },
-    hasBytes: vi.fn(() => true),
     readChatBytes: vi.fn(
       (_hash: string): Promise<Uint8Array<ArrayBuffer> | null> =>
         Promise.resolve(new Uint8Array([1, 2, 3])),
@@ -151,30 +182,17 @@ const fileDropMocks = vi.hoisted(() => ({
 }));
 /** This renderer's own host id: `null` is the real answer with no host runtime. */
 const localHost = vi.hoisted(() => ({ id: null as string | null }));
-const openEpicHandleMocks = vi.hoisted(() => {
-  const hasAttachmentBytes = vi.fn((_hash: string) => false);
-  const readAttachmentBytes = vi.fn(
-    (_hash: string, _signal: AbortSignal): Promise<Uint8Array | null> =>
-      Promise.resolve(null),
-  );
-  return {
-    hasAttachmentBytes,
-    readAttachmentBytes,
-    /** A real open task's session, which wins over `handle` while set. */
-    warm: null as OpenEpicStoreHandle | null,
-    handle: null as {
-      store: {
-        getState: () => {
-          hasAttachmentBytes: (hash: string) => boolean;
-          readAttachmentBytes: (
-            hash: string,
-            signal: AbortSignal,
-          ) => Promise<Uint8Array | null>;
-        };
+const openEpicHandleMocks = vi.hoisted(() => ({
+  /** A real open task's session, which wins over `handle` while set. */
+  warm: null as OpenEpicStoreHandle | null,
+  handle: null as {
+    store: {
+      getState: () => {
+        chats: { byId: Record<string, never>; allIds: string[] };
       };
-    } | null,
-  };
-});
+    };
+  } | null,
+}));
 
 vi.mock("@/lib/reportable-error-toast", () => ({
   reportableErrorToast: reportableErrorToastMock,
@@ -215,7 +233,7 @@ const navigationMocks = vi.hoisted(() => ({
     vi.fn<
       (
         navigate: unknown,
-        intent: TabNavigationIntent,
+        intent: TabActivationIntent,
         extra: unknown,
       ) => boolean
     >(),
@@ -271,8 +289,9 @@ vi.mock("@/hooks/host/use-host-query", async () => {
 // The same-task peer's title, which a case may set to a reserved one.
 const selectorMocks = vi.hoisted(() => ({ localTitle: "Review Agent" }));
 
-vi.mock("@/lib/epic-selectors", () => ({
-  useRegisteredEpicLiveAgents: () => [],
+vi.mock("@/lib/epic-selectors", async (importOriginal) => ({
+  // Read from the open task's session, as a name's drag reads its chat.
+  ...(await importOriginal<typeof import("@/lib/epic-selectors")>()),
   useEpicAgentReference: (artifactId: string | null) => {
     if (artifactId === "agent-sender-1") {
       return {
@@ -288,7 +307,7 @@ vi.mock("@/lib/epic-selectors", () => ({
 }));
 
 const tileNavigationMocks = vi.hoisted(() => ({
-  openTile: vi.fn(() => null),
+  openTile: vi.fn<(...args: readonly unknown[]) => null>(() => null),
 }));
 
 // Cross-task senders come from the shared `useA2AMessagePeer` hook. An id with
@@ -303,7 +322,7 @@ const peerMocks = vi.hoisted(() => ({
       agentId: string;
       hostId: string;
       title: string | null;
-      surface: "gui";
+      surface: "gui" | "tui";
       bot: { botId: string; title: string } | null;
     } | null
   >,
@@ -329,7 +348,16 @@ vi.mock(
 );
 
 vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
-  useEpicTileNavigation: () => ({ openTile: tileNavigationMocks.openTile }),
+  useEpicTileNavigation: () => ({
+    openTile: tileNavigationMocks.openTile,
+    openTileReportingPlacement: (
+      intent: Parameters<typeof placeFixtureTile>[0],
+      provenance: string,
+    ) => {
+      tileNavigationMocks.openTile(intent, provenance);
+      return placeFixtureTile(intent);
+    },
+  }),
 }));
 
 vi.mock("@/hooks/host/use-tab-host-client", () => ({
@@ -348,7 +376,6 @@ vi.mock(
     return {
       ...actual,
       useEpicImageFetcher: () => attachmentMocks.epicFetcher,
-      useEpicAttachmentBytesPresence: () => attachmentMocks.hasBytes,
     };
   },
 );
@@ -485,8 +512,6 @@ describe("<UserMessageBody /> agent messages", () => {
     attachmentMocks.fetch.mockImplementation((_hash, _signal) =>
       Promise.resolve({ bytes: new Uint8Array([1, 2, 3]), mediaType: null }),
     );
-    attachmentMocks.hasBytes.mockReset();
-    attachmentMocks.hasBytes.mockReturnValue(true);
     attachmentMocks.readChatBytes.mockReset();
     attachmentMocks.readChatBytes.mockImplementation((_hash) =>
       Promise.resolve(new Uint8Array([1, 2, 3])),
@@ -495,7 +520,7 @@ describe("<UserMessageBody /> agent messages", () => {
     composerPickerMocks.useComposerPickerItems.mockClear();
     useWorkspaceFoldersStore.setState({ byHost: {} });
     tileNavigationMocks.openTile.mockClear();
-    useChatTranscriptJumpStore.setState({ requestsByChatId: {} });
+    useChatTranscriptJumpStore.setState({ requestsByTileId: {} });
   });
 
   it("reveals the action chip for keyboard focus", () => {
@@ -741,16 +766,7 @@ describe("<UserMessageBody /> agent messages", () => {
   });
 
   it("toggles a Show more affordance only when the prompt overflows", () => {
-    const scrollHeight = Object.getOwnPropertyDescriptor(
-      HTMLElement.prototype,
-      "scrollHeight",
-    );
-    Object.defineProperty(HTMLElement.prototype, "scrollHeight", {
-      configurable: true,
-      get: () => 600,
-    });
-
-    try {
+    withOverflowingContent(() => {
       render(
         <UserMessageBody
           actions={null}
@@ -765,17 +781,71 @@ describe("<UserMessageBody /> agent messages", () => {
 
       const collapse = screen.getByRole("button", { name: "Show less" });
       expect(collapse.getAttribute("aria-expanded")).toBe("true");
-    } finally {
-      if (scrollHeight === undefined) {
-        Reflect.deleteProperty(HTMLElement.prototype, "scrollHeight");
-      } else {
-        Object.defineProperty(
-          HTMLElement.prototype,
-          "scrollHeight",
-          scrollHeight,
+    });
+  });
+
+  it("updates Show more when the same message changes text before a resize notification", () => {
+    const prompt = (content: string) => (
+      <UserMessageBody
+        actions={null}
+        message={{ ...plainUserMessage(content), structuredContent: null }}
+      />
+    );
+    const { rerender } = render(prompt("Short"));
+    withOverflowingContent(() => {
+      rerender(prompt("A much longer replacement."));
+      screen.getByRole("button", { name: "Show more" });
+    });
+
+    rerender(prompt("Short again"));
+    expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
+  });
+
+  it("opens a folded prompt for a find match, until Show less closes it", () => {
+    const message = plainUserMessage("A very tall prompt.");
+    let forceOpen: ForceOpen | null = null;
+    const force = (open: boolean): void => {
+      act(() => {
+        if (forceOpen === null) throw new Error("the prompt was not drawn");
+        forceOpen(
+          deriveInterviewCollapsibleKey(
+            "user-body-test-tile",
+            chatFindMessageContentUnitId(message.id),
+          ),
+          open,
         );
-      }
-    }
+      });
+    };
+    const isOpen = (): boolean =>
+      screen.queryByRole("button", { name: "Show less" }) !== null;
+
+    withOverflowingContent(() => {
+      render(
+        <ChatExpansionTestProviders tileInstanceId="user-body-test-tile">
+          <ForceOpenHandle
+            onReady={(next) => {
+              forceOpen = next;
+            }}
+          />
+          <TabHostProvider hostId={TAB_HOST_ID}>
+            <TooltipProvider>
+              <UserMessageBody actions={null} message={message} />
+            </TooltipProvider>
+          </TabHostProvider>
+        </ChatExpansionTestProviders>,
+      );
+      force(true);
+      expect(isOpen()).toBe(true);
+      // Closing it under a match lets go of the match, so it stays closed.
+      fireEvent.click(screen.getByRole("button", { name: "Show less" }));
+      expect(isOpen()).toBe(false);
+
+      force(true);
+      force(false);
+      expect(isOpen()).toBe(true);
+      fireEvent.click(screen.getByRole("button", { name: "Show less" }));
+      expect(isOpen()).toBe(false);
+    });
   });
 
   it("omits the Show more affordance for short prompts", () => {
@@ -944,6 +1014,10 @@ describe("<UserMessageBody /> agent messages", () => {
         expect.objectContaining({
           harnessId: "claude",
           mentionRoots: ["/workspace/project"],
+          agentSkills: {
+            epicId: "epic-1",
+            chat: { kind: "existing", chatId: "chat-1" },
+          },
           isActive: true,
         }),
       );
@@ -1100,19 +1174,19 @@ describe("<UserMessageBody /> agent messages", () => {
       const editor = await screen.findByRole("textbox", {
         name: "Edit message",
       });
-      // Mount focus restores the scroller's mount-time offset on every frame
-      // it asks for; run them all before the offset is replaced so a late
-      // restore neither throws nor overwrites it.
-      drainFrames();
-      // Each restore is the app's write to the transcript's scroller, and is
-      // announced as the list announces its own.
-      expect(moves).not.toHaveLength(0);
-      moves.length = 0;
+      // Older rows loaded above the editor after its first focus. Each
+      // remaining attempt must preserve the list's adjusted offset.
       Object.defineProperty(scroller, "scrollTop", {
         configurable: true,
         writable: true,
         value: 300,
       });
+      drainFrames();
+      expect(scroller.scrollTop).toBe(300);
+      // Each restore is the app's write to the transcript's scroller, and is
+      // announced as the list announces its own.
+      expect(moves).not.toHaveLength(0);
+      moves.length = 0;
       // A real scroller lands on the offset it is asked for, so the announced
       // move's end is the write's own target.
       scrollTo.mockImplementation((options: ScrollToOptions) => {
@@ -1333,7 +1407,6 @@ describe("<UserMessageBody /> agent messages", () => {
       },
     });
 
-    expect(attachmentMocks.hasBytes).toHaveBeenCalledWith("same-epic-hash");
     const readySend = screen.getByRole("button", { name: "Send edit" });
     expect(readySend.getAttribute("disabled")).toBeNull();
     fireEvent.click(readySend);
@@ -1403,6 +1476,59 @@ describe("<UserMessageBody /> agent messages", () => {
       });
     },
   );
+
+  function renderEditHeldByInstall(
+    pending: boolean,
+    onSubmit: () => void,
+  ): void {
+    const actions = editingUserActions(INLINE_EDIT_INITIAL_CONTENT);
+    const { editing } = actions;
+    if (editing === null) throw new Error("expected editing actions");
+    render(
+      <ChatSendOffReasonContext value="Preparing Claude Code… 40%">
+        <TooltipProvider>
+          <UserMessageBody
+            message={plainUserMessage("Edit this message")}
+            actions={{
+              ...actions,
+              editing: { ...editing, pending, onSubmit },
+            }}
+          />
+        </TooltipProvider>
+      </ChatSendOffReasonContext>,
+    );
+  }
+
+  it("says why an edit cannot be sent, on a press and on the send key", async () => {
+    const onSubmit = vi.fn();
+    const toastsBefore = toast.getToasts().length;
+    renderEditHeldByInstall(false, onSubmit);
+    const editor = await screen.findByRole("textbox", { name: "Edit message" });
+    const send = screen.getByRole("button", { name: "Send edit" });
+    expect(send.getAttribute("disabled")).toBeNull();
+    expect(send.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(send);
+    expect(toast.getToasts().slice(toastsBefore)).toHaveLength(1);
+    fireEvent.keyDown(editor, { key: "Enter" });
+    expect(toast.getToasts().slice(toastsBefore)).toEqual([
+      expect.objectContaining({ title: "Preparing Claude Code… 40%" }),
+      expect.objectContaining({ title: "Preparing Claude Code… 40%" }),
+    ]);
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+
+  it("gives no install reason while an edit is already being sent", async () => {
+    const toastsBefore = toast.getToasts().length;
+    renderEditHeldByInstall(true, () => undefined);
+    const editor = await screen.findByRole("textbox", { name: "Edit message" });
+    const send = screen.getByRole("button", { name: "Send edit" });
+
+    expect(send.getAttribute("disabled")).not.toBeNull();
+    expect(send.getAttribute("aria-disabled")).toBeNull();
+    fireEvent.click(send);
+    fireEvent.keyDown(editor, { key: "Enter" });
+    expect(toast.getToasts().slice(toastsBefore)).toEqual([]);
+  });
 
   it("adds a dropped image to the inline edit attachment strip", async () => {
     render(<InlineEditAttachmentHarness onSubmit={() => undefined} />);
@@ -1555,11 +1681,90 @@ describe("<UserMessageBody /> agent messages", () => {
     fireEvent.click(screen.getByRole("button", { name: "Review Agent" }));
 
     expect(tileNavigationMocks.openTile).toHaveBeenCalledTimes(1);
-    const state = useChatTranscriptJumpStore.getState();
-    const key = chatTranscriptJumpKey("host-1", "agent-sender-1");
-    expect(state.requestsByChatId[key]?.target).toEqual({
+    expect(postedJumpForChat("agent-sender-1", "host-1")?.target).toEqual({
       kind: "receipt",
       messageId: message.id,
+    });
+  });
+
+  describe("the sender's name as a drag source", () => {
+    const SENDER = "agent-sender-1";
+
+    afterEach(() => {
+      openEpicHandleMocks.warm = null;
+      coolAllEpics();
+      peerMocks.byId = {};
+    });
+
+    /** The card in a chat tab of the task, which holds the sender's chat. */
+    function renderInTab(message: ChatMessageModel) {
+      warmEpic("epic-1", [chatProjection(SENDER, { hostId: "host-1" })]);
+      openEpicHandleMocks.warm = __getOpenEpicRegistryForTests().peek("epic-1");
+      const onDrag = vi.fn<(source: EpicCanvasDragSourceData | null) => void>();
+      render(
+        <DragSurface onDrag={onDrag}>
+          <EpicViewTabContext value="view-tab">
+            <UserMessageBody actions={null} message={message} />
+          </EpicViewTabContext>
+        </DragSurface>,
+      );
+      return onDrag;
+    }
+
+    it.each([
+      {
+        sender: "a chat sender",
+        surface: "gui" as const,
+        place: "at the card that sent it",
+        jump: { kind: "receipt", messageId: "message-1" },
+      },
+      {
+        sender: "a terminal sender",
+        surface: "tui" as const,
+        place: "with no place in it",
+        jump: undefined,
+      },
+    ])("drags $sender's tile $place", ({ surface, jump }) => {
+      peerMocks.byId[SENDER] = {
+        epicId: "epic-1",
+        agentId: SENDER,
+        hostId: "host-1",
+        title: "Review Agent",
+        surface,
+        bot: null,
+      };
+      const onDrag = renderInTab(agentMessage("Investigate this failure."));
+
+      dragWithMouse(
+        screen.getByRole("button", { name: "Review Agent" }),
+        document.body,
+      );
+
+      expect(onDrag.mock.calls).toMatchObject([
+        [
+          {
+            kind: "sidebar-node",
+            epicId: "epic-1",
+            viewTabId: "view-tab",
+            hostId: "host-1",
+            nodeId: SENDER,
+            chatRow: true,
+            rowKind: null,
+            jump,
+          },
+        ],
+      ]);
+      expect(tileNavigationMocks.openTile).not.toHaveBeenCalled();
+    });
+
+    it("opens the chat on a click and leaves the card folded", () => {
+      const onDrag = renderInTab(agentMessage("Investigate this failure."));
+
+      fireEvent.click(screen.getByRole("button", { name: "Review Agent" }));
+
+      expect(tileNavigationMocks.openTile).toHaveBeenCalledOnce();
+      expect(screen.queryByRole("button", { name: "Copy message" })).toBeNull();
+      expect(onDrag).not.toHaveBeenCalled();
     });
   });
 
@@ -1567,7 +1772,7 @@ describe("<UserMessageBody /> agent messages", () => {
     const CROSS_ID = "agent-sender-cross";
 
     beforeEach(() => {
-      navigationMocks.activateTabIntent.mockImplementation(() => true);
+      navigationMocks.activateTabIntent.mockImplementation(activateFixtureTile);
       useSelectionAuthorityStore.setState({
         effectiveHostId: TAB_HOST_ID,
         servingPeer: { kind: "computer", hostId: TAB_HOST_ID },
@@ -1628,10 +1833,10 @@ describe("<UserMessageBody /> agent messages", () => {
         type: "chat",
         hostId: "host-2",
       });
-      const key = chatTranscriptJumpKey("host-2", CROSS_ID);
-      expect(
-        useChatTranscriptJumpStore.getState().requestsByChatId[key]?.target,
-      ).toEqual({ kind: "receipt", messageId: message.id });
+      expect(postedJumpForChat(CROSS_ID, "host-2")?.target).toEqual({
+        kind: "receipt",
+        messageId: message.id,
+      });
     });
 
     describe("the sender's picture in the card's header", () => {
@@ -1837,7 +2042,7 @@ describe("<UserMessageBody /> agent messages", () => {
         />,
       );
 
-      expect(screen.getByText(/Told the agent/)).toBeTruthy();
+      expect(screen.getByText("From Traycer")).toBeTruthy();
       expect(screen.queryByText("Received message")).toBeNull();
     });
   });
@@ -2074,6 +2279,53 @@ describe("<UserMessageBody /> agent messages", () => {
     expect(screen.getByText("Ada Lovelace")).not.toBeNull();
     expect(screen.getByRole("img", { name: "Slack" })).not.toBeNull();
     expect(screen.getByText("A human message")).not.toBeNull();
+  });
+
+  it("names an outside comment's thread by its short name, not its project", () => {
+    render(
+      <UserMessageBody
+        actions={null}
+        message={{
+          ...plainUserMessage("A comment"),
+          externalMessage: {
+            sender: {
+              displayName: "Ada Lovelace",
+              provider: "jira",
+              detail: "in Acme's Jira",
+            },
+            replyable: true,
+            late: false,
+            place: {
+              id: "10000",
+              name: "KAN project",
+              kind: "project",
+              shared: false,
+              thread: "10042",
+              threadTitle: "KAN-9 Checkout is down",
+              threadReference: "KAN-9",
+              message: "10100",
+              asked: true,
+              botsInARow: null,
+              url: null,
+            },
+          },
+          structuredContent: {
+            type: "doc",
+            content: [
+              {
+                type: "paragraph",
+                content: [{ type: "text", text: "A comment" }],
+              },
+            ],
+          },
+        }}
+      />,
+    );
+
+    expect(
+      screen.getByText("Ada Lovelace").closest("[data-chat-find-unit]")
+        ?.textContent,
+    ).toBe("Ada Lovelace · KAN-9");
   });
 
   it("labels a blank-name external system event and renders and copies its unavailable file", async () => {
@@ -2315,7 +2567,7 @@ describe("<UserMessageBody /> agent messages", () => {
     }
   });
 
-  it("leaves a dangling hash-only image as hash-only when the chat reader misses", async () => {
+  it("leaves a dangling hash-only image out of the copy when the chat reader misses", async () => {
     const imageHash = "dangling-image-hash";
     // A miss - the host answered `missing` and the doc replica had nothing
     // either, which the reader collapses to `null`.
@@ -2345,8 +2597,12 @@ describe("<UserMessageBody /> agent messages", () => {
       const copied = parseComposerClipboardHtml(
         await payload["text/html"].text(),
       );
-      // Bytes unresolvable → hash-only payload stays hash-only (no b64content).
-      expect(copied).toEqual(hashOnlyImageMessageContent(imageHash));
+      expect(copied).toEqual({
+        type: "doc",
+        content: [
+          { type: "paragraph", content: [{ type: "text", text: " look" }] },
+        ],
+      });
     } finally {
       clipboard.restore();
     }
@@ -2435,6 +2691,206 @@ describe("<UserMessageBody /> agent messages", () => {
     }
   });
 
+  describe("copying images on a shell that reads the clipboard quietly", () => {
+    beforeEach(() => {
+      vi.useFakeTimers();
+      reportableErrorToastMock.mockClear();
+      // A window behind another leaves the images out of the copy.
+      vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    function renderOnQuietShell(content: JsonContent): RichClipboardMock {
+      const clipboard = installRichClipboardMock();
+      onTestFinished(clipboard.restore);
+      // The clipboard still holds the message's text when the images arrive.
+      // Answered without reading a Blob back, which the fake clock cannot flush.
+      clipboard.readText.mockResolvedValue(composerClipboardPlainText(content));
+      render(
+        <RunnerHostContext
+          value={createFakeRunnerHost({ readsClipboardQuietly: true })}
+        >
+          <TooltipProvider>
+            <UserMessageBody
+              actions={null}
+              message={{
+                ...plainUserMessage("with image"),
+                structuredContent: content,
+              }}
+            />
+          </TooltipProvider>
+        </RunnerHostContext>,
+      );
+      return clipboard;
+    }
+
+    function holdImageRead() {
+      const read = Promise.withResolvers<Uint8Array<ArrayBuffer> | null>();
+      attachmentMocks.readChatBytes.mockImplementation(() => read.promise);
+      return read;
+    }
+
+    async function pressCopy(): Promise<HTMLElement> {
+      const button = screen.getByRole("button", { name: "Copy message" });
+      fireEvent.click(button);
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      return button;
+    }
+
+    function toastTitlesSince(count: number) {
+      return toast
+        .getToasts()
+        .slice(count)
+        .map((shown) => ("title" in shown ? shown.title : undefined));
+    }
+
+    it("shows the button busy while the images are fetched, then Copied", async () => {
+      const read = holdImageRead();
+      renderOnQuietShell(hashOnlyImageMessageContent("held-hash"));
+
+      const button = await pressCopy();
+
+      expect(button).toHaveProperty("disabled", true);
+      expect(button.querySelector(".lucide-copy")).toBeNull();
+      expect(button.textContent).not.toBe("");
+      await act(async () => {
+        read.resolve(new Uint8Array([10, 20, 30]));
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(screen.getByRole("button", { name: "Copied" })).toHaveProperty(
+        "disabled",
+        false,
+      );
+    });
+
+    it("says a slow fetch is copying, then that the images were copied", async () => {
+      const read = holdImageRead();
+      renderOnQuietShell(hashOnlyImageMessageContent("slow-hash"));
+      const toastsBefore = toast.getToasts().length;
+      await pressCopy();
+
+      await act(() => vi.advanceTimersByTimeAsync(1000));
+
+      expect(toastTitlesSince(toastsBefore)).toEqual(["Copying 1 image…"]);
+      await act(async () => {
+        read.resolve(new Uint8Array([10, 20, 30]));
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(toastTitlesSince(toastsBefore)).toEqual(["Images copied"]);
+    });
+
+    it("says how many images did not arrive", async () => {
+      attachmentMocks.readChatBytes.mockImplementation((hash) =>
+        hash === "arrives"
+          ? Promise.resolve(new Uint8Array([10, 20, 30]))
+          : new Promise(() => undefined),
+      );
+      renderOnQuietShell({
+        type: "doc",
+        content: ["arrives", "never-arrives"].flatMap(
+          (hash) => hashOnlyImageMessageContent(hash).content ?? [],
+        ),
+      });
+      await pressCopy();
+
+      await act(() =>
+        vi.advanceTimersByTimeAsync(CHAT_ATTACHMENT_READ_TIMEOUT_MS),
+      );
+
+      expect(reportableErrorToastMock).toHaveBeenCalledExactlyOnceWith(
+        "1 of 2 images weren't copied",
+        { description: "The text and the other images were copied." },
+        expect.anything(),
+      );
+    });
+
+    it("ticks and warns, with nothing to report, when the window was left before the images arrived", async () => {
+      const read = holdImageRead();
+      renderOnQuietShell(hashOnlyImageMessageContent("left-window-hash"));
+      const toastsBefore = toast.getToasts().length;
+      await pressCopy();
+      vi.spyOn(document, "hasFocus").mockReturnValue(false);
+      window.dispatchEvent(new Event("blur"));
+
+      await act(async () => {
+        read.resolve(new Uint8Array([10, 20, 30]));
+        await vi.advanceTimersByTimeAsync(0);
+      });
+
+      expect(screen.getByRole("button", { name: "Copied" })).toBeTruthy();
+      const shown = toast.getToasts().slice(toastsBefore);
+      expect(shown).toMatchObject([
+        {
+          type: "warning",
+          title: "The image wasn't copied",
+          description: "The text was copied. Copy again to get the images.",
+        },
+      ]);
+      expect(shown[0]).not.toHaveProperty("action");
+      expect(reportableErrorToastMock).not.toHaveBeenCalled();
+    });
+
+    it("says and ticks nothing when something newer was copied meanwhile", async () => {
+      const read = holdImageRead();
+      const clipboard = renderOnQuietShell(
+        hashOnlyImageMessageContent("replaced-hash"),
+      );
+      const toastsBefore = toast.getToasts().length;
+      await pressCopy();
+      await act(() => vi.advanceTimersByTimeAsync(1000));
+      clipboard.readText.mockResolvedValue("something newer");
+
+      await act(async () => {
+        read.resolve(new Uint8Array([10, 20, 30]));
+        await vi.advanceTimersByTimeAsync(0);
+      });
+
+      expect(
+        screen.getByRole("button", { name: "Copy message" }),
+      ).toHaveProperty("disabled", false);
+      expect(toastTitlesSince(toastsBefore)).toEqual([]);
+      expect(reportableErrorToastMock).not.toHaveBeenCalled();
+    });
+
+    it("starts no second copy from the touch menu while the first is fetching", async () => {
+      const read = holdImageRead();
+      renderOnQuietShell(hashOnlyImageMessageContent("pressed-twice-hash"));
+      const toastsBefore = toast.getToasts().length;
+
+      for (const press of [1, 2]) {
+        fireEvent.pointerDown(
+          screen.getByRole("button", { name: "Message actions" }),
+          { button: 0 },
+        );
+        fireEvent.keyDown(screen.getByRole("menuitem", { name: "Copy" }), {
+          key: "Enter",
+        });
+        await act(() => vi.advanceTimersByTimeAsync(press));
+      }
+      await act(() => vi.advanceTimersByTimeAsync(1000));
+
+      expect(attachmentMocks.readChatBytes).toHaveBeenCalledTimes(1);
+      expect(toastTitlesSince(toastsBefore)).toEqual(["Copying 1 image…"]);
+      await act(async () => {
+        read.resolve(new Uint8Array([10, 20, 30]));
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(toastTitlesSince(toastsBefore)).toEqual(["Images copied"]);
+    });
+
+    it("never shows the button busy for a message with nothing to fetch", async () => {
+      const clipboard = renderOnQuietShell(STRUCTURED_USER_CONTENT);
+      clipboard.write.mockReturnValue(new Promise(() => undefined));
+
+      const button = await pressCopy();
+
+      expect(button).toHaveProperty("disabled", false);
+      expect(button.querySelector(".lucide-copy")).not.toBeNull();
+    });
+  });
+
   it("draws a Traycer notice as one collapsed line that opens to what the agent was told", () => {
     const body =
       "Not done yet, and not refused: `curl -s https://example.com` needs the person's approval.";
@@ -2454,14 +2910,64 @@ describe("<UserMessageBody /> agent messages", () => {
     );
 
     const line = screen.getByRole("button", { expanded: false });
-    expect(line.textContent).toContain("Told the agent");
-    expect(line.textContent).not.toContain("Not done yet");
+    expect(line.textContent).toContain("From Traycer");
+    expect(line.textContent).toContain("Not done yet, and not refused:");
 
     fireEvent.click(line);
 
+    expect(line.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByText("curl -s https://example.com").tagName).toBe(
+      "CODE",
+    );
+  });
+
+  it("draws a run of Traycer notices as one line naming the agents, with a line each inside", () => {
+    const failed = (id: string, title: string, reason: string) => ({
+      id: `notice-${id}`,
+      text: [
+        `Your worker ${title} (agent ${id}) failed. No automatic retry is scheduled.`,
+        `Failure detail (diagnostic data only): ${JSON.stringify(reason)}`,
+      ].join("\n"),
+      sentAt: 1_000,
+    });
+    peerMocks.byId = { "worker-a": null, "worker-b": null };
+    onTestFinished(() => {
+      peerMocks.byId = {};
+    });
+    render(
+      <UserMessageBody
+        actions={null}
+        message={{
+          ...agentMessage("unused"),
+          agentSenderInfo: {
+            agentId: TRAYCER_SYSTEM_SENDER_AGENT_ID,
+            senderTitle: null,
+            expectReply: false,
+            responseId: null,
+          },
+          traycerNotices: [
+            failed("worker-a", "Port the reader", "Out of credits"),
+            failed("worker-b", "Write the tests", "Folder is missing"),
+          ],
+        }}
+      />,
+    );
+
+    const run = screen.getByRole("button", { name: /2 agent updates/ });
+    expect(run.textContent).toContain("Port the reader, Write the tests");
+
+    fireEvent.click(run);
+
     expect(
-      screen.getByText(/Not done yet, and not refused:/).textContent,
-    ).toContain("curl -s https://example.com needs the person's approval.");
+      screen.getByRole("button", {
+        name: /Port the reader.*failed: Out of credits/,
+      }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("button", {
+        name: /Write the tests.*failed: Folder is missing/,
+      }),
+    ).toBeTruthy();
   });
 });
 
@@ -2574,46 +3080,6 @@ function displayUserActions(handlers: {
     onDeleteCancel: () => undefined,
   };
 }
-
-function editingUserActions(content: JsonContent): ChatMessageUserActions {
-  return {
-    type: "user",
-    deliveryPhase: null,
-    enabled: true,
-    confirmingDelete: false,
-    editing: {
-      isActive: true,
-      initialContent: content,
-      currentContent: content,
-      pending: false,
-      canSubmit: false,
-      slashProviderId: "claude",
-      slashProfileId: null,
-      mentionRoots: [],
-      fallbackToGlobalMentionRoots: true,
-      currentEpicId: "epic-1",
-      currentChatId: "chat-1",
-      clearsLaterMessages: false,
-      onSnapshot: () => undefined,
-      onSubmit: () => undefined,
-      onCancel: () => undefined,
-    },
-    onEdit: () => undefined,
-    onDeleteRequest: () => undefined,
-    onDeleteConfirm: () => undefined,
-    onDeleteCancel: () => undefined,
-  };
-}
-
-const INLINE_EDIT_INITIAL_CONTENT: JsonContent = {
-  type: "doc",
-  content: [
-    {
-      type: "paragraph",
-      content: [{ type: "text", text: "Edit this message" }],
-    },
-  ],
-};
 
 function hashOnlyInlineEditContent(): JsonContent {
   return {
@@ -2756,13 +3222,13 @@ interface DelayedArrayBufferReadControl {
  */
 function installDelayedArrayBufferRead(): DelayedArrayBufferReadControl {
   const pending: Array<(value: ArrayBuffer) => void> = [];
-  vi.spyOn(File.prototype, "arrayBuffer").mockImplementation(
-    function (this: File) {
-      return new Promise<ArrayBuffer>((resolve) => {
-        pending.push(resolve);
-      });
-    },
-  );
+  vi.spyOn(File.prototype, "arrayBuffer").mockImplementation(function (
+    this: File,
+  ) {
+    return new Promise<ArrayBuffer>((resolve) => {
+      pending.push(resolve);
+    });
+  });
   return {
     resolveNext: (bytes) => {
       const resolve = pending.shift();
@@ -2778,6 +3244,7 @@ interface RichClipboardMock {
   readonly payloads: Record<string, Blob>[];
   readonly write: Mock<(items: ClipboardItem[]) => Promise<void>>;
   readonly writeText: Mock<(value: string) => Promise<void>>;
+  readonly readText: Mock<() => Promise<string>>;
   readonly restore: () => void;
 }
 
@@ -2798,6 +3265,7 @@ function installRichClipboardMock(): RichClipboardMock {
   }
   const write = vi.fn((_items: ClipboardItem[]) => Promise.resolve());
   const writeText = vi.fn((_value: string) => Promise.resolve());
+  const readText = vi.fn(() => Promise.resolve(""));
   Object.defineProperty(globalThis, "ClipboardItem", {
     configurable: true,
     writable: true,
@@ -2806,13 +3274,14 @@ function installRichClipboardMock(): RichClipboardMock {
   Object.defineProperty(navigator, "clipboard", {
     configurable: true,
     writable: true,
-    value: { write, writeText },
+    value: { write, writeText, readText },
   });
 
   return {
     payloads,
     write,
     writeText,
+    readText,
     restore: () => {
       restoreProperty(globalThis, "ClipboardItem", clipboardItemDescriptor);
       restoreProperty(navigator, "clipboard", clipboardDescriptor);
@@ -2832,6 +3301,32 @@ function restoreProperty(
   Object.defineProperty(target, key, descriptor);
 }
 
+/** jsdom lays nothing out, so content is made taller than the fold here. */
+function withOverflowingContent(run: () => void): void {
+  const scrollHeight = Object.getOwnPropertyDescriptor(
+    HTMLElement.prototype,
+    "scrollHeight",
+  );
+  Object.defineProperty(HTMLElement.prototype, "scrollHeight", {
+    configurable: true,
+    get: () => 600,
+  });
+
+  try {
+    run();
+  } finally {
+    if (scrollHeight === undefined) {
+      Reflect.deleteProperty(HTMLElement.prototype, "scrollHeight");
+    } else {
+      Object.defineProperty(
+        HTMLElement.prototype,
+        "scrollHeight",
+        scrollHeight,
+      );
+    }
+  }
+}
+
 function renderUserRow(
   message: ChatMessageModel,
   actions: ChatMessageUserActions | null,
@@ -2845,6 +3340,623 @@ function renderUserRow(
     />,
   );
 }
+
+describe("<UserMessageBody /> a message from a place outside", () => {
+  afterEach(cleanup);
+
+  const PLACE: NonNullable<
+    NonNullable<ChatMessageModel["externalMessage"]>["place"]
+  > = {
+    id: "C-eng",
+    name: "#eng",
+    kind: "public",
+    shared: false,
+    thread: null,
+    threadTitle: null,
+    message: "vendor-1",
+    asked: true,
+    url: null,
+    botsInARow: null,
+  };
+
+  const SLACK_PRIYA = { displayName: "Priya Shah", provider: "slack" };
+  const GITHUB_PRIYA = {
+    displayName: "Priya Shah",
+    provider: "github",
+    detail: "Admin access to acme/web.",
+  };
+  const PULL: typeof PLACE = {
+    ...PLACE,
+    id: "repo:1001",
+    name: "acme/web",
+    kind: "project",
+    thread: "#42",
+    threadTitle: "Retry failed payments",
+    message: "issuecomment-1",
+  };
+
+  function outsideMessage(
+    external: Partial<NonNullable<ChatMessageModel["externalMessage"]>>,
+  ): ChatMessageModel {
+    return {
+      ...plainUserMessage("New words"),
+      structuredContent: {
+        type: "doc",
+        content: [
+          { type: "paragraph", content: [{ type: "text", text: "New words" }] },
+        ],
+      },
+      externalMessage: {
+        sender: SLACK_PRIYA,
+        replyable: true,
+        late: false,
+        place: PLACE,
+        ...external,
+      },
+    };
+  }
+
+  /** The line beside the service's mark. */
+  function headLine(message: ChatMessageModel): string | undefined {
+    render(<UserMessageBody actions={null} message={message} />);
+    return screen.getByRole("img", { name: /^(Slack|GitHub)$/ })
+      .nextElementSibling?.textContent;
+  }
+
+  it("shows Slack details without the writer's account id", async () => {
+    const user = userEvent.setup();
+    const sender = {
+      ...SLACK_PRIYA,
+      detail: "In this Slack workspace, not a guest.",
+      accountId: "slack-user-123",
+    };
+    expect(headLine(outsideMessage({ sender }))).toBe("Priya Shah · #eng");
+    expect(screen.queryByText(sender.detail)).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: sender.displayName }));
+
+    const detail = await screen.findByRole("dialog", {
+      name: sender.displayName,
+    });
+    expect(detail.textContent).toBe(sender.detail);
+    expect(document.body.textContent).not.toContain(sender.accountId);
+  });
+
+  it("opens GitHub details by keyboard on an edited message", async () => {
+    const user = userEvent.setup();
+    headLine(
+      outsideMessage({
+        sender: GITHUB_PRIYA,
+        place: PULL,
+        note: { kind: "edited" },
+      }),
+    );
+    const name = screen.getByRole("button", { name: GITHUB_PRIYA.displayName });
+    name.focus();
+    await user.keyboard("{Enter}");
+    expect((await screen.findByRole("dialog")).textContent).toBe(
+      GITHUB_PRIYA.detail,
+    );
+  });
+
+  it("leaves the name as text when the service gave no detail", () => {
+    expect(headLine(outsideMessage({}))).toBe("Priya Shah · #eng");
+    expect(
+      screen.queryByRole("button", { name: SLACK_PRIYA.displayName }),
+    ).toBeNull();
+  });
+
+  it.each([
+    {
+      where: "an issue of a team, by its key",
+      external: {
+        place: { ...PLACE, name: "Engineering", threadKey: "ENG-42" },
+      },
+      line: "Priya Shah · ENG-42",
+    },
+    {
+      where: "a direct message",
+      external: {
+        place: { ...PLACE, kind: "direct" as const, name: "Priya Shah" },
+      },
+      line: "Priya Shah · direct message",
+    },
+    {
+      where: "a GitHub writer without write access",
+      external: {
+        sender: {
+          displayName: "dan-kim",
+          provider: "github",
+          detail: "No write access to acme/web.",
+        },
+        place: PULL,
+      },
+      line: "dan-kim · acme/web #42",
+    },
+    {
+      where: "a place the service gave no name",
+      external: { place: { ...PLACE, name: "" } },
+      line: "Priya Shah",
+    },
+    {
+      where: "no place at all",
+      external: { place: undefined },
+      line: "Priya Shah",
+    },
+    {
+      where: "the channel alone for a thread with a title",
+      external: {
+        place: { ...PLACE, thread: "thread-1", threadTitle: "Exports" },
+      },
+      line: "Priya Shah · #eng",
+    },
+  ])("names the writer and $where", ({ external, line }) => {
+    expect(headLine(outsideMessage(external))).toBe(line);
+  });
+
+  it.each([
+    {
+      on: "merge request",
+      thread: "!42",
+      detail: undefined,
+      line: "acme/web !42",
+    },
+    {
+      on: "issue, by a writer GitLab says more about",
+      thread: "#7",
+      detail: "Guest",
+      line: "acme/web #7",
+    },
+  ])("adds the number of a GitLab $on", ({ thread, detail, line }) => {
+    const message = outsideMessage({
+      sender: { displayName: "Sam Rivera", provider: "gitlab", detail },
+      place: { ...PLACE, kind: "project", name: "acme/web", thread },
+    });
+    render(<UserMessageBody actions={null} message={message} />);
+
+    expect(
+      screen.getByRole("img", { name: "GitLab" }).nextElementSibling
+        ?.textContent,
+    ).toBe(`Sam Rivera · ${line}`);
+  });
+
+  it("adds no number for a thread in Slack", () => {
+    expect(
+      headLine(outsideMessage({ place: { ...PLACE, thread: "1718.42" } })),
+    ).toBe("Priya Shah · #eng");
+  });
+
+  it.each([
+    {
+      external: {
+        place: { ...PLACE, kind: "direct" as const, name: "Priya Shah" },
+      },
+      line: "Priya Shah · private chat",
+    },
+    {
+      external: {
+        place: { ...PLACE, kind: "group" as const, name: "Launch team" },
+        note: { kind: "level" as const, level: "everything" as const },
+      },
+      line: "Priya Shah set Launch team to All messages",
+    },
+    {
+      external: {
+        place: {
+          ...PLACE,
+          kind: "group" as const,
+          name: "Support",
+          thread: "7",
+          threadTitle: "Exports",
+        },
+      },
+      line: "Priya Shah · Support › Exports",
+    },
+    {
+      external: {
+        place: {
+          ...PLACE,
+          kind: "group" as const,
+          name: "Support",
+          thread: "7",
+          threadTitle: null,
+        },
+      },
+      line: "Priya Shah · Support",
+    },
+    {
+      external: {
+        place: { ...PLACE, kind: "direct" as const, name: "Priya Shah" },
+        note: { kind: "edited" as const },
+      },
+      line: "Priya Shah edited a message in a private chat",
+    },
+    {
+      external: {
+        place: { ...PLACE, kind: "direct" as const, name: "Priya Shah" },
+        note: { kind: "deleted" as const },
+      },
+      line: "Priya Shah deleted a message in a private chat",
+    },
+    {
+      external: {
+        place: { ...PLACE, kind: "group" as const, name: "Launch team" },
+        note: { kind: "edited" as const },
+      },
+      line: "Priya Shah edited a message in Launch team",
+    },
+    {
+      external: {
+        place: {
+          ...PLACE,
+          kind: "group" as const,
+          name: "Support",
+          thread: "7",
+          threadTitle: "Exports",
+        },
+        note: { kind: "edited" as const },
+      },
+      line: "Priya Shah edited a message in Support › Exports",
+    },
+    {
+      external: {
+        place: {
+          ...PLACE,
+          kind: "group" as const,
+          name: "Support",
+          thread: "7",
+          threadTitle: "Exports",
+        },
+        note: { kind: "level" as const, level: "everything" as const },
+      },
+      line: "Priya Shah set “Exports” in Support to All messages",
+    },
+  ])("says in Telegram's words $line", ({ external, line }) => {
+    render(
+      <UserMessageBody
+        actions={null}
+        message={outsideMessage({
+          ...external,
+          sender: { displayName: "Priya Shah", provider: "telegram" },
+        })}
+      />,
+    );
+
+    expect(
+      screen.getByRole("img", { name: "Telegram" }).nextElementSibling
+        ?.textContent,
+    ).toBe(line);
+  });
+
+  const FROM = new Date(2026, 5, 10, 9, 0).getTime();
+  const TO = new Date(2026, 5, 10, 9, 45).getTime();
+
+  it.each<{
+    readonly note: NonNullable<
+      NonNullable<ChatMessageModel["externalMessage"]>["note"]
+    >;
+    readonly line: string;
+    readonly words: boolean;
+    /** Set where the place is not `#eng`. */
+    readonly place?: typeof PLACE;
+    /** Set where the writer is not in Slack. */
+    readonly sender?: typeof GITHUB_PRIYA;
+  }>([
+    {
+      note: { kind: "paused", from: FROM, to: TO },
+      line: `Slack paused messages from ${courierClockLabel(FROM)} to ${courierClockLabel(TO)}. Mentions in between may be missing.`,
+      words: false,
+    },
+    {
+      note: { kind: "missed", from: FROM, to: TO },
+      line: `I lost Slack from ${courierClockLabel(FROM)} to ${courierClockLabel(TO)}. I’m answering what I missed now.`,
+      words: false,
+    },
+    {
+      note: { kind: "edited" },
+      line: "Priya Shah edited a message in #eng",
+      words: true,
+    },
+    {
+      note: { kind: "deleted" },
+      line: "Priya Shah deleted a message in #eng",
+      words: false,
+    },
+    {
+      note: { kind: "reaction", emoji: "👍", removed: false },
+      line: "Priya Shah reacted 👍 to the bot’s post in #eng",
+      words: false,
+    },
+    {
+      note: { kind: "reaction", emoji: "👍", removed: true },
+      line: "Priya Shah removed 👍 from the bot’s post in #eng",
+      words: false,
+    },
+    {
+      note: { kind: "press", label: "Ship it" },
+      line: "Priya Shah pressed “Ship it” in #eng",
+      words: false,
+    },
+    {
+      note: { kind: "press", label: "" },
+      line: "Priya Shah pressed a button in #eng",
+      words: false,
+    },
+    {
+      note: { kind: "added" },
+      line: "Priya Shah added the bot to #eng",
+      words: false,
+    },
+    {
+      note: { kind: "removed" },
+      line: "Priya Shah removed the bot from #eng",
+      words: false,
+    },
+    {
+      note: { kind: "stopped" },
+      line: "Priya Shah stopped the thread in #eng",
+      words: false,
+    },
+    {
+      note: { kind: "level", level: "everything" },
+      line: "Priya Shah set #eng to Everything",
+      words: false,
+    },
+    {
+      note: { kind: "level", level: null },
+      line: "Priya Shah set #eng back to the default",
+      words: false,
+    },
+    {
+      note: { kind: "given_back", level: null },
+      line: "#eng is the bot’s again",
+      words: false,
+    },
+    {
+      note: { kind: "told" },
+      line: "New words",
+      words: false,
+    },
+    {
+      note: { kind: "edited" },
+      place: { ...PLACE, name: "", kind: "private" },
+      line: "Priya Shah edited a message in a private channel",
+      words: true,
+    },
+    {
+      note: { kind: "added" },
+      place: { ...PLACE, name: "", kind: "private" },
+      line: "Priya Shah added the bot to a private channel",
+      words: false,
+    },
+    {
+      note: { kind: "level", level: "everything" },
+      place: { ...PLACE, name: "", kind: "group" },
+      line: "Priya Shah set a group message to Everything",
+      words: false,
+    },
+    {
+      note: { kind: "given_back", level: null },
+      place: { ...PLACE, name: "", kind: "private" },
+      line: "A private channel is the bot’s again",
+      words: false,
+    },
+    {
+      note: { kind: "given_back", level: null },
+      place: { ...PLACE, name: "ops team" },
+      line: "ops team is the bot’s again",
+      words: false,
+    },
+    {
+      note: { kind: "level", level: "everything" },
+      place: { ...PLACE, thread: "thread-1", threadTitle: null },
+      line: "Priya Shah set a thread in #eng to Everything",
+      words: false,
+    },
+    {
+      note: { kind: "edited" },
+      sender: GITHUB_PRIYA,
+      place: PULL,
+      line: "Priya Shah edited a message in acme/web #42",
+      words: true,
+    },
+    {
+      note: { kind: "level", level: "replies" },
+      sender: GITHUB_PRIYA,
+      place: PULL,
+      line: "Priya Shah set “Retry failed payments” in acme/web #42 to People’s replies",
+      words: false,
+    },
+    {
+      note: { kind: "level", level: "replies" },
+      sender: GITHUB_PRIYA,
+      place: { ...PULL, threadTitle: null },
+      line: "Priya Shah set acme/web #42 to People’s replies",
+      words: false,
+    },
+    {
+      note: { kind: "given_back", level: null },
+      sender: GITHUB_PRIYA,
+      place: { ...PULL, threadTitle: null },
+      line: "acme/web #42 is the bot’s again",
+      words: false,
+    },
+    {
+      note: { kind: "edited" },
+      place: { ...PLACE, kind: "direct", name: "Priya Shah" },
+      line: "Priya Shah edited a direct message",
+      words: true,
+    },
+    {
+      note: { kind: "edited" },
+      place: { ...PLACE, thread: "thread-1", threadTitle: "Exports" },
+      line: "Priya Shah edited a message in #eng",
+      words: true,
+    },
+  ])("says $line", ({ note, place, sender, line, words }) => {
+    expect(
+      headLine(
+        outsideMessage({
+          note,
+          place: place ?? PLACE,
+          sender: sender ?? SLACK_PRIYA,
+        }),
+      ),
+    ).toBe(line);
+    const head = screen.getByRole("img", {
+      name: /^(Slack|GitHub)$/,
+    }).nextElementSibling;
+    expect(
+      screen
+        .queryAllByText("New words")
+        .some((found) => head?.contains(found) !== true),
+    ).toBe(words);
+  });
+
+  const ISSUE_THREAD: typeof PLACE = {
+    ...PLACE,
+    name: "KAN project",
+    kind: "project",
+    thread: "10042",
+    threadTitle: "KAN-12 Checkout is down",
+    threadReference: "KAN-12",
+  };
+
+  it.each<{
+    readonly note: NonNullable<
+      NonNullable<ChatMessageModel["externalMessage"]>["note"]
+    >;
+    readonly line: string;
+  }>([
+    {
+      note: { kind: "edited" },
+      line: "Priya Shah edited a message in KAN-12",
+    },
+    {
+      note: { kind: "deleted" },
+      line: "Priya Shah deleted a message in KAN-12",
+    },
+    {
+      note: { kind: "reaction", emoji: "👍", removed: false },
+      line: "Priya Shah reacted 👍 to the bot’s post in KAN-12",
+    },
+    {
+      note: { kind: "press", label: "Ship it" },
+      line: "Priya Shah pressed “Ship it” in KAN-12",
+    },
+    {
+      note: { kind: "stopped" },
+      line: "Priya Shah stopped the thread in KAN-12",
+    },
+    {
+      note: { kind: "level", level: "everything" },
+      line: "Priya Shah set “KAN-12 Checkout is down” in KAN project to Everything",
+    },
+  ])("names the thread's short name: $line", ({ note, line }) => {
+    expect(headLine(outsideMessage({ note, place: ISSUE_THREAD }))).toBe(line);
+  });
+
+  describe("a connection's note, in the bot's own voice", () => {
+    const ENDED = { kind: "events_ended", at: FROM } as const;
+    const CHANGED = { kind: "account_changed" } as const;
+
+    function connectionNote(
+      note: NonNullable<
+        NonNullable<ChatMessageModel["externalMessage"]>["note"]
+      >,
+      displayName: string | null,
+    ): ChatMessageModel {
+      return outsideMessage({
+        sender: { displayName, provider: "pagerduty" },
+        place: undefined,
+        note,
+      });
+    }
+
+    it.each([
+      {
+        of: "access that ended",
+        note: { ...ENDED, reason: "access_ended" as const },
+        by: null,
+        sentence:
+          "I can’t see new incidents until someone reconnects PagerDuty.",
+      },
+      {
+        of: "a webhook switched off",
+        note: { ...ENDED, reason: "webhook_off" as const },
+        by: null,
+        sentence:
+          "Someone switched off Traycer’s webhook in PagerDuty, so I can’t see new incidents.",
+      },
+      {
+        of: "a webhook deleted",
+        note: { ...ENDED, reason: "webhook_deleted" as const },
+        by: null,
+        sentence:
+          "Someone deleted Traycer’s webhook in PagerDuty, so I can’t see new incidents.",
+      },
+      {
+        of: "a disconnect by a known person",
+        note: { ...ENDED, reason: "disconnected" as const },
+        by: "Dana Reed",
+        sentence:
+          "Dana Reed disconnected PagerDuty, so I can’t see new incidents.",
+      },
+      {
+        of: "a disconnect by nobody known",
+        note: { ...ENDED, reason: "disconnected" as const },
+        by: null,
+        sentence:
+          "Someone disconnected PagerDuty, so I can’t see new incidents.",
+      },
+      {
+        of: "another account",
+        note: { ...CHANGED, from: "Acme", to: "Globex" },
+        by: null,
+        sentence: "PagerDuty is now connected to Globex. I was watching Acme.",
+      },
+      {
+        of: "an account the service did not name",
+        note: { ...CHANGED, from: "Acme", to: "" },
+        by: null,
+        sentence:
+          "PagerDuty is now connected to another account. I was watching Acme.",
+      },
+      {
+        of: "a change from an account without a name",
+        note: { ...CHANGED, from: "", to: "Globex" },
+        by: null,
+        sentence: "PagerDuty is now connected to Globex.",
+      },
+    ])("tells of $of", ({ note, by, sentence }) => {
+      render(
+        <UserMessageBody actions={null} message={connectionNote(note, by)} />,
+      );
+
+      expect(screen.getByText(sentence)).toBeTruthy();
+      expect(screen.queryByText("New words")).toBeNull();
+      expect(screen.queryByRole("img")).toBeNull();
+      expect(screen.queryByTestId("connector-ended")).toBeNull();
+    });
+
+    it.each([
+      { look: "the bot's conversation", bubbles: true },
+      { look: "the Detailed view", bubbles: false },
+    ])("stands in a bubble only in $look: $bubbles", ({ bubbles }) => {
+      render(
+        <Conversation bubbles={bubbles}>
+          <UserMessageBody
+            actions={null}
+            message={connectionNote({ ...ENDED, reason: "access_ended" }, null)}
+          />
+        </Conversation>,
+      );
+
+      const sentence = screen.getByText(/until someone reconnects PagerDuty/);
+      expect(sentence.closest("[data-courier-bubble]") !== null).toBe(bubbles);
+    });
+  });
+});
 
 describe("<ChatMessage /> delivery status in the sender overline", () => {
   afterEach(() => {
@@ -3300,8 +4412,6 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
     openEpicHandleMocks.handle = {
       store: createStore(() => ({
         chats: { byId: {}, allIds: [] },
-        hasAttachmentBytes: openEpicHandleMocks.hasAttachmentBytes,
-        readAttachmentBytes: openEpicHandleMocks.readAttachmentBytes,
       })),
     };
   });
@@ -3362,7 +4472,9 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
       );
 
       const stamp = screen.getByTestId("courier-bubble-stamp");
-      const time = within(stamp).getByText(courierClockLabel(SENT_AT));
+      const time = within(stamp).getByText(
+        courierBubbleTimeLabel(SENT_AT, Date.now()),
+      );
       expect(time.tagName).toBe("TIME");
       expect(time.getAttribute("datetime")).toBe(
         new Date(SENT_AT).toISOString(),
@@ -3391,7 +4503,7 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
       expect(document.querySelectorAll("time")).toHaveLength(1);
       expect(
         within(screen.getByTestId("courier-bubble-stamp")).getByText(
-          courierClockLabel(SENT_AT),
+          courierBubbleTimeLabel(SENT_AT, Date.now()),
         ).tagName,
       ).toBe("TIME");
 

@@ -1,6 +1,7 @@
 export const providersMutationKeys = {
   profileRecordAction: (action: "sign-out" | "remove", hostId: string | null) =>
     ["providers.profileRecordAction", action, hostId] as const,
+  createKiroProfile: () => ["providers.createKiroProfile"] as const,
   signOutProfile: () => ["providers.signOutProfile"] as const,
   setSelection: () => ["providers.setSelection"] as const,
   addCustomPath: () => ["providers.addCustomPath"] as const,
@@ -13,6 +14,10 @@ export const providersMutationKeys = {
     ["providers.update", hostId] as const,
   setProfileEnabled: (hostId: string | null, providerId: string | null) =>
     ["providers.setProfileEnabled", hostId, providerId] as const,
+  // Apart from `setProfileEnabled`, which holds the row it is on. Host and
+  // provider travel in the variables so a queued press still reports pending on
+  // the computer it was pressed on if the page moves before it dispatches.
+  switchProfileRecord: () => ["providers.switchProfileRecord"] as const,
   setApiKey: () => ["providers.setApiKey"] as const,
   clearApiKey: () => ["providers.clearApiKey"] as const,
   // Distinct from `setApiKey`/`clearApiKey` above, which are the PROVIDER-wide
@@ -50,22 +55,18 @@ export const providersMutationKeys = {
   removeProfile: () => ["providers.removeProfile"] as const,
   refresh: () => ["providers.refresh"] as const,
   mcpMutate: () => ["providers.mcpMutate"] as const,
+  connectorArrival: (hostId: string | null) =>
+    ["providers.connectorArrival", hostId] as const,
   mcpDiscover: () => ["providers.mcpDiscover"] as const,
+  awaitMcpAuth: () => ["providers.awaitMcpAuth"] as const,
   mcpAuth: () => ["providers.mcpAuth"] as const,
   modelProviderAuth: () => ["providers.modelProviderAuth"] as const,
   awaitModelProviderAuth: () => ["providers.awaitModelProviderAuth"] as const,
   cancelModelProviderAuth: () => ["providers.cancelModelProviderAuth"] as const,
   pluginsMutate: () => ["providers.pluginsMutate"] as const,
-  skillsMutate: () => ["providers.skillsMutate"] as const,
   consumeRateLimitResetCredit: () =>
     ["providers.consumeRateLimitResetCredit"] as const,
   refreshProfileStatus: (hostId: string | null) =>
     ["providers.refreshProfileStatus", hostId] as const,
-  // The three fallback-policy writes are separate keys, not one, because the
-  // settings panel disables a different control for each: an ordinary save
-  // must not make "Reset all" look busy, and vice versa.
   setFallbackPolicy: () => ["providers.fallbackPolicy.set"] as const,
-  restoreFallbackTierGroups: () =>
-    ["providers.fallbackPolicy.restoreTierGroups"] as const,
-  resetFallbackPolicy: () => ["providers.fallbackPolicy.reset"] as const,
 };

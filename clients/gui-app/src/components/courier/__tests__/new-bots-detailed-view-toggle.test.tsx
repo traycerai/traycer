@@ -1,9 +1,9 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
-import { NewBotsDetailedViewToggle } from "@/components/courier/courier-detailed-view-toggle";
+import { DefaultViewToggle } from "@/components/courier/courier-detailed-view-toggle";
 import {
-  setNewBotsDetailedView,
-  useNewBotsDetailedView,
+  setDefaultDetailedView,
+  useDefaultDetailedView,
 } from "@/stores/courier/courier-detailed-view-store";
 
 /**
@@ -14,17 +14,17 @@ import {
 
 afterEach(() => {
   cleanup();
-  setNewBotsDetailedView(false);
+  setDefaultDetailedView(false);
 });
 
 function Default(): string {
-  return useNewBotsDetailedView() ? "detailed" : "focused";
+  return useDefaultDetailedView() ? "detailed" : "focused";
 }
 
 function mount(): void {
   render(
     <>
-      <NewBotsDetailedViewToggle />
+      <DefaultViewToggle />
       <span data-testid="default">
         <Default />
       </span>
@@ -34,7 +34,7 @@ function mount(): void {
 
 describe("the New task screen's Detailed view eye", () => {
   it("is the eye while new bots start Focused, and goes to Detailed on a click", () => {
-    setNewBotsDetailedView(false);
+    setDefaultDetailedView(false);
     mount();
     const eye = screen.getByTestId("courier-detailed-view-toggle");
     expect(eye.getAttribute("aria-label")).toBe("Detailed view");
@@ -45,7 +45,7 @@ describe("the New task screen's Detailed view eye", () => {
   });
 
   it("is the pill while new bots start Detailed, and goes back to Focused on a click", () => {
-    setNewBotsDetailedView(true);
+    setDefaultDetailedView(true);
     mount();
     const pill = screen.getByTestId("courier-detailed-view-toggle");
     expect(pill.getAttribute("aria-label")).toBe("Leave detailed view");

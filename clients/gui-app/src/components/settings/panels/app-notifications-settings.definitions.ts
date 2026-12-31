@@ -1,5 +1,4 @@
 import {
-  isSetPiecesRowAvailable,
   isSoundtrackRecordingRowAvailable,
   isPlaybackControlsRowAvailable,
   isSoundtrackRowAvailable,
@@ -50,7 +49,7 @@ export const APP_NOTIFICATIONS = defineSettingsSection("app-notifications", {
     search: { anchor: "sounds-soundtrack-set-pieces" },
     label: "Set pieces",
     description: "Turn off to hear and record only generative music.",
-    availableWhen: isSetPiecesRowAvailable,
+    availableWhen: isSoundtrackRowAvailable,
     keywords: ["music", "composed", "generative", "recording"],
   },
   soundtrackVolume: {

@@ -1,8 +1,9 @@
 import { mintLocalSessionGrant } from "./create-local-open-auth";
 import { responseTimeoutMessage } from "./transport-config";
 import {
-  guardHostDispatch,
+  carryHostDispatch,
   hostDispatchIsCurrent,
+  noteHostHandoff,
 } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import {
   CLIENT_CAPABILITY_LOCAL_RECORD_STALLED_V1,
@@ -133,6 +134,7 @@ import {
   HOST_UPDATE_RESUME_ACTIVATION_WHEN_IDLE,
   noteHostUpdateIdleCapability,
 } from "@traycer/protocol/framework/host-update-idle-capability";
+import { readHostRefusal } from "@traycer/protocol/host/older-host-refusal";
 import { resolveUnavailableMethodDegrade } from "./unavailable-method-degrade";
 import {
   localUnarySessionKey,
@@ -779,9 +781,10 @@ export class WsRpcClient<
             options.authority.abortSignal,
             remaining,
           );
-          // The retries dispatch under this signal, so it carries the caller's check.
-          guardHostDispatch(registration.abort.signal, () =>
-            hostDispatchIsCurrent(options.authority.abortSignal),
+          // The retries dispatch under this signal, in place of the caller's.
+          carryHostDispatch(
+            registration.abort.signal,
+            options.authority.abortSignal,
           );
           this.registrationDeadlineSignals.set(registration.abort.signal, {
             caller: options.authority.abortSignal,
@@ -2363,6 +2366,7 @@ export class WsRpcClient<
           responseTimeoutMs,
           selected.hostId,
           wireIdempotencyKey,
+          authority.abortSignal,
         );
       }
 
@@ -2380,6 +2384,7 @@ export class WsRpcClient<
         responseTimeoutMs,
         selected.hostId,
         wireIdempotencyKey,
+        authority.abortSignal,
       );
       noteHostUpdateIdleCapability(
         method,
@@ -2468,6 +2473,7 @@ async function executeAvailableMethodRequest<Payload, Response>(
   responseTimeoutMs: number,
   hostId: string,
   idempotencyKey: string | null,
+  dispatchSignal: AbortSignal,
 ): Promise<Response> {
   const preparedRequest = prepareRequestPayload<Payload>(
     methodRegistry,
@@ -2488,6 +2494,7 @@ async function executeAvailableMethodRequest<Payload, Response>(
     params: preparedRequest.onWirePayload,
     idempotencyKey,
   });
+  noteHostHandoff(dispatchSignal);
 
   // From here the request has been handed to the socket, so it may have
   // reached the host and run. A failure this side detects - a fatal after the
@@ -2617,6 +2624,7 @@ async function executeUnavailableMethodDegrade<
   responseTimeoutMs: number,
   hostId: string,
   idempotencyKey: string | null,
+  dispatchSignal: AbortSignal,
 ): Promise<ResponseOfMethod<Registry, Method>> {
   // Degrade POLICY is shared with the remote mux transport (see
   // `unavailable-method-degrade.ts`); only the dispatch below is ws-specific.
@@ -2641,6 +2649,7 @@ async function executeUnavailableMethodDegrade<
         responseTimeoutMs,
         hostId,
         idempotencyKey,
+        dispatchSignal,
       ),
   })) as ResponseOfMethod<Registry, Method>;
 }
@@ -2915,7 +2924,7 @@ export function hostFatalError(
   method: string,
   phase: "beforeRequest" | "afterRequest",
 ): HostRpcError {
-  const details = frame.details;
+  const details = readHostRefusal(frame.details);
   // Before the request, every host-marked transient is safe to retry. After the
   // local send, retry only the post-open timeout: that fatal is host attestation
   // that it remained `awaitingRequest` and never dispatched the call. The legacy
@@ -3235,7 +3244,7 @@ function openSession(options: SessionOptions): Session {
     // A close before the socket ever opened IS host-plane evidence: the
     // connection was refused, or something answered and hung up before the
     // handshake.
-    evidence.reportDialRefusal(hostId, requestId, "local-ws");
+    evidence.reportDialRefusal(hostId, requestId, "local-ws", false);
   };
   // Flipped the instant the `request` frame is handed to `send`. Before this
   // point every transient failure is provably pre-send (the host never saw the

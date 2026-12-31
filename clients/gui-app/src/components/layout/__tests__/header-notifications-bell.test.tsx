@@ -7,7 +7,6 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { __resetHostNotificationsStoreForTests } from "@/stores/notifications/host-notifications-store";
-import { __resetNotificationsStoreForTests } from "@/stores/notifications/notifications-store";
 
 const activeHostIdRef = vi.hoisted(() => ({
   value: null as string | null,
@@ -54,7 +53,6 @@ function createRunnerHost(): MockRunnerHost {
 
 describe("HeaderNotificationsBell auth gate", () => {
   beforeEach(() => {
-    __resetNotificationsStoreForTests();
     __resetHostNotificationsStoreForTests();
     useAuthStore.getState().setSignedOut();
     activeHostIdRef.value = mockLocalHostEntry.hostId;

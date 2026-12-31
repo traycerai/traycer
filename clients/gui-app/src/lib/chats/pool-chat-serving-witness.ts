@@ -1,8 +1,4 @@
-import type {
-  ChatServingKey,
-  ChatServingVerdict,
-  ChatServingWitness,
-} from "@traycer-clients/shared/host-client/host-rpc-routing";
+import type { ChatServingKey } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
 import type { IStreamSession } from "@traycer/protocol/host-transport/stream-session";
 import {
@@ -11,11 +7,10 @@ import {
 } from "@traycer/protocol/host/chat-serving/index";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 
-/**
- * A {@link ChatServingWitness} the app can also ask for the display state
- * (`catching-up`) and tell which chats it is looking at.
- */
-export interface RetainingChatServingWitness extends ChatServingWitness {
+/** The server's word on where a chat is served, for the chats retained in it. */
+export interface RetainingChatServingWitness {
+  /** Fires when any state may have changed. Returns the unsubscribe. */
+  subscribe(listener: () => void): () => void;
   /**
    * Keeps the chat's serving state subscribed while the returned release has
    * not been called. Reference-counted per chat.
@@ -31,12 +26,6 @@ export interface RetainingChatServingWitness extends ChatServingWitness {
   reopen(chat: ChatServingKey): void;
   /** The server's last published state for the chat; null before the first. */
   servingFor(chat: ChatServingKey): ChatServing | null;
-  /**
-   * Whether the chat's stream ended with a fatal close before any state, and
-   * has not been opened again since: no state will come until something
-   * reopens it.
-   */
-  endedUnservedFor(chat: ChatServingKey): boolean;
 }
 
 interface Watched {
@@ -47,8 +36,6 @@ interface Watched {
   session: IStreamSession | null;
   /** Whether `session` has delivered a frame. */
   heard: boolean;
-  /** The last stream ended with a fatal close before any state was heard. */
-  endedUnserved: boolean;
   /**
    * Whether the chat's publication was already acted on. Every holder reports
    * the same transition, so only the first report opens or arms a stream.
@@ -71,11 +58,10 @@ function watchKey(chat: ChatServingKey): string {
  * The server's published serving state per chat, read over the pool's
  * `chat.serving.subscribe`.
  *
- * A verdict changes only when the pool sends a frame. Nothing here reads a
- * host's reachability, and a pool session that drops keeps every verdict it
- * last heard until the session's own reconnect delivers a new frame, so a
- * blip on either peer never moves a chat between them. An account switch is
- * not a blip: it drops every verdict.
+ * A state changes only when the pool sends a frame. Nothing here reads a
+ * host's reachability, and a pool session that drops keeps every state it
+ * last heard until the session's own reconnect delivers a new frame. An
+ * account switch drops them all.
  */
 export class PoolChatServingWitness implements RetainingChatServingWitness {
   private readonly watched = new Map<string, Watched>();
@@ -83,23 +69,8 @@ export class PoolChatServingWitness implements RetainingChatServingWitness {
   private client: IHostStreamClient<HostStreamRpcRegistry> | null = null;
   private viewerUserId: string | null = null;
 
-  verdictFor(chat: ChatServingKey): ChatServingVerdict {
-    const serving = this.servingFor(chat);
-    if (serving === null) return "unknown";
-    // Keyed by the chat's CURRENT owner host: a tab bound to the host the
-    // chat moved away from reads it at rest.
-    return serving.state === "live" && serving.ownerHostId === chat.hostId
-      ? "live"
-      : "at-rest";
-  }
-
   servingFor(chat: ChatServingKey): ChatServing | null {
     return this.watched.get(watchKey(chat))?.serving ?? null;
-  }
-
-  endedUnservedFor(chat: ChatServingKey): boolean {
-    const watched = this.watched.get(watchKey(chat));
-    return watched !== undefined && watched.endedUnserved;
   }
 
   subscribe(listener: () => void): () => void {
@@ -120,7 +91,6 @@ export class PoolChatServingWitness implements RetainingChatServingWitness {
         serving: null,
         session: null,
         heard: false,
-        endedUnserved: false,
         publicationSeen: false,
         publishedDuring: null,
       };
@@ -128,13 +98,6 @@ export class PoolChatServingWitness implements RetainingChatServingWitness {
     }
     watched.refs += 1;
     if (watched.session === null) this.open(key, watched);
-    // With no client to open on, this retain is still a new attempt: an
-    // earlier stream's unserved end is not its outcome, and the read waits
-    // until `setStreamClient` opens one.
-    if (watched.session === null && watched.endedUnserved) {
-      watched.endedUnserved = false;
-      this.notify();
-    }
     let released = false;
     return () => {
       if (released) return;
@@ -184,7 +147,6 @@ export class PoolChatServingWitness implements RetainingChatServingWitness {
       if (viewerChanged) {
         watched.serving = null;
         watched.heard = false;
-        watched.endedUnserved = false;
         watched.publicationSeen = false;
         watched.publishedDuring = null;
       }
@@ -210,10 +172,6 @@ export class PoolChatServingWitness implements RetainingChatServingWitness {
     });
     watched.session = session;
     watched.heard = false;
-    // A new stream is a new attempt: a holder that read the previous one's
-    // unserved end reads again.
-    const clearedUnserved = watched.endedUnserved;
-    watched.endedUnserved = false;
     watched.publishedDuring = null;
     session.onServerFrame((envelope) => {
       const parsed =
@@ -241,14 +199,8 @@ export class PoolChatServingWitness implements RetainingChatServingWitness {
         reason.details.code === CHAT_NOT_VISIBLE_CODE
       ) {
         this.open(key, current);
-        return;
-      }
-      if (current.serving === null) {
-        current.endedUnserved = true;
-        this.notify();
       }
     });
-    if (clearedUnserved) this.notify();
   }
 
   private notify(): void {

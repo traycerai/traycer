@@ -9,7 +9,6 @@ const ACTIVATING_INPUT_TYPES: ReadonlySet<string> = new Set([
   "mouseUp",
   "keyDown",
   "rawKeyDown",
-  "char",
   "touchStart",
   "touchEnd",
   "gestureTap",

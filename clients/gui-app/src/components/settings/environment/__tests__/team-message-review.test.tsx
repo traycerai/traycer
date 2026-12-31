@@ -552,6 +552,36 @@ describe("TeamMessageReview", () => {
       expect((await instructions()).value).toBe("");
     });
 
+    it.each([
+      ["empty", ""],
+      ["only spaces", "  "],
+    ])(
+      "saves an emptied field (%s) as a reset, through the confirm dialog",
+      async (_, text) => {
+        const { authn } = mountReview(teamSource("admin"), SAVED);
+        await userEvent.clear(await instructions());
+        if (text !== "") await userEvent.type(await instructions(), text);
+
+        await userEvent.click(save());
+        const dialog = await screen.findByTestId("confirm-destructive-dialog");
+        expect(authn.puts).toEqual([]);
+        await userEvent.click(
+          within(dialog).getByRole("button", { name: "Reset" }),
+        );
+
+        await waitFor(() => {
+          expect(authn.policy.guide).toBeNull();
+        });
+        expect(authn.puts).toEqual([
+          { revision: "3", change: { kind: "reset_guide" } },
+        ]);
+        await waitFor(() => {
+          expect(instructionsValue()).toBe("");
+        });
+        expect(save().hasAttribute("disabled")).toBe(true);
+      },
+    );
+
     it("leaves Reset disabled while no instructions are saved, even with a draft", async () => {
       mountReview(teamSource("admin"), { ...SAVED, guide: null });
       await replaceInstructions("A draft.");
@@ -990,6 +1020,27 @@ describe("TeamMessageReview", () => {
       ]);
       expect(authn.policy.guide).toBe("Theirs.");
       expect(instructionsValue()).toBe("My draft.");
+      expect(screen.queryByTestId("team-message-review-unsaved")).toBeNull();
+    });
+
+    it("shows another Admin's instructions when they refuse the save of an emptied field", async () => {
+      const { harness, authn } = mountReview(teamSource("admin"), SAVED);
+      await userEvent.clear(await instructions());
+      authn.policy = { ...SAVED, guide: "Theirs.", revision: "4" };
+      await refetchPolicy(harness);
+
+      await userEvent.click(save());
+      await screen.findByTestId("confirm-destructive-dialog");
+      await confirmReset();
+
+      expect(
+        await screen.findByText(/Changed by another member/u),
+      ).toBeTruthy();
+      expect(authn.puts).toEqual([
+        { revision: "3", change: { kind: "reset_guide" } },
+      ]);
+      expect(authn.policy.guide).toBe("Theirs.");
+      expect(instructionsValue()).toBe("Theirs.");
       expect(screen.queryByTestId("team-message-review-unsaved")).toBeNull();
     });
 
@@ -1966,9 +2017,7 @@ describe("TeamMessageReview", () => {
         { wrapper: harness.Wrapper },
       );
       await screen.findByText("mounted");
-      expect(
-        screen.queryByRole("heading", { name: "Message review" }),
-      ).toBeNull();
+      expect(screen.queryByTestId("inline-review-queue")).toBeNull();
       expect(authn.gets).toBe(0);
     }
 
@@ -1980,29 +2029,43 @@ describe("TeamMessageReview", () => {
     });
 
     it.each(["editor", "viewer"] as const)(
-      "does not show it to a team %s",
+      "does not offer the queue to a team %s",
       async (role) => {
         await expectNothingShown(teamSource(role));
       },
     );
 
-    it("does not show it in a Personal environment", async () => {
+    it("does not offer the queue in a Personal environment", async () => {
       await expectNothingShown(personalPoolSource());
     });
 
-    it("opens the team's queue in a release build without loading the policy editor", async () => {
+    it("leaves a notification opening in control until it closes", async () => {
+      const { view } = mountReview(teamSource("admin"), SAVED);
+      await screen.findByLabelText("Judge instructions");
+      const store = useA2aReviewQueueStore.getState;
+      const first = store().signal;
+      act(() => store().open({ hostId: null, environmentId: ENV_B }));
+      expect(first?.aborted).toBe(true);
+      expect(store().target?.environmentId).toBe(ENV_B);
+      act(() => store().close());
+      expect(store().target?.environmentId).toBe(ENV_A);
+      expect(store().signal?.aborted).toBe(false);
+      act(() => store().open({ hostId: null, environmentId: ENV_B }));
+      view.unmount();
+      expect(store().target?.environmentId).toBe(ENV_B);
+    });
+
+    it("shows the queue alongside judge instructions in a release build and retires it on exit", async () => {
       vi.stubEnv("DEV", false);
-      const { authn } = mountReview(teamSource("admin"), SAVED);
-
-      await userEvent.click(
-        await screen.findByRole("button", { name: "Open review queue" }),
-      );
-
-      expect(useA2aReviewQueueStore.getState().target).toEqual({
-        hostId: null,
-        environmentId: ENV_A,
-      });
-      expect(authn.gets).toBe(0);
+      const { view } = mountReview(teamSource("admin"), SAVED);
+      expect(await screen.findByLabelText("Judge instructions")).toBeTruthy();
+      expect(screen.getByTestId("inline-review-queue")).toBeTruthy();
+      expect(screen.queryByRole("dialog")).toBeNull();
+      const { target, signal } = useA2aReviewQueueStore.getState();
+      expect(target?.environmentId).toBe(ENV_A);
+      expect(signal?.aborted).toBe(false);
+      view.unmount();
+      expect(signal?.aborted).toBe(true);
     });
   });
 });

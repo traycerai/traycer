@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -7,7 +8,11 @@ import {
   waitFor,
   type RenderResult,
 } from "@testing-library/react";
+import { toast } from "sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { ChatSendOffReasonContext } from "@/components/chat/chat-send-off-reason-context";
+import { CourierActionPlacementContext } from "@/components/courier/use-courier-action-room";
+import { CourierActionLineContext } from "@/components/courier/use-courier-touch-line";
 import {
   CourierBotReactionCallLine,
   CourierBotReactionMark,
@@ -700,6 +705,50 @@ describe("CourierReactionPicker", () => {
     expect(onPick).toHaveBeenCalledExactlyOnceWith(null);
   });
 
+  it.each(["picker", "Layout", "composer"] as const)(
+    "keeps focus with %s when the message buttons move",
+    async (from) => {
+      vi.useFakeTimers();
+      try {
+        const draw = (position: "above" | "below") => (
+          <TooltipProvider>
+            <button type="button">Layout</button>
+            <textarea aria-label="Message" />
+            <CourierActionPlacementContext value={position}>
+              <CourierReactionPicker
+                blockId="block-1"
+                current={null}
+                onPick={vi.fn()}
+              />
+            </CourierActionPlacementContext>
+          </TooltipProvider>
+        );
+        const view = render(draw("above"));
+        const trigger = screen.getByRole("button", { name: "React" });
+        const layout = screen.getByRole("button", { name: "Layout" });
+        openPicker();
+        const row = screen.getByTestId("courier-reaction-row");
+        expect(row.contains(document.activeElement)).toBe(true);
+        act(() => {
+          if (from === "Layout") layout.focus();
+          expect(row.isConnected).toBe(true);
+          view.rerender(draw("below"));
+        });
+        const composer = screen.getByRole("textbox", { name: "Message" });
+        if (from === "composer") composer.focus();
+        // Radix returns focus on a timer after the popup unmounts.
+        await act(async () => {
+          await vi.runOnlyPendingTimersAsync();
+        });
+        expect(row.isConnected).toBe(false);
+        const expected = { picker: trigger, Layout: layout, composer };
+        expect(document.activeElement).toBe(expected[from]);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it("returns focus to React on Escape and after a pick", async () => {
     renderPicker(null, vi.fn());
     fireEvent.keyDown(screen.getByTestId("courier-reaction-row"), {
@@ -711,5 +760,56 @@ describe("CourierReactionPicker", () => {
       ),
     );
     expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+});
+
+describe("CourierReactionPicker on a touch screen", () => {
+  function pressReact(offReason: string | null): void {
+    render(
+      <TooltipProvider>
+        <CourierActionLineContext
+          value={{ size: "icon-sm-touch", tooltipBoundary: null }}
+        >
+          <ChatSendOffReasonContext value={offReason}>
+            <CourierReactionPicker
+              blockId="block-1"
+              current={null}
+              onPick={vi.fn()}
+            />
+          </ChatSendOffReasonContext>
+        </CourierActionLineContext>
+      </TooltipProvider>,
+    );
+    fireEvent.pointerDown(screen.getByRole("button", { name: "React" }), {
+      button: 0,
+    });
+  }
+
+  function toastTexts(): string[] {
+    return toast
+      .getToasts()
+      .flatMap((entry) =>
+        "title" in entry && typeof entry.title === "string"
+          ? [entry.title]
+          : [],
+      );
+  }
+
+  it("opens a menu of the reactions at a press", () => {
+    pressReact(null);
+
+    expect(screen.getByRole("menu")).not.toBeNull();
+    expect(screen.getAllByTestId("courier-reaction-choice")).toHaveLength(6);
+  });
+
+  it("opens no menu while sends are off, and says why at the press", () => {
+    const toastsBefore = toastTexts().length;
+
+    pressReact("Preparing Claude Code… 40%");
+
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(toastTexts().slice(toastsBefore)).toEqual([
+      "Preparing Claude Code… 40%",
+    ]);
   });
 });

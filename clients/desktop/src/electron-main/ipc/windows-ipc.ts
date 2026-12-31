@@ -1,6 +1,7 @@
+import { showOpenDialog } from "../app/open-dialog";
 import { loggableError } from "@traycer-clients/shared/platform/desktop-state-fault";
 import type { LandingDraftTransfer } from "../windows/per-window-state";
-import { dialog, type IpcMainInvokeEvent } from "electron";
+import type { IpcMainInvokeEvent } from "electron";
 import { z } from "zod";
 import { config } from "../../config";
 import { log } from "../app/logger";
@@ -35,7 +36,7 @@ const markedMoveRequest = z.object({
 
 export function registerWindowsIpc(bridge: RunnerIpcBridge): void {
   bridge.handleInvoke(RunnerHostInvoke.workspaceFoldersPick, async () => {
-    const result = await dialog.showOpenDialog({
+    const result = await showOpenDialog("workspace", undefined, {
       properties: ["openDirectory", "multiSelections", "createDirectory"],
     });
     return result.canceled ? [] : result.filePaths;
@@ -137,6 +138,11 @@ export function registerWindowsIpc(bridge: RunnerIpcBridge): void {
       bridge.replayCurrentStateToWindow(windowId);
     }
     return windowId;
+  });
+  bridge.handleSync(RunnerHostSync.initialRoute, (event) => {
+    const windowId = bridge.resolveSenderWindowId(event);
+    if (windowId === null) return null;
+    return bridge.windowRegistry.getRecordById(windowId)?.initialRoute ?? null;
   });
   bridge.handleSync(
     RunnerHostSync.sentryRendererDsn,

@@ -26,6 +26,7 @@ import {
   type DraftBlobClient,
 } from "@/lib/drafts/draft-blob-transport";
 import { confirmAttachmentsByHash } from "@/lib/composer/attachments-by-hash";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 /**
  * The loop that breaks when a refused prompt comes back to the composer.
@@ -99,6 +100,7 @@ const HASH_ONLY_CONTENT: JsonContent = {
 
 vi.mock("@/lib/composer/landing-image-store", () => ({
   onLandingImagesDeleted: vi.fn(),
+  sessionImageBytes: () => null,
   getImageBytes: (hash: string) =>
     Promise.resolve(hash === SHA256 ? IMAGE_BYTES : undefined),
   startImageRestore: () => ({
@@ -230,7 +232,7 @@ interface SentFrame {
 
 function sendHashOnlyMessage(harness: Harness): SentFrame {
   harness.handle.store.getState().sendMessage({
-    content: HASH_ONLY_CONTENT,
+    content: sendable(HASH_ONLY_CONTENT),
     sender: { type: "user", userId: OWNER_ID },
     settings: SETTINGS,
     attachments: buildAttachmentsFromJSONContent(HASH_ONLY_CONTENT),
@@ -281,7 +283,7 @@ function rejectSendForMissingBytes(harness: Harness, frame: SentFrame): void {
 function editHashOnlyMessage(harness: Harness): SentFrame {
   harness.handle.store.getState().editUserMessage({
     targetMessageId: "persistent-message-1",
-    content: HASH_ONLY_CONTENT,
+    content: sendable(HASH_ONLY_CONTENT),
     sender: { type: "user", userId: OWNER_ID },
     settings: SETTINGS,
     revertFileChanges: false,

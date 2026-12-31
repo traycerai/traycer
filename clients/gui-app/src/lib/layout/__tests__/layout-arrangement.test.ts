@@ -12,7 +12,6 @@ import {
   withBarSide,
   withShownProfileIds,
   insertRailDivider,
-  liveAgentsInStrip,
   moveCanvasOrderMember,
   movedWithin,
   moveRailEntry,
@@ -32,8 +31,6 @@ import {
   WIDE_READING_WIDTH_MAX_PX,
   WIDE_READING_WIDTH_MIN_PX,
   type LayoutArrangement,
-  type SideStripView,
-  type TabStripPlacement,
 } from "@/lib/layout/layout-arrangement";
 import {
   normalizeArrangement,
@@ -768,7 +765,7 @@ describe("normalizeArrangement", () => {
 
     expect(arrangement.toolbarLeft).toEqual(["attachImage", "access"]);
     // Re-inserted at its canonical position rather than appended after `mic`.
-    expect(arrangement.toolbarRight).toEqual(["model", "mic"]);
+    expect(arrangement.toolbarRight).toEqual(["model", "mic", "call"]);
   });
 
   it("re-inserts a dock row the arrangement lost", () => {
@@ -897,6 +894,16 @@ describe("resolvePersistedArrangement", () => {
     expect(arrangement.mobileFooter).toBe(true);
   });
 
+  it("keeps a stored side tab view, and reads a missing or unknown one as tabs only", () => {
+    expect(
+      resolvePersistedArrangement({ sideTabView: "bots" }).sideTabView,
+    ).toBe("bots");
+    expect(
+      resolvePersistedArrangement({ sideTabView: "activity" }).sideTabView,
+    ).toBe("tabs");
+    expect(resolvePersistedArrangement({}).sideTabView).toBe("tabs");
+  });
+
   /**
    * L-161: a record the SHIPPED build wrote carries `usageHost` and no split
    * fields, and under that build `usageHost: "header"` meant both readings up,
@@ -972,8 +979,7 @@ describe("resolvePersistedArrangement", () => {
    * stored order says nothing about a member it never had: the person whose
    * record this is has been looking at Todo above the rest, and nothing
    * about opening a newer build should move it. Message queue is never one
-   * of these entries at all (G1-G2) - it is not a dock region, so no stored
-   * order ever names it and `mergeOrder` never has to reason about it.
+   * of these entries: its place is fixed, so no stored order names it.
    *
    * And it is NEIGHBOUR placement rather than an append, which is the rule
    * `mergeOrder` states for every order field this app stores: a member the
@@ -1050,7 +1056,7 @@ describe("resolvePersistedArrangement", () => {
     });
 
     expect(arrangement.toolbarLeft).toEqual(["access", "attachImage"]);
-    expect(arrangement.toolbarRight).toEqual(["model", "mic"]);
+    expect(arrangement.toolbarRight).toEqual(["model", "mic", "call"]);
   });
 
   it("materialises every provider and keeps the order the stored pair had", () => {
@@ -2374,97 +2380,9 @@ describe("the tab strip's placement and the sidebar's side (S-01, S-02, S-05, S-
 });
 
 /**
- * D8: what the vertical strip shows, and D9's predicate for when it lists the
- * active task's live agents under its row.
- */
-describe("the vertical strip's view (D8, D9)", () => {
-  describe("liveAgentsInStrip (D9)", () => {
-    it.each<{
-      readonly placement: TabStripPlacement;
-      readonly stripCollapsed: boolean;
-      readonly view: SideStripView;
-      readonly shown: boolean;
-    }>([
-      {
-        placement: "top",
-        stripCollapsed: false,
-        view: "layered",
-        shown: false,
-      },
-      {
-        placement: "top",
-        stripCollapsed: false,
-        view: "activity",
-        shown: false,
-      },
-      { placement: "top", stripCollapsed: true, view: "layered", shown: false },
-      {
-        placement: "top",
-        stripCollapsed: true,
-        view: "activity",
-        shown: false,
-      },
-      {
-        placement: "left",
-        stripCollapsed: false,
-        view: "layered",
-        shown: false,
-      },
-      {
-        placement: "left",
-        stripCollapsed: false,
-        view: "activity",
-        shown: true,
-      },
-      {
-        placement: "left",
-        stripCollapsed: true,
-        view: "layered",
-        shown: false,
-      },
-      {
-        placement: "left",
-        stripCollapsed: true,
-        view: "activity",
-        shown: false,
-      },
-      {
-        placement: "right",
-        stripCollapsed: false,
-        view: "layered",
-        shown: false,
-      },
-      {
-        placement: "right",
-        stripCollapsed: false,
-        view: "activity",
-        shown: true,
-      },
-      {
-        placement: "right",
-        stripCollapsed: true,
-        view: "layered",
-        shown: false,
-      },
-      {
-        placement: "right",
-        stripCollapsed: true,
-        view: "activity",
-        shown: false,
-      },
-    ])(
-      "placement=$placement stripCollapsed=$stripCollapsed view=$view -> $shown",
-      ({ placement, stripCollapsed, view, shown }) => {
-        expect(liveAgentsInStrip(placement, stripCollapsed, view)).toBe(shown);
-      },
-    );
-  });
-});
-
-/**
  * The persisted enum fields (L-133): the tab strip's placement, the sidebar's
  * side, the reading width (how wide the transcript, the composer and
- * an artifact's body run), the vertical strip's view and Tab overflow.
+ * an artifact's body run) and Tab overflow.
  * Each keeps a value this build knows verbatim and reads anything else as its
  * shipped default, field by field.
  *
@@ -2479,8 +2397,8 @@ describe("resolvePersistedArrangement: the enum fields (L-133)", () => {
       | "tabStripPlacement"
       | "sidebarSide"
       | "readingWidth"
-      | "sideStripView"
-      | "taskTabLayout";
+      | "taskTabLayout"
+      | "highlightUnread";
     readonly fallback: string;
     readonly valid: ReadonlyArray<string>;
     readonly junk: ReadonlyArray<unknown>;
@@ -2493,8 +2411,8 @@ describe("resolvePersistedArrangement: the enum fields (L-133)", () => {
     },
     {
       field: "sidebarSide",
-      fallback: "left",
-      valid: ["right"],
+      fallback: "right",
+      valid: ["left"],
       junk: [0, "LEFT", null, "top"],
     },
     {
@@ -2504,16 +2422,16 @@ describe("resolvePersistedArrangement: the enum fields (L-133)", () => {
       junk: [1, "WIDE", null, {}, "narrow"],
     },
     {
-      field: "sideStripView",
-      fallback: "activity",
-      valid: ["layered", "activity"],
-      junk: [1, "ACTIVITY", null, {}, "focused"],
-    },
-    {
       field: "taskTabLayout",
       fallback: "scroll",
       valid: ["shrink"],
       junk: ["wrap", undefined],
+    },
+    {
+      field: "highlightUnread",
+      fallback: "all",
+      valid: ["worth-reading"],
+      junk: [1, "ALL", null, {}, "none"],
     },
   ])(
     "$field falls back to $fallback on an absent or unreadable value and keeps a valid one verbatim",

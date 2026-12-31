@@ -21,17 +21,15 @@ const IN_FLIGHT_COUNT_CACHE_IDENTITY = ["inFlightCount"] as const;
  * reads the same method on the table's fixed cadence (`poll: true`), under its
  * OWN cache entry:
  *
- *  - its own entry, because the policy's entry is where `set` and
- *    `restoreTierGroups` write their responses, and a poll landing after one
- *    of those writes would put the pre-save policy back for the next mount to
- *    seed from;
- *  - holding the WHOLE response, not just the number. Those two writers
- *    address every entry under the method's scope (`setQueriesData` on
- *    `hostQueryKeys.methodScope`), this one included, and their updaters
- *    spread the previous value as a response - a cached number would come
- *    back from the first save as `{ policy, storedPolicyUnreadable }`, and the
- *    page would print it. In the response's shape, a save rewrites this
- *    entry's `policy` (which nothing reads) and leaves its count alone.
+ *  - its own entry, because the policy's entry is where `set` writes its
+ *    response, and a poll landing after that write would put the pre-save
+ *    policy back;
+ *  - holding the WHOLE response, not just the number: `set` addresses every
+ *    entry under the method's scope (`setQueriesData` on
+ *    `hostQueryKeys.methodScope`), this one included, and its updater spreads
+ *    the previous value as a response. In the response's shape, a save
+ *    rewrites this entry's `policy` (which nothing reads) and leaves its count
+ *    alone.
  *
  * Polling stops while the window is hidden (a fixed cadence never runs in the
  * background), and a failed poll keeps the last count - the best answer the

@@ -1,12 +1,12 @@
+import { holdReservedChat } from "@/lib/composer/phone-stop-hold";
 import type { AccountContext } from "@traycer/protocol/common/schemas";
 import type { EpicCreateIntentStep } from "@traycer/protocol/host/epic/unary-schemas";
-import type { RequestOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { NewChatLaunch } from "@/lib/epics/new-chat-prestart";
 import type { EpicExistenceVerdict } from "@/lib/epics/epic-existence-poll";
-import type { HostRpcRegistry } from "@/lib/host";
 import { sameDraftHostContent } from "./landing-draft-content";
 import type { EpicViewTab } from "@/stores/epics/canvas/types";
 import { collectImageAtoms } from "@/lib/composer/image-atoms";
+import type { SendableEpicCreate } from "@/lib/composer/message-files";
 import { v4 as uuidv4 } from "uuid";
 import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
@@ -24,8 +24,6 @@ export interface PendingTaskView {
   readonly imageError?: string;
   readonly deliveryError?: string;
 }
-
-type CreateRequest = RequestOfMethod<HostRpcRegistry, "epic.create">;
 
 /** The ids a Send's task is created and shown under. */
 export interface TaskLaunchIds {
@@ -46,7 +44,6 @@ export interface TaskLaunch extends TaskLaunchIds {
  * (`reserved`), then until its tab's own route is showing (`adopted`).
  */
 export interface TaskReservation extends TaskLaunchIds {
-  readonly detailedView: boolean;
   readonly draftId: string;
   readonly hostId: string;
   readonly userId: string | null;
@@ -95,6 +92,7 @@ export interface TaskReservationStores {
    * withdraws `task`'s record and its names' marks.
    */
   readonly moveTask: (task: ReservedTask, ids: TaskLaunchIds) => void;
+  readonly retireIssuedStop: (clientActionId: string) => void;
   /** Ends the window's "just sent" presentation of the task. */
   readonly retireOpening: (epicId: string) => void;
   readonly isTabOpen: (tabId: string) => boolean;
@@ -104,7 +102,7 @@ export interface TaskReservationStores {
 
 /** What a press reserves: the destination and its first message's record. */
 export interface TaskBeginInput {
-  readonly detailedView: boolean;
+  readonly stopDeadline?: number | null;
   /** The draft's document, as the attempt will carry it. */
   readonly content: JsonContent;
   readonly hostId: string;
@@ -203,16 +201,6 @@ export function taskReservationsSnapshot(): ReadonlyMap<
   TaskReservation
 > {
   return taskReservations.getState();
-}
-
-/** The draft's choice applies before dispatch can save the chat's own view. */
-export function useReservedChatDetailedView(chatId: string): boolean | null {
-  return useStore(taskReservations, (reservations) => {
-    for (const task of reservations.values()) {
-      if (task.chatId === chatId) return task.detailedView;
-    }
-    return null;
-  });
 }
 
 /** The Send that opened `tabId`, until its tab's own route shows it. */
@@ -339,7 +327,7 @@ interface SentTask {
 }
 
 interface HeldReservation extends ReservedTask, SentTask {
-  readonly detailedView: boolean;
+  readonly stopDeadline: number | null;
   readonly tab: EpicViewTab;
   readonly close: () => void;
   readonly saveHandoff: (ids: TaskLaunchIds) => boolean;
@@ -381,12 +369,33 @@ export class PendingTask {
   readonly view = createStore<PendingTaskView | null>(() => null);
   private attempt: DraftSubmissionAttempt | null = null;
   private reservation: HeldReservation | null = null;
+  private retryStop: ((ids: TaskLaunchIds | null) => void) | null = null;
+
+  holdRetryStop(
+    actionId: string,
+    settle: (ids: TaskLaunchIds | null) => void,
+  ): boolean {
+    if (
+      !this.sharesIssuedRecord() ||
+      this.reservation?.ids.clientActionId !== actionId ||
+      this.attempt?.createStarted
+    )
+      return false;
+    this.retryStop = settle;
+    return true;
+  }
+
+  private settleRetryStop(ids: TaskLaunchIds | null): void {
+    const settle = this.retryStop;
+    this.retryStop = null;
+    settle?.(ids);
+  }
   /** Whether the draft's tab shows the reserved task; not once it closed. */
   private shown = false;
   private billing: AccountContext | null = null;
   private issued:
     | (SentTask & {
-        readonly request: CreateRequest;
+        readonly request: SendableEpicCreate;
         readonly check: () => Promise<EpicExistenceVerdict>;
       })
     | null = null;
@@ -419,7 +428,6 @@ export class PendingTask {
   ): TaskReservation {
     return {
       ...reservation.ids,
-      detailedView: reservation.detailedView,
       draftId: this.draftId,
       hostId: reservation.hostId,
       userId: reservation.userId,
@@ -497,12 +505,14 @@ export class PendingTask {
       close();
       return false;
     }
+    const stopDeadline = input.stopDeadline ?? null;
+    holdReservedChat(ids.chatId, stopDeadline);
     this.unmade = null;
     this.nothingMade = null;
     this.shown = true;
     this.hold({
       ids,
-      detailedView: input.detailedView,
+      stopDeadline,
       hostId: input.hostId,
       userId: input.userId,
       content: input.content,
@@ -542,6 +552,10 @@ export class PendingTask {
     )
       return null;
 
+    // A late launch change can leave the edit under the old ids until
+    // the lookup answers. Its Stop must never join the original on error.
+    if (issued.ids === reservation.ids)
+      this.reservation = { ...reservation, launch };
     return issued.check().then((outcome) => {
       if (this.attempt !== attempt || this.issued !== issued) return false;
       if (outcome === "unknown") {
@@ -554,7 +568,11 @@ export class PendingTask {
       this.issued = null;
       // The draft changed since the press took the lost create's ids.
       const underLostIds = this.reservation?.ids === issued.ids;
-      if (outcome === "absent") return !underLostIds || this.moveToFreshIds();
+      if (outcome === "absent") {
+        // The old chat cannot appear, even if saving the edit's new IDs fails.
+        reservation.stores.retireIssuedStop(issued.ids.clientActionId);
+        return !underLostIds || this.moveToFreshIds();
+      }
       // The original is open in another tab. The edited draft stays unsent.
       this.giveBack(underLostIds);
       this.hide();
@@ -571,7 +589,9 @@ export class PendingTask {
     if (from === null) return false;
     const ids = freshTaskIds(null);
     if (!from.saveHandoff(ids)) return false;
+    holdReservedChat(ids.chatId, from.stopDeadline);
     from.stores.moveTask(from, ids);
+    this.settleRetryStop(ids);
     const selection = pendingTaskSelection(from.ids.epicId);
     const held = takeHeldText(from.ids.epicId);
     if (held !== null) heldTexts.set(ids.epicId, held);
@@ -597,10 +617,10 @@ export class PendingTask {
   // still owns its own request lifetime, admission checks and deadline.
   request(
     attempt: DraftSubmissionAttempt,
-    request: CreateRequest,
+    request: SendableEpicCreate,
     launch: NewChatLaunch,
     check: () => Promise<EpicExistenceVerdict>,
-  ): CreateRequest {
+  ): SendableEpicCreate {
     const view = this.view.getState();
     const reservation = this.reservation;
     if (this.attempt !== attempt || view === null || reservation === null)
@@ -613,6 +633,7 @@ export class PendingTask {
       hostId: view.hostId,
       ids: reservation.ids,
     };
+    this.settleRetryStop(reservation.ids);
     return this.issued.request;
   }
 
@@ -648,6 +669,30 @@ export class PendingTask {
     this.view.setState({ imageError });
   }
 
+  /** The Send stopped before its create, for the files attached to it. */
+  filesStopped(attempt: DraftSubmissionAttempt, message: string): void {
+    if (this.attempt !== attempt) return;
+    this.view.setState({ deliveryError: message });
+  }
+
+  // Attachment preparation precedes reconciliation. Only an exact repeat can
+  // pass its press to the unanswered create under these provisional ids.
+  private keepIssuedStop(attempt: DraftSubmissionAttempt): void {
+    const { issued, reservation } = this;
+    if (
+      this.retryStop &&
+      issued &&
+      reservation?.ids === issued.ids &&
+      sameSentTask(
+        issued,
+        reservation.hostId,
+        attempt.content,
+        reservation.launch,
+      )
+    )
+      this.settleRetryStop(issued.ids);
+  }
+
   /**
    * The create certainly made nothing: the host refused it, or a lookup
    * found no task.
@@ -681,7 +726,12 @@ export class PendingTask {
     this.view.setState({ deliveryError: step.message });
   }
 
-  refused(attempt: DraftSubmissionAttempt, kind: string): void {
+  /** `message` is the host's own refusal, where it gave one. */
+  refused(
+    attempt: DraftSubmissionAttempt,
+    kind: string,
+    message: string | null,
+  ): void {
     if (this.attempt !== attempt) return;
     if (kind === "mismatch") {
       // These IDs belong to the original. Return follow-ups without making
@@ -695,10 +745,12 @@ export class PendingTask {
     this.madeNothing(attempt);
     if (kind === "missing-attachment-bytes")
       this.view.setState({ imageError: "Couldn’t deliver the images." });
+    else if (message !== null) this.view.setState({ deliveryError: message });
   }
 
   finish(attempt: DraftSubmissionAttempt): void {
     if (this.attempt !== attempt) return;
+    if (!attempt.abortController.signal.aborted) this.keepIssuedStop(attempt);
     this.attempt = null;
     if (this.view.getState() === null) return;
     if (attempt.abortController.signal.aborted && !attempt.createStarted) {
@@ -753,6 +805,7 @@ export class PendingTask {
   private giveBack(taskMayExist: boolean): void {
     const reservation = this.reservation;
     if (reservation === null) return;
+    this.settleRetryStop(null);
     this.reservation = null;
     this.shown = false;
     let paragraphs: JsonContent[] = [];
@@ -828,4 +881,14 @@ export class PendingTask {
       }
     }
   }
+}
+
+/** Until reconciliation, a second press can still move to another task. */
+export function deferRetryStop(
+  actionId: string,
+  settle: (ids: TaskLaunchIds | null) => void,
+): boolean {
+  for (const task of pendingTasks.getState().values())
+    if (task.holdRetryStop(actionId, settle)) return true;
+  return false;
 }

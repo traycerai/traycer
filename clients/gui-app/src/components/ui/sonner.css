@@ -62,6 +62,21 @@
   pointer-events: auto;
 }
 
+/* Fade drawer notices in at rest. Chrome hit-tests the click on release,
+   so a sliding notice can pass the tap to the drawer's close button.
+   The notice gains .over-menu after its initial position is set. */
+html[data-mobile-menu-open] [data-sonner-toast][data-mounted="false"] {
+  --y: translateY(0);
+}
+
+/*
+ * An offer waits behind Settings instead of covering its controls
+ * (`offer-toast-content.tsx`). Hidden, it takes no press and no keyboard focus.
+ */
+[data-sonner-toaster] [data-sonner-toast]:has([data-offer-behind="true"]) {
+  visibility: hidden;
+}
+
 /*
  * Toast descriptions follow the active theme's muted foreground.
  *
@@ -76,4 +91,12 @@
   [data-sonner-toast][data-styled="true"]:not([data-rich-colors="true"])
   [data-description] {
   color: var(--muted-foreground);
+}
+
+/*
+ * A label opened from inside a toast paints over the toaster: its portal sits
+ * beside it, and sonner's own z-index is 999999999.
+ */
+[data-slot="tooltip-content"][data-over-toast] {
+  z-index: 1000000000;
 }

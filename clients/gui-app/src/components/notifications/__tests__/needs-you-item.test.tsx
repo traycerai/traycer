@@ -20,7 +20,6 @@ const ROW: MergedNotificationRow = {
   payload: null,
   hostKind: "approval.requested",
   appLocalKind: null,
-  globalEntry: null,
   severity: "needs_action",
   outcome: null,
   resolvedAt: null,
@@ -49,7 +48,13 @@ describe("<NeedsYouItem />", () => {
 
   it("renders as one button carrying the reason, and activates on click", () => {
     const onActivate = vi.fn();
-    render(<NeedsYouItem item={buildItem({})} onActivate={onActivate} />);
+    render(
+      <NeedsYouItem
+        item={buildItem({})}
+        onActivate={onActivate}
+        onDismiss={null}
+      />,
+    );
 
     const button = screen.getByTestId("needs-you-item");
     expect(button.tagName).toBe("BUTTON");
@@ -67,6 +72,7 @@ describe("<NeedsYouItem />", () => {
       <NeedsYouItem
         item={buildItem({ reason: "approval" })}
         onActivate={() => undefined}
+        onDismiss={null}
       />,
     );
     expect(
@@ -79,6 +85,7 @@ describe("<NeedsYouItem />", () => {
       <NeedsYouItem
         item={buildItem({ reason: "reply" })}
         onActivate={() => undefined}
+        onDismiss={null}
       />,
     );
     expect(
@@ -93,6 +100,7 @@ describe("<NeedsYouItem />", () => {
       <NeedsYouItem
         item={buildItem({ agentTitle: null })}
         onActivate={() => undefined}
+        onDismiss={null}
       />,
     );
 
@@ -111,6 +119,7 @@ describe("<NeedsYouItem />", () => {
       <NeedsYouItem
         item={buildItem({ row, reason: "approval" })}
         onActivate={() => undefined}
+        onDismiss={null}
       />,
     );
 
@@ -127,7 +136,11 @@ describe("<NeedsYouItem />", () => {
       payload: { kind: "chat", epicId: "epic-1", chatId: "bot" },
     };
     render(
-      <NeedsYouItem item={buildItem({ row })} onActivate={() => undefined} />,
+      <NeedsYouItem
+        item={buildItem({ row })}
+        onActivate={() => undefined}
+        onDismiss={null}
+      />,
     );
 
     expect(screen.queryByTestId("notification-chat-mark")).toBeNull();
@@ -148,7 +161,11 @@ describe("<NeedsYouItem />", () => {
       },
     };
     render(
-      <NeedsYouItem item={buildItem({ row })} onActivate={() => undefined} />,
+      <NeedsYouItem
+        item={buildItem({ row })}
+        onActivate={() => undefined}
+        onDismiss={null}
+      />,
     );
 
     expect(

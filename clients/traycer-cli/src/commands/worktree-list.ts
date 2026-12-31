@@ -10,10 +10,10 @@ import {
 } from "@traycer-clients/shared/worktree/classify-worktree";
 import {
   callHostRpc,
-  parseCanonicalHostResponse,
   parseUserInput,
   toAgentCliError,
 } from "../internal/host-rpc";
+import { parseCanonicalHostResponse } from "../internal/canonical-host-response";
 import { cliError, CLI_ERROR_CODES, toCliError } from "../runner/errors";
 import { parsePositiveIntegerArg } from "../runner/parse-positive-integer-arg";
 import type { CommandFn } from "../runner/runner";
@@ -220,10 +220,18 @@ export function formatWorktreeListTable(
     return formatWorktreeListTailHints([], nextCursor);
   const rows = worktrees.map((entry) => [
     entry.repoLabel,
-    entry.branch ?? "(detached)",
+    entry.gitUnreadable === true
+      ? entry.branch === null
+        ? "unknown"
+        : `${entry.branch} (partial)`
+      : (entry.branch ?? "(detached)"),
     entry.tier === null ? "-" : WORKTREE_TIER_LABEL[entry.tier],
     entry.inUse ? "yes" : "no",
-    String(entry.uncommittedCount),
+    entry.gitUnreadable === true
+      ? entry.uncommittedCount === 0
+        ? "unknown"
+        : `${String(entry.uncommittedCount)} (partial)`
+      : String(entry.uncommittedCount),
     formatLastActive(entry.lastActivityAt),
     String(entry.owners.length),
     entry.worktreePath,

@@ -1,9 +1,16 @@
+import { flushSync } from "react-dom";
 import { useLayoutEffect, useRef, useState } from "react";
 
 export interface UseMeasuredElementHeightResult {
   readonly setElement: (element: HTMLDivElement | null) => void;
   readonly element: HTMLDivElement | null;
   readonly height: number;
+}
+
+type SetHeight = (update: (current: number) => number) => void;
+
+export interface MeasuredElement extends UseMeasuredElementHeightResult {
+  readonly setHeight: SetHeight;
 }
 
 /**
@@ -47,8 +54,29 @@ type MeasuredHeightHold =
 export function useMeasuredElementHeight(
   held: boolean,
 ): UseMeasuredElementHeightResult {
+  const { setHeight, ...measured } = useMeasuredElement();
+  useMeasureElement(measured.element, held, setHeight, "normal");
+  return measured;
+}
+
+/**
+ * The element and its height without the measuring, for an owner that must
+ * not be drawn when `held` changes: a child of it measures, with
+ * {@link useMeasureElement}.
+ */
+export function useMeasuredElement(): MeasuredElement {
   const [element, setElement] = useState<HTMLDivElement | null>(null);
   const [height, setHeight] = useState(0);
+  return { setElement, element, height, setHeight };
+}
+
+/** The measuring half of {@link useMeasuredElementHeight}. */
+export function useMeasureElement(
+  element: HTMLDivElement | null,
+  held: boolean,
+  setHeight: SetHeight,
+  timing: "before-paint" | "normal",
+): void {
   const observerRef = useRef<ResizeObserver | null>(null);
   // The unrounded height last reported, `null` before the first: a hold
   // begins from it.
@@ -67,7 +95,7 @@ export function useMeasuredElementHeight(
     if (attached !== null) reportHeight(attached, reporter);
     if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(() => {
-      applyDelivery(element, holdRef, reporter);
+      applyDelivery(element, holdRef, reporter, timing);
     });
     observer.observe(element);
     observerRef.current = observer;
@@ -75,7 +103,7 @@ export function useMeasuredElementHeight(
       observer.disconnect();
       observerRef.current = null;
     };
-  }, [element]);
+  }, [element, setHeight, timing]);
   useLayoutEffect(() => {
     const attach = attachReadingRef.current;
     attachReadingRef.current = null;
@@ -104,12 +132,11 @@ export function useMeasuredElementHeight(
       observeAgain(observerRef.current, element);
     };
   }, [element, held]);
-  return { setElement, element, height };
 }
 
 interface HeightReporter {
   readonly reportedRef: { current: number | null };
-  readonly setHeight: (update: (current: number) => number) => void;
+  readonly setHeight: SetHeight;
 }
 
 function reportHeight(next: number, reporter: HeightReporter): void {
@@ -122,12 +149,21 @@ function applyDelivery(
   element: HTMLDivElement,
   holdRef: { current: MeasuredHeightHold | null },
   reporter: HeightReporter,
+  timing: "before-paint" | "normal",
 ): void {
   const measured = readHeight(element);
   if (measured === null) return;
   const hold = holdRef.current;
   if (hold === null) {
-    reportHeight(measured, reporter);
+    // A growing dock covers the last reply unless its inset is committed
+    // before this paint. Width-only notifications need no synchronous work.
+    const previous = reporter.reportedRef.current;
+    if (
+      timing === "before-paint" &&
+      (previous === null || Math.ceil(measured) !== Math.ceil(previous))
+    ) {
+      flushSync(() => reportHeight(measured, reporter));
+    } else reportHeight(measured, reporter);
     return;
   }
   if (hold.kind === "awaiting-baseline") {

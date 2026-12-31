@@ -127,11 +127,11 @@ const DEPS = {
   hostTokens: HOST_TOKENS,
 };
 
-function remoteEntry(
+function remoteItem(
   kind: "personal" | "sandbox" | "team",
   ownerId: string | null,
-): RemoteHostDirectoryEntry {
-  const item: HostListItem = {
+): HostListItem {
+  return {
     hostId: "host-r",
     displayName: "Remote",
     platform: "linux",
@@ -157,7 +157,16 @@ function remoteEntry(
       ? { owner: { kind: "user", id: ownerId } }
       : {}),
   };
-  return hostListItemToDirectoryEntry(item, "wss://relay.test/attach");
+}
+
+function remoteEntry(
+  kind: "personal" | "sandbox" | "team",
+  ownerId: string | null,
+): RemoteHostDirectoryEntry {
+  return hostListItemToDirectoryEntry(
+    remoteItem(kind, ownerId),
+    "wss://relay.test/attach",
+  );
 }
 
 function remoteEntryWithPq(
@@ -222,12 +231,31 @@ beforeEach(() => {
 });
 
 describe("openBrowserSessionsTransport", () => {
-  it("builds no transport for a sandbox, and never constructs a remote one", () => {
+  it("builds a transport for a personal sandbox and starts it", () => {
     const transport = openBrowserSessionsTransport(
       remoteEntry("sandbox", null),
       "user-1",
       DEPS,
     );
+
+    expect(transport).not.toBeNull();
+    expect(remote.createRemoteHostTransport).toHaveBeenCalledTimes(1);
+    expect(remote.start).toHaveBeenCalledTimes(1);
+
+    transport?.close();
+    expect(remote.close).toHaveBeenCalledTimes(1);
+  });
+
+  it("builds no transport for a team sandbox, and never constructs a remote one", () => {
+    const entry = hostListItemToDirectoryEntry(
+      {
+        ...remoteItem("sandbox", null),
+        owner: { kind: "team", id: "team-a", name: "Alpha" },
+      },
+      "wss://relay.test/attach",
+    );
+
+    const transport = openBrowserSessionsTransport(entry, "user-1", DEPS);
 
     expect(transport).toBeNull();
     expect(remote.createRemoteHostTransport).not.toHaveBeenCalled();
@@ -342,6 +370,32 @@ describe("openBrowserSessionsTransport", () => {
 });
 
 describe("openRemoteTunnelSession", () => {
+  it.each<[string, "personal" | "sandbox" | "team", string | null]>([
+    ["a personal computer", "personal", "user-1"],
+    ["a personal sandbox", "sandbox", null],
+  ])("opens a session for %s", (_label, kind, ownerId) => {
+    const port = openRemoteTunnelSession(
+      remoteEntry(kind, ownerId),
+      "user-1",
+      DEPS,
+    );
+
+    expect(port).not.toBeNull();
+    expect(remote.createRemoteHostTransport).toHaveBeenCalledTimes(1);
+    port?.close();
+  });
+
+  it("opens none for a team's computer", () => {
+    const port = openRemoteTunnelSession(
+      remoteEntry("team", null),
+      "user-1",
+      DEPS,
+    );
+
+    expect(port).toBeNull();
+    expect(remote.createRemoteHostTransport).not.toHaveBeenCalled();
+  });
+
   it("reads the host attached, not readiness, and wakes held tunnels on the host-attached edge", () => {
     // Ready, with the host away inside the session's resume mask.
     remote.state.ready = true;

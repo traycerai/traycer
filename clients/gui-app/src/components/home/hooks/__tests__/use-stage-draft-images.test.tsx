@@ -1,5 +1,8 @@
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ReactNode } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { resetHostConnectionRegistryForTest } from "@traycer-clients/shared/host-client/host-connection-registry";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { hostRpcRegistry } from "@traycer/protocol/host/index";
@@ -10,6 +13,10 @@ import type { LandingDraftIntro } from "@/stores/home/landing-draft-intro";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
+import {
+  installHostDirectoryRows,
+  sandboxHostEntry,
+} from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 import { useStageDraftImages } from "../use-stage-draft-images";
 
 const boundary = vi.hoisted(() => ({ upload: vi.fn() }));
@@ -76,7 +83,19 @@ function target(): LandingPlacementTarget {
   };
 }
 
+let queries: QueryClient;
+
+function Providers({ children }: { readonly children: ReactNode }) {
+  return <QueryClientProvider client={queries}>{children}</QueryClientProvider>;
+}
+
 beforeEach(() => {
+  queries = new QueryClient();
+  // Both computers are the person's own.
+  installHostDirectoryRows([
+    sandboxHostEntry(HOST, null),
+    sandboxHostEntry("another-host", null),
+  ]);
   boundary.upload.mockReset();
   boundary.upload.mockResolvedValue([HASH]);
   useAuthStore.setState({
@@ -86,6 +105,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  resetHostConnectionRegistryForTest();
   useAuthStore.setState({ status: "signed-out", contextMetadata: null });
 });
 
@@ -94,16 +114,18 @@ describe("background draft image staging", () => {
     const admission = Promise.withResolvers<null>();
     const admit = vi.fn(() => admission.promise);
     const selected = target();
-    renderHook(() =>
-      useStageDraftImages({
-        draftId: "draft-stage",
-        intro: INTRO,
-        target: selected,
-        content: CONTENT,
-        active: true,
-        staged: false,
-        admit,
-      }),
+    renderHook(
+      () =>
+        useStageDraftImages({
+          draftId: "draft-stage",
+          intro: INTRO,
+          target: selected,
+          content: CONTENT,
+          active: true,
+          staged: false,
+          admit,
+        }),
+      { wrapper: Providers },
     );
     expect(admit).toHaveBeenCalledWith("draft-stage", null);
     expect(boundary.upload).not.toHaveBeenCalled();
@@ -141,7 +163,7 @@ describe("background draft image staging", () => {
           staged: false,
           admit,
         }),
-      { initialProps: true },
+      { initialProps: true, wrapper: Providers },
     );
     try {
       await act(async () => {
@@ -196,7 +218,7 @@ describe("background draft image staging", () => {
           staged: false,
           admit,
         }),
-      { initialProps: selected },
+      { initialProps: selected, wrapper: Providers },
     );
     expect(admit).toHaveBeenCalledOnce();
     view.rerender({
@@ -225,14 +247,16 @@ describe("background draft image staging", () => {
       { intro: INTRO, target: selected, admit: refusal },
     ];
     for (const item of cases) {
-      const view = renderHook(() =>
-        useStageDraftImages({
-          draftId: "draft-stage",
-          content: CONTENT,
-          active: true,
-          staged: false,
-          ...item,
-        }),
+      const view = renderHook(
+        () =>
+          useStageDraftImages({
+            draftId: "draft-stage",
+            content: CONTENT,
+            active: true,
+            staged: false,
+            ...item,
+          }),
+        { wrapper: Providers },
       );
       await act(async () => {
         await refusal.mock.results.at(-1)?.value;
@@ -243,4 +267,45 @@ describe("background draft image staging", () => {
     expect(refusal).toHaveBeenCalledTimes(1);
     expect(boundary.upload).not.toHaveBeenCalled();
   });
+
+  it.each([
+    {
+      owner: "a team's",
+      rows: [sandboxHostEntry(HOST, { id: "team-1", name: "Team" })],
+    },
+    { owner: "not known", rows: [] },
+  ])(
+    "stages nothing while the computer's owner is $owner, and stages once it is a person's",
+    async ({ rows }) => {
+      installHostDirectoryRows(rows);
+      const selected = target();
+      const admit = vi.fn(() => Promise.resolve(null));
+      const view = renderHook(
+        () =>
+          useStageDraftImages({
+            draftId: "draft-stage",
+            intro: INTRO,
+            target: selected,
+            content: CONTENT,
+            active: true,
+            staged: false,
+            admit,
+          }),
+        { wrapper: Providers },
+      );
+      expect(admit).not.toHaveBeenCalled();
+      expect(boundary.upload).not.toHaveBeenCalled();
+
+      installHostDirectoryRows([sandboxHostEntry(HOST, null)]);
+      view.rerender();
+      await act(async () => {
+        await admit.mock.results[0]?.value;
+      });
+
+      expect(boundary.upload).toHaveBeenCalledTimes(1);
+      expect(boundary.upload).toHaveBeenCalledWith(
+        expect.objectContaining({ hostId: HOST, hashes: [HASH] }),
+      );
+    },
+  );
 });

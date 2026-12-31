@@ -2,8 +2,6 @@ import {
   cloudResolverRequests,
   fixtureState,
   installPublishedChatTileHooks,
-  LEGACY_TEAM_SANDBOX_HOST_ID,
-  mockUseHostReachability,
   mountPublishedChatCanvas,
 } from "./published-chat-tile-test-support";
 
@@ -26,7 +24,7 @@ import {
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import type { StreamCloseReason } from "@traycer-clients/shared/host-transport/i-stream-session";
 
-installPublishedChatTileHooks();
+installPublishedChatTileHooks(undefined);
 
 const FATAL_REASON_OFF = "off";
 const LIVE_TEXT = "The live window after the retry";
@@ -48,23 +46,22 @@ describe("an open by address whose pool close is CHAT_INDEX_UNAVAILABLE", () => 
     REMOTE_POOL_INCOMPATIBLE_DETAILS,
     OWNER_NODE,
     renderCanvas,
-    seedOwnerRecord,
     renegotiateCurrentPoolSession,
     TAB_ID,
     TASK_ID,
     waitForCanvasHandle,
   } = canvas;
 
-  function addressAt(hostId: string) {
-    return { epicId: TASK_ID, chatId: OWNER_NODE.id, hostId };
-  }
-  const address = addressAt(OWNER_NODE.hostId);
+  const address = {
+    epicId: TASK_ID,
+    chatId: OWNER_NODE.id,
+    hostId: OWNER_NODE.hostId,
+  };
 
   // A chip's tile carries no owner tag until its read confirms the open.
   const { ownerUserId: _tag, ...untaggedOwnerNode } = OWNER_NODE;
 
-  function placeByAddress(instanceId: string, hostId: string) {
-    const address = addressAt(hostId);
+  function placeByAddress(instanceId: string) {
     const expected = { ownerUserId: "u-1", publicId: PUBLIC_ID };
     const filing = installChatOpenExpectation(address, expected, PUBLIC_ID);
     if (filing.kind !== "filed") throw new Error("expected a fresh filing");
@@ -88,7 +85,7 @@ describe("an open by address whose pool close is CHAT_INDEX_UNAVAILABLE", () => 
       store.placeTileInPaneFromSource(
         TAB_ID,
         paneId,
-        { ...untaggedOwnerNode, hostId, instanceId },
+        { ...untaggedOwnerNode, instanceId },
         { mode: "permanent", index: null, source: "direct_ui", authority },
       ),
     );
@@ -97,39 +94,30 @@ describe("an open by address whose pool close is CHAT_INDEX_UNAVAILABLE", () => 
   }
 
   /** Mount the placed tile and have the pool close its stream with `fatal`. */
-  async function openAndClose(
-    instanceId: string,
-    fatal: StreamCloseReason,
-    hostId: string,
-  ) {
+  async function openAndClose(instanceId: string, fatal: StreamCloseReason) {
     createCanvasAuthority("dead");
     useAppLocalNotificationsStore.getState().activateIdentity("u-1");
     await clearChatPartCache(undefined);
-    const placed = placeByAddress(instanceId, hostId);
+    const placed = placeByAddress(instanceId);
     renderCanvas();
     await advanceLegendListTime(0);
     const node = canvasChatNode(OWNER_NODE.id);
     if (node === null) throw new Error("expected the placed tile");
-    const legacy = hostId !== OWNER_NODE.hostId;
-    if (legacy) {
-      // Nothing is shown or read from the cloud before the close.
-      expect(screen.queryByText("here is the change")).toBeNull();
-      expect(cloudResolverRequests).toHaveLength(0);
-    }
-    const pool = await waitForCanvasHandle(node, legacy ? "owner" : "pool");
-    expect(pool.servingHostId).toBe(legacy ? hostId : POOL_ID);
+    const pool = await waitForCanvasHandle(node, "pool");
+    expect(pool.servingHostId).toBe(POOL_ID);
     const callbacks = canvas.canvasStreamCallbacks.at(-1);
     if (callbacks === undefined) throw new Error("expected the chat stream");
-    // A computer's own session carries no pool handshake.
-    const handshake = legacy
-      ? null
-      : (canvas.poolSessionFixtures.at(0)?.currentHandshake() ?? null);
+    const handshake = canvas.poolSessionFixtures.at(0)?.currentHandshake();
     const onHandshake = callbacks.onPoolStreamHandshake;
-    if (!legacy && (handshake === null || onHandshake === undefined)) {
+    if (
+      handshake === null ||
+      handshake === undefined ||
+      onHandshake === undefined
+    ) {
       throw new Error("expected the pool stream and its handshake");
     }
     act(() => {
-      if (handshake !== null) onHandshake?.(handshake);
+      onHandshake(handshake);
       callbacks.onConnectionStatus("open", null, null, null);
       callbacks.onConnectionStatus("closed", fatal, null, null);
     });
@@ -171,11 +159,7 @@ describe("an open by address whose pool close is CHAT_INDEX_UNAVAILABLE", () => 
     const notificationIdsBefore = [
       ...useAppLocalNotificationsStore.getState().orderedIds,
     ];
-    const { pool } = await openAndClose(
-      "address-open-index-off",
-      INDEX_OFF,
-      OWNER_NODE.hostId,
-    );
+    const { pool } = await openAndClose("address-open-index-off", INDEX_OFF);
     expect(pool.store.getState().fatalClose).toMatchObject({
       code: "CHAT_INDEX_UNAVAILABLE",
     });
@@ -197,11 +181,7 @@ describe("an open by address whose pool close is CHAT_INDEX_UNAVAILABLE", () => 
       ...useAppLocalNotificationsStore.getState().orderedIds,
     ];
     fixtureState.cloudResolverOwnerUserId = "different-owner";
-    await openAndClose(
-      "address-open-index-off-identity",
-      INDEX_OFF,
-      OWNER_NODE.hostId,
-    );
+    await openAndClose("address-open-index-off-identity", INDEX_OFF);
     await waitFor(() =>
       expect(document.body.textContent).toContain(
         "This bot could not be identified",
@@ -222,7 +202,6 @@ describe("an open by address whose pool close is CHAT_INDEX_UNAVAILABLE", () => 
     const { pool, instanceId, expected } = await openAndClose(
       "address-open-index-off-takeover",
       INDEX_OFF,
-      OWNER_NODE.hostId,
     );
     expect(await screen.findByText("here is the change")).not.toBeNull();
     const streamsBeforeRetry = canvas.canvasStreamCallbacks.length;
@@ -278,28 +257,7 @@ describe("an open by address whose pool close is CHAT_INDEX_UNAVAILABLE", () => 
   });
 
   it("keeps the fatal tile and shows no transcript for a non-index close", async () => {
-    await openAndClose(
-      "address-open-incompatible",
-      INCOMPATIBLE_CLOSE,
-      OWNER_NODE.hostId,
-    );
-    await advanceLegendListTime(TILE_CONTENT_BUDGET_MS);
-    expect(await screen.findByText(FATAL_TITLE)).not.toBeNull();
-    expect(screen.queryByText("here is the change")).toBeNull();
-    expect(cloudResolverRequests).toHaveLength(0);
-  });
-
-  it("keeps the fatal tile for a non-index close on a legacy owner whose computer is unreachable while the cloud serves", async () => {
-    mockUseHostReachability.mockReturnValue({
-      status: "unreachable",
-      hostLabel: "Legacy computer",
-    });
-    seedOwnerRecord("u-1", LEGACY_TEAM_SANDBOX_HOST_ID);
-    await openAndClose(
-      "address-open-legacy-unreachable",
-      INCOMPATIBLE_CLOSE,
-      LEGACY_TEAM_SANDBOX_HOST_ID,
-    );
+    await openAndClose("address-open-incompatible", INCOMPATIBLE_CLOSE);
     await advanceLegendListTime(TILE_CONTENT_BUDGET_MS);
     expect(await screen.findByText(FATAL_TITLE)).not.toBeNull();
     expect(screen.queryByText("here is the change")).toBeNull();
@@ -310,7 +268,6 @@ describe("an open by address whose pool close is CHAT_INDEX_UNAVAILABLE", () => 
     const { pool } = await openAndClose(
       "address-open-index-off-later-close",
       INDEX_OFF,
-      OWNER_NODE.hostId,
     );
     expect(await screen.findByText("here is the change")).not.toBeNull();
     const retried = await retryPoolStream();

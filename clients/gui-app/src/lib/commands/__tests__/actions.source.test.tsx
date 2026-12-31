@@ -40,7 +40,11 @@ import {
   DEFAULT_LAYOUT_SNAPSHOT,
   useLayoutStore,
 } from "@/stores/layout/layout-store";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
+import { tabItemId } from "@/stores/tabs/layout";
 import { useTabsStore } from "@/stores/tabs/store";
+import type { TabRef } from "@/stores/tabs/types";
 
 function ctx(): CommandContext {
   return {
@@ -109,7 +113,6 @@ describe("actionsSource", () => {
     window.localStorage.clear();
     useKeybindingStore.setState({ bindings: getDefaultBindings() });
     useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
-    useLayoutStore.getState().setRegionValues("homeTab", { shown: "hidden" });
     useSelectionAuthorityStore.getState().reset();
     useLandingNewTabAvailability.setState(null);
     useTabsStore.setState(useTabsStore.getInitialState(), true);
@@ -127,7 +130,6 @@ describe("actionsSource", () => {
     setPhoneLayoutOnly(false);
     useKeybindingStore.setState({ bindings: getDefaultBindings() });
     useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
-    useLayoutStore.getState().setRegionValues("homeTab", { shown: "hidden" });
     useSelectionAuthorityStore.getState().reset();
     useLandingNewTabAvailability.setState(null);
     useTabsStore.setState(useTabsStore.getInitialState(), true);
@@ -314,11 +316,6 @@ describe("actionsSource", () => {
 
   it("omits desktop-only actions in the installed mobile app", () => {
     setMobileApp(true);
-    // Home ON, so the row this test cares most about is actually in the list:
-    // the suite's default is off, and under it `app.home.open` never reached
-    // the `desktopOnly` loop below - the one row whose surface most obviously
-    // invites a `desktopOnly` that would take Home off the phone.
-    useLayoutStore.getState().setRegionValues("homeTab", { shown: "shown" });
 
     const items = captureItems();
     const ids = items.map((item) => item.id);
@@ -334,13 +331,6 @@ describe("actionsSource", () => {
     // The flag drops the desktop-only rows, not the source: everything else
     // still lists.
     expect(ids).toContain("action:app.settings.open");
-    // Home named explicitly rather than left to the loop above. Home has a
-    // SECOND gate (the layout store's `homeTab.shown`), so if it ever fell
-    // out of the list the loop would go quiet about it instead of failing -
-    // and `desktopOnly` is exactly the flag that would take the phone's Home
-    // command away.
-    expect(ids).toContain("action:app.home.open");
-    expect(ACTION_META["app.home.open"].desktopOnly).toBe(false);
   });
 
   it("reads the live shortcut from the keybinding store", () => {
@@ -391,29 +381,6 @@ describe("actionsSource", () => {
     expect(item?.keywords).toContain("inbox");
   });
 
-  // `isPaletteEligible` (actions.source.ts) special-cases app.home.open: its
-  // dispatch handler no-ops while the Home tab is off, so a palette row that
-  // does nothing would be worse than no row. Locks down both sides of that
-  // gate so the row can't reappear stale while the setting is off, or stay
-  // missing once it's on.
-  describe("app.home.open row (gated on the layout store's homeTab.shown value)", () => {
-    it("omits the row while the Home tab is off", () => {
-      useLayoutStore.getState().setRegionValues("homeTab", { shown: "hidden" });
-      const ids = captureItems().map((item) => item.id);
-      expect(ids).not.toContain("action:app.home.open");
-    });
-
-    it("includes the row, with its live shortcut, once the Home tab is on", () => {
-      useLayoutStore.getState().setRegionValues("homeTab", { shown: "shown" });
-      const item = captureItems().find(
-        (row) => row.id === "action:app.home.open",
-      );
-      expect(item).toBeDefined();
-      expect(item?.label).toBe("Go to Home");
-      expect(item?.shortcut).toBe("mod+shift+h");
-    });
-  });
-
   // Only the vertical strip registers `app.tabs.vertical.collapse`'s handler
   // (`side-tab-strip.tsx`), so the row must not offer a command that cannot
   // run while this window's tabs are at the top.
@@ -454,6 +421,39 @@ describe("actionsSource", () => {
 
       expect(idsAt(750)).not.toContain("action:app.tabs.vertical.collapse");
       expect(idsAt(1210)).toContain("action:app.tabs.vertical.collapse");
+    });
+
+    it("omits the row in the installed app while a second tile leaves the sidebar no room", () => {
+      setMobileApp(true);
+      setPhoneLayoutOnly(true);
+      const tile = (id: string): EpicCanvasTileRef => ({
+        id,
+        instanceId: id,
+        type: "spec",
+        name: id,
+        hostId: "host",
+      });
+      const store = useEpicCanvasStore.getState();
+      const tabId = store.openEpicTab("epic-two-tiles", "Task");
+      const ref: TabRef = { kind: "epic", id: tabId };
+      useTabsStore.setState({
+        items: [{ kind: "tab", id: tabItemId(ref), ref }],
+        activeItemId: tabItemId(ref),
+        stripOrder: [ref],
+      });
+      store.openTileInTab(tabId, tile("first"));
+      store.openTileInTab(tabId, tile("second"));
+      const row = "action:app.tabs.vertical.collapse";
+      const idsAt = (width: number): ReadonlyArray<string> =>
+        captureItemsInInstalledApp(width).map((item) => item.id);
+
+      expect(idsAt(1000)).toContain(row);
+      store.setMobileSecondaryTile(tabId, {
+        instanceId: "first",
+        transient: false,
+      });
+      expect(idsAt(1000)).not.toContain(row);
+      expect(idsAt(1210)).toContain(row);
     });
   });
 });

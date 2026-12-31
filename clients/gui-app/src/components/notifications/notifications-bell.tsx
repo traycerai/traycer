@@ -1,5 +1,7 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
+import { useMobileHeaderActive } from "@/components/layout/header/use-mobile-header-active";
+import { useTaskListTopButtonClass } from "@/components/layout/tabs/side-strip/task-list-in-drawer";
 import { Bell } from "lucide-react";
 import { AnimatePresence } from "motion/react";
 import * as m from "motion/react-m";
@@ -12,12 +14,14 @@ import {
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { NotificationsPopover } from "@/components/notifications/notifications-popover";
 import { RollingNumber } from "@/components/ui/rolling-number";
+import { cn } from "@/lib/utils";
 import { useMotionEnabled } from "@/lib/animation/use-motion-enabled";
 import { useNotificationCenter } from "@/hooks/notifications/use-notification-center";
 import type { NotificationBellState } from "@/stores/notifications/merged-notifications";
 import { useNotificationsNeedsYouCount } from "@/stores/notifications/needs-you-task-count-store";
 import { formatChordForDisplay } from "@/lib/keybindings/chord";
 import { bellAccessibleLabel, bellMarkOf } from "@/lib/notifications/bell-mark";
+import { needsYouWords } from "@/components/layout/tabs/side-strip/ping-words";
 import { formatUnreadCount } from "@/lib/notifications/unread-count";
 
 /**
@@ -33,7 +37,7 @@ const BADGE_TRANSITION = { duration: 0.14, ease: "easeOut" } as const;
 
 /**
  * Top-level notifications trigger in the app header. Shows tasks and actionable
- * notices as an amber badge, as the sidebar's Notifications row does, or the
+ * notices as an amber badge, or the
  * red count of other unread attention rows, and opens
  * the `NotificationsPopover` on click. Native toast/chime
  * emission is owned by `NotificationEmissionController` so all sources share
@@ -48,6 +52,8 @@ const BADGE_TRANSITION = { duration: 0.14, ease: "easeOut" } as const;
  */
 export function NotificationsBell() {
   const placement = useColumnOverlayPlacement("top");
+  const sizeClass = useTaskListTopButtonClass();
+  const phoneShell = useMobileHeaderActive();
   const {
     open,
     setOpen,
@@ -68,8 +74,8 @@ export function NotificationsBell() {
   const badgeInitial = motionEnabled ? BADGE_HIDDEN : false;
   const badgeExit = motionEnabled ? BADGE_HIDDEN : undefined;
 
-  // Amber is the sidebar's Needs you task count, so that number means one
-  // thing wherever it is drawn. Without it, the red count is what the bell's
+  // Amber is the bots and threads waiting on the person: the rows of the
+  // center's Needs you group. Without it, the red count is what the bell's
   // state counts as needing attention (`useBellState`).
   const needsYouCount = useNotificationsNeedsYouCount();
   const mark = bellMarkOf(bellState, needsYouCount);
@@ -85,14 +91,23 @@ export function NotificationsBell() {
     if (state.kind === "unknown") {
       return "Notifications status unavailable, so this may be out of date";
     }
+    if (mark === "needsYou") {
+      return needsYouWords(needsYouCount);
+    }
     return chord === null
       ? "Notifications"
       : `Notifications (${formatChordForDisplay(chord)})`;
   };
+  // Held shut under the open center rather than given no label, which would
+  // mount the button again and lose the keyboard it has from the press.
+  const [tooltipOpen, setTooltipOpen] = useState(false);
+  const showsTooltip = tooltipOpen && !open;
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <TooltipWrapper
-        label={open ? null : bellTooltip(bellState)}
+        label={bellTooltip(bellState)}
+        open={showsTooltip}
+        onOpenChange={setTooltipOpen}
         side={placement?.side ?? "top"}
         sideOffset={6}
         align={placement?.align}
@@ -111,58 +126,61 @@ export function NotificationsBell() {
             onKeyDown={onTriggerKeyDown}
             // The open surface is `ghost`'s own `aria-expanded:` styling, which
             // the PopoverTrigger sets for us.
-            className="relative"
+            className={cn("relative", sizeClass)}
           >
-            <Bell
-              className="size-4 text-muted-foreground group-hover/button:text-foreground"
-              aria-hidden
-            />
-            {/* Every mark reaches 2px past the bell's right edge and no
-                further, the room the task list leaves before History. */}
-            <AnimatePresence initial={false}>
-              {mark === "needsYou" ? (
-                <m.span
-                  key="needs-you-badge"
-                  data-testid="notifications-needs-you-badge"
-                  aria-hidden
-                  initial={badgeInitial}
-                  animate={BADGE_PRESENT}
-                  exit={badgeExit}
-                  transition={BADGE_TRANSITION}
-                  className="absolute -right-0.5 -top-1 flex h-4 min-w-4 origin-bottom-left items-center justify-center rounded-md bg-warning px-1 text-overline font-semibold leading-none text-black tabular-nums shadow-sm ring-2 ring-background"
-                >
-                  <BellCount
-                    count={needsYouCount}
-                    testId="notifications-needs-you-count"
-                  />
-                </m.span>
-              ) : null}
-              {mark === "attention" && bellState.kind === "attention" ? (
-                <m.span
-                  key="attention-badge"
-                  data-testid="notifications-attention-badge"
-                  aria-hidden
-                  initial={badgeInitial}
-                  animate={BADGE_PRESENT}
-                  exit={badgeExit}
-                  transition={BADGE_TRANSITION}
-                  className="absolute -right-0.5 -top-1 flex h-4 min-w-4 origin-bottom-left items-center justify-center rounded-md bg-destructive px-1 text-overline font-semibold leading-none text-destructive-foreground tabular-nums shadow-sm ring-2 ring-background"
-                >
-                  <BellCount
-                    count={bellState.count}
-                    testId="notifications-attention-count"
-                  />
-                </m.span>
-              ) : null}
-            </AnimatePresence>
-            {mark === "quietDot" && (
-              <span
-                data-testid="notifications-quiet-dot"
+            {/* The marks sit on the small button's corner whatever size the
+                button takes, so a touch-sized one keeps them by the glyph. */}
+            <span className="relative flex size-6.5 shrink-0 items-center justify-center">
+              <Bell
+                className="size-4 text-muted-foreground group-hover/button:text-foreground"
                 aria-hidden
-                className="absolute -right-0.5 -top-0.5 size-2 rounded-full bg-primary ring-2 ring-background"
               />
-            )}
-            {/*
+              {/* Every mark reaches 2px past the bell's right edge and no
+                further, the room the task list leaves before History. */}
+              <AnimatePresence initial={false}>
+                {mark === "needsYou" ? (
+                  <m.span
+                    key="needs-you-badge"
+                    data-testid="notifications-needs-you-badge"
+                    aria-hidden
+                    initial={badgeInitial}
+                    animate={BADGE_PRESENT}
+                    exit={badgeExit}
+                    transition={BADGE_TRANSITION}
+                    className="absolute -right-0.5 -top-1 flex h-4 min-w-4 origin-bottom-left items-center justify-center rounded-md bg-warning px-1 text-overline font-semibold leading-none text-black tabular-nums shadow-sm ring-2 ring-background"
+                  >
+                    <BellCount
+                      count={needsYouCount}
+                      testId="notifications-needs-you-count"
+                    />
+                  </m.span>
+                ) : null}
+                {mark === "attention" && bellState.kind === "attention" ? (
+                  <m.span
+                    key="attention-badge"
+                    data-testid="notifications-attention-badge"
+                    aria-hidden
+                    initial={badgeInitial}
+                    animate={BADGE_PRESENT}
+                    exit={badgeExit}
+                    transition={BADGE_TRANSITION}
+                    className="absolute -right-0.5 -top-1 flex h-4 min-w-4 origin-bottom-left items-center justify-center rounded-md bg-destructive px-1 text-overline font-semibold leading-none text-destructive-foreground tabular-nums shadow-sm ring-2 ring-background"
+                  >
+                    <BellCount
+                      count={bellState.count}
+                      testId="notifications-attention-count"
+                    />
+                  </m.span>
+                ) : null}
+              </AnimatePresence>
+              {mark === "quietDot" && (
+                <span
+                  data-testid="notifications-quiet-dot"
+                  aria-hidden
+                  className="absolute -right-0.5 -top-0.5 size-2 rounded-full bg-primary ring-2 ring-background"
+                />
+              )}
+              {/*
               `s5-parity-gaps` gap 3. `unknown` used to fall through to the
               bare bell, which is a positive claim that nothing is waiting -
               made by a UI that does not know. On the modern free tier the
@@ -176,13 +194,14 @@ export function NotificationsBell() {
               above carries the reason so the state is not a bare gray
               dot with no path forward - the objection that kept it hidden.
             */}
-            {mark === "unknown" && (
-              <span
-                data-testid="notifications-unknown-indicator"
-                aria-hidden
-                className="absolute -right-0.5 -top-0.5 size-2 rounded-full border border-muted-foreground/70 bg-background ring-2 ring-background"
-              />
-            )}
+              {mark === "unknown" && (
+                <span
+                  data-testid="notifications-unknown-indicator"
+                  aria-hidden
+                  className="absolute -right-0.5 -top-0.5 size-2 rounded-full border border-muted-foreground/70 bg-background ring-2 ring-background"
+                />
+              )}
+            </span>
           </Button>
         </PopoverTrigger>
       </TooltipWrapper>
@@ -190,6 +209,9 @@ export function NotificationsBell() {
         layout="bare"
         side={placement?.side}
         align={placement?.align ?? "end"}
+        // The center's controls take the phone shell's touch floor, as the
+        // sheet it stands in for does.
+        data-mobile-shell-touch-scope={phoneShell ? "" : undefined}
         className="w-auto overflow-hidden"
         {...contentHandlers}
       >

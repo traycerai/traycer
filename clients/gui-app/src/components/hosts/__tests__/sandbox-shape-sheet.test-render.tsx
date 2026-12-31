@@ -19,7 +19,7 @@ export function renderSheetWithInitialShape(
   onUseShape: Mock,
   initialShape: StageShape,
 ) {
-  return renderWithQueryClient(
+  const sheet = () => (
     <SandboxShapeSheet
       open
       onOpenChange={() => undefined}
@@ -27,8 +27,11 @@ export function renderSheetWithInitialShape(
       defaults={null}
       initialShape={initialShape}
       initialName=""
-      context={{ audience: "private", reachHost: null, unmovedComputer: null }}
+      context={{ audience: "private", reachHost: null }}
       onUseShape={onUseShape}
-    />,
+    />
   );
+  const view = renderWithQueryClient(sheet());
+  // A new element each time: React skips a rerender with the one it has.
+  return { ...view, rerenderSameSheet: () => view.rerender(sheet()) };
 }

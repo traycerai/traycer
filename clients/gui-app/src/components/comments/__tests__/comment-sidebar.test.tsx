@@ -1,4 +1,12 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
 import {
   act,
@@ -7,6 +15,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
@@ -41,8 +50,11 @@ import {
 import { type OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import { Doc } from "yjs";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
+import { openCommentThread } from "@/lib/comments/open-comment-thread";
 import {
   useEpicLaneCommentThreads,
   useEpicLaneCommentThreadsDroppedAt,
@@ -53,7 +65,19 @@ import type { EpicStateStreamCallbacks } from "@traycer-clients/shared/host-tran
 import type { EpicStatusStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-status-stream-client";
 import type { EpicLaneSelectionSources } from "@/stores/epics/open-epic/runtime/epic-replica-runtime";
 import { absentLaneUnaries } from "@/stores/epics/open-epic/test-support/absent-lane-unaries";
-import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import {
+  createLaneSessionDriver,
+  laneArtifactRecord,
+  laneTask,
+  silentLaneFactories,
+  type LanePermissionRole,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import {
+  openArtifactAnchorReporter,
+  useAnchorPositionsStore,
+} from "@/stores/comments/anchor-positions-store";
+import { CommentSidebarPanel } from "@/components/comments/comment-sidebar-panel";
+import { EpicSessionHostClientContext } from "@/lib/registries/epic-session-registry";
 
 const EPIC_ID = "epic-1";
 const ARTIFACT_ID = "artifact-1";
@@ -238,6 +262,7 @@ afterEach(() => {
     activeByEpicId: {},
     hoverByEpicId: {},
     flashByEpicId: {},
+    openedByEpicId: {},
     draftByEpicId: {},
     artifactByEpicId: {},
   });
@@ -277,6 +302,7 @@ function renderSidebar(
           laneThreads={laneThreads}
           laneDroppedAt={null}
           anchorPositions={{ positions: new Map() }}
+          anchorsRead
           currentUserId="user-1"
           canModerate={false}
           onActivateThread={() => undefined}
@@ -299,6 +325,7 @@ function StoreBackedSidebar(props: { readonly artifactId: string }) {
       laneDroppedAt={laneDroppedAt}
       commentRoomAvailability={{ kind: "available" }}
       anchorPositions={{ positions: new Map() }}
+      anchorsRead
       currentUserId="user-1"
       canModerate={false}
       onActivateThread={() => undefined}
@@ -1569,6 +1596,45 @@ describe("<CommentSidebar /> read failures", () => {
     expect(emptyPanel()).not.toBeNull();
   });
 
+  it("shows the empty-state hint without offering to discard a floating draft", async () => {
+    const bodyDoc = new Doc();
+    const draft = {
+      draftId: "dirty-draft",
+      tileId: "tile-1",
+      artifactId: ARTIFACT_ID,
+      bodyDoc,
+      composer: {
+        content: {
+          type: "doc",
+          content: [
+            {
+              type: "paragraph",
+              content: [{ type: "text", text: "Unsaved comment" }],
+            },
+          ],
+        },
+        dirty: true,
+        pending: false,
+      },
+      from: 0,
+      to: 1,
+      quotedText: "selected text",
+    };
+    try {
+      useCommentThreadsStore.getState().setDraft(EPIC_ID, draft);
+      renderSidebar(defaultEpicHandle, []);
+      await screen.findByText(/No open comments. Select text in the editor/);
+      expect(screen.queryByRole("button", { name: "Got it" })).toBeNull();
+
+      expect(
+        useCommentThreadsStore.getState().draftByEpicId[EPIC_ID]?.composer
+          ?.content,
+      ).toEqual(draft.composer.content);
+    } finally {
+      bodyDoc.destroy();
+    }
+  });
+
   it("keeps the last successful threads on screen when a REFETCH fails", async () => {
     respondToListThreads = () => ({ threads: [threadFixture()] });
 
@@ -1847,6 +1913,7 @@ describe("<CommentSidebar /> host scope", () => {
           laneThreads={null}
           laneDroppedAt={null}
           anchorPositions={{ positions: new Map() }}
+          anchorsRead
           currentUserId="user-1"
           canModerate={false}
           onActivateThread={() => undefined}
@@ -1895,6 +1962,14 @@ function holdHelperBot(handle: OpenEpicStoreHandle): void {
 const CHOOSE_WHO = { name: "Choose who to send to" };
 
 function shareableThreads(threads: readonly CommentThreadWire[]) {
+  return threadList("html", threads, () => undefined);
+}
+
+function threadList(
+  artifactType: CommentSidebarProps["artifactType"],
+  threads: readonly CommentThreadWire[] | null,
+  onActivateThread: (threadId: string) => void,
+) {
   return (
     <QueryClientProvider client={queryClient}>
       <EpicSessionContext value={defaultEpicHandle}>
@@ -1902,14 +1977,15 @@ function shareableThreads(threads: readonly CommentThreadWire[]) {
           <CommentSidebarWithRealAvailability
             epicId={EPIC_ID}
             hostClient={hostClientRef.current}
-            artifactType="html"
+            artifactType={artifactType}
             artifactId={ARTIFACT_ID}
             laneThreads={threads}
             laneDroppedAt={null}
             anchorPositions={{ positions: new Map() }}
+            anchorsRead
             currentUserId="user-2"
             canModerate={false}
-            onActivateThread={() => undefined}
+            onActivateThread={onActivateThread}
           />
         </EpicViewTabContext>
       </EpicSessionContext>
@@ -2097,4 +2173,312 @@ describe("<CommentSidebar /> state-lane threads", () => {
     expect(unavailablePanel()).toBeNull();
     expect(loadingPanel()).toBeNull();
   });
+});
+
+function openTaskAs(
+  permissionRole: LanePermissionRole,
+  otherThreads: readonly CommentThreadWire[],
+): void {
+  const lanes = createLaneSessionDriver({
+    unaries: absentLaneUnaries(),
+    onLanesOpened: null,
+  });
+  const handle = openStoreForTest({
+    epicId: EPIC_ID,
+    userId: "user-1",
+    factories: lanes.factories,
+    writeCommand: null,
+  });
+  liveLaneHandle = handle;
+  lanes.serve(
+    laneTask({
+      permissionRole,
+      artifactRecords: [
+        laneArtifactRecord({
+          kind: "spec",
+          id: ARTIFACT_ID,
+          title: "Artifact",
+          parentId: null,
+          revision: 1,
+        }),
+      ],
+    }),
+  );
+  const thread = threadFixture();
+  respondToListThreads = () => ({
+    threads: [
+      {
+        ...thread,
+        data: { ...thread.data, createdByUserId: "reader-1" },
+      },
+      ...otherThreads,
+    ],
+  });
+  render(
+    <QueryClientProvider client={queryClient}>
+      <EpicSessionContext.Provider value={handle}>
+        <EpicSessionHostClientContext.Provider value={hostClientRef.current}>
+          <CommentSidebarPanel
+            epicId={EPIC_ID}
+            viewTabId="tab-1"
+            tileInstanceId="tile-1"
+            activeArtifactId={ARTIFACT_ID}
+            activeArtifactType="spec"
+          />
+        </EpicSessionHostClientContext.Provider>
+      </EpicSessionContext.Provider>
+    </QueryClientProvider>,
+  );
+}
+
+describe("<CommentSidebarPanel /> and a thread's missing anchor", () => {
+  function textSyncing(syncing: boolean): void {
+    const bodySyncingByArtifactId: Record<string, true> = {};
+    if (syncing) bodySyncingByArtifactId[ARTIFACT_ID] = true;
+    act(() => {
+      liveLaneHandle?.store.setState((state) => ({
+        artifactRooms: { ...state.artifactRooms, bodySyncingByArtifactId },
+      }));
+    });
+  }
+
+  it("says nothing before a surface has reported", async () => {
+    openTaskAs("owner", []);
+
+    await screen.findByText(QUOTED_TEXT);
+
+    expect(screen.queryByText("Anchor missing")).toBeNull();
+  });
+
+  it("says nothing of a thread whose file is still being read, only of another that has no place", async () => {
+    openTaskAs("owner", [threadFixtureWith("thread-2", "a read file's text")]);
+    const read = await screen.findByText("a read file's text");
+    const unread = screen.getByText(QUOTED_TEXT);
+    onTestFinished(() =>
+      useAnchorPositionsStore.getState().clearForArtifact(EPIC_ID, ARTIFACT_ID),
+    );
+    const badgeOn = (quote: HTMLElement): boolean => {
+      const card = quote.closest<HTMLElement>(
+        '[data-slot="comment-thread-card"]',
+      );
+      if (card === null) throw new Error("expected a thread card");
+      return within(card).queryByText("Anchor missing") !== null;
+    };
+
+    act(() =>
+      useAnchorPositionsStore.getState().setForArtifact(EPIC_ID, ARTIFACT_ID, {
+        positions: new Map(),
+        unread: new Set(["thread-1"]),
+      }),
+    );
+
+    expect(badgeOn(unread)).toBe(false);
+    expect(badgeOn(read)).toBe(true);
+  });
+
+  it("says nothing of a reported surface's text until it has stopped syncing", async () => {
+    openTaskAs("owner", []);
+    await screen.findByText(QUOTED_TEXT);
+    textSyncing(true);
+    const reporter = openArtifactAnchorReporter(EPIC_ID, ARTIFACT_ID);
+    onTestFinished(() => reporter.close());
+
+    act(() => reporter.report({ positions: new Map() }));
+    expect(screen.queryByText("Anchor missing")).toBeNull();
+
+    textSyncing(false);
+    expect(screen.getByText("Anchor missing")).toBeTruthy();
+  });
+});
+
+describe("<CommentSidebarPanel /> managing a thread somebody else started", () => {
+  it.each([
+    { role: "owner" as const, manages: true },
+    { role: "editor" as const, manages: true },
+    { role: null, manages: false },
+  ])(
+    "offers Resolve and Delete to the role $role: $manages",
+    async ({ role, manages }) => {
+      openTaskAs(role, []);
+
+      fireEvent.click(await screen.findByText(QUOTED_TEXT));
+
+      expect(screen.getByRole("button", { name: /^Reply/ })).not.toBeNull();
+      expect(screen.queryByRole("button", { name: "Resolve" }) !== null).toBe(
+        manages,
+      );
+      expect(
+        screen.queryByRole("button", { name: "Delete thread" }) !== null,
+      ).toBe(manages);
+    },
+  );
+});
+
+describe("<CommentSidebar /> filter on an opened comment", () => {
+  const open = threadFixtureWith("open-one", "still open");
+  const settled = {
+    ...threadFixtureWith("settled-one", "already settled"),
+    resolved: true,
+  };
+
+  /** What a pin, a toast or a notification does to the store. */
+  function openThread(threadId: string): void {
+    act(() => {
+      const store = useCommentThreadsStore.getState();
+      store.setActiveThread(EPIC_ID, threadId);
+      store.setFlashThread(EPIC_ID, threadId);
+    });
+  }
+
+  function pickFilter(name: "Open" | "All" | "Resolved"): void {
+    fireEvent.mouseDown(screen.getByRole("tab", { name }), {
+      button: 0,
+      ctrlKey: false,
+    });
+  }
+
+  const selectedFilter = () =>
+    screen.getByRole("tab", { selected: true }).textContent;
+
+  it("selects Resolved for a resolved comment opened while Open is selected, then leaves a picked filter alone", () => {
+    const view = render(shareableThreads([open, settled]));
+
+    openThread(settled.threadId);
+
+    expect(selectedFilter()).toBe("Resolved");
+    expect(screen.getByText("already settled")).toBeTruthy();
+
+    pickFilter("Open");
+    view.rerender(shareableThreads([open, { ...settled }]));
+    expect(selectedFilter()).toBe("Open");
+
+    pickFilter("All");
+    openThread(settled.threadId);
+    expect(selectedFilter()).toBe("All");
+  });
+
+  it("selects the filter for a comment opened before the panel was mounted and listed after its flash ended", () => {
+    openThread(settled.threadId);
+    const flash = useCommentThreadsStore.getState().flashByEpicId[EPIC_ID];
+    useCommentThreadsStore
+      .getState()
+      .clearFlashThread(EPIC_ID, flash?.nonce ?? Number.NaN);
+
+    const view = render(shareableThreads([]));
+    view.rerender(shareableThreads([open, settled]));
+
+    expect(selectedFilter()).toBe("Resolved");
+    expect(screen.getByText("already settled")).toBeTruthy();
+  });
+
+  it("brings the card into view once at each opening, also of the thread open already", () => {
+    const scroll = vi
+      .spyOn(HTMLElement.prototype, "scrollIntoView")
+      .mockImplementation(() => undefined);
+    const list = () =>
+      threadList("html", [open], (threadId) =>
+        useCommentThreadsStore.getState().setFlashThread(EPIC_ID, threadId),
+      );
+    const view = render(list());
+    const header = () =>
+      screen.getByRole("button", { expanded: true, name: /still open/ });
+
+    openThread(open.threadId);
+    expect(scroll).toHaveBeenCalledTimes(1);
+    openThread(open.threadId);
+    expect(scroll).toHaveBeenCalledTimes(2);
+    view.rerender(list());
+    expect(scroll).toHaveBeenCalledTimes(2);
+
+    const toggle = header();
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(toggle);
+    expect(scroll).toHaveBeenCalledTimes(3);
+    scroll.mockRestore();
+  });
+
+  it("leaves the open card where it is when another thread is only flashed", () => {
+    const scroll = vi
+      .spyOn(HTMLElement.prototype, "scrollIntoView")
+      .mockImplementation(() => undefined);
+    render(threadList("html", [open], () => undefined));
+    openThread(open.threadId);
+    scroll.mockClear();
+
+    // What Edit on a closed card does.
+    act(() => {
+      useCommentThreadsStore
+        .getState()
+        .setFlashThread(EPIC_ID, settled.threadId);
+    });
+    expect(scroll).not.toHaveBeenCalled();
+
+    openThread(open.threadId);
+    expect(scroll).toHaveBeenCalledTimes(1);
+    scroll.mockRestore();
+  });
+
+  it("keeps a filter picked while the opened comment is not listed yet", () => {
+    const view = render(shareableThreads([]));
+    openThread(open.threadId);
+
+    pickFilter("Resolved");
+    view.rerender(shareableThreads([open]));
+
+    expect(selectedFilter()).toBe("Resolved");
+    expect(screen.queryByText("still open")).toBeNull();
+  });
+});
+
+describe("<CommentSidebar /> at a thread that was deleted", () => {
+  it.each(
+    (["spec", "html", "canvas", "file"] as const).flatMap((artifactType) => [
+      {
+        artifactType,
+        left: "the other open thread",
+        threads: [threadFixture()],
+        shows: new RegExp(QUOTED_TEXT),
+      },
+      {
+        artifactType,
+        left: "the empty text of Open",
+        threads: [],
+        shows: /^No open comments\./,
+      },
+    ]),
+  )(
+    "brings up the comments panel of a $artifactType with $left and no thread opened",
+    async ({ artifactType, threads, shows }) => {
+      const panels = useLeftPanelStore.getState();
+      onTestFinished(() => {
+        useLeftPanelStore.setState(panels);
+      });
+      respondToListThreads = () => ({ threads });
+
+      openCommentThread(
+        {
+          epicId: EPIC_ID,
+          artifactId: ARTIFACT_ID,
+          viewTabId: "tab-1",
+          tileInstanceId: "tile-1",
+          usesModal: false,
+        },
+        "deleted-thread",
+      );
+      // No lane rows: the list is what the computer answers.
+      render(threadList(artifactType, null, () => undefined));
+
+      expect(await screen.findByText(shows)).toBeTruthy();
+      expect(useLeftPanelStore.getState().getActivePanelId("tab-1")).toBe(
+        "comments",
+      );
+      expect(screen.getByRole("tab", { selected: true }).textContent).toBe(
+        "Open",
+      );
+      expect(screen.queryByRole("button", { expanded: true })).toBeNull();
+      expect(loadingPanel()).toBeNull();
+      expect(unavailablePanel()).toBeNull();
+    },
+  );
 });

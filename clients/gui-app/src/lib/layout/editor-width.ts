@@ -5,7 +5,7 @@ import { useSyncExternalStore } from "react";
  *
  * 1100px: a 320px instrument panel plus the app column at its own 768px
  * breakpoint. Below it the app cannot reflow beside the inspector, so the door
- * opens the full-width `Settings > Layout` host instead and a live session
+ * opens the full-width Layout tab in Settings instead and a live session
  * exits; the sample workspace, which exists only to be that canvas, closes with
  * it.
  *

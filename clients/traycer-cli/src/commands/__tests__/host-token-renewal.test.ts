@@ -1,6 +1,14 @@
 import { existsSync } from "node:fs";
 import { rm } from "node:fs/promises";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import { writeJsonFileAtomic } from "@traycer/protocol/config/credentials-fs";
 import {
   readCredentialsFile,
@@ -36,6 +44,7 @@ import {
   callHostRpcAtResolvedEndpoint,
   PLAIN_DISPATCH,
 } from "../../internal/host-rpc";
+import { loadHostContract } from "../../internal/host-contract";
 import {
   runLocalStream,
   type LocalStreamDial,
@@ -193,7 +202,7 @@ const askedAuthn: string[] = [];
 
 vi.mock("node:os", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:os")>();
-  return { ...actual, homedir: () => home.path ?? actual.homedir() };
+  return { ...actual, homedir: () => home.path ?? actual.homedir() }; // home-use homedir read fallback before the mock home is set
 });
 vi.mock("@traycer/protocol/config/credentials", async (importOriginal) => {
   const actual =
@@ -273,6 +282,11 @@ vi.mock("../../../../shared/host-transport/whatwg-ws-factory", async () =>
 );
 
 let opened: World | null = null;
+
+// The first call loads it, and fake time would run on while it does.
+beforeAll(async () => {
+  await loadHostContract();
+});
 
 beforeEach(() => {
   credentialsReadFault.path = null;
@@ -2102,6 +2116,7 @@ describe("a command still running when the credentials file no longer holds its 
         // person in memory. The file is gone before its forget runs.
         await rm(madeUpCredentialsPath());
         vi.resetModules();
+        await import("../../internal/__tests__/credentials-reserve-test-support");
         const otherProcess = await vi.importActual<
           typeof import("../../internal/cli-host-tokens")
         >("../../internal/cli-host-tokens");

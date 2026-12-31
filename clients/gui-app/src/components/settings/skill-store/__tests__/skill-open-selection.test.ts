@@ -3,13 +3,11 @@ import {
   skillListSchema,
   type ListedSkill as AnsweredSkill,
 } from "@/lib/skill-store/skill-store-answers";
-import { listRows, pickList, waitingRowsFor } from "../skill-list-model";
+import { waitingRows, type WaitingRow } from "../skill-list-model";
 import { reviewPositionOf, reviewSteps } from "../skill-open-selection";
 import {
-  SHIPPED,
   TEAM_ENVIRONMENT,
   TEAM_OWNER,
-  TEAM_PICK,
   WHOLE_ENVIRONMENT,
   skillOn,
   withWaiting,
@@ -22,7 +20,18 @@ import {
 
 /** The environment's skills as the app reads them, once parsed. */
 function answered(skills: readonly ListedSkill[]): readonly AnsweredSkill[] {
-  return skillListSchema.parse({ reviewer: true, skills }).skills;
+  return skillListSchema.parse({
+    reviewer: true,
+    newSkillsMode: "self_evolving",
+    skills,
+  }).skills;
+}
+
+/** Needs approval's rows for the team's environment, of these already-read skills. */
+function needsApproval(
+  skills: readonly AnsweredSkill[],
+): readonly WaitingRow[] {
+  return waitingRows(TEAM_ENVIRONMENT, skills);
 }
 
 describe("reviewSteps", () => {
@@ -31,7 +40,7 @@ describe("reviewSteps", () => {
       withWaiting(
         skillOn(TEAM_OWNER, "alpha", [WHOLE_ENVIRONMENT]),
         "alpha-w",
-        90,
+        30,
       ),
       withWaiting(
         skillOn(TEAM_OWNER, "beta", [WHOLE_ENVIRONMENT]),
@@ -41,30 +50,40 @@ describe("reviewSteps", () => {
       withWaiting(
         skillOn(TEAM_OWNER, "gamma", [WHOLE_ENVIRONMENT]),
         "gamma-w",
-        30,
+        90,
       ),
     ]);
     // Beta has just been decided, so the list no longer holds it.
     const stillListed = [alpha, gamma];
-    const rows = listRows(TEAM_ENVIRONMENT, stillListed, SHIPPED, []);
-    const waitingRows = waitingRowsFor(
-      TEAM_PICK,
-      rows,
-      pickList(TEAM_PICK, rows, false),
-      stillListed,
-    );
+    const waitingRows = needsApproval(stillListed);
 
     expect(
-      reviewSteps(reviewPositionOf(beta, beta.waiting[0].at), waitingRows),
+      reviewSteps(
+        reviewPositionOf(beta, beta.waiting[0].at),
+        waitingRows,
+        null,
+      ),
     ).toEqual({
       position: 2,
       count: 3,
-      previous: { kind: "review", skillId: "alpha", version: "alpha-w" },
-      next: { kind: "review", skillId: "gamma", version: "gamma-w" },
+      previous: {
+        kind: "review",
+        skillId: "alpha",
+        version: "alpha-w",
+        fromSkill: false,
+        through: null,
+      },
+      next: {
+        kind: "review",
+        skillId: "gamma",
+        version: "gamma-w",
+        fromSkill: false,
+        through: null,
+      },
     });
   });
 
-  it("counts a skill with multiple competing changes as one step ordered by its oldest wait and opens its newest change", () => {
+  it("counts a skill with multiple competing changes as one step, ordered by its newest change, which it opens", () => {
     const [alpha, beta] = answered([
       {
         ...skillOn(TEAM_OWNER, "alpha", [WHOLE_ENVIRONMENT]),
@@ -79,26 +98,29 @@ describe("reviewSteps", () => {
         45,
       ),
     ]);
-    const listed = [alpha, beta];
-    const rows = listRows(TEAM_ENVIRONMENT, listed, SHIPPED, []);
-    const waitingRows = waitingRowsFor(
-      TEAM_PICK,
-      rows,
-      pickList(TEAM_PICK, rows, false),
-      listed,
-    );
+    const waitingRows = needsApproval([alpha, beta]);
 
     expect(
-      reviewSteps(reviewPositionOf(beta, beta.waiting[0].at), waitingRows),
+      reviewSteps(
+        reviewPositionOf(beta, beta.waiting[0].at),
+        waitingRows,
+        null,
+      ),
     ).toEqual({
       position: 2,
       count: 2,
-      previous: { kind: "review", skillId: "alpha", version: "alpha-newer" },
+      previous: {
+        kind: "review",
+        skillId: "alpha",
+        version: "alpha-newer",
+        fromSkill: false,
+        through: null,
+      },
       next: null,
     });
   });
 
-  it("never double-counts or steps to the same skill when its older sibling change departs", () => {
+  it("never double-counts or steps to the same skill when its newer sibling change departs", () => {
     const [a, b, c] = answered([
       {
         ...skillOn(TEAM_OWNER, "a", [WHOLE_ENVIRONMENT]),
@@ -113,29 +135,32 @@ describe("reviewSteps", () => {
         waiting: [waitingChange({ version: "c-w1", name: "c", at: 300 })],
       },
     ]);
-    const listed = [a, b, c];
-    const rows = listRows(TEAM_ENVIRONMENT, listed, SHIPPED, []);
-    const waitingRows = waitingRowsFor(
-      TEAM_PICK,
-      rows,
-      pickList(TEAM_PICK, rows, false),
-      listed,
+    const waitingRows = needsApproval([a, b, c]);
+
+    // Opened when a newer change waited on it, which has gone since.
+    expect(reviewSteps({ skill: a, latestAt: 400 }, waitingRows, null)).toEqual(
+      {
+        position: 2,
+        count: 3,
+        previous: {
+          kind: "review",
+          skillId: "c",
+          version: "c-w1",
+          fromSkill: false,
+          through: null,
+        },
+        next: {
+          kind: "review",
+          skillId: "b",
+          version: "b-w1",
+          fromSkill: false,
+          through: null,
+        },
+      },
     );
 
-    expect(reviewSteps({ skill: a, oldestAt: 100 }, waitingRows)).toEqual({
-      position: 2,
-      count: 3,
-      previous: { kind: "review", skillId: "b", version: "b-w1" },
-      next: { kind: "review", skillId: "c", version: "c-w1" },
-    });
-
-    const onlyARows = listRows(TEAM_ENVIRONMENT, [a], SHIPPED, []);
-    const onlyAWaiting = waitingRowsFor(
-      TEAM_PICK,
-      onlyARows,
-      pickList(TEAM_PICK, onlyARows, false),
-      [a],
-    );
-    expect(reviewSteps({ skill: a, oldestAt: 100 }, onlyAWaiting)).toBeNull();
+    expect(
+      reviewSteps({ skill: a, latestAt: 400 }, needsApproval([a]), null),
+    ).toBeNull();
   });
 });

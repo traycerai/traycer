@@ -1,19 +1,21 @@
+import { useMoveProgress } from "@/components/settings/move/use-move-progress";
 import { useHostLease } from "@/hooks/host/use-host-lease";
 import type { ReactNode } from "react";
 import { SANDBOXES } from "@/components/settings/environment/sandboxes-page.definitions";
 import { STORAGE } from "@/components/settings/environment/storage-page.definitions";
-import { MoveProgressLine } from "@/components/settings/move/move-progress-line";
-import { hostSettingsCardState } from "@/components/settings/panels/host-overview-settings-card-model";
+import { MCP_SERVERS } from "@/components/settings/panels/mcp-servers.definitions";
+import { SECRETS } from "@/components/settings/panels/secrets.definitions";
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
-import { UnreachableNotice } from "@/components/settings/host-scope/host-scope-gate";
+import {
+  HostMinimumVersionGate,
+  UnreachableNotice,
+} from "@/components/settings/host-scope/host-scope-gate";
 import {
   hostReadsAway,
   hostScopeNeedsUpdate,
 } from "@/components/settings/host-scope/host-scope-status";
 import { usePersonalHostScope } from "@/components/settings/host-scope/use-host-scope";
 import { Button } from "@/components/ui/button";
-import { useEnvironmentStatusRead } from "@/hooks/environment/use-environment-reads";
-import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import type { SettingsSectionId } from "@/lib/settings-sections";
 import { useEnvironmentPick } from "@/stores/settings/settings-environment-pick-store";
 import { openMoveDialog } from "@/stores/settings/one-plan-move-store";
@@ -29,12 +31,32 @@ interface LocalMovePageCopy {
 
 /**
  * The pages a computer that has not moved has none of: a cloud
- * configuration's. Under a Local pick, Sandboxes and Storage are hidden from
- * the rail and show this move offer if opened directly; Connectors shows the
- * computer's own MCP servers instead.
+ * configuration's. `PAGES_HIDDEN_BY_PICK` leaves them out of the rail under a
+ * Local pick; opened there all the same, by a link or a restored tab, they
+ * show this move offer.
  */
 const LOCAL_MOVE_PAGES: ReadonlyMap<SettingsSectionId, LocalMovePageCopy> =
   new Map<SettingsSectionId, LocalMovePageCopy>([
+    [
+      "mcp-servers",
+      {
+        title: MCP_SERVERS.page.label,
+        description: MCP_SERVERS.page.description,
+        gain: "Connectors are kept in an environment, not on a computer.",
+        afterMove: (hostName) =>
+          `Move ${hostName} to Personal to use Personal's connectors here. ${hostName}'s own MCP servers are under Providers.`,
+      },
+    ],
+    [
+      "secrets",
+      {
+        title: SECRETS.page.label,
+        description: SECRETS.page.description,
+        gain: "Secrets are kept in an environment, not on a computer.",
+        afterMove: (hostName) =>
+          `Move ${hostName} to Personal to see Personal's secrets here.`,
+      },
+    ],
     [
       "sandboxes",
       {
@@ -58,10 +80,9 @@ const LOCAL_MOVE_PAGES: ReadonlyMap<SettingsSectionId, LocalMovePageCopy> =
   ]);
 
 /**
- * `section`'s page under the Environment pick: on a Local pick, Sandboxes and
- * Storage are this offer in place of their panel when visited directly; every
- * other page (including Connectors and Skills), and every page on any other
- * pick, is `children`.
+ * `section`'s page under the Environment pick: on a Local pick, the pages of
+ * `LOCAL_MOVE_PAGES` are this offer in place of their panel; every other page
+ * (including Skills), and every page on any other pick, is `children`.
  */
 export function LocalMovePageOr(props: {
   readonly section: SettingsSectionId;
@@ -84,9 +105,9 @@ function LocalMovePage(props: {
   // The page sits outside the frame, so it reads the picked computer's scope
   // itself: while that computer is away its status is not read again, and
   // the away notice takes the place of the offer. `unreachable` also covers
-  // a computer below the minimum version, which this page has no update path
-  // for, so a reachable one keeps the offer; one the HOSTS list shows offline
-  // and not serving here is away whatever its version.
+  // a computer below the minimum version: a reachable one is asked to update;
+  // one the HOSTS list shows offline and not serving here is away whatever
+  // its version.
   const scope = usePersonalHostScope();
   const lease = useHostLease(scope.host === null ? null : scope.host.hostId);
   const away =
@@ -101,7 +122,7 @@ function LocalMovePage(props: {
       </SettingsPanelShell>
     );
   }
-  return (
+  const page = (
     <SettingsPanelShell title={copy.title} description={copy.description}>
       <div
         className="flex flex-col items-start gap-3 p-5 text-ui-sm"
@@ -132,32 +153,9 @@ function LocalMovePage(props: {
       </div>
     </SettingsPanelShell>
   );
-}
-
-/**
- * While the computer's move runs, or once it stopped, the line the Overview's
- * settings card shows (`MoveProgressLine`), read from that computer's own
- * `environment.status`; `null` otherwise, where the page offers the move.
- * With `live` off (the computer is away) the status is not read again, and
- * the last answer it gave stays on screen.
- */
-function useMoveProgress(
-  hostId: string,
-  hostName: string,
-  live: boolean,
-): ReactNode {
-  const client = useHostClientForHostId(hostId);
-  const status = useEnvironmentStatusRead(client, hostId, live);
-  if (client === null || status.data === null) return null;
-  const state = hostSettingsCardState(status.data);
-  if (state.kind !== "moving" && state.kind !== "move_stopped") return null;
-  return (
-    <MoveProgressLine
-      client={client}
-      hostId={hostId}
-      hostName={hostName}
-      status={status.data}
-      progress={state}
-    />
+  return progress === null ? (
+    <HostMinimumVersionGate host={scope.host}>{page}</HostMinimumVersionGate>
+  ) : (
+    page
   );
 }

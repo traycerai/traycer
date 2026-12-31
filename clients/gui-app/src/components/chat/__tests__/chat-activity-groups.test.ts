@@ -219,6 +219,25 @@ describe("chat activity grouping", () => {
     ]);
   });
 
+  it("keeps a dashboard preview out of activity groups, and a look at the dashboard in them", () => {
+    const timeline = buildCompleteTimeline([
+      toolSegment("look", "traycer_dashboard", { action: "look" }),
+      toolSegment("preview", "traycer_dashboard", {
+        action: "change",
+        requestId: "request-1",
+      }),
+      toolSegment("read", "read_file", { path: "/repo/a.ts" }),
+    ]);
+
+    expect(
+      timeline.map((item) =>
+        item.kind === "activity_group"
+          ? item.group.segments.map((segment) => segment.id)
+          : item.id,
+      ),
+    ).toEqual([["look"], "preview", ["read"]]);
+  });
+
   it("keeps provider notices out of activity groups", () => {
     const timeline = buildCompleteTimeline([
       commandSegment("command-1", "pwd", false, null),
@@ -704,6 +723,34 @@ describe("chat activity grouping", () => {
     expect(timeline[0].group.isStreaming).toBe(true);
     expect(timeline[0].group.isActive).toBe(true);
     expect(timeline[0].group.label).toBe("Read 1 file, ran 1 command");
+  });
+
+  it("keeps the work a bot is running marked as running when a worker's skill change stands behind it", () => {
+    const timeline = buildActiveTimeline([
+      toolSegment("tool-1", "read_file", { path: "/repo/a.ts" }),
+      {
+        ...toolSegment("worker-skill", "", {}),
+        skillChange: {
+          operation: "update",
+          environmentId: "env-1",
+          skillId: "notes",
+          version: "notes-v2",
+          name: "notes",
+          waiting: false,
+        },
+        skillChangeBy: {
+          chatId: "worker-1",
+          name: "Reword steps",
+          deleted: false,
+        },
+      },
+    ]);
+
+    expect(timeline).toHaveLength(2);
+    expect(timeline[0]).toMatchObject({
+      kind: "activity_group",
+      group: { isActive: true },
+    });
   });
 
   it("exposes the active child's start for the group elapsed heartbeat", () => {

@@ -8,6 +8,12 @@ import {
 } from "../sentry-repeat-gate";
 import { config } from "../../config";
 
+await vi.hoisted(async () => {
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 // The runner used to report EVERY thrown command error to Sentry, before
 // `toCliError` had classified it. Three expected outcomes - an expired token,
 // a missing `TRAYCER_EPIC_ID` and the host-busy restart refusal - produced
@@ -331,6 +337,26 @@ describe("runner Sentry capture", () => {
       "E_CLI_UPGRADE_NOT_NEWER",
     );
     expect(process.exitCode).toBe(1);
+  });
+
+  // The refusal can name the person's team, which must not leave the machine.
+  it("does not capture a config save refused on a team's computer", async () => {
+    const { CLI_ERROR_CODES, CliError } = await import("../errors");
+
+    await runThrowing(
+      new CliError({
+        code: CLI_ERROR_CODES.CONFIG_TEAM_HOST,
+        message:
+          "This computer belongs to Acme. Change this in Settings \u25B8 Acme.",
+        details: null,
+        exitCode: 1,
+      }),
+    );
+
+    expect(sentryMocks.captureException).not.toHaveBeenCalled();
+    expect((terminalEnvelope()?.error as Record<string, unknown>).code).toBe(
+      "E_CONFIG_TEAM_HOST",
+    );
   });
 
   // The rest of the updater's user-controlled refusals, swept once against

@@ -68,6 +68,7 @@ export const RunnerHostInvoke = {
   listUserSessions: "runnerHost:auth:sessions:list",
   revokeUserSession: "runnerHost:auth:sessions:revoke",
   revokeAllSessions: "runnerHost:auth:sessions:revokeAll",
+  claimWhatsNew: "runnerHost:auth:whatsNew:claim",
   // Delegated host-credential mint. Same main-process placement as the revoke
   // calls, with the added reason that the retained step-up bearer must never
   // reach the renderer.
@@ -105,8 +106,12 @@ export const RunnerHostInvoke = {
   listSandboxSetupBuilds: "runnerHost:sandboxes:setup:builds",
   readSandboxSetupBuildLog: "runnerHost:sandboxes:setup:log",
   rebuildSandboxSetup: "runnerHost:sandboxes:setup:rebuild",
+  cancelSandboxSetupBuild: "runnerHost:sandboxes:setup:cancel",
   useSandboxSetupBuild: "runnerHost:sandboxes:setup:use",
   listSandboxes: "runnerHost:sandboxes:list",
+  prepareSandboxList: "runnerHost:sandboxes:list:prepare",
+  sendSandboxList: "runnerHost:sandboxes:list:send",
+  finishSandboxList: "runnerHost:sandboxes:list:finish",
   // The environment directory (`/api/environments`), same reason.
   listEnvironments: "runnerHost:environments:list",
   // The account's auto-approve policy (`/api/traycer/auto-policy`), same reason.
@@ -115,6 +120,8 @@ export const RunnerHostInvoke = {
   attachTaskEnvironment: "runnerHost:tasks:attachEnvironment",
   // A bot's connector settings (`/api/connector-bindings/**`), same reason.
   botConnectorSettings: "runnerHost:bots:connectorSettings",
+  // A task move route (`/api/tasks/move/*`), same reason.
+  taskMove: "runnerHost:tasks:move",
   // The Skills settings page's calls to the skill store (`/api/skills/<route>`), same reason.
   skillsRequest: "runnerHost:skills:request",
   getSandboxCosts: "runnerHost:sandboxes:costs",
@@ -123,18 +130,18 @@ export const RunnerHostInvoke = {
   getSandboxCatalogue: "runnerHost:sandboxes:catalogue",
   // traycer-server's Traycer model catalog, for a sandbox's model picker.
   getTraycerModels: "runnerHost:traycer:models",
-  getTeamChatAutoArchive: "runnerHost:traycer:teamChatAutoArchive:get",
-  setTeamChatAutoArchive: "runnerHost:traycer:teamChatAutoArchive:set",
   // The voice session routes (traycer-server `/api/voice/sessions`): the SDP
-  // exchange that opens a session, and its end. Same CORS reason as above.
+  // exchange that opens a session, the match of a person's words to a card,
+  // and the session's end. Same CORS reason as above.
   getVoiceAvailability: "runnerHost:voice:availability",
   mintVoiceSession: "runnerHost:voice:sessions:mint",
+  answerVoiceCard: "runnerHost:voice:sessions:answer",
   endVoiceSession: "runnerHost:voice:sessions:end",
   // Whether the sender window holds a live voice session: such a window is
   // hidden, not destroyed, when the person closes it.
   setVoiceSessionLive: "runnerHost:voice:setLive",
-  // What the sender window's live session is doing (listening, muted,
-  // paused for dictation), for the voice item shown while it is away.
+  // What the sender window's live session is doing (listening or muted), for
+  // the voice item shown while it is away.
   setVoiceSessionIndicator: "runnerHost:voice:setIndicator",
   createSandbox: "runnerHost:sandboxes:create",
   destroySandbox: "runnerHost:sandboxes:destroy",
@@ -150,6 +157,7 @@ export const RunnerHostInvoke = {
   getTeamEnvironment: "runnerHost:environments:team",
   replaceEnvironmentApiKey: "runnerHost:environments:replaceApiKey",
   getEnvironmentProviders: "runnerHost:environments:providers",
+  remoteMcpLogin: "runnerHost:remoteMcpLogin",
   openExternalLink: "runnerHost:openExternalLink",
   getRegisteredUrlSchemes: "runnerHost:getRegisteredUrlSchemes",
   requestMicrophoneAccess: "runnerHost:requestMicrophoneAccess",
@@ -157,6 +165,9 @@ export const RunnerHostInvoke = {
   openFullDiskAccessSettings: "runnerHost:openFullDiskAccessSettings",
   notificationOpenSystemSettings: "runnerHost:notifications:openSystemSettings",
   notificationShow: "runnerHost:notifications:show",
+  // PRELOAD-INTERNAL: whether this window's GUI hears `notificationClick`, so
+  // main can hold a chat link until a window it started or reopened does.
+  notificationClickListening: "runnerHost:notifications:clickListening",
   traySetEpics: "runnerHost:tray:setEpics",
   traySetIndicator: "runnerHost:tray:setIndicator",
   workspaceFoldersPick: "runnerHost:workspaceFolders:pick",
@@ -409,6 +420,7 @@ export const RunnerHostInvoke = {
     "runnerHost:traycer:host:controllerStatus:get",
   // Idempotent "converge the host to reachable" (post-auth provisioning,
   // manual retry, Force restart). Resolves a `MutationOutcome`.
+  traycerHostReopenForUpdate: "runnerHost:traycer:host:reopenForUpdate",
   traycerHostConvergeReady: "runnerHost:traycer:host:convergeReady",
   // Applies the currently-staged version. Resolves a `MutationOutcome`.
   traycerHostApplyStaged: "runnerHost:traycer:host:applyStaged",
@@ -442,6 +454,9 @@ export const RunnerHostInvoke = {
     "runnerHost:traycer:freePortAndRestartIfIdle",
   traycerDoctorRepairQueued: "runnerHost:traycer:doctorRepairQueued",
   traycerCliManifestRead: "runnerHost:traycer:cli:manifestRead",
+  traycerHostStartStatus: "runnerHost:traycer:host:startStatus",
+  traycerHostStartStopped: "runnerHost:traycer:host:startStopped",
+  traycerHostOpenLoginItems: "runnerHost:traycer:host:openLoginItems",
   // Separate from `host:restart` because the lane refusal must be ATOMIC with
   // the submission: main tests the exclusive mutation lane and enqueues in one
   // synchronous stretch, which a renderer reading status and then submitting
@@ -488,6 +503,7 @@ export const RunnerHostInvoke = {
   browserViewPasskeyPickerAnswer: "runnerHost:browserView:passkeyPicker:answer",
   browserViewGuestHeldInputReport:
     "runnerHost:browserView:guest:heldInputReport",
+  browserViewGuestPressReport: "runnerHost:browserView:guest:pressReport",
   browserViewAgentFocusReport: "runnerHost:browserView:agentFocus:report",
   browserViewSetReservedChords: "runnerHost:browserView:setReservedChords",
   browserViewFindInPage: "runnerHost:browserView:findInPage",
@@ -509,6 +525,7 @@ export const RunnerHostInvoke = {
   // host's slice: this half empties the local jars and records the forget in
   // the ledger, which is what reaches the hosts that were not connected
   // (universal-sign-in decision 6).
+  browserViewDirectRemoval: "runnerHost:browserView:directRemoval",
   browserViewForgetLogins: "runnerHost:browserView:forgetLogins",
   // A task stopped being editable in this window: main closes that task's
   // real tabs in the sending window, and acts on nothing else in the message.
@@ -546,6 +563,9 @@ export const RunnerHostEvent = {
   sandboxArtifactRequest: "runnerHost:event:sandboxArtifact:request",
   authCallback: "runnerHost:event:authCallback",
   connectorReturnAvailable: "runnerHost:event:connectorReturnAvailable",
+  connectorAppLinkAvailable: "runnerHost:event:connectorAppLinkAvailable",
+  connectorLinkAvailable: "runnerHost:event:connectorLinkAvailable",
+  webhookLinkAvailable: "runnerHost:event:webhookLinkAvailable",
   // Credentials-file change broadcast (tech plan §3/§4). Fired by the main
   // `FileTokenStore`'s owned watcher on every observed change (external writes
   // AND self-writes) so each renderer's reconcile worker re-reads the file. The
@@ -697,6 +717,7 @@ export const RunnerHostEvent = {
   // UX frame projection, the stream's lifecycle, and the identity-only tab
   // bindings. No cookie array, storage state or key material can appear here -
   // the payload's frame type is the protocol's `BrowserSessionsUxServerFrame`.
+  browserViewDirectRemoval: "runnerHost:event:browserView:directRemoval",
   browserViewSessionsEvent: "runnerHost:event:browserView:sessions:event",
   // Native-tab PiP capture frames (`started` / `frame` / `stalled`).
   pipCaptureFrame: "runnerHost:event:pipCapture:frame",
@@ -741,7 +762,11 @@ export const RunnerHostSync = {
   connectorReturnScheme: "runnerHost:sync:connectorReturnScheme",
   connectorReturnOwners: "runnerHost:sync:connectorReturnOwners",
   takeConnectorReturn: "runnerHost:sync:takeConnectorReturn",
+  takeConnectorAppLink: "runnerHost:sync:takeConnectorAppLink",
+  takeConnectorLink: "runnerHost:sync:takeConnectorLink",
+  takeWebhookLink: "runnerHost:sync:takeWebhookLink",
   windowId: "runnerHost:sync:windowId",
+  initialRoute: "runnerHost:sync:initialRoute",
   sentryRendererDsn: "runnerHost:sync:sentryRendererDsn",
   // The attach generation for this preload load, allocated ENGINE-side (the
   // same pattern that serves `windowId`). No preload-local counter exists, so
@@ -762,7 +787,7 @@ export const RunnerHostSync = {
   // Whether this build can read the team's soundtrack set: the toggle is drawn
   // at render, before anything asynchronous could answer.
   soundtrackSourceAvailable: "runnerHost:sync:soundtrackSourceAvailable",
-  // Whether this build can save a recording of the music: true only in dev and
+  // Whether this build can save a recording of the music: true only in
   // staging. Elsewhere the recording channels are not registered at all.
   soundtrackRecordingAvailable: "runnerHost:sync:soundtrackRecordingAvailable",
   // The desktop's only copy of a message sent before it was delivered

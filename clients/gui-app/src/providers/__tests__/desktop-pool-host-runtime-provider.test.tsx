@@ -86,7 +86,7 @@ afterEach(() => {
 });
 
 describe("desktop pool build through the real host runtime provider", () => {
-  it("opens the app when the attached authority reports that the pool serves it", async () => {
+  it("opens the app once the authority attaches, and keeps it mounted when the pool serves it", async () => {
     const runnerHost = new DesktopPoolRunnerHost();
     await runnerHost.tokenStore.signIn(
       { token: "pool-test-token", refreshToken: "pool-test-refresh" },
@@ -162,8 +162,8 @@ describe("desktop pool build through the real host runtime provider", () => {
       expect(binding.directory.findById(POOL_HOST_ID)?.websocketUrl).toBe(
         runnerHost.poolBaseUrl,
       );
-      expect(screen.queryByTestId("desktop-pool-ready")).toBeNull();
-      expect(screen.getByTestId("host-ready-gate")).toBeTruthy();
+      const app = await screen.findByTestId("desktop-pool-ready");
+      expect(useSelectionAuthorityStore.getState().servingPeer).toBeNull();
 
       act(() => {
         authority.fleet.publish(
@@ -181,8 +181,8 @@ describe("desktop pool build through the real host runtime provider", () => {
         expect(useSelectionAuthorityStore.getState().servingPeer).toEqual({
           kind: "pool",
         });
-        expect(screen.getByTestId("desktop-pool-ready")).toBeTruthy();
       });
+      expect(screen.getByTestId("desktop-pool-ready")).toBe(app);
 
       view.unmount();
       act(() => poolSessionPresence.sessionLost(POOL_HOST_ID, sessionId));

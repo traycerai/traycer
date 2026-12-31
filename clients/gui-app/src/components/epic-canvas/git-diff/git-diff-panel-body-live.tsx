@@ -55,6 +55,7 @@ import {
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { worktreeRowKey } from "@/lib/worktree/worktree-row-key";
 import { isGitSelectable } from "@/lib/worktree/worktree-git-selectable";
+import { isBrowsable } from "@/lib/worktree/worktree-row-browsable";
 import { isWorkspaceResolvePending } from "@traycer-clients/shared/worktree/worktree-row-state";
 import { withoutResolvedMissingRows } from "@/lib/worktree/worktree-row-resolved-missing";
 import { getBasename } from "@/lib/path/cross-platform-path";
@@ -341,7 +342,7 @@ function renderGitDiffPanelBody(input: {
   // dial that fails is recoverable where an un-pickable row is not. That only
   // helps while the picker outlives the failure.
   if (input.emptyStateStandsAlone && hasNothingToDiff(input)) {
-    return <NoGitWorktrees />;
+    return <NoGitWorktrees hasFolders={input.rows.some(isBrowsable)} />;
   }
   return (
     <GitDiffPanelDegraded
@@ -420,7 +421,7 @@ function degradedGitDiffBody(input: {
     if (input.rows.some(isWorkspaceResolvePending)) {
       return <DiffLoadingSkeleton variant="panel" />;
     }
-    return <NoGitWorktrees />;
+    return <NoGitWorktrees hasFolders={input.rows.some(isBrowsable)} />;
   }
   if (allRowsKnownUnavailable(input.gitRows, input.unavailableGitRootKeys)) {
     // Every bound root probed unavailable: an explicit, recoverable degrade -
@@ -523,8 +524,8 @@ function GitDiffPanelDegraded(props: GitDiffPanelDegradedProps): ReactNode {
           />
         </div>
         {/* Degraded keeps the overflow menu for the same reason it keeps the
-            picker: desktop's panel header carries it in every state, and the
-            phone has no other home for it. */}
+            picker: desktop's panel header carries it in every state, and a
+            phone's only one is here. */}
         {isMobileViewport ? (
           <GitDiffPanelInlineActions epicId={epicId} />
         ) : null}
@@ -574,10 +575,10 @@ function GitDiffPanelLoaded(props: GitDiffPanelLoadedProps): ReactNode {
     (s) => s.diffViewerPreferences.ignoreWhitespace,
   );
   const setSelectedRepo = useGitPanelStore((s) => s.setSelectedRepo);
-  // Below md the epic sidebar - and with it this panel's header Actions slot -
-  // is never mounted; the tab switcher shows the body alone. The overflow menu
-  // moves into the body header there so the layout toggle and the manual
-  // refresh stay reachable, and stays out of it wherever the header exists.
+  // A phone's tab switcher shows this body alone, without the panel header and
+  // its Actions slot. The overflow menu moves into the body header on every
+  // phone surface so the layout toggle and the manual refresh stay reachable,
+  // and stays out of it in the desktop sidebar, whose header carries it.
   const isMobileViewport = useIsMobileViewport();
 
   // Live parent status for the active root: drives the nested-snapshot refetch

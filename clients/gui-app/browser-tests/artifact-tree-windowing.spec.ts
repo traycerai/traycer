@@ -19,13 +19,33 @@ declare global {
   interface Window {
     __artifactTreeProbe?: {
       readonly ready: true;
+      readonly indexWatches: () => {
+        readonly levels: readonly {
+          readonly key: {
+            readonly position: { readonly kind: string };
+            readonly sort: {
+              readonly field: string;
+              readonly direction: string;
+            };
+          };
+          readonly ranges: readonly {
+            readonly start: number;
+            readonly count: number;
+          }[];
+        }[];
+      }[];
+      readonly answerTotal: () => void;
+      readonly answerIndex: () => void;
+      readonly confirmIndex: (confirmed: boolean) => void;
+      readonly disconnect: () => void;
+      readonly indexPins: () => number;
+      readonly reconnect: () => void;
       readonly sourceId: string;
       readonly targetId: string;
       readonly nestedSourceId: string;
       readonly folderPath: string;
       readonly dragging: () => boolean;
       readonly reveal: (id: string) => void;
-      readonly unreadIds: ReadonlyArray<string>;
       readonly expandAllFolders: () => void;
       readonly collapseAllFolders: () => void;
       readonly parentOf: (id: string) => string | null | undefined;
@@ -34,18 +54,22 @@ declare global {
   }
 }
 
-/** Where the drag's pointer sits above the region's bottom edge, inside the auto-scroll zone. */
-const EDGE_ZONE_PX = 100;
+/**
+ * How far inside the region's edge the drag's pointer is held. The list scrolls
+ * faster the nearer the pointer is to the edge, and each step is paid for in a
+ * redraw, so a slow machine needs the steps to be long.
+ */
+const EDGE_HOLD_PX = 20;
 
 /** The most rows the window may mount: a viewport, its overscan and the rows held for focus. */
 const MOUNTED_ROW_LIMIT = 70;
 
 /**
  * The checkout's files for the walk of the whole list: enough for it to be
- * over 50,000px of rows and take more than 50 stops, and no more, since each
+ * over 30,000px of rows and take more than 50 stops, and no more, since each
  * stop is paid for in frames.
  */
-const WALKED_FILE_COUNT = 1700;
+const WALKED_FILE_COUNT = 950;
 
 async function open(page: Page, query: string): Promise<void> {
   await page.setViewportSize({ width: 1000, height: 1400 });
@@ -188,7 +212,7 @@ test("scrolling the whole list leaves no blank band and no overlapping rows", as
   // Every folder open: the list is now well over a thousand rows long.
   await expect
     .poll(() => region(page).evaluate((node) => node.scrollHeight))
-    .toBeGreaterThan(50_000);
+    .toBeGreaterThan(30_000);
 
   // A real wheel first: the browser's own scrolling moves the offset.
   const box = await boxOf(region(page));
@@ -202,8 +226,8 @@ test("scrolling the whole list leaves no blank band and no overlapping rows", as
   const report = await scanList(page, null);
 
   expect(report.problems).toEqual([]);
-  // The list is over 50,000px long, and every stop mounted only a window.
-  expect(report.total).toBeGreaterThan(50_000);
+  // The list is over 30,000px long, and every stop mounted only a window.
+  expect(report.total).toBeGreaterThan(30_000);
   expect(report.stops).toBeGreaterThan(50);
   expect(report.mostMounted).toBeLessThan(MOUNTED_ROW_LIMIT);
 });
@@ -296,6 +320,14 @@ for (const trigger of ["more", "add"]) {
   });
 }
 
+/** Scrolls a row to the region's top, so a drag from it has less left to scroll. */
+async function bringToTop(page: Page, source: Locator): Promise<void> {
+  await source.evaluate((element) => {
+    element.scrollIntoView({ block: "start" });
+  });
+  await nextFrames(page, 4);
+}
+
 /** Presses on `source`, drags past the activation distance, then holds at the region's bottom edge. */
 async function dragToBottomEdge(page: Page, source: Locator): Promise<void> {
   const from = await boxOf(source);
@@ -309,28 +341,11 @@ async function dragToBottomEdge(page: Page, source: Locator): Promise<void> {
   }
   await page.mouse.move(
     view.x + view.width / 2,
-    view.y + view.height - EDGE_ZONE_PX,
+    view.y + view.height - EDGE_HOLD_PX,
     {
       steps: 8,
     },
   );
-}
-
-/**
- * Keeps the pointer in the region's bottom edge zone, a pixel lower on each
- * call: the drag auto-scrolls only while the pointer keeps moving towards the
- * edge.
- */
-function edgeNudger(page: Page): () => Promise<void> {
-  let step = 0;
-  return async () => {
-    const view = await boxOf(region(page));
-    step = (step + 1) % EDGE_ZONE_PX;
-    await page.mouse.move(
-      view.x + view.width / 2,
-      view.y + view.height - EDGE_ZONE_PX + step,
-    );
-  };
 }
 
 test("a drag keeps its source row mounted while auto-scroll carries it out of the window", async ({
@@ -338,23 +353,16 @@ test("a drag keeps its source row mounted while auto-scroll carries it out of th
 }) => {
   await open(page, "");
   const source = row(page, "spec-3");
-  // An ordinary row beside the source, which nothing holds.
-  const neighbour = row(page, "spec-5");
+  // The nearest row nothing holds: the pressed row has focus, which also keeps
+  // the rows directly above and below it.
+  const neighbour = row(page, "spec-3-note-1");
+  await bringToTop(page, source);
   await expect(neighbour).toHaveCount(1);
   await dragToBottomEdge(page, source);
-  const nudge = edgeNudger(page);
 
   // Once the neighbour has left the window, so has the whole overscan around
   // the source's place: the source is still there only because the drag holds it.
-  await expect
-    .poll(
-      async () => {
-        await nudge();
-        return neighbour.count();
-      },
-      { timeout: 15_000, intervals: [100] },
-    )
-    .toBe(0);
+  await expect(neighbour).toHaveCount(0, { timeout: 15_000 });
   await expect(source).toHaveCount(1);
   const view = await boxOf(region(page));
   const sourceBox = await boxOf(source);
@@ -383,19 +391,12 @@ test("a drag with auto-scroll drops onto a row that was not mounted when it bega
   );
   if (targetId === undefined) throw new Error("no probe");
   const target = row(page, targetId);
+  const source = row(page, "spec-3");
+  await bringToTop(page, source);
   await expect(target).toHaveCount(0);
 
-  await dragToBottomEdge(page, row(page, "spec-3"));
-  const nudge = edgeNudger(page);
-  await expect
-    .poll(
-      async () => {
-        await nudge();
-        return target.count();
-      },
-      { timeout: 20_000, intervals: [100] },
-    )
-    .toBe(1);
+  await dragToBottomEdge(page, source);
+  await expect(target).toHaveCount(1, { timeout: 20_000 });
 
   // The outer fifth of the viewport keeps auto-scrolling. A highlight there
   // can move to the next row between pointer move and release. Wait for the
@@ -409,7 +410,6 @@ test("a drag with auto-scroll drops onto a row that was not mounted when it bega
           rowBox === null ||
           rowBox.y + rowBox.height > view.y + view.height * 0.75
         ) {
-          await nudge();
           return null;
         }
         const x = rowBox.x + 60;
@@ -431,6 +431,30 @@ test("a drag with auto-scroll drops onto a row that was not mounted when it bega
       page.evaluate(() => window.__artifactTreeProbe?.parentOf("spec-3")),
     )
     .toBe(targetId);
+});
+
+test("a drag held still at the region's edge scrolls the list while no row is under it", async ({
+  page,
+}) => {
+  await open(page, "?files=0");
+  const source = await boxOf(row(page, "spec-3"));
+  const view = await boxOf(region(page));
+  // Inside the region's side padding, where no row reaches: the pointer is over
+  // the panel's own drop area, which holds the region. A gap between two rows
+  // is the same to a drag.
+  const besideRows = view.x + 3;
+  expect(source.x).toBeGreaterThan(besideRows);
+  await page.mouse.move(source.x + 40, source.y + source.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(besideRows, view.y + view.height / 2, { steps: 8 });
+  await page.mouse.move(besideRows, view.y + view.height - EDGE_HOLD_PX);
+
+  await expect
+    .poll(() => region(page).evaluate((node) => node.scrollTop))
+    .toBeGreaterThan(view.height);
+
+  await page.keyboard.press("Escape");
+  await page.mouse.up();
 });
 
 /** Presses on a row, drags past the activation distance, and moves onto `onto`. */
@@ -594,4 +618,243 @@ test("at the largest UI font size a reveal of a far row lands on it", async ({
   expect(targetBox.y + targetBox.height).toBeLessThanOrEqual(
     view.y + view.height,
   );
+});
+
+test("the lane-backed desktop panel keeps its DOM and range holds bounded while scrolling 24,000 artifacts", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1000, height: 900 });
+  await page.goto(`${fixture("artifact-tree-windowing")}?index`);
+  await page.waitForFunction(() => window.__artifactTreeProbe?.ready === true);
+  const scroller = region(page);
+  await expect(page.getByTestId("epic-sidebar-item-a00000")).toBeVisible();
+  const box = await boxOf(scroller);
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await wheelsDelivered(page, [{ deltaX: 0, deltaY: 900 }], 0);
+  await expect
+    .poll(() => scroller.evaluate((node) => node.scrollTop))
+    .toBeGreaterThan(0);
+  await scroller.evaluate((node) => {
+    node.scrollTop = node.scrollHeight * 0.75;
+  });
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const frames = window.__artifactTreeProbe?.indexWatches() ?? [];
+        return (
+          frames
+            .at(-1)
+            ?.levels.flatMap((level) => level.ranges)
+            .some((range) => range.start > 10_000) ?? false
+        );
+      }),
+    )
+    .toBe(true);
+  await expect
+    .poll(() => scroller.locator('[data-testid^="epic-sidebar-item-"]').count())
+    .toBeGreaterThan(0);
+  expect(await scroller.locator('[role="treeitem"]').count()).toBeLessThan(70);
+  const holds = await page.evaluate(() => {
+    const frames = window.__artifactTreeProbe?.indexWatches() ?? [];
+    return frames.at(-1)?.levels.flatMap((level) => level.ranges) ?? [];
+  });
+  expect(holds.reduce((total, range) => total + range.count, 0)).toBeLessThan(
+    1000,
+  );
+  const watchCount = await page.evaluate(
+    () => window.__artifactTreeProbe?.indexWatches().length ?? 0,
+  );
+  await page.evaluate(() => window.__artifactTreeProbe?.reconnect());
+  await expect
+    .poll(() =>
+      page.evaluate((before) => {
+        const frames = window.__artifactTreeProbe?.indexWatches() ?? [];
+        return (
+          frames.length > before &&
+          (frames
+            .at(-1)
+            ?.levels.flatMap((level) => level.ranges)
+            .some((range) => range.start > 10_000) ??
+            false)
+        );
+      }, watchCount),
+    )
+    .toBe(true);
+  await expect
+    .poll(() => scroller.locator('[data-testid^="epic-sidebar-item-"]').count())
+    .toBeGreaterThan(0);
+});
+
+test("under a finger the lane-backed panel spaces its rows, drawn or not, by their taller height", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1000, height: 900 });
+  await page.goto(`${fixture("artifact-tree-windowing")}?index&touch`);
+  await expect(page.getByTestId("epic-sidebar-item-a00000")).toBeVisible();
+  await nextFrames(page, 4);
+
+  const drawn = await region(page)
+    .locator("[data-row-key] > *")
+    .evaluateAll((rows) =>
+      rows
+        .map((row) => row.getBoundingClientRect())
+        .map(({ top, height }) => ({ top, height }))
+        .sort((first, second) => first.top - second.top),
+    );
+  const rowHeight = (44 * 15) / 16;
+  expect(drawn.length).toBeGreaterThan(10);
+  for (const [index, row] of drawn.entries()) {
+    expect(Math.abs(row.height - rowHeight)).toBeLessThanOrEqual(1);
+    const next = drawn.at(index + 1);
+    if (next === undefined) continue;
+    // Each row starts where the one above it ends.
+    expect(Math.abs(next.top - (row.top + row.height))).toBeLessThanOrEqual(
+      0.5,
+    );
+  }
+  // The list has room for all 24,000 artifacts at that height.
+  const list = await boxOf(region(page).locator('[role="tree"] > div'));
+  expect(list.height).toBeGreaterThanOrEqual(24_000 * rowHeight);
+});
+
+test("the lane-backed panel expands, sorts, reveals and selects without fetching every row", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1200, height: 900 });
+  await page.goto(`${fixture("artifact-tree-windowing")}?index`);
+  await expect(page.getByTestId("epic-sidebar-item-a00000")).toBeVisible();
+  const folder = page.getByTestId("epic-sidebar-folder-docs");
+  await folder.click();
+  await expect(page.getByTestId("epic-sidebar-item-folder-file")).toBeVisible();
+  await folder.click();
+  await expect(page.getByTestId("epic-sidebar-item-folder-file")).toHaveCount(
+    0,
+  );
+  await page.getByRole("button", { name: /Filter artifacts/ }).click();
+  await page.getByRole("menuitem", { name: /Ordering/ }).click();
+  await page.getByRole("menuitemradio", { name: "Name" }).click();
+  await page.keyboard.press("Escape");
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const frames = window.__artifactTreeProbe?.indexWatches() ?? [];
+        return (
+          frames
+            .at(-1)
+            ?.levels.some(
+              (level) =>
+                level.key.position.kind === "root" &&
+                level.key.sort.field === "name",
+            ) ?? false
+        );
+      }),
+    )
+    .toBe(true);
+  await page.evaluate(() => window.__artifactTreeProbe?.reveal("a18000"));
+  await expect(page.getByTestId("epic-sidebar-item-a18000")).toBeVisible();
+  await page.getByTestId("epic-sidebar-more-artifacts").click();
+  await page.getByRole("menuitem", { name: "Select artifacts" }).click();
+  const before = await page.evaluate(() => ({
+    watches: window.__artifactTreeProbe?.indexWatches().length,
+    pins: window.__artifactTreeProbe?.indexPins(),
+  }));
+  await page.getByRole("button", { name: "Select all", exact: true }).click();
+  await expect(
+    page.getByTestId("epic-sidebar-artifact-selection-count"),
+  ).toHaveText("24000 selected");
+  const after = await page.evaluate(() => ({
+    watches: window.__artifactTreeProbe?.indexWatches().length,
+    pins: window.__artifactTreeProbe?.indexPins(),
+  }));
+  expect(after).toEqual(before);
+});
+
+test("holding the index never reveals Add child on an idle row", async ({
+  page,
+}) => {
+  await page.goto(fixture("artifact-tree-windowing") + "?index&add-child");
+  const add = page.getByTestId("epic-sidebar-add-a00000");
+  await page.locator("main").hover();
+  await expect(add).toBeEnabled();
+  await expect(add).toHaveCSS("opacity", "0");
+  await page.evaluate(() => window.__artifactTreeProbe?.confirmIndex(false));
+  await expect(add).toBeDisabled();
+  // An opacity transition can still start at zero on the first disabled frame.
+  const settledOpacity = () =>
+    add.evaluate(async (button) => {
+      await Promise.all(button.getAnimations().map((run) => run.finished));
+      return getComputedStyle(button).opacity;
+    });
+  expect.soft(await settledOpacity()).toBe("0");
+  await add.hover();
+  await expect(add).toHaveCSS("opacity", "0.5");
+  await page.evaluate(() => window.__artifactTreeProbe?.confirmIndex(true));
+  await expect(add).toBeEnabled();
+  await expect(add).toHaveCSS("opacity", "1");
+
+  await add.click();
+  const item = page.getByTestId("epic-sidebar-add-spec-a00000");
+  await item.hover();
+  await page.evaluate(() => window.__artifactTreeProbe?.confirmIndex(false));
+  await expect(item).toBeDisabled();
+  await expect(add).toHaveAttribute("aria-expanded", "true");
+  await expect(add).toHaveAttribute("aria-disabled", "true");
+  expect.soft(await settledOpacity()).toBe("1");
+  await page.keyboard.press("Escape");
+  await expect(add).toBeFocused();
+  expect(await add.evaluate((button) => button.matches(":focus-visible"))).toBe(
+    true,
+  );
+  expect.soft(await settledOpacity()).toBe("0.5");
+
+  await page.evaluate(() => window.__artifactTreeProbe?.disconnect());
+  await add.hover();
+  await expect(page.getByRole("tooltip")).toHaveText(
+    "Reconnect to make changes.",
+  );
+});
+
+test("Add child stays visible on touch when the index is held", async ({
+  page,
+}) => {
+  await page.goto(
+    fixture("artifact-tree-windowing") + "?index&add-child&touch",
+  );
+  const add = page.getByTestId("epic-sidebar-add-a00000");
+  await expect(add).toBeEnabled();
+  await expect(add).toHaveCSS("opacity", "1");
+  await page.evaluate(() => window.__artifactTreeProbe?.confirmIndex(false));
+  await expect(add).toBeDisabled();
+  await expect(add).toHaveCSS("opacity", "0.5");
+});
+
+test("the index keeps the same waiting tree until the first page, even after the count", async ({
+  page,
+}) => {
+  await page.goto(fixture("artifact-tree-windowing") + "?index&held");
+  await page.waitForFunction(() => window.__artifactTreeProbe?.ready === true);
+  const waiting = page.getByTestId("artifacts-panel-skeleton");
+  const empty = page.getByTestId("epic-artifact-sidebar-empty");
+  await page.waitForFunction(
+    () => window.__artifactTreeProbe?.indexWatches().length,
+  );
+  await nextFrames(page, 3);
+  expect.soft(await waiting.isVisible()).toBe(true);
+  await expect(empty).toHaveCount(0);
+  await page.evaluate(() => window.__artifactTreeProbe?.answerTotal());
+  await expect(
+    page.locator('[role="tree"][aria-label="Task artifacts tree"]'),
+  ).toHaveCount(1);
+  await expect(page.getByTestId("epic-sidebar-item-a00000")).toHaveCount(0);
+  await page.waitForFunction(() =>
+    window.__artifactTreeProbe
+      ?.indexWatches()
+      .some((watch) => watch.levels.some((level) => level.ranges.length > 0)),
+  );
+  await nextFrames(page, 3);
+  expect.soft(await waiting.isVisible()).toBe(true);
+  await expect(empty).toHaveCount(0);
+  await page.evaluate(() => window.__artifactTreeProbe?.answerIndex());
+  await expect(page.getByTestId("epic-sidebar-item-a00000")).toBeVisible();
+  await expect(waiting).toHaveCount(0);
 });

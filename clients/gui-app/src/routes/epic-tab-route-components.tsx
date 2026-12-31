@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
 import { useEpicRecordViewed } from "@/hooks/epic/use-epic-record-viewed-mutation";
 import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 import {
@@ -17,8 +24,10 @@ import {
   useRouterState,
   useSearch,
 } from "@tanstack/react-router";
-import { EpicShell } from "@/components/epic-canvas/epic-shell";
+import { EpicSurfaceActiveContext } from "@/components/epic-tabs/epic-surface-route-context";
 import { RootLandingPage } from "@/components/layout/root-landing-page";
+import { DelayedRoutePendingScreen } from "@/components/loading/route-pending-screen";
+import { deferredComponent } from "@/lib/deferred-component";
 import {
   activateTabIntent,
   existingEpicTabIntent,
@@ -32,6 +41,14 @@ import {
   useAuthStore,
 } from "@/stores/auth/auth-store";
 import type { EpicFocusSearch } from "./epic-route-search";
+
+// This file is part of the app's own, and the shell brings the task page's
+// code with it: only a route that has to draw a shell loads it.
+const DeferredEpicShell = deferredComponent(() =>
+  import("@/components/epic-canvas/epic-shell").then(
+    (module) => module.EpicShell,
+  ),
+);
 
 /**
  * How long the recency decision waits for the epic stream to state where the
@@ -120,6 +137,9 @@ function EpicRouteTabSync(props: {
     authorizesCloudCapability(state.status),
   );
   const matchingOpen = routeTab?.epicId === epicId && routeTabIsOpen;
+  const [shownTab, setShownTab] = useState({ epicId: "", tabId: "" });
+  const wasShown = shownTab.epicId === epicId && shownTab.tabId === tabId;
+  if (matchingOpen && !wasShown) setShownTab({ epicId, tabId });
   const recency = useRef<{
     readonly epicId: string;
     readonly tabId: string;
@@ -199,13 +219,16 @@ function EpicRouteTabSync(props: {
     tabId,
   ]);
 
-  if (resolutionFailed) return <RootLandingPage />;
+  // A tab that was open here and has closed is being left: the page its close
+  // leads to is drawn already, not a shell of the closed one over it.
+  if (resolutionFailed || (wasShown && !matchingOpen))
+    return <RootLandingPage />;
 
   // Until the tab record exists the host has no pane to show; render a themed
   // skeleton (never a blank/black frame). Once it exists the host's pane paints
   // over this and the route contributes nothing.
-  if (routeTab?.epicId !== epicId || !routeTabIsOpen) {
-    return <EpicShell epicId={epicId} tabId={tabId} active />;
+  if (!matchingOpen) {
+    return <RouteEpicShell epicId={epicId} tabId={tabId} />;
   }
   return null;
 }
@@ -306,5 +329,19 @@ export function PhaseToEpicMigrationGate(props: {
     );
   }, [navigate, props.phaseId, props.search, routeTab]);
 
-  return <EpicShell epicId={props.phaseId} tabId={props.tabId} active />;
+  return <RouteEpicShell epicId={props.phaseId} tabId={props.tabId} />;
+}
+
+/** The shell a route draws itself: the page it names, so the active one. */
+function RouteEpicShell(props: {
+  readonly epicId: string;
+  readonly tabId: string;
+}): ReactNode {
+  const loaded = DeferredEpicShell.useLoaded();
+  return (
+    <EpicSurfaceActiveContext value>
+      {loaded ? null : <DelayedRoutePendingScreen />}
+      <DeferredEpicShell.Component epicId={props.epicId} tabId={props.tabId} />
+    </EpicSurfaceActiveContext>
+  );
 }

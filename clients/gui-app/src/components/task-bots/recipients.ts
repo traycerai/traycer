@@ -38,7 +38,7 @@ export interface Recipient {
 /** The open task's state its recipients are read from. */
 export type RecipientsState = Pick<
   OpenEpicState,
-  "epicId" | "chats" | "artifacts" | "deletedArtifacts" | "chatMigration"
+  "epicId" | "chats" | "chatMigration"
 >;
 
 /**
@@ -123,10 +123,7 @@ export function personCanWriteIn(
  * thread's bot. `null` when there is none.
  */
 export function botBehindChat(
-  state: Pick<
-    OpenEpicState,
-    "chats" | "artifacts" | "deletedArtifacts" | "chatMigration"
-  >,
+  state: Pick<OpenEpicState, "chats" | "chatMigration">,
   chatId: string,
 ): string | null {
   const seen = new Set<string>([chatId]);

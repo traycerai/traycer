@@ -1,3 +1,4 @@
+import { stubHome } from "../../../../../../scripts/test-home";
 import {
   mkdir,
   readFile,
@@ -11,6 +12,7 @@ import { MIGRATION_COORDINATOR_LOCK_FILENAME } from "@traycer/protocol/config/da
 import type { MigrationEngineDeps } from "../engine-deps";
 import type { EngineResult } from "../engine-types";
 import { cliLogPath } from "../../../store/paths";
+import { OS_HOME_PROBE } from "../../../service/home-binding";
 import { setWindowsTaskActionDepsForTests } from "../../external-actions/windows-task-actions";
 import {
   windowsServiceRelocationPort,
@@ -212,7 +214,10 @@ describe.skipIf(process.platform === "win32")(
         const task = ownedWindowsMigrationTask();
         const logTarget = join(harness.externalDir, "cli-log-target");
         await writeFile(logTarget, "external log");
-        vi.stubEnv("HOME", harness.home);
+        stubHome(harness.home, vi);
+        const accountHomeSpy = vi
+          .spyOn(OS_HOME_PROBE, "accountHome")
+          .mockReturnValue(harness.home);
         setWindowsTaskActionDepsForTests(task.deps);
         try {
           const log = cliLogPath(task.label.environment);
@@ -249,6 +254,7 @@ describe.skipIf(process.platform === "win32")(
           expect(await readFile(logTarget, "utf8")).toBe("external log");
         } finally {
           setWindowsTaskActionDepsForTests(null);
+          accountHomeSpy.mockRestore();
           vi.unstubAllEnvs();
         }
       });

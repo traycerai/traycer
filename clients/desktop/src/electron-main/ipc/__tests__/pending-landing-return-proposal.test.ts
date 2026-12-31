@@ -1,3 +1,4 @@
+import { STAGED_NEW_TARGET } from "@/stores/composer/__tests__/staged-sandbox-fixtures";
 import { describe, expect, it } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import {
@@ -18,6 +19,7 @@ import {
 import { isFieldRecord } from "@traycer-clients/shared/preference-field-edits";
 import { pendingLandingReturnProposal } from "../pending-landing-return-proposal";
 import { pendingLandingRowMatch } from "../pending-landing-row-match";
+import { pendingLandingRunExpectation } from "../pending-landing-run-match";
 import { pendingLandingSourceMatch } from "../pending-landing-source-match";
 
 const hash = "a".repeat(64);
@@ -101,16 +103,120 @@ function proposal(raw: string) {
 }
 
 describe("pending landing return proposal", () => {
-  it("keeps legacy records and rejects malformed marked source evidence", () => {
+  it("keeps a pre-task key distinct from a legacy or task-bound key in the saved row", () => {
     const content = {
       type: "doc",
       content: [
-        { type: "paragraph", content: [{ type: "text", text: "please fix" }] },
+        { type: "paragraph", content: [{ type: "text", text: "fix" }] },
       ],
     };
-    const parsed: unknown = JSON.parse(source(content, marker, "please fix"));
-    if (!isFieldRecord(parsed))
-      throw new Error("expected the existing return fixture");
+    const parsed: unknown = JSON.parse(source(content, marker, "fix"));
+    if (!isFieldRecord(parsed)) throw new Error("invalid pending fixture");
+    const key = { target: STAGED_NEW_TARGET, clientRequestId: "early" };
+    const raw = (createTaskId: unknown) =>
+      JSON.stringify({
+        ...parsed,
+        returnRequested: {
+          saveInDrafts: true,
+          destination: { ...key, createTaskId },
+        },
+      });
+    const record = pendingLandingReturnRecord(raw(null), "send-1", "alice");
+    const result = proposal(raw(null));
+    if (record === null || result === null) throw new Error("missing proposal");
+    expect(result.draft.returnedSandbox).toEqual({
+      ...key,
+      userId: "alice",
+      createTaskId: null,
+    });
+    for (const other of [undefined, "some-task"]) {
+      const changed = proposal(raw(other));
+      if (changed === null) throw new Error("missing alternate proposal");
+      expect(
+        pendingLandingRowMatch(
+          record,
+          result.draft.id,
+          changed.draft,
+          changed.draft,
+        ),
+      ).toBeNull();
+    }
+    for (const invalid of ["  ", 42])
+      expect(
+        pendingLandingReturnRecord(raw(invalid), "send-1", "alice"),
+      ).toBeNull();
+  });
+
+  const content = {
+    type: "doc",
+    content: [
+      { type: "paragraph", content: [{ type: "text", text: "please fix" }] },
+    ],
+  };
+  const parsed: unknown = JSON.parse(source(content, marker, "please fix"));
+  if (!isFieldRecord(parsed))
+    throw new Error("expected the existing return fixture");
+  const reference = {
+    draftId: "original",
+    windowId: "w1",
+    ownershipEpoch: null,
+    clearRevision: 0,
+  };
+  const storeId = "70e92a44-6a36-49cd-8253-7c612b8d72ad";
+  const withEvidence = (
+    accountId: string,
+    evidence: { baseRevision?: number; outstandingDigest?: string },
+  ) =>
+    proposal(
+      JSON.stringify({
+        ...parsed,
+        sourceMirrorHostId: "host",
+        landingSource: {
+          ...reference,
+          sentLanding: {
+            accountId,
+            hostId: "host",
+            landing: {
+              storeId,
+              operationId: "f2661777-1221-49d8-88f9-c99049663fb6",
+              contentFingerprint: "submitted",
+              expectedRevision: 8,
+              ...evidence,
+            },
+          },
+        },
+      }),
+    );
+
+  for (const [reason, evidence, expected] of [
+    ["a bare expected revision", {}, undefined],
+    [
+      "a missing digest for a predicted revision",
+      { baseRevision: 7 },
+      undefined,
+    ],
+    [
+      "a gap before an attempted save",
+      { baseRevision: 6, outstandingDigest: hash },
+      undefined,
+    ],
+    ["an acknowledged save", { baseRevision: 8 }, { revision: 8 }],
+    [
+      "an attempt with an unknown base",
+      { outstandingDigest: hash },
+      { revision: 0, attempt: { revision: 8, digest: hash } },
+    ],
+  ] as const) {
+    it("returns the draft and checks the marker for " + reason, () => {
+      const result = withEvidence("alice", evidence);
+      expect(result?.draft.id).toBe(pendingSandboxRecoveryDraftId("send-1"));
+      if (expected === undefined)
+        expect(result?.draft.returnedMirror).toBeUndefined();
+      else expect(result?.draft.returnedMirror).toMatchObject(expected);
+    });
+  }
+
+  it("keeps legacy records and rejects malformed marked source evidence", () => {
     const legacy = pendingLandingReturnRecord(
       JSON.stringify(parsed),
       "send-1",
@@ -119,12 +225,17 @@ describe("pending landing return proposal", () => {
     if (legacy === null)
       throw new Error("the legacy return must remain readable");
     expect(legacy.landingSource).toBeUndefined();
-    const reference = {
-      draftId: "original",
-      windowId: "w1",
-      ownershipEpoch: null,
-      clearRevision: 0,
-    };
+    const withAttempt = (accountId: string) =>
+      withEvidence(accountId, { baseRevision: 7, outstandingDigest: hash });
+    expect(withAttempt("alice")?.draft.returnedMirror).toEqual({
+      kind: "landing-return-v1",
+      draftId: reference.draftId,
+      hostId: "host",
+      storeId,
+      revision: 7,
+      attempt: { revision: 8, digest: hash },
+    });
+    expect(withAttempt("bob")?.draft.returnedMirror).toBeUndefined();
     const marked = JSON.stringify({ ...parsed, landingSource: reference });
     expect(
       pendingLandingReturnRecord(marked, "send-1", "alice")?.landingSource,
@@ -542,4 +653,26 @@ describe("pending landing return proposal", () => {
     );
     expect(proposal(attachmentOnly)).not.toBeNull();
   });
+});
+
+describe("the run selection a returned send is matched against", () => {
+  it.each([
+    { send: { settings, accountFollowsDefault: true }, followsDefault: true },
+    { send: { settings }, followsDefault: false },
+  ])(
+    "follows the default account: $followsDefault",
+    ({ send, followsDefault }) => {
+      const expected = pendingLandingRunExpectation(send);
+      if (expected === null) throw new Error("the settings were refused");
+
+      expect(expected.selection.followsDefault).toBe(followsDefault);
+      expect(expected.matches(expected.selection)).toBe(true);
+      expect(
+        expected.matches({
+          ...expected.selection,
+          followsDefault: !followsDefault,
+        }),
+      ).toBe(false);
+    },
+  );
 });

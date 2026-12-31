@@ -7,12 +7,15 @@ import {
   captureDraftOwnerLifetime,
   draftOwnerLifetimeCurrent,
 } from "@/lib/persist/draft-owner";
+import { insertedText } from "@/lib/comments/board-file-order";
+import { rememberAttachedCommentRevision } from "@/stores/comments/attached-comment-revision-store";
 import type { CanvasAnnotationScope } from "./canvas-annotation-action";
 import {
   attachCanvasAnnotation,
   canvasAnnotationElement,
   canvasWindowCaptureBridge,
   captureCanvasRegionWithoutChrome,
+  type PhotographGuard,
 } from "./canvas-annotation-attach";
 import type { CanvasSelection } from "./canvas-selection-store";
 
@@ -21,18 +24,31 @@ import type { CanvasSelection } from "./canvas-selection-store";
  * composer shows as a card and the agent reads as structured context. Throws
  * while the served source is still loading, since the source range is part of
  * the record for an element that has one.
+ *
+ * This device also keeps the revision it was made on, so that its card can find
+ * the element again.
  */
 export function canvasSelectionAnnotationRecord(
   scope: CanvasAnnotationScope,
   selection: CanvasSelection,
-  source: EpicReadArtifactObjectResponse | undefined,
+  served: {
+    readonly source: EpicReadArtifactObjectResponse | undefined;
+    /** What the board is read under now (`canvasSourceAuthority`). */
+    readonly authority: number | null;
+  },
   comment: string,
 ): CanvasAnnotationRecord {
-  if (!selection.element.generated && source?.kind !== "text")
+  // The computer reports a text it saved, or an id, seconds later.
+  const text =
+    insertedText(selection, selection.servedSha256, served.authority) ??
+    (served.source?.kind === "text" ? served.source.text : null);
+  if (!selection.element.generated && text === null)
     throw new Error("The artboard source is still loading. Try again.");
+  const annotationId = crypto.randomUUID();
+  rememberAttachedCommentRevision(annotationId, selection.servedSha256);
   return {
     kind: "browser-annotation",
-    annotationId: crypto.randomUUID(),
+    annotationId,
     source: {
       kind: "canvas",
       artifactId: scope.artifactId,
@@ -43,12 +59,7 @@ export function canvasSelectionAnnotationRecord(
     capturedAt: Date.now(),
     comment,
     counts: { elements: 1, regions: 0, strokes: 0 },
-    elements: [
-      canvasAnnotationElement(
-        selection,
-        source?.kind === "text" ? source.text : null,
-      ),
-    ],
+    elements: [canvasAnnotationElement(selection, text)],
     imageFileName: null,
     imageHash: null,
     droppedElementCount: 0,
@@ -59,6 +70,7 @@ export function canvasSelectionAnnotationRecord(
 export interface CanvasAnnotationCapture {
   /** Measured right before the capture, since the board can move while the picker closes. */
   readonly captureRect: () => CanvasBox | null;
+  readonly guard: PhotographGuard | null;
   /** Resolves once the caller's picker has left the screen. */
   readonly awaitPickerClosed: () => Promise<void>;
 }
@@ -80,10 +92,9 @@ export async function captureCanvasAnnotationCrop(
   const crop = await captureCanvasRegionWithoutChrome(
     bridge,
     capture.captureRect,
+    capture.guard,
   );
-  if (crop === null)
-    throw new Error("The selected region could not be captured. Try again.");
-  return new Uint8Array(crop);
+  return crop === null ? null : new Uint8Array(crop);
 }
 
 /**

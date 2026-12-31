@@ -1,8 +1,10 @@
-import type { EnvironmentHostSummary } from "@traycer-clients/shared/environment/configuration-hosts";
+import { hostOsOfPlatform } from "@traycer/protocol/host/environment/host-os";
 import {
-  hostOsOfPlatform,
-  type HostOs,
-} from "@traycer/protocol/host/environment/host-os";
+  hostVersionNeedsUpdate,
+  MINIMUM_HOST_VERSION,
+} from "@traycer-clients/shared/host-client/minimum-host-version";
+import { thisComputerLabel } from "@/components/settings/host-scope/this-computer-label";
+import type { EnvironmentHostSummary } from "@traycer-clients/shared/environment/configuration-hosts";
 import {
   HOST_SANDBOX_STATES,
   HOST_SANDBOX_STATE_WORDS,
@@ -28,7 +30,10 @@ import {
 } from "@/hooks/auth/use-host-policy-write-route";
 import { answeredDestroyState } from "@/hooks/sandboxes/record-answered-destroy-state";
 import type { HostOverrideSummaryEntry } from "@/hooks/environment/use-host-overrides-summary-query";
-import type { HostsListSegment } from "@/stores/settings/hosts-page-store";
+import type {
+  HostsListFold,
+  HostsListSegment,
+} from "@/stores/settings/hosts-page-store";
 
 export type HostSandboxBucket = "awake" | "suspended" | "offline" | "excluded";
 
@@ -101,7 +106,7 @@ export interface HostListRowItem {
   readonly displayLabel: string;
   readonly kind: "computer" | "sandbox";
   readonly isStillLocal: boolean;
-  readonly isThisMac: boolean;
+  readonly localLabel: string | null;
   readonly platformLabel: string | null;
   readonly dotTone: "online" | "idle" | "offline";
   readonly isOnline: boolean;
@@ -135,7 +140,6 @@ export function resolveHostOverviewRow(
 }
 
 export const SUSPENDED_SANDBOXES_INITIAL_LIMIT = 4;
-export const SEARCH_FIELD_VISIBLE_ROW_THRESHOLD = 8;
 
 /**
  * An update was asked that the host does not run yet: its desired version is
@@ -251,7 +255,11 @@ export function hostVersionLine(input: {
   if (latest === null) return null;
   const behind = compareSemver(current, latest);
   if (behind === null) return null;
-  if (behind >= 0) return "Up to date";
+  if (behind >= 0) {
+    return hostVersionNeedsUpdate(current, MINIMUM_HOST_VERSION)
+      ? "Update required"
+      : "Up to date";
+  }
   if (offline) {
     return input.autoUpdate ? "Updates when it is next online" : null;
   }
@@ -289,6 +297,7 @@ export function summaryByHostIdFromAnswer<TEntry>(
 }
 
 export interface BuildHostsPageRowsInput {
+  readonly environmentId?: string | null;
   readonly isTeamEnvironment: boolean;
   readonly envRecords: readonly EnvironmentHostSummary[];
   readonly fallbackMembers: ReadonlyArray<{
@@ -296,6 +305,8 @@ export interface BuildHostsPageRowsInput {
     readonly name: string;
     readonly isThisComputer: boolean;
     readonly kind: "personal" | "sandbox";
+    /** Its status read failed: it keeps the row its last known environment gave it. */
+    readonly statusUnavailable?: boolean;
   }>;
   readonly stillLocalRows: ReadonlyArray<{
     readonly hostId: string;
@@ -308,22 +319,6 @@ export interface BuildHostsPageRowsInput {
     string,
     readonly HostOverrideSummaryEntry[]
   > | null;
-}
-
-export function buildHostOsById(
-  scopeHosts: BuildHostsPageRowsInput["scopeHosts"],
-  envRecords: BuildHostsPageRowsInput["envRecords"],
-): ReadonlyMap<string, HostOs> {
-  const byId = new Map<string, HostOs>();
-  for (const host of scopeHosts) {
-    const os = hostOsOfPlatform(host.platform);
-    if (os !== null) byId.set(host.hostId, os);
-  }
-  for (const record of envRecords) {
-    const os = hostOsOfPlatform(record.hostPlatform);
-    if (os !== null) byId.set(record.hostId, os);
-  }
-  return byId;
 }
 
 function isComputerOnline(
@@ -346,6 +341,14 @@ function collectOrderedEnvHostIds(input: BuildHostsPageRowsInput): {
 } {
   const seenEnvIds = new Set<string>();
   const orderedEnvIds: string[] = [];
+  // Registry membership can switch before the serving restart. Keep the
+  // source row for display without granting it any new authority.
+  for (const host of input.scopeHosts) {
+    if (input.environmentId && host.movingFrom === input.environmentId) {
+      seenEnvIds.add(host.hostId);
+      orderedEnvIds.push(host.hostId);
+    }
+  }
   if (input.fallbackMembers.length > 0) {
     for (const member of input.fallbackMembers) {
       if (!seenEnvIds.has(member.hostId)) {
@@ -546,16 +549,34 @@ function resolveSandboxDisplayStatus(
 function resolveComputerDisplayStatus(
   scopeHost: HostScopeOption | undefined,
   record: EnvironmentHostSummary | undefined,
-  isThisMac: boolean,
+  localLabel: string | null,
 ): {
-  readonly dotTone: "online" | "offline";
+  readonly dotTone: HostListRowItem["dotTone"];
   readonly isOnline: boolean;
   readonly statusWord: string | null;
 } {
   const isOnline = isComputerOnline(scopeHost, record?.reachable ?? null);
+  if (scopeHost?.movingFrom !== undefined)
+    return { dotTone: "idle", isOnline, statusWord: "Moving…" };
+  if (scopeHost?.settingUp) {
+    return { dotTone: "idle", isOnline, statusWord: "Setting up" };
+  }
+  if (scopeHost?.health.state === "update-required") {
+    // Version is independent of liveness. Only a positive report can put
+    // this remote computer in the batch update.
+    const status = scopeHost.item?.status;
+    return {
+      dotTone: "idle",
+      isOnline:
+        !scopeHost.isLocalMachine &&
+        status?.connectivity === "connectable" &&
+        status.clientCloud !== "down",
+      statusWord: scopeHost.health.label,
+    };
+  }
   let statusWord: string | null = null;
-  if (isThisMac) {
-    statusWord = "This Mac";
+  if (localLabel !== null) {
+    statusWord = localLabel;
   } else if (!isOnline) {
     statusWord = "Offline";
   }
@@ -624,7 +645,7 @@ function resolveRowIdentity(input: {
   readonly shortId: string;
   readonly isDuplicateName: boolean;
   readonly displayLabel: string;
-  readonly isThisMac: boolean;
+  readonly localLabel: string | null;
 } {
   const { ctx, hostId, explicitLocalName, scopeHost, sbSummary, record } =
     input;
@@ -643,14 +664,18 @@ function resolveRowIdentity(input: {
   const displayLabel = idInfo.isDuplicateName
     ? `${name} · ${idInfo.shortId}`
     : name;
-  const isThisMac =
+  const isLocal =
     scopeHost?.isLocalMachine === true || ctx.fallbackThisMacIds.has(hostId);
   return {
     name,
     shortId: idInfo.shortId,
     isDuplicateName: idInfo.isDuplicateName,
     displayLabel,
-    isThisMac,
+    localLabel: isLocal
+      ? thisComputerLabel(
+          hostOsOfPlatform(scopeHost?.platform ?? record?.hostPlatform ?? null),
+        )
+      : null,
   };
 }
 
@@ -735,7 +760,7 @@ function resolveRowDisplayStatus(input: {
   readonly isAutomationSandbox: boolean;
   readonly scopeHost: HostScopeOption | undefined;
   readonly record: EnvironmentHostSummary | undefined;
-  readonly isThisMac: boolean;
+  readonly localLabel: string | null;
 }): {
   readonly dotTone: "online" | "idle" | "offline";
   readonly isOnline: boolean;
@@ -751,7 +776,7 @@ function resolveRowDisplayStatus(input: {
   return resolveComputerDisplayStatus(
     input.scopeHost,
     input.record,
-    input.isThisMac,
+    input.localLabel,
   );
 }
 
@@ -814,7 +839,7 @@ function buildSingleHostRow(
     isAutomationSandbox,
     scopeHost,
     record,
-    isThisMac: identity.isThisMac,
+    localLabel: identity.localLabel,
   });
   const versions = resolveRowVersions(scopeHost, record);
   const policyRoute = resolveRowPolicyRoute(ctx, hostId, isSandbox, scopeHost);
@@ -879,11 +904,24 @@ function buildSingleHostRow(
     sandboxSummary: sbSummary,
     ...versions,
     policyRoute,
-    canUpdate,
+    canUpdate: scopeHost?.movingFrom === undefined && canUpdate,
     isQueuedForUpdate,
     versionFacts,
     hasDifferences,
   };
+}
+
+/**
+ * The directory can still show a live relay while this client cannot reach
+ * the computer. Keep it in view and show the failed read.
+ */
+function withFailedRead(
+  row: HostListRowItem,
+  statusUnavailable: boolean,
+): HostListRowItem {
+  return statusUnavailable && row.dotTone === "online"
+    ? { ...row, dotTone: "idle", statusWord: "Can't reach", canUpdate: false }
+    : row;
 }
 
 export function buildHostsPageRows(input: BuildHostsPageRowsInput): {
@@ -923,13 +961,26 @@ export function buildHostsPageRows(input: BuildHostsPageRowsInput): {
     shortIds,
   };
 
+  const unavailableMemberIds = new Set(
+    input.fallbackMembers
+      .filter((member) => member.statusUnavailable === true)
+      .map((member) => member.hostId),
+  );
   const envHosts: HostListRowItem[] = [];
   for (const hostId of orderedEnvIds) {
     const row = buildSingleHostRow(ctx, hostId, false, null);
-    if (row !== null) envHosts.push(row);
+    if (row !== null)
+      envHosts.push(
+        withFailedRead(
+          row,
+          unavailableMemberIds.has(hostId) &&
+            scopeById.get(hostId)?.movingFrom === undefined,
+        ),
+      );
   }
   envHosts.sort(
-    (left, right) => Number(right.isThisMac) - Number(left.isThisMac),
+    (left, right) =>
+      Number(right.localLabel !== null) - Number(left.localLabel !== null),
   );
 
   const stillLocalHosts: HostListRowItem[] = [];
@@ -943,21 +994,13 @@ export function buildHostsPageRows(input: BuildHostsPageRowsInput): {
       scopeHost?.name ?? localRow.name,
     );
     if (row === null) continue;
-    // The directory can still show a live relay while this client cannot
-    // reach the computer. Keep it in view and show the failed read.
     stillLocalHosts.push(
-      localRow.statusUnavailable && row.isOnline
-        ? {
-            ...row,
-            dotTone: "idle",
-            statusWord: "Can't reach",
-            canUpdate: false,
-          }
-        : row,
+      withFailedRead(row, localRow.statusUnavailable === true),
     );
   }
   stillLocalHosts.sort(
-    (left, right) => Number(right.isThisMac) - Number(left.isThisMac),
+    (left, right) =>
+      Number(right.localLabel !== null) - Number(left.localLabel !== null),
   );
 
   return { envHosts, stillLocalHosts, latestVersion: highestLatest };
@@ -969,16 +1012,11 @@ export type HostsVirtualItem =
       readonly key: string;
       readonly title: string;
       readonly countText: string;
-      readonly showAllTotal: number | null;
     }
   | {
       readonly kind: "host";
       readonly key: string;
       readonly host: HostListRowItem;
-      /** Overrides the right-hand status text, e.g. "Matches Personal" on a stuck Differs row. */
-      readonly rightStatusOverride: string | null;
-      /** Optional second line under the host name (e.g. differing provider name). */
-      readonly sublabel: string | null;
     }
   | {
       readonly kind: "more-suspended";
@@ -1001,6 +1039,13 @@ export type HostsVirtualItem =
       readonly hiddenCount: number;
     }
   | {
+      /** Folds an opened group back to what it showed at first. */
+      readonly kind: "fold-group";
+      readonly key: string;
+      readonly group: HostsListFold;
+      readonly label: string;
+    }
+  | {
       readonly kind: "empty";
       readonly key: string;
       readonly message: string;
@@ -1012,15 +1057,7 @@ export interface BuildHostsListPresentationInput {
   readonly envHosts: readonly HostListRowItem[];
   readonly stillLocalHosts: readonly HostListRowItem[];
   readonly query: string;
-  readonly differs: boolean;
-  readonly hostFilter: readonly string[] | null;
-  readonly hostFilterLabel: string | null;
-  readonly stickHostId: string | null;
-  /**
-   * Null until the override summary has loaded. An empty map has loaded and
-   * found no differences; that is not the same as "not loaded yet".
-   */
-  readonly summaryByHostId: BuildHostsPageRowsInput["summaryByHostId"];
+  readonly ownOnly: boolean;
   readonly listSegment: HostsListSegment;
   readonly suspendedExpanded: boolean;
   readonly offlineShown: number;
@@ -1028,16 +1065,13 @@ export interface BuildHostsListPresentationInput {
 }
 
 export interface HostsListPresentation {
-  readonly searchVisible: boolean;
-  readonly differsButtonVisible: boolean;
-  readonly totalDiffersCount: number;
+  readonly totalHosts: number;
+  readonly ownCount: number;
   readonly segmentToggleVisible: boolean;
   readonly computersCount: number;
   readonly sandboxesCount: number;
   readonly isFiltered: boolean;
-  /** The ordered environment hosts eligible for `Save and next` when filtered (`isFiltered` is true). */
-  readonly settableFilteredHostIds: readonly string[];
-  /** The host rows currently matching a search or Differs filter, or `null` when unfiltered. */
+  /** The host rows currently matching a search or own settings filter, or `null` when unfiltered. */
   readonly filteredRows: readonly HostListRowItem[] | null;
   readonly virtualItems: readonly HostsVirtualItem[];
   readonly removableOfflineSandboxes: readonly RemovableOfflineSandbox[];
@@ -1052,115 +1086,8 @@ function appendPlainHostItems(
       kind: "host",
       key: `host-${host.hostId}`,
       host,
-      rightStatusOverride: null,
-      sublabel: null,
     });
   }
-}
-
-function buildDiffersHeadingItem(input: {
-  readonly envName: string;
-  readonly hostFilter: readonly string[] | null;
-  readonly hostFilterLabel: string | null;
-  readonly hits: readonly HostListRowItem[];
-  readonly totalDiffersCount: number;
-}): HostsVirtualItem {
-  if (input.hostFilter !== null) {
-    const counted = input.hits.filter((host) => host.hasDifferences).length;
-    return {
-      kind: "heading",
-      key: "heading-differs-scoped",
-      title: input.hostFilterLabel ?? `Differs from ${input.envName}`,
-      countText:
-        counted > 0
-          ? `${counted} of ${input.totalDiffersCount}`
-          : "No differences",
-      showAllTotal:
-        counted < input.totalDiffersCount ? input.totalDiffersCount : null,
-    };
-  }
-  return {
-    kind: "heading",
-    key: "heading-differs-all",
-    title: `Differs from ${input.envName}`,
-    countText:
-      input.totalDiffersCount > 0
-        ? String(input.totalDiffersCount)
-        : "No differences",
-    showAllTotal: null,
-  };
-}
-
-function buildDiffersFilteredItems(
-  input: BuildHostsListPresentationInput,
-  normalizedQuery: string,
-  totalDiffersCount: number,
-): {
-  readonly hits: readonly HostListRowItem[];
-  readonly virtualItems: readonly HostsVirtualItem[];
-} {
-  const { envHosts, envName } = input;
-  const hasQuery = normalizedQuery.length > 0;
-  const filterSet =
-    input.hostFilter === null ? null : new Set(input.hostFilter);
-  // "Not loaded" is only a null summary. A loaded empty map means every
-  // host in the narrowed list has been cleared, so it stays visible through
-  // the stick (or, before the summary arrives, through the filter) and is
-  // not counted.
-  const summaryNotLoaded = input.summaryByHostId === null;
-  const inDiffScope = (host: HostListRowItem): boolean => {
-    if (filterSet === null) return host.hasDifferences;
-    if (!filterSet.has(host.hostId)) return false;
-    if (summaryNotLoaded) return true;
-    return host.hasDifferences;
-  };
-  const hits = envHosts.filter(
-    (host) =>
-      (inDiffScope(host) || host.hostId === input.stickHostId) &&
-      (!hasQuery || hostMatchesSearch(host, normalizedQuery)),
-  );
-  if (hits.length === 0 && hasQuery) {
-    return {
-      hits,
-      virtualItems: [
-        {
-          kind: "empty",
-          key: "empty-no-match",
-          message: "No host matches",
-          testId: "hosts-list-no-match",
-        },
-      ],
-    };
-  }
-
-  const virtualItems: HostsVirtualItem[] = [
-    buildDiffersHeadingItem({
-      envName,
-      hostFilter: input.hostFilter,
-      hostFilterLabel: input.hostFilterLabel,
-      hits,
-      totalDiffersCount,
-    }),
-  ];
-  for (const host of hits) {
-    virtualItems.push({
-      kind: "host",
-      key: `host-${host.hostId}`,
-      host,
-      rightStatusOverride:
-        summaryNotLoaded || host.hasDifferences ? null : `Matches ${envName}`,
-      sublabel: null,
-    });
-  }
-  if (hits.length === 0) {
-    virtualItems.push({
-      kind: "empty",
-      key: "empty-no-diffs",
-      message: "No hosts differ",
-      testId: "hosts-list-no-differences",
-    });
-  }
-  return { hits, virtualItems };
 }
 
 function buildSearchOnlyItems(
@@ -1168,19 +1095,20 @@ function buildSearchOnlyItems(
   normalizedQuery: string,
 ): {
   readonly hits: readonly HostListRowItem[];
-  readonly inEnv: readonly HostListRowItem[];
   readonly virtualItems: readonly HostsVirtualItem[];
 } {
   const { envHosts, stillLocalHosts, envName } = input;
-  const hits = [...envHosts, ...stillLocalHosts].filter((host) =>
-    hostMatchesSearch(host, normalizedQuery),
+  const hits = [...envHosts, ...stillLocalHosts].filter(
+    (host) =>
+      (!input.ownOnly || host.hasDifferences) &&
+      (normalizedQuery.length === 0 ||
+        hostMatchesSearch(host, normalizedQuery)),
   );
   const inEnv = hits.filter((host) => !host.isStillLocal);
   const inLoc = hits.filter((host) => host.isStillLocal);
   if (hits.length === 0) {
     return {
       hits,
-      inEnv,
       virtualItems: [
         {
           kind: "empty",
@@ -1200,7 +1128,6 @@ function buildSearchOnlyItems(
         key: "heading-search-env",
         title: `In ${envName}`,
         countText: String(inEnv.length),
-        showAllTotal: null,
       });
       appendPlainHostItems(virtualItems, inEnv);
     }
@@ -1210,7 +1137,6 @@ function buildSearchOnlyItems(
         key: "heading-search-local",
         title: "Still local",
         countText: String(inLoc.length),
-        showAllTotal: null,
       });
       appendPlainHostItems(virtualItems, inLoc);
     }
@@ -1220,11 +1146,10 @@ function buildSearchOnlyItems(
       key: "heading-search-count",
       title: `${hits.length} of ${envHosts.length}`,
       countText: "",
-      showAllTotal: null,
     });
     appendPlainHostItems(virtualItems, hits);
   }
-  return { hits, inEnv, virtualItems };
+  return { hits, virtualItems };
 }
 
 function buildSandboxesSegmentItems(input: {
@@ -1244,7 +1169,6 @@ function buildSandboxesSegmentItems(input: {
       key: "heading-sbx-awake",
       title: "Awake",
       countText: String(awake.length),
-      showAllTotal: null,
     },
   ];
   appendPlainHostItems(virtualItems, awake);
@@ -1254,21 +1178,27 @@ function buildSandboxesSegmentItems(input: {
     key: "heading-sbx-suspended",
     title: "Suspended",
     countText: String(suspended.length),
-    showAllTotal: null,
   });
   const shownSuspended = input.suspendedExpanded
     ? suspended
     : suspended.slice(0, SUSPENDED_SANDBOXES_INITIAL_LIMIT);
   appendPlainHostItems(virtualItems, shownSuspended);
-  if (
-    !input.suspendedExpanded &&
-    suspended.length > SUSPENDED_SANDBOXES_INITIAL_LIMIT
-  ) {
-    virtualItems.push({
-      kind: "more-suspended",
-      key: "more-suspended",
-      hiddenCount: suspended.length - SUSPENDED_SANDBOXES_INITIAL_LIMIT,
-    });
+  if (suspended.length > SUSPENDED_SANDBOXES_INITIAL_LIMIT) {
+    // One key for both, so the row pressed keeps the focus.
+    virtualItems.push(
+      input.suspendedExpanded
+        ? {
+            kind: "fold-group",
+            key: "more-suspended",
+            group: "suspended",
+            label: "Show less",
+          }
+        : {
+            kind: "more-suspended",
+            key: "more-suspended",
+            hiddenCount: suspended.length - SUSPENDED_SANDBOXES_INITIAL_LIMIT,
+          },
+    );
   }
 
   if (input.offlineSandboxes.length > 0) {
@@ -1277,7 +1207,6 @@ function buildSandboxesSegmentItems(input: {
       key: "heading-sbx-offline",
       title: "Offline",
       countText: String(input.offlineSandboxes.length),
-      showAllTotal: null,
     });
     appendPlainHostItems(
       virtualItems,
@@ -1289,6 +1218,19 @@ function buildSandboxesSegmentItems(input: {
         kind: "more-offline-sandboxes",
         key: "more-offline-sandboxes",
         label: input.offlineShown > 0 ? `${remaining} more` : "Show",
+      });
+    }
+    if (input.offlineShown > 0) {
+      virtualItems.push({
+        kind: "fold-group",
+        // With none left to show, it stands where Show will: one key, so the
+        // row pressed keeps the focus.
+        key:
+          input.offlineSandboxes.length > input.offlineShown
+            ? "fold-offline-sandboxes"
+            : "more-offline-sandboxes",
+        group: "offline-sandboxes",
+        label: "Hide",
       });
     }
     if (input.removableCount > 0) {
@@ -1315,7 +1257,6 @@ function buildComputersSegmentItems(input: {
       key: "heading-in-env",
       title: `In ${input.envName}`,
       countText: String(input.computers.length),
-      showAllTotal: null,
     });
   }
   if (input.computers.length === 0) {
@@ -1335,7 +1276,6 @@ function buildComputersSegmentItems(input: {
       key: "heading-still-local",
       title: "Still local",
       countText: String(input.stillLocalHosts.length),
-      showAllTotal: null,
     });
     const onlineLocal = input.stillLocalHosts.filter((h) => h.isOnline);
     const shownLocal = input.localOfflineShown
@@ -1344,19 +1284,28 @@ function buildComputersSegmentItems(input: {
     appendPlainHostItems(virtualItems, shownLocal);
     const hiddenOfflineLocal =
       input.stillLocalHosts.length - onlineLocal.length;
-    if (!input.localOfflineShown && hiddenOfflineLocal > 0) {
-      virtualItems.push({
-        kind: "more-local-offline",
-        key: "more-local-offline",
-        hiddenCount: hiddenOfflineLocal,
-      });
+    if (hiddenOfflineLocal > 0) {
+      virtualItems.push(
+        input.localOfflineShown
+          ? {
+              kind: "fold-group",
+              key: "more-local-offline",
+              group: "local-offline",
+              label: `Hide ${hiddenOfflineLocal} offline`,
+            }
+          : {
+              kind: "more-local-offline",
+              key: "more-local-offline",
+              hiddenCount: hiddenOfflineLocal,
+            },
+      );
     }
   }
   return virtualItems;
 }
 
 /**
- * Builds the flat virtualized item list and `Save and next` queue for the
+ * Builds the flat virtualized item list for the
  * Hosts list pane.
  */
 export function buildHostsListPresentation(
@@ -1365,12 +1314,7 @@ export function buildHostsListPresentation(
   const { envHosts, stillLocalHosts, envName } = input;
   const normalizedQuery = input.query.trim().toLowerCase();
 
-  const searchVisible =
-    normalizedQuery.length > 0 ||
-    envHosts.length + stillLocalHosts.length >
-      SEARCH_FIELD_VISIBLE_ROW_THRESHOLD;
-  const totalDiffersCount = envHosts.filter((h) => h.hasDifferences).length;
-  const differsButtonVisible = totalDiffersCount > 0 || input.differs;
+  const ownCount = envHosts.filter((h) => h.hasDifferences).length;
 
   const computers = envHosts.filter((h) => h.kind === "computer");
   const sandboxes = envHosts.filter((h) => h.kind === "sandbox");
@@ -1383,41 +1327,15 @@ export function buildHostsListPresentation(
       : [],
   );
 
-  if (input.differs) {
-    const { hits, virtualItems } = buildDiffersFilteredItems(
-      input,
-      normalizedQuery,
-      totalDiffersCount,
-    );
+  if (input.ownOnly || normalizedQuery.length > 0) {
+    const { hits, virtualItems } = buildSearchOnlyItems(input, normalizedQuery);
     return {
-      searchVisible,
-      differsButtonVisible,
-      totalDiffersCount,
+      totalHosts: envHosts.length + stillLocalHosts.length,
+      ownCount,
       segmentToggleVisible: false,
       computersCount: computers.length,
       sandboxesCount: sandboxes.length,
       isFiltered: true,
-      settableFilteredHostIds: hits.map((h) => h.hostId),
-      filteredRows: hits,
-      virtualItems,
-      removableOfflineSandboxes,
-    };
-  }
-
-  if (normalizedQuery.length > 0) {
-    const { hits, inEnv, virtualItems } = buildSearchOnlyItems(
-      input,
-      normalizedQuery,
-    );
-    return {
-      searchVisible,
-      differsButtonVisible,
-      totalDiffersCount,
-      segmentToggleVisible: false,
-      computersCount: computers.length,
-      sandboxesCount: sandboxes.length,
-      isFiltered: true,
-      settableFilteredHostIds: inEnv.map((h) => h.hostId),
       filteredRows: hits,
       virtualItems,
       removableOfflineSandboxes,
@@ -1446,14 +1364,12 @@ export function buildHostsListPresentation(
         });
 
   return {
-    searchVisible,
-    differsButtonVisible,
-    totalDiffersCount,
+    totalHosts: envHosts.length + stillLocalHosts.length,
+    ownCount,
     segmentToggleVisible: hasComputers && sandboxes.length > 0,
     computersCount: computers.length,
     sandboxesCount: sandboxes.length,
     isFiltered: false,
-    settableFilteredHostIds: [],
     filteredRows: null,
     virtualItems,
     removableOfflineSandboxes,

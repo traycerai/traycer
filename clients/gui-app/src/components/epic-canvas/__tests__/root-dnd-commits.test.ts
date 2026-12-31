@@ -1,3 +1,5 @@
+import type { PlacedFocusTarget } from "@/stores/epics/canvas/store";
+import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   commitHeaderStripDrop,
@@ -27,6 +29,7 @@ import {
   resetSimulatorConnectRequestsForTests,
 } from "@/lib/simulator-view/simulator-connect-requests";
 import type { NavigateNestedFocus } from "@/lib/epic-nested-focus-navigation";
+import { useWorkspaceFileRevealStore } from "@/stores/epics/canvas/workspace-file-reveal-store";
 
 const TILE_SOURCE = {
   kind: "artifact-tab",
@@ -98,10 +101,21 @@ interface TestCanvasStore {
     node: unknown,
     options: { mode: unknown; index: number | null; source: unknown },
   ) => null;
+  placeTileInPaneFromSource: (
+    viewTabId: string,
+    groupId: string,
+    node: EpicCanvasTileRef,
+    options: { index: number | null },
+  ) => PlacedFocusTarget;
   moveTabOnTabStrip: (viewTabId: string, args: TabStripMoveArgs) => void;
   prepareMoveActiveTabOnTabStripFocusTarget: (
     viewTabId: string,
     args: TabStripMoveArgs,
+  ) => null;
+  prepareSetActiveTileTabFocusTarget: (
+    viewTabId: string,
+    paneId: string,
+    tileTabId: string,
   ) => null;
   splitPaneWithNode: (
     viewTabId: string,
@@ -109,6 +123,12 @@ interface TestCanvasStore {
     position: string,
     node: unknown,
   ) => void;
+  placeSplitPaneWithNode: (
+    viewTabId: string,
+    groupId: string,
+    position: string,
+    args: { node: EpicCanvasTileRef },
+  ) => PlacedFocusTarget;
   prepareSplitPaneWithNodeFocusTarget: (
     viewTabId: string,
     groupId: string,
@@ -163,6 +183,24 @@ const testState = vi.hoisted(() => ({
         return null;
       },
     ),
+    placeTileInPaneFromSource: vi.fn(
+      (
+        viewTabId: string,
+        groupId: string,
+        node: EpicCanvasTileRef,
+        options: { index: number | null },
+      ): PlacedFocusTarget => ({
+        target: null,
+        placement: testState.canvasStore.insertNodeOnTabStrip(
+          viewTabId,
+          groupId,
+          options.index,
+          node,
+        )
+          ? { kind: "created", instanceId: node.instanceId }
+          : { kind: "not-placed" },
+      }),
+    ),
     moveTabOnTabStrip:
       vi.fn<(viewTabId: string, args: TabStripMoveArgs) => void>(),
     prepareMoveActiveTabOnTabStripFocusTarget: vi.fn(
@@ -171,7 +209,19 @@ const testState = vi.hoisted(() => ({
         return null;
       },
     ),
+    prepareSetActiveTileTabFocusTarget: vi.fn(() => null),
     splitPaneWithNode: vi.fn(),
+    placeSplitPaneWithNode: vi.fn(
+      (viewTabId, groupId, position, { node }): PlacedFocusTarget => {
+        testState.canvasStore.splitPaneWithNode(
+          viewTabId,
+          groupId,
+          position,
+          node,
+        );
+        return { target: null, placement: { kind: "not-placed" } };
+      },
+    ),
     prepareSplitPaneWithNodeFocusTarget: vi.fn(
       (viewTabId, groupId, position, node) => {
         testState.canvasStore.splitPaneWithNode(
@@ -260,19 +310,24 @@ const rawNestedFocus: NavigateNestedFocus = (_epicId, _tabId, prepare) =>
  */
 function seedCanvasWithTerminalTile(): void {
   testState.canvasStore.canvasByTabId = {
-    [VIEW_TAB_ID]: {
-      root: {
-        kind: "pane",
-        id: "group-a",
-        tabInstanceIds: [TERMINAL_TILE.instanceId],
-        activeTabId: TERMINAL_TILE.instanceId,
-        previewTabId: null,
-        activationHistory: [TERMINAL_TILE.instanceId],
-      },
-      activePaneId: "group-a",
-      tilesByInstanceId: { [TERMINAL_TILE.instanceId]: TERMINAL_TILE },
-      sizesByGroupId: {},
+    [VIEW_TAB_ID]: canvasHolding(TERMINAL_TILE),
+  };
+}
+
+/** A canvas whose one pane, `group-a`, holds `tile`. */
+function canvasHolding(tile: { readonly instanceId: string }) {
+  return {
+    root: {
+      kind: "pane",
+      id: "group-a",
+      tabInstanceIds: [tile.instanceId],
+      activeTabId: tile.instanceId,
+      previewTabId: null,
+      activationHistory: [tile.instanceId],
     },
+    activePaneId: "group-a",
+    tilesByInstanceId: { [tile.instanceId]: tile },
+    sizesByGroupId: {},
   };
 }
 
@@ -1121,7 +1176,7 @@ describe("root dnd commits - tile source commit routing", () => {
     expect(testState.canvasStore.insertNodeOnTabStrip).not.toHaveBeenCalled();
   });
 
-  it("moves an already-open ref to the drop pane instead of focusing it", () => {
+  it("moves an already-open ref to the drop pane instead of focusing it where it was", () => {
     seedCanvasWithTerminalTile();
 
     commitResolvedCanvasDrop(
@@ -1306,6 +1361,142 @@ describe("root dnd commits - simulator tile connect request", () => {
   });
 });
 
+describe("root dnd commits - a dropped file's line", () => {
+  const FILE_REF = {
+    id: "workspace-file:test-host:/repo:src/app.ts",
+    instanceId: "inst-file",
+    type: "workspace-file",
+    name: "app.ts",
+    hostId: TEST_HOST_ID,
+    workspacePath: "/repo",
+    filePath: "src/app.ts",
+  } as const;
+  const LINE = { line: 12, col: 3 };
+
+  function fileSource(reveal: typeof LINE | undefined) {
+    return {
+      kind: "workspace-file",
+      epicId: EPIC_ID,
+      viewTabId: VIEW_TAB_ID,
+      ref: FILE_REF,
+      reveal,
+    } as const;
+  }
+
+  /** The one request for the file's line, filed for the view `viewTabId`. */
+  function requestIn(viewTabId: string) {
+    return { [`${viewTabId}\u0000${FILE_REF.id}`]: { ...LINE, nonce: 1 } };
+  }
+
+  function resetRevealRequests(): void {
+    resetStores();
+    useWorkspaceFileRevealStore.setState({ targetsByKey: {} }, true);
+    testState.canvasStore.insertNodeOnTabStrip = vi.fn();
+    testState.canvasStore.splitPaneWithNode = vi.fn();
+  }
+
+  /** The store's double, holding the file in whichever view a drop opens it. */
+  function holdDroppedTiles(): void {
+    testState.canvasStore.insertNodeOnTabStrip = vi.fn((viewTabId: string) => {
+      testState.canvasStore.canvasByTabId = {
+        [viewTabId]: canvasHolding(FILE_REF),
+      };
+      return true;
+    });
+    testState.canvasStore.openTileInNewTab = vi.fn(() => {
+      testState.canvasStore.canvasByTabId = {
+        "new-tab": canvasHolding(FILE_REF),
+      };
+      return "new-tab";
+    });
+  }
+
+  function canvasDrop(
+    reveal: typeof LINE | undefined,
+    position: "center" | "right",
+  ): boolean {
+    return commitResolvedCanvasDrop(
+      {
+        source: fileSource(reveal),
+        target: {
+          kind: "artifact-tab-group-body",
+          viewTabId: VIEW_TAB_ID,
+          groupId: "group-a",
+          tabCount: 0,
+        },
+        preview: {
+          kind: "artifact-tab-group-body",
+          groupId: "group-a",
+          position,
+        },
+      },
+      rawNestedFocus,
+    );
+  }
+
+  beforeEach(() => {
+    resetRevealRequests();
+    holdDroppedTiles();
+  });
+  afterEach(resetRevealRequests);
+
+  it.each([
+    {
+      file: "a line",
+      reveal: LINE,
+      requested: requestIn(VIEW_TAB_ID),
+    },
+    { file: "no line", reveal: undefined, requested: {} },
+  ])(
+    "asks the view a canvas drop lands in, for a file naming $file",
+    ({ reveal, requested }) => {
+      expect(canvasDrop(reveal, "center")).toBe(true);
+
+      expect(useWorkspaceFileRevealStore.getState().targetsByKey).toEqual(
+        requested,
+      );
+    },
+  );
+
+  it.each([
+    { file: "a line", reveal: LINE, requested: requestIn("new-tab") },
+    { file: "no line", reveal: undefined, requested: {} },
+  ])(
+    "asks the view a header strip drop opens, for a file naming $file",
+    ({ reveal, requested }) => {
+      expect(commitHeaderStripDrop(fileSource(reveal), 0)).not.toBeNull();
+
+      expect(useWorkspaceFileRevealStore.getState().targetsByKey).toEqual(
+        requested,
+      );
+    },
+  );
+
+  it("asks for no line when the drop's pane is gone and no tile opens", () => {
+    // The split is refused, and so is the tab the drop falls back to.
+    testState.canvasStore.insertNodeOnTabStrip = vi.fn();
+
+    canvasDrop(LINE, "right");
+
+    expect(testState.canvasStore.splitPaneWithNode).toHaveBeenCalledOnce();
+    expect(testState.canvasStore.insertNodeOnTabStrip).toHaveBeenCalledOnce();
+    expect(useWorkspaceFileRevealStore.getState().targetsByKey).toEqual({});
+  });
+
+  it("opens each drop of one link as a tile of its own", () => {
+    commitHeaderStripDrop(fileSource(undefined), 0);
+    commitHeaderStripDrop(fileSource(undefined), 1);
+
+    const [[, first], [, second]] = vi.mocked(
+      testState.canvasStore.openTileInNewTab,
+    ).mock.calls;
+    expect(first).toMatchObject({ id: FILE_REF.id });
+    expect(second).toMatchObject({ id: FILE_REF.id });
+    // Alike in all the link decides, so only the instance can tell them apart.
+    expect(second).not.toEqual(first);
+  });
+});
+
 describe("root dnd commits - header strip", () => {
   beforeEach(resetStores);
   afterEach(resetStores);
@@ -1345,7 +1536,7 @@ describe("root dnd commits - header strip", () => {
 
     const result = commitHeaderStripDrop(
       {
-        kind: "git-diff-tile",
+        kind: "diff-tile",
         epicId: EPIC_ID,
         viewTabId: VIEW_TAB_ID,
         tile: GIT_DIFF_TILE,
@@ -1356,9 +1547,10 @@ describe("root dnd commits - header strip", () => {
     // Atomic open: the single store write carries the insert index; no
     // follow-up moveOpenTab (which exposed a transient appended order to the
     // tab-sync subscriber).
+    const anyInstanceId: unknown = expect.any(String);
     expect(testState.canvasStore.openTileInNewTab).toHaveBeenCalledWith(
       EPIC_ID,
-      GIT_DIFF_TILE,
+      { ...GIT_DIFF_TILE, instanceId: anyInstanceId },
       1,
     );
     expect(testState.canvasStore.moveOpenTab).not.toHaveBeenCalled();

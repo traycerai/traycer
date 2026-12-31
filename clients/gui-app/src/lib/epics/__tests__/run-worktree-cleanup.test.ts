@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { AUTHENTICATED_USER_FIXTURE_ID } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import type {
   WorktreeDeleteBatchConnectionStatus,
@@ -13,6 +13,7 @@ import { WsStreamClient } from "@traycer-clients/shared/host-transport/ws-stream
 import { hostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import type { DurableStreamTransport } from "@/lib/host/durable-stream-transport";
+import { appLogger } from "@/lib/logger";
 import {
   runWorktreeCleanup,
   type WorktreeCleanupOutcome,
@@ -376,6 +377,27 @@ describe("runWorktreeCleanup on a current host", () => {
       ],
       uncertain: [],
     });
+  });
+
+  it("logs a host rejection by reason length only, and settles with the full reason", async () => {
+    const warn = vi.spyOn(appLogger, "warn").mockImplementation(() => {});
+    onTestFinished(() => warn.mockRestore());
+    const hostile = "/Users/ann/secret plan\nforged line";
+    const promise = runTaskCleanup(["/wt/a"]);
+    reachHost();
+    commandCallbacks().onCommandFailed(hostile);
+
+    await expect(promise).resolves.toEqual({
+      removed: [],
+      failed: [{ worktreePath: "/wt/a", reason: hostile }],
+      uncertain: [],
+    });
+    expect(warn.mock.calls).toEqual([
+      [
+        "[worktree-cleanup] host rejected the command",
+        { hostId: "host-1", reasonChars: hostile.length },
+      ],
+    ]);
   });
 
   it("ignores normal startup statuses", async () => {

@@ -2,15 +2,15 @@ import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id"
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { readLocalHostIdSnapshot } from "@/lib/host/local-host-id-snapshot";
 import {
+  servingComputerHostIdOf,
   useSelectionAuthorityStore,
   type SelectionAuthorityStoreState,
 } from "@/stores/host/selection-authority-store";
 
 /**
- * Whether Traycer cloud serves and a computer-only call aimed at `hostId`
- * cannot be taken, so the control that sends it is shown disabled. It agrees
- * with dispatch, which refuses a computer's work aimed at the cloud or at no
- * host, and sends it to any other named host:
+ * Whether dispatch cannot give a computer's work to `hostId`. It refuses work
+ * aimed at the cloud or at no host, and sends it to any other named host, so
+ * this is:
  *
  * - the cloud itself, or no host, or a host the app has no lease for (no row
  *   to send it to);
@@ -26,6 +26,25 @@ import {
  * computer) reads `connecting` while it is up and no surface holds a session
  * to it, and a send dials it: it is left enabled unless `dead`.
  */
+export function dispatchRefusesHost(
+  state: Pick<SelectionAuthorityStoreState, "leases" | "returnWatchHostIds">,
+  hostId: string | null,
+  readLocalHostId: () => string | null,
+): boolean {
+  if (hostId === null || hostId === POOL_HOST_ID) return true;
+  const lease = state.leases.find((candidate) => candidate.hostId === hostId);
+  if (lease === undefined || lease.status === "dead") return true;
+  if (lease.status === "ready") return false;
+  return (
+    state.returnWatchHostIds.includes(hostId) || hostId === readLocalHostId()
+  );
+}
+
+/**
+ * Whether Traycer cloud serves and a computer-only call aimed at `hostId`
+ * cannot be taken ({@link dispatchRefusesHost}), so the control that sends it
+ * is shown disabled.
+ */
 export function poolComputerUnavailable(
   state: Pick<
     SelectionAuthorityStoreState,
@@ -34,13 +53,24 @@ export function poolComputerUnavailable(
   hostId: string | null,
   readLocalHostId: () => string | null,
 ): boolean {
-  if (state.servingPeer?.kind !== "pool") return false;
-  if (hostId === null || hostId === POOL_HOST_ID) return true;
-  const lease = state.leases.find((candidate) => candidate.hostId === hostId);
-  if (lease === undefined || lease.status === "dead") return true;
-  if (lease.status === "ready") return false;
   return (
-    state.returnWatchHostIds.includes(hostId) || hostId === readLocalHostId()
+    state.servingPeer?.kind === "pool" &&
+    dispatchRefusesHost(state, hostId, readLocalHostId)
+  );
+}
+
+/**
+ * Whether a new bot has no host to go to: none resolved, or dispatch refuses
+ * the one that did. The serving computer is taken on the app's word, through
+ * a reconnect or a busy moment.
+ */
+export function useNewBotHostUnavailable(hostId: string | null): boolean {
+  const localHostId = useReactiveLocalHostId();
+  return useSelectionAuthorityStore(
+    (state) =>
+      state.servingPeer !== null &&
+      (hostId === null || servingComputerHostIdOf(state) !== hostId) &&
+      dispatchRefusesHost(state, hostId, () => localHostId),
   );
 }
 

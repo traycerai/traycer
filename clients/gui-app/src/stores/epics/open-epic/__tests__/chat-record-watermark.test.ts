@@ -9,6 +9,7 @@
 import { describe, expect, it } from "vitest";
 import type {
   ChatRecordSummaryStreamV112,
+  ChatRecordSummaryV116,
   ChatRecordSummaryStreamV113,
   ChatRecordWatermark,
   CompatibleChatRecordSummary,
@@ -21,7 +22,7 @@ import {
   createChatRecordTable,
   type ChatRecordTable,
 } from "../runtime/chat-record-table";
-import { EMPTY_PROJECTED_SLICES, EMPTY_RECORD_STAND_INS } from "../types";
+import { EMPTY_RECORD_STAND_INS, type ChatsSlice } from "../types";
 
 const EPIC_ID = "epic-watermark";
 const OWNER = "user-a";
@@ -31,7 +32,12 @@ type ListedRow = Omit<CompatibleChatRecordSummary, "originHostId"> &
   Pick<ChatRecordSummaryStreamV112, "publicId"> & {
     readonly originHostId: string;
     readonly ownerEpoch: ChatRecordWatermark | null;
-  };
+  } & Partial<
+    Pick<
+      ChatRecordSummaryV116,
+      "chatKind" | "threadOf" | "anchorMessageId" | "anchorAt" | "parentKind"
+    >
+  >;
 
 function row(overrides: Partial<ListedRow>): ListedRow {
   return {
@@ -89,12 +95,32 @@ function remove(
   };
 }
 
-function freshTable(viewer: string | null) {
+function tableServedBy(servingHostId: string, viewer: string | null) {
   return createChatRecordTable({
     getCurrentUserId: () => viewer,
+    servingHostId: () => servingHostId,
     onBeforePublish: () => undefined,
     now: () => 0,
   });
+}
+
+function freshTable(viewer: string | null) {
+  return tableServedBy("host-serving", viewer);
+}
+
+function tableForMutableViewer(initialViewer: string | null) {
+  let viewer = initialViewer;
+  return {
+    table: createChatRecordTable({
+      getCurrentUserId: () => viewer,
+      servingHostId: () => "host-serving",
+      onBeforePublish: () => undefined,
+      now: () => 0,
+    }),
+    setViewer: (nextViewer: string | null) => {
+      viewer = nextViewer;
+    },
+  };
 }
 
 describe("one chat id from two origins", () => {
@@ -155,6 +181,234 @@ describe("one chat id from two origins", () => {
 
     const afterB = table.applyDelta(remove("host-B", 1, "deleted"));
     expect(afterB?.chatRecords.byId[CHAT].title).toBe("A r5");
+  });
+});
+
+describe("the newest copy wins within one answer", () => {
+  it.each([
+    ["lower epoch first", (rows: ListedRow[]) => rows],
+    ["higher epoch first", (rows: ListedRow[]) => rows.reverse()],
+  ] as const)(
+    "uses the higher owner epoch with a lower revision, %s",
+    (_order, order) => {
+      const oldCopy = row({
+        ownerEpoch: 0,
+        revision: 9,
+        title: "old",
+        chatKind: "bot",
+      });
+      const newCopy = row({
+        ownerEpoch: 1,
+        revision: 1,
+        title: "new",
+        chatKind: "agent",
+        parentChatId: "bot-new",
+      });
+      const table = freshTable(null);
+
+      table.applyRecords(order([oldCopy, newCopy]), null);
+
+      const current = table.current().byId[CHAT];
+      expect(current).toMatchObject({
+        title: "new",
+        chatKind: "agent",
+        parentId: "bot-new",
+      });
+      expect(current.threadOf).toBeUndefined();
+      expect(current.anchorMessageId).toBeUndefined();
+      expect(current.anchorAt).toBeUndefined();
+    },
+  );
+
+  it.each([
+    ["revision 6 before 5", (rows: ListedRow[]) => rows],
+    ["revision 5 before 6", (rows: ListedRow[]) => rows.reverse()],
+  ] as const)(
+    "uses revision 6 over revision 5 in one epoch while held revision is 4, %s",
+    (_order, order) => {
+      const table = freshTable(null);
+      table.applyRecords(
+        [row({ ownerEpoch: 2, revision: 4, title: "held", chatKind: "bot" })],
+        null,
+      );
+
+      table.applyRecords(
+        order([
+          row({
+            ownerEpoch: 2,
+            revision: 6,
+            title: "new",
+            chatKind: "agent",
+            parentChatId: "bot-a",
+          }),
+          row({
+            ownerEpoch: 2,
+            revision: 5,
+            title: "middle",
+            chatKind: "thread",
+            threadOf: "bot-a",
+          }),
+        ]),
+        null,
+      );
+
+      const current = table.current().byId[CHAT];
+      expect(current).toMatchObject({
+        title: "new",
+        chatKind: "agent",
+        parentId: "bot-a",
+      });
+      expect(current.threadOf).toBeUndefined();
+    },
+  );
+
+  it.each([
+    ["lower epoch first", (rows: ListedRow[]) => rows],
+    ["higher epoch first", (rows: ListedRow[]) => rows.reverse()],
+  ] as const)(
+    "does not combine an equal revision across epochs, %s",
+    (_order, order) => {
+      const table = freshTable(null);
+
+      table.applyRecords(
+        order([
+          row({
+            ownerEpoch: 0,
+            revision: 3,
+            title: "old",
+            chatKind: "thread",
+            threadOf: "bot-old",
+            anchorMessageId: "old-anchor",
+            anchorAt: 11,
+          }),
+          row({ ownerEpoch: 1, revision: 3, title: "new" }),
+        ]),
+        null,
+      );
+
+      const current = table.current().byId[CHAT];
+      expect(current.title).toBe("new");
+      expect(current.chatKind).toBeUndefined();
+      expect(current.threadOf).toBeUndefined();
+      expect(current.anchorMessageId).toBeUndefined();
+      expect(current.anchorAt).toBeUndefined();
+    },
+  );
+});
+
+describe("rows tied in one answer keep a complete place together", () => {
+  it("keeps bot without a parent when tied with a parent-only row", () => {
+    const bot = row({
+      ownerEpoch: 0,
+      revision: 5,
+      chatKind: "bot",
+      parentChatId: null,
+      parentKind: "none",
+    });
+    const parentOnly = row({
+      ownerEpoch: 0,
+      revision: 5,
+      parentChatId: "bot-A",
+      parentKind: "chat",
+    });
+    const answers: readonly (readonly ListedRow[])[] = [
+      [bot, parentOnly],
+      [parentOnly, bot],
+    ];
+    const observed = answers.map((answer) => {
+      const table = freshTable(OWNER);
+      table.applyRecords(
+        [
+          row({
+            ownerEpoch: 0,
+            revision: 4,
+            chatKind: "agent",
+            parentChatId: "bot-A",
+          }),
+        ],
+        null,
+      );
+      table.applyRecords(answer, null);
+      const chat = table.current().byId[CHAT];
+      return {
+        chatKind: chat.chatKind,
+        parentId: chat.parentId,
+        threadOf: chat.threadOf ?? null,
+        anchorMessageId: chat.anchorMessageId ?? null,
+        anchorAt: chat.anchorAt ?? null,
+      };
+    });
+
+    expect(observed).toEqual([
+      {
+        chatKind: "bot",
+        parentId: null,
+        threadOf: null,
+        anchorMessageId: null,
+        anchorAt: null,
+      },
+      {
+        chatKind: "bot",
+        parentId: null,
+        threadOf: null,
+        anchorMessageId: null,
+        anchorAt: null,
+      },
+    ]);
+  });
+
+  it("keeps the thread and its starting point together when tied with an incomplete row", () => {
+    const thread = row({
+      ownerEpoch: 0,
+      revision: 5,
+      chatKind: "thread",
+      parentChatId: "bot-A",
+      threadOf: "bot-A",
+      anchorMessageId: "message-A",
+      anchorAt: 25,
+    });
+    const incomplete = row({
+      ownerEpoch: 0,
+      revision: 5,
+      parentChatId: "bot-A",
+    });
+    const answers: readonly (readonly ListedRow[])[] = [
+      [thread, incomplete],
+      [incomplete, thread],
+    ];
+    const observed = answers.map((answer) => {
+      const table = freshTable(OWNER);
+      table.applyRecords(
+        [row({ ownerEpoch: 0, revision: 4, chatKind: "bot" })],
+        null,
+      );
+      table.applyRecords(answer, null);
+      const chat = table.current().byId[CHAT];
+      return {
+        chatKind: chat.chatKind,
+        parentId: chat.parentId,
+        threadOf: chat.threadOf ?? null,
+        anchorMessageId: chat.anchorMessageId ?? null,
+        anchorAt: chat.anchorAt ?? null,
+      };
+    });
+
+    expect(observed).toEqual([
+      {
+        chatKind: "thread",
+        parentId: "bot-A",
+        threadOf: "bot-A",
+        anchorMessageId: "message-A",
+        anchorAt: 25,
+      },
+      {
+        chatKind: "thread",
+        parentId: "bot-A",
+        threadOf: "bot-A",
+        anchorMessageId: "message-A",
+        anchorAt: 25,
+      },
+    ]);
   });
 });
 
@@ -333,6 +587,458 @@ describe("a list row that states no watermark (a host older than this app)", () 
   });
 });
 
+const OTHER_CHATS = ["chat-2", "chat-3", "chat-4", "chat-5"];
+
+/** What a session shows of the viewer's chats, all living on host-A. */
+function shownOnHostA(chatIds: readonly string[]): ChatsSlice {
+  const earlier = tableServedBy("host-A", OWNER);
+  earlier.applyRecords(
+    chatIds.map((chatId) => row({ chatId })),
+    null,
+  );
+  return earlier.current();
+}
+
+/** A table of a successor served by `servingHostId`, holding those chats. */
+function holding(servingHostId: string, chatIds: readonly string[]) {
+  const table = tableServedBy(servingHostId, OWNER);
+  table.carryProvisionalRows(shownOnHostA(chatIds), EMPTY_RECORD_STAND_INS);
+  return table;
+}
+
+describe("carried rows over the successor's own lists", () => {
+  it("stay when a list from another host names none of them, however often it says so", () => {
+    const table = holding("host-B", [CHAT, "chat-2"]);
+
+    table.applyRecords([], null);
+    expect(table.current().allIds).toEqual([CHAT, "chat-2"]);
+
+    table.applyRecords([], null);
+    expect(table.current().allIds).toEqual([CHAT, "chat-2"]);
+  });
+
+  it("stay beside the one chat a list names", () => {
+    const table = holding("host-B", [CHAT, ...OTHER_CHATS]);
+
+    table.applyRecords([row({ title: "Served", revision: 2 })], null);
+
+    expect(table.current().allIds).toEqual([CHAT, ...OTHER_CHATS]);
+    expect(table.current().byId[CHAT].title).toBe("Served");
+    expect(Object.keys(table.standIns().provisionalChatSourceHosts)).toEqual(
+      OTHER_CHATS,
+    );
+  });
+
+  it("go with a list from the host they live on", () => {
+    const table = holding("host-A", [CHAT, "chat-2"]);
+
+    table.applyRecords([row({ chatId: "chat-2" })], null);
+
+    expect(table.current().allIds).toEqual(["chat-2"]);
+  });
+
+  it.each([
+    { chat: "with no known host", facts: { hostId: null } },
+    { chat: "of another person", facts: { ownedByViewer: false } },
+  ])("go with any list for a chat $chat", ({ facts }) => {
+    const shown = shownOnHostA([CHAT, "chat-2"]);
+    const table = tableServedBy("host-B", OWNER);
+    table.carryProvisionalRows(
+      {
+        ...shown,
+        byId: { ...shown.byId, [CHAT]: { ...shown.byId[CHAT], ...facts } },
+      },
+      EMPTY_RECORD_STAND_INS,
+    );
+    expect(table.current().allIds).toEqual([CHAT, "chat-2"]);
+
+    table.applyRecords([], null);
+
+    expect(table.current().allIds).toEqual(["chat-2"]);
+  });
+
+  it.each([
+    { from: "the host it was shown on", record: {} },
+    { from: "another host", record: { originHostId: "host-B" } },
+    {
+      from: "another host, under the team that now owns it",
+      record: { originHostId: "host-B", ownerUserId: "env_team" },
+    },
+  ])(
+    "do not come back for a chat a list or a single row from $from has shown",
+    ({ record }) => {
+      const listed = holding("host-C", [CHAT, "chat-2"]);
+      listed.applyRecords([row(record)], null);
+      listed.applyRecords([], null);
+      expect(listed.current().allIds).toEqual(["chat-2"]);
+
+      const announced = holding("host-C", [CHAT, "chat-2"]);
+      announced.applyRecords([], null);
+      announced.applyDelta(upsert(record));
+      expect(announced.current().allIds).toEqual([CHAT, "chat-2"]);
+      announced.applyRecords([], announced.ingestSeq());
+      expect(announced.current().allIds).toEqual(["chat-2"]);
+    },
+  );
+
+  it("stay when a read fails after a list", () => {
+    const table = holding("host-B", [CHAT]);
+    table.applyRecords([], null);
+
+    expect(table.retireProvisionalRows()).toBeNull();
+
+    expect(table.current().allIds).toEqual([CHAT]);
+  });
+
+  it.each([
+    {
+      report: "a deletion on the host it was shown on",
+      apply: (table: ChatRecordTable) =>
+        table.applyDelta(remove("host-A", 0, "deleted")),
+    },
+    {
+      report: "a deletion on the host it moved to",
+      apply: (table: ChatRecordTable) =>
+        table.applyDelta(remove("host-C", 1, "deleted")),
+    },
+    {
+      report: "a confirmed deletion on the host it moved to",
+      apply: (table: ChatRecordTable) =>
+        table.applyConfirmedMutation({
+          kind: "remove",
+          ownerUserId: OWNER,
+          originHostId: "host-C",
+          chatId: CHAT,
+        }),
+    },
+  ])("lose that chat alone to $report, for good", ({ apply }) => {
+    const table = holding("host-B", [CHAT, "chat-2"]);
+    apply(table);
+    expect(table.current().allIds).toEqual(["chat-2"]);
+
+    table.carryProvisionalRows(
+      shownOnHostA([CHAT, "chat-2"]),
+      EMPTY_RECORD_STAND_INS,
+    );
+    expect(table.current().allIds).toEqual(["chat-2"]);
+
+    const answered = holding("host-B", [CHAT, "chat-2"]);
+    answered.applyRecords([], null);
+    apply(answered);
+    expect(answered.current().allIds).toEqual(["chat-2"]);
+  });
+
+  it("stay when their chat is reported as moved off another host", () => {
+    const table = holding("host-B", [CHAT]);
+    table.applyRecords([], null);
+
+    table.applyDelta(remove("host-C", 1, "moved"));
+
+    expect(table.current().allIds).toEqual([CHAT]);
+  });
+});
+
+describe("a chat's place before across copies and viewers", () => {
+  const note = {
+    version: 1,
+    state: "unfolded",
+    parentBefore: null,
+    madeNew: true,
+  } as const;
+
+  const sameRevisionReads = [
+    {
+      name: "a confirmed upsert",
+      apply: (table: ChatRecordTable) =>
+        table.applyConfirmedMutation({
+          kind: "upsert",
+          record: row({ revision: 4 }),
+        }),
+    },
+    {
+      name: "an unlisted read",
+      apply: (table: ChatRecordTable) =>
+        table.applyUnlistedRows({
+          read: [row({ revision: 4 })],
+          kept: [],
+          streamed: [],
+          ended: [],
+        }),
+    },
+  ] as const;
+
+  it.each(sameRevisionReads)(
+    "keeps the pushed place through $name at the same revision",
+    ({ apply }) => {
+      const table = freshTable(OWNER);
+      table.applyDelta(upsert({ revision: 4, oldHistory: note }));
+
+      apply(table);
+
+      expect(table.current().byId[CHAT].oldHistory).toEqual(note);
+    },
+  );
+
+  it("keeps the noted fact through a same-revision doc-resident refresh", () => {
+    const table = freshTable(OWNER);
+    table.applyRecords(
+      [row({ revision: 4, docResident: true, oldHistory: note })],
+      null,
+    );
+
+    table.applyRecords(
+      [row({ revision: 4, docResident: true })],
+      table.ingestSeq(),
+    );
+
+    expect(table.current().byId[CHAT].oldHistory).toEqual(note);
+  });
+
+  it("drops the note when a confirmed upsert advances the revision without history", () => {
+    const table = freshTable(OWNER);
+    table.applyDelta(upsert({ revision: 4, oldHistory: note }));
+
+    table.applyConfirmedMutation({
+      kind: "upsert",
+      record: row({ revision: 5 }),
+    });
+
+    expect(table.current().byId[CHAT].oldHistory).toBeUndefined();
+  });
+
+  it("carries the place from an earlier duplicate row to the folded row", () => {
+    const table = freshTable(OWNER);
+    table.applyRecords(
+      [
+        row({
+          revision: 4,
+          oldHistory: {
+            version: 1,
+            state: "unfolded",
+            parentBefore: "parent-1",
+            madeNew: true,
+          },
+        }),
+        row({
+          revision: 5,
+          oldHistory: {
+            version: 1,
+            state: "folded",
+            messageId: "msg-5",
+            at: 50,
+          },
+        }),
+      ],
+      null,
+    );
+
+    expect(table.current().byId[CHAT].oldHistory).toEqual({
+      version: 1,
+      state: "folded",
+      messageId: "msg-5",
+      at: 50,
+      parentBefore: "parent-1",
+      madeNew: true,
+    });
+  });
+
+  it("carries the place from a later duplicate row to the folded row", () => {
+    const table = freshTable(OWNER);
+    table.applyRecords(
+      [
+        row({
+          revision: 5,
+          oldHistory: {
+            version: 1,
+            state: "folded",
+            messageId: "msg-5",
+            at: 50,
+          },
+        }),
+        row({
+          revision: 4,
+          oldHistory: {
+            version: 1,
+            state: "unfolded",
+            parentBefore: "parent-1",
+            madeNew: true,
+          },
+        }),
+      ],
+      null,
+    );
+
+    expect(table.current().byId[CHAT].oldHistory).toEqual({
+      version: 1,
+      state: "folded",
+      messageId: "msg-5",
+      at: 50,
+      parentBefore: "parent-1",
+      madeNew: true,
+    });
+  });
+
+  it("omits madeNew when its row has no parentBefore", () => {
+    const table = freshTable(OWNER);
+    table.applyRecords(
+      [
+        row({
+          revision: 4,
+          oldHistory: { version: 1, state: "unfolded", madeNew: true },
+        }),
+      ],
+      null,
+    );
+
+    expect(table.current().byId[CHAT].oldHistory).toStrictEqual({
+      version: 1,
+      state: "unfolded",
+    });
+  });
+
+  it("starts without a place on a higher owner epoch", () => {
+    const table = freshTable(OWNER);
+    table.applyRecords(
+      [
+        row({
+          revision: 4,
+          ownerEpoch: 1,
+          oldHistory: {
+            version: 1,
+            state: "unfolded",
+            parentBefore: "parent-1",
+          },
+        }),
+      ],
+      null,
+    );
+
+    table.applyRecords(
+      [
+        row({
+          revision: 1,
+          ownerEpoch: 2,
+          oldHistory: { version: 1, state: "unfolded" },
+        }),
+      ],
+      table.ingestSeq(),
+    );
+
+    expect(table.current().byId[CHAT].oldHistory).toStrictEqual({
+      version: 1,
+      state: "unfolded",
+    });
+  });
+
+  it("does not merge a place between different owner epochs in one answer", () => {
+    const table = freshTable(OWNER);
+    table.applyRecords(
+      [
+        row({
+          revision: 4,
+          ownerEpoch: 1,
+          oldHistory: {
+            version: 1,
+            state: "unfolded",
+            parentBefore: "parent-1",
+          },
+        }),
+        row({
+          revision: 4,
+          ownerEpoch: 2,
+          oldHistory: { version: 1, state: "unfolded" },
+        }),
+      ],
+      null,
+    );
+
+    expect(table.current().byId[CHAT].oldHistory).toEqual({
+      version: 1,
+      state: "unfolded",
+    });
+  });
+
+  it("clears the held place on account change and accepts the new viewer's same-revision answer", () => {
+    const { table, setViewer } = tableForMutableViewer(OWNER);
+    table.applyRecords(
+      [
+        row({
+          ownerUserId: "env_team",
+          revision: 4,
+          oldHistory: {
+            version: 1,
+            state: "unfolded",
+            parentBefore: "parent-1",
+          },
+        }),
+      ],
+      null,
+    );
+
+    setViewer("user-b");
+    table.republishForCurrentUser();
+
+    expect(table.current().byId[CHAT]).toBeUndefined();
+
+    table.applyRecords(
+      [
+        row({
+          ownerUserId: "env_team",
+          origin: "own",
+          revision: 4,
+          oldHistory: {
+            version: 1,
+            state: "unfolded",
+            parentBefore: null,
+            madeNew: true,
+          },
+        }),
+      ],
+      table.ingestSeq(),
+    );
+
+    expect(table.current().byId[CHAT].oldHistory).toEqual({
+      version: 1,
+      state: "unfolded",
+      parentBefore: null,
+      madeNew: true,
+    });
+  });
+
+  it("does not carry madeNew to the next viewer's same-revision answer", () => {
+    const { table, setViewer } = tableForMutableViewer(OWNER);
+    table.applyRecords(
+      [
+        row({
+          ownerUserId: "env_team",
+          revision: 4,
+          oldHistory: { version: 1, state: "unfolded", madeNew: true },
+        }),
+      ],
+      null,
+    );
+
+    setViewer("user-b");
+    table.republishForCurrentUser();
+    table.applyRecords(
+      [
+        row({
+          ownerUserId: "env_team",
+          origin: "own",
+          revision: 4,
+          oldHistory: { version: 1, state: "unfolded" },
+        }),
+      ],
+      table.ingestSeq(),
+    );
+
+    expect(table.current().byId[CHAT].oldHistory).toStrictEqual({
+      version: 1,
+      state: "unfolded",
+    });
+  });
+});
+
 describe("rows carried across a session replacement", () => {
   it("keep the host they were shown on, with an unknown home", () => {
     const earlier = freshTable(OWNER);
@@ -404,6 +1110,7 @@ describe("rows carried across a session replacement", () => {
     let viewer: string | null = OWNER;
     const table = createChatRecordTable({
       getCurrentUserId: () => viewer,
+      servingHostId: () => "host-serving",
       onBeforePublish: () => undefined,
       now: () => 0,
     });
@@ -583,6 +1290,219 @@ describe("a higher-epoch upsert does not inherit the prior copy's home or extern
       sameEpochIssuedBefore,
     );
     expect(sameEpochTable.current().byId[CHAT].external).toEqual(externalLink);
+  });
+});
+
+describe("an external link no list has confirmed yet", () => {
+  it("is not shown by an older read by id, and is by one at the held revision", () => {
+    const externalLink: ExternalThreadOrigin = {
+      provider: "slack",
+      conversationId: "conv-1",
+      title: "Slack thread",
+      url: "https://slack.example/thread/1",
+    };
+    const thread = {
+      originHostId: "host-A",
+      ownerEpoch: 0,
+      parentChatId: "bot-1",
+      threadOf: "bot-1",
+      chatKind: "thread",
+      external: externalLink,
+    } as const;
+    const readById = (table: ChatRecordTable, revision: number): void => {
+      table.applyUnlistedRows({
+        read: [row({ ...thread, revision })],
+        kept: [],
+        streamed: [],
+        ended: [],
+      });
+    };
+    const table = freshTable(OWNER);
+    const issuedBefore = table.ingestSeq();
+    table.applyDelta(upsert({ ...thread, revision: 10 }));
+    // A list asked before the frame: the row stays, its link unconfirmed.
+    table.applyRecords([], issuedBefore);
+
+    readById(table, 9);
+    expect(table.current().byId[CHAT].external).toBeUndefined();
+
+    readById(table, 10);
+    expect(table.current().byId[CHAT].external).toEqual(externalLink);
+  });
+
+  it.each([
+    { order: "revision 10 then 9", reverse: false },
+    { order: "revision 9 then 10", reverse: true },
+  ])(
+    "confirms the external link from revision 10 when $order",
+    ({ reverse }) => {
+      const externalLink: ExternalThreadOrigin = {
+        provider: "slack",
+        conversationId: "conv-1",
+        title: "Slack thread",
+        url: "https://slack.example/thread/1",
+      };
+      const thread = {
+        originHostId: "host-A",
+        ownerEpoch: 0,
+        parentChatId: "bot-1",
+        threadOf: "bot-1",
+        chatKind: "thread" as const,
+        external: externalLink,
+      };
+      const table = freshTable(OWNER);
+      table.applyDelta(upsert({ ...thread, revision: 10 }));
+      const issuedAtSeq = table.ingestSeq();
+      const newer = row({ ...thread, revision: 10 });
+      const older = row({ ...thread, revision: 9 });
+
+      table.applyRecords(
+        reverse ? [older, newer] : [newer, older],
+        issuedAtSeq,
+      );
+
+      expect(table.current().byId[CHAT].external).toEqual(externalLink);
+    },
+  );
+
+  it("keeps an outside thread's role when the first list omits its link", () => {
+    const externalLink: ExternalThreadOrigin = {
+      provider: "slack",
+      conversationId: "conv-1",
+      title: "Slack thread",
+      url: "https://slack.example/thread/1",
+    };
+    const table = freshTable(OWNER);
+    table.applyDelta(
+      upsert({
+        originHostId: "host-A",
+        ownerEpoch: 0,
+        revision: 4,
+        chatKind: "thread",
+        parentChatId: "bot-A",
+        threadOf: "bot-A",
+        external: externalLink,
+      }),
+    );
+    const issuedAtSeq = table.ingestSeq();
+
+    table.applyRecords(
+      [
+        row({
+          originHostId: "host-A",
+          ownerEpoch: 0,
+          revision: 5,
+          chatKind: "agent",
+          parentChatId: "bot-A",
+        }),
+      ],
+      issuedAtSeq,
+    );
+
+    expect(table.current().byId[CHAT].chatKind).toBe("thread");
+    expect(table.current().byId[CHAT].external).toBeUndefined();
+
+    table.applyRecords(
+      [
+        row({
+          originHostId: "host-A",
+          ownerEpoch: 0,
+          revision: 6,
+          chatKind: "agent",
+          parentChatId: "bot-A",
+        }),
+      ],
+      table.ingestSeq(),
+    );
+
+    expect(table.current().byId[CHAT].chatKind).toBe("thread");
+    expect(table.current().byId[CHAT].external).toBeUndefined();
+  });
+
+  it("keeps an outside thread's role after the viewer changes", () => {
+    let viewer: string | null = OWNER;
+    const table = createChatRecordTable({
+      getCurrentUserId: () => viewer,
+      servingHostId: () => "host-serving",
+      onBeforePublish: () => undefined,
+      now: () => 0,
+    });
+    const externalLink: ExternalThreadOrigin = {
+      provider: "slack",
+      conversationId: "conv-1",
+      title: "Slack thread",
+      url: "https://slack.example/thread/1",
+    };
+    table.applyRecords(
+      [
+        row({
+          ownerUserId: OWNER,
+          originHostId: "host-A",
+          origin: "foreign",
+          visibility: "task",
+          revision: 4,
+          chatKind: "thread",
+          parentChatId: "bot-A",
+          threadOf: "bot-A",
+          external: externalLink,
+        }),
+      ],
+      null,
+    );
+    expect(table.current().byId[CHAT].external).toEqual(externalLink);
+
+    viewer = null;
+    table.republishForCurrentUser();
+    expect(table.current().byId[CHAT].chatKind).toBe("thread");
+    expect(table.current().byId[CHAT].external).toBeUndefined();
+
+    table.applyDelta(
+      upsert({
+        ownerUserId: OWNER,
+        originHostId: "host-A",
+        origin: "foreign",
+        visibility: "task",
+        ownerEpoch: 0,
+        revision: 5,
+        chatKind: "agent",
+        parentChatId: "bot-A",
+      }),
+    );
+
+    expect(table.current().byId[CHAT].chatKind).toBe("thread");
+    expect(table.current().byId[CHAT].external).toBeUndefined();
+  });
+});
+
+describe("a document row keeps the revision protecting its place", () => {
+  it("rejects a lower push after a document row, then accepts a higher push", () => {
+    const table = freshTable(OWNER);
+    table.applyDelta(
+      upsert({
+        revision: 6,
+        chatKind: "agent",
+        parentChatId: "bot-B",
+      }),
+    );
+
+    table.applyRecords(
+      [row({ docResident: true, revision: 0 })],
+      table.ingestSeq(),
+    );
+    expect(table.current().byId[CHAT].docResident).toBe(true);
+    table.applyDelta(
+      upsert({ revision: 5, chatKind: "bot", parentChatId: null }),
+    );
+
+    expect(table.current().byId[CHAT].chatKind).toBe("agent");
+    expect(table.current().byId[CHAT].parentId).toBe("bot-B");
+
+    table.applyDelta(
+      upsert({ revision: 7, chatKind: "bot", parentChatId: null }),
+    );
+
+    expect(table.current().byId[CHAT].chatKind).toBe("bot");
+    expect(table.current().byId[CHAT].parentId).toBeNull();
   });
 });
 
@@ -911,8 +1831,6 @@ describe.each(LIST_PATHS)("firstMessageAt over $name", ({ apply }) => {
   const listedThreads = (table: ChatRecordTable): readonly string[] =>
     taskPanelBotsAndThreads({
       chats: table.current(),
-      artifacts: EMPTY_PROJECTED_SLICES.artifacts,
-      deletedArtifacts: EMPTY_PROJECTED_SLICES.deletedArtifacts,
       chatMigration: EMPTY_CHAT_MIGRATION_SLICE,
     })
       .filter((entry) => entry.kind === "thread")

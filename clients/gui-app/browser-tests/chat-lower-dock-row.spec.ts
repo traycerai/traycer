@@ -50,7 +50,7 @@ interface Start {
   readonly chips: ChipsState;
   readonly view?: ViewState;
   readonly chat?: ChatMode;
-  readonly preset?: "compact" | "default";
+  readonly preset?: "compact" | "detailed";
   readonly agents?: number;
   readonly background?: number;
   readonly failed?: number;
@@ -98,11 +98,11 @@ async function open(page: Page, given: Start): Promise<void> {
   await page.waitForFunction(() => window.__lowerDock?.ready === true);
   await expect(page.locator("[data-composer-shell]")).toBeVisible();
   if (start.restored === true) {
-    await expect(page.locator("[data-restored-chat-dock-pane]")).toBeVisible();
+    await expect(page.locator("[data-opening-chat-dock-pane]")).toBeVisible();
     const siblingPanes = await page.evaluate((transcriptSelector) => {
       const transcript = document.querySelector(transcriptSelector);
       const restoredPane = document.querySelector(
-        "[data-restored-chat-dock-pane]",
+        "[data-opening-chat-dock-pane]",
       );
       const chatPane = transcript?.closest("[data-chat-pane]") ?? null;
       return (
@@ -1016,6 +1016,7 @@ for (const width of [1280, 390] as const) {
         chips: "none",
         view: "detailed",
         agents: 0,
+        preset: "detailed",
         queue: true,
       });
 
@@ -1128,6 +1129,7 @@ for (const viewport of [
         chips: "none",
         view: "detailed",
         agents: 0,
+        preset: "detailed",
         queue: true,
       });
 
@@ -1175,6 +1177,31 @@ for (const viewport of [
 }
 
 test.describe("a notice inside the composer above the box", () => {
+  test("shows the delayed reconnect notice below a restored sibling dock", async ({
+    page,
+  }) => {
+    await open(page, {
+      working: "none",
+      chips: "none",
+      view: "detailed",
+      agents: 0,
+      preset: "detailed",
+      queue: true,
+      restored: true,
+      reconnecting: true,
+    });
+
+    await expect(page.locator("[data-opening-chat-dock-pane]")).toBeVisible();
+    await expect(page.getByTestId("chat-composer-reconnecting")).toHaveCount(0);
+    await expect(
+      page.getByText(
+        "Reconnecting. Your messages go out when the connection is back.",
+        { exact: true },
+      ),
+    ).toBeVisible();
+    await expect(page.locator("[data-opening-chat-dock-pane]")).toBeVisible();
+  });
+
   test("keeps the message box top corners rounded while reconnecting, and squares them when clear", async ({
     page,
   }) => {
@@ -1183,10 +1210,12 @@ test.describe("a notice inside the composer above the box", () => {
       chips: "none",
       view: "detailed",
       agents: 0,
+      preset: "detailed",
       queue: true,
       reconnecting: true,
     });
 
+    await expect(page.getByTestId("chat-composer-reconnecting")).toHaveCount(0);
     await expect(page.getByTestId("chat-composer-reconnecting")).toBeVisible();
     const withNotice = await composer(page).evaluate((element) => {
       const style = getComputedStyle(element);
@@ -1203,6 +1232,7 @@ test.describe("a notice inside the composer above the box", () => {
       chips: "none",
       view: "detailed",
       agents: 0,
+      preset: "detailed",
       queue: true,
       reconnecting: false,
     });
@@ -1248,7 +1278,7 @@ function expectSameBox(
 }
 
 for (const width of [1280, 390] as const) {
-  for (const preset of ["compact", "default"] as const) {
+  for (const preset of ["compact", "detailed"] as const) {
     test.describe(`bot worker line parity between Focus and Detailed at ${String(width)}px (${preset} preset)`, () => {
       test.use({ viewport: { width, height: 800 }, deviceScaleFactor: 1 });
 
@@ -1347,7 +1377,7 @@ test.describe("Stop all in the open working workers list", () => {
   }
 });
 
-for (const preset of ["compact", "default"] as const) {
+for (const preset of ["compact", "detailed"] as const) {
   test.describe(`Stop all touch hit target at 390x800 (${preset} preset)`, () => {
     test.use({
       viewport: { width: 390, height: 800 },

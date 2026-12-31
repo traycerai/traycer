@@ -10,6 +10,7 @@ describe("chatTileActivationQueryPolicy", () => {
         surfaceVisible: true,
         surfaceFocused: true,
         hasWorktreeBinding: true,
+        asksAccess: false,
       }),
     ).toEqual({
       refreshMissingWorktreePaths: false,
@@ -25,6 +26,7 @@ describe("chatTileActivationQueryPolicy", () => {
         surfaceVisible: true,
         surfaceFocused: true,
         hasWorktreeBinding: true,
+        asksAccess: false,
       }),
     ).toEqual({
       refreshMissingWorktreePaths: true,
@@ -40,6 +42,7 @@ describe("chatTileActivationQueryPolicy", () => {
         surfaceVisible: false,
         surfaceFocused: false,
         hasWorktreeBinding: true,
+        asksAccess: false,
       }),
     ).toEqual({
       refreshMissingWorktreePaths: false,
@@ -55,6 +58,23 @@ describe("chatTileActivationQueryPolicy", () => {
         surfaceVisible: true,
         surfaceFocused: true,
         hasWorktreeBinding: true,
+        asksAccess: false,
+      }),
+    ).toEqual({
+      refreshMissingWorktreePaths: false,
+      discoverActionSlashCommands: false,
+    });
+  });
+
+  it("asks nothing of a live chat whose host still asks for access", () => {
+    expect(
+      chatTileActivationQueryPolicy({
+        isCopy: false,
+        readOnlyNotice: null,
+        surfaceVisible: true,
+        surfaceFocused: true,
+        hasWorktreeBinding: true,
+        asksAccess: true,
       }),
     ).toEqual({
       refreshMissingWorktreePaths: false,

@@ -138,10 +138,17 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
       class: "NOT-AN-ANSWER",
       reason: "The desktop's own browser-session stream bookkeeping",
     },
-  "desktop/src/electron-main/browser-sessions/browser-sessions-owner.ts::addressed":
+  "desktop/src/electron-main/browser-sessions/browser-sessions-owner.ts::routes":
     {
       class: "NOT-AN-ANSWER",
-      reason: "The desktop's own browser-session stream bookkeeping",
+      reason:
+        "For one Remove all request, main groups the account's original connections by computer. Before writing it rechecks the account, owner, client and uninterrupted open period.",
+    },
+  "desktop/src/electron-main/browser-sessions/browser-sessions-owner.ts::results":
+    {
+      class: "NOT-AN-ANSWER",
+      reason:
+        "Local write outcomes for one Remove all request prevent a second send to the same computer, even if ownership changes. They contain no host acknowledgement.",
     },
   "desktop/src/electron-main/browser-sessions/browser-sessions-owner.ts::homes":
     {
@@ -159,6 +166,12 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
       class: "NOT-AN-ANSWER",
       reason:
         "Directory rows (registry) by host id, not a host answer: replaced whole by each adopted registry read, and a key signal only upgrades a row's K or removes the row",
+    },
+  "desktop/src/electron-main/browser-sessions/direct-login-removals.ts::assignments":
+    {
+      class: "NOT-AN-ANSWER",
+      reason:
+        "Each Remove all request selects at most one original connection per computer across windows and tasks. The window rechecks the account used to connect and the exact open stream.",
     },
   "desktop/src/electron-main/host/host-key-pins.ts::pendingReplacements": {
     class: "NOT-AN-ANSWER",
@@ -187,6 +200,12 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
       reason:
         "Electron browser-view bookkeeping (partitions, windows, requests), not a host or mint answer",
     },
+  "desktop/src/electron-main/browser-view/remote-network/remote-networks.ts::trustAnchors":
+    {
+      class: "NOT-AN-ANSWER",
+      reason:
+        "Each machine's public certificate as the account service names it, not an answer of its host process; dropped when the machine leaves the list or changes owner",
+    },
   "desktop/src/electron-main/browser-view/debug/browser-frame-routes.ts::childSessionByTargetId":
     {
       class: "NOT-AN-ANSWER",
@@ -204,6 +223,12 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
       class: "NOT-AN-ANSWER",
       reason:
         "Electron browser-view bookkeeping (partitions, windows, requests), not a host or mint answer",
+    },
+  "desktop/src/electron-main/browser-view/debug/desktop-touch-frames.ts::touchEnabledSessions":
+    {
+      class: "NOT-AN-ANSWER",
+      reason:
+        "The embedded pages of one tab whose debugger session has touch turned on, by that session's id; not a host or mint answer",
     },
   "desktop/src/electron-main/browser-view/manager/browser-view-entry-factory.ts::sessionsByElectronRequestId":
     {
@@ -325,6 +350,16 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
     class: "RULING",
     ruling: "G3",
   },
+  "gui-app/src/lib/host/awake-chat-sandboxes.ts::awake": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "Worked out anew at every read from the sandbox list, the host list and the open tabs, and kept by nobody",
+  },
+  "gui-app/src/lib/host/awake-chat-sandboxes.ts::hostIds": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "The hosts of the chats open in this window's tabs, collected anew at every read",
+  },
   "gui-app/src/lib/host/compatibility-state.ts::compatAnchorAtFailure": {
     class: "HOST-ID-LIFETIME",
     reason: "The compatibility probe's anchor per host",
@@ -339,6 +374,11 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
     class: "NOT-AN-ANSWER",
     reason:
       "The control plane's answer to this person's destroy of a sandbox, written over that host's directory row; not a host process's answer. The first refresh started after the note retires it, and a commit under another identity drops it",
+  },
+  "gui-app/src/lib/host/host-door-observer.ts::admissionListeners": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "Listeners of closed chats waiting for their computer to admit them again; holds no answer. A listener leaves when its chat reopens, changes or unmounts, and the last one takes the host's entry with it. It runs only for the current process of the host, and the chat then checks the signed-in person and its lease itself",
   },
   "gui-app/src/lib/host/host-door-retry.ts::rebuildOwners": {
     class: "NOT-AN-ANSWER",
@@ -380,6 +420,11 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
     class: "NOT-AN-ANSWER",
     reason:
       "Host ids from dead offline leases in one selection snapshot. The return watch rebuilds this set on each reconciliation and consumes it synchronously to hold setup. No host or mint response is retained in it.",
+  },
+  "gui-app/src/lib/host/return-watch.ts::pending": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "Rebuilt on every reportDemand call from connecting leases and live readers waiting for a session. It replaces reported to deduplicate local demand until the next call and is cleared on attachment, auth epoch or user change. It holds no host or mint answer.",
   },
   "gui-app/src/lib/host/return-watch.ts::wanted": {
     class: "NOT-AN-ANSWER",
@@ -427,6 +472,11 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
   "shared/auth/host-token-source.ts::tokens": { class: "RULING", ruling: "G3" },
   "shared/auth/host-token-store.ts::table": { class: "RULING", ruling: "G3" },
   "shared/auth/host-token-store.ts::forUser": { class: "RULING", ruling: "G3" },
+  "shared/epic-lanes/artifact-lane-adapter.ts::recordQuestions": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "The questions one body connection is waiting on, keyed by their own request id. Each lane has its own map; an entry goes with its answer or its timer, and all of them when the connection drops or the lane closes, so none reaches another host process",
+  },
   "shared/host-client/host-binding-authority-registry.ts::bindings": {
     class: "NOT-AN-ANSWER",
     reason: "Directory rows (registry), not a host answer",
@@ -613,6 +663,21 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
   "shared/host-transport/remote/active-remote-sessions.ts::hostIds": {
     class: "NOT-AN-ANSWER",
     reason: "The host ids of the active remote sessions, derived from them",
+  },
+  "shared/host-transport/remote/active-remote-sessions.ts::hosts": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "Rebuilt on every waitingRemoteSessionHostIds call from current session entries with a reader awaiting a grant or handshake for this user and auth epoch. The caller checks membership against live leases and discards the set.",
+  },
+  "shared/host-transport/remote/active-remote-sessions.ts::lastReadyHostIds": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "The last set `readyRemoteSessionHostIds` returned, compared with a fresh walk over the sessions on every read and returned only when equal to it",
+  },
+  "shared/host-transport/remote/active-remote-sessions.ts::ready": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "The host ids with a ready remote session, derived from the sessions on every read",
   },
   "shared/host-transport/remote/dial-initiator.ts::noted": {
     class: "NOT-AN-ANSWER",

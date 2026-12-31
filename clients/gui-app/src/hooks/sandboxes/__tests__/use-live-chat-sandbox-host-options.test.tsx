@@ -153,11 +153,19 @@ function listed(state: "awake" | "stopped"): SandboxListFetchResult {
 
 /** Real registry/list queries, host options, picker chip, and chat footer. */
 function ChatHostStatus(): ReactNode {
-  const live = useLiveChatSandboxState("epic", "chat", HOST, true);
+  const live = useLiveChatSandboxState({
+    epicId: "epic",
+    chatId: "chat",
+    hostId: HOST,
+    ownerReachable: true,
+    hostCopy: "none",
+    arrival: null,
+  });
   const view = resolveChatSandbox(live.state, {
     reachable: live.reachable,
     ownedByViewer: true,
     environmentOwned: false,
+    startAsked: false,
   });
   const options = useHostOptions();
   return (
@@ -181,7 +189,7 @@ function ChatHostStatus(): ReactNode {
         composer={null}
         environmentLabelForHost={null}
       />
-      <ChatSandboxFooter line={view.line} />
+      <ChatSandboxFooter line={view.line} typingStarts changeHost={null} />
     </>
   );
 }
@@ -315,6 +323,9 @@ it("asks what ended a new sandbox only after a fresh list repeats an older omiss
   await waitFor(() =>
     expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(2),
   );
+  expect(binding.auth.listSandboxes.mock.calls[1]).toEqual([
+    "sandbox-query:mismatch",
+  ]);
   expect(binding.auth.getSandbox).not.toHaveBeenCalled();
   next.resolve({ kind: "ok", response: { sandboxes: [] } });
   await waitFor(() =>
@@ -403,17 +414,25 @@ it.each(["forward", "reverse"])(
     const commits = vi.fn<(id: string) => void>();
     const picker = vi.fn<(options: HostOptions) => void>();
     function Live({ id, hostId }: { id: string; hostId: string }) {
-      const live = useLiveChatSandboxState("epic", "chat", hostId, true);
+      const live = useLiveChatSandboxState({
+        epicId: "epic",
+        chatId: "chat",
+        hostId: hostId,
+        ownerReachable: true,
+        hostCopy: "none",
+        arrival: null,
+      });
       renders(id);
       const view = resolveChatSandbox(live.state, {
         reachable: live.reachable,
         ownedByViewer: true,
         environmentOwned: false,
+        startAsked: false,
       });
       return (
         <>
           <output data-testid={id}>{live.state.kind}</output>
-          <ChatSandboxFooter line={view.line} />
+          <ChatSandboxFooter line={view.line} typingStarts changeHost={null} />
         </>
       );
     }
@@ -470,6 +489,8 @@ it.each(["forward", "reverse"])(
           bindingResolved: true,
           onBindingCommitted: null,
           onMoveToHost: () => undefined,
+          readOnly: false,
+          folderless: false,
         }}
       />
     );
@@ -609,7 +630,9 @@ describe("a live chat's host chip after another client stops its sandbox", () =>
 
     await waitFor(() => {
       expect(
-        screen.getByText(/test-box is stopped · your next message starts it/),
+        screen.getByText(
+          /test-box is stopped · starts from a cold boot when you type/,
+        ),
       ).toBeTruthy();
       expect(
         screen.getByTestId("settings-host-switcher-status").textContent,
@@ -652,7 +675,7 @@ describe("a live chat's host chip after another client stops its sandbox", () =>
     sources.serving = { ownerHostId: HOST, state: "at-rest", catchingUp: null };
     act(() => chat.rerender(tree()));
     await screen.findByText(
-      /test-box is stopped · your next message starts it/,
+      /test-box is stopped · starts from a cold boot when you type/,
     );
     await act(async () => {
       finishInitial(registry("awake"));

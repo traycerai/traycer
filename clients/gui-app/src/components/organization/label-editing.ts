@@ -1,5 +1,8 @@
 import { labelNameKey } from "@traycer/protocol/host/organization/label-name";
-import type { LabelDefinition } from "@traycer/protocol/host/organization/schemas";
+import type {
+  LabelCatalogCommand,
+  LabelDefinition,
+} from "@traycer/protocol/host/organization/schemas";
 import type {
   OrganizationCommandAction,
   OrganizationContextValue,
@@ -7,17 +10,13 @@ import type {
 import { sendOnPress, type WritePress } from "@/hooks/use-write-press";
 import { SettingsSaveSignInEndedError } from "@/lib/environment/settings-save-follow";
 import { toastFromHostError } from "@/lib/host-error-toast";
+import { overMenu } from "@/lib/toast/over-menu";
 import { LABEL_COLORS } from "./label-colors";
 
-/**
- * Names the system labels go by. Factory is the task's kind rather than a
- * catalog label, but the Labels menu lists it as a system label, so a label
- * of the person's own may not take its name either.
- */
+/** Names reserved for system labels. Factory is a system task type, not a label. */
 const SYSTEM_LABEL_NAMES: ReadonlySet<string> = new Set([
   "imported",
   "automation",
-  "factory",
 ]);
 
 export const SYSTEM_LABEL_NAME_REFUSAL =
@@ -38,6 +37,34 @@ export function refusesSystemLabelName(
     SYSTEM_LABEL_NAMES.has(key) &&
     (currentName === null || key !== labelNameKey(currentName))
   );
+}
+
+/** What a name already used in the label's own catalog is refused with. */
+export function labelNameTakenRefusal(takenName: string): string {
+  return `A label named “${takenName}” already exists.`;
+}
+
+/**
+ * The command that creates a label in `catalogOwnerId`'s catalog. The owner
+ * is named only for a team's: a host that reads no owner creates the label in
+ * the person's own catalog.
+ */
+export function createLabelCommand(
+  label: {
+    readonly labelId: string;
+    readonly name: string;
+    readonly color: string;
+  },
+  catalogOwnerId: string,
+  userId: string | null,
+): Extract<LabelCatalogCommand, { operation: "create" }> {
+  return {
+    operation: "create",
+    labelId: label.labelId,
+    name: label.name,
+    color: label.color,
+    ...(catalogOwnerId === userId ? {} : { ownerId: catalogOwnerId }),
+  };
 }
 
 /** The longest name a label may have. */
@@ -75,7 +102,9 @@ export function sendLabelCommandOnPress(
   }).catch((error: unknown) => {
     // A command that started is toasted by the organization provider.
     if (!started && error instanceof SettingsSaveSignInEndedError)
-      toastFromHostError(error, "Couldn't save organization changes.");
+      overMenu(() =>
+        toastFromHostError(error, "Couldn't save organization changes."),
+      );
     throw error;
   });
 }

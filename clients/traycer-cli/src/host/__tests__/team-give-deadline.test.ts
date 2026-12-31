@@ -1,4 +1,12 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -18,6 +26,7 @@ import {
   environmentMovePlanResponseSchemaV20,
   environmentMoveStageResponseSchema,
 } from "@traycer/protocol/host/environment/move-contracts";
+import { loadHostContract } from "../../internal/host-contract";
 import { CLI_ERROR_CODES } from "../../runner/errors";
 import { createAuthenticatedUserFixture } from "../../../../shared/test-fixtures/authenticated-user";
 
@@ -738,6 +747,11 @@ function expectTransferLine(run: GiveRun): void {
     exitCode: 1,
   });
 }
+
+// The first call loads it, and fake time would run on while it does.
+beforeAll(async () => {
+  await loadHostContract();
+});
 
 beforeEach(async () => {
   held = [];

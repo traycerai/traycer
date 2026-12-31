@@ -6,6 +6,12 @@ import { ComposerToolbarLeft } from "@/components/home/toolbar/composer-toolbar-
 import type { PermissionMode } from "@/components/home/data/landing-options";
 import { createComposerToolbarStore } from "@/stores/composer/composer-toolbar-store";
 
+// The permissions item reads the judge's billing over a query cache this
+// presentational suite does not mount.
+vi.mock("@/hooks/auto-mode/use-auto-judge-billing", () => ({
+  useAutoJudgeBilling: () => null,
+}));
+
 function testStore() {
   return createComposerToolbarStore({
     purpose: "run",
@@ -110,7 +116,6 @@ describe("<ComposerToolbarLeft />", () => {
           catalogSupportedModes={null}
           hostKnowsAutoMode={false}
           turnActive={false}
-          judgeBilling={null}
           settingsLocked={false}
           settingsPending={false}
           store={testStore()}
@@ -183,7 +188,6 @@ function renderToolbar(
         catalogSupportedModes={null}
         hostKnowsAutoMode={false}
         turnActive={false}
-        judgeBilling={null}
         settingsLocked={settingsLocked}
         settingsPending={false}
         store={testStore()}

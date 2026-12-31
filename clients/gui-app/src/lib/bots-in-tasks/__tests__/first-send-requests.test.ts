@@ -4,7 +4,18 @@
  * `first-send-test-support.ts`.
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { WorktreeIntent } from "@traycer/protocol/host/worktree-schemas";
+import {
+  forgetSentText,
+  laterEdit,
+  laterTextReader,
+  laterTextToSave,
+  noteSavedText,
+  takeSentText,
+  writeLaterText,
+} from "@/lib/bots-in-tasks/sent-draft-box";
 import { deriveWorkspaceMode } from "@/lib/worktree/workspace-mode";
+import type { ChatDraft } from "@/stores/task-bots/chat-draft-store";
 import {
   BOT,
   BOT_TARGET,
@@ -28,6 +39,47 @@ import {
 } from "./first-send-test-support";
 
 beforeEach(startFirstSendTest);
+
+const PICKED_WORKTREE: WorktreeIntent = {
+  entries: [
+    {
+      kind: "worktree",
+      workspacePath: "/repo/app",
+      repoIdentifier: null,
+      isPrimary: true,
+      branch: {
+        type: "new",
+        name: "traycer/new-bot",
+        source: "main",
+        carryUncommittedChanges: false,
+      },
+      scripts: null,
+    },
+  ],
+};
+
+/** A Send that also carries what the draft's folder picker decided. */
+function sendWithWorkspace(
+  r: Rig,
+  draft: ChatDraft,
+  workspace: {
+    readonly worktreeIntent: WorktreeIntent | null;
+    readonly deferWorktreeProvisioning: boolean;
+  },
+  dispatch: Dispatch,
+) {
+  return r.send.sendChatDraft(draft, {
+    settings: SETTINGS,
+    showsAnotherPick: false,
+    threadIsAway: false,
+    workspaceMode: deriveWorkspaceMode(1, workspace.worktreeIntent),
+    ...workspace,
+    flushLocalDraft: null,
+    readPendingEdit: null,
+    onFlushError: null,
+    dispatch,
+  });
+}
 
 describe("the first Send of a thread draft", () => {
   it("is one epic.createChat carrying the proposed ids, the thread and the message", async () => {
@@ -54,6 +106,51 @@ describe("the first Send of a thread draft", () => {
       },
     });
     expect(request.workspaceMode).toBeUndefined();
+  });
+
+  it("carries its own settings and folders and the message it is from when its bot is on another computer", async () => {
+    const r = await rig();
+    const created1 = await r.store.createChatDraft(
+      { ...THREAD_TARGET, anchorText: "The export fails on Sundays" },
+      null,
+    );
+    await r.store.editChatDraft(created1, { content: doc("why?") });
+    const draft = await stored(r, created1);
+    const dispatch = vi.fn<Dispatch>(created(draft));
+
+    await r.send.sendChatDraft(draft, {
+      settings: SETTINGS,
+      showsAnotherPick: false,
+      threadIsAway: true,
+      workspaceMode: "folderless",
+      worktreeIntent: null,
+      flushLocalDraft: null,
+      readPendingEdit: null,
+      onFlushError: null,
+      dispatch,
+    });
+
+    const [request] = dispatch.mock.calls[0];
+    expect(request).toMatchObject({
+      thread: { botChatId: BOT },
+      settings: SETTINGS,
+      workspaceMode: "folderless",
+      initialMessage: {
+        settings: SETTINGS,
+        content: {
+          type: "doc",
+          content: [
+            {
+              type: "blockquote",
+              content: doc("The export fails on Sundays").content,
+            },
+            ...(doc("why?").content ?? []),
+          ],
+        },
+      },
+    });
+    expect(request.overrideMask).toBeUndefined();
+    expect((await stored(r, draft)).content).toEqual(doc("why?"));
   });
 
   it("omits the worktree intent and fork source of an ordinary thread", async () => {
@@ -115,6 +212,39 @@ describe("the first Send of a thread draft", () => {
     expect((await stored(r, draft)).submission).toBeNull();
   });
 
+  it("keeps the message it starts from for the account that sent it, not one signed in since", async () => {
+    const r = await rig();
+    const { useKeptThreadStartMessage } =
+      await import("@/stores/courier/thread-start-message-store");
+    const { act, renderHook } = await import("@testing-library/react");
+    const startMessage = { from: "bot", text: "The plan is ready" } as const;
+    const draft = await r.store.createChatDraft(
+      {
+        ...THREAD_TARGET,
+        thread: { botChatId: BOT, anchorMessageId: "anchor-1", anchorAt: 1 },
+        startMessage,
+      },
+      null,
+    );
+    await r.store.editChatDraft(draft, { content: doc("hello") });
+    const { dispatch, started, answer } = held();
+    const sending = sendOf(r, await stored(r, draft), dispatch);
+    await started;
+    const sender = r.auth.useAuthStore.getState().profile;
+    if (sender === null) throw new Error("nobody is signed in");
+
+    r.auth.useAuthStore.setState({ profile: { ...sender, userId: "other" } });
+    answer({ chatId: draft.chatId, resolution: "created" });
+    await sending;
+
+    const { result } = renderHook(() =>
+      useKeptThreadStartMessage(EPIC, draft.chatId),
+    );
+    expect(result.current).toBeNull();
+    act(() => r.auth.useAuthStore.setState({ profile: sender }));
+    expect(result.current).toEqual(startMessage);
+  });
+
   it("sends only the settings the person set, and the mask that says which", async () => {
     const r = await rig();
     const draft = await typed(r, THREAD_TARGET, "hello");
@@ -148,6 +278,24 @@ describe("the first Send of a thread draft", () => {
     expect(Object.values(request.overrideMask ?? {}).some(Boolean)).toBe(false);
   });
 
+  it("releases an unissued claim when the pack fails before dispatch", async () => {
+    const r = await rig();
+    const draft = await typed(r, THREAD_TARGET, "still editable");
+    await sendOf(r, draft, () => {
+      throw new r.send.FirstSendValidationError(
+        "Check the model before sending.",
+      );
+    });
+    const editable = await stored(r, draft);
+    expect(editable).toMatchObject({
+      submission: null,
+      issue: null,
+      content: doc("still editable"),
+    });
+    const dispatch = vi.fn<Dispatch>(created(draft));
+    await sendOf(r, editable, dispatch);
+    expect(dispatch).toHaveBeenCalledTimes(1);
+  });
   it("freezes nothing and sends nothing while a chosen setting has no value", async () => {
     const r = await rig();
     const draft = await typed(r, THREAD_TARGET, "hello");
@@ -171,12 +319,11 @@ describe("the first Send of a thread draft", () => {
         boundary: "assistantMessage" as const,
         sourceChatId: BOT,
         assistantMessageId: "a-1",
-        interviewBlockId: "b-1",
+        interviewBlockId: null,
         carriedInterviews: "settled" as const,
         sourceOwnerUserId: null,
       },
       worktreeIntent: null,
-      titlePrefix: null,
     };
     const created1 = await r.store.createChatDraft(
       { ...THREAD_TARGET, fork },
@@ -201,12 +348,11 @@ describe("the first Send of a thread draft", () => {
             boundary: "assistantMessage" as const,
             sourceChatId: BOT,
             assistantMessageId: "a-1",
-            interviewBlockId: "b-1",
+            interviewBlockId: null,
             carriedInterviews: "settled" as const,
             sourceOwnerUserId: null,
           },
           worktreeIntent,
-          titlePrefix: null,
         },
       },
       null,
@@ -242,79 +388,6 @@ describe("the first Send of a thread draft", () => {
     await sendOf(r, fresh, dispatchFresh);
     expect(dispatchFresh.mock.calls[0][0].title).toBe("");
   });
-
-  it("keeps a Cross Question fork's prefixed title over its anchor's name", async () => {
-    const r = await rig();
-    const draft = await stored(
-      r,
-      await r.store.createChatDraft(
-        {
-          ...THREAD_TARGET,
-          anchorTitle: "The export fails on Sundays",
-          fork: {
-            forkSource: {
-              boundary: "assistantMessage" as const,
-              sourceChatId: BOT,
-              assistantMessageId: "a-1",
-              interviewBlockId: "b-1",
-              carriedInterviews: "settled" as const,
-              sourceOwnerUserId: null,
-            },
-            worktreeIntent: null,
-            titlePrefix: "Cross Question",
-          },
-        },
-        null,
-      ),
-    );
-    const dispatch = vi.fn<Dispatch>(created(draft));
-
-    await sendOf(r, draft, dispatch);
-
-    expect(dispatch.mock.calls[0][0].title).toBe("Cross Question");
-  });
-
-  it("prefixes the create title from the first visible line when fork.titlePrefix is set", async () => {
-    const r = await rig();
-    const fork = {
-      forkSource: {
-        boundary: "assistantMessage" as const,
-        sourceChatId: BOT,
-        assistantMessageId: "a-1",
-        interviewBlockId: "b-1",
-        carriedInterviews: "settled" as const,
-        sourceOwnerUserId: null,
-      },
-      worktreeIntent: null,
-      titlePrefix: "Cross Question",
-    };
-    const quote = {
-      type: "blockquote",
-      content: [
-        {
-          type: "paragraph",
-          content: [{ type: "text", text: "Staging: Enable caching?" }],
-        },
-      ],
-    };
-    const withQuote = await stored(
-      r,
-      await r.store.createChatDraft({ ...THREAD_TARGET, fork }, quote),
-    );
-    const dispatchQuoted = vi.fn<Dispatch>(created(withQuote));
-    await sendOf(r, withQuote, dispatchQuoted);
-    expect(dispatchQuoted.mock.calls[0][0].title).toBe(
-      "Cross Question - Staging: Enable caching?",
-    );
-
-    const blank = await stored(
-      r,
-      await r.store.createChatDraft({ ...THREAD_TARGET, fork }, null),
-    );
-    const dispatchBlank = vi.fn<Dispatch>(created(blank));
-    await sendOf(r, blank, dispatchBlank);
-    expect(dispatchBlank.mock.calls[0][0].title).toBe("Cross Question");
-  });
 });
 
 describe("the first Send of a bot draft", () => {
@@ -326,15 +399,15 @@ describe("the first Send of a bot draft", () => {
     await expect(
       r.send.sendChatDraft(draft, {
         settings: null,
+        showsAnotherPick: false,
+        threadIsAway: false,
         workspaceMode: null,
         flushLocalDraft: null,
         readPendingEdit: null,
         onFlushError: null,
         dispatch,
       }),
-    ).rejects.toThrow(
-      "Check the bot's settings and task folders before sending.",
-    );
+    ).rejects.toThrow("Check the model and folders before sending.");
 
     expect(dispatch).not.toHaveBeenCalled();
     expect((await stored(r, draft)).submission).toBeNull();
@@ -371,6 +444,8 @@ describe("the first Send of a bot draft", () => {
 
       await r.send.sendChatDraft(draft, {
         settings: SETTINGS,
+        showsAnotherPick: false,
+        threadIsAway: false,
         workspaceMode: deriveWorkspaceMode(folders, null),
         flushLocalDraft: null,
         readPendingEdit: null,
@@ -381,6 +456,62 @@ describe("the first Send of a bot draft", () => {
       expect(dispatch.mock.calls[0][0].workspaceMode).toBe(mode);
     },
   );
+
+  it("freezes the picked folders and their deferral, which Retry sends whatever it is handed", async () => {
+    const r = await rig();
+    const draft = await typed(r, BOT_TARGET, "hello");
+    const first = vi.fn<Dispatch>(() =>
+      Promise.reject(rpcError(r, "RPC_ERROR")),
+    );
+    await sendWithWorkspace(
+      r,
+      draft,
+      { worktreeIntent: PICKED_WORKTREE, deferWorktreeProvisioning: true },
+      first,
+    );
+    const retry = vi.fn<Dispatch>(created(draft));
+    const laterPick: WorktreeIntent = {
+      entries: [
+        {
+          kind: "local",
+          workspacePath: "/repo/other",
+          repoIdentifier: null,
+          isPrimary: true,
+        },
+      ],
+    };
+
+    await sendWithWorkspace(
+      r,
+      await stored(r, draft),
+      { worktreeIntent: laterPick, deferWorktreeProvisioning: false },
+      retry,
+    );
+
+    const [request] = first.mock.calls[0];
+    expect(request).toMatchObject({
+      worktreeIntent: PICKED_WORKTREE,
+      deferWorktreeProvisioning: true,
+    });
+    expect(retry.mock.calls[0][0]).toEqual(request);
+  });
+
+  it("leaves both off the request where no folders were staged and nothing is deferred", async () => {
+    const r = await rig();
+    const draft = await typed(r, BOT_TARGET, "hello");
+    const dispatch = vi.fn<Dispatch>(created(draft));
+
+    await sendWithWorkspace(
+      r,
+      draft,
+      { worktreeIntent: null, deferWorktreeProvisioning: false },
+      dispatch,
+    );
+
+    const [request] = dispatch.mock.calls[0];
+    expect(request).not.toHaveProperty("worktreeIntent");
+    expect(request).not.toHaveProperty("deferWorktreeProvisioning");
+  });
 });
 
 describe("Retry", () => {
@@ -394,6 +525,18 @@ describe("Retry", () => {
     return { draft, first, request: first.mock.calls[0][0] };
   }
 
+  it("a local refusal on a retry cannot unfreeze a request that may have arrived", async () => {
+    const r = await rig();
+    const { draft, request } = await failedOnce(r, "hello");
+    await sendOf(r, await stored(r, draft), () => {
+      throw new r.send.FirstSendValidationError(
+        "Check the model before sending.",
+      );
+    });
+    const retry = await stored(r, draft);
+    expect(retry.submission?.request).toEqual(request);
+    expect(retry.issue?.retryable).toBe(true);
+  });
   it("sends the same frozen request: same chat, message and action ids", async () => {
     const r = await rig();
     const { draft, request } = await failedOnce(r, "hello");
@@ -407,6 +550,34 @@ describe("Retry", () => {
       destination: draft.chatId,
       issue: null,
     });
+  });
+
+  it("hands the chat what was typed right after the press, saved before the draft was read", async () => {
+    const r = await rig();
+    const { draft } = await failedOnce(r, "hello");
+    const refused = await stored(r, draft);
+    takeSentText(refused, refused.content);
+    writeLaterText(draft.id, doc("typed after"));
+
+    noteSavedText({ ...refused, later: laterTextToSave(draft.id) });
+
+    expect(laterTextReader(draft.id)?.()).toEqual(doc("typed after"));
+    forgetSentText(draft.id);
+  });
+
+  it("keeps what another window typed after a press that window never finished", async () => {
+    const r = await rig();
+    const { draft } = await failedOnce(r, "hello");
+    const refused = await stored(r, draft);
+    takeSentText(refused, refused.content);
+
+    noteSavedText({ ...refused, later: doc("typed elsewhere") });
+
+    expect(laterTextReader(draft.id)).toBeUndefined();
+    expect(laterEdit(refused, refused, draft.chatId)?.content).toEqual(
+      doc("typed elsewhere"),
+    );
+    forgetSentText(draft.id);
   });
 
   it("sends the first request, not a later edit, and keeps the edit for the person", async () => {
@@ -487,5 +658,68 @@ describe("Retry", () => {
     expect(retry).toHaveBeenCalledTimes(1);
     expect(retry.mock.calls[0][0]).toEqual(claimed.submission?.request);
     expect((await stored(after, draft)).destination).toBe(draft.chatId);
+  });
+});
+
+describe("the computer of a thread draft", () => {
+  it("moves with the draft, which drops an account picked on the last computer", async () => {
+    const r = await rig();
+    const pick = { ...SETTINGS, model: "claude-opus", profileId: "work" };
+    const draft = await typed(r, THREAD_TARGET, "hello");
+    await r.store.recordDraftPick(
+      draft,
+      { model: pick.model, profileId: pick.profileId },
+      pick,
+    );
+
+    await r.store.setChatDraftHost(draft, "other-host", "person");
+
+    const moved = await stored(r, draft);
+    expect(moved).toMatchObject({
+      hostId: "other-host",
+      overrideMask: { model: true, profileId: false },
+    });
+    expect(moved.overrides).toEqual({ model: "claude-opus" });
+  });
+
+  it("stays the bot's for a draft saved without the text of its message", async () => {
+    const r = await rig();
+    const draft = await r.store.createChatDraft(
+      {
+        ...THREAD_TARGET,
+        thread: { botChatId: BOT, anchorMessageId: "m-1", anchorAt: 5 },
+        anchorText: undefined,
+      },
+      null,
+    );
+
+    await r.store.setChatDraftHost(draft, "other-host", "person");
+
+    expect((await stored(r, draft)).hostId).toBe(HOST);
+  });
+
+  it("stays its source's for a fork", async () => {
+    const r = await rig();
+    const draft = await r.store.createChatDraft(
+      {
+        ...THREAD_TARGET,
+        fork: {
+          forkSource: {
+            boundary: "assistantMessage" as const,
+            sourceChatId: BOT,
+            assistantMessageId: "a-1",
+            interviewBlockId: null,
+            carriedInterviews: "settled" as const,
+            sourceOwnerUserId: null,
+          },
+          worktreeIntent: null,
+        },
+      },
+      null,
+    );
+
+    await r.store.setChatDraftHost(draft, "other-host", "person");
+
+    expect((await stored(r, draft)).hostId).toBe(HOST);
   });
 });

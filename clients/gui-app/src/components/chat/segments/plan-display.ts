@@ -21,15 +21,6 @@ export const PLAN_STATUS_LABELS: Record<
   superseded: "Superseded",
 };
 
-// The status badge is suppressed for `awaiting_approval` (the inline
-// Implement/Reject actions convey it), so it renders no findable label there.
-export function planStatusBadgeLabel(
-  planStatus: PlanSegmentModel["planStatus"],
-): string | null {
-  if (planStatus === "awaiting_approval") return null;
-  return PLAN_STATUS_LABELS[planStatus];
-}
-
 // The single title shown for a plan: the harness-provided title when specific,
 // else the plan's own first heading/line. A generic "Plan" title is dropped so
 // the card/modal don't echo the "Plan" label the header already shows.

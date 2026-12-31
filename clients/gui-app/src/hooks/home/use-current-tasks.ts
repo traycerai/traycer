@@ -1,4 +1,12 @@
-import { useMemo, useState } from "react";
+import { renewPlacementQuery } from "@/lib/query/placement-read";
+import {
+  epicListPinnedQueryKeyMatchesScope,
+  epicPinReadingQueryKeyMatchesScope,
+  epicTaskContextsQueryKeyMatchesScope,
+} from "@/lib/cloud-epic-tasks-query/cache";
+import { type QueryClient, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useEffectEvent, useMemo, useState } from "react";
+import type { ListPinnedTasksResponse } from "@traycer/protocol/host/epic/unary-schemas";
 import type { HistoryItem } from "@/components/home/data/home-page.data";
 import {
   buildHistoryItemsFromTasks,
@@ -14,8 +22,17 @@ import {
 import { useLocalHomedOpenTaskRows } from "@/hooks/epic/use-epic-task-pinned-states-query";
 import { useCloudEpicTasksQuery } from "@/hooks/epics/use-cloud-epic-tasks-query";
 import { useOpenTabEpicIds } from "@/hooks/home/use-open-tab-epic-ids";
+import {
+  SHOWN_LIST_MAX_AGE_MS,
+  useOnScreenListRefresh,
+} from "@/hooks/home/use-on-screen-list-refresh";
 import { useRecentLocalHomes } from "@/hooks/home/use-optimistic-activity-history-items";
-import { LIST_CLOUD_TASKS_REQUEST } from "@/lib/cloud-epic-tasks-query";
+import type { SingleHostQueryResult } from "@/hooks/host/use-host-query";
+import { useOnScreen } from "@/hooks/ui/use-on-screen";
+import {
+  cloudEpicTasksQueryKey,
+  LIST_CLOUD_TASKS_REQUEST,
+} from "@/lib/cloud-epic-tasks-query";
 import {
   historyPageFromAddress,
   withHistoryRowPeer,
@@ -36,7 +53,12 @@ import {
 } from "@/stores/auth/auth-store";
 import { useWorkingEpicIds } from "@/stores/use-working-epic-ids";
 
-interface CurrentTaskPins {
+interface TaskListRead {
+  readonly refreshPins: () => Promise<boolean>;
+  readonly refreshList: () => Promise<boolean>;
+}
+
+interface CurrentTaskPins extends TaskListRead {
   readonly fetchedItems: readonly HistoryItem[];
   readonly pinnedItems: readonly HistoryItem[];
   readonly userId: string | null;
@@ -54,7 +76,8 @@ interface CurrentTaskHydrationInput {
   readonly nowMs: number;
 }
 
-export interface CurrentTasks {
+export interface CurrentTasks extends TaskListRead {
+  readonly refreshHydration: (hostId: string) => Promise<boolean>;
   readonly groups: CurrentTaskGroups;
   readonly userId: string | null;
   readonly listPeerId: string | null;
@@ -112,6 +135,9 @@ export function useCurrentTasks(): CurrentTasks {
   return {
     groups,
     userId: pins.userId,
+    refreshList: pins.refreshList,
+    refreshPins: pins.refreshPins,
+    refreshHydration: hydration.refresh,
     listPeerId: pins.listPeerId,
     pinnedPeerId: pins.pinnedPeerId,
     pinsComplete: pins.pinsComplete,
@@ -127,12 +153,35 @@ export function useCurrentTasks(): CurrentTasks {
   };
 }
 
+/**
+ * Reads the pinned order again when the Start Page is shown: it is a list of its own,
+ * which the page's re-reads do not refresh. Not once per interval, because it
+ * moves only when somebody pins a task.
+ */
+function useReadPinsOnShow(
+  onScreen: boolean,
+  pinned: SingleHostQueryResult<ListPinnedTasksResponse>,
+): void {
+  const read = useEffectEvent(() => {
+    if (pinned.data === undefined || pinned.isFetching) return;
+    if (Date.now() - pinned.dataUpdatedAt < SHOWN_LIST_MAX_AGE_MS) return;
+    void pinned.refetch();
+  });
+  useEffect(() => {
+    if (onScreen) read();
+  }, [onScreen]);
+}
+
 function useCurrentTaskPins(nowMs: number): CurrentTaskPins {
+  const client = useQueryClient();
   const cloudTasks = useCloudEpicTasksQuery(LIST_CLOUD_TASKS_REQUEST, {
     enabled: true,
   });
+  const onScreen = useOnScreen();
+  useOnScreenListRefresh({ onScreen, ticks: true, list: cloudTasks });
   const viewerUserId = useCloudChatViewerId();
   const pinnedQuery = useEpicListPinned();
+  useReadPinsOnShow(onScreen, pinnedQuery);
   const pinnedPeerId = useEpicListPinnedPeerId();
   const firstPage = cloudTasks.query.data;
   const { hostId } = cloudTasks;
@@ -187,7 +236,10 @@ function useCurrentTaskPins(nowMs: number): CurrentTaskPins {
     pinnedUnsupported,
     pinnedPending: pinnedQuery.isPending,
     pinnedPlaceholder: pinnedQuery.isPlaceholderData,
-    pinnedSuccess: pinnedQuery.isSuccess,
+    // The answer is the whole pinned list, so a later read that fails takes
+    // nothing from it.
+    pinnedAnswered:
+      pinnedQuery.data !== undefined && !pinnedQuery.isPlaceholderData,
     pinnedError: pinnedQuery.isError,
   });
 
@@ -196,9 +248,57 @@ function useCurrentTaskPins(nowMs: number): CurrentTaskPins {
     pinnedItems,
     userId,
     listPeerId: hostId,
+    refreshPins: async () => {
+      if (!pinnedPeerId || !userId || viewerUserId !== userId) return false;
+      const scope = { hostId: pinnedPeerId, userId };
+      return renewHomeQueries(
+        client,
+        (key) => epicListPinnedQueryKeyMatchesScope(key, scope),
+        true,
+      );
+    },
+    // Even a first page without cached data may be in flight. Cancel it
+    // before refetch, otherwise TanStack can join the pre-placement read.
+    refreshList: async () => {
+      if (hostId === null || userId === null) return false;
+      const queryKey = cloudEpicTasksQueryKey(
+        hostId,
+        userId,
+        LIST_CLOUD_TASKS_REQUEST,
+      );
+      const query = client.getQueryCache().find({ queryKey, exact: true });
+      if (!query) return false;
+      return renewPlacementQuery(client, query, cloudTasks.refetch);
+    },
     pinnedPeerId: pinnedUnsupported ? hostId : pinnedPeerId,
     ...status,
   };
+}
+
+// Refetch alone can reuse the first in-flight request, even with cancelRefetch.
+// A fresh unsupported reply still selects History as the source of pins.
+async function renewHomeQueries(
+  client: QueryClient,
+  matches: (key: readonly unknown[]) => boolean,
+  pins: boolean,
+) {
+  const queries = client
+    .getQueryCache()
+    .findAll({ type: "active", predicate: (query) => matches(query.queryKey) });
+  if (!queries.length) return !pins;
+  const answers = await Promise.all(
+    queries.map((query) => {
+      const filter = {
+        queryKey: query.queryKey,
+        exact: true,
+        type: "active" as const,
+      };
+      return renewPlacementQuery(client, query, () =>
+        client.refetchQueries(filter, { throwOnError: true }),
+      ).catch((error: unknown) => pins && isHostUnsupportedError(error));
+    }),
+  );
+  return answers.every(Boolean);
 }
 
 function resolveCurrentTaskPinsStatus(input: {
@@ -218,7 +318,7 @@ function resolveCurrentTaskPinsStatus(input: {
   readonly pinnedUnsupported: boolean;
   readonly pinnedPending: boolean;
   readonly pinnedPlaceholder: boolean;
-  readonly pinnedSuccess: boolean;
+  readonly pinnedAnswered: boolean;
   readonly pinnedError: boolean;
 }): { readonly pinsComplete: boolean; readonly isPending: boolean } {
   const firstPagePending =
@@ -236,8 +336,7 @@ function resolveCurrentTaskPinsStatus(input: {
     !input.pinnedError &&
     (input.pinnedPending || input.pinnedPlaceholder);
   return {
-    pinsComplete:
-      input.pinnedSuccess && !input.pinnedPlaceholder && !input.pinnedError,
+    pinsComplete: input.pinnedAnswered,
     isPending: firstPagePending || pinnedWaiting,
   };
 }
@@ -276,7 +375,9 @@ function useCurrentTaskHydration(input: CurrentTaskHydrationInput): {
   readonly isFetching: boolean;
   readonly hasOwnerReadError: boolean;
   readonly refetchOwnerReads: () => void;
+  readonly refresh: (hostId: string) => Promise<boolean>;
 } {
+  const client = useQueryClient();
   const localRows = useLocalHomedOpenTaskRows(input.openEpicIds, input.userId);
   const cloudAuthorized = useAuthStore((state) =>
     authorizesCloudCapability(state.status),
@@ -337,6 +438,30 @@ function useCurrentTaskHydration(input: CurrentTaskHydrationInput): {
     isFetching: taskContexts.isFetching || localRows.isFetching,
     hasOwnerReadError: localRows.hasError,
     refetchOwnerReads: localRows.refetchFailed,
+    refresh: async (hostId) => {
+      if (!input.userId) return false;
+      const scope = { hostId, userId: input.userId };
+      const hydrating = new Set(hydrationIds);
+      return renewHomeQueries(
+        client,
+        (key) => {
+          if (epicPinReadingQueryKeyMatchesScope(key, scope))
+            return [...localRows.hostIds.values()].includes(hostId);
+          if (!epicTaskContextsQueryKeyMatchesScope(key, scope)) return false;
+          const params = key[3];
+          return (
+            typeof params === "object" &&
+            params !== null &&
+            "taskIds" in params &&
+            Array.isArray(params.taskIds) &&
+            params.taskIds.some(
+              (id: unknown) => typeof id === "string" && hydrating.has(id),
+            )
+          );
+        },
+        false,
+      );
+    },
   };
 }
 

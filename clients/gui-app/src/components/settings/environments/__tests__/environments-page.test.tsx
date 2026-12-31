@@ -1,4 +1,8 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  QueryClient,
+  QueryClientProvider,
+  queryOptions,
+} from "@tanstack/react-query";
 import {
   createMemoryHistory,
   createRootRoute,
@@ -40,6 +44,7 @@ import {
   type LocalPickerRow,
 } from "@/components/settings/environment/environment-picker-model";
 import type { HostsRunningConfiguration } from "@/components/settings/environment/hosts-running-configuration-model";
+import type { LiveConfigurationMembership } from "@/components/settings/environment/use-hosts-running-configuration";
 import type { EnvironmentPickerStatusModel } from "@/components/settings/environment/use-environment-picker-model";
 import { EnvironmentsPage } from "@/components/settings/environments/environments-page";
 import { buildLocalDetailViewModel } from "@/components/settings/environments/environments-page-model";
@@ -52,6 +57,8 @@ import type { HostScope } from "@/components/settings/host-scope/use-host-scope"
 import { makeRegisteredHostItem } from "@/components/settings/move/one-plan/__tests__/one-plan-move-test-fixtures";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { EnvironmentHostLists } from "@/hooks/environment/use-environment-host-lists-query";
+import { environmentStatusQueryOptions } from "@/hooks/environment/use-registered-host-environment-statuses";
+import type { IdleSandboxes } from "@traycer-clients/shared/environment/configuration-hosts";
 import type { SettingsEnvironment } from "@traycer-clients/shared/environment/environment-list";
 import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
 import {
@@ -62,7 +69,6 @@ import {
 } from "@/lib/settings-environment-pages";
 import type { HostRpcRegistry } from "@/lib/host";
 import { hostQueryKeys } from "@/lib/query-keys";
-import { providersNativeQueryKeys } from "@/lib/query-keys/providers-native-query-keys";
 import type { SettingsSectionId } from "@/lib/settings-sections";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { useAddHostDialogStore } from "@/stores/settings/add-host-dialog-store";
@@ -94,13 +100,15 @@ const OFFLINE_HEALTH: HostHealth = {
 interface EnvironmentsTestHarnessState {
   hostScope: HostScope;
   pickerModel: EnvironmentPickerStatusModel;
-  personalRunning: HostsRunningConfiguration;
+  personalRunning: HostsRunningConfiguration &
+    Pick<LiveConfigurationMembership, "unreadListedHostId">;
   environments: readonly SettingsEnvironment[];
   environmentsError: boolean;
   environmentsRetry: "cached" | "uncached" | null;
   environmentsRefetch: () => void;
   invitations: readonly EnvironmentInvitation[];
   hostLists: EnvironmentHostLists;
+  askedIdleSandboxes: Set<IdleSandboxes>;
 }
 
 function makeDefaultHostScope(): HostScope {
@@ -140,6 +148,7 @@ function makeInitialState(): EnvironmentsTestHarnessState {
       state: "ready",
       readFailed: false,
       thisComputerUnread: false,
+      unreadListedHostId: null,
       retry: () => {},
     },
     environments: [
@@ -175,6 +184,7 @@ function makeInitialState(): EnvironmentsTestHarnessState {
       failedEnvironmentIds: new Set(),
       retryFailed: () => {},
     },
+    askedIdleSandboxes: new Set(),
   };
 }
 
@@ -209,7 +219,10 @@ vi.mock(
 
 vi.mock(
   "@/components/settings/environment/use-hosts-running-configuration",
-  () => ({
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/components/settings/environment/use-hosts-running-configuration")
+    >()),
     useHostsRunningPersonal: () => mockState.getState().personalRunning,
   }),
 );
@@ -258,7 +271,12 @@ vi.mock("@/hooks/environment/use-environment-invitations", () => ({
 }));
 
 vi.mock("@/hooks/environment/use-environment-host-lists-query", () => ({
-  useEnvironmentHostLists: (ids: readonly string[]) => {
+  useEnvironmentHostLists: (
+    ids: readonly string[],
+    _enabled: boolean,
+    idleSandboxes: IdleSandboxes,
+  ) => {
+    mockState.getState().askedIdleSandboxes.add(idleSandboxes);
     const lists = mockState.getState().hostLists;
     return {
       ...lists,
@@ -468,7 +486,7 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
     };
     renderWithProviders(<EnvironmentsPage />);
     expect(screen.getByTestId("environments-detail-meta").textContent).toBe(
-      "Cloud · 1 host · 1 can update",
+      "Individual · 1 host · 1 can update",
     );
     expect(screen.getByText("MacBook Pro")).toBeTruthy();
     expect(screen.getAllByLabelText("Update available")).toHaveLength(1);
@@ -477,6 +495,12 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
       screen.getByTestId("environments-detail-meta").textContent,
     ).toContain("4 hosts · 1 can update");
     expect(screen.getAllByLabelText("Update available")).toHaveLength(1);
+  });
+
+  it("lists the environments' hosts without the idle sandboxes", () => {
+    renderWithProviders(<EnvironmentsPage />);
+
+    expect(harnessState.askedIdleSandboxes).toEqual(new Set(["left-out"]));
   });
 
   it("uses the raw Personal name for collisions in preview, search and Open", () => {
@@ -495,7 +519,7 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
     renderWithProviders(<EnvironmentsPage />);
     expect(
       screen.getByTestId("environments-preview-host-00000000-0101").textContent,
-    ).toContain("Studio0101This Mac");
+    ).toContain("Studio0101This computer");
     expect(
       screen.getByTestId("environments-preview-host-00000000-0202").textContent,
     ).toContain("Studio0202");
@@ -511,6 +535,63 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
     expect(
       useSettingsHostScopeStore.getState().hostByEnvironment.personal,
     ).toEqual({ hostId: ids[0], name: "Studio" });
+  });
+
+  it("uses the host platform in the return link, Personal preview and search", () => {
+    setPickDirectly({ kind: "team", environmentId: "env-acme" });
+    const local = hostScopeOptionFixture({
+      hostId: "host-mac",
+      name: "Studio",
+      platform: "win32-x64",
+      isLocalMachine: true,
+    });
+    harnessState.hostScope = hostScopeFixture({ hosts: [local] });
+    renderWithProviders(<SidebarAndPage />);
+    expect(screen.getByTestId("environment-return-this-mac").textContent).toBe(
+      "Personal · This computer",
+    );
+    expect(
+      screen.getByTestId("environments-page-subtitle").textContent,
+    ).toContain("This computer (Studio) is in Personal");
+    fireEvent.click(screen.getByTestId("environments-row-personal"));
+    expect(
+      screen.getByTestId("environments-preview-host-host-mac").textContent,
+    ).toContain("This computer");
+    fireEvent.change(screen.getByTestId("environments-search-input"), {
+      target: { value: "This computer" },
+    });
+    expect(
+      screen.getByTestId("environments-row-personal").textContent,
+    ).toContain("This computer");
+    expect(
+      screen.getByTestId("environments-search-host-host-mac").textContent,
+    ).toContain("This computer");
+  });
+
+  it("keeps a listed computer whose status read failed under Personal", async () => {
+    harnessState.personalRunning = {
+      ...harnessState.personalRunning,
+      hosts: [],
+      thisComputerUnread: true,
+      unreadListedHostId: "host-mac",
+    };
+    const queryClient = new QueryClient();
+    await expect(
+      queryClient.fetchQuery(
+        queryOptions({
+          ...environmentStatusQueryOptions(null, "host-mac", false),
+          queryFn: () => Promise.reject(new Error("status read failed")),
+          retry: false,
+        }),
+      ),
+    ).rejects.toThrow("status read failed");
+    renderWithQueryClient(<EnvironmentsPage />, queryClient);
+    const row = within(
+      screen.getByTestId("environments-hosts-preview"),
+    ).getByTestId("environments-preview-host-host-mac");
+    expect(row.textContent).toContain("MacBook Pro");
+    expect(row.textContent).toContain("Can't reach");
+    queryClient.clear();
   });
 
   it("uses the answered empty inventory in the team row and detail after a destroy", () => {
@@ -616,7 +697,7 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
     const view = renderWithProviders(<SidebarAndPage />);
     const trigger = screen.getByTestId("environment-picker-trigger");
     expect(trigger.textContent).toContain("Personal");
-    expect(trigger.textContent).toContain("Cloud");
+    expect(trigger.textContent).toContain("Individual");
     expect(trigger.textContent).not.toContain("2 hosts");
     expect(trigger.querySelector('[dir="ltr"]')).toBeNull();
 
@@ -844,7 +925,7 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
     ).toBe(true);
   });
 
-  it("shows only complete cached Local counts for the previewed host", () => {
+  it("shows cached Local provider and variable counts for the previewed host", () => {
     const hostId = "local-one";
     const other = "local-two";
     harnessState.pickerModel = {
@@ -864,16 +945,8 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
     const queryClient = makeQueryClient();
     const catalog = {
       providers: [
-        {
-          providerId: "codex",
-          enabled: true,
-          nativeCapabilities: { supportedTabs: ["mcp"] },
-        },
-        {
-          providerId: "claude-code",
-          enabled: false,
-          nativeCapabilities: { supportedTabs: [] },
-        },
+        { providerId: "codex", enabled: true },
+        { providerId: "claude-code", enabled: false },
       ],
     };
     for (const id of [hostId, other]) {
@@ -887,18 +960,6 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
       );
     }
     queryClient.setQueryData(
-      providersNativeQueryKeys.mcpList(hostId, {
-        providerId: "codex",
-        scope: "global",
-        workspaceRoot: null,
-      }),
-      {
-        servers: [{ name: "tickets" }, { name: "docs" }],
-        notices: [],
-        refreshError: null,
-      },
-    );
-    queryClient.setQueryData(
       hostQueryKeys.method<HostRpcRegistry, "config.env.list">(
         hostId,
         "config.env.list",
@@ -906,24 +967,11 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
       ),
       { entries: [] },
     );
-    queryClient.setQueryData(
-      providersNativeQueryKeys.mcpList(other, {
-        providerId: "codex",
-        scope: "global",
-        workspaceRoot: null,
-      }),
-      {
-        servers: [{ name: "partial" }],
-        notices: [],
-        refreshError: null,
-        coverage: { complete: false },
-      },
-    );
     renderWithQueryClient(<EnvironmentsPage />, queryClient);
     fireEvent.click(screen.getByTestId("environments-row-local-local-one"));
     expect(
       screen.getByTestId("environments-detail-meta").textContent,
-    ).toContain("1 provider · 2 connectors · 0 variables");
+    ).toContain("1 provider · 0 variables");
     fireEvent.click(screen.getByTestId("environments-row-local-local-two"));
     expect(screen.getByTestId("environments-detail-meta").textContent).toBe(
       "Local · Offline · 1 provider",
@@ -1014,12 +1062,33 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
     fireEvent.click(trigger);
     const current = await screen.findByRole("option", { name: "Acme Eng" });
     expect(current.getAttribute("data-checked")).toBe("true");
-    fireEvent.click(screen.getByRole("option", { name: "Personal" }));
+    fireEvent.click(
+      screen.getByRole("option", { name: /^Personal\s*Individual$/ }),
+    );
     expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
       PERSONAL_PICK,
     );
     expect(onSelect.mock.calls).toEqual([["providers"]]);
     expect(trigger.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("finds Personal by the kind line it shows", async () => {
+    setPickDirectly({ kind: "team", environmentId: "env-acme" });
+    renderWithProviders(
+      <EnvironmentSidebarGroupTop
+        label="Environment"
+        globalScope={harnessState.hostScope}
+        mode={{ kind: "modal", activeSection: "providers", onSelect: vi.fn() }}
+        variant="rail"
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Switch environment" }));
+    const input = await screen.findByPlaceholderText("Find an environment");
+    fireEvent.change(input, { target: { value: "individual" } });
+    expect(
+      await screen.findByRole("option", { name: /^Personal\s*Individual$/ }),
+    ).toBeTruthy();
+    expect(screen.queryByRole("option", { name: "Acme Eng" })).toBeNull();
   });
 
   it("finds a specific same-named Local computer and keeps the current Providers page", async () => {
@@ -1058,6 +1127,83 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
     expect(onSelect).not.toHaveBeenCalled();
   });
 
+  it.each(["mcp-servers", "secrets", "sandboxes", "storage"] as const)(
+    "opens the Host page when a Local computer is picked with %s open",
+    async (activeSection) => {
+      harnessState.pickerModel = {
+        ...harnessState.pickerModel,
+        picker: {
+          defaultPick: PERSONAL_PICK,
+          localRows: [
+            makeLocalRow({
+              hostId: "desk-alpha",
+              name: "Studio",
+              verb: "move_to_personal",
+              defaultsToLocal: true,
+            }),
+          ],
+        },
+      };
+      const onSelect = vi.fn();
+      renderWithProviders(
+        <EnvironmentSidebarGroupTop
+          label="Environment"
+          globalScope={harnessState.hostScope}
+          mode={{ kind: "modal", activeSection, onSelect }}
+          variant="rail"
+        />,
+      );
+      fireEvent.click(
+        screen.getByRole("button", { name: "Switch environment" }),
+      );
+      fireEvent.click(await screen.findByRole("option", { name: /Studio/ }));
+      expect(onSelect.mock.calls).toEqual([["host"]]);
+    },
+  );
+
+  it.each([
+    ["mcp-servers", [["host"]]],
+    ["providers", []],
+    ["environments", []],
+  ] as const)(
+    "changes the page from %s on This Mac only when Local lacks it",
+    (activeSection, opened) => {
+      harnessState.pickerModel = {
+        ...harnessState.pickerModel,
+        picker: {
+          defaultPick: PERSONAL_PICK,
+          localRows: [
+            makeLocalRow({
+              hostId: "host-mac",
+              name: "MacBook Pro",
+              verb: "move_to_personal",
+              defaultsToLocal: true,
+            }),
+          ],
+        },
+      };
+      setPickDirectly(PERSONAL_PICK);
+      const onSelect = vi.fn();
+      renderWithProviders(
+        <EnvironmentSidebarGroupTop
+          label="Environment"
+          globalScope={harnessState.hostScope}
+          mode={{ kind: "modal", activeSection, onSelect }}
+          variant="rail"
+        />,
+      );
+
+      fireEvent.click(screen.getByTestId("environment-return-this-mac"));
+
+      expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+        kind: "local",
+        hostId: "host-mac",
+        hostName: "MacBook Pro",
+      });
+      expect(onSelect.mock.calls).toEqual(opened);
+    },
+  );
+
   it("switches environment on explicit Open click, maps returnSection, and restores This Mac via sidebar button", () => {
     const localMacRow = makeLocalRow({
       hostId: "host-mac",
@@ -1084,6 +1230,7 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
         state: "ready",
         readFailed: false,
         thisComputerUnread: false,
+        unreadListedHostId: null,
         retry: () => {},
       },
     };
@@ -1277,7 +1424,7 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
       false,
     );
     expect(detail.getByTestId("environments-detail-meta").textContent).toBe(
-      "Cloud",
+      "Individual",
     );
     expect(screen.queryByTestId("environment-return-this-mac")).toBeNull();
 
@@ -1288,7 +1435,7 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
     page.rerender(<SidebarAndPage />);
     expect(detail.queryByText("Loading hosts…")).toBeNull();
     expect(detail.getByTestId("environments-detail-meta").textContent).toBe(
-      "Cloud",
+      "Individual",
     );
     const preview = detail.getByTestId("environments-hosts-preview");
     expect(
@@ -1309,7 +1456,7 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
     );
     expect(subtitle.textContent).toContain("is in Personal");
     expect(screen.getByTestId("environments-detail-meta").textContent).toBe(
-      "Cloud · 8 hosts",
+      "Individual · 8 hosts",
     );
     expect(screen.getByTestId("environments-all-hosts").textContent).toBe(
       "Open Personal's 8 hosts",
@@ -1323,7 +1470,7 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
         <EnvironmentSidebarGroupTop
           label="Environment"
           globalScope={harnessState.hostScope}
-          mode={{ kind: "route" }}
+          mode={{ kind: "route", activeSection: "providers" }}
           variant="rail"
         />
       ),
@@ -1924,6 +2071,7 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
         state: "failed",
         readFailed: true,
         thisComputerUnread: false,
+        unreadListedHostId: null,
         retry: retryComputersSpy,
       },
       hostScope: hostScopeFixture({

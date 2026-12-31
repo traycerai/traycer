@@ -21,6 +21,10 @@ import {
   coolAllEpics,
   warmEpic,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { dragWithMouse } from "@/components/epic-canvas/dnd/__tests__/drag-gesture-test-support";
+import { DragSurface } from "@/components/epic-canvas/dnd/__tests__/drag-surface-test-support";
+import type { EpicCanvasDragSourceData } from "@/components/epic-canvas/dnd/dnd";
+import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useChatPowers } from "@/lib/bots-in-tasks/use-chat-powers";
 import {
@@ -37,8 +41,21 @@ import type { ChatProjection } from "@/stores/epics/open-epic/types";
  * the bot from that message, and "Create thread" otherwise.
  */
 
+const onDrag = vi.hoisted(() =>
+  vi.fn<(source: EpicCanvasDragSourceData | null) => void>(),
+);
+
 vi.mock("sonner", () => ({
   toast: { error: vi.fn(), success: vi.fn(), message: vi.fn() },
+}));
+
+const assistant = vi.hoisted(() => ({ task: false }));
+vi.mock("@/hooks/epic/use-is-assistant-task", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/epic/use-is-assistant-task")
+  >()),
+  useIsAssistantTask: (epicId: string | null) =>
+    assistant.task && epicId === EPIC_ID,
 }));
 
 const EPIC_ID = "epic-bubble-open-thread";
@@ -64,8 +81,10 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  assistant.task = false;
   cleanup();
   coolAllEpics();
+  onDrag.mockClear();
   resetNegotiatedManifests();
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useAuthStore.setState(useAuthStore.getInitialState(), true);
@@ -85,7 +104,7 @@ function BubbleOfBot(): React.ReactNode {
       <CourierBubbleActions
         scope={scope}
         author="Bot"
-        anchor={{ messageId: ANCHOR, at: null, text: "hello" }}
+        anchor={{ messageId: ANCHOR, at: null, text: "hello", from: "bot" }}
         rowId={ANCHOR}
         quoted={{ kind: "message", messageId: ANCHOR }}
         details={null}
@@ -130,13 +149,17 @@ function renderBubble(threads: ReadonlyArray<ChatProjection>): string {
   handleHostIds.set(handle, SESSION_HOST);
   const tabId = useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Task");
   render(
-    <QueryClientProvider client={new QueryClient()}>
-      <TooltipProvider>
-        <EpicSessionContext value={handle}>
-          <BubbleOfBot />
-        </EpicSessionContext>
-      </TooltipProvider>
-    </QueryClientProvider>,
+    <DragSurface onDrag={onDrag}>
+      <QueryClientProvider client={new QueryClient()}>
+        <TooltipProvider>
+          <EpicSessionContext value={handle}>
+            <EpicViewTabContext value={tabId}>
+              <BubbleOfBot />
+            </EpicViewTabContext>
+          </EpicSessionContext>
+        </TooltipProvider>
+      </QueryClientProvider>
+    </DragSurface>,
   );
   return tabId;
 }
@@ -158,6 +181,16 @@ describe("a bot's bubble with the person's thread already at its message", () =>
 
     expect(screen.queryByRole("button", { name: "Create thread" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Open thread" }));
+
+    expect(openedTiles(tabId)).toEqual([{ type: "chat", id: "thread-1" }]);
+  });
+
+  it("opens it from its chip alone in the assistant task", () => {
+    assistant.task = true;
+    const tabId = renderBubble([threadOfBot("thread-1", {})]);
+
+    expect(screen.queryByRole("button", { name: "Open thread" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "thread-1" }));
 
     expect(openedTiles(tabId)).toEqual([{ type: "chat", id: "thread-1" }]);
   });
@@ -249,5 +282,41 @@ describe("a bot's bubble with no thread of the person's at its message", () => {
         "chat-draft",
       ]);
     });
+  });
+});
+
+describe("dragging a thread's chip", () => {
+  it("carries the thread its press opens, and opens nothing itself", () => {
+    const tabId = renderBubble([threadOfBot("thread-1", {})]);
+    const threadChip = screen.getByRole("button", { name: /thread-1/ });
+
+    dragWithMouse(threadChip, document.body);
+
+    expect(onDrag.mock.calls).toMatchObject([
+      [
+        {
+          kind: "sidebar-node",
+          epicId: EPIC_ID,
+          viewTabId: tabId,
+          hostId: HOST,
+          nodeId: "thread-1",
+          chatRow: true,
+          rowKind: null,
+        },
+      ],
+    ]);
+    expect(openedTiles(tabId)).toEqual([]);
+    fireEvent.click(threadChip);
+    expect(openedTiles(tabId)).toEqual([{ type: "chat", id: "thread-1" }]);
+  });
+
+  it("does not drag a thread being moved", () => {
+    renderBubble([threadOfBot("thread-1", { pendingMove: true })]);
+    const threadChip = screen.getByRole("button", { name: /thread-1/ });
+
+    dragWithMouse(threadChip, document.body);
+
+    expect(onDrag).not.toHaveBeenCalled();
+    expect(threadChip.classList).not.toContain("cursor-grab");
   });
 });

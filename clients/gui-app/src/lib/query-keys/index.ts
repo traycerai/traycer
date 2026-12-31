@@ -29,19 +29,21 @@ export {
   botConnectorMutationKeys,
   botConnectorQueryKeys,
   isBotConnectorRead,
+  isConnectorServiceRead,
+  isDiscordServersRead,
+  isGitlabProjectCount,
+  isGitlabProjectRead,
   type BotConnectorReadScope,
 } from "@/lib/query-keys/bot-connector-query-keys";
 export { environmentMutationKeys } from "@/lib/query-keys/environment-mutation-keys";
 export { environmentQueryKeys } from "@/lib/query-keys/environment-query-keys";
-export { autoModeMutationKeys } from "@/lib/query-keys/auto-mode-mutation-keys";
 export {
-  chatAutoArchiveMutationKeys,
-  chatAutoArchiveWriteScope,
-  teamChatAutoArchiveWriteScope,
-} from "@/lib/query-keys/chat-auto-archive-keys";
+  taskMoveMutationKeys,
+  taskMoveQueryKeys,
+} from "@/lib/query-keys/task-move-query-keys";
+export { autoModeMutationKeys } from "@/lib/query-keys/auto-mode-mutation-keys";
 export { hostMaintenanceMutationKeys } from "@/lib/query-keys/host-maintenance-mutation-keys";
 export { epicMutationKeys } from "@/lib/query-keys/epic-mutation-keys";
-export { migrationMutationKeys } from "@/lib/query-keys/migration-mutation-keys";
 export { sessionImportQueryKeys } from "@/lib/query-keys/session-import-query-keys";
 export {
   editorMutationKeys,
@@ -67,6 +69,7 @@ export {
   connectorProposalMutationKeys,
   connectorProposalQueryKeys,
 } from "@/lib/query-keys/connector-proposal-keys";
+export { connectorPostMutationKeys } from "@/lib/query-keys/connector-post-mutation-keys";
 export { draftsMutationKeys } from "@/lib/query-keys/drafts-mutation-keys";
 export { chatFallbackMutationKeys } from "@/lib/query-keys/chat-fallback-mutation-keys";
 export { managedCommandMutationKeys } from "@/lib/query-keys/managed-command-mutation-keys";
@@ -89,7 +92,6 @@ export {
   CLASSIC_PROVIDERS_LIST_PARAMS,
   isNativeMcpListQueryKey,
   isNativePluginsListQueryKey,
-  isNativeSkillsListQueryKey,
   nativeMcpDiscoverParams,
   nativeMcpListParams,
   nativePluginsListParams,
@@ -108,6 +110,8 @@ export { imageMutationKeys } from "@/lib/query-keys/image-mutation-keys";
 export { appearanceQueryKeys } from "@/lib/query-keys/appearance-query-keys";
 export { appearanceMutationKeys } from "@/lib/query-keys/appearance-mutation-keys";
 export { soundtrackQueryKeys } from "@/lib/query-keys/soundtrack-query-keys";
+export { voiceMutationKeys } from "@/lib/query-keys/voice-mutation-keys";
+export { voiceQueryKeys } from "@/lib/query-keys/voice-query-keys";
 
 export const queryKeys = {
   hostBase: hostQueryKeys.base,
@@ -133,7 +137,7 @@ export {
   sandboxQueryKeys,
 } from "@/lib/query-keys/sandbox-query-keys";
 export {
-  isSkillActivityOf,
+  isSkillLogOf,
   isSkillListOf,
   skillStoreMutationKeys,
   skillStoreQueryKeys,

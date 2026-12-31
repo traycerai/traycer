@@ -1,0 +1,1138 @@
+import { useState, type ReactNode } from "react";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import {
+  recordNegotiatedHostMethods,
+  recordNegotiatedHostManifest,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import type { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
+import { HostRpcError } from "@traycer/protocol/host-transport/remote/rpc-types";
+import type { ChatContinueHereResponse } from "@traycer/protocol/host/chat-serving/index";
+import { assistantTaskIdFor } from "@traycer/protocol/host/epic/assistant-task";
+import type {
+  EnvironmentHostBinding,
+  EnvironmentListResponse,
+} from "@traycer/protocol/host/environment/contracts";
+import type { WorktreeGetBindingResponse } from "@traycer/protocol/host/worktree-schemas";
+import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
+import type { HostRpcRegistry } from "@/lib/host";
+import type { TileOpenIntent } from "@/lib/canvas/tile-open/intent";
+import { ChangeHostDialog } from "@/components/epic-canvas/renderers/change-host-dialog";
+import { useChatOfferOwner } from "@/components/epic-canvas/renderers/use-chat-clone-offer";
+import { registerChatCloneOpener } from "@/lib/chats/chat-clone-registry";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import type { TaskSandboxScope } from "@/lib/sandboxes/task-sandbox-scope";
+import {
+  getChatLiveMove,
+  resetChatLiveMovesForTests,
+} from "@/lib/chats/chat-live-move-state";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
+import { __getChatSessionRegistryForTests } from "@/lib/registries/chat-session-registry";
+import {
+  chatMoveClient,
+  chatMoveRunnerHost,
+  computer,
+  ENVIRONMENTS,
+  MOVED_STAY,
+  offline,
+  PERSONAL_ENVIRONMENT_ID,
+  personalBinding,
+  personalSandbox,
+  registryRows,
+  SANDBOX_HOST_ID,
+  sandboxRow,
+  SOURCE_HOST_ID,
+  TARGET_HOST_ID,
+  TEAM_ENVIRONMENT_ID,
+  TEAM_ID,
+  teamComputer,
+  VIEWER_ID,
+} from "@/hooks/chats/__tests__/chat-move-hosts-fixture";
+
+/**
+ * The Change host dialog over the real destinations and the real move. The
+ * stubs are the host lists, the binding read, the host client, the sandbox
+ * wake and the clone offer.
+ */
+
+const harness = vi.hoisted(() => ({
+  directory: [] as HostDirectoryEntry[],
+  sandboxes: [] as SandboxSummary[],
+  environments: [] as EnvironmentListResponse["environments"],
+  bindings: new Map<string, EnvironmentHostBinding>(),
+  ownSettingsHostIds: [] as string[],
+  failedHostIds: [] as string[],
+  retryFailed: vi.fn(),
+  runnerHost: null as MockRunnerHost | null,
+  client: null as HostClient<HostRpcRegistry> | null,
+  sourceClient: null as HostClient<HostRpcRegistry> | null,
+  clientHostIds: [] as Array<string | null>,
+  owner: "" as string,
+  ownerLoading: false,
+  openTile: vi.fn<(intent: TileOpenIntent) => null>(),
+  toast: vi.fn(),
+  toastFromHostError: vi.fn(),
+  wake: vi.fn<(hostId: string) => void>(),
+  reach: vi.fn<(hostId: string, signal: AbortSignal) => Promise<boolean>>(),
+  clone: vi.fn(),
+  finishClone: null as (() => void) | null,
+  scope: { kind: "unknown", teamId: null } as TaskSandboxScope,
+  olderHostId: null as string | null,
+}));
+
+vi.mock("@/lib/bots-in-tasks/older-computer-version", () => ({
+  useHostReportsOlderTraycer: (hostId: string | null) =>
+    hostId !== null && hostId === harness.olderHostId,
+}));
+
+vi.mock("@/hooks/sandboxes/use-task-sandbox-scope", () => ({
+  useTaskSandboxScope: () => harness.scope,
+}));
+vi.mock("sonner", () => ({ toast: harness.toast }));
+vi.mock("@/lib/host-error-toast", () => ({
+  toastFromHostError: harness.toastFromHostError,
+}));
+vi.mock("@/lib/host", () => ({ useHostBinding: () => null }));
+vi.mock("@/providers/use-runner-host", () => ({
+  useRunnerHost: () => harness.runnerHost,
+}));
+vi.mock("@/hooks/host/use-effective-host-id", () => ({
+  useDerivedEffectiveHostId: () => null,
+  useEffectiveHostId: () => null,
+}));
+vi.mock("@/hooks/host/use-host-directory-list-query", () => ({
+  useHostDirectoryList: () => ({
+    data: harness.directory,
+    isError: false,
+    refetch: () => undefined,
+  }),
+}));
+vi.mock("@/hooks/auth/use-registered-hosts-query", () => ({
+  useRegisteredHosts: () => ({
+    data: { hosts: registryRows(harness.directory) },
+    isError: false,
+    refetch: () => undefined,
+  }),
+  useRegisteredHostsPollLiveness: () => undefined,
+}));
+vi.mock("@/hooks/sandboxes/use-sandbox-list-query", () => ({
+  useSandboxRows: () => ({
+    data: harness.sandboxes,
+    isError: false,
+    isLoading: false,
+    refetch: () => undefined,
+  }),
+}));
+vi.mock("@/hooks/host/use-remote-sessions-poll-readiness", () => ({
+  useRemoteSessionsPollReadiness: () => () => false,
+}));
+vi.mock("@/hooks/host/use-host-lease", () => ({ useHostLeases: () => [] }));
+vi.mock("@/hooks/host/use-selection-authority-attached", () => ({
+  useSelectionAuthorityAttached: () => true,
+}));
+vi.mock("@/hooks/chats/use-cloud-chat-queries", () => ({
+  useCloudChatViewerId: () => "viewer-1",
+  useCloudChatList: () => ({ isLoading: true, failureCount: 0 }),
+}));
+vi.mock("@/hooks/environment/use-environment-list-query", () => ({
+  useEnvironmentListQuery: () => ({
+    data: { environments: harness.environments },
+    isLoading: false,
+    isError: false,
+    refetch: () => undefined,
+  }),
+}));
+vi.mock("@/hooks/environment/use-host-environment-bindings-query", () => ({
+  readsHostBindingsFromPool: () => true,
+  useHostEnvironmentBindings: () => ({
+    byHostId: harness.bindings,
+    ownSettingsHostIds: harness.ownSettingsHostIds,
+    failedHostIds: harness.failedHostIds,
+    retryFailed: harness.retryFailed,
+  }),
+}));
+vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
+  useHostClientForHostId: (hostId: string | null) => {
+    harness.clientHostIds.push(hostId);
+    if (hostId === SOURCE_HOST_ID && harness.sourceClient)
+      return harness.sourceClient;
+    return harness.client;
+  },
+}));
+vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
+  useEpicTileNavigation: () => ({ openTile: harness.openTile }),
+}));
+vi.mock("@/lib/sandboxes/sandbox-wake", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/sandboxes/sandbox-wake")>()),
+  wakeSandboxOnPick: (host: { readonly hostId: string }) =>
+    harness.wake(host.hostId),
+  wakeSandboxOnPickAndReach: (
+    host: { readonly hostId: string },
+    signal: AbortSignal,
+  ) => harness.reach(host.hostId, signal),
+}));
+vi.mock("@/components/epic-canvas/renderers/use-chat-clone-offer", async () => {
+  const { useState } = await import("react");
+  return {
+    useChatOfferOwner: vi.fn(() => ({
+      ownerUserId: harness.owner,
+      isLoading: harness.ownerLoading,
+    })),
+    useChatCloneOffer: () => {
+      const [cloning, setCloning] = useState(false);
+      return {
+        offer: {
+          cloning,
+          unavailableOnPool: false,
+          readUnavailableOnPool: () => false,
+          clone: () => {
+            harness.clone();
+            setCloning(true);
+            harness.finishClone = () => setCloning(false);
+          },
+        },
+      };
+    },
+  };
+});
+
+const CHAT = {
+  epicId: "epic-1",
+  tabId: "tab-1",
+  chatId: "chat-1",
+  sourceHostId: SOURCE_HOST_ID,
+  sourceTileInstanceId: "tile-1",
+};
+
+const OPERATION_ID = "5f0b1d1e-5c3a-4a55-9b52-2f1e0c9a7d11";
+const ELSEWHERE = "Only a computer in Personal can receive this agent.";
+
+let queryClient = new QueryClient();
+const closed = vi.fn();
+const request = vi.fn<() => Promise<ChatContinueHereResponse>>();
+
+function threadRow(id: string): ChatProjection {
+  return {
+    id,
+    title: "",
+    parentId: null,
+    createdAt: 0,
+    updatedAt: 0,
+    userId: null,
+    ownedByViewer: true,
+    hostId: SOURCE_HOST_ID,
+    isTitleEditedByUser: false,
+    docResident: false,
+    pendingMove: false,
+    archivedAt: null,
+    settings: null,
+    chatKind: "thread",
+  };
+}
+
+/** Holds the dialog open until it closes itself, as its callers do. */
+function Opener(props: {
+  readonly chat: typeof CHAT;
+  readonly pickedHostId: string | null;
+}): ReactNode {
+  const [open, setOpen] = useState(true);
+  if (!open) return null;
+  return (
+    <ChangeHostDialog
+      chat={props.chat}
+      name="Agent"
+      pickedHostId={props.pickedHostId}
+      onClose={() => {
+        closed();
+        setOpen(false);
+      }}
+    />
+  );
+}
+
+function openDialogOn(chat: typeof CHAT, pickedHostId: string | null) {
+  return render(
+    <QueryClientProvider client={queryClient}>
+      <Opener chat={chat} pickedHostId={pickedHostId} />
+    </QueryClientProvider>,
+  );
+}
+
+function openDialog(pickedHostId: string | null) {
+  return openDialogOn(CHAT, pickedHostId);
+}
+
+/** {@link openDialog} on a chat of the viewer's assistant task, signed in. */
+function openAssistantTaskDialog(pickedHostId: string | null): void {
+  const { contextMetadata } = useAuthStore.getState();
+  onTestFinished(() => useAuthStore.setState({ contextMetadata }));
+  useAuthStore.setState({
+    contextMetadata: { userId: VIEWER_ID, username: "Viewer" },
+  });
+  openDialogOn(
+    { ...CHAT, epicId: assistantTaskIdFor(VIEWER_ID) },
+    pickedHostId,
+  );
+}
+
+function button(name: string): HTMLButtonElement {
+  return screen.getByRole<HTMLButtonElement>("button", { name });
+}
+
+function openDestinations(): void {
+  fireEvent.click(button("Move to"));
+}
+
+function pickHost(name: RegExp): void {
+  openDestinations();
+  fireEvent.click(screen.getByRole("option", { name }));
+}
+
+function noButton(name: string): boolean {
+  return screen.queryByRole("button", { name }) === null;
+}
+
+function refused(
+  reason: "other-environment" | "source-live" | "never-published",
+): ChatContinueHereResponse {
+  return { kind: "refused", reason, ownerHostId: null };
+}
+
+function rpcError(
+  code: "RPC_ERROR" | "E_HOST_UNSUPPORTED",
+  message: string,
+): HostRpcError {
+  return new HostRpcError({
+    code,
+    message,
+    requestId: "req-1",
+    method: "chat.continueHere",
+    fatalDetails: null,
+  });
+}
+
+const ACCEPTED: ChatContinueHereResponse = {
+  kind: "accepted",
+  operationId: OPERATION_ID,
+  ownerHostId: TARGET_HOST_ID,
+  ...MOVED_STAY,
+};
+
+beforeEach(() => {
+  harness.runnerHost = chatMoveRunnerHost();
+  harness.directory = [
+    computer(SOURCE_HOST_ID, "Old Mac"),
+    computer(TARGET_HOST_ID, "This Mac"),
+  ];
+  harness.sandboxes = [];
+  harness.environments = ENVIRONMENTS;
+  harness.bindings = new Map([
+    [TARGET_HOST_ID, personalBinding(TARGET_HOST_ID)],
+  ]);
+  harness.ownSettingsHostIds = [];
+  harness.failedHostIds = [];
+  harness.owner = VIEWER_ID;
+  harness.ownerLoading = false;
+  harness.clientHostIds.length = 0;
+  harness.finishClone = null;
+  harness.scope = { kind: "unknown", teamId: null };
+  for (const mock of [
+    harness.retryFailed,
+    harness.openTile,
+    harness.toast,
+    harness.toastFromHostError,
+    harness.wake,
+    harness.reach,
+    harness.clone,
+    closed,
+    request,
+  ]) {
+    mock.mockReset();
+  }
+  request.mockResolvedValue(ACCEPTED);
+  harness.sourceClient = null;
+  harness.client = chatMoveClient(request);
+  resetNegotiatedManifests();
+  recordNegotiatedHostManifest(TARGET_HOST_ID, {
+    "chat.continueHere": { major: 1, minor: 2 },
+  });
+  useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+  queryClient = new QueryClient({
+    defaultOptions: { mutations: { retry: false } },
+  });
+});
+
+afterEach(() => {
+  cleanup();
+  resetNegotiatedManifests();
+  resetChatLiveMovesForTests();
+  useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+  __getChatSessionRegistryForTests().disposeAll();
+});
+
+describe("choosing a computer", () => {
+  it.each([
+    "unlisted",
+    "offline",
+    "suspended",
+    "failed",
+    "destroyed",
+    "unreadable",
+    "slow",
+  ] as const)(
+    "moves without waiting for a binding from a source that is %s",
+    async (state) => {
+      harness.directory = [computer(TARGET_HOST_ID, "This Mac")];
+      const reachable = state === "unreadable" || state === "slow";
+      if (reachable) {
+        harness.directory.push(computer(SOURCE_HOST_ID, "Old Mac"));
+        queryClient.setDefaultOptions({ queries: { retry: false } });
+      } else if (state === "offline") {
+        harness.directory.push(offline(computer(SOURCE_HOST_ID, "Old Mac")));
+      } else if (state !== "unlisted") {
+        harness.directory.push(
+          personalSandbox(SOURCE_HOST_ID, "Old box", state),
+        );
+        harness.sandboxes = [
+          sandboxRow(SOURCE_HOST_ID, { displayName: "Old box", state }),
+        ];
+      }
+      recordNegotiatedHostManifest(TARGET_HOST_ID, {
+        "chat.continueHere": { major: 1, minor: 3 },
+      });
+      const sourceRead = vi.fn(() =>
+        state === "unreadable"
+          ? Promise.reject(new Error("Binding unavailable"))
+          : Promise.withResolvers<never>().promise,
+      );
+      harness.sourceClient = Object.assign(chatMoveClient(sourceRead), {
+        getActiveHostId: () => SOURCE_HOST_ID,
+        getRequestContextUserId: () => VIEWER_ID,
+        requestWithSignal: sourceRead,
+      });
+      const targetBinding = Promise.withResolvers<WorktreeGetBindingResponse>();
+      const targetRead = vi.fn(() => targetBinding.promise);
+      harness.client = Object.assign(chatMoveClient(request), {
+        getActiveHostId: () => TARGET_HOST_ID,
+        getRequestContextUserId: () => VIEWER_ID,
+        requestWithSignal: targetRead,
+      });
+      vi.useFakeTimers();
+      try {
+        openDialog(null);
+        pickHost(/This Mac/);
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(1000);
+        });
+        expect(targetRead).toHaveBeenCalledWith(
+          "worktree.getBinding",
+          expect.objectContaining({ ownerId: CHAT.chatId }),
+          expect.anything(),
+        );
+        expect(button("Move").disabled).toBe(true);
+        await act(async () => {
+          targetBinding.resolve({ binding: null, missingWorktreePaths: [] });
+          await vi.advanceTimersByTimeAsync(4000);
+        });
+      } finally {
+        vi.useRealTimers();
+      }
+      expect(button("Move").disabled).toBe(false);
+      fireEvent.click(button("Move"));
+      await waitFor(() => expect(harness.openTile).toHaveBeenCalledTimes(1));
+      expect(harness.openTile.mock.calls[0][0].node).toMatchObject({
+        id: CHAT.chatId,
+        hostId: TARGET_HOST_ID,
+      });
+      expect(request.mock.calls).toHaveLength(1);
+      expect(request.mock.calls[0]).toEqual(
+        expect.arrayContaining([
+          "chat.continueHere",
+          expect.objectContaining({ chatId: CHAT.chatId }),
+        ]),
+      );
+      expect(request.mock.calls[0]).not.toHaveProperty("1.worktreeIntent");
+      expect(sourceRead).toHaveBeenCalledTimes(reachable ? 1 : 0);
+    },
+  );
+
+  it("asks once before moving, then sends one request to the picked host and opens the chat there", async () => {
+    openDialog(null);
+    expect(screen.getByRole("dialog", { name: "Move agent" })).toBeTruthy();
+    pickHost(/This Mac/);
+
+    const confirmation = screen.getByRole("dialog", { name: "Move agent" });
+    expect(
+      screen.getByText("Update Traycer on This Mac to choose its folders."),
+    ).toBeTruthy();
+    expect(button("Move to")).toBeTruthy();
+    expect(confirmation.textContent).toContain(
+      "Commands this chat is running on the current computer will stop. If that computer doesn’t respond, they may keep running and only saved messages will move.",
+    );
+    expect(request).not.toHaveBeenCalled();
+    fireEvent.click(button("Move"));
+
+    await waitFor(() => expect(harness.openTile).toHaveBeenCalledTimes(1));
+    expect(request.mock.calls).toHaveLength(1);
+    expect(request.mock.calls[0]).toEqual(
+      expect.arrayContaining([
+        "chat.continueHere",
+        expect.objectContaining({ chatId: "chat-1", force: false }),
+      ]),
+    );
+    expect(request.mock.calls[0]).not.toHaveProperty("1.worktreeIntent");
+    expect(harness.clientHostIds.at(-1)).toBe(TARGET_HOST_ID);
+    expect(harness.openTile.mock.calls[0][0].node).toMatchObject({
+      id: "chat-1",
+      hostId: TARGET_HOST_ID,
+    });
+    expect(closed).toHaveBeenCalledTimes(1);
+  });
+
+  it("stays open, with Move busy and Cancel off, while the request is out", async () => {
+    request.mockReturnValue(Promise.withResolvers<never>().promise);
+    openDialog(TARGET_HOST_ID);
+    fireEvent.click(button("Move"));
+
+    const pending = await screen.findByRole("button", {
+      name: "Move",
+      busy: true,
+    });
+    expect(pending.hasAttribute("disabled")).toBe(true);
+    expect(pending.contains(screen.getByTestId("chat-move-spinner"))).toBe(
+      true,
+    );
+    expect(button("Cancel").disabled).toBe(true);
+  });
+
+  it("names the chat by its kind", () => {
+    const task = openStoreForTest({
+      epicId: "epic-1",
+      userId: null,
+      factories: silentLaneFactories(),
+      writeCommand: null,
+    });
+    onTestFinished(() => task.dispose());
+    task.store.setState({
+      chats: {
+        allIds: ["chat-1"],
+        byId: { "chat-1": threadRow("chat-1") },
+      },
+    });
+
+    render(
+      <EpicSessionContext.Provider value={task}>
+        <QueryClientProvider client={queryClient}>
+          <Opener chat={CHAT} pickedHostId={null} />
+        </QueryClientProvider>
+      </EpicSessionContext.Provider>,
+    );
+
+    expect(screen.getByText("Choose where to move this thread.")).toBeTruthy();
+  });
+
+  it("offers only Clone when no host of the environment qualifies, and closes once it has cloned", () => {
+    harness.directory = [computer(SOURCE_HOST_ID, "Old Mac")];
+    openDialog(null);
+
+    expect(screen.getByText(ELSEWHERE)).toBeTruthy();
+    expect(screen.queryByRole("option")).toBeNull();
+    fireEvent.click(button("Clone"));
+    expect(harness.clone).toHaveBeenCalledTimes(1);
+    expect(closed).not.toHaveBeenCalled();
+
+    act(() => harness.finishClone?.());
+    expect(closed).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers no Clone in the assistant task when no host of the environment qualifies", () => {
+    harness.directory = [computer(SOURCE_HOST_ID, "Old Mac")];
+    openAssistantTaskDialog(null);
+
+    expect(screen.getByRole("dialog").textContent).toContain(ELSEWHERE);
+    expect(noButton("Clone")).toBe(true);
+  });
+
+  it("names the team for a team's chat with nowhere to go", () => {
+    harness.owner = TEAM_ENVIRONMENT_ID;
+    harness.directory = [teamComputer(SOURCE_HOST_ID, TEAM_ID)];
+    openDialog(null);
+
+    expect(
+      screen.getByText("Only a computer in the team can receive this agent."),
+    ).toBeTruthy();
+    expect(button("Clone")).toBeTruthy();
+  });
+
+  it("says the computers could not be loaded and offers Try again, not Clone", () => {
+    harness.bindings = new Map();
+    harness.failedHostIds = [TARGET_HOST_ID];
+    openDialog(null);
+
+    expect(screen.getByText("Couldn’t load your computers.")).toBeTruthy();
+    expect(noButton("Clone")).toBe(true);
+    fireEvent.click(button("Try again"));
+    expect(harness.retryFailed).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks for an update of a source too old to hand the chat over, with no list", () => {
+    recordNegotiatedHostMethods(SOURCE_HOST_ID, ["host.status"]);
+    openDialog(null);
+
+    expect(
+      screen.getByText("Update Traycer on Old Mac to move this agent."),
+    ).toBeTruthy();
+    expect(screen.queryByRole("option")).toBeNull();
+  });
+
+  it.each(["native", "converted"])(
+    "explains a Local pick immediately for a %s bot while another computer is unanswered",
+    async (origin) => {
+      const real = await vi.importActual<
+        typeof import("@/components/epic-canvas/renderers/use-chat-clone-offer")
+      >("@/components/epic-canvas/renderers/use-chat-clone-offer");
+      vi.mocked(useChatOfferOwner).mockImplementation(real.useChatOfferOwner);
+      onTestFinished(() => {
+        vi.mocked(useChatOfferOwner).mockReset();
+      });
+      const task = openStoreForTest({
+        epicId: CHAT.epicId,
+        userId: VIEWER_ID,
+        factories: silentLaneFactories(),
+        writeCommand: null,
+      });
+      onTestFinished(() => task.dispose());
+      const bot: ChatProjection = {
+        ...threadRow(CHAT.chatId),
+        chatKind: "bot",
+        userId: VIEWER_ID,
+        oldHistory:
+          origin === "converted"
+            ? {
+                version: 1,
+                state: "folded",
+                messageId: "last-old-reply",
+                at: 1,
+              }
+            : undefined,
+      };
+      task.store.setState({
+        chats: { allIds: [bot.id], byId: { [bot.id]: bot } },
+      });
+      harness.bindings.clear();
+      harness.ownSettingsHostIds = [TARGET_HOST_ID];
+      harness.directory.push(computer("other", "Other"));
+      const fork = vi.fn();
+      onTestFinished(registerChatCloneOpener(CHAT, fork));
+      render(
+        <EpicSessionContext.Provider value={task}>
+          <QueryClientProvider client={queryClient}>
+            <Opener chat={CHAT} pickedHostId={TARGET_HOST_ID} />
+          </QueryClientProvider>
+        </EpicSessionContext.Provider>,
+      );
+      expect(
+        screen.getByText(/uses its own settings.*receive this bot/),
+      ).toBeTruthy();
+      fireEvent.click(button("Fork conversation"));
+      expect(fork).toHaveBeenCalledTimes(1);
+      expect(closed).toHaveBeenCalledTimes(1);
+      expect(harness.clone).not.toHaveBeenCalled();
+      expect(request).not.toHaveBeenCalled();
+    },
+  );
+
+  it("withdraws Fork if only another pane of this chat remains", () => {
+    harness.bindings.clear();
+    harness.ownSettingsHostIds = [TARGET_HOST_ID];
+    const unregister = registerChatCloneOpener(CHAT, vi.fn());
+    onTestFinished(unregister);
+    onTestFinished(
+      registerChatCloneOpener(
+        { ...CHAT, sourceTileInstanceId: "tile-2" },
+        vi.fn(),
+      ),
+    );
+    openDialog(TARGET_HOST_ID);
+    expect(button("Fork conversation")).toBeTruthy();
+    act(unregister);
+    expect(noButton("Fork conversation")).toBe(true);
+  });
+
+  it("keeps alternatives selectable and offers Fork when the pick stays unanswered", () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    onTestFinished(registerChatCloneOpener(CHAT, vi.fn()));
+    harness.directory.push(computer("other", "Other"));
+    openDialog("other");
+    openDestinations();
+    expect(screen.getByRole("option", { name: /This Mac/ })).toBeTruthy();
+    expect(noButton("Fork conversation")).toBe(true);
+    act(() => {
+      vi.advanceTimersByTime(5000);
+    });
+    expect(screen.getByText(/check the computer you picked/)).toBeTruthy();
+    expect(button("Fork conversation")).toBeTruthy();
+    fireEvent.click(screen.getByRole("option", { name: /This Mac/ }));
+    expect(screen.getByRole("dialog", { name: "Move agent" })).toBeTruthy();
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("keeps the first picked computer when another computer answers between presses", async () => {
+    harness.directory.push(computer("host-late", "Late Mac"));
+    onTestFinished(registerChatCloneOpener(CHAT, vi.fn()));
+    const view = openDialog(null);
+    expect(screen.getByText("Checking other computers…")).toBeTruthy();
+    pickHost(/This Mac/);
+
+    harness.bindings.set("host-late", personalBinding("host-late"));
+    view.rerender(
+      <QueryClientProvider client={queryClient}>
+        <Opener chat={CHAT} pickedHostId={null} />
+      </QueryClientProvider>,
+    );
+
+    expect(screen.getByRole("dialog", { name: "Move agent" })).toBeTruthy();
+    expect(button("Move to").textContent).toContain("This Mac");
+    fireEvent.click(button("Move"));
+
+    await waitFor(() => expect(harness.openTile).toHaveBeenCalledTimes(1));
+    expect(harness.clientHostIds.at(-1)).toBe(TARGET_HOST_ID);
+    expect(request).toHaveBeenCalledWith(
+      "chat.continueHere",
+      expect.objectContaining({ chatId: CHAT.chatId }),
+    );
+  });
+
+  it("keeps the Local explanation when only an unrelated computer is slow", () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    onTestFinished(registerChatCloneOpener(CHAT, vi.fn()));
+    harness.directory.push(
+      computer("local", "Linux"),
+      computer("other", "Other"),
+    );
+    harness.ownSettingsHostIds = ["local"];
+    openDialog("local");
+    act(() => {
+      vi.advanceTimersByTime(5000);
+    });
+    expect(screen.getByText(/uses its own settings/)).toBeTruthy();
+    openDestinations();
+    expect(screen.getByRole("option", { name: /This Mac/ })).toBeTruthy();
+    expect(noButton("Fork conversation")).toBe(true);
+  });
+
+  it("bounds an unanswered lookup and accepts a late answer without moving", () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    harness.bindings.clear();
+    onTestFinished(registerChatCloneOpener(CHAT, vi.fn()));
+    const view = openDialog(TARGET_HOST_ID);
+    expect(screen.getByText("Looking for computers…")).toBeTruthy();
+    act(() => {
+      vi.advanceTimersByTime(5000);
+    });
+    expect(screen.getByText(/check which computers/)).toBeTruthy();
+    expect(button("Fork conversation")).toBeTruthy();
+    expect(noButton("Move")).toBe(true);
+
+    harness.bindings.set(TARGET_HOST_ID, personalBinding(TARGET_HOST_ID));
+    view.rerender(
+      <QueryClientProvider client={queryClient}>
+        <Opener chat={CHAT} pickedHostId={TARGET_HOST_ID} />
+      </QueryClientProvider>,
+    );
+    expect(button("Move").disabled).toBe(false);
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("goes straight to the question for a host picked elsewhere", () => {
+    openDialog(TARGET_HOST_ID);
+
+    expect(screen.getByRole("dialog", { name: "Move agent" })).toBeTruthy();
+    expect(screen.queryByRole("option")).toBeNull();
+  });
+
+  it("shows the list, and why, for a picked host outside the environment", () => {
+    harness.directory.push(teamComputer("host-team", TEAM_ID));
+    openDialog("host-team");
+
+    expect(screen.getByRole("dialog", { name: "Move agent" })).toBeTruthy();
+    expect(screen.getByText(ELSEWHERE)).toBeTruthy();
+    openDestinations();
+    expect(screen.getByRole("option", { name: /This Mac/ })).toBeTruthy();
+    expect(noButton("Clone")).toBe(true);
+  });
+});
+
+describe("who can receive the chat", () => {
+  /** A computer of the person's own that the account puts in the team. */
+  function addComputerElsewhere(): void {
+    harness.directory.push(computer("host-elsewhere", "Work Mac"));
+    harness.bindings.set("host-elsewhere", {
+      ...personalBinding("host-elsewhere"),
+      environment: ENVIRONMENTS[1],
+    });
+  }
+
+  it.each([
+    { pickedHostId: null, opened: "on the list" },
+    {
+      pickedHostId: "host-elsewhere",
+      opened: "on a pick it cannot take",
+    },
+  ])(
+    "says it once when a computer of the person's own is left out, opened $opened",
+    ({ pickedHostId }) => {
+      addComputerElsewhere();
+      openDialog(pickedHostId);
+
+      openDestinations();
+      expect(screen.getByRole("option", { name: /This Mac/ })).toBeTruthy();
+      expect(screen.queryByRole("option", { name: /Work Mac/ })).toBeNull();
+      expect(screen.getAllByText(ELSEWHERE)).toHaveLength(1);
+    },
+  );
+
+  it("says nothing of it over a list that leaves none of their computers out", () => {
+    openDialog(null);
+
+    openDestinations();
+    expect(screen.getByRole("option", { name: /This Mac/ })).toBeTruthy();
+    expect(screen.queryByText(ELSEWHERE)).toBeNull();
+  });
+
+  it("names the team under the list of a team's chat", () => {
+    harness.owner = TEAM_ENVIRONMENT_ID;
+    harness.directory = [
+      teamComputer(SOURCE_HOST_ID, TEAM_ID),
+      teamComputer(TARGET_HOST_ID, TEAM_ID),
+      computer("host-mine", "My Mac"),
+    ];
+    openDialog(null);
+
+    openDestinations();
+    expect(screen.getAllByRole("option")).toHaveLength(1);
+    expect(
+      screen.getAllByText(
+        "Only a computer in the team can receive this agent.",
+      ),
+    ).toHaveLength(1);
+  });
+
+  it("offers nothing until the chat's owner is known, then that owner's computers", () => {
+    harness.ownerLoading = true;
+    harness.owner = "";
+    harness.directory.push(teamComputer("host-team", TEAM_ID));
+    const view = openDialog(null);
+
+    expect(screen.getByText("Looking for computers…")).toBeTruthy();
+    expect(screen.queryByRole("option")).toBeNull();
+    expect(noButton("Clone")).toBe(true);
+
+    harness.ownerLoading = false;
+    harness.owner = TEAM_ENVIRONMENT_ID;
+    view.rerender(
+      <QueryClientProvider client={queryClient}>
+        <Opener chat={CHAT} pickedHostId={null} />
+      </QueryClientProvider>,
+    );
+
+    expect(screen.queryByText("Looking for computers…")).toBeNull();
+    openDestinations();
+    const [only, ...others] = screen.getAllByRole("option");
+    expect(others).toEqual([]);
+    expect(only.textContent).toContain(
+      harness.directory.find((entry) => entry.hostId === "host-team")?.label,
+    );
+  });
+
+  it("says a team's task keeps a person's chat off their own computers", () => {
+    harness.scope = { kind: "known", teamId: TEAM_ID };
+    openDialog(null);
+
+    expect(
+      screen.getByText(
+        "This task belongs to a team, so this agent can’t move to your own computers.",
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByRole("option")).toBeNull();
+  });
+
+  it("speaks of Personal, not the team, for another person's chat", () => {
+    harness.owner = "viewer-2";
+    openDialog(null);
+
+    expect(screen.getByText(ELSEWHERE)).toBeTruthy();
+    expect(screen.queryByRole("option")).toBeNull();
+    expect(button("Clone")).toBeTruthy();
+  });
+});
+
+describe("a sleeping destination", () => {
+  beforeEach(() => {
+    harness.directory = [
+      computer(SOURCE_HOST_ID, "Old Mac"),
+      personalSandbox(SANDBOX_HOST_ID, "Box", "suspended"),
+    ];
+    harness.sandboxes = [
+      sandboxRow(SANDBOX_HOST_ID, {
+        displayName: "Box",
+        state: "suspended",
+        environmentId: PERSONAL_ENVIRONMENT_ID,
+      }),
+    ];
+  });
+
+  function pickAndMove(): PromiseWithResolvers<boolean> {
+    const reached = Promise.withResolvers<boolean>();
+    harness.reach.mockReturnValue(reached.promise);
+    openDialog(null);
+    openDestinations();
+    const row = screen.getByRole("option", { name: /Box/ });
+    expect(row.textContent).toMatch(/Wakes on selection · .+ while awake/);
+    fireEvent.click(row);
+    expect(harness.wake.mock.calls).toEqual([[SANDBOX_HOST_ID]]);
+    fireEvent.click(button("Move"));
+    return reached;
+  }
+
+  it("shows its price, wakes it on the pick, and moves once it can be reached", async () => {
+    const reached = pickAndMove();
+    expect(button("Move").disabled).toBe(true);
+    expect(button("Move").getAttribute("aria-busy")).toBe("true");
+    expect(request).not.toHaveBeenCalled();
+
+    await act(async () => {
+      reached.resolve(true);
+      await reached.promise;
+    });
+
+    await waitFor(() => expect(request).toHaveBeenCalledTimes(1));
+    expect(harness.clientHostIds.at(-1)).toBe(SANDBOX_HOST_ID);
+  });
+
+  it("sends nothing when the wake fails", async () => {
+    const reached = pickAndMove();
+
+    await act(async () => {
+      reached.resolve(false);
+      await reached.promise;
+    });
+
+    expect(button("Move").disabled).toBe(false);
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("sends nothing after Cancel while it waits", async () => {
+    const reached = pickAndMove();
+    fireEvent.click(button("Cancel"));
+    expect(closed).toHaveBeenCalledTimes(1);
+    expect(harness.reach.mock.calls[0][1].aborted).toBe(true);
+
+    await act(async () => {
+      reached.resolve(true);
+      await reached.promise;
+    });
+
+    expect(request).not.toHaveBeenCalled();
+  });
+});
+
+describe("a refused move", () => {
+  function moveToPicked(): void {
+    openDialog(TARGET_HOST_ID);
+    fireEvent.click(button("Move"));
+  }
+
+  const NOT_TAKEN =
+    "This agent can’t move to This Mac. You can clone it instead.";
+
+  it.each([
+    [
+      "another environment",
+      () => request.mockResolvedValue(refused("other-environment")),
+    ],
+    [
+      "a host that does not serve the method",
+      () =>
+        request.mockRejectedValue(rpcError("E_HOST_UNSUPPORTED", "refused")),
+    ],
+  ])(
+    "says the host did not take it and offers Clone: %s",
+    async (_, arrange) => {
+      arrange();
+      moveToPicked();
+
+      expect(await screen.findByText(NOT_TAKEN)).toBeTruthy();
+      expect(button("Clone")).toBeTruthy();
+      expect(getChatLiveMove("epic-1", "chat-1")).toBeNull();
+      expect(harness.toast).not.toHaveBeenCalled();
+      expect(harness.toastFromHostError).not.toHaveBeenCalled();
+    },
+  );
+
+  it("says only that the host did not take it in the assistant task, with no Clone", async () => {
+    request.mockResolvedValue(refused("other-environment"));
+    openAssistantTaskDialog(TARGET_HOST_ID);
+    fireEvent.click(button("Move"));
+
+    expect(
+      await screen.findByText("This agent can’t move to This Mac."),
+    ).toBeTruthy();
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    expect(noButton("Clone")).toBe(true);
+  });
+
+  const HELD = [
+    ["source-live", () => request.mockResolvedValue(refused("source-live"))],
+    [
+      "a kind that was never stated",
+      () =>
+        request.mockRejectedValue(
+          rpcError("RPC_ERROR", "KIND_UNSTATED: Nothing was changed."),
+        ),
+    ],
+  ] as const;
+
+  it.each(HELD)(
+    "names the source a person's chat stays on, with no Clone: %s",
+    async (_, arrange) => {
+      arrange();
+      moveToPicked();
+
+      expect(
+        await screen.findByText(
+          "Open this task on Old Mac first. Then this agent can move.",
+        ),
+      ).toBeTruthy();
+      expect(noButton("Clone")).toBe(true);
+      expect(screen.getByRole("dialog").textContent).not.toContain(
+        "KIND_UNSTATED",
+      );
+    },
+  );
+
+  it.each(HELD)(
+    "asks to update a source on an older Traycer, and offers Clone: %s",
+    async (_, arrange) => {
+      harness.olderHostId = SOURCE_HOST_ID;
+      onTestFinished(() => {
+        harness.olderHostId = null;
+      });
+      arrange();
+      moveToPicked();
+
+      expect(
+        await screen.findByText(
+          "Update Traycer on Old Mac and open this task there first. Then this agent can move. You can clone it instead.",
+        ),
+      ).toBeTruthy();
+      expect(button("Clone")).toBeTruthy();
+    },
+  );
+
+  it("asks to start a source that sleeps", async () => {
+    harness.directory = [
+      personalSandbox(SOURCE_HOST_ID, "Old box", "suspended"),
+      computer(TARGET_HOST_ID, "This Mac"),
+    ];
+    harness.sandboxes = [
+      sandboxRow(SOURCE_HOST_ID, {
+        displayName: "Old box",
+        state: "suspended",
+      }),
+    ];
+    request.mockResolvedValue(refused("source-live"));
+    moveToPicked();
+
+    expect(
+      await screen.findByText(
+        "Start Old box and open this task there first. Then this agent can move.",
+      ),
+    ).toBeTruthy();
+  });
+
+  it.each(HELD)("offers Clone for a team's chat: %s", async (_, arrange) => {
+    harness.owner = TEAM_ENVIRONMENT_ID;
+    harness.directory = [
+      offline(teamComputer(SOURCE_HOST_ID, TEAM_ID)),
+      teamComputer(TARGET_HOST_ID, TEAM_ID),
+    ];
+    arrange();
+    moveToPicked();
+
+    expect(
+      await screen.findByText(
+        "This agent can’t move to another computer. You can clone it instead.",
+      ),
+    ).toBeTruthy();
+    expect(button("Clone")).toBeTruthy();
+  });
+
+  it("toasts and closes when the chat has nothing saved", async () => {
+    request.mockResolvedValue(refused("never-published"));
+    moveToPicked();
+
+    await waitFor(() => expect(closed).toHaveBeenCalledTimes(1));
+    expect(harness.toast).toHaveBeenCalledWith(
+      "This agent has nothing saved to continue from.",
+    );
+    expect(harness.openTile).not.toHaveBeenCalled();
+  });
+
+  it("is said in a toast, with nothing left moving, once the dialog is gone", async () => {
+    const reply = Promise.withResolvers<ChatContinueHereResponse>();
+    request.mockReturnValue(reply.promise);
+    const view = openDialog(TARGET_HOST_ID);
+    fireEvent.click(button("Move"));
+    await waitFor(() => expect(request).toHaveBeenCalledTimes(1));
+    view.unmount();
+
+    reply.resolve(refused("other-environment"));
+
+    await waitFor(() => expect(harness.toast).toHaveBeenCalledWith(NOT_TAKEN));
+    expect(getChatLiveMove("epic-1", "chat-1")).toBeNull();
+  });
+
+  it("marks any other error as a failed move whose Retry sends again, and closes", async () => {
+    request.mockRejectedValueOnce(rpcError("RPC_ERROR", "refused"));
+    moveToPicked();
+
+    await waitFor(() => expect(closed).toHaveBeenCalledTimes(1));
+    expect(getChatLiveMove("epic-1", "chat-1")?.phase).toBe("failed");
+
+    act(() => getChatLiveMove("epic-1", "chat-1")?.retry?.());
+    await waitFor(() => expect(request).toHaveBeenCalledTimes(2));
+  });
+});

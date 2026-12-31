@@ -34,6 +34,8 @@ const NO_REQUEST: ProvidersReadModelRoutesRequest = {
 export function useProvidersReadModelRoutesQuery(input: {
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly request: ProvidersReadModelRoutesRequest | null;
+  /** `false` follows a request that another reader asks (`useListActivity`). */
+  readonly asks: boolean;
 }): UseQueryResult<ModelRoutesData, HostRpcError> {
   return useHostQueryWithResponseMap<
     HostRpcRegistry,
@@ -46,7 +48,7 @@ export function useProvidersReadModelRoutesQuery(input: {
     method: "providers.readModelRoutes",
     params: input.request ?? NO_REQUEST,
     responseTimeoutMs: RATE_LIMIT_USAGE_RESPONSE_TIMEOUT_MS,
-    options: { enabled: input.request !== null, staleTime: 0 },
+    options: { enabled: input.asks && input.request !== null, staleTime: 0 },
     captureRequestContext: () => Date.now(),
     // Starting the validity budget before dispatch is conservative even when
     // the reply is delayed, without requiring synchronized host/client clocks.

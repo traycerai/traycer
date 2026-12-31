@@ -52,6 +52,7 @@ vi.mock("@/lib/host", async (importOriginal) => ({
 vi.mock("@/hooks/host/use-older-host-update", () => ({
   useOlderHostUpdate: () => ({
     update: () => undefined,
+    stopWork: null,
     pending: false,
     writable: true,
     remotePending: false,

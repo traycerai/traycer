@@ -1,0 +1,16 @@
+diff --git a/dist/chunks/mermaid.core/chunk-GMAD6QVW.mjs b/dist/chunks/mermaid.core/chunk-GMAD6QVW.mjs
+index 99dd1942086bd11492ebeb3672a1e57b41d20e77..da7fa9985c3b56adb2ef20eb5ad0746fd12ae26b 100644
+--- a/dist/chunks/mermaid.core/chunk-GMAD6QVW.mjs
++++ b/dist/chunks/mermaid.core/chunk-GMAD6QVW.mjs
+@@ -485,7 +485,10 @@ async function addHtmlSpan(element, node, width, classes, addBackground = false,
+     div.attr("class", "labelBkg");
+   }
+   const bbox = await fastdom_default.measure(() => div.node().getBoundingClientRect());
+-  if (bbox.width === width) {
++  // Local patch (traycer): a full-width label measures a fraction of a pixel off
++  // `width` at some zoom levels (200.00003 at 90%), and an exact match left it
++  // unwrapped and cut off. Mermaid 13 does not need this.
++  if (bbox.width >= width - 1) {
+     div.style("display", "table");
+     div.style("white-space", "break-spaces");
+     div.style("width", width + "px");

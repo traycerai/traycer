@@ -1,3 +1,4 @@
+import { useHome } from "../../../../../scripts/test-home";
 import { spawn, type ChildProcess } from "node:child_process";
 import {
   existsSync,
@@ -70,6 +71,10 @@ const mocks = vi.hoisted(() =>
     launches: 0,
     // Replaces the stub with a real platform controller over a recording runner.
     realController: null as import("../../service").ServiceController | null,
+    // Answers a real controller's cooperative stop in place of a host.
+    cooperativeStop: null as
+      | (() => import("../../service/platforms/desktop-agent-shutdown").CooperativeShutdownOutcome)
+      | null,
     // Answers a publication of the host-start adoption proof with the spawn
     // acknowledgement wait of that publication (counting from 1).
     spawnWaitFor: null as
@@ -181,6 +186,25 @@ vi.mock("../../host/service-supervisor-relaunch", async (importOriginal) => {
         : Promise.resolve({ supervisorPid: mocks.fallbackSupervisorPid }),
   };
 });
+
+vi.mock(
+  "../../service/platforms/desktop-agent-shutdown",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("../../service/platforms/desktop-agent-shutdown")
+      >();
+    return {
+      ...actual,
+      requestCooperativeShutdownReporting: (
+        ...args: Parameters<typeof actual.requestCooperativeShutdownReporting>
+      ) =>
+        mocks.cooperativeStop === null
+          ? actual.requestCooperativeShutdownReporting(...args)
+          : Promise.resolve(mocks.cooperativeStop()),
+    };
+  },
+);
 
 vi.mock("../../service", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../service")>();
@@ -380,8 +404,7 @@ vi.mock("node:os", async (importOriginal) => {
   };
 });
 
-const ORIGINAL_HOME = process.env.HOME;
-const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
+let restoreHome: (() => void) | undefined;
 
 type RestartProgress = Mock<(info: ProgressInfo) => void>;
 
@@ -468,8 +491,7 @@ describe("buildHostRestartCommand", () => {
       join(tmpdir(), "traycer-host-restart-cmd-test-"),
     );
 
-    process.env.HOME = osHome.current;
-    process.env.USERPROFILE = osHome.current;
+    restoreHome = useHome(osHome.current);
     // `store/paths` captures `homedir()` once at module load - drop the
     // module cache so each test (and the dynamic import below) sees its
     // own tmp HOME, matching host-restart-finalize.test.ts's pattern.
@@ -484,16 +506,7 @@ describe("buildHostRestartCommand", () => {
   });
 
   afterEach(() => {
-    if (ORIGINAL_HOME === undefined) {
-      delete process.env.HOME;
-    } else {
-      process.env.HOME = ORIGINAL_HOME;
-    }
-    if (ORIGINAL_USERPROFILE === undefined) {
-      delete process.env.USERPROFILE;
-    } else {
-      process.env.USERPROFILE = ORIGINAL_USERPROFILE;
-    }
+    restoreHome?.();
     rmSync(osHome.current, { recursive: true, force: true });
   });
 
@@ -740,6 +753,40 @@ describe("buildHostRestartCommand", () => {
       }
     },
   );
+
+  it("Linux: host restart starts the unit that systemd is already relaunching after a cooperative stop", async () => {
+    const { createLinuxController } =
+      await import("../../service/platforms/linux");
+    let unitState = "ActiveState=active\nSubState=running";
+    mocks.cooperativeStop = () => {
+      unitState = "ActiveState=activating\nSubState=auto-restart";
+      return { kind: "stopped" };
+    };
+    const changes: string[] = [];
+    mocks.realController = createLinuxController(async (_command, args) => {
+      if (args[1] !== "show") changes.push(args.slice(1).join(" "));
+      return {
+        stdout: args.includes("--property=LoadState")
+          ? "loaded"
+          : `${unitState}\nInvocationID=run-a\n`,
+        stderr: "",
+        exitCode: 0,
+      };
+    });
+    const { buildHostRestartCommand } = await import("../host-restart");
+
+    await expect(
+      buildHostRestartCommand({
+        ifIdle: false,
+        force: false,
+        deferIfParked: false,
+        expectedHost: null,
+        lifecycleOrigin: "terminal",
+      })(fakeCtx()),
+    ).resolves.toMatchObject({ data: { restarted: true } });
+
+    expect(changes).toEqual(["start ai.traycer.host.service"]);
+  });
 
   it("records a restart that resumes after another fixture in its original case", async () => {
     const { buildHostRestartCommand } = await import("../host-restart");

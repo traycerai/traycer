@@ -1,4 +1,4 @@
-import { screen, waitFor } from "@testing-library/react";
+import { act, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
@@ -47,7 +47,7 @@ vi.mock("@/components/sandbox/sandbox-frame", () => ({
 
 const harness = versionTileHarness(mocks);
 const {
-  setArtifact,
+  setHtmlPage,
   writeTextFile,
   setTextFile,
   startHost,
@@ -56,7 +56,17 @@ const {
 } = harness;
 
 beforeEach(harness.prepare);
-afterEach(harness.reset);
+afterEach(() => {
+  vi.useRealTimers();
+  harness.reset();
+});
+
+/** Moves the fake clock on, letting the reads it fires answer and draw. */
+function passTime(ms: number): Promise<void> {
+  return act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+  });
+}
 
 describe("a file tile's version list as it is read again", () => {
   it("lists the versions a revert hid once the menu opens, though the reverted bytes' list is still fresh", async () => {
@@ -104,6 +114,46 @@ describe("a file tile's version list as it is read again", () => {
     await screen.findByRole("button", {
       name: "File version history: v1 of 3",
     });
+  });
+
+  it("moves a pinned button to v3 of 4 after a change the server accepts late, then asks no more", async () => {
+    vi.useFakeTimers();
+    let answer = singlePage([fileVersion(3, ALPHA)]);
+    const host = startFileHost(() => answer);
+    setTextFile(ALPHA);
+    mountTile({ ...tileRef("file"), fileVersion: fileVersion(3, ALPHA) });
+    await passTime(100);
+
+    // On show here before the server has it, so its list has not moved.
+    writeTextFile(ARTIFACT_ID, BETA, "queued");
+    await passTime(100);
+    expect(versionButton().textContent).toBe("v3");
+    const readsUnaccepted = host.fileListRequests.length;
+    await passTime(60_000);
+    expect(host.fileListRequests).toHaveLength(readsUnaccepted);
+
+    answer = {
+      versions: [fileVersion(3, ALPHA)],
+      nextCursor: null,
+      currentVersionNumber: null,
+    };
+    writeTextFile(ARTIFACT_ID, BETA, "published");
+    await passTime(100);
+    expect(host.fileListRequests).toHaveLength(readsUnaccepted + 1);
+
+    await passTime(59_000);
+    expect(host.fileListRequests).toHaveLength(readsUnaccepted + 1);
+    await passTime(1_000);
+    // Still in no version, so the tile waits another minute.
+    expect(host.fileListRequests).toHaveLength(readsUnaccepted + 2);
+    expect(versionButton().textContent).toBe("v3");
+
+    answer = singlePage([fileVersion(4, BETA), fileVersion(3, ALPHA)]);
+    await passTime(60_000);
+    expect(versionButton().textContent).toBe("v3 of 4");
+    const readsOnceNamed = host.fileListRequests.length;
+    await passTime(10 * 60_000);
+    expect(host.fileListRequests).toHaveLength(readsOnceNamed);
   });
 
   it("does not restart a list read still in flight when the menu is opened again", async () => {
@@ -185,7 +235,7 @@ describe("a file tile's version list as it is read again", () => {
     await screen.findByRole("menuitemradio", { name: /Version 1/ });
     await tile.user.keyboard("{Escape}");
 
-    writeTextFile(otherId, GAMMA);
+    writeTextFile(otherId, GAMMA, "published");
     tile.reuseFor({
       ...tileRef("file"),
       id: otherId,
@@ -411,26 +461,6 @@ describe("an html tile's pinned version number", () => {
     currentVersionNumber: 4,
   };
 
-  /** The projected artifact, serving `LIVE`. */
-  function setLiveHtml(): void {
-    setArtifact({
-      kind: "html",
-      folderName: "report",
-      layout: "folder",
-      head: {
-        files: {
-          "index.html": {
-            sha256: "d".repeat(64),
-            byteLength: 10,
-            mediaType: "text/html",
-            status: "published",
-          },
-        },
-        capturedAt: 4,
-      },
-    });
-  }
-
   /** A tile on `pin`, over a page whose live bundle is `LIVE`. */
   function mountHtmlPin(
     pin: HtmlArtifactVersionSelection,
@@ -440,7 +470,7 @@ describe("an html tile's pinned version number", () => {
       listFiles: () => NO_VERSIONS,
       htmlPages: (before) => (before === undefined ? NEWEST_PAGE : olderPage()),
     });
-    setLiveHtml();
+    setHtmlPage(LIVE);
     const tile = mountTile({ ...tileRef("html"), htmlVersion: pin });
     return { ...tile, fileListRequests: host.fileListRequests };
   }
@@ -448,6 +478,17 @@ describe("an html tile's pinned version number", () => {
   function htmlButton(): HTMLElement {
     return screen.getByRole("button", { name: /HTML version history/ });
   }
+
+  it("keeps a numbered pin's own number when the list names only another version with its files", async () => {
+    // Same files as version 3, under an instant no listed version has.
+    mountHtmlPin({ ...bundle(9, "c"), versionNumber: 2 }, () =>
+      Promise.resolve(OLDER_PAGE),
+    );
+
+    await screen.findByRole("button", {
+      name: "HTML version history: v2 of 4",
+    });
+  });
 
   it("numbers the pin as listed on every page, and keeps that number on the tab", async () => {
     const tile = mountHtmlPin({ ...PINNED, versionNumber: 5 }, () =>
@@ -495,7 +536,7 @@ describe("an html tile's pinned version number", () => {
               currentVersionNumber: 3,
             },
     });
-    setLiveHtml();
+    setHtmlPage(LIVE);
     const tile = mountTile({
       ...tileRef("html"),
       htmlVersion: { ...PINNED, versionNumber: 3 },
@@ -518,6 +559,80 @@ describe("an html tile's pinned version number", () => {
     expect(rowLabels()).toEqual(["Latest", "Version 3", "Version 1"]);
     await tile.user.keyboard("{Escape}");
     expect(htmlButton().textContent).toBe("v3");
+  });
+
+  it("reads a numbered pin on the current version as Latest, though the page is timed differently, and keeps the pin", async () => {
+    const listed = bundle(5, "d");
+    startHost({
+      listFiles: () => NO_VERSIONS,
+      htmlPages: () => ({
+        versions: [htmlVersion(4, listed), htmlVersion(3, PINNED)],
+        nextCursor: null,
+        currentVersionNumber: 4,
+      }),
+    });
+    setHtmlPage(LIVE);
+    const pin = { ...listed, versionNumber: 4 };
+    const tile = mountTile({ ...tileRef("html"), htmlVersion: pin });
+
+    await screen.findByRole("button", {
+      name: "HTML version history: Latest",
+    });
+    await tile.user.click(htmlButton());
+    expect(rowLabels()).toEqual(["Version 4 · Latest", "Version 3"]);
+    expect(checkedRowLabels()).toEqual(["Version 4 · Latest"]);
+    expect(tile.keptTile().htmlVersion).toEqual(pin);
+  });
+
+  it("moves a pinned button to v3 of 4 once the live page is listed, though a read on the way fails", async () => {
+    vi.useFakeTimers();
+    let reads = 0;
+    let answer = (): Promise<EpicListHtmlArtifactVersionsResponse> =>
+      Promise.resolve({
+        versions: [htmlVersion(3, PINNED)],
+        nextCursor: null,
+        currentVersionNumber: null,
+      });
+    startHost({
+      listFiles: () => NO_VERSIONS,
+      htmlPages: () => {
+        reads += 1;
+        return answer();
+      },
+    });
+    setHtmlPage(LIVE);
+    mountTile({
+      ...tileRef("html"),
+      htmlVersion: { ...PINNED, versionNumber: 3 },
+    });
+    await passTime(100);
+    expect(htmlButton().textContent).toBe("v3");
+    const readsOnMount = reads;
+
+    await passTime(59_000);
+    expect(reads).toBe(readsOnMount);
+    answer = () => Promise.reject(new Error("The list could not be read"));
+    await passTime(1_000);
+    expect(reads).toBe(readsOnMount + 1);
+
+    answer = () => Promise.resolve({ ...NEWEST_PAGE, nextCursor: null });
+    await passTime(60_000);
+    expect(htmlButton().textContent).toBe("v3 of 4");
+    const readsOnceNamed = reads;
+    await passTime(10 * 60_000);
+    expect(reads).toBe(readsOnceNamed);
+  });
+
+  it("lets go of a chat card's capture once the page serves its files, so the tab follows the next save", async () => {
+    // The live page's files, under the instant the card captured them.
+    const tile = mountHtmlPin(bundle(9, "d"), () =>
+      Promise.resolve(OLDER_PAGE),
+    );
+
+    await screen.findByRole("button", {
+      name: "HTML version history: Latest",
+    });
+    await waitFor(() => expect(tile.keptTile().htmlVersion).toBeUndefined());
   });
 
   it("leaves a pin no page lists on its saved number", async () => {

@@ -3,6 +3,7 @@ import type { HostRequester } from "@traycer-clients/shared/host-client/host-cli
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { subscribeAnyHostRowChanged } from "@traycer-clients/shared/host-client/host-connection-registry";
 import type { VersionedRpcRegistry } from "@traycer/protocol/framework/index";
+import { useHostAsleep } from "@/lib/host/asleep-sandbox-context";
 
 export interface ReactiveHostReadiness {
   readonly hostId: string | null;
@@ -46,11 +47,15 @@ export function useReactiveHostReadiness<Registry extends VersionedRpcRegistry>(
     () => readHostReadinessSnapshot(client),
     [client],
   );
-  return parseHostReadinessSnapshot(
+  const readiness = parseHostReadinessSnapshot(
     useSyncExternalStore(subscribe, getSnapshot, () =>
       readHostReadinessSnapshot(null),
     ),
   );
+  // Its id stays, so what was read of it stays on screen.
+  return useHostAsleep(readiness.hostId)
+    ? { ...readiness, isReady: false, canExecute: false }
+    : readiness;
 }
 
 const LIST_SEPARATOR = "\u0001";

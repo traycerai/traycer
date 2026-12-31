@@ -23,8 +23,11 @@ const statusSchema = getRecordSchema(
   "ticket-status",
   "latest",
 );
+const deleteIdentitySchema = artifactIdentitySchema.extend({
+  createdAt: z.number().nonnegative(),
+});
 const cascadeMemberSchema = z.object({
-  artifact: artifactIdentitySchema,
+  artifact: deleteIdentitySchema,
   parentId: parentIdSchema,
 });
 
@@ -56,7 +59,7 @@ const baselineSchema = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("delete-artifact"),
     taskId: taskIdSchema,
-    artifact: artifactIdentitySchema,
+    artifact: deleteIdentitySchema,
     parentId: parentIdSchema,
     descendants: z.array(cascadeMemberSchema),
   }),
@@ -83,9 +86,31 @@ export interface DependentAdoptionProof {
   readonly predecessorIds: readonly string[];
 }
 
+/**
+ * An unsent index-lane write's proof is the enqueue evidence its intent
+ * carries (`LaneWriteAdmission`): the artifact it was made on, the field's
+ * value and, for a move, the destination path, as raw rows showed them
+ * before the queue stamped it. This only says that evidence is complete; it
+ * is never rewritten.
+ */
+export interface LaneAdoptionProof {
+  readonly kind: "lane";
+  /**
+   * Evidence apart from the intent: the values that earlier writes of the
+   * same field on the same artifact set once they committed, while this one
+   * waited. The field may show any of them when this write goes out.
+   */
+  readonly confirmedTargets: readonly (string | number | null)[];
+}
+
+const confirmedTargetsSchema = z.array(
+  z.union([z.string(), z.number(), z.null()]),
+);
+
 export type EpicWriteAdoptionProof =
   | EpicWriteAdoptionBaseline
-  | DependentAdoptionProof;
+  | DependentAdoptionProof
+  | LaneAdoptionProof;
 
 export interface ConfirmedStructuralWrite {
   readonly intent: StructuralWriteIntent;
@@ -115,13 +140,19 @@ function isStructuralBaseline(
 export function readEpicWriteAdoptionProof(
   value: unknown,
 ): EpicWriteAdoptionProof | null {
-  if (
-    typeof value !== "object" ||
-    value === null ||
-    Reflect.get(value, "kind") !== "dependent"
-  ) {
+  if (typeof value !== "object" || value === null) {
     return readEpicWriteAdoptionBaseline(value);
   }
+  const kind: unknown = Reflect.get(value, "kind");
+  if (kind === "lane") {
+    const targets = confirmedTargetsSchema.safeParse(
+      Reflect.get(value, "confirmedTargets"),
+    );
+    return targets.success
+      ? { kind: "lane", confirmedTargets: targets.data }
+      : null;
+  }
+  if (kind !== "dependent") return readEpicWriteAdoptionBaseline(value);
   const witness = readEpicWriteAdoptionBaseline(Reflect.get(value, "witness"));
   const predecessors = z
     .array(z.string().min(1))
@@ -143,11 +174,16 @@ export function applyStructuralAdoptionOverlay(
   raw: EpicWriteAdoptionRawState,
   overlay: StructuralOverlay,
 ): EpicWriteAdoptionRawState {
+  // An adoption proof models the predecessor after it commits.
+  const effect: StructuralOverlay =
+    overlay.kind === "delete"
+      ? { ...overlay, deleteAcknowledged: true }
+      : overlay;
   return {
     ...raw,
     artifacts: applyPendingOverlayToArtifacts(
       raw.artifacts,
-      new Map([[overlay.requestId, overlay]]),
+      new Map([[effect.requestId, effect]]),
     ),
   };
 }
@@ -190,10 +226,14 @@ type AdoptionArtifact = Pick<
   "id" | "kind" | "createdAt" | "title" | "parentId" | "status"
 >;
 
-function artifactIdentity(row: AdoptionArtifact): ArtifactIdentity | null {
+function artifactIdentity(
+  row: AdoptionArtifact,
+  allowZero: boolean,
+): ArtifactIdentity | null {
   if (
     !Number.isFinite(row.createdAt) ||
-    row.createdAt <= 0 ||
+    row.createdAt < 0 ||
+    (!allowZero && row.createdAt === 0) ||
     row.id.length === 0
   ) {
     return null;
@@ -236,7 +276,7 @@ function reparentBaseline(
     if (!destinationIsEligible(raw.artifacts, row.id, parentId)) return null;
     const destinationRow = readArtifact(raw.artifacts, parentId);
     if (destinationRow === undefined) return null;
-    destination = artifactIdentity(destinationRow);
+    destination = artifactIdentity(destinationRow, false);
     if (destination === null) return null;
   }
   return {
@@ -268,7 +308,7 @@ function captureCascade(
   for (const parentId of queue) {
     for (const child of children.get(parentId) ?? []) {
       if (visited.has(child.id)) return null;
-      const artifact = artifactIdentity(child);
+      const artifact = artifactIdentity(child, true);
       if (artifact === null) return null;
       visited.add(child.id);
       queue.push(child.id);
@@ -330,29 +370,10 @@ export function captureAdoptionBaseline(
   }
   const row = readArtifact(raw.artifacts, intent.artifactId);
   if (row === undefined) return null;
-  const artifact = artifactIdentity(row);
+  const artifact = artifactIdentity(row, intent.kind === "delete-artifact");
   return artifact === null
     ? null
     : artifactBaseline(raw, intent, row, artifact);
-}
-
-export function captureDeleteConfirmation({
-  taskId,
-  artifactId,
-  artifacts,
-}: {
-  readonly taskId: string;
-  readonly artifactId: string;
-  readonly artifacts: ArtifactsSlice | null;
-}): { readonly confirmedWitness?: DeleteAdoptionWitness | null } {
-  if (artifacts === null) return {};
-  const witness = captureAdoptionBaseline(
-    { taskId, title: "", artifacts },
-    { kind: "delete-artifact", artifactId },
-  );
-  return {
-    confirmedWitness: witness?.kind === "delete-artifact" ? witness : null,
-  };
 }
 
 export function matchesDeleteConfirmation(

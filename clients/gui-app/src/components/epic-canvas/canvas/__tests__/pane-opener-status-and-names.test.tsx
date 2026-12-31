@@ -3,6 +3,10 @@
  * filtering and including working activity in chat option accessible names.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  beginChatLiveMove,
+  resetChatLiveMovesForTests,
+} from "@/lib/chats/chat-live-move-state";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { readSyncItems } from "@/lib/commands/__tests__/source-test-utils";
 import type { CommandContext, CommandItem } from "@/lib/commands/types";
@@ -12,10 +16,8 @@ type StatusKind = "loading" | "error" | "empty";
 
 const state = vi.hoisted<{
   threadsStatus: StatusKind | null;
-  workersStatus: StatusKind | null;
 }>(() => ({
   threadsStatus: null,
-  workersStatus: null,
 }));
 
 function statusNoticeItem(
@@ -59,6 +61,7 @@ function threadRow(args: {
     openerChatRow: {
       kind: "thread",
       chatId: args.id,
+      taskId: "epic-1",
       appearance: null,
       ownerLabel: null,
       archived: false,
@@ -84,20 +87,6 @@ function threadsNotice(kind: StatusKind): CommandItem {
     );
   }
   return statusNoticeItem("open:threads:empty", "No threads yet.", kind);
-}
-
-function workersNotice(kind: StatusKind): CommandItem {
-  if (kind === "loading") {
-    return statusNoticeItem("open:workers:loading", "Loading workers…", kind);
-  }
-  if (kind === "error") {
-    return statusNoticeItem(
-      "open:workers:error",
-      "Couldn’t load workers.",
-      kind,
-    );
-  }
-  return statusNoticeItem("open:workers:empty", "No workers yet.", kind);
 }
 
 vi.mock("@/hooks/epic/use-epic-session-host-id", () => ({
@@ -172,12 +161,6 @@ vi.mock("@/lib/commands/registry", async () => {
             }),
           ];
         },
-        "open:agents": () => {
-          if (state.workersStatus !== null) {
-            return [workersNotice(state.workersStatus)];
-          }
-          return [];
-        },
       });
     },
   };
@@ -188,10 +171,10 @@ import { resetPaneOpenerFocusForTests } from "@/lib/canvas/focus-pane-opener";
 
 afterEach(() => {
   cleanup();
+  resetChatLiveMovesForTests();
   resetPaneOpenerFocusForTests();
   resetOpenerFixture();
   state.threadsStatus = null;
-  state.workersStatus = null;
 });
 
 function renderOpener(tabId: string) {
@@ -240,44 +223,36 @@ describe("PaneOpener loading and error notices while filtering", () => {
     expect(screen.queryByText("Loading threads…")).toBeNull();
     expect(screen.queryByText("Couldn’t load threads.")).toBeNull();
   });
-
-  it("keeps loading and error notices visible on Workers while filtering until settled empty", () => {
-    state.workersStatus = "loading";
-    const { rerender } = renderOpener("tab-workers-notices");
-    fireEvent.click(screen.getByRole("option", { name: "Workers" }));
-
-    fireEvent.change(searchInput(), { target: { value: "maple" } });
-    expect(screen.getByText("Loading workers…")).not.toBeNull();
-    expect(screen.queryByText("No matches")).toBeNull();
-
-    state.workersStatus = "error";
-    rerender(
-      <PaneOpener
-        epicId="epic-1"
-        tabId="tab-workers-notices"
-        groupId="group-tab-workers-notices"
-        active
-      />,
-    );
-    expect(screen.getByText("Couldn’t load workers.")).not.toBeNull();
-    expect(screen.queryByText("No matches")).toBeNull();
-
-    state.workersStatus = "empty";
-    rerender(
-      <PaneOpener
-        epicId="epic-1"
-        tabId="tab-workers-notices"
-        groupId="group-tab-workers-notices"
-        active
-      />,
-    );
-    expect(screen.getByText("No matches")).not.toBeNull();
-    expect(screen.queryByText("Loading workers…")).toBeNull();
-    expect(screen.queryByText("Couldn’t load workers.")).toBeNull();
-  });
 });
 
 describe("PaneOpener working chat accessible names", () => {
+  it("names only the moving thread as Moving in the option and its spinner", () => {
+    beginChatLiveMove({
+      epicId: "epic-1",
+      chatId: "t-idle",
+      sourceHostId: "source",
+      targetHostId: "destination",
+      targetLabel: null,
+      carriedMessages: null,
+      carriedTranscriptWindow: null,
+      retry: null,
+    });
+    renderOpener("tab-moving");
+    fireEvent.click(screen.getByRole("option", { name: "Threads" }));
+    expect(
+      screen
+        .getByRole("option", {
+          name: "Changelog notes · Release helper · Moving",
+        })
+        .contains(screen.getByRole("status", { name: "Moving" })),
+    ).toBe(true);
+    expect(
+      screen.getByRole("option", {
+        name: "Live deploy · Release helper · Working",
+      }),
+    ).not.toBeNull();
+  });
+
   it("names turn and background threads with their activity on Threads and leaves idle threads unchanged", () => {
     renderOpener("tab-thread-names");
     fireEvent.click(screen.getByRole("option", { name: "Threads" }));
@@ -297,6 +272,11 @@ describe("PaneOpener working chat accessible names", () => {
         name: "Nightly sync · Release helper · Working in background",
       }),
     ).not.toBeNull();
+    expect(
+      screen
+        .getAllByRole("status")
+        .map((status) => status.getAttribute("aria-label")),
+    ).toEqual(["Working", "Working in background"]);
   });
 
   it("names turn and background threads with their activity in root deep search", () => {

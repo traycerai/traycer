@@ -8,10 +8,12 @@ import type {
   ShareUsageAgent,
   ShareUsageFacts,
 } from "@/components/share-on-x/share-usage-facts";
+import { countWord } from "@/lib/count-word";
 import { formatDayLabel } from "@/lib/usage-analytics/format-metric-value";
+import "@/styles/pixel-font.css";
 import "./share-image.css";
 
-/** The family the pixel accent sets in, declared by `share-image.css`. */
+/** The family the pixel accent sets in, declared by `pixel-font.css`. */
 export const SHARE_PIXEL_FONT_FAMILY = "Geist Pixel Square";
 
 const SITE = "traycer.ai";
@@ -52,23 +54,6 @@ function ShareImageFrame(props: {
       )}
     </div>
   );
-}
-
-const COUNT_WORDS = [
-  "",
-  "One",
-  "Two",
-  "Three",
-  "Four",
-  "Five",
-  "Six",
-  "Seven",
-  "Eight",
-  "Nine",
-];
-
-function countWord(count: number): string {
-  return COUNT_WORDS.at(count) ?? String(count);
 }
 
 function plural(count: number, one: string, many: string): string {

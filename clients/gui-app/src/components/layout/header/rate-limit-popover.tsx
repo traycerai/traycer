@@ -1,6 +1,8 @@
 import { ComputerNeededState } from "@/components/host/computer-needed-state";
 import { useServedByCloud } from "@/lib/host/serving-decision";
-import { useAccountProfileSetEnabledForClient } from "@/hooks/providers/use-account-profile-set-enabled";
+import { useWithKeptSaves } from "@/hooks/environment/use-kept-saves";
+import { keptProviderSaves } from "@/lib/environment/kept-saves";
+import { useAccountProfileSwitchesForClient } from "@/hooks/providers/use-account-profile-set-enabled";
 import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
 import {
   createContext,
@@ -117,8 +119,7 @@ import {
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
 import { useRouterState } from "@tanstack/react-router";
 import { isSettingsPath } from "@/stores/tabs/kinds/settings";
-import { useTabsStore } from "@/stores/tabs/store";
-import { flattenStripItemRefs } from "@/stores/tabs/layout";
+import { useSettingsTabVisible } from "@/hooks/settings/use-settings-tab-visible";
 import {
   formatUnavailableReason,
   resolvePopoverProviderRateLimitState,
@@ -127,7 +128,7 @@ import {
 } from "@/lib/provider-rate-limit-content";
 import { useHostClient, type HostRpcRegistry } from "@/lib/host";
 import { useHostEnvironmentBindings } from "@/hooks/environment/use-host-environment-bindings-query";
-import { useProviderProfileEnablementPending } from "@/hooks/providers/use-providers-set-profile-enabled-mutation";
+import { useProviderProfileSwitchHeld } from "@/hooks/providers/use-providers-set-profile-enabled-mutation";
 import { useProvidersRefreshProfileStatusForClient } from "@/hooks/providers/use-providers-refresh-profile-status-mutation";
 import { mergeOrder } from "@/lib/order-merge";
 import {
@@ -178,10 +179,8 @@ import {
 } from "@/lib/layout/layout-arrangement";
 import { useArrangementValue, useRegionShown } from "@/lib/layout-overrides";
 import { useLayoutStore } from "@/stores/layout/layout-store";
-import { carryViewedHostIntoSettingsScope } from "@/components/settings/host-scope/carry-viewed-host-into-settings";
-import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
-import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
-import { LAYOUT } from "@/components/settings/panels/layout-settings.definitions";
+import { navigateToSettingsAnchor } from "@/lib/settings-navigation";
+import { APPEARANCE } from "@/components/settings/panels/appearance-settings.definitions";
 import { isMobileApp } from "@/lib/mobile-app";
 import { cn } from "@/lib/utils";
 
@@ -984,16 +983,13 @@ function RateLimitPopoverScopedBody({
   const { openSettings } = useSystemTabModalActions();
   const openOpenCodeModelProviders = useCallback((): void => {
     onClose();
-    const focus = useProvidersFocusStore.getState();
-    focus.setFocusHarnessId("opencode");
-    focus.setFocusTab("modelProviders");
-    carryViewedHostIntoSettingsScope(displayedHostId);
     openSettings({
       section: "providers",
       resetToGeneral: false,
       tab: null,
       draft: null,
-      hostId: null,
+      hostId: displayedHostId,
+      provider: { harnessId: "opencode", tab: "modelProviders" },
     });
   }, [displayedHostId, onClose, openSettings]);
   // "Manage provider", beside each provider's name. Same deep link the model
@@ -1002,20 +998,13 @@ function RateLimitPopoverScopedBody({
   const manageProvider = useCallback(
     (providerId: ProviderId): void => {
       onClose();
-      const focus = useProvidersFocusStore.getState();
-      focus.setFocusHarnessId(providerIdToGuiHarnessId(providerId));
-      // No tab named, so Providers resolves that provider's OWN first tab.
-      // `setFocusHarnessId` deliberately leaves the tab half alone (a profile
-      // deep link sets both), which means a previous link's tab stays armed -
-      // and this link, which names no tab, would then land on it.
-      focus.clearFocusTab();
-      carryViewedHostIntoSettingsScope(displayedHostId);
       openSettings({
         section: "providers",
         resetToGeneral: false,
         tab: null,
         draft: null,
-        hostId: null,
+        hostId: displayedHostId,
+        provider: { harnessId: providerIdToGuiHarnessId(providerId) },
       });
     },
     [displayedHostId, onClose, openSettings],
@@ -1023,21 +1012,18 @@ function RateLimitPopoverScopedBody({
 
   const signInProfile = (providerId: ProviderId, profileId: string): void => {
     onClose();
-    const focus = useProvidersFocusStore.getState();
-    focus.setProfileFocus({
-      harnessId: providerIdToGuiHarnessId(providerId),
-      hostId: displayedHostId,
-      profileId,
-      startSignIn: true,
-    });
-    focus.setFocusTab("usage");
-    carryViewedHostIntoSettingsScope(displayedHostId);
     openSettings({
       section: "providers",
       resetToGeneral: false,
       tab: null,
       draft: null,
-      hostId: null,
+      hostId: displayedHostId,
+      provider: {
+        harnessId: providerIdToGuiHarnessId(providerId),
+        profileId,
+        startSignIn: true,
+        tab: "usage",
+      },
     });
   };
 
@@ -1149,15 +1135,7 @@ function RateLimitPopoverHostHeader(props: {
   const settingsRouteOpen = useRouterState({
     select: (state) => isSettingsPath(state.location.pathname),
   });
-  const settingsTabVisible = useTabsStore((state) => {
-    const item = state.items.find(
-      (candidate) => candidate.id === state.activeItemId,
-    );
-    return (
-      item !== undefined &&
-      flattenStripItemRefs(item).some((ref) => ref.kind === "settings")
-    );
-  });
+  const settingsTabVisible = useSettingsTabVisible();
   const settingsVisible =
     settingsOverlayOpen || settingsRouteOpen || settingsTabVisible;
   return (
@@ -1267,7 +1245,7 @@ function RateLimitHostUnavailableNotice({
         data-testid="rate-limit-host-connecting"
       >
         <MutedAgentSpinner />
-        Finding {scope.hostLabel}…
+        {scope.hostId === null ? "Connecting…" : `Finding ${scope.hostLabel}…`}
       </span>
     );
   }
@@ -1386,33 +1364,20 @@ function RateLimitRail({
   readonly onSelect: (tab: RateLimitPopoverTab) => void;
   readonly onClose: () => void;
 }): ReactNode {
-  const { openSettings } = useSystemTabModalActions();
   const { fetchingProviders, refreshAll } = useRateLimitRefreshAll(
     providers,
     traycerRefreshTarget,
   );
   // The rail gear is about THIS SURFACE, not about the providers on it: every
   // control over what the popover and the footer strip show - which limits,
-  // bars, timers, placement - lives in Layout's Status bar group. Per-provider
+  // bars, timers, placement - lives in Settings' Usage and resources. Per-provider
   // administration is one "Manage provider" link away, beside each name.
-  //
-  // `openSettings` carries a section and nothing finer, so the group anchor
-  // travels the way a settings SEARCH RESULT's does: armed in the reveal store
-  // first, then consumed by the watcher mounted beside the panel outlet once
-  // the Layout panel is on screen. Arming before navigating costs nothing (the
-  // watcher polls until its deadline) and removes any question of ordering.
   const openStatusBarSettings = (): void => {
     onClose();
-    useSettingsSearchStore
-      .getState()
-      .requestReveal("layout", LAYOUT.definitions.statusBar.anchor);
-    openSettings({
-      section: "layout",
-      resetToGeneral: false,
-      tab: null,
-      draft: null,
-      hostId: null,
-    });
+    navigateToSettingsAnchor(
+      "appearance",
+      APPEARANCE.definitions.statusBar.anchor,
+    );
   };
   return (
     <div className="flex min-h-0 flex-col items-center border-r bg-foreground/3 p-1.5">
@@ -2291,12 +2256,19 @@ function ProfileRateLimitProviderBlock({
   const fetchScope = useProviderRateLimitFetchScope();
   const hostId = useAddressableHostId();
   const client = useHostClient();
-  const setProfileEnabled = useAccountProfileSetEnabledForClient(
-    client,
-    providerId,
-    { profiles, environmentId: profileRecordsEnvironmentId },
-  );
-  const profileEnablementPending = useProviderProfileEnablementPending(
+  const list = useProvidersList({ enabled: true, subscribed: true }).data;
+  const withKeptSaves = useWithKeptSaves(keptProviderSaves, hostId);
+  const listed =
+    list === undefined
+      ? undefined
+      : withKeptSaves(list).providers.find(
+          (provider) => provider.providerId === providerId,
+        );
+  const switches = useAccountProfileSwitchesForClient(client, providerId, {
+    profiles: listed?.profiles ?? profiles,
+    environmentId: profileRecordsEnvironmentId,
+  });
+  const profileEnablementPending = useProviderProfileSwitchHeld(
     client,
     providerId,
   );
@@ -2436,6 +2408,12 @@ function ProfileRateLimitProviderBlock({
       />
       <div className="flex flex-col gap-2">
         {targets.map((target, index) => {
+          // Usage is read by what the computer has; the row is drawn with what
+          // was saved.
+          const drawn = switches.profiles.find(
+            (profile) => profile.profileId === target.profile.profileId,
+          );
+          if (drawn === undefined) return null;
           return (
             <RateLimitProviderProfileRow
               key={target.profile.profileId}
@@ -2443,9 +2421,9 @@ function ProfileRateLimitProviderBlock({
               onSignIn={() =>
                 signInProfile(providerId, target.profile.profileId)
               }
-              profile={target.profile}
+              profile={drawn}
               profileId={target.profileId}
-              providerProfiles={profiles}
+              providerProfiles={switches.profiles}
               fetchEligible={target.fetchEligible}
               shownOnStrip={shownProfileIds.includes(target.profileId)}
               checkedForStrip={checkedProfileIds.includes(target.profileId)}
@@ -2485,11 +2463,11 @@ function ProfileRateLimitProviderBlock({
               profileEnablementDisabledReason={profileEligibilityToggleDisabledReason(
                 true,
                 providerDisplayName(providerId),
-                target.profile,
-                profiles,
+                drawn,
+                switches.profiles,
               )}
               onSetProfileEnabled={(enabled) =>
-                setProfileEnabled.mutate({
+                switches.setEnabled({
                   providerId,
                   profileId: target.profile.profileId,
                   enabled,
@@ -2570,7 +2548,7 @@ function ManageProviderLink({
       type="button"
       aria-label={`Manage provider: ${providerDisplayName(providerId)}`}
       onClick={() => onManage(providerId)}
-      className="shrink-0 rounded-sm text-ui-xs text-muted-foreground underline-offset-2 outline-none transition-colors hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring/60"
+      className="shrink-0 rounded-sm text-ui-xs text-muted-foreground underline-offset-2 outline-none transition-colors hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring/60 pointer-coarse:min-h-[44px]"
     >
       Manage provider
     </button>
@@ -2774,7 +2752,9 @@ function StatusBarEyeToggle({
           data-testid="rate-limit-profile-status-bar-eye"
           onClick={() => onSetShownOnStrip(!checkedForStrip)}
           className={cn(
-            "inline-flex size-6 shrink-0 items-center justify-center rounded-md outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60",
+            "inline-flex size-6 shrink-0 items-center justify-center rounded-md outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60 pointer-coarse:relative pointer-coarse:after:absolute pointer-coarse:after:size-[44px]",
+            // The scrollable detail pane clips the hit area when its inset and half the eye (2rem) shrink.
+            "pointer-coarse:ms-[max(0px,22px-2rem)]",
             checkedForStrip ? "text-foreground" : "text-muted-foreground",
           )}
         >
@@ -3698,13 +3678,12 @@ function RateLimitZeroState({
   const { openSettings } = useSystemTabModalActions();
   const openProviderSettings = (): void => {
     onClose();
-    carryViewedHostIntoSettingsScope(displayedHostId);
     openSettings({
       section: "providers",
       resetToGeneral: false,
       tab: null,
       draft: null,
-      hostId: null,
+      hostId: displayedHostId,
     });
   };
   return (

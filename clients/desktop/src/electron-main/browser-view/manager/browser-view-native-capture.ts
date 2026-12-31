@@ -12,10 +12,15 @@ import {
   CdpScreencastSource,
   type NativeCaptureDrawSignal,
 } from "../capture/cdp-screencast-source";
+import {
+  DesktopVideoHelperHost,
+  type DesktopVideoHelperRuntime,
+} from "../capture/desktop-video-helper-host";
 import type {
   NativeCaptureNavigationEvent,
   NativeCaptureSource,
   NativeCaptureSourceSink,
+  NativeCaptureTouchGestureSink,
 } from "../capture/native-capture-source";
 import {
   NativeDialogRelay,
@@ -87,7 +92,13 @@ export type BrowserViewNativeDialogEvent =
       readonly answeredBy: BrowserDialogAnsweredBy;
     };
 
+interface PhoneFitCapture {
+  readonly probe: (expression: string) => (() => void) | null;
+  readonly detach: () => void;
+}
+
 export interface BrowserViewNativeCaptureOptions {
+  readonly attachPhoneFit?: (entry: BrowserViewEntry) => PhoneFitCapture;
   readonly debugSessions: BrowserViewDebugSessions;
   /** Keeps the guest producing frames for as long as a capture runs. */
   readonly drawing: BrowserViewGuestDrawingHolds;
@@ -107,12 +118,33 @@ export interface BrowserViewNativeCaptureOptions {
     held: boolean,
   ) => void;
   readonly devicePixelRatio: (entry: BrowserViewEntry) => number;
+  readonly pageZoom?: (entry: BrowserViewEntry) => number;
+  /** The page's own size while its box is not simply that size zoomed. */
+  readonly landedSize: (entry: BrowserViewEntry) => {
+    readonly width: number;
+    readonly height: number;
+  } | null;
+  readonly isRescaling: (entry: BrowserViewEntry) => boolean;
+  /**
+   * `issuedAt` is the input reset count the hold's finger-down was issued
+   * under. `refusal` is read as the press is sent.
+   */
+  readonly triggerLongPressContextMenu?: (
+    entry: BrowserViewEntry,
+    clientX: number,
+    clientY: number,
+    issuedAt: number,
+    refusal: () => string | null,
+  ) => Promise<void>;
+  readonly videoHelperRuntime?: DesktopVideoHelperRuntime | null;
   readonly now: () => number;
 }
 
 interface NavigationState {
   /** Cross-document navigations started and neither committed nor stopped. */
   outstanding: number;
+  /** Null while Chromium can already route a start to the incoming page. */
+  touchDocument: symbol | null;
   /** When (monotonic) the latest document committed. */
   committedAtMs: number | null;
   readonly listeners: Set<(event: NativeCaptureNavigationEvent) => void>;
@@ -138,6 +170,7 @@ export type BrowserViewGuestScrollPhase = "begin" | "update" | "end";
  */
 export class BrowserViewNativeCapture {
   private readonly options: BrowserViewNativeCaptureOptions;
+  private readonly videoHelpers: DesktopVideoHelperHost;
   private readonly fieldObservers = new WeakMap<
     BrowserViewEntry,
     BrowserFieldObserver
@@ -167,6 +200,10 @@ export class BrowserViewNativeCapture {
 
   constructor(options: BrowserViewNativeCaptureOptions) {
     this.options = options;
+    this.videoHelpers = new DesktopVideoHelperHost({
+      holdDrawn: (entry) => this.options.drawing.hold(entry),
+      runtime: options.videoHelperRuntime ?? null,
+    });
   }
 
   onDialog(
@@ -208,7 +245,12 @@ export class BrowserViewNativeCapture {
         if (!entry.webContents.isDestroyed()) entry.webContents.invalidate();
       },
       pageZoom: () =>
-        entry.webContents.isDestroyed() ? 1 : entry.webContents.getZoomFactor(),
+        entry.webContents.isDestroyed()
+          ? 1
+          : (this.options.pageZoom?.(entry) ??
+            entry.webContents.getZoomFactor()),
+      landedSize: () => this.options.landedSize(entry),
+      isRescaling: () => this.options.isRescaling(entry),
       dialogsUnrelayed: () => {
         const relay = this.relays.get(entry);
         return relay?.isEngaged !== true || !relay.ownsOpenDialogs;
@@ -243,7 +285,78 @@ export class BrowserViewNativeCapture {
     let started = false;
     let stopped = false;
     let fieldSubscription: BrowserFieldSubscription | null = null;
+    let releaseTouchZoom: (() => void) | null = null;
+    let releaseTouchGestures: (() => void) | null = null;
+    const helperOwner = Symbol("native-capture-video-helper-owner");
+    let fit: PhoneFitCapture | undefined;
+    const viewportProbe = (expression: string): (() => void) | null => {
+      const failed = fit?.probe(expression);
+      if (!failed || this.isPageChanging(entry)) return null;
+      const document = this.touchDocument(entry);
+      return () => {
+        if (
+          !stopped &&
+          document !== null &&
+          document === this.touchDocument(entry) &&
+          !this.isPageChanging(entry)
+        )
+          failed();
+      };
+    };
     return {
+      videoHelper: {
+        open: (helperId, url, callbacks) => {
+          if (stopped)
+            return Promise.reject(new Error("Capture source is stopped."));
+          fit ??= this.options.attachPhoneFit?.(entry);
+          return this.videoHelpers.openHelper({
+            helperId,
+            owner: helperOwner,
+            entry,
+            url,
+            callbacks,
+            viewportProbe,
+          });
+        },
+        sendCdp: (helperId, method, params) =>
+          this.videoHelpers.sendCdp(helperId, helperOwner, method, params),
+        repaint: (helperId) => this.videoHelpers.repaint(helperId, helperOwner),
+        close: (helperId) =>
+          this.videoHelpers.closeForOwner(helperId, helperOwner),
+      },
+      enableTouchGestures: (sink: NativeCaptureTouchGestureSink) => {
+        if (stopped || releaseTouchZoom !== null) return;
+        const debugSession = this.options.debugSessions.ensure(entry);
+        if (this.options.triggerLongPressContextMenu !== undefined) {
+          const trigger = this.options.triggerLongPressContextMenu;
+          debugSession.setLongPressContextMenuDispatcher(
+            (clientX, clientY, issuedAt, refusal) =>
+              trigger(entry, clientX, clientY, issuedAt, refusal),
+          );
+        }
+        debugSession.setDrawnHold(() => this.options.drawing.hold(entry));
+        releaseTouchZoom = debugSession.subscribeTouchZoom({
+          pageScale: (pageScaleFactor, ended) => {
+            this.observeGuestScroll(entry, ended ? "end" : "update");
+            const navGen = source.documentGeneration();
+            if (navGen !== null) sink.pageScale(navGen, pageScaleFactor);
+          },
+          tapSettled: () => {
+            const navGen = source.documentGeneration();
+            if (navGen !== null) sink.tapSettled(navGen);
+          },
+        });
+        releaseTouchGestures = debugSession.subscribeTouchGestures({
+          touchGesture: (report) => {
+            const navGen = source.documentGeneration();
+            if (navGen !== null) sink.touchGesture(navGen, report);
+          },
+          touchGlide: (active) => {
+            const navGen = source.documentGeneration();
+            if (navGen !== null) sink.touchGlide(navGen, active);
+          },
+        });
+      },
       enableTextFocus: (report, ready) => source.enableTextFocus(report, ready),
       enableTextField: (report, ready) => {
         fieldSubscription ??= this.fieldObserverFor(entry).subscribe(
@@ -266,12 +379,19 @@ export class BrowserViewNativeCapture {
       stop: () => {
         if (stopped) return;
         stopped = true;
+        releaseTouchZoom?.();
+        releaseTouchZoom = null;
+        releaseTouchGestures?.();
+        releaseTouchGestures = null;
+        fit?.detach();
+        this.videoHelpers.closeAllForOwner(helperOwner);
         fieldSubscription?.release();
         fieldSubscription = null;
         source.stop();
         if (started) this.captureEnded(entry, source);
       },
       settledNavigationGeneration: () => source.settledNavigationGeneration(),
+      documentGeneration: () => source.documentGeneration(),
       newestViewGeneration: () => source.newestViewGeneration(),
     };
   }
@@ -333,11 +453,23 @@ export class BrowserViewNativeCapture {
     }
   }
 
+  /** The guest's box changed scale under an unchanged page layout. */
+  observeRescaled(entry: BrowserViewEntry): void {
+    for (const source of this.captures.get(entry) ?? []) source.rescaled();
+  }
+
+  /** The guest lost the layout its newest frames show. */
+  observeLayoutLost(entry: BrowserViewEntry): void {
+    for (const source of this.captures.get(entry) ?? []) source.layoutLost();
+  }
+
   /** The person at this desktop gave the guest input. */
   observeDesktopInput(
     entry: BrowserViewEntry,
     trigger: BrowserViewDesktopInput,
   ): void {
+    if (trigger !== "release" && trigger !== "wheel")
+      entry.debugSession?.typedWord.touched();
     const state = this.inputFor(entry);
     const now = this.options.now();
     const paced = (at: number | null): boolean =>
@@ -365,7 +497,7 @@ export class BrowserViewNativeCapture {
     }
   }
 
-  /** The guest's top frame started, committed or stopped loading. */
+  /** What the guest's top frame does on its way to another document. */
   observeNavigation(
     entry: BrowserViewEntry,
     event: NativeCaptureNavigationEvent,
@@ -373,19 +505,48 @@ export class BrowserViewNativeCapture {
     const field = this.fieldObservers.get(entry);
     const state = this.navigationFor(entry);
     const hadOutstanding = state.outstanding > 0;
-    if (event === "start") field?.navigationStarted();
+    if (event === "start") {
+      field?.navigationStarted();
+      entry.debugSession?.notifyTouchNavigationStarted();
+    }
     if (event === "start") state.outstanding += 1;
+    if (event === "ready") {
+      state.outstanding = Math.min(state.outstanding, 1);
+      state.touchDocument = null;
+    }
+    // An abandoned commit leaves the same page, but must never revive a
+    // press that was still waiting when the page began to retire.
+    if (
+      event === "commit" ||
+      (event === "stop" && state.touchDocument === null)
+    )
+      state.touchDocument = Symbol();
     if (event === "commit") {
+      field?.documentCommitted();
       state.outstanding = Math.max(0, state.outstanding - 1);
       state.committedAtMs = performance.now();
+      entry.debugSession?.notifyTouchNavigationStarted();
+      entry.debugSession?.notifyDocumentCommitted();
     }
     if (event === "stop") state.outstanding = 0;
     if (
       (event === "commit" && state.outstanding === 0) ||
       (event === "stop" && hadOutstanding)
-    )
+    ) {
       field?.navigationSettled();
+      entry.debugSession?.notifyTouchNavigationSettled();
+    }
     for (const listener of Array.from(state.listeners)) listener(event);
+  }
+
+  /** A first or additional finger belongs to the page it arrived for. */
+  touchDocument(entry: BrowserViewEntry): symbol | null {
+    return this.navigationFor(entry).touchDocument;
+  }
+
+  /** A navigation of the guest's top frame has yet to commit, fail or stop. */
+  isPageChanging(entry: BrowserViewEntry): boolean {
+    return (this.navigations.get(entry)?.outstanding ?? 0) > 0;
   }
 
   /** A guest's dialogs are the relay's from its first document on. */
@@ -395,6 +556,7 @@ export class BrowserViewNativeCapture {
 
   /** The guest is gone. */
   forget(entry: BrowserViewEntry): void {
+    this.videoHelpers.closeAllForEntry(entry);
     this.inputs.delete(entry);
     this.navigations.delete(entry);
     this.captures.delete(entry);
@@ -407,6 +569,7 @@ export class BrowserViewNativeCapture {
     if (existing !== undefined) return existing;
     const state: NavigationState = {
       outstanding: 0,
+      touchDocument: Symbol(),
       committedAtMs: null,
       listeners: new Set(),
     };
@@ -493,6 +656,10 @@ export class BrowserViewNativeCapture {
     );
     this.relays.set(entry, relay);
     return relay;
+  }
+
+  dispose(): void {
+    this.videoHelpers.dispose();
   }
 
   private emitDialog(event: BrowserViewNativeDialogEvent): void {

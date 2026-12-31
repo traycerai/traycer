@@ -5,6 +5,7 @@
  * retry, the loud `unsupported-format` mark, `too-large`, and the retry's
  * own carriage of the send's staged worktree intent.
  */
+import { windowedSnapshotWith } from "./request-test-support";
 import { putAndEnd } from "@/lib/composer/__tests__/ended-image-writes";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -16,8 +17,13 @@ import type {
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import type { Chat } from "@traycer/protocol/persistence/epic/schemas";
 import type { ChatMessageDeliveryV142 } from "@traycer/protocol/host/agent/gui/message-delivery";
+import { plainTextPromptContent } from "@traycer-clients/shared/epic/plain-text-content";
 import type { HostRequester } from "@traycer-clients/shared/host-client/host-client";
 import type { AccountContext } from "@traycer/protocol/common/schemas";
+import {
+  readUnsentMessage,
+  useUnsentMessageStore,
+} from "@/stores/chats/unsent-message-store";
 import type { HostRpcRegistry } from "@/lib/host";
 import type { BrowserAnnotationRecord } from "@/lib/browser-view/annotation/browser-annotation-record";
 import { BUDGET_PLANE_IDS } from "@traycer-clients/shared/replica-runtime";
@@ -25,6 +31,7 @@ import { BUDGET_PLANE_IDS } from "@traycer-clients/shared/replica-runtime";
 import {
   connectionChatAccessVerdict,
   createChatSessionStore,
+  unconfirmedSendActionIdsOf,
   POST_DISPATCH_NOTICE_SUPPRESSION_MS,
   type ChatSessionState,
   type ChatSessionStoreHandle,
@@ -95,6 +102,7 @@ import {
   handedOffDrafts,
   resetHandedOffDrafts,
 } from "@/stores/chats/__tests__/handoff-draft-observer";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 // `chat-session-store.ts` reaches `draft-mirror-coordinator.ts` (via
 // `draft-image-retry-content.ts` -> `draft-image-byte-target.ts`), which pulls
@@ -520,7 +528,7 @@ function sendMessageWithContent(
   readonly messageId: string;
 } {
   const action = harness.handle.store.getState().sendMessage({
-    content: wireContent,
+    content: sendable(wireContent),
     sender: { type: "user", userId: OWNER_ID },
     settings: SETTINGS,
     attachments: buildAttachmentsFromJSONContent(wireContent),
@@ -572,9 +580,289 @@ afterEach(() => {
   harness = null;
   resetDraftBlobTransportForTests();
   useWorktreeIntentStagingStore.getState().resetForTests();
+  useUnsentMessageStore.setState(useUnsentMessageStore.getInitialState());
+});
+
+describe("a resent message refused for its missing image", () => {
+  const UNSENT_STAGING_KEY: WorktreeStagingKey = {
+    surface: "owner",
+    hostId: HOST_ID,
+    epicId: EPIC_ID,
+    ownerKind: "chat",
+    ownerId: CHAT_ID,
+  };
+  const UNSENT_INTENT: WorktreeIntent = {
+    entries: [
+      {
+        kind: "local",
+        workspacePath: "/repo",
+        repoIdentifier: null,
+        isPrimary: true,
+      },
+    ],
+  };
+
+  function reconnect(target: Harness): void {
+    target.callbacks().onConnectionStatus("reconnecting", null, null, null);
+    emitOwnerSnapshot(target.callbacks(), []);
+  }
+
+  async function retryLostImage(target: Harness, hash: string) {
+    const original = sendHashOnlyMessage(target, hash);
+    reconnect(target);
+    expect(target.sent).toHaveLength(1);
+    expect(
+      await target.handle.store
+        .getState()
+        .recoverUnsentMessage(original.messageId, {
+          kind: "retry",
+          prepare: (dispatch) => dispatch(sendable(hashOnlyContent(hash))),
+        }),
+    ).toBe(true);
+    expect(target.sent).toHaveLength(2);
+    const retry = target.sent[1];
+    if (retry.kind !== "send") throw new Error("expected a retry");
+    expect(retry).toMatchObject({
+      messageId: original.messageId,
+      clientActionId: original.clientActionId,
+    });
+    return retry;
+  }
+
+  /** Loses a send, then has its resend refused, and waits for its image retry. */
+  async function retriedResend(): Promise<{
+    readonly target: Harness;
+    readonly messageId: string;
+    readonly retryActionId: string;
+  }> {
+    const hash = await seedConfirmedImage();
+    const target = createHarness();
+    harness = target;
+    emitOwnerSnapshot(target.callbacks(), []);
+    const { clientActionId, messageId } = await retryLostImage(target, hash);
+    rejectMissingAttachmentBytes(target, clientActionId, "not-on-host");
+    await vi.waitFor(() => expect(target.sent).toHaveLength(3));
+    const retry = target.sent[2];
+    if (retry.kind !== "send") throw new Error("expected a send frame");
+    return { target, messageId, retryActionId: retry.clientActionId };
+  }
+
+  function expectUnsent(target: Harness, messageId: string): void {
+    expect(readUnsentMessage(messageId)).not.toBeNull();
+    const state = target.handle.store.getState();
+    expect(state.failedSendRestoration).toBeNull();
+    expect(state.errorNotices).toEqual([]);
+  }
+
+  it("keeps the original 30-second deadline when the computer asks for inline image bytes", async () => {
+    const hash = await seedConfirmedImage();
+    const target = createHarness();
+    harness = target;
+    emitOwnerSnapshot(target.callbacks(), []);
+    vi.useFakeTimers();
+    try {
+      const pressedAt = Date.now();
+      const original = sendHashOnlyMessage(target, hash);
+      vi.advanceTimersByTime(25_000);
+      rejectMissingAttachmentBytes(
+        target,
+        original.clientActionId,
+        "not-on-host",
+      );
+      await vi.waitFor(() => expect(target.sent).toHaveLength(2));
+      const inline = target.sent[1];
+      if (inline.kind !== "send") throw new Error("expected an inline retry");
+      expect(inline.messageId).toBe(original.messageId);
+      expect(inline.clientActionId).not.toBe(original.clientActionId);
+      const overdue = () =>
+        unconfirmedSendActionIdsOf(target.handle.store.getState());
+      vi.advanceTimersByTime(pressedAt + 29_999 - Date.now());
+      expect(overdue().size).toBe(0);
+      vi.advanceTimersByTime(1);
+      expect([...overdue()]).toEqual([inline.clientActionId]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps an unanswered inline retry for a press when the windowed tail still reaches its anchor", async () => {
+    const hash = await seedConfirmedImage();
+    const target = createHarness();
+    harness = target;
+    const frame = windowedSnapshotWith(
+      { epicId: EPIC_ID, chatId: CHAT_ID, userId: OWNER_ID },
+      { role: "owner", canAct: true },
+      [],
+    );
+    const open = () => {
+      const stream = target.callbacks();
+      stream.onConnectionStatus("open", null, null, null);
+      stream.onWindowedSnapshot({
+        ...frame,
+        snapshot: {
+          ...frame.snapshot,
+          chatRole: { kind: "bot" },
+          accessVerdict: { kind: "allowed" },
+          publication: { kind: "published" },
+          rowCount: 4,
+          tail: {
+            fromOrdinal: 3,
+            events: [],
+            messages: [
+              {
+                role: "user",
+                messageId: "anchor",
+                sender: { type: "user", userId: OWNER_ID },
+                message: {
+                  kind: "user",
+                  content: plainTextPromptContent("previous"),
+                  browserAnnotations: [],
+                },
+                timestamp: 1,
+                sessionAnchor: null,
+              },
+            ],
+          },
+        },
+      });
+    };
+    open();
+    const original = sendHashOnlyMessage(target, hash);
+    rejectMissingAttachmentBytes(
+      target,
+      original.clientActionId,
+      "not-on-host",
+    );
+    await vi.waitFor(() => expect(target.sent).toHaveLength(2));
+    const inline = target.sent[1];
+    if (inline.kind !== "send") throw new Error("expected an inline retry");
+    expect(
+      target.handle.store.getState().pendingActions[inline.clientActionId]
+        .afterMessageId,
+    ).toBe("anchor");
+    target.callbacks().onConnectionStatus("reconnecting", null, null, null);
+    open();
+    expect(target.sent).toHaveLength(2);
+    expect(readUnsentMessage(original.messageId)?.unconfirmedActionId).toBe(
+      inline.clientActionId,
+    );
+    expect(
+      await target.handle.store
+        .getState()
+        .recoverUnsentMessage(original.messageId, {
+          kind: "retry",
+          prepare: (dispatch) => dispatch(sendable(inline.content)),
+        }),
+    ).toBe(true);
+    expect(target.sent[2]).toMatchObject({
+      clientActionId: inline.clientActionId,
+      messageId: original.messageId,
+    });
+  });
+
+  it("stays in the chat as unsent, with its folders, when its image retry is refused too", async () => {
+    useWorktreeIntentStagingStore
+      .getState()
+      .setIntent(UNSENT_STAGING_KEY, UNSENT_INTENT);
+    const { target, messageId, retryActionId } = await retriedResend();
+    rejectMissingAttachmentBytes(target, retryActionId, "not-on-host");
+    expectUnsent(target, messageId);
+    expect(readUnsentMessage(messageId)?.worktreeIntent).toEqual(UNSENT_INTENT);
+    expect(readStagedWorktreeIntent(UNSENT_STAGING_KEY)).toBeNull();
+  });
+
+  it("stays in the chat as unsent, and is not sent again, when its image retry is lost", async () => {
+    const { target, messageId } = await retriedResend();
+    reconnect(target);
+    expectUnsent(target, messageId);
+    expect(target.sent).toHaveLength(3);
+  });
+
+  it("leaves no second copy in Drafts when the chat closes on a pressed Retry", async () => {
+    const hash = await seedConfirmedImage();
+    const target = createHarness();
+    harness = target;
+    emitOwnerSnapshot(target.callbacks(), []);
+    const unsent = plainTextPromptContent("kept in the chat");
+    const { messageId } = sendMessageWithContent(target, unsent, unsent);
+    reconnect(target);
+    expect(
+      await target.handle.store.getState().recoverUnsentMessage(messageId, {
+        kind: "retry",
+        prepare: (dispatch) => dispatch(sendable(unsent)),
+      }),
+    ).toBe(true);
+    reconnect(target);
+    // This image retry has no saved copy, so the close hands it to Drafts.
+    const { clientActionId } = sendHashOnlyMessage(target, hash);
+    rejectMissingAttachmentBytes(target, clientActionId, "not-on-host");
+    await vi.waitFor(() => expect(target.sent).toHaveLength(4));
+    expect(
+      await target.handle.store.getState().recoverUnsentMessage(messageId, {
+        kind: "retry",
+        prepare: (dispatch) => dispatch(sendable(unsent)),
+      }),
+    ).toBe(true);
+
+    target.handle.dispose();
+    await vi.waitFor(() => expect(handedOffDrafts()).not.toEqual([]));
+    expect(
+      handedOffDrafts().filter((draft) =>
+        draftPlainText(draft.content).includes("kept in the chat"),
+      ),
+    ).toEqual([]);
+    expect(readUnsentMessage(messageId)).not.toBeNull();
+  });
+
+  it("stays in the chat as unsent when the connection drops before its image retry goes out", async () => {
+    const hash = await seedConfirmedImage();
+    const target = createHarness();
+    harness = target;
+    emitOwnerSnapshot(target.callbacks(), []);
+    const { clientActionId, messageId } = await retryLostImage(target, hash);
+    rejectMissingAttachmentBytes(target, clientActionId, "not-on-host");
+    const recoveries = () =>
+      Object.keys(target.handle.store.getState().hashOnlyRecoveries);
+    expect(recoveries()).toEqual([clientActionId]);
+    target.callbacks().onConnectionStatus("reconnecting", null, null, null);
+    await vi.waitFor(() => expect(recoveries()).toEqual([]));
+    expectUnsent(target, messageId);
+    expect(target.sent).toHaveLength(2);
+  });
 });
 
 describe("chat session store - hash-only refusal (T5)", () => {
+  it("previews the crop sent on the wire and releases it on chat close", async () => {
+    const { chatPictureScope, withSentPictures } =
+      await import("@/lib/attachments/sent-chat-pictures");
+    const { bytesToBase64 } = await import("@/lib/composer/image-base64");
+    const crop = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 2]);
+    const cropHash = await imageHash(crop);
+    const hash = await seedConfirmedImage();
+    harness = createHarness();
+    emitOwnerSnapshot(harness.callbacks(), []);
+    sendMessageWithContent(
+      harness,
+      contentWithCropAtom(hash, bytesToBase64(crop)),
+      hashOnlyContent(hash),
+    );
+    const source = withSentPictures({
+      scopeKey: chatPictureScope({
+        hostId: HOST_ID,
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+      }),
+      fetch: () => Promise.reject(new Error("missing")),
+    });
+    const read = () => source.fetch(cropHash, new AbortController().signal);
+    await expect(read()).resolves.toEqual({
+      bytes: crop,
+      mediaType: "image/png",
+    });
+    harness.handle.dispose();
+    await expect(read()).rejects.toThrow("missing");
+  });
+
   it("a rejected hash-only send invalidates the memo and retries inline exactly once, silently", async () => {
     // Pre-T5: `onActionAck` had no hash-only fork at all, so a
     // `MISSING_ATTACHMENT_BYTES` rejection fell straight to the ordinary
@@ -1979,7 +2267,7 @@ describe("chat session store - hash-only refusal (T5)", () => {
     emitOwnerSnapshot(harness.callbacks(), []);
     const wireContent = hashOnlyContent(hash);
     const action = harness.handle.store.getState().sendMessage({
-      content: wireContent,
+      content: sendable(wireContent),
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
       attachments: buildAttachmentsFromJSONContent(wireContent),
@@ -3313,7 +3601,7 @@ describe("chat session store - hash-only refusal (T5)", () => {
     ]);
     const wireContent = hashOnlyContent(hash);
     const action = harness.handle.store.getState().sendMessage({
-      content: wireContent,
+      content: sendable(wireContent),
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
       attachments: buildAttachmentsFromJSONContent(wireContent),

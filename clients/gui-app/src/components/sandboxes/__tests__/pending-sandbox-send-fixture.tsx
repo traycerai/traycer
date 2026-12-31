@@ -11,7 +11,6 @@ import { withAccountStorageLock } from "@/lib/persist/account-storage-lock";
 import type { NestedFocusProvenance } from "@/lib/epic-nested-focus-navigation";
 import type { AuthenticatedUser } from "@traycer/protocol/auth";
 import type { TaskHostRow } from "@traycer/protocol/host/task-host-summary";
-import type { DraftsPutBlobResponseV12 } from "@traycer/protocol/host/drafts/schemas";
 import {
   sandboxSettingsEvidence,
   sandboxSettingsFailed,
@@ -46,7 +45,10 @@ import {
 } from "@tanstack/react-query";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import { resetEpicTerminalDurableCreatesForTests } from "@/lib/terminals/epic-terminal-durable-create-coordinator";
-import { afterEach, beforeEach, expect, vi } from "vitest";
+import { afterEach, beforeEach, expect, onTestFinished, vi } from "vitest";
+import { z } from "zod";
+import { appLogger } from "@/lib/logger";
+import { setSandboxDeliveryClockForTests } from "@/lib/sandboxes/sandbox-delivery-timing";
 import type {
   GuiHarnessOption,
   HostRpcRegistry,
@@ -64,13 +66,22 @@ import type {
   SandboxCancelWakeFetchResult,
   SandboxWakeOutcome,
 } from "@traycer-clients/shared/host-client/sandbox-control";
+import type {
+  TaskEnvironmentAttachmentRequest,
+  TaskEnvironmentAttachmentResult,
+} from "@traycer-clients/shared/host-client/task-environment-attachment";
 import type { TeamEnvironmentFetchResult } from "@traycer-clients/shared/host-client/sandbox-secrets";
 import type { SandboxVerbGesture } from "@traycer/protocol/host/sandbox-control";
 import type { SandboxVerbOutcome } from "@/hooks/sandboxes/use-sandbox-verb-mutation";
-import type { CreateChatResponseV12 } from "@traycer/protocol/host/epic/unary-schemas";
+import type {
+  CreateChatResponseV12,
+  UpdateChatRunSettingsRequestV13,
+  UpdateChatRunSettingsResponse,
+} from "@traycer/protocol/host/epic/unary-schemas";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type {
   SandboxCreateFetchResult,
+  SandboxFetchResult,
   SandboxListFetchResult,
 } from "@traycer-clients/shared/host-client/sandbox-control";
 import type {
@@ -135,6 +146,7 @@ import { useStoppedSandboxSendReceiptStore } from "@/stores/sandboxes/stopped-sa
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import {
   composerSurfaceKey,
+  newBotSurfaceKey,
   newConversationSurfaceKey,
   useSurfaceHostSelectionStore,
 } from "@/stores/host/surface-host-selection-store";
@@ -171,6 +183,7 @@ vi.mock(
       snapshotLoaded: true,
       snapshotFetchError: null,
     }),
+    useSnapshotShown: () => true,
   }),
 );
 
@@ -285,15 +298,36 @@ const toastSpies = vi.hoisted(() => {
 // The existing chat's session, handed to the message dispatch driver: a real
 // session store over a fake stream (message-session-harness.ts), or none.
 const sessionBridge = vi.hoisted(
-  (): { handle: ChatSessionStoreHandle | null } => ({ handle: null }),
+  (): { handle: ChatSessionStoreHandle | null; holds: number } => ({
+    handle: null,
+    holds: 0,
+  }),
 );
 
-vi.mock("@/lib/registries/chat-session-registry", async (importOriginal) => ({
-  ...(await importOriginal<
-    typeof import("@/lib/registries/chat-session-registry")
-  >()),
-  useChatSessionHandleForContainer: () => sessionBridge.handle,
-}));
+vi.mock("@/lib/registries/chat-session-registry", async (importOriginal) => {
+  const { useEffect } = await import("react");
+  return {
+    ...(await importOriginal<
+      typeof import("@/lib/registries/chat-session-registry")
+    >()),
+    // `holds` counts who keeps the session open now.
+    useChatSessionHandleForContainer: (
+      _epicId: string,
+      _chatId: string,
+      _hostId: string,
+      enabled: boolean,
+    ) => {
+      useEffect(() => {
+        if (!enabled) return;
+        sessionBridge.holds += 1;
+        return () => {
+          sessionBridge.holds -= 1;
+        };
+      }, [enabled]);
+      return sessionBridge.handle;
+    },
+  };
+});
 
 // The unrecorded-prompt handoff, held open on request: the one place a Cancel
 // of a message to an existing chat can stay "returning" long enough to read.
@@ -411,6 +445,13 @@ const mocks = vi.hoisted(() => ({
   hostAnswers: new Map<string, unknown>(),
   answerListeners: new Set<() => void>(),
   answerVersion: 0,
+  /** When each host was last answered: its agents query's `dataUpdatedAt`. */
+  answeredAt: new Map<string, number>(),
+  /** The hosts whose agents read is out, each until `answerHost` answers it. */
+  agentReadsOut: new Set<string>(),
+  /** The hosts whose agents and providers queries rendered enabled, in order. */
+  agentReads: [] as string[],
+  providerReads: [] as string[],
   setupAnswer: null as { sandboxes: SandboxSummary[] } | null,
   createChatCalls: [] as unknown[],
   createChatError: null as Error | null,
@@ -435,6 +476,12 @@ const mocks = vi.hoisted(() => ({
   retrySupported: true,
   legacySupported: false,
   legacyMutate: vi.fn(),
+  readSettings:
+    vi.fn<
+      (
+        hostId: string,
+      ) => Promise<typeof LEGACY_APPLIED_STATUS | typeof READY_SETTINGS_STATUS>
+    >(),
   stagedReceipt: undefined as typeof LEGACY_APPLIED_STATUS | undefined,
   settingsStatus: undefined as
     | typeof LEGACY_APPLIED_STATUS
@@ -459,6 +506,7 @@ const mocks = vi.hoisted(() => ({
     error: Error | null;
   },
   listSandboxes: vi.fn<() => Promise<SandboxListFetchResult>>(),
+  getSandbox: vi.fn<(sandboxId: string) => Promise<SandboxFetchResult>>(),
   findById: vi.fn<(hostId: string) => HostDirectoryEntry | null>(),
   /** The account's host directory, as the host chips and "Use <host>" read it. */
   directoryRows: [] as HostDirectoryEntry[],
@@ -501,6 +549,8 @@ const mocks = vi.hoisted(() => ({
     request: PutFileBlobVariables["request"];
   }>,
   rejectFilePut: false,
+  /** The files `drafts.findFiles` says the sandbox lacks. */
+  lackedFiles: [] as string[],
   readSetupLog:
     vi.fn<
       (
@@ -517,6 +567,15 @@ const mocks = vi.hoisted(() => ({
   taskLookupHost: "task-host",
   /** The hosts asked, in order. */
   taskLookups: [] as string[],
+  /** What the task's own computer answers a team attachment's prepare step. */
+  attachPrepare: () => Promise.resolve({ attached: true }),
+  /** What the cloud answers a team attachment. */
+  attachTask:
+    vi.fn<
+      (
+        request: TaskEnvironmentAttachmentRequest,
+      ) => Promise<TaskEnvironmentAttachmentResult>
+    >(),
   /** Hosts whose client is not available here, as a host not dialled yet. */
   nullClientHosts: new Set<string>(),
   /** The account every host client's requests go out under; null: the signed-in one. */
@@ -607,7 +666,7 @@ const clients = vi.hoisted(
         readonly requestWithOptions: (
           method: string,
           params: { readonly sha256: string },
-        ) => Promise<DraftsPutBlobResponseV12>;
+        ) => Promise<unknown>;
       }
     >(),
 );
@@ -622,7 +681,9 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
     if (known !== undefined) return known;
     const created = {
       hostId,
+      getActiveHostId: () => hostId,
       request: (method: string, params: { readonly taskIds: string[] }) => {
+        if (method === "epic.attachEnvironment") return mocks.attachPrepare();
         if (method !== "epic.getTaskContexts")
           return Promise.reject(new Error(`unexpected ${method}`));
         mocks.taskLookups.push(hostId);
@@ -644,9 +705,18 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
         null,
       requestWithOptions: (
         method: string,
-        params: { readonly sha256: string } | PutFileBlobVariables["request"],
+        params:
+          | { readonly sha256: string }
+          | { readonly epicId: string | null }
+          | PutFileBlobVariables["request"],
       ) => {
+        if (!("sha256" in params)) {
+          mocks.wire.push(method);
+          return Promise.resolve({ missing: mocks.lackedFiles, unread: [] });
+        }
         mocks.wire.push(`${method}:${params.sha256}`);
+        if (method === "drafts.readFile")
+          return Promise.resolve({ ok: false, reason: "missing" } as const);
         if ("kind" in params) {
           mocks.filePuts.push({ hostId, request: params });
           if (mocks.rejectFilePut)
@@ -666,13 +736,13 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
 // Successful staged runs receive an applied settings receipt from the host.
 vi.mock("@/lib/host/binding-host-client", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host/binding-host-client")>()),
-  resolveNamedHostClient: () => ({
-    request: () =>
-      Promise.resolve(mocks.stagedReceipt ?? READY_SETTINGS_STATUS),
+  resolveNamedHostClient: (_binding: unknown, hostId: string) => ({
+    request: () => mocks.readSettings(hostId),
   }),
 }));
 
 vi.mock("@/hooks/harnesses/use-gui-harness-catalog", () => ({
+  useGuiHarnessCommandsQuery: () => ({ data: undefined }),
   useGuiHarnessesQueryForClient: (
     client: FakeClient | null,
     activity: { readonly enabled: boolean },
@@ -682,9 +752,19 @@ vi.mock("@/hooks/harnesses/use-gui-harness-catalog", () => ({
       client === null || !activity.enabled
         ? undefined
         : answersFor(client.hostId);
+    if (client !== null && activity.enabled)
+      mocks.agentReads.push(client.hostId);
     return {
       data:
         answers === undefined ? undefined : { harnesses: answers.harnesses },
+      dataUpdatedAt:
+        client === null || answers === undefined
+          ? 0
+          : (mocks.answeredAt.get(client.hostId) ?? 0),
+      isFetching:
+        client !== null &&
+        activity.enabled &&
+        mocks.agentReadsOut.has(client.hostId),
       refetch: () => {
         mocks.harnessRefetches += 1;
         return Promise.resolve(undefined);
@@ -797,6 +877,8 @@ vi.mock("@/hooks/providers/use-providers-list-query", () => ({
       client === null || !activity.enabled
         ? undefined
         : answersFor(client.hostId);
+    if (client !== null && activity.enabled)
+      mocks.providerReads.push(client.hostId);
     return {
       data: answers === undefined ? undefined : providersListData(answers),
       isError: false,
@@ -805,7 +887,18 @@ vi.mock("@/hooks/providers/use-providers-list-query", () => ({
   },
 }));
 
+// Stable, as the real mutation's `mutateAsync` is: a new one each render would
+// restart whoever settles a chat's settings through it.
+const chatSettingsWrite = vi.hoisted(() => ({
+  mutateAsync: vi.fn<
+    (
+      request: UpdateChatRunSettingsRequestV13,
+    ) => Promise<UpdateChatRunSettingsResponse>
+  >(() => Promise.resolve({ updated: true })),
+}));
+
 vi.mock("@/hooks/epic/use-epic-chat-mutations", () => ({
+  useEpicUpdateChatRunSettingsForClient: () => chatSettingsWrite,
   useEpicCreateChatForHostClient: (client: FakeClient | null) => ({
     mutateAsync: (input: CreateChatMutationInput) => {
       mocks.wire.push("epic.createChat");
@@ -936,7 +1029,24 @@ vi.mock("@/lib/commands/actions/new-chat", () => ({
 
 // The control plane's sandbox session: it advances whenever the signed-in
 // account changes, sign-out included, as `AuthService`'s does.
-const sandboxSession = vi.hoisted(() => ({ generation: 0 }));
+const sandboxSession = vi.hoisted(() => ({
+  accountGeneration: 0,
+  identityGeneration: 0,
+  sessionFamily: "family-1",
+  bearerListeners: new Set<(bearerChanged: boolean) => void>(),
+  contextListeners: new Set<() => void>(),
+}));
+
+export function replaceSameUserSessionFamily(sessionFamily: string): void {
+  sandboxSession.sessionFamily = sessionFamily;
+  act(() => {
+    for (const listener of sandboxSession.bearerListeners) listener(true);
+  });
+}
+
+export function chosenSignInForTests(): ChosenSignIn {
+  return hostBinding.auth.chosenSignIn();
+}
 
 // The control plane and the account's host directory.
 // One binding for the whole run, as the app's is, so what is derived from it
@@ -946,13 +1056,14 @@ const hostBinding = vi.hoisted(() => {
     createSandbox: mocks.createSandbox,
     getSandboxCatalogue: () =>
       Promise.resolve({ kind: "ok", catalogue: { providers: [] } }),
-    getAccountGeneration: () => sandboxSession.generation,
+    getAccountGeneration: () => sandboxSession.accountGeneration,
     getTeamEnvironment: () =>
       Promise.resolve<TeamEnvironmentFetchResult>({
         kind: "ok",
         environmentId: "env-acme",
       }),
     listSandboxes: mocks.listSandboxes,
+    getSandbox: mocks.getSandbox,
     runSandboxVerb: mocks.runSandboxVerb,
   } satisfies StagedSandboxRunDeps["auth"];
 
@@ -960,22 +1071,56 @@ const hostBinding = vi.hoisted(() => {
     auth: {
       ...stagedAuth,
       chosenSignIn: (): ChosenSignIn => ({
-        identityGeneration: sandboxSession.generation,
-        accountGeneration: sandboxSession.generation,
-        sessionFamily: null,
+        identityGeneration: sandboxSession.identityGeneration,
+        accountGeneration: sandboxSession.accountGeneration,
+        sessionFamily: sandboxSession.sessionFamily,
         userId: useAuthStore.getState().contextMetadata?.userId ?? null,
       }),
       signInCurrent: (chosen: ChosenSignIn): boolean =>
-        chosen.identityGeneration === sandboxSession.generation &&
-        chosen.accountGeneration === sandboxSession.generation,
+        chosen.identityGeneration === sandboxSession.identityGeneration &&
+        chosen.accountGeneration === sandboxSession.accountGeneration &&
+        chosen.sessionFamily === sandboxSession.sessionFamily,
+      getRequestContextProvider: () => ({
+        current: () => null,
+        onChange: (listener: () => void) => {
+          sandboxSession.contextListeners.add(listener);
+          return () => sandboxSession.contextListeners.delete(listener);
+        },
+        getCredentialGeneration: () => sandboxSession.identityGeneration,
+        onBearerRotated: (listener: (bearerChanged: boolean) => void) => {
+          sandboxSession.bearerListeners.add(listener);
+          return () => sandboxSession.bearerListeners.delete(listener);
+        },
+        onSessionVerified: () => () => undefined,
+      }),
       supportsCapacityWait: (): boolean => mocks.capacityWaitSupported,
       cancelSandboxWake: mocks.cancelSandboxWake,
       environmentCloud: () => ({ onOriginSignIn: () => true }),
+      listEnvironments: () =>
+        Promise.resolve({
+          kind: "ok",
+          list: {
+            environments: [
+              {
+                ownerKind: "organization",
+                ownerId: "team-9",
+                environmentId: "env-team-9",
+              },
+            ],
+          },
+        }),
+      attachTaskEnvironment: mocks.attachTask,
       readSandboxSetupBuildLog: mocks.readSetupLog,
     },
     directory: {
+      snapshot: () => mocks.directoryRows,
+      awaitsFirstListing: () => false,
       refresh: () => Promise.resolve(),
+      refreshAfterJoinedMiss: () => undefined,
       findById: (hostId: string) => mocks.findById(hostId),
+      getLocalHostId: () => null,
+      getLocalEntry: () => null,
+      onChange: () => ({ dispose: () => undefined }),
     },
     get hostClient() {
       return mocks.hostClient;
@@ -989,7 +1134,10 @@ useAuthStore.subscribe((state) => {
   const userId = state.contextMetadata?.userId ?? null;
   if (userId === sandboxSessionUserId) return;
   sandboxSessionUserId = userId;
-  sandboxSession.generation += 1;
+  sandboxSession.accountGeneration += 1;
+  sandboxSession.identityGeneration += 1;
+  sandboxSession.sessionFamily = `family-${sandboxSession.identityGeneration + 1}`;
+  for (const listener of sandboxSession.contextListeners) listener();
 });
 
 // The hosts the "Use <host>" action names, as the host chips list them.
@@ -1020,17 +1168,31 @@ vi.mock("@/components/settings/host-scope/use-host-options", async () => {
   };
 });
 
+const noAppWideHost = vi.hoisted(() => ({ getActiveHostId: () => null }));
+
 vi.mock("@/lib/host/runtime", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/host/runtime")>();
   return {
     ...actual,
     useHostClient: () =>
-      mocks.useRuntimeBinding ? actual.useHostClient() : null,
+      mocks.useRuntimeBinding ? actual.useHostClient() : noAppWideHost,
     useHostBinding: () =>
       mocks.useRuntimeBinding ? actual.useHostBinding() : hostBinding,
     // The failed line's real actions read the control plane through it.
     useAuthService: () =>
       mocks.useRuntimeBinding ? actual.useAuthService() : hostBinding.auth,
+  };
+});
+
+vi.mock("@/hooks/host/use-addressable-host-id", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/hooks/host/use-addressable-host-id")
+    >();
+  return {
+    ...actual,
+    useAddressableHostId: () =>
+      mocks.useRuntimeBinding ? actual.useAddressableHostId() : null,
   };
 });
 
@@ -1127,6 +1289,31 @@ vi.mock("@/hooks/sandboxes/use-sandbox-list-query", async (importOriginal) => {
       if (sandboxListState.realRows) return actual.useSandboxRow(...args);
       const [field, id] = args;
       return answer?.sandboxes.find((row) => row[field] === id);
+    },
+    useSandboxSingleRow: (
+      ...args: Parameters<typeof actual.useSandboxSingleRow>
+    ) => {
+      const answer = useFixtureAnswer();
+      if (sandboxListState.realRows) return actual.useSandboxSingleRow(...args);
+      const [sandboxId] = args;
+      return {
+        data:
+          answer === undefined
+            ? undefined
+            : {
+                kind: "list" as const,
+                row:
+                  sandboxId === null
+                    ? null
+                    : (answer.sandboxes.find((row) => row.id === sandboxId) ??
+                      null),
+                sentAt: mocks.listReadSentAt ?? mocks.listReadAt,
+                sequence: actual.sandboxListReadSequence(answer),
+              },
+        dataUpdatedAt: mocks.listReadAt,
+        refetch: mocks.refetchSandboxes,
+        isError: sandboxListState.failed,
+      };
     },
     sandboxListReadSentAt: (
       ...args: Parameters<typeof actual.sandboxListReadSentAt>
@@ -1394,6 +1581,8 @@ export const TEAM_TARGET: Extract<StagedSandboxTarget, { kind: "new" }> = {
 
 export function answerHost(hostId: string, answers: HostAnswers): void {
   mocks.hostAnswers.set(hostId, answers);
+  mocks.answeredAt.set(hostId, Date.now());
+  mocks.agentReadsOut.delete(hostId);
   notifyAnswerListeners();
 }
 
@@ -1522,18 +1711,20 @@ export const SEEDED: SeedOptions = {
 
 /** A message handed to its task, its create `phase` along. */
 export function seed(options: SeedOptions): void {
+  const sendId = options.send.id ?? SEND_ID;
+  const surfaceKey = pendingSendSurfaceKey(sendId);
   usePendingSandboxSendStore
     .getState()
-    .add(pendingSend({ id: SEND_ID, ...options.send }));
+    .add(pendingSend({ ...options.send, id: sendId }));
   const store = useStagedSandboxStore.getState();
-  store.stage(SURFACE, options.target);
+  store.stage(surfaceKey, options.target);
   store.begin(
-    SURFACE,
+    surfaceKey,
     false,
     Date.now() - options.elapsedSeconds * 1000,
     false,
   );
-  store.report(SURFACE, {
+  store.report(surfaceKey, {
     ownerId: null,
     sendTaken: true,
     step: options.phase === "handoff" ? "delivering" : "booting",
@@ -1547,6 +1738,83 @@ export function seed(options: SeedOptions): void {
 
 // The failed line's real actions build their mutations over the runner host.
 export const RUNNER_HOST = createFakeRunnerHost({});
+
+/**
+ * Every `[sandbox-delivery]` line's fields, on a clock that moves at each read
+ * and by as much as `spend` says.
+ */
+export function deliveryLines(): {
+  readonly lines: () => unknown[];
+  readonly spend: (ms: number) => void;
+} {
+  let now = 0;
+  setSandboxDeliveryClockForTests(() => ++now);
+  const info = vi.spyOn(appLogger, "info");
+  onTestFinished(() => {
+    setSandboxDeliveryClockForTests(null);
+    info.mockRestore();
+  });
+  return {
+    lines: () =>
+      info.mock.calls
+        .filter(([message]) => message === "[sandbox-delivery]")
+        .map(([, fields]) => fields),
+    spend: (ms) => {
+      now += ms;
+    },
+  };
+}
+
+const deliveredLineSchema = z.strictObject({
+  pendingId: z.string(),
+  outcome: z.literal("delivered"),
+  totalMs: z.number().nonnegative(),
+  handoffMs: z.number().nonnegative(),
+  settingsMs: z.number().nonnegative(),
+  agentMs: z.number().nonnegative(),
+  executableMs: z.number().nonnegative(),
+  accountWaitStartMs: z.number().nonnegative().optional(),
+  agentRelease: z.enum(["expiry", "account-positive", "executable", "other"]),
+  hintAttempts: z.union([z.literal(0), z.literal(1), z.literal(2)]),
+  hint1Ms: z.number().nonnegative().optional(),
+  hint2Ms: z.number().nonnegative().optional(),
+  modelMs: z.number().nonnegative(),
+  prepareMs: z.number().nonnegative(),
+  contentMs: z.number().nonnegative(),
+  claimedMs: z.number().nonnegative(),
+  agentsMs: z.number().nonnegative(),
+  providersMs: z.number().nonnegative(),
+  listedMs: z.number().nonnegative(),
+  listReadMs: z.number().nonnegative(),
+  issueMs: z.number().nonnegative(),
+  answerMs: z.number().nonnegative(),
+  receiptMs: z.number().nonnegative(),
+});
+
+/**
+ * Every step is there, in order from `prepare` on, and nothing else is: the
+ * strict shape has no room for an account, a host or the message.
+ */
+export function expectDeliveredLine(fields: unknown, pendingId: string): void {
+  const line = deliveredLineSchema.parse(fields);
+  expect(line.pendingId).toBe(pendingId);
+  expect(line.executableMs).toBeLessThanOrEqual(line.agentMs);
+  if (line.hint2Ms !== undefined) {
+    expect(line.hint1Ms).toBeLessThanOrEqual(line.hint2Ms);
+    expect(line.hint2Ms).toBeLessThanOrEqual(line.agentMs);
+  }
+  const inOrder = [
+    line.prepareMs,
+    line.contentMs,
+    line.claimedMs,
+    line.listedMs,
+    line.issueMs,
+    line.answerMs,
+    line.receiptMs,
+    line.totalMs,
+  ];
+  expect(inOrder).toEqual([...inOrder].sort((a, b) => a - b));
+}
 
 export function mount() {
   return mountStripOn(
@@ -1828,6 +2096,18 @@ export function listAnswers(rows: SandboxSummary[]): SandboxListFetchResult {
   return { kind: "ok", response: { sandboxes: rows } };
 }
 
+/**
+ * The list is read for real, each read stamped when it is sent and answered
+ * `ms` later with the account's rows.
+ */
+export function readListAnsweringAfter(ms: number): void {
+  sandboxListState.realRows = true;
+  mocks.listSandboxes.mockImplementation(async () => {
+    await new Promise((resolve) => setTimeout(resolve, ms));
+    return listAnswers(mocks.sandboxes);
+  });
+}
+
 export interface Deferred<T> {
   readonly promise: Promise<T>;
   readonly resolve: (value: T) => void;
@@ -1981,6 +2261,8 @@ beforeEach(() => {
   useAccountContextStore.setState({ accountContext: { type: "PERSONAL" } });
   mocks.hostAnswers.clear();
   mocks.createChatCalls.length = 0;
+  chatSettingsWrite.mutateAsync.mockClear();
+  mocks.lackedFiles = [];
   mocks.createChatError = null;
   mocks.createChatDeferred = null;
   mocks.createChatGate = null;
@@ -2006,10 +2288,26 @@ beforeEach(() => {
   mocks.settingsReady = true;
   mocks.settingsUnsupported = false;
   mocks.stagedReceipt = undefined;
+  mocks.readSettings
+    .mockReset()
+    .mockImplementation(() =>
+      Promise.resolve(mocks.stagedReceipt ?? READY_SETTINGS_STATUS),
+    );
   mocks.afterSettingsRender = null;
   useSetupAfter.setState(new Map(), true);
   mocks.verbState = { isPending: false, error: null };
   mocks.listSandboxes.mockReset();
+  mocks.getSandbox.mockReset();
+  mocks.getSandbox.mockResolvedValue({
+    kind: "refused",
+    status: 404,
+    code: "sandbox_not_found",
+    reason: null,
+    shortfallMc: null,
+    newRateMcPerHour: null,
+    currentAwakeBurnMcPerHour: null,
+    message: null,
+  });
   mocks.findById.mockReset();
   // The task's new-agent composer and the Start Page each pin a host the
   // directory names, so "Use <host>" says whose chip the message goes back to.
@@ -2044,6 +2342,9 @@ beforeEach(() => {
   mocks.taskLookup = "confirmed-absent";
   mocks.taskLookupHost = "task-host";
   mocks.taskLookups.length = 0;
+  mocks.attachPrepare = () => Promise.resolve({ attached: true });
+  mocks.attachTask.mockReset();
+  mocks.attachTask.mockResolvedValue({ kind: "ok" });
   mocks.requestContextUserId = null;
   mocks.hostClient = null;
   mocks.modelsByHost.clear();
@@ -2055,6 +2356,10 @@ beforeEach(() => {
   mocks.modelRefetches.length = 0;
   mocks.modelRefetchRequests.length = 0;
   mocks.harnessRefetches = 0;
+  mocks.answeredAt.clear();
+  mocks.agentReadsOut.clear();
+  mocks.agentReads.length = 0;
+  mocks.providerReads.length = 0;
   mocks.wake.mockReset();
   mocks.wake.mockResolvedValue({ kind: "awake" });
   mocks.realWake = false;
@@ -2080,7 +2385,7 @@ beforeEach(() => {
   useSurfaceHostSelectionStore.getState().resetForTests();
   useSurfaceHostSelectionStore.setState({
     selections: {
-      [newConversationSurfaceKey("epic-1")]: TASK_PIN_HOST,
+      [newBotSurfaceKey("epic-1")]: TASK_PIN_HOST,
       [composerSurfaceKey(browserTabId())]: START_PAGE_PIN_HOST,
     },
   });
@@ -2268,4 +2573,11 @@ export function openTask(
   return handle;
 }
 
-export { mirrorMountHosts, mocks, handoffHold, sessionBridge, toastSpies };
+export {
+  chatSettingsWrite,
+  handoffHold,
+  mirrorMountHosts,
+  mocks,
+  sessionBridge,
+  toastSpies,
+};

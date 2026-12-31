@@ -1,6 +1,5 @@
 import { useLayoutEffect, useState, type ReactNode } from "react";
 import { flushSync } from "react-dom";
-import { QueryClient } from "@tanstack/react-query";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import type { ChatOldHistory } from "@traycer/protocol/host/epic/chat-records";
 import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
@@ -31,6 +30,7 @@ import {
 import { setInstanceLive } from "./chat-scroll-model-support";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * AN OLD CHAT'S FOLD, in real Chrome.
@@ -230,9 +230,7 @@ const SESSION = openFixtureSession({
 });
 handleHostIds.set(SESSION, HOST_ID);
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 const runnerHost = createFixtureRunnerHost();
 const messengerFactory = createFixtureMessengerFactory({
   requestIdPrefix: "chat-old-history-fold",

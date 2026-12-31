@@ -25,12 +25,6 @@ import {
   environmentConfigurationSkillsSetPolicyV10,
   environmentConfigurationSkillsSetProvidersV10,
   environmentConfigurationSkillsUploadV10,
-  environmentBuiltInSkillsListV10,
-  environmentBuiltInSkillsListV11,
-  environmentBuiltInSkillsListUpgradeV10ToV11,
-  environmentBuiltInSkillsReadV10,
-  environmentBuiltInSkillsReadV11,
-  environmentBuiltInSkillsReadUpgradeV10ToV11,
   environmentHistoryV10,
   environmentPlansListV10,
   environmentPlansListV11,
@@ -82,7 +76,20 @@ import {
   environmentMoveStopV12,
   environmentMoveStopV13,
 } from "@traycer/protocol/host/environment/move-contracts";
-import { hostEffectiveSettingsReadV10 } from "@traycer/protocol/host/environment/effective-settings-contracts";
+import {
+  hostEffectiveSettingsReadUpgradeV10ToV11,
+  hostEffectiveSettingsReadV10,
+  hostEffectiveSettingsReadV11,
+  hostEffectiveSettingsReadV12,
+  hostEffectiveSettingsReadUpgradeV11ToV12,
+} from "@traycer/protocol/host/environment/effective-settings-contracts";
+import {
+  environmentConfigurationSpriteSheetsAddV10,
+  environmentConfigurationSpriteSheetsListV10,
+  environmentConfigurationSpriteSheetsReadV10,
+  environmentConfigurationSpriteSheetsRemoveV10,
+  environmentConfigurationSpriteSheetsSetDefaultV10,
+} from "@traycer/protocol/host/environment/sprite-sheets";
 
 /**
  * `environment.review.record@1.0`: the retrospective sheet shown, or
@@ -411,42 +418,6 @@ export const ENVIRONMENT_REDESIGN_RPC_METHODS = {
       downgradePathsFromLatest: {},
     },
   },
-  "environment.builtInSkills.list": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 1,
-      versions: {
-        0: {
-          contract: environmentBuiltInSkillsListV10,
-          upgradeFromPreviousVersion: null,
-        },
-        1: {
-          contract: environmentBuiltInSkillsListV11,
-          upgradeFromPreviousVersion:
-            environmentBuiltInSkillsListUpgradeV10ToV11,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "environment.builtInSkills.read": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 1,
-      versions: {
-        0: {
-          contract: environmentBuiltInSkillsReadV10,
-          upgradeFromPreviousVersion: null,
-        },
-        1: {
-          contract: environmentBuiltInSkillsReadV11,
-          upgradeFromPreviousVersion:
-            environmentBuiltInSkillsReadUpgradeV10ToV11,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
   "environment.configuration.policy.put": {
     degrade: { kind: "unsupported" },
     1: {
@@ -676,6 +647,74 @@ export const ENVIRONMENT_REDESIGN_RPC_METHODS = {
       downgradePathsFromLatest: {},
     },
   },
+  // The environment's sprite sheets, from the folder of the computer that
+  // answers. Optional (non-floor): a bot whose sheet cannot be read wears its
+  // mascot.
+  "environment.configuration.spriteSheets.list": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: environmentConfigurationSpriteSheetsListV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "environment.configuration.spriteSheets.read": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: environmentConfigurationSpriteSheetsReadV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "environment.configuration.spriteSheets.add": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: environmentConfigurationSpriteSheetsAddV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "environment.configuration.spriteSheets.remove": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: environmentConfigurationSpriteSheetsRemoveV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "environment.configuration.spriteSheets.setDefault": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: environmentConfigurationSpriteSheetsSetDefaultV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
   "environment.configuration.guide.get": {
     degrade: { kind: "unsupported" },
     1: {
@@ -725,11 +764,19 @@ export const ENVIRONMENT_REDESIGN_RPC_METHODS = {
   "host.effectiveSettings.read": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 0,
+      latestMinor: 2,
       versions: {
         0: {
           contract: hostEffectiveSettingsReadV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: hostEffectiveSettingsReadV11,
+          upgradeFromPreviousVersion: hostEffectiveSettingsReadUpgradeV10ToV11,
+        },
+        2: {
+          contract: hostEffectiveSettingsReadV12,
+          upgradeFromPreviousVersion: hostEffectiveSettingsReadUpgradeV11ToV12,
         },
       },
       downgradePathsFromLatest: {},

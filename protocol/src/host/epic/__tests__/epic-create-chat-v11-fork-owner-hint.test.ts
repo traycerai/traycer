@@ -57,7 +57,7 @@ describe("epic.createChat rides the optional channel", () => {
     );
     expect(split.optionalManifest["epic.createChat"]).toEqual({
       major: 1,
-      minor: 8,
+      minor: 9,
     });
     expect(split.manifest["epic.createChat"]).toBeUndefined();
   });

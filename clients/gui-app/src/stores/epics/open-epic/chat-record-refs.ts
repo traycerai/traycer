@@ -1,7 +1,9 @@
 import type { ChatRecordWatermark } from "@traycer/protocol/host/epic/chat-records";
 import type { GuiHarnessId } from "@traycer/protocol/persistence/epic/schemas";
 import { knownHarnessId } from "@/lib/chat/sender-display";
+import type { ChatRowIdentity } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import {
+  chatRecordBatch,
   chatRecordKey,
   chatRecordWatermarkRank,
   dropChatRecordEntry,
@@ -174,14 +176,19 @@ export function chatRecordRefBatch(
   // Keep stream writes that raced this read ahead of the snapshot's rows.
   // An in-order restatement needs neither a new table nor a set of all keys.
   let seen: Set<string> | null = null;
+  /** The held rows a delta named after the request, less those `add` is given. */
+  const streamed = new Set<string>();
   if (issuedAtSeq !== null && held.seq > issuedAtSeq) {
-    seen = new Set(keys.filter((key) => newer(held.byKey[key].deltaSeq)));
+    for (const key of keys)
+      if (newer(held.byKey[key].deltaSeq)) streamed.add(key);
+    seen = new Set(streamed);
   }
   let matched = 0;
   const changed = new Map<string, ChatRecordRef>();
   return {
     held,
     add(row: ChatRecordRefRow, key: string): void {
+      streamed.delete(key);
       if (row.ownerEpoch === null) return;
       const rank = chatRecordWatermarkRank(row.ownerEpoch);
       if (Object.hasOwn(removals, key) && rank <= removals[key].watermark)
@@ -212,6 +219,13 @@ export function chatRecordRefBatch(
       }
       changed.set(key, refOf(row, row.ownerEpoch, publicIdStated, null));
     },
+    /** The held rows a delta named after the request and its answer does not. */
+    streamedBesideList(): readonly ChatRowIdentity[] {
+      return [...streamed].map((key) => {
+        const { ownerUserId, hostId, chatId } = held.byKey[key];
+        return { ownerUserId, originHostId: hostId, chatId };
+      });
+    },
     result(): ChatRecordRefs {
       if (changed.size === 0 && (seen?.size ?? matched) === keys.length) {
         return removedAt === null ? held : { ...held, removedAt };
@@ -224,6 +238,28 @@ export function chatRecordRefBatch(
       return { ...held, byKey, removedAt: removals };
     },
   };
+}
+
+/** `next` with each row of `kept` as `held` has it, and without those of `ended`. */
+export function chatRecordRefsBesideList(
+  next: ChatRecordRefs,
+  held: ChatRecordRefs,
+  kept: readonly ChatRowIdentity[],
+  ended: readonly ChatRowIdentity[],
+): ChatRecordRefs {
+  const byKey = chatRecordBatch(next.byKey);
+  for (const row of ended) {
+    byKey.write(
+      chatRecordKey(row.ownerUserId, row.originHostId, row.chatId),
+      undefined,
+    );
+  }
+  for (const row of kept) {
+    const key = chatRecordKey(row.ownerUserId, row.originHostId, row.chatId);
+    if (Object.hasOwn(held.byKey, key)) byKey.write(key, held.byKey[key]);
+  }
+  const result = byKey.result();
+  return result === next.byKey ? next : { ...next, byKey: result };
 }
 
 /** A stream upsert's own row, stated at the stream's negotiated minor. */

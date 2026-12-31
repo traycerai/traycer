@@ -44,16 +44,36 @@ const DEMOTE_REQUEST = {
   update: Uint8Array.from([1]),
 };
 
+/** A materialized body whose bytes are `update`. */
+function bodyWith(
+  update: Uint8Array | null,
+): RuntimeWorkerCallResponse<"body/materialize"> {
+  return {
+    docKey: "doc-1",
+    update,
+    docGuid: "guid-1",
+    seedMode: "full",
+    hostStateVector: null,
+    awarenessFrames: [],
+  };
+}
+
+function materialize(artifactId: string) {
+  return { artifactId, sourceDocGuid: null };
+}
+
 describe("bridge call correlation", () => {
   it("settles each call with its own answer when replies arrive out of order", async () => {
     const pair = createFakeBridgePair("sync");
     const gates: Array<
-      (reply: BridgeReply<{ bytes: Uint8Array | null }>) => void
+      (
+        reply: BridgeReply<RuntimeWorkerCallResponse<"body/materialize">>,
+      ) => void
     > = [];
     createWorkerBridgeEndpoint(
       pair.worker,
       stubRuntimeWorkerCallHandlers({
-        "attachment/read": () =>
+        "body/materialize": () =>
           new Promise((resolve) => {
             gates.push(resolve);
           }),
@@ -61,23 +81,23 @@ describe("bridge call correlation", () => {
     );
     const main = createMainBridgeEndpoint(pair.main, stubMainCallHandlers({}));
 
-    const first = main.call("attachment/read", { hash: "a" }, NO_TRANSFER);
-    const second = main.call("attachment/read", { hash: "b" }, NO_TRANSFER);
+    const first = main.call("body/materialize", materialize("a"), NO_TRANSFER);
+    const second = main.call("body/materialize", materialize("b"), NO_TRANSFER);
     expect(gates).toHaveLength(2);
 
     // Answer the SECOND call first. A bridge that paired replies with calls
     // positionally, or held one slot, would hand "b" to the first awaiter.
     gates[1]?.({
-      value: { bytes: Uint8Array.from([2]) },
+      value: bodyWith(Uint8Array.from([2])),
       transfer: NO_TRANSFER,
     });
     gates[0]?.({
-      value: { bytes: Uint8Array.from([1]) },
+      value: bodyWith(Uint8Array.from([1])),
       transfer: NO_TRANSFER,
     });
 
-    expect([...((await first).bytes ?? [])]).toEqual([1]);
-    expect([...((await second).bytes ?? [])]).toEqual([2]);
+    expect([...((await first).update ?? [])]).toEqual([1]);
+    expect([...((await second).update ?? [])]).toEqual([2]);
   });
 
   it("does not lose a reply a transport delivers inside the call itself", async () => {
@@ -208,10 +228,10 @@ describe("bridge byte transfer", () => {
     createWorkerBridgeEndpoint(
       pair.worker,
       stubRuntimeWorkerCallHandlers({
-        "attachment/read": () => {
+        "body/materialize": () => {
           const prepared = takeBytesForTransfer(Uint8Array.from([7, 7, 7]));
           return Promise.resolve({
-            value: { bytes: prepared.bytes },
+            value: bodyWith(prepared.bytes),
             transfer: prepared.transfer,
           });
         },
@@ -220,12 +240,12 @@ describe("bridge byte transfer", () => {
     const main = createMainBridgeEndpoint(pair.main, stubMainCallHandlers({}));
 
     const answer = await main.call(
-      "attachment/read",
-      { hash: "h" },
+      "body/materialize",
+      materialize("a"),
       NO_TRANSFER,
     );
 
-    expect([...(answer.bytes ?? [])]).toEqual([7, 7, 7]);
+    expect([...(answer.update ?? [])]).toEqual([7, 7, 7]);
     // The list reached the post rather than being dropped somewhere in the
     // endpoint - a transfer that silently degrades to a copy is invisible in
     // the payload and is the whole cost this boundary exists to avoid.

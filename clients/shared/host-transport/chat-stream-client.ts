@@ -1,9 +1,26 @@
+import type { SubscribeWriteObserver } from "@traycer/protocol/host-transport/remote/stream-codec";
+import {
+  ChatRecordTransfer,
+  type RecordStreamFrame,
+  type WireRecordStreamFrame,
+} from "./chat-record-transfer";
+import {
+  resolveTurnFrame,
+  resolveTurnSnapshot,
+  type RecordRef,
+  type TurnManifest,
+  type ReadTurnFrame,
+  type ReleaseTurnFrame,
+} from "@traycer/protocol/host/agent/gui/subscribe-records";
+import { expandCompactIndexSuffix } from "@traycer/protocol/persistence/chat-transcript/compact-index-suffix";
 import {
   chatSubscribeFullSnapshotSchemaVersion,
   chatSubscribeServerFrameSchema,
   chatSubscribeSnapshotServerFrameShallowSchema,
   chatSubscribeSnapshotServerFrameShallowSchemaV16,
   openChatSubscribeWindowedServerFrameSchema,
+  openChatSubscribeWindowedServerFrameSchemaV183,
+  type ChatSendStatus,
   type ChatSubscribeClientFrame,
   type ChatSubscribeServerFrame,
   type OpenChatSubscribeWindowedServerFrame,
@@ -12,7 +29,10 @@ import type { ChatLoadRangeRequest } from "@traycer/protocol/host/agent/gui/subs
 import { chatSubscribeSupportsHeldRecords } from "@traycer/protocol/host/agent/gui/chat-subscribe-held-records";
 import {
   CHAT_SUBSCRIBE_DEFERRED_TRIGGER_PROPOSAL_MINOR,
+  CHAT_SUBSCRIBE_FOCUSED_INDEX_MINOR,
   CHAT_SUBSCRIBE_HISTORY_FACT_MINOR,
+  CHAT_SUBSCRIBE_OPENING_TRANSCRIPT_MINOR,
+  CHAT_SUBSCRIBE_RECORDS_MINOR,
 } from "@traycer/protocol/host/agent/gui/chat-subscribe-connector-minors";
 import {
   chatSubscribeSupportsAccessPublication,
@@ -25,13 +45,17 @@ import {
 import type { ChatSkeletonResume } from "@traycer/protocol/persistence/chat-transcript/skeleton-resume";
 import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
 import {
+  awaitHostHandoff,
   guardHostDispatch,
+  hostWithdrawal,
+  withHostWithdrawal,
   hostDispatchIsCurrent,
 } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import {
   CHAT_SUBSCRIBE_QUEUED_WORKTREE_INTENT_MINOR,
   CHAT_SUBSCRIBE_REQUEST_MINOR,
   CHAT_SUBSCRIBE_REMOTE_SHELLS_MINOR,
+  CHAT_SUBSCRIBE_SPOKEN_SEND_MINOR,
   CHAT_SUBSCRIBE_STEER_RESTART_CONFIRM_MINOR,
   normalizeV16BrowserPayloadsInFrame,
   normalizeV16InterviewFieldsInFrame,
@@ -41,6 +65,8 @@ import {
   supportsAutoPermissionMode,
   supportsInterviewSettlementActions,
   type ProjectedChatSubscribeClientFrame,
+  chatSubscribeSupportsSendCheck,
+  chatSubscribeSupportsSecretSaved,
 } from "@traycer/protocol/host/agent/gui/chat-frame-compat";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
@@ -53,11 +79,28 @@ import type {
 } from "./i-stream-session";
 import type { IStreamClient, StreamParamsProvider } from "./i-stream-client";
 
+// All other kinds keep their existing control handlers and parser.
+const recordKinds: ReadonlySet<string> = new Set<
+  RecordStreamFrame["kind"] | "part" | "skeletonChunk"
+>([
+  "part",
+  "snapshot",
+  "openingTranscript",
+  "range",
+  "turn",
+  "record",
+  "skeletonChunk",
+]);
+
 /**
  * Typed handlers for a `chat.subscribe@1.1` session. The GUI chat store binds
  * these directly into Zustand so raw stream envelopes do not leak into React.
  */
 export interface ChatStreamCallbacks {
+  /** Called for each wire subscribe, including retries without a status change. */
+  readonly onSubscribeAttempt?: () => void;
+  readonly onRecordFrame?: (frame: RecordStreamFrame) => void;
+  readonly onRecordTransferBytes?: (bytes: number) => void;
   /** Local observation only. The store decides which snapshot was accepted. */
   readonly onOpenStream?: ((stream: IStreamSession) => void) | undefined;
   readonly onSnapshot: (
@@ -296,6 +339,7 @@ export interface ChatStreamCallbacks {
       { readonly kind: "snapshot" }
     >,
   ) => void;
+  readonly onSendStatus?: (frame: ChatSendStatus) => void;
   readonly onSkeletonChunk: (
     frame: Extract<
       OpenChatSubscribeWindowedServerFrame,
@@ -335,6 +379,54 @@ export interface ChatStreamCallbacks {
    * `skeletonChunk` of that connection - is where the offer is spent.
    */
   readonly readSkeletonResume: () => ChatSkeletonResume | null;
+
+  /**
+   * The Focused index this chat's transcript is to be counted in, or `null` for
+   * the full one. Read with {@link readSkeletonResume}, under the same rules,
+   * on a line that carries the ask. OPTIONAL: absent asks for the full index.
+   */
+  readonly readFocusedIndex?: () => ChatFocusedIndexAsk | null;
+
+  /**
+   * The chat before its first snapshot (`chat.subscribe@1.75`). OPTIONAL and
+   * one member: a reader that cannot draw it does not ask for it.
+   */
+  readonly openingTranscript?: ChatOpeningTranscriptReader;
+}
+
+export type ChatOpeningTranscriptFrame = Extract<
+  OpenChatSubscribeWindowedServerFrame,
+  { readonly kind: "openingTranscript" }
+>;
+
+export type ChatOpeningTranscriptStateFrame = Extract<
+  OpenChatSubscribeWindowedServerFrame,
+  { readonly kind: "openingTranscriptState" }
+>;
+
+export interface ChatOpeningTranscriptReader {
+  /**
+   * Whether the chat has nothing of its transcript on screen. Read with
+   * {@link ChatStreamCallbacks.readSkeletonResume}, under the same rules, on a
+   * line that carries the ask.
+   */
+  readonly wanted: () => boolean;
+  /**
+   * The chat a host sent ahead of the first snapshot, to be drawn and not
+   * acted on. Its index follows in {@link ChatStreamCallbacks.onSkeletonChunk},
+   * and rows asked for meanwhile in {@link ChatStreamCallbacks.onRange}.
+   */
+  readonly onFrame: (frame: ChatOpeningTranscriptFrame) => void;
+  /**
+   * What the host may still show of that frame. `frozen`: what is on screen
+   * stays, and nothing more of it is drawn. `ended`: none of it is.
+   */
+  readonly onState: (frame: ChatOpeningTranscriptStateFrame) => void;
+}
+
+/** Which rule's Focused index a chat is opened in. */
+export interface ChatFocusedIndexAsk {
+  readonly ruleVersion: number;
 }
 
 /**
@@ -361,6 +453,38 @@ function carriesSkeletonResume(version: SchemaVersion | null): boolean {
     (version.major === 1 &&
       version.minor >= CHAT_SUBSCRIBE_SKELETON_RESUME_MINOR)
   );
+}
+
+/** What an open says of the Focused index: nothing, unless it asks for one. */
+function focusedIndexAsk(
+  version: SchemaVersion | null,
+  callbacks: ChatStreamCallbacks,
+): { readonly focused?: ChatFocusedIndexAsk } {
+  if (
+    version !== null &&
+    (version.major !== 1 || version.minor < CHAT_SUBSCRIBE_FOCUSED_INDEX_MINOR)
+  ) {
+    return {};
+  }
+  const focused = callbacks.readFocusedIndex?.() ?? null;
+  return focused === null ? {} : { focused };
+}
+
+/** What an open says of the chat before its first snapshot: nothing, unless it wants it. */
+function openingTranscriptAsk(
+  version: SchemaVersion | null,
+  callbacks: ChatStreamCallbacks,
+): { readonly openingTranscript?: true } {
+  if (
+    version !== null &&
+    (version.major !== 1 ||
+      version.minor < CHAT_SUBSCRIBE_OPENING_TRANSCRIPT_MINOR)
+  ) {
+    return {};
+  }
+  return callbacks.openingTranscript?.wanted() === true
+    ? { openingTranscript: true }
+    : {};
 }
 
 /**
@@ -411,6 +535,7 @@ export interface ChatStreamOpenExpectation {
  * not at all.
  */
 export type ChatStreamClientOptions = {
+  readonly onSubscribeWritten?: SubscribeWriteObserver | undefined;
   readonly wsStreamClient: IStreamClient<HostStreamRpcRegistry>;
   readonly epicId: string;
   readonly chatId: string;
@@ -472,6 +597,12 @@ export class ChatStreamClient {
   private readonly epicId: string;
   private readonly chatId: string;
   private closed: boolean;
+  private transfer: ChatRecordTransfer | null = null;
+  private rejectedTransfer = false;
+  // Only the manifests actually received on this subscription count. A
+  // record may be dropped and releaseTurn can cross a queued publication.
+  private receivedSnapshot = false;
+  private readonly runningOrders = new Map<string, readonly RecordRef[]>();
 
   constructor(options: ChatStreamClientOptions) {
     const { requiredPoolStreamHandshake, refusedPoolStreamHandshake } =
@@ -502,14 +633,23 @@ export class ChatStreamClient {
     // request would strip the claim anyway, and reading would record an offer
     // no host will ever answer.
     const expectation = activeOpenExpectation(options);
-    const paramsProvider = (onWireVersion: SchemaVersion | null) => ({
-      epicId: options.epicId,
-      chatId: options.chatId,
-      resume: carriesSkeletonResume(onWireVersion)
-        ? this.callbacks.readSkeletonResume()
-        : null,
-      expected: expectation.expected,
-    });
+    const paramsProvider = (onWireVersion: SchemaVersion | null) => {
+      this.resetRecordStream();
+      this.rejectedTransfer = false;
+      this.callbacks.onSubscribeAttempt?.();
+      return {
+        epicId: options.epicId,
+        chatId: options.chatId,
+        resume: carriesSkeletonResume(onWireVersion)
+          ? this.callbacks.readSkeletonResume()
+          : null,
+        ...focusedIndexAsk(onWireVersion, this.callbacks),
+        ...openingTranscriptAsk(onWireVersion, this.callbacks),
+        expected: expectation.expected,
+      };
+    };
+    if (options.onSubscribeWritten)
+      paramsProvider.onSubscribeWritten = options.onSubscribeWritten;
     const { pinned } = expectation;
     this.session = openChatSubscribeSession(
       options.wsStreamClient,
@@ -534,6 +674,11 @@ export class ChatStreamClient {
         this.callbacks.onPoolStreamHandshake?.(handshake);
       }
       if (status === "open") awaitingRecoveryOpen = false;
+      if (
+        status === "closed" ||
+        (status === "reconnecting" && continuity !== "held")
+      )
+        this.resetRecordStream();
       this.callbacks.onConnectionStatus(status, reason, retryCause, continuity);
       // An unproved recovery must not replay on another generation. The
       // canvas will select and fence the next attempt when its carrier opens.
@@ -541,6 +686,13 @@ export class ChatStreamClient {
         this.close();
       }
     });
+  }
+
+  sendCheckProtocolSupported(): boolean {
+    return (
+      !this.closed &&
+      chatSubscribeSupportsSendCheck(this.session.getNegotiatedSchemaVersion())
+    );
   }
 
   /**
@@ -555,6 +707,8 @@ export class ChatStreamClient {
    * exactly what a pre-`1.7` peer receives.
    */
   sendAction(frame: ChatSubscribeClientFrame): void {
+    const withdrawal = hostWithdrawal(frame);
+    if (withdrawal !== undefined) awaitHostHandoff(withdrawal);
     if (this.closed || !hostDispatchIsCurrent(frame)) return;
     let projected: ProjectedChatSubscribeClientFrame;
     try {
@@ -568,7 +722,10 @@ export class ChatStreamClient {
     this.session.sendClientFrame(
       projected === frame
         ? projected
-        : guardHostDispatch(projected, () => hostDispatchIsCurrent(frame)),
+        : withHostWithdrawal(
+            guardHostDispatch(projected, () => hostDispatchIsCurrent(frame)),
+            withdrawal,
+          ),
       null,
     );
   }
@@ -614,6 +771,16 @@ export class ChatStreamClient {
     );
   }
 
+  /** Whether THIS session's line can say a message was spoken on a call. */
+  spokenSendProtocolSupported(): boolean {
+    const version = this.session.getNegotiatedSchemaVersion();
+    return (
+      version !== null &&
+      version.major === 1 &&
+      version.minor >= CHAT_SUBSCRIBE_SPOKEN_SEND_MINOR
+    );
+  }
+
   /**
    * Whether THIS session's line can carry a queued message's own workspace
    * choice on `queueEdit`. Below it the projection refuses a real choice and
@@ -639,6 +806,13 @@ export class ChatStreamClient {
       version !== null &&
       version.major === 1 &&
       version.minor >= CHAT_SUBSCRIBE_REQUEST_MINOR
+    );
+  }
+
+  /** Whether THIS session's line carries `requestSecretSaved`. */
+  secretSavedProtocolSupported(): boolean {
+    return chatSubscribeSupportsSecretSaved(
+      this.session.getNegotiatedSchemaVersion(),
     );
   }
 
@@ -760,6 +934,35 @@ export class ChatStreamClient {
   }
 
   /**
+   * Whether THIS session's negotiated line lets a subscribe ask for the Focused
+   * index ({@link CHAT_SUBSCRIBE_FOCUSED_INDEX_MINOR}).
+   */
+  focusedIndexProtocolSupported(): boolean {
+    const version = this.session.getNegotiatedSchemaVersion();
+    return (
+      version !== null &&
+      version.major === 1 &&
+      version.minor >= CHAT_SUBSCRIBE_FOCUSED_INDEX_MINOR
+    );
+  }
+
+  private usesRecords(): boolean {
+    const version = this.session.getNegotiatedSchemaVersion();
+    return (
+      version?.major === 1 && version.minor >= CHAT_SUBSCRIBE_RECORDS_MINOR
+    );
+  }
+
+  requestTurn(frame: ReadTurnFrame | ReleaseTurnFrame): boolean {
+    if (this.closed || this.rejectedTransfer || !this.usesRecords())
+      return false;
+    if (frame.epicId !== this.epicId || frame.chatId !== this.chatId)
+      return false;
+    this.session.sendClientFrame(frame, null);
+    return true;
+  }
+
+  /**
    * Ask for a span of bodies. No-op off the windowed line.
    *
    * A READ, so it deliberately does not go through `sendAction`: it carries no
@@ -768,7 +971,12 @@ export class ChatStreamClient {
    * looking at.
    */
   requestTranscriptRange(request: ChatLoadRangeRequest): void {
-    if (this.closed || !this.isOnWindowedLine()) return;
+    if (this.closed || this.rejectedTransfer || !this.isOnWindowedLine())
+      return;
+    if (this.usesRecords() && request.heldTurn) {
+      request = { ...request };
+      delete request.heldTurn;
+    }
     this.session.sendClientFrame(
       {
         kind: "loadRange",
@@ -791,7 +999,8 @@ export class ChatStreamClient {
    * against a coordinate space the client has already left.
    */
   requestResnapshot(): void {
-    if (this.closed || !this.isOnWindowedLine()) return;
+    if (this.closed || this.rejectedTransfer || !this.isOnWindowedLine())
+      return;
     this.session.sendClientFrame(
       {
         kind: "resnapshot",
@@ -816,6 +1025,7 @@ export class ChatStreamClient {
   close(): void {
     if (this.closed) return;
     this.closed = true;
+    this.resetRecordStream();
     this.session.close();
   }
 
@@ -874,7 +1084,29 @@ export class ChatStreamClient {
     const frame: OpenChatSubscribeWindowedServerFrame = parsed.data;
     switch (frame.kind) {
       case "snapshot": {
-        this.callbacks.onWindowedSnapshot(frame);
+        if (frame.snapshot.compactIndexSuffix) {
+          const { compactIndexSuffix, ...snapshot } = frame.snapshot;
+          this.callbacks.onWindowedSnapshot({
+            ...frame,
+            snapshot: {
+              ...snapshot,
+              indexSuffix: expandCompactIndexSuffix(compactIndexSuffix),
+            },
+          });
+        } else this.callbacks.onWindowedSnapshot(frame);
+        return;
+      }
+      case "sendStatus": {
+        if (this.sendCheckProtocolSupported())
+          this.callbacks.onSendStatus?.(frame);
+        return;
+      }
+      case "openingTranscript": {
+        this.callbacks.openingTranscript?.onFrame(frame);
+        return;
+      }
+      case "openingTranscriptState": {
+        this.callbacks.openingTranscript?.onState(frame);
         return;
       }
       case "skeletonChunk": {
@@ -1078,10 +1310,131 @@ export class ChatStreamClient {
     );
   }
 
+  private resetRecordStream(): void {
+    this.receivedSnapshot = false;
+    this.runningOrders.clear();
+    this.resetTransfer();
+  }
+
+  private resetTransfer(): void {
+    if (!this.transfer) return;
+    this.transfer = null;
+    this.callbacks.onRecordTransferBytes?.(0);
+  }
+
+  rejectRecordStream(): void {
+    if (this.closed || this.rejectedTransfer) return;
+    this.rejectedTransfer = true;
+    this.resetRecordStream();
+    if (this.session.requestFreshSubscription)
+      this.session.requestFreshSubscription();
+    else this.session.requestReconnect();
+  }
+
+  /** Every part is contiguous in the subscriber FIFO. Resuming after a
+   * malformed publication could apply a sibling delta to the wrong group. */
+  private handleRecordEnvelope(envelope: StreamFrameEnvelope): void {
+    const parsed =
+      openChatSubscribeWindowedServerFrameSchemaV183.safeParse(envelope);
+    if (
+      !parsed.success ||
+      envelope.epicId !== this.epicId ||
+      envelope.chatId !== this.chatId
+    ) {
+      this.rejectRecordStream();
+      return;
+    }
+    const frame = parsed.data;
+    switch (frame.kind) {
+      case "snapshot":
+      case "openingTranscript":
+      case "range":
+      case "turn":
+      case "record":
+        this.dispatchRecordFrame(frame);
+        return;
+      case "skeletonChunk":
+        this.callbacks.onSkeletonChunk(frame);
+        return;
+      case "part":
+        break;
+      default:
+        this.rejectRecordStream();
+        return;
+    }
+    this.transfer ??= new ChatRecordTransfer(frame);
+    let complete: WireRecordStreamFrame | null;
+    try {
+      complete = this.transfer.append(frame);
+    } catch {
+      this.rejectRecordStream();
+      return;
+    }
+    this.callbacks.onRecordTransferBytes?.(this.transfer.receivedBytes);
+    if (complete) {
+      this.resetTransfer();
+      this.dispatchRecordFrame(complete);
+    }
+  }
+
+  private rememberOrders(turns: TurnManifest[]): void {
+    for (const { turnId, terminal, state, order } of turns) {
+      if (terminal || state !== "present") this.runningOrders.delete(turnId);
+      else this.runningOrders.set(turnId, order);
+    }
+  }
+
+  private dispatchRecordFrame(frame: WireRecordStreamFrame): void {
+    if (frame.kind === "turn") {
+      const resolved = resolveTurnFrame(frame, this.runningOrders);
+      if (!resolved) return this.rejectRecordStream();
+      this.rememberOrders(resolved.turns);
+      this.callbacks.onRecordFrame?.(resolved);
+      return;
+    }
+    if (frame.kind !== "snapshot") {
+      this.callbacks.onRecordFrame?.(frame);
+      return;
+    }
+    const resolved = resolveTurnSnapshot(
+      frame.snapshot,
+      this.receivedSnapshot ? this.runningOrders : undefined,
+    );
+    if (!resolved) return this.rejectRecordStream();
+    this.receivedSnapshot = true;
+    this.rememberOrders(resolved.turns);
+    if (!resolved.compactIndexSuffix) {
+      this.callbacks.onRecordFrame?.({ ...frame, snapshot: resolved });
+      return;
+    }
+    const { compactIndexSuffix, ...snapshot } = resolved;
+    this.callbacks.onRecordFrame?.({
+      ...frame,
+      snapshot: {
+        ...snapshot,
+        indexSuffix: expandCompactIndexSuffix(compactIndexSuffix),
+      },
+    });
+  }
+
   private handleServerFrame(
     envelope: StreamFrameEnvelope,
     binaryPayload: Uint8Array | null,
   ): void {
+    if (this.usesRecords()) {
+      if (this.closed || this.rejectedTransfer) return;
+      if (
+        binaryPayload !== null ||
+        (this.transfer && envelope.kind !== "part")
+      ) {
+        this.rejectRecordStream();
+        return;
+      }
+      if (recordKinds.has(envelope.kind)) {
+        this.handleRecordEnvelope(envelope);
+        return;
+      }
+    }
     if (binaryPayload !== null) return;
     // The line fork comes FIRST, before either legacy path. A windowed peer's
     // frames are a different union, and two of the kinds it can send

@@ -1,583 +1,392 @@
 import "../../../../../__tests__/test-browser-apis";
-import { screen, within } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { requireViewingHostClient } from "@/components/settings/environment/__tests__/team-configuration-test-support";
+import { afterEach, describe, expect, it } from "vitest";
 import {
-  NO_MARK,
-  OWN_LOOK,
-  THREAD_MARK,
-  WORKER_MARK,
-  markCounts,
-  mascotMarkup,
-} from "@/components/task-bots/__tests__/chat-mark-fixture";
-import {
-  DOCS_BOT,
   EVERYWHERE,
   PERSONAL_OWNER,
-  PERSONAL_PICK,
   RELEASE_BOT,
   RELEASE_TASK,
-  RELEASE_TASK_ID,
   TEAM_OWNER,
-  TEAM_PICK,
   WHOLE_ENVIRONMENT,
   skillOn,
   skillWithCopy,
 } from "./skill-list-world";
 import {
   SkillStoreShell,
-  byAgent,
-  byBot,
-  byBotChat,
-  byPerson,
-  deletedSkill,
+  botPictureIn,
+  bySource,
+  drawnIn,
   findListRow,
   listedSkill,
+  labeledModeSelectOf,
   minutesAgo,
-  mountSkillsPageForPick,
-  needsApprovalRowOf,
-  shippedSkillsHandlers,
-  spriteIn,
+  modeValue,
+  mountSkillsPage,
+  rowAround,
   tooltipOf,
+  traycerSkill,
   unmountSkillsPage,
   waitingChange,
-  type Author,
-  type ListedSkill,
+  type MountedSkillsPage,
+  type Place,
 } from "./skill-store-test-support";
-
-vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
-  useHostClientForHostId: (hostId: string | null) =>
-    hostId === null ? null : requireViewingHostClient(),
-}));
-
-vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
-  ...(await importOriginal<
-    typeof import("@/hooks/chats/use-cloud-chat-queries")
-  >()),
-  useCloudChatViewerId: () => "user-me",
-}));
 
 afterEach(unmountSkillsPage);
 
-function shellWith(skills: SkillStoreShell["skills"]): SkillStoreShell {
+/** The team Acme's Skills page on an environment that lists `skills`. */
+function mountListOf(skills: SkillStoreShell["skills"]): MountedSkillsPage {
   const shell = new SkillStoreShell();
   shell.skills = skills;
-  return shell;
+  return mountSkillsPage(shell, "team", "admin");
 }
 
-/** The environment's own copy of a built-in, as the store lists it; `fields` say what the copy holds. */
-function builtInCopy(name: string, fields: Partial<ListedSkill>): ListedSkill {
-  return listedSkill({
-    skillId: `copy-${name}`,
-    owner: TEAM_OWNER,
-    builtIn: { name, settled: "s1" },
-    ...fields,
-  });
+function table(): Promise<HTMLElement> {
+  return screen.findByRole("table", { name: "Skills" });
 }
 
-const FROM_TRAYCER: Author = { person: null, bot: null, traycer: true };
+const FACTORY: Place = {
+  kind: "factory",
+  taskId: "task-launch",
+  name: "Launch",
+  taskKind: "factory",
+  appearance: { color: "#e5484d" },
+};
+const RELEASE_BOT_IN_TASK: Place = {
+  ...RELEASE_BOT,
+  taskName: "Release 2.1",
+};
 
-describe("a row's chips", () => {
-  it("word where a skill applies, each with its tooltip", async () => {
-    mountSkillsPageForPick(
-      shellWith([
-        skillOn(TEAM_OWNER, "whole-skill", [WHOLE_ENVIRONMENT]),
-        skillOn(TEAM_OWNER, "everywhere-skill", [EVERYWHERE]),
-        skillOn(TEAM_OWNER, "bot-skill", [RELEASE_BOT]),
-        skillOn(TEAM_OWNER, "task-skill", [RELEASE_TASK]),
-      ]),
-      TEAM_PICK,
-      "admin",
-      shippedSkillsHandlers([]),
-    );
-    await findListRow("whole-skill");
+/** A task, and a bot of another, that the person may not open. */
+const PRIVATE_TASK: Place = {
+  kind: "factory",
+  taskId: "task-x",
+  name: null,
+  taskKind: "factory",
+  appearance: null,
+};
+const PRIVATE_BOT = {
+  kind: "bot",
+  taskId: "task-y",
+  chatId: "chat-x",
+  name: null,
+} as const;
 
-    const chips = [
-      ["whole-skill", "All of traycerai", "Every agent in traycerai."],
-      [
-        "everywhere-skill",
-        "Everywhere",
-        "Every agent in traycerai, and in each member's Personal.",
-      ],
-      ["bot-skill", "Only Release bot", "Used only by Release bot."],
-      ["task-skill", "Only Release 2.1", "Used only in the task Release 2.1."],
-    ];
-    for (const [skill, chip, tooltip] of chips) {
-      const row = await findListRow(skill);
-      expect(
-        await tooltipOf(within(row).getByText(chip)),
-        `${skill}'s chip`,
-      ).toBe(tooltip);
-    }
-  });
-
-  it("read Only the first bot and +1 for a skill on two bots, which is listed under each of them", async () => {
-    mountSkillsPageForPick(
-      shellWith([
-        skillOn(TEAM_OWNER, "shared-on-bots", [RELEASE_BOT, DOCS_BOT]),
-      ]),
-      TEAM_PICK,
-      "admin",
-      shippedSkillsHandlers([]),
-    );
-
-    const rows = await screen.findAllByRole("button", {
-      name: /^shared-on-bots/,
-    });
-
-    expect(rows).toHaveLength(2);
-    for (const row of rows)
-      expect(within(row).getByText("Only Release bot +1")).toBeTruthy();
-    expect(
-      screen.getByRole("button", { name: "Bot · Release bot" }),
-    ).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Bot · Docs bot" })).toBeTruthy();
-  });
-
-  it("word a person's own skill All of Personal, and a team's Everywhere skill under that team", async () => {
-    mountSkillsPageForPick(
-      shellWith([
-        skillOn(PERSONAL_OWNER, "my-notes", [WHOLE_ENVIRONMENT]),
-        skillOn(TEAM_OWNER, "team-everywhere", [EVERYWHERE]),
-      ]),
-      PERSONAL_PICK,
-      "owner",
-      shippedSkillsHandlers([]),
-    );
-
-    const mine = await findListRow("my-notes");
-
-    expect(await tooltipOf(within(mine).getByText("All of Personal"))).toBe(
-      "Every agent in Personal.",
-    );
-    expect(screen.getByText("From traycerai")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "From traycerai" })).toBeNull();
-    expect(
-      within(await findListRow("team-everywhere")).getByText("Everywhere"),
-    ).toBeTruthy();
-  });
-
-  it("mark a built-in Built-in, a customized one Customized as well, and one on a bot with that bot", async () => {
-    const shipped = [
-      { name: "traycer-review", description: "Reviews a change." },
-      { name: "traycer-custom", description: "Shipped text." },
-      { name: "traycer-follow", description: "Shipped text." },
-    ];
-    mountSkillsPageForPick(
-      shellWith([
-        builtInCopy("traycer-custom", {
-          inUse: {
-            version: "copy-custom-v1",
-            name: "traycer-custom",
-            description: "The team's text.",
-            places: [WHOLE_ENVIRONMENT],
-            changedAt: minutesAgo(10),
-          },
-        }),
-        builtInCopy("traycer-follow", {
-          builtIn: {
-            name: "traycer-follow",
-            settled: "s1",
-            places: [RELEASE_BOT],
-          },
-          inUse: null,
-        }),
-      ]),
-      TEAM_PICK,
-      "admin",
-      shippedSkillsHandlers(shipped),
-    );
-
-    const untouched = await findListRow("traycer-review");
-    const customized = await findListRow("traycer-custom");
-    const following = await findListRow("traycer-follow");
-
-    expect(await tooltipOf(within(untouched).getByText("Built-in"))).toBe(
-      "Shipped with the app.",
-    );
-    expect(within(untouched).queryByLabelText("Frozen")).toBeNull();
-    expect(within(untouched).queryByText("Customized")).toBeNull();
-    expect(within(untouched).queryByText(/^(All of|Only) /)).toBeNull();
-    expect(await tooltipOf(within(customized).getByText("Customized"))).toBe(
-      "Edited here. Updates from Traycer wait for approval.",
-    );
-    expect(within(customized).getByText("Built-in")).toBeTruthy();
-    expect(within(following).getByText("Built-in")).toBeTruthy();
-    expect(within(following).getByText("Only Release bot")).toBeTruthy();
-    expect(within(following).queryByText("Customized")).toBeNull();
-  });
-});
-
-describe("a row's author cell", () => {
-  /** The agent whose tool call made a copy. */
-  function agentAuthor(agent: {
-    readonly kind: "bot" | "worker";
-    readonly name: string | null;
-    readonly botName: string | null;
-    readonly taskName: string | null;
-  }): Author {
-    return {
-      person: null,
-      bot: null,
-      traycer: false,
-      agent: {
-        taskId: RELEASE_TASK_ID,
-        chatId: "chat-agent",
-        botChatId: null,
-        blockId: "block-1",
-        ...agent,
+describe("the list's rows", () => {
+  it("are one per skill, Traycer's among them and none for one that only waits, each with its name, one line of description, its source and its mode", async () => {
+    const shell = new SkillStoreShell();
+    shell.skills = [
+      skillWithCopy(TEAM_OWNER, "careful", {
+        places: [WHOLE_ENVIRONMENT],
+        description: "Review before merging.\nThen label it.",
+        changedAt: minutesAgo(10),
+      }),
+      {
+        ...listedSkill({ skillId: "not-yet", owner: TEAM_OWNER }),
+        shared: null,
+        inUse: null,
+        waiting: [waitingChange({ version: "w1", name: "not-yet" })],
       },
-    };
-  }
-
-  function changedBy(name: string, by: Author, hoursAgo: number) {
-    return skillWithCopy(TEAM_OWNER, name, {
-      places: [WHOLE_ENVIRONMENT],
-      by,
-      changedAt: minutesAgo(hoursAgo * 60),
-    });
-  }
-
-  it("names who last changed a skill with the age, and says in the tooltip where they work", async () => {
-    mountSkillsPageForPick(
-      shellWith([
-        changedBy(
-          "by-worker",
-          agentAuthor({
-            kind: "worker",
-            name: "Integration head",
-            botName: "Release bot",
-            taskName: "Release 2.1",
-          }),
-          8,
-        ),
-        changedBy(
-          "by-closed-chat",
-          agentAuthor({
-            kind: "bot",
-            name: null,
-            botName: null,
-            taskName: null,
-          }),
-          3,
-        ),
-        changedBy(
-          "by-erased-account",
-          { person: null, bot: null, traycer: false },
-          5,
-        ),
-      ]),
-      TEAM_PICK,
-      "admin",
-      shippedSkillsHandlers([
-        { name: "traycer-review", description: "Reviews a change." },
-      ]),
-    );
-
-    const worker = await findListRow("by-worker");
-    const closedChat = await findListRow("by-closed-chat");
-    const erasedAccount = await findListRow("by-erased-account");
-    const shipped = await findListRow("traycer-review");
-
-    expect(within(worker).getByText(/8h$/)).toBeTruthy();
-    expect(await tooltipOf(within(worker).getByText("Integration head"))).toBe(
-      "Last changed by Integration head, 8h ago. Release bot's worker, in Release 2.1.",
-    );
-    expect(await tooltipOf(within(closedChat).getByText("A bot"))).toBe(
-      "Last changed by A bot, 3h ago. In a chat you can't open.",
-    );
-    expect(await tooltipOf(within(erasedAccount).getByText("Someone"))).toBe(
-      "Last changed by Someone, 5h ago. A deleted account.",
-    );
-    expect(await tooltipOf(within(shipped).getByText("Traycer"))).toBe(
-      "Shipped with the app.",
-    );
-    // A worker's name carries the mark the app gives a worker, and an agent in a
-    // chat nobody can open the bot mark; a deleted account's has neither.
-    expect(markCounts(worker)).toEqual(WORKER_MARK);
-    expect(worker.querySelector(".lucide-bot")).toBeNull();
-    expect(markCounts(closedChat)).toEqual(NO_MARK);
-    expect(closedChat.querySelector(".lucide-bot")).not.toBeNull();
-    expect(markCounts(erasedAccount)).toEqual(NO_MARK);
-    expect(erasedAccount.querySelector(".lucide-bot")).toBeNull();
-  });
-
-  it("draws a bot's sprite in its saved look beside its name and age, in place of the bot mark, and a bot with no saved look as its id alone draws it", async () => {
-    mountSkillsPageForPick(
-      shellWith([
-        changedBy(
-          "by-styled-bot",
-          byBotChat("chat-styled", "Styled bot", OWN_LOOK),
-          8,
-        ),
-        changedBy(
-          "by-plain-bot",
-          byBotChat("chat-plain", "Plain bot", null),
-          3,
-        ),
-      ]),
-      TEAM_PICK,
-      "admin",
-      shippedSkillsHandlers([]),
-    );
-
-    const styled = await findListRow("by-styled-bot");
-    const plain = await findListRow("by-plain-bot");
-
-    expect(within(styled).getByText("Styled bot")).toBeTruthy();
-    expect(within(styled).getByText(/8h$/)).toBeTruthy();
-    expect(spriteIn(styled, "chat-styled")).toBe(
-      mascotMarkup("chat-styled", OWN_LOOK, 12),
-    );
-    expect(spriteIn(styled, "chat-styled")).not.toBe(
-      mascotMarkup("chat-styled", null, 12),
-    );
-    expect(spriteIn(plain, "chat-plain")).toBe(
-      mascotMarkup("chat-plain", null, 12),
-    );
-    expect(styled.querySelector(".lucide-bot")).toBeNull();
-  });
-
-  it("draws what the app draws for an agent that is not a bot: a worker's mark, a thread's mark", async () => {
-    mountSkillsPageForPick(
-      shellWith([
-        changedBy("by-worker-mark", byAgent({ kind: "worker" }), 8),
-        changedBy(
-          "by-thread",
-          byAgent({ kind: "bot", botChatId: "chat-release" }),
-          3,
-        ),
-      ]),
-      TEAM_PICK,
-      "admin",
-      shippedSkillsHandlers([]),
-    );
-
-    const worker = await findListRow("by-worker-mark");
-    const thread = await findListRow("by-thread");
-
-    expect(markCounts(worker)).toEqual(WORKER_MARK);
-    expect(markCounts(thread)).toEqual(THREAD_MARK);
-    expect(worker.querySelector(".lucide-bot")).toBeNull();
-    expect(thread.querySelector(".lucide-bot")).toBeNull();
-  });
-
-  it("draws no sprite for a person, and keeps the bot mark for a bot with no chat to draw: from an older server, or one this person cannot open", async () => {
-    mountSkillsPageForPick(
-      shellWith([
-        changedBy("by-person", byPerson("Dana"), 8),
-        changedBy("by-old-server-bot", byBot("Scribe"), 5),
-        changedBy("by-closed-bot", byBotChat("chat-closed", null, null), 3),
-      ]),
-      TEAM_PICK,
-      "admin",
-      shippedSkillsHandlers([]),
-    );
-
-    const person = await findListRow("by-person");
-    const oldServer = await findListRow("by-old-server-bot");
-    const closed = await findListRow("by-closed-bot");
-
-    expect(within(person).getByText("Dana")).toBeTruthy();
-    expect(markCounts(person)).toEqual(NO_MARK);
-    expect(person.querySelector(".lucide-bot")).toBeNull();
-    expect(within(oldServer).getByText("Scribe")).toBeTruthy();
-    expect(markCounts(oldServer)).toEqual(NO_MARK);
-    expect(oldServer.querySelector(".lucide-bot")).not.toBeNull();
-    expect(within(closed).getByText("A bot")).toBeTruthy();
-    expect(markCounts(closed)).toEqual(NO_MARK);
-    expect(closed.querySelector(".lucide-bot")).not.toBeNull();
-  });
-
-  it("draws a known bot's sprite on Needs approval rows (falling back to the bot mark for A bot), and keeps the bot mark on the Deleted byline", async () => {
-    const knownBot = byBotChat("chat-release", "Release bot", OWN_LOOK);
-    const closedBot = byBotChat("chat-closed", null, null);
-    const shell = shellWith([
-      listedSkill({
-        skillId: "notes",
-        waiting: [
-          waitingChange({ version: "w1", name: "notes", by: knownBot }),
-        ],
-      }),
-      listedSkill({
-        skillId: "hidden-notes",
-        waiting: [
-          waitingChange({ version: "w2", name: "hidden-notes", by: closedBot }),
-        ],
-      }),
-    ]);
-    shell.deleted = [
-      deletedSkill({
-        skillId: "old-notes",
-        deleted: { version: "old-gone", by: knownBot, at: minutesAgo(60) },
-        restore: "old-v1",
-      }),
     ];
-    mountSkillsPageForPick(
-      shell,
-      TEAM_PICK,
-      "admin",
-      shippedSkillsHandlers([]),
+    shell.traycerSkills = [traycerSkill({ name: "traycer-review" })];
+    mountSkillsPage(shell, "team", "admin");
+
+    const careful = await findListRow("careful");
+    const traycers = await findListRow("traycer-review");
+
+    expect(within(await table()).getAllByRole("row")).toHaveLength(3);
+    expect(
+      within(careful).getByText("Review before merging. Then label it."),
+    ).toBeTruthy();
+    const source = within(careful).getByText("Made here");
+    expect(source.parentElement?.querySelector(".lucide-pencil")).toBeTruthy();
+    expect(modeValue(labeledModeSelectOf(careful, "Mode of careful"))).toBe(
+      "Self-evolving",
     );
+    expect(within(traycers).getByText("Traycer built-in")).toBeTruthy();
+    // The app updates them, so there is no mode to pick.
+    const mode = within(traycers).getByText("Auto-update");
+    expect(within(traycers).queryByRole("combobox")).toBeNull();
+    expect(await tooltipOf(mode)).toBe("Updates with the app.");
+  });
+
+  it("name the first of several places and how many more, say them all with their kind on hover and to a screen reader, and mark a bot with its own picture", async () => {
+    mountListOf([
+      skillOn(TEAM_OWNER, "on-three", [
+        FACTORY,
+        RELEASE_TASK,
+        RELEASE_BOT_IN_TASK,
+      ]),
+      skillOn(TEAM_OWNER, "on-a-bot", [RELEASE_BOT_IN_TASK]),
+      skillOn(TEAM_OWNER, "bot-first", [RELEASE_BOT_IN_TASK, FACTORY]),
+      skillOn(TEAM_OWNER, "on-all", [WHOLE_ENVIRONMENT]),
+      skillOn(TEAM_OWNER, "on-everywhere", [EVERYWHERE]),
+    ]);
+
+    const three = await findListRow("on-three");
+    const bot = await findListRow("on-a-bot");
+
+    expect(within(three).getByText("Launch")).toBeTruthy();
+    expect(within(three).getByText("+2")).toBeTruthy();
+    expect(within(three).queryByText("Release 2.1")).toBeNull();
+    expect(within(three).queryByText("Release bot")).toBeNull();
+    const everyPlace = [
+      "Factory · Launch",
+      "Task · Release 2.1",
+      "Bot · Release bot",
+    ];
+    expect(await tooltipOf(within(three).getByText("Launch"))).toBe(
+      everyPlace.join("\n"),
+    );
+    expect(within(three).getByText(everyPlace.join(", "))).toBeTruthy();
+    expect(within(bot).getByText("Release bot")).toBeTruthy();
+    expect(within(bot).queryByText(/^\+/)).toBeNull();
+    expect(botPictureIn(bot, RELEASE_BOT.chatId)).not.toBeNull();
+    const botFirst = await findListRow("bot-first");
+    expect(drawnIn(botFirst, "Release bot")).toBeTruthy();
+    expect(drawnIn(botFirst, "+1")).toBeTruthy();
+    expect(botPictureIn(botFirst, RELEASE_BOT.chatId)).not.toBeNull();
+    expect(within(botFirst).queryByText("Launch")).toBeNull();
+    expect(drawnIn(await findListRow("on-all"), "All of Acme")).toBeTruthy();
+    expect(
+      drawnIn(
+        await findListRow("on-everywhere"),
+        "Acme and everyone's Personal",
+      ),
+    ).toBeTruthy();
+  });
+
+  it("show a task or a bot the person may not open as A task and A bot, never a name, in the cell, on hover, in the filter and as a heading", async () => {
+    mountListOf([
+      skillOn(TEAM_OWNER, "private-notes", [PRIVATE_TASK, PRIVATE_BOT]),
+    ]);
     const user = userEvent.setup();
+    const row = await findListRow("private-notes");
 
-    const strip = await screen.findByRole("region", { name: "Needs approval" });
-    const knownRow = needsApprovalRowOf(strip, "notes");
-    expect(within(knownRow).getByText("Release bot")).toBeTruthy();
-    expect(spriteIn(knownRow, "chat-release")).toBe(
-      mascotMarkup("chat-release", OWN_LOOK, 12),
+    expect(within(row).getByText("+1")).toBeTruthy();
+    expect(await tooltipOf(within(row).getByText("A task"))).toBe(
+      "A task\nA bot",
     );
-    expect(knownRow.querySelector(".lucide-bot")).toBeNull();
-
-    const closedRow = needsApprovalRowOf(strip, "hidden-notes");
-    expect(within(closedRow).getByText("A bot")).toBeTruthy();
-    expect(closedRow.querySelector(".lucide-bot")).not.toBeNull();
-    expect(markCounts(closedRow)).toEqual(NO_MARK);
-
-    await user.click(screen.getByRole("tab", { name: /^Deleted/ }));
-    const deleted = await screen.findByLabelText("Deleted skills");
-    expect(within(deleted).getByText("Release bot")).toBeTruthy();
-    expect(deleted.querySelector(".lucide-bot")).not.toBeNull();
-    expect(markCounts(deleted)).toEqual(NO_MARK);
-  });
-});
-
-describe("a bot's sub-heading", () => {
-  it("draws the bot's sprite beside its name, in its saved look, and a task's heading draws none", async () => {
-    mountSkillsPageForPick(
-      shellWith([
-        skillOn(TEAM_OWNER, "styled-skill", [
-          { ...RELEASE_BOT, appearance: OWN_LOOK },
-        ]),
-        skillOn(TEAM_OWNER, "plain-skill", [DOCS_BOT]),
-        skillOn(TEAM_OWNER, "task-skill", [RELEASE_TASK]),
-      ]),
-      TEAM_PICK,
-      "admin",
-      shippedSkillsHandlers([]),
+    await user.click(screen.getByRole("button", { name: "Filter" }));
+    const filter = await screen.findByRole("dialog", { name: "Filter" });
+    await user.click(within(filter).getByRole("button", { name: "Its bots" }));
+    expect(
+      within(filter).getByRole("checkbox", { name: /^A task/ }),
+    ).toBeTruthy();
+    expect(
+      within(filter).getByRole("checkbox", { name: /^A bot/ }),
+    ).toBeTruthy();
+    await user.keyboard("{Escape}");
+    await user.click(screen.getByRole("button", { name: /^Group by/ }));
+    await user.click(
+      await screen.findByRole("menuitemradio", { name: "Who gets it" }),
     );
 
-    const styled = await screen.findByRole("button", {
-      name: "Bot · Release bot",
-    });
-    const plain = screen.getByRole("button", { name: "Bot · Docs bot" });
-    const task = screen.getByRole("button", { name: "Task · Release 2.1" });
-
-    expect(spriteIn(styled, "chat-release")).toBe(
-      mascotMarkup("chat-release", OWN_LOOK, 14),
-    );
-    expect(spriteIn(styled, "chat-release")).not.toBe(
-      mascotMarkup("chat-release", null, 14),
-    );
-    expect(spriteIn(plain, "chat-docs")).toBe(
-      mascotMarkup("chat-docs", null, 14),
-    );
-    expect(within(task).queryByTestId(/^bot-mascot-/)).toBeNull();
+    expect(
+      await within(await table()).findByRole("button", {
+        name: /^A task\s*1$/,
+        expanded: true,
+      }),
+    ).toBeTruthy();
   });
 
-  it("draws no sprite for a bot the person cannot open, whose heading names it A bot", async () => {
-    mountSkillsPageForPick(
-      shellWith([
-        skillOn(TEAM_OWNER, "private-bot-skill", [
-          { kind: "bot", taskId: "task-x", chatId: "chat-x", name: null },
-        ]),
-      ]),
-      TEAM_PICK,
-      "admin",
-      shippedSkillsHandlers([]),
-    );
+  it("give a bot the person may not open the plain sign and no picture, as A bot", async () => {
+    mountListOf([skillOn(TEAM_OWNER, "private-notes", [PRIVATE_BOT])]);
 
-    expect(await screen.findByText("Bot · A bot")).toBeTruthy();
-    expect(screen.queryByTestId("bot-mascot-chat-x")).toBeNull();
+    const row = await findListRow("private-notes");
+
+    expect(drawnIn(row, "A bot")).toBeTruthy();
+    expect(row.querySelector(".lucide-bot")).not.toBeNull();
+    expect(botPictureIn(row, PRIVATE_BOT.chatId)).toBeNull();
+  });
+
+  it("say where a skill comes from, followed and imported alike, and in Personal name the team of a skill that reaches it", async () => {
+    const shell = new SkillStoreShell();
+    shell.skills = [
+      skillOn(PERSONAL_OWNER, "my-notes", [WHOLE_ENVIRONMENT]),
+      {
+        ...skillOn(PERSONAL_OWNER, "followed", [WHOLE_ENVIRONMENT]),
+        source: { kind: "repo", label: "acme/followed", home: "git" },
+      },
+      {
+        ...skillOn(PERSONAL_OWNER, "imported", [WHOLE_ENVIRONMENT]),
+        source: { kind: "repo", label: "acme/imported", home: "traycer" },
+      },
+      {
+        ...skillOn(TEAM_OWNER, "from-the-team", [EVERYWHERE]),
+        source: { kind: "repo", label: "acme/team", home: "git" },
+      },
+    ];
+    mountSkillsPage(shell, "personal", "owner");
+
+    expect(
+      within(await findListRow("my-notes")).getByText("Made here"),
+    ).toBeTruthy();
+    expect(
+      drawnIn(await findListRow("my-notes"), "All your agents"),
+    ).toBeTruthy();
+    for (const [name, repository] of [
+      ["followed", "acme/followed"],
+      ["imported", "acme/imported"],
+    ]) {
+      const source = within(await findListRow(name)).getByText(repository);
+      // It may be cut in its column, so the whole name is on hover.
+      expect(await tooltipOf(source)).toBe(repository);
+    }
+    const teams = await findListRow("from-the-team");
+    expect(within(teams).getByText("traycerai")).toBeTruthy();
+    expect(within(teams).queryByText("acme/team")).toBeNull();
   });
 });
 
 describe("what marks a row", () => {
-  it("shows a lock on a frozen skill and a dot on one with a change waiting, each with its tooltip", async () => {
-    const shipped = [{ name: "traycer-update", description: "Shipped text." }];
-    mountSkillsPageForPick(
-      shellWith([
-        {
-          ...skillOn(TEAM_OWNER, "frozen-one", [WHOLE_ENVIRONMENT]),
-          frozen: true,
-        },
-        skillOn(TEAM_OWNER, "loose-one", [WHOLE_ENVIRONMENT]),
-        {
-          ...skillOn(TEAM_OWNER, "changing-one", [WHOLE_ENVIRONMENT]),
-          waiting: [waitingChange({ version: "w-change" })],
-        },
-        builtInCopy("traycer-update", {
-          inUse: null,
-          waiting: [waitingChange({ version: "w-update", by: FROM_TRAYCER })],
-        }),
-      ]),
-      TEAM_PICK,
-      "admin",
-      shippedSkillsHandlers(shipped),
-    );
+  it("shows a dot on one with a change waiting, which says whether that is its repository's update", async () => {
+    mountListOf([
+      skillOn(TEAM_OWNER, "loose-one", [WHOLE_ENVIRONMENT]),
+      {
+        ...skillOn(TEAM_OWNER, "changing-one", [WHOLE_ENVIRONMENT]),
+        waiting: [waitingChange({ version: "w-change" })],
+      },
+      {
+        ...skillOn(TEAM_OWNER, "imported-one", [WHOLE_ENVIRONMENT]),
+        source: { kind: "repo", label: "acme/skills" },
+        waiting: [
+          waitingChange({ version: "w-update", by: bySource("acme/skills") }),
+        ],
+      },
+    ]);
 
-    const frozen = await findListRow("frozen-one");
     const loose = await findListRow("loose-one");
     const changing = await findListRow("changing-one");
-    const update = await findListRow("traycer-update");
+    const update = await findListRow("imported-one");
 
-    expect(await tooltipOf(within(frozen).getByLabelText("Frozen"))).toBe(
-      "Frozen. Nothing changes until an admin accepts it.",
-    );
-    expect(within(loose).queryByLabelText("Frozen")).toBeNull();
     expect(
-      await tooltipOf(within(changing).getByText("A change is waiting.")),
-    ).toBe("A change is waiting.");
+      await tooltipOf(within(changing).getByText("A change needs approval.")),
+    ).toBe("A change needs approval.");
     expect(
-      await tooltipOf(within(update).getByText("Traycer has an update.")),
-    ).toBe("Traycer has an update.");
-    expect(within(loose).queryByText("A change is waiting.")).toBeNull();
+      await tooltipOf(within(update).getByText("acme/skills has an update.")),
+    ).toBe("acme/skills has an update.");
+    expect(within(loose).queryByText("A change needs approval.")).toBeNull();
   });
 
-  it("uses Personal copy on a Personal frozen lock tooltip, shows no lock on an untouched built-in, and renders From <repo> chips", async () => {
-    const shipped = [{ name: "traycer-review", description: "Shipped text." }];
-    mountSkillsPageForPick(
-      shellWith([
-        {
-          ...skillOn(PERSONAL_OWNER, "personal-frozen", [WHOLE_ENVIRONMENT]),
-          mode: "frozen",
-        },
-        {
-          ...skillOn(PERSONAL_OWNER, "repo-skill", [WHOLE_ENVIRONMENT]),
-          mode: "frozen",
-          source: { kind: "repo", label: "acme/skills", customized: true },
-        },
-        {
-          ...skillOn(PERSONAL_OWNER, "untouched-repo", [WHOLE_ENVIRONMENT]),
-          mode: "frozen",
-          source: { kind: "repo", label: "acme/untouched" },
-        },
-      ]),
-      PERSONAL_PICK,
-      "owner",
-      shippedSkillsHandlers(shipped),
-    );
+  it("reads not in use, muted, on a skill another of its name wins over, and nothing on the one used", async () => {
+    mountListOf([
+      skillWithCopy(TEAM_OWNER, "review", {
+        places: [WHOLE_ENVIRONMENT],
+        description: "Current copy",
+      }),
+      {
+        ...skillWithCopy(
+          { kind: "team", name: "Elsewhere", environmentId: "env-elsewhere" },
+          "review-old",
+          {
+            version: "review-old-v1",
+            name: "review",
+            places: [EVERYWHERE],
+            description: "Displaced copy",
+          },
+        ),
+        usedInstead: "review",
+      },
+    ]);
 
-    const personalFrozen = await findListRow("personal-frozen");
-    const repoRow = await findListRow("repo-skill");
-    const untouchedRepoRow = await findListRow("untouched-repo");
-    const untouched = await findListRow("traycer-review");
+    const rows = (await screen.findAllByRole("button", { name: "review" })).map(
+      rowAround,
+    );
+    const currentRow = rows.find(
+      (row) => within(row).queryByText("Current copy") !== null,
+    );
+    const overriddenRow = rows.find(
+      (row) => within(row).queryByText("Displaced copy") !== null,
+    );
+    if (currentRow === undefined || overriddenRow === undefined)
+      throw new Error("could not identify the two skill rows");
 
-    expect(
-      await tooltipOf(within(personalFrozen).getByLabelText("Frozen")),
-    ).toBe("Frozen. Nothing changes until you accept it.");
-    expect(within(untouched).queryByLabelText("Frozen")).toBeNull();
-    expect(within(untouched).getByText("Built-in")).toBeTruthy();
-    expect(await tooltipOf(within(repoRow).getByText("From acme/skills"))).toBe(
-      "Imported from acme/skills.",
+    expect(within(currentRow).queryByText("not in use")).toBeNull();
+    const mark = within(overriddenRow).getByText("not in use");
+    expect(within(overriddenRow).getByText("review").className).toContain(
+      "text-muted-foreground",
     );
-    expect(await tooltipOf(within(repoRow).getByText("Customized"))).toBe(
-      "Updates from acme/skills wait for approval.",
+    expect(await tooltipOf(mark)).toBe("traycerai's review is used instead.");
+  });
+});
+
+describe("a row under a task's heading", () => {
+  async function groupByWho(): Promise<void> {
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: /^Group by/ }));
+    await user.click(
+      await screen.findByRole("menuitemradio", { name: "Who gets it" }),
     );
+  }
+
+  it("says Whole task or Whole factory where the skill is for all of it, and nothing under the environment's or everyone's", async () => {
+    mountListOf([
+      skillOn(TEAM_OWNER, "for-the-task", [RELEASE_TASK]),
+      skillOn(TEAM_OWNER, "for-the-factory", [FACTORY]),
+      skillOn(TEAM_OWNER, "for-everyone", [WHOLE_ENVIRONMENT]),
+      skillOn(TEAM_OWNER, "everywhere", [EVERYWHERE]),
+      skillOn(TEAM_OWNER, "for-both", [RELEASE_TASK, RELEASE_BOT_IN_TASK]),
+    ]);
+    await findListRow("for-the-task");
+    expect(screen.queryByText(/^Whole /)).toBeNull();
+
+    await groupByWho();
+
+    await waitFor(async () => {
+      expect(
+        within(await findListRow("for-the-task")).getByText("Whole task"),
+      ).toBeTruthy();
+    });
     expect(
-      within(untouchedRepoRow).getByText("From acme/untouched"),
+      within(await findListRow("for-the-factory")).getByText("Whole factory"),
     ).toBeTruthy();
-    expect(within(untouchedRepoRow).queryByText("Customized")).toBeNull();
+    for (const name of ["for-everyone", "everywhere"])
+      expect(within(await findListRow(name)).queryByText(/^Whole /)).toBeNull();
+    // Both of its places are under the one heading, which cannot say them all.
+    const both = await findListRow("for-both");
+    expect(drawnIn(both, "Release 2.1")).toBeTruthy();
+    expect(drawnIn(both, "+1")).toBeTruthy();
+    expect(within(both).queryByText(/^Whole /)).toBeNull();
   });
+});
+
+describe("pressing a row", () => {
+  it.each(["admin", "editor"] as const)(
+    "opens its skill for an %s at a press beside the name, reads the list again, and leaves the keyboard on the name as that closes",
+    async (role) => {
+      const shell = new SkillStoreShell();
+      shell.skills = [skillOn(TEAM_OWNER, "notes", [WHOLE_ENVIRONMENT])];
+      mountSkillsPage(shell, "team", role);
+      const row = await findListRow("notes");
+      const reads = shell.callsTo("list").length;
+      const user = userEvent.setup();
+
+      await user.click(drawnIn(row, "All of Acme"));
+
+      expect(await screen.findByRole("dialog", { name: "notes" })).toBeTruthy();
+      await waitFor(() => {
+        expect(shell.callsTo("list")).toHaveLength(reads + 1);
+      });
+      await user.keyboard("{Escape}");
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      await waitFor(() =>
+        expect(document.activeElement).toBe(
+          within(row).getByRole("button", { name: "notes" }),
+        ),
+      );
+    },
+  );
+});
+
+it.each([
+  ["the whole environment", WHOLE_ENVIRONMENT],
+  ["everyone", EVERYWHERE],
+  ["one bot", RELEASE_BOT],
+])("the row of a skill on %s has six cells", async (_, place) => {
+  mountListOf([skillOn(TEAM_OWNER, "deploy", [place])]);
+
+  expect(within(await findListRow("deploy")).getAllByRole("cell")).toHaveLength(
+    6,
+  );
 });

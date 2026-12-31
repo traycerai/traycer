@@ -317,18 +317,21 @@ describe("worktree binding observer inventory", () => {
         readFileSync(path.join(guiAppSrc, relativePath), "utf8"),
       ),
     );
+    const nonPollingObservers = [
+      "components/epic-canvas/renderers/chat-tile-on-screen.tsx",
+      "components/epic-canvas/renderers/use-move-workspace.ts",
+    ];
     expect(directObservers).toEqual([
-      "components/epic-canvas/renderers/chat-tile.tsx",
+      ...nonPollingObservers,
       "hooks/worktree/use-worktree-get-binding-query.ts",
     ]);
 
-    const chatSource = readFileSync(
-      path.join(guiAppSrc, "components/epic-canvas/renderers/chat-tile.tsx"),
-      "utf8",
-    );
-    expect(chatSource).toMatch(
-      /method:\s*"worktree\.getBinding"[\s\S]*?poll:\s*false/,
-    );
+    for (const relativePath of nonPollingObservers) {
+      const source = readFileSync(path.join(guiAppSrc, relativePath), "utf8");
+      expect(source).toMatch(
+        /method:\s*"worktree\.getBinding"[\s\S]*?poll:\s*false/,
+      );
+    }
     const builderSource = readFileSync(
       path.join(guiAppSrc, "hooks/worktree/use-worktree-get-binding-query.ts"),
       "utf8",
@@ -338,6 +341,10 @@ describe("worktree binding observer inventory", () => {
     );
 
     const wrapperCallInventory = new Map([
+      [
+        "components/epic-canvas/renderers/chat-draft-tile.tsx",
+        { calls: 1, polls: [false] },
+      ],
       [
         "hooks/worktree/use-latest-conversation-workspace-seed.ts",
         { calls: 1, polls: [false] },

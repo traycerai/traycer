@@ -130,6 +130,7 @@ export function ModalFixture() {
               </HarnessModelPickerTriggerTooltip>
             </PopoverTrigger>
             <HarnessModelPickerPanel
+              align="end"
               sandboxPicker={null}
               trimmedQuery={query.trim()}
               hasQuery={query.trim().length > 0}
@@ -171,6 +172,7 @@ export function ModalFixture() {
               onProfileChange={() => undefined}
               onRefreshCatalog={() => Promise.resolve()}
               hostUnavailableLabel={null}
+              refreshDisabledReason={undefined}
               onOpenProviderSettings={() => undefined}
               onOpenHostUpdates={() => undefined}
               onClosePicker={() => setOpen(false)}

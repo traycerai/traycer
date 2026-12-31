@@ -15,6 +15,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
 import { CourierThreadContext } from "@/components/courier/courier-thread-context";
 import {
+  courierBubbleTimeLabel,
   courierClockLabel,
   courierWidestClockLabel,
 } from "@/components/courier/courier-time-label";
@@ -38,9 +39,13 @@ const MARKS: CourierThreadMarks = {
   afterRunEnd: new Set(),
   cardRunTime: new Map(),
   group: false,
+  botFace: false,
   authorStart: new Set(),
   otherPersonRows: new Map(),
   unreadFrom: null,
+  unreadReply: null,
+  unreadCount: 0,
+  unreadMore: false,
 };
 
 /** `message-1`, a person's message sent at `SENT_AT`. */
@@ -54,6 +59,15 @@ function userMessage(overrides: Partial<ChatMessage>): ChatMessage {
   };
 }
 
+function expectedPersonRoom(at: number): string {
+  const label = courierBubbleTimeLabel(at, Date.now());
+  const clock = courierClockLabel(at);
+  if (label.endsWith(` at ${clock}`)) {
+    return `${label.slice(0, -clock.length)}${courierWidestClockLabel()}`;
+  }
+  return "59 minutes ago";
+}
+
 function marksFor(message: ChatMessage): CourierThreadMarks {
   const at = message.createdAt;
   return {
@@ -65,9 +79,13 @@ function marksFor(message: ChatMessage): CourierThreadMarks {
     afterRunEnd: new Set(),
     cardRunTime: new Map(),
     group: false,
+    botFace: false,
     authorStart: new Set(),
     otherPersonRows: new Map(),
     unreadFrom: null,
+    unreadReply: null,
+    unreadCount: 0,
+    unreadMore: false,
   };
 }
 
@@ -447,253 +465,11 @@ describe("<UserMessageBody /> host send-state paths in Focus view", () => {
     cleanup();
   });
 
-  it("shows plain Waiting text for a same_turn steer_requested item while a turn runs, then clears once stored", () => {
-    const explainWaiting = vi.fn<(queueItemId: string) => void>();
-    const harness = createWaitingSendHarness();
-    harness.open(true);
-    const sent = harness.send("Steer this into the running turn");
-    harness.ack(sent.clientActionId, "accepted");
-    harness.queueStatus(
-      sent.messageId,
-      SENT_AT,
-      "steer_requested",
-      "same_turn",
-    );
-
-    const view = render(
-      <Bubble
-        hideTimes={false}
-        waitingSend={waitingSendFromHarness(harness, explainWaiting)}
-        message={rowOf(harness, sent.messageId)}
-      />,
-    );
-
-    expectPlainWaiting();
-
-    harness.accept(sent.messageId, SENT_AT + 1000);
-    view.rerender(
-      <Bubble
-        hideTimes={false}
-        waitingSend={waitingSendFromHarness(harness, explainWaiting)}
-        message={rowOf(harness, sent.messageId)}
-      />,
-    );
-
-    expectNoWaiting();
-  });
-
-  it("shows the Waiting button for a next_turn fallback item while a turn runs, then clears once stored", async () => {
-    const user = userEvent.setup();
-    const explainWaiting = vi.fn<(queueItemId: string) => void>();
-    const harness = createWaitingSendHarness();
-    harness.open(true);
-    const sent = harness.send("Fallback to next turn");
-    harness.ack(sent.clientActionId, "accepted");
-    harness.queueStatus(sent.messageId, SENT_AT, "fallback", "next_turn");
-
-    const view = render(
-      <Bubble
-        hideTimes={false}
-        waitingSend={waitingSendFromHarness(harness, explainWaiting)}
-        message={rowOf(harness, sent.messageId)}
-      />,
-    );
-
-    const button = expectWaitingButton("Waiting. End the turn and send");
-    await user.click(button);
-    expect(explainWaiting).toHaveBeenCalledTimes(1);
-    expect(explainWaiting).toHaveBeenCalledWith(`queue-${sent.messageId}`);
-
-    harness.accept(sent.messageId, SENT_AT + 1000);
-    view.rerender(
-      <Bubble
-        hideTimes={false}
-        waitingSend={waitingSendFromHarness(harness, explainWaiting)}
-        message={rowOf(harness, sent.messageId)}
-      />,
-    );
-
-    expectNoWaiting();
-  });
-
-  it("shows plain Waiting text for a next_turn fallback item while stopping and once idle, then clears once stored", () => {
-    const explainWaiting = vi.fn<(queueItemId: string) => void>();
-    const harness = createWaitingSendHarness();
-    harness.open(true);
-    harness.turnState("stopping");
-    const sent = harness.send("Wait while stopping");
-    harness.ack(sent.clientActionId, "accepted");
-    harness.queueStatus(sent.messageId, SENT_AT, "fallback", "next_turn");
-
-    const view = render(
-      <Bubble
-        hideTimes={false}
-        waitingSend={waitingSendFromHarness(harness, explainWaiting)}
-        message={rowOf(harness, sent.messageId)}
-      />,
-    );
-
-    expectPlainWaiting();
-
-    harness.turnState("idle");
-    view.rerender(
-      <Bubble
-        hideTimes={false}
-        waitingSend={waitingSendFromHarness(harness, explainWaiting)}
-        message={rowOf(harness, sent.messageId)}
-      />,
-    );
-
-    expectPlainWaiting();
-
-    harness.accept(sent.messageId, SENT_AT + 1000);
-    view.rerender(
-      <Bubble
-        hideTimes={false}
-        waitingSend={waitingSendFromHarness(harness, explainWaiting)}
-        message={rowOf(harness, sent.messageId)}
-      />,
-    );
-
-    expectNoWaiting();
-  });
-
-  it("shows the Waiting button for a next_turn pending item while a turn runs, then clears once stored", () => {
-    const explainWaiting = vi.fn<(queueItemId: string) => void>();
-    const harness = createWaitingSendHarness();
-    harness.open(true);
-    const sent = harness.send("Pending for next turn");
-    harness.ack(sent.clientActionId, "accepted");
-    harness.queueStatus(sent.messageId, SENT_AT, "pending", "next_turn");
-
-    const view = render(
-      <Bubble
-        hideTimes={false}
-        waitingSend={waitingSendFromHarness(harness, explainWaiting)}
-        message={rowOf(harness, sent.messageId)}
-      />,
-    );
-
-    expectWaitingButton("Waiting. End the turn and send");
-
-    harness.accept(sent.messageId, SENT_AT + 1000);
-    view.rerender(
-      <Bubble
-        hideTimes={false}
-        waitingSend={waitingSendFromHarness(harness, explainWaiting)}
-        message={rowOf(harness, sent.messageId)}
-      />,
-    );
-
-    expectNoWaiting();
-  });
-
-  it("shows plain Waiting text for a next_turn pending item with no active turn, then clears once stored", () => {
-    const explainWaiting = vi.fn<(queueItemId: string) => void>();
-    const harness = createWaitingSendHarness();
-    harness.open(false);
-    const sent = harness.send("Held while idle");
-    harness.ack(sent.clientActionId, "accepted");
-    harness.queueStatus(sent.messageId, SENT_AT, "pending", "next_turn");
-
-    const view = render(
-      <Bubble
-        hideTimes={false}
-        waitingSend={waitingSendFromHarness(harness, explainWaiting)}
-        message={rowOf(harness, sent.messageId)}
-      />,
-    );
-
-    expectPlainWaiting();
-
-    harness.accept(sent.messageId, SENT_AT + 1000);
-    view.rerender(
-      <Bubble
-        hideTimes={false}
-        waitingSend={waitingSendFromHarness(harness, explainWaiting)}
-        message={rowOf(harness, sent.messageId)}
-      />,
-    );
-
-    expectNoWaiting();
-  });
-
-  it("shows plain Waiting text for a next_turn fallback item with no active turn, then clears once stored", () => {
-    const explainWaiting = vi.fn<(queueItemId: string) => void>();
-    const harness = createWaitingSendHarness();
-    harness.open(false);
-    const sent = harness.send("Fallback while idle");
-    harness.ack(sent.clientActionId, "accepted");
-    harness.queueStatus(sent.messageId, SENT_AT, "fallback", "next_turn");
-
-    const view = render(
-      <Bubble
-        hideTimes={false}
-        waitingSend={waitingSendFromHarness(harness, explainWaiting)}
-        message={rowOf(harness, sent.messageId)}
-      />,
-    );
-
-    expectPlainWaiting();
-
-    harness.accept(sent.messageId, SENT_AT + 1000);
-    view.rerender(
-      <Bubble
-        hideTimes={false}
-        waitingSend={waitingSendFromHarness(harness, explainWaiting)}
-        message={rowOf(harness, sent.messageId)}
-      />,
-    );
-
-    expectNoWaiting();
-  });
-
-  it("shows plain Waiting text on a draining copy after the host removes the queue item, then clears once stored", () => {
-    const explainWaiting = vi.fn<(queueItemId: string) => void>();
-    const harness = createWaitingSendHarness();
-    harness.open(true);
-    const sent = harness.send("Draining prompt");
-    harness.ack(sent.clientActionId, "accepted");
-    harness.queueStatus(sent.messageId, SENT_AT, "pending", "next_turn");
-
-    const view = render(
-      <Bubble
-        hideTimes={false}
-        waitingSend={waitingSendFromHarness(harness, explainWaiting)}
-        message={rowOf(harness, sent.messageId)}
-      />,
-    );
-
-    expectWaitingButton("Waiting. End the turn and send");
-
-    harness.queueRemove(sent.messageId);
-    view.rerender(
-      <Bubble
-        hideTimes={false}
-        waitingSend={waitingSendFromHarness(harness, explainWaiting)}
-        message={rowOf(harness, sent.messageId)}
-      />,
-    );
-
-    expectPlainWaiting();
-
-    harness.accept(sent.messageId, SENT_AT + 1000);
-    view.rerender(
-      <Bubble
-        hideTimes={false}
-        waitingSend={waitingSendFromHarness(harness, explainWaiting)}
-        message={rowOf(harness, sent.messageId)}
-      />,
-    );
-
-    expectNoWaiting();
-  });
-
   it("shows no Waiting for this device's unanswered send", () => {
     const explainWaiting = vi.fn<(queueItemId: string) => void>();
     const harness = createWaitingSendHarness();
-    harness.open(true);
-    const sent = harness.send("Still on its way to the host");
+    harness.open(false);
+    const sent = harness.send("Still on its way to the host", "auto");
 
     render(
       <Bubble
@@ -711,11 +487,12 @@ describe("<UserMessageBody /> host send-state paths in Focus view", () => {
     const harness = createWaitingSendHarness();
     harness.open(false);
 
+    const earlier = rowOf(harness, "message-earlier");
     const view = render(
       <Bubble
         hideTimes={false}
         waitingSend={waitingSendFromHarness(harness, explainWaiting)}
-        message={rowOf(harness, "message-earlier")}
+        message={earlier}
       />,
     );
 
@@ -725,36 +502,31 @@ describe("<UserMessageBody /> host send-state paths in Focus view", () => {
     const room = stampFrame(view.container).style.getPropertyValue(
       "--courier-stamp",
     );
-    expect(room).toBe(JSON.stringify(courierWidestClockLabel()));
+    expect(room).toBe(JSON.stringify(expectedPersonRoom(earlier.createdAt)));
   });
 
   it("keeps the same --courier-stamp room from Sending through Waiting to stored", () => {
     const explainWaiting = vi.fn<(queueItemId: string) => void>();
     const harness = createWaitingSendHarness();
-    harness.open(true);
-    const sent = harness.send("Keep the corner room steady");
+    harness.open(false);
+    const sent = harness.send("Keep the corner room steady", "auto");
 
+    const sentRow = rowOf(harness, sent.messageId);
     const view = render(
       <Bubble
         hideTimes={false}
         waitingSend={waitingSendFromHarness(harness, explainWaiting)}
-        message={rowOf(harness, sent.messageId)}
+        message={sentRow}
       />,
     );
 
-    const expectedRoom = JSON.stringify(courierWidestClockLabel());
+    const expectedRoom = JSON.stringify(expectedPersonRoom(sentRow.createdAt));
     expectNoWaiting();
     expect(
       stampFrame(view.container).style.getPropertyValue("--courier-stamp"),
     ).toBe(expectedRoom);
 
     harness.ack(sent.clientActionId, "accepted");
-    harness.queueStatus(
-      sent.messageId,
-      SENT_AT,
-      "steer_requested",
-      "same_turn",
-    );
     view.rerender(
       <Bubble
         hideTimes={false}
@@ -771,8 +543,7 @@ describe("<UserMessageBody /> host send-state paths in Focus view", () => {
       stampFrame(view.container).style.getPropertyValue("--courier-stamp"),
     ).toBe(expectedRoom);
 
-    harness.queueRemove(sent.messageId);
-    harness.accept(sent.messageId, SENT_AT + 1000);
+    harness.accept(sent.messageId, sentRow.createdAt + 1000);
     view.rerender(
       <Bubble
         hideTimes={false}
@@ -793,8 +564,8 @@ describe("<UserMessageBody /> host send-state paths in Focus view", () => {
   it("shows Waiting in its own --courier-stamp room only while waiting when message times are hidden", () => {
     const explainWaiting = vi.fn<(queueItemId: string) => void>();
     const harness = createWaitingSendHarness();
-    harness.open(true);
-    const sent = harness.send("Keep room without times");
+    harness.open(false);
+    const sent = harness.send("Keep room without times", "auto");
 
     const view = render(
       <Bubble
@@ -810,12 +581,6 @@ describe("<UserMessageBody /> host send-state paths in Focus view", () => {
     ).toBeNull();
 
     harness.ack(sent.clientActionId, "accepted");
-    harness.queueStatus(
-      sent.messageId,
-      SENT_AT,
-      "steer_requested",
-      "same_turn",
-    );
     view.rerender(
       <Bubble
         hideTimes
@@ -829,7 +594,6 @@ describe("<UserMessageBody /> host send-state paths in Focus view", () => {
       stampFrame(view.container).style.getPropertyValue("--courier-stamp"),
     ).toBe(JSON.stringify("Waiting"));
 
-    harness.queueRemove(sent.messageId);
     harness.accept(sent.messageId, SENT_AT + 1000);
     view.rerender(
       <Bubble

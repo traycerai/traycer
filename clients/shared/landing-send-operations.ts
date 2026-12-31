@@ -12,8 +12,73 @@ import {
 } from "./draft-take-operations";
 
 const idSchema = z.string().min(1).max(256);
+// Negotiated on the existing desktop retirement read. An older renderer
+// never asks for proofs and an older main receives its original request.
+export const landingReturnSchema = z
+  .strictObject({
+    kind: z.literal("landing-return-v1"),
+    draftId: idSchema,
+    hostId: idSchema,
+    storeId: z.uuid(),
+    revision: z.int().nonnegative(),
+    attempt: z
+      .strictObject({
+        revision: z.int().positive(),
+        digest: z.string().regex(/^[0-9a-f]{64}$/),
+      })
+      .optional(),
+  })
+  .refine(
+    (row) =>
+      (row.revision > 0 || row.attempt !== undefined) &&
+      (!row.attempt ||
+        row.revision === 0 ||
+        row.attempt.revision === row.revision + 1),
+  );
+export type LandingReturn = z.infer<typeof landingReturnSchema>;
+
 const landingFingerprintSchema = z.string().min(1).max(64);
+export const landingDeleteProofSchema = z.strictObject({
+  // A legacy owner may upgrade. An outstanding save can leave either its
+  // exact successor or the last acknowledged base on the server.
+  baseRevision: z.int().positive().optional(),
+  baseDigest: z.string().length(64).optional(),
+  route: z.enum(["legacy", "foreign", "cloud"]).optional(),
+  boundRevision: z.int().positive().optional(),
+  contentDigest: z.string().length(64).optional(),
+  storeId: z.uuid().nullable(),
+  expectedRevision: z.int().positive().nullable(),
+  operationId: z.uuid(),
+  outstandingDigest: z.string().min(1).max(128).optional(),
+  contentFingerprint: landingFingerprintSchema,
+});
+export type LandingDeleteProof = z.infer<typeof landingDeleteProofSchema>;
+
+/** Only an unnumbered replica needs to learn a new revision from a read.
+ * Otherwise the choice is limited to the versions saved with this Send. */
+export function canBindLandingRevision(
+  proof: LandingDeleteProof,
+  revision: number,
+): boolean {
+  if (proof.boundRevision !== undefined) return false;
+  if (proof.route === "foreign")
+    return proof.expectedRevision === null && !!proof.baseDigest;
+  if (proof.outstandingDigest)
+    return (
+      revision === proof.expectedRevision || revision === proof.baseRevision
+    );
+  return proof.route === "legacy" && revision === proof.expectedRevision;
+}
+
+export const sentLandingSchema = z.strictObject({
+  hostId: idSchema,
+  accountId: idSchema,
+  landing: landingDeleteProofSchema,
+});
+export type SentLanding = z.infer<typeof sentLandingSchema>;
+
 const deleteTargetSchema = z.strictObject({
+  landing: landingDeleteProofSchema.optional(),
   hostId: idSchema,
   accountId: idSchema,
   retract: z.literal(true).optional(),
@@ -47,6 +112,20 @@ export type DisplacedDraftRecovery = z.infer<
 export function chatRecoveryDraftId(actionId: string): string {
   return uuidv5(`chat-teardown:${actionId}:recovered`, uuidv5.URL);
 }
+
+/** Replay of the same window close must name the same independent draft. */
+export function closingDraftCopyId(
+  windowId: string,
+  draftId: string,
+  editId: string | undefined,
+  content: unknown,
+): string {
+  return uuidv5(
+    canonicalJson(["closing-draft", windowId, draftId, editId, content]),
+    uuidv5.URL,
+  );
+}
+
 const queueEditDraftProofSchema = z.strictObject({
   messageId: idSchema,
   fingerprint: z.string().regex(/^[a-f0-9]{64}$/),
@@ -132,6 +211,7 @@ const draftRestoreExpectationSchema = z.discriminatedUnion("kind", [
     kind: z.literal("row"),
     draftId: idSchema,
     editId: idSchema.nullable(),
+    replaceDeleted: z.literal(true).optional(),
   }),
   z.strictObject({ kind: z.literal("empty") }),
 ]);
@@ -156,6 +236,9 @@ export const chatDraftRestoreClaimSchema = z.strictObject({
   id: idSchema,
 });
 export type ChatDraftRestoreClaim = z.infer<typeof chatDraftRestoreClaimSchema>;
+
+/** A restore with this prefix consumes the matching chat send in the same write. */
+export const UNSENT_EDIT_PREFIX = "unsent:";
 
 export function sameChatDraftRestoreClaim(
   left: ChatDraftRestoreClaim,
@@ -188,9 +271,64 @@ export interface ChatDraftTakeProjection {
   readonly clearRevision: number;
 }
 
+export interface LandingSiblingRecovery {
+  /** The saved copy has since left this window or changed independently. */
+  readonly displaced?: true;
+  readonly successorId: string;
+  readonly savedFingerprint: string;
+  readonly savedEditId: string | null;
+  readonly kept: boolean;
+}
+
+/** Compare the source row, with image hashes and the chosen destination,
+ * independently of the window, selection, and publication bookkeeping. */
+export function closingDraftContent(row: unknown) {
+  if (!isFieldRecord(row))
+    throw new Error("Expected a projected landing draft");
+  const {
+    id: _id,
+    ownershipEpoch: _epoch,
+    mirrorHostId: _host,
+    closedOnThisDevice: _here,
+    closed: _closed,
+    lastTouchedAt: _time,
+    selection: _caret,
+    localContentEditId: _editId,
+    localContentEdit: _dirty,
+    retainedEdit: _retained,
+    authoredDigest: _digest,
+    keptSource: _source,
+    returnedMirror: _mirror,
+    keepSubmittedContent: _returned,
+    workspaceSeedPending: _seed,
+    sendDuringEdit: _send,
+    ...projected
+  } = row;
+  const fields: Record<string, unknown> = { ...projected };
+  if (isFieldRecord(fields.returnedSandbox)) {
+    const { createTaskId: _task, ...destination } = fields.returnedSandbox;
+    fields.returnedSandbox = { ...destination, clientRequestId: null };
+  }
+  const device = fields.deviceOnly;
+  if (isFieldRecord(device) && isFieldRecord(device.intro)) {
+    const { openedAt: _opened, ...intro } = device.intro;
+    fields.deviceOnly = { ...device, intro };
+  }
+  return fields;
+}
+
+export function landingSiblingFingerprint(row: unknown): string {
+  const fields = closingDraftContent(row);
+  // A copy makes the source's implicit settings key explicit.
+  if (isFieldRecord(row)) fields.runSettingsKey ??= row.id;
+  return bytesToHex(sha256(utf8ToBytes(canonicalJson(fields))));
+}
+
 /** Captured at Start dispatch. A move or rollback changes the owning incarnation. */
 const confirmedLandingDraftSourceSchema = z.strictObject({
+  sentLanding: sentLandingSchema.optional(),
   kind: z.enum(["row", "after-clear"]),
+  submittedFingerprint: landingFingerprintSchema.optional(),
   ownershipEpoch: idSchema.nullable(),
   writeAdmissionId: z.number().int().positive(),
   clearRevision: z.number().int().nonnegative(),
@@ -200,7 +338,27 @@ export type ConfirmedLandingDraftSource = z.infer<
 >;
 
 export const landingSendsRequestSchema = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("landing-sibling"), draftId: idSchema }),
   z.strictObject({ kind: z.literal("list") }),
+  z.strictObject({
+    kind: z.literal("pending-composer-saves"),
+    accountId: idSchema,
+    address: draftTakeAddressSchema,
+    draftId: idSchema,
+  }),
+  z.strictObject({
+    kind: z.literal("claim-composer-save"),
+    hostId: idSchema,
+    revision: z.number().int().nonnegative(),
+    cloud: z.boolean(),
+    attempt: idSchema,
+    release: z.boolean(),
+    acceptedRevision: z.number().int().positive().nullable(),
+    accountId: idSchema,
+    address: draftTakeAddressSchema,
+    draftId: idSchema,
+    editId: idSchema.nullable(),
+  }),
   z.strictObject({
     kind: z.literal("author-draft"),
     edit: authoredDraftEditSchema,
@@ -213,6 +371,10 @@ export const landingSendsRequestSchema = z.discriminatedUnion("kind", [
     expected: draftRestoreExpectationSchema,
     /** Claimed durably with the saved row, once across every window. */
     claim: chatDraftRestoreClaimSchema.optional(),
+  }),
+  z.strictObject({
+    kind: z.literal("read-claimed-draft"),
+    claim: chatDraftRestoreClaimSchema,
   }),
   z.strictObject({
     kind: z.literal("acknowledge-draft-restore"),
@@ -231,13 +393,9 @@ export const landingSendsRequestSchema = z.discriminatedUnion("kind", [
       .optional(),
   }),
   z.strictObject({
-    kind: z.literal("occupy-draft-slot"),
-    address: draftTakeAddressSchema,
-    clearRevision: z.number().int().nonnegative(),
-    accountId: idSchema,
-  }),
-  z.strictObject({
     kind: z.literal("release-draft-slot"),
+    expectedEditId: idSchema.optional(),
+    expectedHostRevision: z.number().int().nonnegative().optional(),
     address: draftTakeAddressSchema,
     draftId: idSchema,
     clearRevision: z.number().int().nonnegative(),
@@ -318,12 +476,14 @@ export const landingSendsRequestSchema = z.discriminatedUnion("kind", [
   }),
   z.strictObject({
     kind: z.literal("check-drafts"),
+    includeReturns: z.literal("landing-return-v1").optional(),
     draftIds: z
       .array(z.string())
       .transform((ids) => ids.filter((id) => idSchema.safeParse(id).success)),
   }),
   z.strictObject({
     kind: z.literal("check-draft"),
+    includeReturns: z.literal("landing-return-v1").optional(),
     draftId: idSchema,
     writingTo: deleteTargetSchema.optional(),
   }),
@@ -344,6 +504,9 @@ export const landingSendsRequestSchema = z.discriminatedUnion("kind", [
   /** Bind a legacy delivery to the owner that offered back its draft. */
   z.strictObject({
     kind: z.literal("resolve-delete-target"),
+    bind: z
+      .strictObject({ operationId: z.uuid(), revision: z.int().positive() })
+      .optional(),
     draftId: idSchema,
     hostId: idSchema,
     accountId: idSchema,
@@ -358,6 +521,7 @@ export const landingSendsRequestSchema = z.discriminatedUnion("kind", [
   }),
   z.strictObject({
     kind: z.literal("confirm-delete"),
+    landing: landingDeleteProofSchema.optional(),
     draftId: idSchema,
     hostId: idSchema,
     accountId: idSchema,
@@ -370,6 +534,13 @@ export type LandingSendsRequest = z.infer<typeof landingSendsRequestSchema>;
 
 /** A draft delivery main still keeps evidence of. */
 export interface LandingDelivery {
+  /** Retain the submitted version even when cleanup has settled. */
+  readonly keptEdits?: readonly {
+    readonly successorId: string;
+    readonly digest: string;
+    readonly retired: boolean;
+  }[];
+  readonly sentLanding?: SentLanding;
   readonly draftId: string;
   readonly revision: number;
   /** Null until the draft owner is known, or after confirmation. */
@@ -381,6 +552,7 @@ export interface LandingDelivery {
 }
 
 export interface LandingDraftDeleteTarget {
+  readonly landing?: LandingDeleteProof | undefined;
   readonly hostId: string;
   readonly accountId: string;
   /** Retract a superseded cloud row when its owner is unknown. */
@@ -419,8 +591,32 @@ export interface ChatDraftReturnDestination {
   readonly draftId: string;
 }
 
+export interface PendingComposerSave {
+  readonly revision: number;
+  readonly hostId: string;
+  readonly cloud: boolean;
+  readonly content: unknown;
+}
 export type LandingSendsResponse =
-  | { readonly kind: "draft-authored"; readonly draftId: string }
+  | {
+      readonly kind: "landing-sibling";
+      readonly recovery: LandingSiblingRecovery | null;
+    }
+  | {
+      readonly kind: "pending-composer-saves";
+      readonly saves: readonly PendingComposerSave[];
+      readonly row: string | null;
+    }
+  | {
+      readonly kind: "composer-save";
+      readonly result: "claimed" | "busy" | "stale";
+    }
+  | {
+      readonly kind: "draft-authored";
+      readonly draftId: string;
+      readonly saving?: unknown;
+      readonly joined?: string | undefined;
+    }
   | {
       readonly kind: "draft-restored";
       readonly draftId: string;
@@ -437,7 +633,20 @@ export type LandingSendsResponse =
    * A restore of the same claim was saved already; nothing was written.
    * `acknowledged` is false while the host has not been told it landed.
    */
-  | { readonly kind: "draft-restore-claimed"; readonly acknowledged: boolean }
+  | {
+      readonly kind: "draft-restore-claimed";
+      readonly acknowledged: boolean;
+      readonly restored?: { readonly draftId: string; readonly editId: string };
+    }
+  | { readonly kind: "claimed-draft-taken" }
+  | { readonly kind: "draft-take-waiting" }
+  | {
+      readonly kind: "claimed-draft";
+      readonly acknowledged: boolean;
+      readonly restoredEditId: string;
+      readonly draftId: string;
+      readonly row: string;
+    }
   | {
       readonly kind: "chat-draft-takes";
       readonly takes: readonly ChatDraftTakeProjection[];
@@ -483,12 +692,21 @@ export type LandingSendsResponse =
     }
   | {
       readonly kind: "retirement-view";
+      readonly landingReturns?: "landing-return-v1";
       readonly snapshot: LandingDraftRetirementSnapshot;
       /** Absent when the dev renderer reloads against an older main. */
       readonly deliveries?: LandingSendsView | null;
     }
-  | { readonly kind: "drafts-checked"; readonly allowedIds: readonly string[] }
-  | { readonly kind: "draft-checked"; readonly delivered: boolean }
+  | {
+      readonly kind: "drafts-checked";
+      readonly returns?: readonly LandingReturn[];
+      readonly allowedIds: readonly string[];
+    }
+  | {
+      readonly kind: "draft-checked";
+      readonly returns?: readonly LandingReturn[];
+      readonly delivered: boolean;
+    }
   | { readonly kind: "recovery-draft-checked"; readonly saved: boolean }
   | {
       readonly kind:

@@ -37,6 +37,8 @@ class FakePartitionCookieJar {
   /** Runs as a site clear empties one origin's localStorage. */
   onLocalStorageClear: () => void = () => undefined;
 
+  setCertificateVerifyProc(): void {}
+
   async setProxy(config: ProxyConfig): Promise<void> {
     this.proxyConfigs.push(config);
   }
@@ -330,11 +332,13 @@ describe("RemoteNetworks cookie observation, write-back, clear, forget, and disp
       },
       openSession: (target) => {
         const port = new FakeTunnelSessionPort(true, "supported");
+        port.egress = target.sandbox === null ? "unsupported" : "supported";
         options.onPortOpen(target.hostId, port);
         return port;
       },
       closeGuests: options.closeGuests ?? (async () => undefined),
       lookup: async () => [],
+      fetchTrustAnchor: async () => null,
       onPartitionDelta: (event) => {
         options.offered?.push(event);
         if (!options.online()) return false;
@@ -1757,7 +1761,7 @@ describe("RemoteNetworks cookie observation, write-back, clear, forget, and disp
     }
 
     // End h-retire tunnel session (credential = null while observer is still attached),
-    // then change egress mode via team entry and call ensure("h-retire") to hit retireListener().
+    // then change egress mode via a team sandbox and call ensure("h-retire") to hit retireListener().
     const retirePort = portsByHost.get("h-retire");
     if (retirePort === undefined) throw new Error("expected h-retire port");
     retirePort.emitClosed(true);
@@ -1767,7 +1771,7 @@ describe("RemoteNetworks cookie observation, write-back, clear, forget, and disp
       makeRemoteEntry({
         hostId: "h-retire",
         label: "Retire Team",
-        kind: "personal",
+        kind: "sandbox",
         ownerId: "team-1",
         ownerKind: "team",
       }),

@@ -21,6 +21,7 @@ export {
   NO_OUTSIDE_REFERENCE,
   type ArtifactReadSpan,
   type ArtifactReadSpanResult,
+  type ArtifactOutsideReference,
   type ArtifactOutsideReferenceResolver,
   type ArtifactServerOptions,
   type ArtifactServeRequest,

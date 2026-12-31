@@ -38,6 +38,8 @@ export interface FakeTransportRecord {
   readonly wsStreamClient: IHostStreamClient<HostStreamRpcRegistry>;
   recoverAvailability(kind: AvailabilityRecoveryKind): void;
   setReady(ready: boolean): void;
+  /** Tells whoever subscribed to this client's method support that it changed. */
+  changeMethodSupport(): void;
 }
 
 export interface FakeDurableStreamTransports {
@@ -132,15 +134,22 @@ const defaultOpener = (hostId: string): AttributableDurableStreamTransport => {
   const listeners = new Set<(kind: AvailabilityRecoveryKind) => void>();
   let ready = nextReadiness.get(hostId) ?? true;
   nextReadiness.delete(hostId);
-  const wsStreamClient = createWsStreamClient(
-    records.length,
-    closeReasons,
-    (listener) => {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
+  const supportListeners = new Set<() => void>();
+  const wsStreamClient: IHostStreamClient<HostStreamRpcRegistry> = {
+    ...createWsStreamClient(
+      records.length,
+      closeReasons,
+      (listener) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+      () => ready,
+    ),
+    subscribeMethodSupport: (listener) => {
+      supportListeners.add(listener);
+      return () => supportListeners.delete(listener);
     },
-    () => ready,
-  );
+  };
   const record: FakeTransportRecord = {
     hostId,
     closeCount: 0,
@@ -152,6 +161,9 @@ const defaultOpener = (hostId: string): AttributableDurableStreamTransport => {
     },
     setReady: (value) => {
       ready = value;
+    },
+    changeMethodSupport: () => {
+      for (const listener of Array.from(supportListeners)) listener();
     },
   };
   records.push(record);

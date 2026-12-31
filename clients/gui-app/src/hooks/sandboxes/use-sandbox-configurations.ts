@@ -1,8 +1,5 @@
 import { useMemo } from "react";
-import type {
-  SandboxCatalogue,
-  SandboxSummary,
-} from "@traycer/protocol/host/sandbox-control";
+import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import { sandboxCreateTeams } from "@/components/hosts/sandbox-create-model";
 import { useAuthUser } from "@/hooks/auth/use-auth-user-query";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
@@ -103,14 +100,7 @@ export function sandboxConfigurationOf(
 
 /** The wake string of the sandbox's shape class, from the catalogue. */
 export function useSandboxWakeString(summary: SandboxSummary): string | null {
-  return sandboxWakeStringOf(useSandboxCatalogue(true).data ?? null, summary);
-}
-
-/** {@link useSandboxWakeString} for a caller that holds the catalogue. */
-export function sandboxWakeStringOf(
-  catalogue: SandboxCatalogue | null,
-  summary: Pick<SandboxSummary, "provider" | "os">,
-): string | null {
+  const catalogue = useSandboxCatalogue(true).data ?? null;
   const provider =
     catalogue?.providers.find(
       (p) => p.provider === summary.provider && p.os.includes(summary.os),

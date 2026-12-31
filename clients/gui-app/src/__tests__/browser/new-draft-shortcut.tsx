@@ -1,4 +1,7 @@
+import { OpeningIntentStreams } from "@/providers/opening-intent-streams";
 import { useLayoutEffect, type ReactElement, type ReactNode } from "react";
+import { Toaster } from "@/components/ui/sonner";
+import { focusedChatTile } from "@/lib/composer/focused-chat-tile";
 import { createRoot } from "react-dom/client";
 import { create } from "zustand";
 import { DndContext } from "@dnd-kit/core";
@@ -23,6 +26,7 @@ import type { TraycerTeamSubscription } from "@traycer/protocol/auth";
 import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environment/contracts";
 import type { HostOwnershipResult } from "@traycer-clients/shared/host-client/host-ownership";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { setMessageButtonPositionFromLocation } from "./chat-tree-fixture-session";
 import { sendableCodexHandlers } from "./landing-sendable-host";
 import {
   installNewTaskRealScreen,
@@ -36,6 +40,7 @@ import { EpicSessionControllerBridge } from "@/providers/epic-session-controller
 import { NewTaskActionHost } from "@/components/task-bots/new-conversation-actions-host";
 import { TopLevelSurfaceActivationProvider } from "@/components/layout/top-level-surface-activation-provider";
 import { TopLevelTabHost } from "@/components/layout/top-level-tab-host";
+import { SideTabStrip } from "@/components/layout/tabs/side-strip/side-tab-strip";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   HostRuntimeProvider,
@@ -57,15 +62,24 @@ import { WindowsBridgeContext } from "@/providers/windows-bridge-context";
 import { ThemeProvider } from "@/providers/theme-provider";
 import { useAuthStore, type EpicShareableTeam } from "@/stores/auth/auth-store";
 import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
-import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
+import {
+  useLandingDraftStore,
+  type LandingDraftTab,
+} from "@/stores/home/landing-draft-store";
 import { taskReservationsSnapshot } from "@/stores/home/pending-task";
 import { WsStreamClient } from "@traycer-clients/shared/host-transport/ws-stream-client";
 import { RemoteStreamClient } from "@traycer-clients/shared/host-transport/remote/remote-stream-client";
 import { getHeaderTabs } from "@/stores/tabs/use-header-tabs";
 import { tabItemId, type PersistedTabStripLayout } from "@/stores/tabs/layout";
-import { setNewBotsDetailedView } from "@/stores/courier/courier-detailed-view-store";
+import { setDefaultDetailedView } from "@/stores/courier/courier-detailed-view-store";
+import { useLayoutStore } from "@/stores/layout/layout-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { useTabsStore } from "@/stores/tabs/store";
+import {
+  DESKTOP_RETENTION_PROFILE,
+  setRetentionProfile,
+} from "@/stores/replica-memory/retention-profile";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import { useWorkspaceFoldersStore } from "@/stores/workspace/workspace-folders-store";
 import { PICKED_SETTINGS } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
@@ -103,10 +117,12 @@ const localHost = {
   displayName: "new-draft-shortcut-fixture",
   availability: "available",
 } as const;
+const openingIntentProtocol =
+  new URLSearchParams(window.location.search).get("opening") === "1";
 
 recordNegotiatedHostManifest(localHost.hostId, {
   "drafts.putBlob": { major: 1, minor: 2 },
-  "epic.create": { major: 1, minor: 2 },
+  "epic.create": { major: 1, minor: openingIntentProtocol ? 7 : 2 },
 });
 
 // A model and a folder already chosen on this computer, as a returning
@@ -128,10 +144,22 @@ if (!noFolder) {
   ]);
 }
 
-// `?view=detailed`: the Start Page's new bots start in the Detailed view.
+// `?view=detailed`: this device's default view is Detailed.
 if (new URLSearchParams(window.location.search).get("view") === "detailed") {
-  setNewBotsDetailedView(true);
+  setDefaultDetailedView(true);
 }
+
+// `?kept=1`: only the shown tab stays mounted, so every switch builds the
+// arriving task's surface, as the app does for a tab past the ones it keeps.
+if (new URLSearchParams(window.location.search).get("kept") === "1") {
+  setRetentionProfile({
+    ...DESKTOP_RETENTION_PROFILE,
+    retainedTopLevelSurfaces: 1,
+  });
+}
+// `?strip=left`: the task list beside the tasks, as the app's shell draws it.
+const sideStrip =
+  new URLSearchParams(window.location.search).get("strip") === "left";
 
 const windowsBridgeValue = { bridge: null, hasHydrated: true } as const;
 
@@ -399,6 +427,16 @@ const heldCreate = ackHeld
 let requestCounter = 0;
 const handlers: MockHandlerMap<HostRpcRegistry> = {
   ...sendableCodexHandlers,
+  // The accepted chat checks for inherited folders after its own empty
+  // binding arrives. This task has none and the host is reachable.
+  ...(noFolder
+    ? {
+        "worktree.listBindingsForEpic": () => ({
+          rows: [],
+          folderlessCwd: null,
+        }),
+      }
+    : {}),
   ...(pendingMode
     ? {
         "drafts.putBlob": async () => {
@@ -525,7 +563,17 @@ export function OwnershipAnswer(props: {
   return prepared ? <>{props.children}</> : null;
 }
 
+// Remount the tab host with the selected task as the window's startup chat.
+// The live sessions and the tab store survive, as they do on a warm return.
+const useRestore = create<{ readonly id: string | null }>(() => ({ id: null }));
+
 interface NewDraftShortcutApi {
+  readonly syncDraft: () => void;
+  readonly backToFirst: () => void;
+  readonly beginMove: () => void;
+  readonly returnDraft: () => void;
+  readonly writerAttached: () => boolean;
+  readonly restoreFocusedTask: () => void;
   readonly activeSurface: () => string | null;
   /** What the active draft is marked as: `task`, `factory`, or `null` unmarked. */
   readonly activeDraftIntro: () => string | null;
@@ -552,7 +600,63 @@ declare global {
   }
 }
 
+let moving: LandingDraftTab | undefined;
+
 window.__newDraftShortcut = {
+  backToFirst: () => router.history.push(`/draft/${firstDraftId}`),
+  syncDraft: () => {
+    const { drafts, activeDraftId } = useLandingDraftStore.getState();
+    const row = drafts.find((draft) => draft.id === activeDraftId);
+    if (row === undefined) throw new Error("Expected an active draft");
+    // An echo from another device replaces the row but leaves the local
+    // selection and the live writer in charge of the editor.
+    const content = structuredClone(row.content);
+    draftRuntimeRegistry.applyHostDocument(row.id, content, null, false);
+    useLandingDraftStore.setState({
+      drafts: drafts.map((draft) =>
+        draft === row ? { ...draft, content } : draft,
+      ),
+    });
+  },
+  beginMove: () => {
+    const { drafts, activeDraftId } = useLandingDraftStore.getState();
+    moving = drafts.find((draft) => draft.id === activeDraftId);
+    if (
+      moving?.intro === undefined ||
+      !draftRuntimeRegistry.getOrHydrate(moving.id)?.holdForMove()
+    )
+      throw new Error("Expected a movable New task draft");
+  },
+  // Main returns the original row. If the restore notice came first, the
+  // renderer retires the source and restores that row in the same turn.
+  returnDraft: () => {
+    const row = moving;
+    if (row === undefined) throw new Error("No draft in transit");
+    const runtime = draftRuntimeRegistry.getOrHydrate(row.id);
+    if (
+      runtime === null ||
+      !draftRuntimeRegistry.transferSource(runtime, runtime.store.getState())
+    )
+      throw new Error("Expected the writer that started the move");
+    useLandingDraftStore.setState(({ drafts }) => ({
+      drafts: drafts.filter((draft) => draft.id !== row.id),
+      activeDraftId: null,
+    }));
+    draftRuntimeRegistry.finishTransfer(runtime);
+    useLandingDraftStore.setState(({ drafts }) => ({
+      drafts: [...drafts, { ...row, ownershipEpoch: "returned" }],
+      activeDraftId: row.id,
+    }));
+    runtime.releaseMove();
+  },
+  writerAttached: () =>
+    moving !== undefined &&
+    draftRuntimeRegistry.getOrHydrate(moving.id)?.attached() === true,
+  restoreFocusedTask: () => {
+    const tile = focusedChatTile();
+    if (tile === null) throw new Error("A focused chat is required");
+    useRestore.setState({ id: tile.tileInstanceId });
+  },
   activeSurface: () => {
     const surface = document.querySelector(
       '[data-surface-kind="draft"][data-focused="true"]',
@@ -645,7 +749,26 @@ useAuthStore.getState().setSignedIn(
   { userId: FIXTURE_USER_ID, username: "Shortcut User" },
   ownerTeam ? TEAM_SHAREABLE : [],
 );
+// `?dock=chips`: the rows above the message box folded into its line's chips.
+// After sign-in: the layout is kept per account.
+if (new URLSearchParams(window.location.search).get("dock") === "chips") {
+  useLayoutStore.getState().applyPreset("compact");
+}
+setMessageButtonPositionFromLocation();
 const firstDraftId = seedStartPage();
+// Start with saved content so the editor's first undo step is the user's edit.
+if (new URLSearchParams(location.search).has("saved")) {
+  useLandingDraftStore.getState().setDraftContent(
+    firstDraftId,
+    {
+      type: "doc",
+      content: [
+        { type: "paragraph", content: [{ type: "text", text: "seed" }] },
+      ],
+    },
+    null,
+  );
+}
 if (pendingMode || ackHeld) {
   useLandingDraftStore.getState().setDraftIntro(firstDraftId, {
     kind: "task",
@@ -700,15 +823,30 @@ export function RoutedKeybindings(props: {
   );
 }
 
+/** Let the test read layout after the tab change, before the slot presents. */
+function ReadLayoutOnSwitch() {
+  const active = useTabsStore((state) => state.activeItemId);
+  useLayoutEffect(() => {
+    void document.body.offsetWidth;
+    document.dispatchEvent(new Event("task-tab-layout"));
+  }, [active]);
+  return null;
+}
+
 /** The app column's content viewport, inside the shell's focus coordinator. */
 export function AppSurface(): ReactElement {
+  const restored = useRestore((state) => state.id);
   return (
     <PrimaryFocusCoordinatorProvider>
       <div className="flex h-safe-dvh flex-col">
         <div className="relative flex min-h-0 flex-1 overflow-clip">
           <DndContext>
+            {sideStrip ? (
+              <SideTabStrip edge="left" ownsTitleBar={false} />
+            ) : null}
             <TopLevelSurfaceActivationProvider>
-              <TopLevelTabHost />
+              <TopLevelTabHost key={restored} />
+              {restored !== null && <ReadLayoutOnSwitch />}
             </TopLevelSurfaceActivationProvider>
           </DndContext>
           <LandingTerminalHost />
@@ -724,6 +862,7 @@ function buildRouter() {
       <QueryClientProvider client={queryClient}>
         <RunnerHostProvider runnerHost={runnerHost}>
           <ThemeProvider>
+            {openingIntentProtocol ? <Toaster /> : null}
             <TooltipProvider>
               <RoutedKeybindings>
                 <HostRuntimeProvider
@@ -739,6 +878,7 @@ function buildRouter() {
                   <WindowsBridgeContext.Provider value={windowsBridgeValue}>
                     <TabNavigationRouteBridge />
                     <NewTaskActionHost />
+                    <OpeningIntentStreams navigate={router.navigate} />
                     <EpicSessionControllerBridge />
                     <OwnershipAnswer>
                       <AppSurface />
@@ -774,4 +914,5 @@ function buildRouter() {
 
 const root = document.querySelector("#root");
 if (root === null) throw new Error("new draft shortcut fixture root missing");
-createRoot(root).render(<RouterProvider router={buildRouter()} />);
+const router = buildRouter();
+createRoot(root).render(<RouterProvider router={router} />);

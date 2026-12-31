@@ -3,6 +3,7 @@ import { createAuthenticatedUserFixture } from "../../../../shared/test-fixtures
 import type { EnvironmentCloud } from "../../../../shared/environment/environment-cloud";
 import { fetchSandboxCatalogueViaHttp } from "../../../../shared/host-client/sandbox-control";
 import {
+  recordingOutput,
   unusedEnvironmentCloud,
   SANDBOX_SELECTION,
   sandboxCatalogue,
@@ -10,7 +11,9 @@ import {
 import { CLI_ERROR_CODES, CliError } from "../../runner/errors";
 import type { TaskCloud } from "../task-placement";
 import { planTaskSandbox } from "../task-sandbox";
-import { readConfigurationItemsSettled } from "@traycer-clients/shared/environment/configuration-settings";
+import { readConfigurationItemKind } from "@traycer-clients/shared/environment/configuration-settings";
+import { SANDBOX_DEFAULTS_KIND } from "@traycer-clients/shared/sandboxes/sandbox-defaults";
+import { EnvironmentTransportError } from "@traycer-clients/shared/environment/environment-cloud";
 
 vi.mock("../iap-proxy-token", () => ({
   cliIapProxyToken: vi.fn(async () => "synthetic-iap-token"),
@@ -22,7 +25,7 @@ vi.mock(
       await importOriginal<
         typeof import("@traycer-clients/shared/environment/configuration-settings")
       >();
-    return { ...actual, readConfigurationItemsSettled: vi.fn() };
+    return { ...actual, readConfigurationItemKind: vi.fn() };
   },
 );
 vi.mock(
@@ -36,7 +39,7 @@ vi.mock(
   },
 );
 
-const settingsMock = vi.mocked(readConfigurationItemsSettled);
+const settingsMock = vi.mocked(readConfigurationItemKind);
 const catalogueMock = vi.mocked(fetchSandboxCatalogueViaHttp);
 
 function taskCloudWithPersonalSettings(): TaskCloud {
@@ -64,29 +67,41 @@ afterEach(() => {
 });
 
 describe("task sandbox settings fallback", () => {
-  it("propagates AUTH_REJECTED from settled settings pages instead of using defaults", async () => {
-    const signInFailure = new CliError({
-      code: CLI_ERROR_CODES.AUTH_REJECTED,
-      message: "traycer: sign in again with `traycer login`, then retry.",
-      details: null,
-      exitCode: 1,
-    });
-    const siblingFailure = new Error("ordinary settings page failed");
-    catalogueMock.mockResolvedValue({
-      kind: "ok",
-      catalogue: sandboxCatalogue(),
-    });
-    settingsMock.mockRejectedValueOnce(
-      new AggregateError([siblingFailure, signInFailure]),
-    );
+  it.each([
+    {
+      arrival: "inside a transport error",
+      rejection: (failure: CliError): Error =>
+        new EnvironmentTransportError("no answer", failure),
+    },
+    { arrival: "bare", rejection: (failure: CliError): Error => failure },
+  ])(
+    "propagates AUTH_REJECTED arriving $arrival instead of using defaults",
+    async ({ rejection }) => {
+      const signInFailure = new CliError({
+        code: CLI_ERROR_CODES.AUTH_REJECTED,
+        message: "traycer: sign in again with `traycer login`, then retry.",
+        details: null,
+        exitCode: 1,
+      });
+      catalogueMock.mockResolvedValue({
+        kind: "ok",
+        catalogue: sandboxCatalogue(),
+      });
+      settingsMock.mockRejectedValueOnce(rejection(signInFailure));
+      const output = recordingOutput();
 
-    const cloud = taskCloudWithPersonalSettings();
-    await expect(planTaskSandbox(cloud, null, SANDBOX_SELECTION)).rejects.toBe(
-      signInFailure,
-    );
-    expect(settingsMock).toHaveBeenCalledWith(
-      cloud.environment,
-      "personal-settings",
-    );
-  });
+      const cloud = taskCloudWithPersonalSettings();
+      await expect(
+        planTaskSandbox(cloud, null, SANDBOX_SELECTION, output),
+      ).rejects.toBe(signInFailure);
+      expect(settingsMock).toHaveBeenCalledWith(
+        cloud.environment,
+        "personal-settings",
+        SANDBOX_DEFAULTS_KIND,
+        [],
+        null,
+      );
+      expect(output.humanRequired).not.toHaveBeenCalled();
+    },
+  );
 });

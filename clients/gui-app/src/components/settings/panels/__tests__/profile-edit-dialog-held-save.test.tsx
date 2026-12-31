@@ -31,8 +31,8 @@ const holder = vi.hoisted(() => ({
   hostId: null as string | null,
 }));
 
-/** The list read that follows a record's rename waits here when set. */
-const listReread = vi.hoisted(() => ({ hold: null as Promise<void> | null }));
+/** The service's answer to a record's rename waits here when set. */
+let nameAnswerHold: Promise<void> | null = null;
 
 vi.mock("@/components/ui/dropdown-menu", async () =>
   (
@@ -93,31 +93,6 @@ vi.mock("@/hooks/providers/use-refresh-providers", () => ({
   useRefreshProviders: () => () => Promise.resolve(),
 }));
 
-vi.mock(
-  "@/hooks/providers/use-cached-providers-list",
-  async (importOriginal) => {
-    const actual =
-      await importOriginal<
-        typeof import("@/hooks/providers/use-cached-providers-list")
-      >();
-    return {
-      ...actual,
-      useCachedProviderProfilesReader: (
-        ...args: Parameters<typeof actual.useCachedProviderProfilesReader>
-      ) => {
-        const reader = actual.useCachedProviderProfilesReader(...args);
-        return {
-          ...reader,
-          rereadList: async () => {
-            await listReread.hold;
-            return reader.rereadList();
-          },
-        };
-      },
-    };
-  },
-);
-
 const ENVIRONMENT_ID = "environment-profile-fixture";
 const RECORD_BASE = `http://localhost:5005/api/v3/environments/${ENVIRONMENT_ID}`;
 const NAME_URL = `${RECORD_BASE}/profile-records/work-row/name`;
@@ -145,12 +120,14 @@ function jsonResponse(status: number, body: unknown): Promise<Response> {
 async function signedInAuthService(): Promise<ProfileRecordAuthFixture> {
   const fixture = await createProfileRecordAuthFixture((request) => {
     if (request.method === "POST" && request.url === NAME_URL) {
-      return jsonResponse(200, {
-        profileId: "work-row",
-        harnessId: "opencode",
-        recordRevision: "18",
-        name: "Desk",
-      });
+      return Promise.resolve(nameAnswerHold).then(() =>
+        jsonResponse(200, {
+          profileId: "work-row",
+          harnessId: "opencode",
+          recordRevision: "18",
+          name: "Desk",
+        }),
+      );
     }
     if (request.method === "GET" && request.url === ITEMS_READ_URL) {
       return jsonResponse(200, {
@@ -259,7 +236,7 @@ function colourWrites(auth: ProfileRecordAuthFixture): number {
 afterEach(() => {
   AUTH.service?.dispose();
   AUTH.service = null;
-  listReread.hold = null;
+  nameAnswerHold = null;
   useAuthStore.getState().setSignedOut();
   holder.client = null;
   holder.hostId = null;
@@ -288,22 +265,22 @@ describe("ProfileEditDialog Save held between its rename and its colour", () => 
     await screen.findByText(ENVIRONMENT_ID);
     await screen.findByRole("button", { name: `Use color ${NEW_COLOR}` });
     editNameAndColour();
-    const reread = held();
-    listReread.hold = reread.gate;
+    const rename = held();
+    nameAnswerHold = rename.gate;
     fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
     await waitFor(() =>
       expect(auth.requests.some((request) => request.url === NAME_URL)).toBe(
         true,
       ),
     );
-    return { auth, host, signIn, reread };
+    return { auth, host, signIn, rename };
   }
 
   it("sends a record's colour to no one, and says nothing, when another account signed in after its rename", async () => {
-    const { auth, host, signIn, reread } = await mountRecordSave();
+    const { auth, host, signIn, rename } = await mountRecordSave();
 
     signIn.switchTo("user-b");
-    reread.open();
+    rename.open();
     await waitFor(() => expect(host.queryClient.isMutating()).toBe(0));
 
     expect(colourWrites(auth)).toBe(0);
@@ -311,10 +288,10 @@ describe("ProfileEditDialog Save held between its rename and its colour", () => 
   });
 
   it("sends a record's colour to no one, and says so in the dialog, when the same account signed in again after its rename", async () => {
-    const { auth, host, signIn, reread } = await mountRecordSave();
+    const { auth, host, signIn, rename } = await mountRecordSave();
 
     signIn.reenter();
-    reread.open();
+    rename.open();
     await waitFor(() => expect(host.queryClient.isMutating()).toBe(0));
 
     expect(await screen.findByText(RECOLOR_FAILED)).toBeTruthy();

@@ -54,6 +54,7 @@ describe("deriveAttemptLiveness - none / terminal", () => {
       holder: NO_HOLDER,
       nowMs: NOW_MS,
       stalenessMs: STALENESS_MS,
+      bootId: null,
     });
     expect(result).toEqual({ kind: "none" });
   });
@@ -66,6 +67,7 @@ describe("deriveAttemptLiveness - none / terminal", () => {
         holder,
         nowMs: NOW_MS,
         stalenessMs: STALENESS_MS,
+        bootId: null,
       });
       expect(result).toEqual({ kind: "terminal", record });
     }
@@ -85,6 +87,7 @@ describe("deriveAttemptLiveness - parked is never interrupted", () => {
       holder: NO_HOLDER,
       nowMs: NOW_MS,
       stalenessMs: STALENESS_MS,
+      bootId: null,
     });
     expect(result).toEqual({ kind: "parked", record });
   });
@@ -102,6 +105,7 @@ describe("deriveAttemptLiveness - parked is never interrupted", () => {
         holder,
         nowMs: NOW_MS,
         stalenessMs: STALENESS_MS,
+        bootId: null,
       });
       expect(result).toEqual({ kind: "parked", record });
     }
@@ -121,6 +125,7 @@ describe("deriveAttemptLiveness - interrupted requires every clause", () => {
       holder: NO_HOLDER,
       nowMs: NOW_MS,
       stalenessMs: STALENESS_MS,
+      bootId: null,
     });
     expect(result).toEqual({ kind: "interrupted", record: staleActive });
   });
@@ -131,6 +136,7 @@ describe("deriveAttemptLiveness - interrupted requires every clause", () => {
       holder: holderLive(),
       nowMs: NOW_MS,
       stalenessMs: STALENESS_MS,
+      bootId: null,
     });
     expect(result).toEqual({ kind: "active", record: staleActive });
   });
@@ -146,6 +152,7 @@ describe("deriveAttemptLiveness - interrupted requires every clause", () => {
       holder: NO_HOLDER,
       nowMs: NOW_MS,
       stalenessMs: STALENESS_MS,
+      bootId: null,
     });
     expect(result).toEqual({ kind: "active", record: fresh });
   });
@@ -156,6 +163,7 @@ describe("deriveAttemptLiveness - interrupted requires every clause", () => {
       holder: INDETERMINATE_HOLDER,
       nowMs: NOW_MS,
       stalenessMs: STALENESS_MS,
+      bootId: null,
     });
     expect(result).toEqual({
       kind: "indeterminate",
@@ -175,6 +183,7 @@ describe("deriveAttemptLiveness - interrupted requires every clause", () => {
       holder: NO_HOLDER,
       nowMs: NOW_MS,
       stalenessMs: STALENESS_MS,
+      bootId: null,
     });
     expect(result).toEqual({ kind: "active", record: futureDated });
   });
@@ -201,6 +210,7 @@ describe("deriveAttemptLiveness - indeterminate for a fail-closed record", () =>
         holder: holderLive(),
         nowMs: NOW_MS,
         stalenessMs: STALENESS_MS,
+        bootId: null,
       });
       expect(result).toEqual({ kind: "indeterminate", cause, record: null });
     },
@@ -219,6 +229,7 @@ describe("deriveAttemptLiveness - unparseable updatedAt", () => {
       holder: NO_HOLDER,
       nowMs: NOW_MS,
       stalenessMs: STALENESS_MS,
+      bootId: null,
     });
     expect(result).toEqual({
       kind: "indeterminate",

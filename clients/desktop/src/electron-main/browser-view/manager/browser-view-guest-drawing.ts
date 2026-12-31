@@ -82,8 +82,8 @@ interface Releasable {
  *
  * A release hands all three back at once, whatever the guest did, throttling
  * first, and then has the guest put back to sleep the way its window needs
- * (`browser-view-guest-rest.ts`). The window has no such reset: one hidden
- * while held keeps drawing until its next show, restore or occlusion change
+ * (`browser-view-guest-rest.ts`). The window needs no such reset: one hidden
+ * while held stops drawing as its last hold ends
  * (`windows/background-rendering.ts`).
  */
 export class BrowserViewGuestDrawingHolds {

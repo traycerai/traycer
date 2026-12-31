@@ -234,6 +234,7 @@ describe("installProductionProxyAuthHandler with remote partition proxies", () =
       openSession: () => new FakeTunnelSessionPort(true, "supported"),
       closeGuests: async () => undefined,
       lookup: async () => [],
+      fetchTrustAnchor: async () => null,
       onPartitionDelta: () => false,
     });
     networksList.push(networks);

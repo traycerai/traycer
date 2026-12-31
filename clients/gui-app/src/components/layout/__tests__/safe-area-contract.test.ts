@@ -3,41 +3,37 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
-/**
- * Every `.ts`/`.tsx` file under `src/`, eagerly loaded as raw text so the
- * contracts below can grep production source without rendering it.
- */
-const allSources = import.meta.glob<string>("../../../**/*.{ts,tsx}", {
-  query: "?raw",
-  import: "default",
-  eager: true,
-});
+const sourcePaths = Object.keys(import.meta.glob("../../../**/*.{ts,tsx}"));
+const testDir = dirname(fileURLToPath(import.meta.url));
 
-function productionSourceEntries(): readonly (readonly [string, string])[] {
+function productionSourcePaths(): readonly string[] {
   // Vite emits glob keys RELATIVE to this file ("../../ui/sidebar.tsx"), so
   // resolve each against this file's directory before matching: every suffix
   // and allowlist below is written against the src-rooted path, and a
   // relative key would silently match none of them (which reads as "no
   // violations" for a grep contract - the failure mode is invisible).
-  const testDir = dirname(fileURLToPath(import.meta.url));
-  return Object.entries(allSources)
-    .map(([filePath, source]) => [join(testDir, filePath), source] as const)
+  return sourcePaths
+    .map((filePath) => join(testDir, filePath))
     .filter(
-      ([filePath]) =>
+      (filePath) =>
         !filePath.includes("/__tests__/") &&
         !/\.test\.(ts|tsx)$/.test(filePath) &&
         !filePath.endsWith("routeTree.gen.ts"),
     );
 }
 
+function readSource(filePath: string): string {
+  return readFileSync(filePath, "utf8");
+}
+
 function findSource(suffix: string): string {
-  const entry = productionSourceEntries().find(([filePath]) =>
+  const filePath = productionSourcePaths().find((filePath) =>
     filePath.endsWith(suffix),
   );
-  if (entry === undefined) {
+  if (filePath === undefined) {
     throw new Error(`missing production source ending in "${suffix}"`);
   }
-  return entry[1];
+  return readSource(filePath);
 }
 
 /**
@@ -118,11 +114,17 @@ const ANCHORED_PRIMITIVES = [
  * that would keep the surface inside the viewport, so a wide anchored menu
  * leaves the screen on a phone with nothing to catch it.
  *
- * Every entry here is a sidebar-header menu that opens sideways into the
+ * Every epic-canvas entry is a sidebar-header menu that opens sideways into the
  * canvas, and `EpicSurface` drops the desktop sidebar below `md` - so none of
- * them mounts at a width where the clamp would matter. That is the whole
- * justification, and it is why the list is closed: a new one is either a
- * desktop-only surface (extend this list, with the reason) or a phone escape.
+ * them mounts at a width where the clamp would matter.
+ *
+ * `theme-gallery.tsx` does mount on a phone. Its list may never flip up over the
+ * picture it changes, and Radix ties the flip to this prop. It caps its own
+ * width and height at Radix's available width and height instead, which are
+ * still measured with the inset-aware padding when collisions are off.
+ *
+ * The list is closed: a new entry needs one of those two reasons, or it is a
+ * phone escape.
  *
  * A placement-gated expression is NOT this prop and needs no entry -
  * `add-node-dropdown.tsx` disables collisions only for its header placement
@@ -131,9 +133,10 @@ const ANCHORED_PRIMITIVES = [
  */
 const AVOID_COLLISIONS_ALLOWLIST = [
   "components/epic-canvas/sidebar/epic-sidebar.tsx",
-  "components/epic-canvas/sidebar/epic-sidebar-filter-menu.tsx",
+  "components/epic-canvas/sidebar/epic-sidebar-sort-menu.tsx",
   "components/epic-canvas/sidebar/epic-browser-sidebar-header.tsx",
   "components/epic-canvas/git-diff/git-diff-panel-actions.tsx",
+  "components/settings/themes/theme-gallery.tsx",
 ];
 
 /**
@@ -157,11 +160,9 @@ describe("safe-area token contract", () => {
   // stripped first so prose naming the thing a surface must not write - this
   // file's own failure message included - stays writable.
   it("keeps env(safe-area-inset-*) out of every source file", () => {
-    const offenders = productionSourceEntries()
-      .filter(([, source]) =>
-        stripComments(source).includes("env(safe-area-inset"),
-      )
-      .map(([filePath]) => filePath);
+    const offenders = productionSourcePaths().filter((filePath) =>
+      stripComments(readSource(filePath)).includes("env(safe-area-inset"),
+    );
 
     expect(
       offenders,
@@ -178,21 +179,20 @@ describe("safe-area token contract", () => {
     // exclude both "max-h-[85dvh]" (bracketed, arbitrary value) and
     // "h-safe-dvh" (a longer hyphenated token that happens to end the same
     // way) from tripping the bare-utility check.
-    const offenders = productionSourceEntries()
-      .filter(([filePath]) => filePath.endsWith(".tsx"))
+    const offenders = productionSourcePaths()
+      .filter((filePath) => filePath.endsWith(".tsx"))
       .filter(
-        ([filePath]) =>
+        (filePath) =>
           !RAW_VIEWPORT_HEIGHT_ALLOWLIST.some((allowed) =>
             filePath.endsWith(allowed),
           ),
       )
-      .filter(([, source]) => {
-        const code = stripComments(source);
+      .filter((filePath) => {
+        const code = stripComments(readSource(filePath));
         return RAW_VIEWPORT_HEIGHT_TOKENS.some((token) =>
           new RegExp(`(?<![\\w-])${token}(?![\\w-])`).test(code),
         );
-      })
-      .map(([filePath]) => filePath);
+      });
 
     expect(
       offenders,
@@ -202,15 +202,14 @@ describe("safe-area token contract", () => {
   });
 
   it("keeps w-screen out of every .tsx file, so nothing spans under the landscape sensor housing", () => {
-    const offenders = productionSourceEntries()
-      .filter(([filePath]) => filePath.endsWith(".tsx"))
-      .filter(([, source]) => {
-        const code = stripComments(source);
+    const offenders = productionSourcePaths()
+      .filter((filePath) => filePath.endsWith(".tsx"))
+      .filter((filePath) => {
+        const code = stripComments(readSource(filePath));
         return RAW_VIEWPORT_WIDTH_TOKENS.some((token) =>
           new RegExp(`(?<![\\w-])${token}(?![\\w-])`).test(code),
         );
-      })
-      .map(([filePath]) => filePath);
+      });
 
     expect(
       offenders,
@@ -220,9 +219,9 @@ describe("safe-area token contract", () => {
   });
 
   it("keeps fixed surfaces off the viewport centre lines, which run through the reserved strips", () => {
-    const offenders = productionSourceEntries()
-      .filter(([, source]) => centresFixedOnTheViewport(source))
-      .map(([filePath]) => filePath);
+    const offenders = productionSourcePaths().filter((filePath) =>
+      centresFixedOnTheViewport(readSource(filePath)),
+    );
 
     expect(
       offenders,
@@ -251,21 +250,22 @@ describe("safe-area token contract", () => {
     ).toEqual([]);
   });
 
-  it("keeps avoidCollisions={false} to the allowlisted desktop-only sidebar menus", () => {
-    const offenders = productionSourceEntries()
-      .filter(([filePath]) => filePath.endsWith(".tsx"))
+  it("keeps avoidCollisions={false} to the allowlisted surfaces", () => {
+    const offenders = productionSourcePaths()
+      .filter((filePath) => filePath.endsWith(".tsx"))
       .filter(
-        ([filePath]) =>
+        (filePath) =>
           !AVOID_COLLISIONS_ALLOWLIST.some((allowed) =>
             filePath.endsWith(allowed),
           ),
       )
       // Comments stripped first, so this file's own prose and a call site's
       // note about why it does NOT switch collisions off stay writable.
-      .filter(([, source]) =>
-        /avoidCollisions=\{\s*false\s*\}/.test(stripComments(source)),
-      )
-      .map(([filePath]) => filePath);
+      .filter((filePath) =>
+        /avoidCollisions=\{\s*false\s*\}/.test(
+          stripComments(readSource(filePath)),
+        ),
+      );
 
     expect(
       offenders,
@@ -406,51 +406,12 @@ describe("the one sanctioned full-bleed surface", () => {
   });
 
   it("keeps the exception singular - a second full-bleed surface is a hole in the guarantee, not a second exception", () => {
-    const marked = productionSourceEntries()
-      .filter(([, source]) =>
-        stripComments(source).includes("data-full-bleed-surface"),
-      )
-      .map(([filePath]) => filePath);
+    const marked = productionSourcePaths().filter((filePath) =>
+      stripComments(readSource(filePath)).includes("data-full-bleed-surface"),
+    );
 
     expect(marked).toHaveLength(1);
     expect(marked[0]).toContain("routes/root-route-components.tsx");
-  });
-
-  it("restores EVERY reservation the full-bleed shell escapes on the onboarding content layer", () => {
-    // The inverse of every other surface in the app: onboarding sits inside
-    // the full-bleed exception, so the backdrop it renders is meant to run
-    // under the status bar and the grid holding the Skip control is not.
-    //
-    // All three, not just the top. `fixed` escapes `#root` wholesale, so an
-    // exception that restores one reservation reads as handled while leaving
-    // the other two open - and the landscape ones fail on a device nobody
-    // checks first.
-    const source = stripComments(findSource("onboarding/onboarding-page.tsx"));
-    // Matched as "the same class list carries all of them", order-independent:
-    // the Tailwind class sorter owns the order and would otherwise decide
-    // whether this passes.
-    const contentLayer = (source.match(/className="[^"\n]*"/g) ?? []).find(
-      (literal) =>
-        [
-          "pt-safe-top",
-          "pr-safe-right",
-          "pb-safe-bottom",
-          "pl-safe-left",
-        ].every((token) => literal.includes(token)),
-    );
-    expect(contentLayer, "onboarding content grid class list").toBeDefined();
-    // Four, not three: the bottom is not one of the reservations the shell
-    // escapes, but this surface's last row centres a line box in a band only
-    // a little taller than the home indicator, so the surface opts in.
-    for (const token of [
-      "pt-safe-top",
-      "pr-safe-right",
-      "pb-safe-bottom",
-      "pl-safe-left",
-    ]) {
-      expect(contentLayer).toContain(token);
-    }
-    expect(source).not.toMatch(/env\(safe-area-inset/);
   });
 
   it("restores them on the sign-in content layers too, where gutters already exist to compose with", () => {

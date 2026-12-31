@@ -17,7 +17,8 @@ import {
   taskSearchQuery,
 } from "@/lib/commands/sources/epics.source";
 import { PaletteQueryProvider } from "@/lib/commands/palette-query-context";
-import type { CommandContext, CommandItem } from "@/lib/commands/types";
+import { rootCommandContext } from "@/lib/commands/test-support/root-command-context";
+import type { CommandItem } from "@/lib/commands/types";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { EpicViewTab } from "@/stores/epics/canvas/types";
 import type { WorktreeHostEntryV12 } from "@traycer/protocol/host/worktree-schemas";
@@ -56,6 +57,7 @@ function historyResult(
     },
     worktreesByEpicId: new Map<string, readonly WorktreeHostEntryV12[]>(),
     chatHostFilterUnsupported: false,
+    filterUnsupported: null,
     // `null` = the host made no completeness statement about this page, which
     // is the honest fixture value: the palette source under test never reads
     // it, so claiming a definite answer here would be inventing evidence.
@@ -68,6 +70,7 @@ function historyResult(
     data,
     isPending: false,
     isFetching: false,
+    isSearching: false,
     error: null,
     hostId: "host-1",
     sort: "recent",
@@ -79,6 +82,8 @@ function historyResult(
     activityRefreshScope: "fixture-recent-list",
     refetch: () => Promise.resolve(),
     refetchTasks: () => Promise.resolve(),
+    refetchOnScreen: () => Promise.resolve(),
+    pageIdentity: "fixture-page",
     fetchNextPage: () => undefined,
     fetchAllItems: () => Promise.resolve([]),
     hasNextPage: false,
@@ -96,6 +101,8 @@ function historyResult(
 interface HistoryItemOverrides {
   readonly epicId: string;
   readonly title?: string;
+  readonly updatedAtMs?: number;
+  readonly recentAtMs?: number;
   readonly pullRequestNumbers?: ReadonlyArray<string>;
   readonly worktreeBranches?: ReadonlyArray<string>;
   readonly linkedRepos?: ReadonlyArray<string>;
@@ -111,9 +118,10 @@ function historyItem(overrides: HistoryItemOverrides): HistoryItem {
     title: overrides.title ?? "Untitled row",
     initialUserPrompt: "",
     createdAtMs: 0,
-    updatedAtMs: 0,
+    updatedAtMs: overrides.updatedAtMs ?? 0,
     updatedLabel: "",
     updatedBucket: "today",
+    recentAtMs: overrides.recentAtMs,
     linkedRepos: overrides.linkedRepos ?? [],
     linkedWorkspaces: [],
     chatHostIds: null,
@@ -123,31 +131,6 @@ function historyItem(overrides: HistoryItemOverrides): HistoryItem {
     ownership: "mine",
     permissionRole: null,
     isPinned: false,
-  };
-}
-
-function ctx(): CommandContext {
-  return {
-    pathname: "/",
-    router: {
-      getPathname: () => "/",
-      navigateHome: () => undefined,
-      navigateSettings: () => undefined,
-      navigateToEpic: () => undefined,
-      navigateToEpicTab: () => undefined,
-      navigateToEpicList: () => undefined,
-      navigateSettingsSection: () => undefined,
-      navigateToTabIntent: () => undefined,
-      goBack: () => undefined,
-      goForward: () => undefined,
-      isHistoryNavAvailable: () => false,
-      canGoBack: () => false,
-      canGoForward: () => false,
-    },
-    activeTabId: null,
-    activeEpicId: null,
-    focusedComposerKind: null,
-    targetGroupId: null,
   };
 }
 
@@ -170,7 +153,7 @@ interface MountedEpicsItems {
 function mountEpicsItems(query: string): MountedEpicsItems {
   let captured: ReadonlyArray<CommandItem> = [];
   function Probe() {
-    captured = epicsSource.useItems(ctx());
+    captured = epicsSource.useItems(rootCommandContext());
     return null;
   }
   render(
@@ -266,6 +249,26 @@ describe("epicsSource", () => {
     ]) {
       expect(item.keywords).toContain(keyword);
     }
+  });
+
+  it("carries the latest history activity time without changing task search text", () => {
+    const row = historyItem({
+      epicId: "epic-active-row",
+      title: "Release train",
+      updatedAtMs: 10,
+      recentAtMs: 30,
+      worktreeBranches: ["release/next"],
+    });
+    mockState.result = historyResult([row]);
+
+    const item = captureEpicsItems("release").find(
+      (candidate) => candidate.id === "epic:epic-active-row",
+    );
+
+    expect(item).toBeDefined();
+    expect(item?.label).toBe("Release train");
+    expect(item?.keywords).toContain("release/next");
+    expect(item?.taskActivityAtMs).toBe(30);
   });
 
   it("keeps the PR/branch-matched item alive under the palette's cmdk filter", () => {
@@ -373,6 +376,7 @@ describe("epicsSource", () => {
     if (item === undefined) throw new Error("item missing");
     expect(item.description).toBe("Open");
     expect(item.keywords).toEqual(["task", "epic", "open"]);
+    expect(item.taskActivityAtMs).toBeUndefined();
   });
 
   // The palette has no row to show a delete in, and opening a task the host is

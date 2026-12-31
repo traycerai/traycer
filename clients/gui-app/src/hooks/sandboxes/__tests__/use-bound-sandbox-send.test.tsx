@@ -22,6 +22,7 @@ import {
   UNKNOWN_PENDING_SEND_FACTS,
 } from "@/lib/sandboxes/pending-sandbox-send-transition";
 import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
+import { NO_FILES } from "@/lib/composer/message-files";
 
 const catalogue = vi.hoisted(() => ({
   data: undefined as SandboxCatalogue | undefined,
@@ -56,6 +57,7 @@ function resting(state: "suspended" | "stopped"): RestingChatSandbox {
 
 const INPUT: ChatComposerSubmitInput = {
   content: MESSAGE_CONTENT,
+  files: NO_FILES,
   contentText: "fix the login bug",
   attachments: [],
   settings: PICKED_SETTINGS,

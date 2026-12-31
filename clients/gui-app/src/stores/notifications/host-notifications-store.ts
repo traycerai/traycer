@@ -14,15 +14,15 @@ import {
   hostNotificationsSubscribeClientFrameSchema,
   hostNotificationsSubscribeClientFrameSchemaV15,
   hostNotificationsSubscribeClientFrameSchemaV19,
-  hostNotificationsSubscribeServerFrameSchemaV111,
-  type HostNotificationCloudEntryV212,
+  hostNotificationsSubscribeServerFrameSchemaV112,
+  type HostNotificationCloudEntryV217,
   type HostNotificationsCloudLanePresenceV19,
   type HostNotificationsAttentionCursor,
   type HostNotificationsChronologicalCursor,
   type HostNotificationsSubscribeClientFrameV15,
   type HostNotificationsSubscribeClientFrameV19,
   type HostNotificationsSubscribeOpenRequestV19,
-  type HostNotificationsSubscribeServerFrameV111,
+  type HostNotificationsSubscribeServerFrameV112,
   type HostNotificationsSummaryV110,
 } from "@traycer/protocol/host/notifications/contracts";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
@@ -69,10 +69,10 @@ export const HOST_NOTIFICATIONS_PRESENCE_HEARTBEAT_MS = 5_000;
  * negotiated version drops back, and every older minor's frames are strict
  * subsets of this union and still parse.
  */
-export type HostNotificationFeedEntry = HostNotificationCloudEntryV212;
+export type HostNotificationFeedEntry = HostNotificationCloudEntryV217;
 
 export type HostNotificationsFeedFrame = Extract<
-  HostNotificationsSubscribeServerFrameV111,
+  HostNotificationsSubscribeServerFrameV112,
   | { readonly kind: "snapshot" }
   | { readonly kind: "partitionSnapshot" }
   | { readonly kind: "upserted" }
@@ -140,13 +140,8 @@ export interface HostCopyReport {
    */
   readonly copyReport: number | null;
   /**
-   * The report said `serving: false` with a copy version. The host then
-   * serves that stream the copy delta and leaves it out of its per-user lane
-   * answer (`CloudLanePresence.servesUser`), so the `home: "local"` arms of
-   * this client's own unary calls to it no longer follow this client's lane:
-   * a bulk write that must reach the whole origin while the lane is down
-   * leaves `home` out instead. A `serving: null` report (the host's own
-   * relay is the lane) stays in that answer and keeps `home: "local"`.
+   * A reader of a copy delta can see rows backed by the cloud account.
+   * Marking those rows read still requires a current cloud verdict.
    */
   readonly deltaReader: boolean;
 }
@@ -1288,7 +1283,7 @@ export function openHostNotificationsStream(
       // the `partitionSnapshot` frame too. The superset parses every minor
       // the client can be served.
       const parsed =
-        hostNotificationsSubscribeServerFrameSchemaV111.safeParse(envelope);
+        hostNotificationsSubscribeServerFrameSchemaV112.safeParse(envelope);
       if (!parsed.success) {
         reconnect();
         return;
@@ -1407,7 +1402,7 @@ export function openHostNotificationsStream(
    */
   function applyOriginFrame(
     hostId: string,
-    frame: HostNotificationsSubscribeServerFrameV111,
+    frame: HostNotificationsSubscribeServerFrameV112,
   ): void {
     if (frame.kind === "snapshot" || frame.kind === "partitionSnapshot") {
       reopenScheduler.resetBackoff();

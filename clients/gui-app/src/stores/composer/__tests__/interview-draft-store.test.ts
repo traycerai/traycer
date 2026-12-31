@@ -442,6 +442,7 @@ describe("host-mirror bookkeeping", () => {
       beforeSync?.draftId ?? "",
       4,
       Number.POSITIVE_INFINITY,
+      undefined,
     );
     expect(interviewDraftIsDirty(beforeSync?.draftId ?? "")).toBe(false);
 

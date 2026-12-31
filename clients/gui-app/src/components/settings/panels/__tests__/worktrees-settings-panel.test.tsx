@@ -439,6 +439,7 @@ beforeEach(() => {
     searchText: "",
     sortMode: DEFAULT_WORKTREE_SORT_MODE,
     tierFilters: EMPTY_WORKTREE_TIER_FILTERS,
+    inactiveDays: null,
   });
   useWorktreesSettingsSelectionStore.setState({
     selectedPathsByHost: new Map(),
@@ -1200,7 +1201,9 @@ describe("WorktreesList delete flow", () => {
     expect(actionBar.className).toContain("ring-foreground");
     expect(actionBar.className).toContain("bg-popover");
     within(actionBar).getByText("1 selected");
-    within(actionBar).getByText("Delete 1 worktree");
+    within(actionBar).getByRole("button", {
+      name: "Delete 1 selected worktree",
+    });
     expect(
       within(actionBar).getByTestId("worktrees-list-delete-selected").className,
     ).toContain("whitespace-nowrap");
@@ -1359,7 +1362,7 @@ describe("WorktreesList delete flow", () => {
         "@xs/worktrees-toolbar:col-span-2",
       );
       expect(search.parentElement?.className).toContain(
-        "@lg/worktrees-toolbar:col-span-3",
+        "@lg/worktrees-toolbar:col-span-4",
       );
 
       const filter = screen.getByTestId("worktrees-filter-trigger");
@@ -1737,7 +1740,7 @@ describe("WorktreesList delete flow", () => {
       name: "Worktree actions for feat-clean",
     });
     expect(trigger.className).not.toContain("opacity-0");
-    expect(trigger.className).not.toContain("group-hover/worktree-row");
+    expect(trigger.className).not.toContain("group-hover/selectable-row");
 
     const menu = within(row as HTMLElement).getByTestId(
       "worktree-row-actions-menu",
@@ -2736,6 +2739,123 @@ describe("WorktreesList delete flow", () => {
     expect(streamMock.closeCount).toBe(1);
   });
 
+  function reportBusy(path: string): void {
+    act(() => {
+      callbacksFor(path).onFailed(
+        "Worktree is in use",
+        BUSY_HOLDERS,
+        "WORKTREE_BUSY",
+      );
+    });
+  }
+
+  function pressDirty(second: string): HTMLElement {
+    renderDefault();
+    selectRows(["feat-clean", "feat-dirty", "feat-busy"]);
+    fireEvent.click(screen.getByTestId("worktrees-list-delete-selected"));
+    fireEvent.click(screen.getByTestId("confirm-action"));
+    reportBusy("/wt/dirty");
+    reportBusy(second);
+    const question = screen.getByRole("dialog", {
+      name: "Delete worktree feat-dirty?",
+    });
+    const stop = within(question).getByRole("button", {
+      name: "Stop all & delete",
+    });
+    fireEvent.pointerDown(stop);
+    return stop;
+  }
+
+  it("drops a press when a new delete replaces the offer for the same path", () => {
+    const sameHost = renderHook(() =>
+      useWorktreeDeleteRun(
+        "host-a",
+        () => () => stubOpenStreamTransport(),
+        vi.fn(),
+      ),
+    );
+    renderDefault();
+    confirmDelete("feat-clean");
+    reportBusy("/wt/clean");
+    const pressed = screen.getByRole("button", { name: "Stop all & delete" });
+    fireEvent.pointerDown(pressed);
+    const target = entry({ worktreePath: "/wt/clean", branch: "feat-clean" });
+    act(() => {
+      sameHost.result.current.start(target, null, false);
+      callbacksFor("/wt/clean").onFailed(
+        "In use again",
+        BUSY_HOLDERS,
+        "WORKTREE_BUSY",
+      );
+    });
+    screen.getByRole("dialog", { name: "Delete worktree feat-clean?" });
+    fireEvent.pointerUp(pressed);
+    fireEvent.click(pressed);
+    expect(streamMock.stopOwnersByPath.get("/wt/clean")).toBe(false);
+  });
+
+  it.each(["busy", "unreachable", "declined"])(
+    "keeps Stop all & delete on the pressed worktree when another computer reports %s",
+    (outcome) => {
+      const other = renderHook(() =>
+        useWorktreeDeleteRun(
+          "host-b",
+          () => () => stubOpenStreamTransport(),
+          vi.fn(),
+        ),
+      );
+      const target = entry({ worktreePath: "/wt/other", branch: "other" });
+      act(() => other.result.current.start(target, null, false));
+      act(() => other.result.current.background());
+
+      const stop = pressDirty("/wt/clean");
+      if (outcome === "busy") reportBusy("/wt/other");
+      else if (outcome === "declined")
+        act(() => callbacksFor("/wt/other").onComplete(false));
+      else
+        act(() =>
+          callbacksFor("/wt/other").onFailed(
+            "Unreachable",
+            undefined,
+            undefined,
+          ),
+        );
+      fireEvent.pointerUp(stop);
+      fireEvent.click(stop);
+
+      expect(streamMock.stopOwnersByPath.get("/wt/clean")).toBe(false);
+      expect(streamMock.stopOwnersByPath.get("/wt/dirty")).toBe(true);
+      expect(other.result.current.target).toBe(target);
+    },
+  );
+
+  it("keeps each busy worktree question in place until answered and forces only the chosen one", () => {
+    const pressed = pressDirty("/wt/busy");
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    fireEvent.pointerUp(pressed);
+    fireEvent.click(pressed);
+    expect(streamMock.commandCount).toBe(1);
+
+    screen.getByRole("dialog", { name: "Delete worktree feat-busy?" });
+    reportBusy("/wt/clean");
+    screen.getByRole("dialog", { name: "Delete worktree feat-busy?" });
+    fireEvent.click(screen.getByRole("button", { name: "Stop all & delete" }));
+    expect(streamMock.stopOwnersByPath).toEqual(
+      new Map([
+        ["/wt/dirty", false],
+        ["/wt/busy", true],
+        ["/wt/clean", false],
+      ]),
+    );
+    act(() => callbacksFor("/wt/busy").onComplete(true));
+    fireEvent.click(screen.getByTestId("worktree-delete-close-button"));
+
+    screen.getByRole("dialog", { name: "Delete worktree feat-clean?" });
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByText(/\d+\/\d+ deleted/)).toBeNull();
+    expect(screen.queryByTestId("worktree-row-deleting-spinner")).toBeNull();
+  });
+
   it("opens the force-delete dialog on a typed busy refusal and retries with stopOwners", () => {
     renderDefault();
     confirmDelete("feat-clean");
@@ -3275,6 +3395,65 @@ describe("WorktreesList confirm-time re-check", () => {
     fireEvent.click(screen.getByTestId("worktrees-list-delete-selected"));
     fireEvent.click(screen.getByTestId("confirm-action"));
     expect(streamMock.paths).toEqual(["/wt/merged"]);
+  });
+
+  it("inactivity filter shows only old enough rows, and select-all deletes just those", () => {
+    const daysAgo = (days: number): number =>
+      Date.now() - days * 24 * 60 * 60 * 1_000;
+    render(
+      renderWith(new QueryClient(), [
+        { ...merged("/wt/old", "feat-old"), lastActivityAt: daysAgo(40) },
+        { ...merged("/wt/recent", "feat-recent"), lastActivityAt: daysAgo(2) },
+        merged("/wt/unknown", "feat-unknown"),
+      ]),
+    );
+    const visible = (): string[] =>
+      ["feat-old", "feat-recent", "feat-unknown"].filter(
+        (branch) =>
+          screen.queryByRole("button", {
+            name: `Delete worktree ${branch}`,
+          }) !== null,
+      );
+    const chooseThirtyDays = (): void => {
+      fireEvent.click(
+        within(screen.getByTestId("worktrees-inactive-popover")).getByRole(
+          "button",
+          { name: "30 days" },
+        ),
+      );
+    };
+
+    const customDays = (): HTMLElement =>
+      screen.getByRole("textbox", { name: "Custom inactivity days" });
+    const refuseNumber = (): void => {
+      fireEvent.change(customDays(), { target: { value: "400" } });
+      fireEvent.blur(customDays());
+      expect(customDays().getAttribute("aria-invalid")).toBe("true");
+    };
+    const expectEmptyField = (): void => {
+      expect(customDays().getAttribute("aria-invalid")).toBe("false");
+      expect(customDays().getAttribute("value")).toBe("");
+    };
+
+    fireEvent.click(screen.getByTestId("worktrees-inactive-trigger"));
+    // Clearing drops a refused number, with a threshold set or without one.
+    refuseNumber();
+    fireEvent.click(screen.getByTestId("worktrees-inactive-clear"));
+    expectEmptyField();
+
+    chooseThirtyDays();
+    expect(visible()).toEqual(["feat-old"]);
+
+    refuseNumber();
+    fireEvent.click(screen.getByTestId("worktrees-inactive-clear"));
+    expect(visible()).toEqual(["feat-old", "feat-recent", "feat-unknown"]);
+    expectEmptyField();
+
+    chooseThirtyDays();
+    fireEvent.click(screen.getByTestId("worktrees-select-all"));
+    fireEvent.click(screen.getByTestId("worktrees-list-delete-selected"));
+    fireEvent.click(screen.getByTestId("confirm-action"));
+    expect(streamMock.paths).toEqual(["/wt/old"]);
   });
 
   function atBase(path: string, branch: string): WorktreeHostEntryV16 {
@@ -6286,6 +6465,72 @@ describe("WorktreesList PR-number search", () => {
     screen.getByText("No worktrees match the selected tier filters.");
     expect(screen.queryByText("No worktrees match your search.")).toBeNull();
   });
+
+  it.each([
+    {
+      searchText: "",
+      tierFilters: ["review"],
+      inactiveDays: null,
+      button: "Clear filters",
+    },
+    // A row whose last activity is unknown is hidden while this filter is on.
+    {
+      searchText: "",
+      tierFilters: [],
+      inactiveDays: 30,
+      button: "Clear filters",
+    },
+    {
+      searchText: "zzz",
+      tierFilters: [],
+      inactiveDays: null,
+      button: "Clear search",
+    },
+    {
+      searchText: "zzz",
+      tierFilters: ["review"],
+      inactiveDays: 30,
+      button: "Clear search and filters",
+    },
+  ] as const)(
+    "brings the rows back with $button for tiers $tierFilters and inactive days $inactiveDays",
+    ({ searchText, tierFilters, inactiveDays, button }) => {
+      const landed = entry({
+        worktreePath: "/wt/landed",
+        branch: "feat-landed",
+        branchStatus: { ahead: 0, behind: 0, mergedIntoDefault: true },
+      });
+      useWorktreesSettingsViewStore.setState({
+        searchText,
+        tierFilters,
+        inactiveDays,
+      });
+      renderList({
+        hostId: "host-a",
+        queryClient: new QueryClient(),
+        worktrees: [landed],
+        enrichedByPath: undefined,
+        erroredPaths: undefined,
+        seededPaths: undefined,
+        onVisiblePathsChange: undefined,
+        taskTitlesByEpicId: undefined,
+      });
+      expect(visibleBranches()).toEqual([]);
+      const clear = screen.getByTestId("worktrees-clear-narrowing");
+      expect(clear.textContent).toBe(button);
+
+      fireEvent.click(clear);
+
+      expect(screen.getByText("feat-landed")).toBeTruthy();
+      expect(screen.queryByTestId("worktrees-clear-narrowing")).toBeNull();
+      // Cleared in the remembered view too, so the next visit is not empty.
+      expect(useWorktreesSettingsViewStore.getState()).toMatchObject({
+        searchText: "",
+        tierFilters: [],
+        inactiveDays: null,
+      });
+    },
+  );
 
   it("does not hold the 'still checking' notice open for an errored row", () => {
     // An errored row is un-enriched too, but its probe SETTLED - it will never

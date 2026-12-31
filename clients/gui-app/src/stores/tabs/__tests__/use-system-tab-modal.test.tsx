@@ -1,3 +1,9 @@
+import {
+  openHostPage,
+  useHostsPageStore,
+} from "@/stores/settings/hosts-page-store";
+import { waitForRouterIdle } from "@/__tests__/wait-for-router-idle";
+import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 import { Profiler, useEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -26,7 +32,19 @@ import { useTabsStore } from "@/stores/tabs/store";
 import { openHeldHistoryTab } from "@/stores/tabs/__tests__/system-tab-test-support";
 import { tabItemId } from "@/stores/tabs/layout";
 import { systemTabOverlaySearchSchema } from "@/lib/system-tab-overlay-search";
-import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
+import { Route as LayoutRoute } from "@/routes/settings.layout";
+import {
+  __resetTabNavigationControllerForTesting,
+  __resetTabNavigationHydrationForTesting,
+  activateTabIntent,
+  historyTabIntent,
+} from "@/lib/tab-navigation";
+import {
+  navigateToLayoutRegion,
+  navigateToSettingsSection,
+} from "@/lib/settings-navigation";
+import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
+import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
 import { useHistorySearchStore } from "@/stores/home/history-search-store";
 import {
   DEFAULT_HISTORY_SEARCH,
@@ -36,6 +54,7 @@ import {
   acknowledgeSettingsOpenIntent,
   resetSettingsOpenIntentForTests,
   useSettingsOpenIntent,
+  useSettingsOpenIntentStore,
   type SettingsOpenIntent,
 } from "@/stores/tabs/settings-open-intent-store";
 
@@ -159,6 +178,45 @@ describe("settings section is store-backed, not URL-backed", () => {
     useHistorySearchStore.setState({ search: DEFAULT_HISTORY_SEARCH });
   });
 
+  it("does not reopen Settings when a move finishes before the closed route publishes its controller", async () => {
+    const router = buildModalRouter();
+    render(<RouterProvider router={router} />);
+    await waitFor(() => expect(modalProbe.current).not.toBeNull());
+    act(() =>
+      modalProbe.current?.openSettings({
+        section: "host",
+        resetToGeneral: false,
+        tab: null,
+        draft: null,
+        hostId: null,
+      }),
+    );
+    await waitFor(() =>
+      expect(modalProbe.current?.active?.kind).toBe("settings"),
+    );
+    const controller = modalProbe.current;
+    if (!controller) throw new Error("Missing Settings controller");
+    setSystemTabModalApi(controller);
+    act(() => controller.close());
+    await waitFor(() => expect(modalProbe.current?.active).toBeNull());
+    const before = useHostsPageStore.getState();
+    const navigate = vi.spyOn(router, "navigate");
+    try {
+      act(() =>
+        openHostPage({
+          hostId: "atlas",
+          followInPlace: true,
+          tab: "overview",
+          returnTo: null,
+        }),
+      );
+      expect(navigate).not.toHaveBeenCalled();
+    } finally {
+      useHostsPageStore.setState(before);
+      navigate.mockRestore();
+    }
+  });
+
   it("openSettings puts the section in the store + only the open flag in the URL; setSection never navigates", async () => {
     const router = buildModalRouter();
     render(<RouterProvider router={router} />);
@@ -197,16 +255,58 @@ describe("settings section is store-backed, not URL-backed", () => {
     expect(navigateSpy).not.toHaveBeenCalled();
   });
 
-  it("opens Providers on Environment after a host-scoped page was retained", async () => {
+  it.each([
+    {
+      requestedTab: "providers",
+      expectedSection: "providers",
+      hostId: "studio",
+    },
+    { requestedTab: "variables", expectedSection: "shell", hostId: "studio" },
+    { requestedTab: "providers", expectedSection: "providers", hostId: null },
+    { requestedTab: "variables", expectedSection: "shell", hostId: null },
+  ] as const)(
+    "routes the host $requestedTab page to $expectedSection with host $hostId",
+    async ({ requestedTab, expectedSection, hostId }) => {
+      const router = buildModalRouter();
+      render(<RouterProvider router={router} />);
+      await waitFor(() => expect(modalProbe.current).not.toBeNull());
+
+      act(() => {
+        modalProbe.current?.openSettings({
+          section: "host",
+          resetToGeneral: false,
+          tab: requestedTab,
+          draft: null,
+          hostId,
+        });
+      });
+
+      await waitFor(() => {
+        expect(useSettingsSectionStore.getState().section).toBe(
+          expectedSection,
+        );
+        expect(useSettingsOpenIntentStore.getState().intent).toBeNull();
+        expect(useSettingsHostScopeStore.getState().pendingHostId).toBe(hostId);
+        expect(useSettingsHostScopeStore.getState().editing === null).toBe(
+          hostId === null,
+        );
+      });
+      expect(modalProbe.current?.active).toMatchObject({
+        kind: "settings",
+        section: expectedSection,
+      });
+      expect(router.state.location.search).toMatchObject({
+        settingsOverlay: true,
+      });
+    },
+  );
+
+  it("opens Providers with fresh provider navigation", async () => {
     const router = buildModalRouter();
-    useSettingsScopeStore.getState().save("providers", {
-      key: "viewer-a\0env-a\0providers",
-      hostId: "host-a",
-      provider: {
-        providerId: "codex",
-        segment: "env",
-        environmentTab: "env",
-      },
+    useSettingsScopeStore.getState().save("viewer-a", {
+      providerId: "codex",
+      segment: "env",
+      environmentTab: "env",
     });
     const initialOpen = useSettingsScopeStore.getState().opens.providers;
     render(<RouterProvider router={router} />);
@@ -223,7 +323,7 @@ describe("settings section is store-backed, not URL-backed", () => {
     });
 
     await waitFor(() => {
-      expect(useSettingsScopeStore.getState().entries.providers).toBeNull();
+      expect(useSettingsScopeStore.getState().location).toBeNull();
       expect(useSettingsScopeStore.getState().opens.providers).toBe(
         initialOpen + 1,
       );
@@ -597,6 +697,20 @@ describe("openSettings carries tab and draft into the settings-open-intent store
       path: "/settings/permissions",
       component: () => <div data-testid="settings-permissions-route" />,
     });
+    const settingsLayoutRoute = createRoute({
+      getParentRoute: () => rootRoute,
+      path: "/settings/layout",
+      // This router runs the Layout route's redirect to Appearance.
+      beforeLoad: LayoutRoute.options.beforeLoad as (args: {
+        preload: boolean;
+      }) => void,
+      component: () => <div data-testid="settings-layout-route" />,
+    });
+    const settingsAppearanceRoute = createRoute({
+      getParentRoute: () => rootRoute,
+      path: "/settings/appearance",
+      component: () => <div data-testid="settings-appearance-route" />,
+    });
     const historyRoute = createRoute({
       getParentRoute: () => rootRoute,
       path: "/epics",
@@ -606,6 +720,8 @@ describe("openSettings carries tab and draft into the settings-open-intent store
       routeTree: rootRoute.addChildren([
         indexRoute,
         settingsPermissionsRoute,
+        settingsLayoutRoute,
+        settingsAppearanceRoute,
         historyRoute,
       ]),
       history: createMemoryHistory({ initialEntries: ["/"] }),
@@ -839,6 +955,171 @@ describe("openSettings carries tab and draft into the settings-open-intent store
 
     expect(useSettingsSectionStore.getState().section).toBe("host");
     expect(navigateSpy).not.toHaveBeenCalled();
+  });
+
+  describe("a landing whose Settings never opens", () => {
+    async function renderWithBridge(width: number) {
+      setInnerWidth(width);
+      const router = buildIntentRouter();
+      render(<RouterProvider router={router} />);
+      await waitFor(() => expect(modalProbe.current).not.toBeNull());
+      act(() => {
+        setSystemTabModalApi(modalProbe.current);
+      });
+      return router;
+    }
+
+    function pendingPlace() {
+      return useSettingsSearchStore.getState().pendingReveal?.place ?? null;
+    }
+
+    afterEach(() => {
+      useSettingsSearchStore.setState({
+        pendingReveal: null,
+        handoffPending: false,
+      });
+    });
+
+    it("is dropped when another tab is opened before the held Settings tab's turn comes", async () => {
+      openHeldSettingsTab("/settings/permissions");
+      const router = await renderWithBridge(1024);
+      __resetTabNavigationHydrationForTesting();
+      act(() => {
+        navigateToLayoutRegion("contextUsage");
+      });
+      expect(pendingPlace()).toEqual({
+        kind: "region",
+        regionId: "contextUsage",
+      });
+
+      act(() => {
+        activateTabIntent(router.navigate, historyTabIntent(), undefined);
+      });
+
+      expect(pendingPlace()).toBeNull();
+    });
+
+    it("leaves a newer landing alone when the older one's turn is given up", async () => {
+      openHeldSettingsTab("/settings/permissions");
+      await renderWithBridge(1024);
+      __resetTabNavigationHydrationForTesting();
+
+      act(() => {
+        navigateToLayoutRegion("contextUsage");
+        navigateToLayoutRegion("minimap");
+      });
+
+      expect(pendingPlace()).toEqual({ kind: "region", regionId: "minimap" });
+    });
+
+    it.each([
+      { shows: "the phone's page", width: 375 },
+      { shows: "the modal", width: 1024 },
+    ])(
+      "is dropped when the person goes elsewhere before $shows is up",
+      async ({ width }) => {
+        const router = await renderWithBridge(width);
+
+        await act(async () => {
+          navigateToLayoutRegion("contextUsage");
+          await router.navigate({ to: "/epics", search: {} });
+        });
+
+        expect(router.state.location.pathname).toBe("/epics");
+        await waitFor(() => {
+          expect(pendingPlace()).toBeNull();
+        });
+      },
+    );
+
+    it("is dropped when the modal comes up on another page asked for since", async () => {
+      const router = await renderWithBridge(1024);
+
+      await act(async () => {
+        navigateToLayoutRegion("contextUsage");
+        navigateToSettingsSection("permissions");
+        await waitForRouterIdle(router);
+      });
+
+      expect(router.state.location.search).toMatchObject({
+        settingsOverlay: true,
+      });
+      await waitFor(() => {
+        expect(pendingPlace()).toBeNull();
+      });
+    });
+
+    it("is dropped when Back returns to another phone page before Layout is up", async () => {
+      const router = await renderWithBridge(375);
+      await act(async () => {
+        await router.navigate({ to: "/settings/permissions" });
+      });
+
+      await act(async () => {
+        navigateToLayoutRegion("contextUsage");
+        router.history.back();
+        await waitForRouterIdle(router);
+      });
+
+      expect(router.state.location.pathname).toBe("/settings/permissions");
+      await waitFor(() => {
+        expect(pendingPlace()).toBeNull();
+      });
+    });
+
+    it("does not land on a later visit when the person left the held Settings tab before Layout was up", async () => {
+      openHeldSettingsTab("/settings/permissions");
+      const router = await renderWithBridge(1024);
+      await act(async () => {
+        await router.navigate({ to: "/settings/permissions" });
+      });
+      await act(async () => {
+        navigateToLayoutRegion("contextUsage");
+        await router.navigate({ to: "/epics", search: {} });
+      });
+      expect(router.state.location.pathname).toBe("/epics");
+
+      await act(async () => {
+        navigateToSettingsSection("layout");
+        await waitForRouterIdle(router);
+      });
+
+      expect(router.state.location.pathname).toBe("/settings/appearance");
+      expect(pendingPlace()).toBeNull();
+    });
+
+    it("waits on for the held Settings tab once it is up", async () => {
+      openHeldSettingsTab("/settings/permissions");
+      const router = await renderWithBridge(1024);
+
+      await act(async () => {
+        navigateToLayoutRegion("contextUsage");
+        await waitForRouterIdle(router);
+      });
+
+      expect(router.state.location.pathname).toBe("/settings/appearance");
+      expect(pendingPlace()).toEqual({
+        kind: "region",
+        regionId: "contextUsage",
+      });
+    });
+
+    it.each([
+      { shows: "the phone's page", width: 375 },
+      { shows: "the modal", width: 1024 },
+    ])("waits on for $shows once it is up", async ({ width }) => {
+      const router = await renderWithBridge(width);
+
+      await act(async () => {
+        navigateToLayoutRegion("contextUsage");
+        await waitForRouterIdle(router);
+      });
+
+      expect(pendingPlace()).toEqual({
+        kind: "region",
+        regionId: "contextUsage",
+      });
+    });
   });
 
   it("a later openSettings with tab/draft both null clears a pending intent", async () => {

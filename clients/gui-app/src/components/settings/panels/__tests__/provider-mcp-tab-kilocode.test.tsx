@@ -71,7 +71,6 @@ const mcpMocks = vi.hoisted(() => ({
     scope: string;
     workspaceRoot: string | null;
     enabled: boolean;
-    pollWhilePending: boolean;
   }>,
 }));
 
@@ -199,7 +198,6 @@ vi.mock("@/hooks/providers/use-providers-mcp-list-query", () => ({
     scope: string;
     workspaceRoot: string | null;
     enabled: boolean;
-    pollWhilePending: boolean;
   }) => {
     mcpMocks.listCalls.push(args);
     if (!args.enabled) {
@@ -233,7 +231,7 @@ vi.mock("@/hooks/providers/use-providers-mcp-mutate-mutation", () => ({
 
 vi.mock("@/hooks/providers/use-providers-mcp-discover-mutation", () => ({
   useProvidersMcpDiscover: () => ({
-    mutate: mcpMocks.discoverMutate,
+    mutateAsync: mcpMocks.discoverMutate,
     isPending: false,
   }),
 }));
@@ -373,7 +371,7 @@ describe("<ProviderMcpTab /> KiloCode origin, coverage and notices", () => {
     mcpMocks.mutate.mockReset();
     mcpMocks.mutateAsync.mockReset();
     mcpMocks.mutateAsync.mockResolvedValue(undefined);
-    mcpMocks.discoverMutate.mockReset();
+    mcpMocks.discoverMutate.mockReset().mockResolvedValue(undefined);
     mcpMocks.authMutate.mockReset();
     mcpMocks.openLink.mockReset();
     mcpMocks.mutateIsPending = false;
@@ -708,8 +706,8 @@ describe("<ProviderMcpTab /> KiloCode origin, coverage and notices", () => {
 
     fireEvent.click(screen.getByRole("switch", { name: "Disable dup" }));
 
-    expect(mcpMocks.mutate).toHaveBeenCalledTimes(1);
-    expect(mcpMocks.mutate.mock.calls[0]?.[0]).toMatchObject({
+    expect(mcpMocks.mutateAsync).toHaveBeenCalledTimes(1);
+    expect(mcpMocks.mutateAsync.mock.calls[0]?.[0]).toMatchObject({
       providerId: "kilocode",
       scope: "project",
       workspaceRoot: "/Users/dev/app",

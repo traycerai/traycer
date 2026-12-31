@@ -1,28 +1,17 @@
-import type { QueryKey } from "@tanstack/react-query";
+import { ClaimPlacementRow } from "@/components/settings/team/claim-placement-row";
 import { useHostOverviewPageContext } from "@/components/settings/hosts/host-overview-page-context";
 import { useCanEditConfiguration } from "@/components/settings/environment/configuration-source";
-import {
-  claimFailureText,
-  useTeamComputerClaim,
-} from "@/hooks/auth/use-team-computers";
+import { useTeamComputerClaim } from "@/hooks/auth/use-team-computers";
 import {
   giveNotFinishedLine,
   givingComputerLine,
 } from "@/components/settings/panels/team-give-copy";
 import { useMayChangeTeamConfiguration } from "@/hooks/environment/use-may-change-team-configuration";
-import { ClaimRunningWork } from "@/components/settings/team/claim-running-work";
+import { TeamComputerClaimDialog } from "@/components/settings/team/team-computer-claim-dialog";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import type { HostOwnerPrincipal } from "@traycer/protocol/host/host-status";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { Button } from "@/components/ui/button";
-import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
-import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-  DialogDescription,
-} from "@/components/ui/dialog";
 import {
   createContext,
   useContext,
@@ -33,7 +22,6 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { Cloud, Laptop, Users } from "lucide-react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { EnvironmentHostBinding } from "@traycer/protocol/host/environment/contracts";
 import type { EnvironmentStatusResponseV14 } from "@traycer/protocol/host/environment-schemas";
@@ -49,12 +37,18 @@ import {
   MoveProgressLine,
   type MoveProgress,
 } from "@/components/settings/move/move-progress-line";
+import { useOnePlanMoveStore } from "@/stores/settings/one-plan-move-store";
+import { MoveBackdrop } from "@/components/settings/move/move-backdrop";
 import { useLocalUpgradeCardShown } from "@/components/settings/move/one-plan/local-upgrade-card";
 import type { OverviewCardLineProps } from "@/components/settings/environment/overview-card-line-props";
 import {
   hostSettingsRowModel,
   type HostSettingsRowModel,
 } from "@/components/settings/panels/host-overview-settings-card-model";
+import {
+  EnvironmentKindIcon,
+  HostOverviewRow,
+} from "@/components/settings/panels/host-overview-row";
 import { HOST_OVERVIEW } from "@/components/settings/panels/host-overview.definitions";
 import { SettingsRow } from "@/components/settings/settings-row";
 import {
@@ -70,11 +64,8 @@ import {
   type EnvironmentHostRead,
   useEnvironmentHostReadQuery,
 } from "@/hooks/environment/use-environment-host-read-query";
-import { useInventoryAnswer } from "@/components/settings/panels/use-overview-inventory";
-import {
-  hostEnvironmentBindingQueryKey,
-  readsHostBindingsFromPool,
-} from "@/hooks/environment/use-host-environment-bindings-query";
+import { useBindingAnswer } from "@/components/settings/panels/use-overview-inventory";
+import { readsHostBindingsFromPool } from "@/hooks/environment/use-host-environment-bindings-query";
 import { useEnvironmentStatusRead } from "@/hooks/environment/use-environment-reads";
 import {
   useHostNegotiatedMethodVersions,
@@ -90,6 +81,8 @@ import {
 import { openMoveDialog } from "@/stores/settings/one-plan-move-store";
 import {
   type ConfirmedMove,
+  currentConfirmedMove,
+  reconcileHostPlacement,
   useSettingsEnvironmentPickStore,
 } from "@/stores/settings/settings-environment-pick-store";
 
@@ -119,24 +112,6 @@ export interface RailFollowOwner {
   /** This app's own computer, whose id alone a re-enrolment replaces. */
   readonly isLocalMachine: boolean;
   readonly act: number;
-}
-
-function EnvironmentKindIcon(props: {
-  readonly kind: "local" | "personal" | "team";
-}): ReactNode {
-  if (props.kind === "local") {
-    return (
-      <Laptop className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-    );
-  }
-  if (props.kind === "team") {
-    return (
-      <Users className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-    );
-  }
-  return (
-    <Cloud className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-  );
 }
 
 /** The named host's Environment row on its Overview tab. */
@@ -187,16 +162,20 @@ export function HostOverviewSettingsCard(props: {
   if (model.kind === "loading" || props.status === null) {
     return (
       <>
-        <SettingsRow
+        <HostOverviewRow
           row={HOST_OVERVIEW.definitions.settingsRow}
-          control={
-            <Skeleton
-              className="h-7 w-[18ch]"
-              role="status"
-              aria-label="Reading"
+          icon={
+            <EnvironmentKindIcon
+              kind={teamOwner === null ? "personal" : "team"}
             />
           }
-        />
+        >
+          <Skeleton
+            className="h-7 w-[18ch]"
+            role="status"
+            aria-label="Reading"
+          />
+        </HostOverviewRow>
         <TransferReceipt value={props.receipt.line} />
       </>
     );
@@ -263,10 +242,7 @@ function PersonalOrLocalHostSettingsRow(props: {
   const { lineProps, setupText, isLocal, upgradeCardShown, canEdit, give } =
     props;
   const statusText =
-    setupText ??
-    (isLocal
-      ? `Local · settings stay on ${lineProps.hostName}`
-      : (give.givingLine ?? "Personal"));
+    setupText ?? (isLocal ? "Local" : (give.givingLine ?? "Personal"));
   const showMoveButton = !(isLocal && upgradeCardShown);
   let control: ReactNode = null;
   if (showMoveButton && isLocal) {
@@ -308,19 +284,27 @@ function PersonalOrLocalHostSettingsRow(props: {
       </Button>
     );
   }
+  const content = (
+    <>
+      <span className="min-w-0 wrap-anywhere">{statusText}</span>
+      <OverviewCardDetailsLine {...lineProps} />
+      {control}
+    </>
+  );
   return (
     <div className="shrink-0" data-testid="host-settings-source">
-      <SettingsRow
+      <HostOverviewRow
         row={HOST_OVERVIEW.definitions.settingsRow}
-        status={
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-            <EnvironmentKindIcon kind={isLocal ? "local" : "personal"} />
-            <span>{statusText}</span>
-            <OverviewCardDetailsLine {...lineProps} />
-          </div>
-        }
-        control={control}
-      />
+        icon={<EnvironmentKindIcon kind={isLocal ? "local" : "personal"} />}
+      >
+        {isLocal ? (
+          <ClaimPlacementRow hostId={lineProps.hostId}>
+            {content}
+          </ClaimPlacementRow>
+        ) : (
+          content
+        )}
+      </HostOverviewRow>
     </div>
   );
 }
@@ -332,6 +316,13 @@ function MoveProgressRow(
   return (
     <SettingsRow
       row={HOST_OVERVIEW.definitions.settingsRow}
+      icon={
+        <EnvironmentKindIcon
+          kind={
+            movingRunsPersonal(progress, props.status) ? "personal" : "local"
+          }
+        />
+      }
       status={
         <div className="flex flex-wrap items-center gap-1">
           <MoveProgressLine {...lineProps} progress={progress} />
@@ -417,51 +408,44 @@ function TeamOwnedHostSettingsRow(props: {
   const teamLabel = props.owner?.name ?? props.fallback?.label ?? "Team";
   return (
     <div className="shrink-0" data-testid="host-settings-source">
-      <SettingsRow
+      <HostOverviewRow
         row={HOST_OVERVIEW.definitions.settingsRow}
-        status={
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-            <EnvironmentKindIcon kind="team" />
-            <span>{teamLabel}</span>
-            <OverviewCardDetailsLine
-              client={props.client}
-              hostId={props.hostId}
-              hostName={props.hostName}
-              status={props.status}
-            />
-          </div>
-        }
-        control={
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={!props.canEdit}
-              data-testid="host-environment-move-to"
-              onClick={() =>
-                openMoveDialog({
-                  hostId: props.hostId,
-                  from: "team",
-                  to: null,
-                })
-              }
-            >
-              Move to…
-            </Button>
-            {props.isLocalMachine &&
-            props.owner !== null &&
-            props.binding !== null ? (
-              <ClaimLocalTeamComputer
-                environmentId={props.binding.environment.environmentId}
-                hostId={props.hostId}
-                hostName={props.hostName}
-                onClaimed={props.onClaimed}
-              />
-            ) : null}
-          </div>
-        }
-      />
+        icon={<EnvironmentKindIcon kind="team" />}
+      >
+        <span className="min-w-0 wrap-anywhere">{teamLabel}</span>
+        <OverviewCardDetailsLine
+          client={props.client}
+          hostId={props.hostId}
+          hostName={props.hostName}
+          status={props.status}
+        />
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={!props.canEdit}
+          data-testid="host-environment-move-to"
+          onClick={() =>
+            openMoveDialog({
+              hostId: props.hostId,
+              from: "team",
+              to: null,
+            })
+          }
+        >
+          Move to…
+        </Button>
+        {props.isLocalMachine &&
+        props.owner !== null &&
+        props.binding !== null ? (
+          <ClaimLocalTeamComputer
+            environmentId={props.binding.environment.environmentId}
+            hostId={props.hostId}
+            hostName={props.hostName}
+            onClaimed={props.onClaimed}
+          />
+        ) : null}
+      </HostOverviewRow>
     </div>
   );
 }
@@ -494,54 +478,13 @@ function ClaimLocalTeamComputer(props: {
       >
         Claim this computer
       </Button>
-      <Dialog
-        open={open}
-        onOpenChange={(next) => {
-          if (!mutation.isPending) setOpen(next);
-        }}
-      >
-        <DialogContent className="w-full sm:max-w-prose">
-          <DialogHeader>
-            <DialogTitle>Claim {props.hostName}?</DialogTitle>
-            <DialogDescription>
-              This computer will become yours. The team will lose access to it.
-            </DialogDescription>
-          </DialogHeader>
-          <ClaimRunningWork
-            hostId={props.hostId}
-            environmentId={props.environmentId}
-          />
-          {claimFailureText(mutation.error) === null ? null : (
-            <p role="alert" className="text-ui-sm text-destructive">
-              {claimFailureText(mutation.error)}
-            </p>
-          )}
-          <div className="flex flex-wrap justify-end gap-2">
-            <Button
-              type="button"
-              variant="outline"
-              disabled={mutation.isPending}
-              onClick={() => setOpen(false)}
-            >
-              Cancel
-            </Button>
-            <Button
-              type="button"
-              disabled={mutation.isPending}
-              onClick={() => mutation.mutate(props.hostId)}
-            >
-              {mutation.isPending ? (
-                <AgentSpinningDots
-                  className={undefined}
-                  testId="team-computer-claim-progress"
-                  variant={undefined}
-                />
-              ) : null}
-              Claim this computer
-            </Button>
-          </div>
-        </DialogContent>
-      </Dialog>
+      <TeamComputerClaimDialog
+        follow
+        environmentId={props.environmentId}
+        computer={open ? props : null}
+        claim={mutation}
+        onClose={() => setOpen(false)}
+      />
     </>
   );
 }
@@ -582,25 +525,14 @@ function railFollowKey(pick: EnvironmentPick): string {
   return environmentPickValue(pick);
 }
 
-// CloudPageFrame remounts the Overview on a configuration change. The
-// destination and press survive that boundary. A different host, a newer act
-// or the account transition that ends the press must never inherit it.
-function confirmedOverviewMove(hostId: string): ConfirmedMove | null {
-  const { confirmedMove, pick, acts, moveActs } =
-    useSettingsEnvironmentPickStore.getState();
-  return confirmedMove?.hostId === hostId &&
-    confirmedMove.configuration === pick &&
-    confirmedMove.act === acts &&
-    moveActs.get(hostId) === acts
-    ? confirmedMove
-    : null;
-}
-
 function railFollowOwner(
   railFollowRef: RefObject<RailFollowOwner | null>,
   hostId: string,
   isLocalMachine: boolean,
-): RailFollowOwner {
+): RailFollowOwner | null {
+  // A list refresh can mount even a different Overview behind Done. That
+  // passive opening must not take the act that will follow on dismissal.
+  if (useOnePlanMoveStore.getState().coveredBy !== null) return null;
   const held = railFollowRef.current;
   if (held !== null && held.hostId === hostId) return held;
   if (held !== null && held.isLocalMachine && isLocalMachine) {
@@ -611,53 +543,20 @@ function railFollowOwner(
   // Restoring the Overview after reload is not a new choice over a
   // pending move. Let the move's own status reader decide its destination.
   const picks = useSettingsEnvironmentPickStore.getState();
-  const waiting = picks.pendingMoves.some(
-    ({ move, act }) => move.hostId === hostId && act === picks.acts,
-  );
+  // The source can also select a sibling automatically while its own
+  // computer restarts. Only an explicit choice can supersede the move.
+  const waiting = picks.pendingMoves.find(({ act }) => act === picks.acts);
+  if (waiting && waiting.move.hostId !== hostId) return null;
   const opened = {
     hostId,
     isLocalMachine,
     act:
-      waiting || confirmedOverviewMove(hostId) !== null
+      waiting || currentConfirmedMove(picks)?.hostId === hostId
         ? picks.acts
         : picks.startFollow(),
   };
   railFollowRef.current = opened;
   return opened;
-}
-
-// The owner label can change before the binding. At the committed
-// generation the binding must identify the exact destination. A later
-// generation belongs to another move and can follow normally.
-function holdConfirmedMove(
-  owner: RailFollowOwner,
-  pick: EnvironmentPick,
-  status: EnvironmentStatusResponseV14 | null,
-  bindingCurrent: (() => boolean) | undefined,
-): boolean {
-  const confirmed = confirmedOverviewMove(owner.hostId);
-  if (confirmed === null) return false;
-  if (
-    owner.act !== confirmed.act ||
-    status === null ||
-    status.moveDestination !== null
-  )
-    return true;
-  const generation = status.sharingGeneration;
-  if (generation === null || generation < confirmed.commitGeneration)
-    return true;
-  if (
-    pick.kind !== "local" &&
-    (status.principal?.kind !== pick.kind || !bindingCurrent?.())
-  )
-    return true;
-  if (
-    generation === confirmed.commitGeneration &&
-    environmentPickValue(pick) !== environmentPickValue(confirmed.configuration)
-  )
-    return true;
-  useSettingsEnvironmentPickStore.setState({ confirmedMove: null });
-  return false;
 }
 
 function useMatchEnvironmentRail(input: {
@@ -691,7 +590,7 @@ function useMatchEnvironmentRail(input: {
     // Personal owns the rail until the person explicitly opens Local.
     if (preview) return;
     const owner = railFollowOwner(railFollowRef, hostId, isLocalMachine);
-    if (pick === null || nextKey === null) return;
+    if (owner === null || pick === null || nextKey === null) return;
     if (
       useSettingsEnvironmentPickStore
         .getState()
@@ -700,7 +599,7 @@ function useMatchEnvironmentRail(input: {
         )
     )
       return;
-    if (holdConfirmedMove(owner, pick, status, bindingCurrent)) return;
+    if (!reconcileHostPlacement(owner, pick, status, bindingCurrent)) return;
     if (pick.kind === "personal" && onOwnLocalPick) return;
     if (held.current === nextKey) return;
     held.current = nextKey;
@@ -774,7 +673,6 @@ function confirmedRailBindingSubject(
   userId: string | null,
   status: EnvironmentStatusResponseV14 | null,
 ): {
-  readonly key: QueryKey;
   readonly subject: string | null;
   readonly generation: number | null;
 } {
@@ -789,10 +687,9 @@ function confirmedRailBindingSubject(
     status.sharingGeneration < confirmed.commitGeneration ||
     status.moveDestination !== null
   ) {
-    return { key: [], subject: null, generation };
+    return { subject: null, generation };
   }
   return {
-    key: hostEnvironmentBindingQueryKey(hostId, userId),
     subject: JSON.stringify([userId, confirmed.act, status.sharingGeneration]),
     generation: status.sharingGeneration,
   };
@@ -806,20 +703,24 @@ function useConfirmedRailBinding(
   status: EnvironmentStatusResponseV14 | null,
   placement: EnvironmentHostRead,
 ): (() => boolean) | undefined {
-  const confirmed = useSettingsEnvironmentPickStore(
-    (state) => state.confirmedMove,
-  );
-  const { key, subject, generation } = confirmedRailBindingSubject(
+  const confirmed = useSettingsEnvironmentPickStore(currentConfirmedMove);
+  const arrivingHostId = useHostOverviewPageContext()?.arrivingHostId;
+  const { subject, generation } = confirmedRailBindingSubject(
     confirmed,
     hostId,
     userId,
     status,
   );
-  const answer = useInventoryAnswer(
-    key,
+  const answer = useBindingAnswer(
     placement.kind === "binding" ? placement.query : null,
     subject,
+    hostId,
+    userId,
   );
+  // The matching binding can arrive before the destination list. Retiring
+  // the confirmed move then removes the only row the page can show.
+  if (arrivingHostId === hostId && generation === confirmed?.commitGeneration)
+    return undefined;
   if (answer === null || answer.data.hostId !== hostId) return undefined;
   const binding = answer.data;
   if (
@@ -881,21 +782,26 @@ export function HostOverviewSettingsCardSlot(props: {
     if (hostId !== null && !shownFromRow && !preview)
       railFollowOwner(railFollowRef, hostId, isLocalMachine);
   }, [hostId, shownFromRow, preview, isLocalMachine, railFollowRef]);
-  if (hidden) return null;
   return (
-    <HostOverviewSettingsCard
-      key={JSON.stringify([props.hostId, userId])}
-      client={props.client}
-      hostId={props.hostId}
-      hostName={props.hostName}
-      status={status.data}
-      binding={binding.kind === "binding" ? (binding.query.data ?? null) : null}
-      owner={props.owner}
-      isLocalMachine={props.isLocalMachine}
-      receipt={props.receipt}
-      railFollowRef={railFollowRef}
-      bindingCurrent={bindingCurrent}
-    />
+    <MoveBackdrop>
+      {hidden ? null : (
+        <HostOverviewSettingsCard
+          key={JSON.stringify([props.hostId, userId])}
+          client={props.client}
+          hostId={props.hostId}
+          hostName={props.hostName}
+          status={status.data}
+          binding={
+            binding.kind === "binding" ? (binding.query.data ?? null) : null
+          }
+          owner={props.owner}
+          isLocalMachine={props.isLocalMachine}
+          receipt={props.receipt}
+          railFollowRef={railFollowRef}
+          bindingCurrent={bindingCurrent}
+        />
+      )}
+    </MoveBackdrop>
   );
 }
 

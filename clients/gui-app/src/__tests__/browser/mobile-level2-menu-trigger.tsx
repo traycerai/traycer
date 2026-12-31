@@ -1,6 +1,16 @@
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { holdWaitingPrompts } from "@/stores/notifications/__tests__/waiting-prompts-fixture";
+import { useHostNotificationsStore } from "@/stores/notifications/host-notifications-store";
+import { useState } from "react";
+import { RateLimitIconButton } from "@/components/layout/header/rate-limit-icon";
+import { ResourceMonitorPopover } from "@/components/resources/resource-monitor-popover";
+import { MobileHeaderControls } from "@/components/layout/header/mobile-header-controls";
+import { MobileTileSplitButton } from "@/components/epic-canvas/mobile/mobile-tile-header-actions";
+import { setMobileAppPlatform, setPhoneLayoutOnly } from "@/lib/mobile-app";
+import { setNativeKeyboardState } from "@/lib/native-keyboard";
 import { createRoot } from "react-dom/client";
 import { LazyMotion, domMax } from "motion/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   hostRpcRegistry,
@@ -15,11 +25,14 @@ import type { LocalHostSnapshot } from "@traycer-clients/shared/platform/runner-
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { MobileCurrentTileBar } from "@/components/epic-canvas/mobile/mobile-current-tile-bar";
+import { EpicMobileSwitcherTrigger } from "@/components/epic-canvas/mobile/epic-mobile-header-actions";
+import { useMobileTileListForm } from "@/components/epic-canvas/mobile/use-mobile-tile-level2-form";
 import { ResolvedThemeContext } from "@/providers/use-resolved-theme";
 import { useTileMinimapStore } from "@/stores/tile-minimap";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * THE LEVEL-2 MENU TRIGGER WITH A VERY LONG NAME.
@@ -69,6 +82,18 @@ const RESOLVED_THEME = {
 const params = new URLSearchParams(window.location.search);
 const width = params.get("width");
 
+const duo = params.has("duo");
+if (duo) {
+  useAuthStore.setState({ status: "signed-in" });
+  holdWaitingPrompts(2, { unreadCount: 0, attentionCount: 0 });
+  // No host summary: the bell's own state stays unknown under the amber mark.
+  useHostNotificationsStore.getState().markSummaryUnknown();
+  setMobileAppPlatform("ios");
+  setPhoneLayoutOnly(true);
+  document.documentElement.style.setProperty("--safe-area-inset-right", "84px");
+  window.dispatchEvent(new Event("resize"));
+}
+
 const TILE: EpicCanvasTileRef = {
   id: "fixture-spec",
   instanceId: "fixture-spec-inst",
@@ -104,6 +129,64 @@ export function TileBarSurface(): React.ReactElement {
   );
 }
 
+function RailFixture() {
+  const [split, setSplit] = useState(false);
+  const [second, setSecond] = useState(false);
+  const [selected, setSelected] = useState("");
+  const form = useMobileTileListForm("fixture-tab");
+  return (
+    <>
+      <EpicMobileSwitcherTrigger tabId="fixture-tab" />
+      <MobileHeaderControls tabId="fixture-tab">
+        <RateLimitIconButton form="glyph" />
+        <ResourceMonitorPopover
+          trigger="header-button"
+          form="glyph"
+          claimsOpenAction
+        />
+      </MobileHeaderControls>
+      <button
+        type="button"
+        onClick={() =>
+          setNativeKeyboardState({ open: true, transitioning: false })
+        }
+      >
+        Open keyboard
+      </button>
+      <MobileCurrentTileBar
+        epicId={EPIC_ID}
+        tabId="fixture-tab"
+        tile={TILE}
+        inHeader={false}
+        railEngaged={!second}
+        onSwitch={form === "pane" ? () => setSelected("first") : null}
+        trailing={
+          split ? null : (
+            <MobileTileSplitButton onSplit={() => setSplit(true)} />
+          )
+        }
+      />
+      {split ? (
+        <MobileCurrentTileBar
+          epicId={EPIC_ID}
+          tabId="fixture-tab"
+          tile={{ ...TILE, instanceId: "other", id: "other", name: "Other" }}
+          inHeader={false}
+          railEngaged={second}
+          onSwitch={() => setSelected("second")}
+          trailing={null}
+        />
+      ) : null}
+      {split ? (
+        <button type="button" onClick={() => setSecond(true)}>
+          Focus other pane
+        </button>
+      ) : null}
+      <output>{selected}</output>
+    </>
+  );
+}
+
 const runnerHost = new MockRunnerHost({
   signInUrl: "https://auth.traycer.invalid/sign-in",
   authnBaseUrl: "http://127.0.0.1:1",
@@ -121,9 +204,7 @@ const epicHandle = openStoreForTest({
   writeCommand: null,
 });
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 
 const container = document.querySelector("#root");
 if (container === null) throw new Error("fixture root missing");
@@ -147,7 +228,7 @@ createRoot(container).render(
                   style={width === null ? undefined : { width: `${width}px` }}
                   data-testid="fixture-container"
                 >
-                  <TileBarSurface />
+                  {duo ? <RailFixture /> : <TileBarSurface />}
                 </div>
               </EpicSessionContext.Provider>
             </ResolvedThemeContext.Provider>

@@ -1,3 +1,4 @@
+import { waitingSends } from "@/lib/host/send-interest";
 import * as setup from "@/hooks/sandboxes/use-sandbox-setup-held";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { VersionedRpcRegistry } from "@traycer/protocol/framework/index";
@@ -15,10 +16,12 @@ import type { SelectionEvidenceKernel } from "@traycer-clients/shared/host-selec
 import { authEpochFor } from "@traycer-clients/shared/host-transport/remote/create-remote-transport";
 import {
   hasReadyRemoteSession,
+  waitingRemoteSessionHostIds,
   subscribeRemoteSessionReadiness,
   type IRemoteSession,
 } from "@traycer-clients/shared/host-transport/remote/index";
 import type { RequestIdProvider } from "@traycer-clients/shared/host-transport/ws-rpc-client";
+import type { AwakeChatSandboxes } from "@/lib/host/awake-chat-sandboxes";
 import { confirmRowWhenHidden } from "@/lib/host/hidden-window-row-confirm";
 import type { HostDirectoryService } from "@/lib/host/host-directory-service";
 import { buildRawHostMessengerForTarget } from "@/lib/host/host-messenger";
@@ -35,6 +38,7 @@ const KEY_SEPARATOR = "\u0000";
 
 /** A computer to watch, with the identity its session is built for. */
 interface WantedWatch {
+  readonly mayStart: boolean;
   readonly key: string;
   readonly row: RemoteHostDirectoryEntry;
 }
@@ -42,6 +46,7 @@ interface WantedWatch {
 interface ReturnWatchOptions<Registry extends VersionedRpcRegistry> {
   readonly kernel: SelectionEvidenceKernel;
   readonly directory: HostDirectoryService;
+  readonly awakeChatSandboxes: AwakeChatSandboxes;
   readonly requestContextProvider: RequestContextProvider;
   readonly registry: Registry;
   readonly auth: StreamAuthRevalidator;
@@ -52,9 +57,11 @@ interface ReturnWatchOptions<Registry extends VersionedRpcRegistry> {
 
 /**
  * Holds one reference on the remote session of each computer the selection
- * names in `returnWatchHostIds`, and of each listed computer whose lease is
- * dead `offline` while its row reads reachable, so that a computer coming
- * back is heard.
+ * names in `returnWatchHostIds`, of each listed computer whose lease is
+ * dead `offline` while its row reads reachable, and of each awake sandbox with
+ * a chat open here, so that a computer coming back is heard. The sandbox's
+ * chat may show the cloud's copy, which dials nothing, and this app may not
+ * have seen it wake.
  *
  * Only a live session proves a computer back: a phone or browser lease is
  * `ready` only with one in the page, and a session nobody holds closes after
@@ -78,6 +85,7 @@ interface ReturnWatchOptions<Registry extends VersionedRpcRegistry> {
 export function mountReturnWatch<Registry extends VersionedRpcRegistry>(
   options: ReturnWatchOptions<Registry>,
 ): { readonly dispose: () => void } {
+  const sends = waitingSends(options.directory);
   const held = new Map<
     string,
     {
@@ -113,16 +121,48 @@ export function mountReturnWatch<Registry extends VersionedRpcRegistry>(
       userId,
     })?.remoteTransport?.session ?? null;
 
-  // Named by the selection, or read unreachable off a dead lease (below);
-  // listed remote, and dialable.
+  // A grant can already be pending when a sibling window gives up its
+  // last socket. Recheck on lease changes and attach as well as dial start.
+  let reported = new Set<string>();
+  let attachment: symbol | null = null;
+  let epoch: string | undefined;
+  const reportDemand = (userId: string, authEpoch: string): void => {
+    const token = options.kernel.settledAttachment;
+    if (token !== attachment || epoch !== authEpoch) {
+      reported.clear();
+      attachment = token;
+      epoch = authEpoch;
+    }
+    const awaiting = waitingRemoteSessionHostIds(userId, authEpoch);
+    const pending = new Set<string>();
+    for (const lease of options.kernel.snapshot().leases) {
+      if (
+        token &&
+        lease.status === "connecting" &&
+        awaiting.has(lease.hostId)
+      ) {
+        pending.add(lease.hostId);
+        if (!reported.has(lease.hostId))
+          options.kernel.reportRelayDemand(lease.hostId);
+      }
+    }
+    reported = pending;
+  };
+
+  // Named by the selection, an awake sandbox with a chat open here, or read
+  // unreachable off a dead lease (below); listed remote, and dialable.
   const wantedWatches = (
     context: RequestContext,
   ): ReadonlyMap<string, WantedWatch> => {
     const authEpoch = authEpochFor(context.credentials);
     const wanted = new Map<string, WantedWatch>();
     const snapshot = options.kernel.snapshot();
+    reportDemand(context.identity.userId, authEpoch);
     const offline = new Set<string>();
-    const watched = new Set(snapshot.returnWatchHostIds ?? []);
+    const watched = new Set([
+      ...(snapshot.returnWatchHostIds ?? []),
+      ...options.awakeChatSandboxes.read(),
+    ]);
     // A computer whose lease is dead `offline` while its row still reads
     // reachable reads unreachable to every surface bound to it
     // (`useHostReachability`), and those surfaces dial nothing meanwhile.
@@ -136,7 +176,20 @@ export function mountReturnWatch<Registry extends VersionedRpcRegistry>(
         watched.add(lease.hostId);
       }
     }
+    const watchKey = (row: RemoteHostDirectoryEntry) =>
+      [remoteAwareOwnerIdentity(row, context.identity.userId), authEpoch].join(
+        KEY_SEPARATOR,
+      );
+    const retainOnly = new Set<string>();
+    sends.addWanted(context.identity.userId, watched, retainOnly);
+    for (const id of retainOnly) {
+      if (watched.has(id)) retainOnly.delete(id);
+      else if (held.has(id)) watched.add(id);
+    }
     observeSandboxSetup(options.directory.snapshot(), offline);
+    // The selection already names the account's whole fleet while the rows may
+    // still be those of the last launch, which cannot say who is gone since.
+    if (options.directory.awaitsFirstListing()) return wanted;
     for (const hostId of watched) {
       const row = options.directory.findById(hostId);
       if (
@@ -146,20 +199,32 @@ export function mountReturnWatch<Registry extends VersionedRpcRegistry>(
       )
         continue;
       wanted.set(hostId, {
-        key: [
-          remoteAwareOwnerIdentity(row, context.identity.userId),
-          authEpoch,
-        ].join(KEY_SEPARATOR),
+        key: watchKey(row),
+        mayStart: !retainOnly.has(hostId),
         row,
       });
     }
     return wanted;
   };
 
+  const startMissing = (
+    wanted: ReadonlyMap<string, WantedWatch>,
+    userId: string,
+  ): void => {
+    for (const [hostId, { key, row, mayStart }] of wanted) {
+      if (!mayStart || held.has(hostId)) continue;
+      const session = build(row, userId);
+      if (session === null) continue;
+      held.set(hostId, { key, session });
+      session.start();
+    }
+  };
+
   let owner: string | undefined;
   const reconcile = (retryFatal: boolean): void => {
     const context = disposed ? null : options.requestContextProvider.current();
     if (owner !== context?.identity.userId) {
+      reported.clear();
       owner = context?.identity.userId;
       setup.resetSandboxSetupOwner();
     }
@@ -175,14 +240,7 @@ export function mountReturnWatch<Registry extends VersionedRpcRegistry>(
       held.delete(hostId);
       watch.session.close();
     }
-    if (context === null) return;
-    for (const [hostId, { key, row }] of wanted) {
-      if (held.has(hostId)) continue;
-      const session = build(row, context.identity.userId);
-      if (session === null) continue;
-      held.set(hostId, { key, session });
-      session.start();
-    }
+    if (context !== null) startMissing(wanted, context.identity.userId);
   };
 
   // Starting a session reports evidence into the kernel, whose change can call
@@ -202,6 +260,7 @@ export function mountReturnWatch<Registry extends VersionedRpcRegistry>(
     }
   };
 
+  const releaseSends = sends.subscribe(() => update(false));
   const selection = options.kernel.onChange(() => {
     update(false);
   });
@@ -211,14 +270,19 @@ export function mountReturnWatch<Registry extends VersionedRpcRegistry>(
   const directory = options.directory.onChange(() => {
     update(true);
   });
+  const awakeChatSandboxes = options.awakeChatSandboxes.subscribe(() => {
+    update(false);
+  });
   update(false);
 
   return {
     dispose: () => {
       disposed = true;
+      releaseSends();
       selection.dispose();
       readiness();
       directory.dispose();
+      awakeChatSandboxes();
       update(false);
     },
   };

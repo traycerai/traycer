@@ -1,13 +1,20 @@
-import type { HistoryLocation, RouterHistory } from "@tanstack/react-router";
+import {
+  defaultParseSearch,
+  type HistoryLocation,
+  type RouterHistory,
+} from "@tanstack/react-router";
 import { parseEpicTabHref } from "@/lib/history-navigation";
 import {
-  hrefSearchParams,
   parseNestedFocusTargetFromHref,
+  type NestedFocusTarget,
 } from "@/lib/epic-nested-focus-route";
 import {
   markExplicitNestedFocusIntent,
   markReturnedToNestedFocusRequest,
+  nameExplicitlyChosenTile,
+  nestedFocusRequestIdentity,
 } from "@/lib/nested-focus-navigation-intent";
+import { normalizeEpicFocusSearch } from "@/routes/epic-route-search";
 
 /**
  * What a committed history destination says about a pending artifact-focus
@@ -22,7 +29,7 @@ import {
  */
 type TraversedFocusDecision =
   /** The destination names a tile. Landing on it is choosing it. */
-  | "chose-tile"
+  | { readonly kind: "chose-tile"; readonly target: NestedFocusTarget }
   /**
    * The destination carries the request itself and names no tile - the person
    * has come back TO the request.
@@ -43,9 +50,13 @@ type TraversedFocusDecision =
    * one on every root `StrictMode` replay, so reading a return off absence
    * would make a dev-mode replay revive a request the person had left.
    */
-  | "returned-to-request"
+  | {
+      readonly kind: "returned-to-request";
+      /** Which request ({@link nestedFocusRequestIdentity}). */
+      readonly request: string;
+    }
   /** Nothing about a focus request. */
-  | "nothing";
+  | { readonly kind: "nothing" };
 
 interface EpicTabFocusDestination {
   readonly epicId: string;
@@ -53,15 +64,22 @@ interface EpicTabFocusDestination {
   readonly decision: TraversedFocusDecision;
 }
 
-function readFocusDestination(href: string): EpicTabFocusDestination | null {
-  const epicTab = parseEpicTabHref(href);
+function readFocusDestination(
+  location: HistoryLocation,
+): EpicTabFocusDestination | null {
+  const epicTab = parseEpicTabHref(location.href);
   if (epicTab === null) return null;
   const decision = ((): TraversedFocusDecision => {
-    if (parseNestedFocusTargetFromHref(href) !== null) return "chose-tile";
-    const requested = hrefSearchParams(href).get("focusArtifactId");
-    return requested === null || requested.length === 0
-      ? "nothing"
-      : "returned-to-request";
+    const target = parseNestedFocusTargetFromHref(location.href);
+    if (target !== null) return { kind: "chose-tile", target };
+    // Read as the router hands the route its search, so the request named
+    // here is the one the route carries once it commits.
+    const request = nestedFocusRequestIdentity(
+      normalizeEpicFocusSearch(defaultParseSearch(location.search)),
+    );
+    return request === null
+      ? { kind: "nothing" }
+      : { kind: "returned-to-request", request };
   })();
   return { epicId: epicTab.epicId, tabId: epicTab.tabId, decision };
 }
@@ -126,9 +144,9 @@ function entryIdentity(location: HistoryLocation): string {
  *    uncovered for exactly that reason, which left the defect live on the web.
  * 2. On that same plain history, the BROWSER's own back and forward - its
  *    buttons, its keyboard shortcut - move the stack without this app's
- *    commands being called at all. The desktop and phone gestures are NOT in
- *    this set: `DesktopHistorySwipes` and the mobile swipe both go through
- *    `goBack`/`goForward`, and the branded memory stack is not moved by the
+ *    commands being called at all. The desktop gesture and the phone's system
+ *    back are NOT in this set: `DesktopHistorySwipes` and `useSystemBack` both
+ *    go through `goBack`/`goForward`, and the branded memory stack is not moved by the
  *    browser's own navigation.
  *
  * Both are answered by reading what happened: the notification says whether
@@ -159,14 +177,21 @@ export function observeNestedFocusTraversals(
     // later landing against an entry the person has long since left.
     lastIdentity = identity;
     if (!moved || !isHistoryTraversalAction(action.type)) return;
-    const destination = readFocusDestination(location.href);
+    const destination = readFocusDestination(location);
     if (destination === null) return;
-    if (destination.decision === "chose-tile") {
-      markExplicitNestedFocusIntent(destination.epicId, destination.tabId);
+    const { decision } = destination;
+    if (decision.kind === "chose-tile") {
+      const { epicId, tabId } = destination;
+      markExplicitNestedFocusIntent(epicId, tabId);
+      nameExplicitlyChosenTile(epicId, tabId, decision.target);
       return;
     }
-    if (destination.decision === "returned-to-request") {
-      markReturnedToNestedFocusRequest(destination.epicId, destination.tabId);
+    if (decision.kind === "returned-to-request") {
+      markReturnedToNestedFocusRequest(
+        destination.epicId,
+        destination.tabId,
+        decision.request,
+      );
     }
   });
 }

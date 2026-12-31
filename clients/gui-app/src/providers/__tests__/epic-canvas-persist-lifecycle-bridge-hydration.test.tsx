@@ -12,6 +12,11 @@ import { createEmptyCanvas } from "@/stores/epics/canvas/canvas-state";
 import { serializeEpicCanvasState } from "@/stores/epics/canvas/migrate-canvas";
 import type { EpicArtifactRef } from "@/stores/epics/canvas/types";
 import { epicCanvasKey } from "@/lib/persist";
+import {
+  SAVED_BOT_MARK,
+  savedCanvasWithMark,
+  savedMarkOf,
+} from "@/components/task-bots/__tests__/chat-mark-fixture";
 import type { DesktopJsonValue } from "@/lib/windows/types";
 
 /**
@@ -326,5 +331,50 @@ describe("browser canvas hydration through the lifecycle bridge", () => {
       JSON.stringify(pinned.htmlVersion?.manifest),
     );
     expect(control.writes).toEqual([]);
+  });
+
+  it("gives a tab's remembered mark to the account that saved it, and to no other", async () => {
+    const tile: EpicArtifactRef = {
+      id: "chat-1",
+      instanceId: "inst-chat",
+      type: "chat",
+      name: "Chat",
+      hostId: "host-1",
+    };
+    holdRead(ALICE_KEY)(
+      savedLayout("epic-1", "tab-1", savedCanvasWithMark(tile, SAVED_BOT_MARK)),
+    );
+    holdRead(BOB_KEY)(
+      savedLayout("epic-1", "tab-1", savedCanvasWithMark(tile, undefined)),
+    );
+    renderBridge();
+    await waitFor(() => expect(control.hydrated).toBe(true));
+    const heldMark = () =>
+      savedMarkOf(
+        useEpicCanvasStore.getState().canvasByTabId["tab-1"]?.tilesByInstanceId[
+          tile.instanceId
+        ],
+      );
+    const switchTo = async (email: string, key: string) => {
+      act(() => {
+        signIn(email);
+      });
+      await act(async () => {
+        await rehydrations.get(key);
+      });
+    };
+
+    await switchTo(ALICE_EMAIL, ALICE_KEY);
+    expect(heldMark()).toMatchObject({ kind: "bot" });
+    act(() => {
+      signOut();
+    });
+    await waitFor(() =>
+      expect(useEpicCanvasStore.getState().canvasByTabId).toEqual({}),
+    );
+    await switchTo(BOB_EMAIL, BOB_KEY);
+    expect(heldMark()).toBeUndefined();
+    await switchTo(ALICE_EMAIL, ALICE_KEY);
+    expect(heldMark()).toMatchObject({ kind: "bot" });
   });
 });

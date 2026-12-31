@@ -1,5 +1,6 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
+import { installFrameReader } from "./support/painted-frames.ts";
 import { fixture, nextFrames } from "./support/fixtures.ts";
 
 const CHIP_ROW = '[data-testid="chat-dock-chip-row"]';
@@ -15,10 +16,10 @@ const SWITCHER = '[data-testid="chat-dock-switcher"]';
 
 /**
  * Narrow desktop split-pane width where `root=18` with `failed=1`, `agents=3`,
- * `chips=many`, `requests=3` overflows with the words ("3 need you", pill ~428px)
- * and fits without scrolling once it falls back to dot + "3" (~363px <= ~387px).
+ * `chips=many`, `requests=3` overflows with the words ("3 need you") beside the
+ * arrows and fits without scrolling once it falls back to dot + "3".
  */
-const NARROW_PANE_WIDTH = 540;
+const NARROW_PANE_WIDTH = 595;
 const NARROW_PANE_PARAMS = {
   working: "agents",
   agents: "3",
@@ -68,7 +69,7 @@ test.describe("open requests chip in the dock pill at 1280px", () => {
   test.use({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1 });
 
   for (const view of ["bots", "detailed"] as const) {
-    for (const preset of ["compact", "default"] as const) {
+    for (const preset of ["compact", "detailed"] as const) {
       test(`shows words in the first pill segment, opens its 3-row list in the frame, and closes on Escape (${view}, ${preset})`, async ({
         page,
       }) => {
@@ -185,6 +186,47 @@ test.describe("open requests chip in the dock pill at 1280px", () => {
     );
   });
 
+  test("paints the right words or count on the first frame at each new width", async ({
+    page,
+  }) => {
+    const errors: string[] = [];
+    page.on("pageerror", (error) => {
+      errors.push(error.message);
+    });
+    await openDock(page, { ...NARROW_PANE_PARAMS, pane: "700" });
+    await page.evaluate(async () => {
+      await document.fonts.ready;
+    });
+    await installFrameReader(page);
+    for (const width of [NARROW_PANE_WIDTH, 700]) {
+      const frames = await page.evaluate(
+        async ({ width, pill }) => {
+          const words = new Map<number, boolean>();
+          const stop = window.__inEveryFrame((frame) => {
+            const tile = document.querySelector(
+              '[data-testid="lower-dock-tile"]',
+            );
+            if (tile?.getBoundingClientRect().width !== width) return;
+            const strip = document.querySelector(pill);
+            if (!strip) throw new Error("dock missing");
+            words.set(frame, strip.hasAttribute("data-words-shown"));
+          });
+          window.__lowerDock?.set({ pane: width });
+          for (let i = 0; i < 8; i += 1)
+            await new Promise<void>((resolve) => {
+              requestAnimationFrame(() => resolve());
+            });
+          stop();
+          return [...words.values()];
+        },
+        { width, pill: PILL },
+      );
+      expect(frames.length).toBeGreaterThan(1);
+      expect(new Set(frames)).toEqual(new Set([width === 700]));
+    }
+    expect(errors).toEqual([]);
+  });
+
   test("switches cleanly between words and count as the pane narrows and widens, without flapping", async ({
     page,
   }) => {
@@ -255,6 +297,59 @@ test.describe("open requests chip in the dock pill at 1280px", () => {
     expect(bottom(pill) - box.y).toBeGreaterThanOrEqual(0.5);
     expect(bottom(pill) - box.y).toBeLessThanOrEqual(1.5);
   });
+
+  test.describe("reveal the stepped-to row when the list opens", () => {
+    test.use({ viewport: { width: 1280, height: 600 }, deviceScaleFactor: 1 });
+
+    test("stepping to a worker and then opening the words reveals its row without scrolling the page", async ({
+      page,
+    }) => {
+      await openDock(page, {
+        working: "agents",
+        agents: "3",
+        chips: "many",
+        view: "bots",
+        preset: "compact",
+        pane: "700",
+        root: "18",
+        requests: "3",
+        childRequests: "3",
+      });
+
+      const chip = page.locator(REQUESTS_CHIP);
+      const nextButton = page.getByRole("button", { name: "Next request" });
+      for (let step = 0; step < 6; step += 1) await nextButton.click();
+      await expect(
+        page.getByText(/6 of 6\. Permission for Builder/),
+      ).toHaveCount(1);
+
+      const scrollYBefore = await page.evaluate(() => window.scrollY);
+      expect(scrollYBefore).toBe(0);
+      await chip.click();
+
+      const list = page.locator(REQUESTS_LIST);
+      await expect(list).toBeVisible();
+      const currentRow = list.locator(
+        '[data-request-row][aria-current="true"]',
+      );
+      await expect(currentRow).toHaveCount(1);
+      await expect(currentRow).toContainText("Builder");
+      await nextFrames(page, 4);
+
+      const overflows = await list.evaluate(
+        (node) => node.scrollHeight > node.clientHeight,
+      );
+      expect(overflows).toBe(true);
+
+      const [listBox, rowBox] = await Promise.all([
+        boxOf(list),
+        boxOf(currentRow),
+      ]);
+      expect(rowBox.y).toBeGreaterThanOrEqual(listBox.y - 1);
+      expect(rowBox.y).toBeLessThan(bottom(listBox));
+      expect(await page.evaluate(() => window.scrollY)).toBe(0);
+    });
+  });
 });
 
 const PHONE_BASE_PARAMS = {
@@ -266,10 +361,11 @@ const PHONE_BASE_PARAMS = {
 } as const;
 
 /**
- * Narrow phone width at max text size (`root=20`) where the phone chip's
- * words ("3 need you" + "+4", ~152px) exceed `pillRoom` (~110px) and fall
- * back to dot + count + "+4" (~72px) without scrolling.
+ * At the largest text size (`root=20`) the phone chip's words, "+4" and two
+ * 44px arrows fit beside the status text on the wide phone and not on the
+ * narrow one, where the chip falls back to dot + count + "+4".
  */
+const PHONE_WORDS_WIDTH = 430;
 const PHONE_FALLBACK_WIDTH = 280;
 
 async function readLineGeometry(page: Page) {
@@ -311,12 +407,10 @@ test.describe("open requests phone chip and switcher at 390px", () => {
       "requests",
     );
 
-    const chipButton = page.locator(`${PHONE_CHIP} button`);
-    await expect(chipButton).toHaveCount(1);
-    await expect(chipButton).toHaveAttribute(
-      "data-testid",
-      "chat-dock-requests-chip",
-    );
+    const chipButton = page.locator(`${PHONE_CHIP} ${REQUESTS_CHIP}`);
+    await expect(
+      page.locator(`${PHONE_CHIP} button[data-chat-dock-chip]`),
+    ).toHaveCount(1);
     await expect(chipButton.locator("[data-segment-words]")).toBeVisible();
     await expect(chipButton.locator("[data-segment-words]")).toHaveText(
       "3 need you",
@@ -346,13 +440,14 @@ test.describe("open requests phone chip and switcher at 390px", () => {
     await expect(firstTab).toHaveAttribute("aria-selected", "true");
   });
 
-  test("switches cleanly between words at 390px and count at the narrow phone fallback width, without flapping", async ({
+  test("switches cleanly between words on a wide phone and count at the narrow phone fallback width, without flapping", async ({
     page,
   }) => {
+    await page.setViewportSize({ width: PHONE_WORDS_WIDTH, height: 844 });
     await openDock(page, { ...PHONE_BASE_PARAMS, root: "20" });
 
     const pill = page.locator(PILL);
-    const chipButton = page.locator(`${PHONE_CHIP} button`);
+    const chipButton = page.locator(`${PHONE_CHIP} ${REQUESTS_CHIP}`);
     await expect(pill).toHaveAttribute("data-words-shown", "");
     await expect(chipButton.locator("[data-segment-words]")).toHaveText(
       "3 need you",
@@ -367,7 +462,7 @@ test.describe("open requests phone chip and switcher at 390px", () => {
     await nextFrames(page, 4);
     await expect(pill).not.toHaveAttribute("data-words-shown");
 
-    await page.setViewportSize({ width: 390, height: 844 });
+    await page.setViewportSize({ width: PHONE_WORDS_WIDTH, height: 844 });
     await nextFrames(page, 4);
     await expect(pill).toHaveAttribute("data-words-shown", "");
     await expect(chipButton.locator("[data-segment-words]")).toHaveText(
@@ -386,7 +481,7 @@ test.describe("open requests phone chip at 360px", () => {
   }) => {
     await openDock(page, { ...PHONE_BASE_PARAMS });
 
-    const chipButton = page.locator(`${PHONE_CHIP} button`);
+    const chipButton = page.locator(`${PHONE_CHIP} ${REQUESTS_CHIP}`);
     await expect(page.locator(PILL)).toHaveAttribute("data-words-shown", "");
     await expect(chipButton.locator("[data-segment-words]")).toHaveText(
       "3 need you",
@@ -413,7 +508,7 @@ test.describe("open requests phone chip fallback at narrow width and max text si
   }) => {
     await openDock(page, { ...PHONE_BASE_PARAMS, root: "20" });
 
-    const chipButton = page.locator(`${PHONE_CHIP} button`);
+    const chipButton = page.locator(`${PHONE_CHIP} ${REQUESTS_CHIP}`);
     await expect(page.locator(PILL)).not.toHaveAttribute("data-words-shown");
     await expect(chipButton.locator("[data-segment-words]")).toHaveCount(0);
     await expect(chipButton.locator("[data-chip-count]")).toBeVisible();
@@ -422,6 +517,16 @@ test.describe("open requests phone chip fallback at narrow width and max text si
       "aria-label",
       /^3 need you: 3 Questions; also /,
     );
+
+    const [viewport, arrow] = await Promise.all([
+      page.evaluate(() => ({
+        scrollWidth: document.documentElement.scrollWidth,
+        clientWidth: document.documentElement.clientWidth,
+      })),
+      boxOf(page.getByRole("button", { name: "Next request" })),
+    ]);
+    expect(viewport.scrollWidth).toBe(viewport.clientWidth);
+    expect(right(arrow)).toBeLessThanOrEqual(viewport.clientWidth);
 
     const geometry = await readLineGeometry(page);
     expect(geometry.scrollWidth).toBeLessThanOrEqual(geometry.clientWidth + 1);
@@ -435,7 +540,7 @@ test.describe("review regressions: B1, B2, B3, B9, LATER", () => {
   test.describe("B1: 1px pane sweep across the words/count threshold never crashes or flaps", () => {
     test.use({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1 });
 
-    test("B1: 582->581, and 700->400->700 stepping one pixel across the threshold, produce zero errors and at most one flip each way", async ({
+    test("B1: 638->637, and 700->400->700 stepping one pixel across the threshold, produce zero errors and at most one flip each way", async ({
       page,
     }) => {
       const pageErrors: string[] = [];
@@ -460,41 +565,51 @@ test.describe("review regressions: B1, B2, B3, B9, LATER", () => {
       });
       await expect(page.locator(PILL)).toHaveAttribute("data-words-shown", "");
 
-      // Exact repro from the review: wide -> 582 -> 581.
+      // Exact repro from the review: wide -> the threshold -> one under.
       await page.evaluate(() => {
-        window.__lowerDock?.set({ pane: 582 });
+        window.__lowerDock?.set({ pane: 638 });
       });
       await nextFrames(page, 4);
       await page.evaluate(() => {
-        window.__lowerDock?.set({ pane: 581 });
+        window.__lowerDock?.set({ pane: 637 });
       });
       await nextFrames(page, 4);
       await expect(page.locator(PILL)).toBeVisible();
 
       // 700 -> 400 -> 700: one pixel at a time across the threshold (about
-      // 582 here), in both directions, where a flap would show; coarse steps
+      // 637 here), in both directions, where a flap would show; coarse steps
       // for the rest of the way.
+      await installFrameReader(page);
       const sweep = await page.evaluate(async (pillSelector) => {
-        const coarseDown = [700, 670, 640, 616];
-        const coarseLow = [520, 480, 440, 400];
+        const coarseDown = [700, 690, 680, 670];
+        const coarseLow = [560, 520, 480, 440, 400];
         const fineDown: number[] = [];
-        for (let width = 615; width >= 550; width -= 1) fineDown.push(width);
+        for (let width = 669; width >= 604; width -= 1) fineDown.push(width);
         const downWidths = [...coarseDown, ...fineDown, ...coarseLow];
         const upWidths = [...downWidths].reverse();
         const raf = (): Promise<void> =>
           new Promise((resolve) => {
             requestAnimationFrame(() => resolve());
           });
-        const sample = async (width: number) => {
-          window.__lowerDock?.set({ pane: width });
-          await raf();
-          await raf();
+        // The fixture schedules a React commit. Two animation callbacks can
+        // both precede the first paint of the requested width. Sample that
+        // first paint, even if the label is still wrong on it.
+        const tile = document.querySelector('[data-testid="lower-dock-tile"]');
+        let painted = { width: -1, present: false, words: false };
+        const stop = window.__inEveryFrame(() => {
           const pill = document.querySelector(pillSelector);
-          return {
-            width,
+          painted = {
+            width: tile?.getBoundingClientRect().width ?? -1,
             present: pill !== null,
             words: pill?.hasAttribute("data-words-shown") === true,
           };
+        });
+        const sample = async (width: number) => {
+          window.__lowerDock?.set({ pane: width });
+          do {
+            await raf();
+          } while (painted.width !== width);
+          return painted;
         };
         const down: Array<{
           width: number;
@@ -512,6 +627,7 @@ test.describe("review regressions: B1, B2, B3, B9, LATER", () => {
         for (const width of upWidths) {
           up.push(await sample(width));
         }
+        stop();
         return { down, up };
       }, PILL);
 
@@ -551,8 +667,8 @@ test.describe("review regressions: B1, B2, B3, B9, LATER", () => {
       };
       for (const width of [flipWidth(sweep.down), flipWidth(sweep.up)]) {
         expect(width).not.toBeNull();
-        expect(width).toBeGreaterThanOrEqual(550);
-        expect(width).toBeLessThanOrEqual(615);
+        expect(width).toBeGreaterThanOrEqual(604);
+        expect(width).toBeLessThanOrEqual(669);
       }
     });
   });
@@ -604,10 +720,10 @@ test.describe("review regressions: B1, B2, B3, B9, LATER", () => {
     }
   });
 
-  test.describe("B3: opening the list and expanding a child card keep chip, list, and composer in the viewport", () => {
+  test.describe("B3: opening the list and picking a child's request keep chip, list, card and composer in the viewport", () => {
     for (const scenario of [
       { name: "Compact at 600px high", height: 600, preset: "compact" },
-      { name: "Default at 650px high", height: 650, preset: "default" },
+      { name: "Detailed at 650px high", height: 650, preset: "detailed" },
     ] as const) {
       test(`B3: ${scenario.name}`, async ({ page }) => {
         await page.setViewportSize({ width: 1280, height: scenario.height });
@@ -630,27 +746,26 @@ test.describe("review regressions: B1, B2, B3, B9, LATER", () => {
         await expect(list).toBeVisible();
         await nextFrames(page, 4);
 
-        const assertInViewport = async () => {
-          const chipBox = await boxOf(chip);
-          const composerBox = await boxOf(page.locator(COMPOSER));
-          const listBox = await boxOf(list);
-          expect(chipBox.y).toBeGreaterThanOrEqual(0);
-          expect(composerBox.y).toBeGreaterThanOrEqual(0);
-          expect(listBox.y).toBeGreaterThanOrEqual(0);
+        const assertInViewport = async (shown: Locator) => {
+          for (const locator of [chip, page.locator(COMPOSER), shown]) {
+            const box = await boxOf(locator);
+            expect(box.y).toBeGreaterThanOrEqual(0);
+            expect(bottom(box)).toBeLessThanOrEqual(scenario.height);
+          }
         };
 
-        await assertInViewport();
+        await assertInViewport(list);
 
         await list
           .getByRole("button", { name: /Builder/ })
           .first()
           .click();
-        await expect(
-          list.getByRole("button", { name: "Allow once" }),
-        ).toBeVisible();
+        await expect(list).toHaveCount(0);
+        const allow = page.getByRole("button", { name: "Allow once" });
+        await expect(allow).toBeVisible();
         await nextFrames(page, 4);
 
-        await assertInViewport();
+        await assertInViewport(allow);
       });
 
       test(`B3b: a question arriving while the list is open (${scenario.name})`, async ({
@@ -770,66 +885,6 @@ test.describe("review regressions: B1, B2, B3, B9, LATER", () => {
 
       const firstRowBox = await boxOf(sheet.locator("button").first());
       expect(firstRowBox.y).toBeGreaterThanOrEqual(0);
-    });
-  });
-
-  test.describe("reveal on step: stepping into a scrolled list reveals the current row without scrolling the page", () => {
-    test.use({ viewport: { width: 1280, height: 600 }, deviceScaleFactor: 1 });
-
-    test("Next request reveals a child row inside the list box and leaves window.scrollY at 0", async ({
-      page,
-    }) => {
-      await openDock(page, {
-        working: "agents",
-        agents: "3",
-        chips: "many",
-        view: "bots",
-        preset: "compact",
-        pane: "700",
-        root: "18",
-        requests: "3",
-        childRequests: "3",
-      });
-
-      const chip = page.locator(REQUESTS_CHIP);
-      await chip.click();
-      const list = page.locator(REQUESTS_LIST);
-      await expect(list).toBeVisible();
-      await nextFrames(page, 4);
-
-      const overflows = await list.evaluate(
-        (node) => node.scrollHeight > node.clientHeight,
-      );
-      expect(overflows).toBe(true);
-
-      const scrollYBefore = await page.evaluate(() => window.scrollY);
-      expect(scrollYBefore).toBe(0);
-
-      const nextButton = list.getByRole("button", { name: "Next request" });
-      const currentRow = list.locator(
-        '[data-request-row][aria-current="true"]',
-      );
-      for (let step = 0; step < 6; step += 1) {
-        await nextButton.click();
-        await nextFrames(page, 2);
-        if (
-          (await currentRow.count()) === 1 &&
-          /Builder/.test((await currentRow.textContent()) ?? "")
-        ) {
-          break;
-        }
-      }
-
-      await expect(currentRow).toHaveCount(1);
-      await expect(currentRow).toContainText("Builder");
-
-      const [listBox, rowBox] = await Promise.all([
-        boxOf(list),
-        boxOf(currentRow),
-      ]);
-      expect(rowBox.y).toBeGreaterThanOrEqual(listBox.y - 1);
-      expect(rowBox.y).toBeLessThan(bottom(listBox));
-      expect(await page.evaluate(() => window.scrollY)).toBe(0);
     });
   });
 });

@@ -33,7 +33,7 @@
  * and replayed on subscribe.
  */
 import type { PluginListenerHandle } from "@capacitor/core";
-import { captureMessage, withScope } from "@sentry/browser";
+import { captureMessage, getClient, Scope, withScope } from "@sentry/browser";
 import { hostNotificationSeveritySchema } from "@traycer/protocol/host/notifications/host-notifications";
 import type {
   PushPermissionState,
@@ -1080,7 +1080,8 @@ export class MobilePushRegistration {
     };
   }
 
-  private emitClick(payload: unknown): void {
+  /** Hands the GUI a press, held until it subscribes: a tap or a chat link. */
+  emitClick(payload: unknown): void {
     if (this.clickHandler !== null) {
       this.clickHandler(payload);
       return;
@@ -1889,24 +1890,25 @@ function reportPushRegistrationFailure(reason: PushRegistrationFailure): void {
   // vocabulary leaves the process, without inherited user data or breadcrumbs,
   // plus which build and phone sent it - taken from the shell's own approved
   // copies, never from the processed event's tags or contexts.
-  withScope((scope) => {
-    scope.clear();
-    scope.addEventProcessor((event) => {
-      const details = approvedBuildAndPhoneDetails();
-      return {
-        event_id: event.event_id,
-        timestamp: event.timestamp,
-        platform: event.platform,
-        release: event.release,
-        environment: event.environment,
-        level: "error",
-        message: "Mobile push registration failed",
-        contexts: details.contexts,
-        tags: { ...details.tags, "push.failure": reason },
-      };
-    });
-    captureMessage("Mobile push registration failed", "error");
+  const scope = new Scope();
+  scope.setClient(getClient());
+  scope.addEventProcessor((event) => {
+    const details = approvedBuildAndPhoneDetails();
+    return {
+      event_id: event.event_id,
+      timestamp: event.timestamp,
+      platform: event.platform,
+      release: event.release,
+      environment: event.environment,
+      level: "error",
+      message: "Mobile push registration failed",
+      contexts: details.contexts,
+      tags: { ...details.tags, "push.failure": reason },
+    };
   });
+  withScope(scope, () =>
+    captureMessage("Mobile push registration failed", "error"),
+  );
 }
 
 function logPushFailure(context: string): (error: unknown) => void {
@@ -2005,12 +2007,18 @@ function readString(value: unknown): string | null {
  *
  * The push data carries no route `kind`, so the mapping is by presence. A row
  * that names its exact target - a browser tab that needs the person, an
- * approval, an interview or a drafted feedback block, with the host it came
- * from - opens that target, as the same row does from the notification
- * center. Otherwise it is chat when both ids exist, epic when only the epic
- * does. Anything less returns `{}`, which the bridge parses as `unknown` and
- * answers by opening the notification center - the honest fallback, never a
- * dropped tap.
+ * approval, an interview, a drafted feedback block or an agent's request, with
+ * the host it came from - opens that target, as the same row does from the
+ * notification center. Otherwise it is chat when both ids exist, epic when
+ * only the epic does. A row about a sandbox setup opens that setup when it has
+ * no chat, or one the person can no longer open, one about a connector opens
+ * the Connectors page it names, and one about an approved connection opens
+ * Connectors on that service. A row that names a message of its chat, a bot's
+ * told answer, opens the chat there. A row about a comment opens the artifact
+ * with that thread. Anything less returns `{}`, which the bridge parses as
+ * `unknown` and answers by opening the notification center - the honest
+ * fallback, never a dropped tap. The bridge also decides, by `recipient`, what
+ * a push for another account opens.
  */
 export function activationPayloadFromPushData(data: unknown): unknown {
   const record = isRecord(data) ? data : {};
@@ -2021,22 +2029,88 @@ export function activationPayloadFromPushData(data: unknown): unknown {
   const target =
     epicId !== null && originHostId !== null
       ? exactPushTarget(record, epicId, chatId)
-      : null;
+      : connectorsPagePushTarget(record);
   const route =
     target ??
-    (epicId !== null && chatId !== null
-      ? { kind: "chat", epicId, chatId }
-      : epicId !== null
-        ? { kind: "epic", epicId }
-        : null);
+    connectorsPushTarget(record) ??
+    commentPushTarget(record, epicId) ??
+    coarsePushRoute(record, epicId, chatId);
   if (entryId === null || route === null) return {};
+  const recipient = readString(record.recipient);
   return {
     kind: "notificationActivation",
     version: 1,
     route,
     feed: { source: "cloud", id: entryId },
     originHostId,
+    ...(recipient === null ? {} : { recipient }),
   };
+}
+
+/** Where a push that names no exact target goes, `null` when nowhere. */
+function coarsePushRoute(
+  record: Record<string, unknown>,
+  epicId: string | null,
+  chatId: string | null,
+): Record<string, unknown> | null {
+  const setup = setupPushTarget(record);
+  if (epicId !== null && chatId !== null) {
+    const messageId = readString(record.messageId);
+    return {
+      kind: "chat",
+      epicId,
+      chatId,
+      ...(messageId === null ? {} : { messageId }),
+      ...(setup === null ? {} : { ifGone: setup }),
+    };
+  }
+  if (setup !== null) return setup;
+  return epicId === null ? null : { kind: "epic", epicId };
+}
+
+/** The service a push says can be connected now, in its environment. */
+function connectorsPushTarget(
+  record: Record<string, unknown>,
+): Record<string, string> | null {
+  const environmentId = readString(record.connectorEnvironmentId);
+  const catalogueId = readString(record.connectorCatalogueId);
+  return environmentId === null || catalogueId === null
+    ? null
+    : { kind: "connectors", environmentId, catalogueId };
+}
+
+/** The comment thread a push is about, on its artifact in the task. */
+function commentPushTarget(
+  record: Record<string, unknown>,
+  epicId: string | null,
+): Record<string, string> | null {
+  const artifactId = readString(record.commentArtifactId);
+  const threadId = readString(record.commentThreadId);
+  return epicId === null || artifactId === null || threadId === null
+    ? null
+    : { kind: "artifact", epicId, artifactId, threadId };
+}
+
+/** The sandbox setup a push is about, by its environment and system. */
+function setupPushTarget(
+  record: Record<string, unknown>,
+): Record<string, string> | null {
+  const environmentId = readString(record.setupEnvironmentId);
+  const os = readString(record.setupOs);
+  return environmentId === null || os === null
+    ? null
+    : { kind: "sandboxSetup", environmentId, os };
+}
+
+/** The Connectors page a push is about, by its configuration and service. */
+function connectorsPagePushTarget(
+  record: Record<string, unknown>,
+): Record<string, string> | null {
+  const configurationId = readString(record.connectorsConfigurationId);
+  const service = readString(record.connectorService);
+  return configurationId === null || service === null
+    ? null
+    : { kind: "connectorsPage", configurationId, service };
 }
 
 /** The route a push's exact-target fields name, or `null` when it names none. */
@@ -2061,5 +2135,16 @@ function exactPushTarget(
   const blockId = readString(record.feedbackBlockId);
   if (blockId !== null)
     return { kind: "feedbackDraft", epicId, chatId, blockId };
+  const requestId = readString(record.requestId);
+  if (requestId !== null) {
+    const requestBlockId = readString(record.requestBlockId);
+    return {
+      kind: "chat",
+      epicId,
+      chatId,
+      requestId,
+      ...(requestBlockId === null ? {} : { requestBlockId }),
+    };
+  }
   return null;
 }

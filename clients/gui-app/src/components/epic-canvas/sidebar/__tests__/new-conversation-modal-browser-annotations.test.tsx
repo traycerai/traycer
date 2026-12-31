@@ -1,3 +1,4 @@
+import { EpicSurfaceActiveContext } from "@/components/epic-tabs/epic-surface-route-context";
 import type { ModelOption } from "@/components/home/data/landing-options";
 import { useRef, useState } from "react";
 import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -301,6 +302,9 @@ vi.mock("@/hooks/host/use-composer-placement", () => ({
     submitTarget: PLACEMENT_TARGET,
     hostLabelFor: () => PLACEMENT_TARGET.hostLabel,
     followsEffective: true,
+    nothingCanTake: false,
+    ownerPending: false,
+    thisComputerAllowed: true,
   }),
 }));
 
@@ -318,11 +322,6 @@ vi.mock("@/hooks/epic/use-epic-session-host-id", () => ({
   useEpicSessionHostId: () => HOST_ID,
 }));
 
-// The agent gates read the placement host's own lists; nothing here stages a
-// sandbox or sits on one, so none of them holds or refuses a send.
-vi.mock("@/hooks/sandboxes/use-sandbox-agent-gate", () => ({
-  useSandboxAgentGate: () => ({ blocked: false, hint: null, notice: null }),
-}));
 vi.mock("@/hooks/sandboxes/use-staged-send-sign-in-check", () => ({
   useStagedSendSignInCheck: () => ({
     check: () => null,
@@ -339,6 +338,7 @@ vi.mock("@/hooks/providers/use-providers-list-query", () => ({
   }),
 }));
 
+const packGate = vi.hoisted(() => ({ waiting: false }));
 vi.mock("@/components/home/hooks/use-composer-toolbar-store", async () => {
   const { createStore } = await import("zustand/vanilla");
   type ToolbarAccount = {
@@ -370,6 +370,7 @@ vi.mock("@/components/home/hooks/use-composer-toolbar-store", async () => {
     readonly serviceTier: string;
     readonly agentMode: string;
     readonly catalog: {
+      readonly waitingForPack?: boolean;
       readonly hostId?: string | null;
       readonly harnesses: ReadonlyArray<string> | undefined;
       readonly modelsLoaded?: boolean;
@@ -457,7 +458,12 @@ vi.mock("@/components/home/hooks/use-composer-toolbar-store", async () => {
     reasoning: "medium",
     serviceTier: "",
     agentMode: "regular",
-    catalog: { harnesses: [] },
+    catalog: {
+      harnesses: [],
+      get waitingForPack() {
+        return packGate.waiting;
+      },
+    },
   }));
   return { useComposerToolbarStore: () => store };
 });
@@ -502,6 +508,7 @@ vi.mock("@/hooks/use-epic-store", () => ({
   useEpicStore: () => ({
     chats: { byId: {}, allIds: [] },
   }),
+  useMaybeEpicStore: (_selector: unknown, fallback: unknown) => fallback,
 }));
 vi.mock("@/providers/use-runner-host", () => ({
   useRunnerHost: () => ({
@@ -572,16 +579,20 @@ vi.mock(
 );
 vi.mock("@/lib/attachments/use-attachment-blob-src", () => ({
   useEpicImageFetcher: () => vi.fn(),
-  useEpicAttachmentBytesPresence: () => null,
 }));
-vi.mock("@/stores/epics/canvas/store", () => ({
-  useEpicCanvasStore: {
-    getState: () => ({
-      markChatTitlePending: vi.fn(),
-      clearChatTitlePending: vi.fn(),
-    }),
-  },
-}));
+vi.mock("@/stores/epics/canvas/store", () => {
+  const canvas = {
+    canvasByTabId: {},
+    markChatTitlePending: vi.fn(),
+    clearChatTitlePending: vi.fn(),
+  };
+  return {
+    useEpicCanvasStore: Object.assign(
+      (selector: (state: typeof canvas) => unknown) => selector(canvas),
+      { getState: () => canvas },
+    ),
+  };
+});
 
 // Local crop bytes are read through the `landing-image-store` the composers use.
 const imageStoreMocks = vi.hoisted(() => ({
@@ -704,6 +715,7 @@ function Harness() {
                 parentId={null}
                 hostId={null}
                 dismissPickerRef={dismissPickerRef}
+                inTile={false}
                 onSubmitted={testState.onSubmitted}
               />
             </NewConversationTransientContext.Provider>
@@ -752,7 +764,9 @@ function renderOpenedModalWithBinding(
     <HostRuntimeContext.Provider value={binding}>
       <QueryClientProvider client={QUERY_CLIENT}>
         <SurfacePresentationBoundary visible focused>
-          <NewConversationModalHost epicId={EPIC_ID} tabId="tab-1" active />
+          <EpicSurfaceActiveContext value>
+            <NewConversationModalHost epicId={EPIC_ID} tabId="tab-1" />
+          </EpicSurfaceActiveContext>
           <Toaster />
         </SurfacePresentationBoundary>
       </QueryClientProvider>
@@ -1260,47 +1274,69 @@ describe("new-conversation modal: browser-annotation sidecar", () => {
     expect(useInitialChatHandoffStore.getState().handoffs).toEqual({});
   });
 
-  it("still creates when capture preparation settles under the original sign-in", async () => {
-    recordNegotiatedHostManifest(HOST_ID, {
-      "epic.createChat": { major: 1, minor: 5 },
-    });
-    realSignIn = await createRealSignInBinding();
-    useNewConversationModalStore.getState().setContent(EPIC_ID, DIRTY_CONTENT);
-    const record = annotationRecord();
-    setNewConversationAnnotations(EPIC_ID, "user-a", [record]);
-    imageStoreMocks.sessionImageBytes.mockReturnValue(null);
-    imageStoreMocks.getImageBytes.mockResolvedValue(CROP_BYTES);
+  it.each([false, true])(
+    "rechecks the computer after capture preparation (reconnecting %s)",
+    async (reconnecting) => {
+      recordNegotiatedHostManifest(HOST_ID, {
+        "epic.createChat": { major: 1, minor: 5 },
+      });
+      realSignIn = await createRealSignInBinding();
+      useNewConversationModalStore
+        .getState()
+        .setContent(EPIC_ID, DIRTY_CONTENT);
+      const record = annotationRecord();
+      setNewConversationAnnotations(EPIC_ID, "user-a", [record]);
+      imageStoreMocks.sessionImageBytes.mockReturnValue(null);
+      imageStoreMocks.getImageBytes.mockResolvedValue(CROP_BYTES);
 
-    const presses = captureWritePresses();
-    const continuationChecked = Promise.withResolvers<void>();
-    let allowContinuationCheck = false;
-    let originalPress: WritePress | null = null;
-    const writePressEnded = writePressModule.writePressEnded;
-    vi.spyOn(writePressModule, "writePressEnded").mockImplementation(
-      (press) => {
-        const ended = writePressEnded(press);
-        if (allowContinuationCheck && press === originalPress)
-          continuationChecked.resolve();
-        return ended;
-      },
-    );
-    const capture = holdAfterCapturePreparation();
-    renderModalWithBinding(TEXT, realSignIn.binding);
-    submit();
-    await capture.prepared;
-    originalPress = presses.at(0) ?? null;
-    if (originalPress === null) throw new Error("Send press was not captured");
-    expect(originalPress.signIn).not.toBeNull();
-    expect(writePressEnded(originalPress)).toBe(false);
-    expect(imageStoreMocks.getImageBytes).toHaveBeenCalledWith(CROP_HASH);
-    expect(testState.createRequests).toEqual([]);
+      const presses = captureWritePresses();
+      const continuationChecked = Promise.withResolvers<void>();
+      let allowContinuationCheck = false;
+      let originalPress: WritePress | null = null;
+      const writePressEnded = writePressModule.writePressEnded;
+      vi.spyOn(writePressModule, "writePressEnded").mockImplementation(
+        (press) => {
+          const ended = writePressEnded(press);
+          if (allowContinuationCheck && press === originalPress)
+            continuationChecked.resolve();
+          return ended;
+        },
+      );
+      const capture = holdAfterCapturePreparation();
+      renderModalWithBinding(TEXT, realSignIn.binding);
+      submit();
+      await capture.prepared;
+      originalPress = presses.at(0) ?? null;
+      if (originalPress === null)
+        throw new Error("Send press was not captured");
+      expect(originalPress.signIn).not.toBeNull();
+      expect(writePressEnded(originalPress)).toBe(false);
+      expect(imageStoreMocks.getImageBytes).toHaveBeenCalledWith(CROP_HASH);
+      expect(testState.createRequests).toEqual([]);
 
-    allowContinuationCheck = true;
-    capture.release();
-    await continuationChecked.promise;
-    await waitFor(() => expect(testState.createRequests).toHaveLength(1));
-    expect(
-      sentInitialMessage(testState.createRequests[0]).browserAnnotations,
-    ).toEqual([record]);
-  });
+      allowContinuationCheck = true;
+      packGate.waiting = reconnecting;
+      try {
+        capture.release();
+        await continuationChecked.promise;
+        if (reconnecting) {
+          expect(testState.createRequests).toEqual([]);
+          expect(testState.onSubmitted).not.toHaveBeenCalled();
+          expect(useInitialChatHandoffStore.getState().handoffs).toEqual({});
+          expect(
+            useNewConversationModalStore.getState().draftPatchesByEpicId[
+              EPIC_ID
+            ]?.content,
+          ).toEqual(DIRTY_CONTENT);
+          return;
+        }
+      } finally {
+        packGate.waiting = false;
+      }
+      await waitFor(() => expect(testState.createRequests).toHaveLength(1));
+      expect(
+        sentInitialMessage(testState.createRequests[0]).browserAnnotations,
+      ).toEqual([record]);
+    },
+  );
 });

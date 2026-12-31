@@ -1,3 +1,5 @@
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
 import { cleanup } from "@testing-library/react";
 import { afterAll, vi } from "vitest";
 
@@ -48,6 +50,7 @@ interface WorkerBaseline {
   readonly timers: Set<number>;
   readonly immediates: Set<NodeJS.Immediate>;
   readonly frames: Set<number>;
+  readonly diffEntries: readonly [string, string, string];
   readonly channels: Set<BroadcastChannel>;
   readonly listeners: TrackedListener[];
   /** A global's value where Vitest keeps it behind an accessor: `window.innerWidth = 400` changes no descriptor. */
@@ -222,9 +225,7 @@ function trackTimers(baseline: WorkerBaseline): void {
 function trackChannels(baseline: WorkerBaseline): void {
   if (typeof BroadcastChannel !== "function") return;
   const RealBroadcastChannel = BroadcastChannel;
-  globalThis.BroadcastChannel = class TrackedBroadcastChannel extends (
-    RealBroadcastChannel
-  ) {
+  globalThis.BroadcastChannel = class TrackedBroadcastChannel extends RealBroadcastChannel {
     constructor(name: string) {
       super(name);
       baseline.channels.add(this);
@@ -325,13 +326,22 @@ function readBaseline(): WorkerBaseline {
     timers: new Set(),
     immediates: new Set(),
     frames: new Set(),
+    diffEntries: [
+      fileURLToPath(import.meta.resolve("@pierre/diffs")),
+      fileURLToPath(import.meta.resolve("@pierre/diffs/react")),
+      fileURLToPath(import.meta.resolve("@pierre/diffs/edit")),
+    ],
     channels: new Set(),
     listeners: [],
     globalValues: new Map(),
     focusedInThisFile: false,
   };
   Object.defineProperty(holder, BASELINE_KEY, { value: created });
-  // Before the tracking: this listener is the worker's, not a file's to remove.
+  // Before the tracking: these listeners are the worker's, not a file's to
+  // remove. jsdom adds its own once, at the first selector it matches, and
+  // answers `:focus-visible` from the events they hear.
+  if (typeof document !== "undefined")
+    document.documentElement.matches(":focus-visible");
   scopeHasFocusToFile(created);
   trackTimers(created);
   trackChannels(created);
@@ -341,12 +351,7 @@ function readBaseline(): WorkerBaseline {
   return created;
 }
 
-/**
- * `vi.resetModules()` keeps the `mock:` nodes, and a mock node answers from its
- * cached exports, so the next file's `vi.mock` factory for the same path would
- * never run. An isolated worker clears those too.
- */
-function resetModuleGraph(): void {
+function workerMocker(): MockerLike {
   const mocker = (globalThis as { __vitest_mocker__?: MockerLike })
     .__vitest_mocker__;
   if (mocker === undefined) {
@@ -354,6 +359,16 @@ function resetModuleGraph(): void {
       "test-file-reset: Vitest no longer exposes __vitest_mocker__, so a file's vi.mock would leak into the next",
     );
   }
+  return mocker;
+}
+
+/**
+ * `vi.resetModules()` keeps the `mock:` nodes, and a mock node answers from its
+ * cached exports, so the next file's `vi.mock` factory for the same path would
+ * never run. An isolated worker clears those too.
+ */
+function resetModuleGraph(): void {
+  const mocker = workerMocker();
   mocker.reset();
   vi.resetModules();
   for (const [id, node] of mocker.evaluatedModules.idToModuleMap) {
@@ -385,6 +400,17 @@ function restoreGlobalState(): void {
   }
 }
 
+function hasRenderQueue(
+  module: unknown,
+): module is Pick<typeof import("@pierre/diffs"), "clearRenderQueue"> {
+  return (
+    typeof module === "object" &&
+    module !== null &&
+    "clearRenderQueue" in module &&
+    typeof module.clearRenderQueue === "function"
+  );
+}
+
 /** Everything one file leaves that the next must not see, in dependency order. */
 export function resetTestFileState(): void {
   vi.useRealTimers();
@@ -398,6 +424,17 @@ export function resetTestFileState(): void {
   baseline.immediates.clear();
   for (const channel of baseline.channels) channel.close();
   baseline.channels.clear();
+  // Node keeps Diffs across files. Cancelling its frame alone leaves the
+  // queue waiting forever, including the next editor's onAttach callback.
+  // Fake frames bypass our tracker. Vitest can discard exports or evaluate
+  // only a subpath, so check for references, including mocks. A worker
+  // without any reference to Diffs loads nothing from it.
+  const modules = workerMocker().evaluatedModules.idToModuleMap;
+  const [main, react, edit] = baseline.diffEntries;
+  if (modules.has(main) || modules.has(react) || modules.has(edit)) {
+    const diffs: unknown = createRequire(import.meta.url)(main);
+    if (hasRenderQueue(diffs)) diffs.clearRenderQueue();
+  }
   if (typeof globalThis.cancelAnimationFrame === "function") {
     for (const frame of baseline.frames) globalThis.cancelAnimationFrame(frame);
   }

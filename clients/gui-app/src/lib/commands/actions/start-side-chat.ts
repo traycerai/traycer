@@ -19,6 +19,10 @@ import {
   type SideChatCommandName,
 } from "@/lib/chats/side-chat-command";
 import { contentIsSubmittable } from "@/lib/composer/composer-content";
+import {
+  sendableOrTold,
+  type SuppliedFiles,
+} from "@/lib/composer/message-files";
 import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
 import { isMobileApp } from "@/lib/mobile-app";
 import { deriveWorkspaceMode } from "@/lib/worktree/workspace-mode";
@@ -98,6 +102,7 @@ export interface StartSideChatArgs {
   readonly command: SideChatCommandName;
   /** The prompt with the command stripped; empty for a bare `/btw`. */
   readonly content: JsonContent;
+  readonly files: SuppliedFiles;
   readonly browserAnnotations?: readonly BrowserAnnotationRecord[] | undefined;
   readonly settings: ChatRunSettings;
   readonly draftDeliveries?: readonly DesktopDraftDelivery[];
@@ -138,6 +143,8 @@ export interface StartedSideChat {
  * saved: nothing is created then, and the composer keeps its draft.
  */
 export function startSideChat(args: StartSideChatArgs): StartedSideChat | null {
+  const content = sendableOrTold(args.content, args.files);
+  if (content === null) return null;
   const chatId = uuidv4();
   const messageId = uuidv4();
   const clientActionId = uuidv4();
@@ -197,11 +204,11 @@ export function startSideChat(args: StartSideChatArgs): StartedSideChat | null {
     // open; the handoff finds it open and leaves it there.
     if (thread !== null) thread.open(chatId, title);
   }
-  const initialMessage: CreateChatInitialMessageV15 | null = hasMessage
+  const initialMessage: CreateChatMutationInput["initialMessage"] = hasMessage
     ? {
         messageId,
         clientActionId,
-        content: args.content,
+        content,
         ...(args.browserAnnotations?.length
           ? { browserAnnotations: [...args.browserAnnotations] }
           : {}),

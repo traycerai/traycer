@@ -1,4 +1,3 @@
-import type { AutoJudgeBilling } from "@/lib/auto-mode/auto-judge-billing";
 import { memo, use, useMemo } from "react";
 import { useStore } from "zustand";
 
@@ -7,13 +6,17 @@ import {
   catalogSupportedPermissionModes,
 } from "@/components/home/data/landing-options";
 import { useHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
-import { useAutoJudgeBilling } from "@/hooks/auto-mode/use-auto-judge-billing";
 import { useOpenPermissionSettings } from "@/hooks/settings/use-open-permission-settings";
 import { ComposerFocusLayoutContext } from "@/components/home/composer/composer-focus-layout-context";
 import { ComposerToolbarLeft } from "@/components/home/toolbar/composer-toolbar-left";
-import { ComposerToolbarRight } from "@/components/home/toolbar/composer-toolbar-right";
+import {
+  ComposerToolbarRight,
+  ComposerToolbarSend,
+} from "@/components/home/toolbar/composer-toolbar-right";
 import { DictationRecordingBar } from "@/components/home/toolbar/dictation-recording-bar";
 import type { ComposerDictationControl } from "@/components/home/toolbar/composer-mic-button";
+import { ComposerCallRow } from "@/components/layout/voice/composer-call";
+import { useComposerCallShown } from "@/components/layout/voice/use-composer-call";
 import type { DictationPreparingStatus } from "@/hooks/composer/use-dictation-availability";
 import type { ChatActiveTurn } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { ComposerToolbarStore } from "@/stores/composer/composer-toolbar-store";
@@ -75,24 +78,6 @@ function ComposerToolbarLive(props: ComposerToolbarProps) {
     props.runTargetHostId === null
       ? null
       : autoModeOfferableHere(listHarnessesLine, props.chatLineCarriesAutoMode);
-  const runHarnessId = useStore(
-    props.store,
-    (state) => state.selection.harnessId,
-  );
-  const runModelSlug = useStore(
-    props.store,
-    (state) => state.selection.modelSlug,
-  );
-  const runProfileId = useStore(
-    props.store,
-    (state) => state.selection.profileId,
-  );
-  const judgeBilling = useAutoJudgeBilling(
-    props.runTargetHostId,
-    runHarnessId,
-    runModelSlug,
-    runProfileId,
-  );
   const openPermissionSettings = useOpenPermissionSettings(
     props.runTargetHostId,
   );
@@ -100,7 +85,6 @@ function ComposerToolbarLive(props: ComposerToolbarProps) {
     <ComposerToolbarView
       {...props}
       hostKnowsAutoMode={hostKnowsAutoMode}
-      judgeBilling={judgeBilling}
       onOpenPermissionSettings={openPermissionSettings}
     />
   );
@@ -110,7 +94,6 @@ function ComposerToolbarImpl(props: ComposerToolbarProps) {
     <ComposerToolbarView
       {...props}
       hostKnowsAutoMode={null}
-      judgeBilling={null}
       onOpenPermissionSettings={null}
     />
   ) : (
@@ -120,7 +103,6 @@ function ComposerToolbarImpl(props: ComposerToolbarProps) {
 function ComposerToolbarView(
   props: ComposerToolbarProps & {
     readonly hostKnowsAutoMode: boolean | null;
-    readonly judgeBilling: AutoJudgeBilling | null;
     readonly onOpenPermissionSettings: (() => void) | null;
   },
 ) {
@@ -143,7 +125,6 @@ function ComposerToolbarView(
     runTargetHostId,
     terminalLoginSurface,
     hostKnowsAutoMode,
-    judgeBilling,
   } = props;
 
   // Left-group slices. The store is the single source for harness-level
@@ -181,6 +162,19 @@ function ComposerToolbarView(
       ? dictation
       : null;
 
+  // The same for a call placed from this box, with Send kept in it.
+  const callShown = useComposerCallShown(recordingDictation !== null, focusRow);
+  const sendProps = {
+    store,
+    canSubmit: props.presentation ? false : canSubmit,
+    attachmentPending,
+    onSubmit,
+    activeTurnStatus: props.presentation ? null : activeTurnStatus,
+    stopDisabled,
+    onStopTurn: props.presentation ? null : onStopTurn,
+    composerDisabledHint,
+  };
+
   // Both clusters render through the same `renderToolbarItem` map now that an
   // item may move between them, so both need the full prop set - what used to
   // be split into "left's props" and "right's props" is one shared object.
@@ -199,7 +193,6 @@ function ComposerToolbarView(
     // the picker's own mid-turn notice is what says so. `settingsLocked`
     // surfaces cannot flip at all.
     turnActive: activeTurnStatus !== null && !settingsLocked,
-    judgeBilling,
     onOpenPermissionSettings: props.onOpenPermissionSettings,
     settingsLocked,
     settingsPending,
@@ -210,6 +203,24 @@ function ComposerToolbarView(
     dictation,
     dictationPreparing,
   };
+
+  const recordingRow =
+    recordingDictation === null ? null : (
+      <DictationRecordingBar
+        state={recordingDictation.state}
+        getStream={recordingDictation.getStream}
+        onStop={recordingDictation.onStop}
+        onCancel={recordingDictation.onCancel}
+      />
+    );
+  const takenRow = callShown ? (
+    <ComposerCallRow
+      compact={focusRow}
+      send={<ComposerToolbarSend {...sendProps} />}
+    />
+  ) : (
+    recordingRow
+  );
 
   // No `inert` on the presentation copy (L-131). The only surface that renders
   // one is the layout editor's sample workspace, where the toolbar IS the thing
@@ -228,30 +239,14 @@ function ComposerToolbarView(
           : "grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-x-2 gap-y-1.5 px-2.5 pb-2.5 pt-1",
       )}
     >
-      {recordingDictation !== null ? (
-        <div className="col-span-2 min-w-0">
-          <DictationRecordingBar
-            state={recordingDictation.state}
-            getStream={recordingDictation.getStream}
-            onStop={recordingDictation.onStop}
-            onCancel={recordingDictation.onCancel}
-          />
-        </div>
+      {takenRow !== null ? (
+        <div className="col-span-2 min-w-0">{takenRow}</div>
       ) : (
         <>
           <div hidden={focusRow} className="contents">
             <ComposerToolbarLeft {...itemProps} />
           </div>
-          <ComposerToolbarRight
-            {...itemProps}
-            canSubmit={props.presentation ? false : canSubmit}
-            attachmentPending={attachmentPending}
-            onSubmit={onSubmit}
-            activeTurnStatus={props.presentation ? null : activeTurnStatus}
-            stopDisabled={stopDisabled}
-            onStopTurn={props.presentation ? null : onStopTurn}
-            composerDisabledHint={composerDisabledHint}
-          />
+          <ComposerToolbarRight {...itemProps} {...sendProps} />
         </>
       )}
     </div>

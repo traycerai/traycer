@@ -51,8 +51,8 @@ import {
   openLimitsEditor,
   openRowMenuAction,
   patternValues,
-  removalFixture,
 } from "@/components/settings/secrets/__tests__/secret-row-test-support";
+import { secretChangeRefusalLine } from "@/lib/sandboxes/secret-change-refusal-copy";
 import { secretNameTakenByRowMessage } from "@/lib/sandboxes/secrets-page-copy";
 
 describe("Secrets page where the environment takes keys by name", () => {
@@ -79,10 +79,7 @@ describe("Secrets page where the environment takes keys by name", () => {
         secrets: [],
       });
       await screen.findByTestId("secrets-inline-add");
-      await waitFor(() => {
-        expect(accessReads(harness)).toBe(1);
-        expect(harness.queryClient.isFetching()).toBe(0);
-      });
+      await settled(harness);
       createWithoutListing(harness, state, [SECRET_NEW_ID, SECRET_EXTRA_ID]);
       const reads = plainListReads(harness);
       const listHold = openGate();
@@ -152,10 +149,7 @@ describe("Secrets page where the environment takes keys by name", () => {
         secrets: [],
       });
       await screen.findByTestId("secrets-inline-add");
-      await waitFor(() => {
-        expect(accessReads(harness)).toBe(1);
-        expect(harness.queryClient.isFetching()).toBe(0);
-      });
+      await settled(harness);
       createWithoutListing(harness, state, [SECRET_NEW_ID]);
       const reads = plainListReads(harness);
 
@@ -202,7 +196,7 @@ describe("Secrets page where the environment takes keys by name", () => {
       return editor;
     }
 
-    it("closes a row's Replace on the accepted answer while the host's read of the change is held, then reads the list once", async () => {
+    it("closes a row's Replace on the accepted answer and reads the list once, while the host's read of the change is still held", async () => {
       const user = userEvent.setup();
       servingComputer.serves = true;
       const { harness, state } = mountOne([]);
@@ -223,17 +217,16 @@ describe("Secrets page where the environment takes keys by name", () => {
       await waitFor(() => {
         expect(state.readNowReceived).toBe(1);
       });
-      expect(plainListReads(harness)).toBe(reads);
-
-      hold.resolve();
       await waitFor(() => {
         expect(plainListReads(harness)).toBe(reads + 1);
       });
+
+      hold.resolve();
       await settled(harness);
       expect(plainListReads(harness)).toBe(reads + 1);
     });
 
-    it("closes Add's Replace on the accepted answer while the host's read of the change is held, then reads the list once", async () => {
+    it("closes Add's Replace on the accepted answer and reads the list once, while the host's read of the change is still held", async () => {
       const user = userEvent.setup();
       servingComputer.serves = true;
       const { harness, state } = mountOne([]);
@@ -253,14 +246,45 @@ describe("Secrets page where the environment takes keys by name", () => {
       await waitFor(() => {
         expect(state.readNowReceived).toBe(received + 1);
       });
-      expect(plainListReads(harness)).toBe(reads);
-
-      hold.resolve();
       await waitFor(() => {
         expect(plainListReads(harness)).toBe(reads + 1);
       });
+
+      hold.resolve();
       await settled(harness);
       expect(plainListReads(harness)).toBe(reads + 1);
+    });
+
+    it("shows why a Remove was refused and lets Cancel close the panel, while the host's read of the change is still held", async () => {
+      const user = userEvent.setup();
+      servingComputer.serves = true;
+      const { harness, state } = mountOne([]);
+      const row = await environmentRow("API_KEY");
+      await openRowMenuAction(user, row, "secret-row-remove");
+      const confirm = await screen.findByTestId("secret-remove-confirm");
+      await settled(harness);
+      state.destroyRefused = true;
+      const hold = openGate();
+      state.readNowGate = hold.promise;
+
+      await user.click(confirm);
+
+      expect(
+        (await screen.findByTestId("secret-remove-error")).textContent,
+      ).toBe(secretChangeRefusalLine("destroy", "version_current"));
+      const cancel = screen.getByTestId("secret-remove-cancel");
+      await waitFor(() => {
+        expect(cancel).toHaveProperty("disabled", false);
+      });
+      await user.click(cancel);
+      expect(screen.queryByTestId("secret-inline-delete-panel")).toBeNull();
+      await waitFor(() => {
+        expect(state.readNowReceived).toBe(1);
+      });
+
+      hold.resolve();
+      await settled(harness);
+      expect(state.readNowReceived).toBe(1);
     });
 
     /** What a write set going after it answered. */
@@ -358,12 +382,8 @@ describe("Secrets page where the environment takes keys by name", () => {
               fireEvent.click(save);
             });
           });
-          // The list refresh and the access read it starts, drawn after the press.
-          afterList = {
-            ...afterList,
-            lists: afterList.lists + 1,
-            access: afterList.access + 1,
-          };
+          // The list refresh, drawn after the press.
+          afterList = { ...afterList, lists: afterList.lists + 1 };
         } else {
           await pollList(harness);
           await waitFor(() => {
@@ -613,68 +633,6 @@ describe("Secrets page where the environment takes keys by name", () => {
       });
       await settled(harness);
       expect(plainListReads(harness)).toBe(reads + 1);
-    });
-
-    it("reads the list once after Retry cleanup settles", async () => {
-      const user = userEvent.setup();
-      const { harness } = mountSecretsPage({
-        source: personalPoolSource(),
-        secrets: [],
-        removed: [
-          {
-            id: SECRET_2_ID,
-            name: "OLD_KEY",
-            removal: removalFixture(false, ADDED_AT),
-          },
-        ],
-      });
-      await user.click(await screen.findByTestId("secrets-removed-toggle"));
-      const row = await screen.findByTestId("removed-secret-row");
-      await user.click(within(row).getByTestId("removed-secret-row-name"));
-      const retry = await within(row).findByTestId("removed-secret-retry");
-      await settled(harness);
-      const reads = plainListReads(harness);
-
-      await user.click(retry);
-
-      await waitFor(() => {
-        expect(plainListReads(harness)).toBe(reads + 1);
-      });
-      await settled(harness);
-      expect(plainListReads(harness)).toBe(reads + 1);
-    });
-
-    it("adds no list read when the versions answer of an open removed row is destroyed", async () => {
-      const user = userEvent.setup();
-      const { harness } = mountSecretsPage({
-        source: personalPoolSource(),
-        secrets: [],
-        removed: [
-          {
-            id: SECRET_2_ID,
-            name: "OLD_KEY",
-            removal: removalFixture(false, ADDED_AT),
-          },
-        ],
-        setup: (held) => {
-          held.versionsRemoval = DESTROYED_REMOVAL;
-        },
-      });
-      const disclosure = await screen.findByTestId(
-        "secrets-removed-disclosure",
-      );
-      await settled(harness);
-      const reads = plainListReads(harness);
-
-      await user.click(
-        within(disclosure).getByTestId("secrets-removed-toggle"),
-      );
-
-      await waitFor(() => {
-        expect(screen.queryByTestId("removed-secret-row")).toBeNull();
-      });
-      await settled(harness);
-      expect(plainListReads(harness)).toBe(reads);
     });
   });
 

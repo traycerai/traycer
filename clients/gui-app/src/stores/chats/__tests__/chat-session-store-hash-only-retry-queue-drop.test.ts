@@ -33,6 +33,7 @@ import { BUDGET_PLANE_IDS } from "@traycer-clients/shared/replica-runtime";
 import type { HostRpcRegistry } from "@/lib/host";
 import {
   createChatSessionStore,
+  retireSendReturnedToDraft,
   type ChatSendRestore,
   type ChatSessionState,
   type ChatSessionStoreHandle,
@@ -74,6 +75,7 @@ import { openDesktopPreferences } from "@/lib/persist/preference-storage";
 import { DesktopStateTestMain } from "@/lib/persist/__tests__/desktop-state-test-bridge";
 import { LandingSendsTestMain } from "@/lib/persist/__tests__/landing-sends-test-main";
 import { ManualSendsClock } from "@/lib/persist/__tests__/undelivered-sends-test-main";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 const EPIC_ID = "epic-queue-drop";
 const CHAT_ID = "chat-queue-drop";
@@ -396,7 +398,7 @@ async function sendUntilRetryQueued(
 }> {
   const { transport, store } = opened;
   const sent = opened.handle.store.getState().sendMessage({
-    content,
+    content: sendable(content),
     sender: { type: "user", userId: OWNER_ID },
     settings: SETTINGS,
     attachments: buildAttachmentsFromJSONContent(content),
@@ -441,6 +443,67 @@ function retrySettled(
 ): boolean {
   return !Object.hasOwn(state.pendingActions, retry.clientActionId);
 }
+
+it.each(["keep", "withdraw", "retry then withdraw", "retry"] as const)(
+  "checks the original send at first byte after a relay pause (%s)",
+  async (action) => {
+    const { store, handle, transport } = await openChat([]);
+    const content = {
+      type: "doc",
+      content: [
+        { type: "paragraph", content: [{ type: "text", text: "one message" }] },
+      ],
+    };
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    vi.advanceTimersByTime(500);
+    const sent = handle.store.getState().sendMessage({
+      content: sendable(content),
+      sender: { type: "user", userId: OWNER_ID },
+      settings: SETTINGS,
+      attachments: [],
+      deliveryPolicy: "auto",
+      restore: { content, browserAnnotations: [] },
+    });
+    if (sent === null) throw new Error("expected a send");
+    const first = transport.frames[0];
+    expect(hostDispatchIsCurrent(first)).toBe(true);
+    const retry = action === "retry then withdraw" || action === "retry";
+    if (retry) {
+      vi.advanceTimersByTime(30_000);
+      expect(
+        await handle.store.getState().recoverUnsentMessage(sent.messageId, {
+          kind: "retry",
+          prepare: (dispatch) => dispatch(sendable(content)),
+        }),
+      ).toBe(true);
+      expect(transport.frames).toHaveLength(2);
+    }
+    vi.advanceTimersByTime(4_500);
+    store.callbacks().onConnectionStatus("reconnecting", null, null, "held");
+    vi.advanceTimersByTime(25_500);
+    expect(
+      handle.store.getState().unconfirmedSendActionIds.has(sent.clientActionId),
+    ).toBe(true);
+    if (action === "withdraw" || action === "retry then withdraw")
+      retireSendReturnedToDraft(handle.store, sent.messageId);
+    vi.advanceTimersByTime(9_500);
+    store.callbacks().onConnectionStatus("open", null, null, "continued");
+    vi.useRealTimers();
+    await pull(transport);
+    const written = transport.frames.filter(
+      (frame) => frame.kind === "send" && wasWritten(transport, frame),
+    );
+    if (action === "keep") expect(written).toEqual([first]);
+    else if (action === "retry") {
+      expect(written).toHaveLength(1);
+      expect(written[0]).toBe(transport.frames[1]);
+    } else expect(written).toEqual([]);
+    expect(transport.connectionErrors).toEqual([]);
+  },
+);
 
 it("does not keep a retry pending as sent when the transport drops it at its first pull after another window's Clear", async () => {
   const opened = await openChat([]);

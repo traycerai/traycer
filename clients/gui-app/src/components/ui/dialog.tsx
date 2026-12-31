@@ -5,12 +5,16 @@ import { declineListSearchAutoFocus } from "@/hooks/ui/decline-list-search-autof
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { XIcon } from "lucide-react";
-import { usePaneAwareContentGuard } from "@/components/epic-tabs/pane-visibility-context";
+import { usePaneCloseAutoFocusGuard } from "@/components/epic-tabs/pane-visibility-context";
+import { PaneFocusedContent } from "@/components/ui/pane-focused-content";
 import { usePortalConcealed } from "@/components/ui/portal-concealment-context";
 import { BackdropDimSource } from "@/components/ui/backdrop-dim-source";
 import { useOverlayDragSuppressionRef } from "@/stores/layout/title-bar-drag-store";
 import { useDialogSurfaceRef } from "@/components/ui/dialog-surfaces";
-import { useOverlayFocusReturnWithCompletion } from "@/components/ui/overlay-focus-return";
+import {
+  useOverlayFocusReturnWithCompletion,
+  type OverlayActivation,
+} from "@/components/ui/overlay-focus-return";
 
 const OPEN_OVERLAY_SELECTOR = [
   '[role="dialog"][data-state="open"]',
@@ -30,6 +34,25 @@ const OPEN_OVERLAY_SELECTOR = [
 ].join(", ");
 
 const NATIVE_OPEN_DIALOG_SELECTOR = 'dialog[open]:not([data-state="closed"])';
+
+// A recovery flow can open several dialogs while the window prompt remains
+// mounted at z-60. Keep their backdrops and content together above it.
+const dialogLayers = {
+  default: { overlay: undefined, content: undefined },
+  "above-window": { overlay: "z-65", content: "z-70" },
+};
+const DialogLayerContext =
+  React.createContext<keyof typeof dialogLayers>("default");
+
+export function AboveWindowDialogs(props: {
+  readonly children: React.ReactNode;
+}) {
+  return (
+    <DialogLayerContext value="above-window">
+      {props.children}
+    </DialogLayerContext>
+  );
+}
 
 const DialogDismissContext = React.createContext<(() => void) | null>(null);
 
@@ -100,6 +123,15 @@ function requestNativeDialogClose(dialog: MaybeCloseableDialog): void {
 function isOverlayAbove(baseNode: Element, candidateNode: Element): boolean {
   if (candidateNode === baseNode) return false;
   if (baseNode.contains(candidateNode)) return true;
+  // A nested portal mounted in the same commit can precede its dialog
+  // in document.body. Its trigger still identifies the child overlay.
+  if (
+    candidateNode.id &&
+    baseNode.querySelector(
+      `[aria-expanded="true"][aria-controls~="${CSS.escape(candidateNode.id)}"]`,
+    )
+  )
+    return true;
   return (
     (baseNode.compareDocumentPosition(candidateNode) &
       Node.DOCUMENT_POSITION_FOLLOWING) !==
@@ -188,12 +220,9 @@ function shouldDismissAfterCallerHandler(
 /**
  * Bridges the mount-to-arm window in Radix's `DismissableLayer`.
  *
- * When another `DismissableLayer` is already present (e.g. a fading tooltip or
- * an outer dialog), `DismissableLayer` registers its capture-phase `Escape`
- * listener only on its third commit (`ref` -> `setNode` -> `context.layers.add`
- * + `dispatchUpdate` -> `isHighestLayer` effect), whereas `FocusScope` focuses
- * the dialog before that third commit. A key pressed in between would either be
- * dropped or caught by an already-armed outer dialog.
+ * Radix installs a capture listener per layer in a passive effect. Focus
+ * can enter a dialog earlier, during layout. An Escape at that point would
+ * be lost or handled by an already-armed outer dialog.
  *
  * This hook attaches a bubble-phase `keydown` fallback synchronously on content
  * mount, tracks active pre-arm dialogs so an already-armed outer dialog
@@ -449,18 +478,26 @@ function DialogClose({
 
 function DialogOverlay({
   className,
+  backdrop = "blur",
   ...props
-}: React.ComponentProps<typeof DialogPrimitive.Overlay>) {
+}: React.ComponentProps<typeof DialogPrimitive.Overlay> & {
+  readonly backdrop?: "blur" | "scrim";
+}) {
+  const scrim = backdrop === "scrim";
   return (
     <DialogPrimitive.Overlay
       data-slot="dialog-overlay"
+      data-backdrop={backdrop}
       className={cn(
-        "fixed inset-0 isolate z-50 bg-black/10 duration-100 supports-backdrop-filter:backdrop-blur-xs data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0",
+        "fixed inset-0 isolate z-50 duration-100 data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0",
+        scrim
+          ? "bg-black/40 pointer-coarse:touch-chrome"
+          : "bg-black/10 supports-backdrop-filter:backdrop-blur-xs",
         className,
       )}
       {...props}
     >
-      <BackdropDimSource strength="10" />
+      <BackdropDimSource strength={scrim ? "40" : "10"} />
     </DialogPrimitive.Overlay>
   );
 }
@@ -470,7 +507,10 @@ function DialogContent({
   className,
   children,
   showCloseButton = true,
+  closeDisabled = false,
   layout = "padded",
+  fillsScreen = false,
+  appearance = "default",
   onCloseAutoFocus,
   onFocusReturnComplete,
   returnFocusTo,
@@ -484,8 +524,10 @@ function DialogContent({
    * focus to it whether or not the activation focused it (a tap or click in
    * WebKit does not).
    */
-  returnFocusTo?: HTMLElement | null;
+  returnFocusTo?: HTMLElement | OverlayActivation | null;
   showCloseButton?: boolean;
+  /** The close button shown but not pressable, while closing would lose work in flight. */
+  closeDisabled?: boolean;
   /**
    * `padded` is one padded box - the dialog's own `p-4 gap-4`, with the footer
    * negative-margining out to the edges for its band.
@@ -499,14 +541,20 @@ function DialogContent({
    * name for the composition is what settles that.
    */
   layout?: "padded" | "banded";
+  /** All of the screen the app has, without round corners, as on a phone. */
+  fillsScreen?: boolean;
+  /**
+   * `touch-menu`: phone long-press dialog — plain dark scrim without backdrop
+   * blur, ~77% width capped cleanly, small corner radius, and soft elevation.
+   */
+  appearance?: "default" | "touch-menu";
 }) {
   // Dialog roots retain their logical open state so operation/staging state
   // survives split focus changes. A modal dialog kept mounted in the background
   // would keep aria-hiding + scroll-locking the focused split partner, so an
-  // unfocused pane un-presents by unmounting only its document portal. That
-  // The close-autofocus half lives in `usePaneAwareContentGuard`.
-  const { paneFocused, handleCloseAutoFocus } =
-    usePaneAwareContentGuard(onCloseAutoFocus);
+  // unfocused pane un-presents by unmounting only what its portal holds
+  // (`PaneFocusedContent`).
+  const handleCloseAutoFocus = usePaneCloseAutoFocusGuard(onCloseAutoFocus);
   // A concealed region's dialog un-presents the same way an unfocused pane's
   // does: a portal's DOM escapes the region's own concealment (see
   // `portal-concealment-context`), so the portal unmounts while the root
@@ -514,6 +562,7 @@ function DialogContent({
   // re-present when the region returns.
   const concealed = usePortalConcealed();
   const requestClose = React.useContext(DialogDismissContext);
+  const layer = dialogLayers[React.useContext(DialogLayerContext)];
   const contentRef = useDialogSurfaceRef(useOverlayDragSuppressionRef(ref));
   const { ref: focusReturnRef, onCloseAutoFocus: returnFocusOnClose } =
     useOverlayFocusReturnWithCompletion(
@@ -528,70 +577,89 @@ function DialogContent({
       onEscapeKeyDown,
       requestClose,
     });
-  if (!paneFocused || concealed) return null;
+  if (concealed) return null;
+  const touchMenu = appearance === "touch-menu";
+  // One wrapper each: Radix waits for the exit animation of every child of the
+  // portal by itself, and one wrapper around both would hide the two from it.
   return (
     <DialogPortal>
-      <DialogOverlay />
-      <DialogPrimitive.Content
-        ref={preArmContentRef}
-        data-slot="dialog-content"
-        data-layout={layout}
-        data-close-button={showCloseButton ? "true" : "false"}
-        className={cn(
-          // `top-safe-center-y` / `left-safe-center-x`, not `top-1/2` /
-          // `left-1/2`: a fixed element centres on the viewport, which on a
-          // phone includes the strips the app never paints into - the status
-          // bar above, and the sensor housing on one side in landscape. Both
-          // collapse to the halfway marks wherever the insets are zero.
-          //
-          // `max-w-safe-dvw` caps the width against the same region. It is
-          // unmodified so a caller's `sm:max-w-*` still wins at width; a caller
-          // that sets an UNMODIFIED `max-w-*` displaces it, which is what the
-          // contract test watches for.
-          //
-          // `grid-cols-1`, not the bare `grid` the shadcn source ships: a
-          // bare grid's one column is `auto`, which grows to the widest
-          // unbreakable line in the dialog - a launch command, a stack frame's
-          // bundle URL - and widens the whole box past its `w-*`. Any caller
-          // that also put `overflow-y-auto` on the box then got a horizontal
-          // scrollbar, and a trackpad swipe shifted every band and the close
-          // button with it (the profile edit dialog shipped that in desktop
-          // v1.3.0). `grid-cols-1` is `minmax(0, 1fr)`, which pins the column
-          // to the box. `overflow-x-hidden` keeps that pin when a caller
-          // switches the box to `flex` so a list can shrink.
-          //
-          // The height cap is the safe viewport: `--spacing-safe-dvh` is
-          // `100dvh` minus the top inset and the keyboard, and the bottom
-          // inset comes off here. Radix Dialog does not publish an
-          // available-height variable. `overflow-y-auto` is the fallback so a
-          // caller that does not split header and footer can still reach
-          // every control. A caller that pins them adds `flex flex-col` (it
-          // displaces `grid`) and `min-h-0 overflow-y-auto` on the body.
-          // A caller's own unprefixed `max-h-*` displaces this cap.
-          "group/dialog-content fixed top-safe-center-y left-safe-center-x z-50 grid max-h-[calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom))] min-h-0 grid-cols-1 w-full max-w-[min(calc(100%-2rem),var(--safe-area-width))] -translate-x-1/2 -translate-y-1/2 gap-4 overflow-x-hidden overflow-y-auto rounded-xl bg-popover p-4 text-ui-sm text-popover-foreground ring-1 ring-foreground/10 duration-100 outline-none sm:max-w-sm data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
-          // The bands carry the padding, so the box carries none.
-          layout === "banded" && "gap-0 p-0",
-          className,
-        )}
-        onOpenAutoFocus={declineListSearchAutoFocus}
-        onCloseAutoFocus={returnFocusOnClose}
-        {...props}
-        onEscapeKeyDown={handleRadixEscapeKeyDown}
-      >
-        {children}
-        {showCloseButton ? (
-          <DialogPrimitive.Close data-slot="dialog-close" asChild>
-            <Button
-              variant="ghost"
-              className="absolute top-2 right-2"
-              size="icon-sm"
-            >
-              <XIcon />
-              <span className="sr-only">Close</span>
-            </Button>
-          </DialogPrimitive.Close>
-        ) : null}
-      </DialogPrimitive.Content>
+      <PaneFocusedContent>
+        <DialogOverlay
+          className={layer.overlay}
+          backdrop={touchMenu ? "scrim" : "blur"}
+        />
+      </PaneFocusedContent>
+      <PaneFocusedContent>
+        <DialogPrimitive.Content
+          ref={preArmContentRef}
+          data-slot="dialog-content"
+          data-layout={layout}
+          data-fills-screen={fillsScreen || undefined}
+          data-appearance={appearance}
+          data-close-button={showCloseButton ? "true" : "false"}
+          className={cn(
+            // `top-safe-center-y` / `left-safe-center-x`, not `top-1/2` /
+            // `left-1/2`: a fixed element centres on the viewport, which on a
+            // phone includes the strips the app never paints into - the status
+            // bar above, and the sensor housing on one side in landscape. Both
+            // collapse to the halfway marks wherever the insets are zero.
+            //
+            // `max-w-safe-dvw` caps the width against the same region. It is
+            // unmodified so a caller's `sm:max-w-*` still wins at width; a caller
+            // that sets an UNMODIFIED `max-w-*` displaces it, which is what the
+            // contract test watches for.
+            //
+            // `grid-cols-1`, not the bare `grid` the shadcn source ships: a
+            // bare grid's one column is `auto`, which grows to the widest
+            // unbreakable line in the dialog - a launch command, a stack frame's
+            // bundle URL - and widens the whole box past its `w-*`. Any caller
+            // that also put `overflow-y-auto` on the box then got a horizontal
+            // scrollbar, and a trackpad swipe shifted every band and the close
+            // button with it (the profile edit dialog shipped that in desktop
+            // v1.3.0). `grid-cols-1` is `minmax(0, 1fr)`, which pins the column
+            // to the box. `overflow-x-hidden` keeps that pin when a caller
+            // switches the box to `flex` so a list can shrink.
+            //
+            // The height cap is the safe viewport: `--spacing-safe-dvh` is
+            // `100dvh` minus the top inset and the keyboard, and the bottom
+            // inset comes off here. Radix Dialog does not publish an
+            // available-height variable. `overflow-y-auto` is the fallback so a
+            // caller that does not split header and footer can still reach
+            // every control. A caller that pins them adds `flex flex-col` (it
+            // displaces `grid`) and `min-h-0 overflow-y-auto` on the body.
+            // A caller's own unprefixed `max-h-*` displaces this cap.
+            "group/dialog-content fixed top-safe-center-y left-safe-center-x z-50 grid max-h-[calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom))] min-h-0 grid-cols-1 w-full max-w-[min(calc(100%-2rem),var(--safe-area-width))] -translate-x-1/2 -translate-y-1/2 gap-4 overflow-x-hidden overflow-y-auto rounded-xl bg-popover p-4 text-ui-sm text-popover-foreground ring-1 ring-foreground/10 duration-100 outline-none sm:max-w-sm data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
+            // The bands carry the padding, so the box carries none.
+            layout === "banded" && "gap-0 p-0",
+            // Its foot clears the lower edge of the screen (`DialogFooter`).
+            fillsScreen &&
+              "h-safe-dvh max-h-none w-safe-dvw max-w-none rounded-none ring-0 sm:max-w-none",
+            touchMenu &&
+              "pointer-coarse:touch-chrome max-h-[calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom)-2rem)] w-[77%] max-w-[min(22rem,var(--safe-area-width))] rounded-md shadow-xl sm:max-w-[min(22rem,var(--safe-area-width))]",
+            className,
+            layer.content,
+          )}
+          onOpenAutoFocus={declineListSearchAutoFocus}
+          onCloseAutoFocus={returnFocusOnClose}
+          {...props}
+          onEscapeKeyDown={handleRadixEscapeKeyDown}
+        >
+          {children}
+          {showCloseButton ? (
+            <DialogPrimitive.Close data-slot="dialog-close" asChild>
+              <Button
+                variant="ghost"
+                className="absolute top-2 right-2"
+                size="icon-sm"
+                disabled={closeDisabled}
+              >
+                <XIcon />
+                <span className="sr-only">Close</span>
+              </Button>
+            </DialogPrimitive.Close>
+          ) : null}
+        </DialogPrimitive.Content>
+      </PaneFocusedContent>
     </DialogPortal>
   );
 }
@@ -610,6 +678,7 @@ function DialogHeader({ className, ...props }: React.ComponentProps<"div">) {
         // carries `pr-12`.
         "group-data-[close-button=true]/dialog-content:pr-8",
         "group-data-[layout=banded]/dialog-content:border-b group-data-[layout=banded]/dialog-content:px-5 group-data-[layout=banded]/dialog-content:py-4 group-data-[layout=banded]/dialog-content:pr-12",
+        "group-data-[appearance=touch-menu]/dialog-content:px-4 group-data-[appearance=touch-menu]/dialog-content:py-3.5 group-data-[appearance=touch-menu]/dialog-content:pr-4",
         className,
       )}
       {...props}
@@ -638,6 +707,9 @@ function DialogFooter({
         // A banded dialog's content has no padding to escape, so the footer is
         // already at the edges and sets its own band rhythm.
         "group-data-[layout=banded]/dialog-content:mx-0 group-data-[layout=banded]/dialog-content:mb-0 group-data-[layout=banded]/dialog-content:px-5 group-data-[layout=banded]/dialog-content:py-3",
+        "group-data-fills-screen/dialog-content:rounded-none group-data-fills-screen/dialog-content:pb-safe-bottom-gutter",
+        // Said again for a banded one, whose own padding would win.
+        "group-data-[layout=banded]/dialog-content:group-data-fills-screen/dialog-content:pb-safe-bottom-gutter",
         className,
       )}
       {...props}

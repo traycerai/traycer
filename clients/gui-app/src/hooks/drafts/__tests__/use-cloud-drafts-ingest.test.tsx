@@ -1,5 +1,9 @@
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  draftQueryWrapper,
+  forgetDraftComputers,
+} from "@/lib/drafts/__tests__/draft-computers";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import type { DraftHeadReaderRecord } from "@traycer/protocol/persistence/draft/schemas";
 import { DRAFT_HEAD_DIALECT } from "@traycer/protocol/persistence/draft/version";
@@ -218,6 +222,10 @@ vi.mock("@/lib/drafts/draft-mirror-coordinator", () => {
 const { useCloudDraftsIngest } =
   await import("@/hooks/drafts/use-cloud-drafts-ingest");
 
+function renderWithQueries(hook: () => void) {
+  return renderHook(hook, { wrapper: draftQueryWrapper() });
+}
+
 const HOST_ID = "host-a";
 const OWNER_HOST_ID = "host-b";
 const DIGEST_ONE = "a".repeat(64);
@@ -332,7 +340,7 @@ describe("useCloudDraftsIngest", () => {
     ingestMock.ingest.mockResolvedValue(undefined);
     directoryMock.chats = [summary(DIGEST_ONE, null)];
 
-    const view = renderHook(() =>
+    const view = renderWithQueries(() =>
       useCloudDraftsIngest(CLIENT as never, HOST_ID),
     );
     await vi.waitFor(() => {
@@ -362,7 +370,7 @@ describe("useCloudDraftsIngest", () => {
     directoryMock.snapshotSeq = 5;
     directoryMock.chats = [summary(DIGEST_ONE, null)];
 
-    renderHook(() => useCloudDraftsIngest(CLIENT as never, HOST_ID));
+    renderWithQueries(() => useCloudDraftsIngest(CLIENT as never, HOST_ID));
 
     // The ingest fence is reserved BEFORE the head read resolves - while the
     // read is still pending, the reserve has already happened but nothing
@@ -490,7 +498,7 @@ describe("useCloudDraftsIngest", () => {
     ingestMock.ingest.mockResolvedValue(undefined);
 
     try {
-      renderHook(() => useCloudDraftsIngest(CLIENT as never, HOST_ID));
+      renderWithQueries(() => useCloudDraftsIngest(CLIENT as never, HOST_ID));
 
       await vi.waitFor(() => expect(idleCallbacks.length).toBeGreaterThan(0));
       expect(readMock.read).not.toHaveBeenCalled();
@@ -581,7 +589,7 @@ describe("useCloudDraftsIngest", () => {
     const view = renderHook(
       ({ hostId }: { readonly hostId: string }) =>
         useCloudDraftsIngest(CLIENT as never, hostId),
-      { initialProps: { hostId: HOST_ID } },
+      { initialProps: { hostId: HOST_ID }, wrapper: draftQueryWrapper() },
     );
     await vi.waitFor(() => expect(readMock.read).toHaveBeenCalledOnce());
 
@@ -610,7 +618,7 @@ describe("useCloudDraftsIngest", () => {
     );
     directoryMock.chats = [summary(DIGEST_ONE, null)];
 
-    const view = renderHook(() =>
+    const view = renderWithQueries(() =>
       useCloudDraftsIngest(CLIENT as never, HOST_ID),
     );
     await vi.waitFor(() => {
@@ -631,7 +639,7 @@ describe("useCloudDraftsIngest", () => {
     ingestMock.ingest.mockResolvedValue(undefined);
     directoryMock.chats = [summary(DIGEST_ONE, null)];
 
-    renderHook(() => useCloudDraftsIngest(CLIENT as never, HOST_ID));
+    renderWithQueries(() => useCloudDraftsIngest(CLIENT as never, HOST_ID));
 
     // The first read rejects. Let that promise settle so attemptRead's catch
     // block actually runs and arms the retry timer before the clock moves -
@@ -661,7 +669,7 @@ describe("useCloudDraftsIngest", () => {
     readMock.read.mockRejectedValue(new Error("persistent read failure"));
     directoryMock.chats = [summary(DIGEST_ONE, null)];
 
-    renderHook(() => useCloudDraftsIngest(CLIENT as never, HOST_ID));
+    renderWithQueries(() => useCloudDraftsIngest(CLIENT as never, HOST_ID));
 
     // Attempt 0 fails and arms the first retry (2s backoff).
     await vi.waitFor(() => {
@@ -697,7 +705,7 @@ describe("useCloudDraftsIngest", () => {
     const row = summary(DIGEST_ONE, null);
     directoryMock.chats = [row];
 
-    const view = renderHook(() =>
+    const view = renderWithQueries(() =>
       useCloudDraftsIngest(CLIENT as never, HOST_ID),
     );
 
@@ -756,7 +764,7 @@ describe("useCloudDraftsIngest", () => {
     );
     directoryMock.chats = [summary(DIGEST_ONE, null)];
 
-    renderHook(() => useCloudDraftsIngest(CLIENT as never, HOST_ID));
+    renderWithQueries(() => useCloudDraftsIngest(CLIENT as never, HOST_ID));
 
     await vi.waitFor(() => {
       expect(vi.getTimerCount()).toBe(1);
@@ -793,7 +801,7 @@ describe("useCloudDraftsIngest", () => {
     const row = summary(DIGEST_ONE, null);
     directoryMock.chats = [row];
 
-    renderHook(() => useCloudDraftsIngest(CLIENT as never, HOST_ID));
+    renderWithQueries(() => useCloudDraftsIngest(CLIENT as never, HOST_ID));
 
     await vi.waitFor(() => {
       expect(vi.getTimerCount()).toBe(1);
@@ -824,7 +832,7 @@ describe("useCloudDraftsIngest", () => {
     const row = summary(DIGEST_ONE, null);
     directoryMock.chats = [row];
 
-    renderHook(() => useCloudDraftsIngest(CLIENT as never, HOST_ID));
+    renderWithQueries(() => useCloudDraftsIngest(CLIENT as never, HOST_ID));
 
     await vi.waitFor(() => {
       expect(vi.getTimerCount()).toBe(1);
@@ -866,7 +874,7 @@ describe("useCloudDraftsIngest", () => {
     const row = summary(DIGEST_ONE, null);
     directoryMock.chats = [row];
 
-    renderHook(() => useCloudDraftsIngest(CLIENT as never, HOST_ID));
+    renderWithQueries(() => useCloudDraftsIngest(CLIENT as never, HOST_ID));
 
     await vi.waitFor(() => {
       expect(vi.getTimerCount()).toBe(1);
@@ -908,7 +916,7 @@ describe("useCloudDraftsIngest", () => {
     });
     directoryMock.chats = [summary(DIGEST_ONE, null), ownHostSummary];
 
-    renderHook(() => useCloudDraftsIngest(CLIENT as never, HOST_ID));
+    renderWithQueries(() => useCloudDraftsIngest(CLIENT as never, HOST_ID));
 
     await vi.waitFor(() => {
       expect(sweepMock.sweep).toHaveBeenCalledTimes(1);
@@ -936,7 +944,7 @@ describe("useCloudDraftsIngest", () => {
     directoryMock.chats = [summary(DIGEST_ONE, null)];
     flushMock.flush.mockReturnValueOnce(["own-absent"]);
 
-    const view = renderHook(() =>
+    const view = renderWithQueries(() =>
       useCloudDraftsIngest(CLIENT as never, HOST_ID),
     );
     await vi.waitFor(() => {
@@ -973,7 +981,7 @@ describe("useCloudDraftsIngest", () => {
     directoryMock.settled = false;
     directoryMock.chats = [summary(DIGEST_ONE, null)];
 
-    renderHook(() => useCloudDraftsIngest(CLIENT as never, HOST_ID));
+    renderWithQueries(() => useCloudDraftsIngest(CLIENT as never, HOST_ID));
 
     await vi.waitFor(() => {
       expect(ingestMock.ingest).toHaveBeenCalledTimes(1);
@@ -987,7 +995,7 @@ describe("useCloudDraftsIngest", () => {
     directoryMock.settled = false;
     directoryMock.chats = [summary(DIGEST_ONE, null)];
 
-    renderHook(() => useCloudDraftsIngest(CLIENT as never, HOST_ID));
+    renderWithQueries(() => useCloudDraftsIngest(CLIENT as never, HOST_ID));
 
     await vi.waitFor(() => {
       expect(ingestMock.ingest).toHaveBeenCalledTimes(1);
@@ -1000,7 +1008,7 @@ describe("useCloudDraftsIngest", () => {
     ingestMock.ingest.mockRejectedValueOnce(new Error("ingest failed"));
     directoryMock.chats = [summary(DIGEST_ONE, null)];
 
-    const view = renderHook(() =>
+    const view = renderWithQueries(() =>
       useCloudDraftsIngest(CLIENT as never, HOST_ID),
     );
     await vi.waitFor(() => {
@@ -1023,7 +1031,7 @@ describe("useCloudDraftsIngest", () => {
     ingestMock.ingest.mockResolvedValue(undefined);
     directoryMock.chats = [summary(DIGEST_ONE, null)];
 
-    const view = renderHook(() =>
+    const view = renderWithQueries(() =>
       useCloudDraftsIngest(CLIENT as never, HOST_ID),
     );
     await vi.waitFor(() => {
@@ -1057,7 +1065,7 @@ describe("useCloudDraftsIngest", () => {
       .mockResolvedValueOnce(undefined);
     directoryMock.chats = [summary(DIGEST_ONE, null)];
 
-    renderHook(() => useCloudDraftsIngest(CLIENT as never, HOST_ID));
+    renderWithQueries(() => useCloudDraftsIngest(CLIENT as never, HOST_ID));
 
     // The first ingest rejects. Let that promise settle so the catch block
     // arms the retry timer before the clock moves.
@@ -1098,7 +1106,10 @@ describe("useCloudDraftsIngest", () => {
 
     const view = renderHook(
       ({ client }) => useCloudDraftsIngest(client, HOST_ID),
-      { initialProps: { client: CLIENT as never } },
+      {
+        initialProps: { client: CLIENT as never },
+        wrapper: draftQueryWrapper(),
+      },
     );
     await vi.waitFor(() => {
       expect(ingestMock.ingest).toHaveBeenCalledTimes(1);
@@ -1123,7 +1134,7 @@ describe("useCloudDraftsIngest", () => {
     readMock.read.mockRejectedValue(new Error("transient read failure"));
     directoryMock.chats = [summary(DIGEST_ONE, null)];
 
-    const view = renderHook(() =>
+    const view = renderWithQueries(() =>
       useCloudDraftsIngest(CLIENT as never, HOST_ID),
     );
 
@@ -1135,6 +1146,8 @@ describe("useCloudDraftsIngest", () => {
     expect(readMock.read).toHaveBeenCalledTimes(1);
 
     view.unmount();
+    // The host registry keeps an unused host warm on a timer of its own.
+    forgetDraftComputers();
     expect(vi.getTimerCount()).toBe(0);
 
     // The cleanup cleared the timer: letting it lapse reads no further.
@@ -1159,7 +1172,7 @@ describe("useCloudDraftsIngest", () => {
     ingestMock.ingest.mockResolvedValue(undefined);
     directoryMock.chats = [summary(DIGEST_ONE, null)];
 
-    renderHook(() => useCloudDraftsIngest(CLIENT as never, HOST_ID));
+    renderWithQueries(() => useCloudDraftsIngest(CLIENT as never, HOST_ID));
 
     await vi.waitFor(() => {
       expect(sweepMock.sweep).toHaveBeenCalledTimes(1);
@@ -1197,7 +1210,7 @@ describe("useCloudDraftsIngest", () => {
     directoryMock.snapshotSeq = 6;
     directoryMock.chats = [summary(DIGEST_ONE, { ownerHostId: HOST_ID })];
 
-    renderHook(() => useCloudDraftsIngest(CLIENT as never, HOST_ID));
+    renderWithQueries(() => useCloudDraftsIngest(CLIENT as never, HOST_ID));
 
     await vi.waitFor(() => {
       expect(sweepMock.sweep).toHaveBeenCalledTimes(1);
@@ -1224,8 +1237,8 @@ describe("useCloudDraftsIngest", () => {
     // A second mount of the hook (a new tab) holds no memory of its own; the
     // coordinator's record is the only memory, and it is what stops the
     // fan-out.
-    renderHook(() => useCloudDraftsIngest(CLIENT as never, HOST_ID));
-    renderHook(() => useCloudDraftsIngest(CLIENT as never, HOST_ID));
+    renderWithQueries(() => useCloudDraftsIngest(CLIENT as never, HOST_ID));
+    renderWithQueries(() => useCloudDraftsIngest(CLIENT as never, HOST_ID));
 
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(settledMock.settled).toHaveBeenCalled();
@@ -1254,7 +1267,7 @@ describe("useCloudDraftsIngest", () => {
     directoryMock.snapshotSeq = 3;
     directoryMock.chats = [summary(DIGEST_ONE, null)];
 
-    renderHook(() => useCloudDraftsIngest(CLIENT as never, HOST_ID));
+    renderWithQueries(() => useCloudDraftsIngest(CLIENT as never, HOST_ID));
 
     await new Promise((resolve) => setTimeout(resolve, 0));
     // Sweep-fenced once, pre-sweep. Nothing else is done with the row; in
@@ -1288,7 +1301,7 @@ describe("useCloudDraftsIngest", () => {
     );
     directoryMock.chats = [skipped, read];
 
-    renderHook(() => useCloudDraftsIngest(CLIENT as never, HOST_ID));
+    renderWithQueries(() => useCloudDraftsIngest(CLIENT as never, HOST_ID));
 
     await vi.waitFor(() => {
       expect(ingestMock.ingest).toHaveBeenCalledTimes(1);
@@ -1323,7 +1336,7 @@ describe("useCloudDraftsIngest", () => {
     const row = summary(DIGEST_ONE, null);
     directoryMock.chats = [row];
 
-    renderHook(() => useCloudDraftsIngest(CLIENT as never, HOST_ID));
+    renderWithQueries(() => useCloudDraftsIngest(CLIENT as never, HOST_ID));
 
     await vi.waitFor(() => {
       expect(readMock.read).toHaveBeenCalledTimes(1);
@@ -1345,7 +1358,7 @@ describe("useCloudDraftsIngest", () => {
     directoryMock.snapshotSeq = 7;
     directoryMock.chats = [summary(DIGEST_ONE, null)];
 
-    renderHook(() => useCloudDraftsIngest(CLIENT as never, HOST_ID));
+    renderWithQueries(() => useCloudDraftsIngest(CLIENT as never, HOST_ID));
 
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(sweepMock.sweep).toHaveBeenCalledTimes(1);
@@ -1362,7 +1375,7 @@ describe("useCloudDraftsIngest", () => {
     settledMock.settled.mockReturnValue(true);
     directoryMock.chats = [summary(DIGEST_ONE, null)];
 
-    const view = renderHook(() =>
+    const view = renderWithQueries(() =>
       useCloudDraftsIngest(CLIENT as never, HOST_ID),
     );
     await new Promise((resolve) => setTimeout(resolve, 0));
@@ -1384,7 +1397,7 @@ describe("useCloudDraftsIngest", () => {
     sweepMock.sweep.mockReturnValue([]);
     directoryMock.chats = [summary(DIGEST_ONE, null)];
 
-    const view = renderHook(() =>
+    const view = renderWithQueries(() =>
       useCloudDraftsIngest(CLIENT as never, HOST_ID),
     );
     await vi.waitFor(() => {
@@ -1429,7 +1442,7 @@ describe("useCloudDraftsIngest", () => {
     });
     directoryMock.chats = [headless, published];
 
-    renderHook(() => useCloudDraftsIngest(CLIENT as never, HOST_ID));
+    renderWithQueries(() => useCloudDraftsIngest(CLIENT as never, HOST_ID));
 
     await vi.waitFor(() => {
       expect(ingestMock.ingest).toHaveBeenCalledTimes(1);
@@ -1458,7 +1471,7 @@ describe("useCloudDraftsIngest", () => {
     readMock.read.mockResolvedValue({ kind: "ok", record: HEAD });
     directoryMock.chats = [summary(null, null)];
 
-    renderHook(() => useCloudDraftsIngest(CLIENT as never, HOST_ID));
+    renderWithQueries(() => useCloudDraftsIngest(CLIENT as never, HOST_ID));
 
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(readMock.read).not.toHaveBeenCalled();
@@ -1484,7 +1497,7 @@ describe("useCloudDraftsIngest", () => {
     const row = summary(DIGEST_ONE, null);
     directoryMock.chats = [row];
 
-    renderHook(() => useCloudDraftsIngest(CLIENT as never, HOST_ID));
+    renderWithQueries(() => useCloudDraftsIngest(CLIENT as never, HOST_ID));
 
     await vi.waitFor(() => {
       expect(readMock.read).toHaveBeenCalledTimes(1);
@@ -1502,7 +1515,7 @@ describe("useCloudDraftsIngest", () => {
     const row = summary(DIGEST_ONE, null);
     directoryMock.chats = [row];
 
-    renderHook(() => useCloudDraftsIngest(CLIENT as never, HOST_ID));
+    renderWithQueries(() => useCloudDraftsIngest(CLIENT as never, HOST_ID));
 
     await vi.waitFor(() => {
       expect(claimMock.settleWithoutApply).toHaveBeenCalledTimes(1);
@@ -1530,7 +1543,7 @@ describe("useCloudDraftsIngest", () => {
     const row = summary(DIGEST_ONE, null);
     directoryMock.chats = [row];
 
-    const view = renderHook(() =>
+    const view = renderWithQueries(() =>
       useCloudDraftsIngest(CLIENT as never, HOST_ID),
     );
 
@@ -1580,7 +1593,7 @@ describe("useCloudDraftsIngest", () => {
     const row = summary(DIGEST_ONE, null);
     directoryMock.chats = [row];
 
-    const view = renderHook(() =>
+    const view = renderWithQueries(() =>
       useCloudDraftsIngest(CLIENT as never, HOST_ID),
     );
     await vi.waitFor(() => {
@@ -1609,7 +1622,7 @@ describe("useCloudDraftsIngest", () => {
     const row = summary(DIGEST_ONE, null);
     directoryMock.chats = [row];
 
-    const view = renderHook(() =>
+    const view = renderWithQueries(() =>
       useCloudDraftsIngest(CLIENT as never, HOST_ID),
     );
     await vi.waitFor(() => {
@@ -1626,7 +1639,7 @@ describe("useCloudDraftsIngest", () => {
     settledMock.settled.mockReturnValue(true);
     directoryMock.chats = [summary(DIGEST_ONE, null)];
 
-    const view = renderHook(() =>
+    const view = renderWithQueries(() =>
       useCloudDraftsIngest(CLIENT as never, HOST_ID),
     );
     await vi.waitFor(() => {
@@ -1653,7 +1666,7 @@ describe("useCloudDraftsIngest", () => {
     const row = summary(DIGEST_ONE, null);
     directoryMock.chats = [row];
 
-    renderHook(() => useCloudDraftsIngest(CLIENT as never, HOST_ID));
+    renderWithQueries(() => useCloudDraftsIngest(CLIENT as never, HOST_ID));
     await vi.waitFor(() => {
       expect(abandonSubscriptionMock.subscribe).toHaveBeenCalledTimes(1);
     });
@@ -1691,7 +1704,7 @@ describe("useCloudDraftsIngest", () => {
     const row = summary(DIGEST_ONE, null);
     directoryMock.chats = [row];
 
-    renderHook(() => useCloudDraftsIngest(CLIENT as never, HOST_ID));
+    renderWithQueries(() => useCloudDraftsIngest(CLIENT as never, HOST_ID));
     await vi.waitFor(() => {
       expect(abandonSubscriptionMock.subscribe).toHaveBeenCalledTimes(1);
     });
@@ -1720,7 +1733,7 @@ describe("useCloudDraftsIngest", () => {
     const row = summary(DIGEST_ONE, null);
     directoryMock.chats = [row];
 
-    renderHook(() => useCloudDraftsIngest(CLIENT as never, HOST_ID));
+    renderWithQueries(() => useCloudDraftsIngest(CLIENT as never, HOST_ID));
     await vi.waitFor(() => {
       expect(abandonSubscriptionMock.subscribe).toHaveBeenCalledTimes(1);
     });
@@ -1742,7 +1755,7 @@ describe("useCloudDraftsIngest", () => {
     const row = summary(DIGEST_ONE, null);
     directoryMock.chats = [row];
 
-    const view = renderHook(() =>
+    const view = renderWithQueries(() =>
       useCloudDraftsIngest(CLIENT as never, HOST_ID),
     );
     await vi.waitFor(() => {
@@ -1779,7 +1792,7 @@ describe("useCloudDraftsIngest", () => {
       deliverAbandon({ ...abandoned }, cause);
     });
 
-    const view = renderHook(() =>
+    const view = renderWithQueries(() =>
       useCloudDraftsIngest(CLIENT as never, HOST_ID),
     );
 
@@ -1834,7 +1847,7 @@ describe("useCloudDraftsIngest", () => {
       deliverAbandon({ ...abandoned }, cause);
     });
 
-    const view = renderHook(() =>
+    const view = renderWithQueries(() =>
       useCloudDraftsIngest(CLIENT as never, HOST_ID),
     );
 
@@ -1888,7 +1901,7 @@ describe("useCloudDraftsIngest", () => {
     );
     directoryMock.chats = [exhausted, skipped];
 
-    renderHook(() => useCloudDraftsIngest(CLIENT as never, HOST_ID));
+    renderWithQueries(() => useCloudDraftsIngest(CLIENT as never, HOST_ID));
     await vi.waitFor(() => {
       expect(vi.getTimerCount()).toBe(1);
     });
@@ -1924,7 +1937,7 @@ describe("useCloudDraftsIngest", () => {
     const exhausted = summary(DIGEST_ONE, { publishedAt: 5 });
     directoryMock.chats = [exhausted];
 
-    const view = renderHook(() =>
+    const view = renderWithQueries(() =>
       useCloudDraftsIngest(CLIENT as never, HOST_ID),
     );
     await vi.waitFor(() => {
@@ -1989,7 +2002,7 @@ describe("useCloudDraftsIngest", () => {
     const exhausted = summary(DIGEST_ONE, { publishedAt: 5 });
     directoryMock.chats = [exhausted];
 
-    renderHook(() => useCloudDraftsIngest(CLIENT as never, HOST_ID));
+    renderWithQueries(() => useCloudDraftsIngest(CLIENT as never, HOST_ID));
     await vi.waitFor(() => {
       expect(vi.getTimerCount()).toBe(1);
     });
@@ -2039,7 +2052,7 @@ describe("useCloudDraftsIngest", () => {
     const first = summary(DIGEST_ONE, null);
     directoryMock.chats = [first];
 
-    const view = renderHook(() =>
+    const view = renderWithQueries(() =>
       useCloudDraftsIngest(CLIENT as never, HOST_ID),
     );
     await vi.waitFor(() => {
@@ -2077,7 +2090,7 @@ describe("useCloudDraftsIngest", () => {
     ingestMock.ingest.mockResolvedValue(undefined);
     directoryMock.chats = [summary(DIGEST_ONE, null)];
 
-    const view = renderHook(() =>
+    const view = renderWithQueries(() =>
       useCloudDraftsIngest(CLIENT as never, HOST_ID),
     );
     await vi.waitFor(() => {
@@ -2117,7 +2130,7 @@ describe("useCloudDraftsIngest", () => {
     const first = summary(DIGEST_ONE, { publishedAt: 5 });
     directoryMock.chats = [first];
 
-    const view = renderHook(() =>
+    const view = renderWithQueries(() =>
       useCloudDraftsIngest(CLIENT as never, HOST_ID),
     );
     await vi.waitFor(() => {

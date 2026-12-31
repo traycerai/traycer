@@ -1,13 +1,26 @@
 import { describe, expect, it } from "vitest";
+import { transcriptListRows } from "@/stores/chats/transcript-list-rows";
+import { model } from "./transcript-list-rows-fixtures";
+import {
+  hostTranscript,
+  hostSnapshot,
+  turnRecord,
+} from "./held-records-host-fixture";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { Message } from "@traycer/protocol/persistence/epic/schemas";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import {
   applyIndexChange,
+  applyRangeResponse,
   applySkeletonChunk,
   applyWindowedSnapshot,
   emptyTranscriptWindow,
   hydratedRecords,
+  planTranscriptHydration,
+  mapWindowMessages,
+  transcriptHydrationGaps,
+  streamWindowMessage,
+  updateWindowMessage,
   type TranscriptWindow,
 } from "@/stores/chats/transcript-window";
 
@@ -330,4 +343,349 @@ describe("the turn a client holds active keeps its own copy of the turn's record
     );
     expect(usageHeld(afterEnd)).toBe(99);
   });
+});
+
+describe("a turn's held message against the parts a host answers with", () => {
+  const TURN = "turn-long";
+  const HELD_BLOCKS = ["b1", "b2", "b3", "b4", "b5", "b6"];
+
+  function part(messageId: string, blockIds: readonly string[]): Message {
+    return {
+      role: "assistant",
+      messageId,
+      sender: {
+        type: "agent",
+        harnessId: "claude",
+        agentId: "agent-1",
+        displayName: null,
+        reply: { expectsReply: false },
+        inReplyTo: null,
+      },
+      blocks: blockIds.map((blockId) => ({
+        blockId,
+        status: "completed",
+        timestamp: 5,
+        type: "text",
+        text: blockId,
+        providerNotice: null,
+      })),
+      startedAt: 5,
+      timestamp: 5,
+      turnId: TURN,
+      usage: null,
+      reasoningEffort: null,
+      serviceTier: null,
+      envCredentialVar: null,
+      imageResolutions: [],
+      blocksVersion: blockIds.length,
+    };
+  }
+
+  function answer(
+    window: TranscriptWindow,
+    messages: Message[],
+    activeTurnId: string | null,
+  ): TranscriptWindow {
+    return applyWindowedSnapshot(
+      window,
+      {
+        epoch: EPOCH,
+        rowCount: 1,
+        indexRevision: HELD_REVISION,
+        tail: {
+          fromOrdinal: 0,
+          rowIds: [`assistant:${TURN}`],
+          messages,
+          events: [],
+        },
+      },
+      activeTurnId,
+      null,
+    );
+  }
+
+  function holdingWholeMessage(activeTurnId: string | null): TranscriptWindow {
+    return answer(
+      emptyTranscriptWindow(),
+      [part("a-long", HELD_BLOCKS)],
+      activeTurnId,
+    );
+  }
+
+  function shownBlockIds(window: TranscriptWindow): string[] {
+    return hydratedRecords(window).messages.flatMap((message) =>
+      message.role === "assistant"
+        ? message.blocks.map((block) => block.blockId)
+        : [],
+    );
+  }
+
+  it.each([
+    { state: "settled", activeTurnId: null },
+    { state: "active", activeTurnId: TURN },
+  ])(
+    "shows each block once when the $state turn's message comes back in parts",
+    ({ activeTurnId }) => {
+      const served = answer(
+        holdingWholeMessage(activeTurnId),
+        [
+          part("a-long", ["b1", "b2"]),
+          part("a-long:cont:2", ["b3", "b4"]),
+          part("a-long:cont:3", ["b5", "b6"]),
+        ],
+        activeTurnId,
+      );
+
+      expect(shownBlockIds(served)).toEqual(HELD_BLOCKS);
+    },
+  );
+
+  it("keeps the held message over a shorter copy that comes back alone", () => {
+    const served = answer(
+      holdingWholeMessage(null),
+      [part("a-long", ["b1", "b2"])],
+      null,
+    );
+
+    expect(shownBlockIds(served)).toEqual(HELD_BLOCKS);
+  });
+
+  it.each([
+    { state: "settled", activeTurnId: null, write: updateWindowMessage },
+    { state: "active", activeTurnId: TURN, write: streamWindowMessage },
+  ])(
+    "keeps a block the $state turn added to its first part over a delayed answer in parts",
+    ({ activeTurnId, write }) => {
+      const parts = [
+        part("a-long", ["b1", "b2"]),
+        part("a-long:cont:2", ["b3", "b4"]),
+      ];
+      const written = write(
+        answer(emptyTranscriptWindow(), parts, activeTurnId),
+        "a-long",
+        () => part("a-long", ["b1", "b2", "b2-late"]),
+        null,
+      );
+      expect(written.held).toBe(true);
+
+      const delayed = applyRangeResponse(
+        written.window,
+        {
+          requestId: "req-delayed",
+          epoch: EPOCH,
+          fromOrdinal: 0,
+          rowIds: [`assistant:${TURN}`],
+          incompleteRowIds: [],
+          messages: parts,
+          events: [],
+          rowContext: {},
+          reachedStart: true,
+          reachedEnd: true,
+        },
+        activeTurnId,
+        null,
+      );
+
+      expect(shownBlockIds(delayed)).toEqual([
+        "b1",
+        "b2",
+        "b2-late",
+        "b3",
+        "b4",
+      ]);
+    },
+  );
+});
+
+describe("a snapshot retires only the rows from its cut", () => {
+  it.each([0, CUT_FROM, HELD_ROWS])(
+    "keeps the records before an empty tail at %i",
+    (fromOrdinal) => {
+      const held = heldWindow();
+      const next = applyWindowedSnapshot(
+        held,
+        {
+          epoch: EPOCH,
+          indexRevision: HELD_REVISION,
+          rowCount: HELD_ROWS,
+          tail: { fromOrdinal, rowIds: [], messages: [], events: [] },
+        },
+        null,
+        null,
+      );
+      expect(hydratedRecords(next).messages).toEqual(
+        originalMessages(fromOrdinal),
+      );
+      expect(next.spans.flatMap((span) => span.rowIds)).toEqual(
+        originalMessages(fromOrdinal).map((message) => message.messageId),
+      );
+      expect(next.staleSpans).toEqual([]);
+      expect(planTranscriptHydration(next, null, [])).toEqual(
+        fromOrdinal === HELD_ROWS
+          ? null
+          : { fromOrdinal, toOrdinal: HELD_ROWS },
+      );
+    },
+  );
+
+  it("keeps the beginning of a span when a reconnect shortens the list", () => {
+    const next = applyWindowedSnapshot(
+      heldWindow(),
+      {
+        epoch: EPOCH,
+        indexRevision: null,
+        rowCount: CUT_FROM,
+        tail: { fromOrdinal: CUT_FROM, rowIds: [], messages: [], events: [] },
+      },
+      null,
+      null,
+    );
+    expect(next.skeletonComplete).toBe(false);
+    expect(hydratedRecords(next).messages).toEqual(originalMessages(CUT_FROM));
+    expect(next.records.messages.size).toBe(CUT_FROM);
+  });
+});
+
+it("discards an unnamed crossing span before a shorter index arrives", () => {
+  const held = applyWindowedSnapshot(
+    emptyTranscriptWindow(),
+    {
+      epoch: EPOCH,
+      rowCount: 4,
+      indexRevision: null,
+      tail: { fromOrdinal: 0, messages: originalMessages(4), events: [] },
+    },
+    null,
+    null,
+  );
+  expect(held.spans[0].rowIds).toEqual(["", "", "", ""]);
+  const next = applyWindowedSnapshot(
+    held,
+    {
+      epoch: EPOCH,
+      rowCount: 3,
+      indexRevision: null,
+      tail: { fromOrdinal: 3, messages: [], events: [] },
+    },
+    null,
+    null,
+  );
+  const rendered = hydratedRecords(next).messages.map(({ messageId }) => ({
+    ...model(messageId),
+    role: "user" as const,
+  }));
+  const rows = transcriptListRows({
+    window: next,
+    rendered,
+    splitLongTurns: true,
+    oldHistory: null,
+  });
+  expect(rows.filter((row) => row.kind === "hydrated")).toEqual([]);
+  expect(rendered).toEqual([]);
+  expect(planTranscriptHydration(next, null, [])).toEqual({
+    fromOrdinal: 0,
+    toOrdinal: 3,
+  });
+});
+
+it("asks again when a renamed reply can no longer prove its old row", () => {
+  const reply = turnRecord({
+    turnId: "draft",
+    messageId: "reply",
+    startedAt: 1,
+    blocks: [],
+    imageState: null,
+  });
+  const entries = [
+    skeletonEntry(0, "a"),
+    {
+      ...skeletonEntry(1, "b"),
+      role: "assistant" as const,
+      rowId: "assistant:draft",
+    },
+    skeletonEntry(2, "c"),
+  ];
+  const held = applyWindowedSnapshot(
+    emptyTranscriptWindow(),
+    {
+      epoch: EPOCH,
+      rowCount: 3,
+      indexRevision: null,
+      tail: {
+        fromOrdinal: 0,
+        rowIds: entries.map((row) => row.rowId),
+        messages: [userMessage(0, "ask"), reply, userMessage(2, "later")],
+        events: [],
+      },
+    },
+    "draft",
+    null,
+  );
+  const indexed = applySkeletonChunk(held, {
+    epoch: EPOCH,
+    fromOrdinal: 0,
+    isFinal: true,
+    entries,
+  });
+  const renamed = mapWindowMessages(
+    indexed,
+    (message) =>
+      message.role === "assistant"
+        ? { ...message, turnId: "provider" }
+        : message,
+    null,
+  );
+  expect(renamed.spans[0].rowIds[1]).toBe("assistant:draft");
+  const next = applyWindowedSnapshot(
+    renamed,
+    {
+      epoch: EPOCH,
+      rowCount: 3,
+      indexRevision: HELD_REVISION,
+      tail: { fromOrdinal: 2, messages: [], events: [] },
+    },
+    "provider",
+    null,
+  );
+  expect(planTranscriptHydration(next, null, [])).toEqual({
+    fromOrdinal: 0,
+    toOrdinal: 3,
+  });
+});
+
+it("keeps a shared turn record without claiming the omitted slice", () => {
+  const host = hostTranscript("none", 10);
+  const { snapshot } = hostSnapshot(host, EPOCH);
+  const held = applyWindowedSnapshot(
+    emptyTranscriptWindow(),
+    {
+      epoch: EPOCH,
+      rowCount: snapshot.rowCount,
+      indexRevision: null,
+      tail: snapshot.tail,
+    },
+    null,
+    null,
+  );
+  const indexed = applySkeletonChunk(held, {
+    epoch: EPOCH,
+    fromOrdinal: 0,
+    isFinal: true,
+    entries: [...host.entries],
+  });
+  const next = applyWindowedSnapshot(
+    indexed,
+    {
+      epoch: EPOCH,
+      rowCount: snapshot.rowCount,
+      indexRevision: HELD_REVISION,
+      tail: { fromOrdinal: 13, messages: [], events: [] },
+    },
+    null,
+    null,
+  );
+  expect(next.records.messages.has("old-turn")).toBe(true);
+  expect(
+    transcriptHydrationGaps(next, { fromOrdinal: 11, toOrdinal: 18 }),
+  ).toEqual([{ fromOrdinal: 13, toOrdinal: 18 }]);
 });

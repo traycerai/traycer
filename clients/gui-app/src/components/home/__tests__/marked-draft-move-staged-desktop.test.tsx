@@ -35,6 +35,19 @@ import {
 import { STAGED_NEW_TARGET } from "@/stores/composer/__tests__/staged-sandbox-fixtures";
 import { landingDraftOwnSurfaceKey } from "@/stores/host/surface-host-selection-store";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import type { JsonContent } from "@traycer/protocol/common/registry";
+import { PICKED_SETTINGS } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
+import {
+  followStartPageOpenings,
+  markStartPageSending,
+  openStartPageChat,
+} from "@/lib/sandboxes/start-page-opening";
+import { beginMarkedDraftMove } from "@/lib/windows/marked-draft-move";
+import {
+  clearOpeningSends,
+  holdStartPageText,
+  readStartPageOpening,
+} from "@/stores/sandboxes/opening-send-store";
 
 vi.mock("electron", () => ({ dialog: {} }));
 vi.mock("../../../../../desktop/src/config", () => ({ config: {} }));
@@ -67,6 +80,12 @@ vi.mock("@/lib/composer/landing-image-move", async (importOriginal) => {
 const SECOND_DESTINATION = "w3";
 const RETURNED_TOAST = "Couldn't open a new window. The draft was returned.";
 const HELD_TOAST = "Couldn't verify the draft move or save all edits.";
+const TYPED_NEXT: JsonContent = {
+  type: "doc",
+  content: [
+    { type: "paragraph", content: [{ type: "text", text: "the tests too" }] },
+  ],
+};
 
 function rowsOf(id: string) {
   return useLandingDraftStore
@@ -92,6 +111,28 @@ function stageForMove(id: string) {
     clientRequestId,
   });
   return { surfaceKey, staged, destination, clientRequestId };
+}
+
+/** Send was pressed, its stage took the message, and more was typed. */
+function startWaits(id: string): string {
+  onTestFinished(followStartPageOpenings());
+  onTestFinished(clearOpeningSends);
+  const surfaceKey = landingDraftOwnSurfaceKey(id);
+  onTestFinished(() => useStagedSandboxStore.getState().clear(surfaceKey));
+  const stages = useStagedSandboxStore.getState();
+  stages.stage(surfaceKey, STAGED_NEW_TARGET);
+  stages.report(surfaceKey, {
+    phase: "creating",
+    ownerId: id,
+    sendTaken: true,
+  });
+  openStartPageChat({
+    draftId: id,
+    content: INITIAL,
+    settings: PICKED_SETTINGS,
+  });
+  holdStartPageText(id, { typed: TYPED_NEXT });
+  return surfaceKey;
 }
 
 describe("a marked draft move through the hook", () => {
@@ -520,6 +561,79 @@ describe("a marked draft move through the hook", () => {
       }
     },
   );
+
+  it("leaves the start running, with the typed text, when the move is refused", async ({
+    signal,
+  }) => {
+    landingMocks.imagePartition = SOURCE;
+    const bound = await openBoundLandingWindow(signal, {
+      accountId: ACCOUNT,
+      windowId: SOURCE,
+      directory: null,
+      bindSends: true,
+    });
+    try {
+      const { id } = await seedMarkedDraft(bound, ownedBy(bound, signal));
+      const surfaceKey = startWaits(id);
+      const transport = attachMoves(bound, []);
+      const bridge = windowsBridge(SOURCE, transport);
+      const hook = renderHook(() => useDraftOpenInNewWindowFlow(bridge));
+      bound.beforeClose(() => hook.unmount());
+      // Another move holds the draft, so this one is refused.
+      const held = beginMarkedDraftMove(id, SOURCE);
+      if (held === null) throw new Error("expected the first move's hold");
+      onTestFinished(held.end);
+
+      act(() => hook.result.current.requestOpenInNewWindow({ draftId: id }));
+
+      expect(toast.error).toHaveBeenCalledWith("Couldn't move this draft.");
+      expect(readStartPageOpening(id)).toMatchObject({
+        phase: { kind: "starting" },
+        typed: TYPED_NEXT,
+      });
+      expect(readStagedSandbox(surfaceKey)).toMatchObject({ sendTaken: true });
+      expect(rowsOf(id)[0]?.content).toEqual(INITIAL);
+    } finally {
+      await bound.close(true);
+    }
+  });
+
+  it("moves nothing while the create is out, and the draft can be moved later", async ({
+    signal,
+  }) => {
+    landingMocks.imagePartition = SOURCE;
+    const bound = await openBoundLandingWindow(signal, {
+      accountId: ACCOUNT,
+      windowId: SOURCE,
+      directory: null,
+      bindSends: true,
+    });
+    try {
+      const { id } = await seedMarkedDraft(bound, ownedBy(bound, signal));
+      const surfaceKey = startWaits(id);
+      markStartPageSending(id, {
+        epicId: "epic-1",
+        chatId: "chat-1",
+        hostId: "sandbox-host",
+        userId: ACCOUNT,
+      });
+      useStagedSandboxStore.getState().clear(surfaceKey);
+      const transport = attachMoves(bound, []);
+      const bridge = windowsBridge(SOURCE, transport);
+      const hook = renderHook(() => useDraftOpenInNewWindowFlow(bridge));
+      bound.beforeClose(() => hook.unmount());
+
+      act(() => hook.result.current.requestOpenInNewWindow({ draftId: id }));
+
+      expect(transport.requests).toHaveLength(0);
+      expect(toast.error).not.toHaveBeenCalled();
+      const later = beginMarkedDraftMove(id, SOURCE);
+      expect(later).not.toBeNull();
+      later?.end();
+    } finally {
+      await bound.close(true);
+    }
+  });
 
   it("releases the stage when staging throws before the request, and Send and the next move proceed", async ({
     signal,

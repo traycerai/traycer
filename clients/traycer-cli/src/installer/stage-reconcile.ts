@@ -1,8 +1,12 @@
-import { access, readFile, rm, stat } from "node:fs/promises";
-import { isAbsolute, join, relative } from "node:path";
+import { access, rm, stat } from "node:fs/promises";
+import { join } from "node:path";
 import { compareHostVersions } from "@traycer-clients/shared/host-version/compare-host-versions";
 import { encodeStageFingerprint } from "@traycer-clients/shared/host-version/stage-fingerprint";
-import type { HostInstallRecord } from "@traycer/protocol/config/installation";
+import {
+  isMissingInstallationPath,
+  type HostInstallRecord,
+} from "@traycer/protocol/config/installation";
+import { CLI_ERROR_CODES, cliError } from "../runner/errors";
 import type { Environment } from "../runner/environment";
 import { createCliLogger, type ILogger } from "../logger";
 import { readHostInstallRecord } from "../manifest/host-install";
@@ -26,6 +30,10 @@ import {
   sweepOldTrash,
 } from "./install";
 import { renameWithRetry } from "./rename-retry";
+import {
+  restoreInstallFromAside,
+  type InstallRestoreOutcome,
+} from "./restore-install";
 
 // CLI-owned stage reconciliation - Host Update Layer Redesign Tech Plan,
 // "Stage lifecycle - CLI-owned reconciliation". Every locked mutating
@@ -34,9 +42,10 @@ import { renameWithRetry } from "./rename-retry";
 // into apply/install/ensure/uninstall.
 //
 // Steps, in order (each one's ordering rationale lives inline below):
-//   1. target-missing recovery (`install/` absent + `install.old-*`
-//      present -> restore the newest valid aside) BEFORE any orphan rule,
-//      so a stage isn't wrongly orphaned by a transient missing target.
+//   1. target recovery (`install/` absent or its executable damaged +
+//      `install.old-*` present -> restore the newest intact aside) BEFORE any
+//      orphan rule, so a stage isn't wrongly orphaned by a transient missing
+//      target, and before step 2 deletes what could be restored.
 //   2. install-trash sweep (target exists -> best-effort delete obsolete
 //      `install.old-*` litter).
 //   3. stage deletion rules (malformed/unknown-schema sidecar,
@@ -63,6 +72,7 @@ export type StageDeletionReason =
 export type StagedAsideOutcome = "deleted" | "restored" | "none";
 
 export interface StageReconcileResult {
+  readonly stageChecked: boolean;
   readonly targetMissingRecovered: boolean;
   readonly installTrashSwept: boolean;
   readonly stageDeletedReason: StageDeletionReason | null;
@@ -70,12 +80,13 @@ export interface StageReconcileResult {
   readonly tempsSwept: readonly string[];
 }
 
-async function pathExists(path: string): Promise<boolean> {
+export async function installPathExists(path: string): Promise<boolean> {
   try {
     await access(path);
     return true;
-  } catch {
-    return false;
+  } catch (error) {
+    if (isMissingInstallationPath(error)) return false;
+    throw error;
   }
 }
 
@@ -93,8 +104,9 @@ async function stagedExecutableIsFile(
   try {
     const st = await stat(join(stagedDirLikePath, executablePath));
     return st.isFile();
-  } catch {
-    return false;
+  } catch (error) {
+    if (isMissingInstallationPath(error)) return false;
+    throw error;
   }
 }
 
@@ -102,62 +114,39 @@ function listOldAsideDirsNewestFirst(target: string): Promise<string[]> {
   return listAsideDirsNewestFirst(target, "old-");
 }
 
-// "Valid" here means good enough to safely restore in place of a missing
-// `install/`: a parseable `install.json` whose platform/arch match this
-// machine and whose recorded executable actually exists under the
-// candidate dir. This is a lighter check than `readHostInstallRecord`'s
-// full strict schema validation (which reads a fixed canonical path, not
-// an arbitrary aside candidate, and throws rather than returning null) -
-// proportionate to the failure mode being healed: an aside dir was a
-// complete, working install moments before the crash that left it there.
-async function validateInstallAsideCandidate(
-  candidateDir: string,
-  installDir: string,
-): Promise<boolean> {
-  let raw: string;
-  try {
-    raw = await readFile(join(candidateDir, "install.json"), "utf8");
-  } catch {
-    return false;
-  }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    return false;
-  }
-  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
-    return false;
-  }
-  const obj = parsed as Record<string, unknown>;
-  if (typeof obj.version !== "string") return false;
-  if (obj.platform !== currentInstallPlatform()) return false;
-  if (obj.arch !== currentInstallArch()) return false;
-  if (typeof obj.executablePath !== "string") return false;
-  const relPath = relative(installDir, obj.executablePath);
-  if (relPath.startsWith("..") || isAbsolute(relPath)) return false;
-  return pathExists(join(candidateDir, relPath));
-}
-
 // Step 1.
-async function recoverMissingInstallTarget(
+async function recoverInstallTarget(
   environment: Environment,
   logger: ILogger,
   verifyMutationCapability: () => Promise<void>,
-): Promise<boolean> {
-  const installDir = hostInstallDir(environment);
-  if (await pathExists(installDir)) return false;
-  const candidates = await listOldAsideDirsNewestFirst(installDir);
-  for (const candidate of candidates) {
-    if (!(await validateInstallAsideCandidate(candidate, installDir))) continue;
-    await renameWithRetry(candidate, installDir, verifyMutationCapability);
+): Promise<InstallRestoreOutcome> {
+  const restore = await restoreInstallFromAside(
+    environment,
+    verifyMutationCapability,
+  );
+  if (restore.kind === "restored") {
     logger.info("Stage reconcile restored install/ from an aside copy", {
       environment,
-      candidate,
+      version: restore.version,
+      replacedVersion: restore.replacedVersion,
+      unreadAside: restore.unreadAside,
     });
-    return true;
+  } else if (restore.kind === "unread") {
+    logger.warn(
+      "Stage reconcile left install/ and its aside copies as they are: a file in them could not be read",
+      { environment },
+    );
   }
-  return false;
+  return restore;
+}
+
+/**
+ * Whether the earlier installs beside `install/` may go. Not in a pass that
+ * was refused a read: one of them may be the only whole install there is.
+ */
+function mayDropEarlierInstalls(restore: InstallRestoreOutcome): boolean {
+  if (restore.kind === "restored") return !restore.unreadAside;
+  return restore.kind !== "unread";
 }
 
 // Step 2.
@@ -167,7 +156,7 @@ async function sweepInstallTrashIfTargetExists(
   verifyMutationCapability: () => Promise<void>,
 ): Promise<boolean> {
   const installDir = hostInstallDir(environment);
-  if (!(await pathExists(installDir))) return false;
+  if (!(await installPathExists(installDir))) return false;
   await sweepOldTrash(
     installDir,
     "install.json",
@@ -185,7 +174,7 @@ async function evaluateStageForDeletion(
   installRecord: HostInstallRecord | null,
 ): Promise<StageDeletionReason | null> {
   const stagedDir = hostStagedDir(environment);
-  if (!(await pathExists(stagedDir))) return null;
+  if (!(await installPathExists(stagedDir))) return null;
   const record = await readHostStagedRecordAt(stagedDir);
   if (record === null) return "invalid-sidecar";
   if (
@@ -237,7 +226,7 @@ async function reconcileStagedAside(
   const stagedDir = hostStagedDir(environment);
   const candidates = await listOldAsideDirsNewestFirst(stagedDir);
   if (candidates.length === 0) return "none";
-  const stagedExists = await pathExists(stagedDir);
+  const stagedExists = await installPathExists(stagedDir);
   if (!stagedExists) {
     // Without a baked key this is the old scan: the newest aside that passes
     // the checks below. A build that requires the ML-DSA countersignature
@@ -379,17 +368,32 @@ async function reconcileHostStageWithVerifier(
   verifyMutationCapability: () => Promise<void>,
 ): Promise<StageReconcileResult> {
   const logger = createCliLogger(environment);
-  const targetMissingRecovered = await recoverMissingInstallTarget(
+  const installRestore = await recoverInstallTarget(
     environment,
     logger,
     verifyMutationCapability,
   );
-  const installTrashSwept = await sweepInstallTrashIfTargetExists(
-    environment,
-    logger,
-    verifyMutationCapability,
-  );
+  const targetMissingRecovered = installRestore.kind === "restored";
+  const installTrashSwept =
+    mayDropEarlierInstalls(installRestore) &&
+    (await sweepInstallTrashIfTargetExists(
+      environment,
+      logger,
+      verifyMutationCapability,
+    ));
   const installRecord = await readHostInstallRecord(environment);
+  // A fresh install can repair the target without using the stage. Leave
+  // both trees and their backups in place until the install is known.
+  if (installRestore.kind === "unread") {
+    return {
+      stageChecked: false,
+      targetMissingRecovered,
+      installTrashSwept,
+      stageDeletedReason: null,
+      stagedAsideOutcome: "none",
+      tempsSwept: [],
+    };
+  }
   let stageDeletedReason = await evaluateStageForDeletion(
     environment,
     installRecord,
@@ -456,12 +460,35 @@ async function reconcileHostStageWithVerifier(
     tempsSweptCount: tempsSwept.length,
   });
   return {
+    stageChecked: true,
     targetMissingRecovered,
     installTrashSwept,
     stageDeletedReason,
     stagedAsideOutcome,
     tempsSwept,
   };
+}
+
+// Only a caller about to consume or replace staged bytes needs a completed
+// check. An empty slot has nothing to protect, including after a failed swap.
+export async function requireSafeStageMutation(
+  environment: Environment,
+  reconciliation: StageReconcileResult,
+): Promise<void> {
+  if (reconciliation.stageChecked) return;
+  const dir = hostStagedDir(environment);
+  if (
+    !(await installPathExists(dir)) &&
+    (await listOldAsideDirsNewestFirst(dir)).length === 0
+  )
+    return;
+  throw cliError({
+    code: CLI_ERROR_CODES.HOST_INSTALL_RECORD_INVALID,
+    message:
+      "Could not read the previous host installation. Restore read access and try again.",
+    details: { environment },
+    exitCode: 1,
+  });
 }
 
 // Legacy maintenance callers retain their established no-capability behavior.

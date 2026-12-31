@@ -1,3 +1,19 @@
+import type { QuoteTextSnapshot } from "@/components/chat/quote/append-quote-to-draft";
+import { useChatAttachmentScope } from "@/components/chat/chat-attachment-scope-context";
+import { QuoteArea } from "@/components/chat/quote/quote-area";
+import {
+  registerQuestionQuote,
+  quotedAnswerText,
+} from "@/components/chat/quote/question-quote";
+import {
+  draftsFromStoredAnswers,
+  emptyDraft,
+  draftToStoredAnswer,
+} from "@/components/chat/segments/pending-interview/interview-draft";
+import {
+  readInterviewDraftSnapshot,
+  useInterviewDraftStore,
+} from "@/stores/composer/interview-draft-store";
 import { useEffect, useRef } from "react";
 import { useTabBodySelected } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import { usePaneVisible } from "@/components/epic-tabs/pane-visibility-context";
@@ -6,6 +22,7 @@ import type {
   InterviewQuestion,
   InterviewQuestionOption,
 } from "@traycer/protocol/persistence/epic/schemas";
+import { questionAllowsCustomAnswer } from "@/components/chat/segments/interview-custom-answer";
 import { OptionRow } from "@/components/chat/segments/pending-interview/question-page";
 import {
   RequestAsk,
@@ -47,6 +64,7 @@ export function CourierQuestionCard(
 ) {
   const { navigationHighlighted, highlightGeneration } = props;
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const scope = useChatAttachmentScope();
   useRestartHighlightPulse(
     navigationHighlighted,
     highlightGeneration,
@@ -72,7 +90,18 @@ export function CourierQuestionCard(
         navigationHighlighted && PENDING_CARD_HIGHLIGHT_CLASSNAME,
       )}
     >
+      {scope ? (
+        <QuoteArea
+          epicId={scope.epicId}
+          chatId={scope.chatId}
+          containerRef={containerRef}
+          active={shown}
+          bottomOverlayInsetPx={0}
+          onQuoted={() => undefined}
+        />
+      ) : null}
       <CourierQuestionBody
+        blockId={props.blockId}
         question={props.question}
         isBusy={props.isBusy}
         onAnswer={props.onAnswer}
@@ -83,10 +112,29 @@ export function CourierQuestionCard(
   );
 }
 
-function CourierQuestionBody(props: CourierQuestionProps) {
+function CourierQuestionBody(
+  props: CourierQuestionProps & { readonly blockId: string },
+) {
+  const scope = useChatAttachmentScope();
   const { question } = props;
   const disabled = props.onAnswer === null || props.isBusy;
   const skipDisabled = props.onSkip === null || props.isBusy;
+  const quoteAnswer = (quote: QuoteTextSnapshot) => {
+    if (!scope) return;
+    const address = { epicId: scope.epicId, chatId: scope.chatId };
+    const stored = readInterviewDraftSnapshot(address, props.blockId);
+    const [draft] = draftsFromStoredAnswers(stored?.answers, [question]);
+    const answer = {
+      ...emptyDraft(),
+      otherSelected: true,
+      otherText: quotedAnswerText(draft.otherText, quote),
+    };
+    useInterviewDraftStore.getState().saveDraft(address, props.blockId, {
+      pageIndex: 0,
+      answers: [draftToStoredAnswer(answer, question)],
+    });
+    props.onSomethingElse();
+  };
   const pick = (option: InterviewQuestionOption, index: number) => {
     if (props.onAnswer === null || props.isBusy) return;
     props.onAnswer([
@@ -106,6 +154,7 @@ function CourierQuestionBody(props: CourierQuestionProps) {
   };
   return (
     <RequestShell
+      find={null}
       label="Question from the agent"
       kind="Question"
       askedAt={null}
@@ -113,7 +162,7 @@ function CourierQuestionBody(props: CourierQuestionProps) {
       settled={null}
       footer={
         <>
-          {question.allowsCustomAnswer ? (
+          {questionAllowsCustomAnswer(question) ? (
             <Button
               type="button"
               size="default"
@@ -138,7 +187,22 @@ function CourierQuestionBody(props: CourierQuestionProps) {
         </>
       }
     >
-      <RequestAsk>{question.question}</RequestAsk>
+      <RequestAsk>
+        <span
+          data-quotable="true"
+          data-question-quote=""
+          ref={(page) =>
+            registerQuestionQuote(
+              page,
+              !disabled && questionAllowsCustomAnswer(question) && scope
+                ? quoteAnswer
+                : null,
+            )
+          }
+        >
+          {question.question}
+        </span>
+      </RequestAsk>
       {/* The card grows up from the message box, so a long list is bounded
           and scrolls while Skip stays put. */}
       <ul

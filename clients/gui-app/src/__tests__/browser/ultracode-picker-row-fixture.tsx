@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useStore } from "zustand";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import {
   guiAgentModelOptionSchema,
   guiHarnessOptionSchema,
@@ -26,6 +26,7 @@ import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { useLayoutStore } from "@/stores/layout/layout-store";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * Drives the public chat picker against a local mock host. The toolbar store
@@ -122,9 +123,7 @@ const HARNESS_OPTIONS = [
   }),
 ];
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 // The mock host never reports ready, so the picker's catalog reads stay
 // disabled; seed the rows they would fetch.
 queryClient.setQueryData(

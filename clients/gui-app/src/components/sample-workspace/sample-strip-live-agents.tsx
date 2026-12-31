@@ -3,9 +3,8 @@ import { StripAgentRow } from "@/components/layout/tabs/side-strip/strip-agent-r
 import { SAMPLE_LIVE_AGENTS } from "./sample-workspace-scene";
 
 /**
- * The sample agents' rows, as list items: the Side tab view pictures and the
- * preset miniatures' strip and panel draw them, from the row the live strip
- * draws.
+ * The sample agents' rows, as list items, from the row the live strip draws:
+ * the preset miniatures' panel lists them.
  */
 export function SampleLiveAgentItems(): ReactNode {
   return SAMPLE_LIVE_AGENTS.map((agent) => (

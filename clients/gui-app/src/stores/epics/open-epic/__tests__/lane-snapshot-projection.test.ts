@@ -47,7 +47,7 @@ const TEST_ENVIRONMENT: RuntimeEnvironment = {
  * and nothing else, so "identical epic content" is a property of the fixture
  * rather than of two hand-kept-in-sync literals.
  */
-interface EpicContent {
+interface OlderEpicContent {
   readonly title: string;
   readonly updatedAt: number;
   readonly artifacts: readonly {
@@ -71,7 +71,7 @@ interface EpicContent {
   }[];
 }
 
-const CONTENT: EpicContent = {
+const CONTENT: OlderEpicContent = {
   title: "Equivalence epic",
   updatedAt: 4_242,
   artifacts: [
@@ -134,7 +134,7 @@ const CONTENT: EpicContent = {
 };
 
 function snapshotFrame(
-  content: EpicContent,
+  content: OlderEpicContent,
 ): Extract<EpicStateSubscribeServerFrameV11, { kind: "snapshot" }> {
   const parsed: EpicStateSubscribeServerFrameV11 =
     epicStateSubscribeServerFrameSchemaV11.parse({

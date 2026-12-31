@@ -96,6 +96,25 @@ export function selectEpicRunSettingsEntry(
     : null;
 }
 
+/** The settings last used on `hostId` itself, in the task first. Never the
+ *  legacy fallback. */
+export function selectHostRunSettings(
+  state: Pick<
+    ComposerRunSettingsStore,
+    "epicRunSettingsByEpicHost" | "globalLastRunSettingsByHostId"
+  >,
+  epicId: string | null,
+  hostId: string | null,
+): ChatRunSettings | null {
+  if (hostId === null) return null;
+  const key = epicId === null ? null : epicHostKey(epicId, hostId);
+  if (key !== null && Object.hasOwn(state.epicRunSettingsByEpicHost, key))
+    return state.epicRunSettingsByEpicHost[key].settings;
+  return globalLastRunSettingsAreHostOwned(state, hostId)
+    ? state.globalLastRunSettingsByHostId[hostId]
+    : null;
+}
+
 export function selectLandingDraftRunSelection(
   state: Pick<ComposerRunSettingsStore, "landingRunSettingsByDraftId">,
   draftId: string | null,
@@ -114,13 +133,44 @@ export const useComposerRunSettingsStore = create<ComposerRunSettingsStore>()(
       legacyGlobalLastRunSettings: null,
       legacyEpicRunSettingsByEpicId: {},
       landingRunSettingsByDraftId: {},
-      setLandingDraftRunSelection: (draftId, selection) => {
+      releaseLandingDraftProfile: (draftKey) => {
+        // Even an unchanged projection must send the key: main may still be
+        // reading a named profile that this window hasn't seen.
+        withPreferenceOperation(
+          { kind: "run-release-draft-profile", draftKey },
+          () =>
+            set((state) => {
+              const pick = selectLandingDraftRunSelection(state, draftKey);
+              if (!pick?.followsDefault || pick.settings.profileId === null)
+                return state;
+              return {
+                landingRunSettingsByDraftId: {
+                  ...state.landingRunSettingsByDraftId,
+                  [draftKey]: {
+                    ...pick,
+                    settings: { ...pick.settings, profileId: null },
+                  },
+                },
+              };
+            }),
+        );
+      },
+      setLandingDraftRunSelection: (
+        draftId,
+        { onlyIfMissing, ...selection },
+      ) => {
+        if (
+          onlyIfMissing &&
+          selectLandingDraftRunSelection(get(), draftId) !== null
+        )
+          return;
         withPreferenceOperation(
           {
             kind: "run-draft",
             draftKey: draftId,
             settings: selection.settings,
             followsDefault: selection.followsDefault,
+            ...(onlyIfMissing ? { onlyIfMissing } : {}),
           },
           () =>
             set((state) => {

@@ -6,6 +6,14 @@
 // analytics or logs.
 
 import {
+  chatLinkSchema,
+  type ChatLink,
+} from "@traycer-clients/shared/platform/chat-link";
+import {
+  addToBotLinkSchema,
+  type AddToBotLink,
+} from "@traycer-clients/shared/platform/add-to-bot-link";
+import {
   parseNotificationPayload,
   type NotificationPayload,
 } from "@/lib/notifications/payload";
@@ -42,6 +50,10 @@ export interface NotificationActivationEnvelopeV1 {
    * mark without the row; `null` for a batch, a row that says nothing, and
    * an envelope from a build before senders. */
   readonly sender: HostNotificationChatSender | null;
+  /** The person a push was sent to: the first 16 hex characters of their user
+   * id's SHA-256. `null` for a notification the app shows itself, and for a
+   * push from before they named one. */
+  readonly recipient: string | null;
 }
 
 export function buildNotificationActivationEnvelope(input: {
@@ -59,13 +71,12 @@ export function buildNotificationActivationEnvelope(input: {
     chimeEventType: input.chimeEventType,
     originHostId: input.originHostId,
     sender: input.sender,
+    recipient: null,
   };
 }
 
-/** Feed identity travels as a delimited string everywhere else in the
- * renderer (`merged-notifications.ts`'s `hostFeedId`/`appLocalFeedId`/
- * `globalFeedId`, `cloud-notifications-store.ts`'s `cloudNotificationFeedId`);
- * this reconstructs the same shape from an envelope's structured feed field
+/** The v1 decoder accepts in-flight global activations from older apps.
+ * This reconstructs the same shape from an envelope's structured feed field
  * without importing the store layer. The cloud feed id is scoped to
  * `notificationId` alone (server-owned identity) - `originHostId` is not
  * part of it; it stays on the envelope for the focus-bridge's separate
@@ -82,6 +93,8 @@ export function feedIdFromEnvelopeFeed(
 export type ParsedNotificationActivationPayload =
   | { readonly kind: "v1"; readonly envelope: NotificationActivationEnvelopeV1 }
   | { readonly kind: "legacy"; readonly payload: NotificationPayload }
+  | { readonly kind: "chatLink"; readonly link: ChatLink }
+  | { readonly kind: "connectorLink"; readonly link: AddToBotLink }
   | { readonly kind: "unknown" };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -129,6 +142,7 @@ function parseEnvelopeV1(
     chimeEventType,
     originHostId,
     sender: parseHostNotificationChatSender(value),
+    recipient: typeof value.recipient === "string" ? value.recipient : null,
   };
 }
 
@@ -153,7 +167,8 @@ function parseChimeEventType(value: unknown): NotificationChimeEventType {
 /**
  * Parses a native-notification click payload. Accepts the versioned V1
  * envelope first (route + feed correlation + nullable origin host), falls
- * back to a legacy raw route payload with no feed identity, and reports
+ * back to a legacy raw route payload with no feed identity, then to a link
+ * the shell delivers over the same channel, and reports
  * `unknown` for anything unrecognized so the caller can fall back to opening
  * the center rather than silently dropping the click.
  */
@@ -166,5 +181,9 @@ export function parseNotificationActivationPayload(
   }
   const legacy = parseNotificationPayload(value);
   if (legacy !== null) return { kind: "legacy", payload: legacy };
+  const chat = chatLinkSchema.safeParse(value);
+  if (chat.success) return { kind: "chatLink", link: chat.data };
+  const connector = addToBotLinkSchema.safeParse(value);
+  if (connector.success) return { kind: "connectorLink", link: connector.data };
   return { kind: "unknown" };
 }

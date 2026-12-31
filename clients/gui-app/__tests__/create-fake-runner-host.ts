@@ -282,6 +282,7 @@ export function createFakeRunnerHost(
     poolBaseUrl: "",
     hasLocalHost: true,
     canCopyImages: true,
+    readsClipboardQuietly: false,
     validateAuthTokenIdentity: () =>
       Promise.resolve({ kind: "rejected" as const }),
     listRegisteredHosts: () =>
@@ -302,6 +303,7 @@ export function createFakeRunnerHost(
     listUserSessions: () => Promise.resolve({ kind: "network-error" as const }),
     revokeUserSession: () =>
       Promise.resolve({ kind: "network-error" as const }),
+    claimWhatsNew: () => Promise.resolve({ kind: "network-error" as const }),
     revokeAllSessions: () =>
       Promise.resolve({ kind: "network-error" as const }),
     mintHostCredential: () =>
@@ -317,6 +319,7 @@ export function createFakeRunnerHost(
     respondLinkLogin: () => Promise.resolve({ kind: "network-error" as const }),
     linkCodeScanner: null,
     linkLoginDeepLinks: null,
+    webhookLinks: null,
     deviceDescriber: null,
     updateHostVersionPolicy: () =>
       Promise.resolve({ kind: "network-error" as const }),
@@ -331,19 +334,23 @@ export function createFakeRunnerHost(
     listSandboxSetupBuilds: () => Promise.resolve({ kind: "route-missing" }),
     readSandboxSetupBuildLog: () => Promise.resolve({ kind: "route-missing" }),
     rebuildSandboxSetup: () => Promise.resolve({ kind: "route-missing" }),
+    cancelSandboxSetupBuild: () => Promise.resolve({ kind: "route-missing" }),
     useSandboxSetupBuild: () => Promise.resolve({ kind: "route-missing" }),
     listSandboxes: () =>
       Promise.resolve({ kind: "network-error" as const, detail: "fake" }),
     listEnvironments: () => Promise.resolve({ kind: "unauthorized" as const }),
-    getTeamChatAutoArchive: () =>
-      Promise.resolve({ kind: "unauthorized" as const }),
-    setTeamChatAutoArchive: () =>
-      Promise.resolve({ kind: "unauthorized" as const }),
     saveAutoPolicy: () => Promise.resolve({ kind: "unauthorized" as const }),
     attachTaskEnvironment: () =>
       Promise.resolve({ kind: "unauthorized" as const }),
-    botConnectorSettings: () =>
-      Promise.resolve({ kind: "unauthorized" as const }),
+    // A server that puts no bots into Discord servers has no such list, and
+    // the Connectors page asks each server for it.
+    botConnectorSettings: (_token, request) =>
+      Promise.resolve(
+        request.op === "discord.servers"
+          ? { kind: "ok", answer: { op: request.op, discord: null } }
+          : { kind: "unauthorized" },
+      ),
+    taskMove: () => Promise.resolve({ kind: "unavailable" as const }),
     skillsRequest: () => Promise.resolve({ kind: "unauthorized" as const }),
     getSandboxCost: () => Promise.resolve({ kind: "unauthorized" as const }),
     getSandbox: () => Promise.resolve({ kind: "unauthorized" as const }),
@@ -391,6 +398,8 @@ export function createFakeRunnerHost(
     connectorReturnScheme: null,
     connectorReturnStore: null,
     onConnectorReturn: () => ({ dispose: () => undefined }),
+    onConnectorLink: () => ({ dispose: () => undefined }),
+    onConnectorAppLink: () => ({ dispose: () => undefined }),
     deviceFlow: { start: () => Promise.resolve(null) },
     secureStorage: {
       get: () => Promise.resolve(null),
@@ -455,6 +464,7 @@ export function createFakeRunnerHost(
         voiceSelection: null,
       }),
     mintVoiceSession: () => Promise.resolve({ kind: "dormant" as const }),
+    answerVoiceCard: () => Promise.resolve({ kind: "unavailable" as const }),
     endVoiceSession: () =>
       Promise.resolve({ kind: "ok" as const, closedAt: null }),
     setVoiceSessionLive: () => Promise.resolve(),
@@ -493,6 +503,7 @@ export function createFakeRunnerHost(
     systemBack: null,
     // The iOS status-bar tap, passed the same way by a test that needs it.
     statusBarTap: null,
+    haptics: null,
   };
   return { ...base, ...overrides };
 }

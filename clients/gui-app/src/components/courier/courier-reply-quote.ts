@@ -25,6 +25,12 @@ export const COURIER_PERSON_REPLY_AUTHOR = "You";
 export const COURIER_TEAMMATE_REPLY_AUTHOR = "Teammate";
 
 /**
+ * How many blocks of a quote the person's bubble draws in a bot's conversation,
+ * counting the author's line of a reply's quote (`USER_BUBBLE_QUOTE`).
+ */
+export const COURIER_QUOTE_BLOCKS_SHOWN = 2;
+
+/**
  * Another person's name as a bubble shows it and a reply to it names them:
  * their label, or "Teammate" where the label is empty or is only the member id
  * the chat could not put a name to.

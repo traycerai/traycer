@@ -69,11 +69,6 @@ const ID_ROUTES: ReadonlyArray<{
     hidden: [RELATIVE_PERSON, "env-7f3a", "user-42"],
   },
   {
-    url: `${SERVER_ORIGIN}/api/traycer/chat-auto-archive/teams/team-acme`,
-    origin: SERVER_ORIGIN,
-    hidden: ["/api/traycer/chat-auto-archive/teams/team-acme", "team-acme"],
-  },
-  {
     url: `${SERVER_ORIGIN}/api/organization/acme-handle`,
     origin: SERVER_ORIGIN,
     hidden: ["/api/organization/acme-handle", "acme-handle"],
@@ -178,7 +173,7 @@ describe("the phone's environment transport", () => {
       url: `${AUTHN}/api/v3/environments/env-1/secrets`,
     });
 
-    const answer = listSecrets(PHONE_CLOUD, "env-1");
+    const answer = listSecrets(PHONE_CLOUD, "env-1", null);
 
     const error: unknown = await answer.catch((caught: unknown) => caught);
     if (!(error instanceof EnvironmentCloudError)) {

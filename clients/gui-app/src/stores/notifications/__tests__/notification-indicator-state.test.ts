@@ -1,16 +1,21 @@
+import { taskAttention } from "@/components/task-bots/task-panel/task-attention-items";
+import { chatFailureKey } from "@/stores/notifications/notification-indicator-state";
 import { describe, expect, it } from "vitest";
 import { hostRpcRegistry } from "@traycer/protocol/host";
 import type {
   HostNotificationsCloudFeedRow,
   HostNotificationsCloudFeedRowV17,
   HostNotificationsCloudFeedRowV111,
-  HostNotificationsCloudFeedRowV112,
+  HostNotificationsCloudFeedRowV117,
   HostNotificationsIndicatorState,
   HostNotificationsIndicatorStateResponse,
 } from "@traycer/protocol/host/notifications/contracts";
 import {
   indicatorHasUnread,
+  mergeIndicatorStateResponses,
   mergeLocalPartitionIntoCloudIndicators,
+  NotificationIndicatorAccumulator,
+  notificationIndicatorStateOf,
   selectCloudNotificationIndicatorProjection,
   selectCloudNotificationIndicators,
   selectNotificationIndicatorState,
@@ -31,6 +36,7 @@ function counted(unreadCount: number | null): HostNotificationsIndicatorState {
     unreadFailure: false,
     unreadDone: false,
     unreadCount,
+    unreadWorthReading: false,
   };
 }
 
@@ -55,17 +61,21 @@ describe("notification indicator state", () => {
       { epicId: "epic-1", chatId: "chat-1" },
       null,
       {
-        epics: {},
-        chats: {
-          "chat-1": {
-            unreadFailure: false,
-            pendingFork: false,
-            pendingApproval: true,
-            pendingInterview: false,
-            unreadDone: true,
-            unreadCount: 1,
+        indicators: {
+          epics: {},
+          chats: {
+            "chat-1": {
+              unreadFailure: false,
+              pendingFork: false,
+              pendingApproval: true,
+              pendingInterview: false,
+              unreadDone: true,
+              unreadCount: 1,
+              unreadWorthReading: true,
+            },
           },
         },
+        highlightUnread: "all",
       },
     );
 
@@ -98,7 +108,7 @@ describe("notification indicator state", () => {
       },
       { epicId: "epic-1" },
       null,
-      { epics: {}, chats: {} },
+      { indicators: { epics: {}, chats: {} }, highlightUnread: "all" },
     );
 
     expect(state.unreadFailure).toBe(true);
@@ -131,12 +141,16 @@ describe("notification indicator state", () => {
     const indicators = { epics: {}, chats: {} };
 
     expect(
-      selectNotificationIndicatorState(state, entity, "host-b", indicators)
-        .unreadFailure,
+      selectNotificationIndicatorState(state, entity, "host-b", {
+        indicators,
+        highlightUnread: "all",
+      }).unreadFailure,
     ).toBe(false);
     expect(
-      selectNotificationIndicatorState(state, entity, "host-a", indicators)
-        .unreadFailure,
+      selectNotificationIndicatorState(state, entity, "host-a", {
+        indicators,
+        highlightUnread: "all",
+      }).unreadFailure,
     ).toBe(true);
   });
 });
@@ -144,6 +158,80 @@ describe("notification indicator state", () => {
 /** The cloud predicates mirror the host's `indicatorState` SQL, so these pin
  * prompt aggregation, terminal chronology, and the entity join against that
  * source rather than against the shape of the code under them. */
+describe("what stands out under each Highlight unread messages choice", () => {
+  const noLocalFailure = { terminal: false, nonTerminal: false };
+  const entity = { epicId: "epic-1", chatId: "chat-1" };
+  const quiet = counted(0);
+
+  function stateOf(
+    host: HostNotificationsIndicatorState,
+    highlightUnread: "all" | "worth-reading",
+  ) {
+    return notificationIndicatorStateOf(noLocalFailure, entity, null, {
+      indicators: { epics: {}, chats: { "chat-1": host } },
+      highlightUnread,
+    });
+  }
+
+  it.each([
+    {
+      message: "a skippable message",
+      unreadDone: true,
+      unreadWorthReading: false,
+      all: true,
+      worthReading: false,
+    },
+    {
+      message: "a must-read message",
+      unreadDone: true,
+      unreadWorthReading: true,
+      all: true,
+      worthReading: true,
+    },
+    {
+      message: "a message nobody marked",
+      unreadDone: true,
+      unreadWorthReading: null,
+      all: true,
+      worthReading: true,
+    },
+    {
+      message: "nothing unread",
+      unreadDone: false,
+      unreadWorthReading: false,
+      all: false,
+      worthReading: false,
+    },
+  ])(
+    "answers $message under each choice",
+    ({ unreadDone, unreadWorthReading, all, worthReading }) => {
+      const host = { ...quiet, unreadDone, unreadWorthReading };
+
+      expect(stateOf(host, "all").unreadDone).toBe(all);
+      expect(stateOf(host, "worth-reading").unreadDone).toBe(worthReading);
+    },
+  );
+
+  it.each(["all", "worth-reading"] as const)(
+    "keeps a question, an approval and a failure beside a skippable message under %s",
+    (highlightUnread) => {
+      const host = {
+        ...quiet,
+        pendingInterview: true,
+        pendingApproval: true,
+        unreadFailure: true,
+        unreadDone: true,
+      };
+
+      expect(stateOf(host, highlightUnread)).toMatchObject({
+        pendingInterview: true,
+        pendingApproval: true,
+        unreadFailure: true,
+      });
+    },
+  );
+});
+
 describe("cloud notification indicator derivation", () => {
   function wrap(
     entryId: string,
@@ -274,6 +362,84 @@ describe("cloud notification indicator derivation", () => {
     return Object.fromEntries(rows.map((entry) => [entry.entryId, entry]));
   }
 
+  it.each([
+    {
+      state: "an open credits",
+      cause: "credits" as const,
+      resolvedAt: null,
+      approval: true,
+      failure: false,
+    },
+    {
+      state: "a resolved credits",
+      cause: "credits" as const,
+      resolvedAt: 2,
+      approval: false,
+      failure: false,
+    },
+    {
+      state: "an open, read failed-post",
+      cause: "post_failed" as const,
+      resolvedAt: null,
+      approval: false,
+      failure: true,
+    },
+    {
+      state: "a resolved failed-post",
+      cause: "post_failed" as const,
+      resolvedAt: 2,
+      approval: false,
+      failure: false,
+    },
+  ])(
+    "lights pendingApproval ($approval) and unreadFailure ($failure) for $state bot.service row",
+    ({ cause, resolvedAt, approval, failure }) => {
+      const row: HostNotificationsCloudFeedRowV117 = {
+        entryId: "bot-service-1",
+        originHostId: "host-b",
+        coalesceKey: "bot.service:chat-1",
+        entry: {
+          id: "bot-service-1",
+          updatedAt: 1,
+          readAt: 1,
+          kind: "bot.service",
+          sourceRef: null,
+          severity: "needs_action",
+          outcome: null,
+          resolvedAt,
+          epicId: "epic-1",
+          chatId: "chat-1",
+          payload: {
+            kind: "bot_service",
+            epicId: "epic-1",
+            chatId: "chat-1",
+            chatTitle: "Chat",
+            taskTitle: "Epic",
+            service: "slack",
+            cause,
+            account: null,
+          },
+        },
+        presentation: { epicTitle: null, chatTitle: null },
+      };
+
+      const result = selectCloudNotificationIndicators(
+        { [row.entryId]: row },
+        ["epic-1"],
+        ["chat-1"],
+      );
+
+      for (const states of [result.epics, result.chats]) {
+        expect(
+          Object.values(states).some((state) => state.pendingApproval),
+        ).toBe(approval);
+        expect(Object.values(states).some((state) => state.unreadFailure)).toBe(
+          failure,
+        );
+      }
+    },
+  );
+
   it("lights the question glyph for an agent's question request and approval for its permission request", () => {
     const opened = (
       chatId: string,
@@ -362,7 +528,7 @@ describe("cloud notification indicator derivation", () => {
   });
 
   it("keeps an unread waiting review count out of task and chat indicators", () => {
-    const pending: HostNotificationsCloudFeedRowV112 = {
+    const pending: HostNotificationsCloudFeedRowV117 = {
       entryId: "review-pending-1",
       originHostId: "00000000-0000-0000-0000-000000000000",
       coalesceKey: "a2a-review-queue:env-1",
@@ -561,6 +727,7 @@ describe("cloud notification indicator derivation", () => {
       unreadFailure: false,
       unreadDone: true,
       unreadCount: 2,
+      unreadWorthReading: true,
     });
   });
 
@@ -593,6 +760,7 @@ describe("cloud notification indicator derivation", () => {
       unreadFailure: true,
       unreadDone: false,
       unreadCount: 2,
+      unreadWorthReading: false,
     });
   });
 
@@ -653,6 +821,7 @@ describe("cloud notification indicator derivation", () => {
           unreadFailure: true,
           unreadDone: false,
           unreadCount: 1,
+          unreadWorthReading: false,
         });
       });
 
@@ -732,6 +901,42 @@ describe("cloud notification indicator derivation", () => {
     expect(resultFor("long_turn")).toEqual(resultFor("provider_buffering"));
   });
 
+  it("keeps an unread task reachable even when only an archived worker replied", () => {
+    const chat = {
+      id: "worker",
+      hostId: "host-b",
+      updatedAt: 2,
+      archivedAt: 3,
+      chatKind: "agent",
+    };
+    const result = selectCloudNotificationIndicators(
+      rowsById([
+        stoppedAt({
+          entryId: "worker-done",
+          severity: "done",
+          readAt: null,
+          updatedAt: 2,
+          chatId: chat.id,
+        }),
+      ]),
+      ["epic-1"],
+      [chat.id],
+    );
+    expect(result.epics["epic-1"].unreadDone).toBe(true);
+    const unread = new Map([
+      [chatFailureKey(chat.hostId, chat.id), result.chats[chat.id].unreadDone],
+    ]);
+    expect(
+      taskAttention({
+        chats: [chat],
+        needsYou: new Map(),
+        failures: new Map(),
+        unread,
+        artifacts: [],
+      }),
+    ).toEqual([{ kind: "chat", id: "worker", tone: "unread", updatedAt: 2 }]);
+  });
+
   it("lets a later completion own the glyph while retaining the failure row", () => {
     const failure = stoppedAt({
       entryId: "0001-workspace-failure",
@@ -805,6 +1010,57 @@ describe("cloud notification indicator derivation", () => {
     });
   });
 
+  it("never revives a previous Done when the later failure recovers, in any feed order", () => {
+    const done = stoppedAt({
+      entryId: "done",
+      severity: "done",
+      readAt: null,
+      updatedAt: 1,
+      chatId: "chat-1",
+    });
+    const failure = stoppedAt({
+      entryId: "failure",
+      severity: "failure",
+      readAt: null,
+      updatedAt: 2,
+      chatId: "chat-1",
+    });
+    const recovered = stoppedAt({
+      entryId: "recovered",
+      severity: "done",
+      readAt: 3,
+      updatedAt: 3,
+      chatId: "chat-1",
+    });
+    const recovery = {
+      ...recovered,
+      entry: {
+        ...recovered.entry,
+        payload: { outcome: "completed", automaticRecovery: true } as const,
+      },
+    };
+    const expected = {
+      epics: { "epic-1": counted(2) },
+      chats: { "chat-1": counted(2) },
+    };
+    for (const rows of [
+      [done, failure, recovery],
+      [done, recovery, failure],
+      [failure, done, recovery],
+      [failure, recovery, done],
+      [recovery, done, failure],
+      [recovery, failure, done],
+    ]) {
+      const projection = selectCloudNotificationIndicatorProjection(
+        rowsById(rows),
+        ["epic-1"],
+        ["chat-1"],
+      );
+      expect(projection.aggregate).toEqual(expected);
+      expect(projection.byOriginHostId[done.originHostId]).toEqual(expected);
+    }
+  });
+
   it("does not let automatic recovery erase an unread Done", () => {
     const done = stoppedAt({
       entryId: "0001-agent-done",
@@ -871,6 +1127,7 @@ describe("cloud notification indicator derivation", () => {
       unreadFailure: false,
       unreadDone: true,
       unreadCount: 2,
+      unreadWorthReading: true,
     });
   });
 
@@ -905,6 +1162,7 @@ describe("cloud notification indicator derivation", () => {
       unreadFailure: true,
       unreadDone: true,
       unreadCount: 2,
+      unreadWorthReading: true,
     });
   });
 
@@ -939,16 +1197,28 @@ describe("cloud notification indicator derivation", () => {
     const entity = { epicId: "epic-1", chatId: "chat-1" };
 
     expect(
-      selectNotificationIndicatorState(local, entity, null, indicators),
+      selectNotificationIndicatorState(local, entity, null, {
+        indicators,
+        highlightUnread: "all",
+      }),
     ).toMatchObject({ unreadFailure: true, unreadDone: true });
     expect(
-      selectNotificationIndicatorState(local, entity, "host-a", indicators),
+      selectNotificationIndicatorState(local, entity, "host-a", {
+        indicators,
+        highlightUnread: "all",
+      }),
     ).toMatchObject({ unreadFailure: true, unreadDone: false });
     expect(
-      selectNotificationIndicatorState(local, entity, "host-b", indicators),
+      selectNotificationIndicatorState(local, entity, "host-b", {
+        indicators,
+        highlightUnread: "all",
+      }),
     ).toMatchObject({ unreadFailure: false, unreadDone: true });
     expect(
-      selectNotificationIndicatorState(local, entity, "host-c", indicators),
+      selectNotificationIndicatorState(local, entity, "host-c", {
+        indicators,
+        highlightUnread: "all",
+      }),
     ).toEqual({
       pendingApproval: false,
       pendingInterview: false,
@@ -957,6 +1227,66 @@ describe("cloud notification indicator derivation", () => {
       unreadNonTerminalFailure: false,
       unreadTerminalFailure: false,
     });
+  });
+
+  it("answers for the rows it is given, not those a held id list was last asked with", () => {
+    // The caller's lists, held across feed changes, one naming a chat twice.
+    const epicIds: ReadonlyArray<string> = [];
+    const chatIds: ReadonlyArray<string> = ["chat-1", "chat-1"];
+    const failure = stoppedAt({
+      entryId: "failure-unread",
+      severity: "failure",
+      readAt: null,
+      updatedAt: 100,
+      chatId: "chat-1",
+    });
+    const done = stoppedAt({
+      entryId: "done-unread",
+      severity: "done",
+      readAt: null,
+      updatedAt: 200,
+      chatId: "chat-1",
+    });
+    const answered = (rows: ReadonlyArray<HostNotificationsCloudFeedRow>) => {
+      const held = selectCloudNotificationIndicatorProjection(
+        rowsById(rows),
+        epicIds,
+        chatIds,
+      );
+      expect(held).toEqual(
+        selectCloudNotificationIndicatorProjection(
+          rowsById(rows),
+          [...epicIds],
+          [...chatIds],
+        ),
+      );
+      return held;
+    };
+
+    const oneComputer = answered([{ ...failure, originHostId: "host-a" }]);
+    expect(oneComputer.aggregate.chats["chat-1"]).toMatchObject({
+      unreadFailure: true,
+      unreadDone: false,
+      unreadCount: 1,
+    });
+
+    const twoComputers = answered([
+      { ...failure, originHostId: "host-a" },
+      { ...done, originHostId: "host-b" },
+    ]);
+    expect(Object.keys(twoComputers.byOriginHostId).sort()).toEqual([
+      "host-a",
+      "host-b",
+    ]);
+    expect(twoComputers.aggregate.chats["chat-1"]).toMatchObject({
+      unreadFailure: true,
+      unreadDone: true,
+      unreadCount: 2,
+    });
+
+    const none = answered([]);
+    expect(none.aggregate.chats).toEqual({});
+    expect(none.byOriginHostId).toEqual({});
   });
 
   it("does not let one chat's completion hide a sibling failure", () => {
@@ -988,6 +1318,7 @@ describe("cloud notification indicator derivation", () => {
       unreadFailure: true,
       unreadDone: true,
       unreadCount: 2,
+      unreadWorthReading: true,
     });
   });
 
@@ -997,17 +1328,21 @@ describe("cloud notification indicator derivation", () => {
       { epicId: "epic-1" },
       null,
       {
-        epics: {
-          "epic-1": {
-            pendingApproval: false,
-            pendingInterview: false,
-            pendingFork: false,
-            unreadFailure: true,
-            unreadDone: true,
-            unreadCount: 1,
+        indicators: {
+          epics: {
+            "epic-1": {
+              pendingApproval: false,
+              pendingInterview: false,
+              pendingFork: false,
+              unreadFailure: true,
+              unreadDone: true,
+              unreadCount: 1,
+              unreadWorthReading: true,
+            },
           },
+          chats: {},
         },
-        chats: {},
+        highlightUnread: "all",
       },
     );
 
@@ -1153,6 +1488,7 @@ describe("cloud notification indicator derivation", () => {
       unreadFailure: false,
       unreadDone: false,
       unreadCount: 1,
+      unreadWorthReading: false,
     });
   });
 
@@ -1166,7 +1502,7 @@ describe("cloud notification indicator derivation", () => {
       { byId: {} },
       { epicId: "epic-1", chatId: "chat-1" },
       null,
-      result,
+      { indicators: result, highlightUnread: "all" },
     );
 
     expect(result).toEqual({ epics: {}, chats: {} });
@@ -1217,6 +1553,224 @@ describe("cloud notification indicator derivation", () => {
     );
 
     expect(result.chats).toEqual({});
+  });
+
+  describe("whether an unread completion is worth reading", () => {
+    /** An unread reply, carrying the sender's mark where it has one. */
+    function replied(input: {
+      readonly entryId: string;
+      readonly chatId: string;
+      readonly reading: string | undefined;
+      readonly readAt: number | null;
+    }): HostNotificationsCloudFeedRow {
+      const row = stoppedAt({
+        entryId: input.entryId,
+        severity: "done",
+        readAt: input.readAt,
+        updatedAt: 1,
+        chatId: input.chatId,
+      });
+      return {
+        ...row,
+        entry: {
+          ...row.entry,
+          payload: {
+            kind: "chat",
+            epicId: "epic-1",
+            chatId: input.chatId,
+            outcome: "completed",
+            // A mark is read only from a payload that parses as a chat's.
+            agentName: "Release bot",
+            taskTitle: "Release",
+            personReply: {
+              preview: "Done",
+              count: 1,
+              reading: input.reading,
+            },
+          },
+        },
+      };
+    }
+
+    const skippable = replied({
+      entryId: "skippable",
+      chatId: "chat-1",
+      reading: "skippable",
+      readAt: null,
+    });
+
+    it.each([
+      { name: "marked skippable", reading: "skippable", worth: false },
+      { name: "marked must_read", reading: "must_read", worth: true },
+      { name: "with no mark", reading: undefined, worth: true },
+      { name: "with an unknown mark", reading: "read_later", worth: true },
+    ])("reads an unread reply $name as $worth", ({ reading, worth }) => {
+      const result = selectCloudNotificationIndicatorProjection(
+        rowsById([
+          replied({
+            entryId: "reply",
+            chatId: "chat-1",
+            reading,
+            readAt: null,
+          }),
+        ]),
+        [],
+        ["chat-1"],
+      );
+
+      expect(result.aggregate.chats["chat-1"]).toMatchObject({
+        unreadDone: true,
+        unreadWorthReading: worth,
+      });
+    });
+
+    it("does not count a reply already read on another computer", () => {
+      const read = replied({
+        entryId: "read",
+        chatId: "chat-1",
+        reading: "must_read",
+        readAt: 5,
+      });
+      const result = selectCloudNotificationIndicators(
+        rowsById([{ ...read, originHostId: "host-a" }, skippable]),
+        [],
+        ["chat-1"],
+      );
+
+      expect(result.chats["chat-1"]).toMatchObject({
+        unreadDone: true,
+        unreadWorthReading: false,
+      });
+    });
+
+    it("lights the task when one of its chats holds a reply worth reading, and each chat by its own", () => {
+      const result = selectCloudNotificationIndicators(
+        rowsById([
+          skippable,
+          replied({
+            entryId: "must-read",
+            chatId: "chat-2",
+            reading: "must_read",
+            readAt: null,
+          }),
+        ]),
+        ["epic-1"],
+        ["chat-1", "chat-2"],
+      );
+
+      expect(result.epics["epic-1"].unreadWorthReading).toBe(true);
+      expect(result.chats["chat-1"].unreadWorthReading).toBe(false);
+      expect(result.chats["chat-2"].unreadWorthReading).toBe(true);
+    });
+
+    const lit = (
+      unreadWorthReading: boolean | null,
+    ): HostNotificationsIndicatorState => ({
+      ...counted(1),
+      unreadDone: true,
+      unreadWorthReading,
+    });
+    const unlit = (
+      unreadWorthReading: boolean | null,
+    ): HostNotificationsIndicatorState => ({
+      ...counted(0),
+      unreadWorthReading,
+    });
+
+    it.each([
+      {
+        name: "worth and skippable",
+        left: lit(true),
+        right: lit(false),
+        joined: true,
+      },
+      {
+        name: "unknown and skippable",
+        left: lit(null),
+        right: lit(false),
+        joined: null,
+      },
+      {
+        name: "unknown and worth",
+        left: lit(null),
+        right: lit(true),
+        joined: true,
+      },
+      {
+        name: "skippable and skippable",
+        left: lit(false),
+        right: lit(false),
+        joined: false,
+      },
+      {
+        name: "unlit unknown and skippable",
+        left: unlit(null),
+        right: lit(false),
+        joined: false,
+      },
+      {
+        name: "unlit worth and skippable",
+        left: unlit(true),
+        right: lit(false),
+        joined: false,
+      },
+    ])(
+      "joins two computers' answers, $name, to $joined in either order",
+      ({ left, right, joined }) => {
+        for (const [first, second] of [
+          [left, right],
+          [right, left],
+        ]) {
+          const firstAnswer = { epics: {}, chats: { "chat-1": first } };
+          const secondAnswer = { epics: {}, chats: { "chat-1": second } };
+          const accumulator = new NotificationIndicatorAccumulator({
+            epics: {},
+            chats: {},
+          });
+          accumulator.merge("host-a", firstAnswer);
+          accumulator.merge("host-b", secondAnswer);
+
+          expect(
+            mergeIndicatorStateResponses(firstAnswer, secondAnswer).chats[
+              "chat-1"
+            ].unreadWorthReading,
+          ).toBe(joined);
+          expect(
+            accumulator.snapshot().chats["chat-1"].unreadWorthReading,
+          ).toBe(joined);
+        }
+      },
+    );
+
+    it.each([
+      { name: "worth reading", fromHost: lit(true), joined: true },
+      { name: "unknown", fromHost: lit(null), joined: null },
+      { name: "unlit", fromHost: unlit(null), joined: false },
+    ])(
+      "joins a skippable cloud row with a host answer that is $name",
+      ({ fromHost, joined }) => {
+        const projection = selectCloudNotificationIndicatorProjection(
+          rowsById([skippable]),
+          [],
+          ["chat-1"],
+        );
+
+        const merged = mergeLocalPartitionIntoCloudIndicators(
+          {
+            ...projection.aggregate,
+            byOriginHostId: projection.byOriginHostId,
+          },
+          { epics: {}, chats: { "chat-1": fromHost }, complete: true },
+          "host-b",
+          { epicIds: [], chatIds: ["chat-1"] },
+        );
+
+        expect(merged.chats["chat-1"].unreadWorthReading).toBe(joined);
+        expect(
+          merged.byOriginHostId?.["host-b"].chats["chat-1"].unreadWorthReading,
+        ).toBe(joined);
+      },
+    );
   });
 });
 
@@ -1374,20 +1928,22 @@ describe("an entity's unread count", () => {
     // The answer a v1.1 host actually yields after the protocol bridge: no
     // counts and no word on completeness. Hand-building `complete: true` with
     // null counts describes no host that exists.
-    const bridged = hostRpcRegistry[
-      "host.notifications.indicatorState"
-    ][1].versions[2].upgradeFromPreviousVersion.upgradeResponse({
-      epics: {},
-      chats: {
-        "thread-1": {
-          pendingApproval: false,
-          pendingInterview: false,
-          pendingFork: false,
-          unreadFailure: false,
-          unreadDone: true,
+    const { versions } =
+      hostRpcRegistry["host.notifications.indicatorState"][1];
+    const bridged = versions[3].upgradeFromPreviousVersion.upgradeResponse(
+      versions[2].upgradeFromPreviousVersion.upgradeResponse({
+        epics: {},
+        chats: {
+          "thread-1": {
+            pendingApproval: false,
+            pendingInterview: false,
+            pendingFork: false,
+            unreadFailure: false,
+            unreadDone: true,
+          },
         },
-      },
-    });
+      }),
+    );
     expect(bridged.complete).toBeNull();
 
     const merged = mergeLocalPartitionIntoCloudIndicators(
@@ -1397,7 +1953,11 @@ describe("an entity's unread count", () => {
       { epicIds: [], chatIds: ["thread-1"] },
     );
 
-    const unknown = { ...counted(null), unreadDone: true };
+    const unknown = {
+      ...counted(null),
+      unreadDone: true,
+      unreadWorthReading: null,
+    };
     expect(merged.chats).toEqual({ "thread-1": unknown });
     expect(merged.byOriginHostId?.["host-b"].chats).toEqual({
       "thread-1": unknown,

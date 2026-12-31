@@ -1,9 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   tabDuplicate,
-  tabEpicId,
   tabMatchesPath,
-  tabRequiresCloseConfirm,
   tabResolveIntent,
   tabRouteOptions,
   tabSurfaceDescriptor,
@@ -97,7 +95,6 @@ function resetStores(): void {
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
   useTabsStore.setState({ ...emptyTabStripLayout(), stripOrder: [] });
-  // Home tab off by default (SHIPPED_DEFAULT_VALUES.homeTab.shown = "hidden").
   useLayoutStore.setState({
     ...DEFAULT_LAYOUT_SNAPSHOT,
   });
@@ -153,12 +150,6 @@ describe("sample-workspace kind - registration and descriptor", () => {
 
   it("tabDuplicate refuses", () => {
     expect(tabDuplicate(sampleWorkspaceTabModule.build(null))).toBeNull();
-  });
-
-  it("tabRequiresCloseConfirm is false and tabEpicId is null", () => {
-    const tab = sampleWorkspaceTabModule.build(null);
-    expect(tabRequiresCloseConfirm(tab)).toBe(false);
-    expect(tabEpicId(tab)).toBeNull();
   });
 
   it("resolves its own intent and route", () => {
@@ -237,7 +228,7 @@ describe("sample-workspace kind - persistence exclusion", () => {
   }
 
   it("withoutSampleWorkspace removes it and reselects a neighbour", () => {
-    const stripped = withoutSampleWorkspace(layoutWithSample(), true);
+    const stripped = withoutSampleWorkspace(layoutWithSample());
     expect(sampleItems(stripped)).toHaveLength(0);
     expect(stripped.items).toHaveLength(1);
     expect(stripped.activeItemId).toBe(tabItemId(epicRef));
@@ -249,7 +240,7 @@ describe("sample-workspace kind - persistence exclusion", () => {
       items: layoutWithSample().items.slice(0, 1),
       activeItemId: tabItemId(epicRef),
     };
-    expect(withoutSampleWorkspace(layout, true)).toEqual(layout);
+    expect(withoutSampleWorkspace(layout)).toEqual(layout);
   });
   it("the browser persist partialize never contains it", () => {
     useTabsStore.setState({

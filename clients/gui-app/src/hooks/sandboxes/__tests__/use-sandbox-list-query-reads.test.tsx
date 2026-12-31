@@ -8,7 +8,13 @@ import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { expect, it, onTestFinished, vi } from "vitest";
 import type { SandboxListFetchResult } from "@traycer-clients/shared/host-client/sandbox-control";
+import { listActivity, withListTrigger } from "@/lib/list-reads";
+import { readListedRow } from "@/lib/sandboxes/sandbox-wake";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  forgetListedSandboxStates,
+  useListedSandboxStatesStore,
+} from "@/stores/sandboxes/listed-sandbox-states-store";
 import { hashAppQueryKey } from "@/lib/query/query-key-hash";
 import { observeSandboxSetup } from "@/lib/host/return-watch";
 import {
@@ -23,6 +29,7 @@ import { sandboxSummaryFixture } from "./sandbox-fixtures";
 import {
   recordSandboxRowAnswer,
   sandboxListQueryOptions,
+  sandboxListReadAfter,
   sandboxListReadBoundary,
   sandboxListReadSentAt,
   sandboxListReadSequence,
@@ -95,6 +102,71 @@ function signIn(userId: string): void {
       [],
     );
 }
+
+it("logs numeric refresh counts and a wake joining the pending list through the real logger", async () => {
+  vi.useFakeTimers();
+  const logs = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  onTestFinished(() => {
+    logs.mockRestore();
+    vi.useRealTimers();
+  });
+  const {
+    client,
+    binding: { auth },
+  } = accountReader();
+  signIn("user");
+  auth.listSandboxes.mockResolvedValue(listIn("awake"));
+  const options = sandboxListQueryOptions(auth, "user", true);
+  const pending = withListTrigger(client, "account-refresh:timer", () =>
+    client.fetchQuery(options),
+  );
+  const joined = readListedRow(auth, "box", {
+    client,
+    userId: "user",
+    current: () => true,
+  });
+  await pending;
+  expect(await joined).toMatchObject({ hostId: "box" });
+  expect(auth.listSandboxes).toHaveBeenCalledTimes(1);
+  listActivity.count("account-refresh:ring", "discard", 1);
+  vi.advanceTimersByTime(60_000);
+  const lines = logs.mock.calls.map(([line]) => String(line)).join("\n");
+  for (const counter of [
+    "account-refresh:timer:trigger",
+    "sandbox-wake:mutation:join",
+    "account-refresh:ring:discard",
+  ]) {
+    expect(lines).toContain(JSON.stringify({ counter, count: 1 }));
+  }
+  expect(lines).toContain(
+    JSON.stringify({ counter: "account-refresh:timer:observers", count: 0 }),
+  );
+});
+
+it("hashes a sandbox list read and its pending lookup independently of cache size", async () => {
+  async function hashesForRead(unrelated: number) {
+    const hash = vi.fn(hashAppQueryKey);
+    const client = new QueryClient({
+      defaultOptions: { queries: { queryKeyHashFn: hash } },
+    });
+    onTestFinished(() => client.clear());
+    const auth = { listSandboxes: () => Promise.resolve(listIn("awake")) };
+    for (let i = 0; i < unrelated; i++) {
+      const other = sandboxListQueryOptions(auth, String(i), true);
+      client.setQueryData(other.queryKey, null);
+    }
+    const options = sandboxListQueryOptions(auth, null, true);
+    const boundary = sandboxListReadBoundary();
+    hash.mockClear();
+    const read = client.fetchQuery(options);
+    const shared = sandboxListReadAfter(client, options.queryKey, boundary);
+    expect(shared).not.toBeNull();
+    expect(await shared).toBe(await read);
+    return hash.mock.calls.length;
+  }
+
+  expect(await hashesForRead(300)).toBe(await hashesForRead(0));
+});
 
 it.each(["network failure", "rejected value"] as const)(
   "orders a shared list retry after a Destroy answer and setup return in the same millisecond (%s)",
@@ -553,3 +625,164 @@ it.each(["a batched A to B to A switch", "an activity change"])(
     expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(2);
   },
 );
+
+it("gives two readers one rows array per answer, keeping each row that did not change", async () => {
+  const { client, binding, mount } = accountReader();
+  signIn("user-a");
+  const kept = sandboxSummaryFixture({ hostId: "box" });
+  const moving = sandboxSummaryFixture({ id: "sbx_2", hostId: "other-box" });
+  const moved = { ...moving, state: "stopped" as const };
+  const first = { sandboxes: [kept, moving] };
+  binding.auth.listSandboxes
+    .mockResolvedValueOnce({ kind: "ok", response: first })
+    .mockResolvedValueOnce({
+      kind: "ok",
+      response: { sandboxes: [structuredClone(kept), moved] },
+    });
+  const one = mount();
+  const two = mount();
+  await waitFor(() => {
+    expect(one.result.current.rows).toBe(first.sandboxes);
+    expect(two.result.current.rows).toBe(first.sandboxes);
+  });
+
+  const own = sandboxListQueryOptions(binding.auth, "user-a", true);
+  await act(async () => {
+    await client.refetchQueries({ queryKey: own.queryKey, exact: true });
+  });
+  await waitFor(() => {
+    expect(one.result.current.rows?.[1]).toEqual(moved);
+    expect(two.result.current.rows?.[1]).toEqual(moved);
+  });
+  expect(two.result.current.rows).toBe(one.result.current.rows);
+  expect(one.result.current.rows?.[0]).toBe(kept);
+});
+
+it("starts two readers' rows fresh after a switch away and back and on another account", async () => {
+  const { client, binding, mount } = accountReader();
+  signIn("user-a");
+  // All three answers are equal, so only object identity tells them apart.
+  const first = { sandboxes: [sandboxSummaryFixture({ hostId: "box" })] };
+  const refreshed = structuredClone(first);
+  const other = structuredClone(first);
+  binding.auth.listSandboxes
+    .mockResolvedValueOnce({ kind: "ok", response: first })
+    .mockResolvedValueOnce({ kind: "ok", response: refreshed })
+    .mockResolvedValueOnce({ kind: "ok", response: other });
+  const one = mount();
+  const two = mount();
+  await waitFor(() => {
+    expect(one.result.current.rows).toBe(first.sandboxes);
+    expect(two.result.current.rows).toBe(first.sandboxes);
+  });
+  const own = sandboxListQueryOptions(binding.auth, "user-a", true);
+  await act(async () => {
+    await client.refetchQueries({ queryKey: own.queryKey, exact: true });
+  });
+  expect(client.getQueryData(own.queryKey)).toBe(refreshed);
+
+  act(() => {
+    signIn("user-b");
+    signIn("user-a");
+  });
+  expect(one.result.current.rows).toBe(refreshed.sandboxes);
+  expect(two.result.current.rows).toBe(refreshed.sandboxes);
+
+  act(() => signIn("user-b"));
+  expect(one.result.current.rows).toBeUndefined();
+  expect(two.result.current.rows).toBeUndefined();
+  await waitFor(() => {
+    expect(one.result.current.rows).toBe(other.sandboxes);
+    expect(two.result.current.rows).toBe(other.sandboxes);
+  });
+});
+
+/** A signed-in reader of the list; `answer` decides each read. */
+function listReader(userId: string) {
+  signIn(userId);
+  const client = new QueryClient();
+  onTestFinished(() => {
+    client.clear();
+    forgetListedSandboxStates();
+    useAuthStore.getState().setSignedOut();
+  });
+  const listSandboxes = vi
+    .fn<() => Promise<SandboxListFetchResult>>()
+    .mockResolvedValue(listIn("awake"));
+  const options = sandboxListQueryOptions({ listSandboxes }, userId, true);
+  const read = () =>
+    client.fetchQuery({ ...options, retry: false, staleTime: 0 });
+  return { client, listSandboxes, options, read };
+}
+
+function listedStates() {
+  return useListedSandboxStatesStore.getState().byHostId;
+}
+
+it("tells routing what the list said, and then what a row answer said", async () => {
+  const { client, options, read } = listReader("user-a");
+
+  await read();
+  expect(listedStates()).toEqual({ box: "awake" });
+
+  await recordSandboxRowAnswer(
+    client,
+    options.queryKey,
+    sandboxSummaryFixture({
+      hostId: "box",
+      state: "suspending",
+      lastTransitionAt: 1_791_000_020_000,
+    }),
+    () => true,
+  );
+
+  expect(listedStates()).toEqual({ box: "suspending" });
+});
+
+it.each(["network failure", "rejected value"] as const)(
+  "tells routing nothing of a list that could not be read (%s)",
+  async (failure) => {
+    const { listSandboxes, read } = listReader("user-a");
+    await read();
+    if (failure === "network failure") {
+      listSandboxes.mockResolvedValueOnce({
+        kind: "network-error",
+        detail: "offline",
+      });
+    } else {
+      listSandboxes.mockRejectedValueOnce("offline");
+    }
+
+    await expect(read()).rejects.toThrow();
+
+    expect(listedStates()).toBeNull();
+  },
+);
+
+it("tells routing nothing of an answer for an account that is no longer signed in", async () => {
+  const late = Promise.withResolvers<SandboxListFetchResult>();
+  const { listSandboxes, read } = listReader("user-a");
+  listSandboxes.mockReturnValueOnce(late.promise);
+  const first = read();
+
+  useAuthStore.getState().setSignedOut();
+  late.resolve(listIn("awake"));
+
+  expect(await first).toBeNull();
+  expect(listedStates()).toBeNull();
+});
+
+it("leaves the next account's list told when an earlier account's read fails late", async () => {
+  const late = Promise.withResolvers<SandboxListFetchResult>();
+  const earlier = listReader("user-a");
+  earlier.listSandboxes.mockReturnValueOnce(late.promise);
+  const first = earlier.read();
+  const next = listReader("user-b");
+  next.listSandboxes.mockResolvedValue(listIn("stopped"));
+  await next.read();
+
+  late.reject("offline");
+  await expect(first).rejects.toThrow();
+
+  expect(listedStates()).toEqual({ box: "stopped" });
+});

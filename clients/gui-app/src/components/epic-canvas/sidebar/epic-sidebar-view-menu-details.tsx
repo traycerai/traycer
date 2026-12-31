@@ -1,63 +1,34 @@
-/**
- * The view-menu bodies shared by the desktop sidebar and the mobile switcher.
- *
- * Each export here is a leaf: it renders `DropdownMenu*` items for one facet of
- * the view and takes that facet's value and setter as props, holding no state
- * and reading no view state of its own. That is the whole line between this
- * file and its callers -
- * the surrounding menu decides how the facets are REACHED (the sidebar nests
- * them behind submenus, or drills into them when a rail is too narrow for two
- * columns; the phone lists them one after another in a single scrolling menu),
- * while what each facet SAYS and DOES lives here once.
- *
- * A facet duplicated per surface is how two surfaces silently disagree about
- * the same persisted view state, so callers compose these rather than
- * re-declaring them.
- */
 import type { CSSProperties } from "react";
-import {
-  ArrowDownWideNarrow,
-  ArrowUpNarrowWide,
-  RotateCcw,
-} from "lucide-react";
 import type { EpicArtifactKind } from "@traycer/protocol/common/registry";
 import {
+  EPIC_NODE_ICONS,
+  EPIC_NODE_LABELS,
+} from "@/lib/artifacts/node-display";
+import { cn } from "@/lib/utils";
+import { useSettingsStore } from "@/stores/settings/settings-store";
+import { ArrowDownWideNarrow, ArrowUpNarrowWide } from "lucide-react";
+import {
   DropdownMenuCheckboxItem,
-  DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
   DropdownMenuSeparator,
 } from "@/components/ui/dropdown-menu";
 import {
-  EPIC_NODE_ICONS,
-  EPIC_NODE_LABELS,
-} from "@/lib/artifacts/node-display";
-import {
-  ARTIFACT_SORT_FIELDS,
-  DEFAULT_SORT_MODE,
   SORT_DIRECTION,
   SORT_FIELD_LABELS,
   type SortField,
   type SortMode,
 } from "@/lib/epic-sort";
-import { cn } from "@/lib/utils";
-import { useSettingsStore } from "@/stores/settings/settings-store";
 import {
-  isSortModeActive,
-  type ArtifactReadFilter,
-  type ArtifactStatusFilter,
+  useArtifactTypeFilter,
+  useLeftPanelStore,
   type ChatArchiveVisibility,
   type ChatOwnershipFilter,
 } from "@/stores/epics/left-panel-store";
-import { STATUS_DOT_CLASSES, STATUS_LABELS } from "./epic-sidebar-tree-shared";
 import {
-  ARTIFACT_KIND_OPTIONS,
-  ARTIFACT_READ_OPTIONS,
-  ARTIFACT_STATUS_OPTIONS,
   CHAT_ARCHIVE_VISIBILITY_OPTIONS,
   CHAT_OWNERSHIP_OPTIONS,
-  type ArtifactViewDetail,
 } from "./epic-sidebar-view-menu-shared";
 
 /**
@@ -75,12 +46,6 @@ export function OrderingDetail(props: {
   readonly onFieldChange: (field: SortField) => void;
   readonly onToggleDirection: () => void;
 }) {
-  const resetOrdering = (): void => {
-    props.onFieldChange(DEFAULT_SORT_MODE.field);
-    if (props.sort.direction !== DEFAULT_SORT_MODE.direction) {
-      props.onToggleDirection();
-    }
-  };
   return (
     <>
       <DropdownMenuLabel>Order by</DropdownMenuLabel>
@@ -128,20 +93,6 @@ export function OrderingDetail(props: {
           Ascending
         </DropdownMenuRadioItem>
       </DropdownMenuRadioGroup>
-      {isSortModeActive(props.sort) ? (
-        <>
-          <DropdownMenuSeparator />
-          <DropdownMenuItem
-            onSelect={(event) => {
-              event.preventDefault();
-              resetOrdering();
-            }}
-          >
-            <RotateCcw className="size-4" />
-            Reset ordering
-          </DropdownMenuItem>
-        </>
-      ) : null}
     </>
   );
 }
@@ -206,91 +157,31 @@ export function ChatOwnershipDetail(props: {
   );
 }
 
-/** One Artifacts facet, chosen by `detail`. */
-export function ArtifactDetailContent(props: {
-  readonly detail: ArtifactViewDetail;
-  readonly filterStatuses: readonly ArtifactStatusFilter[];
-  readonly filterKinds: readonly EpicArtifactKind[];
-  readonly filterRead: ArtifactReadFilter;
-  readonly sort: SortMode;
-  readonly toggleStatus: (status: ArtifactStatusFilter) => void;
-  readonly toggleKind: (kind: EpicArtifactKind) => void;
-  readonly setRead: (read: ArtifactReadFilter) => void;
-  readonly setSortField: (field: SortField) => void;
-  readonly toggleSortDirection: () => void;
-}) {
-  switch (props.detail) {
-    case "ordering":
-      return (
-        <OrderingDetail
-          fields={ARTIFACT_SORT_FIELDS}
-          sort={props.sort}
-          onFieldChange={props.setSortField}
-          onToggleDirection={props.toggleSortDirection}
-        />
-      );
-    case "status":
-      return (
-        <>
-          {ARTIFACT_STATUS_OPTIONS.map((status) => (
-            <DropdownMenuCheckboxItem
-              key={status}
-              checked={props.filterStatuses.includes(status)}
-              onCheckedChange={() => props.toggleStatus(status)}
-              onSelect={(event) => event.preventDefault()}
-            >
-              <span
-                className={cn(
-                  "size-2 shrink-0 rounded-full",
-                  STATUS_DOT_CLASSES[status],
-                )}
-              />
-              {STATUS_LABELS[status]}
-            </DropdownMenuCheckboxItem>
-          ))}
-        </>
-      );
-    case "type":
-      return (
-        <ArtifactTypeDetail
-          filterKinds={props.filterKinds}
-          toggleKind={props.toggleKind}
-        />
-      );
-    case "read":
-      return (
-        <DropdownMenuRadioGroup
-          value={props.filterRead}
-          onValueChange={(next) => {
-            const match = ARTIFACT_READ_OPTIONS.find(
-              (option) => option.value === next,
-            );
-            if (match !== undefined) props.setRead(match.value);
-          }}
-        >
-          {ARTIFACT_READ_OPTIONS.map((option) => (
-            <DropdownMenuRadioItem
-              key={option.value}
-              value={option.value}
-              onSelect={(event) => event.preventDefault()}
-            >
-              {option.label}
-            </DropdownMenuRadioItem>
-          ))}
-        </DropdownMenuRadioGroup>
-      );
-  }
+export function ViewMenuBadge(props: { readonly filterCount: number }) {
+  if (props.filterCount <= 0) return null;
+  return (
+    <span
+      aria-hidden
+      className="pointer-events-none absolute -right-1 -top-1 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-foreground px-0.5 text-micro leading-none font-semibold text-background ring-1 ring-background"
+    >
+      {props.filterCount}
+    </span>
+  );
 }
 
-/**
- * Kind checkboxes, each carrying the icon the artifact's rows carry - including
- * the user's per-type icon colour, so the menu entry and the row it filters for
- * are recognizably the same thing.
- */
-function ArtifactTypeDetail(props: {
-  readonly filterKinds: readonly EpicArtifactKind[];
-  readonly toggleKind: (kind: EpicArtifactKind) => void;
-}) {
+const ARTIFACT_KIND_OPTIONS: readonly EpicArtifactKind[] = [
+  "spec",
+  "ticket",
+  "story",
+  "review",
+  "html",
+  "canvas",
+  "file",
+];
+
+export function ArtifactTypeDetail({ epicId }: { readonly epicId: string }) {
+  const kinds = useArtifactTypeFilter(epicId);
+  const toggle = useLeftPanelStore((state) => state.toggleArtifactKind);
   const artifactIconColors = useSettingsStore(
     (state) => state.artifactIconColors,
   );
@@ -307,8 +198,8 @@ function ArtifactTypeDetail(props: {
     return (
       <DropdownMenuCheckboxItem
         key={kind}
-        checked={props.filterKinds.includes(kind)}
-        onCheckedChange={() => props.toggleKind(kind)}
+        checked={kinds.includes(kind)}
+        onCheckedChange={() => toggle(epicId, kind)}
         onSelect={(event) => event.preventDefault()}
       >
         <TypeIcon

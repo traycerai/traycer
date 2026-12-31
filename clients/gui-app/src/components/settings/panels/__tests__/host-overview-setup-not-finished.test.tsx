@@ -84,7 +84,7 @@ const okCheck = () => ({
 });
 
 describe("setup-not-finished on host.update.install", () => {
-  it("shows the sentence in the answer footer and under the version list, and leaves retry open", async () => {
+  it("shows the sentence in the strip, and leaves retry open", async () => {
     let installs = 0;
     const fixture = buildOverviewHostFixture({
       hostId: "host-a",
@@ -108,14 +108,8 @@ describe("setup-not-finished on host.update.install", () => {
     fireEvent.click(await screen.findByTestId("host-overview-update-now"));
 
     expect(
-      (await screen.findByTestId("host-overview-update-attempt-failed"))
-        .textContent,
-    ).toBe(SETUP_SENTENCE);
-    const underList = await screen.findByTestId(
-      "host-overview-version-install-refused",
-    );
-    expect(underList.textContent).toBe(SETUP_SENTENCE);
-    expect(underList.getAttribute("role")).toBe("alert");
+      (await screen.findByTestId("host-overview-update-failure")).textContent,
+    ).toContain(SETUP_SENTENCE);
 
     // Retry stays open: the refusal carries no store-floor evidence.
     const updateNow = await screen.findByTestId("host-overview-update-now");
@@ -130,12 +124,7 @@ describe("setup-not-finished on host.update.install", () => {
       expect(toast.success).toHaveBeenCalledWith("Updating host-a to v1.6.0");
     });
     expect(installs).toBe(2);
-    expect(
-      screen.queryByTestId("host-overview-update-attempt-failed"),
-    ).toBeNull();
-    expect(
-      screen.queryByTestId("host-overview-version-install-refused"),
-    ).toBeNull();
+    expect(screen.queryByTestId("host-overview-update-failure")).toBeNull();
   });
 
   it("Check now clears the sentence", async () => {
@@ -155,9 +144,8 @@ describe("setup-not-finished on host.update.install", () => {
 
     fireEvent.click(await screen.findByTestId("host-overview-update-now"));
     expect(
-      (await screen.findByTestId("host-overview-update-attempt-failed"))
-        .textContent,
-    ).toBe(SETUP_SENTENCE);
+      (await screen.findByTestId("host-overview-update-failure")).textContent,
+    ).toContain(SETUP_SENTENCE);
 
     fireEvent.click(
       within(screen.getByTestId("host-overview-version-picker")).getByTestId(
@@ -165,13 +153,11 @@ describe("setup-not-finished on host.update.install", () => {
       ),
     );
     await waitFor(() => {
-      expect(
-        screen.queryByTestId("host-overview-update-attempt-failed"),
-      ).toBeNull();
+      expect(screen.queryByTestId("host-overview-update-failure")).toBeNull();
     });
   });
 
-  it("is the failed-attempt card's title when Force update… over a staged wait is refused, and survives a further in-flight status frame", async () => {
+  it("shows when Force update… over a staged wait is refused, and survives a further in-flight status frame", async () => {
     const fixture = buildOverviewHostFixture({
       hostId: "host-a",
       isLocalMachine: true,
@@ -199,12 +185,9 @@ describe("setup-not-finished on host.update.install", () => {
     await screen.findByTestId("host-busy-force-defer-dialog");
     fireEvent.click(screen.getByTestId("host-busy-force"));
 
-    const card = await screen.findByTestId("host-overview-answer-card");
-    expect(card.getAttribute("data-answer")).toBe("failed-attempt");
     expect(
-      within(card).getByTestId("host-overview-update-attempt-failed")
-        .textContent,
-    ).toBe(SETUP_SENTENCE);
+      (await screen.findByTestId("host-overview-update-failure")).textContent,
+    ).toContain(SETUP_SENTENCE);
 
     // The refusal was answered while the update was already in flight, so no
     // rising edge refutes it: a further in-flight frame keeps it.
@@ -214,10 +197,8 @@ describe("setup-not-finished on host.update.install", () => {
     });
     expect(fixture.hostStatusCalls()).toBeGreaterThan(framesBefore);
     expect(
-      within(screen.getByTestId("host-overview-answer-card")).getByTestId(
-        "host-overview-update-attempt-failed",
-      ).textContent,
-    ).toBe(SETUP_SENTENCE);
+      screen.getByTestId("host-overview-update-failure").textContent,
+    ).toContain(SETUP_SENTENCE);
   });
 
   it("clears when the host starts an update this page did not dispatch", async () => {
@@ -248,9 +229,8 @@ describe("setup-not-finished on host.update.install", () => {
 
     fireEvent.click(await screen.findByTestId("host-overview-update-now"));
     expect(
-      (await screen.findByTestId("host-overview-update-attempt-failed"))
-        .textContent,
-    ).toBe(SETUP_SENTENCE);
+      (await screen.findByTestId("host-overview-update-failure")).textContent,
+    ).toContain(SETUP_SENTENCE);
 
     hostUpdating = true;
     await act(async () => {
@@ -258,9 +238,7 @@ describe("setup-not-finished on host.update.install", () => {
     });
 
     await screen.findByTestId("host-overview-operation-phase");
-    expect(
-      screen.queryByTestId("host-overview-update-attempt-failed"),
-    ).toBeNull();
+    expect(screen.queryByTestId("host-overview-update-failure")).toBeNull();
     expect(screen.queryByTestId("host-overview-answer-card")).toBeNull();
   });
 });
@@ -353,8 +331,7 @@ describe("guard: the other host.update.install refusal reasons keep their copy",
 
     fireEvent.click(await screen.findByTestId("host-overview-update-now"));
     expect(
-      (await screen.findByTestId("host-overview-update-attempt-failed"))
-        .textContent,
-    ).toBe(expected);
+      (await screen.findByTestId("host-overview-update-failure")).textContent,
+    ).toContain(expected);
   });
 });

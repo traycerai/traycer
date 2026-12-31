@@ -15,6 +15,8 @@ import type {
   TaskContextResult,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import { isFoundTaskContext } from "@traycer/protocol/host/epic/unary-schemas";
+import { isAssistantTaskId } from "@traycer/protocol/host/epic/assistant-task";
+import type { TaskKind } from "@traycer/protocol/host/epic/task-kind";
 import {
   cloudListTasksRequestSchema,
   type CloudTaskFilters,
@@ -32,6 +34,7 @@ import {
   invalidateCloudEpicTasksPagesForDeletedEpics,
   markCloudEpicTasksNextDispatchKeepsPages,
   markCloudEpicTasksNextDispatchResetsPages,
+  patchCloudEpicTasksPages,
   readCloudEpicTasksFirstPageKeepingPages,
 } from "@/stores/epics/cloud-epic-tasks-pages-store";
 import {
@@ -48,10 +51,12 @@ import {
   useTaskLossRegister,
 } from "@/stores/epics/task-loss-register-store";
 import {
+  isDeletedEpicTask,
   removeDeletedEpicsFromCloudTasksResponse,
   setEpicLocalHomeInCloudTasksResponse,
   setEpicPinnedInCloudTasksResponse,
 } from "@/lib/cloud-epic-tasks-query/response-patches";
+import { applyTabTitles } from "@/lib/cloud-epic-tasks-query/tab-titles";
 import { taskListRequestByAnswer } from "@/lib/epics/host-task-reads";
 import {
   taskOwningTeamId,
@@ -115,6 +120,24 @@ export function removeDeletedEpicsFromCloudTaskCaches(
     );
     if (next === response) continue;
     queryClient.setQueryData<ListTasksResponse>(queryKey, next);
+  }
+  if (scope.hostId === null) {
+    const predicate = (query: Query) =>
+      epicListPinnedQueryKeyMatchesScope(query.queryKey, scope);
+    void queryClient.cancelQueries({ predicate }, { revert: false });
+    patchMatchingQueries(
+      queryClient,
+      predicate,
+      (response: ListPinnedTasksResponse) => {
+        const tasks = response.tasks.filter(
+          (task) => !isDeletedEpicTask(task, deletedEpicIds),
+        );
+        return tasks.length === response.tasks.length
+          ? response
+          : { ...response, tasks };
+      },
+    );
+    void queryClient.invalidateQueries({ predicate });
   }
   // Title lookups name the same tasks: the tombstone outlives every cached
   // answer, so neither one read before the delete nor one still in flight
@@ -393,6 +416,9 @@ export function updateEpicTitleInCloudTaskCaches(
     if (next === response) continue;
     queryClient.setQueryData<ListTasksResponse>(queryKey, next);
   }
+  patchCloudEpicTasksPages(scope.hostId, scope.userId, (page) =>
+    updateEpicTitleInTasksList(page, epicId, normalizedTitle),
+  );
   // `epic.listPinned` is account-wide and `staleTime: Infinity`: a rename sent
   // to the task's session host can update a task listed on the pool or another
   // serving computer, so patch every serving tier's entry for this viewer.
@@ -424,6 +450,9 @@ export function reconcileAuthoritativeEpicTitleInCloudTaskCaches(
   title: string,
 ): void {
   if (normalizeEpicTitle(title) === null) return;
+  applyTabTitles(scope.userId, (tab) =>
+    tab.epicId === epicId ? title : undefined,
+  );
   updateEpicTitleInCloudTaskCaches(queryClient, scope, epicId, title);
   void restartCurrentTasksPinReads(queryClient, scope);
 }
@@ -469,14 +498,27 @@ export async function rereadEpicTitlesFromHost(
 }
 
 /**
- * Whether `filters` ask for a server-side organization filter (labels or task
- * kind). Such lists use `organization.history`, and a label catalog or
- * task-label change alters which rows belong on every page.
+ * Whether `filters` ask for a server-side organization filter (labels, task
+ * kind, or environment). Such lists route through `organization.history`,
+ * suppress unprovable local rows, and reset retained pages on refresh.
  */
 export function hasOrganizationFilters(
   filters: CloudTaskFilters | null,
 ): boolean {
-  return Boolean(filters?.labelNames?.length || filters?.taskKinds?.length);
+  return Boolean(
+    filters?.labelNames?.length ||
+    filters?.taskKinds?.length ||
+    filters?.environmentIds?.length,
+  );
+}
+
+/**
+ * Narrower subset of {@link hasOrganizationFilters}: whether `filters` depend
+ * on task labels. Label catalog and task-label edits invalidate only queries
+ * matching this predicate so environment-only or type-only lists stay cached.
+ */
+export function hasLabelFilters(filters: CloudTaskFilters | null): boolean {
+  return Boolean(filters?.labelNames?.length);
 }
 
 /**
@@ -749,6 +791,41 @@ export function followUpUncoveredHistoryInvalidation(
 }
 
 /**
+ * Restarts in-flight FIRST `epic.getTaskContexts` fetches whose key `matches`,
+ * so a response requested before a change cannot become the cached answer after
+ * it: those entries hold no data yet, and the stale time would keep the late
+ * answer.
+ *
+ * `refetchQueries({ cancelRefetch: true })` alone is NOT enough: TanStack only
+ * cancels a running fetch on refetch when the query already has data, and
+ * otherwise hands back the running promise - the very read being replaced.
+ * Cancelling on its own would strand the entry pending and idle, so a fresh
+ * fetch always follows. The entries themselves are kept, so their observers
+ * receive the replacement. A query with no observer is skipped by
+ * `refetchQueries` and left pending, which is harmless: the next observer to
+ * mount fetches it from scratch.
+ */
+export async function restartInFlightFirstTaskContextsReads(
+  queryClient: QueryClient,
+  matches: (queryKey: readonly unknown[]) => boolean,
+): Promise<void> {
+  const firstReads = new Set(
+    queryClient.getQueryCache().findAll({
+      fetchStatus: "fetching",
+      predicate: (query) =>
+        query.state.data === undefined && matches(query.queryKey),
+    }),
+  );
+  if (firstReads.size === 0) return;
+  const restarted = { predicate: (query: Query) => firstReads.has(query) };
+  // `revert: true`: with no data to keep, reverting returns the entry to
+  // pending-idle quietly, where `revert: false` would dispatch the
+  // cancellation as a query ERROR (and log it).
+  await queryClient.cancelQueries(restarted, { revert: true });
+  void queryClient.refetchQueries(restarted);
+}
+
+/**
  * Refreshes every cached `cloud.listTasks` query in `scope` when an account
  * History invalidation marker moves:
  * - Active kept-pages-eligible queries refetch in place while keeping retained
@@ -766,6 +843,12 @@ export function refreshCloudEpicTasksOnHistoryInvalidation(
   queryClient: QueryClient,
   scope: CloudEpicTasksCacheScope,
 ): void {
+  const isTaskContexts = (queryKey: readonly unknown[]): boolean =>
+    epicTaskContextsQueryKeyMatchesScope(queryKey, scope);
+  void queryClient.invalidateQueries({
+    predicate: (query) => isTaskContexts(query.queryKey),
+  });
+  void restartInFlightFirstTaskContextsReads(queryClient, isTaskContexts);
   const queries = queryClient.getQueryCache().findAll({
     predicate: (query) =>
       cloudEpicTasksQueryKeyMatchesScope(query.queryKey, scope),
@@ -776,9 +859,9 @@ export function refreshCloudEpicTasksOnHistoryInvalidation(
 }
 
 /**
- * Invalidates only organization-filtered `cloud.listTasks` queries in `scope`
- * when label catalog or task labels change. Unfiltered lists overlay labels
- * client-side and do not need a refetch.
+ * Invalidates only label-filtered `cloud.listTasks` queries in `scope` when
+ * label catalog or task labels change. Unfiltered, type-only, and
+ * environment-only lists overlay labels client-side and do not need a refetch.
  */
 export function invalidateOrganizationFilteredCloudEpicTasks(
   queryClient: QueryClient,
@@ -790,7 +873,7 @@ export function invalidateOrganizationFilteredCloudEpicTasks(
         return false;
       }
       const request = cloudEpicTasksRequestFromQueryKey(query.queryKey);
-      return request !== null && hasOrganizationFilters(request.filters);
+      return request !== null && hasLabelFilters(request.filters);
     },
   });
 }
@@ -833,29 +916,38 @@ export function updateEpicTitleInTaskContextsCaches(
 export interface CachedTaskContext {
   readonly task: ListTaskLight;
   readonly localHomed: boolean;
+  /** Undefined where no environment owns it, and from an older host. */
+  readonly ownerEnvironmentId: string | undefined;
 }
 
 /**
  * A task's context from whichever cached `epic.getTaskContexts` batch already
  * resolved it. Several surfaces batch the same lookup under different id sets
  * (the tab strip asks for every open tab at once), so a single-task reader
- * can start from their answer instead of waiting on its own round trip.
+ * can start from their answer instead of waiting on its own round trip. Of
+ * several batches that hold the task, the newest answers.
  */
 export function findCachedTaskContext(
   queryClient: QueryClient,
   scope: CloudEpicTasksCacheScope,
   taskId: string,
 ): CachedTaskContext | null {
-  const cachedBatches = queryClient.getQueriesData<GetTaskContextsResponse>({
-    predicate: (query) =>
-      epicTaskContextsQueryKeyMatchesScope(query.queryKey, scope),
-  });
-  for (const [, response] of cachedBatches) {
+  const newestFirst = queryClient
+    .getQueryCache()
+    .findAll({
+      predicate: (query) =>
+        epicTaskContextsQueryKeyMatchesScope(query.queryKey, scope),
+    })
+    .sort((a, b) => b.state.dataUpdatedAt - a.state.dataUpdatedAt);
+  for (const { queryKey } of newestFirst) {
+    const response =
+      queryClient.getQueryData<GetTaskContextsResponse>(queryKey);
     const resolution = response?.tasks[taskId];
     if (response === undefined || !isFoundTaskContext(resolution)) continue;
     return {
       task: resolution.task,
       localHomed: response.localHomedTaskIds?.includes(taskId) === true,
+      ownerEnvironmentId: response.ownerEnvironmentIdByTaskId?.[taskId],
     };
   }
   return null;
@@ -1001,8 +1093,38 @@ export function findCachedTaskIdsByPrefix(
 }
 
 /**
- * Calls `onChange` when what {@link findCachedTaskIdsByPrefix} reads for
- * `userId` may have moved, and for no other cache event.
+ * A task's kind from the same cached lists and batches, or `null` while none
+ * names it; the person's assistant task is known by its id. The answers a
+ * surface is watching come first: a change of kind re-reads only those.
+ */
+export function findCachedTaskKind(
+  queryClient: QueryClient,
+  userId: string,
+  taskId: string,
+): TaskKind | null {
+  if (isAssistantTaskId(taskId, userId)) return "assistant";
+  const scope = { hostId: null, userId };
+  const watchedThenNewest = queryClient
+    .getQueryCache()
+    .findAll({ predicate: ({ queryKey }) => holdsTaskIds(queryKey, scope) })
+    .sort((a, b) => b.state.dataUpdatedAt - a.state.dataUpdatedAt)
+    .sort((a, b) => Number(b.isActive()) - Number(a.isActive()));
+  for (const { queryKey } of watchedThenNewest) {
+    const kind = isEpicTaskContextsQueryKey(queryKey)
+      ? queryClient.getQueryData<GetTaskContextsResponse>(queryKey)
+          ?.taskKindByTaskId?.[taskId]?.kind
+      : queryClient
+          .getQueryData<ListTasksResponse>(queryKey)
+          ?.tasks.find((task) => task.epic?.light?.id === taskId)?.kind;
+    if (kind !== undefined) return kind;
+  }
+  return null;
+}
+
+/**
+ * Calls `onChange` when what {@link findCachedTaskIdsByPrefix} and
+ * {@link findCachedTaskKind} read for `userId` may have moved, and for no
+ * other cache event.
  */
 export function subscribeToCachedTaskIds(
   queryClient: QueryClient,

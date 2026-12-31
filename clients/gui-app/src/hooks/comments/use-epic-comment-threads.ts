@@ -1,3 +1,4 @@
+import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 import type { UseQueryResult } from "@tanstack/react-query";
 import { type CommentArtifactKind } from "@/lib/comments/artifact-comment-kind";
 import type {
@@ -71,7 +72,7 @@ export function useCommentThreadsReadScope(
     (state) => state.bindingVersion,
     null,
   );
-  const hostId = client?.getActiveHostId() ?? null;
+  const hostId = useRequesterHostId(client);
   return {
     sessionHandle,
     hostId,
@@ -131,14 +132,15 @@ export function commentThreadsShouldPoll(
  *
  * It lives on the HOOK rather than at a call site because all three mounts -
  * the collab tile, its hover popover and the Epic sidebar - dispatch the same
- * cloud-backed read, and only the sidebar has the availability gate.
+ * cloud-backed read, and only the sidebar has the availability gate. The one
+ * read outside it, before an edit is sent, takes it too.
  *
  * `cloudVerdictPreflight` itself is not reusable here: comments on a
  * local-homed epic are served by a local durable room and need no verdict, so
  * this takes the same current-then-retained local-home exemption the write
  * gate does, read live from the same seam.
  */
-function commentThreadReadPreflight(
+export function commentThreadReadPreflight(
   epicId: string,
   sessionHandle: OpenEpicStoreHandle | null,
 ): () => void {

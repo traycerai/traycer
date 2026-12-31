@@ -1,37 +1,54 @@
+import { withRouter } from "@/__tests__/connector-router";
+import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
+import { useSettingsScopeStore } from "@/stores/settings/settings-scope-store";
+import { setPhoneLayoutOnly } from "@/lib/mobile-app";
+import { EnvironmentProviderSource } from "../environment-provider-source";
+import { onTestFinished } from "vitest";
 import {
   SPINNER,
-  serverCard,
+  savedGithubServer as custom,
+  WAITING_ACCOUNT,
+  SUSPENDED_ACCOUNT,
+  SIGN_IN_ENDED_ACCOUNT,
   json,
+  spinners,
+  spinningButtons,
   newWorld,
+  signedInAs,
+  mountGithubReturns,
+  GITHUB_ACCOUNT_PATHS,
+  listAnswer,
   servicesReads,
   environmentARead,
-  topConnects,
   mountGithub,
   renderPage,
   githubItem,
   accountItem,
 } from "./environment-connectors-github-test-support";
-import { environmentConfigurationItemPutRequestSchema } from "@traycer/protocol/host/environment/configuration-contracts";
+
 import {
-  openConnectorAuthorization,
   ALL_METHODS,
   handlers,
   oauthAuthnServer,
 } from "./environment-mcp-servers-test-support";
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { toast } from "sonner";
-import { authnMcpServerItemValueSchema } from "@traycer-clients/shared/environment/authn-environment-schemas";
+
+import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
+import { ConfigurationSourceContext } from "@/components/settings/environment/configuration-source";
+
 import { describe, expect, it, vi } from "vitest";
 import type { EnvironmentTransportAnswer } from "@traycer-clients/shared/environment/environment-cloud";
 import type { GithubConnectorAccount } from "@traycer/protocol/environment/connector-installs";
-import {
-  providerDisplayName,
-  providerIdToGuiHarnessId,
-} from "@/lib/provider-ordering";
+
 import {
   declaredServer,
-  hostMcpServer,
   negotiateMethods,
   reachableHost,
 } from "./mcp-skills-test-support";
@@ -52,363 +69,16 @@ import {
   managedGithubServer,
   releasedGithubRow,
 } from "./environment-connectors-support";
-
-describe("GitHub accounts on the Connectors page", () => {
-  it("shows every account's login and its own status, mixed", async () => {
-    const world = newWorld([
-      githubAccount(1, {}),
-      githubAccount(2, {
-        status: "awaiting_approval",
-        statusReason: "github_install_requested",
-      }),
-      githubAccount(3, {
-        status: "awaiting_approval",
-        statusReason: "github_install_approved",
-      }),
-      githubAccount(4, {
-        status: "disconnected",
-        statusReason: "github_reproving",
-      }),
-    ]);
-    renderPage(mountGithub(world, "editor", [], []));
-
-    const github = await githubItem();
-
-    const connected = accountItem(github, "octo-1");
-    expect(connected.textContent).toContain("3 repositories");
-    expect(within(connected).getByText("Connected")).toBeTruthy();
-    expect(
-      within(connected).getByRole("button", { name: "Disconnect octo-1" }),
-    ).toBeTruthy();
-
-    // An unapproved wait can only be cancelled; Connect is for an approved account or one being re-proved.
-    const waiting = accountItem(github, "octo-2");
-    expect(waiting.textContent).toContain("Waiting for a GitHub owner");
-    expect(
-      within(waiting).getByRole("button", {
-        name: "Cancel request for octo-2",
-      }),
-    ).toBeTruthy();
-    expect(
-      within(waiting).queryByRole("button", { name: "Connect" }),
-    ).toBeNull();
-
-    const approved = accountItem(github, "octo-3");
-    expect(approved.textContent).toContain(
-      "Approved on GitHub. Connect to finish.",
-    );
-    expect(
-      within(approved).getByRole("button", { name: "Connect" }),
-    ).toBeTruthy();
-
-    const disconnected = accountItem(github, "octo-4");
-    expect(disconnected.textContent).toContain("Not connected");
-    expect(
-      within(disconnected).getByRole("button", { name: "Connect" }),
-    ).toBeTruthy();
-    expect(
-      within(disconnected).getByRole("button", { name: "Disconnect octo-4" }),
-    ).toBeTruthy();
-  });
-
-  it.each([
-    {
-      status: "connected",
-      statusReason: null,
-      actions: ["Disconnect octo-1"],
-    },
-    {
-      status: "awaiting_approval",
-      statusReason: "github_install_requested",
-      actions: ["Cancel request for octo-1"],
-    },
-    {
-      status: "awaiting_approval",
-      statusReason: "github_install_approved",
-      actions: ["Connect", "Cancel request for octo-1"],
-    },
-    {
-      status: "disconnected",
-      statusReason: "github_installation_suspended",
-      actions: ["Disconnect octo-1"],
-    },
-    {
-      status: "disconnected",
-      statusReason: "github_unavailable",
-      actions: ["Disconnect octo-1"],
-    },
-    {
-      status: "disconnected",
-      statusReason: "github_reproving",
-      actions: ["Connect", "Disconnect octo-1"],
-    },
-    // Any other pair offers nothing: an unknown reason, a missing reason and a known reason on the wrong status.
-    { status: "connected", statusReason: "github_new_reason", actions: [] },
-    { status: "awaiting_approval", statusReason: null, actions: [] },
-    { status: "disconnected", statusReason: null, actions: [] },
-    {
-      status: "awaiting_approval",
-      statusReason: "github_reproving",
-      actions: [],
-    },
-  ] as const)(
-    "offers $actions on an account that is $status for $statusReason",
-    async ({ status, statusReason, actions }) => {
-      const world = newWorld([githubAccount(1, { status, statusReason })]);
-      renderPage(mountGithub(world, "editor", [], []));
-      const github = await githubItem();
-
-      const row = accountItem(github, "octo-1");
-      const offered: readonly string[] = actions;
-      for (const name of [
-        "Connect",
-        "Disconnect octo-1",
-        "Cancel request for octo-1",
-      ]) {
-        expect(within(row).queryByRole("button", { name }) !== null).toBe(
-          offered.includes(name),
-        );
-      }
-    },
-  );
-
-  it("names an account GitHub gave no login as GitHub account", async () => {
-    const world = newWorld([
-      githubAccount(1, {
-        accountLogin: null,
-        status: "awaiting_approval",
-        statusReason: "github_install_requested",
-      }),
-    ]);
-    renderPage(mountGithub(world, "editor", [], []));
-    const github = await githubItem();
-
-    const row = accountItem(github, "GitHub account");
-    expect(row.textContent).toContain("Waiting for a GitHub owner");
-    expect(
-      within(row).getByRole("button", {
-        name: "Cancel request for GitHub account",
-      }),
-    ).toBeTruthy();
-  });
-
-  it.each([
-    {
-      who: "an owner can finish",
-      overrides: { viewerCanFinish: false },
-      line: "Approved on GitHub. An owner of octo-1 can finish connecting.",
-      connect: false,
-    },
-    {
-      who: "the viewer can finish",
-      overrides: { viewerCanFinish: true },
-      line: "Approved on GitHub. Connect to finish.",
-      connect: true,
-    },
-    {
-      who: "the read does not say who can finish",
-      overrides: {},
-      line: "Approved on GitHub. Connect to finish.",
-      connect: true,
-    },
-  ] as const)(
-    "says an approved account's next step when $who",
-    async ({ overrides, line, connect }) => {
-      const world = newWorld([
-        githubAccount(1, {
-          status: "awaiting_approval",
-          statusReason: "github_install_approved",
-          ...overrides,
-        }),
-      ]);
-      renderPage(mountGithub(world, "editor", [], []));
-      const github = await githubItem();
-
-      const row = accountItem(github, "octo-1");
-      expect(row.textContent).toContain(line);
-      expect(
-        within(row).queryByRole("button", { name: "Connect" }) !== null,
-      ).toBe(connect);
-      expect(
-        within(row).getByRole("button", { name: "Cancel request for octo-1" }),
-      ).toBeTruthy();
-    },
-  );
-
-  it("says an owner of this account can finish an approved account GitHub gave no login, keeping GitHub account a name only", async () => {
-    const world = newWorld([
-      githubAccount(1, {
-        accountLogin: null,
-        status: "awaiting_approval",
-        statusReason: "github_install_approved",
-        viewerCanFinish: false,
-      }),
-    ]);
-    renderPage(mountGithub(world, "editor", [], []));
-    const github = await githubItem();
-
-    const row = accountItem(github, "GitHub account");
-    expect(row.textContent).toContain(
-      "Approved on GitHub. An owner of this account can finish connecting.",
-    );
-    expect(row.textContent).not.toContain("An owner of GitHub account");
-    expect(within(row).queryByRole("button", { name: "Connect" })).toBeNull();
-    expect(
-      within(row).getByRole("button", {
-        name: "Cancel request for GitHub account",
-      }),
-    ).toBeTruthy();
-  });
-
-  it("shows zero, one, many, all and unavailable repository counts, and links them to GitHub", async () => {
-    const world = newWorld([
-      githubAccount(1, { repositoryCount: 0 }),
-      githubAccount(2, { repositoryCount: 1 }),
-      githubAccount(3, { repositoryCount: 7 }),
-      githubAccount(4, { repositorySelection: "all", repositoryCount: null }),
-      githubAccount(5, { repositoryCount: null }),
-      githubAccount(6, { repositoryCount: null, manageUrl: null }),
-    ]);
-    renderPage(mountGithub(world, "editor", [], []));
-    const github = await githubItem();
-
-    for (const [n, label] of [
-      [1, "0 repositories"],
-      [2, "1 repository"],
-      [3, "7 repositories"],
-      [4, "All repositories"],
-      [5, "Manage repositories"],
-    ] as const) {
-      const link = within(accountItem(github, `octo-${n}`)).getByRole(
-        "button",
-        {
-          name: label,
-        },
-      );
-      fireEvent.click(link);
-      await waitFor(() =>
-        expect(openConnectorAuthorization).toHaveBeenLastCalledWith(
-          `https://github.com/settings/installations/${n}`,
-          "account",
-          null,
-        ),
-      );
-    }
-    // With neither a count nor a link, the row says nothing more than the login.
-    const unavailable = accountItem(github, "octo-6");
-    expect(unavailable.textContent).not.toMatch(/·|unavailable/iu);
-    // The login and the screen-reader status stay, with no separator between.
-    expect(
-      within(unavailable).getByText("octo-6").parentElement?.textContent,
-    ).toBe("octo-6Connected");
-    expect(
-      within(unavailable).queryByRole("button", { name: /repositor/iu }),
-    ).toBeNull();
-  });
-
-  it("finds the row by any account's login", async () => {
-    const world = newWorld([githubAccount(1, {}), githubAccount(2, {})]);
-    renderPage(mountGithub(world, "editor", [], []));
-    await githubItem();
-    const search = screen.getByRole("searchbox", { name: "Search connectors" });
-
-    await userEvent.type(search, "octo-2");
-    expect(await githubItem()).toBeTruthy();
-
-    await userEvent.clear(search);
-    await userEvent.type(search, "nobody-here");
-    await waitFor(() =>
-      expect(screen.queryByText("GitHub", { exact: true })).toBeNull(),
-    );
-  });
-
-  it.each([
-    {
-      state: "a connected account",
-      accounts: [githubAccount(1, {})],
-      label: "Connect another account",
-    },
-    {
-      state: "a connected account beside an approved and a waiting one",
-      accounts: [
-        githubAccount(1, {}),
-        githubAccount(2, {
-          status: "awaiting_approval",
-          statusReason: "github_install_approved",
-        }),
-        githubAccount(3, {
-          status: "awaiting_approval",
-          statusReason: "github_install_requested",
-        }),
-      ],
-      label: "Connect another account",
-    },
-    {
-      state: "only a request waiting for an owner",
-      accounts: [
-        githubAccount(1, {
-          status: "awaiting_approval",
-          statusReason: "github_install_requested",
-        }),
-      ],
-      label: "Connect",
-    },
-    {
-      state: "only an approved account",
-      accounts: [
-        githubAccount(1, {
-          status: "awaiting_approval",
-          statusReason: "github_install_approved",
-        }),
-      ],
-      label: "Connect",
-    },
-    {
-      state: "only a disconnected account",
-      accounts: [
-        githubAccount(1, {
-          status: "disconnected",
-          statusReason: "github_reproving",
-        }),
-        githubAccount(2, {
-          status: "disconnected",
-          statusReason: "github_installation_suspended",
-        }),
-      ],
-      label: "Connect",
-    },
-    { state: "no account", accounts: [], label: "Connect" },
-  ])(
-    "labels the row's one Connect button $label for $state",
-    async ({ accounts, label }) => {
-      renderPage(mountGithub(newWorld(accounts), "editor", [], []));
-      const github = await githubItem();
-
-      expect(topConnects(github).map((button) => button.textContent)).toEqual([
-        label,
-      ]);
-    },
-  );
-
-  it("gives a viewer only the person link, never an account action", async () => {
-    const world = newWorld([githubAccount(1, {})]);
-    renderPage(mountGithub(world, "viewer", [], []));
-    const github = await githubItem();
-
-    expect(
-      within(github).getByRole("button", { name: "Link my account" }),
-    ).toBeTruthy();
-    expect(
-      within(github).queryByRole("button", { name: "Connect another account" }),
-    ).toBeNull();
-    expect(
-      within(github).queryByRole("button", { name: "Connect" }),
-    ).toBeNull();
-    expect(
-      within(github).queryByRole("button", { name: /^Disconnect/u }),
-    ).toBeNull();
-  });
-});
+import { settled } from "./environment-connectors-plain-row-support";
+import { mountConnectorReturns } from "./connector-return-runtime-test-support";
+import {
+  choose,
+  isTile,
+  menuOf,
+  offeredBy,
+  standingOf,
+  waitForOffer,
+} from "./connector-list-test-support";
 
 describe("GitHub on a cloud or a read that cannot start it", () => {
   it("withholds every action on the released row and offers no credential form", async () => {
@@ -430,13 +100,7 @@ describe("GitHub on a cloud or a read that cannot start it", () => {
     expect(
       within(github).getByText("Couldn't load GitHub accounts. Try again."),
     ).toBeTruthy();
-    for (const name of [
-      "Connect",
-      "Connect another account",
-      "Link my account",
-    ]) {
-      expect(within(github).queryByRole("button", { name })).toBeNull();
-    }
+    expect(offeredBy(github)).toEqual([]);
     expect(screen.queryByLabelText("Secret value")).toBeNull();
     expect(
       harness.cloudRequests.some((request) => request.method === "POST"),
@@ -444,49 +108,124 @@ describe("GitHub on a cloud or a read that cannot start it", () => {
   });
 });
 
-describe("GitHub beside the tools read", () => {
-  const custom = declaredServer({
-    serverId: "srv-old-github",
-    name: "Old GitHub",
-    url: "https://api.githubcopilot.com/mcp",
-    credential: {
-      kind: "oauth",
-      secretId: null,
-      secretName: null,
-      owned: false,
-    },
+describe("GitHub's accounts in the list", () => {
+  it("names an account GitHub gave no login as GitHub account", async () => {
+    const world = newWorld([
+      githubAccount(1, {
+        accountLogin: null,
+        status: "awaiting_approval",
+        statusReason: "github_install_requested",
+      }),
+    ]);
+    renderPage(mountGithub(world, "editor", [], []));
+
+    const row = accountItem(await githubItem(), "GitHub account");
+
+    expect(row.textContent).toContain("Waiting for a GitHub owner");
+    expect(offeredBy(row)).toEqual(["Stop waiting"]);
   });
 
-  it("keeps an existing custom GitHub row as an Enabled switch and Remove, and hides managed rows", async () => {
+  it("finds the row by any account's login", async () => {
+    const world = newWorld([githubAccount(1, {}), githubAccount(2, {})]);
+    renderPage(mountGithub(world, "editor", [], []));
+    await githubItem();
+    const search = screen.getByRole("searchbox", { name: "Search connectors" });
+
+    await userEvent.type(search, "octo-2");
+    expect(await githubItem()).toBeTruthy();
+
+    await userEvent.clear(search);
+    await userEvent.type(search, "nobody-here");
+    await waitFor(() =>
+      expect(screen.queryByText("GitHub", { exact: true })).toBeNull(),
+    );
+  });
+
+  it("opens the account chooser from Use another account in GitHub's menu", async () => {
+    const world = newWorld([githubAccount(1, {})]);
+    world.signIn = signedInAs("linked", "octocat", false);
+    const { harness } = await mountGithubReturns(world, "editor", {});
+    harness.cloudResponses.set(`GET ${GITHUB_ACCOUNT_PATHS.list}`, () =>
+      listAnswer([]),
+    );
+    renderPage(harness);
+    choose(await githubItem(), "Use another account");
+
+    await screen.findByText("Signed in as octocat");
+    const dialog = screen.getByRole("dialog", {
+      name: "Choose a GitHub account",
+    });
+    expect(
+      within(dialog).getByRole("button", { name: "Switch user" }),
+    ).toBeTruthy();
+  });
+});
+
+describe("GitHub beside the tools read", () => {
+  it("puts the hand-added server's Remove action in GitHub's menu and asks first", async () => {
     const first = githubAccount(1, {});
     const world = newWorld([first]);
     world.servers = [
       oauthAuthnServer(custom, "CONNECTED", true),
       managedGithubServer(first),
     ];
-    renderPage(mountGithub(world, "editor", [custom], []));
+    const harness = mountGithub(world, "editor", [custom], []);
+    renderPage(harness);
 
     const github = await githubItem();
-    await within(github).findByRole("button", { name: "Remove Old GitHub" });
-    const row = serverCard(github, "Old GitHub");
-    expect(
-      within(row).getByRole("button", { name: /^Old GitHub/u }),
-    ).toHaveProperty("disabled", true);
-
-    expect(
-      within(row).getByRole("switch", { name: "Old GitHub" }),
-    ).toBeTruthy();
-    expect(within(row).queryByRole("button", { name: "Connect" })).toBeNull();
-    expect(
-      within(row).queryByRole("button", { name: "Disconnect" }),
-    ).toBeNull();
-    // The managed account's server is the GitHub row's: no whole-server
-    // switch, edit or Remove of its own.
     const managed = managedGithubServer(first).name;
+    await waitForOffer(() => {
+      const menu = menuOf(github);
+      expect(menu).toContain("Remove MCP server");
+      expect(menu.some((item) => item.includes(managed))).toBe(false);
+    });
+    expect(github.textContent).toContain("octo-1");
+    expect(github.textContent).not.toContain(custom.name);
+    // The managed account's server stays part of the account summary.
     expect(screen.queryByRole("switch", { name: managed })).toBeNull();
+
+    choose(github, "Remove MCP server");
     expect(
-      screen.queryByRole("button", { name: `Remove ${managed}` }),
-    ).toBeNull();
+      within(await screen.findByRole("dialog")).getByText("Remove MCP server?"),
+    ).toBeTruthy();
+    expect(screen.getByRole("dialog").textContent).not.toContain(
+      "stop working with",
+    );
+    expect(
+      harness.cloudRequests.filter((request) => request.method !== "GET"),
+    ).toEqual([]);
+  });
+
+  it("closes a hand-added server's Remove question when the role becomes viewer, sends nothing, and leaves it closed", async () => {
+    const world = newWorld([]);
+    world.servers = [oauthAuthnServer(custom, "CONNECTED", true)];
+    const harness = mountGithub(world, "editor", [custom], []);
+    const pageAs = (role: "editor" | "viewer") => (
+      <ConfigurationSourceContext.Provider value={poolSource(role)}>
+        <EnvironmentMcpServersPage />
+      </ConfigurationSourceContext.Provider>
+    );
+    const view = render(pageAs("editor"), { wrapper: harness.Wrapper });
+    const github = await githubItem();
+    await waitForOffer(() =>
+      expect(menuOf(github)).toContain("Remove MCP server"),
+    );
+    await settled(harness);
+
+    choose(github, "Remove MCP server");
+    expect(await screen.findByRole("dialog")).toBeTruthy();
+
+    view.rerender(pageAs("viewer"));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    view.rerender(pageAs("editor"));
+    await waitForOffer(() =>
+      expect(menuOf(github)).toContain("Remove MCP server"),
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(
+      harness.cloudRequests.filter((request) => request.method !== "GET"),
+    ).toEqual([]);
   });
 
   const legacy = declaredServer({
@@ -499,6 +238,174 @@ describe("GitHub beside the tools read", () => {
       secretName: "Legacy GitHub token",
       owned: false,
     },
+  });
+
+  it.each([false, true])(
+    "shows the installed OAuth server once and offers account choice only when configured (app %s)",
+    async (configured) => {
+      const world = newWorld([]);
+      world.servers = [oauthAuthnServer(custom, "CONNECTED", true)];
+      const harness = mountGithub(world, "editor", [custom], []);
+      if (!configured)
+        harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () =>
+          json(200, { connectors: [] }),
+        );
+      renderPage(harness);
+      const github = await githubItem();
+      await waitForOffer(() =>
+        expect(menuOf(github)).toContain("Remove MCP server"),
+      );
+      expect(standingOf(github)).toBe("Connected · MCP server");
+      expect(
+        within(github).queryAllByRole("button", { name: "Choose an account" }),
+      ).toHaveLength(configured ? 1 : 0);
+      expect(within(github).queryByText(custom.name)).toBeNull();
+      await userEvent.type(
+        screen.getByRole("searchbox", { name: "Search connectors" }),
+        custom.name,
+      );
+      expect(await githubItem()).toBeTruthy();
+      choose(github, "Remove MCP server");
+      const dialog = await screen.findByRole("dialog");
+      expect(dialog.textContent).toContain("stop working with GitHub");
+      fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+      await waitFor(() =>
+        expect(document.activeElement).toBe(
+          within(github).getByRole("button", { name: "More for GitHub" }),
+        ),
+      );
+    },
+  );
+
+  it("keeps the sign-in status for an installed server after OAuth ends", async () => {
+    const world = newWorld([]);
+    world.servers = [oauthAuthnServer(custom, "DISCONNECTED", false)];
+    renderPage(mountGithub(world, "editor", [custom], []));
+    const github = await githubItem();
+    await waitFor(() =>
+      expect(standingOf(github)).toBe("Not logged in · api.githubcopilot.com"),
+    );
+    expect(menuOf(github)).not.toContain("Turn on");
+  });
+
+  it.each(["GitHub Work", custom.name])(
+    "names saved servers and confirms only the selected one (%s)",
+    async (name) => {
+      const other = declaredServer({
+        ...custom,
+        name,
+        serverId: "srv-github-work",
+      });
+      const numbered = declaredServer({
+        ...custom,
+        name: custom.name + " 2",
+        serverId: "srv-numbered",
+        item: null,
+      });
+      const world = newWorld([]);
+      world.servers = [custom, other, numbered].map((server) =>
+        oauthAuthnServer(server, "CONNECTED", true),
+      );
+      renderPage(mountGithub(world, "editor", [custom, other, numbered], []));
+      const github = await githubItem();
+      await waitFor(() =>
+        expect(standingOf(github)).toBe("Connected · 2 MCP servers"),
+      );
+      const second = name === custom.name ? name + " 3" : name;
+      const first = name === custom.name ? custom.name + " 1" : custom.name;
+      const items = menuOf(github);
+      expect(items).toContain("Remove " + numbered.name);
+      expect(items).toContain("Remove " + first);
+      expect(items).toContain("Remove " + second);
+      choose(github, "Remove " + second);
+      const dialog = await screen.findByRole("dialog");
+      expect(dialog.textContent).toContain(`Remove ${second}?`);
+      expect(dialog.textContent).not.toContain("stop working with");
+    },
+  );
+
+  it.each([
+    { authType: "NO_AUTH", headers: true, line: "On" },
+    { authType: "OAUTH", headers: true, line: "On" },
+    { authType: "OAUTH", headers: false, line: "On · API key" },
+  ] as const)(
+    "reports a server's own credential for $authType, headers $headers",
+    async ({ authType, headers, line }) => {
+      const world = newWorld([]);
+      world.servers = [
+        {
+          ...authnMcpServer(custom),
+          authType,
+          status: "DISCONNECTED",
+          credentials: {
+            oauth: { present: false },
+            customHeaders: {
+              present: headers,
+              secretId: headers ? "header-id" : null,
+            },
+            pat: { present: !headers, secretId: headers ? null : "key-id" },
+          },
+        },
+      ];
+      renderPage(mountGithub(world, "editor", [custom], []));
+      const github = await githubItem();
+      expect(standingOf(github)).toBe(line);
+    },
+  );
+
+  it.each([
+    { account: WAITING_ACCOUNT, line: "Waiting for a GitHub owner" },
+    { account: SUSPENDED_ACCOUNT, line: "Suspended on GitHub" },
+    { account: SIGN_IN_ENDED_ACCOUNT, line: "Not connected" },
+  ] as const)(
+    "keeps active server status and New bot above an account showing $line",
+    async ({ account, line }) => {
+      const world = newWorld([account]);
+      const ended = line === "Not connected";
+      world.signIn = signedInAs(ended ? "ended" : "linked", "octocat", false);
+      world.servers = [oauthAuthnServer(custom, "CONNECTED", true)];
+      renderPage(mountGithub(world, "editor", [custom], []));
+      const github = await githubItem();
+      expect(standingOf(github)).toBe("Connected · MCP server");
+      expect(github.textContent).toContain(line);
+      if (ended)
+        expect(
+          within(github).getByRole("button", { name: "Sign in" }),
+        ).toBeTruthy();
+      expect(menuOf(github)).toContain("New bot");
+    },
+  );
+
+  it("lets an editor switch users after sign-in ends with only a saved server", async () => {
+    const world = newWorld([]);
+    world.signIn = signedInAs("ended", "octocat", false);
+    world.servers = [oauthAuthnServer(custom, "CONNECTED", true)];
+    const harness = mountGithub(world, "editor", [custom], []);
+    const { wire } = await mountConnectorReturns(harness, {});
+    renderPage(harness);
+    await settled(harness);
+    choose(await githubItem(), "Use another account");
+    const dialog = await screen.findByRole("dialog", {
+      name: "Choose a GitHub account",
+    });
+    expect(wire.prepares()).toEqual([]);
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Switch user" }),
+    );
+    await waitFor(() => expect(wire.prepares()).toHaveLength(1));
+    expect(wire.prepares()[0].body.selection).toHaveProperty("github", {
+      trip: "switch",
+    });
+  });
+
+  it("leaves GitHub absent without a service or a saved server", async () => {
+    const harness = mountGithub(newWorld([]), "editor", [], []);
+    harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () =>
+      json(200, { connectors: [] }),
+    );
+    renderPage(harness);
+    await settled(harness);
+    expect(screen.queryByText("GitHub", { exact: true })).toBeNull();
   });
 
   const ITEMS_PATH = "/api/v3/environments/env-a/items/mcp_server";
@@ -566,89 +473,111 @@ describe("GitHub beside the tools read", () => {
     return mounted;
   }
 
-  async function legacySwitch(): Promise<HTMLElement> {
-    const github = await githubItem();
-    return within(serverCard(github, "Legacy GitHub")).getByRole("switch", {
-      name: "Legacy GitHub",
-    });
+  async function turnLegacyOn(): Promise<void> {
+    choose(await githubItem(), "Turn on");
+    const card = await githubItem();
+    await waitForOffer(() =>
+      expect(menuOf(card)).toContain("Remove MCP server"),
+    );
   }
 
-  it("lists a legacy token server under GitHub beside a live account, switches it on with an item PUT and off with a toggles PATCH then an item DELETE", async () => {
-    const { writes } = await mountLegacy({
+  /** Remove on the legacy server: it asks, sending nothing more, then removes. */
+  async function removeLegacy(writes: () => readonly unknown[]): Promise<void> {
+    const sent = writes().length;
+    choose(await githubItem(), "Remove MCP server");
+    const dialog = within(await screen.findByRole("dialog"));
+    expect(dialog.getByText("Remove MCP server?")).toBeTruthy();
+    expect(writes()).toHaveLength(sent);
+    const confirm = dialog.getByRole("button", { name: "Remove" });
+    await waitFor(() => expect(confirm).toHaveProperty("disabled", false));
+    fireEvent.click(confirm);
+  }
+
+  it("restores the switched-off server from the connected account menu with an item PUT", async () => {
+    const { harness, writes } = await mountLegacy({
       accounts: [githubAccount(1, {})],
       item: false,
     });
     const github = await githubItem();
-    const card = serverCard(github, "Legacy GitHub");
-    const toggle = await legacySwitch();
-    expect(toggle).toHaveProperty("disabled", false);
-    expect(toggle.getAttribute("aria-checked")).toBe("false");
-    expect(
-      within(card).getByRole("button", { name: "Remove Legacy GitHub" }),
-    ).toBeTruthy();
-    expect(within(card).queryByRole("button", { name: "Connect" })).toBeNull();
-    expect(within(card).queryByRole("button", { name: /^Edit/u })).toBeNull();
-    expect(within(card).queryByLabelText(/token/iu)).toBeNull();
+    expect(menuOf(github)).toEqual(
+      expect.arrayContaining(["Turn on", "Remove MCP server"]),
+    );
+    expect(within(github).queryByRole("switch")).toBeNull();
+    expect(within(github).queryByLabelText(/token/iu)).toBeNull();
+    const put = harness.cloudResponses.get(`PUT ${ITEMS_PATH}`);
+    if (put === undefined) throw new Error("The item PUT is not answered.");
+    const held = Promise.withResolvers<void>();
+    harness.cloudResponses.set(`PUT ${ITEMS_PATH}`, (request) =>
+      held.promise.then(() => put(request)),
+    );
+    choose(github, "Turn on");
 
-    await userEvent.click(toggle);
-    await waitFor(async () =>
-      expect((await legacySwitch()).getAttribute("aria-checked")).toBe("true"),
+    // GitHub keeps focus while the server write is pending.
+    const more = within(github).getByRole("button", {
+      name: "More for GitHub",
+    });
+    await waitFor(() => expect(spinningButtons(github)).toEqual([more]));
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(spinners(github)).toHaveLength(1);
+    expect(more.getAttribute("aria-disabled")).toBe("true");
+    expect(document.activeElement).toBe(more);
+
+    held.resolve();
+    await waitForOffer(() =>
+      expect(menuOf(github)).toContain("Remove MCP server"),
     );
-    await userEvent.click(await legacySwitch());
-    await waitFor(async () =>
-      expect((await legacySwitch()).getAttribute("aria-checked")).toBe("false"),
-    );
+    await waitFor(() => expect(spinningButtons(github)).toEqual([]));
 
     expect(writes()).toEqual([
       {
         method: "PUT",
         path: ITEMS_PATH,
         body: {
-          key: legacy.name,
+          key: "Legacy-GitHub",
           os: null,
           value: { mcpServerId: legacy.serverId, toolToggles: {} },
           revision: null,
           upload: null,
         },
       },
-      {
-        method: "PATCH",
-        path: `${MCP_SERVERS_PATH}/${legacy.serverId}`,
-        body: { toolToggles: {} },
-      },
-      {
-        method: "DELETE",
-        path: ITEMS_PATH,
-        body: { key: legacy.name, os: null, revision: 1, upload: null },
-      },
     ]);
   });
 
-  it("removes a legacy token server by deleting its item and then the server", async () => {
+  it("keeps a failed removal on GitHub and returns focus to More", async () => {
+    const { harness, writes } = await mountLegacy({
+      accounts: [githubAccount(1, {})],
+      item: false,
+    });
+    const github = await githubItem();
+    harness.cloudResponses.set(
+      `DELETE ${MCP_SERVERS_PATH}/${legacy.serverId}`,
+      () => json(409, { error: "refused", code: "in_use" }),
+    );
+    await removeLegacy(writes);
+    expect(
+      await within(github).findByText("Couldn't remove this server."),
+    ).toBeTruthy();
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        within(github).getByRole("button", { name: "More for GitHub" }),
+      ),
+    );
+    expect(menuOf(github)).toContain("Remove MCP server");
+    expect(accountItem(github, "octo-1")).toBeTruthy();
+  });
+
+  it("removes a legacy token server that is on by deleting its item and then the server", async () => {
     const { writes } = await mountLegacy({
       accounts: [githubAccount(1, {})],
       item: false,
     });
     const github = await githubItem();
-    await userEvent.click(await legacySwitch());
-    await waitFor(async () =>
-      expect((await legacySwitch()).getAttribute("aria-checked")).toBe("true"),
-    );
+    await turnLegacyOn();
 
-    fireEvent.click(
-      within(serverCard(github, "Legacy GitHub")).getByRole("button", {
-        name: "Remove Legacy GitHub",
-      }),
-    );
-    const confirm = within(await screen.findByRole("dialog")).getByRole(
-      "button",
-      { name: "Remove server" },
-    );
-    await waitFor(() => expect(confirm).toHaveProperty("disabled", false));
-    fireEvent.click(confirm);
+    await removeLegacy(writes);
 
-    await waitFor(() =>
-      expect(within(github).queryByText("Legacy GitHub")).toBeNull(),
+    await waitForOffer(() =>
+      expect(menuOf(github)).not.toContain("Remove MCP server"),
     );
     expect(
       writes()
@@ -662,33 +591,85 @@ describe("GitHub beside the tools read", () => {
   });
 
   it.each([
-    { item: true, group: "Connected" },
-    { item: false, group: "Available" },
+    {
+      holding: "a pasted token that is on",
+      item: true,
+      signedIn: true,
+      standing: "On · API key",
+      turnOn: false,
+    },
+    {
+      holding: "a pasted token that is off",
+      item: false,
+      signedIn: true,
+      standing: "Off",
+      turnOn: true,
+    },
+    {
+      holding: "no sign-in",
+      item: false,
+      signedIn: false,
+      standing: "Off",
+      turnOn: false,
+    },
   ])(
-    "lists GitHub under $group with no App account and a legacy token server whose item is $item",
-    async ({ item, group }) => {
-      await mountLegacy({ accounts: [], item });
+    "lists GitHub as $standing with no App account and a legacy server holding $holding",
+    async ({ item, signedIn, standing, turnOn }) => {
+      const { harness, world } = legacyHarness({ accounts: [], item });
+      if (!signedIn)
+        world.servers = [
+          oauthAuthnServer(
+            declaredServer({ ...legacy, item: null }),
+            "DISCONNECTED",
+            false,
+          ),
+        ];
+      await teamPageSignedIn();
+      admitCurrentUserToTeamWindow();
+      renderPage(harness);
 
       const github = await githubItem();
-      await within(github).findByRole("switch", { name: "Legacy GitHub" });
 
-      // Group headings draw once loading ends.
-      await waitFor(() => {
-        const siblings = [...(github.parentElement?.children ?? [])];
-        const heading = siblings
-          .slice(0, siblings.indexOf(github))
-          .filter((sibling) => sibling.getAttribute("role") === "presentation")
-          .at(-1);
-        expect(heading?.textContent.startsWith(group)).toBe(true);
-      });
+      expect(isTile(github)).toBe(false);
+      await waitFor(() => expect(standingOf(github)).toBe(standing));
+      expect(menuOf(github).includes("Turn on")).toBe(turnOn);
     },
   );
 
-  it("shows Differs on the overriding host on a legacy token server", async () => {
-    const { harness, world } = legacyHarness({
-      accounts: [githubAccount(1, {})],
-      item: true,
-    });
+  it("keeps New bot in GitHub's menu without offering Add a bot for a hand-added server", async () => {
+    const { harness } = legacyHarness({ accounts: [], item: true });
+    await teamPageSignedIn();
+    admitCurrentUserToTeamWindow();
+    renderPage(harness);
+
+    const github = await githubItem();
+    expect(
+      within(github).queryByRole("button", { name: "Add a bot" }),
+    ).toBeNull();
+    expect(menuOf(github)).toContain("New bot");
+  });
+
+  it("gives a viewer no Turn on or Remove on a switched-off legacy token server", async () => {
+    const off = declaredServer({ ...legacy, item: null });
+    const world = newWorld([]);
+    world.servers = [
+      { ...authnMcpServer(off), status: "CONNECTED", authType: "PAT" },
+    ];
+    renderPage(mountGithub(world, "viewer", [off], []));
+
+    const github = await githubItem();
+    expect(isTile(github)).toBe(false);
+    expect(within(github).getByText("Off", { exact: true })).toBeTruthy();
+    expect(offeredBy(github)).toEqual([]);
+    expect(within(github).queryByRole("switch")).toBeNull();
+  });
+
+  async function githubWithHost(role: "editor" | "viewer") {
+    const world = newWorld([githubAccount(1, {})]);
+    world.servers = [
+      { ...authnMcpServer(legacy), status: "CONNECTED", authType: "PAT" },
+    ];
+    const harness = mountGithub(world, role, [legacy], []);
     world.hosts = [reachableHost];
     vi.spyOn(harness.auth, "fetchRegisteredHosts").mockResolvedValue({
       hosts: world.hosts.map((host) => ({
@@ -718,14 +699,84 @@ describe("GitHub beside the tools read", () => {
     );
     await teamPageSignedIn();
     admitCurrentUserToTeamWindow();
-    renderPage(harness);
 
-    const github = await githubItem();
-    const card = serverCard(github, "Legacy GitHub");
-    expect(
-      (await within(card).findByTestId("differs-on-link")).textContent,
-    ).toContain("Differs on Mac mini");
-  });
+    return harness;
+  }
+  it.each([false, true])(
+    "lands on the named host’s Claude Code connector switch through its menu (phone %s)",
+    async (phone) => {
+      setPhoneLayoutOnly(phone);
+      useSettingsSectionStore.getState().setSection("mcp-servers");
+      onTestFinished(() => {
+        setPhoneLayoutOnly(false);
+        useSettingsScopeStore.getState().reset();
+        useSettingsSectionStore.getState().setSection(null);
+      });
+      const role = "editor";
+      const harness = await githubWithHost(role);
+
+      harness.cloudResponses.set(
+        "GET /api/v3/environments/env-a/host-overrides",
+        () =>
+          json(200, {
+            overrides: [
+              {
+                hostId: reachableHost.hostId,
+                kind: "mcp_server_toggle",
+                key: `claude:${legacy.serverId}`,
+                value: { enabled: false },
+                revision: "1",
+                updatedAt: "2026-12-01T00:00:00Z",
+              },
+            ],
+          }),
+      );
+      function Page() {
+        const section = useSettingsSectionStore((s) => s.section);
+        return section === "providers" ? (
+          <EnvironmentProviderSource />
+        ) : (
+          <EnvironmentMcpServersPage />
+        );
+      }
+      render(<Page />, { wrapper: withRouter(harness) });
+      const github = await githubItem();
+      await waitForOffer(() =>
+        expect(menuOf(github)).toContain("1 host has its own"),
+      );
+      choose(github, "1 host has its own");
+      const item = await screen.findByRole("menuitem", {
+        name: new RegExp(reachableHost.hostLabel ?? reachableHost.hostId),
+      });
+      await userEvent.click(item);
+      const toggle = await screen.findByRole("switch", {
+        name: /Legacy GitHub for Claude Code/,
+      });
+      await waitFor(() => expect(document.activeElement).toBe(toggle));
+      expect(screen.getByTestId("settings-scope-host").textContent).toContain(
+        reachableHost.hostLabel ?? reachableHost.hostId,
+      );
+      expect(
+        screen.getByTestId("host-connectors-segment").contains(toggle),
+      ).toBe(true);
+      expect(screen.queryByTestId("providers-phone-back") !== null).toBe(phone);
+    },
+  );
+  it.each(["editor", "viewer"] as const)(
+    "shows host differences for a %s without granting edit actions",
+    async (role) => {
+      const harness = await githubWithHost(role);
+      renderPage(harness);
+
+      const github = await githubItem();
+      await waitForOffer(() => {
+        const menu = menuOf(github);
+        expect(menu).toContain("1 host has its own");
+        if (role === "viewer") expect(menu).toEqual(["1 host has its own"]);
+        else expect(menu).toContain("Remove MCP server");
+      });
+    },
+  );
 
   it("removes a legacy token server that was never switched on with only the server DELETE", async () => {
     const { writes } = await mountLegacy({
@@ -734,20 +785,10 @@ describe("GitHub beside the tools read", () => {
     });
     const github = await githubItem();
 
-    fireEvent.click(
-      within(serverCard(github, "Legacy GitHub")).getByRole("button", {
-        name: "Remove Legacy GitHub",
-      }),
-    );
-    const confirm = within(await screen.findByRole("dialog")).getByRole(
-      "button",
-      { name: "Remove server" },
-    );
-    await waitFor(() => expect(confirm).toHaveProperty("disabled", false));
-    fireEvent.click(confirm);
+    await removeLegacy(writes);
 
-    await waitFor(() =>
-      expect(within(github).queryByText("Legacy GitHub")).toBeNull(),
+    await waitForOffer(() =>
+      expect(menuOf(github)).not.toContain("Remove MCP server"),
     );
     expect(writes().map(({ method, path }) => ({ method, path }))).toEqual([
       { method: "DELETE", path: `${MCP_SERVERS_PATH}/${legacy.serverId}` },
@@ -785,9 +826,12 @@ describe("GitHub beside the tools read", () => {
     harness.cloudResponses.set(`GET ${MCP_SERVERS_PATH}`, () => json(500, {}));
     renderPage(harness);
 
-    expect(
-      await screen.findByRole("button", { name: "Disconnect octo-1" }),
-    ).toBeTruthy();
+    const read = await githubItem();
+    await waitForOffer(() =>
+      expect(offeredBy(accountItem(read, "octo-1"))).toContain(
+        "Disconnect for Acme",
+      ),
+    );
   });
 
   it("folds the managed tools without generic actions when the accounts read fails", async () => {
@@ -817,7 +861,10 @@ describe("GitHub beside the tools read", () => {
     );
     renderPage(harness);
 
-    await screen.findByRole("button", { name: "Tools for octo-1" });
+    const read = await githubItem();
+    await waitForOffer(() =>
+      expect(offeredBy(accountItem(read, "octo-1"))).toContain("Agents"),
+    );
     await waitFor(() => expect(servicesReads(harness)).toBeGreaterThan(0));
     const managed = managedGithubServer(first).name;
     expect(screen.queryByRole("switch", { name: managed })).toBeNull();
@@ -825,7 +872,7 @@ describe("GitHub beside the tools read", () => {
       screen.queryByRole("button", { name: `Remove ${managed}` }),
     ).toBeNull();
     expect(
-      screen.queryByRole("button", { name: "Connect another account" }),
+      within(read).queryByRole("button", { name: "Add account" }),
     ).toBeNull();
   });
 });
@@ -853,7 +900,8 @@ describe("initial Connectors loading", () => {
     );
     expectPageLoading();
     held.resolve(json(200, { servers: [] }));
-    await screen.findByRole("button", { name: "Disconnect octo-1" });
+    const github = await githubItem();
+    expect(accountItem(github, "octo-1")).toBeTruthy();
     expect(screen.queryByText("Loading connectors…")).toBeNull();
   });
 
@@ -895,227 +943,12 @@ describe("initial Connectors loading", () => {
       }),
     );
 
-    expect(
-      await screen.findByRole("button", { name: "Connect another account" }),
-    ).toBeTruthy();
     const github = await githubItem();
-    expect(
-      within(github).getByRole("button", { name: "Link my account" }),
-    ).toBeTruthy();
+    expect(menuOf(github)).toContain("Use another account");
     expect(accountItem(github, "octo-1")).toBeTruthy();
     expect(
       within(github).queryByText("Couldn't load GitHub accounts. Try again."),
     ).toBeNull();
-    expect(github.querySelector(SPINNER)).toBeNull();
-  });
-});
-
-describe("a managed account's tools", () => {
-  it("keeps per-provider and per-tool controls, and writes the provider switch as a same-key item with no rename", async () => {
-    const account = githubAccount(1, {});
-    const managed = { ...managedGithubServer(account), name: "Octo tools" };
-    const key = managed.managedGithub.nativeKey;
-    const declared = declaredServer({
-      serverId: managed.id,
-      name: key,
-      url: "https://api.githubcopilot.com/mcp/",
-      credential: {
-        kind: "oauth",
-        secretId: null,
-        secretName: null,
-        owned: false,
-      },
-    });
-    const world = newWorld([account]);
-    world.servers = [managed];
-    // The saved item shows on the next read, as authn's list would.
-    const listed = [declared];
-    const harness = mountGithub(world, "editor", listed, [
-      hostMcpServer(key, ["search"]),
-    ]);
-    renderPage(harness);
-    const github = await githubItem();
-
-    // The whole-server switch, the generic edit and Remove are not the account's.
-    expect(screen.queryByRole("switch", { name: key })).toBeNull();
-    expect(screen.queryByRole("button", { name: `Remove ${key}` })).toBeNull();
-
-    await userEvent.click(
-      await within(github).findByRole("button", { name: "Tools for octo-1" }),
-    );
-    const tool = await within(github).findByRole("switch", {
-      name: /search$/u,
-    });
-    const held = Promise.withResolvers<void>();
-    world.holdPut = held.promise;
-    await userEvent.click(tool);
-    await waitFor(() =>
-      expect(
-        harness.paramsOf("environment.configuration.items.put"),
-      ).toHaveLength(1),
-    );
-    const provider = within(github).getByRole("switch", {
-      name: `GitHub tools for octo-1 in ${providerDisplayName("codex")}`,
-    });
-    // While the write is held, neither switch takes another press, and only
-    // the pressed tool shows the spinner.
-    expect(tool).toHaveProperty("disabled", true);
-    expect(provider).toHaveProperty("disabled", true);
-    expect(tool.parentElement?.querySelector(SPINNER)).not.toBeNull();
-    expect(provider.parentElement?.querySelector(SPINNER)).toBeNull();
-    const saved = environmentConfigurationItemPutRequestSchema.parse(
-      harness.paramsOf("environment.configuration.items.put")[0],
-    );
-    const value = authnMcpServerItemValueSchema.parse(saved.value);
-    listed[0] = {
-      ...declared,
-      item: {
-        key: saved.key,
-        revision: 5,
-        toolToggles: value.toolToggles,
-        offFor: value.offFor ?? [],
-      },
-    };
-    held.resolve();
-    await waitFor(() => expect(provider).toHaveProperty("disabled", false));
-    expect(
-      within(github).getByRole("switch", { name: /search$/u }),
-    ).toHaveProperty("disabled", false);
-    const providerHeld = Promise.withResolvers<void>();
-    world.holdPut = providerHeld.promise;
-    await userEvent.click(
-      within(github).getByRole("switch", {
-        name: `GitHub tools for octo-1 in ${providerDisplayName("codex")}`,
-      }),
-    );
-    await waitFor(() =>
-      expect(
-        harness.paramsOf("environment.configuration.items.put"),
-      ).toHaveLength(2),
-    );
-    expect(
-      within(github)
-        .getByRole("switch", {
-          name: `GitHub tools for octo-1 in ${providerDisplayName("codex")}`,
-        })
-        .parentElement?.querySelector(SPINNER),
-    ).not.toBeNull();
-    expect(
-      within(github)
-        .getByRole("switch", { name: /search$/u })
-        .parentElement?.querySelector(SPINNER),
-    ).toBeNull();
-    providerHeld.resolve();
-    await waitFor(() => {
-      const writes = harness.paramsOf("environment.configuration.items.put");
-      expect(writes).toHaveLength(2);
-      expect(writes[0]).toMatchObject({
-        kind: "mcp_server",
-        key,
-        from: null,
-        value: {
-          mcpServerId: managed.id,
-          toolToggles: {
-            [providerIdToGuiHarnessId("codex")]: { search: false },
-          },
-        },
-      });
-      expect(writes[1]).toMatchObject({
-        kind: "mcp_server",
-        key,
-        from: null,
-        value: { mcpServerId: managed.id },
-      });
-      expect(writes[1]).toHaveProperty("value.offFor", [
-        providerIdToGuiHarnessId("codex"),
-      ]);
-      expect(writes[1]).toHaveProperty("value.toolToggles", {
-        [providerIdToGuiHarnessId("codex")]: { search: false },
-      });
-    });
-  });
-
-  it("shows no tools spinner for Antigravity, whose list read is off, when a server with an item is open", async () => {
-    const account = githubAccount(1, {});
-    const managed = managedGithubServer(account);
-    const key = managed.managedGithub.nativeKey;
-    const world = newWorld([account]);
-    world.servers = [managed];
-    world.providers = ["antigravity"];
-    const harness = mountGithub(
-      world,
-      "editor",
-      [
-        declaredServer({
-          serverId: managed.id,
-          name: key,
-          url: "https://api.githubcopilot.com/mcp/",
-        }),
-      ],
-      [],
-    );
-    renderPage(harness);
-    const github = await githubItem();
-
-    await userEvent.click(
-      await within(github).findByRole("button", { name: "Tools for octo-1" }),
-    );
-
-    await within(github).findByRole("switch", {
-      name: `GitHub tools for octo-1 in ${providerDisplayName("antigravity")}`,
-    });
-    expect(github.querySelector(SPINNER)).toBeNull();
-    for (const request of harness.paramsOf("providers.list")) {
-      expect(request).not.toMatchObject({
-        native: { kind: "mcp", providerId: "antigravity" },
-      });
-    }
-  });
-
-  it("toasts the connect-GitHub refusal, not the generic save failure, when the provider switch is refused with 409 github_connect_required", async () => {
-    const account = githubAccount(1, {});
-    const managed = managedGithubServer(account);
-    const key = managed.managedGithub.nativeKey;
-    const world = newWorld([account]);
-    world.servers = [managed];
-    const harness = mountGithub(
-      world,
-      "editor",
-      [
-        declaredServer({
-          serverId: managed.id,
-          name: key,
-          url: "https://api.githubcopilot.com/mcp/",
-          credential: {
-            kind: "oauth",
-            secretId: null,
-            secretName: null,
-            owned: false,
-          },
-        }),
-      ],
-      [hostMcpServer(key, ["search"])],
-    );
-    harness.cloudResponses.set(
-      "PUT /api/v3/environments/env-a/items/mcp_server",
-      () => json(409, { code: "github_connect_required" }),
-    );
-    renderPage(harness);
-    const github = await githubItem();
-    await userEvent.click(
-      await within(github).findByRole("button", { name: "Tools for octo-1" }),
-    );
-
-    await userEvent.click(
-      await within(github).findByRole("switch", {
-        name: `GitHub tools for octo-1 in ${providerDisplayName("codex")}`,
-      }),
-    );
-
-    await waitFor(() => expect(toast.error).toHaveBeenCalledTimes(1));
-    expect(toast.error).toHaveBeenCalledWith("Connect GitHub in Connectors.");
-    expect(
-      harness.paramsOf("environment.configuration.items.put"),
-    ).toHaveLength(0);
+    await waitFor(() => expect(github.querySelector(SPINNER)).toBeNull());
   });
 });

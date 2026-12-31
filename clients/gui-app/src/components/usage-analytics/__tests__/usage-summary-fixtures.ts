@@ -1,3 +1,4 @@
+import type { HostSandboxUsageSummaryRequest } from "@traycer/protocol/host/usage-analytics/schemas";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
@@ -21,6 +22,10 @@ export type UsageSummaryRequest = RequestOfMethod<
 type EnvironmentStatusResult = ResponseOfMethod<
   HostRpcRegistry,
   "environment.status"
+>;
+type SandboxSummaryResult = ResponseOfMethod<
+  HostRpcRegistry,
+  "host.usage.sandboxSummary"
 >;
 type HostBucket = UsageSummaryResponse["summary"]["hostBuckets"][number];
 
@@ -107,11 +112,15 @@ export function response(input: {
 /**
  * A requester over a mock host whose `host.usage.summary` answers through
  * `respond`; every request it receives is recorded in `requests`. A host that
- * should answer `environment.status` passes its handler, else `null`.
+ * should answer `environment.status` passes its handler, else `null`; one
+ * that should report sandbox charges passes `sandboxSummary`, else `null`.
  */
 export function createUsageHostClient(
   respond: (request: UsageSummaryRequest) => UsageSummaryResponse,
   environmentStatus: (() => EnvironmentStatusResult) | null,
+  sandboxSummary:
+    | ((request: HostSandboxUsageSummaryRequest) => SandboxSummaryResult)
+    | null,
 ): {
   readonly client: HostClient<HostRpcRegistry>;
   readonly requests: UsageSummaryRequest[];
@@ -134,6 +143,9 @@ export function createUsageHostClient(
         ...(environmentStatus === null
           ? {}
           : { "environment.status": environmentStatus }),
+        ...(sandboxSummary === null
+          ? {}
+          : { "host.usage.sandboxSummary": sandboxSummary }),
       },
     }),
   });

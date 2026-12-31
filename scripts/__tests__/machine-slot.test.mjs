@@ -23,7 +23,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { usePrivateHome } from "../vitest-private-home";
 
+const home = usePrivateHome();
 const HERE = fileURLToPath(new URL(".", import.meta.url));
 const SCRIPT = join(HERE, "..", "machine-slot.sh");
 
@@ -137,7 +139,7 @@ function realMachineSlotDir() {
   ) {
     return process.env.XDG_RUNTIME_DIR;
   }
-  return join(process.env.HOME ?? "", ".cache");
+  return join(home, ".cache");
 }
 
 let dirsToClean;
@@ -337,6 +339,7 @@ describe("machine-slot.sh executable mode", () => {
 
       // Found by parent pid, with no command-line pattern match. B's short-lived
       // `sleep` children are skipped.
+      // A framework build of Python on macOS shows up as `Python`.
       let holderPid = 0;
       for (let i = 0; i < 100 && holderPid === 0; i++) {
         const rows = execFileSync("ps", ["-A", "-o", "pid=,ppid=,comm="], {
@@ -348,7 +351,7 @@ describe("machine-slot.sh executable mode", () => {
             ([, ppid, comm]) =>
               Number(ppid) === b.child.pid &&
               comm !== undefined &&
-              comm.split("/").pop().startsWith("python"),
+              comm.split("/").pop().toLowerCase().startsWith("python"),
           );
         if (rows.length === 1) holderPid = Number(rows[0][0]);
         else await new Promise((resolve) => setTimeout(resolve, 50));

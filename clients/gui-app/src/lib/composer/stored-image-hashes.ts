@@ -3,7 +3,7 @@ import {
   NEW_CONVERSATION_DRAFTS_KEY,
 } from "@traycer-clients/shared/draft-entry-operations";
 import { desktopDraftImages } from "@/lib/composer/draft-images-bridge";
-import { registerExtraImageRootSource } from "@/lib/composer/landing-image-budget";
+import { registerUnchargedRootSource } from "@/lib/composer/landing-image-budget";
 import { draftsServedByMainProcess } from "@/lib/persist/desktop-drafts";
 import {
   persistKey,
@@ -47,9 +47,9 @@ export function addStoredImageHashes(into: Set<string>): void {
 /**
  * Raw phone/web storage roots for per-account task drafts (every account's
  * stamped rows, unclaimed pre-update rows, retired composer rows, and window
- * canvas sidecars). Runs without decoding other accounts' drafts and lets
- * storage read errors propagate so GC/budget hold via
- * `LandingImageRootsUnreadableError`.
+ * canvas sidecars). Runs without decoding other accounts' drafts, so the hashes
+ * may be of attached files, and lets storage read errors propagate so the sweep
+ * holds via `LandingImageRootsUnreadableError`.
  */
 function phoneTaskDraftStoredImageHashes(): ReadonlyArray<string> {
   if (
@@ -88,7 +88,7 @@ let phoneTaskDraftRootsRegistered = false;
 export function registerPhoneTaskDraftImageRootSource(): void {
   if (phoneTaskDraftRootsRegistered) return;
   phoneTaskDraftRootsRegistered = true;
-  registerExtraImageRootSource({
+  registerUnchargedRootSource({
     hashes: phoneTaskDraftStoredImageHashes,
   });
 }

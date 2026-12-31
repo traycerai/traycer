@@ -56,9 +56,16 @@ export function createAppRouter(
     defaultPreload: "intent",
     defaultPreloadStaleTime: 0,
     // Show a neutral loading screen once a navigation has pended past this
-    // threshold instead of holding the previous screen. The pend is dominated
-    // by code-split chunk download on first visit (see `warmRouteChunks`); warm
-    // navigations resolve well under this threshold so the screen never flashes.
+    // threshold instead of holding the previous screen. The pend is the load of
+    // the route's own code-split chunk, which also has to run: on a busy main
+    // thread a chunk that is already here pends too.
+    //
+    // The screen covers whatever `TopLevelTabHost` draws below the routes. So a
+    // route whose page the tab host draws must have no chunk to wait for: it
+    // names no component, or keeps it here with `codeSplitGroupings: []`. With a
+    // `beforeLoad` or `loader` it also sets `pendingMs: Infinity`: the threshold
+    // counts the time the tab host takes to draw, so a slow page would be
+    // covered, for `defaultPendingMinMs`, once it is there.
     defaultPendingMs: ROUTE_PENDING_MS,
     defaultPendingComponent: RoutePendingScreen,
     // Catch-all for any error thrown inside a route match (loader, beforeLoad,
@@ -186,22 +193,18 @@ function createAppHistory(
   // work natively, and reload survives via the browser. A shell-injected
   // `initialRoute` still overrides via memory history below.
   if (!isElectronContext()) {
-    // The installed mobile app owns its back stack, because it is the one
-    // non-Electron shell whose ONLY history affordance is in-app: the phone has
-    // no URL bar, no back button, and no room in its header for the desktop's
-    // arrows - the edge swipe is the whole of back and forward there. TanStack's
-    // own history would leave that gesture reading a stack nothing in this app
-    // fills, which is a gesture that recognizes perfectly and then navigates
-    // nowhere.
+    // The installed mobile app owns its back stack: Android's back button and
+    // gesture step through it (`use-system-back.ts`). TanStack's own history
+    // would leave them reading a stack nothing in this app fills.
     //
     // `windowId` is deliberately `null`, which is what makes the stack
     // SESSION-scoped: both halves of the persistence layer no-op on a null
     // window, so nothing is read at boot and nothing is written. A phone's
     // process outlives every navigation the user makes inside one sitting, so
     // the in-memory stack already survives everything a resume can do to it; a
-    // stack restored across a COLD launch would instead hand the first swipe
-    // after opening the app a surface from yesterday, which reads as the app
-    // going somewhere the user never was.
+    // stack restored across a COLD launch would instead hand the first step
+    // back after opening the app a surface from yesterday, which reads as the
+    // app going somewhere the user never was.
     if (isMobileApp()) return createPersistentMemoryHistory(initialRoute, null);
     if (initialRoute === null) return undefined;
     return createMemoryHistory({

@@ -54,11 +54,12 @@ export function NoteFitFixture(): ReactNode {
           <CanvasNoteContent
             note={note}
             imageSource={null}
+            inkGrabWidth={null}
             viewOnly={viewOnly}
             editing={editing}
             onEdit={() => setEditing(true)}
             onCommit={(next) => {
-              setText(next);
+              if (next !== null) setText(next);
               setEditing(false);
             }}
             onGrow={(measuredHeight) => {

@@ -21,6 +21,12 @@ import {
   SnapshotBundleDiffTileContent,
   type SnapshotCumulativeBundleDiffTileRef,
 } from "@/components/epic-canvas/renderers/snapshot-bundle-diff-tile-content";
+import {
+  DIFF_TILE_DND_TYPE,
+  type EpicCanvasDragSourceData,
+} from "@/components/epic-canvas/dnd/dnd";
+import { dragWithMouse } from "@/components/epic-canvas/dnd/__tests__/drag-gesture-test-support";
+import { DragSurface } from "@/components/epic-canvas/dnd/__tests__/drag-surface-test-support";
 
 // The real hook's argument shape - tracked via the wrapping mock below so a
 // `.pdf` entry's computed `coverageState` can be asserted without replacing
@@ -240,6 +246,59 @@ describe("<SnapshotBundleDiffTileContent /> file navigation", () => {
       kind: "snapshot-cumulative",
       chatId: "chat-1",
       filePath: ENTRY.filePath,
+    });
+  });
+
+  it("drags the File button as that file's cumulative diff, of the chat's own host", () => {
+    const viewTabId = useEpicCanvasStore
+      .getState()
+      .openEpicTab("epic-1", "Epic");
+    // A published copy's diff: read on one computer, of a chat on another.
+    const node = { ...snapshotBundleNode(), chatHostId: "host-2" };
+    useEpicCanvasStore.getState().openTileInTab(viewTabId, node);
+    const openTiles = () =>
+      Object.values(
+        useEpicCanvasStore.getState().canvasByTabId[viewTabId]
+          ?.tilesByInstanceId ?? {},
+      );
+    const onDrag = vi.fn<(source: EpicCanvasDragSourceData | null) => void>();
+    render(
+      <DragSurface onDrag={onDrag}>
+        <TooltipProvider>
+          <SnapshotBundleDiffTileContent
+            node={node}
+            viewTabId={viewTabId}
+            entries={[ENTRY]}
+          />
+        </TooltipProvider>
+      </DragSurface>,
+    );
+    const button = screen.getByRole("button", { name: "File" });
+
+    dragWithMouse(button, button);
+    expect(openTiles()).toHaveLength(1);
+    fireEvent.click(button);
+
+    const opened = openTiles().find((tile) => tile?.id !== node.id);
+    expect(opened).toMatchObject({
+      hostId: "host-1",
+      chatHostId: "host-2",
+      diff: { kind: "snapshot-cumulative", filePath: ENTRY.filePath },
+    });
+    // Opening mints the tab's own instance id, so only that may differ.
+    const anyInstanceId: unknown = expect.any(String);
+    expect(onDrag.mock.calls).toEqual([
+      [
+        {
+          kind: DIFF_TILE_DND_TYPE,
+          epicId: "epic-1",
+          viewTabId,
+          tile: { ...opened, instanceId: anyInstanceId },
+        },
+      ],
+    ]);
+    expect(openTiles().find((tile) => tile?.id === node.id)).toMatchObject({
+      view: { collapsedFilePaths: [] },
     });
   });
 

@@ -1,3 +1,18 @@
+import {
+  currentCredentialReport,
+  useHostCredentialStatusStore,
+} from "@/stores/host/host-credential-status-store";
+import {
+  createFakeAuthorityClock,
+  createTestAuthority,
+  fleetHost,
+} from "@traycer-clients/shared/host-selection/__tests__/selection-authority-harness";
+import { createInProcessSelectionAuthorityClient } from "@traycer-clients/shared/host-selection/in-process-selection-authority";
+import { SelectionEvidenceKernel } from "@traycer-clients/shared/host-selection/selection-evidence-kernel";
+import {
+  FAILOVER_CANDIDATE_STABILITY_MS,
+  silentAuthorityLog,
+} from "@traycer-clients/shared/host-selection/selection-authority-engine";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createHostTokenSource,
@@ -77,6 +92,7 @@ import {
 } from "@traycer/protocol/framework/stream-ws-protocol";
 import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
 import {
+  BULK_CHUNK_SIZE_BYTES,
   ChunkReassembler,
   encodeMuxMessageBody,
   type ReassembledMessage,
@@ -86,6 +102,7 @@ import {
   useAuthStore,
 } from "@/stores/auth/auth-store";
 import { transportEvidenceRelay } from "@/lib/host/transport-evidence";
+import { appLogger } from "@/lib/logger";
 
 // These cases exercise the public local builder: the default path negotiates
 // a shared stream carrier, while the renderer kill switch keeps explicit
@@ -594,6 +611,157 @@ describe("buildHostStreamClient for a local host", () => {
       firstStream.close();
       secondStream?.close();
       client.close("test-finished");
+    }
+  });
+
+  it("moves pages on the local carrier's sign-in change while the same stream stays open", async () => {
+    const provider = newProvider();
+    signIn(provider, USER_A, "token-a");
+    const hostId = mockLocalHostEntry.hostId;
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: USER_A, username: USER_A },
+    });
+    const credentialReport = () =>
+      currentCredentialReport(useHostCredentialStatusStore.getState(), hostId);
+    const clock = createFakeAuthorityClock(0);
+    const authority = createTestAuthority({
+      initialFleet: {
+        identityGeneration: 0,
+        localHostId: hostId,
+        hosts: [fleetHost(hostId, "local")],
+      },
+      initialIdentityKey: USER_A,
+      clock,
+      poolConfigured: true,
+    });
+    const binding = createInProcessSelectionAuthorityClient(
+      authority.engine,
+      silentAuthorityLog,
+    );
+    const kernel = new SelectionEvidenceKernel({
+      client: binding,
+      now: () => clock.now(),
+      log: silentAuthorityLog,
+    });
+    const release = transportEvidenceRelay.bind(kernel);
+    const client = await buildDurableFor(
+      provider,
+      cloudVerdictOf(provider),
+      mockLocalHostEntry,
+      { revalidateForReconnect: () => Promise.resolve("network-error") },
+    );
+    const oneShot = await build(provider, cloudVerdictOf(provider));
+    try {
+      await kernel.start();
+      kernel.sessionEstablished("pool", "pool-ready", "pool-direct", undefined);
+      const discovered = nextCreatedSocket();
+      client.subscribe("epic.subscribe", { epicId: "discovery" });
+      const acknowledgeDiscovery = async (
+        discovery: FakeNativeWebSocket,
+        state: "active" | "needs-reauth",
+      ) => {
+        const opened = waitForTextFrame(discovery, "open");
+        discovery.fireOpen();
+        await opened;
+        const subscribed = waitForTextFrame(discovery, "subscribe");
+        discovery.fireMessage(openAckFrame(["stream.mux.v1"], state));
+        await subscribed;
+      };
+      let discovery = await discovered;
+      await acknowledgeDiscovery(discovery, "active");
+      expect(credentialReport()).toEqual({ state: "active", connection: null });
+      const reconnectDiscovery = async (state: "active" | "needs-reauth") => {
+        const count = FakeNativeWebSocket.instances.length;
+        discovery.fireClose(1006, "discovery disconnected");
+        for (let elapsed = 0; elapsed < LONG_WAIT_MS; elapsed += 250) {
+          if (FakeNativeWebSocket.instances.length > count) break;
+          await vi.advanceTimersByTimeAsync(250);
+        }
+        expect(FakeNativeWebSocket.instances).toHaveLength(count + 1);
+        discovery = FakeNativeWebSocket.instances[count];
+        await acknowledgeDiscovery(discovery, state);
+      };
+      const created = nextCreatedSocket();
+      client.subscribe("epic.subscribe", { epicId: "task" });
+      const socket = await created;
+      await openMuxAndWaitForSubscription(socket);
+      const current = () => authority.engine.snapshot().servingPeer;
+      const computer = { kind: "computer", hostId };
+      expect(current()).toEqual(computer);
+      const tell = async (
+        carrier: FakeNativeWebSocket,
+        state: string,
+        seq: number,
+      ) => {
+        const observed = Promise.withResolvers<void>();
+        const report = transportEvidenceRelay.reportHostSignIn.bind(
+          transportEvidenceRelay,
+        );
+        const spy = vi
+          .spyOn(transportEvidenceRelay, "reportHostSignIn")
+          .mockImplementation((...args) => {
+            report(...args);
+            observed.resolve();
+          });
+        try {
+          carrier.fireMessage(
+            encodeHostMuxMessage(
+              MuxFrameType.HOST_CREDENTIAL_STATE,
+              SESSION_CONTROL_STREAM_ID,
+              seq,
+              { state },
+            ),
+          );
+          await observed.promise;
+        } finally {
+          spy.mockRestore();
+        }
+      };
+      await tell(socket, "needs-reauth", 1);
+      expect(current()).toEqual({ kind: "pool" });
+      expect(credentialReport()).toMatchObject({
+        state: "needs-reauth",
+        connection: { canProvision: false },
+      });
+      const lostSignIn = credentialReport();
+      await reconnectDiscovery("needs-reauth");
+      expect(credentialReport()).toBe(lostSignIn);
+      await reconnectDiscovery("active");
+      expect(credentialReport()).toBe(lostSignIn);
+      await tell(socket, "active", 2);
+      clock.advance(FAILOVER_CANDIDATE_STABILITY_MS - 1);
+      expect(current()).toEqual({ kind: "pool" });
+      clock.advance(1);
+      expect(current()).toEqual(computer);
+      expect(socket.closed).toBeNull();
+      await tell(socket, "needs-reauth", 3);
+      const durable = credentialReport();
+      expect(durable?.state).toBe("needs-reauth");
+      const deleting = nextCreatedSocket();
+      oneShot.subscribe("worktree.deleteByPath", {
+        worktreePath: "/tmp/window-mux/delete",
+        scripts: null,
+        stopOwners: false,
+      });
+      const temporary = await deleting;
+      await openMuxAndWaitForSubscription(temporary);
+      expect(credentialReport()?.state).toBe("active");
+      await tell(temporary, "needs-reauth", 1);
+      expect(credentialReport()?.connection?.opening).not.toBe(
+        durable?.connection?.opening,
+      );
+      temporary.fireClose(1006, "one-shot ended");
+      expect(credentialReport()).toBe(durable);
+      socket.fireClose(1006, "disconnected");
+      expect(credentialReport()).toEqual({ state: "active", connection: null });
+    } finally {
+      oneShot.close("test-finished");
+      client.close("test-finished");
+      release();
+      kernel.dispose();
+      binding.dispose();
+      authority.dispose();
     }
   });
 
@@ -2237,13 +2405,29 @@ describe("buildHostStreamClient for a local host", () => {
       );
       if (originalSubscribe === undefined)
         throw new Error("the original delete was not sent on endpoint A");
+      const originalStarted = Promise.withResolvers<void>();
       const originalResult = Promise.withResolvers<void>();
       const originalResults: unknown[] = [];
       firstStream.onServerFrame((frame) => {
         originalResults.push(frame);
-        originalResult.resolve();
+        (frame.kind === "started" ? originalStarted : originalResult).resolve();
       });
+      originalMux.fireMessage(
+        encodeHostMuxMessage(
+          MuxFrameType.STREAM_FRAME,
+          originalSubscribe.streamId,
+          0,
+          { kind: "started", hasTeardown: false, hasBinaryPayload: false },
+        ),
+      );
+      await originalStarted.promise;
 
+      // A question leaves in the call that asks it, unless a long message is on
+      // its way: that one takes turns, so the question waits for its own.
+      firstStream.sendClientFrame(
+        { kind: "ping", hasBinaryPayload: true },
+        new Uint8Array(4 * BULK_CHUNK_SIZE_BYTES),
+      );
       staleStream = ownerA.subscribe("worktree.deleteByPath", {
         worktreePath: "/tmp/window-mux/unsent-subscribe-stale",
         scripts: null,
@@ -2261,6 +2445,14 @@ describe("buildHostStreamClient for a local host", () => {
         }
       });
       expect(staleStream.hasSentOpenRequest()).toBe(false);
+      // Closed while it waits: neither it nor its end may be written.
+      const abandoned = ownerA.subscribe("worktree.deleteByPath", {
+        worktreePath: "/tmp/window-mux/unsent-subscribe-abandoned",
+        scripts: null,
+        stopOwners: false,
+      });
+      expect(abandoned.hasSentOpenRequest()).toBe(false);
+      abandoned.close();
 
       const movedUrl = new URL(endpointA);
       movedUrl.port = movedUrl.port === "4765" ? "4766" : "4765";
@@ -2300,12 +2492,13 @@ describe("buildHostStreamClient for a local host", () => {
         encodeHostMuxMessage(
           MuxFrameType.STREAM_FRAME,
           originalSubscribe.streamId,
-          0,
+          1,
           { kind: "complete", deleted: true, hasBinaryPayload: false },
         ),
       );
       await originalResult.promise;
       expect(originalResults).toEqual([
+        { kind: "started", hasTeardown: false, hasBinaryPayload: false },
         { kind: "complete", deleted: true, hasBinaryPayload: false },
       ]);
       expect(
@@ -2478,7 +2671,7 @@ describe("buildHostStreamClient for a local host", () => {
     }
   });
 
-  it("seals only the sent stream close and replenishes credits for retired bulk frames", async () => {
+  it("writes a frame sent before its host moved, withholds one sent after, and replenishes credits for retired bulk frames", async () => {
     const target: HostDirectoryEntry = {
       ...mockLocalHostEntry,
       hostId: "mux-local-seal-close-race",
@@ -2506,7 +2699,7 @@ describe("buildHostStreamClient for a local host", () => {
     let discovery: IStreamSession | null = null;
     let retiredStream: IStreamSession | null = null;
     let siblingStream: IStreamSession | null = null;
-    let unsentStream: IStreamSession | null = null;
+    let closedAtOnce: IStreamSession | null = null;
     try {
       const discoverySocketCreated = nextCreatedSocket();
       discovery = client.subscribe("worktree.deleteByPath", {
@@ -2562,14 +2755,16 @@ describe("buildHostStreamClient for a local host", () => {
         retiredFrames.push(frame);
         initialHostFrame.resolve();
       });
-      const siblingResults: unknown[] = [];
+      const siblingFrames: unknown[] = [];
+      const siblingStarted = Promise.withResolvers<void>();
       const siblingResult = Promise.withResolvers<void>();
       siblingStream.onServerFrame((frame) => {
-        siblingResults.push(frame);
-        siblingResult.resolve();
+        siblingFrames.push(frame);
+        (frame.kind === "started" ? siblingStarted : siblingResult).resolve();
       });
       const creditSent = Promise.withResolvers<void>();
       const verdictSent = Promise.withResolvers<void>();
+      const siblingClosed = Promise.withResolvers<void>();
       muxSocket.onBinarySend = (bytes) => {
         const frame = decodeMuxFrame(bytes);
         if (
@@ -2584,41 +2779,67 @@ describe("buildHostStreamClient for a local host", () => {
         ) {
           verdictSent.resolve();
         }
+        if (
+          frame.streamId === siblingSubscribe.streamId &&
+          frame.type === MuxFrameType.CLOSE
+        ) {
+          siblingClosed.resolve();
+        }
       };
+      const writesOf = (streamId: number) =>
+        muxSocket.sentBinary
+          .map(decodeMuxFrame)
+          .filter((frame) => frame.streamId === streamId)
+          .map(({ type, seq }) => ({ type, seq }));
 
-      muxSocket.fireMessage(
-        encodeHostMuxMessage(
-          MuxFrameType.STREAM_FRAME,
-          retiredSubscribe.streamId,
-          0,
-          { kind: "started", hasTeardown: false, hasBinaryPayload: false },
-        ),
-      );
-      await initialHostFrame.promise;
+      for (const { streamId } of [retiredSubscribe, siblingSubscribe]) {
+        muxSocket.fireMessage(
+          encodeHostMuxMessage(MuxFrameType.STREAM_FRAME, streamId, 0, {
+            kind: "started",
+            hasTeardown: false,
+            hasBinaryPayload: false,
+          }),
+        );
+      }
+      await Promise.all([initialHostFrame.promise, siblingStarted.promise]);
 
       retiredStream.sendClientFrame(
         { kind: "ping", hasBinaryPayload: false },
         null,
       );
       retiredStream.close();
-      unsentStream = client.subscribe("worktree.deleteByPath", {
-        worktreePath: "/tmp/window-mux/local-seal-unsent",
+      closedAtOnce = client.subscribe("worktree.deleteByPath", {
+        worktreePath: "/tmp/window-mux/local-seal-closed-at-once",
         scripts: null,
         stopOwners: false,
       });
-      expect(unsentStream.hasSentOpenRequest()).toBe(false);
-      unsentStream.close();
+      expect(closedAtOnce.hasSentOpenRequest()).toBe(true);
+      closedAtOnce.close();
       const movedUrl = new URL(endpointA);
       movedUrl.port = movedUrl.port === "4765" ? "4766" : "4765";
       websocketUrl = movedUrl.toString();
+      siblingStream.sendClientFrame(
+        { kind: "ping", hasBinaryPayload: false },
+        null,
+      );
       cloudAuthorized = false;
       client.notifyCloudVerdictChanged();
       await verdictSent.promise;
 
-      const retiredWrites = muxSocket.sentBinary
-        .map(decodeMuxFrame)
-        .filter(({ streamId }) => streamId === retiredSubscribe.streamId);
-      expect(retiredWrites.map(({ type, seq }) => ({ type, seq }))).toEqual([
+      // Sent while the host was still at this address, so written there.
+      expect(writesOf(retiredSubscribe.streamId)).toEqual([
+        { type: MuxFrameType.SUBSCRIBE, seq: 0 },
+        { type: MuxFrameType.STREAM_FRAME, seq: 1 },
+        { type: MuxFrameType.CLOSE, seq: 2 },
+      ]);
+      const closedAtOnceSubscribe = muxMessagesSent(muxSocket).find(
+        (message) =>
+          worktreePathFromSubscribe(message) ===
+          "/tmp/window-mux/local-seal-closed-at-once",
+      );
+      if (closedAtOnceSubscribe === undefined)
+        throw new Error("the question asked before the move was not written");
+      expect(writesOf(closedAtOnceSubscribe.streamId)).toEqual([
         { type: MuxFrameType.SUBSCRIBE, seq: 0 },
         { type: MuxFrameType.CLOSE, seq: 1 },
       ]);
@@ -2652,7 +2873,7 @@ describe("buildHostStreamClient for a local host", () => {
         encodeHostMuxMessage(
           MuxFrameType.STREAM_FRAME,
           siblingSubscribe.streamId,
-          0,
+          1,
           { kind: "complete", deleted: true, hasBinaryPayload: false },
         ),
       );
@@ -2661,7 +2882,7 @@ describe("buildHostStreamClient for a local host", () => {
       const clientMessages = muxMessagesSent(muxSocket);
       expect(
         clientMessages.filter(({ type }) => type === MuxFrameType.CLOSE),
-      ).toHaveLength(1);
+      ).toHaveLength(2);
       expect(
         clientMessages
           .filter(({ type }) => type === MuxFrameType.SUBSCRIBE)
@@ -2669,6 +2890,7 @@ describe("buildHostStreamClient for a local host", () => {
       ).toEqual([
         "/tmp/window-mux/local-seal-retired",
         "/tmp/window-mux/local-seal-sibling",
+        "/tmp/window-mux/local-seal-closed-at-once",
       ]);
       expect(
         clientMessages.filter(
@@ -2681,15 +2903,25 @@ describe("buildHostStreamClient for a local host", () => {
       expect(retiredFrames).toEqual([
         { kind: "started", hasTeardown: false, hasBinaryPayload: false },
       ]);
-      expect(siblingResults).toEqual([
+      expect(siblingFrames).toEqual([
+        { kind: "started", hasTeardown: false, hasBinaryPayload: false },
         { kind: "complete", deleted: true, hasBinaryPayload: false },
       ]);
       expect(muxSocket.closed).toBeNull();
+
+      siblingStream.close();
+      await siblingClosed.promise;
+      // Its ping was sent after the host moved, so withheld. The close takes
+      // the ping's number.
+      expect(writesOf(siblingSubscribe.streamId)).toEqual([
+        { type: MuxFrameType.SUBSCRIBE, seq: 0 },
+        { type: MuxFrameType.CLOSE, seq: 1 },
+      ]);
     } finally {
       discovery?.close();
       retiredStream?.close();
       siblingStream?.close();
-      unsentStream?.close();
+      closedAtOnce?.close();
       client.close("test-finished");
     }
   });
@@ -3239,6 +3471,140 @@ describe("buildHostStreamClient for a local host", () => {
       stream.close();
       secondStream?.close();
       client.close("test-finished");
+    }
+  });
+  it.each([true, false])(
+    "logs the scheduled delay when a PID change precedes legacy data (replay eligible %s)",
+    async (replay) => {
+      localStorage.setItem("traycer:disable-local-stream-mux", "");
+      const socketCreated = nextCreatedSocket();
+      const provider = newProvider();
+      signIn(provider, USER_A, "token-a");
+      const client = replay
+        ? await buildDurableFor(
+            provider,
+            cloudVerdictOf(provider),
+            mockLocalHostEntry,
+            null,
+          )
+        : await build(provider, cloudVerdictOf(provider));
+      const earlyExit = Promise.withResolvers<unknown>();
+      const info = vi
+        .spyOn(appLogger, "info")
+        .mockImplementation((message, fields) => {
+          if (message === "[stream] early exit") earlyExit.resolve(fields);
+        });
+      let stream: IStreamSession | null = null;
+      try {
+        const opened = Promise.withResolvers<void>();
+        const subscribed = Promise.withResolvers<void>();
+        stream = client.subscribe("epic.subscribe", {
+          epicId: "epic-diagnostic",
+        });
+        const native = await socketCreated;
+        native.onTextSend = (data) => {
+          const frame = JSON.parse(data) as { readonly kind?: unknown };
+          if (frame.kind === "open") opened.resolve();
+          if (frame.kind === "subscribe") subscribed.resolve();
+        };
+        native.fireOpen();
+        await opened.promise;
+        native.fireMessage(openAckFrame([], null));
+        await subscribed.promise;
+        expect(sentFramesOfKind(native, "subscribe")).toHaveLength(1);
+        expect(native.sentBinary).toHaveLength(0);
+
+        // The socket owns the earlier instance; changing the observed owner
+        // before its first application frame makes that frame stale.
+        observeFreshHostInstance(mockLocalHostEntry.hostId);
+        native.fireMessage(
+          JSON.stringify({
+            kind: "permissionChanged",
+            epicId: "epic-diagnostic",
+            permissionRole: "editor",
+            hasBinaryPayload: false,
+          }),
+        );
+        const fields = await earlyExit.promise;
+        expect(FakeNativeWebSocket.instances).toHaveLength(1);
+        expect(info).toHaveBeenCalledTimes(1);
+        expect(fields).toEqual({
+          attempt: 1,
+          lane: "legacy",
+          method: "epic.subscribe",
+          endpointSame: true,
+          instanceChangedAtOpen: false,
+          instanceChangedAtAck: false,
+          ack: "accepted",
+          closeClass: "earlier-host-instance",
+          rung: 1,
+          delayMs: 1_000,
+        });
+        expect(JSON.stringify(fields)).not.toContain("token-a");
+        expect(JSON.stringify(fields)).not.toContain("epic-diagnostic");
+      } finally {
+        stream?.close();
+        client.close("test-finished");
+        info.mockRestore();
+      }
+    },
+  );
+
+  it("logs the local mux wait once without copying the peer's close reason", async () => {
+    const provider = newProvider();
+    signIn(provider, USER_A, "token-a");
+    const client = await buildDurableFor(
+      provider,
+      cloudVerdictOf(provider),
+      mockLocalHostEntry,
+      null,
+    );
+    const logged = Promise.withResolvers<void>();
+    const info = vi.spyOn(appLogger, "info").mockImplementation((name) => {
+      if (name === "[stream] local carrier early exit") logged.resolve();
+    });
+    try {
+      const first = nextCreatedSocket();
+      client.subscribe("epic.subscribe", { epicId: "discovery" });
+      const discovery = await first;
+      const opened = waitForTextFrame(discovery, "open");
+      discovery.fireOpen();
+      await opened;
+      const subscribed = waitForTextFrame(discovery, "subscribe");
+      discovery.fireMessage(openAckFrame(["stream.mux.v1"], "active"));
+      await subscribed;
+      const next = nextCreatedSocket();
+      client.subscribe("epic.subscribe", { epicId: "carrier" });
+      const carrier = await next;
+      const sent = waitForTextFrame(carrier, "open");
+      carrier.fireOpen();
+      await sent;
+      expect(sentFramesOfKind(carrier, "open")[0].capabilities).toContain(
+        "stream.mux.v1",
+      );
+      carrier.fireClose(1006, "private peer text");
+      await logged.promise;
+      const reports = info.mock.calls.filter(
+        ([name]) => name === "[stream] local carrier early exit",
+      );
+      const delayMs: unknown = expect.any(Number);
+      expect(reports).toEqual([
+        [
+          "[stream] local carrier early exit",
+          {
+            attempt: 1,
+            lane: "local-mux",
+            endpointSame: true,
+            closeClass: "transport",
+            rung: 1,
+            delayMs,
+            resumeTried: false,
+          },
+        ],
+      ]);
+    } finally {
+      client.close("test-finished");
+      info.mockRestore();
     }
   });
 });

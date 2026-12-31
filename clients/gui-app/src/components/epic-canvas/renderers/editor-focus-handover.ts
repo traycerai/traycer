@@ -91,7 +91,7 @@ export function createEditorFocusScope(): EditorFocusScope {
         document,
         binding,
         doc: view.state.doc,
-        selection: readEditorSelection(view),
+        selection: view.state.selection,
         capturedAt: null,
       };
       document.addEventListener("focusin", onFocusIn, true);
@@ -130,7 +130,7 @@ export function createEditorFocusScope(): EditorFocusScope {
     }
     owner.binding = binding;
     owner.doc = view.state.doc;
-    owner.selection = readEditorSelection(view);
+    owner.selection = view.state.selection;
     owner.capturedAt = null;
   }
 

@@ -47,11 +47,12 @@ interface OwnedPipFrame {
  * cursor is normalized against, and the cursor itself. Both are scoped to the
  * selection they arrived for, exactly as the frame is.
  *
- * No epoch gating, unlike the tile: `shouldAcceptAgentCursorFrame` only
+ * The viewport epoch scopes borrowed video only. `shouldAcceptAgentCursorFrame` only
  * rejects while the SUBSCRIBER's capture mode is `video`, and PiP's never is -
  * it does not negotiate, so the host keeps casting JPEG to it.
  */
 interface PipFrameMeta {
+  readonly viewportEpoch: number | null;
   readonly selectionId: string;
   readonly frameSize: ScreencastFrameSize | null;
   readonly logicalViewport: ScreencastFrameSize | null;
@@ -69,12 +70,15 @@ interface PipFrameMeta {
  * rather than by a counter of its own.
  */
 interface PipMetaPatch {
+  readonly viewportEpoch: number | null;
   readonly frameSize: ScreencastFrameSize | null;
   readonly logicalViewport: ScreencastFrameSize | null | undefined;
   readonly cursor: Omit<AgentCursorPosition, "id"> | null;
 }
 
 export interface PipPreview {
+  readonly selectionId: string | null;
+  readonly viewportEpoch: number | null;
   readonly src: string | null;
   readonly frameSize: ScreencastFrameSize | null;
   readonly logicalViewport: ScreencastFrameSize | null;
@@ -139,10 +143,12 @@ export function usePipOwnedFrame(
                 selectionId,
                 frameSize: null,
                 logicalViewport: null,
+                viewportEpoch: null,
                 cursor: null,
               };
         return {
           selectionId,
+          viewportEpoch: patch.viewportEpoch ?? base.viewportEpoch,
           frameSize: patch.frameSize ?? base.frameSize,
           logicalViewport:
             patch.logicalViewport === undefined
@@ -198,6 +204,8 @@ export function usePipOwnedFrame(
   // to keep honest.
   const scoped = meta?.selectionId === displayedSelectionId ? meta : null;
   return {
+    selectionId: displayedSelectionId,
+    viewportEpoch: scoped?.viewportEpoch ?? null,
     src: frameSrcFor(owned, displayedSelectionId),
     frameSize: scoped?.frameSize ?? null,
     logicalViewport: scoped?.logicalViewport ?? null,
@@ -376,6 +384,7 @@ function applyCaptureFrame(input: {
   if (input.frame.kind === "viewportEpoch") {
     input.onMeta({
       frameSize: null,
+      viewportEpoch: input.frame.epoch,
       logicalViewport: input.frame.logicalViewport,
       cursor: null,
     });
@@ -387,6 +396,7 @@ function applyCaptureFrame(input: {
         width: input.frame.frameWidth,
         height: input.frame.frameHeight,
       },
+      viewportEpoch: null,
       logicalViewport: undefined,
       cursor: null,
     });
@@ -395,6 +405,7 @@ function applyCaptureFrame(input: {
   if (input.frame.kind === "agentCursor") {
     input.onMeta({
       frameSize: null,
+      viewportEpoch: null,
       logicalViewport: undefined,
       cursor: {
         type: input.frame.type,

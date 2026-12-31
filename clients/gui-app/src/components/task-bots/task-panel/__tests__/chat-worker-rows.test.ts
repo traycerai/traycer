@@ -1,50 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { chatWorkerRows, type TaskChatRow } from "../task-bots-model";
+import { courierWorkerLists } from "@/components/courier/courier-worker-lists";
+import {
+  chatWorkerRows,
+  workersByRow,
+  type TaskChatRow,
+} from "../task-bots-model";
+import { bot, chat, thread, worker } from "./task-chat-row-fixture";
 
 /**
  * The workers a bot's or a thread's chat lists above its message box: a bot's
  * are those under it and under its threads, a thread's are its own.
  */
-
-function chat(id: string, overrides: Partial<TaskChatRow>): TaskChatRow {
-  return {
-    id,
-    title: id,
-    parentId: null,
-    threadOf: null,
-    chatKind: null,
-    appearance: undefined,
-    createdAt: 1,
-    updatedAt: 1,
-    archivedAt: null,
-    ownedByViewer: true,
-    hostId: "host-a",
-    userId: "user-1",
-    starterUserId: null,
-    pendingMove: false,
-    ...overrides,
-  };
-}
-
-function bot(id: string, overrides: Partial<TaskChatRow>): TaskChatRow {
-  return chat(id, { chatKind: "bot", ...overrides });
-}
-
-function thread(
-  id: string,
-  botId: string,
-  overrides: Partial<TaskChatRow>,
-): TaskChatRow {
-  return chat(id, { chatKind: "thread", threadOf: botId, ...overrides });
-}
-
-function worker(
-  id: string,
-  parentId: string,
-  overrides: Partial<TaskChatRow>,
-): TaskChatRow {
-  return chat(id, { chatKind: "agent", parentId, ...overrides });
-}
 
 function idsOf(
   chatId: string,
@@ -53,11 +19,25 @@ function idsOf(
   return chatWorkerRows({
     chatId,
     chats,
-    artifactIds: [],
     uncheckedChatIds: [],
   })
     .map((row) => row.id)
     .sort();
+}
+
+function workingIds(
+  chatId: string,
+  chats: ReadonlyArray<TaskChatRow>,
+): ReadonlyArray<string> {
+  const candidates = chatWorkerRows({ chatId, chats, uncheckedChatIds: [] });
+  const activeIds = new Set(
+    chats.filter((row) => row.chatKind === "agent").map((row) => row.id),
+  );
+  return courierWorkerLists(
+    { chats: candidates, harnessIds: new Map() },
+    { working: activeIds, turn: activeIds },
+    new Map(),
+  ).working.map((row) => row.id);
 }
 
 describe("chatWorkerRows: a bot's chat", () => {
@@ -105,7 +85,7 @@ describe("chatWorkerRows: a bot's chat", () => {
     expect(idsOf("bot", chats)).toEqual(["mine"]);
   });
 
-  it("drops an archived worker with everything under it, and keeps its sibling", () => {
+  it("keeps unarchived descendants of an archived worker, but drops that worker", () => {
     const chats = [
       bot("bot", {}),
       worker("gone", "bot", { archivedAt: 5 }),
@@ -113,23 +93,66 @@ describe("chatWorkerRows: a bot's chat", () => {
       worker("kept", "bot", {}),
     ];
 
-    expect(idsOf("bot", chats)).toEqual(["kept"]);
+    expect(idsOf("bot", chats)).toEqual(["kept", "under-gone"]);
   });
 
-  it("leaves out the workers of an archived thread", () => {
+  it("lists workers of an archived thread", () => {
     const chats = [
       bot("bot", {}),
       thread("th", "bot", { archivedAt: 5 }),
       worker("w1", "th", {}),
     ];
 
-    expect(idsOf("bot", chats)).toEqual([]);
+    expect(idsOf("bot", chats)).toEqual(["w1"]);
   });
 
-  it("is empty for an archived bot", () => {
+  it.each([
+    ["live", null],
+    ["archived", 5],
+  ] as const)(
+    "lists workers from %s threads on another host only for the matching bot owner",
+    (_state, archivedAt) => {
+      const chats = [
+        bot("bot", { hostId: "host-b", userId: "bot-owner" }),
+        thread("foreign", "bot", {
+          parentId: "bot",
+          archivedAt,
+          userId: "other-owner",
+        }),
+        worker("w1", "foreign", { userId: "other-owner" }),
+        thread("same-owner", "bot", {
+          parentId: "bot",
+          archivedAt,
+          userId: "bot-owner",
+        }),
+        worker("w2", "same-owner", { userId: "bot-owner" }),
+      ];
+
+      expect(workingIds("bot", chats)).toEqual(["w2"]);
+      expect(workingIds("foreign", chats)).toEqual(["w1"]);
+    },
+  );
+
+  it("returns a repeated projected worker once, so its working count is one", () => {
+    const chats = [
+      bot("bot", {}),
+      worker("w1", "bot", {}),
+      worker("w1", "bot", {}),
+    ];
+    const candidates = chatWorkerRows({
+      chatId: "bot",
+      chats,
+      uncheckedChatIds: [],
+    });
+
+    expect(candidates).toHaveLength(1);
+    expect(workingIds("bot", chats)).toEqual(["w1"]);
+  });
+
+  it("lists workers for an archived bot", () => {
     const chats = [bot("bot", { archivedAt: 5 }), worker("w1", "bot", {})];
 
-    expect(idsOf("bot", chats)).toEqual([]);
+    expect(idsOf("bot", chats)).toEqual(["w1"]);
   });
 
   it("is empty for a chat the task does not hold", () => {
@@ -179,14 +202,14 @@ describe("chatWorkerRows: a thread's chat", () => {
     expect(idsOf("th", chats)).toEqual(["w1"]);
   });
 
-  it("is empty for an archived thread", () => {
+  it("lists workers for an archived thread", () => {
     const chats = [
       bot("bot", {}),
       thread("th", "bot", { archivedAt: 5 }),
       worker("w1", "th", {}),
     ];
 
-    expect(idsOf("th", chats)).toEqual([]);
+    expect(idsOf("th", chats)).toEqual(["w1"]);
   });
 });
 
@@ -201,5 +224,61 @@ describe("chatWorkerRows: a chat that is neither", () => {
 
     expect(idsOf("w1", chats)).toEqual([]);
     expect(idsOf("plain", chats)).toEqual([]);
+  });
+});
+
+describe("workersByRow", () => {
+  function listed(
+    rowIds: ReadonlyArray<string>,
+    chats: ReadonlyArray<TaskChatRow>,
+  ) {
+    return Object.fromEntries(
+      [...workersByRow({ rowIds, chats, uncheckedChatIds: [] })].map(
+        ([rowId, { live, archived }]) => [
+          rowId,
+          {
+            live: live.map((row) => row.id),
+            archived: archived.map((row) => row.id),
+          },
+        ],
+      ),
+    );
+  }
+
+  it("lists each row's own workers at any depth, oldest first, each followed by its own", () => {
+    const chats = [
+      bot("bot", {}),
+      thread("th", "bot", { parentId: "bot" }),
+      worker("late", "bot", { createdAt: 30 }),
+      worker("early", "bot", { createdAt: 10 }),
+      worker("under-early", "early", { createdAt: 40 }),
+      worker("deeper", "under-early", { createdAt: 50 }),
+      worker("of-thread", "th", { createdAt: 20 }),
+    ];
+
+    expect(listed(["bot", "th"], chats)).toEqual({
+      bot: {
+        live: ["early", "under-early", "deeper", "late"],
+        archived: [],
+      },
+      th: { live: ["of-thread"], archived: [] },
+    });
+  });
+
+  it("lists an archived worker and everything under it as archived, most recent first", () => {
+    const chats = [
+      bot("bot", {}),
+      worker("archived-first", "bot", { archivedAt: 100 }),
+      worker("archived-last", "bot", { archivedAt: 300 }),
+      worker("under-archived", "archived-first", { updatedAt: 200 }),
+      worker("kept", "bot", {}),
+    ];
+
+    expect(listed(["bot"], chats)).toEqual({
+      bot: {
+        live: ["kept"],
+        archived: ["archived-last", "under-archived", "archived-first"],
+      },
+    });
   });
 });

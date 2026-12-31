@@ -1,15 +1,3 @@
-// `HostRestartSessions` reads its agent list from `useFocusModel()` and its
-// terminal list from the terminal-session registry, and both hooks pull in a
-// wide dependency tree (agent-activity/notification/auth stores; a live host
-// stream for the registry's own hostId bookkeeping) that has nothing to do
-// with what this component itself decides. Both are mocked at their own leaf
-// modules - the same boundary `local-host-restart-flow.test.tsx` and
-// `host-update-banner-bound.test.tsx` already use for `useFocusModel` and the
-// registry's directory/client hooks. `useEpicCanvasStore` (real, seeded via
-// `setState`) and terminal session STORES (real, built with
-// `createTerminalSessionStore` and driven via direct `setState`, never a live
-// stream) are exercised for real: they are this component's own state, not an
-// external boundary.
 type NavigateFn = (...args: unknown[]) => unknown;
 const navigateMock = vi.hoisted((): Mock<NavigateFn> => vi.fn());
 vi.mock("@tanstack/react-router", () => ({
@@ -26,11 +14,13 @@ vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
   }),
 }));
 
-const focusModelMock = vi.hoisted((): { current: FocusModel | null } => ({
-  current: null,
-}));
-vi.mock("@/hooks/home-focus/use-focus-model", () => ({
-  useFocusModel: () => focusModelMock.current,
+const runningTasks = vi.hoisted(
+  (): { current: ReadonlyArray<RunningTask> } => ({
+    current: [],
+  }),
+);
+vi.mock("@/hooks/host/use-running-agents", () => ({
+  useRunningAgents: () => runningTasks.current,
 }));
 
 type RouteNotificationForHostFn = (
@@ -90,21 +80,13 @@ import {
   type TerminalSessionStoreHandle,
 } from "@/stores/terminals/terminal-session-store";
 import type {
-  FocusAgentRow,
-  FocusModel,
-  FocusTaskRow,
-} from "@/lib/home-focus/focus-model";
-import { EMPTY_FOCUS_MODEL } from "@/lib/home-focus/build-focus-model";
+  RunningTask,
+  RunningAgent,
+} from "@/hooks/host/use-running-agents";
 import type { NestedFocusTarget } from "@/lib/epic-nested-focus-route";
 import type { TileOpenIntent } from "@/lib/canvas/tile-open/intent";
 import type { NotificationPayload } from "@/lib/notifications";
 import type { NotificationHostRouteContext } from "@/lib/notifications/payload";
-
-// Baseline for every test, not only the `afterEach` reset below: the very
-// first test in this file runs before any reset has fired, and
-// `vi.hoisted()`'s factory above cannot reference this import (it executes
-// before imports are linked), so `focusModelMock.current` starts `null`.
-focusModelMock.current = EMPTY_FOCUS_MODEL;
 
 const OPENED_TARGET: NestedFocusTarget = {
   paneId: "pane-1",
@@ -115,36 +97,27 @@ const HOST_ID = "host-a";
 const OTHER_HOST_ID = "host-b";
 
 function agentRow(
-  overrides: Partial<FocusAgentRow> & { readonly agentId: string },
-): FocusAgentRow {
+  overrides: Partial<RunningAgent> & { readonly agentId: string },
+): RunningAgent {
   return {
     title: null,
-    surface: "chat",
-    tier: "turn",
-    parentId: null,
     hostId: null,
-    hostUnattributed: false,
-    stoppable: true,
     ...overrides,
   };
 }
 
 function taskRow(
   epicId: string,
-  agents: ReadonlyArray<FocusAgentRow>,
-): FocusTaskRow {
+  agents: ReadonlyArray<RunningAgent>,
+): RunningTask {
   return {
     epicId,
-    taskTitle: null,
-    mountedHere: true,
     agents,
-    needsYou: false,
-    stoppable: true,
   };
 }
 
-function setFocusModel(tasks: ReadonlyArray<FocusTaskRow>): void {
-  focusModelMock.current = { ...EMPTY_FOCUS_MODEL, tasks } satisfies FocusModel;
+function setRunningTasks(tasks: ReadonlyArray<RunningTask>): void {
+  runningTasks.current = tasks;
 }
 
 let nextInstanceId = 0;
@@ -252,7 +225,7 @@ function renderSessions(overrides: {
 afterEach(() => {
   cleanup();
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
-  focusModelMock.current = EMPTY_FOCUS_MODEL;
+  runningTasks.current = [];
   registryHandles.current = [];
   hostIdByHandle.current = new WeakMap();
   openTileMock.current = vi.fn(() => null);
@@ -265,7 +238,7 @@ afterEach(() => {
 
 describe("HostRestartSessions — agents", () => {
   it("renders only agents whose hostId matches the host being restarted", () => {
-    setFocusModel([
+    setRunningTasks([
       taskRow("epic-a", [
         agentRow({ agentId: "agent-1", hostId: HOST_ID, title: "Agent One" }),
         agentRow({
@@ -282,7 +255,7 @@ describe("HostRestartSessions — agents", () => {
   });
 
   it("falls back to the agent id when no title is known", () => {
-    setFocusModel([
+    setRunningTasks([
       taskRow("epic-a", [
         agentRow({ agentId: "agent-untitled", hostId: HOST_ID, title: null }),
       ]),
@@ -296,7 +269,7 @@ describe("HostRestartSessions — agents", () => {
 
   it("routes and calls onNavigate when the notification route reports success", () => {
     routeNotificationForHostMock.current = vi.fn(() => true);
-    setFocusModel([
+    setRunningTasks([
       taskRow("epic-a", [
         agentRow({ agentId: "agent-1", hostId: HOST_ID, title: "Agent One" }),
       ]),
@@ -316,7 +289,7 @@ describe("HostRestartSessions — agents", () => {
 
   it("does not call onNavigate when the notification route reports failure", () => {
     routeNotificationForHostMock.current = vi.fn(() => false);
-    setFocusModel([
+    setRunningTasks([
       taskRow("epic-a", [
         agentRow({ agentId: "agent-1", hostId: HOST_ID, title: "Agent One" }),
       ]),
@@ -330,7 +303,7 @@ describe("HostRestartSessions — agents", () => {
   });
 
   it("disables agent links and they do not dispatch on click", () => {
-    setFocusModel([
+    setRunningTasks([
       taskRow("epic-a", [
         agentRow({ agentId: "agent-1", hostId: HOST_ID, title: "Agent One" }),
       ]),

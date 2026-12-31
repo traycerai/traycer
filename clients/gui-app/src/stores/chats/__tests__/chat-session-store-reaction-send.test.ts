@@ -16,6 +16,7 @@ import {
   SETTINGS,
   type Harness,
 } from "./reaction-store-harness";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 /**
  * A send that is not the composer's (`restore: null`: a person's reaction)
@@ -57,7 +58,7 @@ function staged(): WorktreeIntent | undefined {
 
 function sendReaction(harness: Harness) {
   return harness.handle.store.getState().sendMessage({
-    content: REACTION_CONTENT,
+    content: sendable(REACTION_CONTENT),
     sender: { type: "user", userId: OWNER_ID },
     settings: SETTINGS,
     attachments: [],
@@ -68,7 +69,7 @@ function sendReaction(harness: Harness) {
 
 function sendTyped(harness: Harness) {
   return harness.handle.store.getState().sendMessage({
-    content: CONTENT,
+    content: sendable(CONTENT),
     sender: { type: "user", userId: OWNER_ID },
     settings: SETTINGS,
     attachments: [],

@@ -1,5 +1,5 @@
 import "./start-thread-stubs";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { chatPowersNotice } from "@/lib/bots-in-tasks/chat-powers";
 import {
   BOT_ID,
@@ -9,9 +9,22 @@ import {
   boot,
   installStartThreadLifecycle,
   OTHER_HOST_ID,
+  OWNER_ID,
 } from "./start-thread-harness";
 
 installStartThreadLifecycle();
+
+const assistant = vi.hoisted(() => ({ task: false }));
+vi.mock("@/hooks/epic/use-is-assistant-task", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/epic/use-is-assistant-task")
+  >()),
+  readAssistantTaskId: () => (assistant.task ? TASK_ID : null),
+}));
+
+afterEach(() => {
+  assistant.task = false;
+});
 
 describe("sideConversationOf", () => {
   it("a settled bot of the viewer's starts a thread of itself", async () => {
@@ -42,16 +55,40 @@ describe("sideConversationOf", () => {
     });
   });
 
-  it("an agent is forked", async () => {
-    const app = await boot();
-    app.putRows([
-      (hostId) => chatRow("agent-1", { chatKind: "agent" }, hostId),
-    ]);
+  it.each(["bot", "thread", "agent"] as const)(
+    "refuses a %s in the assistant task, by /btw and by Fork, and not in an ordinary task",
+    async (chatKind) => {
+      const app = await boot();
+      const { forkDestinationOf } =
+        await import("@/lib/bots-in-tasks/start-thread");
+      app.putRows([
+        (hostId) => chatRow(BOT_ID, {}, hostId),
+        (hostId) =>
+          chatRow(
+            THREAD_ID,
+            { chatKind: "thread", threadOf: BOT_ID, parentChatId: BOT_ID },
+            hostId,
+          ),
+        (hostId) => chatRow("agent-1", { chatKind: "agent" }, hostId),
+      ]);
+      const chatId = { bot: BOT_ID, thread: THREAD_ID, agent: "agent-1" }[
+        chatKind
+      ];
+      const destinations = () => [
+        app.sideConversationOf(chatId, app.taskHostId),
+        forkDestinationOf(TASK_ID, chatId, app.taskHostId),
+      ];
+      const refused = {
+        kind: "refused",
+        message: "Tracy has one chat and can't have threads.",
+      };
 
-    expect(app.sideConversationOf("agent-1", app.taskHostId)).toEqual({
-      kind: "fork",
-    });
-  });
+      expect(destinations()).not.toContainEqual(refused);
+      assistant.task = true;
+
+      expect(destinations()).toEqual([refused, refused]);
+    },
+  );
 
   it("a chat not in the task is forked", async () => {
     const app = await boot();
@@ -66,9 +103,9 @@ describe("sideConversationOf", () => {
     const { sideConversationOf } =
       await import("@/lib/bots-in-tasks/start-thread");
 
-    expect(sideConversationOf("no-such-task", BOT_ID, app.taskHostId)).toEqual({
-      kind: "fork",
-    });
+    expect(
+      sideConversationOf("no-such-task", BOT_ID, app.taskHostId, OWNER_ID),
+    ).toEqual({ kind: "fork" });
   });
 
   it("a thread whose bot is missing is forked", async () => {
@@ -101,6 +138,108 @@ describe("sideConversationOf", () => {
 
     expect(app.sideConversationOf(THREAD_ID, app.taskHostId)).toEqual({
       kind: "fork",
+    });
+  });
+
+  it("a team's bot another member started starts a thread of itself, from the bot and from its thread", async () => {
+    const app = await boot();
+    const team = { ownerUserId: "env_team", starterUserId: "teammate" };
+    app.putRows([
+      (hostId) => chatRow(BOT_ID, team, hostId),
+      (hostId) =>
+        chatRow(
+          THREAD_ID,
+          {
+            ...team,
+            chatKind: "thread",
+            threadOf: BOT_ID,
+            parentChatId: BOT_ID,
+          },
+          hostId,
+        ),
+    ]);
+
+    for (const chatId of [BOT_ID, THREAD_ID])
+      expect(app.teamSideConversationOf(chatId, app.taskHostId)).toEqual({
+        kind: "thread",
+        botChatId: BOT_ID,
+      });
+  });
+
+  it("a team's chat is refused, never forked into a bot, while the list lacks it or its bot", async () => {
+    const app = await boot();
+    const refused = {
+      kind: "refused",
+      message: "This bot isn't in the task's list yet. Try again in a moment.",
+    };
+
+    expect(app.teamSideConversationOf(BOT_ID, app.taskHostId)).toEqual(refused);
+    app.putRows([
+      (hostId) =>
+        chatRow(
+          THREAD_ID,
+          {
+            ownerUserId: "env_team",
+            chatKind: "thread",
+            threadOf: BOT_ID,
+            parentChatId: BOT_ID,
+          },
+          hostId,
+        ),
+    ]);
+    expect(app.teamSideConversationOf(THREAD_ID, app.taskHostId)).toEqual(
+      refused,
+    );
+  });
+
+  it("a team's chat just made here is refused, never forked into a bot, until the list has it", async () => {
+    const app = await boot();
+    app.standIn(BOT_ID, null);
+    app.standIn(THREAD_ID, BOT_ID);
+    await vi.waitFor(() => {
+      expect(app.taskChatIds()).toEqual(
+        expect.arrayContaining([BOT_ID, THREAD_ID]),
+      );
+    });
+
+    for (const chatId of [BOT_ID, THREAD_ID])
+      expect(app.teamSideConversationOf(chatId, app.taskHostId)).toEqual({
+        kind: "refused",
+        message:
+          "This bot isn't in the task's list yet. Try again in a moment.",
+      });
+  });
+
+  it("a chat still loading is refused until the list has it, then starts a thread of its bot", async () => {
+    const app = await boot();
+    const refused = {
+      kind: "refused",
+      message: "This bot isn't in the task's list yet. Try again in a moment.",
+    };
+    expect(app.loadingSideConversationOf(BOT_ID, app.taskHostId)).toEqual(
+      refused,
+    );
+    app.standIn(BOT_ID, null);
+    await vi.waitFor(() => {
+      expect(app.taskChatIds()).toContain(BOT_ID);
+    });
+    expect(app.loadingSideConversationOf(BOT_ID, app.taskHostId)).toEqual(
+      refused,
+    );
+
+    app.putRows([
+      (hostId) =>
+        chatRow(
+          BOT_ID,
+          { ownerUserId: "env_team", starterUserId: OWNER_ID },
+          hostId,
+        ),
+    ]);
+    await vi.waitFor(() => {
+      expect(app.loadingSideConversationOf(BOT_ID, app.taskHostId)).toEqual({
+        kind: "thread",
+        botChatId: BOT_ID,
+      });
     });
   });
 

@@ -103,22 +103,27 @@ describe("rebasing the entry snapshot on an external write", () => {
     {
       name: "tab strip placement while taking the other writer's sidebar side",
       own: { tabStripPlacement: "left" },
-      theirs: { sidebarSide: "right" },
+      theirs: { sidebarSide: "left" },
     },
     {
       name: "sidebar side while taking the other writer's tab strip placement",
-      own: { sidebarSide: "right" },
+      own: { sidebarSide: "left" },
       theirs: { tabStripPlacement: "left" },
-    },
-    {
-      name: "strip view while taking the other writer's sidebar side (D8)",
-      own: { sideStripView: "activity" },
-      theirs: { sidebarSide: "right" },
     },
     {
       name: "wide column width while taking the other writer's sidebar side",
       own: { wideReadingWidthPx: 1600 },
-      theirs: { sidebarSide: "right" },
+      theirs: { sidebarSide: "left" },
+    },
+    {
+      name: "unread highlight while taking the other writer's sidebar side",
+      own: { highlightUnread: "worth-reading" },
+      theirs: { sidebarSide: "left" },
+    },
+    {
+      name: "sidebar side while taking the other writer's unread highlight",
+      own: { sidebarSide: "left" },
+      theirs: { highlightUnread: "worth-reading" },
     },
   ];
 
@@ -142,7 +147,7 @@ describe("rebasing the entry snapshot on an external write", () => {
       ...previous,
       overrides: {
         mic: { shown: "hidden" },
-        homeTab: { shown: "shown" },
+        timestamps: { shown: "hidden" },
       },
     };
 
@@ -150,7 +155,7 @@ describe("rebasing the entry snapshot on an external write", () => {
 
     expect(rebased.overrides).toEqual({
       model: { style: "bars" },
-      homeTab: { shown: "shown" },
+      timestamps: { shown: "hidden" },
     });
   });
 

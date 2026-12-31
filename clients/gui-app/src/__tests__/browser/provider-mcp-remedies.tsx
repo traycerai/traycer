@@ -1,6 +1,6 @@
 import { useLayoutEffect, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
@@ -24,6 +24,7 @@ import {
 import "@/lib/theme-applier";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /** The real settings tab over an in-memory host. No CLI or config file runs. */
 type Scenario =
@@ -55,9 +56,7 @@ const runnerHost = new MockRunnerHost({
   hasLocalHost: undefined,
   traycerCli: undefined,
 });
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 
 const remedy = {
   id: "fixture:repair",

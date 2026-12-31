@@ -28,7 +28,10 @@ import {
   findPaneById,
   seededOpenerPaneId,
 } from "@/stores/epics/canvas/tile-tree";
-import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
+import {
+  isChatOpeningTileRef,
+  type EpicCanvasTileRef,
+} from "@/stores/epics/canvas/types";
 import {
   selectInitialChatHandoff,
   selectNewTaskHandoff,
@@ -536,12 +539,17 @@ function tabContainsPane(tabId: string, paneId: string): boolean {
   return findPaneById(canvas.root, paneId) !== null;
 }
 
-/** Whether `tabId`'s canvas already holds a tile for content `contentId`. */
+/**
+ * Whether `tabId`'s canvas already holds a tile for content `contentId`. The
+ * tile of a chat that is still opening has the chat's id and is not the chat.
+ */
 function tabContainsTile(tabId: string, contentId: string): boolean {
   const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
   if (canvas === undefined) return false;
   return collectPanes(canvas.root).some((pane) =>
-    paneTabRefs(canvas, pane).some((ref) => ref.id === contentId),
+    paneTabRefs(canvas, pane).some(
+      (ref) => ref.id === contentId && !isChatOpeningTileRef(ref),
+    ),
   );
 }
 

@@ -22,6 +22,7 @@ import { cn } from "@/lib/utils";
 
 import { applyMarks } from "./render-marks";
 import {
+  StaticFileChip,
   FileAttachmentTranscriptChip,
   MissingFileTranscriptChip,
 } from "./file-attachment-transcript-chip";
@@ -55,13 +56,17 @@ function ComposerNodeList(props: {
   });
 }
 
-function renderText(node: JsonContent, key: string): ReactNode {
+function renderText(
+  node: JsonContent,
+  key: string,
+  context: ComposerContentRenderContext,
+): ReactNode {
   const text = node.text ?? "";
   const marks = (node.marks ?? []) as {
     type: string;
     attrs?: Record<string, unknown>;
   }[];
-  return applyMarks(text, marks, key);
+  return applyMarks(text, marks, key, context.draft);
 }
 
 function renderMention(
@@ -89,10 +94,12 @@ function renderMention(
       density={context.profile.inlineChipDensity}
       openable={context.profile.openMentions}
       clipboardTwin={
-        <ComposerChipClipboardTwin
-          node={node}
-          text={mentionPlainTextFromAttrs(node.attrs)}
-        />
+        context.draft ? null : (
+          <ComposerChipClipboardTwin
+            node={node}
+            text={mentionPlainTextFromAttrs(node.attrs)}
+          />
+        )
       }
     />
   );
@@ -112,10 +119,12 @@ function renderSlashCommand(
       name={slashCommandLabelFromAttrs(node.attrs)}
       density={context.profile.inlineChipDensity}
       clipboardTwin={
-        <ComposerChipClipboardTwin
-          node={node}
-          text={slashCommandPlainTextFromAttrs(node.attrs)}
-        />
+        context.draft ? null : (
+          <ComposerChipClipboardTwin
+            node={node}
+            text={slashCommandPlainTextFromAttrs(node.attrs)}
+          />
+        )
       }
     />
   );
@@ -144,14 +153,19 @@ function renderImageAttachment(
     >
       <span
         key={key}
+        // "Image#1" is the app's name for it, which every message repeats.
+        data-find-skip=""
         aria-label={`Attached ${label.ariaLabel}`}
         className={cn(classNames.root, "text-foreground/90")}
+        data-composer-image-atom={context.draft ? "" : undefined}
         data-composer-image-id={id ?? undefined}
         data-composer-chip="image-attachment"
       >
         <ImageIcon className={classNames.mutedIcon} aria-hidden />
         <span className={classNames.text}>{label.inlineLabel}</span>
-        <SentImageClipboardTwin node={node} text={label.inlineLabel} />
+        {context.draft ? null : (
+          <SentImageClipboardTwin node={node} text={label.inlineLabel} />
+        )}
       </span>
     </TooltipWrapper>
   );
@@ -164,6 +178,19 @@ function renderFileAttachment(
 ): ReactNode {
   const attrs = fileAttachmentAttrsOf(node.attrs);
   const fallbackName = stringValue(node.attrs?.fileName) ?? "File";
+  if (context.draft) {
+    // Files sit inline. Only the live chip has a remove button.
+    return (
+      <StaticFileChip
+        key={key}
+        fileName={fallbackName}
+        mediaType={attrs?.mediaType ?? ""}
+        size={attrs?.size ?? null}
+        classNames={context.profile.inlineChipClassNames}
+        clipboardTwin={null}
+      />
+    );
+  }
   return (
     <FileAttachmentTranscriptChip
       key={key}
@@ -220,17 +247,22 @@ const RENDERERS: Partial<Record<string, NodeRenderer>> = {
       context={context}
     />
   ),
-  paragraph: (node, key, context) =>
-    context.profile.renderParagraph({
+  paragraph: (node, key, context) => {
+    const nodes = node.content ?? [];
+    // ProseMirror gives empty lines and a final hard break a line box.
+    const trailingBreak =
+      context.draft &&
+      (nodes.length === 0 || nodes.at(-1)?.type === "hardBreak");
+    return context.profile.renderParagraph({
       children: (
-        <ComposerNodeList
-          nodes={node.content ?? []}
-          keyPrefix={key}
-          context={context}
-        />
+        <>
+          <ComposerNodeList nodes={nodes} keyPrefix={key} context={context} />
+          {trailingBreak ? <br /> : null}
+        </>
       ),
       nodeKey: key,
-    }),
+    });
+  },
   text: renderText,
   hardBreak: (_node, key, context) => context.profile.renderHardBreak(key),
   mention: renderMention,

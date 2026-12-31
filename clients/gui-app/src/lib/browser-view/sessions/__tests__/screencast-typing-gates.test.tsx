@@ -353,6 +353,23 @@ describe("a native finger with nothing painted", () => {
     return mounted;
   }
 
+  it.each([
+    ["press", 0, [], 1],
+    ["swipe", 40, ["textEdit field-1"], 0],
+  ] as const)(
+    "judges an abandoned %s by its last position before typing",
+    (_kind, travel, frames, reports) => {
+      const mounted = unpainted();
+      const built = mounted.sent.length;
+      finger(mounted, "down", TAP.clientX);
+      if (travel) finger(mounted, "move", TAP.clientX + travel);
+      mounted.controller.abandonPointers();
+      softLetter(mounted, "k");
+      expect(pageFrames(mounted.sent.slice(built))).toEqual(frames);
+      expect(timesTold(mounted.fieldConflicts)).toBe(reports);
+    },
+  );
+
   it("that swipes and lifts is no lost press: k after it is an edit, and nothing is told", () => {
     const mounted = unpainted();
     const built = mounted.sent.length;
@@ -693,5 +710,56 @@ describe("a toolbar Back held across a same-document URL update", () => {
     expect(goBacks(mounted)).toBe(1);
     expect(pageFrames(mounted.sent).at(-1)).toBe("textEdit field-1");
     expect(timesTold(mounted.fieldConflicts)).toBe(0);
+  });
+});
+
+describe("the text of a mirrored field left in a phone's input", () => {
+  function phoneHoldingText(): MountedController {
+    const mounted = nativeTouchPhone();
+    mounted.controller.noteTextField(
+      field({
+        text: "old words",
+        selectionStart: 9,
+        selectionEnd: 9,
+        sampleSeq: 2,
+      }),
+    );
+    expect(mounted.imeInput.value).toBe("old words");
+    return mounted;
+  }
+
+  it("goes when another viewer takes the tab: the input holds only the empty mark", () => {
+    const mounted = phoneHoldingText();
+    mounted.controller.noteArmDisplaced();
+    expect(mounted.imeInput.value).toBe("\u200b");
+  });
+
+  it("is not typed again after that loss: a letter reaches the page once, on its own", () => {
+    const mounted = phoneHoldingText();
+    mounted.controller.noteArmDisplaced();
+    const lost = mounted.sent.length;
+    softLetter(mounted, "k");
+    mounted.controller.noteArmed(2);
+    expect(pageFrames(mounted.sent.slice(lost))).toEqual(["arm", "text k"]);
+  });
+
+  it("goes at a redial with the input not focused, and stays gone when another viewer takes the tab", () => {
+    const mounted = phoneHoldingText();
+    mounted.imeInput.blur();
+    mounted.controller.noteLocalFocusChange();
+    mounted.controller.noteStreamLost(true);
+    expect(mounted.imeInput.value).toBe("\u200b");
+    mounted.controller.noteStreamOpened(false);
+    mounted.controller.noteArmDisplaced();
+    expect(mounted.imeInput.value).toBe("\u200b");
+  });
+
+  it("stays through a focused reconnect, which keeps the field", () => {
+    const mounted = phoneHoldingText();
+    mounted.controller.noteStreamLost(true);
+    expect(mounted.controller.noteStreamOpened(true)).toMatchObject({
+      resumeField: { documentToken: "document-1", targetToken: "field-1" },
+    });
+    expect(mounted.imeInput.value).toBe("old words");
   });
 });

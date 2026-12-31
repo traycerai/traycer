@@ -7,7 +7,7 @@ import {
   type ReactElement,
   type ReactNode,
 } from "react";
-import { LayoutList, Users, X } from "lucide-react";
+import { LayoutList, Pin, Users, X } from "lucide-react";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import {
@@ -25,7 +25,6 @@ import type { TaskListGroupInput } from "./task-list-grouping";
 import { useTaskListInDrawer } from "./task-list-in-drawer";
 import { SideTabMeter, type SideTabLiveAgents } from "./agent-meter";
 import { TaskCountPings } from "./count-ping";
-import { SideTabFailedChip } from "./side-tab-failed-chip";
 import {
   SIDE_TAB_ACTIVE_CLASS,
   SIDE_TAB_CARD_OPEN_CLASS,
@@ -58,6 +57,16 @@ import { useTouchPress } from "./use-touch-press";
  * control reaches none of the tab's handlers, so it neither activates nor
  * drags the tab.
  */
+export interface TaskListRowPin {
+  /** Accessible button label, e.g. "Unpin <title> from top". */
+  readonly label: string;
+  /** Tooltip shown on hover/focus of the pin button. */
+  readonly tooltip: string;
+  readonly pending: boolean;
+  readonly unavailable: boolean;
+  readonly onUnpin: () => void;
+}
+
 export function TaskListRow(props: {
   /** The tab element's own props: role, aria, handlers, drag listeners. */
   readonly frame: SideRowFrame;
@@ -70,6 +79,8 @@ export function TaskListRow(props: {
   /** The tab's name, or its rename input while it is being renamed. */
   readonly title: ReactNode;
   readonly selected: boolean;
+  /** Trailing clickable unpin control when the row sits in its section's pinned slice; `null` otherwise. */
+  readonly pin: TaskListRowPin | null;
   /** The row is a draft not yet sent, which says so in place of a time. */
   readonly draft: boolean;
   /**
@@ -158,6 +169,7 @@ export function TaskListRow(props: {
         {...touchPress}
         onPointerLeave={card.clearPressShut}
         data-task-list-row={props.row.id}
+        data-pinned={props.pin !== null ? true : undefined}
         data-selected={props.selected ? true : undefined}
         className={cn(
           "group/side-tab relative flex items-center rounded-lg select-none",
@@ -187,6 +199,7 @@ export function TaskListRow(props: {
                 fullStrength={props.selected || card.open || props.lifted}
                 row={props.row}
                 title={props.title}
+                pinned={props.pin !== null}
                 peopleMark={props.peopleMark}
                 className={box.title}
               />
@@ -194,6 +207,7 @@ export function TaskListRow(props: {
                 leaderBadge={props.leaderBadge}
                 // In the drawer the close is in the card.
                 close={inDrawer ? null : props.close}
+                pin={props.pin}
                 meter={
                   hasLiveAgents(props.agents) ? (
                     <SideTabMeter
@@ -282,6 +296,7 @@ function RowTitle(props: {
   readonly fullStrength: boolean;
   readonly row: TaskListGroupInput;
   readonly title: ReactNode;
+  readonly pinned: boolean;
   readonly peopleMark: boolean;
   readonly className: string;
 }): ReactNode {
@@ -307,8 +322,11 @@ function RowTitle(props: {
           props.className,
         )}
       >
+        {props.pinned ? <span className="sr-only">Pinned, </span> : null}
         {typeof props.title === "string" ? (
-          <span className="header-tab-title-text min-w-0 flex-1">
+          // `relative` holds the unread word, which is laid out after the whole
+          // name: outside this box it would widen the list by what is cut off.
+          <span className="header-tab-title-text relative min-w-0 flex-1">
             {/* The name in its own element, apart from the unread word. */}
             <span data-task-row-name-text className="inline-block">
               {props.title}
@@ -392,6 +410,7 @@ function useRowCard(): {
 function RowTrailing(props: {
   readonly leaderBadge: ReactNode | null;
   readonly close: SideTabRowClose | null;
+  readonly pin: TaskListRowPin | null;
   /** The agent meter; `null` with no live agent. */
   readonly meter: ReactNode;
   /** The mark draws something beside the meter: pills, words or a time. */
@@ -399,6 +418,30 @@ function RowTrailing(props: {
   readonly mark: ReactNode;
 }): ReactNode {
   if (props.leaderBadge !== null) return props.leaderBadge;
+  const { close, pin, meter, markShown, mark } = props;
+  const statusAndClose = (
+    <RowStatusAndClose
+      close={close}
+      meter={meter}
+      markShown={markShown}
+      mark={mark}
+    />
+  );
+  if (pin === null) return statusAndClose;
+  return (
+    <span className="flex shrink-1000 items-center gap-0.5">
+      {statusAndClose}
+      <RowPinButton pin={pin} />
+    </span>
+  );
+}
+
+function RowStatusAndClose(props: {
+  readonly close: SideTabRowClose | null;
+  readonly meter: ReactNode;
+  readonly markShown: boolean;
+  readonly mark: ReactNode;
+}): ReactNode {
   const { close, meter, markShown, mark } = props;
   if (close === null && meter === null) return mark;
   const yields = close !== null && YIELD_TO_CLOSE_CLASS;
@@ -430,32 +473,102 @@ function RowTrailing(props: {
       >
         {mark}
       </span>
-      {close === null ? null : (
-        <span
-          className={cn(
-            "absolute inset-y-0 right-0 flex items-center",
-            REVEAL_CLASS,
-          )}
-        >
-          <Button
-            type="button"
-            size="icon-sm"
-            variant="muted"
-            aria-label={close.label}
-            data-testid={close.testId}
-            disabled={close.disabled}
-            onClick={(event) => {
-              event.preventDefault();
-              event.stopPropagation();
-              close.onClose();
-            }}
-            className="size-5"
-          >
-            <X className="size-3" />
-          </Button>
-        </span>
-      )}
+      {close === null ? null : <RowCloseButton close={close} />}
     </span>
+  );
+}
+
+function RowCloseButton(props: { readonly close: SideTabRowClose }): ReactNode {
+  const { close } = props;
+  return (
+    <span
+      className={cn(
+        "absolute inset-y-0 right-0 flex items-center",
+        REVEAL_CLASS,
+      )}
+    >
+      <Button
+        type="button"
+        size="icon-sm"
+        variant="muted"
+        aria-label={close.label}
+        data-testid={close.testId}
+        disabled={close.disabled}
+        onPointerDown={(event) => {
+          event.stopPropagation();
+        }}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" || event.key === " ") {
+            event.stopPropagation();
+          }
+        }}
+        onClick={(event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          close.onClose();
+        }}
+        className="size-5"
+      >
+        <X className="size-3" />
+      </Button>
+    </span>
+  );
+}
+
+/**
+ * Right-side clickable unpin button for a pinned sidebar row, matching History's
+ * pin toggle. Stays anchored at the trailing edge so revealing the hover close
+ * button beside it never shifts the pin under the pointer.
+ */
+function RowPinButton(props: { readonly pin: TaskListRowPin }): ReactNode {
+  const { pin } = props;
+  return (
+    <TooltipWrapper
+      label={pin.tooltip}
+      side="bottom"
+      sideOffset={undefined}
+      align={undefined}
+    >
+      <button
+        type="button"
+        aria-label={pin.label}
+        aria-pressed
+        aria-disabled={pin.unavailable || undefined}
+        data-testid="task-list-row-pin"
+        disabled={pin.pending}
+        onPointerDown={(event) => {
+          event.stopPropagation();
+        }}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" || event.key === " ") {
+            event.stopPropagation();
+          }
+        }}
+        onClick={(event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          if (pin.unavailable) return;
+          pin.onUnpin();
+        }}
+        className={cn(
+          "flex size-5 shrink-0 items-center justify-center rounded-sm outline-none transition-[color,background-color,opacity] focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-wait",
+          pin.unavailable
+            ? "cursor-default text-muted-foreground opacity-40"
+            : "cursor-pointer text-muted-foreground hover:bg-foreground/10 hover:text-foreground active:press-scrim",
+        )}
+      >
+        {pin.pending ? (
+          <AgentSpinningDots
+            className={undefined}
+            testId={undefined}
+            variant="dots"
+            tone="muted"
+          />
+        ) : (
+          <Pin className="size-3 fill-current" aria-hidden />
+        )}
+      </button>
+    </TooltipWrapper>
   );
 }
 
@@ -829,26 +942,6 @@ export function NeedsYouLabel({
       <NeedsYouDot />
       <span className={glyph ? "sr-only" : undefined}>{words}</span>
       {ask === null ? null : <span className="sr-only">{`: ${ask}`}</span>}
-    </span>
-  );
-}
-
-/** The Failed chip, or folded to the failure icon with its word kept unseen. */
-export function FailedMark(props: {
-  readonly glyph: boolean;
-  readonly glyphTestId: string;
-}): ReactNode {
-  if (!props.glyph) {
-    return (
-      <span className="flex shrink-0">
-        <SideTabFailedChip />
-      </span>
-    );
-  }
-  return (
-    <span data-testid={props.glyphTestId} className="flex shrink-0">
-      <FailedIcon />
-      <span className="sr-only">Failed</span>
     </span>
   );
 }

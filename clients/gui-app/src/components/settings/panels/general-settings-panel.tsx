@@ -1,13 +1,18 @@
 import { useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
+import { AskBeforeBotLeavesRow } from "@/components/settings/ask-before-bot-leaves-row";
+import { CloseMigrationWindowRow } from "@/components/settings/close-migration-window-row";
 import { SettingsRow } from "@/components/settings/settings-row";
 import { SettingsGroup } from "@/components/settings/settings-group";
-import { VoiceSettingsSection } from "@/components/settings/voice-settings-section";
+import { EnumSelect } from "@/components/settings/settings-enum-select";
+import {
+  CallVoiceSettingsRow,
+  VoiceSettingsSection,
+} from "@/components/settings/voice-settings-section";
 import { PreventSleepSettingsSection } from "@/components/settings/prevent-sleep-settings-section";
 import { HostLifecycleSettingsRow } from "@/components/settings/host-lifecycle-settings-section";
 import { WorktreeBranchPrefixSection } from "@/components/settings/worktree-branch-prefix-section";
-import { ChatAutoArchiveSettingsRow } from "@/components/settings/panels/chat-auto-archive-settings-row";
 import { HostOverviewDesktopAppRow } from "@/components/settings/panels/host-overview-desktop-app-row";
 import { useDesktopAppUpdates } from "@/hooks/runner/use-desktop-app-updates";
 import { useSettingsDensity } from "@/providers/settings-density-context";
@@ -26,6 +31,10 @@ import type {
   DesktopWindowsBridge,
 } from "@/lib/windows/types";
 import { toastFromRunnerError } from "@/lib/runner-error-toast";
+import {
+  setDefaultDetailedView,
+  useDefaultDetailedView,
+} from "@/stores/courier/courier-detailed-view-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { trackSettingChanged, type AnalyticsSetting } from "@/lib/analytics";
 import {
@@ -36,15 +45,22 @@ import { useSettingsAvailabilityContext } from "@/hooks/settings/use-settings-av
 import { useRunnerFeatureSettingsQuery } from "@/hooks/runner/use-runner-feature-settings-query";
 import { useRunnerAgentFeedbackSet } from "@/hooks/runner/use-runner-agent-feedback-set-mutation";
 
+type DefaultChatView = "focused" | "detailed";
+
+const DEFAULT_CHAT_VIEW_LABELS: Record<DefaultChatView, string> = {
+  focused: "Focused view",
+  detailed: "Detailed view",
+};
+
+function isDefaultChatView(value: string): value is DefaultChatView {
+  return value === "focused" || value === "detailed";
+}
+
 function trackGeneralSetting(setting: AnalyticsSetting): void {
   trackSettingChanged("general", setting);
 }
 
 export function GeneralSettingsPanel() {
-  const mobileSwipeHistory = useSettingsStore((s) => s.mobileSwipeHistory);
-  const setMobileSwipeHistory = useSettingsStore(
-    (s) => s.setMobileSwipeHistory,
-  );
   const quoteReplyEnabled = useSettingsStore((s) => s.quoteReplyEnabled);
   const setQuoteReplyEnabled = useSettingsStore((s) => s.setQuoteReplyEnabled);
   const steerOnModEnterEnabled = useSettingsStore(
@@ -57,6 +73,9 @@ export function GeneralSettingsPanel() {
   const setAskBeforeEndingTurn = useSettingsStore(
     (s) => s.setAskBeforeEndingTurn,
   );
+  const tracyEnabled = useSettingsStore((s) => s.tracyEnabled);
+  const setTracyEnabled = useSettingsStore((s) => s.setTracyEnabled);
+  const defaultDetailedView = useDefaultDetailedView();
   const compact = useSettingsDensity() === "compact";
   const featureSettings = useRunnerFeatureSettingsQuery();
   const setAgentFeedback = useRunnerAgentFeedbackSet();
@@ -82,19 +101,23 @@ export function GeneralSettingsPanel() {
           dataTestId={undefined}
           fill={false}
         >
+          <SettingsRow
+            row={GENERAL.definitions.defaultChatView}
+            control={
+              <EnumSelect
+                labels={DEFAULT_CHAT_VIEW_LABELS}
+                isValue={isDefaultChatView}
+                value={defaultDetailedView ? "detailed" : "focused"}
+                onValueChange={(view) => {
+                  trackGeneralSetting("defaultChatView");
+                  setDefaultDetailedView(view === "detailed");
+                }}
+                ariaLabel={GENERAL.definitions.defaultChatView.label}
+              />
+            }
+          />
           <VoiceSettingsSection />
-          {availability.mobileApp ? (
-            <SettingsRow
-              row={GENERAL.definitions.mobileSwipeHistory}
-              control={
-                <Switch
-                  checked={mobileSwipeHistory}
-                  onCheckedChange={setMobileSwipeHistory}
-                  aria-label="Swipe for back and forward"
-                />
-              }
-            />
-          ) : null}
+          <CallVoiceSettingsRow />
           <SettingsRow
             row={GENERAL.definitions.quoteReply}
             control={
@@ -173,7 +196,31 @@ export function GeneralSettingsPanel() {
               }
             />
           ) : null}
-          <ChatAutoArchiveSettingsRow />
+          <AskBeforeBotLeavesRow window="archive" />
+          <AskBeforeBotLeavesRow window="delete" />
+          <CloseMigrationWindowRow />
+        </SettingsGroup>
+
+        <SettingsGroup
+          group={GENERAL.definitions.beta}
+          showTitle
+          tone="default"
+          dataTestId={undefined}
+          fill={false}
+        >
+          <SettingsRow
+            row={GENERAL.definitions.tracy}
+            control={
+              <Switch
+                checked={tracyEnabled}
+                onCheckedChange={(value) => {
+                  trackGeneralSetting("tracyEnabled");
+                  setTracyEnabled(value);
+                }}
+                aria-label="Tracy"
+              />
+            }
+          />
         </SettingsGroup>
 
         <DangerZoneSection />

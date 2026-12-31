@@ -1,3 +1,4 @@
+import type { ProviderUsage } from "@traycer/protocol/host/agent/gui/agent-runtime";
 import {
   useCallback,
   useLayoutEffect,
@@ -22,6 +23,7 @@ import { useMotionEnabled } from "@/lib/animation/use-motion-enabled";
 import {
   buildContextUsageRows,
   computeEffectiveContextUsage,
+  providerReading,
   contextUsageTone,
   DESTRUCTIVE_PERCENT_LEFT,
   formatContextWindowTokens,
@@ -46,6 +48,9 @@ interface ContextUsageChipProps {
    * percent isn't a finite number.
    */
   readonly usage: TokenUsage | null;
+  readonly providerUsage?: ProviderUsage | undefined;
+  /** Hold just the track while a new conversation awaits its first reading. */
+  readonly awaitingFirstUsage?: boolean;
 }
 
 type ContextUsageMeterStyle = CSSProperties & {
@@ -82,6 +87,15 @@ function contextUsageChipDraws(
   return editing || computeEffectiveContextUsage(usage) !== null;
 }
 
+/** Cursor has no context window to report. Keep its box free of a gauge. */
+export function OpeningContextUsage(props: {
+  readonly harnessId: string | null;
+}) {
+  return props.harnessId === "cursor" ? null : (
+    <ContextUsageChip usage={null} awaitingFirstUsage />
+  );
+}
+
 export function ContextUsageChip(props: ContextUsageChipProps) {
   const tileId = useComposerTileId();
   const { ref, editing, ghost } = useLayoutRegion({
@@ -101,7 +115,11 @@ export function ContextUsageChip(props: ContextUsageChipProps) {
   // chip hides itself outside an editing session when no turn has carried a
   // usable rollup, and a `display: contents` trigger around nothing would
   // still answer a press landing on whatever is behind it.
-  if (!contextUsageChipDraws(props.usage, editing)) return chip;
+  if (
+    !providerReading(props.providerUsage) &&
+    !contextUsageChipDraws(props.usage, editing)
+  )
+    return chip;
   return (
     <LayoutRegionContextMenu regionId="contextUsage">
       {chip}
@@ -109,8 +127,60 @@ export function ContextUsageChip(props: ContextUsageChipProps) {
   );
 }
 
+function roundedTo(decimals: number, value: number): number {
+  return Number(value.toFixed(decimals));
+}
+
+function ProviderUsageChip({
+  providerUsage,
+  indicatorStyle,
+  ref: contextHotspotRef,
+}: {
+  providerUsage: ProviderUsage;
+  indicatorStyle: ContextStyle;
+  ref: ((node: HTMLElement | null) => void) | null;
+}) {
+  // Some providers meter a session in credits and report occupancy directly.
+  // Neither reading implies a token count or a currency conversion.
+  const percentUsed = providerUsage.contextUsedPercent;
+  const credits =
+    providerUsage.sessionCredits === undefined
+      ? undefined
+      : roundedTo(2, providerUsage.sessionCredits);
+  const label = [
+    percentUsed === undefined
+      ? null
+      : `${roundedTo(1, percentUsed)}% context used`,
+    credits === undefined
+      ? null
+      : `${credits} session ${credits === 1 ? "credit" : "credits"}`,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  return (
+    <TooltipWrapper label={label} side="top" sideOffset={6} align={undefined}>
+      <span
+        ref={contextHotspotRef}
+        data-testid="context-usage-chip"
+        className="inline-flex min-w-0 items-center gap-1 text-ui-sm tabular-nums text-muted-foreground"
+        aria-label={label}
+      >
+        {percentUsed !== undefined && indicatorStyle !== "text" && (
+          <ContextUsageRing
+            percent={Math.round(100 - percentUsed)}
+            style={indicatorStyle}
+          />
+        )}
+        <span className="truncate">{label}</span>
+      </span>
+    </TooltipWrapper>
+  );
+}
+
 export function ContextUsageChipView({
   usage,
+  providerUsage: reading,
+  awaitingFirstUsage,
   ref: contextHotspotRef,
   contextEditing,
 }: ContextUsageChipProps & {
@@ -147,6 +217,16 @@ export function ContextUsageChipView({
     }
   }, [pinContextUsageBreakdown]);
 
+  const providerUsage = providerReading(reading);
+  if (providerUsage)
+    return (
+      <ProviderUsageChip
+        providerUsage={providerUsage}
+        indicatorStyle={indicatorStyle}
+        ref={contextHotspotRef}
+      />
+    );
+
   // The chip ONLY renders when we can compute a reliable percent from the
   // harness's real SDK data (`contextTokens` + `contextWindow` both
   // sourced from the SDK, no hardcoded fallbacks). For harnesses where
@@ -159,7 +239,13 @@ export function ContextUsageChipView({
   // the second half of this test decides nothing at runtime: it is what tells
   // the compiler that the rows below have a usage to read.
   if (effective === null || usage === null) {
-    if (!contextUsageChipDraws(usage, contextEditing)) return null;
+    if (!contextUsageChipDraws(usage, contextEditing)) {
+      return awaitingFirstUsage &&
+        indicatorStyle !== "text" &&
+        !pinContextUsageBreakdown ? (
+        <ContextUsageRing percent={null} style={indicatorStyle} />
+      ) : null;
+    }
     return (
       <span
         ref={contextHotspotRef}
@@ -312,7 +398,7 @@ export function ContextUsageChipView({
 }
 
 interface ContextUsageRingProps {
-  readonly percent: number;
+  readonly percent: number | null;
   readonly style: Exclude<ContextStyle, "text">;
 }
 
@@ -339,7 +425,8 @@ const RING_MINIMUM_FILL = 0.05;
  * WITH that setting instead of against it.
  */
 function ContextUsageRing({ percent, style }: ContextUsageRingProps) {
-  const filled = Math.max(RING_MINIMUM_FILL, percent / 100);
+  const filled =
+    percent === null ? null : Math.max(RING_MINIMUM_FILL, percent / 100);
   const motionEnabled = useMotionEnabled();
   // A CSS transition never runs against a first computed value, so the arc is
   // drawn where it belongs on the first paint and only sweeps on a change.
@@ -349,6 +436,7 @@ function ContextUsageRing({ percent, style }: ContextUsageRingProps) {
   return (
     <span
       data-testid="context-usage-ring"
+      aria-hidden={percent === null ? true : undefined}
       className={cn(
         "relative inline-flex shrink-0 items-center justify-center",
         style === "ring" ? "size-5" : "size-4",
@@ -368,22 +456,24 @@ function ContextUsageRing({ percent, style }: ContextUsageRingProps) {
           strokeOpacity={0.25}
           strokeWidth="2"
         />
-        <circle
-          data-testid="context-usage-ring-arc"
-          data-percent-left={percent}
-          className={arcClassName}
-          cx="10"
-          cy="10"
-          r={RING_RADIUS}
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="2"
-          strokeLinecap="round"
-          strokeDasharray={RING_CIRCUMFERENCE}
-          strokeDashoffset={RING_CIRCUMFERENCE * (1 - filled)}
-        />
+        {filled === null ? null : (
+          <circle
+            data-testid="context-usage-ring-arc"
+            data-percent-left={percent}
+            className={arcClassName}
+            cx="10"
+            cy="10"
+            r={RING_RADIUS}
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeDasharray={RING_CIRCUMFERENCE}
+            strokeDashoffset={RING_CIRCUMFERENCE * (1 - filled)}
+          />
+        )}
       </svg>
-      {style === "ring" ? (
+      {style === "ring" && percent !== null ? (
         <span
           data-testid="context-usage-ring-value"
           aria-hidden

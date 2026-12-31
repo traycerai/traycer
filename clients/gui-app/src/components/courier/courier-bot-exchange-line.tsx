@@ -1,17 +1,23 @@
 import { Fragment, use, useCallback, useState, type ReactNode } from "react";
+import { ChatBlockNavigationAnchor } from "@/components/chat/chat-navigation-highlight";
 import { Bot, ChevronRight } from "lucide-react";
 import { useOpenAgentConversation } from "@/components/agent-conversation/use-open-agent-conversation";
 import {
-  courierPeerName,
   exchangeLineFailure,
   exchangeLineWords,
+  namedExchangePeers,
   type CourierExchange,
 } from "@/components/courier/courier-bot-exchanges";
+import {
+  courierPeerNameIn,
+  useCourierPeerName,
+} from "@/components/courier/courier-peer-name";
 import { useCourierChatScope } from "@/components/courier/courier-chat-scope";
 import { useClickNotDrag } from "@/components/chat/use-click-not-drag";
 import { chatRow } from "@/components/task-bots/chat-rows";
 import { TaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
 import { openTaskChat } from "@/components/task-bots/task-panel/task-panel-open";
+import { useTaskChatNameDrag } from "@/components/task-bots/task-panel/use-task-panel-chat-drag";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -22,13 +28,8 @@ import {
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { MobileTileOpenTargetContext } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
 import { cn } from "@/lib/utils";
-import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
-import { chatTitleKindIn } from "@/lib/bots-in-tasks/task-chat-census";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import "@/components/layout/shell/mobile-shell-touch-targets.css";
-
-/** How many chats a line names before it counts the rest. */
-const NAMED_PEERS = 3;
 
 /**
  * Where a bot messaged other bots or threads, or heard from them, in its
@@ -47,8 +48,10 @@ const NAMED_PEERS = 3;
  */
 export function CourierBotExchangeLine(props: {
   readonly exchange: CourierExchange;
+  /** Its names, which find reads; the words around them it does not. */
+  readonly findUnitId: string;
 }): ReactNode {
-  const { direction, peers, messageId } = props.exchange;
+  const { direction, peers, messageId, receiptPeer } = props.exchange;
   const words = exchangeLineWords(props.exchange);
   const failure = exchangeLineFailure(props.exchange);
   // The drawn words count what did not arrive; the row's spoken name also
@@ -62,8 +65,7 @@ export function CourierBotExchangeLine(props: {
     failure === null
       ? null
       : [failure, failedNames].filter((part) => part !== "").join(" to ");
-  const named =
-    peers.length > NAMED_PEERS ? peers.slice(0, NAMED_PEERS - 1) : peers;
+  const named = namedExchangePeers(props.exchange);
   const others = peers.length - named.length;
   const scope = useCourierChatScope();
   const openConversation = useOpenAgentConversation();
@@ -71,15 +73,30 @@ export function CourierBotExchangeLine(props: {
     scope === null
       ? null
       : (peer: string, index: number) => {
+          const receipt =
+            index === 0 && messageId !== null && receiptPeer !== undefined
+              ? {
+                  kind: "receipt" as const,
+                  messageId,
+                  receiverAgentId:
+                    receiptPeer.direction === "sent"
+                      ? receiptPeer.agentId
+                      : scope.chatId,
+                  senderAgentId:
+                    receiptPeer.direction === "sent"
+                      ? scope.chatId
+                      : receiptPeer.agentId,
+                }
+              : null;
           openConversation({
             epicId: scope.taskId,
             from: scope.chatId,
             to: peer,
-            // The line's message is its first chat's.
+            ...(receipt === null ? {} : { receipt }),
             messageId: index === 0 ? messageId : null,
           });
         };
-  return (
+  const line = (
     <div
       data-courier-exchange-line={direction}
       // On touch each name gets a finger-sized hit area, the line's height
@@ -109,6 +126,7 @@ export function CourierBotExchangeLine(props: {
           />
         )}
         <p
+          data-chat-find-unit={props.findUnitId}
           className={cn(
             "m-0 flex max-w-full min-w-0 items-center gap-x-1 px-1 py-1 text-left text-ui-sm whitespace-nowrap text-muted-foreground",
             open !== null && "pointer-events-none",
@@ -117,7 +135,9 @@ export function CourierBotExchangeLine(props: {
           {/* On a narrow screen the words around the names give way first,
               to an ellipsis: each name keeps room for its mark and a little
               of its title, so no mark slides over the next one. */}
-          <span className="min-w-0 shrink truncate">{words.before}</span>
+          <span data-find-skip="" className="min-w-0 shrink truncate">
+            {words.before}
+          </span>
           {named.map((peer, index) => {
             const last = index === named.length - 1;
             // A comma after every name but the last two, and "and" before
@@ -126,25 +146,36 @@ export function CourierBotExchangeLine(props: {
             return (
               <Fragment key={peer}>
                 {index > 0 && last && others === 0 ? (
-                  <span className="shrink-0">and</span>
+                  <span data-find-skip="" className="shrink-0">
+                    and
+                  </span>
                 ) : null}
                 <span className="pointer-events-auto inline-flex min-w-8 items-center">
                   <ExchangePeerName chatId={peer} />
-                  {comma ? <span className="shrink-0">,</span> : null}
+                  {comma ? (
+                    <span data-find-skip="" className="shrink-0">
+                      ,
+                    </span>
+                  ) : null}
                 </span>
               </Fragment>
             );
           })}
           {others === 0 ? null : (
-            <span className="min-w-0 shrink truncate">and {others} others</span>
+            <span data-find-skip="" className="min-w-0 shrink truncate">
+              and {others} others
+            </span>
           )}
           {words.after === null ? null : (
-            <span className="min-w-0 shrink truncate">{words.after}</span>
+            <span data-find-skip="" className="min-w-0 shrink truncate">
+              {words.after}
+            </span>
           )}
           {failure === null ? null : (
             // Said once: by the row's name where the row is a button, by
             // these words otherwise. The words and the caret keep their room.
             <span
+              data-find-skip=""
               aria-hidden={open === null ? undefined : true}
               className="shrink-0 text-destructive"
             >
@@ -160,6 +191,19 @@ export function CourierBotExchangeLine(props: {
         </p>
       </div>
     </div>
+  );
+  return withJoinedSendAnchor(props.exchange, line);
+}
+
+function withJoinedSendAnchor(
+  { send }: CourierExchange,
+  line: ReactNode,
+): ReactNode {
+  if (!send) return line;
+  return (
+    <ChatBlockNavigationAnchor blockId={send.id} segment={send}>
+      {line}
+    </ChatBlockNavigationAnchor>
   );
 }
 
@@ -227,20 +271,8 @@ function ExchangeLineOpener(props: {
 
 /** One side of a conversation in the line's menu: its name. */
 function ConversationName(props: { readonly chatId: string }): ReactNode {
-  const { chatId } = props;
-  const kind = useChatTitleKind(chatId);
-  const title = useMaybeEpicStore(
-    useCallback(
-      (state: OpenEpicState) => chatRow(state.chats.byId, chatId)?.title ?? "",
-      [chatId],
-    ),
-    "",
-  );
-  return (
-    <span className="min-w-0 truncate">
-      {courierPeerName(chatId, title, kind === "thread" ? "thread" : "bot")}
-    </span>
-  );
+  const name = useCourierPeerName(props.chatId);
+  return <span className="min-w-0 truncate">{name}</span>;
 }
 
 /** A chat's mark and name, which opens it as a mention of it does. */
@@ -248,33 +280,30 @@ function ExchangePeerName(props: { readonly chatId: string }): ReactNode {
   const { chatId } = props;
   const taskId = useCourierChatScope()?.taskId ?? null;
   const mobileTarget = use(MobileTileOpenTargetContext);
-  const kind = useChatTitleKind(chatId);
-  const record = useMaybeEpicStore(
-    useCallback(
-      (state: OpenEpicState) => chatRow(state.chats.byId, chatId),
-      [chatId],
-    ),
-    null,
-  );
+  const name = useCourierPeerName(chatId);
   const press = useClickNotDrag(() => {
     if (taskId !== null) openTaskChat(taskId, chatId, mobileTarget);
   });
+  const { setNodeRef, onPointerDown, cursorClass } = useTaskChatNameDrag({
+    chatId: taskId === null ? null : chatId,
+    hostId: null,
+    jump: null,
+  });
   return (
     <Button
+      ref={setNodeRef}
+      onPointerDown={onPointerDown}
       type="button"
       variant="plain-link"
       size="inline"
+      data-find-include="true"
       {...press}
       // Room for the mark, the gap and an ellipsis of the title.
-      className="relative max-w-48 min-w-7 shrink"
+      className={cn("relative max-w-48 min-w-7 shrink", cursorClass)}
     >
       <ExchangeMark chatId={chatId} />
       <span className="min-w-0 truncate font-normal text-foreground/75">
-        {courierPeerName(
-          chatId,
-          record?.title ?? "",
-          kind === "thread" ? "thread" : "bot",
-        )}
+        {name}
       </span>
     </Button>
   );
@@ -317,15 +346,7 @@ function useChatNamesPhrase(chatIds: ReadonlyArray<string>): string {
           ? ""
           : key
               .split(NAME_SEPARATOR)
-              .map((chatId) =>
-                courierPeerName(
-                  chatId,
-                  chatRow(state.chats.byId, chatId)?.title ?? "",
-                  chatTitleKindIn(state, chatId) === "thread"
-                    ? "thread"
-                    : "bot",
-                ),
-              )
+              .map((chatId) => courierPeerNameIn(state, chatId))
               .join(NAME_SEPARATOR),
       [key],
     ),

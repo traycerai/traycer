@@ -18,27 +18,35 @@ import type {
   NotificationShowOutcome,
 } from "@traycer-clients/shared/platform/runner-host";
 import { createElement, type ReactNode } from "react";
+import { NotificationServiceMark } from "@/components/notifications/notification-service-mark";
+import { ConnectorMarkImage } from "@/components/settings/environment/connector-mark";
 import { NotificationChatMark } from "@/components/notifications/notification-chat-mark";
+import {
+  NotificationToastButton,
+  NotificationToastTitle,
+} from "@/components/notifications/notification-toast-title";
 import {
   notificationChatMarkKind,
   notificationChatOf,
   notificationSenderMark,
 } from "@/components/notifications/notification-chat";
-import { toast } from "sonner";
+import { toast, type ExternalToast } from "sonner";
 import {
   APP_LOCAL_NOTIFICATION_SEVERITY,
+  hostFeedId,
   rowFromAppLocalEntry,
   rowFromCloudFeedRow,
-  rowFromHostEntry,
+  rowFromHostEntryForOrigin,
   type MergedNotificationRow,
 } from "@/stores/notifications/merged-notifications";
 import type { AppLocalNotificationEntry } from "@/stores/notifications/app-local-notifications-store";
 import type {
   HostNotificationChatSender,
-  HostNotificationCloudEntryV212,
-  HostNotificationsCloudFeedRowV112,
+  HostNotificationCloudEntryV217,
+  HostNotificationsCloudFeedRowV117,
 } from "@traycer/protocol/host/notifications/contracts";
 import {
+  acceptedNotificationEntity,
   notificationEntityFromHostEntry,
   notificationEntityFromPayload,
   notificationEntityMatchesPresence,
@@ -55,13 +63,17 @@ import {
   parseNotificationActivationPayload,
   type ParsedNotificationActivationPayload,
 } from "@/lib/notifications/notification-activation-envelope";
-import type { NotificationPayload } from "@/lib/notifications/payload";
+import {
+  isConnectorsNotice,
+  type NotificationPayload,
+} from "@/lib/notifications/payload";
 import { isLiveAnnouncedNotification } from "@/lib/notifications/dropped-notification-kinds";
 import {
   notificationChimeEventTypeForSeverities,
   playNotificationChimeSound,
   type NotificationChimeEventType,
 } from "@/lib/notifications/notification-chime";
+import { readBotAppearance } from "@/lib/task-bots/bot-appearance";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 
 export interface NotificationDisplayTarget {
@@ -139,13 +151,13 @@ export function resetNotificationFeedDisplayReceiptsForTests(): void {
 }
 
 export function isResolvedRequestOpenedEntry(
-  entry: HostNotificationCloudEntryV212,
+  entry: HostNotificationCloudEntryV217,
 ): boolean {
   return entry.kind === "request.opened" && entry.resolvedAt !== null;
 }
 
 export function requestOpenedIdOfEntry(
-  entry: HostNotificationCloudEntryV212,
+  entry: HostNotificationCloudEntryV217,
 ): string | null {
   if (entry.kind !== "request.opened") return null;
   const sourceRef = nonEmptyId(entry.sourceRef);
@@ -275,7 +287,7 @@ function requestIdentityFromRow(
 }
 
 function requestIdentityFromHostEntry(
-  entry: HostNotificationCloudEntryV212,
+  entry: HostNotificationCloudEntryV217,
   originHostId: string | null,
 ): RequestNotificationIdentity | null {
   if (entry.kind !== "request.opened") return null;
@@ -287,7 +299,7 @@ function requestIdentityFromHostEntry(
 }
 
 function requestIdentityFromCloudRow(
-  row: HostNotificationsCloudFeedRowV112,
+  row: HostNotificationsCloudFeedRowV117,
 ): RequestNotificationIdentity | null {
   if (row.entry.kind !== "request.opened") return null;
   // Use the unique occurrence id (`row.entryId`), never `row.coalesceKey`
@@ -450,7 +462,7 @@ function singleRelayedRequestOpenedIdentity(
 function feedOccurrenceKey(
   originHostId: string | null,
   coalesceKey: string,
-  entry: HostNotificationCloudEntryV212,
+  entry: HostNotificationCloudEntryV217,
 ): string {
   const payload =
     entry.kind === "agent.stopped" && entry.outcome !== "errored"
@@ -510,30 +522,14 @@ export function displayForwardedForegroundNotification(
   // shows; this settles a relay that carries none.
   if (!target.notifies(chimeEventType)) return;
   const actionable = eligible.payload !== null;
+  const look = relayedToastLook(eligible, parsed);
+  const onOpen = () => target.onToastClick(eligible.payload);
   const title = actionable
-    ? createElement(
-        "button",
-        {
-          type: "button",
-          "aria-label": `${eligible.title} ${eligible.body}`,
-          "data-notification-toast-action": "",
-          className: "min-w-0 text-left",
-          onClick: () => target.onToastClick(eligible.payload),
-        },
-        createElement(
-          "span",
-          { className: "block font-medium leading-normal" },
-          eligible.title,
-        ),
-        createElement(
-          "span",
-          {
-            className:
-              "mt-0.5 block text-sm leading-snug text-muted-foreground",
-          },
-          eligible.body,
-        ),
-      )
+    ? createElement(NotificationToastTitle, {
+        title: eligible.title,
+        body: eligible.body,
+        onOpen,
+      })
     : eligible.title;
   const clearTrackedToast =
     eligible.replaceKey !== null
@@ -545,7 +541,8 @@ export function displayForwardedForegroundNotification(
   toast(title, {
     description: actionable ? undefined : eligible.body,
     id: eligible.replaceKey ?? undefined,
-    icon: relayedToastIcon(eligible, parsed),
+    icon: look.icon,
+    ...toastButton(look, onOpen),
     ...(clearTrackedToast === undefined
       ? {}
       : { onDismiss: clearTrackedToast, onAutoClose: clearTrackedToast }),
@@ -554,20 +551,20 @@ export function displayForwardedForegroundNotification(
 }
 
 /**
- * A relayed toast's icon: its chat's mark, from the route and the sender its
- * envelope carries, for a toast about one notification; none for a batch.
+ * A relayed toast's look, from the route and the sender its envelope carries,
+ * for a toast about one notification; plain for a batch.
  */
-function relayedToastIcon(
+function relayedToastLook(
   display: NotificationForegroundDisplay,
   parsed: ParsedNotificationActivationPayload | null,
-): ReactNode {
+): ToastLook {
   // A relay without occurrences says it is a batch only by its key.
   const single =
     display.feedOccurrences === undefined
       ? display.replaceKey !== NOTIFICATION_BATCH_REPLACE_KEY
       : display.feedOccurrences.length === 1;
-  if (!single) return undefined;
-  return chatToastIcon(
+  if (!single) return PLAIN_TOAST;
+  return toastLook(
     activationRoute(parsed),
     parsed?.kind === "v1" ? parsed.envelope.sender : null,
   );
@@ -845,19 +842,26 @@ function toastSenderMark(
 ): NotificationSenderMark | null {
   if (!content.single) return null;
   const chat = notificationChatOf(content.payload, toastChatSender(content));
-  return chat === null ? null : notificationSenderMark(chat);
+  const mark = chat === null ? null : notificationSenderMark(chat);
+  if (chat === null || mark?.kind !== "bot") return mark;
+  const { epicId } = chat;
+  return { ...mark, appearance: readBotAppearance(epicId, mark.appearance) };
 }
 
 /**
  * A toast's icon for a notification about one chat whose mark is known: the
- * bot's mascot, the thread mark or the worker mark. `undefined` keeps the
- * toast as it was, with no icon: a chat neither its live record nor its
- * row's sender gives a mark, and a notification about anything else.
+ * bot's mascot, the thread mark or the worker mark; for one about a connector,
+ * its service's mark. `undefined` keeps the toast as it was, with no icon: a
+ * chat neither its live record nor its row's sender gives a mark, and a
+ * notification about anything else.
  */
-function chatToastIcon(
+function toastIcon(
   payload: NotificationPayload | null,
   sender: HostNotificationChatSender | null,
 ): ReactNode {
+  if (payload?.kind === "connectorsPage") {
+    return createElement(NotificationServiceMark, { payload, fallback: null });
+  }
   const chat = notificationChatOf(payload, sender);
   if (chat === null || notificationChatMarkKind(chat) === null) {
     return undefined;
@@ -870,6 +874,47 @@ function chatToastIcon(
   });
 }
 
+interface ToastLook {
+  readonly icon: ReactNode;
+  /** What a press opens, said on a button of its own. */
+  readonly button: string | null;
+}
+
+/** A batch, which is about no one thing. */
+const PLAIN_TOAST: ToastLook = { icon: undefined, button: null };
+
+/** The toast's own button, below its mark and words. */
+function toastButton(look: ToastLook, onOpen: () => void): ExternalToast {
+  if (look.button === null) return {};
+  return {
+    action: createElement(NotificationToastButton, {
+      label: look.button,
+      onOpen,
+    }),
+    classNames: { toast: "flex-wrap" },
+  };
+}
+
+/** How a toast about one notification leads, and what it offers to press. */
+function toastLook(
+  payload: NotificationPayload | null,
+  sender: HostNotificationChatSender | null,
+): ToastLook {
+  if (payload?.kind === "connectors") {
+    const icon = createElement(ConnectorMarkImage, {
+      id: payload.catalogueId,
+      className: "size-4",
+      fallback: null,
+    });
+    return { icon, button: "Connect" };
+  }
+  const told = payload?.kind === "chat" && payload.told !== undefined;
+  return {
+    icon: toastIcon(payload, sender),
+    button: told ? "Open" : null,
+  };
+}
+
 /** Renders the in-app toast and returns whether the focus-gated chime ran. */
 function renderNotificationToast(
   content: NotificationToastContent,
@@ -878,30 +923,16 @@ function renderNotificationToast(
   requestIdentity: RequestNotificationIdentity | null,
 ): boolean {
   const isActionable = content.row.payload !== null;
+  const look = content.single
+    ? toastLook(content.payload, toastChatSender(content))
+    : PLAIN_TOAST;
+  const onOpen = () => target.onToastClick(content.row);
   const toastTitle = isActionable
-    ? createElement(
-        "button",
-        {
-          type: "button",
-          "aria-label": `${content.title} ${content.body}`,
-          "data-notification-toast-action": "",
-          className: "min-w-0 text-left",
-          onClick: () => target.onToastClick(content.row),
-        },
-        createElement(
-          "span",
-          { className: "block font-medium leading-normal" },
-          content.title,
-        ),
-        createElement(
-          "span",
-          {
-            className:
-              "mt-0.5 block text-sm leading-snug text-muted-foreground",
-          },
-          content.body,
-        ),
-      )
+    ? createElement(NotificationToastTitle, {
+        title: content.title,
+        body: content.body,
+        onOpen,
+      })
     : content.title;
   const clearTrackedToast = recordDisplayedToast(
     content.replaceKey,
@@ -910,9 +941,8 @@ function renderNotificationToast(
   toast(toastTitle, {
     description: isActionable ? undefined : content.body,
     id: content.replaceKey,
-    icon: content.single
-      ? chatToastIcon(content.payload, toastChatSender(content))
-      : undefined,
+    icon: look.icon,
+    ...toastButton(look, onOpen),
     ...(clearTrackedToast === undefined
       ? {}
       : { onDismiss: clearTrackedToast, onAutoClose: clearTrackedToast }),
@@ -985,6 +1015,8 @@ function activationRoute(
       return parsed.envelope.route;
     case "legacy":
       return parsed.payload;
+    case "chatLink":
+    case "connectorLink":
     case "unknown":
       return null;
   }
@@ -992,7 +1024,7 @@ function activationRoute(
 
 /** Keep host batching while sharing occurrence receipts with cloud arrivals. */
 export async function displayHostChannelEmission(
-  entries: ReadonlyArray<HostNotificationCloudEntryV212>,
+  entries: ReadonlyArray<HostNotificationCloudEntryV217>,
   target: NotificationDisplayTarget,
   originHostId: string | null,
 ): Promise<void> {
@@ -1001,7 +1033,7 @@ export async function displayHostChannelEmission(
   const rows: MergedNotificationRow[] = [];
   const kept: {
     readonly key: string;
-    readonly entry: HostNotificationCloudEntryV212;
+    readonly entry: HostNotificationCloudEntryV217;
     readonly requestIdentity: RequestNotificationIdentity | null;
   }[] = [];
   for (const entry of entries) {
@@ -1031,7 +1063,11 @@ export async function displayHostChannelEmission(
     ) {
       continue;
     }
-    const row = rowFromHostEntry(entry);
+    const row = rowFromHostEntryForOrigin(
+      entry,
+      originHostId,
+      hostFeedId(entry.id),
+    );
     if (settledAsRefused(row, key, target)) continue;
     rows.push(row);
     kept.push({ key, entry, requestIdentity });
@@ -1043,7 +1079,6 @@ export async function displayHostChannelEmission(
         row,
         key: kept[index].key,
         userId,
-        originHostId,
         feedSource: "host",
         entry: kept[index].entry,
       }),
@@ -1072,7 +1107,7 @@ function settledAsRefused(
 
 /** Cloud copies use the origin's semantic key, never their replica row id. */
 export async function displayCloudSnapshotArrivals(
-  entries: ReadonlyArray<HostNotificationsCloudFeedRowV112>,
+  entries: ReadonlyArray<HostNotificationsCloudFeedRowV117>,
   target: NotificationDisplayTarget,
 ): Promise<void> {
   const focused = readFocusedHostNotificationPresence();
@@ -1102,7 +1137,7 @@ export async function displayCloudSnapshotArrivals(
       claimFeedOccurrence(key);
       continue;
     }
-    const entity = notificationEntityFromHostEntry(entry.entry);
+    const entity = acceptedNotificationEntity(entry.entry);
     if (
       focused !== null &&
       notificationOriginMatchesFocus(
@@ -1124,7 +1159,6 @@ export async function displayCloudSnapshotArrivals(
             row,
             key,
             userId,
-            originHostId: entry.originHostId,
             feedSource: "cloud",
             entry: entry.entry,
           }),
@@ -1141,18 +1175,17 @@ function feedOccurrenceDisplay({
   row,
   key,
   userId,
-  originHostId,
   feedSource,
   entry,
 }: {
   readonly row: MergedNotificationRow;
   readonly key: string;
   readonly userId: string | null;
-  readonly originHostId: string | null;
   readonly feedSource: "host" | "cloud";
-  readonly entry: HostNotificationCloudEntryV212;
+  readonly entry: HostNotificationCloudEntryV217;
 }): NotificationFeedOccurrence {
   const content = buildNotificationToastContent([row]);
+  const { originHostId } = row;
   return {
     key,
     userId,
@@ -1521,7 +1554,7 @@ export function notificationReplaceKey(row: MergedNotificationRow): string {
 function hostEntityReplaceKey(
   payload: MergedNotificationRow["payload"],
 ): string | null {
-  if (payload === null) return null;
+  if (payload === null || isConnectorsNotice(payload)) return null;
 
   switch (payload.kind) {
     case "approval":
@@ -1545,11 +1578,14 @@ function hostEntityReplaceKey(
     // separate results, and replacing the first toast with the second would
     // hide a failure behind a later success.
     case "hostSurface":
+    case "sandboxSetup":
     case "session":
       return null;
     // One queue per environment: a newer count replaces the older row.
     case "a2aReviewQueue":
       return `host:a2a-review-queue:${payload.environmentId}`;
+    case "taskMoveRequest":
+      return `host:task-move-request:${payload.moveId}`;
   }
 }
 

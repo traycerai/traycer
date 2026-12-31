@@ -46,3 +46,21 @@ export function useChatSearchServesPersonView(hostId: string | null): boolean {
   const version = useHostMethodSchemaVersion(hostId, "chat.search");
   return version !== null && version.major === 1 && version.minor >= 1;
 }
+
+/**
+ * Whether this host tells a connected service's events from what people wrote
+ * (`chat.search@1.5`). An older one returns both under `human`.
+ */
+export function useChatSearchServesEvents(hostId: string | null): boolean {
+  const version = useHostMethodSchemaVersion(hostId, "chat.search");
+  return version !== null && version.major === 1 && version.minor >= 5;
+}
+
+/**
+ * Whether this host answers one of the two lists alone (`chat.search@1.2`).
+ * An older one takes no request without both. No handshake yet reads as no.
+ */
+export function useChatSearchServesOneList(hostId: string | null): boolean {
+  const version = useHostMethodSchemaVersion(hostId, "chat.search");
+  return version !== null && version.major === 1 && version.minor >= 2;
+}

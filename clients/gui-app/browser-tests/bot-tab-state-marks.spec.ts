@@ -30,6 +30,14 @@ function tab(strip: Locator, title: string): Locator {
   return strip.getByRole("tab", { name: title });
 }
 
+/** The tab's width in the strip. Its box on screen is a little narrower while
+ *  the tab springs back from a press. */
+function layoutWidth(tabLocator: Locator): Promise<number> {
+  return tabLocator.evaluate((element) =>
+    parseFloat(getComputedStyle(element).width),
+  );
+}
+
 async function visit(
   page: Page,
   theme: "light" | "dark",
@@ -232,10 +240,10 @@ async function assertDotPlacement(
   iconTestId: string,
   active: boolean,
 ): Promise<void> {
-  const titleBounds = await tabLocator
-    .getByText(title, { exact: true })
-    .first()
-    .boundingBox();
+  // Measure the clipped title box. The inner text can extend past the dot.
+  const label = tabLocator.locator('[data-testid^="tab-title-"] .truncate');
+  await expect(label).toHaveText(title);
+  const titleBounds = await label.boundingBox();
   const iconBounds = await tabLocator.getByTestId(iconTestId).boundingBox();
   const dotBounds = await tabLocator.locator("[data-status-dot]").boundingBox();
   if (titleBounds === null || iconBounds === null || dotBounds === null) {
@@ -389,11 +397,10 @@ test("the painted-dot assertion rejects a hidden dot", async ({ page }) => {
 });
 
 for (const taskPane of [false, true] as const) {
-  test(`worker tabs add the fixed state width over plain chats (task pane: ${String(taskPane)})`, async ({
+  test(`a chat tab keeps its width when its mark arrives and when its state changes (task pane: ${String(taskPane)})`, async ({
     page,
   }) => {
     await visit(page, "light", { taskPane });
-    const expectedDifference = taskPane ? 6 : 26;
     const titles = {
       short: "X",
       ordinary: "Ordinary worker",
@@ -405,12 +412,8 @@ for (const taskPane of [false, true] as const) {
       const worker = page.getByTestId(`tab-item-${chatId}-tile`);
       const plain = page.getByTestId(`tab-item-plain-width-${length}-tile`);
       await worker.scrollIntoViewIfNeeded();
-      const workerWidth = await worker.evaluate(
-        (element) => element.getBoundingClientRect().width,
-      );
-      const plainWidth = await plain.evaluate(
-        (element) => element.getBoundingClientRect().width,
-      );
+      const workerWidth = await layoutWidth(worker);
+      const plainWidth = await layoutWidth(plain);
       const [workerIconWidth, plainIconWidth] = await Promise.all([
         worker
           .locator("svg")
@@ -423,10 +426,7 @@ for (const taskPane of [false, true] as const) {
       ]);
       expect(workerIconWidth).toBe(14);
       expect(plainIconWidth).toBe(14);
-      const difference = workerWidth - plainWidth;
-      expect(Math.abs(difference - expectedDifference)).toBeLessThanOrEqual(
-        0.5,
-      );
+      expect(Math.abs(workerWidth - plainWidth)).toBeLessThanOrEqual(0.5);
 
       await expect(
         worker.getByTestId(`tab-state-slot-${chatId}-tile`),
@@ -436,26 +436,16 @@ for (const taskPane of [false, true] as const) {
         (id) => window.__activateBotTab(id),
         `${chatId}-tile`,
       );
-      const before = await worker.evaluate(
-        (element) => element.getBoundingClientRect().width,
-      );
+      const before = await layoutWidth(worker);
       await page.evaluate((id) => window.__setWorkerFailure(id, true), chatId);
       await expect(worker.locator("[data-status-dot]")).toBeVisible();
       if (length === "capped") {
         await assertDotPlacement(worker, titles.capped, "worker-mark", true);
       }
-      expect(
-        await worker.evaluate(
-          (element) => element.getBoundingClientRect().width,
-        ),
-      ).toBe(before);
+      expect(await layoutWidth(worker)).toBe(before);
       await page.evaluate((id) => window.__setWorkerFailure(id, false), chatId);
       await expect(worker.locator("[data-status-dot]")).toHaveCount(0);
-      expect(
-        await worker.evaluate(
-          (element) => element.getBoundingClientRect().width,
-        ),
-      ).toBe(before);
+      expect(await layoutWidth(worker)).toBe(before);
     }
   });
 
@@ -484,25 +474,19 @@ for (const taskPane of [false, true] as const) {
     const close = idle.locator("button[data-testid^='tab-close-']");
     const slot = idle.getByTestId("tab-state-slot-bot-idle-tile");
     await expect(close).toBeVisible();
-    const width = await idle.evaluate(
-      (element) => element.getBoundingClientRect().width,
-    );
+    const width = await layoutWidth(idle);
     await insideScroller(slot);
     await insideScroller(close);
 
     await page.evaluate(() => window.__setBotTabMark("bot-idle", "failed"));
     await expect(idle.locator("[data-status-dot]")).toBeVisible();
-    expect(
-      await idle.evaluate((element) => element.getBoundingClientRect().width),
-    ).toBe(width);
+    expect(await layoutWidth(idle)).toBe(width);
     await insideScroller(idle.locator("[data-status-dot]"));
     await insideScroller(close);
 
     await page.evaluate(() => window.__setBotTabMark("bot-idle", null));
     await expect(idle.locator("[data-status-dot]")).toHaveCount(0);
-    expect(
-      await idle.evaluate((element) => element.getBoundingClientRect().width),
-    ).toBe(width);
+    expect(await layoutWidth(idle)).toBe(width);
     await insideScroller(slot);
     await insideScroller(close);
   });

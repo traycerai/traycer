@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { commentAnchorStatus } from "@traycer/html-source";
+import { commentAnchorStatus, HtmlSource } from "@traycer/html-source";
 import {
   commentAnchorForSelection,
   htmlCommentRootArtboard,
@@ -149,7 +149,11 @@ describe("commentAnchorForSelection", () => {
         tagName: "div",
         generated: false,
       });
-      const draft = commentAnchorForSelection(selection, "Hello", source);
+      const draft = commentAnchorForSelection(
+        selection,
+        "Hello",
+        new HtmlSource(source),
+      );
 
       expect(draft).toMatchObject({
         anchor: { kind: "element", elementId: tid, label: 'div "Hello"' },
@@ -163,7 +167,7 @@ describe("commentAnchorForSelection", () => {
       const literal = commentAnchorForSelection(
         selection,
         "Hello",
-        source.replace("></div>", ">Hello</div>"),
+        new HtmlSource(source.replace("></div>", ">Hello</div>")),
       );
       expect(literal).toMatchObject({
         anchor: { kind: "text", elementId: tid, startOffset: 0, endOffset: 5 },

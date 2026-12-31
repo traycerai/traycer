@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
+import { toCanonicalJsonSchema } from "@traycer/protocol/framework/json-schema-fingerprint";
+import { providerMcpServerSchema } from "@traycer/protocol/host/provider-native-schemas";
 import {
   isRpcErrorCode,
   validateVersionedRpcRegistry,
@@ -46,6 +48,8 @@ import {
 import {
   downgradeProviderCliStateToV10,
   providerCliStateSchemaV10,
+  providersListRequestSchemaV1023,
+  providersListRequestSchemaV1024,
   providersListResponseSchema,
   providersListResponseSchemaV1020Preimage,
   type ProviderCliState,
@@ -56,6 +60,8 @@ import {
   providersListModelProvidersV11,
   providersListV1020,
   providersListV1021,
+  providersListV1023,
+  providersListV1024,
 } from "@traycer/protocol/host/registry";
 import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-floor";
 
@@ -258,8 +264,8 @@ describe("provider-pack-map", () => {
   });
 });
 
-describe("host.effectiveSettings.read@1.0", () => {
-  it("is registered at 1.0 with unsupported degrade and stays off RELEASED_FLOOR_METHOD_NAMES", () => {
+describe("host.effectiveSettings.read", () => {
+  it("is registered at 1.2 with unsupported degrade and stays off RELEASED_FLOOR_METHOD_NAMES", () => {
     const method = "host.effectiveSettings.read";
     expect(() =>
       validateVersionedRpcRegistry({
@@ -271,7 +277,7 @@ describe("host.effectiveSettings.read@1.0", () => {
 
     const entry = hostRpcRegistry[method];
     expect(entry.degrade).toEqual({ kind: "unsupported" });
-    expect(entry[1].latestMinor).toBe(0);
+    expect(entry[1].latestMinor).toBe(2);
     expect(entry[1].versions[0].contract).toBe(hostEffectiveSettingsReadV10);
     expect(entry[1].versions[0].upgradeFromPreviousVersion).toBeNull();
   });
@@ -322,6 +328,39 @@ describe("host.effectiveSettings.read@1.0", () => {
       },
     });
     expect(parsedSnapshot.snapshotHash).toBe(baseHash);
+
+    const entry = hostRpcRegistry["host.effectiveSettings.read"];
+    const current = {
+      ...parsedSnapshot,
+      telemetry: {
+        ...parsedSnapshot.telemetry,
+        nativeMcpServers: { claude: { docs: false } },
+        unmanagedHarnessIds: ["claude"],
+      },
+    };
+    expect(entry[1].versions[1].contract.responseSchema.parse(current)).toEqual(
+      current,
+    );
+    const witnessed = {
+      ...current,
+      telemetry: { ...current.telemetry, openCodeKeyWitness: "a".repeat(64) },
+    };
+    expect(
+      entry[1].versions[2].contract.responseSchema.parse(witnessed),
+    ).toEqual(witnessed);
+    expect(
+      entry[1].versions[1].contract.responseSchema.parse(witnessed),
+    ).toEqual(current);
+    const legacy = hostEffectiveSettingsReadV10.responseSchema.parse(current);
+    expect(legacy).toEqual(parsedSnapshot);
+    expect(
+      upgradeResponseToVersion(
+        entry,
+        { major: 1, minor: 0 },
+        { major: 1, minor: 1 },
+        legacy,
+      ),
+    ).toEqual(parsedSnapshot);
 
     const mutDeclarativeHash = computeEffectiveSettingsSnapshotHash({
       ...baseDeclarative,
@@ -699,7 +738,7 @@ describe("environment.move.execute@1.0 and legacy move RPCs", () => {
 describe("providers.list@10.21 provenance", () => {
   it("parses scalar and per-option provenance on @10.21 while preserving enabled, autoJudge, and hiddenModelProviders types", () => {
     const line = hostRpcRegistry["providers.list"][10];
-    expect(line.latestMinor).toBe(22);
+    expect(line.latestMinor).toBe(25);
     expect(line.versions[21].contract).toBe(providersListV1021);
     expect(line.versions[21].upgradeFromPreviousVersion?.from).toEqual({
       major: 10,
@@ -807,6 +846,83 @@ describe("providers.list@10.21 provenance", () => {
       expect(downgradedMajor9.value.providers).toHaveLength(1);
       expect("provenance" in downgradedMajor9.value.providers[0]).toBe(false);
     }
+  });
+});
+
+it("preserves the 10.24 selectors and responses across the arrival bridge", () => {
+  const line = hostRpcRegistry["providers.list"][10];
+  const { contract, upgradeFromPreviousVersion: bridge } = line.versions[25];
+  expect(contract.requestSchema).toBe(providersListV1024.requestSchema);
+  const request = providersListV1024.requestSchema.parse({
+    native: {
+      kind: "mcp",
+      providerId: "antigravity",
+      scope: "global",
+      workspaceRoot: null,
+      account: null,
+    },
+  });
+  expect(bridge.upgradeRequest(request)).toEqual(request);
+  const response = providersListV1024.responseSchema.parse({
+    providers: [],
+    native: null,
+  });
+  const upgraded = bridge.upgradeResponse(response);
+  expect(upgraded).toEqual(response);
+  expect(contract.responseSchema.parse(upgraded)).toEqual(response);
+});
+
+it("adds only the optional discovery ID to the frozen MCP server rows", () => {
+  const options = { io: "input", unrepresentable: "any" } as const;
+  // 10.24 added a selector and retained the exact 10.23 response.
+  expect(
+    toCanonicalJsonSchema(providersListV1024.responseSchema, options),
+  ).toEqual(toCanonicalJsonSchema(providersListV1023.responseSchema, options));
+  const expected = toCanonicalJsonSchema(providersListV1024.responseSchema, {
+    ...options,
+    override: ({ zodSchema, jsonSchema }) => {
+      if (zodSchema._zod !== providerMcpServerSchema._zod) return;
+      jsonSchema.properties = {
+        ...jsonSchema.properties,
+        discoveryId: { anyOf: [{ type: "string" }, { type: "null" }] },
+      };
+    },
+  });
+  expect(toCanonicalJsonSchema(providersListResponseSchema, options)).toEqual(
+    expected,
+  );
+});
+
+describe("providers.list@10.24 waiting profile request", () => {
+  it("accepts a nonempty waitingProfileId beside onlyProvider from 10.24", () => {
+    const line = hostRpcRegistry["providers.list"][10];
+    expect(line.latestMinor).toBe(25);
+    expect(line.versions[23].contract).toBe(providersListV1023);
+    expect(line.versions[24].contract).toBe(providersListV1024);
+    expect(providersListV1024.requestSchema).toBe(
+      providersListRequestSchemaV1024,
+    );
+
+    const request = {
+      native: null,
+      onlyProvider: "codex",
+      waitingProfileId: "profile-1",
+    };
+    expect(providersListRequestSchemaV1024.parse(request)).toEqual(request);
+    expect(
+      providersListRequestSchemaV1024.safeParse({
+        ...request,
+        waitingProfileId: "",
+      }).success,
+    ).toBe(false);
+
+    expect(providersListRequestSchemaV1023.parse(request)).toEqual({
+      native: null,
+      onlyProvider: "codex",
+    });
+    expect(providersListRequestSchemaV1024.parse({ native: null })).toEqual({
+      native: null,
+    });
   });
 });
 

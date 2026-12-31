@@ -1,14 +1,9 @@
 import type { ReactNode } from "react";
-import {
-  Monitor,
-  Pin,
-  Share2,
-  User,
-  Users,
-  type LucideIcon,
-} from "lucide-react";
+import { Monitor, Share2, User, Users, type LucideIcon } from "lucide-react";
 import { SectionHeaderTitle } from "@/components/layout/section-header-title";
+import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useHostLease } from "@/hooks/host/use-host-lease";
+import { TASK_KIND_ICON } from "@/lib/epics/listed-task-kind";
 import { HOST_HEALTH_WORD, hostHealthOf } from "./side-strip-host-health";
 import type {
   TaskListHeading,
@@ -22,7 +17,8 @@ const SECTION_ICON: Readonly<Record<TaskListHeadingKind, LucideIcon>> = {
   shared: Share2,
   mine: User,
   others: Users,
-  pinned: Pin,
+  factories: TASK_KIND_ICON.factory,
+  tasks: TASK_KIND_ICON.task,
 };
 
 /**
@@ -40,14 +36,8 @@ export function TaskListSectionHeading(props: {
 }): ReactNode {
   const { heading } = props;
   const word = useSectionHostWord(heading.hostId);
-  // One text run for a screen reader ("Personal, 5 open", or "Pinned, 3"
-  // since Pinned counts rows that are not open here as well): the drawn parts
-  // are separate boxes, which it would read with a gap before the comma.
-  const countWords =
-    heading.kind === "pinned"
-      ? String(props.count)
-      : `${String(props.count)} open`;
-  const spoken = [heading.title, countWords, word]
+  // One text run for a screen reader ("Factories, 3", "Personal, 5").
+  const spoken = [heading.title, String(props.count), word]
     .filter((part) => part !== null)
     .join(", ");
   return (
@@ -84,15 +74,13 @@ export function TaskListSectionHeading(props: {
 }
 
 /**
- * What a computer's group says of its computer while it cannot answer:
- * "Connecting" or "Unavailable", in the account row's words; `null` while it
- * is connected, and for any other group (`hostId` `null`).
+ * Share the account row's words while a computer cannot answer.
  */
 function useSectionHostWord(hostId: string | null): string | null {
   const lease = useHostLease(hostId);
-  const health =
-    hostId === null ? null : hostHealthOf(lease?.status ?? null, null);
-  return health === "pending" || health === "down"
-    ? HOST_HEALTH_WORD[health]
-    : null;
+  const entry = useHostDirectoryEntry(hostId);
+  const health = hostHealthOf(lease, entry, false);
+  if (health === "ready" || health === "degraded" || health === "unknown")
+    return null;
+  return HOST_HEALTH_WORD[health];
 }

@@ -2,7 +2,10 @@ import { useStableValue } from "@/hooks/ui/use-stable-value";
 import { sameSendRecordIds } from "./chat-stable-rows";
 import { memo, useCallback, type ReactElement, type ReactNode } from "react";
 import { sendRecordIdOf } from "@/components/courier/courier-reaction-pairing";
-import { ChatRowSendRecordContext } from "./chat-row-turn-context";
+import {
+  ChatRowSendRecordContext,
+  type ChatRecordKey,
+} from "./chat-row-turn-context";
 import { cn } from "@/lib/utils";
 import type {
   ChatMessage as ChatMessageModel,
@@ -14,7 +17,12 @@ import { AssistantMessageBody } from "./chat-message-assistant-body";
 import { chatFindSegmentUnitId } from "./chat-find";
 import { ChatSenderOverline } from "./chat-message-timestamp";
 import { rowPaintsNothing, singleSpecialSegment } from "./chat-special-segment";
-import { UserMessageBody } from "./chat-message-user-body";
+import { UnsentSendActions, UserMessageBody } from "./chat-message-user-body";
+import {
+  type LocalSend,
+  useHeldSend,
+  useUnsentSend,
+} from "./waiting-send-context";
 import {
   userRowStatusLabel,
   useStatusWaitingFor,
@@ -43,28 +51,6 @@ interface ChatMessageProps {
    */
   part?: TranscriptRowPart | null;
 }
-
-/**
- * How a fork is seeded.
- *
- *  - `plain` - the ordinary per-message fork button: source binding verbatim,
- *    no special question handling. Titled "Fork".
- *  - `cross-question` - a fork FROM a pending question: same working copy (its
- *    binding verbatim: local stays local, an existing worktree is adopted) to
- *    interrogate the assistant, with the question carried as inline reference
- *    and the composer immediately free. Titled "Cross Question". In a bot's or
- *    a thread's chat it is a thread of the bot instead, with the question
- *    quoted in its message box (`crossQuestionInThread`); it forks only where
- *    `/side` would.
- *  - `ab-worktree` - a fork FROM a pending question into NEW worktrees off each
- *    folder's current branch carrying uncommitted + staged changes, to proceed
- *    down an alternate path in parallel, with the question re-opened as an
- *    answerable card. Titled "A/B Fork".
- *
- * `cross-question` / `ab-worktree` are offered on pending-question cards and
- * resolved Q&A rows; the per-message footer button is always `plain`.
- */
-export type ChatForkMode = "plain" | "cross-question" | "ab-worktree";
 
 export interface ChatMessageEditing {
   readonly isActive: boolean;
@@ -95,11 +81,8 @@ export interface ChatMessageEditing {
 export interface ChatMessageForkAction {
   readonly enabled: boolean;
   readonly pending: boolean;
-  /** Opens the fork dialog with the selected message-level or Q&A mode. */
-  readonly onFork: (
-    mode: ChatForkMode,
-    interviewBlockId: string | null,
-  ) => void;
+  /** Opens the fork dialog for this assistant message. */
+  readonly onFork: () => void;
 }
 
 /**
@@ -170,10 +153,7 @@ function messageAlignmentClass(message: ChatMessageModel): string {
 function renderSpecialSegment(segment: MessageSegment): ReactElement | null {
   if (segment.kind === "setup-card") {
     return (
-      <div
-        data-chat-find-unit={chatFindSegmentUnitId(segment.id)}
-        className="flex w-full flex-col"
-      >
+      <div className="flex w-full flex-col">
         <SetupCardSegment model={segment.model} viewTabId={segment.viewTabId} />
       </div>
     );
@@ -192,13 +172,11 @@ function renderSpecialSegment(segment: MessageSegment): ReactElement | null {
   }
   if (segment.kind === "imported-chat-marker") {
     return (
-      <div data-chat-find-unit={chatFindSegmentUnitId(segment.id)}>
-        <ImportedChatMarkerSegment
-          sourceProvider={segment.sourceProvider}
-          importedAt={segment.importedAt}
-          sourceCwd={segment.sourceCwd}
-        />
-      </div>
+      <ImportedChatMarkerSegment
+        sourceProvider={segment.sourceProvider}
+        importedAt={segment.importedAt}
+        sourceCwd={segment.sourceCwd}
+      />
     );
   }
   if (segment.kind === "auto-judge-unattended-denial") {
@@ -271,11 +249,21 @@ function renderAssistantMessage(props: ChatMessageProps): ReactElement {
   );
 }
 
+function senderStatusLabel(
+  sender: string,
+  status: string | null,
+  belowBubble: boolean,
+): string {
+  return status === null || belowBubble ? sender : `${sender} - ${status}`;
+}
+
 function ChatMessageImpl(props: ChatMessageProps) {
   const { actions, message } = props;
   // A bot's conversation draws the person's messages with no sender line.
   const courierSkin = useCourierSkin();
   const waitingFor = useStatusWaitingFor();
+  const held = useHeldSend(message.id);
+  const unsent = useUnsentSend(message.id);
   // Another person's message in a bot's group chat sits on the left.
   const otherPerson = useCourierOtherPerson();
   // The list withholds these rows (`withholdUnpaintedRows`); this is the same
@@ -293,13 +281,14 @@ function ChatMessageImpl(props: ChatMessageProps) {
 
   const userActions = actions?.type === "user" ? actions : null;
   const senderLabel = message.senderLabel ?? ROLE_LABELS[message.role];
-  const status = userRowStatusLabel(message, userActions, waitingFor);
-  const label = status === null ? senderLabel : `${senderLabel} - ${status}`;
-  // A row the model does not have yet leads with its status instead of a
-  // time: stamping it would read as a send time it does not have. The other
-  // two labels ("Streaming", "Completed") are applied under a
-  // `role === "assistant"` guard, and an assistant row returns above without
-  // ever reaching this overline.
+  const { status, belowBubble } = rowStatusLabel(
+    held !== undefined,
+    unsent,
+    userRowStatusLabel(message, userActions, waitingFor),
+  );
+  const label = senderStatusLabel(senderLabel, status, belowBubble);
+  // A row the model does not have yet has no send time to stamp, even
+  // when the status is drawn under the bubble instead of beside the sender.
   // The stamp draws its own " · " so the two hang off one predicate: a
   // persisted row can carry an instant a `Date` cannot represent, and the
   // Timestamps setting can hide it, and a lone separator after the label is
@@ -328,11 +317,16 @@ function ChatMessageImpl(props: ChatMessageProps) {
         {senderLine}
       </span>
     );
+  const alignment = otherPerson
+    ? "items-start"
+    : messageAlignmentClass(message);
   return (
     <div
       className={cn(
-        "group/message flex w-full flex-col gap-1.5",
-        otherPerson ? "items-start" : messageAlignmentClass(message),
+        "group/message flex w-full gap-1.5",
+        belowBubble
+          ? "flex-wrap items-center justify-end"
+          : ["flex-col", alignment],
       )}
     >
       {message.agentSenderInfo === null &&
@@ -341,17 +335,40 @@ function ChatMessageImpl(props: ChatMessageProps) {
         ? overline
         : null}
       <UserMessageBody message={message} actions={userActions} />
-      {/* Mounted for the row's life, so a change of status - "Sending" to
-          "Sent · waiting for" the bot, or to "Setting up" - is announced; the
-          visible status above is not a live region, as its stamp would
-          announce every tick. In a bot's conversation the bubble shows only
-          its time, a thin bar and the waiting bar: the full status is read
-          here. */}
-      <span className="sr-only" role="status">
-        {status ?? ""}
+      {/* Keep the same live region as the message moves from waiting to
+          sending. The sender line's clock would announce every tick. */}
+      <span
+        className={belowBubble ? "text-xs text-muted-foreground" : "sr-only"}
+        role="status"
+      >
+        {status}
       </span>
+      <UnsentSendActions unsent={unsent} />
     </div>
   );
+}
+
+function rowStatusLabel(
+  held: boolean,
+  unsent: LocalSend | undefined,
+  label: string | null,
+): { status: string | null; belowBubble: boolean } {
+  if (unsent) {
+    if ("waiting" in unsent)
+      return {
+        status: unsent.afterEarlier
+          ? "Sends after the message above."
+          : "Sends when reconnected",
+        belowBubble: true,
+      };
+    if (unsent.deliveryUnknown)
+      return {
+        status: "Couldn't check whether this was sent.",
+        belowBubble: true,
+      };
+    return { status: "Not sent", belowBubble: false };
+  }
+  return { status: held ? "Held" : label, belowBubble: false };
 }
 
 /**
@@ -371,6 +388,10 @@ function AssistantRowSendRecords(props: {
   readonly children: ReactNode;
 }): ReactNode {
   const { persistentMessageId } = props.message;
+  const imageRecordIds = useStableValue(
+    props.message.imageRecordIds,
+    sameSendRecordIds,
+  );
   // Keyed on the record facts alone, the map held by its entries: a streamed
   // token gives the row new text and a new map with the same entries, and must
   // hand the row's reaction readers no new value.
@@ -379,9 +400,11 @@ function AssistantRowSendRecords(props: {
     sameSendRecordIds,
   );
   const recordOf = useCallback(
-    (blockId: string) =>
-      sendRecordIdOf(persistentMessageId, sendRecordIds, blockId),
-    [persistentMessageId, sendRecordIds],
+    (target: ChatRecordKey) =>
+      typeof target === "string"
+        ? sendRecordIdOf(persistentMessageId, sendRecordIds, target)
+        : (imageRecordIds?.get(target) ?? persistentMessageId),
+    [persistentMessageId, sendRecordIds, imageRecordIds],
   );
   return (
     <ChatRowSendRecordContext value={recordOf}>

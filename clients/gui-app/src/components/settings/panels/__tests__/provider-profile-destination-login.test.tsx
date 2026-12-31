@@ -196,7 +196,9 @@ function renderDestinationDialog(input: {
     ) => ReactNode
   >((_result, controls) => (
     <>
-      <output data-testid="target-accent-color">{controls.accentColor}</output>
+      <output data-testid="target-picked-color">
+        {controls.pickedColor ?? "none"}
+      </output>
       <button type="button" onClick={controls.onSignInWithAnother}>
         Sign in with another account
       </button>
@@ -260,7 +262,7 @@ describe("targeted sign-in in the Add dialog", () => {
           holderId: startedHolderId(harness),
           signInRecordingEnded: null,
         },
-        expect.objectContaining({ accentColor: "#ef4444" }),
+        expect.objectContaining({ pickedColor: null }),
       ),
     );
     const starts = harness.messenger.calls.filter(
@@ -291,9 +293,7 @@ describe("targeted sign-in in the Add dialog", () => {
     ).toEqual([]);
     expect(harness.listReads()).toBe(0);
     expect(harness.queryClient.getQueryData(LIST_KEY)).toBeUndefined();
-    expect(screen.getByTestId("target-accent-color").textContent).toBe(
-      "#ef4444",
-    );
+    expect(screen.getByTestId("target-picked-color").textContent).toBe("none");
   });
 
   it("forwards an argument-specific start refusal without an untargeted retry", async () => {
@@ -417,7 +417,7 @@ describe("targeted sign-in in the Add dialog", () => {
           holderId: startedHolderId(harness),
           signInRecordingEnded: null,
         },
-        expect.objectContaining({ accentColor: "#ef4444" }),
+        expect.objectContaining({ pickedColor: null }),
       ),
     );
     expect(harness.listReads()).toBe(0);
@@ -451,7 +451,7 @@ describe("targeted sign-in in the Add dialog", () => {
             holderId: startedHolderId(harness),
             signInRecordingEnded: null,
           },
-          expect.objectContaining({ accentColor: "#ef4444" }),
+          expect.objectContaining({ pickedColor: null }),
         ),
       );
     },
@@ -470,11 +470,12 @@ describe("targeted sign-in in the Add dialog", () => {
     fireEvent.change(screen.getByLabelText("Profile name"), {
       target: { value: "Chosen work" },
     });
+    fireEvent.click(screen.getByRole("button", { name: "Use color #f59e0b" }));
     fireEvent.click(await screen.findByRole("button", { name: "Sign in" }));
     await screen.findByRole("button", { name: "Sign in with another account" });
 
-    expect(screen.getByTestId("target-accent-color").textContent).toBe(
-      "#ef4444",
+    expect(screen.getByTestId("target-picked-color").textContent).toBe(
+      "#f59e0b",
     );
     fireEvent.click(
       screen.getByRole("button", { name: "Sign in with another account" }),

@@ -1,6 +1,7 @@
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createElement } from "react";
 import { render } from "@testing-library/react";
+import { HOSTED_TILE_INSTANCE_ID_ATTRIBUTE } from "@/components/epic-canvas/surface-host/hosted-tile-dom";
 import { AttachmentImageLoading } from "../segments/attachment-image";
 import {
   currentWindowCanProveRow,
@@ -80,6 +81,18 @@ describe("rendered tail proof", () => {
       ).toBe(proven);
     },
   );
+
+  it("proves no tail in a hidden chat, whose rows compute as visible", () => {
+    const { list, rows, node } = fixture();
+    onTestFinished(() => node.remove());
+    node.setAttribute(HOSTED_TILE_INSTANCE_ID_ATTRIBUTE, "chat-1");
+    const proven = () =>
+      renderedTailIsCurrent(list, rows, "reader", () => true);
+    node.setAttribute("aria-hidden", "false");
+    expect(proven()).toBe(true);
+    node.setAttribute("aria-hidden", "true");
+    expect(proven()).toBe(false);
+  });
 
   it("proves a measured unavailable tail projected from the current window", () => {
     const base = windowOf({
@@ -259,7 +272,7 @@ describe("rendered tail proof", () => {
     const { rows, list, elements } = fixture();
     const loading = render(
       createElement(AttachmentImageLoading, {
-        label: "Waiting for image sync",
+        label: "Loading image…",
         fullWidth: false,
         width: null,
         height: null,
@@ -267,13 +280,11 @@ describe("rendered tail proof", () => {
       { container: elements[2] },
     );
     onTestFinished(loading.unmount);
-    expect(loading.getByRole("status").textContent).toBe(
-      "Waiting for image sync",
-    );
+    expect(loading.getByRole("status").textContent).toBe("Loading image…");
     expect(renderedTailIsCurrent(list, rows, "reader", () => true)).toBe(false);
     loading.rerender(
       createElement(AttachmentImageLoading, {
-        label: "Waiting for image sync",
+        label: "Loading image…",
         fullWidth: false,
         width: 400,
         height: 200,

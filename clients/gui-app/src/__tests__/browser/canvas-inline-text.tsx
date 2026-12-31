@@ -144,7 +144,7 @@ export function CanvasInlineTextFixture() {
             <CanvasInlineTextField
               selection={selection}
               value={value}
-              disabled={false}
+              readOnly={false}
               inputRef={null}
               onChange={setValue}
               onKeyDown={() => undefined}

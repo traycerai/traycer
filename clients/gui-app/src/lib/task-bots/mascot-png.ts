@@ -5,14 +5,17 @@ import {
 } from "@/lib/task-bots/mascot-mark";
 
 /** The picture's side in pixels: the mascot's grid, each cell a whole square. */
-export const MASCOT_PNG_SIDE = 256;
-const CELL = 24;
+export const MASCOT_PNG_SIDE = 512;
+const CELL = 48;
+/** All that four bits can name beside the clear ground. */
+const MAX_COLORS = 15;
 
 /**
  * The bot's mascot as a PNG, for a chat platform to show beside its messages:
  * the figure on a clear ground, in the same cells the app draws. The same look
- * always gives the same bytes. Indexed colour keeps it near 66 KB, well under
- * what the server takes.
+ * always gives the same bytes. Slack takes an app's icon from 512 pixels a
+ * side; two pixels to a byte keep that near 132 KB, well under what the server
+ * takes. Throws for a look of more colours than four bits can name.
  */
 export function mascotPng(look: MascotLook): Uint8Array {
   const fills = mascotFills(look, MASCOT_AT_REST);
@@ -26,12 +29,15 @@ export function mascotPng(look: MascotLook): Uint8Array {
       palette.push(fill);
     }
   }
+  if (palette.length > MAX_COLORS) {
+    throw new Error(`a mascot of ${String(palette.length)} colours`);
+  }
   const offset = (MASCOT_PNG_SIDE - fills.length * CELL) / 2;
   const cellAt = (pixel: number): number | null => {
     const cell = Math.floor((pixel - offset) / CELL);
     return pixel < offset || cell >= fills.length ? null : cell;
   };
-  const stride = MASCOT_PNG_SIDE + 1;
+  const stride = MASCOT_PNG_SIDE / 2 + 1;
   // Each scanline starts with filter type 0 (none), and index 0 is clear.
   const pixels = new Uint8Array(stride * MASCOT_PNG_SIDE);
   for (let y = 0; y < MASCOT_PNG_SIDE; y += 1) {
@@ -42,7 +48,9 @@ export function mascotPng(look: MascotLook): Uint8Array {
       const cellX = cellAt(x);
       const fill = cellX === null ? null : row[cellX];
       if (fill === null) continue;
-      pixels[y * stride + 1 + x] = indexOf.get(fill) ?? 0;
+      // The left pixel of a pair is the byte's high half.
+      pixels[y * stride + 1 + (x >> 1)] |=
+        (indexOf.get(fill) ?? 0) << (x % 2 === 0 ? 4 : 0);
     }
   }
   const rgb = palette.flatMap((fill) => [...rgbOf(fill)]);
@@ -63,9 +71,9 @@ function header(): Uint8Array {
   const view = new DataView(bytes.buffer);
   view.setUint32(0, MASCOT_PNG_SIDE);
   view.setUint32(4, MASCOT_PNG_SIDE);
-  // Bit depth 8, colour type 3 (indexed); default compression, filter and
+  // Bit depth 4, colour type 3 (indexed); default compression, filter and
   // no interlace.
-  bytes[8] = 8;
+  bytes[8] = 4;
   bytes[9] = 3;
   return bytes;
 }

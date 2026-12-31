@@ -2,20 +2,30 @@ import { pendingTasks } from "@/stores/home/pending-task";
 import { useMemo } from "react";
 import type { UseNavigateResult } from "@tanstack/react-router";
 import type { HostOwnerPrincipal } from "@traycer/protocol/host/host-status";
-import { readComposerHostIdSnapshot } from "@/lib/composer/composer-host-snapshot";
+import { firstHostForNewBot } from "@/lib/bots-in-tasks/new-bot-host";
+import {
+  pickComposerHost,
+  readComposerHostIdSnapshot,
+  readComposerPlacementSnapshot,
+} from "@/lib/composer/composer-host-snapshot";
+import { openLandingDraft } from "@/lib/drafts/open-landing-draft";
 import { isMobileApp } from "@/lib/mobile-app";
+import { allocateLandingDraftId } from "@/lib/persist/landing-sends-port";
 import { navigateToTabIntent } from "@/lib/tab-navigation";
 import {
   draftTabIntent,
   newMarkedDraftTabIntent,
 } from "@/lib/tab-navigation/intents";
+import { deferDraftUntilBound } from "@/lib/drafts/defer-draft-until-bound";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import {
   landingDraftIntroShown,
   sameLandingDraftIntro,
   type LandingDraftIntro,
 } from "@/stores/home/landing-draft-intro";
 import {
+  emptyLandingDraftWorkspaceSnapshot,
   isLandingDraftEmpty,
   isOpenLandingDraft,
   landingDraftLeftToMirror,
@@ -28,7 +38,8 @@ import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
 /**
  * A Start Page draft opened as a new task. Its marker rides on the draft's
  * own row (`LandingDraftTab.intro`), so it is stored, restored and moved with
- * the text, and stays on this device.
+ * the text on this device. The draft syncs like any other; the marker does not,
+ * so another device shows it as a plain draft.
  */
 export interface IntroDraft extends LandingDraftIntro {
   readonly draftId: string;
@@ -80,6 +91,7 @@ export function openIntroDraft(
   navigate: UseNavigateResult<string>,
   options: { readonly replace: boolean } | undefined,
 ): void {
+  if (deferDraftUntilBound(() => openIntroDraft(navigate, options))) return;
   const existing = openNewTaskDraftId();
   if (existing !== null) {
     navigateToTabIntent(navigate, draftTabIntent(existing), options);
@@ -90,6 +102,57 @@ export function openIntroDraft(
   );
   navigateToTabIntent(navigate, newMarkedDraftTabIntent(), options);
   claimOpenedDraft(before);
+}
+
+/**
+ * Open a new task of its own with `text` in its box for the person to finish
+ * or replace. A service may restrict it to its own computers, best first.
+ * Otherwise the draft follows the Start page's normal placement.
+ */
+export function openIntroDraftWithText(
+  navigate: UseNavigateResult<string>,
+  text: string,
+  hostIds: readonly string[] | null,
+): void {
+  if (
+    deferDraftUntilBound(() => openIntroDraftWithText(navigate, text, hostIds))
+  )
+    return;
+  const { hostId: current, byRule } = readComposerPlacementSnapshot(null);
+  let hostId = current;
+  if (hostIds !== null) {
+    const stays = current !== null && hostIds.includes(current);
+    hostId =
+      firstHostForNewBot([stays ? current : null, ...hostIds]) ?? hostIds[0];
+    // A computer the composer chose by itself can still change to one outside.
+    if (hostId !== current || byRule) pickComposerHost(hostId);
+  }
+  const draftId = allocateLandingDraftId();
+  const drafts = useLandingDraftStore.getState();
+  try {
+    drafts.installLandingDraft({
+      id: draftId,
+      content: {
+        type: "doc",
+        content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+      },
+      selection: { from: 1, to: text.length + 1 },
+      lastTouchedAt: Date.now(),
+      settings: useComposerRunSettingsStore
+        .getState()
+        .getGlobalRunSettings(hostId),
+      workspace: emptyLandingDraftWorkspaceSnapshot(),
+      closed: false,
+      returnedSandbox: null,
+      namedHostId: null,
+      intro: newTaskMarker(draftId),
+      durability: "in-memory",
+    });
+  } catch {
+    // Storage refused the row; it stays readable until the window closes.
+  }
+  drafts.restoreDraftWorkspaceForHost(draftId, hostId);
+  openLandingDraft(navigate, draftId);
 }
 
 /** Who owns a computer, or `unknown` while that has not been read. */
@@ -213,22 +276,16 @@ export function introDraftMarkedAs(
 /**
  * The open new task a press of New task opens again, `null` for none. Where
  * drafts have tabs, only an untouched one (`untouched`): a press is for a
- * clean composer, so with something in the open one it opens a fresh draft,
- * and the one with text keeps its text in Drafts. The installed mobile app
- * has one composer and keeps its open new task whatever it holds, except one
- * the mirror holds with nothing in it (`landingDraftLeftToMirror`, a marked
- * draft an older version saved after syncing it): the mirror's next copy
- * would drop its marker, so the press opens a fresh draft instead, and the
- * mirror keeps that one.
+ * clean composer, so with something in the open one it opens a fresh draft
+ * beside it, and the one with text keeps its tab. The installed mobile app
+ * has one composer and keeps its open new task whatever it holds.
  */
 function openNewTaskDraftId(): string | null {
   const userId = signedInUserId();
   for (const draft of useLandingDraftStore.getState().drafts) {
     if (!isOpenLandingDraft(draft) || draft.intro === undefined) continue;
     if (pendingTasks.getState().has(draft.id)) continue;
-    if (isMobileApp() ? landingDraftLeftToMirror(draft) : !untouched(draft)) {
-      continue;
-    }
+    if (!isMobileApp() && !untouched(draft)) continue;
     if (landingDraftIntroShown(draft.intro, userId)) return draft.id;
   }
   return null;
@@ -238,9 +295,8 @@ function openNewTaskDraftId(): string | null {
  * Whether a draft has nothing of the person's in it or on its way, and may
  * carry a marker at all: its stored row is empty, its editor has nothing
  * waiting to be written there (`workInFlight`, which also holds an upload, a
- * dictation and a send), and the mirror never took it
- * (`landingDraftMayTakeMarker`), whose next copy from the host would replace
- * the row, marker and all.
+ * dictation and a send), and it is not a synced draft of another kind
+ * (`landingDraftMayTakeMarker`).
  */
 function untouched(draft: LandingDraftTab): boolean {
   return (
@@ -263,13 +319,19 @@ function markUntouchedDraft(draftId: string): void {
     .getState()
     .drafts.find((candidate) => candidate.id === draftId);
   if (draft === undefined || !untouched(draft)) return;
-  useLandingDraftStore.getState().setDraftIntro(draftId, {
+  useLandingDraftStore
+    .getState()
+    .setDraftIntro(draftId, newTaskMarker(draftId));
+}
+
+function newTaskMarker(draftId: string): LandingDraftIntro {
+  return {
     kind: "task",
     badgeColor: null,
     openedAt: Date.now(),
     accountId: signedInUserId(),
-    hostId: readComposerHostIdSnapshot(),
-  });
+    hostId: readComposerHostIdSnapshot(draftId),
+  };
 }
 
 /**

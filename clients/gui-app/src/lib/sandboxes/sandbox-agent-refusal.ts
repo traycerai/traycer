@@ -64,14 +64,12 @@ function sandboxAgentSecondaryActions(
 export function sandboxAgentRefusedNotice(
   message: string,
   remedies: SandboxAgentRemedies,
-  extra: ComposerHostNoticeAction | null,
 ): ComposerHostNoticeState {
   const chooseModel =
     remedies.onChooseModel ??
     (() => {
       openActiveModelPickerForHarness("traycer", null);
     });
-  const exits = sandboxAgentSecondaryActions(remedies);
   return {
     kind: "refused",
     message,
@@ -79,7 +77,7 @@ export function sandboxAgentRefusedNotice(
       label: "Choose a model",
       onAction: chooseModel,
     },
-    secondaryActions: extra === null ? exits : [...exits, extra],
+    secondaryActions: sandboxAgentSecondaryActions(remedies),
   };
 }
 
@@ -88,9 +86,5 @@ export function sandboxModelNotOfferedNotice(
   modelName: string,
   remedies: SandboxAgentRemedies,
 ): ComposerHostNoticeState {
-  return sandboxAgentRefusedNotice(
-    modelNotOnSandboxLine(modelName),
-    remedies,
-    null,
-  );
+  return sandboxAgentRefusedNotice(modelNotOnSandboxLine(modelName), remedies);
 }

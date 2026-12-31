@@ -35,6 +35,7 @@ export class BootWindow implements CloseToTrayManagedWindow {
     readonly id: number;
     send(channel: string, payload: unknown): void;
     isDestroyed(): boolean;
+    isCrashed(): boolean;
     on(event: string, listener: Listener): void;
     once(event: string, listener: Listener): void;
     off(event: string, listener: Listener): void;
@@ -43,6 +44,7 @@ export class BootWindow implements CloseToTrayManagedWindow {
   closeCalls = 0;
   private readonly emitter = new EventEmitter();
   private destroyed = false;
+  private crashed = false;
   private visible = true;
   private focused = false;
   private minimized = false;
@@ -59,6 +61,7 @@ export class BootWindow implements CloseToTrayManagedWindow {
         for (const listener of this.sendListeners) listener(message);
       },
       isDestroyed: () => this.destroyed,
+      isCrashed: () => this.crashed,
       on: (event, listener) => {
         this.emitter.on(`wc:${event}`, listener);
       },
@@ -72,6 +75,12 @@ export class BootWindow implements CloseToTrayManagedWindow {
         this.emitter.removeListener(`wc:${event}`, listener);
       },
     };
+  }
+
+  /** The renderer dies; its window stays open and registered. */
+  crashRenderer(): void {
+    this.crashed = true;
+    this.emitWebContents("render-process-gone");
   }
 
   emitWebContents(event: string, ...args: unknown[]): void {

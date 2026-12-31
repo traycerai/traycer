@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef } from "react";
 import { useShallow } from "zustand/react/shallow";
+import { accountBucketHash } from "@traycer-clients/shared/auth/account-bucket-hash";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import {
   isNotificationPayloadRoutable,
@@ -10,11 +11,14 @@ import {
   parseNotificationActivationPayload,
   type NotificationActivationEnvelopeFeed,
   type NotificationActivationEnvelopeFeedSource,
+  type ParsedNotificationActivationPayload,
 } from "@/lib/notifications/notification-activation-envelope";
 import {
   notificationPayloadRequiresOriginHost,
   useNotificationActivation,
 } from "@/hooks/notifications/use-notification-activation";
+import { useChatLinkOpening } from "@/hooks/notifications/use-chat-link-opening";
+import { useConnectorLinkOpening } from "@/hooks/notifications/use-connector-link-opening";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useHostDiscoveryConcluded } from "@/hooks/host/use-host-discovery-concluded";
 import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
@@ -60,6 +64,8 @@ import {
  *   the shared success-only path and leave the center closed. A V1 click
  *   acknowledges its correlated row on success; a legacy click has no feed
  *   identity to acknowledge.
+ * - A chat link: `useChatLinkOpening` takes it.
+ * - A connector link: `useConnectorLinkOpening` takes it.
  * - Anything left (unknown payload, or a known payload with nowhere to
  *   route) opens the center so the user can inspect it there instead.
  *
@@ -68,6 +74,10 @@ import {
  * push tap can start the app before it has heard of any host. A read that
  * concludes without the origin refuses as above. A click made in one account
  * is dropped once another is signed in, whether it was waiting or not.
+ *
+ * A push names the person it was sent to, who may be another than the one
+ * signed in on this phone. Its tap waits for an account, and opens the center
+ * unless that is theirs.
  */
 export function NotificationFocusBridge(): null {
   const notificationEvent = useNotificationEventsStore(
@@ -78,13 +88,22 @@ export function NotificationFocusBridge(): null {
   const actions = useNotificationReadActions();
   useOccurrenceReadDelivery(actions.markCloudEntryRead);
 
-  const parsed = useMemo(
+  const press = useMemo(
     () =>
       notificationEvent === null
         ? null
         : parseNotificationActivationPayload(notificationEvent.payload),
     [notificationEvent],
   );
+  const signedInUserId = useAuthStore(
+    (state) => state.contextMetadata?.userId ?? null,
+  );
+  const isForSignedIn = isPushForAccount(press, signedInUserId);
+  const { chatLink, connectorLink, parsed } = splitPress(
+    isForSignedIn === false ? UNKNOWN_PRESS : press,
+  );
+  useChatLinkOpening(notificationEvent, chatLink, activate);
+  useConnectorLinkOpening(notificationEvent, connectorLink, activate);
   // Read unconditionally at the top level (Rules of Hooks) even though it is
   // only consulted on the origin-mismatch branch below.
   const candidateOriginHostId =
@@ -97,15 +116,13 @@ export function NotificationFocusBridge(): null {
     parsed?.kind === "v1" ? feedIdFromEnvelopeFeed(parsed.envelope.feed) : null;
   const candidateRow = useMergedNotificationRow(candidateFeedId ?? "");
   const discoveryConcluded = useHostDiscoveryConcluded();
-  const signedInUserId = useAuthStore(
-    (state) => state.contextMetadata?.userId ?? null,
-  );
   const awaitingOrigin =
     parsed?.kind === "v1" &&
     candidateOriginHostId !== null &&
     originHostEntry === null &&
     !discoveryConcluded &&
     notificationPayloadRequiresOriginHost(parsed.envelope.route);
+  const isAwaited = isForSignedIn === null || awaitingOrigin;
 
   // `activate`'s identity is not guaranteed stable across renders (it closes
   // over the host client/navigate function), so this effect legitimately
@@ -122,7 +139,7 @@ export function NotificationFocusBridge(): null {
       notificationEvent,
       signedInUserId,
     );
-    if (awaitingOrigin && !otherAccount) return;
+    if (isAwaited && !otherAccount) return;
     processedEventRef.current = notificationEvent;
     consume(notificationEvent);
     if (otherAccount) return;
@@ -196,7 +213,7 @@ export function NotificationFocusBridge(): null {
   }, [
     notificationEvent,
     parsed,
-    awaitingOrigin,
+    isAwaited,
     signedInUserId,
     effectiveHostId,
     originHostEntry,
@@ -206,6 +223,34 @@ export function NotificationFocusBridge(): null {
   ]);
 
   return null;
+}
+
+/** A link opens through its own hook; `parsed` holds any other press. */
+function splitPress(press: ParsedNotificationActivationPayload | null) {
+  return {
+    chatLink: press?.kind === "chatLink" ? press.link : null,
+    connectorLink: press?.kind === "connectorLink" ? press.link : null,
+    parsed:
+      press?.kind === "chatLink" || press?.kind === "connectorLink"
+        ? null
+        : press,
+  };
+}
+
+const UNKNOWN_PRESS: ParsedNotificationActivationPayload = { kind: "unknown" };
+
+/**
+ * Whether a push was sent to the account signed in, `null` while none is. A
+ * press that names no recipient is for anyone.
+ */
+function isPushForAccount(
+  press: ParsedNotificationActivationPayload | null,
+  signedInUserId: string | null,
+): boolean | null {
+  const recipient = press?.kind === "v1" ? press.envelope.recipient : null;
+  if (recipient === null) return true;
+  if (signedInUserId === null) return null;
+  return accountBucketHash(signedInUserId) === recipient;
 }
 
 /** A click stamped with one account while another is signed in now. */

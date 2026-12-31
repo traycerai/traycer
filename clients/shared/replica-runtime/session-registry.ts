@@ -293,8 +293,8 @@ export interface SessionRegistryPolicy<TSession> {
    * after recovery".
    *
    * Distinct from {@link isEvictable}, which asks whether a session may be
-   * destroyed. This asks whether it is worth keeping. Chats and epics answer
-   * `true` unconditionally.
+   * destroyed. This asks whether it is worth keeping. Epics answer `true`
+   * unconditionally; chats do too, except on a sandbox once the stream closed.
    */
   retainWhenIdle(session: TSession): boolean;
 
@@ -939,6 +939,7 @@ export function createSessionRegistry<TSession>(
           cancelIdleTimer(existing);
           try {
             policy.onRevived(existing.session);
+            requestNotify();
           } catch (error) {
             // FAIL TOWARD DISPOSAL, the same answer `park` gives a failed
             // `onParked`, and for a sharper reason. The terminal plane's
@@ -993,6 +994,7 @@ export function createSessionRegistry<TSession>(
     if (entry.demand > 0) return;
     transact(() => {
       park(entry, disposition);
+      requestNotify();
     });
   }
 

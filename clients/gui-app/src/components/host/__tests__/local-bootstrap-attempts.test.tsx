@@ -217,13 +217,13 @@ describe("<LocalBootstrapAttempts />", () => {
     });
     const runnerHost = runnerHostFor(traycerCli);
 
-    // The healthy card, with its disclosure reading the host status. Nothing is
-    // resolved yet: this is the in-flight request the failure interrupts.
+    // Another reader of the host status, with nothing resolved yet: this is the
+    // in-flight request the failure interrupts.
     const view = render(
       tree(
         runnerHost,
         queryClient,
-        <BootstrapLogDisclosure onConfigureShell={() => {}} trailing={null} />,
+        <BootstrapLogDisclosure onConfigureShell={() => {}} />,
       ),
     );
     await waitFor(() => {
@@ -238,7 +238,7 @@ describe("<LocalBootstrapAttempts />", () => {
         queryClient,
         <>
           <LocalBootstrapAttempts />
-          <BootstrapLogDisclosure onConfigureShell={() => {}} trailing={null} />
+          <BootstrapLogDisclosure onConfigureShell={() => {}} />
         </>,
       ),
     );

@@ -20,8 +20,8 @@ interface TouchRowCase {
   readonly otherRowTestId: string;
   readonly triggerTestId: string;
   readonly entries: ReadonlyArray<string>;
-  /** What a tap opens; null for an archived thread, which opens nothing. */
-  readonly openedId: string | null;
+  /** What a tap opens. */
+  readonly openedId: string;
 }
 
 const ROWS: ReadonlyArray<TouchRowCase> = [
@@ -57,7 +57,7 @@ const ROWS: ReadonlyArray<TouchRowCase> = [
     rowTestId: "task-panel-bot-menu-host-task-panel-tabs-bot",
     otherRowTestId: "task-panel-thread-menu-host-task-panel-tabs-thread",
     triggerTestId: "epic-sidebar-more-task-panel-tabs-bot",
-    entries: ["Edit bot", "New thread", "Archive", "Delete"],
+    entries: ["Edit bot", "Skills", "New thread", "Archive", "Delete"],
     openedId: "task-panel-tabs-bot",
   },
   {
@@ -76,7 +76,7 @@ const ROWS: ReadonlyArray<TouchRowCase> = [
     otherRowTestId: "task-panel-bot-menu-host-task-panel-tabs-bot",
     triggerTestId: "epic-sidebar-more-task-panel-tabs-archived-thread",
     entries: ["Rename", "Unarchive", "Share with task", "Delete"],
-    openedId: null,
+    openedId: "task-panel-tabs-archived-thread",
   },
 ];
 
@@ -244,7 +244,7 @@ test.describe("coarse pointer rows", () => {
       ["middle", 0],
       ["right edge", 1],
     ] as const) {
-      test(`${rowCase.name}: a tap at the ${pointName} opens ${rowCase.openedId === null ? "nothing" : "its row"}`, async ({
+      test(`${rowCase.name}: a tap at the ${pointName} opens its row`, async ({
         page,
       }) => {
         await page.clock.install();
@@ -257,7 +257,7 @@ test.describe("coarse pointer rows", () => {
         const point = points.at(pointIndex);
         if (point === undefined) throw new Error("tap point is missing");
         const pageNow = await page.evaluate(() => Date.now());
-        await page.clock.pauseAt(pageNow + 100);
+        await page.clock.pauseAt(pageNow + 5_000);
         const cdp = await touchStartAt(page, point);
         await page.clock.runFor(600);
         await cdp.send("Input.dispatchTouchEvent", {
@@ -267,16 +267,12 @@ test.describe("coarse pointer rows", () => {
         await cdp.detach();
         await page.clock.runFor(700);
         const { openedId } = rowCase;
-        if (openedId === null) {
-          expect(await openTileIds(page)).toEqual(before);
-        } else {
-          expect(before.some((id) => id.includes(openedId))).toBe(false);
-          await expect
-            .poll(async () =>
-              (await openTileIds(page)).some((id) => id.includes(openedId)),
-            )
-            .toBe(true);
-        }
+        expect(before.some((id) => id.includes(openedId))).toBe(false);
+        await expect
+          .poll(async () =>
+            (await openTileIds(page)).some((id) => id.includes(openedId)),
+          )
+          .toBe(true);
         await expect(menu(page)).toHaveCount(0);
       });
     }
@@ -528,15 +524,20 @@ test.describe("coarse pointer rows", () => {
       url: `${fixture("task-panel-tabs")}?drawer=1&sheet=1&view=artifacts&tree=1`,
       rowTestId: "epic-sidebar-item-task-panel-tabs-plan",
       triggerTestId: "epic-sidebar-more-task-panel-tabs-plan",
+      confirmsDelete: false,
     },
     {
       name: "Review thread",
       url: `${fixture("task-panel-tabs")}?drawer=1&sheet=1&view=bots&thread=1&many=0`,
       rowTestId: "task-panel-thread-menu-host-task-panel-tabs-thread",
       triggerTestId: "epic-sidebar-more-task-panel-tabs-thread",
+      confirmsDelete: true,
     },
   ]) {
-    test(`${rowCase.name}: Cancel in the drawer restores its first Tab focus ring`, async ({
+    const action = rowCase.confirmsDelete
+      ? "Cancel in the drawer"
+      : "Delete without confirmation in the drawer";
+    test(`${rowCase.name}: ${action} restores its first Tab focus ring`, async ({
       page,
     }) => {
       await page.clock.install();
@@ -560,13 +561,19 @@ test.describe("coarse pointer rows", () => {
         y: Math.round(deleteBox.y + deleteBox.height / 2),
       });
       const cancel = page.getByRole("button", { name: "Cancel" });
-      await expect(cancel).toBeVisible();
-      const cancelBox = await cancel.boundingBox();
-      if (cancelBox === null) throw new Error("Cancel has no touch position");
-      await touchTapAt(page, {
-        x: Math.round(cancelBox.x + cancelBox.width / 2),
-        y: Math.round(cancelBox.y + cancelBox.height / 2),
-      });
+      if (rowCase.confirmsDelete) {
+        await expect(cancel).toBeVisible();
+        const cancelBox = await cancel.boundingBox();
+        if (cancelBox === null) throw new Error("Cancel has no touch position");
+        await touchTapAt(page, {
+          x: Math.round(cancelBox.x + cancelBox.width / 2),
+          y: Math.round(cancelBox.y + cancelBox.height / 2),
+        });
+      } else {
+        await expect(menu(page)).toHaveCount(0);
+        await expect(row).toBeInViewport();
+        await expect(trigger).toBeFocused();
+      }
       await expect(cancel).toBeHidden();
       expect(
         await trigger.evaluate((node) =>

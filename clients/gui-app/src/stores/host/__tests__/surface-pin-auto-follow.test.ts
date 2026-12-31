@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { HostLeaseSnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import {
+  composerSurfaceKey,
   isSurfacePinDeposed,
   isSurfacePinFleetKnown,
   resolvedSurfaceHostId,
@@ -176,11 +177,14 @@ describe("surface pin auto-follow / sticky return", () => {
     );
   });
 
-  it("10. clearPinsForHost removes every surface key pinned to that host and leaves other hosts' pins untouched", () => {
+  it("10. clearPinsForHost removes the keys pinned to that host, but not a composer's, and leaves other hosts' pins untouched", () => {
     const store = useSurfaceHostSelectionStore.getState();
     store.setSelection("surface-1", "host-a");
     store.setSelection("surface-2", "host-a");
     store.setSelection("surface-3", "host-b");
+    // A window's composer keeps its pick until the person picks again.
+    const composer = composerSurfaceKey("window-1");
+    store.setSelection(composer, "host-a");
 
     useSurfaceHostSelectionStore.getState().clearPinsForHost("host-a");
 
@@ -188,6 +192,7 @@ describe("surface pin auto-follow / sticky return", () => {
     expect(selections["surface-1"]).toBeUndefined();
     expect(selections["surface-2"]).toBeUndefined();
     expect(selections["surface-3"]).toBe("host-b");
+    expect(selections[composer]).toBe("host-a");
   });
 
   it("11. clearPinsForHost on a host nobody is pinned to does not change the selections object identity", () => {

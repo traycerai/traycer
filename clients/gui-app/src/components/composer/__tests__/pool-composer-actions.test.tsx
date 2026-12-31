@@ -50,6 +50,7 @@ import { readinessCatalogue } from "@/lib/sandboxes/__tests__/sandbox-catalogue-
 import type { SandboxConfigurationDefaults } from "@/lib/sandboxes/sandbox-stage-model";
 import { useAddHostDialogStore } from "@/stores/settings/add-host-dialog-store";
 import {
+  newBotSurfaceKey,
   newConversationSurfaceKey,
   useSurfaceHostSelectionStore,
 } from "@/stores/host/surface-host-selection-store";
@@ -62,6 +63,7 @@ import { bindAccountPreferences } from "@/lib/persist/preference-storage";
 import { sandboxHostEntry } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { createFakeRunnerHost } from "../../../../__tests__/create-fake-runner-host";
+import type { TaskSandboxScope } from "@/lib/sandboxes/task-sandbox-scope";
 
 const NEW_HOST_ID = "sandbox-under-test";
 const SANDBOX_ID = "sbx_under_test";
@@ -97,6 +99,7 @@ const harness = vi.hoisted(() => {
     createInput: null as SandboxCreateRequest | null,
     user: null as AuthenticatedUser | null,
     catalogue: null as SandboxCatalogue | null,
+    scope: vi.fn<(epicId: string | null) => TaskSandboxScope>(),
     refetchCatalogue: vi.fn<() => Promise<{ data: SandboxCatalogue }>>(),
     entry: null as HostDirectoryEntry | null,
     directoryListeners: new Set<() => void>(),
@@ -162,6 +165,17 @@ vi.mock("@/lib/host", () => {
       };
     },
     createSandbox: harness.createSandbox,
+    listSandboxes: harness.listSandboxes,
+    chosenSignIn: () => ({
+      identityGeneration: harness.originGeneration,
+      accountGeneration: 0,
+      sessionFamily: null,
+      userId: "viewer",
+    }),
+    signInCurrent: (chosen: { readonly identityGeneration: number }) =>
+      harness.originCurrent &&
+      chosen.identityGeneration === harness.originGeneration,
+    supportsCapacityWait: () => false,
     listEnvironments: harness.listEnvironments,
     getTeamEnvironment: harness.getTeamEnvironment,
     attachTaskEnvironment: (request: TaskEnvironmentAttachmentRequest) =>
@@ -174,8 +188,10 @@ vi.mock("@/lib/host", () => {
       ),
   };
   const directory = {
+    awaitsFirstListing: () => false,
     knownHostIds: () => [],
     getLocalEntry: () => null,
+    getLocalHostId: () => null,
     refresh: harness.refreshCreateDirectory,
     findById: (hostId: string) =>
       harness.entry?.hostId === hostId ? harness.entry : null,
@@ -206,6 +222,9 @@ vi.mock("@/hooks/sandboxes/use-sandbox-catalogue-query", () => ({
     isError: harness.catalogue === null,
     refetch: harness.refetchCatalogue,
   }),
+}));
+vi.mock("@/hooks/sandboxes/use-task-sandbox-scope", () => ({
+  useTaskSandboxScope: (epicId: string | null) => harness.scope(epicId),
 }));
 vi.mock("@/hooks/sandboxes/use-sandbox-defaults", () => ({
   useSandboxDefaultsLookup: () => harness.defaults,
@@ -294,7 +313,10 @@ vi.mock("sonner", async (importOriginal) => ({
   toast: { error: harness.toastError, warning: harness.toastWarning },
 }));
 
-import { queryClient as wakeQueryClient } from "@/lib/query-client";
+import {
+  createAppQueryClient,
+  queryClient as wakeQueryClient,
+} from "@/lib/query-client";
 import { PoolComposerActions } from "@/components/composer/pool-composer-actions";
 import { NewConversationModalBody } from "@/components/epic-canvas/sidebar/new-conversation-modal";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -370,6 +392,7 @@ function renderTaskModalActions(epicId: string, tabId: string) {
         hostId="origin-computer"
         releaseNamedHost={() => true}
         dismissPickerRef={{ current: null }}
+        inTile={false}
         onSubmitted={vi.fn()}
       />
     </QueryClientProvider>,
@@ -419,6 +442,9 @@ beforeEach(() => {
   harness.originGeneration = 0;
   harness.defaults.mockReset();
   harness.defaults.mockReturnValue(null);
+  harness.scope.mockReset();
+  // Most cases are about other things, so the task takes every owner's.
+  harness.scope.mockReturnValue({ kind: "any" });
   harness.openSettings.mockReset();
   harness.listEnvironments.mockReset();
   harness.listEnvironments.mockImplementation(() => {
@@ -737,15 +763,17 @@ describe("PoolComposerActions", () => {
       scenario:
         "keeps a listed Personal pick pending past the default budget until the sandbox serves",
       readyAt: 120_001,
+      directoryReads: 60,
       timedOut: false,
     },
     {
       scenario:
         "ignores a late Personal lease after the extended Start deadline without another notice",
       readyAt: 185_001,
+      directoryReads: 61,
       timedOut: true,
     },
-  ])("$scenario", async ({ readyAt, timedOut }) => {
+  ])("$scenario", async ({ readyAt, directoryReads, timedOut }) => {
     vi.useFakeTimers();
     acceptCreate(185_000);
     authority.publishFleet([PERSONAL_SANDBOX], null);
@@ -767,7 +795,9 @@ describe("PoolComposerActions", () => {
     expect(harness.runSandboxVerb).toHaveBeenCalledOnce();
 
     await advanceClock(readyAt);
-    expect(harness.refreshWakeDirectory).toHaveBeenCalledOnce();
+    // This directory never lists the sandbox awake, so after the wake it is
+    // read again until the reads give up, 2 minutes on.
+    expect(harness.refreshWakeDirectory).toHaveBeenCalledTimes(directoryReads);
     expect(harness.place).not.toHaveBeenCalled();
     expect(start.matches(":disabled")).toBe(!timedOut);
     if (timedOut) {
@@ -1117,14 +1147,76 @@ describe("PoolComposerActions", () => {
     },
   );
 
+  it("says why a create failed after its answer and frees the Start button", async () => {
+    vi.useFakeTimers();
+    acceptCreate(undefined);
+    harness.listSandboxes.mockResolvedValue({
+      kind: "ok",
+      response: {
+        sandboxes: [
+          sandboxSummaryFixture({
+            id: SANDBOX_ID,
+            hostId: NEW_HOST_ID,
+            state: "failed",
+            failureCode: "boot-timeout",
+            lastTransitionAt: new Date(2026, 9, 25, 11, 1).getTime(),
+          }),
+        ],
+      },
+    });
+    harness.listSandboxes.mockResolvedValueOnce({
+      kind: "ok",
+      response: {
+        sandboxes: [
+          sandboxSummaryFixture({
+            id: SANDBOX_ID,
+            hostId: NEW_HOST_ID,
+            state: "creating",
+          }),
+        ],
+      },
+    });
+    // The app's client serves a list from cache for a minute; the wait must
+    // read past that.
+    renderActionsWithOrigin(null, { queryClient: createAppQueryClient() });
+    const button = await pressStart();
+    await advanceClock(2_000);
+    expect(button.hasAttribute("disabled")).toBe(true);
+    expect(harness.toastError).not.toHaveBeenCalled();
+
+    await advanceClock(2_000);
+
+    expect(harness.toastError).toHaveBeenCalledExactlyOnceWith(
+      "Couldn't start build-box at 11:01 · The sandbox took too long to start. · SBX-0414",
+    );
+    expect(button.hasAttribute("disabled")).toBe(false);
+    expect(harness.place).not.toHaveBeenCalled();
+    expect(harness.openTransport).not.toHaveBeenCalled();
+  });
+
+  it("reads the directory again as soon as the created sandbox's row turns awake", async () => {
+    vi.useFakeTimers();
+    acceptCreate(undefined);
+    harness.listSandboxes.mockResolvedValue(sandboxList("awake", undefined));
+    renderActions(null);
+    await pressStart();
+    await advanceClock(0);
+    // The create's own answer.
+    expect(harness.refreshCreateDirectory).toHaveBeenCalledTimes(1);
+
+    await advanceClock(2_000);
+
+    expect(harness.listSandboxes).toHaveBeenCalledOnce();
+    expect(harness.refreshCreateDirectory).toHaveBeenCalledTimes(2);
+  });
+
   it.each(["new", "repeated"])(
     "preserves a %s New agent pin when a Personal start from a chat finishes",
     async (choice) => {
       const destination = newConversationSurfaceKey("chat-start");
+      const pin = newBotSurfaceKey("chat-start");
       const pick = (hostId: string) =>
-        useSurfaceHostSelectionStore
-          .getState()
-          .setSelection(destination, hostId);
+        useSurfaceHostSelectionStore.getState().setSelection(pin, hostId);
       if (choice === "repeated") pick(COMPETING_COMPUTER.hostId);
       harness.place.mockImplementation(pick);
       acceptCreate(undefined);
@@ -1147,12 +1239,70 @@ describe("PoolComposerActions", () => {
       });
 
       await waitFor(() => expect(button.matches(":disabled")).toBe(false));
-      expect(
-        useSurfaceHostSelectionStore.getState().selections[destination],
-      ).toBe(COMPETING_COMPUTER.hostId);
+      expect(useSurfaceHostSelectionStore.getState().selections[pin]).toBe(
+        COMPETING_COMPUTER.hostId,
+      );
       expect(harness.closeTransport).toHaveBeenCalledOnce();
     },
   );
+
+  it("offers no second start to another surface of the task while one runs, and still one to another task", async () => {
+    acceptCreate(undefined);
+    publishSandbox(sandboxHostEntry(NEW_HOST_ID, null));
+    const queryClient = new QueryClient({
+      defaultOptions: {
+        queries: { retry: false },
+        mutations: { retry: false },
+      },
+    });
+    render(
+      <RunnerHostProvider runnerHost={requireRunnerHost()}>
+        <QueryClientProvider client={queryClient}>
+          {[
+            ["chat-a", "epic-one"],
+            ["chat-b", "epic-one"],
+            ["other-task", "epic-two"],
+          ].map(([surfaceKey, epicId]) => (
+            <div key={surfaceKey} data-testid={surfaceKey}>
+              <PoolComposerActions
+                epicId={epicId}
+                surfaceKey={surfaceKey}
+                place={harness.place}
+                watchPlacement={null}
+                releaseNamedHostOnConnect={null}
+                afterSandboxReady={null}
+              />
+            </div>
+          ))}
+        </QueryClientProvider>
+      </RunnerHostProvider>,
+    );
+    const startIn = (surfaceKey: string) =>
+      within(screen.getByTestId(surfaceKey)).getByRole("button", {
+        name: "Start a sandbox",
+      });
+    expect(startIn("chat-b").matches(":disabled")).toBe(false);
+
+    await changeFixture(() => {
+      fireEvent.click(startIn("chat-a"));
+    });
+
+    await waitFor(() =>
+      expect(startIn("chat-b").matches(":disabled")).toBe(true),
+    );
+    fireEvent.click(startIn("chat-b"));
+    expect(harness.createSandbox).toHaveBeenCalledTimes(1);
+    expect(startIn("other-task").matches(":disabled")).toBe(false);
+
+    await waitFor(() =>
+      expect(harness.openTransport).toHaveBeenCalledWith(NEW_HOST_ID),
+    );
+    await changeFixture(() => {
+      authority.publishFleet([PERSONAL_SANDBOX], null);
+      authority.connectComputer(NEW_HOST_ID);
+    });
+    await waitFor(() => expect(harness.place).toHaveBeenCalledOnce());
+  });
 
   it("preserves a New agent sandbox picked while a chat start reloads the catalogue", async () => {
     const destination = newConversationSurfaceKey("chat-start");
@@ -1383,7 +1533,11 @@ describe("PoolComposerActions", () => {
     );
     await changeFixture(() => teamSandboxReady(false));
     await waitFor(() =>
-      expect(harness.place).toHaveBeenCalledExactlyOnceWith(NEW_HOST_ID),
+      expect(
+        useSurfaceHostSelectionStore.getState().selections[
+          newBotSurfaceKey(epicId)
+        ],
+      ).toBe(NEW_HOST_ID),
     );
 
     expect(harness.createSandbox).toHaveBeenCalledTimes(1);
@@ -1622,7 +1776,8 @@ describe("PoolComposerActions", () => {
       status: 403,
       text: JSON.stringify({ error: "This viewer cannot change grants" }),
       createExpected: false,
-      refusal: "Ask the task's owner to continue it on a team host.",
+      refusal:
+        "This task can't use that team's computers. Choose another computer or sandbox.",
     },
     {
       scenario:
@@ -1674,7 +1829,8 @@ describe("PoolComposerActions", () => {
       status: 403,
       text: "invalid JSON",
       createExpected: false,
-      refusal: "Ask the task's owner to continue it on a team host.",
+      refusal:
+        "This task can't use that team's computers. Choose another computer or sandbox.",
     },
     {
       scenario:
@@ -1999,6 +2155,61 @@ describe("PoolComposerActions", () => {
     await waitFor(() => expect(harness.events).toEqual(["attach-succeeded"]));
     expect(harness.createSandbox).not.toHaveBeenCalled();
     expect(harness.toastError).not.toHaveBeenCalled();
+  });
+
+  it("lists no team sandbox for a personal task", async () => {
+    harness.scope.mockReturnValue({
+      kind: "known",
+      teamId: null,
+    });
+    renderActions("epic-personal");
+
+    fireEvent.pointerDown(
+      screen.getByRole("button", { name: "Host: none selected" }),
+      { button: 0 },
+    );
+    const rows = await screen.findAllByRole("menuitem", {
+      name: /New .* sandbox/,
+    });
+
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.textContent).toContain("New Personal sandbox");
+  });
+
+  it("lists only the team's sandbox for a team task and starts it in the team", async () => {
+    harness.scope.mockReturnValue({
+      kind: "known",
+      teamId: "team-1",
+    });
+    renderActions("epic-team");
+
+    fireEvent.pointerDown(
+      screen.getByRole("button", { name: "Host: none selected" }),
+      { button: 0 },
+    );
+    const rows = await screen.findAllByRole("menuitem", {
+      name: /New .* sandbox/,
+    });
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.textContent).not.toContain("Personal");
+    fireEvent.keyDown(document, { key: "Escape", code: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+
+    await pressStart();
+
+    await waitFor(() => expect(harness.createSandbox).toHaveBeenCalledOnce());
+    expect(harness.createInput).toMatchObject({ environmentId: "team-env" });
+  });
+
+  it("holds Start a sandbox while the task's access list is being read", () => {
+    harness.scope.mockReturnValue({ kind: "pending" });
+    renderActions("epic-unread");
+
+    expect(
+      screen
+        .getByRole("button", { name: /Start a sandbox/ })
+        .matches(":disabled"),
+    ).toBe(true);
   });
 
   it("opens the existing Add host flow from Connect a computer", () => {

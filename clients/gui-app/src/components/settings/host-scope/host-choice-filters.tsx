@@ -1,5 +1,4 @@
 import { useMemo, type ReactNode } from "react";
-import { Button } from "@/components/ui/button";
 import {
   Select,
   SelectContent,
@@ -13,6 +12,7 @@ import {
   type HostTypeFilter,
 } from "./host-choice-model";
 import { HOST_SWITCHER_LIST_ATTRIBUTE } from "./host-switcher-portal";
+import { HostTypeChips } from "./host-type-chips";
 
 const TYPE_LABELS = {
   all: "All",
@@ -74,32 +74,12 @@ export function HostChoiceFilters(props: {
     // The owner filter shares the chips' line while both fit, and takes the
     // next line when they do not.
     <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 px-2 py-1">
-      {/* One line at any width: a chip that does not fit scrolls into view. */}
-      <div
-        role="group"
-        aria-label="Filter by type"
-        className="flex max-w-full gap-0.5 overflow-x-auto overscroll-contain [scrollbar-width:none]"
-      >
-        {types.map((type) => (
-          <Button
-            key={type}
-            type="button"
-            size="segment"
-            variant="ghost"
-            className="shrink-0"
-            aria-pressed={props.filter === type}
-            onClick={(event) => {
-              event.currentTarget.scrollIntoView({
-                block: "nearest",
-                inline: "nearest",
-              });
-              props.onFilter(type);
-            }}
-          >
-            {TYPE_LABELS[type]}
-          </Button>
-        ))}
-      </div>
+      <HostTypeChips
+        types={types}
+        labels={TYPE_LABELS}
+        value={props.filter}
+        onChange={props.onFilter}
+      />
       {showOwners ? (
         <div className="ms-auto flex min-w-0">
           <Select

@@ -1,3 +1,4 @@
+import type { PendingComposerSave } from "@traycer-clients/shared/landing-send-operations";
 import { chatDraftAddressFromKey } from "@traycer-clients/shared/chat-draft-address";
 import { persistedComposerDraftId } from "@traycer-clients/shared/legacy-composer-draft-id";
 import {
@@ -11,11 +12,13 @@ import {
 } from "@traycer-clients/shared/draft-take-operations";
 import {
   admitAuthoredDraftEdit,
+  behindComposerSave,
   draftRestoreVerdict,
   moveDraftPayload,
   prepareDraftTake,
   type DraftRestoreConflict,
   type DraftTakeSlot,
+  returnBesidePick,
 } from "./draft-takes";
 import type { DraftRestoreExpectation } from "@traycer-clients/shared/landing-send-operations";
 import { hasLegacySendPayload } from "@traycer-clients/shared/undelivered-sends-operations";
@@ -309,7 +312,11 @@ interface WriteStreak {
 
 /** What an edit makes of the live record. */
 type RecordEditResult =
-  | { readonly kind: "set"; readonly value: DesktopStateRecordValue }
+  | {
+      readonly kind: "set";
+      readonly value: DesktopStateRecordValue;
+      readonly draftProjection?: true;
+    }
   | { readonly kind: "unchanged" }
   | { readonly kind: "refused"; readonly refusal: string };
 
@@ -599,6 +606,11 @@ export class DesktopStateService {
   // the pre-update slot. The winning write must still retire that raw ID.
   private readonly pendingDraftSlots = new Map<string, string | null>();
   private readonly takenDraftAddresses = new Map<string, DraftTakeAddress>();
+  /**
+   * By the id a take left its box, the draft that took it back: text deleted
+   * from that one since stays deleted.
+   */
+  private readonly returnedTakes = new Map<string, string>();
   /**
    * By slot key, the draft id a host delete took off that address's row in a
    * window's renderer. The row in the record can still carry it until that
@@ -1119,7 +1131,7 @@ export class DesktopStateService {
             }
           }
           return edit !== undefined
-            ? recordEditResult(this.editOutcome(unit, record, edit))
+            ? this.preferenceChange(unit, record, edit)
             : value === undefined
               ? { kind: "unchanged" as const }
               : { kind: "set" as const, value };
@@ -1128,6 +1140,45 @@ export class DesktopStateService {
         () => admit(request.id),
       );
     });
+  }
+
+  private preferenceChange(
+    unit: RecordUnit,
+    before: DesktopStateRecordValue | null,
+    edit: PreferenceEdit,
+  ): RecordEditResult {
+    const result = recordEditResult(this.editOutcome(unit, before, edit));
+    if (result.kind !== "set" || unit.route.file !== "composer-drafts-by-task")
+      return result;
+    // A save goes through preference storage, unlike a keystroke. Project
+    // the accepted row too, so the next writer starts on the saved text.
+    const previous = asRecordValue(
+      asRecordValue(before?.state ?? null)?.drafts ?? null,
+    );
+    const next = asRecordValue(
+      asRecordValue(result.value.state ?? null)?.drafts ?? null,
+    );
+    for (const { path } of edit.fields) {
+      const [map, key] = path;
+      if (
+        map !== "drafts" ||
+        key === undefined ||
+        previous?.[key] === next?.[key]
+      )
+        continue;
+      const old = parseMirroredDraftRow(previous?.[key]);
+      const row = parseMirroredDraftRow(next?.[key]);
+      if (
+        old?.draftId &&
+        row?.draftId === old.draftId &&
+        (row.draftEditId ?? null) === (old.draftEditId ?? null) &&
+        old.generation !== old.syncedGeneration &&
+        (row.generation === row.syncedGeneration ||
+          row.hostRevision !== old.hostRevision)
+      )
+        return { ...result, draftProjection: true };
+    }
+    return result;
   }
 
   private mayReleaseLandingSlot(unit: RecordUnit, slot: string): boolean {
@@ -1749,15 +1800,25 @@ export class DesktopStateService {
           unit.confirmedFailures = 0;
         }
       }
-      unit.current = { value: value, revision: this.nextRevision() };
-      unit.durable = unit.current;
-      unit.dirty = false;
+      unit.current = { value, revision: this.nextRevision() };
       unit.unlinkOwed = false;
       this.dropHeldEdits(unit);
       unit.editSeq += 1;
-      this.settleDurable(unit, unit.editSeq);
-      cancelTimers(unit);
-      await this.retireAfterCommit(unit, marked);
+      if (outcome.kind === "committed") {
+        unit.durable = unit.current;
+        unit.dirty = false;
+        this.settleDurable(unit, unit.editSeq);
+        cancelTimers(unit);
+        await this.retireAfterCommit(unit, marked);
+      } else {
+        // The new bytes are live, but the directory sync is still owed.
+        unit.dirty = true;
+        unit.batch?.cancel();
+        unit.batch = null;
+        this.noteOutcome(unit, unit.route.key, outcome);
+        this.answerOwed(unit, unit.editSeq);
+        this.scheduleRetry(unit, () => this.writeRecord(unit));
+      }
       this.emitRecord(request.requestId, unit);
       return {
         requestId: request.requestId,
@@ -1955,6 +2016,7 @@ export class DesktopStateService {
     this.draftTakeSlots.clear();
     this.pendingDraftSlots.clear();
     this.takenDraftAddresses.clear();
+    this.returnedTakes.clear();
     this.releasedDraftIds.clear();
     this.admittedDraftEdits.clear();
     this.ledger.blocked = false;
@@ -3995,7 +4057,12 @@ export class DesktopStateService {
         applied = { outcome: "refused", refusal: result.refusal };
         break;
     }
-    const published = this.publishRecord(requestId, unit, applied, false);
+    const published = this.publishRecord(
+      requestId,
+      unit,
+      applied,
+      result.kind === "set" && result.draftProjection === true,
+    );
     return { applied, published };
   }
 
@@ -4363,7 +4430,22 @@ export class DesktopStateService {
       this.landingStagingRetirements?.retiredState(edit.draftId) === "retired"
     )
       return null;
-    const slot = admitAuthoredDraftEdit(edit, current);
+    const released =
+      current === null &&
+      edit.address.kind === "chat-composer" &&
+      this.draftSlotReleased(address, edit.draftId);
+    const slot = admitAuthoredDraftEdit(
+      edit,
+      released
+        ? {
+            draftId: crypto.randomUUID(),
+            used: false,
+            leased: true,
+            editId: null,
+            row: null,
+          }
+        : current,
+    );
     if (slot === null) return null;
     if (slot.draftId !== edit.draftId)
       this.takenDraftAddresses.set(edit.draftId, address);
@@ -4406,8 +4488,92 @@ export class DesktopStateService {
           "retired")
     )
       return null;
+    // A deleted row's unsent suffix needs a new id. Only the window
+    // still looking at the exact edit above can install that successor.
+    if (expected.kind === "row" && expected.replaceDeleted) {
+      if (
+        address.kind !== "chat-composer" ||
+        expected.editId === null ||
+        edit.draftId === expected.draftId ||
+        taken !== undefined
+      )
+        return null;
+      const next = admitAuthoredDraftEdit(edit, null);
+      return next && { kind: "admit", slot: { ...next, leased: true } };
+    }
     const slot = admitAuthoredDraftEdit(edit, current);
     return slot === null ? null : { kind: "admit", slot };
+  }
+
+  composerSlotRow(address: DraftTakeAddress, draftId: string): string | null {
+    const slot = this.draftTakeSlot(address);
+    if (slot?.draftId !== draftId || !slot.row) return null;
+    return JSON.stringify({
+      ...parseMirroredDraftRow(slot.row),
+      draftEditId: slot.editId,
+    });
+  }
+
+  // The answering window may itself be several edits behind. Only the
+  // slot can advance the shared base without undoing those later edits.
+  acceptComposerSave(
+    address: DraftTakeAddress,
+    draftId: string,
+    editId: string | null,
+    save: PendingComposerSave,
+    revision: number,
+  ): void {
+    const slot = this.draftTakeSlot(address);
+    if (slot?.draftId !== draftId || this.draftSlotReleased(address, draftId))
+      return;
+    const row = parseMirroredDraftRow(slot.row);
+    if (
+      !row ||
+      typeof row.hostRevision !== "number" ||
+      row.hostRevision >= revision ||
+      (row.ownerHostId && row.ownerHostId !== save.hostId) ||
+      (row.hostRevision > 0 && (row.numberedBy === "cloud") !== save.cloud)
+    )
+      return;
+    const same =
+      slot.editId === editId && jsonValuesEqual(row.content, save.content);
+    this.installDraftTakeSlot(
+      address,
+      {
+        ...slot,
+        row: JSON.stringify({
+          ...row,
+          ownerHostId: save.hostId,
+          origin: "own",
+          hostRevision: revision,
+          numberedBy: save.cloud ? "cloud" : undefined,
+          syncedGeneration: same ? row.generation : row.syncedGeneration,
+          desktopEditBase: same ? undefined : save.content,
+          desktopEditStart: same ? undefined : row.desktopEditStart,
+        }),
+      },
+      null,
+    );
+  }
+
+  matchingComposerEdit(
+    address: DraftTakeAddress,
+    draftId: string,
+    editId: string | null,
+    acknowledgedRevision: number | undefined,
+  ): Readonly<Record<string, unknown>> | null {
+    const slot = this.draftTakeSlot(address);
+    if (slot?.draftId !== draftId || slot.editId !== editId) return null;
+    const row = parseMirroredDraftRow(slot.row);
+    // A delayed tombstone may now apply to a clean row. A newer host
+    // revision can share the same edit stamp, so also check the revision.
+    if (acknowledgedRevision !== undefined)
+      return row?.hostRevision === acknowledgedRevision ? row : null;
+    return typeof row?.generation === "number" &&
+      typeof row.syncedGeneration === "number" &&
+      row.generation > row.syncedGeneration
+      ? row
+      : null;
   }
 
   /** The id the address's edits resolve onto now, if it holds one. */
@@ -4488,13 +4654,6 @@ export class DesktopStateService {
     return "reinstalled";
   }
 
-  occupyDraftSlot(address: DraftTakeAddress, clearRevision: number): void {
-    if (clearRevision !== this.clearRevision) return;
-    const slot = this.draftTakeSlot(address);
-    if (slot?.leased === true && !slot.used)
-      this.installDraftTakeSlot(address, { ...slot, used: true }, null);
-  }
-
   /**
    * A host delete took `draftId` off the address's row: an edit there is no
    * longer resolved onto it. Released only when it is the id the address's
@@ -4505,10 +4664,20 @@ export class DesktopStateService {
     address: DraftTakeAddress,
     draftId: string,
     clearRevision: number,
+    clearSharedEdit: boolean,
   ): void {
     if (clearRevision !== this.clearRevision) return;
     const slotKey = draftTakeSlotKey(address);
-    const resolved = this.draftTakeSlot(address)?.draftId;
+    const live = this.draftTakeSlot(address);
+    const resolved = live?.draftId;
+    if (
+      !clearSharedEdit &&
+      address.kind === "chat-composer" &&
+      live?.draftId === draftId
+    ) {
+      const row = parseMirroredDraftRow(live.row);
+      if (row && row.generation !== row.syncedGeneration) return;
+    }
     // No row write stands on the deleted id's edits any more, whether or not
     // the cleared row has already landed.
     if (this.draftTakeSlots.get(slotKey)?.draftId === draftId) {
@@ -4517,6 +4686,16 @@ export class DesktopStateService {
     }
     if (resolved !== draftId) return;
     this.releasedDraftIds.set(slotKey, draftId);
+    if (clearSharedEdit) {
+      // No local additions survived the deletion. Publish the empty slot
+      // now, including to windows with no connection to the host.
+      this.installDraftTakeSlot(
+        address,
+        { draftId, row: null, editId: null, leased: true, used: false },
+        null,
+      );
+      return;
+    }
     this.runTurn(() => {
       const unit = this.loadedRecord({
         key: draftTakeRecordKey(address),
@@ -4599,27 +4778,58 @@ export class DesktopStateService {
     const slot =
       this.draftTakeSlot(take.address) ??
       this.unstampedPreClaimSlot(take.address);
-    return slot === null
-      ? newAddress
-      : slot.draftId === take.freshId && !slot.used;
+    if (slot === null) return newAddress;
+    if (slot.draftId === take.freshId && !slot.used) return true;
+    // A pick made in the box since is saved under an id of the window's own.
+    return (
+      take.address.kind === "new-chat" &&
+      !this.returnedTakes.has(take.freshId) &&
+      holdsChoicesOnly(slot.row)
+    );
   }
 
   restoreChatDraftTake(take: DraftTake, newAddress: boolean): boolean {
     if (!this.canRestoreChatDraftTake(take, newAddress)) return false;
     const submitted = parseMirroredDraftRow(take.submitted);
     if (submitted === null) return false;
+    const stamped = this.draftTakeSlot(take.address);
+    const unstamped =
+      stamped === null ? this.unstampedPreClaimSlot(take.address) : null;
+    const slot = stamped ?? unstamped;
+    const picked = slot === null ? null : parseMirroredDraftRow(slot.row);
+    const draftId =
+      slot === null || picked === null ? take.freshId : slot.draftId;
+    const editId = picked === null ? null : `returned:${take.freshId}`;
+    this.returnedTakes.set(take.freshId, draftId);
     this.installDraftTakeSlot(
       take.address,
       {
-        draftId: take.freshId,
-        row: moveDraftPayload(submitted, take.freshId, take.address.kind),
-        editId: null,
+        draftId,
+        row:
+          picked === null || editId === null
+            ? moveDraftPayload(submitted, draftId, take.address.kind)
+            : returnBesidePick(submitted, { ...picked, draftId }, editId),
+        editId,
         leased: true,
         used: true,
       },
-      null,
+      unstamped === null ? null : unstamped.draftId,
     );
     return true;
+  }
+
+  /** The draft a take went back to, or would go back to now. */
+  chatDraftReturnId(take: DraftTake): string {
+    const returned = this.returnedTakes.get(take.freshId);
+    if (returned !== undefined) return returned;
+    const slot =
+      this.draftTakeSlot(take.address) ??
+      this.unstampedPreClaimSlot(take.address);
+    return take.address.kind === "new-chat" &&
+      slot !== null &&
+      holdsChoicesOnly(slot.row)
+      ? slot.draftId
+      : take.freshId;
   }
 
   private draftTakeSlot(address: DraftTakeAddress): DraftTakeSlot | null {
@@ -4926,8 +5136,28 @@ export class DesktopStateService {
               ? "chat-composer"
               : null;
         if (kind === null) return true;
+        // The preference copy of an authored edit can follow its slot
+        // write. Do not undo the newer base main carried into that edit.
+        if (
+          kind === "chat-composer" &&
+          current &&
+          current.draftId === row?.draftId &&
+          (current.draftEditId ?? null) === (row.draftEditId ?? null) &&
+          behindComposerSave(row, current) &&
+          jsonValuesEqual(current.content, row.content)
+        )
+          return false;
         const slot = this.draftTakeSlots.get(draftTakeSlotKey({ kind, key }));
         if (slot === undefined) return true;
+        // A send leaves its box an id for the next text typed there. Until an
+        // edit takes that id, another draft of the chat, as one a host sends
+        // from another device, fills the box under its own.
+        if (
+          row !== null &&
+          !slot.used &&
+          !this.takenDraftAddresses.has(row.draftId)
+        )
+          return true;
         // Any row, one without an id included, stands only on the latest edit
         // main admitted for the address: a window that has not seen it cannot
         // replace it.
@@ -5369,6 +5599,21 @@ function neverTypedComposerRow(row: SerializedMirroredDraftRow): boolean {
     (row.origin ?? null) === null &&
     (row.supersedes ?? null) === null &&
     (row.ownerHostId ?? null) === null
+  );
+}
+
+/**
+ * A New bot row with settings or folders the person picked, but no message: a
+ * returned message goes beside them. Anything not known to be empty is a
+ * message of its own.
+ */
+function holdsChoicesOnly(serialized: string | null): boolean {
+  const row = parseMirroredDraftRow(serialized);
+  if (row === null) return false;
+  const captures = row.captures ?? null;
+  return (
+    captures === null &&
+    ((row.content ?? null) === null || isEmptyComposerDocument(row.content))
   );
 }
 

@@ -60,6 +60,7 @@ const dialogMocks = vi.hoisted(() => ({
   /** Every `epic.createChat` the dialog sent, with the client it was sent on. */
   creates: [] as Array<{ readonly client: unknown; readonly input: unknown }>,
   events: [] as string[],
+  completeCreates: false,
   clientsByHostId: new Map<string, unknown>(),
   /** The host the app-wide (effective) client belongs to. */
   appWideHostId: "tab-host-id",
@@ -81,9 +82,22 @@ vi.mock("sonner", async (importOriginal) => {
 
 vi.mock("@/hooks/epic/use-epic-chat-mutations", () => ({
   useEpicCreateChatForHostClient: (client: unknown) => ({
-    mutate: (input: unknown) => {
+    mutate: (
+      input: unknown,
+      options:
+        | {
+            readonly onSuccess?: (result: {
+              readonly chatId: string;
+              readonly refusal?: undefined;
+            }) => void;
+          }
+        | undefined,
+    ) => {
       dialogMocks.events.push("create");
       dialogMocks.creates.push({ client, input });
+      if (dialogMocks.completeCreates) {
+        options?.onSuccess?.({ chatId: "forked-chat" });
+      }
     },
     isPending: false,
     error: null,
@@ -252,12 +266,10 @@ vi.mock("@/hooks/harnesses/use-gui-harness-catalog", () => ({
   }),
 }));
 
-// The attach is what this suite is about: the team sandbox's own agent check
-// (`sandbox-send-gates.test.tsx`) holds nothing here.
-vi.mock("@/hooks/sandboxes/use-sandbox-agent-gate", () => ({
-  useSandboxAgentGate: () => ({ blocked: false, hint: null, notice: null }),
-}));
-
+import {
+  newBotSurfaceKey,
+  useSurfaceHostSelectionStore,
+} from "@/stores/host/surface-host-selection-store";
 import { ChatForkDialog, type ChatForkDialogTarget } from "../chat-fork-dialog";
 import { useWorktreeIntentStagingStore } from "@/stores/worktree/worktree-intent-staging-store";
 import { useSeededWorkspaceSnapshotStore } from "@/stores/worktree/seeded-workspace-snapshot-store";
@@ -266,7 +278,8 @@ import {
   useEnvironmentArmChats,
 } from "@/hooks/environment/use-environment-arms";
 
-const FORBIDDEN_COPY = "Ask the task's owner to continue it on a team host.";
+const FORBIDDEN_COPY =
+  "This task can't use that team's computers. Choose another computer or sandbox.";
 
 /** An arm stream the pool can end as it ends one for an unattached task. */
 class ArmSession extends FakeStreamSession {
@@ -602,7 +615,6 @@ function forkTarget(): ChatForkDialogTarget {
     sourceChatId: "source-chat",
     sourceChatTitle: "Source chat",
     assistantMessageId: "assistant-message-1",
-    interviewBlockId: null,
     parentId: null,
     settingsSeed: SETTINGS_SEED,
     workspaceSeed: {
@@ -622,9 +634,6 @@ function forkTarget(): ChatForkDialogTarget {
         ],
       },
     },
-    seedIntentOverride: null,
-    carriedInterviews: "settled",
-    forkMode: "plain",
     initialHostId: TEAM_HOST_ID,
     onlyHostIds: null,
     stagedSandbox: null,
@@ -710,7 +719,9 @@ describe("ChatForkDialog continuing a personal task on a team host", () => {
   beforeEach(async () => {
     dialogMocks.creates.length = 0;
     dialogMocks.events.length = 0;
+    dialogMocks.completeCreates = false;
     dialogMocks.toastError.mockReset();
+    useSurfaceHostSelectionStore.getState().resetForTests();
     attachCalls.length = 0;
     heldAttachmentPost = null;
     onOpenChange.mockReset();
@@ -801,9 +812,10 @@ describe("ChatForkDialog continuing a personal task on a team host", () => {
   });
 
   afterEach(() => {
-    publishEnvironmentArmScope(null, false);
+    publishEnvironmentArmScope(null, "ready", false);
     resetNegotiatedManifests();
     resetHostConnectionRegistryForTest();
+    useSurfaceHostSelectionStore.getState().resetForTests();
     useWorktreeIntentStagingStore.getState().resetForTests();
     useSeededWorkspaceSnapshotStore.getState().resetForTests();
     cleanup();
@@ -1122,11 +1134,12 @@ describe("ChatForkDialog continuing a personal task on a team host", () => {
       {
         poolHostId: "pool-host-id",
         client: pool,
-        viewerId: "viewer-1",
+        viewerId: "user-a",
         environmentIds: [TEAM_ENVIRONMENT_ID],
         environmentIdByTeamId: new Map([[TEAM_ID, TEAM_ENVIRONMENT_ID]]),
         supported: new Set(["environment.chats.subscribe"]),
       },
+      "ready",
       false,
     );
     const arm = renderHook(() => useEnvironmentArmChats("epic-test"));
@@ -1169,11 +1182,12 @@ describe("ChatForkDialog continuing a personal task on a team host", () => {
       {
         poolHostId: "pool-host-id",
         client: pool,
-        viewerId: "viewer-1",
+        viewerId: "user-a",
         environmentIds: [TEAM_ENVIRONMENT_ID],
         environmentIdByTeamId: new Map([[TEAM_ID, TEAM_ENVIRONMENT_ID]]),
         supported: new Set(["environment.chats.subscribe"]),
       },
+      "ready",
       false,
     );
     const arm = renderHook(() => useEnvironmentArmChats("epic-test"));
@@ -1204,5 +1218,25 @@ describe("ChatForkDialog continuing a personal task on a team host", () => {
     expect(arm.result.current.map((chat) => chat.identity.chatId)).toEqual([
       "team-fork",
     ]);
+  });
+
+  it("keeps a task pin changed while waiting for the team attachment after the fork is created", async () => {
+    dialogMocks.completeCreates = true;
+    const pinKey = newBotSurfaceKey("epic-test");
+    useSurfaceHostSelectionStore.getState().setSelection(pinKey, TAB_HOST_ID);
+    await startFork();
+
+    act(() => {
+      useSurfaceHostSelectionStore.getState().setSelection(pinKey, "host-b");
+    });
+
+    attachCalls[0]?.settle("resolve");
+    await waitFor(() => {
+      expect(dialogMocks.creates).toHaveLength(1);
+    });
+
+    expect(useSurfaceHostSelectionStore.getState().selections[pinKey]).toBe(
+      "host-b",
+    );
   });
 });

@@ -1,6 +1,6 @@
 import { useEffect, type ReactElement } from "react";
 import { createRoot } from "react-dom/client";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { AuthLandingPage } from "@/components/auth/auth-landing-page";
@@ -20,6 +20,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * THE SIGN-IN PAGE UNDER EVERY THEME: the real `AuthLandingPage`, in one of
@@ -130,9 +131,7 @@ export function DriveState(): null {
   return null;
 }
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 
 export function SignInThemeContrastFixture(): ReactElement {
   return (

@@ -1,5 +1,6 @@
 import { createContext, use } from "react";
-import { useCourierChatScope } from "@/components/courier/courier-chat-scope";
+import { OpeningBotContext } from "@/components/courier/chat-history-fact";
+import { CourierChatScopeContext } from "@/components/courier/courier-chat-scope";
 import { useCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { cn } from "@/lib/utils";
@@ -16,22 +17,19 @@ export function useCourierTouchLine(): boolean {
 }
 
 /**
- * Whether a bot's conversation draws its bubbles for a pointer: off a touch
- * screen, in a conversation whose bubbles draw actions (a bot's chat scope),
- * where a bubble's actions show on its top edge while the pointer is on it.
- * Its bubbles then keep the same 3rem free on the side away from their
- * sender, the bot's and the person's alike (`COURIER_BOT_BUBBLE_WIDTH`,
- * `COURIER_PERSON_BUBBLE_WIDTH`).
+ * Reserve the far-side action margin while a bot record is pending.
+ * Its actions can arrive after the transcript and wrap an inline time.
  */
 export function useCourierPointerBubbles(): boolean {
   const touch = useCourierTouchLine();
-  const scope = useCourierChatScope();
-  return !touch && scope !== null;
+  const scope = use(CourierChatScopeContext);
+  const opening = use(OpeningBotContext);
+  return !touch && (scope !== null || opening !== null);
 }
 
 /**
  * A bubble action's button size, as its line places it: `icon-xs` (24px) in
- * the capsule on the bubble's top edge, `icon-sm-touch` (a 44px target) on a
+ * the pointer's capsule, `icon-sm-touch` (a 44px target) on a
  * touch screen.
  */
 export type CourierActionSize = "icon-xs" | "icon-sm-touch";

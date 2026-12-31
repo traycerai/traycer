@@ -1,14 +1,16 @@
 /**
  * The rows a session swapped out in place was showing, held by its successor
- * until the successor's own first list answer replaces them.
+ * until something the successor hears settles each one.
  *
  * A successor is installed once its snapshot is ready, and its record rows come
  * only from its own list read, which starts after it is mounted. Without these
- * the agents list is empty for that round trip. They are display rows, not
- * records: held beside a record table's rows and unioned in at publish behind
- * every real row and stand-in, the way pending creations are, and they live
- * only until the first answer, so nothing reconciles against them. No write may
- * act on one: the store publishes which rows they are (`RecordStandIns`).
+ * the agents list is empty for that round trip, and for as long as the
+ * successor's host lists fewer chats than the task has: a host is the authority
+ * only for the chats that live on it, and its copy of the others can be
+ * unfilled. They are display rows, not records: held beside a record table's
+ * rows and unioned in at publish behind every real row and stand-in, the way
+ * pending creations are, so nothing reconciles against them. No write may act
+ * on one: the store publishes which rows they are (`RecordStandIns`).
  */
 
 export interface SliceOf<TRow> {
@@ -28,15 +30,19 @@ export interface ProvisionalRecordRows<
 > {
   /**
    * Replaces the held rows with `entries`, as `viewerUserId` was shown them.
-   * Refused once the table's first list answer has landed: that answer is what
-   * these rows stand in for. A row dropped since this table was created is
-   * never held again.
+   * Refused once the table's first list answer has landed or its read failed.
+   * A row dropped since this table was created is never held again.
    */
   carry(
     entries: readonly ProvisionalEntry<TRow, TSource>[],
     viewerUserId: string,
   ): boolean;
-  /** The first list answer landed, or the list read failed: drop them all. */
+  /** A list answer landed: drop the rows it settles, and hold no later carry. */
+  answer(settles: (entry: ProvisionalEntry<TRow, TSource>) => boolean): void;
+  /**
+   * The list read failed: drop them all, unless an answer landed before. One
+   * failed poll says nothing about rows an answer has left. Whether any went.
+   */
   retire(): boolean;
   /**
    * The table observed `viewerUserId` as a new viewer: drop the held rows
@@ -75,11 +81,11 @@ export function createProvisionalRecordRows<
   let held = new Map<string, ProvisionalEntry<TRow, TSource>>();
   const dropped = new Set<string>();
   let viewer: string | null = null;
-  let retired = false;
+  let closed = false;
 
   return {
     carry(entries, viewerUserId) {
-      if (retired) return false;
+      if (closed) return false;
       const next = new Map<string, ProvisionalEntry<TRow, TSource>>();
       for (const entry of entries) {
         if (!dropped.has(entry.row.id)) next.set(entry.row.id, entry);
@@ -89,8 +95,16 @@ export function createProvisionalRecordRows<
       viewer = viewerUserId;
       return true;
     },
+    answer(settles) {
+      closed = true;
+      dropped.clear();
+      for (const [id, entry] of held) {
+        if (settles(entry)) held.delete(id);
+      }
+    },
     retire() {
-      retired = true;
+      if (closed) return false;
+      closed = true;
       dropped.clear();
       if (held.size === 0) return false;
       held = new Map();
@@ -100,7 +114,7 @@ export function createProvisionalRecordRows<
       if (viewerUserId !== viewer) held = new Map();
     },
     drop(id) {
-      if (!retired) dropped.add(id);
+      if (!closed) dropped.add(id);
       return held.delete(id);
     },
     peek(id) {

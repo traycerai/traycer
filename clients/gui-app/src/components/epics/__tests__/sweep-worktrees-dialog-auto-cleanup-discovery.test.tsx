@@ -137,6 +137,7 @@ function policyFixture(
   return {
     enabled: false,
     inactivityDays: 30,
+    scope: "proven",
     revision: 0,
     updatedAt: null,
     updatedByUserId: null,

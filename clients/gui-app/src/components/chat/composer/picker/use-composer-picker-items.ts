@@ -2,7 +2,9 @@ import { useEffect, useMemo } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
 
-import { useSlashCommands } from "@/hooks/composer/use-slash-commands";
+import { useListActivity } from "@/components/home/composer/surface-activity-hooks";
+import { useSlashCommandsRead } from "@/hooks/composer/use-slash-commands";
+import type { AgentSkillsScope } from "@/hooks/harnesses/use-agent-skills-query";
 import type { HostRpcRegistry } from "@/lib/host";
 import type { SlashCommand } from "@/lib/composer/types";
 import {
@@ -29,6 +31,8 @@ export interface UseComposerPickerItemsParams {
    * @-menu leaves the chat itself out (see `useMentionItems`).
    */
   readonly currentChatId: string | null;
+  /** See `UseSlashCommandsParams.agentSkills`. */
+  readonly agentSkills: AgentSkillsScope | null;
   // Whether this composer is the active/focused one. Gates the eager
   // command-catalog fetch so inactive-but-mounted composers (e.g. hidden chat
   // tiles) do not subscribe to `agent.gui.listCommands`.
@@ -72,6 +76,7 @@ export function useComposerPickerItems(
     harnessId: params.harnessId,
     profileId: params.profileId,
     workingDirectories: params.mentionRoots,
+    agentSkills: params.agentSkills,
     localCommands: params.localSlashCommands,
   });
   useKnownSlashCommandNames(params);
@@ -86,14 +91,19 @@ export function useComposerPickerItems(
 // `knownSlashCommands` stays null (a composer you cannot focus cannot be typed
 // into). Shares the cached query with the popover, so it opens against warm data.
 function useKnownSlashCommandNames(params: UseComposerPickerItemsParams): void {
-  const { data: commands, isLoading } = useSlashCommands("", {
-    hostClient: params.settingsPending ? null : params.hostClient,
-    harnessId: params.harnessId,
-    profileId: params.profileId,
-    workingDirectories: params.mentionRoots,
-    enabled: params.isActive,
-    localCommands: params.localSlashCommands,
-  });
+  const { data: commands, isLoading } = useSlashCommandsRead(
+    "",
+    {
+      hostClient: params.settingsPending ? null : params.hostClient,
+      harnessId: params.harnessId,
+      profileId: params.profileId,
+      workingDirectories: params.mentionRoots,
+      agentSkills: params.agentSkills,
+      enabled: params.isActive,
+      localCommands: params.localSlashCommands,
+    },
+    useListActivity(params.isActive),
+  );
   const knownCommands = useMemo<ReadonlyMap<string, SlashCommand> | null>(
     () =>
       params.isActive && !isLoading

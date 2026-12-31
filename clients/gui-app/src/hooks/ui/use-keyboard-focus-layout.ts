@@ -174,12 +174,14 @@ export function useShortKeyboardViewport(): boolean {
  */
 export function useKeyboardFocusOwner(): Element | null {
   const short = useShortKeyboardViewport();
-  const owner = React.useSyncExternalStore(
+  // Read only while the viewport is short, so a focus move redraws nothing
+  // elsewhere. The watch stays on: the entry focused before the keyboard came
+  // up is the one it serves.
+  return React.useSyncExternalStore(
     subscribeToFocusOwner,
-    readFocusOwner,
+    short ? readFocusOwner : readNoFocusOwner,
     readNoFocusOwner,
   );
-  return short ? owner : null;
 }
 
 /** That element, only when it sits inside `scope`. */

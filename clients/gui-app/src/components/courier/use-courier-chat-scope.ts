@@ -3,8 +3,9 @@ import { displayTitle } from "@/lib/display-title";
 import { useShallow } from "zustand/react/shallow";
 import { ChatSessionHandleContext } from "@/components/courier/chat-history-fact";
 import type { CourierChatScope } from "@/components/courier/courier-chat-scope";
+import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { useHostNegotiatedMethodVersions } from "@/hooks/host/use-host-negotiated-method-version";
-import { useEpicStore } from "@/hooks/use-epic-store";
+import { useMaybeEpicStoreWhen } from "@/hooks/use-epic-store";
 import { classifiableChat, isSettledBot } from "@/lib/bots-in-tasks";
 import {
   createsThreads,
@@ -44,12 +45,16 @@ interface BotFacts {
  */
 export function useCourierChatScopeValue(
   taskId: string,
-  chatId: string,
+  chatId: string | null,
   sessionHostId: string | null,
   messageInput: boolean,
 ): CourierChatScope | null {
-  const facts = useEpicStore(
-    useShallow((s) => botFactsOf(s, chatId, sessionHostId)),
+  const facts = useMaybeEpicStoreWhen(
+    useShallow((s) =>
+      chatId !== null ? botFactsOf(s, chatId, sessionHostId) : null,
+    ),
+    null,
+    chatId !== null,
   );
   const hostIds = useMemo(
     () => (facts === null || facts.botHostId === null ? [] : [facts.botHostId]),
@@ -57,8 +62,9 @@ export function useCourierChatScopeValue(
   );
   const versions = useHostNegotiatedMethodVersions(hostIds, "epic.createChat");
   const writableSession = useWritableSession(chatId);
+  const assistantTask = useIsAssistantTask(chatId === null ? null : taskId);
   return useMemo(() => {
-    if (facts === null) return null;
+    if (facts === null || chatId === null) return null;
     const version =
       facts.botHostId === null ? null : (versions.get(facts.botHostId) ?? null);
     return {
@@ -74,8 +80,9 @@ export function useCourierChatScopeValue(
       // viewer's own bot starts another thread of that bot only in its own
       // live session the person may write in (a published copy's box, and a
       // box some refusals leave open, are not), on a computer that takes the
-      // draft's first Send.
+      // draft's first Send. The assistant task starts none.
       canCreateThread:
+        !assistantTask &&
         messageInput &&
         facts.botHostId !== null &&
         (facts.settledBot
@@ -85,6 +92,7 @@ export function useCourierChatScopeValue(
             sendsThreadDrafts(version)),
     };
   }, [
+    assistantTask,
     chatId,
     facts,
     messageInput,
@@ -101,7 +109,7 @@ export function useCourierChatScopeValue(
  * copy (`inapplicable`), a refusal that leaves the message box open
  * (`task-denied`, `not-owner`) and a verdict not settled yet do not.
  */
-function useWritableSession(chatId: string): boolean {
+function useWritableSession(chatId: string | null): boolean {
   const handle = useContext(ChatSessionHandleContext);
   const bound = handle !== null && handle.chatId === chatId ? handle : null;
   const subscribe = useCallback(
@@ -134,22 +142,38 @@ export function courierBotNameOf(
   return botTitle ?? BOT_NAME_FALLBACK;
 }
 
+/** The bot `chatId` is or is a thread of, and its name; `null` while `chatId` is not loaded in `s`. */
+export function botOfChat(
+  s: OpenEpicState,
+  chatId: string,
+): Pick<BotFacts, "botChatId" | "botName"> | null {
+  const chats = s.chats.byId;
+  if (!Object.hasOwn(chats, chatId)) return null;
+  const botChatId = chats[chatId].threadOf ?? chatId;
+  // A thread whose bot the task has not loaded is not its own bot: its title
+  // names the thread, so the bot goes unnamed until its chat arrives.
+  const bot = Object.hasOwn(chats, botChatId) ? chats[botChatId] : null;
+  return {
+    botChatId,
+    botName: bot === null ? BOT_NAME_FALLBACK : displayTitle(bot.title, "bot"),
+  };
+}
+
 function botFactsOf(
   s: OpenEpicState,
   chatId: string,
   sessionHostId: string | null,
 ): BotFacts | null {
+  const named = botOfChat(s, chatId);
+  if (named === null) return null;
   const chats = s.chats.byId;
-  if (!Object.hasOwn(chats, chatId)) return null;
   const chat = chats[chatId];
-  const botChatId = chat.threadOf ?? chatId;
-  // A thread whose bot the task has not loaded is not its own bot: its title
-  // names the thread, so the bot goes unnamed until its chat arrives.
-  const bot = Object.hasOwn(chats, botChatId) ? chats[botChatId] : null;
+  const bot = Object.hasOwn(chats, named.botChatId)
+    ? chats[named.botChatId]
+    : null;
   const botTitle = bot === null || bot.title.length === 0 ? null : bot.title;
   return {
-    botChatId,
-    botName: bot === null ? BOT_NAME_FALLBACK : displayTitle(bot.title, "bot"),
+    ...named,
     botTitle,
     botHostId: (bot ?? chat).hostId ?? sessionHostId,
     settledBot:

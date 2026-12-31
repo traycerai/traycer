@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from "react";
 import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { SECRETS_NO_ANSWER_MESSAGE } from "@traycer-clients/shared/environment/environment-cloud";
 import type {
   EnvironmentSecret,
   SecretVersion,
@@ -13,6 +14,7 @@ import {
 } from "@/hooks/environment/use-environment-secrets-calls";
 import { useSecretVersionActions } from "@/components/settings/secrets/use-secret-version-actions";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import { failedWriteLine } from "@/lib/environment/environment-cloud-calls";
 import type { HostRpcRegistry } from "@/lib/host";
 import { secretChangeRefusalLine } from "@/lib/sandboxes/secret-change-refusal-copy";
 import { formatSettingsDate } from "@/lib/settings/settings-date";
@@ -32,12 +34,16 @@ function versionState(version: SecretVersion): string {
   return "replaced";
 }
 
+const ACTION_FAILED = "That didn't go through.";
+
 function refusalText(operation: "undo" | "destroy", code: string): string {
-  return secretChangeRefusalLine(operation, code) ?? "That didn't go through.";
+  return secretChangeRefusalLine(operation, code) ?? ACTION_FAILED;
 }
 
 function errorNote(error: Error | null): string | null {
-  return error === null ? null : error.message;
+  return error === null
+    ? null
+    : failedWriteLine(error, SECRETS_NO_ANSWER_MESSAGE.change, ACTION_FAILED);
 }
 
 function versionActionNote(

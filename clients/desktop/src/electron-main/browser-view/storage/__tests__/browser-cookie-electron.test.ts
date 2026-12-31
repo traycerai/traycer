@@ -1,12 +1,14 @@
 // @vitest-environment node
-import { spawn } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
-import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { build } from "esbuild";
+import {
+  DESKTOP_ROOT,
+  runElectronApp,
+} from "../../__tests__/electron-app-runner";
 import { browserCookieValueDigest } from "@traycer/protocol/host/browser/cookie-value-digest";
 import { matchesDomainFilter } from "./cookie-jar-fixture";
 
@@ -30,7 +32,6 @@ import { matchesDomainFilter } from "./cookie-jar-fixture";
 // not load it. So a session cookie's removal that does reach the observer is a
 // page's or the site's act, and the observer names it like any other.
 
-const DESKTOP_ROOT = path.resolve(import.meta.dirname, "../../../../..");
 const ELECTRON_APP_DIR = path.join(import.meta.dirname, "cookie-electron-app");
 const STORAGE_DIR = path.join(
   DESKTOP_ROOT,
@@ -107,34 +108,6 @@ type SessionSignoutReport = z.infer<
   typeof sessionSignoutReportSchema
 >["result"];
 
-function electronBinary(): string {
-  const requireFromDesktop = createRequire(
-    path.join(DESKTOP_ROOT, "package.json"),
-  );
-  const helpers: unknown = requireFromDesktop(
-    "./scripts/dev/electron-binary.cjs",
-  );
-  const defaultBinary: unknown = requireFromDesktop("electron");
-  if (
-    typeof helpers !== "object" ||
-    helpers === null ||
-    !("prepareElectronBinary" in helpers) ||
-    typeof helpers.prepareElectronBinary !== "function" ||
-    typeof defaultBinary !== "string"
-  ) {
-    throw new Error("the desktop package's Electron binary is unavailable");
-  }
-  const prepared: unknown = helpers.prepareElectronBinary(
-    defaultBinary,
-    DESKTOP_ROOT,
-    "Traycer Cookie Electron Test",
-  );
-  if (typeof prepared !== "string") {
-    throw new Error("prepareElectronBinary returned no binary path");
-  }
-  return prepared;
-}
-
 /**
  * Bundles the real cookie code for Electron's main process, as the app's own
  * main bundle does, with its timers held (`held-timers.mjs`).
@@ -174,89 +147,14 @@ async function runApp(
     | "session-signout",
   bundlePath: string,
 ): Promise<unknown> {
-  const executable = electronBinary();
-  const electronEnv = { ...process.env };
-  delete electronEnv.ELECTRON_RUN_AS_NODE;
-  const electronArgs = [
-    "--no-sandbox",
-    `--user-data-dir=${path.join(workDir, "profile")}`,
-    ELECTRON_APP_DIR,
-    phase,
-    bundlePath,
-  ];
-  // `scripts/test-worker-environment.ts` strips DISPLAY from every test, so on
-  // Linux the app always runs under xvfb-run.
-  const onLinux = process.platform === "linux";
-  const child = spawn(
-    onLinux ? "xvfb-run" : executable,
-    onLinux
-      ? [
-          "--auto-servernum",
-          "--server-args=-screen 0 1280x1024x24",
-          executable,
-          ...electronArgs,
-        ]
-      : electronArgs,
-    {
-      cwd: DESKTOP_ROOT,
-      env: electronEnv,
-      stdio: ["ignore", "pipe", "pipe"],
-      detached: true,
-    },
-  );
-  let stdout = "";
-  let stderr = "";
-  child.stdout.setEncoding("utf8");
-  child.stdout.on("data", (chunk: string) => {
-    stdout += chunk;
+  return runElectronApp({
+    appDir: ELECTRON_APP_DIR,
+    args: [phase, bundlePath],
+    profileDir: path.join(workDir, "profile"),
+    displayName: "Traycer Cookie Electron Test",
+    deadlineMs: APP_DEADLINE_MS,
+    label: phase,
   });
-  child.stderr.setEncoding("utf8");
-  child.stderr.on("data", (chunk: string) => {
-    stderr += chunk;
-  });
-  try {
-    const exitCode = await new Promise<number | null>((resolve, reject) => {
-      const deadline = setTimeout(() => {
-        reject(
-          new Error(
-            `the Electron app gave no ${phase} result within ${String(APP_DEADLINE_MS)} ms:\n${stderr}`,
-          ),
-        );
-      }, APP_DEADLINE_MS);
-      child.once("error", (error) => {
-        clearTimeout(deadline);
-        reject(
-          onLinux && "code" in error && error.code === "ENOENT"
-            ? new Error(
-                "xvfb-run is not installed: on Linux this test runs Electron under it",
-              )
-            : error,
-        );
-      });
-      child.once("close", (code) => {
-        clearTimeout(deadline);
-        resolve(code);
-      });
-    });
-    const line = stdout
-      .split("\n")
-      .find((candidate) => candidate.startsWith('{"result"'));
-    if (exitCode !== 0 || line === undefined) {
-      throw new Error(
-        `the Electron app's ${phase} run exited with ${String(exitCode)} and no result:\n${stderr}`,
-      );
-    }
-    const parsed: unknown = JSON.parse(line);
-    return parsed;
-  } finally {
-    if (child.pid !== undefined && child.exitCode === null) {
-      try {
-        process.kill(-child.pid, "SIGTERM");
-      } catch {
-        // The process group already exited.
-      }
-    }
-  }
 }
 
 describe("a persisted partition's first load under the installed Electron", () => {

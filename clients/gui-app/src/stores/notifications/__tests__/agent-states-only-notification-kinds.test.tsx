@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
-import type { HostNotificationsCloudFeedRowV112 } from "@traycer/protocol/host/notifications/contracts";
+import type { HostNotificationsCloudFeedRowV117 } from "@traycer/protocol/host/notifications/contracts";
 import type { NotificationShowOutcome } from "@traycer-clients/shared/platform/runner-host";
 import { projectNotificationFeedDisplay } from "@traycer-clients/shared/notifications/feed-delivery";
 import type { NotificationShowRequest } from "@/hooks/notifications/use-notifications";
@@ -24,7 +24,6 @@ import {
   useMergedNotificationUnreadCount,
   useNotificationBellState,
 } from "@/stores/notifications/merged-notifications";
-import { __resetNotificationsStoreForTests } from "@/stores/notifications/notifications-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { DEFAULT_NOTIFICATION_NOTIFY } from "@/lib/notifications/notification-notify";
 
@@ -63,7 +62,7 @@ const PRESENTATION = { epicTitle: "Epic", chatTitle: "Chat" } as const;
 
 function cloudRow(
   entry: HostNotificationFeedEntry,
-): HostNotificationsCloudFeedRowV112 {
+): HostNotificationsCloudFeedRowV117 {
   return {
     entryId: entry.id,
     originHostId: "host-cloud",
@@ -456,8 +455,8 @@ function droppedEntries(): HostNotificationFeedEntry[] {
 }
 
 /**
- * The one non-agent kind the center still carries: a member is told their own
- * role moved, the way a task's collaborators are told theirs did.
+ * A non-agent kind the center still carries: a member is told their own role
+ * moved, the way a task's collaborators are told theirs did.
  */
 function roleChangedEntry(id: string): HostNotificationFeedEntry {
   return {
@@ -473,6 +472,25 @@ function roleChangedEntry(id: string): HostNotificationFeedEntry {
       teamName: "Acme",
       from: "editor",
       to: "admin",
+    },
+  };
+}
+
+/** A team's members are told who took a computer out of the team. */
+function computerClaimedEntry(id: string): HostNotificationFeedEntry {
+  return {
+    ...BASE,
+    id,
+    kind: "team.computer.claimed",
+    sourceRef: null,
+    severity: "info",
+    outcome: "completed",
+    payload: {
+      kind: "team_computer_claimed",
+      environmentId: "env-1",
+      teamName: "Acme",
+      claimantName: "Robin Lee",
+      computerName: "Studio Mac",
     },
   };
 }
@@ -588,7 +606,6 @@ function resetStores(): void {
   });
   __resetHostNotificationsStoreForTests();
   __resetAppLocalNotificationsStoreForTests();
-  __resetNotificationsStoreForTests();
   useCloudNotificationsStore.getState().reset();
   applyHost([], { unreadCount: 0, attentionCount: 0 });
 }
@@ -681,6 +698,28 @@ describe("the notification center carries agent states only", () => {
       sourceIds: [AGENT_ID, "role-kept"],
       // `info` is news, not something to act on, so the bell stays on the
       // failure's tier and the role change only raises the unread count.
+      bell: { kind: "attention", count: 1 },
+      unread: 2,
+    });
+  });
+
+  it("keeps a claimed computer, counted unread beside the agent row", () => {
+    const rows = [
+      agentFailureEntry(AGENT_ID),
+      computerClaimedEntry("claim-kept"),
+    ];
+    useCloudNotificationsStore.getState().applySnapshot({
+      rows: rows.map(cloudRow),
+      summary: {
+        totalCount: rows.length,
+        unreadCount: rows.length,
+        attentionCount: attentionCount(rows),
+      },
+      version: 3,
+    });
+
+    expect(readCenter()).toEqual({
+      sourceIds: [AGENT_ID, "claim-kept"],
       bell: { kind: "attention", count: 1 },
       unread: 2,
     });
@@ -839,6 +878,22 @@ describe("live emission shows agent states only", () => {
       expect(target.showNotification).not.toHaveBeenCalled();
       expect(target.playChime).not.toHaveBeenCalled();
     }
+    expect(toastCalls).toHaveLength(0);
+  });
+
+  it("announces a claimed computer nowhere", async () => {
+    const entry = computerClaimedEntry("claim-live-cloud");
+    expect(rowFromHostEntry(entry)).toMatchObject({
+      category: "collaboration",
+      title: "Robin Lee claimed Studio Mac",
+      body: "It no longer belongs to Acme.",
+    });
+
+    const fromCloud = displayTarget();
+    await displayCloudSnapshotArrivals([cloudRow(entry)], fromCloud);
+
+    expect(fromCloud.showNotification).not.toHaveBeenCalled();
+    expect(fromCloud.playChime).not.toHaveBeenCalled();
     expect(toastCalls).toHaveLength(0);
   });
 

@@ -60,9 +60,9 @@ While you work, check only what you touched:
 - One package's `compile`, only to diagnose its failure. Never run `tsc`.
 
 **Commits** need DCO (`git commit -s`) and nothing run by hand first. The
-hook lints the changed files, formats, and type-checks the affected projects,
-inside one machine-wide slot. Tests and builds run in CI. nx runs without its
-daemon (`useDaemonProcess: false`): leave it off.
+hook lints the changed files, formats the staged ones, and type-checks the
+affected projects, inside one machine-wide slot. Tests and builds run in CI.
+nx runs without its daemon (`useDaemonProcess: false`): leave it off.
 
 ## When CI runs
 
@@ -120,12 +120,26 @@ See `protocol/README.md`.
 
 1. `hostId` is canonical; "device" is UI copy — no parallel `deviceId` field.
 2. A tile reads its host from `<TabHostProvider>` → `useTabHostId()`, resolved
-   once in `renderTile`. Never use `useAddressableHostId()` inside a tab. Chat,
-   terminal and machine-content tiles (workspace files, diffs, browsers, pull
-   requests) bind the host stamped at open for life: cross-host =
-   **clone-not-migrate**, and reachability is checked at tab-open only.
+   once in `renderTile`. Never use `useAddressableHostId()` inside a tab.
+   Chat, terminal and machine-content tiles (workspace files, diffs, browsers,
+   pull requests) keep the host stamped at open for life. Check reachability
+   at tab-open only. Clone a terminal or machine-content tile to change hosts.
+   Continue Here (`chat.continueHere`) keeps the chat ID. The app can navigate
+   to the returned host while a Give is pending. Only a server-authorized Give
+   or Take moves authority. Reuse the matching destination tile if present,
+   otherwise open a new one. Never retarget an existing tile.
+   A task move is an exception: a moved chat keeps its id, gets a new owner
+   and computer, and the app swaps its open tabs to that computer.
    Task-record tiles (artifacts and Deleted artifacts) follow the server that
    holds the task, a computer or Traycer cloud.
+
+**No rollout switches** — a feature merges finished and on. Never add an
+environment variable, build flag or code constant that hides a feature or keeps
+a way to turn it off, and never offer "land it switched off" as an option.
+Unfinished work stays on its integration branch. What a host or server can't do
+yet is read from its negotiated protocol version or its answer, never from a
+flag in the client. A person's own preference is not a switch. Do not copy an
+existing switch: they are being removed.
 
 **Shared code** — transport/auth in `clients/shared/`; wire contract in
 `protocol/`. Don't duplicate. One exception: the remote session core

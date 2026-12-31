@@ -91,6 +91,7 @@ vi.mock("@/hooks/sandboxes/use-sandbox-catalogue-query", () => ({
   }),
 }));
 vi.mock("@/hooks/sandboxes/use-sandbox-list-query", () => ({
+  useSandboxHostListed: () => false,
   useSandboxRow: () => undefined,
 }));
 // The tile-open seam: the terminal the refusal opens is recorded, not drawn.
@@ -128,29 +129,34 @@ vi.mock("@/hooks/providers/use-providers-set-profile-enabled-mutation", () => ({
   useProviderProfileEnablementPending: () => () => false,
 }));
 
-vi.mock("../use-chat-composer-submit", () => ({
-  useChatComposerSubmit: (args: {
-    readonly sendDisabled: boolean;
-    readonly sendDisabledHint: string | null;
-    readonly toolbarStore: ComposerToolbarStore;
-  }) => {
-    answers.submit = {
-      sendDisabled: args.sendDisabled,
-      sendDisabledHint: args.sendDisabledHint,
-      toolbarStore: args.toolbarStore,
-    };
-    return {
-      submitDraft: () => undefined,
-      steerConflict: {
-        open: false,
-        onOpenChange: () => undefined,
-        onRestart: () => undefined,
-        changed: null,
-      },
-      annotationPreparationPending: false,
-    };
-  },
-}));
+vi.mock("../use-chat-composer-submit", async () => {
+  const { IDLE_HANDOVER } =
+    await import("./chat-composer-submit-mock-fixtures");
+  return {
+    useChatComposerSubmit: (args: {
+      readonly sendDisabled: boolean;
+      readonly sendDisabledHint: string | null;
+      readonly toolbarStore: ComposerToolbarStore;
+    }) => {
+      answers.submit = {
+        sendDisabled: args.sendDisabled,
+        sendDisabledHint: args.sendDisabledHint,
+        toolbarStore: args.toolbarStore,
+      };
+      return {
+        handover: IDLE_HANDOVER,
+        submitDraft: () => undefined,
+        steerConflict: {
+          open: false,
+          onOpenChange: () => undefined,
+          onRestart: () => undefined,
+          changed: null,
+        },
+        annotationPreparationPending: false,
+      };
+    },
+  };
+});
 vi.mock("../provider-reauth-banner", () => ({
   ProviderReauthBanner: () => <div data-testid="provider-reauth-banner" />,
 }));
@@ -192,9 +198,7 @@ vi.mock(
 vi.mock("@/hooks/composer/use-workspace-mention-roots", () => ({
   useWorkspaceMentionRoots: () => [],
 }));
-vi.mock("@/lib/attachments/use-attachment-blob-src", () => ({
-  useEpicAttachmentBytesPresence: () => null,
-}));
+vi.mock("@/lib/attachments/use-attachment-blob-src", () => ({}));
 vi.mock("@/hooks/use-epic-store", () => ({
   useMaybeEpicStore: () => null,
 }));
@@ -220,6 +224,7 @@ vi.mock("@/hooks/composer/use-composer-paste", async (importOriginal) => ({
     onDragLeave: () => undefined,
     attachImageFiles: () => undefined,
     attachFiles: () => undefined,
+    resumeFileUpload: null,
     dragOverlayVariant: null,
     isIngestingImages: false,
     isResolvingFilePaths: false,
@@ -329,6 +334,7 @@ function mountComposer() {
         isActive
         sendDisabled={false}
         sendDisabledHint={null}
+        sendDisabledNotice="toast"
         mentionRoots={[]}
         runWorkingDirectory={null}
         fallbackToGlobalMentionRoots={false}
@@ -345,6 +351,7 @@ function mountComposer() {
         steerProtocolSupported
         autoPermissionModeProtocolSupported={null}
         ultracodeProtocolSupported={false}
+        supplyFiles={() => null}
         getDraftBlobBridgeSupported={() => false}
         getActiveTurnForSteer={() => null}
         editingQueueItemId={null}

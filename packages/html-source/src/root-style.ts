@@ -1,4 +1,4 @@
-import { parseHtmlSource } from "./parse";
+import { HtmlSource, toHtmlSource } from "./html-source";
 import { applySplices } from "./source";
 import { declarationSplices, declarations, scanCss } from "./style";
 import type { HtmlElement, SourceChange, SourceRange } from "./types";
@@ -19,14 +19,13 @@ export type RootStyleMiss = {
     | "unsafe-context";
 };
 
-function rootBlock(
-  text: string,
-):
+function rootBlock({
+  text,
+  document,
+}: HtmlSource):
   | { ok: true; element: HtmlElement; range: SourceRange; css: string }
   | RootStyleMiss {
-  const element = parseHtmlSource(text).elements.find(
-    (node) => node.tagName === "style",
-  );
+  const element = document.elements.find((node) => node.tagName === "style");
   if (!element) return { ok: false, reason: "missing-style" };
   if (
     !element.startTag ||
@@ -67,9 +66,9 @@ function rootBlock(
 
 /** Winning declarations in the first style element's first top-level :root. */
 export function readRootCustomProperties(
-  text: string,
+  source: string | HtmlSource,
 ): { ok: true; properties: RootCustomProperty[] } | RootStyleMiss {
-  const root = rootBlock(text);
+  const root = rootBlock(toHtmlSource(source));
   if (!root.ok) return root;
   const scan = scanCss(root.css);
   if (!scan) return { ok: false, reason: "malformed-style" };
@@ -92,10 +91,10 @@ export function readRootCustomProperties(
 
 /** Raw CSS is not HTML-decoded or serialized; only this declaration changes. */
 export function setRootCustomProperty(
-  text: string,
+  input: string | HtmlSource,
   name: string,
   value: string | null,
-): ({ ok: true } & SourceChange) | RootStyleMiss {
+): ({ ok: true; after: HtmlSource } & SourceChange) | RootStyleMiss {
   if (!/^--[\w-]+$/.test(name))
     return { ok: false, reason: "invalid-style-property" };
   if (
@@ -105,12 +104,13 @@ export function setRootCustomProperty(
       value.includes("\0"))
   )
     return { ok: false, reason: "invalid-style-value" };
-  const root = rootBlock(text);
+  const source = toHtmlSource(input);
+  const root = rootBlock(source);
   if (!root.ok) return root;
   const plan = declarationSplices(root.css, name, value);
   if (!plan.ok) return plan;
   const changed = applySplices(
-    text,
+    source.text,
     plan.splices.map((splice) => ({
       ...splice,
       start: splice.start + root.range.start,
@@ -118,13 +118,14 @@ export function setRootCustomProperty(
     })),
   );
   // A raw-text terminator must never turn CSS data into sibling HTML.
-  const after = rootBlock(changed.text);
-  const delta = changed.text.length - text.length;
+  const next = new HtmlSource(changed.text);
+  const after = rootBlock(next);
+  const delta = changed.text.length - source.text.length;
   if (
     !after.ok ||
     after.element.startTag?.start !== root.element.startTag?.start ||
     after.element.endTag?.start !== (root.element.endTag?.start ?? 0) + delta
   )
     return { ok: false, reason: "unsafe-context" };
-  return { ok: true, ...changed };
+  return { ok: true, after: next, ...changed };
 }

@@ -1,8 +1,17 @@
-import { CANVAS_STYLE_PROPERTIES } from "./canvas-bridge";
-import type {
-  CanvasLayoutNode,
-  CanvasSiblingLayout,
-} from "./canvas-layout-bridge";
+import {
+  joinText,
+  PAGE_TEXT_RULES,
+  SEARCHED_PAGE_MAX_CHARS,
+  textDigest,
+  textPiecesIn,
+  type PageTextRules,
+} from "@traycer/html-source";
+import {
+  CANVAS_LIST_SELECTOR_MAX_CHARS,
+  CANVAS_SCROLLED_LISTS_MAX,
+  CANVAS_SCROLLED_LISTS_MAX_BYTES,
+  CANVAS_STYLE_PROPERTIES,
+} from "./canvas-bridge";
 import type {
   CanvasBox,
   CanvasElement,
@@ -14,10 +23,23 @@ import type {
 export interface CanvasBootstrapConfig {
   readonly nonce: string;
   readonly styleProperties: readonly string[];
+  readonly scrolledListsMax: number;
+  readonly scrolledListsMaxBytes: number;
+  readonly listSelectorMaxChars: number;
   readonly canvasLinks?: "native";
+  readonly pageTextRules: PageTextRules;
+  readonly readPageMaxChars: number;
 }
-/** Serialized into canvas documents only. Keep every runtime helper inside. */
-export function canvasBootstrap(config: CanvasBootstrapConfig): void {
+/**
+ * Serialized into canvas documents only, with the three functions it is given.
+ * Keep every other runtime helper inside.
+ */
+export function canvasBootstrap(
+  config: CanvasBootstrapConfig,
+  readText: typeof textPiecesIn,
+  join: typeof joinText,
+  digestOf: typeof textDigest,
+): void {
   document.currentScript?.remove();
   const host = window.parent;
   let ready = false;
@@ -30,7 +52,7 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
   // Whether the app has a shield over this board while it plays (comment
   // mode): a covered board is not being tried out.
   let covered = false;
-  const reading = (): boolean => page && mode === "play";
+  const isRead = (): boolean => page && mode === "play";
   let textTarget: Element | null = null;
   let hasTextTarget = false;
   const record = (value: unknown): value is Record<string, unknown> =>
@@ -48,12 +70,164 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
     width: box.width,
     height: box.height,
   });
+  const hasOwnBox = (element: Element): boolean =>
+    getComputedStyle(element).display !== "contents";
+  const contentsRect = (element: Element): DOMRect => {
+    const contents = document.createRange();
+    contents.selectNodeContents(element);
+    return contents.getBoundingClientRect();
+  };
+  // One with no box of its own goes by the nearest around it that has one.
+  const isVisible = (
+    element: Element,
+    options: CheckVisibilityOptions,
+  ): boolean => {
+    let boxed: Element | null = element;
+    while (boxed !== null && !hasOwnBox(boxed)) boxed = boxed.parentElement;
+    return (
+      boxed === null ||
+      !("checkVisibility" in boxed) ||
+      boxed.checkVisibility(options)
+    );
+  };
+  const rectOf = (element: Element): DOMRect => {
+    // What a closed fold holds keeps a rectangle, with nothing drawn there.
+    if (!isVisible(element, {})) return new DOMRect();
+    // An element with no box of its own is where what it contains is.
+    return hasOwnBox(element)
+      ? element.getBoundingClientRect()
+      : contentsRect(element);
+  };
+  const rectOfWords = (words: Range): DOMRect => {
+    const { startContainer: start } = words;
+    const holder = start instanceof Element ? start : start.parentElement;
+    return holder === null || isVisible(holder, {})
+      ? words.getBoundingClientRect()
+      : new DOMRect();
+  };
+  const hasSize = ({ width, height }: DOMRect): boolean =>
+    width > 0 || height > 0;
+  const isDrawn = (element: Element): boolean =>
+    // One of no size can hold what is drawn outside it.
+    (hasSize(rectOf(element)) || hasSize(contentsRect(element))) &&
+    // Inherited, so what an element with no box contains goes by its own.
+    getComputedStyle(element).visibility === "visible" &&
+    isVisible(element, { opacityProperty: true });
+  const clipsItsContent = (drawing: SVGElement): boolean => {
+    const style = getComputedStyle(drawing);
+    return (
+      !style.overflow.includes("visible") &&
+      // A margin of any length but none. On a drawing the browser shows what lies
+      // in it with every kind of clipping, not with `clip` alone as on a box.
+      !/[1-9]/.test(style.getPropertyValue("overflow-clip-margin"))
+    );
+  };
+  // What to look at for whether any of the element is to be seen. None where
+  // that says nothing of what the element shows, which can stand anywhere: one
+  // with no box or size of its own, or in a drawing that does not clip.
+  const sightBoxOf = (element: Element): Element | null => {
+    if (!hasOwnBox(element) || !hasSize(rectOf(element))) return null;
+    // A shape goes by its whole drawing, as WebKit 17 mistakes the shape.
+    let boxed = element;
+    while (boxed instanceof SVGElement && boxed.ownerSVGElement !== null)
+      boxed = boxed.ownerSVGElement;
+    return boxed instanceof SVGElement && !clipsItsContent(boxed)
+      ? null
+      : boxed;
+  };
+  // The one element whose sight is watched, for the line of the comment being
+  // written on it: what the app asked by, what that named then, and the answer
+  // the app has. It is cut off if the panels around it, or the page's own edge,
+  // leave none of it to see, whatever lies on top of it. The browser says so with
+  // the next picture it draws, and a page that is not drawn has to wait for that.
+  // Until then it is not cut off: what a reader can see must not be called out of
+  // view.
+  interface WatchedSight {
+    readonly locator: Record<string, unknown>;
+    readonly element: Element;
+    /** What the browser looks at. */
+    readonly boxed: Element;
+    /** The answer the app has. */
+    readonly isCutOff: boolean;
+    /**
+     * What speaks for it: that the browser has seen `boxed`, or had seen the
+     * element whose place that took, or nothing.
+     */
+    readonly basis: "seen" | "carried" | "none";
+  }
+  let sight: WatchedSight | null = null;
+  // The answer stands until the browser has seen the next element, but only for
+  // one: a list drawn anew at each picture never lets it see any.
+  const carriedFrom = (before: WatchedSight | null): "carried" | "none" =>
+    before?.basis === "seen" ? "carried" : "none";
+  const watchSight = (next: WatchedSight | null): WatchedSight | null => {
+    // What was seen before can still be on its way.
+    sightObserver.disconnect();
+    sightObserver.takeRecords();
+    sight = next;
+    if (next !== null) sightObserver.observe(next.boxed);
+    return next;
+  };
+  const sightObserver = new IntersectionObserver(
+    (entries) => {
+      if (sight === null) return;
+      const element = locate(sight.locator);
+      const boxed = element === null ? null : sightBoxOf(element);
+      if (element === null || boxed === null) {
+        watchSight(null);
+        return;
+      }
+      if (boxed !== sight.boxed) {
+        // A script has put another element there since, or has given this one
+        // another id. What was seen is not of that one, which is watched now. But
+        // not on and on in a list drawn anew at each picture: there the app's
+        // next question starts it again.
+        if (sight.basis !== "none")
+          watchSight({ ...sight, element, boxed, basis: carriedFrom(sight) });
+        return;
+      }
+      const isCutOff = entries.at(-1)?.intersectionRatio === 0;
+      const isNews = isCutOff !== sight.isCutOff;
+      sight = { ...sight, element, isCutOff, basis: "seen" };
+      if (isNews) notify("traycer/canvas/sight", {});
+    },
+    // The second threshold tells an element that only touches the edge from one
+    // with some of it in view.
+    { root: document, threshold: [0, Number.EPSILON] },
+  );
+  // An element that a script has written anew under its id, or that has been
+  // given one, is the same to the reader.
+  const watchedSightOf = (
+    element: Element,
+    { tid, marker }: Record<string, unknown>,
+  ): WatchedSight | null =>
+    sight !== null &&
+    (sight.element === element ||
+      (sight.locator.tid === tid && sight.locator.marker === marker))
+      ? sight
+      : null;
+  const watchNamed = (
+    element: Element | null,
+    params: Record<string, unknown>,
+  ): WatchedSight | null => {
+    const boxed = element === null ? null : sightBoxOf(element);
+    if (element === null || boxed === null) return watchSight(null);
+    const locator = { tid: params.tid, marker: params.marker };
+    const before = watchedSightOf(element, params);
+    const isSame = before?.boxed === boxed;
+    const basis = isSame ? before.basis : carriedFrom(before);
+    const isCutOff = basis !== "none" && before?.isCutOff === true;
+    const now = { locator, element, boxed, isCutOff, basis };
+    if (!isSame) return watchSight(now);
+    sight = now;
+    return now;
+  };
   const normalize = (value: string): string =>
     value.replace(/\s+/g, " ").trim();
-  const selectorOf = (element: Element): string => {
+  const pathOf = (element: Element, maxDepth: number): string => {
     const parts: string[] = [];
     let node: Element | null = element;
-    for (let depth = 0; node !== null && depth < 8; depth += 1) {
+    for (let depth = 0; node !== null && depth < maxDepth; depth += 1) {
       if (node.id) {
         const selector = `#${CSS.escape(node.id)}`;
         if (document.querySelectorAll(selector).length === 1) {
@@ -73,8 +247,10 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
       if (parent === document.documentElement) break;
       node = parent;
     }
-    return parts.join(" > ").slice(0, 1000);
+    return parts.join(" > ");
   };
+  const selectorOf = (element: Element): string =>
+    pathOf(element, 8).slice(0, 1000);
   const roleOf = (element: Element): string | null => {
     const explicit = element.getAttribute("role");
     if (explicit !== null) return explicit.slice(0, 64);
@@ -122,10 +298,9 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
         .slice(0, 30)
         .map((name) => name.slice(0, 120)),
       textPreview: normalize(element.textContent).slice(0, 200),
-      inlineStyle: (element.getAttribute("style") ?? "").slice(0, 16_000),
       ariaRole: roleOf(element),
       accessibleName: name ? normalize(name).slice(0, 300) : null,
-      box: boxOf(element.getBoundingClientRect()),
+      box: boxOf(rectOf(element)),
       computedStyles: config.styleProperties.map((property) => ({
         property,
         value: styles.getPropertyValue(property).trim().slice(0, 300),
@@ -143,139 +318,19 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
       selector = `[data-traycer-pos="${params.marker}"]`;
     } else if (typeof params.tid === "string" && params.tid.length <= 300) {
       selector = `[data-tid="${CSS.escape(params.tid)}"]`;
-    } else return null;
-    const elements = document.querySelectorAll(selector);
-    return elements.length === 1 ? elements.item(0) : null;
-  };
-  const px = (value: string): number | null =>
-    /^-?(?:\d+\.?\d*|\.\d+)px$/.test(value) ? Number.parseFloat(value) : null;
-  const transformed = (element: Element): boolean => {
-    for (
-      let node: Element | null = element;
-      node !== null;
-      node = node.parentElement
+    } else if (
+      typeof params.selector === "string" &&
+      params.selector.length <= 1000
     ) {
-      const style = getComputedStyle(node);
-      if (style.transform !== "none" && style.transform !== "") return true;
-      if (
-        [style.translate, style.rotate, style.scale].some(
-          (value) => value !== "none" && value !== "",
-        )
-      )
-        return true;
-      if (style.zoom !== "1" && style.zoom !== "normal" && style.zoom !== "")
-        return true;
+      selector = params.selector;
+    } else return null;
+    try {
+      const elements = document.querySelectorAll(selector);
+      return elements.length === 1 ? elements.item(0) : null;
+    } catch {
+      // A selector cut at its longest length can be no selector any more.
+      return null;
     }
-    return false;
-  };
-  const insetOffset = (
-    style: CSSStyleDeclaration,
-    start: string,
-    end: string,
-  ): number | null =>
-    px(style.getPropertyValue(start)) ??
-    (style.position === "relative"
-      ? -(px(style.getPropertyValue(end)) ?? 0)
-      : null);
-  const layoutOffsets = (
-    element: Element,
-    style: CSSStyleDeclaration,
-  ): { left: number | null; top: number | null } => {
-    // Resolved pixel sizes hide auto sizing: changing an inset can stretch the
-    // box. Typed computed values retain that distinction before layout.
-    const computed =
-      typeof element.computedStyleMap === "function"
-        ? element.computedStyleMap()
-        : null;
-    const fixedSize = (property: string): boolean => {
-      const value = computed?.get(property)?.toString();
-      return (
-        value !== undefined &&
-        value !== "auto" &&
-        value !== "stretch" &&
-        !value.startsWith("fit-content")
-      );
-    };
-    const absolute = style.position === "absolute";
-    const containingBlock =
-      element instanceof HTMLElement ? element.offsetParent : null;
-    const direction = absolute
-      ? getComputedStyle(containingBlock ?? document.documentElement).direction
-      : style.direction;
-    // An RTL containing block can make right win when writing left. Auto
-    // margins redistribute the free space instead of moving by the inset delta.
-    const rightControls =
-      direction === "rtl" && computed?.get("right")?.toString() !== "auto";
-    const fixedMargins = (start: string, end: string): boolean =>
-      [start, end].every((property) => {
-        const value = computed?.get(property)?.toString();
-        return value !== undefined && value !== "auto";
-      });
-    const horizontal =
-      !rightControls &&
-      (!absolute ||
-        (fixedSize("width") && fixedMargins("margin-left", "margin-right")));
-    const vertical =
-      !absolute ||
-      (fixedSize("height") && fixedMargins("margin-top", "margin-bottom"));
-    return {
-      left: horizontal ? insetOffset(style, "left", "right") : null,
-      top: vertical ? insetOffset(style, "top", "bottom") : null,
-    };
-  };
-  const layoutNode = (element: Element): CanvasLayoutNode => {
-    const raw = element.getAttribute("data-traycer-pos");
-    const marker = raw !== null && /^\d+$/.test(raw) ? Number(raw) : NaN;
-    const style = getComputedStyle(element);
-    return {
-      marker: Number.isSafeInteger(marker) ? marker : null,
-      tid: element.getAttribute("data-tid")?.slice(0, 300) ?? null,
-      tagName: element.tagName.toLowerCase().slice(0, 40),
-      box: boxOf(element.getBoundingClientRect()),
-      position: style.position,
-      ...layoutOffsets(element, style),
-      cssWidth: px(style.width),
-      cssHeight: px(style.height),
-      transformed: transformed(element),
-      order: Number(style.order),
-      gridPlacement: [
-        style.gridRowStart,
-        style.gridRowEnd,
-        style.gridColumnStart,
-        style.gridColumnEnd,
-      ].some((value) => value !== "auto"),
-    };
-  };
-  const siblingLayout = (
-    params: Record<string, unknown>,
-  ): CanvasSiblingLayout | null => {
-    const element = locate(params);
-    const parent = element?.parentElement;
-    if (parent === null || parent === undefined) return null;
-    const style = getComputedStyle(parent);
-    const row =
-      style.display.includes("flex") && style.flexDirection.startsWith("row");
-    const nodes = Array.from(parent.children).slice(0, 256).map(layoutNode);
-    const first = nodes.at(0)?.box;
-    const second = nodes.at(1)?.box;
-    const gridRow =
-      style.display.includes("grid") &&
-      first !== undefined &&
-      second !== undefined &&
-      Math.abs(second.x - first.x) > Math.abs(second.y - first.y);
-    const horizontal = row || gridRow;
-    const layout: CanvasSiblingLayout = {
-      parent: layoutNode(parent),
-      siblings: nodes,
-      axis: horizontal ? "x" : "y",
-      reverse:
-        style.flexDirection.endsWith("reverse") !==
-        (horizontal && style.direction === "rtl"),
-      truncated: parent.children.length > 256,
-    };
-    return new TextEncoder().encode(JSON.stringify(layout)).length <= 240_000
-      ? layout
-      : null;
   };
   const textSnapshot = (element: Element): CanvasTextSnapshot | null => {
     const content = element.textContent;
@@ -312,20 +367,7 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
   const literalAncestor = (
     params: Record<string, unknown>,
   ): { element: CanvasElement | null } => {
-    let element = locate(params);
-    if (
-      element === null &&
-      typeof params.selector === "string" &&
-      params.selector.length <= 1000
-    ) {
-      try {
-        const matches = document.querySelectorAll(params.selector);
-        if (matches.length === 1) element = matches.item(0);
-      } catch {
-        return { element: null };
-      }
-    }
-    element = element?.parentElement ?? null;
+    let element = locate(params)?.parentElement ?? null;
     while (element !== null) {
       const captured = capture(element);
       if (captured.marker !== null || captured.tid !== null)
@@ -407,27 +449,182 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
         ? null
         : commentTextRange(element, offsets.start, offsets.end);
     return {
-      box: boxOf(
-        range?.getBoundingClientRect() ?? element.getBoundingClientRect(),
-      ),
+      box: boxOf(range === null ? rectOf(element) : rectOfWords(range)),
     };
+  };
+  // The page's text and where in it the text of each node and of each element
+  // is, read again only once a text has changed.
+  let shownText: {
+    readonly text: string;
+    readonly nodes: readonly Text[];
+    readonly starts: readonly number[];
+    readonly elementStarts: ReadonlyMap<Element, number>;
+    readonly elementEnds: ReadonlyMap<Element, number>;
+    readonly digests: Map<string, number>;
+  } | null = null;
+  const textChanges = new MutationObserver(() => {
+    shownText = null;
+  });
+  let watchesText = false;
+  const readShownText = () => {
+    if (!watchesText) {
+      watchesText = true;
+      textChanges.observe(document, {
+        characterData: true,
+        childList: true,
+        subtree: true,
+      });
+    }
+    if (shownText !== null) return shownText;
+    const page = join(
+      readText(document, config.pageTextRules),
+      config.readPageMaxChars,
+    );
+    const nodes = Array.from(page.starts.keys(), ({ node }) => node);
+    const starts = Array.from(page.starts.values());
+    const elementStarts = new Map<Element, number>();
+    const elementEnds = new Map<Element, number>();
+    // An element that has its place has given the elements around it theirs.
+    const placeAround = (
+      places: Map<Element, number>,
+      node: Text,
+      place: number,
+    ): void => {
+      let around = node.parentElement;
+      while (around !== null && !places.has(around)) {
+        places.set(around, place);
+        around = around.parentElement;
+      }
+    };
+    for (let index = 0; index < nodes.length; index += 1)
+      placeAround(elementStarts, nodes[index], starts[index]);
+    for (let index = nodes.length - 1; index >= 0; index -= 1)
+      placeAround(
+        elementEnds,
+        nodes[index],
+        starts[index] + nodes[index].length,
+      );
+    shownText = {
+      text: page.text,
+      nodes,
+      starts,
+      elementStarts,
+      elementEnds,
+      digests: new Map(),
+    };
+    return shownText;
+  };
+  /**
+   * A passage of the page's file, in the page as it is now: in the element that
+   * was served for it, while that and the words beside the passage are as they
+   * were. It is looked for nowhere else, as a script can put a copy anywhere.
+   */
+  const passageRange = (params: Record<string, unknown>): Range | null => {
+    const { marker, length, digest, elementStart, elementEnd, start, end } =
+      params;
+    if (
+      typeof length !== "number" ||
+      typeof elementStart !== "number" ||
+      typeof elementEnd !== "number" ||
+      typeof start !== "number" ||
+      typeof end !== "number" ||
+      start < elementStart ||
+      end > elementEnd
+    )
+      return null;
+    const element = marker === null ? document.body : locate({ marker });
+    if (element === null) return null;
+    const shown = readShownText();
+    const { text, nodes, starts, digests } = shown;
+    const ownStart = shown.elementStarts.get(element);
+    if (ownStart === undefined) return null;
+    const textStart = ownStart - elementStart;
+    // All of the element's own text, and none of what is beside it.
+    if (
+      textStart < 0 ||
+      shown.elementEnds.get(element) !== textStart + elementEnd
+    )
+      return null;
+    const key = `${String(textStart)}:${String(length)}`;
+    const shownDigest =
+      digests.get(key) ?? digestOf(text.slice(textStart, textStart + length));
+    digests.set(key, shownDigest);
+    if (shownDigest !== digest) return null;
+    const placeAt = (offset: number): { node: Text; at: number } => {
+      const place = textStart + offset;
+      const index = starts.findLastIndex((from) => from <= place);
+      return { node: nodes[index], at: place - starts[index] };
+    };
+    const from = placeAt(start);
+    const to = placeAt(end - 1);
+    const range = document.createRange();
+    range.setStart(from.node, from.at);
+    range.setEnd(to.node, to.at + 1);
+    return range;
+  };
+  const scrollToRange = (range: Range): void => {
+    // Typed as HTML alone, and in a drawing it is not.
+    const element: Element | null = range.startContainer.parentElement;
+    if (!(element instanceof HTMLElement || element instanceof SVGElement))
+      return;
+    const around = element.getBoundingClientRect();
+    const inside = range.getBoundingClientRect();
+    // What scrolls its own text is not scrolled by what brings it into view.
+    // To the middle, or to the start of what is longer than that has room for.
+    // Boxes are measured on screen, but an element scrolls in its own pixels:
+    // taken as the same where a browser doesn't tell an element's zoom.
+    const ownZoom: unknown = element.currentCSSZoom;
+    const zoom =
+      typeof ownZoom === "number" && Number.isFinite(ownZoom) && ownZoom > 0
+        ? ownZoom
+        : 1;
+    element.scrollBy({
+      top:
+        (inside.top -
+          around.top -
+          Math.max(0, (around.height - inside.height) / 2)) /
+        zoom,
+      left:
+        (inside.left -
+          around.left -
+          Math.max(0, (around.width - inside.width) / 2)) /
+        zoom,
+      behavior: "instant",
+    });
+    // Only an element can be brought into view, and one longer than the view
+    // can be in it without the range: its margins cut it down to the range. The
+    // frame's own `scrollIntoView` counts those on screen too.
+    const box = range.getBoundingClientRect();
+    const { cssText } = element.style;
+    element.style.scrollMargin = [
+      around.top - box.top,
+      box.right - around.right,
+      box.bottom - around.bottom,
+      around.left - box.left,
+    ]
+      .map((margin) => `${String(margin)}px`)
+      .join(" ");
+    element.scrollIntoView({
+      block: box.height > window.innerHeight ? "start" : "center",
+      inline: "nearest",
+    });
+    element.style.cssText = cssText;
+  };
+  const passageBox = (
+    params: Record<string, unknown>,
+  ): { box: CanvasBox | null } => {
+    const range = passageRange(params);
+    if (range === null) return { box: null };
+    if (params.reveal === true) scrollToRange(range);
+    return { box: boxOf(rectOfWords(range)) };
   };
   const describeElement = (
     params: Record<string, unknown>,
   ): { element: CanvasElement | null } => {
     const element = locate(params);
     if (element === null) return { element: null };
-    const html = element.outerHTML;
     return {
-      element: {
-        ...capture(element),
-        textSnapshot: textSnapshot(element),
-        outerHtml:
-          html.length <= 65_536 &&
-          new TextEncoder().encode(html).length <= 65_536
-            ? html
-            : null,
-      },
+      element: { ...capture(element), textSnapshot: textSnapshot(element) },
     };
   };
   const retypeTarget = (target: Element | null): Element | null => {
@@ -519,10 +716,96 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
       beginRetype(document.elementFromPoint(params.x, params.y));
     return {};
   };
+  // What a page scrolls to for an element: only what has a box.
+  const boxedIn = (element: Element): Element | undefined =>
+    hasOwnBox(element)
+      ? element
+      : Array.from(element.querySelectorAll("*")).find(
+          (inside) => inside.getClientRects().length > 0,
+        );
+  // Scrolled into view, an element is not what the browser last saw of it.
+  const forgetSightOf = (
+    element: Element,
+    params: Record<string, unknown>,
+  ): void => {
+    const watched = watchedSightOf(element, params);
+    if (watched !== null)
+      watchSight({ ...watched, isCutOff: false, basis: "none" });
+  };
   const revealElement = (params: Record<string, unknown>) => {
     const element = locate(params);
-    element?.scrollIntoView({ block: "center", inline: "nearest" });
-    return { revealed: element !== null };
+    if (element === null) return { revealed: false };
+    boxedIn(element)?.scrollIntoView({ block: "center", inline: "nearest" });
+    forgetSightOf(element, params);
+    return { revealed: true };
+  };
+  // Where what scrolls the element starts: a panel around it, or the page.
+  const scrollportTop = (element: Element): number => {
+    let around = element.parentElement;
+    while (around !== null) {
+      if (
+        around.scrollHeight > around.clientHeight &&
+        getComputedStyle(around).overflowY !== "visible"
+      )
+        return Math.max(around.getBoundingClientRect().top, 0);
+      around = around.parentElement;
+    }
+    return 0;
+  };
+  // The height of a bar kept over the top of what scrolls the element, such as
+  // a sticky header. Asked a little below the edge, where a bar set off from it
+  // is and a reading-progress line is not.
+  const pinnedBarHeight = (element: Element): number => {
+    const { left, width } = element.getBoundingClientRect();
+    const middle = Math.min(
+      Math.max(left + width / 2, 0),
+      window.innerWidth - 1,
+    );
+    const top = scrollportTop(element);
+    let over = document.elementFromPoint(middle, top + 12);
+    while (over !== null && !over.contains(element)) {
+      const { position } = getComputedStyle(over);
+      if (position === "sticky" || position === "fixed")
+        return over.getBoundingClientRect().bottom - top;
+      over = over.parentElement;
+    }
+    return 0;
+  };
+  // Moves the page only for an element that is out of view, or partly so: one
+  // the reader can see stays where they pressed it.
+  const scrollIntoClearView = (element: HTMLElement | SVGElement) => {
+    const { scrollMarginTop, scrollMarginBottom } = element.style;
+    element.style.scrollMarginTop = `${String(pinnedBarHeight(element) + 12)}px`;
+    element.style.scrollMarginBottom = "12px";
+    element.scrollIntoView({
+      block: "nearest",
+      inline: "nearest",
+      behavior: "instant",
+    });
+    element.style.scrollMarginTop = scrollMarginTop;
+    element.style.scrollMarginBottom = scrollMarginBottom;
+  };
+  const placeOf = (params: Record<string, unknown>) => {
+    const element = locate(params);
+    const watched =
+      params.watchesSight === true ? watchNamed(element, params) : null;
+    return {
+      box: element === null ? null : boxOf(rectOf(element)),
+      drawn: element !== null && isDrawn(element),
+      cutOff: watched?.isCutOff === true,
+    };
+  };
+  /** Answers with the element's place as that has left it. */
+  const keepElementInView = (params: Record<string, unknown>) => {
+    const commented = locate(params);
+    const element = commented === null ? undefined : boxedIn(commented);
+    if (element instanceof HTMLElement || element instanceof SVGElement) {
+      scrollIntoClearView(element);
+      // That scroll can itself bring a sticky bar to the top.
+      scrollIntoClearView(element);
+      forgetSightOf(element, params);
+    }
+    return placeOf(params);
   };
   // Adopts a source-side tid insertion into the live document, so a first
   // comment resolves its pin here without reloading the board.
@@ -549,6 +832,7 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
       if (!Number.isSafeInteger(marker) || marker <= params.at) continue;
       element.setAttribute("data-traycer-pos", String(marker + params.delta));
     }
+    drawImageWordsSoon();
     return { shifted: true };
   };
   const stampTid = (params: Record<string, unknown>) => {
@@ -563,6 +847,43 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
       return { stamped: false };
     element.setAttribute("data-tid", params.tid);
     return { stamped: true };
+  };
+  /** Changes one of an element's own texts as its file has it by now, with the
+   * element's id and the place of everything after it. */
+  const setText = (params: Record<string, unknown>) => {
+    const { index, before, after, tid, shifts } = params;
+    const element = locate(params);
+    // An emptied element gets its text back in a node of its own.
+    const isEmptied = before === "" && element?.childNodes.length === 0;
+    const node = isEmptied
+      ? document.createTextNode("")
+      : Array.from(element?.childNodes ?? [])
+          .filter((child) => child.nodeType === Node.TEXT_NODE)
+          .find((_child, place) => place === index);
+    if (
+      node === undefined ||
+      node.textContent !== before ||
+      typeof after !== "string" ||
+      typeof tid !== "string" ||
+      !Array.isArray(shifts)
+    )
+      return { changed: false };
+    // The file has no text node where there is no text.
+    if (after === "") node.remove();
+    else node.textContent = after;
+    if (isEmptied) element.append(node);
+    element?.setAttribute("data-tid", tid);
+    shifts.filter(record).forEach(shiftMarkers);
+    return { changed: true };
+  };
+  // The page's script can have copied the element since, with its id.
+  const unstampTid = (params: Record<string, unknown>) => {
+    if (typeof params.tid !== "string") return { unstamped: false };
+    for (const element of document.querySelectorAll(
+      `[data-tid="${CSS.escape(params.tid)}"]`,
+    ))
+      element.removeAttribute("data-tid");
+    return { unstamped: true };
   };
   const navigate = (
     params: Record<string, unknown>,
@@ -590,16 +911,417 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
     return {};
   };
 
+  // Pictures that failed. Their words are rules in a style sheet of our own:
+  // the board's elements stay as they are, so nothing is copied or saved.
+  const failedImages = new Set<HTMLImageElement>();
+  const imageWords = new Map<string, string>();
+  /** For files that are there: said only if the browser can't draw them. */
+  const wordsIfBroken = new Map<string, string>();
+  /** Per file that is there, the images that asked for it once more. */
+  const askedAgain = new Map<string, WeakSet<HTMLImageElement>>();
+  const wordsSheet =
+    page || !("adoptedStyleSheets" in document) ? null : new CSSStyleSheet();
+  if (wordsSheet !== null)
+    document.adoptedStyleSheets = [...document.adoptedStyleSheets, wordsSheet];
+  /** Without query and hash, as the file server names a file. */
+  const addressOf = (url: string, base: string): string => {
+    try {
+      const { href } = new URL(url, base);
+      return decodeURIComponent(href.replace(/[?#].*$/, ""));
+    } catch {
+      return url;
+    }
+  };
+  const imageAddress = (image: HTMLImageElement): string =>
+    addressOf(image.currentSrc || image.src, document.baseURI);
+  const wordsRule = (
+    image: HTMLImageElement,
+    display: string,
+    [width, height]: readonly [number, number],
+    words: string,
+  ): string => {
+    const text = words.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><foreignObject width="100%" height="100%"><div xmlns="http://www.w3.org/1999/xhtml" style="display:flex;height:100%;align-items:center;justify-content:center;text-align:center;font:13px/18px system-ui,sans-serif;color:${getComputedStyle(image).color}">${text}</div></foreignObject></svg>`;
+    const source = image.hasAttribute("src") ? "src" : "srcset";
+    return `${selectorOf(image)}[${source}="${CSS.escape(image.getAttribute(source) ?? "")}"]{${display}content:url("data:image/svg+xml,${encodeURIComponent(svg)}")!important}`;
+  };
+  const drawImageWords = (): void => {
+    if (wordsSheet === null) return;
+    wordsSheet.replaceSync("");
+    const shown = Array.from(failedImages).flatMap((image) => {
+      const words = imageWords.get(imageAddress(image));
+      if (
+        words === undefined ||
+        !image.isConnected ||
+        !(image.hasAttribute("src") || image.hasAttribute("srcset"))
+      )
+        return [];
+      // A failed picture in a line of text drops the size it declares.
+      const display =
+        getComputedStyle(image).display === "inline"
+          ? "display:inline-block!important;"
+          : "";
+      return [{ image, words, display }];
+    });
+    wordsSheet.replaceSync(
+      shown
+        .map(({ image, display }) => wordsRule(image, display, [0, 0], ""))
+        .join(""),
+    );
+    const rules = shown.flatMap(({ image, words, display }) => {
+      const style = getComputedStyle(image);
+      const width = Math.floor(parseFloat(style.width));
+      const height = Math.floor(parseFloat(style.height));
+      // Without a size of its own the place stays as the browser left it.
+      if (!(width > 0 && height > 0)) return [];
+      const lines = Math.ceil((words.length * 7) / width);
+      const fits = width >= 100 && lines * 18 <= height;
+      // So does one that is too small for the words and has its own text.
+      if (!fits && image.alt !== "") return [];
+      return [wordsRule(image, display, [width, height], fits ? words : "")];
+    });
+    wordsSheet.replaceSync(rules.join(""));
+  };
+  /** Once per frame, however many pictures fail in it. */
+  let isDrawingDue = false;
+  const drawImageWordsSoon = (): void => {
+    if (isDrawingDue) return;
+    isDrawingDue = true;
+    requestAnimationFrame(() => {
+      isDrawingDue = false;
+      drawImageWords();
+    });
+  };
+  // A style asks again for a file it did not get only when it is set anew. Set
+  // to what it was, it leaves no trace: the page's HTML stays the same.
+  const arrived = new Set<string>();
+  let restyled = Promise.resolve();
+  // A style set again while a request for its file is on its way takes that
+  // request's answer, a failure too, and nothing says so. An image that asks
+  // for the same address does say, and the styles are then set once more.
+  const watched = new Set<string>();
+  const watch = (address: string, file: string): void => {
+    if (watched.has(address)) return;
+    watched.add(address);
+    // A board's script may have an `Image` of its own.
+    const image = document.createElement("img");
+    image.onerror = () => {
+      arrived.add(file);
+      restyled = restyled.then(setStylesAgain, setStylesAgain);
+    };
+    image.src = address;
+  };
+  /** Watches each address it finds that names one of the files. */
+  const holds = (text: string, base: string, files: Set<string>): boolean => {
+    let found = false;
+    for (const match of text.matchAll(/url\(\s*(["']?)(.*?)\1\s*\)/gi)) {
+      const file = addressOf(match[2], base);
+      if (!files.has(file)) continue;
+      found = true;
+      watch(new URL(match[2], base).href, file);
+    }
+    return found;
+  };
+  /** Null for a file of another origin, which every linked one is here. */
+  const rulesOf = (sheet: CSSStyleSheet): CSSRule[] | null => {
+    try {
+      return Array.from(sheet.cssRules);
+    } catch {
+      return null;
+    }
+  };
+  /**
+   * Sets only what names a file, each in its place. The rule's whole text will
+   * not do: it leaves out a shorthand with a variable once a part of it is also
+   * set by itself.
+   */
+  const setAgain = (
+    style: CSSStyleDeclaration,
+    base: string,
+    files: Set<string>,
+  ): boolean => {
+    const names = Array.from(style, (part) => {
+      let name = part;
+      // With a variable in it, only the shorthand itself has a value.
+      while (style.getPropertyValue(name) === "" && name.includes("-", 1))
+        name = name.slice(0, name.lastIndexOf("-"));
+      return name;
+    });
+    const naming = Array.from(new Set(names)).filter((name) =>
+      holds(style.getPropertyValue(name), base, files),
+    );
+    for (const name of naming) {
+      const value = style.getPropertyValue(name);
+      const priority = style.getPropertyPriority(name);
+      style.setProperty(name, "initial", priority);
+      style.setProperty(name, value, priority);
+    }
+    return naming.length > 0;
+  };
+  const setRulesAgain = (sheet: CSSStyleSheet, files: Set<string>) => {
+    const seen = { file: false, unreadable: false };
+    const inRules = (rules: readonly CSSRule[], base: string): void => {
+      for (const rule of rules) {
+        if (rule instanceof CSSImportRule && rule.styleSheet !== null)
+          inSheet(rule.styleSheet);
+        if (
+          "style" in rule &&
+          rule.style instanceof CSSStyleDeclaration &&
+          setAgain(rule.style, base, files)
+        )
+          seen.file = true;
+        if ("cssRules" in rule && rule.cssRules instanceof CSSRuleList)
+          inRules(Array.from(rule.cssRules), base);
+      }
+    };
+    const inSheet = (current: CSSStyleSheet): void => {
+      const rules = rulesOf(current);
+      if (rules === null) seen.unreadable = true;
+      else inRules(rules, current.href ?? document.baseURI);
+    };
+    inSheet(sheet);
+    return seen;
+  };
+  /** False as well once a script takes the node out: it would never load. */
+  const loaded = (node: Element): Promise<boolean> =>
+    new Promise((resolve) => {
+      const done = (isLoaded: boolean): void => {
+        removals.disconnect();
+        resolve(isLoaded);
+      };
+      const removals = new MutationObserver(() => {
+        if (!node.isConnected) done(false);
+      });
+      removals.observe(document, { childList: true, subtree: true });
+      node.addEventListener("load", () => done(true), { once: true });
+      node.addEventListener("error", () => done(false), { once: true });
+    });
+  /** No script changed the rules. It cannot change those it may not read. */
+  const isAsWritten = (sheet: CSSStyleSheet, written: CSSStyleSheet) => {
+    // Only a sheet that belongs to an element has its imports.
+    const hasImports = written.ownerNode !== null;
+    const [now, first] = [sheet, written].map((one) =>
+      rulesOf(one)
+        ?.filter((rule) => hasImports || !(rule instanceof CSSImportRule))
+        .map((rule) => rule.cssText)
+        .join(),
+    );
+    return now === undefined || now === first;
+  };
+  /** No script switched the sheet off or to another medium. */
+  const isInUse = (
+    sheet: CSSStyleSheet,
+    { media }: HTMLLinkElement | HTMLStyleElement,
+  ): boolean =>
+    !sheet.disabled &&
+    sheet.media.mediaText === new CSSStyleSheet({ media }).media.mediaText;
+  const mayLoadAgain = async (
+    sheet: CSSStyleSheet,
+    node: HTMLLinkElement | HTMLStyleElement,
+    files: Set<string>,
+  ): Promise<boolean> => {
+    if (!isInUse(sheet, node)) return false;
+    if (node instanceof HTMLStyleElement) {
+      const written = new CSSStyleSheet();
+      written.replaceSync(node.textContent);
+      return isAsWritten(sheet, written);
+    }
+    // Asked for this way, the page may read the file, though not its imports.
+    const probe = document.createElement("link");
+    probe.rel = "stylesheet";
+    probe.crossOrigin = "anonymous";
+    probe.media = "not all";
+    probe.href = node.href;
+    const isLoaded = loaded(probe);
+    document.head.append(probe);
+    const written = (await isLoaded) ? probe.sheet : null;
+    let may = false;
+    if (written !== null) {
+      const seen = setRulesAgain(written, files);
+      may = (seen.file || seen.unreadable) && isAsWritten(sheet, written);
+    }
+    probe.remove();
+    return may;
+  };
+  /** Taken out alone, it would show the page unstyled: a copy stands in. */
+  const loadAgain = async (
+    sheet: CSSStyleSheet,
+    node: HTMLLinkElement | HTMLStyleElement,
+  ): Promise<void> => {
+    if (sheet.ownerNode !== node) return;
+    const copy = document.importNode(node, true);
+    const isCopyLoaded = loaded(copy);
+    node.after(copy);
+    // The board's scripts went on meanwhile, and what they did stays.
+    const mayReplace =
+      (await isCopyLoaded) &&
+      copy.isConnected &&
+      copy.sheet !== null &&
+      sheet.ownerNode === node &&
+      isInUse(sheet, node) &&
+      isAsWritten(sheet, copy.sheet);
+    if (!mayReplace) {
+      copy.remove();
+      return;
+    }
+    const isLoaded = loaded(node);
+    node.remove();
+    copy.before(node);
+    ((await isLoaded) || !node.isConnected ? copy : node).remove();
+  };
+  const setStylesAgain = async (): Promise<void> => {
+    const files = new Set(arrived);
+    arrived.clear();
+    if (files.size === 0 || wordsSheet === null) return;
+    // A sheet the page may not read names its files out of sight.
+    for (const file of files) watch(file, file);
+    for (const element of document.querySelectorAll("[style]")) {
+      const text = element.getAttribute("style") ?? "";
+      if (!holds(text, document.baseURI, files)) continue;
+      element.removeAttribute("style");
+      element.setAttribute("style", text);
+    }
+    const sheets = [...document.styleSheets, ...document.adoptedStyleSheets];
+    for (const sheet of sheets) {
+      const { unreadable } = setRulesAgain(sheet, files);
+      const node = sheet.ownerNode;
+      const isFromElement =
+        node instanceof HTMLStyleElement || node instanceof HTMLLinkElement;
+      if (!unreadable || !isFromElement) continue;
+      if (await mayLoadAgain(sheet, node, files)) await loadAgain(sheet, node);
+    }
+  };
+  /** The same address again: the browser asks for it once more. */
+  const askAgain = (image: HTMLImageElement, src: string): boolean => {
+    const asked = askedAgain.get(src);
+    if (asked === undefined || asked.has(image)) return false;
+    asked.add(image);
+    for (const name of ["src", "srcset"]) {
+      const value = image.getAttribute(name);
+      if (value !== null) image.setAttribute(name, value);
+    }
+    return true;
+  };
+  const showImages = (params: Record<string, unknown>) => {
+    if (!Array.isArray(params.images)) return null;
+    for (const image of params.images) {
+      if (
+        !record(image) ||
+        typeof image.src !== "string" ||
+        typeof image.words !== "string"
+      )
+        continue;
+      const src = addressOf(image.src, document.baseURI);
+      if (image.isThere !== true) {
+        imageWords.set(src, image.words);
+        wordsIfBroken.delete(src);
+        askedAgain.delete(src);
+        continue;
+      }
+      wordsIfBroken.set(src, image.words);
+      askedAgain.set(src, new WeakSet());
+      for (const failed of failedImages)
+        if (imageAddress(failed) === src) askAgain(failed, src);
+      arrived.add(src);
+    }
+    drawImageWordsSoon();
+    watched.clear();
+    restyled = restyled.then(setStylesAgain, setStylesAgain);
+    return {};
+  };
+  if (!page) {
+    document.addEventListener(
+      "error",
+      ({ target }) => {
+        if (!(target instanceof HTMLImageElement)) return;
+        failedImages.add(target);
+        const src = imageAddress(target);
+        // The browser can report the first failure after the file has come.
+        const words = askAgain(target, src)
+          ? undefined
+          : wordsIfBroken.get(src);
+        if (words !== undefined) imageWords.set(src, words);
+        drawImageWordsSoon();
+      },
+      true,
+    );
+    document.addEventListener(
+      "load",
+      ({ target }) => {
+        if (target instanceof HTMLImageElement && failedImages.delete(target))
+          drawImageWordsSoon();
+      },
+      true,
+    );
+    window.addEventListener("resize", drawImageWordsSoon);
+  }
+
+  // The lists inside the board that were scrolled. The page's own scroll has
+  // the document as its target, and is not one of them.
+  const scrolledLists = new Set<Element>();
+  document.addEventListener(
+    "scroll",
+    (event) => {
+      if (page || !(event.target instanceof Element)) return;
+      if (scrolledLists.size >= config.scrolledListsMax)
+        for (const list of scrolledLists)
+          if (!list.isConnected) scrolledLists.delete(list);
+      if (scrolledLists.size < config.scrolledListsMax)
+        scrolledLists.add(event.target);
+    },
+    { capture: true, passive: true },
+  );
+  const scrollPosition = () => {
+    let bytes = 0;
+    const lists = Array.from(scrolledLists)
+      .filter(
+        (list) =>
+          list.isConnected && (list.scrollLeft !== 0 || list.scrollTop !== 0),
+      )
+      .map((list) => ({
+        selector: pathOf(list, 200),
+        x: list.scrollLeft,
+        y: list.scrollTop,
+      }))
+      .filter((list) => {
+        if (list.selector.length > config.listSelectorMaxChars) return false;
+        bytes += new TextEncoder().encode(JSON.stringify(list)).length;
+        return bytes <= config.scrolledListsMaxBytes;
+      });
+    return { x: window.scrollX, y: window.scrollY, lists };
+  };
+  const scrollList = (scrolled: unknown): void => {
+    if (
+      !record(scrolled) ||
+      typeof scrolled.selector !== "string" ||
+      typeof scrolled.x !== "number" ||
+      typeof scrolled.y !== "number"
+    )
+      return;
+    let found: NodeListOf<Element>;
+    try {
+      found = document.querySelectorAll(scrolled.selector);
+    } catch {
+      return;
+    }
+    // The file changed, so the selector can fit another list as well.
+    if (found.length !== 1) return;
+    const list = found.item(0);
+    list.scrollTo({ left: scrolled.x, top: scrolled.y, behavior: "instant" });
+    // Its scroll event can come after the next question.
+    scrolledLists.add(list);
+  };
   const handlers: Record<
     string,
     (params: Record<string, unknown>) => Record<string, unknown> | null
   > = {
-    "traycer/canvas/sibling-layout": (params) => ({
-      layout: siblingLayout(params),
-    }),
     "traycer/canvas/hit-test": hitTest,
     "traycer/canvas/select-text-range": (params) => {
       selectTextRange(params);
+      return {};
+    },
+    "traycer/canvas/clear-text-selection": () => {
+      window.getSelection()?.removeAllRanges();
       return {};
     },
     "traycer/canvas/retype-at": retypeAt,
@@ -607,15 +1329,15 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
     "traycer/canvas/describe-element": describeElement,
     "traycer/canvas/literal-ancestor": literalAncestor,
     "traycer/canvas/text-range-rect": textRangeRect,
-    "traycer/canvas/element-box": (params) => {
-      const element = locate(params);
-      return {
-        box: element === null ? null : boxOf(element.getBoundingClientRect()),
-      };
-    },
+    "traycer/canvas/passage-box": passageBox,
+    "traycer/canvas/element-box": placeOf,
     "traycer/canvas/reveal-element": revealElement,
+    "traycer/canvas/keep-element-in-view": keepElementInView,
     "traycer/canvas/stamp-tid": stampTid,
+    "traycer/canvas/unstamp-tid": unstampTid,
+    "traycer/canvas/set-text": setText,
     "traycer/canvas/shift-markers": shiftMarkers,
+    "traycer/canvas/show-images": showImages,
     "traycer/canvas/navigate": navigate,
     "traycer/canvas/set-mode": (params) => {
       if (params.mode !== "edit" && params.mode !== "play") return null;
@@ -626,6 +1348,13 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
     "traycer/canvas/set-covered": (params) => {
       if (typeof params.covered !== "boolean") return null;
       covered = params.covered;
+      return {};
+    },
+    "traycer/canvas/scroll-position": scrollPosition,
+    "traycer/canvas/scroll-to": ({ x, y, lists }) => {
+      if (typeof x !== "number" || typeof y !== "number") return null;
+      window.scrollTo({ left: x, top: y, behavior: "instant" });
+      if (Array.isArray(lists)) lists.forEach(scrollList);
       return {};
     },
   };
@@ -643,10 +1372,12 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
       !record(data) ||
       data.jsonrpc !== "2.0" ||
       !record(data.params) ||
-      data.params.nonce !== config.nonce ||
-      (typeof data.id !== "string" && typeof data.id !== "number")
+      data.params.nonce !== config.nonce
     )
       return;
+    // It wants no answer, and comes without an id for one.
+    if (data.method === "traycer/canvas/stop-watching-sight") watchSight(null);
+    if (typeof data.id !== "string" && typeof data.id !== "number") return;
     const result = answer(data.method, data.params);
     if (result !== null)
       host.postMessage(
@@ -751,7 +1482,7 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
       notify("traycer/canvas/hover", { element: null });
       return;
     }
-    const box = boxOf(element.getBoundingClientRect());
+    const box = boxOf(rectOf(element));
     if (hovered?.element === element && sameBox(hovered.box, box)) return;
     hovered = { element, box };
     notify("traycer/canvas/hover", { element: capture(element) });
@@ -892,7 +1623,7 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
   window.addEventListener(
     "keydown",
     (event) => {
-      if (reading() || event.code !== "Escape" || !bare(event)) return;
+      if (isRead() || event.code !== "Escape" || !bare(event)) return;
       const settle = (): void => {
         if (fullscreen && mode === "play" && ownsArrows(event.target)) {
           event.target.blur();
@@ -1109,7 +1840,7 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
   let selectedElement: Element | null = null;
   // A page being read keeps its text selection to itself.
   const reportSelection = (): void => {
-    if (selectionQueued || reading()) return;
+    if (selectionQueued || isRead()) return;
     selectionQueued = true;
     requestAnimationFrame(() => {
       selectionQueued = false;
@@ -1190,15 +1921,31 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
       for (const error of startupErrors.splice(0))
         notify("traycer/canvas/page-error", { ...error });
       selectionObserver.observe(document.documentElement);
+      // A board that waits out of sight paints nothing. The browser hands out
+      // this entry once the first paint is on the screen, however long a large
+      // board takes to draw, which no animation frame can tell.
+      new PerformanceObserver((_entries, observer) => {
+        observer.disconnect();
+        notify("traycer/canvas/painted", {});
+      }).observe({ type: "paint", buffered: true });
     },
     { once: true },
   );
 }
 
+const PRELUDE_LIMITS = {
+  scrolledListsMax: CANVAS_SCROLLED_LISTS_MAX,
+  scrolledListsMaxBytes: CANVAS_SCROLLED_LISTS_MAX_BYTES,
+  listSelectorMaxChars: CANVAS_LIST_SELECTOR_MAX_CHARS,
+  pageTextRules: PAGE_TEXT_RULES,
+  readPageMaxChars: SEARCHED_PAGE_MAX_CHARS,
+} as const;
+
 /** Only the artifact composer imports this; the ordinary loader stays small. */
 export function buildCanvasPrelude(nonce: string): string {
   return renderCanvasPrelude({
     nonce,
+    ...PRELUDE_LIMITS,
     styleProperties: CANVAS_STYLE_PROPERTIES,
   });
 }
@@ -1206,6 +1953,7 @@ export function buildCanvasPrelude(nonce: string): string {
 export function buildHtmlSelectionPrelude(nonce: string): string {
   return renderCanvasPrelude({
     nonce,
+    ...PRELUDE_LIMITS,
     styleProperties: CANVAS_STYLE_PROPERTIES,
     canvasLinks: "native",
   });
@@ -1216,5 +1964,6 @@ function renderCanvasPrelude(config: CanvasBootstrapConfig): string {
     .replace(/</g, "\\u003c")
     .replace(/\u2028/g, "\\u2028")
     .replace(/\u2029/g, "\\u2029");
-  return `<script>(${canvasBootstrap.toString()})(${json});</script>`;
+  const given = [textPiecesIn, joinText, textDigest].map(String).join(",");
+  return `<script>(${canvasBootstrap.toString()})(${json},${given});</script>`;
 }

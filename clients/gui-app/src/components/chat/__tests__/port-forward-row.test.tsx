@@ -291,6 +291,48 @@ describe("<PortForwardRow />", () => {
         shiftKey: false,
       });
     });
+
+    it("shows and opens the fallback port above 1023 when a low target port could not bind locally", () => {
+      directoryData.current = [
+        directoryEntry({
+          hostId: "host-listen",
+          label: "Dev laptop",
+          kind: "local",
+        }),
+        directoryEntry({
+          hostId: "host-target",
+          label: "Sandbox",
+          kind: "remote",
+        }),
+      ];
+      renderRow({
+        forward: forward({
+          forwardId: "forward-low",
+          target: { hostId: "host-target", port: 80 },
+          listen: {
+            hostId: "host-listen",
+            requestedPort: 80,
+            boundPort: 52_143,
+          },
+          state: "active",
+        }),
+        stoppable: true,
+      });
+
+      expect(screen.getByText(":52143")).not.toBeNull();
+      expect(screen.queryByText(":80")).toBeNull();
+
+      fireEvent.click(screen.getByTestId("port-forward-open-forward-low"));
+      expect(openLinkSpy).toHaveBeenCalledWith(
+        "http://localhost:52143",
+        "app",
+        expect.objectContaining({ button: 0 }),
+      );
+
+      fireEvent.click(screen.getByTestId("port-forward-row-forward-low"));
+      expect(screen.getByText(/Dev laptop · Computer:52143/)).not.toBeNull();
+      expect(screen.getByText(/Sandbox · Computer:80/)).not.toBeNull();
+    });
   });
 
   describe("expanded detail", () => {
@@ -389,10 +431,10 @@ describe("<PortForwardRow />", () => {
 
       fireEvent.click(screen.getByTestId("port-forward-row-forward-1"));
 
-      const items = screen.getAllByText(/Port taken|Nothing listening/);
+      const items = screen.getAllByText(/Port unavailable|Nothing listening/);
       expect(items.map((el) => el.textContent)).toEqual([
         "Nothing listening",
-        "Port taken",
+        "Port unavailable",
       ]);
     });
   });

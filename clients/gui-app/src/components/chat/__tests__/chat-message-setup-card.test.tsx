@@ -2,6 +2,7 @@ import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
 import type { SetupCardViewModel } from "@/components/chat/segments/setup-card-segment";
+import { SETUP_MODEL } from "./chat-message-fixtures";
 
 // Stub the card so the routing branch is exercised without the card's
 // host/query/terminal-liveness plumbing (that surface is covered by
@@ -41,30 +42,6 @@ vi.mock("../segments/forked-chat-link-segment", () => ({
 import { ChatMessage } from "@/components/chat/chat-message";
 
 const EMPTY_BACKGROUND_TOOL_BLOCK_IDS: ReadonlySet<string> = new Set();
-
-const SETUP_MODEL: SetupCardViewModel = {
-  aggregate: {
-    epicId: "epic-1",
-    ownerId: "owner-1",
-    ownerKind: "chat",
-    state: "setting-up",
-  },
-  workspaces: [
-    {
-      workspacePath: "/repo",
-      label: "repo",
-      state: "setting-up",
-      setupExitCode: null,
-      terminalSessionId: "term-1",
-      worktreePath: "/worktrees/repo/feature",
-      branch: "feature",
-      errorMessage: null,
-      retryFolderIntent: null,
-    },
-  ],
-  createdAt: 1500,
-  isActive: true,
-};
 
 function setupCardRow(): ChatMessageModel {
   return {
@@ -150,6 +127,8 @@ describe("<ChatMessage /> setup-card routing", () => {
     const card = screen.getByRole("status", { name: "setup card" });
     expect(card.getAttribute("data-view-tab")).toBe("tab-1");
     expect(card.getAttribute("data-state")).toBe("setting-up");
+    // The card is the app's own words, so find reads none of it.
+    expect(card.closest("[data-chat-find-unit]")).toBeNull();
     // No "SYSTEM" sender label and no centered system treatment for the card.
     expect(screen.queryByText("SYSTEM")).toBeNull();
   });

@@ -22,6 +22,14 @@ import {
   type PreferencePinChange,
 } from "@/lib/persist/preference-storage";
 import { useLandingPanelStore } from "@/stores/home/landing-panel-store";
+import {
+  isWindowComposerSurfaceKey,
+  SURFACE_KEY_SEP,
+  surfaceHostKey,
+  type SurfaceKind,
+} from "@/stores/host/surface-host-key";
+
+export { isWindowComposerSurfaceKey, surfaceHostKey, type SurfaceKind };
 
 /**
  * Per-surface host pin. `null` follows the surface's derived default, falling
@@ -29,37 +37,12 @@ import { useLandingPanelStore } from "@/stores/home/landing-panel-store";
  */
 export type SurfaceHostSelection = string | null;
 
-/**
- * Multi-instance surfaces key by instance; singletons would use a type-level
- * instance id. Sidebar panels (git-diff, file-tree, new-terminal) all use
- * the view tab id — tab ids are uuid-unique app-wide, so a tab that moves
- * windows keeps its pins. `composer` is the landing composer's placement pin,
- * keyed per WINDOW. `new-conversation` is the in-Epic
- * new-conversation modal's placement pin, keyed per EPIC: it is that Epic's
- * "last created chat's host" memory (recorded on every create, and by its
- * picker), the host analogue of the per-Epic model memory the modal already
- * keeps - see `useEpicConversationPlacement`.
- */
-export type SurfaceKind =
-  | "git-diff"
-  | "file-tree"
-  | "new-terminal"
-  | "browsers"
-  | "composer"
-  | "new-conversation";
-
-const SURFACE_KEY_SEP = "\u001f";
-
 export const BROWSER_SURFACE_WINDOW_ID = "browser";
 
 export function resolveSurfaceWindowId(windowId: string | null): string {
   return windowId !== null && windowId.length > 0
     ? windowId
     : BROWSER_SURFACE_WINDOW_ID;
-}
-
-export function surfaceHostKey(kind: SurfaceKind, instanceId: string): string {
-  return `${kind}${SURFACE_KEY_SEP}${instanceId}`;
 }
 
 /** Sidebar panel instance: the view tab id. */
@@ -98,14 +81,6 @@ export function composerSurfaceKey(windowId: string | null): string {
   return surfaceHostKey("composer", resolveSurfaceWindowId(windowId));
 }
 
-/** Whether this is the shared window stage, rather than a named draft's. */
-export function isWindowComposerSurfaceKey(surfaceKey: string): boolean {
-  return (
-    surfaceKey.startsWith(surfaceHostKey("composer", "")) &&
-    !surfaceKey.startsWith(surfaceHostKey("composer", "draft:"))
-  );
-}
-
 /**
  * The staging surface a start-page draft composes under: the window's
  * {@link composerSurfaceKey}, or - for a draft opened FOR one machine
@@ -138,7 +113,8 @@ export function landingDraftIdOfOwnSurfaceKey(
 }
 
 /**
- * The pin a sandbox handed to a staging surface is written to. A stage under
+ * The pin a sandbox handed to a staging surface is written to. A task's stage
+ * hands it to the task's next bot ({@link newBotSurfaceKey}). A stage under
  * a landing draft's own key ({@link landingDraftOwnSurfaceKey}) is a setup
  * draft's, kept apart only so that the window's other drafts never take it (a
  * draft opened for one machine stages nothing: its picker is fixed). That
@@ -148,22 +124,33 @@ export function stagedSandboxPinSurfaceKey(
   stageSurfaceKey: string,
   windowSurfaceKey: string,
 ): string {
-  return stageSurfaceKey.startsWith(LANDING_DRAFT_OWN_SURFACE_PREFIX)
-    ? windowSurfaceKey
-    : stageSurfaceKey;
+  if (stageSurfaceKey.startsWith(LANDING_DRAFT_OWN_SURFACE_PREFIX))
+    return windowSurfaceKey;
+  const epicId = newBotTaskOfStage(stageSurfaceKey);
+  return epicId === null ? stageSurfaceKey : newBotSurfaceKey(epicId);
+}
+
+/** The task whose New bot dialog stages under this key, `null` for any other. */
+export function newBotTaskOfStage(stageSurfaceKey: string): string | null {
+  return stageSurfaceKey.startsWith(NEW_CONVERSATION_SURFACE_PREFIX)
+    ? stageSurfaceKey.slice(NEW_CONVERSATION_SURFACE_PREFIX.length)
+    : null;
+}
+
+const NEW_CONVERSATION_SURFACE_PREFIX = surfaceHostKey("new-conversation", "");
+
+/** Where a task's New bot dialog stages a sandbox. */
+export function newConversationSurfaceKey(epicId: string): string {
+  return `${NEW_CONVERSATION_SURFACE_PREFIX}${epicId}`;
 }
 
 /**
- * The in-Epic new-conversation modal's placement pin: one per EPIC, on every
- * device that opens it. Deliberately NOT the window-keyed `composer` pin the
- * modal used to share with the landing composer: the two never show at once
- * (the modal always has an Epic behind it, the landing composer never does),
- * so nothing was kept in agreement by sharing - and the sharing made "where
- * does a new agent in THIS Epic go" answer with wherever the window's landing
- * chip last pointed, which is not a fact about the Epic.
+ * The host chosen for a task's next bot while no draft has taken it: picked in
+ * an empty dialog, or a sandbox the person started for the task. A draft with
+ * a host of its own never reads it.
  */
-export function newConversationSurfaceKey(epicId: string): string {
-  return surfaceHostKey("new-conversation", epicId);
+export function newBotSurfaceKey(epicId: string): string {
+  return surfaceHostKey("new-bot", epicId);
 }
 
 export { isSurfacePinDeposed, type SurfacePinFleetView };
@@ -277,7 +264,9 @@ interface SurfaceHostSelectionStoreState {
    * naming it is a pointer to nothing.
    *
    * Every surface pinned to `hostId` is cleared, not just the caller's - the
-   * host left the account for all of them at once.
+   * host left the account for all of them at once. A window's composer keeps
+   * its pin: new work must not move to another computer by itself, so its
+   * chip says the picked one is unavailable until the person picks again.
    *
    * The CALLER owns the "is it really gone" question
    * ({@link surfacePinFleetMissing}); this is the write.
@@ -353,7 +342,7 @@ function crossWindowSafeStorage(): PersistStorage<PersistedSurfaceSelections> {
     throw new Error("surface host selection store needs a JSON storage");
   }
   // This instance's last known map - the base of the three-way rule. Seeded
-  // on hydration, replaced on every write.
+  // on hydration, advanced only once a browser write succeeds.
   let base: SurfaceSelectionMap = {};
   return {
     getItem: (name) => {
@@ -361,7 +350,7 @@ function crossWindowSafeStorage(): PersistStorage<PersistedSurfaceSelections> {
       if (stored !== null && "then" in stored) {
         throw new Error("surface host selection storage must be synchronous");
       }
-      if (stored !== null) base = { ...stored.state.selections };
+      base = { ...stored?.state.selections };
       return stored;
     },
     setItem: (name, value) => {
@@ -398,17 +387,18 @@ function crossWindowSafeStorage(): PersistStorage<PersistedSurfaceSelections> {
       for (const surfaceKey of Object.keys(base)) {
         if (!(surfaceKey in own)) changes.push({ surfaceKey, hostId: null });
       }
-      base = { ...own };
       if (changes.length === 0) return;
       accountPreferenceStorage.setPins({
         name,
         version: value.version ?? CURRENT_PERSIST_VERSION,
         changes,
       });
+      base = { ...own };
     },
     removeItem: (name) => {
+      const result = inner.removeItem(name);
       base = {};
-      return inner.removeItem(name);
+      return result;
     },
   };
 }
@@ -437,6 +427,14 @@ export function subscribeSurfaceHostSelection(
   };
 }
 
+/**
+ * A Send, or a pick kept elsewhere than under `surfaceKey`, supersedes a
+ * placement pending there just as a write of the pin does.
+ */
+export function announceSurfaceHostPick(surfaceKey: string): void {
+  for (const listener of repeatPickListeners) listener(surfaceKey);
+}
+
 export const useSurfaceHostSelectionStore =
   create<SurfaceHostSelectionStoreState>()(
     persist(
@@ -448,18 +446,20 @@ export const useSurfaceHostSelectionStore =
             .dropTerminalRequestOnSelection(surfaceKey, selection);
           const current = get().selections;
           const existing = current[surfaceKey];
+          if ((existing ?? null) === selection) {
+            if (selection !== null) announceSurfaceHostPick(surfaceKey);
+            // Run the browser diff even on a repeat after a failed write.
+            // The same state object keeps store subscribers quiet.
+            if (!desktopPreferencesBridged()) set(get());
+            return;
+          }
           if (selection === null) {
-            if (existing === undefined) return;
             const next = { ...current };
             delete next[surfaceKey];
             withPreferenceOperation(
               { kind: "pin-set", surfaceKey, hostId: null },
               () => set({ selections: next }),
             );
-            return;
-          }
-          if (existing === selection) {
-            for (const listener of repeatPickListeners) listener(surfaceKey);
             return;
           }
           withPreferenceOperation(
@@ -501,7 +501,10 @@ export const useSurfaceHostSelectionStore =
           let removed = false;
           for (const [surfaceKey, pinnedHostId] of Object.entries(current)) {
             if (pinnedHostId === undefined) continue;
-            if (pinnedHostId === hostId) {
+            if (
+              pinnedHostId === hostId &&
+              !isWindowComposerSurfaceKey(surfaceKey)
+            ) {
               removed = true;
               continue;
             }

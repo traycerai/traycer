@@ -19,11 +19,18 @@ import {
   type OccupiedWriteFields,
 } from "../write-field-key";
 import type { EpicAdapterArm } from "./epic-adapter-selection";
+import type { EpicArtifactsChanged } from "@traycer/protocol/host/epic/index-read";
+import type { EpicArtifactPair } from "@traycer/protocol/host/epic/artifact-pair";
 import {
   EMPTY_CHAT_MIGRATION_SLICE,
   type ChatMigrationSlice,
 } from "./chat-migration-slice";
-import type { EpicArtifactSync } from "@traycer/protocol/host/epic/status-subscribe";
+import type { EpicMigrationLesson } from "@traycer/protocol/host/epic/migration-lesson";
+import type { RefusedChange } from "@traycer/protocol/host/epic/refused-changes";
+import type {
+  EpicArtifactSync,
+  EpicConversionLoss,
+} from "@traycer/protocol/host/epic/status-subscribe";
 import type { PermissionRole } from "@traycer/protocol/host/epic/unary-schemas";
 import type {
   EpicCloudFreshness,
@@ -38,7 +45,10 @@ import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta
 import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
 import type { StreamConnectionStatus } from "@traycer-clients/shared/host-transport/i-stream-session";
 import type { EpicDeletedAttribution } from "@traycer-clients/shared/epic/epic-status";
-import type { CommandRecord } from "@traycer-clients/shared/replica-runtime";
+import type {
+  AdoptedCommand,
+  CommandRecord,
+} from "@traycer-clients/shared/replica-runtime";
 import type {
   ArtifactRoomsSlice,
   ChatRetractions,
@@ -59,9 +69,26 @@ import {
 } from "../types";
 
 export interface PoolReplacementWriteEvidence {
-  readonly commandId: string;
+  /** The write as the fence listed it. */
+  readonly command: AdoptedCommand<EpicWriteCommandIntent>;
   readonly dispatch: "not-sent" | "sent-or-possibly-sent";
   readonly baseline: EpicWriteAdoptionProof | null;
+  /**
+   * How the write has ended since the fence, `null` while it is pending. Kept
+   * here once it ends, so it still orders the writes behind it at the swap
+   * after the person dismisses it.
+   */
+  readonly ended: Exclude<
+    CommandRecord<EpicWriteCommandIntent>["state"],
+    "pending"
+  > | null;
+  /**
+   * For a lane write, the values its proof confirms earlier writes committed
+   * (`LaneAdoptionProof.confirmedTargets`), whether or not it can carry: if
+   * it commits after the fence, they pass to the writes behind it with its
+   * own target.
+   */
+  readonly confirmed: readonly (string | number | null)[];
 }
 
 export interface SnapshotFetchError {
@@ -73,8 +100,13 @@ export interface SnapshotFetchError {
    * `describeVersionSkew` (`@/lib/host/version-skew-copy`).
    */
   readonly upgradeGuidance: FatalErrorDetails["upgradeGuidance"];
+  readonly clientCompatibilityRequirement?: FatalErrorDetails["clientCompatibilityRequirement"];
   /** The local-store repair copy is carried separately from the error text. */
   readonly localStoreRemedy?: string;
+  /** The relay withdrew this host's access. This alone does not imply a destroyed sandbox. */
+  readonly hostAccessRevoked?: true;
+  /** A non-retryable rejection on a stream that had already opened, without a sign-in verdict. */
+  readonly rejectedAfterAdmission?: true;
 }
 
 /**
@@ -95,6 +127,11 @@ export interface SnapshotFetchError {
 export type EpicMigrationStatus = "idle" | "running" | "error" | "not-allowed";
 export interface EpicMigrationSlice {
   readonly status: EpicMigrationStatus;
+  readonly failureCode?: string;
+  readonly waitingForConnection?: boolean;
+  readonly waitingFor?: "removal";
+  /** Retry was pressed, and the host has not said yet that it runs again. */
+  readonly retryIsUnanswered?: true;
   readonly phase: EpicMigrationPhase | null;
   readonly chunksDone: number;
   readonly chunksTotal: number;
@@ -152,6 +189,12 @@ export interface EpicRecordsProjection extends EpicProjectedSlices {
    * Missing rows are not deletion evidence until this is true.
    */
   readonly chatRecordListAuthoritative: boolean;
+  /**
+   * The {@link EpicControlProjection.statusCycle} the last applied list answer
+   * was asked under. `null` before the first, and after one the table held a
+   * row back from. The list is whole now only while the two are equal.
+   */
+  readonly chatRecordListCycle: number | null;
   /**
    * The record table's ingest counter, projected.
    *
@@ -214,6 +257,11 @@ export interface EpicRecordsProjection extends EpicProjectedSlices {
   readonly snapshotMeta: SnapshotMetaEpic | null;
   readonly snapshotLoaded: boolean;
   /**
+   * Whether the records are the last ones known, kept while the task loads
+   * again. Never true together with `snapshotLoaded`. See `task-reload.ts`.
+   */
+  readonly reloading: boolean;
+  /**
    * Renderer-local divergence: this replica holds root or body bytes the host
    * has not acknowledged. Leg (iv) of the sync indicator's inputs, and NOT the
    * host's own durability (that is {@link EpicControlProjection.rootDirty}).
@@ -233,6 +281,7 @@ export const EMPTY_RECORDS_PROJECTION: EpicRecordsProjection = Object.freeze({
   ...EMPTY_PROJECTED_SLICES,
   chatRecords: EMPTY_CHATS_SLICE,
   chatRecordListAuthoritative: false,
+  chatRecordListCycle: null,
   chatIngestSeq: 0,
   chatSnapshotIncompleteSeq: 0,
   chatDeltaIncompleteSeq: 0,
@@ -242,6 +291,7 @@ export const EMPTY_RECORDS_PROJECTION: EpicRecordsProjection = Object.freeze({
   commentThreads: EMPTY_COMMENT_THREADS_SLICE,
   snapshotMeta: null,
   snapshotLoaded: false,
+  reloading: false,
   isDirty: false,
   locallyDivergentRoomIds: [],
   localRootEditRevision: 0,
@@ -295,6 +345,10 @@ export interface EpicControlProjection {
    * cycle has proved, and gates writes.
    */
   readonly confirmedPermissionRole: PermissionRole | null;
+  /** Counts `permission-changed` events that leave a role, even unchanged. */
+  readonly permissionRevision: number;
+  /** The authority epoch status has confirmed, or `null` while none is. */
+  readonly statusAuthorityEpoch: string | null;
   /**
    * VISIBLE connection status: `deriveConnectionStatus(hostTransportStatus,
    * cloudSyncStatus, hasConnectedOnce)`. Write-gating and "can this surface
@@ -368,6 +422,31 @@ export interface EpicControlProjection {
   readonly liveUpdatesDelayed: boolean;
   /** Whether outbound sync is blocked by a refusal (`epic.status.subscribe@1.3`). */
   readonly outboundSyncBlocked: boolean;
+  /**
+   * The reader's own changes that were refused after they had been accepted,
+   * as the host last listed them (`epic.status.subscribe@1.3`). Empty when
+   * there are none, and when the host does not report them.
+   */
+  readonly refusedChanges: readonly RefusedChange[];
+  /** Items affected when this task was converted (`epic.status.subscribe@1.5`), or `null`. */
+  readonly conversionLoss: EpicConversionLoss | null;
+  /**
+   * The host's last word on the migration lesson (`epic.status.subscribe@1.6`),
+   * or `null` for none. A surface reads it through `useMigrationLesson`.
+   */
+  readonly lesson: EpicMigrationLesson | null;
+  /**
+   * Whether the status held here is the host's word now: said on this
+   * connection, under the epoch of its status snapshot, and after the last
+   * change of access. An earlier one is kept but does not count. A connection
+   * that is held and resumed is still the same one.
+   */
+  readonly hasCurrentStatusSnapshot: boolean;
+  /**
+   * Goes up with each new connection after the first, as the task begins to
+   * load again, and with each new state of it the host names on an open one.
+   */
+  readonly statusCycle: number;
   /**
    * Whether the peer serving this stream negotiated the `@1.6` minor that
    * carries the three legs above - `s5-status-truthfulness`.
@@ -451,6 +530,9 @@ export interface EpicControlProjection {
   readonly artifactRoomDirtyByArtifactRoomId: Readonly<Record<string, boolean>>;
 }
 
+/** One array for every "none", so an unchanged answer re-renders nobody. */
+export const NO_REFUSED_CHANGES: readonly RefusedChange[] = [];
+
 /**
  * The bootstrap control state.
  *
@@ -462,6 +544,8 @@ export interface EpicControlProjection {
 export const INITIAL_CONTROL_PROJECTION: EpicControlProjection = Object.freeze({
   permissionRole: null,
   confirmedPermissionRole: null,
+  permissionRevision: 0,
+  statusAuthorityEpoch: null,
   connectionStatus: "connecting",
   hostTransportStatus: "connecting",
   recordsTransportStatus: "connecting",
@@ -475,6 +559,11 @@ export const INITIAL_CONTROL_PROJECTION: EpicControlProjection = Object.freeze({
   artifactSync: null,
   liveUpdatesDelayed: false,
   outboundSyncBlocked: false,
+  refusedChanges: NO_REFUSED_CHANGES,
+  conversionLoss: null,
+  lesson: null,
+  hasCurrentStatusSnapshot: false,
+  statusCycle: 0,
   durabilityLegsNegotiated: false,
   durabilityStatusNegotiated: false,
   retainedDurabilityStatus: null,
@@ -504,6 +593,14 @@ export const INITIAL_CONTROL_PROJECTION: EpicControlProjection = Object.freeze({
  */
 export type PoolTaskUnserved = "lanes" | "task";
 
+export interface ArtifactRecordMode {
+  readonly pair: EpicArtifactPair;
+  readonly authorityEpoch: string;
+  readonly replicaGeneration: number;
+  /** The matched subscription cycle within this runtime. */
+  readonly cycle: number;
+}
+
 /**
  * Everything the three planes publish, as one object.
  *
@@ -515,6 +612,14 @@ export type PoolTaskUnserved = "lanes" | "task";
  */
 export interface EpicRuntimeProjection
   extends EpicRecordsProjection, EpicRoomsProjection, EpicControlProjection {
+  readonly artifactRecordMode: ArtifactRecordMode | null;
+  /** An ordered state-lane notice, consumed before committing the projection. */
+  readonly artifactIndexNotice?: {
+    readonly cycle: number;
+    readonly frame: EpicArtifactsChanged;
+  };
+  /** A resume acknowledges the old cursor before replay sends its last delta. */
+  readonly artifactMembershipNeedsSnapshot: boolean;
   /** Lead snapshot publication only. Removed before applying the store patch. */
   readonly snapshotAppliedAt?: number;
   /** Viewer generation whose full chat-record answer reached this worker. */
@@ -532,35 +637,6 @@ export interface EpicRuntimeProjection
     | readonly PoolReplacementWriteEvidence[]
     | null;
   /**
-   * Every content-addressed attachment hash the root replica currently holds.
-   *
-   * A PROJECTION rather than a call, and it is the one member of the
-   * attachment-read class that could not be anything else: three paste
-   * handlers read it synchronously inside a ProseMirror handler that decides
-   * whether to accept a paste and cannot await
-   * (`new-conversation-modal.tsx:698`, `chat-message-user-body.tsx:642`,
-   * `chat-composer.tsx:280`). `lib/epic-replica-reads.ts`'s header named this
-   * shape before the relocation started: "answered from a projected set of
-   * held hashes rather than from a live doc read - a projection, not a call".
-   *
-   * One push of staleness is acceptable - a hash that just landed reads as
-   * absent until the next publish, and the paste path treats absent as "not
-   * ours to accept", which is the fail-closed direction.
-   *
-   * **Top-level, and deliberately NOT on the control slice**, which is where
-   * it lived until it was found always-empty. The key was DECLARED on
-   * `EpicControlProjection` but PUBLISHED by the runtime's own
-   * `delivery.publish`, so the control sink carried a copy it seeded from the
-   * initial constant and never updated - and every whole-slice control
-   * delivery (the reset at `epic-control-replica.ts:564` most of all)
-   * republished that stale `[]` over the real value. One key, two publishers,
-   * and the wrong one won on every control change.
-   *
-   * A key belongs on the slice whose sink OWNS its publishes. This one's
-   * publisher is the runtime, so it lives here.
-   */
-  readonly heldAttachmentHashes: readonly string[];
-  /**
    * Which adapter arm is installed, projected.
    *
    * `null` before the first selection. A READ of runtime state that the store
@@ -568,17 +644,11 @@ export interface EpicRuntimeProjection
    * the lanes arm and the artifact's ROOM id on `@1` - so it belongs in the
    * projection rather than in a call into the replica.
    *
-   * Top-level for the same reason as the key above, and its old comment was
-   * already describing the hazard without drawing the conclusion: it noted
-   * that the runtime publishes this through `delivery.publish` and that "the
-   * per-replica sinks are typed to their own sub-projection". Declaring it on
-   * the CONTROL slice anyway gave that sink a copy it seeded from the initial
-   * constant and never updated - so every whole-slice control delivery
-   * republished `null` over the real arm. Not owning the publish is what makes
-   * a slice the wrong home; it does not matter WHICH sink-owned slice it is.
+   * Top-level, and deliberately NOT on the control slice: the runtime publishes
+   * this through `delivery.publish`, and a key belongs on the slice whose sink
+   * owns its publishes. A copy on the control slice would keep its initial
+   * `null`, and every whole-slice control delivery would republish that over
+   * the real arm.
    */
   readonly installedArm: EpicAdapterArm | null;
 }
-
-/** The initial held-hash set. Its own constant because its key is its own. */
-export const INITIAL_HELD_ATTACHMENT_HASHES: readonly string[] = [];

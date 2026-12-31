@@ -1,5 +1,6 @@
-import type { ReactNode } from "react";
+import { use, type ReactNode } from "react";
 import { RadioGroup as RadioGroupPrimitive } from "radix-ui";
+import { RowOffContext } from "@/components/layout-editor/inspector/layout-form-host";
 import { Button } from "@/components/ui/button";
 
 export interface SegmentedControlOption {
@@ -29,12 +30,13 @@ interface SegmentedControlProps {
  */
 export function SegmentedControl(props: SegmentedControlProps): ReactNode {
   const { options, value, onChange, ariaLabel, disabled } = props;
+  const off = use(RowOffContext) || disabled === true;
   return (
     <RadioGroupPrimitive.Root
       aria-label={ariaLabel}
       value={value}
       onValueChange={onChange}
-      disabled={disabled}
+      disabled={off}
       className="inline-flex items-center gap-0.5 rounded-md border border-border bg-card p-0.5"
     >
       {options.map((option) => (

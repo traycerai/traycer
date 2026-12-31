@@ -22,7 +22,6 @@ import type { LayoutSnapshot } from "@/lib/layout/layout-snapshot";
 import {
   DEFAULT_LAYOUT_SNAPSHOT,
   getLayoutSnapshot,
-  isHomeTabEnabled,
   useLayoutStore,
 } from "@/stores/layout/layout-store";
 import { migrateLayoutPersistedState } from "@/stores/layout/layout-persisted";
@@ -202,17 +201,18 @@ describe("useLayoutStore", () => {
         ...DEFAULT_ARRANGEMENT,
         minimapSide: "left",
         tabStripPlacement: "left",
-        sidebarSide: "right",
+        sidebarSide: "left",
         usageHost: "header",
         usageSide: "left",
         dock: [...DEFAULT_ARRANGEMENT.dock].reverse(),
         rail: [...DEFAULT_ARRANGEMENT.rail].reverse(),
         hiddenProviders: [DEFAULT_ARRANGEMENT.usageProviders[0]],
         readingWidth: "wide",
+        highlightUnread: "worth-reading",
       });
       const arrangementBefore = getLayoutSnapshot().arrangement;
       store.setRegionValues("mic", { shown: "hidden" });
-      store.setRegionValues("homeTab", { shown: "shown" });
+      store.setRegionValues("timestamps", { shown: "hidden" });
 
       useLayoutStore.getState().applyPreset("compact");
 
@@ -329,7 +329,7 @@ describe("useLayoutStore", () => {
       const { arrangement } = getLayoutSnapshot();
 
       expect(arrangement.toolbarLeft).toEqual(["attachImage", "access"]);
-      expect(arrangement.toolbarRight).toEqual(["model", "mic"]);
+      expect(arrangement.toolbarRight).toEqual(["model", "mic", "call"]);
     });
   });
 
@@ -377,6 +377,17 @@ describe("useLayoutStore", () => {
   });
 
   describe("rehydration", () => {
+    it("keeps message buttons below the message on the next launch", async () => {
+      useLayoutStore
+        .getState()
+        .setRegionValues("messageButtons", { position: "below" });
+
+      const { basePreset, overrides } = (await relaunchStore()).state();
+      expect(
+        effectiveLayoutValues(basePreset, overrides).messageButtons.position,
+      ).toBe("below");
+    });
+
     it("drops a value this build has no case for and a region it does not know, and keeps a pick the base already makes", async () => {
       await rehydrateFrom({
         basePreset: "compact",
@@ -385,16 +396,21 @@ describe("useLayoutStore", () => {
           // and it costs nothing, since nothing measures presence (L-133).
           model: { style: "bars" },
           mic: { shown: "sideways" },
+          messageButtons: { position: "floating" },
           nowhere: { shown: "hidden" },
-          homeTab: { shown: "shown" },
+          timestamps: { shown: "hidden" },
         },
         arrangement: DEFAULT_ARRANGEMENT,
       });
 
-      expect(getLayoutSnapshot().basePreset).toBe("compact");
-      expect(getLayoutSnapshot().overrides).toEqual({
+      const { basePreset, overrides } = getLayoutSnapshot();
+      expect(basePreset).toBe("compact");
+      expect(
+        effectiveLayoutValues(basePreset, overrides).messageButtons.position,
+      ).toBe("above");
+      expect(overrides).toEqual({
         model: { style: "bars" },
-        homeTab: { shown: "shown" },
+        timestamps: { shown: "hidden" },
       });
       expect(changeCount(getLayoutSnapshot())).toBe(1);
     });
@@ -435,11 +451,10 @@ describe("useLayoutStore", () => {
      * it on again returns the layout the user left rather than a full row
      * they never asked for.
      *
-     * G1-G2 rides the same record: the Message queue was a dock region for a
-     * while and stopped being one, so a record from that window carries a
-     * `queue` value bag and a `queue` dock entry. This build reads neither
-     * back - `resolvePersistedOverrides` has no `queue` key to fill, and
-     * `mergeOrder` drops an id the canonical dock order does not name.
+     * The same record can carry a `queue` value bag and a `queue` dock
+     * entry, from builds that had the Message queue as a dock region. Neither
+     * is read back: its size is `messageQueue` here, and `mergeOrder` drops an
+     * id the canonical dock order does not name.
      */
     it("materialises the new dock members a stored record predates, sizes intact, and drops a stale queue", async () => {
       await rehydrateFrom({
@@ -504,6 +519,19 @@ describe("useLayoutStore", () => {
       await rehydrateFrom("not a layout record");
 
       expect(getLayoutSnapshot()).toEqual(DEFAULT_LAYOUT_SNAPSHOT);
+    });
+
+    it("reads the Highlight unread messages choice back on the next launch", async () => {
+      useLayoutStore.getState().setArrangement({
+        ...DEFAULT_ARRANGEMENT,
+        highlightUnread: "worth-reading",
+      });
+
+      const relaunched = await relaunchStore();
+
+      expect(relaunched.state().arrangement.highlightUnread).toBe(
+        "worth-reading",
+      );
     });
 
     it("keeps a current-version record's own taskTabLayout regardless of the legacy settings record", async () => {
@@ -671,10 +699,50 @@ describe("useLayoutStore", () => {
       expect(snapshot.overrides).toEqual({});
     });
 
+    it.each([
+      {
+        record: "stored before Call existed, the microphone moved first",
+        stored: ["mic", "model"],
+        overrides: {},
+        right: ["mic", "model", "call"],
+        call: "shown",
+      },
+      {
+        record: "stored before Call existed, in the default order",
+        stored: ["model", "mic"],
+        overrides: {},
+        right: ["model", "mic", "call"],
+        call: "shown",
+      },
+      {
+        record: "with Call moved first and hidden",
+        stored: ["call", "model", "mic"],
+        overrides: { call: { shown: "hidden" } },
+        right: ["call", "model", "mic"],
+        call: "hidden",
+      },
+    ])(
+      "places Call in the toolbar of a record $record",
+      async ({ stored, overrides, right, call }) => {
+        await rehydrateFrom({
+          basePreset: "default",
+          overrides,
+          arrangement: { ...DEFAULT_ARRANGEMENT, toolbarRight: stored },
+        });
+
+        const snapshot = getLayoutSnapshot();
+        expect(snapshot.arrangement.toolbarRight).toEqual(right);
+        expect(
+          effectiveLayoutValues(snapshot.basePreset, snapshot.overrides).call
+            .shown,
+        ).toBe(call);
+      },
+    );
+
     it("takes another window's write through the storage event", async () => {
       writeLayoutRecord({
         basePreset: "detailed",
-        overrides: { homeTab: { shown: "shown" } },
+        overrides: { timestamps: { shown: "hidden" } },
         arrangement: DEFAULT_ARRANGEMENT,
       });
 
@@ -682,7 +750,7 @@ describe("useLayoutStore", () => {
       await Promise.resolve();
 
       expect(getLayoutSnapshot().basePreset).toBe("detailed");
-      expect(isHomeTabEnabled()).toBe(true);
+      expect(getLayoutSnapshot().overrides.timestamps?.shown).toBe("hidden");
     });
   });
 });
@@ -706,7 +774,6 @@ describe("migrating a version-0 launch (no layout record) off the legacy setting
     for (const order of ["layout-first", "owners-first"] as const) {
       reset();
       writeSettingsRecord({
-        homeTabEnabled: true,
         contextIndicatorStyle: "ring",
         taskTabLayout: "shrink",
         pinContextUsageBreakdown: true,
@@ -741,7 +808,6 @@ describe("migrating a version-0 launch (no layout record) off the legacy setting
       const state = module.useLayoutStore.getState();
 
       expect(state.overrides, order).toEqual({
-        homeTab: { shown: "shown" },
         contextUsage: {
           style: "ring",
           pinBreakdown: true,
@@ -904,7 +970,6 @@ describe("migrating a version-0 launch (no layout record) off the legacy setting
     writeSettingsRecord({
       chatTurnMinimapSide: "right",
       taskTabLayout: DEFAULT_ARRANGEMENT.taskTabLayout,
-      homeTabEnabled: false,
       contextIndicatorStyle: "text",
       pinContextUsageBreakdown: PRESET_VALUES.default.contextUsage.pinBreakdown,
       pinnedContextBreakdownFields: [...CONTEXT_USAGE_ROW_KEYS],
@@ -1050,7 +1115,6 @@ describe("migrating a version-1 launch (the shipped desktop-v1.4.0-rc.1 record)"
       1,
     );
     writeSettingsRecord({
-      homeTabEnabled: true,
       contextIndicatorStyle: "ring",
       taskTabLayout: "shrink",
       pinContextUsageBreakdown: true,
@@ -1085,7 +1149,6 @@ describe("migrating a version-1 launch (the shipped desktop-v1.4.0-rc.1 record)"
   }
 
   const EXPECTED_OVERRIDES = {
-    homeTab: { shown: "shown" },
     // The bar is off, so the reading is the percent alone.
     usageLimits: { reset: false, amount: "remaining", readingStyle: "percent" },
     // Header placement: the sidebar chips (cpu) were the only metrics this
@@ -1324,7 +1387,6 @@ describe("migrating a version-1 launch (the shipped desktop-v1.4.0-rc.1 record)"
       1,
     );
     writeSettingsRecord({
-      homeTabEnabled: false,
       contextIndicatorStyle: "text",
       taskTabLayout: "scroll",
       pinContextUsageBreakdown: false,
@@ -1336,11 +1398,14 @@ describe("migrating a version-1 launch (the shipped desktop-v1.4.0-rc.1 record)"
     const { state } = await relaunchStore();
 
     expect(state().overrides).toEqual(FILE_TREE_SHOWN);
-    // An untouched v1.4.0 `"text"` is what v1.4.0 drew, not a pick: it gets
-    // today's Default, the gauge alone.
-    expect(
-      effectiveLayoutValues("default", state().overrides).contextUsage.style,
-    ).toBe("ring-only");
+    // An untouched v1.4.0 value is what v1.4.0 drew, not a pick: it gets
+    // today's Default, the gauge alone and the composer's chips.
+    const values = effectiveLayoutValues("default", state().overrides);
+    expect(values.contextUsage.style).toBe("ring-only");
+    expect(values.changedFiles.size).toBe("chip");
+    expect(values.runningAgents.size).toBe("chip");
+    expect(values.background.size).toBe("chip");
+    expect(values.access.size).toBe("chip");
   });
 
   describe("the context usage style against what v1.4.0 drew", () => {
@@ -1830,7 +1895,6 @@ describe("the defaults that changed for a new install only", () => {
     tabStripPlacement: "top",
     sidebarSide: "left",
     minimapSide: "right",
-    sideStripView: "layered",
     sidebarStartCollapsed: false,
   };
 
@@ -1877,9 +1941,8 @@ describe("the defaults that changed for a new install only", () => {
     expect(state().arrangement).toMatchObject({
       tabStripPlacement: "left",
       minimapSide: "right",
-      sidebarSide: "left",
+      sidebarSide: "right",
       sidebarStartCollapsed: false,
-      sideStripView: "activity",
     });
     expect(railStacks(state().arrangement.rail)).toEqual([
       { kind: "stack", id: "stack:railBots+railArtifacts" },
@@ -1890,16 +1953,16 @@ describe("the defaults that changed for a new install only", () => {
     expect(storedLayoutVersion()).toBe(11);
   });
 
-  it("keeps the right-hand panel a version-9 record holds, whether picked or written while it was the default", async () => {
+  it("keeps the left-hand panel a stored record holds, whether picked or written while it was the default", async () => {
     writeLayoutRecord({
       basePreset: "default",
       overrides: {},
-      arrangement: { ...DEFAULT_ARRANGEMENT, sidebarSide: "right" },
+      arrangement: { ...DEFAULT_ARRANGEMENT, sidebarSide: "left" },
     });
 
     const { state } = await relaunchStore();
 
-    expect(state().arrangement.sidebarSide).toBe("right");
+    expect(state().arrangement.sidebarSide).toBe("left");
   });
 
   it.each([
@@ -2019,7 +2082,6 @@ describe("the defaults that changed for a new install only", () => {
         overrides: {},
         arrangement: v8Arrangement({
           sidebarStartCollapsed: true,
-          sideStripView: "activity",
         }),
       },
       8,
@@ -2030,7 +2092,6 @@ describe("the defaults that changed for a new install only", () => {
     expect(state().arrangement).toMatchObject({
       ...EARLIER_INSTALL_FIELDS,
       sidebarStartCollapsed: true,
-      sideStripView: "activity",
     });
     expect(state().arrangement.rail).toEqual(DEFAULT_RAIL);
     expect(state().overrides).toEqual(FILE_TREE_SHOWN);
@@ -2073,14 +2134,13 @@ describe("the defaults that changed for a new install only", () => {
     expect(state().arrangement).toEqual(DEFAULT_ARRANGEMENT);
   });
 
-  it("keeps a version-7 record's own picks: a vertical strip at the right listing its agents, the pair unstacked", async () => {
+  it("keeps a version-7 record's own picks: a vertical strip at the right, the pair unstacked", async () => {
     writeLayoutRecordAtVersion(
       {
         basePreset: "default",
         overrides: {},
         arrangement: v15Arrangement({
           tabStripPlacement: "right",
-          sideStripView: "activity",
           rail: DEFAULT_ARRANGEMENT.rail.filter(
             (entry) => entry.kind === "panel",
           ),
@@ -2093,7 +2153,6 @@ describe("the defaults that changed for a new install only", () => {
 
     expect(state().arrangement.tabStripPlacement).toBe("right");
     expect(state().arrangement.sidebarStartCollapsed).toBe(false);
-    expect(state().arrangement.sideStripView).toBe("activity");
     expect(railStacks(state().arrangement.rail)).toEqual([]);
   });
 
@@ -2105,6 +2164,36 @@ describe("the defaults that changed for a new install only", () => {
     });
 
     expect(getLayoutSnapshot().arrangement.sidebarStartCollapsed).toBe(true);
+  });
+
+  it("reads the stored title buttons in the menu's order, without one this build does not know", async () => {
+    await rehydrateFrom({
+      basePreset: "default",
+      overrides: {},
+      arrangement: {
+        ...DEFAULT_ARRANGEMENT,
+        taskTitleActions: ["cleanUpWorktrees", "usage", "dashboard"],
+      },
+    });
+    expect(getLayoutSnapshot().arrangement.taskTitleActions).toEqual([
+      "dashboard",
+      "cleanUpWorktrees",
+    ]);
+
+    // Applying a preset keeps them.
+    useLayoutStore.getState().applyPreset("compact");
+    expect(getLayoutSnapshot().arrangement.taskTitleActions).toEqual([
+      "dashboard",
+      "cleanUpWorktrees",
+    ]);
+  });
+
+  it("reads a record from before the title buttons as none chosen", async () => {
+    const arrangement: Record<string, unknown> = { ...DEFAULT_ARRANGEMENT };
+    delete arrangement.taskTitleActions;
+    await rehydrateFrom({ basePreset: "default", overrides: {}, arrangement });
+
+    expect(getLayoutSnapshot().arrangement.taskTitleActions).toEqual([]);
   });
 
   it("migrates a former schema-order usageProviders list saved alongside an unrelated edit on upgrade, while preserving custom orders", async () => {

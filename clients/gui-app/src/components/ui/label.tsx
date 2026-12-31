@@ -24,7 +24,7 @@ const labelVariants = cva(
         default: "",
         option: "font-normal",
         muted: "text-muted-foreground",
-        row: "gap-3 rounded-md px-2 py-1.5 font-normal transition-colors hover:bg-foreground/5",
+        row: "gap-3 rounded-md px-2 py-1.5 font-normal transition-colors hover:bg-foreground/5 pointer-coarse:min-h-[44px]",
       },
       size: {
         default: "text-ui-sm",

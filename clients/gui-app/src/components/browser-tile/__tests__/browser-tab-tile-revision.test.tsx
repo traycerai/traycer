@@ -1,5 +1,11 @@
 import "../../../../__tests__/test-browser-apis";
 import {
+  hostDirectoryEntryModule,
+  runnerOpenExternalLinkModule,
+  streamAuthRevalidatorModule,
+  tabHostIdModule,
+} from "./browser-peek-tile-module-mocks";
+import {
   act,
   cleanup,
   fireEvent,
@@ -18,12 +24,8 @@ import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/h
 import {
   CURRENT_SCREENCAST_LINE,
   emitDialogOpened,
-  hostDirectoryEntryModule,
   liveStream,
-  runnerOpenExternalLinkModule,
   ScreencastLineStreamClient,
-  streamAuthRevalidatorModule,
-  tabHostIdModule,
   type FakeStreamSession,
 } from "./browser-peek-tile-stream-fixture";
 import {
@@ -1664,12 +1666,17 @@ it("replays a tap and typing held during wake with the same outcome as after ope
   for (const action of [
     {
       perform: tap,
-      outcome: ["down", "up"].map((type) => ({
-        kind: "pointer",
-        type,
-        castSequence: null,
-        viewportEpoch: null,
-      })),
+      // Nothing is painted to aim at, so a tap takes control and lands nothing.
+      outcome: [
+        {
+          kind: "pointer",
+          type: "wheel",
+          deltaX: 0,
+          deltaY: 0,
+          castSequence: null,
+          viewportEpoch: null,
+        },
+      ],
     },
     { perform: typeText, outcome: [{ kind: "insertText", text: "a" }] },
   ]) {

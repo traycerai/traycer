@@ -4,6 +4,7 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 import { FILE_ATTACHMENT_MAX_BYTES } from "@traycer/protocol/host/drafts/schemas";
 
 import type {
+  FileAttachDestination,
   FileAttachmentUploadClient,
   FileAttachmentUploadTarget,
   FileNodeSettle,
@@ -42,8 +43,9 @@ function unused(): never {
  */
 export const UNUSED_REQUESTER: FileAttachmentUploadClient = {
   getRegistry: unused,
-  getActiveHost: unused,
-  getActiveHostId: unused,
+  // Readiness reads find no host, so nothing takes an upload up again.
+  getActiveHost: () => null,
+  getActiveHostId: () => null,
   getRequestContext: unused,
   // Read by the upload itself: the account the file was attached as.
   getRequestContextUserId: () => "user-file-uploads",
@@ -66,8 +68,6 @@ export function putOnlyRequester(
 ): FileAttachmentUploadClient {
   return {
     ...UNUSED_REQUESTER,
-    getActiveHost: () => null,
-    getActiveHostId: () => null,
     getRequestContextUserId: () => null,
     requestWithOptions,
   };
@@ -75,6 +75,11 @@ export function putOnlyRequester(
 
 export function targetFor(hostId: string): FileAttachmentUploadTarget {
   return { hostId, client: UNUSED_REQUESTER };
+}
+
+/** A draft on a person's computer, whose message runs there. */
+export function uploadsTo(hostId: string): FileAttachDestination {
+  return { target: targetFor(hostId), awaitsUpload: true };
 }
 
 /**

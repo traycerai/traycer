@@ -1,8 +1,4 @@
 import type { ReactNode } from "react";
-import {
-  armHistoryModalScope,
-  useHistoryModalScopeStore,
-} from "@/lib/history-scope-handoff";
 import { EpicsListPanel } from "@/components/epics/epics-list-panel";
 import { useCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 
@@ -19,8 +15,6 @@ export interface HistoryModalContentProps {
 export function HistoryModalContent(
   props: HistoryModalContentProps,
 ): ReactNode {
-  const scope = useHistoryModalScopeStore((state) => state.scope);
-  const onScopeChange = armHistoryModalScope;
   // No autofocus on a touch pointer: focusing the search input raises the
   // on-screen keyboard over half the just-opened sheet. The pointer is what
   // decides, not the width - a desktop window snapped narrow still types with
@@ -39,8 +33,6 @@ export function HistoryModalContent(
   return (
     <div className="[--history-surface:var(--popover)] flex min-h-0 min-w-0 flex-1 flex-col">
       <EpicsListPanel
-        scope={scope}
-        onScopeChange={onScopeChange}
         variant="page"
         className={undefined}
         onSelectEpic={props.onSelectEpic}

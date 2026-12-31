@@ -1,3 +1,4 @@
+import { withStaticSpan } from "@sentry/core";
 import { App } from "@capacitor/app";
 import { Device } from "@capacitor/device";
 import {
@@ -8,9 +9,11 @@ import {
   type BrowserOptions,
 } from "@sentry/browser";
 import type { VisibleScreen } from "@traycer-clients/shared/platform/runner-host";
+import { cutHostErrorTextInPlace } from "@traycer-clients/shared/platform/host-error-report";
 import {
   scrubSentryBreadcrumbInPlace,
   scrubSentryEventInPlace,
+  clientSentryPrivacy,
   scrubSentrySpanInPlace,
   scrubSentryTransactionInPlace,
 } from "@traycer-clients/shared/platform/sentry-scrub";
@@ -57,11 +60,9 @@ export interface SentryBakedConfig {
  * Sentry keys its global carrier by the SDK's FULL version string
  * (`__SENTRY__[SDK_VERSION]`). So the shell's `init` populates the carrier
  * gui-app reads only if both resolve to the SAME `@sentry/browser` build -
- * which the shared catalog pin guarantees. `@sentry/capacitor` hard-pins a
- * different `@sentry/browser` (4.3.0 → 10.69.0 against the catalog's 10.70.0),
- * and bun applies overrides globally - one that unified it would also drag
- * `@sentry/node` (the CLI's SDK) off its own pin. So the page keeps
- * `@sentry/browser`, and native (Swift / Kotlin) crashes, freezes and a web
+ * which the shared catalog pin guarantees. The Capacitor SDK pins its
+ * own browser version. We use the catalog's browser SDK for the page,
+ * and the native SDKs for Swift / Kotlin crashes, freezes and a web
  * view's content process ending are reported by Sentry's own native SDKs,
  * added directly to the native projects and started before the bridge from
  * the `TraycerCrashReporting` block `capacitor.config.ts` writes (same DSN,
@@ -149,7 +150,7 @@ export interface SentryBakedConfig {
  * from `init` on (`native-crash-context.ts`), so a native crash, a freeze or
  * a lost web view process carries the same screen and trail as a page error.
  *
- * No `setUser` and `sendDefaultPii: false`: the account is never attached to
+ * No `setUser` and `dataCollection.userInfo: false`: the account is never attached to
  * an event. An internal id that appears in an error's own wording stays, by
  * decision: it is opaque, and it is often the detail that makes the report
  * useful.
@@ -172,7 +173,7 @@ export function sentryInitOptions(
     release: source.release,
     environment: config.environment,
     attachStacktrace: true,
-    sendDefaultPii: false,
+    ...clientSentryPrivacy,
     integrations: (defaults) =>
       pageCountsAppRuns
         ? defaults
@@ -181,6 +182,7 @@ export function sentryInitOptions(
           ),
     transport: closedReportTransport(network, source),
     beforeSend: (event, hint) => {
+      cutHostErrorTextInPlace(event, hint.originalException);
       const kept = withNonErrorRejectionByType(
         projectEvent(event, source),
         hint.originalException,
@@ -197,10 +199,10 @@ export function sentryInitOptions(
       scrubSentryTransactionInPlace(event);
       return event;
     },
-    beforeSendSpan: (span) => {
+    beforeSendSpan: withStaticSpan((span) => {
       scrubSentrySpanInPlace(span);
       return span;
-    },
+    }),
   };
 }
 

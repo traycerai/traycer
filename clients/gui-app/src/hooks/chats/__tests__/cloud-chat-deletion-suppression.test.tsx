@@ -29,7 +29,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createElement, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
-import type { ChatRecordSummaryV113 } from "@traycer/protocol/host/epic/chat-records";
+import type { ChatRecordSummaryV116 } from "@traycer/protocol/host/epic/chat-records";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import type { DeleteChatResponse } from "@traycer/protocol/host/epic/unary-schemas";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -118,15 +118,17 @@ vi.mock("@/lib/host", async (importOriginal) => ({
 }));
 
 function record(
-  overrides: Partial<ChatRecordSummaryV113>,
-): ChatRecordSummaryV113 {
+  overrides: Partial<ChatRecordSummaryV116>,
+): ChatRecordSummaryV116 {
+  const parentChatId = overrides.parentChatId ?? null;
   return {
     chatId: "chat-1",
     ownerUserId: VIEWER_ID,
     originHostId: HOST_ID,
     title: "",
     isTitleEditedByUser: false,
-    parentChatId: null,
+    parentChatId,
+    parentKind: parentChatId === null ? "none" : "chat",
     createdAt: 1,
     updatedAt: 2,
     archived: false,
@@ -216,7 +218,7 @@ interface Fixture {
   readonly targetRedirects: {
     value: Array<{ chatId: string; publicationChatId: string }>;
   };
-  readonly records: ChatRecordSummaryV113[];
+  readonly records: ChatRecordSummaryV116[];
   readonly cloudRows: CloudChatSummary[];
   readonly deleteGate: DeleteGate;
   readonly Wrapper: (props: { readonly children: ReactNode }) => ReactNode;
@@ -257,7 +259,7 @@ function defaultCloudRows(): CloudChatSummary[] {
 function createFixture(
   overrides: { readonly cloudRows?: readonly CloudChatSummary[] } | undefined,
 ): Fixture {
-  const records: ChatRecordSummaryV113[] = [
+  const records: ChatRecordSummaryV116[] = [
     record({ chatId: "chat-1", title: "Mine" }),
   ];
   const cloudRows: CloudChatSummary[] = [
@@ -313,7 +315,7 @@ function createFixture(
           // local delete (the "still stale" case this suite pins) is
           // exactly a refetch that keeps answering with the deleted row.
           const response = () => ({
-            chats: cloudRows.map((row) => ({ ...row })),
+            chats: cloudRows.map((row) => ({ ...row, publicId: null })),
           });
           if (cloudListGate.promise === null)
             return Promise.resolve(response());
@@ -601,18 +603,12 @@ describe("cloud-chat deletion suppression", () => {
   });
 
   it("fails closed during a viewer mismatch, then deletes from B's slot at the same revision", async () => {
-    vi.useFakeTimers();
     fixture.targetRedirects.value = [
       { chatId: "chat-1", publicationChatId: "published-viewer-a" },
     ];
     const rendered = renderChannel(true);
-    await vi.waitFor(() => {
-      expect(fixture.listCalls.value).toBe(1);
-      expect(fixture.handle.store.getState().chatRecordListAuthoritative).toBe(
-        true,
-      );
-    });
-    await vi.waitFor(() => {
+    await settleFirstRead();
+    await waitFor(() => {
       expect(fixture.targetRequests).toEqual([["chat-1"]]);
       expect(
         rendered.result.current.publicationTargets.data?.redirected,
@@ -640,7 +636,7 @@ describe("cloud-chat deletion suppression", () => {
       chatId: "chat-1",
       hostId: HOST_ID,
     });
-    await vi.waitFor(() => {
+    await waitFor(() => {
       expect(fixture.deleteGate.reject).not.toBeNull();
       expect(useCloudChatDeletions.getState().pending.size).toBe(1);
     });
@@ -658,7 +654,7 @@ describe("cloud-chat deletion suppression", () => {
         fatalDetails: null,
       }),
     );
-    await vi.waitFor(() => {
+    await waitFor(() => {
       expect(rendered.result.current.deleteChat.isError).toBe(true);
       expect(useCloudChatDeletions.getState().pending.size).toBe(0);
     });
@@ -674,7 +670,7 @@ describe("cloud-chat deletion suppression", () => {
         },
       });
     });
-    await vi.waitFor(() => {
+    await waitFor(() => {
       expect(fixture.targetRequests).toEqual([["chat-1"], ["chat-1"]]);
       expect(
         rendered.result.current.publicationTargets.data?.redirected,
@@ -714,7 +710,7 @@ describe("cloud-chat deletion suppression", () => {
       chatId: "chat-1",
       hostId: HOST_ID,
     });
-    const resolveViewerBDelete = await vi.waitFor(() => {
+    const resolveViewerBDelete = await waitFor(() => {
       const resolve = fixture.deleteGate.resolve;
       if (resolve === null || resolve === rejectedDeleteResolver) {
         throw new Error("The viewer B delete has not reached its RPC gate.");
@@ -727,11 +723,8 @@ describe("cloud-chat deletion suppression", () => {
     ].join(",");
     expect(pendingIdentity).toContain("published-viewer-b");
     expect(pendingIdentity).not.toContain("published-viewer-a");
-    await act(async () => {
-      resolveViewerBDelete(null);
-      await vi.advanceTimersByTimeAsync(1);
-    });
-    await vi.waitFor(() => {
+    resolveViewerBDelete(null);
+    await waitFor(() => {
       expect(rendered.result.current.deleteChat.isSuccess).toBe(true);
     });
   });

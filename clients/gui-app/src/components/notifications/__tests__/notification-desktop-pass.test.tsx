@@ -1,3 +1,6 @@
+import { NotificationFeedModeContext } from "@/lib/notifications/notification-feed-mode-context";
+import { useCloudNotificationsStore } from "@/stores/notifications/cloud-notifications-store";
+import { publishCloudRows, commentEntry } from "./collaboration-feed-fixture";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   act,
@@ -9,7 +12,6 @@ import {
   within,
 } from "@testing-library/react";
 import { useRef, type ReactNode } from "react";
-import * as Y from "yjs";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   createMemoryHistory,
@@ -22,7 +24,6 @@ import {
 } from "@tanstack/react-router";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
-import { createHostReconnectEngine } from "@traycer-clients/shared/host-client/host-connection-reconnect-engine";
 import { NotificationsBell } from "@/components/notifications/notifications-bell";
 import { NotificationsPopover } from "@/components/notifications/notifications-popover";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -35,27 +36,11 @@ import {
   __resetHostNotificationsStoreForTests,
   useHostNotificationsStore,
 } from "@/stores/notifications/host-notifications-store";
-import {
-  __resetNotificationsStoreForTests,
-  openNotificationsStream,
-} from "@/stores/notifications/notifications-store";
 import { useNotificationsPopoverStore } from "@/stores/notifications/notifications-popover-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import type { NotificationsStreamCallbacks } from "@traycer-clients/shared/host-transport/notifications-stream-client";
-import {
-  type NotificationEntry,
-  NOTIFICATION_EVENT_TYPES,
-} from "@traycer/protocol/notifications/notification-entry";
-import {
-  createNotificationRoomEntryMap,
-  NOTIFICATIONS_ARRAY_KEY,
-  type NotificationRoomEntryMap,
-} from "@traycer/protocol/notifications/notification-room";
 import type { HostNotificationEntry } from "@traycer/protocol/host/notifications/contracts";
 import { ALL_NOTIFICATION_CATEGORIES } from "@/lib/notifications/notification-category";
 import { ALL_NOTIFICATION_SEVERITIES } from "@/lib/notifications/notification-severity";
-
-const reconnectEngine = createHostReconnectEngine();
 
 const hostRequestMock = vi.hoisted(() => vi.fn());
 
@@ -139,43 +124,6 @@ function createTestQueryClient(): QueryClient {
   });
 }
 
-function seedEntries(
-  callbacks: NotificationsStreamCallbacks,
-  entries: ReadonlyArray<NotificationEntry>,
-): void {
-  const donor = new Y.Doc();
-  const arr = donor.getArray<NotificationRoomEntryMap>(NOTIFICATIONS_ARRAY_KEY);
-  donor.transact(() => {
-    for (const entry of entries) {
-      arr.push([createNotificationRoomEntryMap(entry)]);
-    }
-  });
-  callbacks.onSnapshot({ schemaVersion: "2" }, Y.encodeStateAsUpdate(donor));
-}
-
-function openGlobalStream(): {
-  readonly seed: (entries: ReadonlyArray<NotificationEntry>) => void;
-} {
-  let current: NotificationsStreamCallbacks | null = null;
-  openNotificationsStream(
-    reconnectEngine,
-    (callbacks) => {
-      current = callbacks;
-      return {
-        applyUpdate: () => {},
-        close: () => {},
-      };
-    },
-    null,
-  );
-  return {
-    seed: (entries) => {
-      if (current === null) throw new Error("stream factory not invoked");
-      seedEntries(current, entries);
-    },
-  };
-}
-
 function hostDone(
   id: string,
   updatedAt: number,
@@ -207,6 +155,7 @@ function hostPrompt(
   id: string,
   updatedAt: number,
   readAt: number | null,
+  resolvedAt: number | null,
 ): HostNotificationEntry {
   return {
     id,
@@ -216,7 +165,7 @@ function hostPrompt(
     sourceRef: id,
     severity: "needs_action",
     outcome: null,
-    resolvedAt: null,
+    resolvedAt,
     epicId: "epic-1",
     chatId: "chat-1",
     payload: {
@@ -326,9 +275,15 @@ function renderPopoverRouter(
   onFilterMenuOpenChange: (open: boolean) => void,
 ): void {
   render(
-    <QueryClientProvider client={createTestQueryClient()}>
-      <RouterProvider router={buildPopoverRouter(onFilterMenuOpenChange)} />
-    </QueryClientProvider>,
+    <NotificationFeedModeContext.Provider
+      value={
+        useCloudNotificationsStore.getState().hasSnapshot ? "cloud" : "local"
+      }
+    >
+      <QueryClientProvider client={createTestQueryClient()}>
+        <RouterProvider router={buildPopoverRouter(onFilterMenuOpenChange)} />
+      </QueryClientProvider>
+    </NotificationFeedModeContext.Provider>,
   );
 }
 
@@ -493,6 +448,8 @@ function resetStores(): void {
         collaboratorsAvailable: true,
       });
     }
+    if (method === "host.notifications.cloudFeed.markRead")
+      return Promise.resolve({ status: "applied", version: 2 });
     if (
       method === "host.notifications.markRead" ||
       method === "host.notifications.markAllRead"
@@ -507,7 +464,6 @@ function resetStores(): void {
     createRequesterForHostId: () => hostClient,
   };
   hostBindingState.current = { hostClient };
-  __resetNotificationsStoreForTests();
   __resetHostNotificationsStoreForTests();
   __resetAppLocalNotificationsStoreForTests();
   useNotificationsPopoverStore.setState({
@@ -532,9 +488,10 @@ function resetStores(): void {
 
 describe("notification desktop-pass design corrections", () => {
   beforeEach(() => {
+    useCloudNotificationsStore.getState().reset();
     resetStores();
     // The collaboration rows below are cloud-held, and marking one read is a
-    // Notifications-room write - gated on the session's cloud verdict, so
+    // cloud feed write - gated on the session's cloud verdict, so
     // this suite runs signed in. The host rows need no verdict.
     useAuthStore
       .getState()
@@ -598,7 +555,7 @@ describe("notification desktop-pass design corrections", () => {
     it("keys the rail and trailing tick only on unread state", async () => {
       applyHostSnapshot(
         [
-          hostPrompt("attn-read", 200, 50),
+          hostPrompt("attn-read", 200, 50, 60),
           hostDone("recent-read", 100, 40, "Recent read task"),
           hostDone("recent-unread", 90, null, "Recent unread task"),
         ],
@@ -647,25 +604,18 @@ describe("notification desktop-pass design corrections", () => {
     });
 
     it("removes the rail after mark-as-read without changing the row class contract", async () => {
-      const stream = openGlobalStream();
-      renderPopoverRouter(noopFilterMenuOpenChange);
       act(() => {
-        stream.seed([
-          {
+        publishCloudRows([
+          commentEntry({
             id: "collab-unread",
-            createdAt: Date.now() - 60_000,
-            readAt: null,
-            event: {
-              kind: NOTIFICATION_EVENT_TYPES.COMMENT_ADDED,
-              epicId: "epic-1",
-              artifactId: "art-1",
-              artifactType: "ticket",
-              threadId: "thread-1",
-              actorName: "Alice",
-            },
-          },
+            updatedAt: Date.now() - 60_000,
+            epicId: "epic-1",
+            artifactId: "art-1",
+            threadId: "thread-1",
+          }),
         ]);
       });
+      renderPopoverRouter(noopFilterMenuOpenChange);
 
       const row = await screen.findByTestId("notification-entry");
       const classBefore = row.className;
@@ -803,10 +753,10 @@ describe("notification desktop-pass design corrections", () => {
       });
     });
 
-    it("marks unread prompts read without resolving their workflow", async () => {
+    it("gives a waiting prompt no tick of its own and keeps it waiting once read", async () => {
       applyHostSnapshot(
         [
-          hostPrompt("blocking-unread", 200, null),
+          hostPrompt("blocking-unread", 200, null, null),
           hostFailure("fail-unread", 180, null, "Failure task"),
           hostDone("recent-unread", 90, null, "Recent unread task"),
         ],
@@ -815,6 +765,13 @@ describe("notification desktop-pass design corrections", () => {
       renderPopoverRouter(noopFilterMenuOpenChange);
 
       expect(await screen.findByText("Needs attention")).not.toBeNull();
+      const prompt = screen.getByTestId("needs-you-item");
+      expect(prompt.dataset.notificationId).toBe("host:blocking-unread");
+      expect(
+        within(screen.getByTestId("needs-you-group")).queryByRole("button", {
+          name: "Mark as read",
+        }),
+      ).toBeNull();
       function findRow(feedId: string): HTMLElement {
         const row = screen
           .getAllByTestId("notification-entry")
@@ -823,18 +780,11 @@ describe("notification desktop-pass design corrections", () => {
         return row;
       }
 
-      const blocking = findRow("host:blocking-unread");
       const failure = findRow("host:fail-unread");
       const recent = findRow("host:recent-unread");
 
-      expect(blocking.dataset.notificationRead).toBe("false");
-      const markRead = within(blocking).getByTestId("notification-mark-read");
+      const markRead = within(failure).getByTestId("notification-mark-read");
       expect(markRead.getAttribute("aria-label")).toBe("Mark as read");
-
-      expect(
-        within(failure).getByTestId("notification-mark-read"),
-      ).not.toBeNull();
-
       expect(
         within(recent).getByTestId("notification-mark-read"),
       ).not.toBeNull();
@@ -843,23 +793,9 @@ describe("notification desktop-pass design corrections", () => {
       await waitFor(() => {
         expect(hostRequestMock).toHaveBeenCalledWith(
           "host.notifications.markRead",
-          { kind: "ids", ids: ["blocking-unread"] },
+          { kind: "ids", ids: ["fail-unread"] },
         );
       });
-
-      // Notification consumption never changes the underlying prompt state.
-      const stillPending =
-        useHostNotificationsStore.getState().byId["blocking-unread"];
-      expect(
-        "resolvedAt" in stillPending ? stillPending.resolvedAt : null,
-      ).toBeNull();
-      expect(
-        screen
-          .getAllByTestId("notification-entry")
-          .find(
-            (entry) => entry.dataset.notificationId === "host:blocking-unread",
-          ),
-      ).not.toBeUndefined();
 
       const readAt = 888;
       act(() => {
@@ -885,19 +821,9 @@ describe("notification desktop-pass design corrections", () => {
         unreadCount: 2,
         attentionCount: 1,
       });
-      await waitFor(() => {
-        const live = screen
-          .queryAllByTestId("notification-entry")
-          .find(
-            (entry) => entry.dataset.notificationId === "host:blocking-unread",
-          );
-        if (live === undefined) {
-          // The prompt moved from Attention into Recent after it was read.
-          return;
-        }
-        expect(within(live).queryByTestId("notification-mark-read")).toBeNull();
-        expect(live.dataset.notificationRead).toBe("true");
-      });
+      expect(screen.getByTestId("needs-you-item").dataset.notificationId).toBe(
+        "host:blocking-unread",
+      );
     });
   });
 
@@ -906,7 +832,7 @@ describe("notification desktop-pass design corrections", () => {
       const now = Date.now();
       applyHostSnapshot(
         [
-          hostPrompt("attn", now, null),
+          hostFailure("attn", now, null, "Failure task"),
           hostDone("today", now - 60_000, null, "Today task"),
           hostDone(
             "yesterday",
@@ -984,25 +910,18 @@ describe("notification desktop-pass design corrections", () => {
 
     it("mounts no title tooltip when the title fits, including Collaboration rows", async () => {
       const restore = stubTitleTruncation(false);
-      const stream = openGlobalStream();
-      renderPopoverRouter(noopFilterMenuOpenChange);
       act(() => {
-        stream.seed([
-          {
+        publishCloudRows([
+          commentEntry({
             id: "collab-fit",
-            createdAt: Date.now() - 30_000,
-            readAt: null,
-            event: {
-              kind: NOTIFICATION_EVENT_TYPES.COMMENT_ADDED,
-              epicId: "epic-1",
-              artifactId: "art-1",
-              artifactType: "ticket",
-              threadId: "thread-1",
-              actorName: "Alice",
-            },
-          },
+            updatedAt: Date.now() - 30_000,
+            epicId: "epic-1",
+            artifactId: "art-1",
+            threadId: "thread-1",
+          }),
         ]);
       });
+      renderPopoverRouter(noopFilterMenuOpenChange);
 
       const title = await screen.findByTestId("notification-title");
       fireEvent.pointerMove(title);

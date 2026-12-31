@@ -14,9 +14,8 @@ import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 
 /**
  * The window picker offers 7/30/90; 365 is the activity heatmap's fixed
- * year window, never a picker option. The wire itself accepts
- * any positive integer (`windowDays: z.number().int().positive()`), so this
- * union is a GUI discipline, not a protocol bound.
+ * year window, never a picker option. The task dashboard has periods of its
+ * own, so the wire's any positive integer is what a request takes.
  */
 export type UsageSummaryWindowDays = 7 | 30 | 90 | 365;
 
@@ -30,7 +29,7 @@ export type UsageSummaryResponse = ResponseOfMethod<
 >;
 
 export function buildUsageSummaryRequest(input: {
-  readonly windowDays: UsageSummaryWindowDays;
+  readonly windowDays: number;
   readonly epicId: string | null;
   /** Chat implies its epic - `epicId` need not also be set. */
   readonly chatId?: string | null;

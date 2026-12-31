@@ -30,24 +30,31 @@ import {
   ChatSearchNavProvider,
   useChatSearchKeyboardNav,
 } from "@/components/chat-search/chat-search-keyboard-nav";
+import { ChatSearchWaitNote } from "@/components/chat-search/chat-search-wait-note";
 import {
   ChatSearchResultsView,
   type ChatSearchExpansionTarget,
   type ChatSearchOpenTarget,
 } from "@/components/chat-search/chat-search-results-view";
 import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
-import { useChatSearchHost } from "@/hooks/chats/use-chat-search-host";
+import {
+  useChatSearchHost,
+  useChatSearchServesEvents,
+  useChatSearchServesPersonView,
+} from "@/hooks/chats/use-chat-search-host";
 import {
   useChatSearchResults,
   type ChatSearchBaseRequest,
   type ChatSearchStatus,
 } from "@/hooks/chats/use-chat-search-query";
-import { useChatSearchTaskTitles } from "@/hooks/chats/use-chat-search-task-titles";
+import { useChatSearchTasks } from "@/hooks/chats/use-chat-search-tasks";
 import { useDebouncedValue } from "@/hooks/ui/use-debounced-value";
 import {
   CHAT_SEARCH_BODY_MIN_QUERY_CHARS,
   CHAT_SEARCH_DEBOUNCE_MS,
+  conversationSearchFilters,
   chatSearchDateRange,
+  chatSearchOpenTarget,
   chatSearchRoleLabels,
 } from "@/lib/chat-search/chat-search-results";
 import { openChatSearchResult } from "@/lib/chat-search/open-chat-search-result";
@@ -58,25 +65,30 @@ import {
   type ChatSearchDatePreset,
 } from "@/stores/chat-search/chat-search-store";
 
-const EMPTY_CURSORS: ReadonlyArray<string> = [];
-
-const ROLE_OPTIONS: ReadonlyArray<{
+interface RoleOption {
   readonly value: ChatSearchRoleFilter;
   readonly label: string;
-}> = [
-  { value: "any", label: "All messages" },
-  // Whose words: only the prompts this user typed, or only the agent's
-  // replies. Notices, cards and prompts sent by other agents match under
-  // "All messages" alone.
-  {
-    value: "human",
-    label: chatSearchRoleLabels({ tier: "user", interAgent: false }).full,
-  },
-  {
-    value: "assistant",
-    label: chatSearchRoleLabels({ tier: "assistant", interAgent: false }).full,
-  },
-];
+}
+
+/** Only what the computer can tell apart. */
+function roleOptionsOf(
+  servesReplies: boolean,
+  servesEvents: boolean,
+): ReadonlyArray<RoleOption> {
+  const options: RoleOption[] = [
+    { value: "any", label: "All messages" },
+    { value: "human", label: servesEvents ? "People" : "People and services" },
+  ];
+  if (servesReplies) {
+    options.push({
+      value: "assistant",
+      label: chatSearchRoleLabels({ tier: "assistant", interAgent: false })
+        .full,
+    });
+  }
+  if (servesEvents) options.push({ value: "event", label: "Connector event" });
+  return options;
+}
 
 const DATE_OPTIONS: ReadonlyArray<{
   readonly value: ChatSearchDatePreset;
@@ -88,13 +100,6 @@ const DATE_OPTIONS: ReadonlyArray<{
   { value: "month", label: "Past month" },
   { value: "year", label: "Past year" },
 ];
-
-interface Paging {
-  /** The request the cursors were issued for; any other request starts over. */
-  readonly key: string;
-  readonly chatCursors: ReadonlyArray<string>;
-  readonly messageCursors: ReadonlyArray<string>;
-}
 
 export function ChatSearchPanel(props: { readonly onClose: () => void }) {
   const { onClose } = props;
@@ -108,9 +113,17 @@ export function ChatSearchPanel(props: { readonly onClose: () => void }) {
   // the results area holds the way to a computer instead of a wait.
   const computerNeeded = useComputerNeededFor(hostId, "chat.search");
   const activeEpicId = useActiveEpicId();
-  const taskTitles = useChatSearchTaskTitles();
+  const tasks = useChatSearchTasks();
   const scope = useChatSearchStore((state) => state.scope);
-  const roleFilter = useChatSearchStore((state) => state.roleFilter);
+  const servesReplies = useChatSearchServesPersonView(hostId);
+  const selectedRole = useChatSearchStore((state) => state.roleFilter);
+  const roleOptions = roleOptionsOf(
+    servesReplies,
+    useChatSearchServesEvents(hostId),
+  );
+  const roleFilter = roleOptions.some(({ value }) => value === selectedRole)
+    ? selectedRole
+    : "any";
   const datePreset = useChatSearchStore((state) => state.datePreset);
   const dateAnchorMs = useChatSearchStore((state) => state.dateAnchorMs);
   const setScope = useChatSearchStore((state) => state.setScope);
@@ -159,8 +172,7 @@ export function ChatSearchPanel(props: { readonly onClose: () => void }) {
       scope: currentTaskScoped
         ? { kind: "current-task", epicId: activeEpicId }
         : { kind: "all-accessible-tasks" },
-      tiers: null,
-      roleFilter,
+      ...conversationSearchFilters(servesReplies, roleFilter),
       dateRange: chatSearchDateRange(datePreset, dateAnchorMs),
       harness: null,
       mode: "ranked",
@@ -174,32 +186,10 @@ export function ChatSearchPanel(props: { readonly onClose: () => void }) {
     hostReachable,
     methodUnsupported,
     roleFilter,
+    servesReplies,
   ]);
-  // The host is part of the request's identity: a cursor is the answering
-  // host's, so a host switch under an unchanged query must reset paging and
-  // remount the results view like any other new request.
-  const baseKey = base === null ? "" : JSON.stringify([hostId, base]);
-
-  const [paging, setPaging] = useState<Paging>({
-    key: "",
-    chatCursors: EMPTY_CURSORS,
-    messageCursors: EMPTY_CURSORS,
-  });
-  const currentPaging =
-    paging.key === baseKey
-      ? paging
-      : {
-          key: baseKey,
-          chatCursors: EMPTY_CURSORS,
-          messageCursors: EMPTY_CURSORS,
-        };
-
-  const status = useChatSearchResults({
-    client,
-    base,
-    chatCursors: currentPaging.chatCursors,
-    messageCursors: currentPaging.messageCursors,
-  });
+  const { requestKey, showMoreChats, showMoreMessages, status } =
+    useChatSearchResults({ client, hostId, base, lists: "both" });
   const { unsupported, awaitingHost, showComputerNeeded, showError } =
     searchAvailability({
       computerNeeded,
@@ -222,32 +212,6 @@ export function ChatSearchPanel(props: { readonly onClose: () => void }) {
     },
     [hostId, navigate, onClose],
   );
-  // Functional, against the key the cursor was shown under: a press that lands
-  // after the request moved on starts the new request's paging, never appends
-  // a stale cursor to it.
-  const appendCursor = useCallback(
-    (section: "chatCursors" | "messageCursors", cursor: string) =>
-      setPaging((previous) => {
-        const current =
-          previous.key === baseKey
-            ? previous
-            : {
-                key: baseKey,
-                chatCursors: EMPTY_CURSORS,
-                messageCursors: EMPTY_CURSORS,
-              };
-        return { ...current, [section]: [...current[section], cursor] };
-      }),
-    [baseKey],
-  );
-  const showMoreChats = useCallback(
-    (cursor: string) => appendCursor("chatCursors", cursor),
-    [appendCursor],
-  );
-  const showMoreMessages = useCallback(
-    (cursor: string) => appendCursor("messageCursors", cursor),
-    [appendCursor],
-  );
   const renderExpansion = useCallback(
     (target: ChatSearchExpansionTarget) =>
       base === null ? null : (
@@ -256,13 +220,7 @@ export function ChatSearchPanel(props: { readonly onClose: () => void }) {
           base={base}
           {...target}
           lead="chat"
-          onOpenMessage={({ messageId }) =>
-            openTarget({
-              epicId: target.epicId,
-              chatId: target.chatId,
-              messageId,
-            })
-          }
+          onOpenMessage={(hit) => openTarget(chatSearchOpenTarget(target, hit))}
         />
       ),
     [base, client, openTarget],
@@ -330,7 +288,7 @@ export function ChatSearchPanel(props: { readonly onClose: () => void }) {
           value={roleFilter}
           disabled={unsupported}
           onValueChange={(value) => {
-            const option = ROLE_OPTIONS.find((entry) => entry.value === value);
+            const option = roleOptions.find((entry) => entry.value === value);
             if (option !== undefined) setRoleFilter(option.value);
           }}
         >
@@ -342,7 +300,7 @@ export function ChatSearchPanel(props: { readonly onClose: () => void }) {
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
-            {ROLE_OPTIONS.map((option) => (
+            {roleOptions.map((option) => (
               <SelectItem key={option.value} value={option.value}>
                 {option.label}
               </SelectItem>
@@ -390,6 +348,15 @@ export function ChatSearchPanel(props: { readonly onClose: () => void }) {
             Waiting for the host to connect…
           </p>
         ) : null}
+        {!unsupported && status.kind === "loading" ? (
+          <p className="px-3 py-6 text-center">
+            <ChatSearchWaitNote
+              key={requestKey}
+              failing={status.failing}
+              brief={null}
+            />
+          </p>
+        ) : null}
         {showError && status.kind === "error" ? (
           <p
             role="alert"
@@ -404,16 +371,17 @@ export function ChatSearchPanel(props: { readonly onClose: () => void }) {
                 collapsed, so no expansion carries the previous request's
                 cursors into this one. */}
             <ChatSearchResultsView
-              key={baseKey}
+              key={requestKey}
               results={status.results}
               loadingMore={status.loadingMore}
               loadMoreError={status.loadMoreError}
+              indexing={status.recheck !== null}
               messagesSearched={messagesSearched}
               onOpen={openTarget}
               onShowMoreChats={showMoreChats}
               onShowMoreMessages={showMoreMessages}
               renderExpansion={renderExpansion}
-              taskTitles={taskTitles}
+              tasks={tasks}
             />
           </ChatSearchNavProvider>
         ) : null}

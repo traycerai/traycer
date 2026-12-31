@@ -17,7 +17,7 @@ import { useLandingOwner } from "@/hooks/home/use-landing-owner";
 import {
   useHostOwner,
   useHostOwnerTeamId,
-  useSandboxHostConfiguration,
+  useSandboxHostPayer,
 } from "@/hooks/sandboxes/use-on-team-sandbox";
 import { useAuthStore, type EpicShareableTeam } from "@/stores/auth/auth-store";
 
@@ -45,7 +45,7 @@ function useOwnerProjection(hostId: string | null): OwnerProjection {
   return {
     ownerTeamId: useHostOwnerTeamId(hostId),
     landingOwner: useLandingOwner(hostId),
-    onTeamSandbox: useSandboxHostConfiguration(hostId)?.kind === "team",
+    onTeamSandbox: useSandboxHostPayer(hostId)?.kind === "team",
   };
 }
 

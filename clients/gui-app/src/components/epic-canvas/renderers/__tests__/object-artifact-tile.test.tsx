@@ -417,14 +417,21 @@ describe("<ObjectArtifactTile />", () => {
         throw new Error("Expected a latest artifact source.");
       }
       // The control: the same projection does resolve it for Latest.
-      expect(live.resolveOutsideReference("logo.png")).not.toBeNull();
+      expect(
+        live.resolveOutsideReference("logo.png", new AbortController().signal),
+      ).not.toBeNull();
 
       view.rerender(tileTree(node("page", PAST), null));
 
       const pinned = mocks.sandboxProps.at(-1)?.source;
       if (pinned?.kind !== "artifact")
         throw new Error("Expected an artifact source.");
-      expect(pinned.resolveOutsideReference("logo.png")).toBeNull();
+      expect(
+        pinned.resolveOutsideReference(
+          "logo.png",
+          new AbortController().signal,
+        ),
+      ).toBeNull();
     });
   });
 

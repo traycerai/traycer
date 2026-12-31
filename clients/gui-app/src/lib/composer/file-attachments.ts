@@ -1,9 +1,11 @@
+import { v4 as uuidv4 } from "uuid";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import {
   fileAttachmentAttrsSchema,
   type FileAttachmentAttrs,
 } from "@traycer/protocol/common/file-attachment";
 
+import { plainTextPromptContent } from "@traycer-clients/shared/epic/plain-text-content";
 import { numberValue, stringValue } from "./tiptap-json-content";
 
 export const FILE_ATTACHMENT_NODE_TYPE = "fileAttachment";
@@ -30,6 +32,20 @@ export type FileAttachmentUploadState = "pending";
 
 export interface ComposerFileAttachmentAttrs extends FileAttachmentAttrs {
   readonly uploadState: FileAttachmentUploadState | null;
+}
+
+/** A prompt as a composer document, with a file after it where there is one. */
+export function promptWithFileContent(
+  prompt: string,
+  file: ComposerFileAttachmentAttrs | null,
+): JsonContent {
+  const text = plainTextPromptContent(prompt);
+  if (file === null) return text;
+  const node = { type: FILE_ATTACHMENT_NODE_TYPE, attrs: { ...file } };
+  return {
+    ...text,
+    content: [...(text.content ?? []), { type: "paragraph", content: [node] }],
+  };
 }
 
 /**
@@ -103,6 +119,23 @@ export function fileAttachmentIdentities(
   return keys;
 }
 
+/** The digest of every file attached to `content`. */
+export function fileHashesFromContent(
+  content: JsonContent,
+): ReadonlyArray<string> {
+  const hashes: string[] = [];
+  const visit = (node: JsonContent): void => {
+    if (node.type === FILE_ATTACHMENT_NODE_TYPE) {
+      const hash = stringValue(node.attrs?.hash);
+      if (hash !== null) hashes.push(hash);
+      return;
+    }
+    node.content?.forEach(visit);
+  };
+  visit(content);
+  return hashes;
+}
+
 /** What an upload's outcome does to a file node: stored, or gone. */
 export type FileNodeSettlement =
   | { readonly kind: "stored" }
@@ -149,12 +182,33 @@ export function containsFileAttachments(content: JsonContent): boolean {
  * reach the agent as an unavailable file.
  */
 export function containsPendingFileAttachment(content: JsonContent): boolean {
-  return someNode(
-    content,
-    (node) =>
-      node.type === FILE_ATTACHMENT_NODE_TYPE &&
-      isPendingFileAttachmentAttrs(node.attrs),
+  return someNode(content, isPendingFileNode);
+}
+
+function isPendingFileNode(node: JsonContent): boolean {
+  return (
+    node.type === FILE_ATTACHMENT_NODE_TYPE &&
+    isPendingFileAttachmentAttrs(node.attrs)
   );
+}
+
+/** Upload and cancellation belong to a single draft. A clone can resume
+ * the same bytes by hash, but must have its own pending file node. */
+export function copyPendingFileUploads(content: JsonContent): JsonContent {
+  if (!containsPendingFileAttachment(content)) return content;
+  const copy = (node: JsonContent): JsonContent => {
+    if (isPendingFileNode(node))
+      return { ...node, attrs: { ...node.attrs, id: uuidv4() } };
+    if (node.content === undefined) return node;
+    return { ...node, content: node.content.map(copy) };
+  };
+  return copy(content);
+}
+
+/** The node ids of the draft's files that are not yet confirmed on the host. */
+export function pendingFileAttachmentIds(content: JsonContent): string[] {
+  if (isPendingFileNode(content)) return [stringValue(content.attrs?.id) ?? ""];
+  return content.content?.flatMap(pendingFileAttachmentIds) ?? [];
 }
 
 export type FileAttachmentFamily =

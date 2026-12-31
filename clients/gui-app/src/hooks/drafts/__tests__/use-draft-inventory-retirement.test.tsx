@@ -1,5 +1,6 @@
 import { act, renderHook } from "@testing-library/react";
-import { expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
+import { setMobileApp } from "@/lib/mobile-app";
 import type {
   LandingDraftRetirementSnapshot,
   LandingSendsRequest,
@@ -25,9 +26,12 @@ import {
 import { useTabsStore } from "@/stores/tabs/store";
 import { useHeaderTabs } from "@/stores/tabs/use-header-tabs";
 
+afterEach(() => setMobileApp(false));
+
 it("presents 40 draft rows and the one open draft's header tab from pushed retirement state without synchronous checks", () => {
+  setMobileApp(true);
   const store = useLandingDraftStore.getState();
-  // `saved-0` is created last, so it is the one open draft on this device.
+  // `saved-0` is created last, so it is the one open draft on the phone.
   const draftIds = Array.from(
     { length: 40 },
     (_, index) => `saved-${39 - index}`,

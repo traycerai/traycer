@@ -46,10 +46,7 @@ test("their bot is listed after the viewer's own, with the lock line", async () 
   await expect(own).toBeVisible();
   await expect(theirs).toBeVisible();
   await expect(theirs).toContainText("Roadmap helper");
-  await expect(theirs).toContainText("computer, not reachable from here");
-  await expect(theirs).toContainText(
-    "Opens read-only from the last published copy.",
-  );
+  await expect(theirs).toContainText("'s bot · Read-only");
   const ownBox = await own.boundingBox();
   const theirBox = await theirs.boundingBox();
   if (ownBox === null || theirBox === null) {

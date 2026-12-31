@@ -6,6 +6,8 @@ import {
 import {
   getGuiAgentPlanRequestSchema,
   getGuiAgentPlanResponseSchema,
+  listAgentSkillsRequestSchema,
+  listAgentSkillsResponseSchema,
   listGuiAgentCommandsRequestSchema,
   listGuiAgentCommandsRequestSchemaV11,
   listGuiAgentCommandsRequestSchemaV12,
@@ -14,6 +16,8 @@ import {
   listGuiAgentModelsRequestSchemaV11,
   listGuiAgentModelsRequestSchemaV12,
   listGuiAgentModelsResponseSchema,
+  listProviderModelsRequestSchema,
+  listProviderModelsResponseSchema,
   listGuiHarnessesRequestSchema,
   listGuiHarnessesResponseSchema,
   listGuiHarnessesResponseSchemaV10,
@@ -29,6 +33,7 @@ import {
   listGuiHarnessesResponseSchemaV91,
   listGuiHarnessesResponseSchemaV92,
   listGuiHarnessesResponseSchemaV100,
+  listGuiHarnessesResponseSchemaV101,
   listGuiHarnessesResponseSchemaV70,
   guiHarnessOptionSchemaV10,
   guiHarnessOptionSchemaV21,
@@ -1052,7 +1057,7 @@ export const agentGuiListHarnessesDowngradeV9ToV1 = defineDowngradePath<
 //
 // Major 9 froze above because `1.5.0` shipped it. Every bridge below is the v9
 // bridge one major up: same projection, same filter, same landing minor, one
-// more id dropped. They start from 10.1, the line's latest minor.
+// more id dropped. They start from 10.2, the line's latest minor.
 export const agentGuiListHarnessesV100 = defineRpcContract({
   method: "agent.gui.listHarnesses",
   schemaVersion: { major: 10, minor: 0 } as const,
@@ -1093,7 +1098,8 @@ export const agentGuiListHarnessesV101 = defineRpcContract({
   method: "agent.gui.listHarnesses",
   schemaVersion: { major: 10, minor: 1 } as const,
   requestSchema: listGuiHarnessesRequestSchema,
-  responseSchema: listGuiHarnessesResponseSchema,
+  // Frozen when 10.2 opened. See `guiHarnessOptionSchemaV101`.
+  responseSchema: listGuiHarnessesResponseSchemaV101,
 });
 
 export const agentGuiListHarnessesUpgradeV100ToV101 = defineUpgradePath<
@@ -1107,18 +1113,45 @@ export const agentGuiListHarnessesUpgradeV100ToV101 = defineUpgradePath<
   upgradeResponse: (response) => response,
 });
 
-export const agentGuiListHarnessesDowngradeV10ToV9 = defineDowngradePath<
+/**
+ * `agent.gui.listHarnesses@10.2` adds the row's `canJudge`: `false` on a
+ * harness this host never runs its Auto judge on.
+ *
+ * A MINOR, and with no `responseGrowthProjectionGated`: a new KEY, which the
+ * within-major re-parse strips for a 10.1 peer (the 9.2 `judgeDefaultModel`
+ * precedent).
+ */
+export const agentGuiListHarnessesV102 = defineRpcContract({
+  method: "agent.gui.listHarnesses",
+  schemaVersion: { major: 10, minor: 2 } as const,
+  requestSchema: listGuiHarnessesRequestSchema,
+  responseSchema: listGuiHarnessesResponseSchema,
+});
+
+export const agentGuiListHarnessesUpgradeV101ToV102 = defineUpgradePath<
   typeof agentGuiListHarnessesV101,
-  typeof agentGuiListHarnessesV92
+  typeof agentGuiListHarnessesV102
 >({
   from: { major: 10, minor: 1 },
+  to: { major: 10, minor: 2 },
+  upgradeRequest: (request) => request,
+  // Nothing to fill: absent reads as "can judge", which is all a 10.1 host
+  // knows.
+  upgradeResponse: (response) => response,
+});
+
+export const agentGuiListHarnessesDowngradeV10ToV9 = defineDowngradePath<
+  typeof agentGuiListHarnessesV102,
+  typeof agentGuiListHarnessesV92
+>({
+  from: { major: 10, minor: 2 },
   // Lands on 9.2, major 9's latest installed minor; a 9.0 or 9.1 caller's own
   // contract parse then strips the keys its minor predates.
   to: { major: 9, minor: 2 },
   downgradeRequest: (request) => ({ ok: true, value: request }),
   // Drop the harnesses major 9 cannot spell so an already-shipped major-9
-  // client's strict decode never sees one. The frozen 9.2 parse strips the two
-  // keys 10.1 added; nothing else differs from the row 9.2 shipped.
+  // client's strict decode never sees one. The frozen 9.2 parse strips the
+  // keys major 10 added; nothing else differs from the row 9.2 shipped.
   downgradeResponse: (response) => ({
     ok: true,
     value: listGuiHarnessesResponseSchemaV92.parse({
@@ -1130,10 +1163,10 @@ export const agentGuiListHarnessesDowngradeV10ToV9 = defineDowngradePath<
 });
 
 export const agentGuiListHarnessesDowngradeV10ToV8 = defineDowngradePath<
-  typeof agentGuiListHarnessesV101,
+  typeof agentGuiListHarnessesV102,
   typeof agentGuiListHarnessesV80
 >({
-  from: { major: 10, minor: 1 },
+  from: { major: 10, minor: 2 },
   to: { major: 8, minor: 0 },
   downgradeRequest: (request) => ({ ok: true, value: request }),
   downgradeResponse: (response) => ({
@@ -1149,10 +1182,10 @@ export const agentGuiListHarnessesDowngradeV10ToV8 = defineDowngradePath<
 });
 
 export const agentGuiListHarnessesDowngradeV10ToV7 = defineDowngradePath<
-  typeof agentGuiListHarnessesV101,
+  typeof agentGuiListHarnessesV102,
   typeof agentGuiListHarnessesV71
 >({
-  from: { major: 10, minor: 1 },
+  from: { major: 10, minor: 2 },
   // Lands on 7.1, major 7's latest installed minor; a frozen-7.0 caller's own
   // contract parse then strips the 7.1-only `authStatus` key.
   to: { major: 7, minor: 1 },
@@ -1170,10 +1203,10 @@ export const agentGuiListHarnessesDowngradeV10ToV7 = defineDowngradePath<
 });
 
 export const agentGuiListHarnessesDowngradeV10ToV6 = defineDowngradePath<
-  typeof agentGuiListHarnessesV101,
+  typeof agentGuiListHarnessesV102,
   typeof agentGuiListHarnessesV60
 >({
-  from: { major: 10, minor: 1 },
+  from: { major: 10, minor: 2 },
   to: { major: 6, minor: 0 },
   downgradeRequest: (request) => ({ ok: true, value: request }),
   downgradeResponse: (response) => ({
@@ -1189,10 +1222,10 @@ export const agentGuiListHarnessesDowngradeV10ToV6 = defineDowngradePath<
 });
 
 export const agentGuiListHarnessesDowngradeV10ToV5 = defineDowngradePath<
-  typeof agentGuiListHarnessesV101,
+  typeof agentGuiListHarnessesV102,
   typeof agentGuiListHarnessesV50
 >({
-  from: { major: 10, minor: 1 },
+  from: { major: 10, minor: 2 },
   to: { major: 5, minor: 0 },
   downgradeRequest: (request) => ({ ok: true, value: request }),
   downgradeResponse: (response) => ({
@@ -1208,10 +1241,10 @@ export const agentGuiListHarnessesDowngradeV10ToV5 = defineDowngradePath<
 });
 
 export const agentGuiListHarnessesDowngradeV10ToV4 = defineDowngradePath<
-  typeof agentGuiListHarnessesV101,
+  typeof agentGuiListHarnessesV102,
   typeof agentGuiListHarnessesV40
 >({
-  from: { major: 10, minor: 1 },
+  from: { major: 10, minor: 2 },
   to: { major: 4, minor: 0 },
   downgradeRequest: (request) => ({ ok: true, value: request }),
   downgradeResponse: (response) => ({
@@ -1227,10 +1260,10 @@ export const agentGuiListHarnessesDowngradeV10ToV4 = defineDowngradePath<
 });
 
 export const agentGuiListHarnessesDowngradeV10ToV3 = defineDowngradePath<
-  typeof agentGuiListHarnessesV101,
+  typeof agentGuiListHarnessesV102,
   typeof agentGuiListHarnessesV30
 >({
-  from: { major: 10, minor: 1 },
+  from: { major: 10, minor: 2 },
   to: { major: 3, minor: 0 },
   downgradeRequest: (request) => ({ ok: true, value: request }),
   downgradeResponse: (response) => ({
@@ -1246,10 +1279,10 @@ export const agentGuiListHarnessesDowngradeV10ToV3 = defineDowngradePath<
 });
 
 export const agentGuiListHarnessesDowngradeV10ToV2 = defineDowngradePath<
-  typeof agentGuiListHarnessesV101,
+  typeof agentGuiListHarnessesV102,
   typeof agentGuiListHarnessesV21
 >({
-  from: { major: 10, minor: 1 },
+  from: { major: 10, minor: 2 },
   // Lands on 2.1, major 2's latest installed minor; a frozen-2.0 caller's
   // contract parse then strips the 2.1-only `enabled` field.
   to: { major: 2, minor: 1 },
@@ -1267,10 +1300,10 @@ export const agentGuiListHarnessesDowngradeV10ToV2 = defineDowngradePath<
 });
 
 export const agentGuiListHarnessesDowngradeV10ToV1 = defineDowngradePath<
-  typeof agentGuiListHarnessesV101,
+  typeof agentGuiListHarnessesV102,
   typeof agentGuiListHarnessesV10
 >({
-  from: { major: 10, minor: 1 },
+  from: { major: 10, minor: 2 },
   to: { major: 1, minor: 0 },
   downgradeRequest: (request) => ({ ok: true, value: request }),
   downgradeResponse: (response) => ({
@@ -1462,6 +1495,13 @@ export const agentGuiListModelsUpgradeV11ToV12 = defineUpgradePath<
   upgradeResponse: (response) => response,
 });
 
+export const agentGuiListProviderModelsV10 = defineRpcContract({
+  method: "agent.gui.listProviderModels",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: listProviderModelsRequestSchema,
+  responseSchema: listProviderModelsResponseSchema,
+});
+
 export const agentGuiListCommandsV10 = defineRpcContract({
   method: "agent.gui.listCommands",
   schemaVersion: { major: 1, minor: 0 } as const,
@@ -1506,6 +1546,18 @@ export const agentGuiListCommandsUpgradeV11ToV12 = defineUpgradePath<
   to: { major: 1, minor: 2 },
   upgradeRequest: (request) => request,
   upgradeResponse: (response) => response,
+});
+
+/**
+ * Apart from `agent.gui.listCommands`, whose answer every chat of a folder
+ * shares because a cold one can start the provider's CLI: a bot in that request
+ * would cost one start per bot. This read starts nothing.
+ */
+export const agentGuiListAgentSkillsV10 = defineRpcContract({
+  method: "agent.gui.listAgentSkills",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: listAgentSkillsRequestSchema,
+  responseSchema: listAgentSkillsResponseSchema,
 });
 
 export const agentGuiGetPlanV10 = defineRpcContract({

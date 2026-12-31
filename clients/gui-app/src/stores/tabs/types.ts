@@ -129,22 +129,6 @@ export type HeaderTab = { readonly appearance?: HeaderTabAppearance | null } & (
       readonly canOpenInNewWindow: boolean;
       readonly lastPath: string | null;
     }
-  /**
-   * The fixed Home tab. Unlike every other variant this one is NOT projected
-   * from a strip ref - it has no source record and never appears in `items`,
-   * `systemTabs` or `stripOrder`. The strip renders it structurally and the
-   * surface host mounts it unconditionally; the variant exists so Home flows
-   * through the same registry dispatch, intents and route options as the rest.
-   */
-  | {
-      readonly kind: "home";
-      readonly id: "home";
-      readonly route: string;
-      readonly name: string;
-      readonly icon: TabIcon | null;
-      readonly canDuplicate: boolean;
-      readonly canOpenInNewWindow: boolean;
-    }
 );
 
 export function tabAppearance(tab: HeaderTab): HeaderTabAppearance | null {
@@ -266,16 +250,6 @@ export interface TabKindDescriptor<K extends HeaderTabKind> {
     tab: Extract<HeaderTab, { kind: K }>,
     close: (ref: TabRef) => void,
   ) => void;
-  /**
-   * Returns `true` when closing this tab should prompt the user first
-   * (e.g., an epic tab with unsynced edits). Returns `false` when the
-   * close is safe to perform silently. Drives the bulk-close skip
-   * behavior in `closeOtherTabs` and the single-close prompt decision
-   * in `useUnsyncedCloseDialog`.
-   */
-  readonly requiresCloseConfirm: (
-    tab: Extract<HeaderTab, { kind: K }>,
-  ) => boolean;
   /**
    * Opens this tab in a new desktop window. Caller MUST first guard on
    * `tab.canOpenInNewWindow` - a kind that does not support new-window

@@ -116,7 +116,9 @@ describe("UsageCostFigure", () => {
     );
     expect(tooltip.textContent).toContain("$7.00");
     expect(tooltip.textContent).toContain("$3.00");
-    expect(tooltip.textContent).toMatch(/1 turn had no pricing available/i);
+    expect(tooltip.textContent).toContain(
+      "Leaves out 1 turn with no recorded cost.",
+    );
     expect(tooltip.textContent).not.toMatch(/provenance|modeled|unpriced/i);
   });
 

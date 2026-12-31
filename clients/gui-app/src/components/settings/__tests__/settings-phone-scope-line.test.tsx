@@ -77,7 +77,7 @@ vi.mock("@/stores/settings/settings-environment-pick-store", () => ({
 vi.mock("@/hooks/environment/use-environment-list-query", async () => {
   const { useQuery } = await import("@tanstack/react-query");
   return {
-    useEnvironmentListQuery: (enabled: boolean) =>
+    useEnvironmentListQuery: (enabled: boolean | "at-once") =>
       useQuery({
         queryKey: ["phone-scope-environment-list"],
         queryFn: () =>
@@ -90,7 +90,7 @@ vi.mock("@/hooks/environment/use-environment-list-query", async () => {
               },
             ],
           }),
-        enabled,
+        enabled: enabled !== false,
         initialData: {
           environments: [
             {
@@ -167,10 +167,13 @@ vi.mock("@/components/settings/panels/providers-settings-panel", async () => {
     });
   return {
     ProvidersSettingsPanel: Panel,
-    McpServersSettingsPanel: Panel,
     SkillsSettingsPanel: Panel,
   };
 });
+
+vi.mock("@/components/settings/environment/environment-mcp-servers", () => ({
+  McpServersSettingsPanel: (): null => null,
+}));
 
 import { SettingsPanelForSection } from "@/components/settings/settings-modal-content";
 
@@ -286,7 +289,7 @@ describe("SettingsPanelForSection phone scope line", () => {
     expect(environmentList()?.getObserversCount()).toBe(1);
   });
 
-  it("shows the environment and host on Hosts, and on a remembered Worktrees page, in phone layout", () => {
+  it("shows the environment and host on Hosts and Worktrees in phone layout", () => {
     const localPick: EnvironmentPick = {
       kind: "local",
       hostId: "host-local",
@@ -323,7 +326,7 @@ describe("SettingsPanelForSection phone scope line", () => {
       value: 390,
     });
     renderSection("worktrees");
-    expect(screen.getByRole("heading", { name: "Hosts" })).not.toBeNull();
+    expect(screen.getByRole("heading", { name: "Worktrees" })).not.toBeNull();
     expect(scopeLine().textContent).toBe("Acme › tgill-mbp · Computer");
   });
 

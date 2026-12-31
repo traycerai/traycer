@@ -440,6 +440,7 @@ describe("electronTabState userActivated", () => {
     expect(browserSessionsClientFrameSchema.parse(state)).toEqual({
       ...state,
       userActivated: false,
+      inUse: false,
     });
   });
 

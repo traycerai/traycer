@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/composer/landing-image-store", () => ({
@@ -9,6 +9,7 @@ vi.mock("@/lib/composer/landing-image-store", () => ({
 import type { ReactNode } from "react";
 import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/schemas";
 import { BrowserReferenceChips } from "@/components/chat/browser-reference-chips";
+import { CANVAS_COMMENT } from "@/lib/comments/__tests__/attached-comment-test-support";
 import { TooltipProvider } from "@/components/ui/tooltip";
 
 function wrapper(node: ReactNode): ReactNode {
@@ -22,7 +23,9 @@ afterEach(() => {
 describe("BrowserReferenceChips (ticket 08 disambiguation)", () => {
   it("renders nothing without annotations", () => {
     const { container } = render(
-      wrapper(<BrowserReferenceChips annotations={[]} />),
+      wrapper(
+        <BrowserReferenceChips findUnitId="annotations" annotations={[]} />,
+      ),
     );
     expect(container.firstChild).toBeNull();
   });
@@ -78,7 +81,14 @@ function sentAnnotation(): BrowserAnnotationRecord {
 
 describe("BrowserReferenceChips sent annotation card", () => {
   it("renders a card keyed by annotationId with no remove button", () => {
-    render(wrapper(<BrowserReferenceChips annotations={[sentAnnotation()]} />));
+    render(
+      wrapper(
+        <BrowserReferenceChips
+          findUnitId="annotations"
+          annotations={[sentAnnotation()]}
+        />,
+      ),
+    );
 
     const card = screen.getByTestId("browser-annotation-card");
     expect(card.getAttribute("data-annotation-id")).toBe("ann-7f3a");
@@ -86,5 +96,20 @@ describe("BrowserReferenceChips sent annotation card", () => {
     expect(
       screen.queryByRole("button", { name: "Remove annotation" }),
     ).toBeNull();
+  });
+
+  it("draws a sent canvas comment with nothing to press", () => {
+    render(
+      wrapper(
+        <BrowserReferenceChips
+          findUnitId="annotations"
+          annotations={[CANVAS_COMMENT]}
+        />,
+      ),
+    );
+
+    const card = screen.getByTestId("browser-annotation-card");
+    expect(card.getAttribute("data-annotation-source")).toBe("canvas");
+    expect(within(card).queryByRole("button")).toBeNull();
   });
 });

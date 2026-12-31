@@ -10,7 +10,10 @@ import { recordNegotiatedHostMethods } from "@traycer-clients/shared/host-transp
 import { credentialsIdentityFromAuthenticatedUser } from "@traycer-clients/shared/auth/auth-validation";
 import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import type { A2aReviewSummary } from "@traycer/protocol/host/a2a-review/schemas";
-import { A2aReviewQueueDialogHost } from "@/components/a2a-review/a2a-review-queue-dialog";
+import {
+  A2aReviewQueueDialogHost,
+  InlineReviewQueue,
+} from "@/components/a2a-review/a2a-review-queue-dialog";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   HostRuntimeProvider,
@@ -103,6 +106,7 @@ const NOTE = Array.from(
     `Screening note line ${String(index + 1)}: the message asks for a production change and mentions credentials, so a person should read it before it reaches the bot.`,
 ).join("\n");
 
+const INLINE = new URLSearchParams(window.location.search).has("inline");
 const NORMAL_DATA =
   new URLSearchParams(window.location.search).get("data") === "normal";
 const TEAM_NAME = "Platform team";
@@ -299,10 +303,11 @@ export function OpenQueue(): ReactNode {
         contextMetadata: { userId: VIEWER_ID, username: "Layout Viewer" },
         signedOutCause: null,
       });
-      openA2aReviewQueue({
-        hostId: null,
-        environmentId: REVIEW_ENVIRONMENT_ID,
-      });
+      if (!INLINE)
+        openA2aReviewQueue({
+          hostId: null,
+          environmentId: REVIEW_ENVIRONMENT_ID,
+        });
     })();
   }, [auth]);
   return null;
@@ -329,6 +334,9 @@ createRoot(root).render(
               value={{ bridge: null, hasHydrated: true }}
             >
               <OpenQueue />
+              {INLINE ? (
+                <InlineReviewQueue environmentId={REVIEW_ENVIRONMENT_ID} />
+              ) : null}
               <A2aReviewQueueDialogHost />
             </WindowsBridgeContext.Provider>
           </HostRuntimeProvider>

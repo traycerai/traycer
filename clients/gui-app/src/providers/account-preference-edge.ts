@@ -3,7 +3,6 @@ import {
   composerRunSettingsKey,
   githubMentionFiltersKey,
   historySearchKey,
-  settingsSkillsPickKey,
   surfaceHostSelectionKey,
   worktreeIntentMemoryKey,
   worktreeIntentStagingKey,
@@ -38,7 +37,6 @@ import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-sett
 import { useGithubMentionFilterStore } from "@/stores/composer/github-mention-filter-store";
 import { useHistorySearchStore } from "@/stores/home/history-search-store";
 import { forgetKeptLocal } from "@/stores/settings/one-plan-move-store";
-import { useSkillsPickStore } from "@/stores/settings/skills-pick-store";
 import { useSurfaceHostSelectionStore } from "@/stores/host/surface-host-selection-store";
 import { useWorktreeIntentMemoryStore } from "@/stores/worktree/worktree-intent-memory-store";
 import { useWorktreeIntentStagingStore } from "@/stores/worktree/worktree-intent-staging-store";
@@ -127,12 +125,6 @@ const ACCOUNT_STORES: readonly AccountStore[] = [
     store: useGithubMentionFilterStore,
     nameOf: githubMentionFiltersKey,
     emailNamed: true,
-    mergesServedRecord: false,
-  }),
-  accountStore({
-    store: useSkillsPickStore,
-    nameOf: settingsSkillsPickKey,
-    emailNamed: false,
     mergesServedRecord: false,
   }),
   // Pending picks: an email-named bucket of these is declined, as on main.

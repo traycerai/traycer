@@ -1,7 +1,9 @@
 import {
   cleanup,
+  act,
   fireEvent,
   render,
+  renderHook,
   screen,
   waitFor,
   within,
@@ -14,11 +16,31 @@ import {
   describe,
   expect,
   it,
+  onTestFinished,
   vi,
   type Mock,
 } from "vitest";
 import { assertSettingsSearchTargets } from "@/components/settings/__tests__/settings-search-targets";
 import { GeneralSettingsPanel } from "@/components/settings/panels/general-settings-panel";
+import {
+  CourierFloatingEye,
+  CourierViewEyeScope,
+  DefaultViewToggle,
+} from "@/components/courier/courier-detailed-view-toggle";
+import {
+  chatProjection,
+  coolAllEpics,
+  warmEpic,
+} from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import {
+  __getOpenEpicRegistryForTests,
+  EpicSessionContext,
+  handleHostIds,
+} from "@/lib/registries/epic-session-registry";
+import {
+  setDefaultDetailedView,
+  useDefaultDetailedView,
+} from "@/stores/courier/courier-detailed-view-store";
 import { GENERAL } from "@/components/settings/panels/general-settings.definitions";
 import { setMobileApp } from "@/lib/mobile-app";
 import {
@@ -33,6 +55,11 @@ import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { createFakeRunnerHost } from "../../../../../__tests__/create-fake-runner-host";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
+import {
+  botConfirmSkipped,
+  setBotConfirmSkipped,
+  useBotRulesListStore,
+} from "@/stores/task-bots/bot-rules-list-store";
 import { useLocalSnapshotClearStore } from "@/stores/settings/local-snapshot-clear-store";
 import type {
   HostLifecycleSetResult,
@@ -66,6 +93,13 @@ interface CapturedHostMutationArgs {
 }
 
 interface HostQueryMocks {
+  /** What `useHostBinding` answers: none unless a test signs one in. */
+  binding: {
+    readonly hostId: string;
+    readonly auth: {
+      readonly getVoiceAvailability: () => Promise<unknown>;
+    };
+  } | null;
   queryResult: {
     data: { readonly bytes: number } | undefined;
     isPending: boolean;
@@ -138,6 +172,7 @@ const hostQueryMocks = vi.hoisted((): HostQueryMocks => ({
   getActiveHostId: vi.fn(() => "host-test"),
   activeHostId: "host-test",
   lastTransientTarget: null,
+  binding: null,
   directoryEntries: [
     {
       hostId: "host-test",
@@ -158,7 +193,16 @@ vi.mock("@/lib/host", () => ({
   useHostClient: () => ({
     getActiveHostId: hostQueryMocks.getActiveHostId,
   }),
-  useHostBinding: () => null,
+  useHostBinding: () => hostQueryMocks.binding,
+}));
+
+vi.mock("@/hooks/epic/use-epic-migration-lesson-settings", () => ({
+  useEpicMigrationLessonSettings: () => ({ savedTick: null }),
+  useSaveMigrationLessonTick: () => ({
+    isPending: false,
+    variables: undefined,
+    mutate: vi.fn(),
+  }),
 }));
 
 vi.mock("@/hooks/host/use-addressable-host-id", () => ({
@@ -241,6 +285,7 @@ describe("GeneralSettingsPanel", () => {
     hostQueryMocks.activeHostId = "host-test";
     hostQueryMocks.lastTransientTarget = null;
     hostQueryMocks.getActiveHostId.mockReturnValue("host-test");
+    hostQueryMocks.binding = null;
     hostQueryMocks.directoryEntries = [
       {
         hostId: "host-test",
@@ -273,7 +318,6 @@ describe("GeneralSettingsPanel", () => {
     useLocalSnapshotClearStore.setState({ clearedAtByScope: {} });
     useSettingsStore.setState({
       quoteReplyEnabled: true,
-      mobileSwipeHistory: false,
       linkOpen: {
         default: "in-app",
         markdown: "in-app",
@@ -285,8 +329,103 @@ describe("GeneralSettingsPanel", () => {
     });
   });
 
+  it("sets the default chat view and stays in sync with the New task eye", () => {
+    const defaultView = renderHook(() => useDefaultDetailedView());
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <DefaultViewToggle />
+        <GeneralSettingsPanel />
+      </QueryClientProvider>,
+    );
+
+    choose("Default chat view", "Detailed view");
+    expect(defaultView.result.current).toBe(true);
+    expect(
+      screen.getByRole("combobox", { name: "Default chat view" }).textContent,
+    ).toContain("Detailed view");
+
+    fireEvent.click(screen.getByTestId("courier-detailed-view-toggle"));
+    expect(
+      screen.getByRole("combobox", { name: "Default chat view" }).textContent,
+    ).toContain("Focused view");
+
+    act(() => setDefaultDetailedView(true));
+    expect(
+      screen.getByRole("combobox", { name: "Default chat view" }).textContent,
+    ).toContain("Detailed view");
+  });
+
+  it("keeps a never-switched open bot eye in sync with the default chat view setting", () => {
+    const chatId = "settings-panel-never-switched-bot";
+    const epicId = "settings-panel-default-chat-view";
+    const hostId = "host-settings-panel-default-chat-view";
+    setDefaultDetailedView(false);
+    warmEpic(epicId, [
+      chatProjection(chatId, {
+        hostId,
+        chatKind: "bot",
+        oldHistory: { version: 1, state: "new" },
+      }),
+    ]);
+    const handle = __getOpenEpicRegistryForTests().peek(epicId);
+    if (handle === null) throw new Error(`${epicId} is not warm`);
+    handleHostIds.set(handle, hostId);
+
+    const mounted = render(
+      <QueryClientProvider client={new QueryClient()}>
+        <EpicSessionContext value={handle}>
+          <CourierViewEyeScope chatId={chatId} loaded hasMessages>
+            <CourierFloatingEye hidden={false} dock={null} />
+          </CourierViewEyeScope>
+        </EpicSessionContext>
+        <GeneralSettingsPanel />
+      </QueryClientProvider>,
+    );
+
+    try {
+      const eye = screen.getByTestId("courier-detailed-view-toggle");
+      expect(eye.getAttribute("aria-pressed")).toBe("false");
+
+      choose("Default chat view", "Detailed view");
+      expect(eye.getAttribute("aria-pressed")).toBe("true");
+
+      choose("Default chat view", "Focused view");
+      expect(eye.getAttribute("aria-pressed")).toBe("false");
+    } finally {
+      mounted.unmount();
+      coolAllEpics();
+    }
+  });
+
+  it("offers the voice for calls where the server offers voices", async () => {
+    hostQueryMocks.binding = {
+      hostId: "host-test",
+      auth: {
+        getVoiceAvailability: () =>
+          Promise.resolve({
+            kind: "ok",
+            available: true,
+            voiceSelection: {
+              version: 1,
+              defaultVoice: "marin",
+              voices: ["cedar", "marin"],
+              exactVoiceRenewal: true,
+            },
+          }),
+      },
+    };
+    renderPanel();
+
+    const control = await screen.findByRole("combobox", {
+      name: "Voice for calls",
+    });
+
+    expect(control.textContent).toBe("Default (Marin)");
+  });
+
   afterEach(() => {
     cleanup();
+    setDefaultDetailedView(false);
     vi.restoreAllMocks();
     setMobileApp(false);
     useAuthStore.getState().setSignedOut();
@@ -358,26 +497,7 @@ describe("GeneralSettingsPanel", () => {
     expect(
       screen.queryByRole("group", { name: "Resource chips on sidebar rows" }),
     ).toBeNull();
-    expect(screen.queryByRole("switch", { name: "Home tab" })).toBeNull();
     expect(screen.queryByText("Layout")).toBeNull();
-  });
-
-  it("saves the mobile swipe preference from General settings", async () => {
-    setMobileApp(true);
-    renderPanel();
-    fireEvent.click(
-      screen.getByRole("switch", { name: "Swipe for back and forward" }),
-    );
-    expect(useSettingsStore.getState().mobileSwipeHistory).toBe(true);
-    const key = useSettingsStore.persist.getOptions().name;
-    if (key === undefined) throw new Error("settings key is missing");
-    const saved = localStorage.getItem(key);
-    expect(saved).not.toBeNull();
-    useSettingsStore.setState({ mobileSwipeHistory: false });
-    if (saved === null) throw new Error("settings were not persisted");
-    localStorage.setItem(key, saved);
-    await useSettingsStore.persist.rehydrate();
-    expect(useSettingsStore.getState().mobileSwipeHistory).toBe(true);
   });
 
   it("renders the quote reply row and toggles the setting", () => {
@@ -392,6 +512,36 @@ describe("GeneralSettingsPanel", () => {
 
     expect(useSettingsStore.getState().quoteReplyEnabled).toBe(false);
   });
+
+  it.each([
+    { window: "archive" as const, name: "Ask before archiving a bot" },
+    { window: "delete" as const, name: "Ask before deleting a bot" },
+  ])(
+    "brings the $window window back for this person only, and stores it",
+    async ({ window: asks, name }) => {
+      const other = asks === "archive" ? "delete" : "archive";
+      setBotConfirmSkipped("owner-test", asks, true);
+      setBotConfirmSkipped("owner-test", other, true);
+      setBotConfirmSkipped("someone-else", asks, true);
+      onTestFinished(() => {
+        useBotRulesListStore.setState({ skipped: {} });
+      });
+      renderPanel();
+      const toggle = screen.getByRole("switch", { name });
+      expect(toggle.getAttribute("aria-checked")).toBe("false");
+
+      fireEvent.click(toggle);
+
+      await useBotRulesListStore.persist.rehydrate();
+      expect(toggle.getAttribute("aria-checked")).toBe("true");
+      expect(botConfirmSkipped("owner-test", asks)).toBe(false);
+      expect(botConfirmSkipped("owner-test", other)).toBe(true);
+      expect(botConfirmSkipped("someone-else", asks)).toBe(true);
+
+      fireEvent.click(toggle);
+      expect(botConfirmSkipped("owner-test", asks)).toBe(true);
+    },
+  );
 
   it("labels the steering chord with the platform modifier", () => {
     renderPanel();
@@ -762,8 +912,8 @@ describe("GeneralSettingsPanel", () => {
         phoneLayout: false,
         soundtrackOffered: false,
         soundtrackRecordingOffered: false,
-        soundtrackSetPiecesOffered: false,
         soundtrackOn: false,
+        tracyOn: false,
       };
       expect(isAgentFeedbackRowAvailable(context)).toBe(false);
       const { container } = render(panelTree());
@@ -788,8 +938,8 @@ describe("GeneralSettingsPanel", () => {
         phoneLayout: false,
         soundtrackOffered: false,
         soundtrackRecordingOffered: false,
-        soundtrackSetPiecesOffered: false,
         soundtrackOn: false,
+        tracyOn: false,
       };
       expect(isAgentFeedbackRowAvailable(context)).toBe(true);
       const { container } = render(panelTree());
@@ -806,8 +956,8 @@ describe("GeneralSettingsPanel", () => {
         phoneLayout: true,
         soundtrackOffered: false,
         soundtrackRecordingOffered: false,
-        soundtrackSetPiecesOffered: false,
         soundtrackOn: false,
+        tracyOn: false,
       };
       expect(isVoiceInputRowAvailable(context)).toBe(false);
       expect(isPreventSleepRowAvailable(context)).toBe(false);
@@ -833,8 +983,8 @@ describe("GeneralSettingsPanel", () => {
         phoneLayout: true,
         soundtrackOffered: false,
         soundtrackRecordingOffered: false,
-        soundtrackSetPiecesOffered: false,
         soundtrackOn: false,
+        tracyOn: false,
       };
       expect(isVoiceInputRowAvailable(context)).toBe(true);
       const { container } = render(
@@ -852,6 +1002,15 @@ describe("GeneralSettingsPanel", () => {
     });
   });
 });
+
+function choose(control: string, option: string): void {
+  fireEvent.keyDown(screen.getByRole("combobox", { name: control }), {
+    key: "ArrowDown",
+  });
+  const item = screen.getByRole("option", { name: option });
+  fireEvent.focus(item);
+  fireEvent.keyDown(item, { key: "Enter" });
+}
 
 function documentPosition(
   earlier: HTMLElement,

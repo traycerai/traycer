@@ -3252,8 +3252,11 @@ describe("the fallback hold lifecycle across host frames", () => {
   function identityOfFrame(pending: PendingFallback): string | null {
     return fallbackResolvedIdentitySentence(
       { kind: "fallback", pending },
-      (profileId) => profileId ?? "Terminal account",
-      (_harnessId, model) => model,
+      {
+        labelFor: (profileId) => profileId ?? "Terminal account",
+        modelLabelFor: (_harnessId, model) => model,
+        effortLabelFor: (_harnessId, _model, effort) => effort,
+      },
     );
   }
 

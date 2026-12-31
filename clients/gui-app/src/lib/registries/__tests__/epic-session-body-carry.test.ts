@@ -1,6 +1,9 @@
 import type { EpicStateStreamClientFactory } from "@traycer-clients/shared/epic-lanes";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
-import type { ArtifactBodyCarryManifest } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
+import type {
+  ArtifactBodyCarryManifest,
+  ArtifactBodyReplaySource,
+} from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import type { ArtifactStreamCallbacks } from "@traycer-clients/shared/host-transport/artifact-stream-client";
 import type {
   EpicStateSnapshotFrame,
@@ -25,7 +28,6 @@ import {
   type OpenedStoreForTest,
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import type { EpicLaneSelectionSources } from "@/stores/epics/open-epic/runtime/epic-replica-runtime";
-import type { ArtifactBodyReplaySource } from "@/stores/epics/open-epic/runtime/artifact-room-tier";
 import { absentLaneUnaries } from "@/stores/epics/open-epic/test-support/absent-lane-unaries";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import { assertTestFixture } from "@/lib/registries/test-support/epic-session-pool-test-support";
@@ -633,6 +635,68 @@ describe("registry body carry discovery", () => {
         .match(/edit retained through unresolved probe/g),
     ).toHaveLength(1);
     expect(coldBodyOpens).toBe(0);
+    authorityDoc.destroy();
+  });
+
+  it("starts body carry discovery once when acquireMounted mounts a fresh successor, not on refcount bumps", async () => {
+    const registry = new OpenEpicSessionRegistry({ maxLive: 5 });
+    registries.push(registry);
+    const source = createHandle("host-a", {
+      complete: true,
+      bodies: [
+        {
+          artifactId: ARTIFACT_ID,
+          source: replaySource(
+            "guid-source-acquire",
+            "edit retained across identity rebuild",
+            301,
+            false,
+          ),
+        },
+      ],
+    });
+    registry.acquireMounted(EPIC_ID, () => source);
+    source.store.setState({
+      isDirty: true,
+      retainedUnsyncedEdits: { liveIsDirty: true },
+    });
+    registry.releaseForRetryRebuild(EPIC_ID, "keep", {
+      hostStamp: "host-a",
+      ownerIdentityKey: "owner-a",
+      keepsBodyCarrySource: true,
+    });
+    expect(registry.bodyCarrySources(EPIC_ID)).toEqual([source]);
+
+    const successor = createCarrySuccessorRig("host-a");
+    const discovery = vi.spyOn(registry, "startBodyCarryDiscovery");
+    try {
+      expect(registry.acquireMounted(EPIC_ID, () => successor.handle)).toBe(
+        successor.handle,
+      );
+      // A second mount for the same handle only bumps demand; no second scan.
+      expect(registry.acquireMounted(EPIC_ID, () => successor.handle)).toBe(
+        successor.handle,
+      );
+      expect(discovery).toHaveBeenCalledTimes(1);
+      expect(discovery).toHaveBeenCalledWith(successor.handle);
+    } finally {
+      discovery.mockRestore();
+    }
+
+    await successor.open();
+    const authorityDoc = bodyDoc("published words", 901);
+    await successor.seed(authorityDoc);
+    await waitFor(() => expect(successor.updates).toHaveLength(1));
+    await successor.acknowledge(0, authorityDoc);
+    await waitFor(() => {
+      expect(registry.bodyCarrySources(EPIC_ID)).toEqual([]);
+      expect(registry.retainedCountForTests(EPIC_ID)).toBe(0);
+    });
+    expect(
+      authorityDoc
+        .getXmlFragment(artifactBodyFragmentName(ARTIFACT_ID))
+        .toJSON(),
+    ).toContain("edit retained across identity rebuild");
     authorityDoc.destroy();
   });
 });

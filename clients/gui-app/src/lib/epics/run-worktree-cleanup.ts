@@ -217,7 +217,7 @@ function runCleanupCommand(
               onCommandFailed: (reason) => {
                 appLogger.warn("[worktree-cleanup] host rejected the command", {
                   hostId,
-                  reason,
+                  reasonChars: reason.length,
                 });
                 settle({ kind: "failed", reason });
               },

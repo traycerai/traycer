@@ -2,6 +2,10 @@ import { useEffect, useState } from "react";
 
 import type { SubscribeImageRetry } from "@/lib/attachments/artifact-image-retry-context";
 import {
+  canImageStillCome,
+  ChatImageMissingError,
+} from "@/lib/attachments/can-image-still-come";
+import {
   buildScopedImageCacheKey,
   imageBlobCache,
   type ImageBlobLease,
@@ -10,7 +14,12 @@ import {
 
 export type ImageBlobUrlState =
   | { readonly status: "loading"; readonly url: null }
-  | { readonly status: "unavailable"; readonly url: null }
+  | {
+      readonly status: "unavailable";
+      readonly url: null;
+      /** The computer has no such chat picture yet, and is soon asked again. */
+      readonly mayStillCome?: true;
+    }
   | {
       readonly status: "ready";
       readonly url: string;
@@ -23,16 +32,16 @@ export type ImageBlobUrlState =
       readonly mediaType: string;
     };
 
-export const IMAGE_UNAVAILABLE_GRACE_MS = 12_000;
 export const IMAGE_FETCH_RETRY_BASE_MS = 250;
 export const IMAGE_FETCH_RETRY_MAX_MS = 2_000;
 export const IMAGE_FETCH_MAX_ATTEMPTS = 4;
-const ARTIFACT_IMAGE_RETRY_MAX_MS = 60_000;
-
-interface ImageBlobAcquisitionOptions {
-  readonly unavailableAfterMs: number | null;
-  readonly subscribeRetry: SubscribeImageRetry | null;
-}
+const CHAT_IMAGE_RECOVERY_DELAYS_MS = [2_000, 4_000, 8_000, 16_000];
+/**
+ * How many times a chat picture is found missing before nothing suggests it is
+ * still on its way: about 16 seconds. One more check follows in the background.
+ */
+const CHAT_IMAGE_GONE_AFTER_MISSES = 7;
+const LASTING_IMAGE_RETRY_MAX_MS = 60_000;
 
 /**
  * Resolve a chat image's content hash to a shared `blob:` URL, fetching its
@@ -49,30 +58,26 @@ export function useImageBlobUrl(
   mediaType: string,
   fetcher: ScopedImageBytesFetcher,
 ): string | null {
-  return useImageBlobUrlState(hash, mediaType, fetcher, null).url;
+  return useImageBlobUrlState(hash, mediaType, fetcher).url;
 }
 
 /**
- * Resolves the same shared blob URL while preserving the difference between a
- * hash that is still within its sync grace window and one that has remained
- * absent long enough to be called unavailable.
+ * Resolves the same shared blob URL while preserving the difference between an
+ * image that can still come and one that is unavailable.
  *
- * A pending fetch stays alive after the unavailable transition, so a late Yjs
- * attachment-map update can still resolve it. Rejected acquisitions (for
- * example, an open-epic store being disposed during mount) receive a finite
- * retry budget, then rest in unavailable until a dependency change or remount
- * starts a fresh acquisition.
+ * Only an answer makes an image unavailable. A pending fetch reads as loading
+ * however long it takes, and so does one that found nobody to ask: it is
+ * repeated without end. Every other failure spends a finite retry budget, then
+ * rests in unavailable. A missing chat picture gets a few more background
+ * attempts and can also recover when another reader finds it. `mayStillCome`
+ * marks the first of those, for a reader that shows the picture as loading.
  */
 export function useImageBlobUrlState(
   hash: string | null,
   mediaType: string,
   fetcher: ScopedImageBytesFetcher,
-  unavailableAfterMs: number | null,
 ): ImageBlobUrlState {
-  return useImageBlobAcquisition(hash, mediaType, fetcher, {
-    unavailableAfterMs,
-    subscribeRetry: null,
-  });
+  return useImageBlobAcquisition(hash, mediaType, fetcher, null);
 }
 
 export function useMountedArtifactImageBlobUrlState(
@@ -81,17 +86,14 @@ export function useMountedArtifactImageBlobUrlState(
   fetcher: ScopedImageBytesFetcher,
   subscribeRetry: SubscribeImageRetry,
 ): ImageBlobUrlState {
-  return useImageBlobAcquisition(hash, mediaType, fetcher, {
-    unavailableAfterMs: null,
-    subscribeRetry,
-  });
+  return useImageBlobAcquisition(hash, mediaType, fetcher, subscribeRetry);
 }
 
 function useImageBlobAcquisition(
   hash: string | null,
   mediaType: string,
   fetcher: ScopedImageBytesFetcher,
-  { unavailableAfterMs, subscribeRetry }: ImageBlobAcquisitionOptions,
+  subscribeRetry: SubscribeImageRetry | null,
 ): ImageBlobUrlState {
   // Keyed by the full cache identity, not the hash. The SUBJECT can change
   // while the hash stays put - the same image referenced from a second
@@ -110,27 +112,18 @@ function useImageBlobAcquisition(
   useEffect(() => {
     if (hash === null || identity === null) return;
     let active = true;
-    let attemptCount = 0;
+    // A local lookup can settle after clear() has cancelled every registered
+    // retry but before this reader unmounts. Never register a new one then.
+    const generation = imageBlobCache.generation;
+    const current = () => active && imageBlobCache.generation === generation;
+    let refusals = 0;
     let retryDelay = IMAGE_FETCH_RETRY_BASE_MS;
     let retryTimer: number | null = null;
     let unsubscribeRetry: (() => void) | undefined;
-    let cancelUnavailable: (() => void) | null = null;
     let currentLease: ImageBlobLease | null = null;
 
-    if (unavailableAfterMs !== null) {
-      const unavailableTimer = window.setTimeout(() => {
-        if (active) {
-          setResolved({
-            identity,
-            state: { status: "unavailable", url: null },
-          });
-        }
-      }, unavailableAfterMs);
-      cancelUnavailable = () => window.clearTimeout(unavailableTimer);
-    }
-
     const acquire = (): void => {
-      if (subscribeRetry === null) attemptCount += 1;
+      if (!current()) return;
       const lease = imageBlobCache.acquire(
         // The HASH, which is what the RPC is asked for. The subject still
         // scopes the cache entry - `acquire` serves a resolved or in-flight
@@ -149,11 +142,9 @@ function useImageBlobAcquisition(
       currentLease = lease;
       lease.promise
         .then((resolution) => {
-          if (!active || currentLease !== lease) return;
+          if (!current() || currentLease !== lease) return;
           unsubscribeRetry?.();
           unsubscribeRetry = undefined;
-          cancelUnavailable?.();
-          cancelUnavailable = null;
           setResolved({
             identity,
             state: {
@@ -163,19 +154,36 @@ function useImageBlobAcquisition(
             },
           });
         })
-        .catch(() => {
-          if (!active || currentLease !== lease) return;
-          if (
-            subscribeRetry === null &&
-            attemptCount >= IMAGE_FETCH_MAX_ATTEMPTS
-          ) {
-            cancelUnavailable?.();
-            cancelUnavailable = null;
+        .catch((error: unknown) => {
+          if (!current() || currentLease !== lease) return;
+          const refused = !canImageStillCome(error);
+          if (refused) refusals += 1;
+          const budgetSpent = refusals >= IMAGE_FETCH_MAX_ATTEMPTS;
+          if (refused && (subscribeRetry !== null || budgetSpent)) {
+            const mayStillCome =
+              subscribeRetry === null &&
+              error instanceof ChatImageMissingError &&
+              refusals < CHAT_IMAGE_GONE_AFTER_MISSES;
             setResolved({
               identity,
-              state: { status: "unavailable", url: null },
+              state: mayStillCome
+                ? { status: "unavailable", url: null, mayStillCome }
+                : { status: "unavailable", url: null },
             });
-            return;
+            if (subscribeRetry === null) {
+              if (!(error instanceof ChatImageMissingError)) return;
+              // The message can arrive before the image. Race a finite number
+              // of later checks with a successful read in this exact scope.
+              // Acquire our own lease so closing the viewer cannot revoke it.
+              unsubscribeRetry = imageBlobCache.retryWhenResolved(
+                identity,
+                CHAT_IMAGE_RECOVERY_DELAYS_MS.at(
+                  refusals - IMAGE_FETCH_MAX_ATTEMPTS,
+                ),
+                acquire,
+              );
+              return;
+            }
           }
           retryTimer = window.setTimeout(() => {
             retryTimer = null;
@@ -183,9 +191,9 @@ function useImageBlobAcquisition(
           }, retryDelay);
           retryDelay = Math.min(
             retryDelay * 2,
-            subscribeRetry === null
+            refused && subscribeRetry === null
               ? IMAGE_FETCH_RETRY_MAX_MS
-              : ARTIFACT_IMAGE_RETRY_MAX_MS,
+              : LASTING_IMAGE_RETRY_MAX_MS,
           );
         });
     };
@@ -215,10 +223,13 @@ function useImageBlobAcquisition(
       active = false;
       unsubscribeRetry?.();
       if (retryTimer !== null) window.clearTimeout(retryTimer);
-      cancelUnavailable?.();
       currentLease?.release();
+      // What one source refused, the next one may have.
+      setResolved((current) =>
+        current?.state.status === "unavailable" ? null : current,
+      );
     };
-  }, [hash, identity, mediaType, fetcher, unavailableAfterMs, subscribeRetry]);
+  }, [hash, identity, mediaType, fetcher, subscribeRetry]);
 
   // Only surface state that belongs to the current hash AND subject, so either
   // changing shows loading (not the previous image) until the new blob

@@ -1,3 +1,14 @@
+import {
+  ChatComputerMoving,
+  useChatComputerMove,
+} from "@/hooks/epic/use-task-computer-move";
+import { createLegacyChatSessionHarness } from "@/stores/chats/__tests__/chat-session-test-support";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { moveComputer } from "@/components/epic-canvas/__tests__/computer-move-fixture";
+import {
+  recordConfirmedSandboxEnd,
+  forgetEndedSandboxes,
+} from "@/stores/sandboxes/listed-sandbox-states-store";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -11,6 +22,7 @@ import {
 } from "@testing-library/react";
 import type { HostLeaseSnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import { HOST_OLDER_THAN_DATA_FATAL_CODE } from "@traycer/protocol/host/store-formats";
+import { hostControllerStatusQueryOptions } from "@/hooks/runner/use-runner-host-controller-status-query";
 import { MINIMUM_HOST_VERSION } from "@traycer-clients/shared/host-client/minimum-host-version";
 import type { HostReachability } from "@/hooks/agent/use-host-reachability";
 import {
@@ -35,6 +47,7 @@ import {
   ChatTileSetAside,
   type ChatTilePreContentSession,
 } from "../chat-tile-runtime-gate";
+import { ChatStateLineContext } from "../chat-state-line";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import {
   openStoreForTest,
@@ -49,7 +62,18 @@ import {
   type ChatTilePreContentFrame,
 } from "../chat-pre-content";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import { RunnerHostContext } from "@/providers/runner-host-context";
+import { createFakeRunnerHost } from "../../../../../__tests__/create-fake-runner-host";
+import {
+  buildOverviewManagement,
+  NOT_INSTALLED_CONTROLLER_STATUS,
+} from "@/components/settings/panels/__tests__/host-overview-test-support";
+import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
+import { olderComputerNotice } from "@/lib/bots-in-tasks/older-computer";
 
+vi.mock("@/hooks/host/use-reactive-local-host-id", () => ({
+  useReactiveLocalHostId: vi.fn(() => null),
+}));
 vi.mock("@/hooks/host/use-host-directory-entry", () => ({
   useHostDirectoryEntry: vi.fn(),
 }));
@@ -158,7 +182,7 @@ function frameForHostKind(
     restartWait,
     reachability: { ...reachability(status), hostKind },
     hasReadySession: false,
-    sandboxFooter: false,
+    sandbox: null,
   };
 }
 
@@ -170,6 +194,7 @@ function session(
     connectionStatus: "connecting",
     retries: null,
     onRetry: vi.fn(),
+    changeHost: null,
     ...overrides,
   };
 }
@@ -233,10 +258,12 @@ function arm(): string | null {
 }
 
 beforeEach(() => {
+  vi.mocked(useReactiveLocalHostId).mockReturnValue(null);
   publishHostVersion(null);
   requestHostUpdate.mockClear();
   vi.mocked(useOlderHostUpdate).mockReturnValue({
     update: requestHostUpdate,
+    stopWork: null,
     pending: false,
     writable: true,
     remotePending: false,
@@ -250,12 +277,75 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  forgetEndedSandboxes();
   cleanup();
   vi.useRealTimers();
   useSelectionAuthorityStore.getState().reset();
   useDesktopDialogStore.setState(INITIAL_DIALOG_STATE, true);
   forgetEndedSandboxHost(HOST_ID);
 });
+
+it.each(["1.2.0", "2.0.0-rc.1"])(
+  "offers reopen only for an incompatible local owner of a chat waiting on the cloud (%s)",
+  async (runningRuntimeVersion) => {
+    vi.mocked(useReactiveLocalHostId).mockReturnValue(HOST_ID);
+    const reopenForHostUpdate = vi.fn(() => Promise.resolve());
+    const hostManagement = buildOverviewManagement({
+      reopenForHostUpdate,
+      getHostControllerStatus: () =>
+        Promise.resolve({
+          ...NOT_INSTALLED_CONTROLLER_STATUS,
+          runningRuntimeVersion,
+          reachable: true,
+          lastEnsureFailure: {
+            code: "E_WINDOWS_HOST_REOPEN_REQUIRED",
+            message: "Update blocked",
+          },
+        }),
+    });
+    const runner = createFakeRunnerHost({ hostManagement });
+    const frame = frameForHostKind(
+      firstRenderWait(),
+      "checking",
+      vi.fn(),
+      "pool",
+    );
+    const tile = () => (
+      <RunnerHostContext value={runner}>
+        <ChatTilePreContent
+          calmWait="body"
+          chatId="chat-1"
+          testId={TEST_ID}
+          frame={frame}
+          session={session({})}
+        />
+      </RunnerHostContext>
+    );
+    const client = new QueryClient();
+    await client.fetchQuery(hostControllerStatusQueryOptions(hostManagement));
+    const mounted = render(tile(), {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      ),
+    });
+    if (runningRuntimeVersion === "2.0.0-rc.1") {
+      expect(
+        screen.queryByRole("button", { name: "Reopen Traycer" }),
+      ).toBeNull();
+      expect(body()).toBeTruthy();
+      return;
+    }
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Reopen Traycer" }),
+    );
+    await vi.waitFor(() =>
+      expect(reopenForHostUpdate).toHaveBeenCalledTimes(1),
+    );
+    vi.mocked(useReactiveLocalHostId).mockReturnValue("another-host");
+    mounted.rerender(tile());
+    expect(screen.queryByRole("button", { name: "Reopen Traycer" })).toBeNull();
+  },
+);
 
 describe("<ChatTilePreContent />: a sandbox a member destroyed", () => {
   const FATAL = {
@@ -264,7 +354,21 @@ describe("<ChatTilePreContent />: a sandbox a member destroyed", () => {
     upgradeGuidance: null,
   };
 
+  it("keeps the failure body when the only evidence is a local Destroy press", () => {
+    recordEndedSandboxHost(HOST_ID, {
+      name: "build-box",
+      at: 1_000,
+      actor: { userId: "u-me", displayName: null },
+    });
+    renderPreContent(
+      frameFor(firstRenderWait(), "reachable", vi.fn()),
+      session({ connectionStatus: "closed", fatalClose: FATAL }),
+    );
+    expect(arm()).toBe("failed");
+  });
+
   it("renders no failure body for a fatal close on an ended host, since the chat says who destroyed it", () => {
+    recordConfirmedSandboxEnd(HOST_ID, null);
     recordEndedSandboxHost(HOST_ID, {
       name: "e2e-sbx-win2",
       at: 1_000,
@@ -598,6 +702,105 @@ describe("<ChatTilePreContent />: the calm waits", () => {
   });
 });
 
+describe("<ChatTilePreContent />: a sandbox on its way", () => {
+  const LINE = "Connecting to build-box…";
+  const frameWhileSandboxWaits = (
+    hostAnswers: boolean,
+  ): ChatTilePreContentFrame => ({
+    ...frameFor(firstRenderWait(), "reachable", vi.fn()),
+    sandbox: {
+      line: { allowsPoolActions: false, line: LINE, actions: null },
+      hostAnswers,
+    },
+  });
+  const failedLoad = (): ChatTilePreContentSession =>
+    session({
+      connectionStatus: "closed",
+      fatalClose: {
+        code: "CHAT_STORE_UNUSABLE",
+        reason: "CHAT_STORE_UNUSABLE: damaged",
+        upgradeGuidance: null,
+      },
+    });
+
+  it.each([false, true])(
+    "says the sandbox's wait in the loading line's place (host answers: %s)",
+    (hostAnswers) => {
+      renderPreContent(frameWhileSandboxWaits(hostAnswers), session({}));
+
+      expect(arm()).toBe("sandbox-wait");
+      expect(screen.getByText(LINE)).toBeTruthy();
+      expect(screen.queryByText(/Loading/)).toBeNull();
+    },
+  );
+
+  it("shows the wait for a load that failed only because the sandbox does not answer yet", () => {
+    renderPreContent(frameWhileSandboxWaits(false), failedLoad());
+
+    expect(arm()).toBe("sandbox-wait");
+  });
+
+  it("shows a failed load, with Try again, once the host answers", () => {
+    renderPreContent(frameWhileSandboxWaits(true), failedLoad());
+
+    expect(arm()).toBe("failed");
+    expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+    expect(screen.queryByText(LINE)).toBeNull();
+  });
+
+  it("leaves the wait to the footer over a drawn transcript", () => {
+    const { container } = renderPreContentOver(
+      "transcript",
+      frameWhileSandboxWaits(false),
+      session({}),
+    );
+
+    expect(container.textContent).toBe("");
+  });
+
+  describe("while the message box says the same line, its payer not known yet", () => {
+    const renderBesideBox = (
+      calmWait: "body" | "transcript",
+      hostAnswers: boolean,
+      sessionValue: ChatTilePreContentSession,
+    ): RenderResult =>
+      render(
+        <ChatStateLineContext
+          value={{ allowsPoolActions: false, line: LINE, actions: null }}
+        >
+          <ChatTilePreContent
+            calmWait={calmWait}
+            chatId="chat-1"
+            testId={TEST_ID}
+            frame={frameWhileSandboxWaits(hostAnswers)}
+            session={sessionValue}
+          />
+        </ChatStateLineContext>,
+        { wrapper: WithQueryClient },
+      );
+
+    it("still shows a failed load once the host answers", () => {
+      renderBesideBox("body", true, failedLoad());
+
+      expect(arm()).toBe("failed");
+      expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+    });
+
+    it.each([false, true])(
+      "never covers a drawn first message (host answers: %s)",
+      (hostAnswers) => {
+        const { container } = renderBesideBox(
+          "transcript",
+          hostAnswers,
+          session({}),
+        );
+
+        expect(container.textContent).toBe("");
+      },
+    );
+  });
+});
+
 describe("<ChatTilePreContent /> over a transcript drawn before the snapshot", () => {
   it("renders nothing for a calm wait", () => {
     const { container } = renderPreContentOver(
@@ -726,6 +929,126 @@ describe("<ChatTilePreContent />: escalation and Try again", () => {
     expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
   });
 
+  it.each(["before dispatch", "after commit"])(
+    "mounts a chat closed %s and keeps its verdict through Done",
+    (order) => {
+      const { contextMetadata } = useAuthStore.getState();
+      useAuthStore.setState({
+        contextMetadata: { userId: "viewer", username: "Viewer" },
+      });
+      const start = () => moveComputer(HOST_ID, "viewer", "team");
+      const alreadyMoving = order === "after commit" ? start() : null;
+      const chat = createLegacyChatSessionHarness({
+        hostId: HOST_ID,
+        snapshotHostId: HOST_ID,
+        userId: "viewer",
+        epicId: "epic-1",
+        chatId: "chat-1",
+      });
+      try {
+        chat.callbacks().onConnectionStatus(
+          "closed",
+          {
+            kind: "fatalError",
+            signInVerdict: null,
+            details: {
+              code: "CHAT_INVALID",
+              reason: "CHAT_INVALID: nope",
+              retryable: false,
+              incompatibleMethods: null,
+              upgradeGuidance: null,
+            },
+          },
+          null,
+          null,
+        );
+        const finish = alreadyMoving ?? start();
+        const onRetry = vi.fn();
+        const frame = {
+          ...frameFor(firstRenderWait(), "reachable", vi.fn()),
+          servingHostId: HOST_ID,
+        };
+        function Pane() {
+          const moving = useChatComputerMove(HOST_ID, chat.handle) !== null;
+          const state = chat.handle.store.getState();
+          return (
+            <ChatComputerMoving value={moving}>
+              <div inert={moving}>
+                <ChatTilePreContent
+                  calmWait="body"
+                  chatId="chat-1"
+                  testId={TEST_ID}
+                  frame={frame}
+                  session={session({
+                    connectionStatus: state.connectionStatus,
+                    fatalClose: state.fatalClose,
+                    onRetry,
+                  })}
+                />
+              </div>
+            </ChatComputerMoving>
+          );
+        }
+        const view = render(<Pane />, { wrapper: WithQueryClient });
+        const check = () => {
+          if (order === "before dispatch") {
+            expect(arm()).toBe("loading");
+            expect(
+              screen.queryByRole("button", { name: "Try again" }),
+            ).toBeNull();
+          } else {
+            const retry = screen.getByRole("button", { name: "Try again" });
+            expect(retry.closest("[inert]")).toBeNull();
+            fireEvent.click(retry);
+          }
+        };
+        check();
+        finish();
+        check();
+        expect(onRetry).toHaveBeenCalledTimes(order === "after commit" ? 2 : 0);
+        view.unmount();
+      } finally {
+        chat.handle.dispose();
+        useAuthStore.setState({ contextMetadata });
+      }
+    },
+  );
+
+  it.each([HOST_ID, "host-2"])(
+    "offers retry for a refusal from the chat's serving host %s while the tab host moves",
+    (servingHostId) => {
+      const { contextMetadata } = useAuthStore.getState();
+      useAuthStore.setState({
+        contextMetadata: { userId: "viewer", username: "Viewer" },
+      });
+      try {
+        moveComputer(HOST_ID, "viewer", "team");
+        const onRetry = vi.fn();
+        const { unmount } = renderPreContent(
+          {
+            ...frameFor(firstRenderWait(), "reachable", vi.fn()),
+            servingHostId,
+          },
+          session({
+            connectionStatus: "closed",
+            fatalClose: {
+              code: "CHAT_INVALID",
+              reason: "CHAT_INVALID: nope",
+              upgradeGuidance: null,
+            },
+            onRetry,
+          }),
+        );
+        expect(arm()).toBe("failed");
+        fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+        expect(onRetry).toHaveBeenCalledTimes(1);
+        unmount();
+      } finally {
+        useAuthStore.setState({ contextMetadata });
+      }
+    },
+  );
+
   it("starts a fresh budget after a Try again from the fatal body - time spent on the error was not loading time", () => {
     vi.useFakeTimers();
     const restartWait = vi.fn<(attemptsNow: number) => void>();
@@ -853,17 +1176,19 @@ describe("<ChatTilePreContent />: verdicts", () => {
       host: "pool",
       hostKind: "pool",
       title: "This agent could not be opened.",
+      detail: "Incompatible methods: chat.subscribe",
       offersHostUpdate: false,
     },
     {
       host: "computer",
       hostKind: "local",
       title: "Host update needed",
+      detail: olderComputerNotice(LABEL, "chat"),
       offersHostUpdate: true,
     },
   ] as const)(
     "uses the $host remedy for a producer-shaped chat.subscribe incompatibility when no published copy can open",
-    ({ hostKind, title, offersHostUpdate }) => {
+    ({ hostKind, title, detail, offersHostUpdate }) => {
       renderPreContent(
         frameForHostKind(firstRenderWait(), "reachable", vi.fn(), hostKind),
         session({
@@ -874,9 +1199,7 @@ describe("<ChatTilePreContent />: verdicts", () => {
 
       expect(arm()).toBe(offersHostUpdate ? "failed-host-update" : "failed");
       expect(screen.getByText(title)).toBeTruthy();
-      expect(
-        screen.getByText("Incompatible methods: chat.subscribe"),
-      ).toBeTruthy();
+      expect(screen.getByText(detail)).toBeTruthy();
       expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
       expect(screen.getByRole("button", { name: "Report issue" })).toBeTruthy();
       if (offersHostUpdate) {
@@ -920,7 +1243,7 @@ describe("<ChatTilePreContent />: verdicts", () => {
 
     expect(arm()).toBe("failed");
     expect(screen.getByText("This agent could not be opened.")).toBeTruthy();
-    expect(screen.getByText("this agent no longer exists")).toBeTruthy();
+    expect(screen.getByText("This agent no longer exists")).toBeTruthy();
     expect(body().getAttribute("data-error-code")).toBe("CHAT_INVALID");
     // The attempt is over: no spinner, and the live region ESCALATES rather
     // than going away. The wait and the verdict are the same element, so a
@@ -1033,7 +1356,7 @@ describe("the chat's kind in the pre-content and set-aside sentences", () => {
     const rows = [
       chatRow("chat-1", {}),
       chatRow("chat-2", { chatKind: "thread" }),
-      chatRow("chat-3", { parentId: "chat-1" }),
+      chatRow("chat-3", { parentId: "chat-1", parentKind: "chat" }),
     ];
     handle.store.setState({
       chats: {

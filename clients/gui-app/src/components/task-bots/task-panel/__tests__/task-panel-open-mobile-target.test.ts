@@ -68,6 +68,7 @@ const botRow = {
   id: PICKED_BOT_ID,
   title: "Picked bot",
   parentId: null,
+  parentKind: "none" as const,
   threadOf: null,
   chatKind: "bot" as const,
   appearance: undefined,
@@ -239,7 +240,9 @@ const OPENERS: ReadonlyArray<OpenerCase> = [
       const { result } = renderHook(() =>
         useOpenCloudTaskChat(TASK_ID, target),
       );
-      act(() => result.current(cloudBot, "Cloud bot", "bots"));
+      act(() => {
+        result.current(cloudBot, "Cloud bot", "bots");
+      });
     },
   },
 ];

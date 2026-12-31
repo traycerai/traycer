@@ -5,6 +5,7 @@ const navigationMock = vi.hoisted(() => ({
   failed: false,
   listener: null as (() => void) | null,
   canStart: false,
+  tabHostDrawsPage: false,
   authStatus: "unverified" as "unverified" | "signed-in" | "signed-out",
   activated: false,
   noted: false,
@@ -64,13 +65,16 @@ vi.mock("@/stores/auth/auth-store", () => ({
   ),
 }));
 vi.mock("@/stores/tabs/desktop-tabs-persistence", () => ({
-  subscribeDesktopRestoredRoute: () => () => undefined,
-  desktopRestoredRouteRevision: () => 0,
+  subscribePendingLandingStart: () => () => undefined,
   desktopPendingLandingStartAdmission: () =>
     navigationMock.canStart ? 1 : null,
   noteDesktopStartupNavigation: () => {
     navigationMock.noted = true;
   },
+}));
+
+vi.mock("@/components/layout/use-tab-host-draws-page", () => ({
+  useTabHostDrawsPage: () => navigationMock.tabHostDrawsPage,
 }));
 
 vi.mock("@/components/layout/root-landing-page", () => ({
@@ -84,6 +88,7 @@ afterEach(() => {
   navigationMock.failed = false;
   navigationMock.listener = null;
   navigationMock.canStart = false;
+  navigationMock.tabHostDrawsPage = false;
   navigationMock.authStatus = "unverified";
   navigationMock.activated = false;
   navigationMock.noted = false;
@@ -94,6 +99,12 @@ describe("DraftNewRoute", () => {
     const view = render(<DraftNewRoute />);
     expect(view.container.firstElementChild).not.toBeNull();
     expect(view.queryByTestId("draft-new-fallback")).toBeNull();
+  });
+
+  it("puts no element over the page the tab host draws", () => {
+    navigationMock.tabHostDrawsPage = true;
+    const view = render(<DraftNewRoute />);
+    expect(view.container.childElementCount).toBe(0);
   });
 
   it("renders the deterministic fallback after the controller exhausts correction", () => {

@@ -14,12 +14,14 @@ function htmlViewerBootstrap(): void {
   let vertical: HTMLButtonElement | null = null;
   let horizontal: HTMLButtonElement | null = null;
 
+  let reportedTitle = "";
   const notifyZoom = (): void => {
+    reportedTitle = document.title;
     host.postMessage(
       {
         jsonrpc: "2.0",
         method: "traycer/notifications/html-view",
-        params: { scale },
+        params: { scale, title: reportedTitle },
       },
       "*",
     );
@@ -53,24 +55,28 @@ function htmlViewerBootstrap(): void {
     ] as const) {
       const viewport = isVertical ? window.innerHeight : window.innerWidth;
       const extent = isVertical ? root.scrollHeight : root.scrollWidth;
-      const position = isVertical ? root.scrollTop : root.scrollLeft;
+      const max = Math.max(0, extent - viewport);
+      const position = isVertical
+        ? root.scrollTop
+        : Math.min(
+            max,
+            Math.max(
+              0,
+              root.scrollLeft +
+                (window.getComputedStyle(root).direction === "rtl" ? max : 0),
+            ),
+          );
       const start = trackStart(isVertical);
       const track = Math.max(0, viewport - 12 - start);
       const length = Math.min(track, Math.max(28, (viewport / extent) * track));
       const offset =
-        start +
-        (extent <= viewport
-          ? 0
-          : (position / (extent - viewport)) * (track - length));
+        start + (max === 0 ? 0 : (position / max) * (track - length));
       button.hidden = extent <= viewport + 1;
       button.style[isVertical ? "height" : "width"] = `${length}px`;
       button.style.transform = isVertical
         ? `translateY(${offset}px)`
         : `translateX(${offset}px)`;
-      button.setAttribute(
-        "aria-valuemax",
-        String(Math.max(0, extent - viewport)),
-      );
+      button.setAttribute("aria-valuemax", String(max));
       button.setAttribute("aria-valuenow", String(Math.round(position)));
     }
   };
@@ -78,20 +84,23 @@ function htmlViewerBootstrap(): void {
     if (pendingFrame === 0)
       pendingFrame = window.requestAnimationFrame(updateScrollbars);
   };
-  const setScale = (next: number, clientX: number, clientY: number): void => {
+  type Point = { x: number; y: number };
+  const setScale = (next: number, from: Point, to: Point): void => {
     const body = document.querySelector("body");
     if (body === null) return;
     const target = Math.max(0.25, Math.min(4, next));
-    if (target === scale) return;
     const ratio = target / scale;
-    const left = (window.scrollX + clientX) * ratio - clientX;
-    const top = (window.scrollY + clientY) * ratio - clientY;
-    scale = target;
-    body.style.zoom = String(bodyZoom * scale);
+    if (ratio === 1 && from.x === to.x && from.y === to.y) return;
+    const left = (window.scrollX + from.x) * ratio - to.x;
+    const top = (window.scrollY + from.y) * ratio - to.y;
+    if (target !== scale) {
+      scale = target;
+      body.style.zoom = String(bodyZoom * scale);
+    }
     window.scrollTo({ left, top, behavior: "instant" });
     scheduleScrollbars();
     showScrollbars();
-    notifyZoom();
+    if (ratio !== 1) notifyZoom();
   };
   const onWheel = (event: WheelEvent): void => {
     if (!zoomEnabled || !event.ctrlKey || event.defaultPrevented) return;
@@ -101,7 +110,8 @@ function htmlViewerBootstrap(): void {
     if (event.deltaMode === 1) unit = 16;
     else if (event.deltaMode === 2) unit = window.innerHeight;
     const pixels = event.deltaY * unit;
-    setScale(scale * Math.exp(-pixels * 0.005), event.clientX, event.clientY);
+    const point = { x: event.clientX, y: event.clientY };
+    setScale(scale * Math.exp(-pixels * 0.005), point, point);
   };
 
   // The pinch listens after the page's own touch handlers, so a page that
@@ -155,14 +165,9 @@ function htmlViewerBootstrap(): void {
     if (event.cancelable) event.preventDefault();
     setScale(
       (pinch.scale * geometry.distance) / pinch.distance,
-      geometry.x,
-      geometry.y,
+      pinch,
+      geometry,
     );
-    window.scrollBy({
-      left: pinch.x - geometry.x,
-      top: pinch.y - geometry.y,
-      behavior: "instant",
-    });
     pinch = { ...pinch, x: geometry.x, y: geometry.y };
   };
   const setZoomEnabled = (enabled: boolean): void => {
@@ -370,7 +375,8 @@ function htmlViewerBootstrap(): void {
     }
     setZoomEnabled(params.enabled === true);
     if (typeof params.scale === "number" && Number.isFinite(params.scale)) {
-      setScale(params.scale, window.innerWidth / 2, window.innerHeight / 2);
+      const center = { x: window.innerWidth / 2, y: window.innerHeight / 2 };
+      setScale(params.scale, center, center);
     }
     notifyZoom();
   });
@@ -397,6 +403,14 @@ function htmlViewerBootstrap(): void {
       :where(body, body *)::-webkit-scrollbar-corner { background: transparent; }
     `;
       document.head.appendChild(style);
+      // A page can take another title while it is read.
+      new MutationObserver(() => {
+        if (document.title !== reportedTitle) notifyZoom();
+      }).observe(document.head, {
+        childList: true,
+        characterData: true,
+        subtree: true,
+      });
       overlay = document.createElement("div");
       overlay.setAttribute("data-traycer-html-scrollbars", "");
       const shadow = overlay.attachShadow({ mode: "closed" });

@@ -1,3 +1,4 @@
+import type { ProviderDestination } from "@/stores/settings/settings-host-scope-store";
 import type { SettingsSectionId } from "@/lib/settings-sections";
 
 export type SystemOverlayKind = "history" | "settings";
@@ -30,6 +31,8 @@ export interface SettingsRuleDraft {
 }
 
 export interface OpenSettingsModalOpts {
+  readonly provider?: ProviderDestination;
+  readonly placement?: { readonly scopeKey: string; readonly hostName: string };
   readonly section: SettingsSectionId | null;
   readonly resetToGeneral: boolean;
   /**
@@ -45,9 +48,17 @@ export interface OpenSettingsModalOpts {
    * machine: the Permissions page scopes Settings to it before showing `tab`.
    * A composer's "Permission settings…" and an approval card's links name
    * their tab's bound host, so a judge or rule change lands on the machine the
-   * conversation runs on. `null` keeps Settings on whatever machine it shows.
+   * conversation runs on. A provider destination with `null` opens the environment.
    */
   readonly hostId: string | null;
+  /**
+   * Settings did not open after all: the tab controller refused its tab or gave
+   * its turn to a newer one, or the person went elsewhere first. For a caller
+   * that left something behind for the page to pick up.
+   */
+  readonly onRejected?: () => void;
+  /** Settings is up on the page asked for: the other end of `onRejected`. */
+  readonly onShown?: () => void;
 }
 
 /**

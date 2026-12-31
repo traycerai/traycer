@@ -1,5 +1,13 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render,
+  renderHook,
+  screen,
+} from "@testing-library/react";
+import type { ReactNode } from "react";
+import type { IdleSandboxes } from "@traycer-clients/shared/environment/configuration-hosts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import {
@@ -8,6 +16,9 @@ import {
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { EnvironmentStatusResponseV14 } from "@traycer/protocol/host/environment-schemas";
 import { LocalMovePageOr } from "@/components/settings/environment/local-move-page";
+import { hostListKeyIdentity } from "@/hooks/environment/environment-host-list-key";
+import { environmentCloudQuery } from "@/hooks/environment/use-environment-cloud";
+import { useEnvironmentStatusLifecycle } from "@/hooks/environment/use-environment-status-lifecycle";
 import {
   buildEnvironmentClient,
   environmentStatusFixture,
@@ -15,6 +26,7 @@ import {
 } from "@/lib/environment/__tests__/environment-test-support";
 import type { HostRpcRegistry } from "@/lib/host";
 import { hostQueryKeys } from "@/lib/query-keys";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useMoveSheetStore } from "@/stores/settings/move-sheet-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 
@@ -271,5 +283,132 @@ describe("the status read while this computer's move runs", () => {
     await holdFor(BEFORE_THE_STEADY_READ_MS);
 
     expect(reads()).toBe(1);
+  });
+});
+
+describe("where this computer's status is read from after a move", () => {
+  const VIEWER = "user-1";
+  const computer = { hostId: HOST_ID, kind: "personal" } as const;
+  const sandbox = { hostId: HOST_ID, kind: "sandbox" } as const;
+  const statusKey = hostQueryKeys.method<HostRpcRegistry, "environment.status">(
+    HOST_ID,
+    "environment.status",
+    {},
+  );
+
+  beforeEach(() => {
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: VIEWER, username: "Ada" },
+    });
+  });
+
+  afterEach(() => {
+    useAuthStore.setState(useAuthStore.getInitialState(), true);
+  });
+
+  function placementCache(environmentIds: ReadonlyArray<string>) {
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(
+      environmentCloudQuery("environment.list", {}, VIEWER, []).queryKey,
+      {
+        environments: environmentIds.map((environmentId) => ({
+          environmentId,
+        })),
+      },
+    );
+    queryClient.setQueryData(statusKey, AWAITING_CONSENT);
+    return {
+      answer: async (
+        environmentId: string,
+        idleSandboxes: IdleSandboxes,
+        hosts: ReadonlyArray<{
+          readonly hostId: string;
+          readonly kind: "personal" | "sandbox";
+        }>,
+        updatedAt: number,
+      ): Promise<void> => {
+        act(() => {
+          queryClient.setQueryData(
+            environmentCloudQuery(
+              "environment.host.list",
+              { environmentId },
+              VIEWER,
+              hostListKeyIdentity(idleSandboxes),
+            ).queryKey,
+            { hosts },
+            { updatedAt },
+          );
+        });
+        // The cache reader is told on the query library's next tick.
+        await holdFor(0);
+      },
+      watch: (): void => {
+        renderHook(() => useEnvironmentStatusLifecycle([HOST_ID]), {
+          wrapper: ({ children }: { readonly children: ReactNode }) => (
+            <QueryClientProvider client={queryClient}>
+              {children}
+            </QueryClientProvider>
+          ),
+        });
+      },
+      statusIsStale: (): boolean =>
+        queryClient.getQueryState(statusKey)?.isInvalidated === true,
+      readStatus: (): void => {
+        act(() => {
+          queryClient.setQueryData(statusKey, AWAITING_CONSENT);
+        });
+      },
+    };
+  }
+
+  it("follows a move seen only by the lists that carry idle sandboxes", async () => {
+    const cache = placementCache(["env-a", "env-b"]);
+    await cache.answer("env-a", "listed", [computer], 1_000);
+    await cache.answer("env-b", "listed", [], 1_000);
+    cache.watch();
+    expect(cache.statusIsStale()).toBe(false);
+
+    await cache.answer("env-a", "listed", [], 2_000);
+    await cache.answer("env-b", "listed", [computer], 2_000);
+
+    expect(cache.statusIsStale()).toBe(true);
+  });
+
+  it("goes by whichever of an environment's two lists answered later", async () => {
+    const cache = placementCache(["env-a"]);
+    await cache.answer("env-a", "left-out", [computer], 1_000);
+    cache.watch();
+
+    await cache.answer("env-a", "listed", [], 2_000);
+    expect(cache.statusIsStale()).toBe(true);
+
+    cache.readStatus();
+    expect(cache.statusIsStale()).toBe(false);
+    await cache.answer("env-a", "left-out", [computer], 3_000);
+    expect(cache.statusIsStale()).toBe(true);
+  });
+
+  it("does not take a sandbox that Settings leaves out for one that moved away", async () => {
+    const cache = placementCache(["env-a"]);
+    await cache.answer("env-a", "listed", [sandbox], 1_000);
+    cache.watch();
+
+    await cache.answer("env-a", "left-out", [], 2_000);
+    await cache.answer("env-a", "listed", [sandbox], 3_000);
+
+    expect(cache.statusIsStale()).toBe(false);
+  });
+
+  it("follows a sandbox to another environment while the first list still names it", async () => {
+    const cache = placementCache(["env-b", "env-a"]);
+    await cache.answer("env-a", "listed", [sandbox], 1_000);
+    await cache.answer("env-b", "listed", [], 1_000);
+    cache.watch();
+
+    await cache.answer("env-a", "left-out", [], 2_000);
+    await cache.answer("env-b", "left-out", [sandbox], 2_000);
+
+    expect(cache.statusIsStale()).toBe(true);
   });
 });

@@ -1,3 +1,4 @@
+import { moveComputer } from "@/components/epic-canvas/__tests__/computer-move-fixture";
 import type { WorktreeHostEntryV12 } from "@traycer/protocol/host/worktree-schemas";
 import type { HistoryItem } from "@/components/home/data/home-page.data";
 import type { HistoryNewWindowFlow } from "@/components/epics/use-history-open-in-new-window";
@@ -10,6 +11,8 @@ import type { HostClient as HostClientInstance } from "@traycer-clients/shared/h
 const testState = vi.hoisted(() => ({
   groups: { inProgress: [], pinned: [], open: [] } as CurrentTaskGroups,
   isPending: false,
+  refreshPins: vi.fn<() => Promise<boolean>>(),
+  refreshList: vi.fn<() => Promise<boolean>>(),
   pinsComplete: true,
   activityCoverage: "fleet" as ActivityFleetCoverage,
   listPeerId: null as string | null,
@@ -92,7 +95,10 @@ vi.mock("@/hooks/notifications/use-host-notification-indicators-query", () => ({
 
 vi.mock("@/hooks/home/use-current-tasks", () => ({
   useCurrentTasks: () => ({
-    groups: testState.groups,
+    groups: { ...testState.groups },
+    refreshPins: testState.refreshPins,
+    refreshList: testState.refreshList,
+    refreshHydration: () => Promise.resolve(true),
     isPending: testState.isPending,
     pinsComplete: testState.pinsComplete,
     activityCoverage: testState.activityCoverage,
@@ -390,6 +396,7 @@ function renderSectionWithOrganization(view: OrganizationView) {
     supported: true,
     hostSupport: true,
     userId: "user-1",
+    createsTeamLabels: true,
     ...organizationViewSource(view),
     register: registerOrganizationTasks,
     command: () => Promise.resolve(undefined),
@@ -450,6 +457,10 @@ describe("<CurrentTasksSection />", () => {
     hostClientRef.value?.dispose();
     hostClientRef.value = buildCurrentTasksHostClient();
     setGroups({});
+    testState.refreshPins.mockReset().mockResolvedValue(true);
+    testState.refreshList
+      .mockReset()
+      .mockImplementation(() => new Promise<boolean>(() => undefined));
     testState.isPending = false;
     testState.pinsComplete = true;
     testState.activityCoverage = "fleet";
@@ -1493,6 +1504,268 @@ describe("<CurrentTasksSection />", () => {
       expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
     });
 
+    it.each(["personal", "team"] as const)(
+      "keeps one loader across both outages on the way to %s until the page answers",
+      async (destination) => {
+        const page = Promise.withResolvers<boolean>();
+        testState.refreshList.mockReturnValueOnce(page.promise);
+        useAuthStore.setState({
+          contextMetadata: { userId: "user-1", username: "Owner" },
+        });
+        testState.listPeerId = mockLocalHostEntry.hostId;
+        const finish = moveComputer(
+          mockLocalHostEntry.hostId,
+          "user-1",
+          destination,
+        );
+        testState.isPending = destination === "team";
+        const view = renderSection();
+        const loading = screen.getByTestId("epics-list-loading");
+        const sameLoader = () => {
+          view.rerender(<CurrentTasksSection />);
+          expect(screen.getByTestId("epics-list-loading")).toBe(loading);
+          expect(screen.queryByText("No current tasks")).toBeNull();
+          expect(screen.queryByText(COVERAGE_NOTICE)).toBeNull();
+        };
+        testState.isPending = false;
+        testState.activityCoverage = "pending";
+        testState.listPeerId = null;
+        sameLoader();
+        testState.listPeerId = mockLocalHostEntry.hostId;
+        testState.isPending = true;
+        sameLoader();
+        testState.isPending = false;
+        testState.activityCoverage = "partial";
+        sameLoader();
+        testState.isPending = true;
+        sameLoader();
+        testState.activityCoverage = "fleet";
+        testState.isPending = false;
+        sameLoader();
+        if (destination === "personal") {
+          testState.listPeerId = null;
+          sameLoader();
+        }
+        finish();
+        testState.listPeerId = mockLocalHostEntry.hostId;
+        sameLoader();
+        expect(testState.refreshList).toHaveBeenCalledOnce();
+        await act(async () => {
+          page.resolve(true);
+          await page.promise;
+        });
+        expect(screen.getByText("No current tasks")).toBeTruthy();
+        expect(screen.queryByTestId("epics-list-loading")).toBeNull();
+      },
+    );
+
+    it("keeps the last rows read-only across a move until the list replies", async () => {
+      const page = Promise.withResolvers<boolean>();
+      testState.refreshList.mockReturnValueOnce(page.promise);
+      useAuthStore.setState({
+        contextMetadata: { userId: "user-1", username: "Owner" },
+      });
+      testState.listPeerId = mockLocalHostEntry.hostId;
+      setGroups({ open: [task("kept", {})] });
+      const view = renderSection();
+      const original = screen.getByText("Task kept");
+      const finish = moveComputer(
+        mockLocalHostEntry.hostId,
+        "user-1",
+        "personal",
+      );
+      setGroups({});
+      testState.isPending = true;
+      view.rerender(<CurrentTasksSection />);
+      expect(screen.getByText("Task kept")).toBe(original);
+      expect(original.closest("[inert]")).not.toBeNull();
+      finish();
+      testState.isPending = false;
+      view.rerender(<CurrentTasksSection />);
+      expect(screen.getByText("Task kept")).toBe(original);
+      setGroups({ pinned: [task("next", {})] });
+      await act(async () => {
+        page.resolve(true);
+        await page.promise;
+      });
+      expect(screen.queryByText("Task kept")).toBeNull();
+      expect(screen.getByText("Task next").closest("[inert]")).toBeNull();
+    });
+
+    it("drops held rows when the viewer changes", () => {
+      useAuthStore.setState({
+        contextMetadata: { userId: "user-1", username: "Owner" },
+      });
+      testState.listPeerId = mockLocalHostEntry.hostId;
+      setGroups({ open: [task("kept", {})] });
+      const view = renderSection();
+      const finish = moveComputer(
+        mockLocalHostEntry.hostId,
+        "user-1",
+        "personal",
+      );
+      expect(screen.getByText("Task kept").closest("[inert]")).not.toBeNull();
+      testState.userId = "user-2";
+      setGroups({});
+      view.rerender(<CurrentTasksSection />);
+      expect(screen.queryByText("Task kept")).toBeNull();
+      finish();
+    });
+
+    it.each(["late", "silent"])(
+      "waits for new pins after %s pre-move pins",
+      async (order) => {
+        vi.useFakeTimers();
+        try {
+          useAuthStore.setState({
+            contextMetadata: { userId: "user-1", username: "Owner" },
+          });
+          testState.listPeerId = mockLocalHostEntry.hostId;
+          testState.pinnedPeerId = testState.listPeerId;
+          testState.pinsComplete = false;
+          testState.isPending = true;
+          const next = Promise.withResolvers<boolean>();
+          const silent = Promise.withResolvers<boolean>();
+          const page = Promise.resolve(true);
+          testState.refreshList.mockReturnValueOnce(page);
+          if (order === "silent")
+            testState.refreshPins.mockReturnValueOnce(silent.promise);
+          testState.refreshPins.mockReturnValueOnce(next.promise);
+          const finish = moveComputer(
+            testState.listPeerId,
+            "user-1",
+            "personal",
+          );
+          const view = renderSection();
+          await act(async () => {
+            finish();
+            await page;
+          });
+          if (order === "late") {
+            testState.isPending = false;
+            testState.pinsComplete = true;
+            view.rerender(<CurrentTasksSection />);
+            expect(screen.queryByText("No current tasks")).toBeNull();
+          } else {
+            act(() => {
+              vi.advanceTimersByTime(60000);
+            });
+            expect(screen.queryByText(COVERAGE_NOTICE)).toBeNull();
+            fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+            expect(testState.refreshList).toHaveBeenCalledOnce();
+            expect(testState.refreshPins).toHaveBeenCalledTimes(2);
+            await act(async () => {
+              silent.resolve(true);
+              await silent.promise;
+            });
+          }
+          expect(screen.getByTestId("epics-list-loading")).toBeTruthy();
+          testState.isPending = false;
+          testState.pinsComplete = true;
+          setGroups({ pinned: [task("fresh-pin", {})] });
+          await act(async () => {
+            next.resolve(true);
+            await next.promise;
+          });
+          expect(
+            screen.getByText("Task fresh-pin").closest("[inert]"),
+          ).toBeNull();
+          expect(screen.queryByText("No current tasks")).toBeNull();
+          expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+        } finally {
+          vi.useRealTimers();
+        }
+      },
+    );
+
+    it.each(["partial", "fleet"] as const)(
+      "retries the task list after silence with %s coverage",
+      async (coverage) => {
+        const late = Promise.withResolvers<boolean>();
+        const next = Promise.withResolvers<boolean>();
+        testState.refreshList
+          .mockReturnValueOnce(late.promise)
+          .mockReturnValueOnce(next.promise);
+        vi.useFakeTimers();
+        try {
+          useAuthStore.setState({
+            contextMetadata: { userId: "user-1", username: "Owner" },
+          });
+          testState.listPeerId = mockLocalHostEntry.hostId;
+          const finish = moveComputer(
+            mockLocalHostEntry.hostId,
+            "user-1",
+            "personal",
+          );
+          testState.activityCoverage = coverage;
+          renderSection();
+          finish();
+          act(() => {
+            vi.advanceTimersByTime(59999);
+          });
+          const loader = screen.getByTestId("epics-list-loading");
+          expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+          act(() => {
+            vi.advanceTimersByTime(1);
+          });
+          expect(screen.queryByText("No current tasks")).toBeNull();
+          expect(screen.getByTestId("epics-list-loading")).toBe(loader);
+          const retry = screen.getByRole("button", { name: "Retry" });
+          expect(retry.closest("[inert]")).toBeNull();
+          fireEvent.click(retry);
+          expect(testState.refreshList).toHaveBeenCalledTimes(2);
+          await act(async () => {
+            late.resolve(true);
+            await late.promise;
+          });
+          expect(screen.getByTestId("epics-list-loading")).toBe(loader);
+          testState.activityCoverage = "fleet";
+          await act(async () => {
+            next.resolve(true);
+            await next.promise;
+          });
+          expect(screen.getByText("No current tasks")).toBeTruthy();
+          expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+        } finally {
+          vi.useRealTimers();
+        }
+      },
+    );
+
+    it("releases a fresh pin when the computer answers with local activity only", async () => {
+      const page = Promise.withResolvers<boolean>();
+      testState.refreshList.mockReturnValueOnce(page.promise);
+      useAuthStore.setState({
+        contextMetadata: { userId: "user-1", username: "user-1" },
+      });
+      testState.activityCoverage = "partial";
+      testState.listPeerId = mockLocalHostEntry.hostId;
+      setGroups({ open: [task("previous", {})] });
+      const view = renderSection();
+      const finish = moveComputer(mockLocalHostEntry.hostId, "user-1", "team");
+      expect(screen.queryByText(COVERAGE_NOTICE)).toBeNull();
+      finish();
+      setGroups({ pinned: [task("fresh", {})] });
+      view.rerender(<CurrentTasksSection />);
+      expect(
+        screen.getByText("Task previous").closest("[inert]"),
+      ).not.toBeNull();
+      expect(screen.queryByText(COVERAGE_NOTICE)).toBeNull();
+      await act(async () => {
+        page.resolve(true);
+        await page.promise;
+      });
+      expect(screen.getByText("Task fresh").closest("[inert]")).toBeNull();
+      expect(screen.queryByText("Task previous")).toBeNull();
+      expect(screen.getByText(COVERAGE_NOTICE)).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+      expect(testState.retryActivity).toHaveBeenCalledOnce();
+      setGroups({});
+      view.rerender(<CurrentTasksSection />);
+      expect(screen.queryByText("No current tasks")).toBeNull();
+      expect(screen.getByText(COVERAGE_NOTICE)).toBeTruthy();
+    });
+
     it("offers one Retry beside the coverage line, which asks for the activity again", () => {
       testState.activityCoverage = "partial";
       renderSection();
@@ -1675,7 +1948,7 @@ describe("<CurrentTasksSection />", () => {
       expect(within(group("Pinned")).getAllByRole("listitem")).toHaveLength(3);
     });
 
-    it("expands a group once and removes the control", () => {
+    it("expands a group and folds it back", () => {
       setGroups({ open: tasks("o", 6), inProgress: tasks("i", 7) });
       renderSection();
 
@@ -1687,14 +1960,19 @@ describe("<CurrentTasksSection />", () => {
 
       expect(within(group("Open")).getAllByRole("listitem")).toHaveLength(6);
       expect(screen.queryByRole("button", { name: "Show 1 more" })).toBeNull();
-      expect(screen.queryByRole("button", { name: "Show less" })).toBeNull();
-      expect(screen.queryByRole("button", { expanded: true })).toBeNull();
-      expect(screen.queryByRole("button", { expanded: false })).toBeNull();
       expect(
         within(group("In progress")).getAllByRole("listitem"),
       ).toHaveLength(5);
       expect(
         screen.getByRole("button", { name: "Show 2 more" }),
+      ).not.toBeNull();
+
+      fireEvent.click(screen.getByRole("button", { name: "Show less" }));
+
+      expect(within(group("Open")).getAllByRole("listitem")).toHaveLength(5);
+      expect(screen.queryByRole("button", { name: "Show less" })).toBeNull();
+      expect(
+        screen.getByRole("button", { name: "Show 1 more" }),
       ).not.toBeNull();
     });
 
@@ -1952,6 +2230,7 @@ describe("<CurrentTasksSection />", () => {
           pendingInterview: true,
           unreadDone: false,
           unreadCount: 1,
+          unreadWorthReading: false,
         },
       };
       renderSection();
@@ -1960,6 +2239,7 @@ describe("<CurrentTasksSection />", () => {
       const busyFactoryStatus = within(busyFactoryRow).getByTestId(
         "epics-list-row-activity-epic-busy-factory",
       );
+      expect(busyFactoryStatus.getAttribute("data-status-dot")).toBe("running");
       const busyFactoryBadge = requireFactoryBadge(busyFactoryRow);
       const busyFactoryTitle = within(busyFactoryRow).getByText(
         "Triage Sentry issues",

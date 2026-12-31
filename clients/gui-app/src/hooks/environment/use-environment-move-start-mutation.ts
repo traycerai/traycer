@@ -30,7 +30,7 @@ import { environmentMutationKeys } from "@/lib/query-keys";
 const METHOD = "environment.move.start";
 
 /** The saves are handed over once, after the last (`saveOwnExecutables`). */
-const NO_HAND_OVER = (): Promise<void> => Promise.resolve();
+const NO_HAND_OVER = (): void => undefined;
 
 interface PressedMove {
   readonly operation: EnvironmentCloud | null;

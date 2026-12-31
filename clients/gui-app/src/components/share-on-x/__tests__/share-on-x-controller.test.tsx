@@ -27,7 +27,7 @@ const START = Date.UTC(2026, 0, 1);
 function resetStores(): void {
   window.localStorage.clear();
   useAuthStore.setState({ status: "signed-in", contextMetadata: null });
-  useOnboardingStore.setState({ completedAt: START - 60 * DAY_MS, step: 0 });
+  useOnboardingStore.setState({ completedAt: START - 60 * DAY_MS });
   useOnboardingTourOpenStore.getState().setOpen(false);
   useFirstTaskGuideStore.getState().prepare();
   useShareOnXNudgeStore.setState({
@@ -39,10 +39,12 @@ function resetStores(): void {
   });
 }
 
-function installCaptureBridge(): void {
+function installCaptureBridge() {
+  const captureRegion = vi.fn(() => Promise.resolve(null));
   Reflect.set(globalThis, "runnerHost", {
-    platform: { window: { captureRegion: vi.fn(() => Promise.resolve(null)) } },
+    platform: { window: { captureRegion } },
   });
+  return captureRegion;
 }
 
 function mountController(): void {
@@ -157,6 +159,41 @@ describe("<ShareOnXController />", () => {
     claim.mockRestore();
   });
 
+  it("drops a pending capture across account switches and closes an open share dialog", async () => {
+    const switchAccount = (userId: string) =>
+      act(() =>
+        useAuthStore.setState({
+          contextMetadata: { userId, username: userId },
+        }),
+      );
+    switchAccount("user-a");
+    const pending = Promise.withResolvers<null>();
+    const capture = installCaptureBridge().mockReturnValueOnce(pending.promise);
+    mountController();
+    sendMessage("thanks!");
+    await settle(100);
+    fireEvent.click(screen.getByRole("button", { name: /Share on X/ }));
+    await settle(1_000);
+    expect(capture).toHaveBeenCalledOnce();
+
+    switchAccount("user-b");
+    switchAccount("user-a");
+    await act(async () => {
+      pending.resolve(null);
+      await pending.promise;
+    });
+    expect(screen.queryByTestId("share-dialog")).toBeNull();
+
+    useShareOnXNudgeStore.setState({ nextEligibleAt: 0 });
+    sendMessage("thanks!");
+    await settle(100);
+    fireEvent.click(screen.getByRole("button", { name: /Share on X/ }));
+    await settle(100);
+    expect(screen.getByTestId("share-dialog")).toBeTruthy();
+    switchAccount("user-b");
+    expect(screen.queryByTestId("share-dialog")).toBeNull();
+  });
+
   it("stays quiet for a message that is not a thank-you", async () => {
     mountController();
     sendMessage("please also add tests");
@@ -214,6 +251,7 @@ describe("<ShareOnXController />", () => {
   });
 
   it("opens the share dialog for the chat's task from Share on X", async () => {
+    const captureRegion = installCaptureBridge();
     mountController();
     sendMessage("thanks!");
     await settle(100);
@@ -223,5 +261,13 @@ describe("<ShareOnXController />", () => {
 
     expect(screen.getByTestId("share-dialog").textContent).toBe("e1");
     expect(screen.queryByTestId("share-nudge-toast")).toBeNull();
+    // The whole window, every pixel it touches.
+    expect(captureRegion).toHaveBeenCalledExactlyOnceWith({
+      x: 0,
+      y: 0,
+      width: window.innerWidth,
+      height: window.innerHeight,
+      edges: "cover",
+    });
   });
 });

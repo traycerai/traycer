@@ -33,18 +33,35 @@ export const READ_TAP_TEXT_FOCUS = `(() => {
   return { ...state, field: (${BROWSER_FIELD_HINTS_SOURCE}).hintsFor(active) };
 })()`;
 /**
- * One frame's step of a tap's read, evaluated in that frame's isolated world
+ * The top page's step of a tap's read, evaluated in its observer world
  * without `returnByValue`: the frame element focus continues into, `false`
  * when the focused element takes no text, or, when it does, its hints as JSON
  * (`browserFieldHintsSchema`, or `null`).
  */
 export const READ_FOCUS_STEP = `(() => {
-  const step = (${MARKED_COMPOSITION_WATCH_POLICY_SOURCE}).focusStep();
+  const policy = ${MARKED_COMPOSITION_WATCH_POLICY_SOURCE};
+  const step = policy.focusStep(document);
   if (step !== true) return step;
-  let active = document.activeElement;
-  while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
-  return JSON.stringify((${BROWSER_FIELD_HINTS_SOURCE}).hintsFor(active));
+  return JSON.stringify((${BROWSER_FIELD_HINTS_SOURCE}).hintsFor(policy.focusedIn(document)));
 })()`;
+/**
+ * The same step inside a frame, called on its document or on a closed shadow
+ * root of it, in the frame's isolated world. An element that takes no text
+ * but may host a closed shadow root is answered itself: focus inside one
+ * shows only as its host, so the caller asks the browser for the root.
+ * `asksBody` includes the body, which holds focus whenever nothing else does.
+ */
+export const READ_FRAME_FOCUS_STEP = `function (asksBody) {
+  const policy = ${MARKED_COMPOSITION_WATCH_POLICY_SOURCE};
+  const step = policy.focusStep(this);
+  if (typeof step !== "boolean") return step;
+  const active = policy.focusedIn(this);
+  if (step) return JSON.stringify((${BROWSER_FIELD_HINTS_SOURCE}).hintsFor(active));
+  const mayHostClosedRoot = active && !active.shadowRoot &&
+    (/-|^(article|aside|blockquote|div|footer|h[1-6]|header|main|nav|p|section|span)$/.test(active.localName) ||
+      (asksBody && active === document.body));
+  return mayHostClosedRoot ? active : false;
+}`;
 /**
  * Called on a frame element a step returned, in that step's world, with
  * `returnByValue`: `null` when this world can read the frame's document, or

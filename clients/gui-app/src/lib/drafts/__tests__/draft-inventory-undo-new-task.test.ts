@@ -31,7 +31,7 @@ afterEach(() => {
 });
 
 describe("Undo of a deleted new task", () => {
-  it("comes back with the same marker, on this device only", () => {
+  it("comes back with the same marker, and is offered for sync", () => {
     const store = useLandingDraftStore.getState();
     const oldId = store.createDraft(null);
     store.setDraftContent(
@@ -60,8 +60,8 @@ describe("Undo of a deleted new task", () => {
     if (restored === undefined) throw new Error("expected a restored draft");
     expect(restored.id).not.toBe(oldId);
     expect(restored.intro).toEqual(MARKER);
-    expect(
-      collectUnadoptedLandingDrafts().map((entry) => entry.id),
-    ).not.toContain(restored.id);
+    expect(collectUnadoptedLandingDrafts().map((entry) => entry.id)).toContain(
+      restored.id,
+    );
   });
 });

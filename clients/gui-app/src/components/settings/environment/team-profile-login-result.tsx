@@ -27,8 +27,12 @@ import { DialogFooter } from "@/components/ui/dialog";
 import { useTeamProfileColor } from "@/hooks/environment/team/use-team-profile-color";
 import { PROVIDER_STATE_UNREADABLE_COPY } from "@/lib/providers/provider-settings-unreadable-error";
 import type { SignInRecordingEnd } from "@/hooks/providers/use-providers-await-login-mutation";
+import type { QueryAnswers } from "@/hooks/use-query-answers";
 import type { ProviderTargetLoginControls } from "@/components/settings/panels/add-provider-profile-dialog";
-import { DuplicateAccountNotice } from "@/components/settings/panels/add-provider-profile-dialog";
+import {
+  DuplicateAccountNotice,
+  OneRowFooter,
+} from "@/components/settings/panels/add-provider-profile-dialog";
 import {
   classifyProfileAwaitResult,
   type ProviderTargetLoginResult,
@@ -41,7 +45,6 @@ import {
   resolveTeamProfile,
   useTeamProviderRecords,
   type TeamProviderRecords,
-  type TeamProviderRecordsQuestion,
   type TeamProviderRecordsRead,
 } from "./team-provider-records";
 
@@ -297,11 +300,11 @@ function TeamNamedLoginResult(props: {
   };
   const saveColor = async (): Promise<void> => {
     if (profile === null || saving) return;
-    const color = props.controls?.accentColor;
+    const color = props.controls?.pickedColor ?? null;
     if (
       props.already ||
       props.restored ||
-      color === undefined ||
+      color === null ||
       profile.accentColor === color
     ) {
       confirmLive();
@@ -326,7 +329,12 @@ function TeamNamedLoginResult(props: {
     autoCommitted.current = true;
     void saveColor();
   });
-  if (target === null && !answered.failed) return <MutedAgentSpinner />;
+  if (target === null && !answered.failed)
+    return (
+      <OneRowFooter text="Finishing profile setup">
+        <MutedAgentSpinner />
+      </OneRowFooter>
+    );
   if (target?.kind === "removed")
     return (
       <ResultFooter
@@ -437,7 +445,9 @@ function TeamNamedSuccessFooter(props: {
   if (props.already && props.legacy)
     return (
       <>
-        <DuplicateAccountNotice profile={props.profile} />
+        <div className="px-5 pb-5">
+          <DuplicateAccountNotice profile={props.profile} />
+        </div>
         <ResultFooter
           message={null}
           onDone={props.onDone}
@@ -479,12 +489,9 @@ function TeamNamedSuccessFooter(props: {
       </DialogFooter>
     );
   return (
-    <DialogFooter>
-      <p role="status" className="text-ui-sm">
-        {signedInAsText(props.profile.label)}
-      </p>
+    <OneRowFooter text={signedInAsText(props.profile.label)}>
       {props.saving ? <MutedAgentSpinner /> : null}
-    </DialogFooter>
+    </OneRowFooter>
   );
 }
 
@@ -515,9 +522,7 @@ function useAnsweredTeamProfile(
   readonly failed: boolean;
   readonly retry: () => void;
 } {
-  const [question, setQuestion] = useState<TeamProviderRecordsQuestion | null>(
-    null,
-  );
+  const [question, setQuestion] = useState<QueryAnswers | null>(null);
   const [asks, setAsks] = useState(0);
   const ask = records?.ask;
   useEffect(() => {

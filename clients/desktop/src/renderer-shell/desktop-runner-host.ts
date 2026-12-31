@@ -1,3 +1,9 @@
+import type { SandboxListTransport } from "@traycer-clients/shared/host-client/sandbox-control";
+import type { ListRead } from "@traycer/protocol/common/list-read";
+import type {
+  RemoteMcpLoginRequest,
+  RemoteMcpLoginResult,
+} from "@traycer/protocol/host/mcp-remote-login";
 import { type SandboxSetupBuildCalls } from "@traycer-clients/shared/platform/sandbox-setup-builds";
 import {
   applyHostPqKeySignal,
@@ -24,15 +30,14 @@ import type {
   TaskEnvironmentAttachmentResult,
 } from "@traycer-clients/shared/host-client/task-environment-attachment";
 import type {
+  TaskMoveCall,
+  TaskMoveResult,
+} from "@traycer-clients/shared/host-client/task-move";
+import type {
   SkillsRequestResult,
   SkillsRoute,
 } from "@traycer-clients/shared/host-client/skills-request";
 import type { EnvironmentDirectoryResult } from "@traycer-clients/shared/host-client/environment-directory";
-import type {
-  TeamChatAutoArchiveReadResult,
-  TeamChatAutoArchiveSetRequest,
-  TeamChatAutoArchiveWriteResult,
-} from "@traycer-clients/shared/host-client/team-chat-auto-archive";
 import type { SandboxCatalogueReadinessRequest } from "@traycer/protocol/host/sandbox-control";
 import type { HostListResponse } from "@traycer/protocol/host/host-status";
 import type { WindowCaptureRect } from "../ipc-contracts/window-capture-types";
@@ -100,6 +105,8 @@ import type {
   INotificationHost,
   IRendererCrashTelemetryHost,
   IRunnerHost,
+  IWebhookLinkSource,
+  OpenedWebhookLink,
   ISecureStorage,
   IServiceHost,
   ITokenStore,
@@ -164,11 +171,16 @@ export type {
 
 import type { SelectionAuthorityClient } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import type { AuthIdentityValidationResult } from "@traycer-clients/shared/auth/auth-validation-types";
-import type { HostListFetchResult } from "@traycer-clients/shared/host-client/remote-fetcher";
+import type {
+  DirectoryRead,
+  HostListFetchResult,
+} from "@traycer-clients/shared/host-client/remote-fetcher";
 import type {
   ListUserSessionsFetchResult,
   MintHostCredentialFetchResult,
   RevokeAllSessionsFetchResult,
+  WhatsNewClaimFetchResult,
+  WhatsNewRelease,
   RevokeUserSessionFetchResult,
   StepUpChallengeFetchResult,
   RetainedStepUpVerifyFetchResult,
@@ -204,6 +216,8 @@ import type {
   SandboxVersionPolicyFetchResult,
 } from "@traycer-clients/shared/host-client/sandbox-control";
 import type {
+  VoiceAnswerFetchResult,
+  VoiceAnswerRequest,
   VoiceAvailabilityFetchResult,
   VoiceSessionEndFetchResult,
   VoiceSessionIndicator,
@@ -225,6 +239,8 @@ import type {
   SandboxPatchRequest,
   SandboxVerbGesture,
 } from "@traycer/protocol/host/sandbox-control";
+import type { ConnectorLink } from "@traycer-clients/shared/platform/connector-link";
+import type { ConnectorAppLink } from "@traycer/protocol/environment/connector-app-links";
 import type {
   ConnectorReturnDelivery,
   ConnectorReturnStore,
@@ -284,7 +300,10 @@ export interface DesktopPreloadBridge {
   validateAuthTokenIdentity(
     token: string,
   ): Promise<AuthIdentityValidationResult>;
-  listRegisteredHosts(bearerToken: string): Promise<DesktopHostListFetchResult>;
+  listRegisteredHosts(
+    bearerToken: string,
+    read: ListRead | "arrival" | void,
+  ): Promise<DesktopHostListFetchResult>;
   updateHostVersionPolicy(
     bearerToken: string,
     hostId: string,
@@ -316,8 +335,13 @@ export interface DesktopPreloadBridge {
   listSandboxSetupBuilds: SandboxSetupBuildCalls["listSandboxSetupBuilds"];
   readSandboxSetupBuildLog: SandboxSetupBuildCalls["readSandboxSetupBuildLog"];
   rebuildSandboxSetup: SandboxSetupBuildCalls["rebuildSandboxSetup"];
+  cancelSandboxSetupBuild: SandboxSetupBuildCalls["cancelSandboxSetupBuild"];
   useSandboxSetupBuild: SandboxSetupBuildCalls["useSandboxSetupBuild"];
-  listSandboxes(bearerToken: string): Promise<SandboxListFetchResult>;
+  readonly sandboxListTransport?: SandboxListTransport;
+  listSandboxes(
+    bearerToken: string,
+    read: ListRead | void,
+  ): Promise<SandboxListFetchResult>;
   listEnvironments(bearerToken: string): Promise<EnvironmentDirectoryResult>;
   saveAutoPolicy(
     bearerToken: string,
@@ -331,15 +355,20 @@ export interface DesktopPreloadBridge {
     bearerToken: string,
     request: BotConnectorSettingsRequest,
   ): Promise<BotConnectorSettingsResult>;
+  taskMove(bearerToken: string, call: TaskMoveCall): Promise<TaskMoveResult>;
   skillsRequest(
     bearerToken: string,
     route: SkillsRoute,
     body: object,
   ): Promise<SkillsRequestResult>;
-  getSandboxCosts(bearerToken: string): Promise<SandboxCostsFetchResult>;
+  getSandboxCosts(
+    bearerToken: string,
+    timezone: string | null,
+  ): Promise<SandboxCostsFetchResult>;
   getSandboxCost(
     bearerToken: string,
     sandboxId: string,
+    timezone: string | null,
   ): Promise<SandboxCostFetchResult>;
   getSandbox(
     bearerToken: string,
@@ -357,6 +386,11 @@ export interface DesktopPreloadBridge {
     bearerToken: string,
     request: VoiceSessionMintRequest,
   ): Promise<VoiceSessionMintFetchResult>;
+  answerVoiceCard(
+    bearerToken: string,
+    voiceSessionId: string,
+    request: VoiceAnswerRequest,
+  ): Promise<VoiceAnswerFetchResult>;
   endVoiceSession(
     bearerToken: string,
     voiceSessionId: string,
@@ -442,6 +476,10 @@ export interface DesktopPreloadBridge {
     useStepUpCredential: boolean,
   ): Promise<RevokeUserSessionFetchResult>;
   revokeAllSessions(bearerToken: string): Promise<RevokeAllSessionsFetchResult>;
+  claimWhatsNew(
+    bearerToken: string,
+    release: WhatsNewRelease,
+  ): Promise<WhatsNewClaimFetchResult>;
   mintHostCredential(
     bearerToken: string,
     request: MintHostCredentialRequest,
@@ -453,6 +491,9 @@ export interface DesktopPreloadBridge {
     bearerToken: string,
     code: string,
   ): Promise<RetainedStepUpVerifyFetchResult>;
+  readonly remoteMcpLogin?: (
+    request: RemoteMcpLoginRequest,
+  ) => Promise<RemoteMcpLoginResult>;
   openExternalLink(url: string): Promise<void>;
   getRegisteredUrlSchemes(
     schemes: readonly string[],
@@ -467,6 +508,9 @@ export interface DesktopPreloadBridge {
     handler: (delivery: ConnectorReturnDelivery) => void,
   ): Disposable;
   setConnectorReturnOwners?(attemptIds: readonly string[]): void;
+  onConnectorLink?(handler: (link: ConnectorLink) => void): Disposable;
+  onConnectorAppLink(handler: (link: ConnectorAppLink) => void): Disposable;
+  onWebhookLink?(handler: (link: OpenedWebhookLink) => void): Disposable;
   onAuthCallback(handler: () => void): {
     dispose: () => void;
   };
@@ -561,17 +605,6 @@ export interface DesktopPreloadBridge {
    */
   selectionAuthority: SelectionAuthorityClient;
   refreshSelectionFleet: () => Promise<FleetRefreshOutcome>;
-
-  getTeamChatAutoArchive(
-    bearerToken: string,
-    teamId: string,
-  ): Promise<TeamChatAutoArchiveReadResult>;
-
-  setTeamChatAutoArchive(
-    bearerToken: string,
-    teamId: string,
-    request: TeamChatAutoArchiveSetRequest,
-  ): Promise<TeamChatAutoArchiveWriteResult>;
 }
 
 export interface DesktopFileDropsBridge {
@@ -594,8 +627,12 @@ export interface DesktopFileDropsBridge {
  * every method. The desktop preload composes this via
  * `buildHostManagementBridge()`.
  */
-export interface DesktopHostManagementBridge {
+export interface DesktopHostManagementBridge extends Pick<
+  IHostManagement,
+  "getHostStartStatus" | "startStoppedHost" | "openHostLoginItems"
+> {
   getHostControllerStatus(): Promise<HostControllerStatus>;
+  reopenForHostUpdate(): Promise<void>;
   convergeReady(force: boolean): Promise<MutationOutcome<ConvergeReadyOk>>;
   applyStaged(
     trigger: ApplyStagedTrigger,
@@ -962,7 +999,9 @@ export interface DesktopWindowsBridge {
     completion: MarkedDraftMoveCompletion | null,
   ): Promise<boolean>;
   ownership: {
-    snapshot(): Promise<readonly OwnershipEntry[]>;
+    snapshot(
+      admission: number | undefined,
+    ): Promise<readonly OwnershipEntry[] | null>;
     claim(tabId: string, epicId: string): Promise<OwnershipClaimResult>;
     release(tabId: string): Promise<void>;
     onChange(handler: (entries: readonly OwnershipEntry[]) => void): {
@@ -1013,6 +1052,10 @@ export interface DesktopRunnerHostOptions {
  * process environment, so it is already a plain string when we read it here.
  */
 export class DesktopRunnerHost implements IRunnerHost {
+  readonly sandboxListTransport?: SandboxListTransport;
+  readonly remoteMcpLogin?: (
+    request: RemoteMcpLoginRequest,
+  ) => Promise<RemoteMcpLoginResult>;
   readonly signInUrl: string;
   readonly authnBaseUrl: string;
   readonly environmentTransport = fetchEnvironmentTransport;
@@ -1024,6 +1067,9 @@ export class DesktopRunnerHost implements IRunnerHost {
   // The renderer's own clipboard takes images, and where a MIME type defeats
   // it the main-process nativeImage bridge picks the write up.
   readonly canCopyImages: boolean = true;
+  // The main process grants the app's own frame `clipboard-read`
+  // (`ALLOWED_PERMISSIONS` in `electron-main/app/security.ts`).
+  readonly readsClipboardQuietly: boolean = true;
 
   readonly secureStorage: ISecureStorage;
   readonly tokenStore: ITokenStore;
@@ -1066,6 +1112,7 @@ export class DesktopRunnerHost implements IRunnerHost {
   readonly systemBack: null = null;
   // No status bar to tap on the desktop.
   readonly statusBarTap: null = null;
+  readonly haptics: null = null;
   readonly hostControllerStatus: DesktopHostControllerStatusBridge;
   readonly selectionAuthority: SelectionAuthorityClient;
   private readonly refreshSelectionFleet: () => Promise<FleetRefreshOutcome>;
@@ -1089,6 +1136,10 @@ export class DesktopRunnerHost implements IRunnerHost {
 
   constructor(options: DesktopRunnerHostOptions) {
     this.bridge = options.bridge;
+    if (this.bridge.sandboxListTransport)
+      this.sandboxListTransport = this.bridge.sandboxListTransport;
+    if (options.bridge.remoteMcpLogin)
+      this.remoteMcpLogin = options.bridge.remoteMcpLogin;
     this.signInUrl = options.signInUrl;
     this.authnBaseUrl = options.bridge.authnBaseUrl;
     this.relayBaseUrl = options.bridge.relayBaseUrl;
@@ -1356,9 +1407,17 @@ export class DesktopRunnerHost implements IRunnerHost {
     return this.platform.hostKeyPin.verify(hostId, code);
   }
 
-  async listRegisteredHosts(bearerToken: string): Promise<HostListFetchResult> {
+  async listRegisteredHosts(
+    bearerToken: string,
+    read: DirectoryRead | void,
+  ): Promise<HostListFetchResult> {
     const fence = this.adoptedListingFenceSeq;
-    const result = await this.bridge.listRegisteredHosts(bearerToken);
+    const result = await this.bridge.listRegisteredHosts(
+      bearerToken,
+      typeof read === "object" ? "arrival" : read,
+    );
+    if (typeof read === "object" && "joined" in result && result.joined)
+      read.joined();
     if (result.kind !== "ok") return result;
     if (typeof result.adoptedInFleetRevision === "number") {
       this.adoptedListings.set(result.response, {
@@ -1397,10 +1456,21 @@ export class DesktopRunnerHost implements IRunnerHost {
     return this.bridge.revokeAllSessions(bearerToken);
   }
 
+  claimWhatsNew(
+    bearerToken: string,
+    release: WhatsNewRelease,
+  ): Promise<WhatsNewClaimFetchResult> {
+    return this.bridge.claimWhatsNew(bearerToken, release);
+  }
+
   // No camera on the desktop shell; sign-in by link code is a phone surface.
   readonly linkCodeScanner = null;
   readonly deviceDescriber = null;
   readonly linkLoginDeepLinks = null;
+  readonly webhookLinks: IWebhookLinkSource = {
+    onOpened: (handler) =>
+      this.bridge.onWebhookLink?.(handler) ?? { dispose: () => undefined },
+  };
 
   mintLinkLoginCode(
     bearerToken: string,
@@ -1524,6 +1594,12 @@ export class DesktopRunnerHost implements IRunnerHost {
     approval,
   ) => this.bridge.rebuildSandboxSetup(bearer, environmentId, approval);
 
+  cancelSandboxSetupBuild: SandboxSetupBuildCalls["cancelSandboxSetupBuild"] = (
+    bearer,
+    environmentId,
+    approval,
+  ) => this.bridge.cancelSandboxSetupBuild(bearer, environmentId, approval);
+
   useSandboxSetupBuild: SandboxSetupBuildCalls["useSandboxSetupBuild"] = (
     bearer,
     environmentId,
@@ -1537,8 +1613,11 @@ export class DesktopRunnerHost implements IRunnerHost {
       turnOnCount,
     );
 
-  listSandboxes(bearerToken: string): Promise<SandboxListFetchResult> {
-    return this.bridge.listSandboxes(bearerToken);
+  listSandboxes(
+    bearerToken: string,
+    read: ListRead | void,
+  ): Promise<SandboxListFetchResult> {
+    return this.bridge.listSandboxes(bearerToken, read);
   }
 
   listEnvironments(bearerToken: string): Promise<EnvironmentDirectoryResult> {
@@ -1566,6 +1645,10 @@ export class DesktopRunnerHost implements IRunnerHost {
     return this.bridge.botConnectorSettings(bearerToken, request);
   }
 
+  taskMove(bearerToken: string, call: TaskMoveCall): Promise<TaskMoveResult> {
+    return this.bridge.taskMove(bearerToken, call);
+  }
+
   skillsRequest(
     bearerToken: string,
     route: SkillsRoute,
@@ -1574,15 +1657,19 @@ export class DesktopRunnerHost implements IRunnerHost {
     return this.bridge.skillsRequest(bearerToken, route, body);
   }
 
-  getSandboxCosts(bearerToken: string): Promise<SandboxCostsFetchResult> {
-    return this.bridge.getSandboxCosts(bearerToken);
+  getSandboxCosts(
+    bearerToken: string,
+    timezone: string | null,
+  ): Promise<SandboxCostsFetchResult> {
+    return this.bridge.getSandboxCosts(bearerToken, timezone);
   }
 
   getSandboxCost(
     bearerToken: string,
     sandboxId: string,
+    timezone: string | null,
   ): Promise<SandboxCostFetchResult> {
-    return this.bridge.getSandboxCost(bearerToken, sandboxId);
+    return this.bridge.getSandboxCost(bearerToken, sandboxId, timezone);
   }
 
   getSandbox(
@@ -1610,6 +1697,14 @@ export class DesktopRunnerHost implements IRunnerHost {
     request: VoiceSessionMintRequest,
   ): Promise<VoiceSessionMintFetchResult> {
     return this.bridge.mintVoiceSession(bearerToken, request);
+  }
+
+  answerVoiceCard(
+    bearerToken: string,
+    voiceSessionId: string,
+    request: VoiceAnswerRequest,
+  ): Promise<VoiceAnswerFetchResult> {
+    return this.bridge.answerVoiceCard(bearerToken, voiceSessionId, request);
   }
 
   endVoiceSession(
@@ -1693,7 +1788,7 @@ export class DesktopRunnerHost implements IRunnerHost {
   ): Promise<SandboxLifecycleVerbFetchResult> {
     const args = [bearerToken, sandboxId, verb, gesture, timeoutMs] as const;
     const wait = waitForCapacity === true && this.supportsCapacityWait();
-    if (verb === "suspend" && force === true)
+    if ((verb === "suspend" || verb === "stop") && force === true)
       return this.bridge.runSandboxVerb(
         ...args,
         false,
@@ -1789,6 +1884,16 @@ export class DesktopRunnerHost implements IRunnerHost {
     this.bridge.setConnectorReturnOwners?.(attemptIds);
   }
 
+  onConnectorLink(handler: (link: ConnectorLink) => void): Disposable {
+    return (
+      this.bridge.onConnectorLink?.(handler) ?? { dispose: () => undefined }
+    );
+  }
+
+  onConnectorAppLink(handler: (link: ConnectorAppLink) => void): Disposable {
+    return toDisposable(this.bridge.onConnectorAppLink(handler));
+  }
+
   onAuthCallback(handler: () => void): Disposable {
     return toDisposable(this.bridge.onAuthCallback(handler));
   }
@@ -1864,21 +1969,6 @@ export class DesktopRunnerHost implements IRunnerHost {
     this.localHostHandlers.clear();
     this.systemResumedHandlers.clear();
   }
-
-  getTeamChatAutoArchive(
-    bearerToken: string,
-    teamId: string,
-  ): Promise<TeamChatAutoArchiveReadResult> {
-    return this.bridge.getTeamChatAutoArchive(bearerToken, teamId);
-  }
-
-  setTeamChatAutoArchive(
-    bearerToken: string,
-    teamId: string,
-    request: TeamChatAutoArchiveSetRequest,
-  ): Promise<TeamChatAutoArchiveWriteResult> {
-    return this.bridge.setTeamChatAutoArchive(bearerToken, teamId, request);
-  }
 }
 
 /**
@@ -1942,7 +2032,20 @@ function buildDesktopHostManagement(
   managementBridge: DesktopHostManagementBridge,
 ): IHostManagement {
   return {
+    ...(managementBridge.getHostStartStatus !== undefined &&
+    managementBridge.startStoppedHost !== undefined &&
+    managementBridge.openHostLoginItems !== undefined
+      ? {
+          getHostStartStatus:
+            managementBridge.getHostStartStatus.bind(managementBridge),
+          startStoppedHost:
+            managementBridge.startStoppedHost.bind(managementBridge),
+          openHostLoginItems:
+            managementBridge.openHostLoginItems.bind(managementBridge),
+        }
+      : {}),
     getHostControllerStatus: () => managementBridge.getHostControllerStatus(),
+    reopenForHostUpdate: () => managementBridge.reopenForHostUpdate(),
     convergeReady: (force) => managementBridge.convergeReady(force),
     applyStaged: (trigger, force) =>
       managementBridge.applyStaged(trigger, force),

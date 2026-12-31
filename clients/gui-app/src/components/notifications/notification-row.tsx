@@ -20,6 +20,9 @@ import {
   MessageCircle,
   MessageSquarePlus,
   MessageSquareX,
+  Monitor,
+  Move,
+  Package,
   Shield,
   ShieldAlert,
   UserMinus,
@@ -40,6 +43,7 @@ import {
   NotificationMarkDot,
   type NotificationMarkDotTone,
 } from "@/components/notifications/notification-chat-mark";
+import { NotificationServiceMark } from "@/components/notifications/notification-service-mark";
 import { notificationChatOf } from "@/components/notifications/notification-chat";
 import { useHeadingFocusOnRemoval } from "@/components/notifications/use-heading-focus-on-removal";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
@@ -59,13 +63,11 @@ import {
   type ReviewQueueDetail,
   useMergedNotificationRow,
 } from "@/stores/notifications/merged-notifications";
+import { useNotificationOpeningStore } from "@/stores/notifications/notification-opening-store";
+import { EPIC_ACCESS_LOST_ID_PREFIX } from "@/stores/notifications/app-local-notifications-store";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { HOST_NOTIFICATION_PENDING_PROMPT_KINDS } from "@traycer/protocol/host/notifications/host-notifications";
 import { a2aReviewPendingTitle } from "@traycer/protocol/host/notifications/presentation";
-import {
-  type NotificationEvent,
-  NOTIFICATION_EVENT_TYPES,
-} from "@traycer/protocol/notifications/notification-entry";
 
 interface NotificationRowVirtualPlacement {
   readonly index: number;
@@ -210,6 +212,19 @@ function blockDepartingKeyDown(event: KeyboardEvent<HTMLLIElement>): void {
   event.stopPropagation();
 }
 
+function isEpicAccessLostRow(row: MergedNotificationRow): boolean {
+  return (
+    row.source === "app-local" &&
+    row.sourceId.startsWith(EPIC_ACCESS_LOST_ID_PREFIX)
+  );
+}
+
+function isFromRowControl(event: MouseEvent<HTMLLIElement>): boolean {
+  return (
+    event.target instanceof Element && event.target.closest("button") !== null
+  );
+}
+
 function handleNotificationRowKeyDown(
   event: KeyboardEvent<HTMLLIElement>,
   canActivate: boolean,
@@ -291,6 +306,9 @@ export const NotificationRow = memo(function NotificationRow(
 ): ReactNode {
   const { onAcknowledge } = props;
   const row = useMergedNotificationRow(props.feedId);
+  const opening = useNotificationOpeningStore(
+    (state) => state.feedId === props.feedId,
+  );
   // Hooks must remain unconditional while an exact-removal frame makes this
   // row disappear between renders; the empty-id fallback is what keeps the
   // two origin-host subscriptions below callable for a vanished row.
@@ -349,6 +367,8 @@ export const NotificationRow = memo(function NotificationRow(
   // Same condition the navigable body button renders under, so keyboard
   // activation of a focused row and a click on that button are the same act.
   const canActivate = !leaving && isNavigable && !originUnavailable;
+  // The lost-access entry leads nowhere: pressing it only marks it read.
+  const acknowledgesOnPress = !leaving && !isRead && isEpicAccessLostRow(row);
 
   return (
     <m.li
@@ -373,9 +393,19 @@ export const NotificationRow = memo(function NotificationRow(
       // stop: Tab order still runs through the row's controls only.
       tabIndex={-1}
       onClickCapture={leaving ? blockDepartingClick : undefined}
+      onClick={(event) => {
+        if (acknowledgesOnPress && !isFromRowControl(event)) {
+          handleRowAcknowledge(row);
+        }
+      }}
       onKeyDownCapture={leaving ? blockDepartingKeyDown : undefined}
       onKeyDown={(event) =>
-        handleNotificationRowKeyDown(event, canActivate, row, props.onActivate)
+        handleNotificationRowKeyDown(
+          event,
+          canActivate || acknowledgesOnPress,
+          row,
+          acknowledgesOnPress ? handleRowAcknowledge : props.onActivate,
+        )
       }
       ref={bindRow}
       data-index={virtual?.index}
@@ -404,7 +434,12 @@ export const NotificationRow = memo(function NotificationRow(
           badge={
             markDot === null ? null : <NotificationMarkDot tone={markDot} />
           }
-          fallback={<Icon className={cn("size-4", glyph.colorClassName)} />}
+          fallback={
+            <NotificationServiceMark
+              payload={row.payload}
+              fallback={<Icon className={cn("size-4", glyph.colorClassName)} />}
+            />
+          }
         />
       </span>
       <NotificationRowWithInlineControls
@@ -417,6 +452,7 @@ export const NotificationRow = memo(function NotificationRow(
           isRead={isRead}
           isNavigable={isNavigable}
           leaving={leaving}
+          opening={opening}
           originUnavailability={originUnavailability}
           onActivate={props.onActivate}
         />
@@ -428,6 +464,7 @@ export const NotificationRow = memo(function NotificationRow(
           isNavigable={isNavigable}
           isRead={isRead}
           leaving={leaving}
+          opening={opening}
           onAcknowledge={handleRowAcknowledge}
         />
       </div>
@@ -489,6 +526,7 @@ function NotificationRowMain(props: {
   readonly isRead: boolean;
   readonly isNavigable: boolean;
   readonly leaving: boolean;
+  readonly opening: boolean;
   readonly originUnavailability: HostUnavailability | null;
   readonly onActivate: (row: MergedNotificationRow) => void;
 }): ReactNode {
@@ -517,6 +555,7 @@ function NotificationRowMain(props: {
         type="button"
         tabIndex={props.leaving ? -1 : undefined}
         aria-disabled={props.leaving || undefined}
+        aria-busy={props.opening || undefined}
         onClick={props.leaving ? undefined : () => props.onActivate(props.row)}
         className="min-w-0 flex-1 rounded-sm text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
       >
@@ -545,15 +584,28 @@ interface NotificationRowTrailingControlProps {
   readonly isNavigable: boolean;
   readonly isRead: boolean;
   readonly leaving: boolean;
+  readonly opening: boolean;
   readonly onAcknowledge: (row: MergedNotificationRow) => void;
 }
 
 /** The sibling trailing control acknowledges every unread row, including
  * questions and permission requests. Acknowledging notification awareness
- * never resolves the underlying chat workflow. */
+ * never resolves the underlying chat workflow. A row whose press is still
+ * learning what it can open shows dots there, read or not. */
 function NotificationRowTrailingControl(
   props: NotificationRowTrailingControlProps,
 ): ReactNode {
+  if (props.opening) {
+    return (
+      <span className="inline-flex size-5 items-center justify-center text-muted-foreground">
+        <AgentSpinningDots
+          className="size-3.5"
+          testId="notification-opening"
+          variant={undefined}
+        />
+      </span>
+    );
+  }
   if (props.isRead) return null;
   return (
     <NotificationRowControlButton
@@ -758,9 +810,6 @@ const INVITE_COLOR = "text-primary";
  * (no background tint, no icon-tile), matching the approved flat visual
  * contract. */
 function notificationRowGlyph(row: MergedNotificationRow): RowGlyph {
-  if (row.globalEntry !== null) {
-    return globalEventGlyph(row.globalEntry.event);
-  }
   if (row.appLocalKind !== null) {
     const tone =
       row.appLocalKind === "terminal.closed" ||
@@ -785,9 +834,9 @@ function notificationRowGlyph(row: MergedNotificationRow): RowGlyph {
 
 /**
  * The dot a notification's chat mark wears, as the sidebar marks a task:
- * red for a failure (a stalled agent included), amber for a pending prompt
- * still waiting on the person, and none for anything else, a finished turn
- * or an answered prompt included.
+ * red for a failure (a stalled agent and a bot's post that still did not go
+ * out included), amber for a pending prompt still waiting on the person, and
+ * none for anything else, a finished turn or an answered prompt included.
  */
 function notificationMarkDotTone(
   row: MergedNotificationRow,
@@ -796,6 +845,7 @@ function notificationMarkDotTone(
     return "failed";
   }
   if (row.resolvedAt !== null || row.hostKind === null) return null;
+  if (row.botService?.cause === "post_failed") return "failed";
   return HOST_NOTIFICATION_PENDING_PROMPT_KINDS.includes(row.hostKind)
     ? "needs-you"
     : null;
@@ -821,6 +871,7 @@ const HOST_KIND_GLYPHS: Record<
   "interview.requested": NEUTRAL_BELL,
   "feedback.drafted": NEUTRAL_BELL,
   "request.opened": NEUTRAL_BELL,
+  "bot.service": NEUTRAL_BELL,
   "workspace.operation.failed": FAILED_CHAT,
   // Only reachable for an `info` row: the severity branches above already
   // claim every `done`/`failure`/`needs_action` host-operation row, and the
@@ -859,6 +910,18 @@ const HOST_KIND_GLYPHS: Record<
   "a2a.review.decided": { icon: Shield, colorClassName: NEUTRAL_COLOR },
   // Messages waiting for the reader's team review: a queue to work through.
   "a2a.review.pending": { icon: ShieldAlert, colorClassName: NEUTRAL_COLOR },
+  // A team asking the reader to take a task waits for an answer, as an
+  // invitation does; a move's end is news. The title says how it ended.
+  "task.move.requested": { icon: Move, colorClassName: INVITE_COLOR },
+  "task.move.ended": { icon: Move, colorClassName: NEUTRAL_COLOR },
+  "setup.image.failed": FAILED_CHAT,
+  // Waits for the reader to save it, as an invitation waits for an answer.
+  "setup.proposal.sent": { icon: Package, colorClassName: INVITE_COLOR },
+  "bot.told": NEUTRAL_BELL,
+  "connector.approved": { icon: CheckCircle2, colorClassName: SUCCESS_COLOR },
+  // Drawn only for a service this build has no mark for.
+  "connector.request.ended": NEUTRAL_BELL,
+  "team.computer.claimed": { icon: Monitor, colorClassName: NEUTRAL_COLOR },
   // Never rendered: the merged rows drop the kind.
   "secret.grant.requested": NEUTRAL_BELL,
   "secret.export.minted": NEUTRAL_BELL,
@@ -895,28 +958,4 @@ function hostNotificationSemanticIcon(
 ): LucideIcon | null {
   if (row.hostKind === "workspace.operation.failed") return FolderX;
   return null;
-}
-
-function globalEventGlyph(event: NotificationEvent): RowGlyph {
-  switch (event.kind) {
-    case NOTIFICATION_EVENT_TYPES.INVITED:
-      return { icon: UserPlus, colorClassName: INVITE_COLOR };
-    case NOTIFICATION_EVENT_TYPES.ROLE_CHANGED:
-      return { icon: Shield, colorClassName: INVITE_COLOR };
-    case NOTIFICATION_EVENT_TYPES.REVOKED:
-      return { icon: UserMinus, colorClassName: FAILURE_COLOR };
-    case NOTIFICATION_EVENT_TYPES.THREAD_CREATED:
-      return { icon: MessageSquarePlus, colorClassName: NEUTRAL_COLOR };
-    case NOTIFICATION_EVENT_TYPES.COMMENT_ADDED:
-      return { icon: MessageCircle, colorClassName: NEUTRAL_COLOR };
-    case NOTIFICATION_EVENT_TYPES.THREAD_RESOLVED:
-      return { icon: CheckCircle2, colorClassName: SUCCESS_COLOR };
-    case NOTIFICATION_EVENT_TYPES.THREAD_DELETED:
-      return { icon: MessageSquareX, colorClassName: FAILURE_COLOR };
-    default:
-      // Fall through to a safe neutral fallback rather than an exhaustive
-      // `never` assertion - a server-added event kind must degrade, not
-      // crash the renderer on a client that hasn't upgraded yet.
-      return { icon: Bell, colorClassName: NEUTRAL_COLOR };
-  }
 }

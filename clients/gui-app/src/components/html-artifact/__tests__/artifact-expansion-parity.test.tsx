@@ -23,6 +23,7 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
   within,
 } from "@testing-library/react";
 import { createStore } from "zustand/vanilla";
@@ -97,11 +98,21 @@ import { CanvasCommentAction } from "@/components/canvas-artifact/canvas-comment
 import { CanvasFrameRegistry } from "@/components/canvas-artifact/canvas-frame-registry";
 import { useCanvasSelectionStore } from "@/components/canvas-artifact/canvas-selection-store";
 import { COMMENT_OPENER_ATTRIBUTE } from "@/lib/comments/comment-opener";
+import { useVoiceSessionStore } from "@/stores/voice/voice-session-store";
 import { openFrameCommentDraft } from "@/lib/comments/open-frame-comment-draft";
 import { HtmlArtifactCommentSurface } from "../html-artifact-comment-surface";
 import { HtmlArtifactFrame } from "../html-artifact-frame";
 import { HtmlArtifactVersionPicker } from "../html-artifact-version-picker";
 import { EpicSessionHostClientContext } from "@/lib/registries/epic-session-registry";
+import { SAVE_COMMENT_FAILED } from "@/lib/comments/pending-comment-text";
+import { STILL_COMMENT_SURFACE } from "@/components/comments/test-support/still-comment-surface";
+
+const route = vi.hoisted(() => vi.fn());
+// Where a call's Return goes; here only whether it was let through.
+vi.mock("@/lib/notifications", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/notifications")>()),
+  routeNotificationForHost: route,
+}));
 
 /**
  * Expanding an html artifact raises the instance the tile rendered. These
@@ -136,7 +147,7 @@ vi.mock("@/components/sandbox/sandbox-frame", () => ({
       },
       [ref],
     );
-    useGuestFramePressRelay(own);
+    useGuestFramePressRelay(useCallback(() => own.current, []));
     return <iframe ref={setRef} data-testid="frame" title="frame" />;
   },
 }));
@@ -262,6 +273,7 @@ function PickerControl(props: {
     // which a chat card builds without a number and this surface never makes.
     selectedVersionNumber: selected?.versionNumber ?? null,
     currentVersionNumber: 3,
+    undecided: false,
     selectionAvailable: true,
     selectVersion: setSelected,
     availability: "available",
@@ -274,8 +286,9 @@ function PickerControl(props: {
 }
 
 function Providers(props: { readonly children: ReactNode }) {
+  const [queryClient] = useState(() => new QueryClient());
   return (
-    <QueryClientProvider client={new QueryClient()}>
+    <QueryClientProvider client={queryClient}>
       <EpicSessionHostClientContext.Provider value={host.client}>
         <TooltipProvider>{props.children}</TooltipProvider>
       </EpicSessionHostClientContext.Provider>
@@ -323,9 +336,6 @@ function commentTile(
         viewTabId={viewTabId}
         source={sourceNamed("html-1")}
         caption={null}
-        height={null}
-        className="h-full w-full"
-        onSize={() => undefined}
         onStatus={() => undefined}
         toolbarControls={<PickerControl initiallyOn={null} />}
         menuItems={
@@ -810,9 +820,7 @@ describe("Escape in a pane that holds two cards", () => {
         viewTabId="tab-1"
         source={sourceNamed("html-a")}
         caption={null}
-        height={null}
-        className="h-full w-full"
-        onSize={() => undefined}
+        preview={{ open: null }}
         onStatus={() => undefined}
         toolbarControls={null}
         menuItems={undefined}
@@ -932,9 +940,7 @@ describe("the comment draft of a card that comments only while raised", () => {
               viewTabId="tab-1"
               source={sourceNamed("html-1")}
               caption={null}
-              height={null}
-              className="h-full w-full"
-              onSize={() => undefined}
+              preview={{ open: null }}
               onStatus={() => undefined}
               toolbarControls={null}
               menuItems={undefined}
@@ -1015,9 +1021,7 @@ describe("a first comment whose stamp moves the artifact past the page on show",
           viewTabId="tab-1"
           source={sourceNamed("html-1")}
           caption={null}
-          height={null}
-          className="h-full w-full"
-          onSize={() => undefined}
+          preview={{ open: null }}
           onStatus={() => undefined}
           toolbarControls={null}
           menuItems={undefined}
@@ -1067,6 +1071,7 @@ describe("a first comment whose stamp moves the artifact past the page on show",
     host.createThread.mockReturnValueOnce(created.promise);
 
     fireEvent.click(screen.getByRole("button", { name: "Comment" }));
+    await settle();
     await settleSave(0, {
       ok: true,
       tid: STAMPED_TID,
@@ -1083,7 +1088,7 @@ describe("a first comment whose stamp moves the artifact past the page on show",
       await Promise.resolve();
     });
 
-    expect(screen.getByRole("alert").textContent).toBe("host unreachable");
+    expect(screen.getByRole("alert").textContent).toBe(SAVE_COMMENT_FAILED);
     expect(useAnchoredDraftStore.getState().byEpicId["epic-1"]?.draftId).toBe(
       "draft-1",
     );
@@ -1101,6 +1106,37 @@ describe("a first comment whose stamp moves the artifact past the page on show",
     expect(stampTid).toHaveBeenCalledTimes(1);
     expect(pendingSaves).toHaveLength(1);
     expect(useAnchoredDraftStore.getState().byEpicId["epic-1"]).toBeUndefined();
+  });
+});
+
+describe("a running call over an expanded artifact's typed draft", () => {
+  afterEach(() => {
+    route.mockReset();
+    useVoiceSessionStore.setState(useVoiceSessionStore.getInitialState(), true);
+  });
+
+  it("lowers the artifact on Return, asking nothing and keeping the words", async () => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const user = userEvent.setup();
+    startDraft();
+    const dialog = expand();
+    openDraft();
+    typeIntoEditor(composerEditorAt(0), "unsent words");
+    act(() => {
+      useVoiceSessionStore
+        .getState()
+        .sessionConnecting(
+          { epicId: "epic-1", chatId: "chat-1", hostId: "host-1" },
+          "CI bot",
+        );
+    });
+
+    await user.click(within(dialog).getByTestId("header-call-return"));
+
+    expect(route).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("dialog", { name: "Site" })).toBeNull();
+    expect(confirm).not.toHaveBeenCalled();
+    expect(composerEditorAt(0).getText()).toBe("unsent words");
   });
 });
 
@@ -1125,9 +1161,7 @@ describe("a card whose draft a blocker has parked", () => {
         viewTabId="tab-1"
         source={sourceNamed(artifactId)}
         caption={null}
-        height={null}
-        className="h-full w-full"
-        onSize={() => undefined}
+        preview={{ open: null }}
         onStatus={() => undefined}
         toolbarControls={null}
         menuItems={undefined}
@@ -1210,8 +1244,8 @@ describe("a card whose draft a blocker has parked", () => {
           boardPath: "index.html",
         },
         bridge: realBridge(),
-        frame: document.createElement("iframe"),
-        source: null,
+        board: { adoptedText: null, source: null },
+        registry: new CanvasFrameRegistry(),
         queryClient: new QueryClient(),
         isCurrent: () => true,
       });
@@ -1383,8 +1417,9 @@ describe("a card whose draft a blocker has parked", () => {
       expect(openDraftId()).toBe("draft-x");
     });
 
-    it("still asks about a press on the frame when only the guest's own document carries the mark", () => {
-      const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    // A page cannot mark itself as an opener, which would keep a draft open at
+    // every press inside it.
+    it("closes an empty draft at a press on the frame when only the guest's own document carries the mark", () => {
       render(pane(null));
       fireEvent.click(screen.getByRole("button", { name: "Expand" }));
       const frame = frameElement();
@@ -1404,11 +1439,11 @@ describe("a card whose draft a blocker has parked", () => {
           retargeted: false,
         }),
       );
-      typeIntoEditor(composerEditorAt(0), "unsent words");
+      expect(openDraftId()).toBe("draft-x");
 
       pressInFrame();
 
-      expect(confirm).toHaveBeenCalledExactlyOnceWith(DISCARD_QUESTION);
+      expect(openDraftId()).toBeUndefined();
     });
   });
 
@@ -1482,6 +1517,9 @@ describe("a card whose draft a blocker has parked", () => {
         if (!(action instanceof HTMLElement))
           throw new Error("the Comment action is not an element");
 
+        // The box takes the keyboard a frame after it opens. A reader reaches the
+        // action after that, and a key pressed before it lands in the box.
+        await waitFor(() => expect(composerEditorAt(0).isFocused).toBe(true));
         action.focus();
         await user.keyboard(keys);
         await settle();
@@ -1549,7 +1587,7 @@ describe("a card whose draft a blocker has parked", () => {
       useEffect(() => {
         pin.events = events;
       }, [events]);
-      return events?.renderCommentDraft?.() ?? null;
+      return events?.renderCommentDraft?.(STILL_COMMENT_SURFACE) ?? null;
     }
 
     function paneCommentHandler(): CanvasFrameEvents["onPaneComment"] {
@@ -1578,9 +1616,9 @@ describe("a card whose draft a blocker has parked", () => {
         throw new Error("no pane comment handler");
       act(() =>
         onPaneComment({
-          screen: { x: 300, y: 200 },
           canvas: { x: 40, y: -12 },
           page: "flow",
+          on: null,
         }),
       );
     }
@@ -1660,6 +1698,7 @@ describe("a card whose draft a blocker has parked", () => {
       );
       typeIntoEditor(composerEditorAt(0), "unsent words");
       fireEvent.click(screen.getByRole("button", { name: "Comment" }));
+      await settle();
       await settleSave(0, {
         ok: true,
         tid: "t-stamped",
@@ -1722,9 +1761,9 @@ describe("a card whose draft a blocker has parked", () => {
       if (pinAgain === undefined) throw new Error("no pane comment handler");
       act(() => {
         pinAgain({
-          screen: { x: 10, y: 20 },
           canvas: { x: 5, y: 6 },
           page: "other",
+          on: null,
         });
       });
 

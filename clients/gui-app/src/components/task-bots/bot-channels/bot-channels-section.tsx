@@ -1,19 +1,27 @@
-import { useId, useState, type ReactNode } from "react";
+import { ChannelDestination, useChannelOpening } from "./channel-destination";
+import {
+  Fragment,
+  useEffect,
+  useEffectEvent,
+  useId,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type ReactNode,
+} from "react";
 import { Check, ChevronDown, ChevronRight, Copy, Plus, X } from "lucide-react";
-import { connectorBotAudienceSchema } from "@traycer/protocol/environment/connector-bot-audience";
 import type {
   BotChannel,
   BotChannelProvider,
-  ConnectedBotChannel,
+  SlackConnectedChannel,
 } from "@traycer/protocol/environment/connector-bot-settings";
+import { JIRA_APP_COPY } from "@traycer/protocol/environment/connector-jira-app";
 import { connectorProviderLabel } from "@traycer/protocol/environment/connector-provider-labels";
 import {
-  AUDIENCE_LABELS,
   BOT_CHANNELS_COPY,
   SLACK_REFUSAL_COPY,
 } from "@/components/task-bots/bot-channels/bot-channels-copy";
 import {
-  channelIdOfScopeKey,
   emojiOfInput,
   isValidSelection,
   handleOfInput,
@@ -22,14 +30,15 @@ import {
   slackHandleFieldHints,
   type SlackChannelSelection,
 } from "@/components/task-bots/bot-channels/slack-channel-model";
+import { BotListeningPanel } from "@/components/task-bots/bot-channels/listening/bot-listening-panel";
+import { useBotListening } from "@/components/task-bots/bot-channels/listening/use-bot-listening";
 import {
-  hasInstalledRow,
+  inChatService,
+  chatMembershipUnread,
+  offersNoChatService,
   type BotChannelsForm,
   type SlackChannelRow,
 } from "@/components/task-bots/bot-channels/use-bot-channels-form";
-import { SlackMark } from "@/components/icons/slack-mark";
-import { ConnectorMarkImage } from "@/components/settings/environment/connector-mark";
-import { ExternalProviderMark } from "@/components/task-bots/external-provider-mark";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -41,19 +50,15 @@ import {
   InputGroupText,
 } from "@/components/ui/input-group";
 import { Label } from "@/components/ui/label";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import { BotConnectorSettingsError } from "@/hooks/bot-connectors/bot-connector-settings-read";
-import {
-  useChannelScopeOptionsQuery,
-  type ChannelScopeGroup,
-} from "@/hooks/bot-connectors/use-channel-scope-options-query";
 import { BotEditorOverlay } from "../bot-editor-overlay";
+import {
+  jiraAppStands,
+  offersJiraApp,
+} from "@/hooks/bot-connectors/use-bot-jira-app";
+import { serviceUnread } from "@/hooks/bot-connectors/service-unread";
+import { useSlackAppArrivalRefresh } from "@/hooks/bot-connectors/use-bot-slack-app";
+import { useRenamedBotMentionsQuery } from "@/hooks/bot-connectors/use-renamed-bot-mentions-query";
 import { useBotEditorSheet } from "@/hooks/ui/use-bot-editor-sheet";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
 import {
@@ -61,12 +66,54 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
-import { connectorMentionText } from "@traycer/protocol/environment/connector-mention-text";
-import { MentionPanel, MentionTokens } from "./mention-panel";
+import {
+  ChannelRow,
+  ChannelRowDetails,
+  ChannelSwitch,
+  ChannelTitle,
+  TypedText,
+  type ChannelRowMenu,
+  type ChannelService,
+} from "./channel-row";
+import { MentionDetails, MentionPanel } from "./mention-panel";
 import type { BotMentionsForm } from "./use-bot-mentions";
-import type { MentionProvider } from "./mention-model";
+import {
+  useBotLinearApp,
+  type BotLinearApp,
+} from "@/hooks/bot-connectors/use-bot-linear-app";
+import { linearChannel } from "./use-linear-channel";
+import type { MentionProvider, MentionService } from "./mention-model";
+import { GitlabRow } from "./gitlab/gitlab-channel";
+import { hasGitlabRow, isGitlabUnsettled } from "./gitlab/gitlab-channel-model";
+import type { GitlabChannel } from "./gitlab/use-gitlab-channel";
 import { ChannelSubmenu } from "./channel-submenu";
-import { TelegramChannel } from "./telegram-channel";
+import { LocalBotServices, type LocalBotMove } from "../local-bot-services";
+import { AddServices, type AddableService } from "./add-services";
+import { DiscordServerDialog } from "./discord/discord-choice-dialog";
+import { UnreadServiceRow } from "./unread-service-row";
+import { DiscordChannel } from "./discord/discord-row";
+import type { DiscordRows } from "./discord/use-discord-rows";
+import { JiraAppChannel } from "./jira-app-channel";
+import { ServiceRow, ServiceRowButton } from "./service-row";
+import { SlackServiceRow } from "./slack-row";
+import { TeamsAppChannel } from "./teams-app-channel";
+import { addedTeams, teamsAppInTeams } from "./teams-row";
+import { useTelegramChannel, type TelegramChannel } from "./telegram-channel";
+import type { GithubInChannels } from "./github/use-github-channel";
+import { useKeyboardStays } from "./use-keyboard-stays";
+import { useAskedSlackAdd } from "./use-asked-slack-add";
+import type { SlackRow } from "./use-slack-row";
+import {
+  teamsRowShown,
+  useTeamsAppReach,
+  useTeamsRow,
+  type TeamsAppReach,
+} from "./use-teams-row";
+import {
+  settleBotTeamsList,
+  useBotSettingsDialogStore,
+} from "../bot-settings-dialog-store";
+import { SandboxRemovedLine } from "../sandbox-removed-line";
 import { cn } from "@/lib/utils";
 
 function isOutage(error: Error): boolean {
@@ -105,25 +152,21 @@ function LoadFailed(props: {
   );
 }
 
-function ChannelTitle(props: {
-  readonly provider: BotChannelProvider | MentionProvider;
-}): ReactNode {
-  return (
-    <span className="flex items-center gap-2 text-ui-sm font-medium text-foreground">
-      {props.provider === "slack" ? (
-        <SlackMark className="size-3.5" />
-      ) : (
-        <span aria-hidden className="contents">
-          <ConnectorMarkImage
-            id={props.provider}
-            className="size-3.5"
-            fallback={<ExternalProviderMark provider={props.provider} />}
-          />
-        </span>
-      )}
-      {connectorProviderLabel(props.provider)}
-    </span>
-  );
+/**
+ * Leaving a text field, or Enter in it, is what sends its text. A field that
+ * goes with its menu never hears the blur, so its text is sent then.
+ */
+function useCommitProps(commit: () => void) {
+  const onGone = useEffectEvent(commit);
+  useEffect(() => () => onGone(), []);
+  return {
+    onBlur: commit,
+    onKeyDown: (event: KeyboardEvent<HTMLInputElement>) => {
+      if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
+      event.preventDefault();
+      commit();
+    },
+  };
 }
 
 function HandleField(props: {
@@ -134,11 +177,21 @@ function HandleField(props: {
   readonly onChange: (text: string) => void;
 }): ReactNode {
   const inputId = useId();
-  const hints = slackHandleFieldHints(props);
-  const { invalid, formatHint, showFormatHint } = hints;
-  const handle = handleOfInput(props.text);
-  const described =
-    props.taken || showFormatHint ? props.descriptionId : undefined;
+  const [typed, setTyped] = useState<string | null>(null);
+  const text = typed ?? props.text;
+  const taken = props.taken && typed === null;
+  const { invalid, formatHint, showFormatHint } = slackHandleFieldHints({
+    text,
+    taken,
+    disabled: props.disabled,
+  });
+  const handle = handleOfInput(text);
+  const described = taken || showFormatHint ? props.descriptionId : undefined;
+  const commitProps = useCommitProps(() => {
+    if (typed === null || !isValidHandle(handle)) return;
+    setTyped(null);
+    props.onChange(typed);
+  });
   return (
     <div className="flex flex-col gap-1.5">
       <Label htmlFor={inputId}>{BOT_CHANNELS_COPY.handle}</Label>
@@ -148,19 +201,20 @@ function HandleField(props: {
         </InputGroupAddon>
         <InputGroupInput
           id={inputId}
-          value={props.text}
+          value={text}
           disabled={props.disabled}
           aria-invalid={invalid}
           aria-describedby={described}
-          onChange={(event) => props.onChange(event.target.value)}
+          onChange={(event) => setTyped(event.target.value)}
+          {...commitProps}
         />
       </InputGroup>
-      {props.taken ? (
+      {taken ? (
         <p id={props.descriptionId} className="text-ui-xs text-destructive">
           {SLACK_REFUSAL_COPY.handle_taken}
         </p>
       ) : null}
-      {!props.taken && showFormatHint ? (
+      {!taken && showFormatHint ? (
         <p
           id={props.descriptionId}
           className={
@@ -179,11 +233,26 @@ function ChannelRules(props: {
   readonly row: SlackChannelRow;
   readonly label: string;
   readonly locked: boolean;
+  readonly removeLocked: boolean;
   readonly onRemove: (() => void) | null;
   readonly onChange: (selection: SlackChannelSelection) => void;
 }): ReactNode {
   const { row, locked } = props;
-  const { selection } = row;
+  // Picks that start on nothing yet, and an emoji still being typed.
+  const [unfinished, setUnfinished] = useState<SlackChannelSelection | null>(
+    null,
+  );
+  const selection = unfinished ?? row.selection;
+  const pick = (next: SlackChannelSelection): void => {
+    const finished = isValidSelection(next);
+    setUnfinished(finished ? null : next);
+    if (finished) props.onChange(next);
+  };
+  const commitProps = useCommitProps(() => {
+    if (unfinished !== null) pick(unfinished);
+  });
+  const startsOnNothing =
+    !selection.mention && !selection.everyMessage && !selection.emoji;
   return (
     <div className="flex flex-col gap-2">
       {props.onRemove !== null ? (
@@ -201,21 +270,19 @@ function ChannelRules(props: {
           label={BOT_CHANNELS_COPY.mention}
           checked={selection.mention}
           disabled={locked}
-          onChange={(mention) => props.onChange({ ...selection, mention })}
+          onChange={(mention) => pick({ ...selection, mention })}
         />
         <TriggerCheckbox
           label={BOT_CHANNELS_COPY.everyMessage}
           checked={selection.everyMessage}
           disabled={locked}
-          onChange={(everyMessage) =>
-            props.onChange({ ...selection, everyMessage })
-          }
+          onChange={(everyMessage) => pick({ ...selection, everyMessage })}
         />
         <TriggerCheckbox
           label={BOT_CHANNELS_COPY.emoji}
           checked={selection.emoji}
           disabled={locked}
-          onChange={(emoji) => props.onChange({ ...selection, emoji })}
+          onChange={(emoji) => pick({ ...selection, emoji })}
         />
       </div>
       {selection.emoji ? (
@@ -226,9 +293,15 @@ function ChannelRules(props: {
           disabled={locked}
           aria-invalid={!isValidEmojiInput(selection.emojiName)}
           onChange={(event) =>
-            props.onChange({ ...selection, emojiName: event.target.value })
+            setUnfinished({ ...selection, emojiName: event.target.value })
           }
+          {...commitProps}
         />
+      ) : null}
+      {startsOnNothing ? (
+        <p role="status" className="text-ui-xs text-muted-foreground">
+          Pick at least one.
+        </p>
       ) : null}
       {props.onRemove !== null ? (
         <Button
@@ -236,10 +309,10 @@ function ChannelRules(props: {
           variant="destructive-ghost"
           className="self-start"
           size="sm"
-          disabled={locked}
+          disabled={props.removeLocked}
           onClick={props.onRemove}
         >
-          Remove #{props.label}
+          Remove {props.label}
         </Button>
       ) : null}
     </div>
@@ -266,55 +339,6 @@ function TriggerCheckbox(props: {
   );
 }
 
-function AudienceField(props: {
-  readonly form: BotChannelsForm;
-  readonly locked: boolean;
-}): ReactNode {
-  const { form } = props;
-  const labelId = useId();
-  const value = form.audienceValue;
-  const failed =
-    form.audienceRead === "outage" ? (
-      <LoadFailed
-        fetching={form.audienceFetching}
-        onRetry={form.retryAudience}
-      />
-    ) : null;
-  if (value === null) return failed;
-  return (
-    <div className="flex flex-col gap-1.5">
-      <span id={labelId} className="text-ui-sm font-medium text-foreground">
-        {BOT_CHANNELS_COPY.audience}
-      </span>
-      <Select
-        value={value}
-        disabled={props.locked}
-        onValueChange={(next) => {
-          const parsed = connectorBotAudienceSchema.safeParse(next);
-          if (parsed.success) form.setAudience(parsed.data);
-        }}
-      >
-        <SelectTrigger aria-labelledby={labelId} size="sm">
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent>
-          {connectorBotAudienceSchema.options.map((audience) => (
-            <SelectItem key={audience} value={audience}>
-              {AUDIENCE_LABELS[audience]}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
-      {failed}
-    </div>
-  );
-}
-
-type ChatInstall = Extract<
-  ConnectedBotChannel,
-  { provider: "discord" | "teams" }
->;
-
 function enabled(entry: BotChannel, form: BotChannelsForm): boolean {
   return (
     entry.state === "connected" &&
@@ -322,162 +346,60 @@ function enabled(entry: BotChannel, form: BotChannelsForm): boolean {
   );
 }
 
-function slackLabel(form: BotChannelsForm, row: SlackChannelRow): string {
-  return (
-    form.options.data?.find((option) => option.key === row.scopeKey)?.label ??
-    channelIdOfScopeKey(row.scopeKey)
-  );
-}
-
-function selected(
-  entry: ChatInstall,
+/** A channel as `#name`, or null where no name could be read: never its id. */
+function slackChannelName(
   form: BotChannelsForm,
-  group: ChannelScopeGroup,
-  key: string,
-): boolean {
-  const edit = form.installs[entry.provider];
-  if (edit === undefined)
-    return entry.enabled && group.selectedScopeKey === key;
-  return (
-    "scopeKey" in edit &&
-    edit.scopeKey === key &&
-    (edit.provider === "discord" || edit.teamKey === group.team?.key)
-  );
+  row: SlackChannelRow,
+): string | null {
+  const label = form.options.data?.find(
+    (option) => option.key === row.scopeKey,
+  )?.label;
+  return label === undefined ? null : `#${label}`;
 }
 
-function ScopedDestination(props: {
-  readonly form: BotChannelsForm;
-  readonly entry: ChatInstall;
-}): ReactNode {
-  const { entry, form } = props;
-  const options = useChannelScopeOptionsQuery(form.bot, {
-    provider: entry.provider,
-    installKey: entry.installKey,
-    open: true,
-  });
-  if (options.isSuccess)
-    for (const group of options.data) {
-      const match = group.channels.find((option) =>
-        selected(entry, form, group, option.key),
-      );
-      if (match !== undefined)
-        return group.team === null
-          ? `#${match.label}`
-          : `${group.team.label} › ${match.label}`;
-    }
-  return "Connected";
+/** The channel where it stands alone, as a row or a chip. */
+function slackChannelItem(form: BotChannelsForm, row: SlackChannelRow): string {
+  return slackChannelName(form, row) ?? "1 channel";
 }
 
-function ScopedPicker(props: {
+/** The channel inside a sentence or as a title. */
+function slackChannelMention(
+  form: BotChannelsForm,
+  row: SlackChannelRow,
+): string {
+  return slackChannelName(form, row) ?? "a Slack channel";
+}
+
+function SlackGuidance({
+  form,
+}: {
   readonly form: BotChannelsForm;
-  readonly entry: ChatInstall;
-  readonly locked: boolean;
 }): ReactNode {
-  const { entry, form, locked } = props;
-  const { provider, installKey } = entry;
-  const [filter, setFilter] = useState("");
-  const options = useChannelScopeOptionsQuery(form.bot, {
-    provider,
-    installKey,
-    open: true,
-  });
-  const groups = options.isSuccess ? options.data : [];
+  const { slackRefusal, slackFallback } = form;
+  if (slackRefusal === null || slackRefusal === "handle_taken") return null;
+  if (slackFallback !== null)
+    return (
+      <p className="text-ui-xs text-muted-foreground">{slackFallback.reason}</p>
+    );
   return (
-    <>
-      <Input
-        aria-label="Search channels"
-        placeholder="Search channels"
-        value={filter}
-        onChange={(event) => setFilter(event.target.value)}
-      />
-      {options.isPending ? (
-        <AgentSpinningDots
-          className={undefined}
-          testId={undefined}
-          variant={undefined}
-        />
-      ) : null}
-      {options.isError || groups.some((group) => group.failed) ? (
-        <LoadFailed
-          fetching={options.isFetching}
-          onRetry={() => void options.refetch()}
-        />
-      ) : null}
-      {groups.map((group) => (
-        <div
-          key={group.team?.key ?? provider}
-          className="flex min-w-0 flex-col gap-2"
-        >
-          <span className="truncate text-ui-xs font-medium text-muted-foreground">
-            {group.team?.label ?? "Channels"}
-          </span>
-          {group.channels
-            .filter((channel) =>
-              channel.label.toLowerCase().includes(filter.trim().toLowerCase()),
-            )
-            .map((channel) => {
-              const checked = selected(entry, form, group, channel.key);
-              return (
-                <label
-                  key={channel.key}
-                  className="flex min-w-0 items-center gap-2 py-1"
-                >
-                  <Checkbox
-                    checked={checked}
-                    disabled={locked}
-                    onCheckedChange={(value) => {
-                      if (value !== true) {
-                        form.setInstall(entry, {
-                          provider,
-                          installKey,
-                          enabled: false,
-                        });
-                        return;
-                      }
-                      if (
-                        entry.enabled &&
-                        group.selectedScopeKey === channel.key
-                      ) {
-                        form.setInstall(entry, null);
-                        return;
-                      }
-                      if (provider === "discord")
-                        form.setInstall(entry, {
-                          provider,
-                          installKey,
-                          scopeKey: channel.key,
-                          enabled: true,
-                        });
-                      else if (group.team !== null)
-                        form.setInstall(entry, {
-                          provider,
-                          installKey,
-                          scopeKey: channel.key,
-                          teamKey: group.team.key,
-                          enabled: true,
-                        });
-                    }}
-                  />
-                  <span className="truncate">{channel.label}</span>
-                </label>
-              );
-            })}
-        </div>
-      ))}
-    </>
+    <p role="alert" className="text-ui-xs text-destructive">
+      {SLACK_REFUSAL_COPY[slackRefusal]}
+    </p>
   );
 }
 
 function SlackPicker(props: {
-  readonly entry: Extract<ConnectedBotChannel, { provider: "slack" }>;
   readonly form: BotChannelsForm;
   readonly locked: boolean;
+  readonly removeLocked: boolean;
   readonly onRules: ((id: string) => void) | null;
 }): ReactNode {
   const { form, locked } = props;
   const descriptionId = useId();
   const refusal = form.slackRefusal;
   const { onRules } = props;
+  // Adding a channel turns Slack on, which needs a handle.
+  const addLocked = locked || !isValidHandle(handleOfInput(form.handleText));
   const handleField = (
     <HandleField
       text={form.handleText}
@@ -487,33 +409,13 @@ function SlackPicker(props: {
       onChange={form.setHandleText}
     />
   );
+  const handleControl = (
+    <SlackHandle form={form} locked={locked} field={handleField} />
+  );
   return (
     <>
-      {onRules !== null ? handleField : null}
-      {refusal !== null && refusal !== "handle_taken" ? (
-        <p role="alert" className="text-ui-xs text-destructive">
-          {SLACK_REFUSAL_COPY[refusal]}
-        </p>
-      ) : null}
-      {!enabled(props.entry, form) ? (
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          className="self-start"
-          disabled={locked}
-          onClick={() =>
-            form.setInstall(props.entry, {
-              provider: "slack",
-              installKey: props.entry.installKey,
-              enabled: true,
-              handle: handleOfInput(form.handleText),
-            })
-          }
-        >
-          Add Slack
-        </Button>
-      ) : null}
+      {onRules !== null ? handleControl : null}
+      <SlackGuidance form={form} />
       {form.channelList === "outage" ? (
         <LoadFailed
           fetching={form.channelListFetching}
@@ -534,11 +436,14 @@ function SlackPicker(props: {
         />
       ) : null}
       {form.channelList === "ready" && onRules === null ? (
-        <DesktopSlackRows form={form} locked={locked} />
+        <DesktopSlackRows
+          form={form}
+          locked={locked}
+          addLocked={addLocked}
+          removeLocked={props.removeLocked}
+        />
       ) : null}
-      {onRules === null ? (
-        <SlackHandle form={form} locked={locked} field={handleField} />
-      ) : null}
+      {onRules === null ? handleControl : null}
       {form.channelList === "ready" && onRules !== null ? (
         <>
           {form.rows.length > 0 ? (
@@ -547,7 +452,7 @@ function SlackPicker(props: {
             </span>
           ) : null}
           {form.rows.map((row) => {
-            const label = slackLabel(form, row);
+            const label = slackChannelItem(form, row);
             const selection = row.selection;
             const rules = [
               selection.mention ? "Mention" : null,
@@ -561,10 +466,10 @@ function SlackPicker(props: {
                 variant="ghost"
                 size="sm"
                 className="w-full justify-start"
-                aria-label={`#${label}`}
+                aria-label={label}
                 onClick={() => onRules(row.id)}
               >
-                <span className="min-w-0 truncate">#{label}</span>
+                <span className="min-w-0 truncate">{label}</span>
                 <span className="ml-auto min-w-0 truncate text-ui-xs text-muted-foreground">
                   {rules.join(" · ")}
                 </span>
@@ -572,7 +477,7 @@ function SlackPicker(props: {
               </Button>
             );
           })}
-          <SlackChoices form={form} locked={locked} />
+          <SlackChoices form={form} locked={addLocked} />
         </>
       ) : null}
     </>
@@ -584,9 +489,11 @@ function ChannelSheet(props: {
   readonly entry: BotChannel;
   readonly form: BotChannelsForm;
   readonly locked: boolean;
+  /** Removing outlives the bot's sandbox, which locks everything else. */
+  readonly removeLocked: boolean;
   readonly close: () => void;
 }): ReactNode {
-  const { entry, form, locked, close } = props;
+  const { entry, form, locked, removeLocked, close } = props;
   const phone = useBotEditorSheet();
   const [rules, setRules] = useState<string | null>(null);
   const row =
@@ -601,17 +508,12 @@ function ChannelSheet(props: {
     entry,
     form,
     locked,
+    removeLocked,
     row,
     onRules: phone ? setRules : null,
     back,
   });
   if (body === null) return null;
-  const footer =
-    row === undefined &&
-    entry.provider !== "telegram" &&
-    enabled(entry, form) ? (
-      <RemoveService entry={entry} form={form} locked={locked} close={close} />
-    ) : null;
   if (!phone) {
     if (props.anchor === null) return null;
     return (
@@ -620,7 +522,7 @@ function ChannelSheet(props: {
         name={connectorProviderLabel(entry.provider)}
         title={<ChannelTitle provider={entry.provider} />}
         onClose={close}
-        footer={footer}
+        footer={null}
       >
         {body}
       </ChannelSubmenu>
@@ -632,7 +534,7 @@ function ChannelSheet(props: {
         row === undefined ? (
           <ChannelTitle provider={entry.provider} />
         ) : (
-          `#${slackLabel(form, row)}`
+          (slackChannelName(form, row) ?? "A Slack channel")
         )
       }
       onClose={back}
@@ -640,8 +542,7 @@ function ChannelSheet(props: {
       <div className="flex min-h-0 min-w-0 flex-col gap-3 overflow-y-auto">
         {body}
       </div>
-      <div className="flex flex-wrap items-center justify-end gap-2">
-        {footer}
+      <div className="flex justify-end">
         <Button type="button" size="sm" onClick={back}>
           Done
         </Button>
@@ -650,36 +551,25 @@ function ChannelSheet(props: {
   );
 }
 
-function DestinationTokens(props: {
-  readonly form: BotChannelsForm;
-  readonly entry: ConnectedBotChannel;
-}): ReactNode {
-  const { form, entry } = props;
-  const destinationClass =
-    "max-w-full truncate rounded-md bg-foreground/6 px-2 py-1 text-ui-xs text-muted-foreground";
-  if (entry.provider === "slack")
-    return form.rows.map((row) => (
-      <span key={row.id} className={destinationClass}>
-        #{slackLabel(form, row)}
-      </span>
-    ));
-  return (
-    <span className={destinationClass}>
-      {entry.provider === "telegram" ? (
-        `@${entry.handle.replace(/^@/u, "")}`
-      ) : (
-        <ScopedDestination entry={entry} form={form} />
-      )}
-    </span>
-  );
-}
-
 interface ChannelSectionProps {
-  readonly mentions?: BotMentionsForm;
+  /** The bot's own computer. */
+  readonly hostId: string;
+  /** The bot's own app in Slack. */
+  readonly slack: SlackRow;
+  readonly github: GithubInChannels;
+  readonly gitlab: GitlabChannel;
+  /** The bot in its Discord servers. */
+  readonly discord: DiscordRows;
+  readonly mentions: BotMentionsForm;
   readonly profile?: string;
-  readonly renamed?: boolean;
+  readonly sandboxRemoved?: boolean;
+  /** Whether the bot's computer is known to take connectors. */
+  readonly takesConnectors: boolean;
+  readonly localMove?: LocalBotMove | null;
   readonly form: BotChannelsForm;
   readonly disabled: boolean;
+  /** Opens the bot's name, for a service that can't take the one it has. */
+  readonly onRename: () => void;
   readonly onConnect: (
     provider: BotChannelProvider | MentionProvider,
     success: () => void,
@@ -707,78 +597,210 @@ function ChannelsReadStatus(props: {
   ) : null;
 }
 
-export function BotChannelsSection(props: ChannelSectionProps): ReactNode {
-  const { channels } = props.form;
-  const { mentions } = props;
-  // The channels read draws the chat platforms only. Mentions draw from
-  // their own reads, so a failed or pending channels read hides none of them.
-  const chats = channels.isError ? null : (channels.data ?? null);
-  const mentionPart =
-    mentions !== undefined &&
-    (mentions.services.length > 0 ||
-      mentions.unavailable ||
-      mentions.failed ||
-      mentions.pending);
-  if (!mentionPart && chats === null)
-    return <ChannelsReadStatus channels={channels} />;
-  if (!mentionPart && chats?.length === 0)
-    return <UnavailableChannels form={props.form} disabled={props.disabled} />;
+function jiraAppOutage({ query }: BotChannelsForm["jiraApp"]): boolean {
+  return query.data === undefined && query.isError && isOutage(query.error);
+}
+
+/** Stands beside the shared connection's switch. */
+function OwnNameButton(props: {
+  readonly jiraApp: BotChannelsForm["jiraApp"];
+}): ReactNode {
   return (
-    <ChannelList {...props} channels={chats ?? []} chatsRead={chats !== null} />
+    <Button
+      type="button"
+      size="xs"
+      variant="outline"
+      className="relative"
+      onClick={props.jiraApp.connect}
+    >
+      {JIRA_APP_COPY.ownName}
+    </Button>
   );
 }
 
-function ChannelHeading({
-  installed,
-  handle,
-  mentions,
-  profile,
-}: {
-  installed: readonly ConnectedBotChannel[];
-  handle: string;
-  mentions: BotMentionsForm | undefined;
-  profile: string;
-}) {
+function jiraUnreadRow(
+  jiraApp: BotChannelsForm["jiraApp"],
+  service: MentionService | undefined,
+  fallback: () => ListedService | AddableService | null,
+): ListedService | AddableService | null {
+  const { query } = jiraApp;
+  if (query.isError) {
+    if (!isOutage(query.error)) return fallback();
+    return {
+      provider: "jira",
+      row: (
+        <ServiceRow
+          provider="jira"
+          status={{ text: BOT_CHANNELS_COPY.loadFailed, tone: "failed" }}
+          menu={null}
+        >
+          <ServiceRowButton
+            quiet={false}
+            disabled={query.isFetching}
+            onClick={() => void query.refetch()}
+          >
+            {BOT_CHANNELS_COPY.retry}
+          </ServiceRowButton>
+        </ServiceRow>
+      ),
+    };
+  }
+  if (service === undefined) return null;
+  return {
+    provider: "jira",
+    row: (
+      <ServiceRow
+        provider="jira"
+        status={{ text: "Loading", tone: "waiting" }}
+        menu={null}
+      >
+        {null}
+      </ServiceRow>
+    ),
+  };
+}
+
+/** Whether the section has something to draw besides the channels read. */
+function drawsOtherChats(
+  { form, discord, gitlab, mentions, localMove }: ChannelSectionProps,
+  mentionsUnread: boolean,
+  linear: BotLinearApp,
+  telegram: TelegramChannel,
+): boolean {
   return (
-    <>
-      {" "}
-      {installed.some((item) => item.provider !== "telegram") &&
-      handle !== "" ? (
-        <p className="text-ui-xs text-muted-foreground wrap-anywhere">
-          Chat apps:{" "}
-          <span className="font-medium text-foreground">@{handle}</span>
-        </p>
-      ) : null}
-      {mentions?.installed.length ? (
-        <p className="text-ui-xs text-muted-foreground wrap-anywhere">
-          Code and issues:{" "}
-          <span className="font-medium text-foreground">
-            {connectorMentionText(profile)}
-          </span>
-        </p>
-      ) : null}
-    </>
+    Boolean(localMove) ||
+    telegramDraws(telegram) ||
+    offersLinear(linear) ||
+    discord.read.kind === "answered" ||
+    discord.read.kind === "failed" ||
+    gitlab.view.kind !== "none" ||
+    ["github", "linear", "jira", "teams"].some(mentions.unread) ||
+    mentions.services.length > 0 ||
+    mentions.unavailable ||
+    mentionsUnread ||
+    mentions.pending ||
+    offersJiraApp(form.jiraApp) ||
+    jiraAppOutage(form.jiraApp)
   );
 }
+
+function offersLinear({ query }: BotLinearApp): boolean {
+  return (
+    query.isError ||
+    (query.data !== undefined && query.data.state !== "unavailable")
+  );
+}
+
+export function BotChannelsSection(props: ChannelSectionProps): ReactNode {
+  const { form, mentions } = props;
+  const { channels } = form;
+  useRenamedBotMentionsQuery(
+    form.bot,
+    mentions.installed.some((service) => service.naming),
+    !props.disabled && mentions.installed.length > 0 && !mentions.pending,
+  );
+  const { sandboxRemoved } = channelLocks(props);
+  const linearApp = useBotLinearApp(form.bot, form.editsBot);
+  const telegram = useTelegramChannel({
+    bot: form.bot,
+    botName: props.profile ?? "",
+    canEdit: form.canEdit,
+    locked: props.disabled,
+    removalsOnly: sandboxRemoved,
+    takesConnectors: props.takesConnectors,
+    leave: (then) =>
+      mentions.leave(() => {
+        form.setPanel(null);
+        then();
+      }),
+  });
+  const reach = useTeamsAppReach(form.teamsApp);
+  const opening = useChannelOpening({ ...props, linearApp, reach }, telegram);
+  // Slack draws from the channels read, and the rest from reads of their own:
+  // none hides another by failing.
+  const chats = channels.isSuccess
+    ? channels.data.channels.filter(
+        ({ provider }) =>
+          !serviceUnread(channels.data, provider) &&
+          (provider !== "teams" || !mentions.unread(provider)),
+      )
+    : null;
+  const mentionsUnread =
+    mentions.failed && !mentionsRefused(form, mentions, sandboxRemoved);
+  // A bot's own Teams app keeps its row through a reload that fails: what the
+  // server said of this person still stands.
+  const keepsTeams = form.teamsApp.own && channels.data !== undefined;
+  if (
+    !drawsOtherChats(props, mentionsUnread, linearApp, telegram) &&
+    !keepsTeams &&
+    (chats === null || offersNoChatService(form))
+  )
+    return (
+      <div className="flex min-w-0 flex-col gap-3 empty:hidden">
+        {props.sandboxRemoved === true ? <SandboxRemovedLine /> : null}
+        {chats === null ? (
+          <ChannelsReadStatus channels={channels} />
+        ) : (
+          <UnavailableChannels form={form} disabled={props.disabled} />
+        )}
+      </div>
+    );
+  return (
+    <ChannelDestination value={opening}>
+      <ChannelList
+        {...props}
+        linearApp={linearApp}
+        telegram={telegram}
+        reach={reach}
+        mentionsUnread={mentionsUnread}
+        channels={chats ?? []}
+        chatsRead={chats !== null}
+      />
+    </ChannelDestination>
+  );
+}
+
+function telegramDraws({ row, tile, unread }: TelegramChannel): boolean {
+  return row !== null || tile !== null || unread !== null;
+}
+
+/**
+ * Whether the mentions read is turned down because it only answers for a bot
+ * with a computer, and to somebody who may change it. The channels read says
+ * whether this person may, so not found is no failure until it has.
+ */
+function mentionsRefused(
+  form: BotChannelsForm,
+  mentions: BotMentionsForm,
+  sandboxRemoved: boolean,
+): boolean {
+  if (mentions.refusal !== "not_found") return mentions.refusal !== null;
+  return sandboxRemoved || !form.canEdit || form.channels.isPending;
+}
+
 function MentionStatus({
   mentions,
+  unread,
   locked,
+  sandboxRemoved,
 }: {
-  mentions: BotMentionsForm | undefined;
+  mentions: BotMentionsForm;
+  unread: boolean;
   locked: boolean;
+  sandboxRemoved: boolean;
 }) {
   return (
     <>
-      {" "}
-      {mentions?.failed ? (
+      {sandboxRemoved ? <SandboxRemovedLine /> : null}
+      {unread ? (
         <LoadFailed fetching={mentions.pending} onRetry={mentions.retry} />
       ) : null}
-      {mentions?.pending ? (
+      {mentions.pending && mentions.services.length === 0 ? (
         <span role="status" className="text-ui-xs text-muted-foreground">
           Loading mentions…
         </span>
       ) : null}
-      {mentions?.unavailable && !mentions.pending && !mentions.failed ? (
+      {mentions.unavailable && !mentions.pending && !mentions.failed ? (
         <div className="flex items-center gap-2 text-ui-xs">
           Mention changes unavailable
           <Button
@@ -795,196 +817,661 @@ function MentionStatus({
     </>
   );
 }
-function mentionRowProps(props: ChannelSectionProps, locked: boolean) {
-  const { form, mentions } = props;
+
+/** A removed sandbox locks every edit except removing a connection. */
+function channelLocks(props: ChannelSectionProps) {
+  const sandboxRemoved = props.sandboxRemoved === true;
+  const addLocked = !props.form.canEdit || props.disabled;
+  const removeLocked = addLocked || !props.mentions.canEdit;
   return {
-    bot: form.bot,
-    profile: props.profile ?? "",
-    renamed: props.renamed === true,
-    locked: locked || !!mentions?.pending || !!mentions?.names.pending,
+    sandboxRemoved,
+    /**
+     * Holds a tile that writes nothing: it opens the Connectors page, or says
+     * who can connect the service to somebody who can't.
+     */
+    connectLocked: !props.form.editsBot || props.disabled,
+    removeLocked,
+    locked: removeLocked || sandboxRemoved,
+    // The row of a bot's own app offers nobody what they may not change.
+    ownAppLocked: props.disabled || sandboxRemoved,
   };
 }
-function AddChannelButton(props: {
-  readonly form: BotChannelsForm;
-  readonly installed: readonly ConnectedBotChannel[];
-  readonly locked: boolean;
-  readonly setAnchor: (element: HTMLButtonElement | null) => void;
-  readonly onPress: () => void;
-}): ReactNode {
-  const { panel } = props.form;
-  return (
-    <Button
-      type="button"
-      variant="outline"
-      size="sm"
-      className="self-start"
-      disabled={props.locked}
-      ref={
-        panel !== null &&
-        !props.installed.some((item) => item.provider === panel)
-          ? props.setAnchor
-          : undefined
-      }
-      data-check-mention=""
-      aria-expanded={panel === "add"}
-      onClick={props.onPress}
-    >
-      <Plus aria-hidden />
-      Add channel
-    </Button>
-  );
-}
-function offersShown(
-  chatsRead: boolean,
-  mentions: BotMentionsForm | undefined,
+/** After its sandbox is gone, a bot's app can only be removed. */
+function ownSlackShown(
+  { slackApp }: BotChannelsForm,
+  sandboxRemoved: boolean,
 ): boolean {
-  return chatsRead || (mentions?.services.length ?? 0) > 0;
+  if (!slackApp.own || !sandboxRemoved) return slackApp.own;
+  const { data } = slackApp.query;
+  return data === undefined || "installKey" in data;
 }
-function ChannelList(
-  props: ChannelSectionProps & {
-    readonly channels: readonly BotChannel[];
-    /** The channels read has a usable answer; without one only mentions draw. */
-    readonly chatsRead: boolean;
-  },
-): ReactNode {
-  const { form, channels, mentions, chatsRead } = props;
+
+interface ListedService {
+  readonly provider: ChannelService;
+  readonly row: ReactNode;
+}
+
+function beforeMenuPress(
+  menu: ChannelRowMenu | null,
+  before: () => void,
+): ChannelRowMenu | null {
+  return menu === null
+    ? null
+    : {
+        ...menu,
+        onPress: () => {
+          before();
+          menu.onPress();
+        },
+      };
+}
+
+/** One service's listening panel is open at a time. */
+function useChatListening(args: {
+  readonly makerMissing: boolean;
+  readonly form: BotChannelsForm;
+  readonly mentions: BotMentionsForm;
+  readonly disabled: boolean;
+  readonly locked: boolean;
+}) {
+  const { form, mentions, disabled, locked } = args;
+  const slackState = form.slackApp.query.data?.state;
+  const slack = useBotListening({
+    bot: form.bot,
+    provider: "slack",
+    installKey: null,
+    mentionsOnly: false,
+    first: true,
+    connected: slackState === undefined ? null : slackState === "connected",
+    teams: null,
+    disabled,
+    locked,
+    leaveOthers: (then) =>
+      mentions.leave(() => {
+        form.setPanel(null);
+        then();
+      }),
+  });
+  const teamsApp = form.teamsApp.query.data?.teamsApp;
+  const teams = useBotListening({
+    bot: form.bot,
+    provider: "teams",
+    installKey: null,
+    mentionsOnly: false,
+    first: true,
+    // Listing channels needs a bot token, which the missing maker cannot issue.
+    connected:
+      !args.makerMissing && teamsAppInTeams(teamsApp, form.teamsApp.pending),
+    teams: teamsApp?.state === "connected" ? addedTeams(teamsApp).length : null,
+    disabled,
+    locked,
+    leaveOthers: (then) =>
+      mentions.leave(() => {
+        form.setPanel(null);
+        slack.close();
+        then();
+      }),
+  });
+  const jiraState = form.jiraApp.query.data?.state;
+  const jira = useBotListening({
+    bot: form.bot,
+    provider: "jira",
+    installKey: null,
+    mentionsOnly: false,
+    first: true,
+    connected: jiraState === undefined ? null : jiraState === "connected",
+    teams: null,
+    disabled,
+    locked,
+    leaveOthers: (then) =>
+      mentions.leave(() => {
+        form.setPanel(null);
+        slack.close();
+        teams.close();
+        then();
+      }),
+  });
+  return {
+    slack,
+    teams,
+    jira,
+    close: () => {
+      slack.close();
+      teams.close();
+      jira.close();
+    },
+    panels: [slack.panel, teams.panel, jira.panel].filter(
+      (panel) => panel !== null,
+    ),
+  };
+}
+
+type ChannelListProps = ChannelSectionProps & {
+  readonly linearApp: BotLinearApp;
+  readonly reach: TeamsAppReach;
+  readonly telegram: TelegramChannel;
+  /** The mentions read failed, and may answer when it is tried again. */
+  readonly mentionsUnread: boolean;
+  readonly channels: readonly BotChannel[];
+  /** The channels read has a usable answer; without one the rest still draws. */
+  readonly chatsRead: boolean;
+};
+
+/** Whether the bot is in any chat service, by an account of its own or not. */
+function inAnyChat(
+  { form, channels, mentions, telegram, discord }: ChannelListProps,
+  ownApps: ReadonlyArray<ListedService | AddableService>,
+): boolean | null {
+  const connected =
+    telegram.connected ||
+    discord.rows.length > 0 ||
+    ownApps.some((app) => "row" in app) ||
+    inChatService(channels, mentions);
+  if (connected) return true;
+  return chatMembershipUnread(form, mentions) ? null : false;
+}
+
+function unreadChats({ form, mentions, slack }: ChannelListProps) {
+  const slackMissing = serviceUnread(form.channels.data, "slack");
+  const slackUnread =
+    form.slackApp.app?.state !== "connected" &&
+    ((form.slackApp.own && slack.statusUnread) ||
+      (slackMissing &&
+        (!form.slackApp.own ||
+          slack.state === null ||
+          slack.state.buttons.some(
+            ({ press }) =>
+              press === "add" ||
+              press === "finish" ||
+              press === "connect_again",
+          ) ||
+          form.slackApp.query.isError)));
+  const teamsUnread =
+    mentions.unread("teams") ||
+    (serviceUnread(form.channels.data, "teams") &&
+      !mentions.services.some(({ provider }) => provider === "teams"));
+  return { slackUnread, teamsUnread };
+}
+
+function servicesToAdd(
+  { localMove, gitlab }: ChannelListProps,
+  services: readonly (ListedService | AddableService)[],
+): AddableService[] {
+  if (localMove || isGitlabUnsettled(gitlab.view)) return [];
+  return services.filter((service) => "onPress" in service);
+}
+
+function ChannelList(props: ChannelListProps): ReactNode {
+  const { form, slack, github, discord, gitlab, telegram } = props;
+  const { channels, mentions, chatsRead, mentionsUnread } = props;
   const { panel } = form;
-  function setPanel(next: Parameters<BotChannelsForm["setPanel"]>[0]) {
-    if (mentions) mentions.leave(() => form.setPanel(next));
-    else form.setPanel(next);
-  }
+  const botName = props.profile ?? "";
+  useSlackAppArrivalRefresh(form.slackApp);
   const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);
-  const [mentionAnchor, setMentionAnchor] = useState<HTMLButtonElement | null>(
-    null,
+  const section = useRef<HTMLElement>(null);
+  const keyboard = useKeyboardStays(section);
+  const { sandboxRemoved, connectLocked, removeLocked, locked, ownAppLocked } =
+    channelLocks(props);
+  // A press here waits for a running name check, or leaves it to finish.
+  const mentionRowLocked = locked || mentions.pending;
+  const mentionProps = {
+    bot: form.bot,
+    profile: botName,
+    locked: mentionRowLocked || mentions.names.pending,
+    form: mentions,
+  };
+  const { reach } = props;
+  const chatListening = useChatListening({
+    makerMissing: reach.makerMissing,
+    form,
+    mentions,
+    disabled: props.disabled,
+    locked,
+  });
+  const listsTeams = useBotSettingsDialogStore(
+    (state) => state.target?.pickTeams === true,
   );
-  const locked = !form.canEdit || props.disabled;
-  const installed = channels.filter((entry) =>
-    hasInstalledRow(entry, form.installs),
-  );
-  const mentionProps = mentionRowProps(props, locked);
+  useEffect(() => {
+    if (listsTeams) settleBotTeamsList();
+  }, [listsTeams]);
+  const teams = useTeamsRow({
+    reach,
+    teamsApp: form.teamsApp,
+    nameEditorDisabled: props.disabled,
+    bot: form.bot,
+    named: form.named,
+    // Nothing is offered or sent until the server has said this person may.
+    canEdit: form.canEdit && form.channels.data !== undefined,
+    removalsOnly: sandboxRemoved,
+    everythingIn: chatListening.teams.everythingIn,
+    openedPanel: listsTeams ? "add" : null,
+    onOpenPanel: () =>
+      mentions.leave(() => {
+        form.setPanel(null);
+        chatListening.close();
+      }),
+    onPick: null,
+    onRename: props.onRename,
+  });
+  const linear = linearChannel({
+    app: props.linearApp,
+    bot: form.bot,
+    botName,
+    mentions,
+    disabled: props.disabled,
+    sandboxRemoved,
+    leaveOthers: (then) =>
+      mentions.leave(() => {
+        form.setPanel(null);
+        chatListening.close();
+        teams.closePanel();
+        then();
+      }),
+    onConnect: () =>
+      props.onConnect("linear", () => void props.linearApp.query.refetch()),
+  });
+  function setPanel(next: BotChannelProvider | null) {
+    mentions.leave(() => {
+      chatListening.close();
+      // A panel that only closes leaves the list of teams as it is.
+      if (next !== null) teams.closePanel();
+      form.setPanel(next);
+    });
+  }
+  /** What a Discord row closes before it opens its own panel. */
+  const leaveOthers = (then: () => void): void =>
+    mentions.leave(() => {
+      form.setPanel(null);
+      chatListening.close();
+      teams.closePanel();
+      then();
+    });
+  function chatMenu(provider: BotChannelProvider): ChannelRowMenu {
+    const expanded = panel === provider;
+    return {
+      expanded,
+      disabled: props.disabled || slackBlocked(form, provider),
+      setAnchor,
+      onPress: () => setPanel(expanded ? null : provider),
+    };
+  }
+  function addable(
+    provider: AddableService["provider"],
+    disabled: boolean,
+    onPress: () => void,
+  ): AddableService | null {
+    return sandboxRemoved ? null : { provider, disabled, onPress };
+  }
+  function unreadRow(provider: ChannelService): ListedService {
+    const fromChannels = serviceUnread(form.channels.data, provider);
+    const status = provider === "slack" && slack.statusUnread;
+    const retryApp =
+      provider === "slack" ? form.slackApp.query : form.jiraApp.query;
+    const appFailed =
+      (provider === "slack" || provider === "jira") && retryApp.isError;
+    return {
+      provider,
+      row: (
+        <UnreadServiceRow
+          provider={provider}
+          fetching={
+            mentions.pending ||
+            form.channels.isFetching ||
+            (status && slack.statusFetching) ||
+            (appFailed && retryApp.isFetching)
+          }
+          onRetry={() => {
+            if (fromChannels) void form.channels.refetch();
+            if (status) slack.retryStatus();
+            if (appFailed) void retryApp.refetch();
+            mentions.retryService(provider);
+          }}
+        />
+      ),
+    };
+  }
+  function chatRow(entry: BotChannel): ListedService | AddableService | null {
+    const { provider } = entry;
+    // Until the two reads agree, the mentions' row is the only one.
+    if (mentions.services.some((service) => service.provider === provider))
+      return null;
+    // Drawn from a read of its own.
+    if (provider === "telegram") return null;
+    if (sandboxRemoved && entry.state === "connected" && !entry.enabled)
+      return null;
+    if (entry.state === "connected" && provider === "slack")
+      return {
+        provider,
+        row: (
+          <ChannelRow provider={provider} menu={chatMenu(provider)}>
+            <SlackRowControls
+              entry={entry}
+              form={form}
+              locked={removeLocked}
+              openMenu={() => setPanel(provider)}
+            />
+          </ChannelRow>
+        ),
+      };
+    // Discord and Teams are answered with the mentions once connected.
+    if (
+      entry.state === "connected" ||
+      (provider !== "slack" && !mentions.answersChats)
+    )
+      return null;
+    return addable(provider, connectLocked, () =>
+      props.onConnect(provider, mentions.retry),
+    );
+  }
+  function githubEntry(): ListedService | AddableService | null {
+    const { row, add } = github;
+    if (row !== null) return { provider: "github", row };
+    if (add === null) return null;
+    return addable("github", props.disabled || add.held, add.press);
+  }
+  function mentionRow(
+    service: MentionService,
+    /** Stands beside its switch. */
+    offer: ReactNode,
+  ): ListedService | AddableService | null {
+    const { provider, choice } = service;
+    if (provider === "linear") return null;
+    if (provider === "github") return githubEntry();
+    // A bot that answers through the app all bots share keeps this row. The
+    // shared app isn't offered to any other bot.
+    if (provider === "teams" && form.teamsApp.own && !service.answers)
+      return null;
+    if (choice === null)
+      return addable(provider, connectLocked || mentions.pending, () =>
+        props.onConnect(provider, mentions.retry),
+      );
+    if (sandboxRemoved && !service.answers) return null;
+    const on = choice.state !== "removed";
+    const expanded = mentions.active === service;
+    return {
+      provider,
+      row: (
+        <ChannelRow
+          provider={provider}
+          menu={
+            on && mentions.canEdit
+              ? {
+                  expanded,
+                  disabled: props.disabled,
+                  setAnchor,
+                  onPress: () =>
+                    mentions.leave(() => {
+                      form.setPanel(null);
+                      chatListening.close();
+                      teams.closePanel();
+                      if (!expanded) mentions.show(service);
+                    }),
+                }
+              : null
+          }
+        >
+          {on ? (
+            <ChannelRowDetails>
+              <MentionDetails {...mentionProps} service={service} />
+            </ChannelRowDetails>
+          ) : null}
+          {offer}
+          <ChannelSwitch
+            provider={provider}
+            checked={on}
+            disabled={
+              removeLocked || mentions.pending || mentions.names.opening
+            }
+            onChange={(next) => mentions.toggle(service, next)}
+          />
+        </ChannelRow>
+      ),
+    };
+  }
+  function ownSlack(): ListedService | AddableService | null {
+    if (!chatsRead || !ownSlackShown(form, sandboxRemoved)) return null;
+    if (slackUnread) return null;
+    if (slack.state === null)
+      return addable("slack", ownAppLocked || slack.busy || !slack.canAdd, () =>
+        slack.press("add"),
+      );
+    return {
+      provider: "slack",
+      row: (
+        <SlackServiceRow
+          bot={form.bot}
+          connected={
+            form.slackApp.query.data?.state === "connected"
+              ? form.slackApp.query.data
+              : null
+          }
+          slack={slack}
+          state={slack.state}
+          locked={ownAppLocked}
+          removeLocked={props.disabled}
+          menu={beforeMenuPress(chatListening.slack.menu, () => {
+            chatListening.teams.close();
+            chatListening.jira.close();
+            teams.closePanel();
+          })}
+        />
+      ),
+    };
+  }
+  /**
+   * The shared connection's row. A bot in Jira by its own name has one row
+   * there, so it draws none.
+   */
+  function sharedJiraRow(
+    service: MentionService | undefined,
+    offer: ReactNode,
+  ): ReactNode {
+    if (form.jiraApp.query.data?.state === "connected") return null;
+    if (mentions.unread("jira")) return unreadRow("jira").row;
+    if (!service?.answers) return null;
+    const shared = mentionRow(service, offer);
+    return shared !== null && "row" in shared ? shared.row : null;
+  }
+  /** Its own name in Jira, and today's connection until that has succeeded. */
+  function jiraRow(): ListedService | AddableService | null {
+    const { jiraApp } = form;
+    const service = mentions.services.find((item) => item.provider === "jira");
+    const { data } = jiraApp.query;
+    if (mentions.unread("jira") && !jiraAppStands(jiraApp))
+      return unreadRow("jira");
+    if (data === undefined)
+      return jiraUnreadRow(jiraApp, service, () =>
+        service === undefined ? null : mentionRow(service, null),
+      );
+    if (data.state === "unavailable")
+      return service === undefined ? null : mentionRow(service, null);
+    const answers = service?.answers === true;
+    const stands = sandboxRemoved
+      ? "installKey" in data
+      : jiraAppStands(jiraApp) || !(form.canEdit || answers);
+    if (!stands && !answers) return addable("jira", locked, jiraApp.connect);
+    const offer = stands || locked ? null : <OwnNameButton jiraApp={jiraApp} />;
+    const shared = sharedJiraRow(service, offer);
+    return {
+      provider: "jira",
+      row: (
+        <>
+          {shared}
+          {stands ? (
+            <JiraAppChannel
+              hostId={props.hostId}
+              jiraApp={jiraApp}
+              may={{ add: !locked, remove: !removeLocked }}
+              menu={beforeMenuPress(chatListening.jira.menu, teams.closePanel)}
+            />
+          ) : null}
+        </>
+      ),
+    };
+  }
+  const { slackUnread, teamsUnread } = unreadChats(props);
+  useAskedSlackAdd(slack, form, chatsRead && !locked);
+  function onGitlab(): ListedService | AddableService | null {
+    const { view, add } = gitlab;
+    if (view.kind === "tile")
+      return addable("gitlab", add === null, () => add?.());
+    if (!hasGitlabRow(view)) return null;
+    return {
+      provider: "gitlab",
+      row: <GitlabRow channel={gitlab} name={botName} />,
+    };
+  }
+  function ownDiscord(): ListedService | AddableService | null {
+    const { read, rows, tile } = discord;
+    if (read.kind === "failed")
+      return {
+        provider: "discord",
+        row: (
+          <UnreadServiceRow
+            provider="discord"
+            fetching={read.fetching}
+            onRetry={read.retry}
+          />
+        ),
+      };
+    if (read.kind !== "answered") return null;
+    if (rows.length === 0)
+      return addable("discord", locked || tile.busy, tile.onPress);
+    return {
+      provider: "discord",
+      row: rows.map((row) => (
+        <DiscordChannel
+          key={row.id}
+          bot={form.bot}
+          row={row}
+          botName={botName}
+          disabled={props.disabled}
+          locked={locked}
+          removeLocked={removeLocked || discord.reading}
+          leaveOthers={leaveOthers}
+        />
+      )),
+    };
+  }
+  // The two older reads know only one Discord server, and none of its states.
+  const older = ({ provider }: Pick<ListedService, "provider">): boolean =>
+    provider !== "discord" || discord.read.kind === "absent";
+  function ownTeams(): ListedService | AddableService | null {
+    if (form.channels.data === undefined || !form.teamsApp.own) return null;
+    if (!teamsRowShown(teams) && teamsUnread) return null;
+    if (!teamsRowShown(teams))
+      return teams.add === null
+        ? null
+        : addable("teams", ownAppLocked || !teams.canAdd, teams.add);
+    return {
+      provider: "teams",
+      row: (
+        <TeamsAppChannel
+          teams={teams}
+          botName={form.named.name}
+          menu={beforeMenuPress(chatListening.teams.menu, () => {
+            chatListening.jira.close();
+            teams.closePanel();
+          })}
+          canEdit={form.canEdit}
+          disabled={props.disabled}
+        />
+      ),
+    };
+  }
+  const ownApps = [ownSlack(), ownTeams()].filter((app) => app !== null);
+  function failedRows() {
+    return [
+      slackUnread ? unreadRow("slack") : null,
+      teamsUnread &&
+      (mentions.unread("teams") ||
+        !ownApps.some((app) => app.provider === "teams"))
+        ? unreadRow("teams")
+        : null,
+      mentions.unread("github") ? unreadRow("github") : null,
+    ];
+  }
+  const others = [
+    telegram.row === null
+      ? telegram.tile
+      : { provider: "telegram" as const, row: telegram.row },
+    ownDiscord(),
+    ...failedRows(),
+    ...channels
+      .filter(older)
+      .filter(({ provider }) => provider !== "teams" || !form.teamsApp.own)
+      .map(chatRow),
+    ...mentions.services
+      .filter(older)
+      .map((service) =>
+        service.provider === "jira" ? null : mentionRow(service, null),
+      ),
+    linear,
+    jiraRow(),
+    onGitlab(),
+  ].filter((service) => service !== null);
+  const services = [...ownApps, ...others];
+  // A bot can have its own app in a service beside the one all bots share.
+  const rows = [
+    ...ownApps.map((app) => ({ ...app, key: `${app.provider}-app` })),
+    ...others.map((service) => ({ ...service, key: service.provider })),
+  ]
+    .filter((service) => "row" in service)
+    .sort((left, right) => placeOf(left.provider) - placeOf(right.provider));
   const active = channels.find((entry) => entry.provider === panel);
-  const handle = handleOfInput(form.handleText);
-  const picker = (
-    <ChannelPicker
-      {...props}
-      installed={installed}
-      setAnchor={setAnchor}
-      locked={locked}
-    />
-  );
-  const offers = offersShown(chatsRead, mentions) ? (
-    <>
-      <h2 className="text-ui-sm font-medium">Reach this bot on</h2>
-      {picker}
-    </>
-  ) : null;
   return (
     <section
+      ref={section}
+      {...keyboard}
       aria-label={BOT_CHANNELS_COPY.section}
       className="flex min-w-0 flex-col gap-3"
     >
       <UnavailableChannels form={form} disabled={props.disabled} />
       {chatsRead ? null : <ChannelsReadStatus channels={form.channels} />}
-      <MentionStatus mentions={mentions} locked={locked} />
-      {installed.length === 0 && !mentions?.installed.length ? (
-        offers
-      ) : (
-        <>
-          <ChannelHeading
-            installed={installed}
-            handle={handle}
-            mentions={mentions}
-            profile={mentionProps.profile}
-          />
-          <div className="flex min-w-0 flex-col divide-y divide-border/60 rounded-lg border border-border/60">
-            {installed.map((entry) => (
-              <button
-                key={entry.provider}
-                type="button"
-                data-check-mention=""
-                className="flex min-w-0 items-center gap-3 rounded-lg p-3 text-left hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring aria-expanded:bg-foreground/6"
-                aria-label={connectorProviderLabel(entry.provider)}
-                aria-current={panel === entry.provider}
-                aria-expanded={panel === entry.provider}
-                ref={panel === entry.provider ? setAnchor : undefined}
-                disabled={props.disabled || slackBlocked(form, entry.provider)}
-                onClick={() =>
-                  setPanel(panel === entry.provider ? null : entry.provider)
-                }
-              >
-                <ChannelTitle provider={entry.provider} />
-                <span className="flex min-w-0 flex-1 flex-wrap justify-end gap-1">
-                  <DestinationTokens entry={entry} form={form} />
-                </span>
-                <ChevronRight
-                  aria-hidden
-                  className="size-4 shrink-0 text-muted-foreground"
-                />
-              </button>
-            ))}
-            {mentions?.installed.map((service) => {
-              const expanded = mentions.active === service;
-              return (
-                <button
-                  key={service.provider}
-                  type="button"
-                  data-check-mention=""
-                  className="flex min-w-0 items-center gap-3 rounded-lg p-3 text-left hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring aria-expanded:bg-foreground/6"
-                  aria-label={connectorProviderLabel(service.provider)}
-                  aria-expanded={expanded}
-                  aria-current={expanded}
-                  ref={expanded ? setMentionAnchor : undefined}
-                  disabled={props.disabled}
-                  onClick={() =>
-                    mentions.leave(() => {
-                      form.setPanel(null);
-                      if (!expanded) mentions.show(service);
-                    })
-                  }
-                >
-                  <ChannelTitle provider={service.provider} />
-                  <span className="flex min-w-0 flex-1 flex-wrap justify-end gap-1">
-                    <MentionTokens
-                      {...mentionProps}
-                      form={mentions}
-                      service={service}
-                    />
-                  </span>
-                  <ChevronRight
-                    aria-hidden
-                    className="size-4 shrink-0 text-muted-foreground"
-                  />
-                </button>
-              );
-            })}
-          </div>
-          {chatsRead ? (
-            <AddChannelButton
-              form={form}
-              installed={installed}
-              locked={locked}
-              setAnchor={setAnchor}
-              onPress={() => setPanel(panel === "add" ? null : "add")}
-            />
-          ) : null}
-        </>
+      <MentionStatus
+        mentions={mentions}
+        unread={mentionsUnread}
+        locked={removeLocked}
+        sandboxRemoved={sandboxRemoved}
+      />
+      {/* While the mentions failed too, their Retry reads Telegram again. */}
+      {telegram.unread === null || mentionsUnread ? null : (
+        <LoadFailed
+          fetching={telegram.unread.fetching}
+          onRetry={telegram.unread.retry}
+        />
       )}
-      {mentions?.active ? (
+      <AddServices
+        services={servicesToAdd(props, services)}
+        inChatService={inAnyChat(props, ownApps)}
+      >
+        {rows.map(({ key, row }) => (
+          <Fragment key={key}>{row}</Fragment>
+        ))}
+      </AddServices>
+      {props.localMove ? (
+        <LocalBotServices
+          {...props.localMove}
+          tab="channels"
+          listed={new Set(rows.map(({ provider }) => provider))}
+        />
+      ) : null}
+      {mentions.active ? (
         <MentionPanel
           {...mentionProps}
           key={mentions.active.identity}
-          form={mentions}
+          removeLocked={
+            removeLocked || mentions.pending || mentions.names.pending
+          }
           service={mentions.active}
-          anchor={mentionAnchor}
+          anchor={anchor}
           title={<ChannelTitle provider={mentions.active.provider} />}
         />
       ) : null}
-      {chatsRead ? <AudienceField form={form} locked={locked} /> : null}
-      {chatsRead && panel === "add" ? (
-        <AddChannelPicker anchor={anchor} onClose={() => setPanel(null)}>
-          {picker}
-        </AddChannelPicker>
-      ) : null}
+      {chatListening.panels.map((listeningPanel) => (
+        <BotListeningPanel key={listeningPanel.provider} {...listeningPanel} />
+      ))}
+      <DiscordServerDialog {...discord.picker} locked={locked} />
       {active === undefined ? null : (
         <ChannelSheet
           key={active.provider}
@@ -992,6 +1479,7 @@ function ChannelList(
           entry={active}
           form={form}
           locked={locked}
+          removeLocked={removeLocked}
           close={() => setPanel(null)}
         />
       )}
@@ -999,28 +1487,72 @@ function ChannelList(
   );
 }
 
-function AddChannelPicker(props: {
-  readonly anchor: HTMLElement | null;
-  readonly onClose: () => void;
-  readonly children: ReactNode;
+/** Chat services first, then code and issues. */
+const SERVICE_ORDER: readonly ListedService["provider"][] = [
+  "slack",
+  "discord",
+  "teams",
+  "telegram",
+  "github",
+  "gitlab",
+  "linear",
+  "jira",
+];
+function placeOf(provider: ListedService["provider"]): number {
+  return SERVICE_ORDER.indexOf(provider);
+}
+
+/** A bot on a Slack handle: the handle, its channels and the switch. */
+function SlackRowControls(props: {
+  readonly entry: SlackConnectedChannel;
+  readonly form: BotChannelsForm;
+  readonly locked: boolean;
+  readonly openMenu: () => void;
 }): ReactNode {
-  if (useBotEditorSheet())
-    return (
-      <BotEditorOverlay title="Add channel" onClose={props.onClose}>
-        <div className="min-h-0 overflow-y-auto">{props.children}</div>
-      </BotEditorOverlay>
-    );
-  if (props.anchor === null) return null;
+  const { entry, form } = props;
+  const { provider, installKey } = entry;
+  const on = enabled(entry, form);
+  const handle = handleOfInput(form.handleText);
+  // A refused handle stays in the menu's field; the bot has the stored one.
+  const shown = form.slackRefusal === null ? handle : (entry.handle ?? "");
+  // What turning it on would start is in the channel rules.
+  const rulesMissing = !on && form.channelList !== "ready";
   return (
-    <ChannelSubmenu
-      anchor={props.anchor}
-      name="Add channel"
-      title="Add channel"
-      onClose={props.onClose}
-      footer={null}
-    >
-      {props.children}
-    </ChannelSubmenu>
+    <>
+      {on ? (
+        <ChannelRowDetails>
+          {shown === "" ? null : (
+            <TypedText text={form.slackFallback?.address ?? `@${shown}`} />
+          )}
+          {form.rows.map((row) => (
+            <span
+              key={row.id}
+              className="max-w-full truncate rounded-md bg-foreground/6 px-2 py-1 text-ui-xs text-muted-foreground"
+            >
+              {slackChannelItem(form, row)}
+            </span>
+          ))}
+        </ChannelRowDetails>
+      ) : null}
+      <ChannelSwitch
+        provider={provider}
+        checked={on}
+        disabled={props.locked || rulesMissing || slackBlocked(form, provider)}
+        onChange={(next) => {
+          // Slack needs a handle it takes, and the menu holds the field and
+          // the reason Slack refused it.
+          const usable = isValidHandle(handle);
+          if (next && (!usable || form.slackRefusal !== null)) props.openMenu();
+          if (next && !usable) return;
+          form.setInstall(
+            entry,
+            next
+              ? { provider, installKey, enabled: true, handle }
+              : { provider, installKey, enabled: false, handle: null },
+          );
+        }}
+      />
+    </>
   );
 }
 
@@ -1135,9 +1667,13 @@ function UnavailableChannels({
 function DesktopSlackRows({
   form,
   locked,
+  addLocked,
+  removeLocked,
 }: {
   readonly form: BotChannelsForm;
   readonly locked: boolean;
+  readonly addLocked: boolean;
+  readonly removeLocked: boolean;
 }): ReactNode {
   const [adding, setAdding] = useState(false);
   return (
@@ -1150,6 +1686,7 @@ function DesktopSlackRows({
               row={row}
               form={form}
               locked={locked}
+              removeLocked={removeLocked}
             />
           ))}
         </div>
@@ -1162,7 +1699,7 @@ function DesktopSlackRows({
             size="sm"
             className="self-start"
             disabled={
-              locked ||
+              addLocked ||
               !form.options.data?.some(
                 (option) =>
                   !form.rows.some((row) => row.scopeKey === option.key),
@@ -1179,7 +1716,7 @@ function DesktopSlackRows({
         >
           <SlackChoices
             form={form}
-            locked={locked}
+            locked={addLocked}
             onAdded={() => setAdding(false)}
           />
         </PopoverContent>
@@ -1192,13 +1729,15 @@ function DesktopSlackRow({
   form,
   row,
   locked,
+  removeLocked,
 }: {
   readonly form: BotChannelsForm;
   readonly row: SlackChannelRow;
   readonly locked: boolean;
+  readonly removeLocked: boolean;
 }): ReactNode {
   const { selection } = row;
-  const label = slackLabel(form, row);
+  const mention = slackChannelMention(form, row);
   const emoji = emojiOfInput(selection.emojiName);
   const emojiLabel = emoji ? `:${emoji}:` : "Emoji";
   const summary =
@@ -1211,7 +1750,9 @@ function DesktopSlackRow({
       .join(", ") || "Select";
   return (
     <div className="flex min-w-0 items-center gap-2 px-2 py-1.5">
-      <span className="min-w-0 grow truncate">#{label}</span>
+      <span className="min-w-0 grow truncate">
+        {slackChannelItem(form, row)}
+      </span>
       <span className="shrink-0 text-ui-xs text-muted-foreground">
         Starts on
       </span>
@@ -1222,7 +1763,7 @@ function DesktopSlackRow({
             size="xs"
             variant="outline"
             className="min-w-0 max-w-[42%] shrink"
-            aria-label={`Starts on for #${label}: ${summary}`}
+            aria-label={`Starts on for ${mention}: ${summary}`}
             aria-invalid={!isValidSelection(selection)}
             disabled={locked}
           >
@@ -1233,13 +1774,14 @@ function DesktopSlackRow({
         <PopoverContent
           align="end"
           role="group"
-          aria-label={`Starts on for #${label}`}
+          aria-label={`Starts on for ${mention}`}
           className="w-fit min-w-44 max-w-56"
         >
           <ChannelRules
             row={row}
-            label={label}
+            label={mention}
             locked={locked}
+            removeLocked={removeLocked}
             onChange={(selection) => form.setSelection(row.id, selection)}
             onRemove={null}
           />
@@ -1249,8 +1791,8 @@ function DesktopSlackRow({
         type="button"
         variant="ghost"
         size="icon-xs"
-        aria-label={`Remove #${label}`}
-        disabled={locked}
+        aria-label={`Remove ${mention}`}
+        disabled={removeLocked}
         onClick={() => form.removeChannel(row.id)}
       >
         <X aria-hidden />
@@ -1279,11 +1821,16 @@ function SlackHandle({
     onError: null,
   });
   const handle = handleOfInput(form.handleText);
-  const text = `@${handle}`;
-  if (editing || !isValidHandle(handle) || form.slackRefusal !== null)
+  const phone = useBotEditorSheet();
+  const fallback =
+    form.slackRefusal === "handle_taken" ? null : form.slackFallback;
+  if (phone && fallback === null) return field;
+  const text = fallback?.address ?? `@${handle}`;
+  const needsField = form.slackRefusal !== null && fallback === null;
+  if (editing || !isValidHandle(handle) || needsField)
     return (
       <div
-        ref={editing ? focusHandle : undefined}
+        ref={editing || needsField ? focusHandle : undefined}
         onFocusCapture={() => setEditing(true)}
       >
         {field}
@@ -1304,7 +1851,7 @@ function SlackHandle({
         </button>
         <Button
           type="button"
-          size="icon-xs"
+          size={phone ? "icon-sm-touch" : "icon-xs"}
           variant="ghost"
           aria-label={clipboard.copied ? "Copied" : "Copy text"}
           onClick={() => clipboard.copy(text)}
@@ -1316,146 +1863,11 @@ function SlackHandle({
   );
 }
 
-function RemoveService({
-  entry,
-  form,
-  locked,
-  close,
-}: {
-  readonly entry: BotChannel;
-  readonly form: BotChannelsForm;
-  readonly locked: boolean;
-  readonly close: () => void;
-}): ReactNode {
-  const remove = (): void => {
-    if (entry.state !== "connected") return;
-    const { provider, installKey } = entry;
-    form.setInstall(
-      entry,
-      provider === "slack"
-        ? { provider, installKey, enabled: false, handle: null }
-        : { provider, installKey, enabled: false },
-    );
-    close();
-  };
-  return (
-    <Button
-      type="button"
-      size="sm"
-      className="mr-auto"
-      variant="destructive-ghost"
-      disabled={locked}
-      onClick={remove}
-    >
-      Remove {connectorProviderLabel(entry.provider)}
-    </Button>
-  );
-}
-
-function ChannelPicker(
-  props: ChannelSectionProps & {
-    readonly channels: readonly BotChannel[];
-    readonly installed: readonly ConnectedBotChannel[];
-    readonly setAnchor: (element: HTMLButtonElement | null) => void;
-    readonly locked: boolean;
-  },
-): ReactNode {
-  const { form, installed, channels, setAnchor, locked } = props;
-  const { panel, setPanel } = form;
-  return (
-    <div
-      className={cn("grid min-w-0 gap-2", panel !== "add" && "sm:grid-cols-2")}
-    >
-      {channels.map((entry) => {
-        const { provider } = entry;
-        const name = connectorProviderLabel(provider);
-        const setup =
-          entry.state === "not_connected" && provider !== "telegram";
-        return (
-          <div
-            key={provider}
-            className="flex min-w-0 items-center justify-between gap-2 rounded-lg border border-border/60 p-2"
-          >
-            {setup ? (
-              <>
-                <ChannelTitle provider={provider} />
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="outline"
-                  aria-label={`Connect ${name}`}
-                  disabled={locked}
-                  onClick={() => {
-                    props.onConnect(provider, () => setPanel(provider));
-                  }}
-                >
-                  {BOT_CHANNELS_COPY.connect}
-                </Button>
-              </>
-            ) : (
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                className="w-full justify-between"
-                aria-label={name}
-                ref={panel === provider ? setAnchor : undefined}
-                aria-expanded={panel === provider}
-                disabled={locked || slackBlocked(form, provider)}
-                onClick={() => setPanel(panel === provider ? null : provider)}
-              >
-                <ChannelTitle provider={provider} />
-                {installed.some((item) => item.provider === provider) ? (
-                  <span className="text-ui-xs text-muted-foreground">
-                    Added
-                  </span>
-                ) : (
-                  <Plus aria-hidden />
-                )}
-              </Button>
-            )}
-          </div>
-        );
-      })}
-      {props.mentions?.services.map((service) => {
-        const { provider, choice } = service;
-        const name = connectorProviderLabel(provider);
-        const addedLabel = choice?.state === "removed" ? "Add" : "Added";
-        const label = choice === null ? "Connect" : addedLabel;
-        return (
-          <div
-            key={provider}
-            className="flex min-w-0 items-center justify-between gap-2 rounded-lg border border-border/60 p-2"
-          >
-            <ChannelTitle provider={provider} />
-            <Button
-              type="button"
-              size="xs"
-              variant="outline"
-              aria-label={label + " " + name}
-              disabled={locked || label === "Added" || props.mentions?.pending}
-              onClick={() => {
-                setPanel(null);
-                if (choice === null)
-                  props.onConnect(provider, () =>
-                    props.mentions?.connected(provider),
-                  );
-                else props.mentions?.choose(service, "everywhere", []);
-              }}
-            >
-              {label}
-            </Button>
-          </div>
-        );
-      })}
-    </div>
-  );
-}
-
 function channelDetails({
   entry,
   form,
   locked,
+  removeLocked,
   row,
   onRules,
   back,
@@ -1463,29 +1875,27 @@ function channelDetails({
   readonly entry: BotChannel;
   readonly form: BotChannelsForm;
   readonly locked: boolean;
+  readonly removeLocked: boolean;
   readonly row: SlackChannelRow | undefined;
   readonly onRules: ((id: string) => void) | null;
   readonly back: () => void;
 }): ReactNode {
-  if (entry.provider === "telegram")
-    return <TelegramChannel form={form} entry={entry} locked={locked} />;
-  if (entry.state !== "connected") return null;
-  if (entry.provider !== "slack")
-    return <ScopedPicker entry={entry} form={form} locked={locked} />;
+  if (entry.state !== "connected" || entry.provider !== "slack") return null;
   if (row === undefined)
     return (
       <SlackPicker
-        entry={entry}
         form={form}
         locked={locked}
+        removeLocked={removeLocked}
         onRules={onRules}
       />
     );
   return (
     <ChannelRules
       row={row}
-      label={slackLabel(form, row)}
+      label={slackChannelMention(form, row)}
       locked={locked}
+      removeLocked={removeLocked}
       onChange={(selection) => form.setSelection(row.id, selection)}
       onRemove={() => {
         form.removeChannel(row.id);

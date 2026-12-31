@@ -13,12 +13,18 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { act, renderHook } from "@testing-library/react";
 import type { ManagedCommand } from "@traycer/protocol/host/managed-command/unary-schemas";
+import { runningShell } from "@/stores/chats/test-support/running-shell";
 import {
   chatSessionWaitingReason,
   epicWaitingReasonFromSessions,
   useEpicActivityStatus,
   useEpicWaitingReason,
 } from "@/hooks/epic/use-epic-activity-status";
+import {
+  coolAllEpics,
+  rowAhead,
+  warmEpicAhead,
+} from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import {
   __getChatSessionRegistryForTests,
@@ -105,22 +111,6 @@ function registerChatSession(
   handle.store.setState({ managedCommands: [...managedCommands] });
 }
 
-function runningShell(chatId: string): ManagedCommand {
-  return {
-    id: `cmd-${chatId}`,
-    monitoring: false,
-    description: "dev server",
-    command: "tail -f deploy.log",
-    cwd: "/work/repo",
-    cadence: { debounceMs: 500, maxWaitMs: 15_000, throttleMs: 5_000 },
-    status: { state: "running", pid: 4242, startedAtMs: 1 },
-    chatId,
-    relaunchOnHostRestart: false,
-    createdAtMs: 1,
-    updatedAtMs: 1,
-  };
-}
-
 function publishWorking(
   agentIds: readonly string[],
   turnIds: readonly string[],
@@ -134,7 +124,7 @@ function publishWorking(
 }
 
 afterEach(() => {
-  __getOpenEpicRegistryForTests().disposeAll();
+  coolAllEpics();
   disposeAllChatSessions();
   resetAgentActivity();
 });
@@ -172,6 +162,29 @@ describe("useEpicActivityStatus", () => {
       publishWorking([AGENT_ID], [AGENT_ID]);
     });
     expect(result.current).toBe("idle");
+  });
+
+  it("reads a chat drawn ahead of the task's list as that will leave it", () => {
+    const { say, listed } = warmEpicAhead(EPIC_ID, [rowAhead(AGENT_ID, {})]);
+    registerChatSession(AGENT_ID, []);
+    setChatGates(AGENT_ID, {
+      pendingApprovals: [COMMAND_APPROVAL],
+      pendingFileEditApprovals: [],
+      pendingInterviews: [],
+    });
+    const { result } = renderHook(() => ({
+      status: useEpicActivityStatus(EPIC_ID),
+      reason: useEpicWaitingReason(EPIC_ID),
+    }));
+    act(() => {
+      publishWorking([AGENT_ID], [AGENT_ID]);
+    });
+    expect(result.current).toEqual({ status: "turn", reason: "approval" });
+
+    say("ended");
+    expect(result.current).toEqual({ status: "idle", reason: null });
+    listed();
+    expect(result.current).toEqual({ status: "turn", reason: "approval" });
   });
 
   it("stops filtering once the epic's session is evicted from the MRU", () => {

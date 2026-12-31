@@ -17,6 +17,8 @@ import {
   type StatusGlyphStatus,
 } from "@/components/notifications/status-glyph";
 import { StatusDot } from "@/components/notifications/status-dot";
+import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
 
 export const BACKGROUND_ACTIVITY_TITLE = "Background activity — agent idle";
@@ -85,8 +87,10 @@ interface NotificationIndicatorIconProps {
    * draws it as a status dot after a title, named "Failed", "Needs you" or
    * "Unread", and while it runs `runningTitle` or the background title;
    * nothing where the agent's activity is not known here (`unserved`).
+   * `words` draws it after a History row's title: moving dots while it runs,
+   * the words "Needs you" or "Failed", and a dot for the quieter states.
    */
-  readonly presentation: "glyph" | "dot";
+  readonly presentation: "glyph" | "dot" | "words";
 }
 
 /**
@@ -159,15 +163,25 @@ function IndicatorToneStatus(props: {
   return (
     <GlyphStatus
       status={props.tone}
-      tooltip={
-        props.indicatorProps.presentation === "dot"
-          ? TONE_DOT_LABEL[props.tone.testId]
-          : props.tone.title
-      }
+      tooltip={indicatorToneLabel(
+        props.tone,
+        props.indicatorProps.presentation,
+      )}
       testId={`${props.indicatorProps.testIdPrefix}-${props.tone.testId}-${props.indicatorProps.subjectId}`}
       indicatorProps={props.indicatorProps}
     />
   );
+}
+
+/** A dot has only its name to say the state; a glyph and a word say more. */
+function indicatorToneLabel(
+  tone: IndicatorTone,
+  presentation: NotificationIndicatorIconProps["presentation"],
+): string {
+  const dot =
+    presentation === "dot" ||
+    (presentation === "words" && tone.testId === "done");
+  return dot ? TONE_DOT_LABEL[tone.testId] : tone.title;
 }
 
 function GlyphStatus(props: {
@@ -181,18 +195,55 @@ function GlyphStatus(props: {
       indicatorProps={props.indicatorProps}
       tooltip={props.tooltip}
     >
-      {props.indicatorProps.presentation === "dot" ? (
-        <StatusDot status={props.status} testId={props.testId} />
-      ) : (
-        <StatusGlyph
-          status={props.status}
-          className="size-3.5"
-          testId={props.testId}
-          label={null}
-        />
-      )}
+      <IndicatorMark
+        presentation={props.indicatorProps.presentation}
+        status={props.status}
+        testId={props.testId}
+      />
     </IndicatorSpan>
   );
+}
+
+function IndicatorMark(props: {
+  readonly presentation: NotificationIndicatorIconProps["presentation"];
+  readonly status: StatusGlyphStatus;
+  readonly testId: string;
+}): ReactNode {
+  const { status, testId } = props;
+  if (props.presentation === "glyph") {
+    return (
+      <StatusGlyph
+        status={status}
+        className="size-3.5"
+        testId={testId}
+        label={null}
+      />
+    );
+  }
+  if (props.presentation === "words") {
+    if (status === "running") {
+      return (
+        <AgentSpinningDots
+          variant="typing"
+          tone="muted"
+          className={undefined}
+          testId={testId}
+        />
+      );
+    }
+    if (typeof status !== "string" && status.testId !== "done") {
+      return (
+        <Badge
+          variant={status.testId === "failure" ? "destructive" : "warning"}
+          size="xs"
+          data-testid={testId}
+        >
+          {TONE_DOT_LABEL[status.testId]}
+        </Badge>
+      );
+    }
+  }
+  return <StatusDot status={status} testId={testId} />;
 }
 
 /**
@@ -227,7 +278,8 @@ function IndicatorSpan(props: {
         role="status"
         aria-label={props.tooltip}
         className={cn(
-          "inline-flex size-3.5 shrink-0 items-center justify-center",
+          "inline-flex shrink-0 items-center justify-center",
+          props.indicatorProps.presentation === "words" ? "h-4" : "size-3.5",
           props.indicatorProps.className,
         )}
         style={props.indicatorProps.style}

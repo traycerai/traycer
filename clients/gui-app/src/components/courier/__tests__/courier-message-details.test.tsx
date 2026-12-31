@@ -1,3 +1,4 @@
+import { FULL_META } from "@/components/courier/__tests__/courier-send-fixtures";
 import { NO_EXCHANGE_PEERS } from "@/components/courier/courier-bot-exchanges";
 import { cleanup, render, screen, within } from "@testing-library/react";
 import { DeliverableResizeObserver } from "@/__tests__/deliverable-resize-observer";
@@ -72,20 +73,6 @@ const STARTED_AGENT_LINE = "Sent by an agent this bot started";
 const SENT_AT = new Date(2026, 2, 3, 9, 20, 45).getTime();
 const TURN_STARTED_AT = new Date(2026, 2, 3, 9, 10, 0).getTime();
 const TURN_COMPLETED_AT = new Date(2026, 2, 3, 9, 30, 0).getTime();
-
-const FULL_META: AssistantTurnMeta = {
-  provider: "claude",
-  providerLabel: "Claude Code",
-  profileLabel: "Work profile",
-  envCredentialVar: null,
-  modelLabel: "Opus 5",
-  reasoningEffort: "high",
-  reasoningEffortLabel: "High",
-  serviceTier: "fast",
-  serviceTierLabel: "Fast",
-  costUsd: 0.42,
-  costEstimated: false,
-};
 
 /** The turn's segments as the bots view draws them. */
 function projected(

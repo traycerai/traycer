@@ -1017,6 +1017,17 @@ describe("<GitDiffPanelBodyLive /> workspace switcher integration", () => {
     ).toBeNull();
   });
 
+  it("draws one More Git Diff actions button between the panel's header and body on a phone", async () => {
+    testState.mobile = true;
+    testState.rows = [testState.rows[1]];
+    renderPanelWithControls(null);
+    await screen.findByTestId("file-list-/other");
+
+    expect(
+      screen.getAllByRole("button", { name: "More Git Diff actions" }),
+    ).toHaveLength(1);
+  });
+
   it("displays the root with changes without saving a selection", () => {
     renderPanelWithControls(null);
     expect(
@@ -1325,19 +1336,22 @@ describe("<GitDiffPanelBodyLive /> workspace switcher integration", () => {
     expect(screen.queryByText("Add a folder to see changes")).toBeNull();
   });
 
-  it("keeps the dead empty state when every non-git row is a resolved fact", () => {
-    testState.rows = [
-      row({
-        isGitRepo: false,
-        repoIdentifier: null,
-        branch: null,
-        isGitResolvePending: false,
-      }),
-    ];
-    renderPanel(rootSelected);
+  it("asks for a folder when the task has none", () => {
+    testState.rows = [];
+    renderPanel(null);
 
     expect(screen.getByText("Add a folder to see changes")).toBeDefined();
-    expect(screen.queryByTestId("diff-loading-skeleton")).toBeNull();
+  });
+
+  it("explains why the attached folder has no Git changes", () => {
+    testState.rows = [
+      row({ isGitRepo: false, repoIdentifier: null, branch: null }),
+    ];
+    renderPanel(null);
+
+    expect(
+      screen.getByText("No Git repository in this task's folders"),
+    ).toBeDefined();
   });
 
   it("renders an unverified row as a muted checking badge in the switcher", () => {

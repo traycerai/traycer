@@ -5,6 +5,7 @@
   },
   "targets": {
     "test": {
+      "cache": false,
       "executor": "nx:run-commands",
       "options": {
         "command": "vitest run --config scripts/vitest.config.ts",
@@ -19,6 +20,7 @@
         "{projectRoot}/vitest.config.*",
         "{workspaceRoot}/.github/workflows/*.yml",
         "{workspaceRoot}/.github/workflows/*.yaml",
+        "{workspaceRoot}/.github/actions/**/*",
         "{workspaceRoot}/.github/pre-commit-requirements.txt",
         "{workspaceRoot}/.pre-commit-config.yaml",
         "{workspaceRoot}/nx.json",

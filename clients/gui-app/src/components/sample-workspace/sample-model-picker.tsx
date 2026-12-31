@@ -103,6 +103,7 @@ function SampleModelPickerBody(): ReactNode {
       onProfileChange={sampleNoop}
       onRefreshCatalog={async () => {}}
       hostUnavailableLabel={null}
+      refreshDisabledReason={undefined}
       onOpenProviderSettings={sampleNoop}
       onOpenHostUpdates={sampleNoop}
       onClosePicker={sampleNoop}

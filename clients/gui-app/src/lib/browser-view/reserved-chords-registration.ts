@@ -107,6 +107,10 @@ const APP_FORWARDED_ACTIONS: readonly ActionId[] = [
   "epic.close",
   "tab.next",
   "tab.prev",
+  "attention.next",
+  "attention.prev",
+  "attention.unread",
+  "attention.needsYou",
   "epic.next",
   "epic.prev",
 ];

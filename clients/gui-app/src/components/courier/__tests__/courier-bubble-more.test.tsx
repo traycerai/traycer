@@ -1,3 +1,9 @@
+import { CourierActionRoom } from "@/components/courier/courier-action-room";
+import { TranscriptEndInsetContext } from "@/components/chat/transcript-end-inset-context";
+import {
+  useLayoutStore,
+  DEFAULT_LAYOUT_SNAPSHOT,
+} from "@/stores/layout/layout-store";
 import { useState, type ReactNode } from "react";
 import { DeliverableResizeObserver } from "@/__tests__/deliverable-resize-observer";
 import {
@@ -10,6 +16,7 @@ import {
   type Mock,
 } from "vitest";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -74,7 +81,7 @@ const SCOPE: CourierChatScope = {
 };
 
 function copyEntry(copied: boolean): CourierBubbleMoreEntry {
-  return { kind: "copy-text", copied, onCopy: vi.fn() };
+  return { kind: "copy-text", copying: false, copied, onCopy: vi.fn() };
 }
 
 /** Two entries of one kind: the menu has two items though only Copy exists. */
@@ -90,16 +97,22 @@ function installClipboard(): Mock<(value: string) => Promise<void>> {
   return writeText;
 }
 
+/** How far down `TappableBubble`'s message is drawn. */
+let bubbleTop = 300;
+
 beforeEach(() => {
   // jsdom has no ResizeObserver for the message action capsule layout.
   vi.stubGlobal("ResizeObserver", DeliverableResizeObserver);
+  useLayoutStore.setState(DEFAULT_LAYOUT_SNAPSHOT);
   mobile.phone = false;
+  bubbleTop = 300;
 });
 
 afterEach(() => {
   cleanup();
   coolAllEpics();
   Reflect.deleteProperty(navigator, "clipboard");
+  vi.useRealTimers();
 });
 
 function renderIn(ui: React.ReactNode): void {
@@ -152,6 +165,54 @@ describe("CourierBubbleMore", () => {
 });
 
 describe("a bot's bubble in its conversation", () => {
+  it("keeps Copy text focused as the same actions move, clearing the composer inset on leaving Below", () => {
+    renderIn(
+      <CourierActionRoom enabled marksAtRight={false}>
+        <TranscriptEndInsetContext value={72}>
+          <TappableBubble words="hello" />
+        </TranscriptEndInsetContext>
+      </CourierActionRoom>,
+    );
+    const line = screen.getByTestId("courier-bubble-line");
+    // Leave Beside after it measured a narrow pane. The pane may have
+    // widened while the measuring node was gone.
+    act(() => {
+      useLayoutStore
+        .getState()
+        .setRegionValues("messageButtons", { position: "beside" });
+    });
+    const room = screen.getByTestId("courier-action-room");
+    const rem = room.firstElementChild?.firstElementChild;
+    if (!(rem instanceof HTMLElement)) throw new Error("missing rem probe");
+    rem.style.height = "16px";
+    Object.defineProperty(room, "clientWidth", { value: 100 });
+    Object.defineProperty(rem, "offsetWidth", { value: 100 });
+    act(() => DeliverableResizeObserver.deliver());
+    expect(
+      within(line).getByRole("button", { name: "Message actions" }),
+    ).not.toBeNull();
+    act(() => {
+      useLayoutStore
+        .getState()
+        .setRegionValues("messageButtons", { position: "above" });
+    });
+    const copy = within(line).getByRole("button", { name: "Copy text" });
+    act(() => copy.focus());
+    expect(document.activeElement).toBe(copy);
+    for (const position of ["below", "beside", "above"] as const) {
+      act(() => {
+        useLayoutStore
+          .getState()
+          .setRegionValues("messageButtons", { position });
+      });
+      expect(document.activeElement).toBe(copy);
+      expect(line.style.bottom).toBe(position === "below" ? "72px" : "");
+      expect(screen.queryByTestId("courier-action-room") !== null).toBe(
+        position === "beside",
+      );
+    }
+  });
+
   it("copies its text from the Copy text button, and the status reads Copied once the write lands", async () => {
     const writeText = installClipboard();
     renderIn(
@@ -204,7 +265,11 @@ describe("a bot's bubble in its conversation", () => {
 describe("on a phone", () => {
   it("draws Copy text as a menu row in the focus overlay a tap on the bubble opens", () => {
     mobile.phone = true;
-    renderIn(<TappableBubble />);
+    renderIn(
+      <CourierTouchLayer holdView={noHold}>
+        <TappableBubble words="hello" />
+      </CourierTouchLayer>,
+    );
     expect(
       screen.queryByRole("dialog", { name: "Message actions" }),
     ).toBeNull();
@@ -218,43 +283,114 @@ describe("on a phone", () => {
     const reply = within(menu).getByRole("menuitem", { name: "Reply" });
     expect(copy.className).toBe(reply.className);
   });
+
+  it("opens a message tapped while typing only once it and the chat's foot have come to rest", () => {
+    vi.useFakeTimers({
+      toFake: ["requestAnimationFrame", "cancelAnimationFrame", "performance"],
+    });
+    mobile.phone = true;
+    let footBottom = 500;
+    renderIn(
+      <>
+        <input aria-label="Composer" />
+        <div
+          data-chat-transcript=""
+          ref={(chat) => {
+            if (chat !== null) {
+              chat.getBoundingClientRect = () =>
+                new DOMRect(0, 0, 400, footBottom);
+            }
+          }}
+        >
+          <CourierTouchLayer holdView={noHold}>
+            <TappableBubble words="hello" />
+            <TappableBubble words="goodbye" />
+          </CourierTouchLayer>
+        </div>
+      </>,
+    );
+    screen.getByRole("textbox", { name: "Composer" }).focus();
+    const tap = (words: string): void => {
+      fireEvent.pointerDown(screen.getByText(words));
+      fireEvent.click(screen.getByText(words));
+    };
+    const actions = (): HTMLElement | null =>
+      screen.queryByRole("dialog", { name: "Message actions" });
+
+    tap("hello");
+    // The tap put the keyboard away: the chat glides down into its room, and
+    // the message with it, so a second tap lands on another message.
+    expect(document.activeElement).toBe(document.body);
+    tap("goodbye");
+    eightFrames(() => {
+      bubbleTop += 20;
+    });
+    expect(actions()).toBeNull();
+
+    // The message stands, cut off at the chat's foot, as the chat grows.
+    eightFrames(() => {
+      footBottom += 20;
+    });
+    expect(actions()).toBeNull();
+
+    act(() => {
+      vi.advanceTimersByTime(100);
+    });
+    // Each message's own control for its actions, in the chat's order.
+    expect(
+      screen
+        .getAllByRole("button", { name: "Message actions", hidden: true })
+        .map((trigger) => trigger.getAttribute("aria-expanded")),
+    ).toEqual(["true", "false"]);
+  });
 });
 
-/** A bubble in a touch layer, as the conversation draws one, with its actions. */
-function TappableBubble(): ReactNode {
+/** Eight animation frames, `move` ahead of each: more than a still wait takes. */
+function eightFrames(move: () => void): void {
+  for (let frame = 0; frame < 8; frame += 1) {
+    move();
+    act(() => {
+      vi.advanceTimersToNextFrame();
+    });
+  }
+}
+
+/** A bubble as the conversation draws one in its touch layer, with its actions. */
+function TappableBubble(props: { readonly words: string }): ReactNode {
   const [bubble, setBubble] = useState<HTMLElement | null>(null);
-  const [column, setColumn] = useState<HTMLElement | null>(null);
   const bindBubble = (el: HTMLDivElement | null): void => {
     if (el !== null) {
-      el.getBoundingClientRect = () => new DOMRect(16, 300, 200, 40);
+      el.getBoundingClientRect = () => new DOMRect(16, bubbleTop, 200, 40);
     }
     setBubble(el);
   };
   return (
-    <CourierTouchLayer holdView={noHold}>
-      <div ref={setColumn}>
-        <div ref={bindBubble} data-courier-bubble-box="">
-          hello
-        </div>
-        <CourierBubbleLine
-          align="end"
-          bubble={bubble}
-          column={column}
-          actions={
-            <CourierBubbleActions
-              scope={SCOPE}
-              author="You"
-              anchor={{ messageId: "m-1", at: null, text: "hello" }}
-              rowId="m-1"
-              quoted={{ kind: "message", messageId: "m-1" }}
-              details={null}
-              more={[copyEntry(false)]}
-              react={null}
-              edit={null}
-            />
-          }
-        />
+    <div data-courier-bubble-group="">
+      <div ref={bindBubble} data-courier-bubble-box="">
+        {props.words}
       </div>
-    </CourierTouchLayer>
+      <CourierBubbleLine
+        align="end"
+        bubble={bubble}
+        actions={
+          <CourierBubbleActions
+            scope={SCOPE}
+            author="You"
+            anchor={{
+              messageId: props.words,
+              at: null,
+              text: props.words,
+              from: "bot",
+            }}
+            rowId={props.words}
+            quoted={{ kind: "message", messageId: props.words }}
+            details={null}
+            more={[copyEntry(false)]}
+            react={null}
+            edit={null}
+          />
+        }
+      />
+    </div>
   );
 }

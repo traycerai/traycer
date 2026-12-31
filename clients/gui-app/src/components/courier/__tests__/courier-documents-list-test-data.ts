@@ -1,3 +1,4 @@
+import { WHOLE_LIST_MODE } from "@/stores/epics/open-epic/test-support/whole-list-mode";
 import {
   chatProjection,
   warmEpic,
@@ -36,6 +37,7 @@ export function openDocumentTask(
   if (handle === null) throw new Error("document task is not warm");
   handleHostIds.set(handle, DOCUMENT_HOST_ID);
   handle.store.setState({
+    artifactRecordMode: WHOLE_LIST_MODE,
     artifacts: {
       allIds: artifacts.map((artifact) => artifact.id),
       byId: Object.fromEntries(

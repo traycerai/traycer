@@ -23,6 +23,7 @@ import {
   onTestFinished,
   vi,
 } from "vitest";
+import { __setBootIdForTest } from "@traycer/protocol/config/boot-id";
 import { HOST_STORE_FORMAT_REFUSAL_MESSAGE } from "@traycer-clients/shared/host-update/store-format-refusal-copy";
 import { config } from "../../config";
 import { makeMldsaKey } from "../../registry/__tests__/mldsa-test-helpers";
@@ -105,6 +106,25 @@ afterAll(() => {
 // live `pid.json` and would classify a developer's own host as activation
 // debt and RESTART it from a unit test, and the inner CLI lock is the
 // operator's real `~/.traycer/cli/.lock`.
+
+const stageReadFault = vi.hoisted(() => ({ path: "", reads: 0 }));
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return {
+    ...actual,
+    readFile: async (...args: Parameters<typeof actual.readFile>) => {
+      if (
+        String(args[0]) === stageReadFault.path &&
+        ++stageReadFault.reads === 3
+      ) {
+        throw Object.assign(new Error("simulated staged record I/O error"), {
+          code: "EIO",
+        });
+      }
+      return actual.readFile(...args);
+    },
+  };
+});
 
 const currentHome = { value: "" };
 vi.mock("../../store/paths", async () => {
@@ -588,14 +608,14 @@ vi.mock("../../registry", async (importOriginal) => {
 // `index.ts` is the thing under test on those two pins, not this.
 vi.mock("../../runner/runner", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../runner/runner")>();
-  return {
-    ...actual,
-    runCommand: async (
-      fn: import("../../runner/runner").CommandFn,
-    ): Promise<void> => {
-      await fn(shellContext());
-    },
+  // Windows host commands use the exit-aware runner. Let the same
+  // parser assertions observe its rejection without exiting Vitest.
+  const invoke = async (
+    fn: import("../../runner/runner").CommandFn,
+  ): Promise<void> => {
+    await fn(shellContext());
   };
+  return { ...actual, runCommand: invoke, runCommandWithExit: invoke };
 });
 
 // `resolveUpdatePlan` stays REAL - the advisory plan is under test, and its
@@ -645,6 +665,7 @@ import {
   type HostUpdateAttemptRecord,
   type UpdateAttemptLockHandle,
 } from "@traycer-clients/shared/host-update";
+import { commitExecutorOnlyAttemptMutation } from "@traycer-clients/shared/host-update/store";
 import { encodeInstallGeneration } from "@traycer-clients/shared/host-version/install-generation";
 import {
   decodeUpdateDispatchAck,
@@ -677,6 +698,7 @@ import { hostStagedDir } from "../../store/paths";
 import { CLI_ERROR_CODES, CliError, cliError } from "../../runner/errors";
 import { probeAttemptHolder } from "@traycer-clients/shared/host-update";
 import * as updateOriginBinding from "../update-origin-binding";
+import * as installerModule from "../../installer/install";
 import { describeUpdateLockHolder } from "../update-contender";
 import { SERVICE_KEPT_DISABLED_WARNING } from "../../service/registration-owner";
 import { SERVICE_TASK_NOT_OWNED_MESSAGE } from "../../service/platforms/windows-task-gate";
@@ -2882,6 +2904,94 @@ describe("runHostUpdate - bound intents", () => {
     expect(outcome.legacy.version).toBe("2.0.0");
   });
 
+  it("bound continue resumes both old and replacement parks through an absent stage and reparks with each fresh fingerprint", async () => {
+    await seedInstalled("1.0.0");
+    world.runningVersion = "1.0.0";
+    world.latest = "2.0.0";
+    allowReleasedChannelOrigin();
+    mocks.applyHostWithAttempt.mockRejectedValueOnce(busyError());
+    await expect(
+      runUpdate({ env: { TRAYCER_HOST_UPDATE_TRIGGER: "automatic" } }),
+    ).rejects.toMatchObject({ code: CLI_ERROR_CODES.HOST_BUSY });
+    const oldPark = await requireRecord();
+    expect(oldPark.trigger).toBe("automatic");
+
+    await seedStaged(null);
+    mocks.transferStageIds.length = 0;
+    mocks.applyHostWithAttempt.mockRejectedValueOnce(busyError());
+    await expect(
+      runUpdate({ intent: "continue", expectAttempt: oldPark.attemptId }),
+    ).rejects.toMatchObject({ code: CLI_ERROR_CODES.HOST_BUSY });
+    const oldRepark = await requireRecord();
+    const oldFreshFingerprint = mocks.transferStageIds[0];
+    expect(oldRepark).toMatchObject({
+      attemptId: oldPark.attemptId,
+      targetVersion: "2.0.0",
+      phase: "waiting-for-work",
+      claim: { stageFingerprint: oldFreshFingerprint },
+    });
+    expect(oldRepark.generation).toBeGreaterThan(oldPark.generation);
+    expect(oldFreshFingerprint).not.toBe(oldPark.claim?.stageFingerprint);
+
+    await seedStaged(null);
+    const lock = await acquireUpdateAttemptLock({
+      hostHomeDir: currentHome.value,
+      reason: "seed-replacement-park",
+      waitMs: 0,
+      pollIntervalMs: 25,
+    });
+    if (lock.kind !== "acquired") throw new Error("park lock was not free");
+    let replacementId = "replacement-automatic-park";
+    try {
+      if (oldRepark.claim === undefined) throw new Error("park had no claim");
+      const replacement = await commitExecutorOnlyAttemptMutation({
+        handle: lock.handle,
+        intent: {
+          kind: "replace-automatic-park",
+          request: {
+            targetVersion: "3.0.0",
+            trigger: "automatic",
+            action: "start",
+            expected: attemptIdentityOf(oldRepark),
+            newAttemptId: replacementId,
+            initialPhase: "preparing",
+            initialContinuation: null,
+            claim: {
+              ...oldRepark.claim,
+              stageFingerprint: "replacement-stage-fingerprint",
+            },
+            nowIso: "2026-01-01T00:03:00.000Z",
+          },
+        },
+      });
+      expect(replacement.kind).toBe("committed");
+      if (replacement.kind !== "committed") return;
+      replacementId = replacement.record.attemptId;
+    } finally {
+      await lock.handle.release();
+    }
+    world.latest = "3.0.0";
+    mocks.transferStageIds.length = 0;
+    mocks.applyHostWithAttempt.mockRejectedValueOnce(busyError());
+    await expect(
+      runUpdate({ intent: "continue", expectAttempt: replacementId }),
+    ).rejects.toMatchObject({ code: CLI_ERROR_CODES.HOST_BUSY });
+
+    const replacementRepark = await requireRecord();
+    const replacementFreshFingerprint = mocks.transferStageIds[0];
+    expect(replacementRepark).toMatchObject({
+      attemptId: replacementId,
+      targetVersion: "3.0.0",
+      phase: "waiting-for-work",
+      claim: { stageFingerprint: replacementFreshFingerprint },
+    });
+    expect(replacementFreshFingerprint).not.toBe(
+      "replacement-stage-fingerprint",
+    );
+    expect(replacementRepark.generation).toBeGreaterThan(1);
+    expect(mocks.stopHostForRestartWithAttempt).not.toHaveBeenCalled();
+  });
+
   it("continue whose stage another actor consumed, installed AND activated: superseded, exit 0, nothing restarted (D-47b)", async () => {
     // The corner where the world is right and only the RECORD stands in the
     // way. A `resume-apply` continuation may not write `complete` before it
@@ -3838,6 +3948,39 @@ describe("runHostUpdate - bound intents", () => {
       kind: "claimed",
       attemptId,
     });
+  });
+
+  it("does not apply or replace a higher stage when the resumed stage record read fails", async () => {
+    await seedInstalled("1.0.0");
+    world.runningVersion = "1.0.0";
+    const attemptId = await parkUpgrade("2.0.0");
+    await seedStaged("3.0.0");
+    const stagedBefore = world.stageId;
+    const stagePath = join(hostStagedDir(ENVIRONMENT), "staged.json");
+    // Allow parkNeedsTransfer and resolveUpdatePlan, then fail resumedApplyArm.
+    stageReadFault.path = stagePath;
+    onTestFinished(() => {
+      stageReadFault.path = "";
+      stageReadFault.reads = 0;
+    });
+
+    await expect
+      .soft(
+        runUpdate({
+          intent: "continue",
+          expectAttempt: attemptId,
+          versionRequest: "2.0.0",
+          ackNonce: "nonce-abcdefgh",
+        }),
+      )
+      .rejects.toThrow("simulated staged record I/O error");
+
+    expect(mocks.downloadAndStageHostInSegment).not.toHaveBeenCalled();
+    expect(mocks.applyHostWithAttempt).not.toHaveBeenCalled();
+    expect(world.installedVersion).toBe("1.0.0");
+    expect(world.stagedVersion).toBe("3.0.0");
+    expect(world.stageId).toBe(stagedBefore);
+    expect((await readHostStagedRecord(ENVIRONMENT))?.version).toBe("3.0.0");
   });
 
   it("a resumed park whose stage was replaced AT THE SAME VERSION is refused by the claim's fingerprint", async () => {
@@ -5409,6 +5552,33 @@ describe("ported: update-progress marker (T16)", () => {
     });
   });
 
+  it("records a disk-full refusal with the same message in the attempt and the marker", async () => {
+    await seedInstalled("1.0.0");
+    world.runningVersion = "1.0.0";
+    const message = "Not enough disk space. Free up at least 320 MB.";
+    mocks.applyHostWithAttempt.mockRejectedValue(
+      cliError({
+        code: CLI_ERROR_CODES.HOST_DISK_FULL,
+        message,
+        details: {},
+        exitCode: 1,
+      }),
+    );
+
+    await expect(runUpdate({})).rejects.toMatchObject({
+      code: "E_HOST_DISK_FULL",
+      message,
+    });
+
+    const record = await requireRecord();
+    expect(record.phase).toBe("failed");
+    expect(record.error).toMatchObject({ code: "E_HOST_DISK_FULL", message });
+    expect(mocks.disk.current).toMatchObject({
+      state: "failed",
+      error: message,
+    });
+  });
+
   it("never writes a marker for an already-at-latest run that applies nothing", async () => {
     await seedInstalled("2.0.0");
     world.runningVersion = "2.0.0";
@@ -5943,26 +6113,47 @@ describe("ported: update-progress marker (T16)", () => {
   // conclude, and a script polling the record must not read this run as done.
   // -------------------------------------------------------------------------
   it.each([
-    { refusal: "rejected" as const },
-    { refusal: "durability-unverified" as const },
+    {
+      refusal: "rejected" as const,
+      reason: "record-fail-closed",
+      wording: "was refused (record-fail-closed), and the next run",
+    },
+    {
+      refusal: "durability-unverified" as const,
+      reason: null,
+      wording: "was refused, and the next run",
+    },
   ])(
     "Q11: a $refusal completion write leaves the record alone and exits non-zero",
-    async ({ refusal }) => {
+    async ({ refusal, reason, wording }) => {
       await seedInstalled("1.0.0");
       world.runningVersion = "1.0.0";
       mocks.refuseCompletion = refusal;
 
-      await expect(runUpdate({})).rejects.toMatchObject({
+      const failure = await runUpdate({}).then(
+        () => null,
+        (caught: unknown) => caught,
+      );
+      expect(failure).toMatchObject({
         code: CLI_ERROR_CODES.HOST_UPDATE_RECORD_NOT_CONCLUDED,
         exitCode: 1,
-        // The refusal kind is reported, and it is the ONLY thing that differs
-        // between these two rows. Everything asserted below is identical.
+        // The refusal and its reason are reported, and they are the ONLY
+        // things that differ between these two rows. Everything asserted about
+        // the disk below is identical.
+        message: expect.stringContaining(wording),
         details: {
           environment: ENVIRONMENT,
           version: "2.0.0",
           outcome: refusal,
+          reason,
         },
       });
+      // A durability cause is free text from the file system.
+      if (!(failure instanceof CliError))
+        throw new Error("expected a CliError");
+      expect(JSON.stringify([failure.message, failure.details])).not.toContain(
+        "post-write-roundtrip-mismatch",
+      );
 
       // The update itself WORKED - that is the whole premise, and the reason
       // stamping a failure would be a lie rather than a pessimism.
@@ -6093,6 +6284,324 @@ describe("ported: update-progress marker (T16)", () => {
     expect(record.error).toBeNull();
     // The trace is the direct evidence: no `failed` write was even attempted.
     expect(phaseTrace()).not.toContain("failed");
+  });
+
+  /** What one check of the host finds, once the target has been applied. */
+  type HostReading =
+    | "healthy"
+    | "unanswered"
+    | "refused"
+    | "replaced"
+    | "install-unreadable";
+
+  function observationOfReading(
+    reading: HostReading,
+  ): AttemptRecoveryEvidenceObservation {
+    const healthy = observationOfWorld();
+    switch (reading) {
+      case "healthy":
+        return healthy;
+      case "unanswered":
+        return {
+          ...healthy,
+          evidence: { ...healthy.evidence, running: { kind: "unreadable" } },
+          runningDiagnosis: "host-rpc-unreachable",
+          identityCompared: false,
+        };
+      case "refused":
+        return {
+          ...healthy,
+          evidence: { ...healthy.evidence, running: { kind: "unreadable" } },
+          runningDiagnosis: "host-refuses-authenticated-rpc",
+          runningRefusal:
+            "UNAUTHORIZED: no applicable key found in the JSON Web Key Set",
+          identityCompared: false,
+        };
+      case "replaced":
+        return {
+          ...healthy,
+          evidence: {
+            ...healthy.evidence,
+            installed: { kind: "verified", version: "2.0.1" },
+          },
+        };
+      case "install-unreadable":
+        return {
+          ...healthy,
+          evidence: { ...healthy.evidence, installed: { kind: "unreadable" } },
+          installIdentity: null,
+        };
+    }
+  }
+
+  const READINGS_BUDGET_MS = 60_000;
+
+  interface RunWithReadings {
+    readonly failure: unknown;
+    /** Both `null` when the run never got to a check of the host. */
+    readonly recordAtFirstCheck: string | null;
+    readonly markerAtFirstCheck: HostUpdateProgress | null;
+  }
+
+  /**
+   * One update whose checks of the host find `readings`, in order. A check
+   * after a healthy one is the completion's own, under its lock. A check past
+   * the end of the list throws, so a run that goes on too long cannot pass.
+   *
+   * Each check moves `Date.now` on by `checkTakesMs`, so the time limit is
+   * reached after a known number of checks whatever the machine's speed.
+   */
+  async function runUpdateWithReadings(
+    readings: readonly HostReading[],
+    checkTakesMs: number,
+  ): Promise<RunWithReadings> {
+    await seedInstalled("1.0.0");
+    world.runningVersion = "1.0.0";
+    const realNow = Date.now.bind(Date);
+    let checksTookMs = 0;
+    const clock = vi
+      .spyOn(Date, "now")
+      .mockImplementation(() => realNow() + checksTookMs);
+    onTestFinished(() => {
+      clock.mockRestore();
+    });
+    const recordPath = updateAttemptRecordPath(currentHome.value);
+    let recordAtFirstCheck: string | null = null;
+    let markerAtFirstCheck: HostUpdateProgress | null = null;
+    let checks = 0;
+    mocks.observeAttemptRecoveryEvidence.mockImplementation(async () => {
+      const reading = readings[checks];
+      checks += 1;
+      if (reading === undefined) {
+        throw new Error("the host was checked more often than expected");
+      }
+      if (checks === 1) {
+        recordAtFirstCheck = await readFile(recordPath, "utf8");
+        markerAtFirstCheck = mocks.disk.current;
+      }
+      checksTookMs += checkTakesMs;
+      return observationOfReading(reading);
+    });
+
+    const failure = await runHostUpdate(
+      { ...runArgs({}), verifyBudgetMs: READINGS_BUDGET_MS },
+      {},
+    ).then(
+      () => null,
+      (caught: unknown) => caught,
+    );
+    return { failure, recordAtFirstCheck, markerAtFirstCheck };
+  }
+
+  /** Nothing was written from the first check of the host on. */
+  async function expectLeftAsAtFirstCheck(run: RunWithReadings): Promise<void> {
+    expect(run.recordAtFirstCheck).not.toBeNull();
+    expect(
+      await readFile(updateAttemptRecordPath(currentHome.value), "utf8"),
+    ).toBe(run.recordAtFirstCheck);
+    expect((await requireRecord()).phase).toBe("verifying");
+    expect(phaseTrace()).not.toContain("failed");
+    expect(run.markerAtFirstCheck).toMatchObject({
+      state: "updating",
+      targetVersion: "2.0.0",
+    });
+    expect(mocks.disk.current).toEqual(run.markerAtFirstCheck);
+  }
+
+  /** The completion that follows `checks` checks of the host throws `error`. */
+  function failCompletionAfter(checks: number, error: Error): void {
+    let failed = false;
+    mocks.beforeAttemptMutation.mockImplementation(async () => {
+      if (
+        failed ||
+        mocks.observeAttemptRecoveryEvidence.mock.calls.length !== checks
+      ) {
+        return;
+      }
+      failed = true;
+      throw error;
+    });
+  }
+
+  it.each<{ readonly label: string; readonly readings: HostReading[] }>([
+    {
+      label: "once",
+      readings: ["healthy", "unanswered", "healthy", "healthy"],
+    },
+    {
+      label: "several times in a row",
+      readings: [
+        "healthy",
+        "unanswered",
+        "healthy",
+        "unanswered",
+        "healthy",
+        "unanswered",
+        "healthy",
+        "healthy",
+      ],
+    },
+    {
+      // Two refusals in a row end the wait for a host that was never healthy.
+      label: "once, and two refusals follow",
+      readings: [
+        "healthy",
+        "unanswered",
+        "refused",
+        "refused",
+        "healthy",
+        "healthy",
+      ],
+    },
+  ])(
+    "a host the completion does not confirm is checked again: $label",
+    async ({ readings }) => {
+      const run = await runUpdateWithReadings(readings, 0);
+
+      expect(run.failure).toBeNull();
+      expect(mocks.observeAttemptRecoveryEvidence).toHaveBeenCalledTimes(
+        readings.length,
+      );
+      expect((await requireRecord()).phase).toBe("complete");
+      expect(mocks.disk.current).toBeNull();
+    },
+  );
+
+  it("a host that was healthy and then refuses until the time limit leaves the record unconcluded, not failed", async () => {
+    const run = await runUpdateWithReadings(
+      ["healthy", "refused", "refused", "refused", "refused", "refused"],
+      READINGS_BUDGET_MS / 6,
+    );
+
+    expect(run.failure).toMatchObject({
+      code: CLI_ERROR_CODES.HOST_UPDATE_RECORD_NOT_CONCLUDED,
+      exitCode: 1,
+      details: {
+        environment: ENVIRONMENT,
+        version: "2.0.0",
+        outcome: "host-not-verified",
+        reason: "host-refuses-authenticated-rpc",
+      },
+    });
+    expect(mocks.observeAttemptRecoveryEvidence).toHaveBeenCalledTimes(6);
+    await expectLeftAsAtFirstCheck(run);
+  });
+
+  it("a completion that does not confirm the host does not start the time limit again", async () => {
+    const run = await runUpdateWithReadings(
+      [
+        "healthy",
+        "unanswered",
+        "healthy",
+        "unanswered",
+        "healthy",
+        "unanswered",
+      ],
+      READINGS_BUDGET_MS / 6,
+    );
+
+    expect(run.failure).toMatchObject({
+      code: CLI_ERROR_CODES.HOST_UPDATE_RECORD_NOT_CONCLUDED,
+      details: { outcome: "host-not-verified", reason: "host-rpc-unreachable" },
+    });
+    expect(mocks.observeAttemptRecoveryEvidence).toHaveBeenCalledTimes(6);
+    await expectLeftAsAtFirstCheck(run);
+  });
+
+  it.each<{
+    readonly label: string;
+    readonly readings: HostReading[];
+    readonly reason: string;
+  }>([
+    {
+      label: "version that changes before the check under the lock",
+      readings: ["healthy", "replaced"],
+      reason: "installed-version-mismatch",
+    },
+    {
+      label: "version that changes between two later checks",
+      readings: ["healthy", "refused", "refused", "replaced"],
+      reason: "installed-version-mismatch",
+    },
+    {
+      label: "record that cannot be read under the lock",
+      readings: ["healthy", "install-unreadable"],
+      reason: "install-record-unreadable",
+    },
+  ])(
+    "an install $label ends the wait at once",
+    async ({ readings, reason }) => {
+      const run = await runUpdateWithReadings(readings, 0);
+
+      expect(run.failure).toMatchObject({
+        code: CLI_ERROR_CODES.HOST_UPDATE_RECORD_NOT_CONCLUDED,
+        details: { outcome: "host-not-verified", reason },
+      });
+      expect(mocks.observeAttemptRecoveryEvidence).toHaveBeenCalledTimes(
+        readings.length,
+      );
+      await expectLeftAsAtFirstCheck(run);
+    },
+  );
+
+  it.each<{ readonly label: string; readonly readings: HostReading[] }>([
+    { label: "first", readings: ["healthy"] },
+    { label: "second", readings: ["healthy", "unanswered", "healthy"] },
+  ])(
+    "a $label completion that throws leaves the record unconcluded and names the code",
+    async ({ readings }) => {
+      failCompletionAfter(
+        readings.length,
+        cliError({
+          code: CLI_ERROR_CODES.CLI_LOCK_BUSY,
+          message: "another command holds the CLI lock",
+          details: null,
+          exitCode: 1,
+        }),
+      );
+
+      const run = await runUpdateWithReadings(readings, 0);
+
+      expect(run.failure).toMatchObject({
+        code: CLI_ERROR_CODES.HOST_UPDATE_RECORD_NOT_CONCLUDED,
+        exitCode: 1,
+        details: {
+          environment: ENVIRONMENT,
+          version: "2.0.0",
+          outcome: "completion-error",
+          reason: CLI_ERROR_CODES.CLI_LOCK_BUSY,
+        },
+      });
+      await expectLeftAsAtFirstCheck(run);
+    },
+  );
+
+  it("a completion that throws an unknown error keeps its text to the log", async () => {
+    const text = "EIO: i/o error, open '/home/someone/.traycer/lock'";
+    failCompletionAfter(1, new Error(text));
+
+    const run = await runUpdateWithReadings(["healthy"], 0);
+
+    const { failure } = run;
+    if (!(failure instanceof CliError)) {
+      throw new Error("expected a CliError");
+    }
+    expect(failure).toMatchObject({
+      code: CLI_ERROR_CODES.HOST_UPDATE_RECORD_NOT_CONCLUDED,
+      exitCode: 1,
+    });
+    expect(failure.details).toEqual({
+      environment: ENVIRONMENT,
+      version: "2.0.0",
+      outcome: "completion-error",
+      reason: "unexpected-error",
+    });
+    expect(failure.message).not.toContain(text);
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({ errorMessage: text }),
+    );
+    await expectLeftAsAtFirstCheck(run);
   });
 
   it("Q11 control: a GENUINE verification timeout still stamps `failed`", async () => {
@@ -11509,5 +12018,258 @@ describe("forced host update verifies a registry archive before apply", () => {
       config.hostTrustedMldsaPubkeys = originalMldsaKeys;
       await Promise.all(servers.map(closeFaultServer));
     }
+  });
+});
+
+// The stage a cut-off update left is checked by its executable only, so a new
+// boot costs it: the next try transfers again.
+describe("runHostUpdate - over an update cut off in preparing", () => {
+  afterEach(() => {
+    __setBootIdForTest(undefined);
+  });
+
+  /** A 2.0.0 stage on disk under a `preparing` record old enough to be dead. */
+  async function cutOffInPreparing(recordBootId: string): Promise<void> {
+    await seedInstalled("1.0.0");
+    world.runningVersion = "1.0.0";
+    mocks.applyHostWithAttempt.mockRejectedValueOnce(busyError());
+    await expect(runUpdate({})).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.HOST_BUSY,
+    });
+    await editRecordOnDisk((parsed) => {
+      parsed.phase = "preparing";
+      parsed.execution = "active";
+      parsed.continuation = null;
+      parsed.updatedAt = "2026-01-01T00:00:00.000Z";
+      parsed.bootId = recordBootId;
+    });
+    mocks.downloadAndStageHostInSegment.mockClear();
+    mocks.transferStageIds.length = 0;
+    __setBootIdForTest("boot-b");
+  }
+
+  it.each([
+    ["another boot", "boot-a", 1],
+    ["this boot", "boot-b", 0],
+  ])(
+    "completes over a record of %s (%s) with %i transfer(s)",
+    async (_label, recordBootId, transfers) => {
+      await cutOffInPreparing(recordBootId);
+
+      const outcome = await runUpdate({});
+
+      expect(outcome.legacy.version).toBe("2.0.0");
+      expect((await requireRecord()).phase).toBe("complete");
+      expect(mocks.downloadAndStageHostInSegment).toHaveBeenCalledTimes(
+        transfers,
+      );
+    },
+  );
+
+  describe("Windows manual recovery of an interrupted pre-placement upgrade", () => {
+    beforeEach(() => {
+      const platformSpy = vi
+        .spyOn(installerModule, "currentInstallPlatform")
+        .mockReturnValue("win32");
+      return () => {
+        platformSpy.mockRestore();
+      };
+    });
+
+    async function interruptedWindowsUpgrade(): Promise<HostUpdateAttemptRecord> {
+      // Same boot preserves the matching stage while modelling log-off.
+      await cutOffInPreparing("boot-b");
+      await editRecordOnDisk((parsed) => {
+        parsed.continuation = "resume-apply";
+      });
+      mocks.applyHostWithAttempt.mockClear();
+      mocks.stopHostForRestartWithAttempt.mockClear();
+      const record = await requireRecord();
+      expect(record).toMatchObject({
+        phase: "preparing",
+        execution: "active",
+        continuation: "resume-apply",
+        targetVersion: "2.0.0",
+      });
+      return record;
+    }
+
+    it("offers a target-specific manual command when latest is a no-op on the older install", async () => {
+      const record = await interruptedWindowsUpgrade();
+      world.latest = "1.0.0";
+      const before = await readFile(
+        updateAttemptRecordPath(currentHome.value),
+        "utf8",
+      );
+
+      await expect(runUpdate({})).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.HOST_UPDATE_ATTEMPT_ACTIVE,
+        message: expect.stringContaining("traycer host update --release 2.0.0"),
+      });
+
+      expect(await requireRecord()).toEqual(record);
+      expect(
+        await readFile(updateAttemptRecordPath(currentHome.value), "utf8"),
+      ).toBe(before);
+      expect(mocks.applyHostWithAttempt).not.toHaveBeenCalled();
+      expect(mocks.stopHostForRestartWithAttempt).not.toHaveBeenCalled();
+    });
+
+    it("can give advice before sign-in but cannot apply over an unverified running host", async () => {
+      const record = await interruptedWindowsUpgrade();
+      world.latest = "1.0.0";
+      world.identityCompared = false;
+      await expect(runUpdate({})).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.HOST_UPDATE_ATTEMPT_ACTIVE,
+        message: expect.stringContaining("traycer host update --release 2.0.0"),
+      });
+      await expect(
+        runUpdate({ versionRequest: record.targetVersion }),
+      ).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.HOST_UPDATE_ATTEMPT_ACTIVE,
+        message: expect.stringContaining("could not verify the running host"),
+      });
+      expect(await requireRecord()).toEqual(record);
+      expect(mocks.applyHostWithAttempt).not.toHaveBeenCalled();
+      expect(mocks.stopHostForRestartWithAttempt).not.toHaveBeenCalled();
+    });
+
+    it("refuses force without taking over the interrupted update", async () => {
+      const record = await interruptedWindowsUpgrade();
+      await expect(
+        runUpdate({ versionRequest: record.targetVersion, force: true }),
+      ).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.HOST_UPDATE_ATTEMPT_ACTIVE,
+        message: expect.stringContaining("without --force"),
+      });
+      expect(await requireRecord()).toEqual(record);
+      expect(mocks.applyHostWithAttempt).not.toHaveBeenCalled();
+      expect(mocks.stopHostForRestartWithAttempt).not.toHaveBeenCalled();
+    });
+
+    it("does not resume inside the interruption grace period", async () => {
+      await interruptedWindowsUpgrade();
+      await editRecordOnDisk((parsed) => {
+        parsed.updatedAt = new Date().toISOString();
+      });
+      const before = await requireRecord();
+
+      await expect(
+        runUpdate({ versionRequest: "2.0.0" }),
+      ).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.HOST_UPDATE_ATTEMPT_ACTIVE,
+      });
+
+      expect(await requireRecord()).toEqual(before);
+      expect(mocks.applyHostWithAttempt).not.toHaveBeenCalled();
+    });
+
+    it("resumes the recorded target after grace only with positive absent-holder evidence", async () => {
+      await interruptedWindowsUpgrade();
+
+      const outcome = await runUpdate({ versionRequest: "2.0.0" });
+
+      expect(outcome.legacy.version).toBe("2.0.0");
+      expect((await requireRecord()).phase).toBe("complete");
+      expect(mocks.downloadAndStageHostInSegment).not.toHaveBeenCalled();
+    });
+
+    it("leaves a live holder and its attempt untouched", async () => {
+      const record = await interruptedWindowsUpgrade();
+      const before = await readFile(
+        updateAttemptRecordPath(currentHome.value),
+        "utf8",
+      );
+      const held = await acquireUpdateAttemptLock({
+        hostHomeDir: currentHome.value,
+        reason: "host-update",
+        waitMs: 0,
+        pollIntervalMs: 25,
+      });
+      if (held.kind !== "acquired") throw new Error("the lock was not free");
+
+      try {
+        await expect(
+          runUpdate({ versionRequest: "2.0.0" }),
+        ).rejects.toMatchObject({ code: CLI_ERROR_CODES.CLI_LOCK_BUSY });
+      } finally {
+        await held.handle.release();
+      }
+
+      expect(await requireRecord()).toEqual(record);
+      expect(
+        await readFile(updateAttemptRecordPath(currentHome.value), "utf8"),
+      ).toBe(before);
+      expect(mocks.applyHostWithAttempt).not.toHaveBeenCalled();
+      expect(mocks.stopHostForRestartWithAttempt).not.toHaveBeenCalled();
+    });
+
+    it.each(["3.0.0", "2.0.0", null])(
+      "refuses a missing or replaced stage even if the version still matches (%s)",
+      async (replacement) => {
+        await interruptedWindowsUpgrade();
+        await seedStaged(replacement);
+        const before = await requireRecord();
+
+        await expect(
+          runUpdate({ versionRequest: "2.0.0" }),
+        ).rejects.toMatchObject({
+          code: CLI_ERROR_CODES.HOST_UPDATE_ATTEMPT_ACTIVE,
+        });
+
+        expect(await requireRecord()).toEqual(before);
+        expect(mocks.applyHostWithAttempt).not.toHaveBeenCalled();
+        expect(mocks.stopHostForRestartWithAttempt).not.toHaveBeenCalled();
+      },
+    );
+
+    it("refuses when the installed generation changed after the attempt was interrupted", async () => {
+      await interruptedWindowsUpgrade();
+      world.installId = "replacement-install";
+      await seedInstalled("1.0.0");
+      const before = await requireRecord();
+
+      await expect(
+        runUpdate({ versionRequest: "2.0.0" }),
+      ).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.HOST_UPDATE_ATTEMPT_ACTIVE,
+      });
+
+      expect(await requireRecord()).toEqual(before);
+      expect(mocks.applyHostWithAttempt).not.toHaveBeenCalled();
+      expect(mocks.stopHostForRestartWithAttempt).not.toHaveBeenCalled();
+    });
+
+    it.each(["attemptId", "generation", "sequence"] as const)(
+      "refuses when the %s moves after the manual request observed the attempt",
+      async (position) => {
+        const record = await interruptedWindowsUpgrade();
+        const base = fakeRegistry();
+        const movingRegistry: RegistryClient = {
+          ...base,
+          fetchManifest: async () => {
+            await editRecordOnDisk((parsed) => {
+              parsed[position] =
+                position === "attemptId"
+                  ? "0de358fa-fe8c-44b1-ae9b-18807da36f3a"
+                  : record[position] + 1;
+            });
+            return base.fetchManifest();
+          },
+        };
+
+        await expect(
+          runUpdate({
+            versionRequest: record.targetVersion,
+            registryClient: movingRegistry,
+          }),
+        ).rejects.toMatchObject({
+          code: CLI_ERROR_CODES.HOST_UPDATE_ATTEMPT_ACTIVE,
+        });
+
+        expect(mocks.applyHostWithAttempt).not.toHaveBeenCalled();
+        expect(mocks.stopHostForRestartWithAttempt).not.toHaveBeenCalled();
+      },
+    );
   });
 });

@@ -18,6 +18,9 @@ export interface DesktopConfig {
   readonly isDev: boolean;
   readonly preloadPath: string;
   readonly iconPath: string;
+  // The start waits while this is decoded, and the Dock draws at most 128
+  // points: 512 pixels wide, not the 1024 of `iconPath`.
+  readonly dockIconPath: string;
   readonly authnBaseUrl: string;
 }
 
@@ -31,16 +34,17 @@ export function resolveDesktopConfig(): DesktopConfig {
     // Every slot co-locates the preload next to the main bundle:
     // `dist/main/index.js` → `dist/preload/index.js`.
     preloadPath: join(__dirname, "..", "preload", "index.js"),
-    iconPath: resolveAppIconPath(),
+    iconPath: resolveAppPicturePath("traycer-icon.png"),
+    dockIconPath: resolveAppPicturePath("traycer-dock-icon.png"),
     authnBaseUrl: config.authnBaseUrl,
   };
 }
 
-function resolveAppIconPath(): string {
+function resolveAppPicturePath(fileName: string): string {
   // Shipped: bundled under `<resources>/app`. Dev slot: the bundle runs from
-  // `dist/main`, so the workspace icon sits at `../../resources/app`
+  // `dist/main`, so the workspace picture sits at `../../resources/app`
   // relative to it.
   return isDevBuild
-    ? join(__dirname, "..", "..", "resources", "app", "traycer-icon.png")
-    : join(process.resourcesPath, "app", "traycer-icon.png");
+    ? join(__dirname, "..", "..", "resources", "app", fileName)
+    : join(process.resourcesPath, "app", fileName);
 }

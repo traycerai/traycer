@@ -4,10 +4,12 @@ import {
   SIDE_STRIP_DEFAULT_WIDTH_PX,
   SIDE_STRIP_MAX_WIDTH_PX,
   SIDE_STRIP_MIN_WIDTH_PX,
+  SIDE_STRIP_TITLE_ROW_DEFAULT_WIDTH_PX,
 } from "@/components/layout/tabs/side-strip/side-strip-tokens";
 import { persistKey, STORE_KEYS } from "@/lib/persist";
 import {
   useSideStripCollapsed,
+  useSideStripWidthPx,
   useSideTabStripStore,
 } from "@/stores/layout/side-tab-strip-store";
 
@@ -26,9 +28,11 @@ beforeEach(() => {
   window.localStorage.clear();
   useSideTabStripStore.setState({
     widthPx: SIDE_STRIP_DEFAULT_WIDTH_PX,
+    mobileWidthPx: SIDE_STRIP_DEFAULT_WIDTH_PX,
     collapsed: false,
     dragCollapsed: null,
     groupBy: "none",
+    sectionOrderByGroup: { none: [], kind: [], ownership: [], environment: [] },
     foldedSectionKeys: [],
   });
 });
@@ -37,9 +41,11 @@ afterEach(() => {
   window.localStorage.clear();
   useSideTabStripStore.setState({
     widthPx: SIDE_STRIP_DEFAULT_WIDTH_PX,
+    mobileWidthPx: SIDE_STRIP_DEFAULT_WIDTH_PX,
     collapsed: false,
     dragCollapsed: null,
     groupBy: "none",
+    sectionOrderByGroup: { none: [], kind: [], ownership: [], environment: [] },
     foldedSectionKeys: [],
   });
 });
@@ -70,6 +76,33 @@ describe("writes", () => {
   ])("setWidthPx $name", ({ widthPx, stored }) => {
     useSideTabStripStore.getState().setWidthPx(widthPx);
     expect(useSideTabStripStore.getState().widthPx).toBe(stored);
+  });
+
+  it("opens at the title row's default under the traffic lights only until a resize, and again after a reset", () => {
+    useSideTabStripStore.getState().resetWidth();
+    const { result } = renderHook(() => ({
+      underLights: useSideStripWidthPx(true),
+      elsewhere: useSideStripWidthPx(false),
+    }));
+    const unresized = {
+      underLights: SIDE_STRIP_TITLE_ROW_DEFAULT_WIDTH_PX,
+      elsewhere: SIDE_STRIP_DEFAULT_WIDTH_PX,
+    };
+    expect(result.current).toEqual(unresized);
+
+    // The other default, chosen by hand, stands.
+    act(() => {
+      useSideTabStripStore.getState().setWidthPx(SIDE_STRIP_DEFAULT_WIDTH_PX);
+    });
+    expect(result.current).toEqual({
+      underLights: SIDE_STRIP_DEFAULT_WIDTH_PX,
+      elsewhere: SIDE_STRIP_DEFAULT_WIDTH_PX,
+    });
+
+    act(() => {
+      useSideTabStripStore.getState().resetWidth();
+    });
+    expect(result.current).toEqual(unresized);
   });
 
   it("persists width and collapsed state", () => {
@@ -112,6 +145,29 @@ describe("groupBy", () => {
   });
 });
 
+describe("sectionOrderByGroup", () => {
+  it("persists section order independently for each grouping", () => {
+    useSideTabStripStore
+      .getState()
+      .setSectionOrder("kind", ["tasks", "factories"]);
+    useSideTabStripStore.getState().setSectionOrder("ownership", ["others"]);
+    expect(useSideTabStripStore.getState().sectionOrderByGroup).toEqual({
+      none: [],
+      kind: ["tasks", "factories"],
+      ownership: ["others"],
+      environment: [],
+    });
+    expect(JSON.parse(window.localStorage.getItem(KEY) ?? "{}")).toMatchObject({
+      state: {
+        sectionOrderByGroup: {
+          kind: ["tasks", "factories"],
+          ownership: ["others"],
+        },
+      },
+    });
+  });
+});
+
 describe("dragCollapsed (F9)", () => {
   it("excludes dragCollapsed from what is persisted", () => {
     useSideTabStripStore.getState().setDragCollapsed(true);
@@ -150,6 +206,19 @@ describe("dragCollapsed (F9)", () => {
 });
 
 describe("rehydrate", () => {
+  it.each([
+    { record: { widthPx: SIDE_STRIP_DEFAULT_WIDTH_PX }, resized: false },
+    { record: { widthPx: 300 }, resized: true },
+    {
+      record: { widthPx: SIDE_STRIP_DEFAULT_WIDTH_PX, resized: true },
+      resized: true,
+    },
+  ])("reads $record as resized: $resized", async ({ record, resized }) => {
+    writeRecord(record);
+    await useSideTabStripStore.persist.rehydrate();
+    expect(useSideTabStripStore.getState().resized).toBe(resized);
+  });
+
   it("clamps an out-of-range persisted width", async () => {
     writeRecord({ widthPx: 1200, collapsed: true });
     await useSideTabStripStore.persist.rehydrate();
@@ -170,6 +239,29 @@ describe("rehydrate", () => {
       widthPx: SIDE_STRIP_DEFAULT_WIDTH_PX,
       collapsed: false,
     });
+  });
+
+  it("restores the phone sidebar's saved width, clamped, or the default for a non-number", async () => {
+    useSideTabStripStore.getState().setMobileWidthPx(320);
+    const saved = window.localStorage.getItem(KEY) ?? "";
+    useSideTabStripStore.setState({
+      mobileWidthPx: SIDE_STRIP_DEFAULT_WIDTH_PX,
+    });
+    window.localStorage.setItem(KEY, saved);
+    await useSideTabStripStore.persist.rehydrate();
+    expect(useSideTabStripStore.getState().mobileWidthPx).toBe(320);
+
+    writeRecord({ mobileWidthPx: 1200 });
+    await useSideTabStripStore.persist.rehydrate();
+    expect(useSideTabStripStore.getState().mobileWidthPx).toBe(
+      SIDE_STRIP_MAX_WIDTH_PX,
+    );
+
+    writeRecord({ mobileWidthPx: "wide" });
+    await useSideTabStripStore.persist.rehydrate();
+    expect(useSideTabStripStore.getState().mobileWidthPx).toBe(
+      SIDE_STRIP_DEFAULT_WIDTH_PX,
+    );
   });
 
   it("keeps the folded sections it saved, and ignores the folds an older build saved for its Factories and Tasks headings", async () => {
@@ -208,6 +300,39 @@ describe("rehydrate", () => {
     expect(useSideTabStripStore.getState().foldedSectionKeys).toEqual([
       "env-acme",
     ]);
+  });
+
+  it("persists positive finite section weights and ignores invalid entries on rehydrate", async () => {
+    useSideTabStripStore.getState().setSectionWeights([
+      { key: "factories", weight: 35 },
+      { key: "tasks", weight: 65 },
+      { key: "bad-zero", weight: 0 },
+      { key: "bad-neg", weight: -10 },
+      { key: "", weight: 50 },
+    ]);
+    expect(useSideTabStripStore.getState().sectionWeightsByKey).toEqual({
+      factories: 35,
+      tasks: 65,
+    });
+    expect(JSON.parse(window.localStorage.getItem(KEY) ?? "{}")).toMatchObject({
+      state: { sectionWeightsByKey: { factories: 35, tasks: 65 } },
+    });
+
+    writeRecord({
+      widthPx: 280,
+      collapsed: false,
+      sectionWeightsByKey: {
+        factories: 40,
+        tasks: 60,
+        zero: 0,
+        junk: "wide",
+      },
+    });
+    await useSideTabStripStore.persist.rehydrate();
+    expect(useSideTabStripStore.getState().sectionWeightsByKey).toEqual({
+      factories: 40,
+      tasks: 60,
+    });
   });
 
   it("picks up another window's write from a storage event", async () => {

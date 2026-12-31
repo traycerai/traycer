@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   stripItemPinPropsEqual,
+  stripRowsDropLine,
   stripRowsOf,
   taskPinReadOf,
   type StripItemPinProps,
@@ -45,10 +46,26 @@ function ids(items: ReadonlyArray<StripItem>): ReadonlyArray<string> {
 describe("stripRowsOf", () => {
   it("counts tab members before each item, a split counting its tab halves", () => {
     const items = [tab(A), SPLIT_BC, SPLIT_D_EMPTY, tab(D)];
-    const rows = stripRowsOf(ids(items), items);
+    const rows = stripRowsOf(ids(items), items, new Set());
     expect(rows.map((row) => row.memberOffset)).toEqual([0, 1, 3, 4]);
     expect(rows.map((row) => row.stripIndex)).toEqual([0, 1, 2, 3]);
     expect(rows.map((row) => row.itemId)).toEqual(ids(items));
+  });
+});
+
+describe("stripRowsDropLine", () => {
+  it("counts the items left out for a dropped tile, not for a strip tab's reorder", () => {
+    const items = [tab(D), tab(A), tab(B), tab(C)];
+    const rows = stripRowsOf(ids(items), items, new Set([tabItemId(D)]));
+
+    expect(stripRowsDropLine(rows, 3, null)).toEqual({
+      index: 2,
+      side: "before",
+    });
+    expect(stripRowsDropLine(rows, 1, tabItemId(C))).toEqual({
+      index: 1,
+      side: "before",
+    });
   });
 });
 

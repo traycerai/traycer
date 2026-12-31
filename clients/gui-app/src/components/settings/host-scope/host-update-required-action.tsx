@@ -1,9 +1,15 @@
-import type { ReactNode } from "react";
+import { LocalHostUpdateRecovery } from "@/components/host/local-host-update-recovery";
+import { useState, type ReactNode } from "react";
 import type { SelectionIncompatibility } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import { Button } from "@/components/ui/button";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { HostEnsureFailureMessage } from "@/components/host/host-ensure-failure-message";
-import { useOlderHostUpdate } from "@/hooks/host/use-older-host-update";
+import { HostUpdateStatusText } from "@/components/host/host-update-status-text";
+import { HostUpdateBusyDialog } from "@/components/host/host-update-busy-dialog";
+import {
+  useOlderHostUpdate,
+  type OlderHostUpdate,
+} from "@/hooks/host/use-older-host-update";
 import { useHostProvisioningProgress } from "@/hooks/host/use-host-provisioning-progress";
 import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
 import { getClientAppVersion } from "@/lib/app-version";
@@ -26,12 +32,22 @@ export function HostUpdateRequiredAction(props: {
   return <HostUpdateAction key={action.hostId} {...action} />;
 }
 
-/** Updates the named host even while the surface has no host connection. */
-export function HostUpdateAction(props: {
+interface HostUpdateActionProps {
   readonly hostId: string;
   readonly testId: string;
   readonly buttonVariant?: "default" | "outline";
-}): ReactNode {
+}
+
+/** Updates the named host even while the surface has no host connection. */
+export function HostUpdateAction(props: HostUpdateActionProps): ReactNode {
+  return (
+    <LocalHostUpdateRecovery hostId={props.hostId}>
+      <UpdateControls {...props} />
+    </LocalHostUpdateRecovery>
+  );
+}
+
+function UpdateControls(props: HostUpdateActionProps): ReactNode {
   const update = useOlderHostUpdate(props.hostId);
   const localHostId = useReactiveLocalHostId();
   const progress = useHostProvisioningProgress();
@@ -40,53 +56,109 @@ export function HostUpdateAction(props: {
       ? (progress?.heading ?? update.localStatus)
       : null;
   return (
-    <div className="flex w-full flex-col items-start gap-2">
+    <div
+      data-host-update-group=""
+      className="flex w-full flex-col items-start gap-2"
+    >
       {update.remotePending ? (
-        <div role="status">
-          <p className="text-ui-sm text-muted-foreground">
-            {HOST_UPDATE_PENDING_LABEL}
-          </p>
-          <HostUpdateCheckInLine />
-        </div>
+        <HostUpdateStatusText>
+          <div role="status">
+            <p className="text-ui-sm text-muted-foreground">
+              {HOST_UPDATE_PENDING_LABEL}
+            </p>
+            <HostUpdateCheckInLine />
+          </div>
+        </HostUpdateStatusText>
       ) : (
-        <Button
-          type="button"
-          variant={props.buttonVariant ?? "default"}
-          size="sm"
-          disabled={update.pending || !update.writable}
-          onClick={update.update}
-          data-testid={props.testId}
-        >
-          {update.pending ? (
-            <AgentSpinningDots
-              className="mr-2 size-3"
-              testId={undefined}
-              variant={undefined}
+        <div data-host-update-group="" className="flex flex-wrap gap-2">
+          <Button
+            type="button"
+            variant={props.buttonVariant ?? "default"}
+            size="sm"
+            disabled={update.pending || !update.writable}
+            onClick={update.update}
+            data-testid={props.testId}
+          >
+            {update.pending ? (
+              <AgentSpinningDots
+                className="mr-2 size-3"
+                testId={undefined}
+                variant={undefined}
+              />
+            ) : null}
+            {HOST_UPDATE_SKEW_COPY.action}
+          </Button>
+          {update.stopWork === null ? null : (
+            <StopWorkAndUpdate
+              stopWork={update.stopWork}
+              pending={update.pending}
             />
-          ) : null}
-          {HOST_UPDATE_SKEW_COPY.action}
-        </Button>
-      )}
-      {update.remoteRequested && !update.remotePending ? (
-        <p className="text-ui-sm text-muted-foreground" role="status">
-          {update.remoteRequired
-            ? "Update required. The host will update after it checks in and its running work finishes."
-            : "Update requested. The host checks for it at its next check-in and waits for running work to finish before updating."}
-        </p>
-      ) : null}
-      {localStatus ? (
-        <p className="text-ui-sm text-muted-foreground" role="status">
-          {localStatus}
-        </p>
-      ) : null}
-      {update.failure === null ? null : (
-        <div role="alert">
-          <HostEnsureFailureMessage
-            message={update.failure.message}
-            code={update.failure.code}
-          />
+          )}
         </div>
       )}
+      <HostUpdateStatusText>
+        {update.remoteRequested && !update.remotePending ? (
+          <p className="text-ui-sm text-muted-foreground" role="status">
+            {update.remoteRequired
+              ? "Update required. The host will update after it checks in and its running work finishes."
+              : "Update requested. The host checks for it at its next check-in and waits for running work to finish before updating."}
+          </p>
+        ) : null}
+        {localStatus ? (
+          <p className="text-ui-sm text-muted-foreground" role="status">
+            {localStatus}
+          </p>
+        ) : null}
+        {update.failure === null ? null : (
+          <div role="alert">
+            <HostEnsureFailureMessage
+              message={update.failure.message}
+              code={update.failure.code}
+            />
+          </div>
+        )}
+      </HostUpdateStatusText>
     </div>
+  );
+}
+
+/** Asks as every forced update does before it ends running work. */
+function StopWorkAndUpdate(props: {
+  readonly stopWork: NonNullable<OlderHostUpdate["stopWork"]>;
+  readonly pending: boolean;
+}): ReactNode {
+  const { stopWork, pending } = props;
+  const [asking, setAsking] = useState(false);
+  const close = () => setAsking(false);
+  return (
+    <>
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        disabled={pending}
+        onClick={() => setAsking(true)}
+      >
+        {stopWork.label}
+      </Button>
+      <HostUpdateBusyDialog
+        olderHostUpdate={stopWork.state}
+        busy={
+          asking
+            ? {
+                continuation: "retry-with-force",
+                message: stopWork.state.message,
+              }
+            : null
+        }
+        isForcing={pending}
+        onForce={() => {
+          stopWork.update();
+          close();
+        }}
+        onDefer={close}
+        onActivateOutcome={close}
+      />
+    </>
   );
 }

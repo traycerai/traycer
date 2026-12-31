@@ -12,7 +12,7 @@ import {
  * closed answer, one resolver, one row shell.
  *
  * A row has no visible effect unless something else allows it - another row
- * (Side tab view needs tabs at a side), the window (the tab strip is not drawn
+ * (Tab overflow needs tabs at the top), the window (the tab strip is not drawn
  * in the phone layout), or a fact the form can know (Voice input decides the
  * microphone). Every such row declares it beside itself in the registry, as a
  * {@link RowDependency}: the row it sits UNDER, which is what nests and orders

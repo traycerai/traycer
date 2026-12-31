@@ -650,3 +650,25 @@ describe("HOST_UPDATE_REFUSES_RPC_CODE", () => {
     expect(result.value.error?.code).toBe("host-refuses-rpc");
   });
 });
+
+// Additive and never a reason to refuse: without it the record's age decides.
+describe("the boot a record was written in", () => {
+  it("is read where the record names it", () => {
+    const result = decodeHostUpdateAttempt(bytes(json({ bootId: "boot-a" })));
+
+    expect(result.kind).toBe("valid");
+    if (result.kind === "valid") expect(result.value.bootId).toBe("boot-a");
+  });
+
+  it.each([
+    ["no bootId", undefined],
+    ["an empty bootId", ""],
+    ["a numeric bootId", 7],
+    ["a null bootId", null],
+  ])("leaves a record with %s readable and without one", (_label, bootId) => {
+    const result = decodeHostUpdateAttempt(bytes(json({ bootId })));
+
+    expect(result.kind).toBe("valid");
+    if (result.kind === "valid") expect("bootId" in result.value).toBe(false);
+  });
+});

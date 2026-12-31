@@ -4,9 +4,11 @@ import {
   parseMirroredDraftRow,
   type ChatDraftTakeProjection,
 } from "@traycer-clients/shared/landing-send-operations";
+import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import { jsonContentRecordV100 } from "@traycer/protocol/common/registry";
 import { parseBrowserAnnotationRecords } from "@/lib/browser-view/annotation/browser-annotation-record";
 import { draftImageByteTargetForHost } from "@/lib/drafts/draft-image-byte-target";
+import { readComposerHostIdSnapshot } from "@/lib/composer/composer-host-snapshot";
 import { resolveDraftImageBytes } from "@/lib/drafts/resolve-draft-image-bytes";
 import { buildUnrecordedPromptHandoff } from "@/lib/drafts/unrecorded-prompt-handoff";
 import {
@@ -18,6 +20,7 @@ import {
   type HeldLandingSendsDeps,
   type HeldLandingSendClient,
 } from "@/lib/epics/held-landing-sends";
+import { newBotCreateRefused } from "@/lib/epics/returned-new-bot-message";
 import {
   observeDesktopChatDraftSends,
   readDesktopChatDraftTakes,
@@ -35,7 +38,12 @@ import {
   useInitialChatHandoffStore,
   type InitialChatHandoff,
 } from "@/stores/epics/initial-chat-handoff-store";
-import { flushLandingDraftProjection } from "@/stores/home/landing-draft-store";
+import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
+import {
+  flushLandingDraftProjection,
+  parseChatRunSettings,
+  parseLandingDraftWorkspaceSnapshot,
+} from "@/stores/home/landing-draft-store";
 import {
   usePendingSandboxSendStore,
   type PendingSandboxSend,
@@ -58,7 +66,10 @@ export function startHeldChatDraftTakes(
   const driver = new AbortController();
   const startedAt = deps.windowStartedAt ?? Date.now();
   const requested = new Set<string>();
-  const inFlight = new Set<string>();
+  const inFlight = new Map<
+    string,
+    { readonly returned: boolean; readonly wait: AbortController }
+  >();
   let scheduled = false;
 
   const reconcile = (): void => {
@@ -72,7 +83,11 @@ export function startHeldChatDraftTakes(
     for (const id of requested) if (!remaining.has(id)) requested.delete(id);
     for (const take of takes) {
       const key = takeKey(take);
-      if (inFlight.has(key)) continue;
+      const running = inFlight.get(key);
+      if (running !== undefined) {
+        if (!running.returned && refusedHere(take)) running.wait.abort();
+        continue;
+      }
       const acceptedSandbox = acceptedSandboxOpening(take);
       const current = (): boolean => {
         if (driver.signal.aborted || localDraftAccount() !== accountId)
@@ -93,16 +108,13 @@ export function startHeldChatDraftTakes(
           take.queueEdit)
       )
         continue;
-      inFlight.add(key);
+      const wait = new AbortController();
+      const { signal } = wait;
+      inFlight.set(key, { returned: take.returned, wait });
       if (!take.returned) requested.add(key);
       const run = async (): Promise<void> => {
         if (acceptedSandbox) {
-          await confirmAcceptedSandboxOpening(
-            take,
-            deps,
-            current,
-            driver.signal,
-          );
+          await confirmAcceptedSandboxOpening(take, deps, current, signal);
           return;
         }
         // An older or replaced handoff cannot prove the original time.
@@ -117,7 +129,7 @@ export function startHeldChatDraftTakes(
                 startedAt,
               );
         if (openingSentAt !== null)
-          await waitForLandingSendDeadline(openingSentAt, driver.signal);
+          await waitForLandingSendDeadline(openingSentAt, signal);
         const task = async (): Promise<number | undefined> => {
           if (!current()) return;
           if (readyBy === null) {
@@ -146,7 +158,7 @@ export function startHeldChatDraftTakes(
             current() && returnAbsentOpening(take);
             attempt += 1
           )
-            await waitForLandingSendRetry(attempt, driver.signal);
+            await waitForLandingSendRetry(attempt, signal);
         };
         const browser: { readonly locks?: LockManager } = navigator;
         const locks = browser.locks;
@@ -156,7 +168,7 @@ export function startHeldChatDraftTakes(
               ? await task()
               : await locks.request(
                   `traycer:chat-draft-take:${key}`,
-                  { signal: driver.signal },
+                  { signal },
                   task,
                 );
           if (waitingUntil === undefined) return;
@@ -164,7 +176,7 @@ export function startHeldChatDraftTakes(
             take.scope,
             deps,
             waitingUntil,
-            driver.signal,
+            signal,
           );
         }
       };
@@ -225,6 +237,7 @@ export function startHeldChatDraftTakes(
   schedule();
   return () => {
     driver.abort();
+    for (const { wait } of inFlight.values()) wait.abort();
     stopView();
     stopAuth();
     stopClients?.();
@@ -282,6 +295,14 @@ async function confirmAcceptedSandboxOpening(
   }
 }
 
+/**
+ * A refused create has no answer left to wait for. Only the window that heard
+ * the refusal can tell it from one that got none.
+ */
+function refusedHere(take: ChatDraftTakeProjection): boolean {
+  return take.returned && newBotCreateRefused(take.actionId);
+}
+
 function takeKey(take: ChatDraftTakeProjection): string {
   const { accountId, hostId, epicId, chatId } = take.scope;
   return JSON.stringify([accountId, hostId, epicId, chatId, take.actionId]);
@@ -295,11 +316,24 @@ async function saveDisplacedTake(
   const row = parseMirroredDraftRow(take.submitted);
   const content = jsonContentRecordV100.schema.safeParse(row?.content);
   if (!content.success) return;
-  const target = draftImageByteTargetForHost(take.scope.hostId);
+  const { hostId } = take.scope;
+  const target = draftImageByteTargetForHost(hostId);
+  const draftId = chatRecoveryDraftId(take.actionId);
+  const settings = submittedSettings(take, row);
+  // A box without settings of its own showed the default account.
+  const followsDefault =
+    parseChatRunSettings(row?.settings) === null ||
+    row?.accountFollowsDefault === true;
   const result = await buildUnrecordedPromptHandoff({
     recovery: {
-      draftId: chatRecoveryDraftId(take.actionId),
-      settings: null,
+      draftId,
+      settings,
+      // A folder is a path on the computer it was picked on.
+      workspace:
+        hostId === readComposerHostIdSnapshot(null)
+          ? parseLandingDraftWorkspaceSnapshot(row?.workspace)
+          : null,
+      ...(followsDefault ? { accountFollowsDefault: true as const } : {}),
       displacedRecovery: {
         scope: take.scope,
         actionId: take.actionId,
@@ -308,7 +342,9 @@ async function saveDisplacedTake(
     },
     content: content.data,
     browserAnnotations: parseBrowserAnnotationRecords(row?.browserAnnotations),
-    reason: "A message was not confirmed after reconnect",
+    reason: refusedHere(take)
+      ? "Couldn't create the bot."
+      : "A message was not confirmed after reconnect",
     reasonIsRemovedProfile: false,
     readHashImage: (hash) => resolveDraftImageBytes(hash, target),
     stillCurrent: () =>
@@ -319,10 +355,28 @@ async function saveDisplacedTake(
     durability: "saved",
   });
   try {
-    if (result.draftId !== null) await flushLandingDraftProjection();
+    if (result.draftId === null) return;
+    if (settings !== null)
+      useComposerRunSettingsStore
+        .getState()
+        .setLandingDraftRunSelection(draftId, {
+          settings,
+          followsDefault,
+        });
+    await flushLandingDraftProjection();
   } finally {
     await result.readsSettled;
   }
+}
+
+/** A draft keeps only settings the person changed; the send has them all. */
+function submittedSettings(
+  take: ChatDraftTakeProjection,
+  row: Record<string, unknown> | null,
+): ChatRunSettings | null {
+  return (
+    initialHandoffFor(take)?.settings ?? parseChatRunSettings(row?.settings)
+  );
 }
 
 function initialHandoffFor(
@@ -347,6 +401,8 @@ function initialHandoffFor(
 function returnAbsentOpening(take: ChatDraftTakeProjection): boolean {
   const result = returnDesktopDraftTake(take.scope, take.messageId, {
     clientActionId: take.actionId,
+    // The chat can exist after all, so its message stays out of the New bot box.
+    fromChat: true,
   });
   if (result === "unknown" || result === "held") {
     const takes = readDesktopChatDraftTakes(take.scope.accountId);

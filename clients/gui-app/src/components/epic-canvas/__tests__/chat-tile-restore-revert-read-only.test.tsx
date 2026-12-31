@@ -5,6 +5,10 @@ import type { ChatAccumulatedFileChange } from "@traycer/protocol/host/agent/gui
 import { __getChatSessionRegistryForTests } from "@/lib/registries/chat-session-registry";
 import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import {
+  DEFAULT_LAYOUT_SNAPSHOT,
+  useLayoutStore,
+} from "@/stores/layout/layout-store";
+import {
   CHAT_ARTIFACT,
   cleanUpQueueEditTileTest,
   hostState,
@@ -44,6 +48,11 @@ beforeEach(() => {
   resetQueueEditTileTest();
   hostState.turnRunning = false;
   setCourierDetailedView(CHAT_ARTIFACT.id, false);
+  // Undo all is on the full row; Default folds the row into a chip.
+  useLayoutStore.setState({
+    ...DEFAULT_LAYOUT_SNAPSHOT,
+    overrides: { changedFiles: { size: "full" } },
+  });
 });
 afterEach(cleanUpQueueEditTileTest);
 

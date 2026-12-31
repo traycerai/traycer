@@ -21,7 +21,11 @@ import {
   DropdownMenuShortcut,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import type { CanvasTool } from "./canvas-model";
+import { formatChordForDisplay } from "@/lib/keybindings/chord";
+import {
+  preserveFocusOnCanvasMenuClose,
+  type CanvasTool,
+} from "./canvas-model";
 import type { CanvasSeenViewport } from "./canvas-seen-viewport";
 
 const NAVIGATION_TOOLS = [
@@ -142,35 +146,50 @@ function ZoomMenu(props: {
           <ChevronDown />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end">
-        <DropdownMenuItem disabled={!zoom.canZoomIn} onSelect={zoom.onZoomIn}>
-          Zoom in
-        </DropdownMenuItem>
-        <DropdownMenuItem disabled={!zoom.canZoomOut} onSelect={zoom.onZoomOut}>
-          Zoom out
-        </DropdownMenuItem>
-        <DropdownMenuItem onSelect={zoom.onFit}>Fit to screen</DropdownMenuItem>
-        <DropdownMenuSeparator />
-        {ZOOM_PRESETS.map((preset) => (
-          <DropdownMenuItem key={preset} onSelect={() => zoom.onZoom(preset)}>
-            {preset * 100}%
-          </DropdownMenuItem>
-        ))}
+      <DropdownMenuContent
+        onCloseAutoFocus={preserveFocusOnCanvasMenuClose}
+        align="end"
+      >
+        <CanvasZoomItems zoom={zoom} />
         {props.viewOnly ? null : (
           <>
             <DropdownMenuSeparator />
             <DropdownMenuItem disabled={!props.canUndo} onSelect={props.undo}>
               Undo
-              <DropdownMenuShortcut>Ctrl Z</DropdownMenuShortcut>
+              <DropdownMenuShortcut>
+                {formatChordForDisplay("mod+z")}
+              </DropdownMenuShortcut>
             </DropdownMenuItem>
             <DropdownMenuItem disabled={!props.canRedo} onSelect={props.redo}>
               Redo
-              <DropdownMenuShortcut>Ctrl ⇧ Z</DropdownMenuShortcut>
+              <DropdownMenuShortcut>
+                {formatChordForDisplay("mod+shift+z")}
+              </DropdownMenuShortcut>
             </DropdownMenuItem>
           </>
         )}
       </DropdownMenuContent>
     </DropdownMenu>
+  );
+}
+
+export function CanvasZoomItems({ zoom }: { readonly zoom: CanvasZoomModel }) {
+  return (
+    <>
+      <DropdownMenuItem disabled={!zoom.canZoomIn} onSelect={zoom.onZoomIn}>
+        Zoom in
+      </DropdownMenuItem>
+      <DropdownMenuItem disabled={!zoom.canZoomOut} onSelect={zoom.onZoomOut}>
+        Zoom out
+      </DropdownMenuItem>
+      <DropdownMenuItem onSelect={zoom.onFit}>Fit to screen</DropdownMenuItem>
+      <DropdownMenuSeparator />
+      {ZOOM_PRESETS.map((preset) => (
+        <DropdownMenuItem key={preset} onSelect={() => zoom.onZoom(preset)}>
+          {preset * 100}%
+        </DropdownMenuItem>
+      ))}
+    </>
   );
 }
 
@@ -216,23 +235,25 @@ function ShapeTools(props: {
   const activeShape = SHAPE_TOOLS.find(({ tool }) => tool === props.tool);
   const shown =
     activeShape ?? SHAPE_TOOLS.find(({ tool }) => tool === lastShape);
-  const pick = (tool: ShapeTool): void => {
-    setLastShape(tool);
-    props.onTool(tool);
-  };
+  if (activeShape !== undefined && activeShape.tool !== lastShape) {
+    setLastShape(activeShape.tool);
+  }
   if (shown === undefined) return null;
   return (
     <div className="flex items-center">
-      <ToolButton {...props} item={shown} onTool={() => pick(shown.tool)} />
+      <ToolButton {...props} item={shown} />
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <Button variant="ghost" size="icon-xs" aria-label="More shapes">
             <ChevronDown />
           </Button>
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="start">
+        <DropdownMenuContent
+          onCloseAutoFocus={preserveFocusOnCanvasMenuClose}
+          align="start"
+        >
           {SHAPE_TOOLS.map(({ tool, label, key, icon: Icon }) => (
-            <DropdownMenuItem key={tool} onSelect={() => pick(tool)}>
+            <DropdownMenuItem key={tool} onSelect={() => props.onTool(tool)}>
               <Icon />
               {label}
               <DropdownMenuShortcut>{key}</DropdownMenuShortcut>

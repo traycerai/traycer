@@ -3,6 +3,7 @@ import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { RootLandingPage } from "@/components/layout/root-landing-page";
+import { useTabHostDrawsPage } from "@/components/layout/use-tab-host-draws-page";
 import {
   resolveShellLocalPlaneAdmission,
   useShellLocalPlaneAdmission,
@@ -17,9 +18,8 @@ import {
 } from "@/lib/tab-navigation";
 import {
   desktopPendingLandingStartAdmission,
-  desktopRestoredRouteRevision,
   noteDesktopStartupNavigation,
-  subscribeDesktopRestoredRoute,
+  subscribePendingLandingStart,
 } from "@/stores/tabs/desktop-tabs-persistence";
 
 export function DraftNewRoute() {
@@ -27,14 +27,15 @@ export function DraftNewRoute() {
   const admission = useShellLocalPlaneAdmission();
   const hydrated = useWindowsBridgeHydrated();
   const hasLocalHost = useRunnerHostOrNull()?.hasLocalHost ?? true;
-  useSyncExternalStore(
-    subscribeDesktopRestoredRoute,
-    desktopRestoredRouteRevision,
-    desktopRestoredRouteRevision,
+  const pendingAdmission = useSyncExternalStore(
+    subscribePendingLandingStart,
+    desktopPendingLandingStartAdmission,
+    desktopPendingLandingStartAdmission,
   );
   const locationState = useRouterState({
     select: (state) => state.location.state,
   });
+  const tabHostDrawsPage = useTabHostDrawsPage();
   const resolutionFailed = useSyncExternalStore(
     subscribeTabNavigationResolutionFailure,
     () => tabNavigationResolutionFailed(locationState),
@@ -44,9 +45,7 @@ export function DraftNewRoute() {
   if (resolutionFailed) return <RootLandingPage />;
 
   const startAdmission =
-    hydrated && admission.admitted
-      ? desktopPendingLandingStartAdmission()
-      : null;
+    hydrated && admission.admitted ? pendingAdmission : null;
   if (startAdmission !== null) {
     return (
       <div className="flex min-h-0 flex-1 items-center justify-center">
@@ -72,6 +71,8 @@ export function DraftNewRoute() {
       </div>
     );
   }
+
+  if (tabHostDrawsPage) return null;
 
   return (
     <div className="flex min-h-0 flex-1 items-center justify-center">

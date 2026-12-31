@@ -39,6 +39,8 @@ import {
   installEpicSessionControllerEnvironment,
 } from "@/lib/registries/epic-session-controller";
 import { __syncEpicParkingOpenTabsForTests } from "@/lib/epics/epic-parking-open-tabs";
+import type { ArtifactIndexLaneSource } from "@/lib/registries/artifact-index-seam";
+import type { FakeEpicIndexLane } from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 
@@ -56,6 +58,7 @@ export interface TestEpicSessionEnvironment {
   readonly resolveHostClient: (
     hostId: string,
   ) => HostClient<HostRpcRegistry> | null;
+  readonly hostListed: (hostId: string) => boolean;
   readonly revalidateAuth: () => void;
   readonly queryClient: QueryClient | null;
   readonly attemptSharedSession:
@@ -64,6 +67,7 @@ export interface TestEpicSessionEnvironment {
         signal: AbortSignal,
       ) => Promise<"settled" | "not-shared">)
     | null;
+  readonly artifactIndexLane: ArtifactIndexLaneSource | null;
 }
 
 /**
@@ -106,16 +110,23 @@ export function defaultTestEpicSessionEnvironment(): TestEpicSessionEnvironment 
   return {
     openTransport: (hostId) => fakeDurableStreamTransports().opener(hostId),
     resolveHostClient: () => null,
+    hostListed: () => true,
     revalidateAuth: () => undefined,
     queryClient: null,
     attemptSharedSession: null,
+    artifactIndexLane: TEST_ARTIFACT_INDEX_LANE,
   };
 }
 
+/** A suite that names no directory gets one that lists every host. */
 export function installTestEpicSessionEnvironment(
-  environment: TestEpicSessionEnvironment,
+  environment: Omit<TestEpicSessionEnvironment, "hostListed"> &
+    Partial<Pick<TestEpicSessionEnvironment, "hostListed">>,
 ): void {
-  installEpicSessionControllerEnvironment(environment);
+  installEpicSessionControllerEnvironment({
+    hostListed: () => true,
+    ...environment,
+  });
 }
 
 /**
@@ -180,6 +191,15 @@ export function openTestEpicTab(
         [tabId]: state.tabsById[tabId] ?? { tabId, epicId, name },
       },
       openTabOrder: [...state.openTabOrder, tabId],
+      // An empty name stands for a task this window just created.
+      ...(name === ""
+        ? {
+            pendingEpicTitles: {
+              ...state.pendingEpicTitles,
+              [epicId]: { expectedTitle: "", startedAt: Date.now() },
+            },
+          }
+        : {}),
     });
   }
   // Unconditional: a suite that opened the tab itself, before this module's
@@ -220,4 +240,51 @@ export function readTestEpicSessionHostClientResolver():
 
 afterEach(() => {
   hostClientResolverOverride = null;
+});
+
+let artifactIndexLaneOverride: ArtifactIndexLaneSource | null = null;
+
+/**
+ * Turn the artifact index lane on for every session a suite opens from here
+ * on, from `source` (see `permissiveArtifactIndexLaneSource`); `null` turns it off,
+ * as it is for every suite that names none. Reset after each test.
+ */
+export function setTestArtifactIndexLane(
+  source: ArtifactIndexLaneSource | null,
+): void {
+  artifactIndexLaneOverride = source;
+}
+
+/**
+ * The test environments' index lane: the suite's source, read when a session
+ * is decided, or no lane for any session when the suite set none.
+ */
+export const TEST_ARTIFACT_INDEX_LANE: ArtifactIndexLaneSource = {
+  serves: (client, state) =>
+    artifactIndexLaneOverride === null
+      ? false
+      : artifactIndexLaneOverride.serves(client, state),
+  streamClientFor: (client) => {
+    if (artifactIndexLaneOverride === null) {
+      throw new Error("No artifact index lane is set for this test.");
+    }
+    return artifactIndexLaneOverride.streamClientFor(client);
+  },
+};
+
+/**
+ * Every session reads its artifacts through `lane`, whatever its task states:
+ * with no selected record mode the controller checks neither the epoch nor the
+ * confirmation, so this publishes an index the app would withhold. Only for a
+ * suite whose claim is what it does with an injected session; one that asks
+ * when a session is published uses `installPagedIndexLane`.
+ */
+export function permissiveArtifactIndexLaneSource(
+  lane: FakeEpicIndexLane,
+): ArtifactIndexLaneSource {
+  return { serves: () => true, streamClientFor: () => lane };
+}
+
+afterEach(() => {
+  artifactIndexLaneOverride = null;
 });

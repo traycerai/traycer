@@ -7,6 +7,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import { userEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Mock } from "vitest";
 import type {
@@ -19,6 +20,7 @@ import { stubImmediateImage } from "@/__tests__/immediate-avatar-image";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { expectScrollableDialogLayout } from "@/components/ui/__tests__/dialog-scroll-layout-assertions";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useTaskMoveDialogStore } from "@/stores/task-move/task-move-dialog-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
@@ -70,7 +72,36 @@ interface TestState {
     readonly isOwnedByViewer: boolean;
   }>;
   cloudChatListSuccess: boolean;
+  moveAvailable: boolean | null;
+  moveTeams: {
+    readonly targets: ReadonlyArray<{
+      readonly teamId: string;
+      readonly environmentId: string;
+      readonly name: string;
+    }>;
+    readonly adminOf: ReadonlySet<string>;
+  };
+  moveAvailabilityAsked: Array<string | null>;
   cloudChatListError: boolean;
+  environmentDirectory: {
+    readonly environments: ReadonlyArray<{
+      readonly environmentId: string;
+      readonly label: string;
+      readonly ownerId: string;
+      readonly ownerKind: "organization" | "user";
+    }>;
+    readonly isError: boolean;
+  };
+  environmentDirectoryAsked: Array<boolean>;
+  environmentMembers: {
+    readonly isError: boolean;
+    readonly isPending: boolean;
+    readonly members: ReadonlyArray<{
+      readonly effectiveRole: "admin" | "editor";
+      readonly inviteState: "accepted" | "pending" | null;
+    }>;
+  };
+  environmentMembersAsked: Array<string | null>;
 }
 
 const testState = vi.hoisted<TestState>(() => ({
@@ -99,7 +130,14 @@ const testState = vi.hoisted<TestState>(() => ({
   setSharingDefault: { mutate: vi.fn(), isPending: false },
   ownCloudChats: [],
   cloudChatListSuccess: true,
+  moveAvailable: false,
+  moveTeams: { targets: [], adminOf: new Set() },
+  moveAvailabilityAsked: [],
   cloudChatListError: false,
+  environmentDirectory: { environments: [], isError: false },
+  environmentDirectoryAsked: [],
+  environmentMembers: { isError: false, isPending: false, members: [] },
+  environmentMembersAsked: [],
 }));
 
 vi.mock("sonner", () => ({
@@ -125,10 +163,12 @@ vi.mock("@/hooks/epics/use-epic-collaborators-query", () => ({
       readonly client: { getActiveHostId: () => string | null } | null;
     },
   ) => ({
-    ...(collaboratorsQueryClientIds.push(
-      options.client?.getActiveHostId() ?? null,
+    ...(
+      collaboratorsQueryClientIds.push(
+        options.client?.getActiveHostId() ?? null,
+      ),
+      {}
     ),
-    {}),
     data: testState.collaborators,
     error: null,
     isError: testState.collaboratorsQuery.isError,
@@ -153,6 +193,23 @@ vi.mock("@/hooks/epic/use-epic-send-queued-invites-mutation", () => ({
 
 vi.mock("@/hooks/epic/use-epic-shareable-teams", () => ({
   useEpicShareableTeams: () => testState.shareableTeams,
+}));
+
+vi.mock("@/hooks/environment/use-environment-list-query", () => ({
+  useEnvironmentListQuery: (enabled: boolean) => {
+    testState.environmentDirectoryAsked.push(enabled);
+    return {
+      data: { environments: testState.environmentDirectory.environments },
+      isError: testState.environmentDirectory.isError,
+    };
+  },
+}));
+
+vi.mock("@/hooks/environment/use-environment-members-list", () => ({
+  useEnvironmentMembersList: (environmentId: string | null) => {
+    testState.environmentMembersAsked.push(environmentId);
+    return testState.environmentMembers;
+  },
 }));
 
 vi.mock("@/hooks/epic/use-chat-sharing-support", () => ({
@@ -203,6 +260,16 @@ vi.mock("@/lib/host/runtime", () => ({
   useHostClient: () => ({ getActiveHostId: () => "active-host" }),
   // The SPINE, a separate export.
   useHostRuntimeClient: () => ({ getActiveHostId: () => "active-host" }),
+}));
+
+vi.mock("@/hooks/task-move/use-task-move-calls", () => ({
+  useTaskMoveAvailable: (taskId: string | null) => {
+    testState.moveAvailabilityAsked.push(taskId);
+    return testState.moveAvailable;
+  },
+}));
+vi.mock("@/hooks/task-move/use-task-move-teams", () => ({
+  useTaskMoveTeams: () => ({ ...testState.moveTeams, known: true }),
 }));
 
 vi.mock("@/hooks/epic/use-epic-session-host-client", () => ({
@@ -343,15 +410,26 @@ function resetTestState(): void {
   testState.setSharingDefault = { mutate: vi.fn(), isPending: false };
   testState.ownCloudChats = [];
   testState.cloudChatListSuccess = true;
+  testState.moveAvailable = false;
+  testState.moveTeams = { targets: [], adminOf: new Set() };
+  testState.moveAvailabilityAsked = [];
+  useTaskMoveDialogStore.setState(
+    useTaskMoveDialogStore.getInitialState(),
+    true,
+  );
   testState.cloudChatListError = false;
+  testState.environmentDirectory = { environments: [], isError: false };
+  testState.environmentDirectoryAsked = [];
+  testState.environmentMembers = {
+    isError: false,
+    isPending: false,
+    members: [],
+  };
+  testState.environmentMembersAsked = [];
 }
 
-function renderSharingPanel(): void {
-  render(
-    <TooltipProvider>
-      <SharingPanel epicId="epic-1" />
-    </TooltipProvider>,
-  );
+function renderSharingPanel() {
+  return render(<SharingPanel epicId="epic-1" />, { wrapper: TooltipProvider });
 }
 
 describe("SharingPanel invite parsing", () => {
@@ -644,6 +722,97 @@ describe("<SharingPanel />", () => {
     },
   );
 
+  it("fills an older owner-team placeholder from the viewer directory and excludes a pending admin invite", () => {
+    const teamId = "team-owner-private-id";
+    const environmentId = "environment-owner";
+    testState.collaborators = {
+      directUsers: [],
+      ownerTeam: {
+        ...OWNER_TEAM,
+        teamId,
+        teamName: teamId,
+        members: [],
+      },
+      teams: [],
+      flatRows: [],
+    };
+    testState.environmentDirectory = {
+      isError: false,
+      environments: [
+        {
+          environmentId,
+          label: "Acme Bots",
+          ownerId: teamId,
+          ownerKind: "organization",
+        },
+      ],
+    };
+    testState.environmentMembers = {
+      isError: false,
+      isPending: false,
+      members: [
+        { effectiveRole: "admin", inviteState: "accepted" },
+        { effectiveRole: "admin", inviteState: "pending" },
+      ],
+    };
+
+    renderSharingPanel();
+
+    const row = screen.getByTestId("epic-sharing-owner-team-row");
+    expect(testState.collaborators.ownerTeam).not.toHaveProperty(
+      "teamMembersAvailable",
+    );
+    expect(testState.environmentDirectoryAsked).toContain(true);
+    expect(testState.environmentMembersAsked).toContain(environmentId);
+    expect(row.textContent).toContain("Acme Bots");
+    expect(row.textContent).toContain("Owner · 1 active member");
+    expect(row.textContent).not.toContain(teamId);
+  });
+
+  it("uses generic owner copy when the viewer directory cannot identify the owning team", () => {
+    const teamId = "team-owner-private-id";
+    testState.collaborators = {
+      directUsers: [],
+      ownerTeam: {
+        ...OWNER_TEAM,
+        teamId,
+        teamName: teamId,
+        members: [],
+        teamMembersAvailable: false,
+      },
+      teams: [],
+      flatRows: [],
+    };
+
+    renderSharingPanel();
+
+    const row = screen.getByTestId("epic-sharing-owner-team-row");
+    expect(row.textContent).toContain("Team");
+    expect(row.textContent).toContain("Owner");
+    expect(row.textContent).not.toContain("active member");
+    expect(row.textContent).not.toContain(teamId);
+    expect(testState.environmentMembersAsked).toContain(null);
+  });
+
+  it("keeps the empty member message when the collaborator response confirms an empty team", () => {
+    testState.collaborators = {
+      directUsers: [],
+      ownerTeam: {
+        ...OWNER_TEAM,
+        teamMembersAvailable: true,
+        members: [],
+      },
+      teams: [],
+      flatRows: [],
+    };
+
+    renderSharingPanel();
+
+    const row = screen.getByTestId("epic-sharing-owner-team-row");
+    expect(row.textContent).toContain("No active members listed");
+    expect(testState.environmentDirectoryAsked).toEqual([]);
+  });
+
   it("hides invites, team sharing and the agent privacy switch on a team environment's task", () => {
     testState.collaborators = {
       directUsers: [],
@@ -813,6 +982,118 @@ describe("<SharingPanel />", () => {
     expect(screen.queryByTestId("team-role-select")).toBeNull();
     expect(screen.queryByTestId("team-pending-role-select")).toBeNull();
   });
+
+  it("resolves a legacy shared-team placeholder from the viewer directory and counts accepted seats", () => {
+    const teamId = "team-shared-private-id";
+    const environmentId = "environment-shared";
+    const legacySharedTeam: EpicTeamCollaboratorView = {
+      ...SHARED_TEAM,
+      teamId,
+      teamName: teamId,
+      members: [],
+    };
+    testState.collaborators = {
+      directUsers: [DIRECT_USER],
+      ownerTeam: null,
+      teams: [legacySharedTeam],
+      flatRows: [DIRECT_USER],
+    };
+    testState.environmentDirectory = {
+      isError: false,
+      environments: [
+        {
+          environmentId,
+          label: "Acme Research",
+          ownerId: teamId,
+          ownerKind: "organization",
+        },
+      ],
+    };
+    testState.environmentMembers = {
+      isError: false,
+      isPending: false,
+      members: [
+        { effectiveRole: "admin", inviteState: "accepted" },
+        { effectiveRole: "admin", inviteState: "pending" },
+      ],
+    };
+
+    renderSharingPanel();
+
+    const teams = screen.getByTestId("epic-sharing-teams-list");
+    const row = within(teams).getByTestId("team-access-row");
+    expect(screen.queryByTestId("epic-sharing-owner-team-row")).toBeNull();
+    expect(testState.environmentDirectoryAsked).toContain(true);
+    expect(testState.environmentMembersAsked).toContain(environmentId);
+    expect(row.textContent).toContain("Acme Research");
+    expect(row.textContent).toContain("1 active member");
+    expect(row.textContent).not.toContain(teamId);
+  });
+
+  it("uses Team without a member claim for an unresolved shared-team placeholder and keeps owner removal available", () => {
+    const teamId = "team-shared-private-id";
+    testState.collaborators = {
+      directUsers: [DIRECT_USER],
+      ownerTeam: null,
+      teams: [
+        {
+          ...SHARED_TEAM,
+          teamId,
+          teamName: teamId,
+          members: [],
+        },
+      ],
+      flatRows: [DIRECT_USER],
+    };
+
+    renderSharingPanel();
+
+    const row = within(
+      screen.getByTestId("epic-sharing-teams-list"),
+    ).getByTestId("team-access-row");
+    expect(row.textContent).toContain("Team");
+    expect(row.textContent).not.toContain(teamId);
+    expect(row.textContent).not.toContain("active member");
+    expect(row.textContent).not.toContain("No active members listed");
+    expect(testState.environmentMembersAsked).toContain(null);
+
+    fireEvent.click(screen.getByRole("button", { name: "Remove Team" }));
+    expect(screen.getByText("Remove Team?")).toBeTruthy();
+    expect(screen.queryByText(teamId)).toBeNull();
+    fireEvent.click(screen.getByTestId("confirm-action"));
+    expect(testState.revokeCollaborator.mutate).toHaveBeenCalledWith(
+      { epicId: "epic-1", input: { kind: "team", teamId } },
+      expect.any(Object),
+    );
+  });
+
+  it.each([{}, { teamMembersAvailable: false }])(
+    "keeps a named shared team when its member list is unavailable %o",
+    (availability) => {
+      testState.collaborators = {
+        directUsers: [DIRECT_USER],
+        ownerTeam: null,
+        teams: [
+          {
+            ...SHARED_TEAM,
+            teamName: "Acme Research",
+            members: [],
+            ...availability,
+          },
+        ],
+        flatRows: [DIRECT_USER],
+      };
+
+      renderSharingPanel();
+
+      const row = within(
+        screen.getByTestId("epic-sharing-teams-list"),
+      ).getByTestId("team-access-row");
+      expect(row.textContent).toContain("Acme Research");
+      expect(row.textContent).not.toContain("0 active members");
+      expect(row.textContent).not.toContain("No active members listed");
+    },
+  );
 
   it("shows an editor row as a badge, since there is no second role to move it to", () => {
     testState.collaborators = {
@@ -1067,6 +1348,29 @@ describe("<SharingPanel /> My agents", () => {
       expect(text).toContain("makes all of your agents on this task private");
       expect(text).not.toContain("threads and workers");
     });
+
+    it("opens on a finger's tap, and closes on a tap elsewhere", async () => {
+      testState.sharingDefaultSupported = true;
+      renderSharingPanel();
+      const user = userEvent.setup();
+
+      await user.pointer({
+        keys: "[TouchA]",
+        target: screen.getByTestId("epic-sharing-my-agents-hint"),
+      });
+      // Read once the whole tap is over: the click it ends in must not close it.
+      expect(screen.getByRole("tooltip").textContent).toContain(
+        "your agents on this task",
+      );
+
+      await user.pointer({
+        keys: "[TouchA]",
+        target: screen.getByText("Share my agents"),
+      });
+      await waitFor(() => {
+        expect(screen.queryByRole("tooltip")).toBeNull();
+      });
+    });
   });
 
   describe("the task's sharing default", () => {
@@ -1268,6 +1572,42 @@ describe("<SharingPanel /> My agents", () => {
     });
   });
 
+  it("blocks an open Share confirmation on a failed refresh and updates the count on recovery", () => {
+    testState.sharingDefaultSupported = true;
+    const own = { visibility: "private", isOwnedByViewer: true } as const;
+    testState.ownCloudChats = [own];
+    const view = renderSharingPanel();
+    const share = () =>
+      screen.getByTestId("epic-sharing-my-agents-confirm-action");
+    const refresh = (success: boolean) => {
+      testState.cloudChatListSuccess = success;
+      testState.cloudChatListError = !success;
+      view.rerender(<SharingPanel epicId="epic-1" />);
+    };
+
+    fireEvent.click(screen.getByTestId("epic-sharing-my-agents-switch"));
+    expect(
+      screen.getByTestId("epic-sharing-my-agents-confirm").textContent,
+    ).toContain("1 of your agents");
+    refresh(false);
+    expect(share().hasAttribute("disabled")).toBe(true);
+    fireEvent.click(share());
+    expect(testState.setSharingDefault.mutate).not.toHaveBeenCalled();
+
+    testState.ownCloudChats = [own, own];
+    refresh(true);
+    expect(
+      screen.getByTestId("epic-sharing-my-agents-confirm").textContent,
+    ).toContain("2 of your agents");
+    expect(share().hasAttribute("disabled")).toBe(false);
+
+    refresh(false);
+    fireEvent.click(
+      screen.getByTestId("epic-sharing-my-agents-confirm-cancel"),
+    );
+    expect(screen.queryByTestId("epic-sharing-my-agents-confirm")).toBeNull();
+  });
+
   it("confirms the private direction without a count", () => {
     testState.sharingDefaultSupported = true;
     testState.ownCloudChats = [{ visibility: "task", isOwnedByViewer: true }];
@@ -1302,5 +1642,168 @@ describe("<SharingPanel /> My agents", () => {
     ).toBe(true);
     fireEvent.click(screen.getByTestId("epic-sharing-my-agents-switch"));
     expect(screen.queryByTestId("epic-sharing-my-agents-confirm")).toBeNull();
+  });
+});
+
+describe("<SharingPanel /> task move entry points", () => {
+  const PLATFORM = {
+    teamId: "team-2",
+    environmentId: "env-platform",
+    name: "platform",
+  };
+
+  function offerMoveToPlatform(): void {
+    testState.collaborators = {
+      directUsers: [DIRECT_USER],
+      ownerTeam: null,
+      teams: [],
+      flatRows: [DIRECT_USER],
+    };
+    testState.shareableTeams = [
+      { teamId: "team-2", slug: "platform", avatarUrl: null },
+    ];
+    testState.moveTeams = { targets: [PLATFORM], adminOf: new Set() };
+    testState.moveAvailable = true;
+  }
+
+  beforeEach(() => {
+    resetTestState();
+    useAuthStore.setState({ status: "signed-in" });
+  });
+
+  afterEach(() => {
+    cleanup();
+    useAuthStore.setState({ status: "signed-out" });
+  });
+
+  it("offers Move here on an unshared team row to the owner when the server offers moves, and opens the overview for that team", () => {
+    offerMoveToPlatform();
+    renderSharingPanel();
+    fireEvent.click(screen.getByTestId("team-move-button"));
+    expect(useTaskMoveDialogStore.getState().target).toEqual({
+      taskId: "epic-1",
+      taskTitle: null,
+      environmentId: "env-platform",
+      teamName: "platform",
+    });
+  });
+
+  it("offers Move here, and no Share, on another team's row for a task a team owns", () => {
+    offerMoveToPlatform();
+    testState.collaborators = {
+      directUsers: [],
+      ownerTeam: OWNER_TEAM,
+      teams: [],
+      flatRows: [...OWNER_TEAM.members],
+    };
+    testState.shareableTeams = [
+      { teamId: "team-owner", slug: "acme-bots", avatarUrl: null },
+      { teamId: "team-2", slug: "platform", avatarUrl: null },
+    ];
+    testState.moveTeams = {
+      targets: [PLATFORM],
+      adminOf: new Set(["team-owner"]),
+    };
+    renderSharingPanel();
+    expect(screen.queryByTestId("team-share-button")).toBeNull();
+    fireEvent.click(screen.getByTestId("team-move-button"));
+    expect(useTaskMoveDialogStore.getState().target?.environmentId).toBe(
+      "env-platform",
+    );
+  });
+
+  it("offers nothing to someone who does not own the task", () => {
+    offerMoveToPlatform();
+    testState.role = "editor";
+    renderSharingPanel();
+    expect(screen.queryByTestId("team-move-button")).toBeNull();
+  });
+
+  it("offers nothing while the server's answer is no or not known yet", () => {
+    offerMoveToPlatform();
+    testState.moveAvailable = false;
+    renderSharingPanel();
+    expect(screen.queryByTestId("team-move-button")).toBeNull();
+    cleanup();
+
+    testState.moveAvailable = null;
+    renderSharingPanel();
+    expect(screen.queryByTestId("team-move-button")).toBeNull();
+  });
+
+  it("asks the server about no task when the person has no team to move to", () => {
+    offerMoveToPlatform();
+    testState.moveTeams = { targets: [], adminOf: new Set() };
+    renderSharingPanel();
+    expect(testState.moveAvailabilityAsked).not.toContain("epic-1");
+    expect(testState.moveAvailabilityAsked).toContain(null);
+  });
+
+  it("says a lent task is still the person's and opens the move to the team that holds it", () => {
+    testState.collaborators = {
+      directUsers: [DIRECT_USER],
+      ownerTeam: { ...OWNER_TEAM, role: "editor" },
+      teams: [],
+      flatRows: [DIRECT_USER, ...OWNER_TEAM.members],
+    };
+    testState.moveTeams = {
+      targets: [
+        {
+          teamId: "team-owner",
+          environmentId: "env-acme-bots",
+          name: "Acme Bots",
+        },
+      ],
+      adminOf: new Set(),
+    };
+    testState.moveAvailable = true;
+    renderSharingPanel();
+    const team = screen.getByTestId("epic-sharing-owner-team-row");
+    expect(within(team).getByText("2 active members")).toBeTruthy();
+    expect(team.textContent).not.toContain("Owner");
+    expect(screen.getByTestId("epic-sharing-lent-line").textContent).toContain(
+      "You still own this task.",
+    );
+    const moveButton = screen.getByRole("button", {
+      name: "Make it Acme Bots’s task",
+    });
+    fireEvent.click(moveButton);
+    expect(useTaskMoveDialogStore.getState().target?.environmentId).toBe(
+      "env-acme-bots",
+    );
+  });
+
+  it("lets a long unbroken team name wrap in the task-move action", () => {
+    const name = "AcmeResearchTeamWithAnUnbrokenNameForSmallScreens";
+    testState.collaborators = {
+      directUsers: [DIRECT_USER],
+      ownerTeam: { ...OWNER_TEAM, role: "editor", teamName: name },
+      teams: [],
+      flatRows: [DIRECT_USER, ...OWNER_TEAM.members],
+    };
+    testState.moveTeams = {
+      targets: [
+        {
+          teamId: "team-owner",
+          environmentId: "env-acme-bots",
+          name,
+        },
+      ],
+      adminOf: new Set(),
+    };
+    testState.moveAvailable = true;
+
+    renderSharingPanel();
+
+    const moveButton = screen.getByRole("button", {
+      name: `Make it ${name}’s task`,
+    });
+    expect(moveButton.className).toContain("wrap-anywhere");
+    expect(moveButton.className).toContain("whitespace-normal");
+    expect(moveButton.className).toContain("max-w-full");
+    fireEvent.click(moveButton);
+    expect(useTaskMoveDialogStore.getState().target?.environmentId).toBe(
+      "env-acme-bots",
+    );
   });
 });

@@ -7,7 +7,7 @@ import {
   RouterContextProvider,
 } from "@tanstack/react-router";
 import { LazyMotion, domMax } from "motion/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { TabSwitcherSheet } from "@/components/epic-canvas/mobile/tab-switcher-sheet";
@@ -40,6 +40,7 @@ import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-sto
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import "@/lib/theme-applier";
 import "../../../../mobile/src/web/index.native.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * THE SWITCH TAB SHEET ON ARTIFACTS, open over a seeded task: two trees with
@@ -187,9 +188,7 @@ const runnerHost = new MockRunnerHost({
   hasLocalHost: undefined,
   traycerCli: undefined,
 });
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 const router = createRouter({
   routeTree: createRootRoute({ component: () => null }),
   history: createMemoryHistory({ initialEntries: ["/"] }),

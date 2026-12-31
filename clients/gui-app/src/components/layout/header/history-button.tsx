@@ -48,6 +48,7 @@ export function HistoryButton() {
         size="icon-sm"
         // Non-editable chrome, dimmed while a layout session is live (4.2).
         data-layout-passive
+        data-sidebar-pick=""
         aria-label="History"
         aria-haspopup={heldAsTab ? undefined : "dialog"}
         aria-expanded={heldAsTab ? undefined : isActive}

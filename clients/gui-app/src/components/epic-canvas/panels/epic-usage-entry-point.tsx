@@ -1,3 +1,4 @@
+import { useTaskUsageNavigation } from "@/hooks/usage-analytics/use-task-usage-navigation";
 import { TaskDashboardDialog } from "@/components/factory-dashboard/task-dashboard-dialog";
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import {
@@ -15,6 +16,10 @@ import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useUsageSummarySupported } from "@/hooks/usage-analytics/use-usage-summary-support";
+import {
+  TaskActionControl,
+  type TaskActionSurface,
+} from "@/components/epic-canvas/panels/task-action-control";
 import { StatusRowChromeBoundary } from "@/components/epic-canvas/panels/status-row-chrome-boundary";
 import { EpicUsageDialog } from "@/components/epic-canvas/panels/epic-usage-dialog";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -24,10 +29,10 @@ import {
 } from "@/stores/sandboxes/sandbox-usage-navigation";
 
 /**
- * The task's Usage dialog for a sandbox's request (`openSandboxUsageFromCard`,
- * `openSandboxUsage`), on that sandbox, with its way back to the task's
- * overview. Mounted once per open task; the task's own Usage opens from its
- * menu ({@link EpicUsageMenuItem}).
+ * The task's usage for a sandbox's request (`openSandboxUsageFromCard`,
+ * `openSandboxUsage`), on that sandbox, with its way back to the Usage tab, or
+ * to the overview of a computer without a dashboard. Mounted once per open
+ * task.
  *
  * Read usage from the task's session host. During failover the retained
  * session may still belong to another computer. Until the session has a
@@ -35,21 +40,26 @@ import {
  */
 export function EpicUsageRequestDialog(props: {
   readonly epicId: string;
+  readonly viewTabId: string;
 }): ReactNode {
   return (
     <StatusRowChromeBoundary label="usage request dialog">
-      <EpicUsageRequestDialogBody epicId={props.epicId} />
+      <EpicUsageRequestDialogBody {...props} />
     </StatusRowChromeBoundary>
   );
 }
 
 function EpicUsageRequestDialogBody(props: {
   readonly epicId: string;
+  readonly viewTabId: string;
 }): ReactNode {
   const sessionHostId = useEpicSessionHostId();
   const sessionClient = useHostClientForHostId(sessionHostId);
   // The overview a person goes back to from a sandbox's usage.
   const [overview, setOverview] = useState(false);
+  const hasOpenMenuDialog = useSandboxUsageNavigation(
+    (state) => (state.openMenuDialogCounts[props.epicId] ?? 0) > 0,
+  );
   const request = useSandboxUsageNavigation((state) => state.request);
   const viewerId = useAuthStore((state) =>
     state.status === "signed-in"
@@ -57,19 +67,20 @@ function EpicUsageRequestDialogBody(props: {
       : null,
   );
   const matchingRequest = request?.epicId === props.epicId ? request : null;
-  const requestRef = useRef(matchingRequest);
+  const requestRef = useRef(hasOpenMenuDialog ? null : matchingRequest);
   useLayoutEffect(() => {
-    requestRef.current = matchingRequest;
-  }, [matchingRequest]);
+    requestRef.current = hasOpenMenuDialog ? null : matchingRequest;
+  }, [hasOpenMenuDialog, matchingRequest]);
   useEffect(() => {
     if (
+      !hasOpenMenuDialog &&
       matchingRequest !== null &&
       (viewerId === null || matchingRequest.viewerId !== viewerId)
     ) {
       if (useSandboxUsageNavigation.getState().request === matchingRequest)
         clearSandboxUsage();
     }
-  }, [matchingRequest, viewerId]);
+  }, [hasOpenMenuDialog, matchingRequest, viewerId]);
   useEffect(
     () => () => {
       const current = requestRef.current;
@@ -86,11 +97,14 @@ function EpicUsageRequestDialogBody(props: {
       ? matchingRequest.sandboxId
       : null;
 
-  if (!overview && selectedSandboxId === null) return null;
+  if (hasOpenMenuDialog || (!overview && selectedSandboxId === null))
+    return null;
 
   return (
-    <EpicUsageDialog
+    <UsageReport
       epicId={props.epicId}
+      viewTabId={props.viewTabId}
+      hostId={sessionHostId}
       client={sessionHostId === null ? null : sessionClient}
       open={overview || selectedSandboxId !== null}
       onOpenChange={(next) => {
@@ -101,9 +115,8 @@ function EpicUsageRequestDialogBody(props: {
         )
           clearSandboxUsage();
       }}
-      chatTitles={null}
-      selectedSandboxId={selectedSandboxId}
-      onSandboxOverview={() => {
+      sandboxId={selectedSandboxId}
+      onSandboxBack={() => {
         setOverview(true);
         if (
           useSandboxUsageNavigation.getState().request?.epicId === props.epicId
@@ -115,7 +128,46 @@ function EpicUsageRequestDialogBody(props: {
 }
 
 /**
- * The task's Usage, as a row of its menu, shown while the task offers Usage.
+ * The task's usage: its dashboard on the Usage tab, or the report of a
+ * computer that has usage and no dashboard.
+ */
+function UsageReport(props: {
+  readonly epicId: string;
+  readonly viewTabId: string;
+  readonly hostId: string | null;
+  readonly client: HostClient<HostRpcRegistry> | null;
+  readonly open: boolean;
+  readonly onOpenChange: (open: boolean) => void;
+  readonly sandboxId: string | null;
+  readonly onSandboxBack: () => void;
+}): ReactNode {
+  const { hostId } = props;
+  const dashboard = useHostSupportsMethod(hostId, "host.factory.metrics");
+  if (hostId !== null && dashboard)
+    return (
+      <TaskDashboardDialog
+        key={hostId}
+        {...props}
+        hostId={hostId}
+        initialTabId="usage"
+      />
+    );
+  return (
+    <EpicUsageDialog
+      epicId={props.epicId}
+      client={props.client}
+      open={props.open}
+      onOpenChange={props.onOpenChange}
+      chatTitles={null}
+      selectedSandboxId={props.sandboxId}
+      onSandboxOverview={props.onSandboxBack}
+    />
+  );
+}
+
+/**
+ * The task's Usage, as a row of its menu, on a computer without a dashboard
+ * ({@link useOffersEpicUsage}).
  * The dialog it opens is {@link EpicUsageMenuDialog}, mounted
  * outside the menu so it outlives the menu closing.
  */
@@ -124,7 +176,7 @@ export function EpicUsageMenuItem(props: {
 }): ReactNode {
   return (
     <StatusRowChromeBoundary label="usage menu item">
-      <EpicUsageMenuItemBody onSelect={props.onSelect} />
+      <EpicUsageMenuItemBody {...props} />
     </StatusRowChromeBoundary>
   );
 }
@@ -132,7 +184,7 @@ export function EpicUsageMenuItem(props: {
 function EpicUsageMenuItemBody(props: {
   readonly onSelect: () => void;
 }): ReactNode {
-  if (useEpicUsageTarget() === null) return null;
+  if (!useOffersEpicUsage()) return null;
   return (
     <DropdownMenuItem
       data-testid="epic-usage-menu-item"
@@ -147,44 +199,42 @@ function EpicUsageMenuItemBody(props: {
 /** The dialog {@link EpicUsageMenuItem} opens. */
 export function EpicUsageMenuDialog(props: {
   readonly epicId: string;
+  readonly viewTabId: string;
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
 }): ReactNode {
   return (
     <StatusRowChromeBoundary label="usage dialog">
-      <EpicUsageMenuDialogBody
-        epicId={props.epicId}
-        open={props.open}
-        onOpenChange={props.onOpenChange}
-      />
+      <EpicUsageMenuDialogBody {...props} />
     </StatusRowChromeBoundary>
   );
 }
 
 function EpicUsageMenuDialogBody(props: {
   readonly epicId: string;
+  readonly viewTabId: string;
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
 }): ReactNode {
-  const target = useEpicUsageTarget();
-  // A sandbox picked in this dialog is a request the task's one request
-  // dialog (`EpicUsageRequestDialog`) opens on, with its way back to the
-  // overview: this one closes rather than stay under it.
-  const requested = useSandboxUsageNavigation(
-    (state) => state.request?.epicId === props.epicId,
+  const hostId = useEpicSessionHostId();
+  const client = useHostClientForHostId(hostId);
+  const supported = useUsageSummarySupported(hostId);
+  const { selectedSandboxId, clearOwnRequest } = useTaskUsageNavigation(
+    props.epicId,
+    props.open && supported,
   );
-  const { open, onOpenChange } = props;
-  useEffect(() => {
-    if (open && requested) onOpenChange(false);
-  }, [onOpenChange, open, requested]);
-  if (target === null) return null;
+  if (hostId === null || !supported) return null;
   return (
-    <EpicUsageDialog
-      epicId={props.epicId}
-      client={target.client}
-      open={props.open}
-      onOpenChange={props.onOpenChange}
-      chatTitles={null}
+    <UsageReport
+      {...props}
+      hostId={hostId}
+      client={client}
+      onOpenChange={(next) => {
+        if (!next) clearOwnRequest();
+        props.onOpenChange(next);
+      }}
+      sandboxId={selectedSandboxId}
+      onSandboxBack={clearOwnRequest}
     />
   );
 }
@@ -199,7 +249,7 @@ export function EpicUsageLabelledButton(props: {
 }): ReactNode {
   return (
     <StatusRowChromeBoundary label="usage button">
-      <EpicUsageLabelledButtonBody onSelect={props.onSelect} />
+      <EpicUsageLabelledButtonBody {...props} />
     </StatusRowChromeBoundary>
   );
 }
@@ -207,7 +257,7 @@ export function EpicUsageLabelledButton(props: {
 function EpicUsageLabelledButtonBody(props: {
   readonly onSelect: () => void;
 }): ReactNode {
-  if (useEpicUsageTarget() === null) return null;
+  if (!useOffersEpicUsage()) return null;
   return (
     <Button
       type="button"
@@ -223,38 +273,34 @@ function EpicUsageLabelledButtonBody(props: {
   );
 }
 
-/** The session host Usage asks, while it can answer. */
-interface EpicUsageTarget {
-  readonly client: HostClient<HostRpcRegistry> | null;
-}
-
 /**
- * The session host's client, or null where Usage is not offered: no session
- * host yet, or one that has not negotiated the method.
+ * The session host answers usage and has no dashboard. Where it has one, Usage
+ * is a tab of it and {@link TaskDashboardAction} is the only way in.
  */
-function useEpicUsageTarget(): EpicUsageTarget | null {
+function useOffersEpicUsage(): boolean {
   const hostId = useEpicSessionHostId();
-  const client = useHostClientForHostId(hostId);
-  const supported = useUsageSummarySupported(hostId);
-  return hostId === null || !supported ? null : { client };
+  const usage = useUsageSummarySupported(hostId);
+  const dashboard = useHostSupportsMethod(hostId, "host.factory.metrics");
+  return hostId !== null && usage && !dashboard;
 }
 
 export function TaskDashboardAction(props: {
-  readonly surface: "menu" | "card";
+  readonly surface: TaskActionSurface | "card";
   readonly onSelect: () => void;
 }): ReactNode {
   const hostId = useEpicSessionHostId();
   const supported = useHostSupportsMethod(hostId, "host.factory.metrics");
   if (hostId === null || !supported) return null;
-  if (props.surface === "menu")
+  if (props.surface !== "card")
     return (
-      <DropdownMenuItem
-        data-testid="task-dashboard-menu-item"
+      <TaskActionControl
+        id="dashboard"
+        surface={props.surface}
+        menuTestId="task-dashboard-menu-item"
+        disabled={false}
+        count={0}
         onSelect={props.onSelect}
-      >
-        <LayoutDashboard />
-        Dashboard
-      </DropdownMenuItem>
+      />
     );
   return (
     <Button
@@ -272,6 +318,7 @@ export function TaskDashboardAction(props: {
 }
 
 export function TaskDashboardMenuDialog(props: {
+  readonly viewTabId: string;
   readonly epicId: string;
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
@@ -279,10 +326,26 @@ export function TaskDashboardMenuDialog(props: {
   const hostId = useEpicSessionHostId();
   const client = useHostClientForHostId(hostId);
   const supported = useHostSupportsMethod(hostId, "host.factory.metrics");
+  const { selectedSandboxId, clearOwnRequest } = useTaskUsageNavigation(
+    props.epicId,
+    props.open && supported,
+  );
   if (hostId === null || !supported) return null;
   return (
     <StatusRowChromeBoundary label="task dashboard">
-      <TaskDashboardDialog key={hostId} client={client} {...props} />
+      <TaskDashboardDialog
+        {...props}
+        key={hostId}
+        hostId={hostId}
+        client={client}
+        onOpenChange={(next) => {
+          if (!next) clearOwnRequest();
+          props.onOpenChange(next);
+        }}
+        initialTabId={null}
+        sandboxId={selectedSandboxId}
+        onSandboxBack={clearOwnRequest}
+      />
     </StatusRowChromeBoundary>
   );
 }

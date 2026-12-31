@@ -2,22 +2,21 @@ import { describe, expect, it } from "vitest";
 import { renderHook } from "@testing-library/react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { projectTranscriptRows } from "@traycer/protocol/persistence/chat-transcript/row-projection";
-import { buildPinnedTodoRenderState } from "@/components/chat/chat-pinned-todos";
+import {
+  buildPinnedTodoRenderState,
+  type PinnedTodoSnapshot,
+} from "@/components/chat/chat-pinned-todos";
 import {
   useRenderedMessages,
   type RenderedMessagesDisplayContext,
   type RenderedMessagesInput,
 } from "@/stores/chats/rendered-messages";
-// The shared half of the fold, from protocol. It used to be a cross-repo
-// relative path into `traycer-host/`, which resolves only in the internal
-// monorepo - so this corpus was silently unrunnable in a standalone OSS clone,
-// i.e. exactly where it needs to run. Now that the fold lives in
-// `@traycer/protocol`, this suite is an ordinary in-package import and runs
-// anywhere the package does.
+import type { ParsedTaskTodo } from "@traycer/protocol/host/agent/gui/task-todo-tools";
+import { startPinnedTodoFold } from "@traycer/protocol/persistence/chat-transcript/pinned-todo-fold";
 import {
-  contentBlocksById,
-  foldPinnedTodo,
-} from "@traycer/protocol/persistence/chat-transcript/pinned-todo-fold";
+  foldTurnTodoRows,
+  todoBlocksByTurn,
+} from "@traycer/protocol/persistence/chat-transcript/turn-todo-fold";
 
 import type {
   OpenAgentSender,
@@ -28,32 +27,22 @@ import type {
 /**
  * # Pinned-todo fold: renderer/host equivalence
  *
- * `foldPinnedTodo` lives in `@traycer/protocol`
- * (`persistence/chat-transcript/pinned-todo-fold.ts`), so this suite imports it
- * exactly as `fork-boundary-equivalence.test.tsx` imports
- * `latestForkableAssistantMessageId` - no repo boundary is crossed and no
- * sibling checkout is required. The prose here used to describe the pre-move
- * state (a hand-ported host mirror, reachable only from the internal monorepo)
- * and contradicted the import above it.
- *
- * The debt that REMAINS is narrower, and is why this equivalence suite still
- * earns its keep: the renderer and the host each keep their own fold, and only
- * the shared half moved. Until the segmentization extraction lands, a change to
- * the renderer's fold still has to be reflected on the other side - which is
- * what these cases catch.
+ * The renderer folds message segments (`chat-pinned-todos.ts`) and the host
+ * folds transcript rows (`foldTurnTodoRows` in `@traycer/protocol`). The rule is
+ * the same and the code is not shared, so a change to one has to be made in the
+ * other - which is what these cases catch.
  *
  * Each case below runs one fixture through BOTH the renderer's REAL projection
  * (`useRenderedMessages` -> `planAssistantTurnRows` -> steer-row splitting ->
- * `buildPinnedTodoRenderState`) and the host's REAL `foldPinnedTodo` over
+ * `buildPinnedTodoRenderState`) and the host's REAL `foldTurnTodoRows` over
  * `projectTranscriptRows`'s output, and asserts they agree - the same shape as
- * `fork-boundary-equivalence.test.tsx`, just crossing a repo boundary that one
- * function doesn't have to.
+ * `fork-boundary-equivalence.test.tsx`.
  *
  * The steer-row case is the one worth pinning here specifically: it settles
  * (with real code, not by inspection) that a steer block splits into its own
  * `role: "user"` row rather than nesting inside the assistant row's segments -
  * see `renderSteerBlockUserMessage` / `renderAssistantTurnRows` in
- * `rendered-messages.ts`. The host's `foldPinnedTodo` relies on exactly that:
+ * `rendered-messages.ts`. The host's `foldTurnTodoRows` relies on exactly that:
  * it treats `source.kind === "steer"` as arming the reset rule the same way a
  * top-level user row does.
  */
@@ -93,29 +82,46 @@ function userMessage(
   };
 }
 
+function parsedItem(
+  action: ParsedTaskTodo["action"],
+  id: string | null,
+  text: string | null,
+): ParsedTaskTodo {
+  return {
+    id,
+    text,
+    status: null,
+    priority: null,
+    activeForm: null,
+    action,
+  };
+}
+
 function taskCreateBlock(
   blockId: string,
   timestamp: number,
   text: string,
+): OpenContentBlock {
+  return taskBlock(blockId, timestamp, "TaskCreate", [
+    parsedItem("create", null, text),
+  ]);
+}
+
+function taskBlock(
+  blockId: string,
+  timestamp: number,
+  toolName: string,
+  taskTodoItems: ParsedTaskTodo[] | null,
 ): OpenContentBlock {
   return {
     blockId,
     type: "tool_call",
     status: "completed",
     timestamp,
-    toolName: "TaskCreate",
+    toolName,
     inputSummary: null,
     inputDetail: null,
-    taskTodoItems: [
-      {
-        id: null,
-        text,
-        status: null,
-        priority: null,
-        activeForm: null,
-        action: "create",
-      },
-    ],
+    taskTodoItems,
     error: null,
     agentMessageSend: null,
     managedCommand: null,
@@ -134,6 +140,38 @@ function taskCreateBlock(
     backgroundTask: false,
     stopped: false,
     imageResults: [],
+  };
+}
+
+/** A `todo` block of `texts`; none of them is the empty list that clears. */
+function todoBlock(
+  blockId: string,
+  timestamp: number,
+  texts: readonly string[],
+): OpenContentBlock {
+  return {
+    blockId,
+    type: "todo",
+    status: "completed",
+    timestamp,
+    items: texts.map((text) => ({
+      id: null,
+      text,
+      status: "pending",
+      priority: null,
+      activeForm: null,
+    })),
+  };
+}
+
+function textBlock(blockId: string, timestamp: number): OpenContentBlock {
+  return {
+    blockId,
+    type: "text",
+    status: "completed",
+    timestamp,
+    text: "not a to-do",
+    providerNotice: null,
   };
 }
 
@@ -206,18 +244,19 @@ const CANONICAL_INPUT: RenderedMessagesInput = {
   ...BINDING,
 };
 
-function rendererPinnedTodoTexts(input: RenderedMessagesInput): string[] {
+function rendererPinnedTodo(
+  input: RenderedMessagesInput,
+): PinnedTodoSnapshot | null {
   const { result } = renderHook(() =>
     useRenderedMessages(input, displayContext),
   );
-  const state = buildPinnedTodoRenderState(result.current, {
-    kind: "derive",
-  });
-  return (state.todo?.items ?? []).map((item) => item.text);
+  return buildPinnedTodoRenderState(result.current, { kind: "derive" }).todo;
 }
 
 /** Runs the REAL host fold over the same raw records, for direct comparison. */
-function hostPinnedTodoTexts(input: RenderedMessagesInput): string[] {
+function hostPinnedTodo(
+  input: RenderedMessagesInput,
+): PinnedTodoSnapshot | null {
   const rows = projectTranscriptRows({
     messages: input.messages,
     events: input.events,
@@ -228,12 +267,19 @@ function hostPinnedTodoTexts(input: RenderedMessagesInput): string[] {
     // `setup.*` fixture failing for a reason unrelated to the pinned-todo fold.
     chatId: input.ownerId,
   });
-  // `.todo` is the SELECTED todo; the fold's other half (`taskItems`, the task
+  // `latestTodo` is the SELECTED todo; the fold's other half (the task
   // accumulator) is what the windowed client resumes from and is compared by
   // `chat-pinned-todos.test.ts` rather than here - this suite is about the two
   // implementations agreeing on the SELECTION.
-  const folded = foldPinnedTodo(rows, contentBlocksById(input.messages));
-  return (folded.todo?.items ?? []).map((item) => item.text);
+  return foldTurnTodoRows(
+    startPinnedTodoFold(),
+    rows,
+    todoBlocksByTurn(input.messages),
+  ).latestTodo;
+}
+
+function textsOf(todo: PinnedTodoSnapshot | null): string[] {
+  return (todo?.items ?? []).map((item) => item.text);
 }
 
 /**
@@ -246,12 +292,154 @@ function bothPinnedTodoTexts(input: Partial<RenderedMessagesInput>): {
 } {
   const value: RenderedMessagesInput = { ...CANONICAL_INPUT, ...input };
   return {
-    rendererTexts: rendererPinnedTodoTexts(value),
-    hostTexts: hostPinnedTodoTexts(value),
+    rendererTexts: textsOf(rendererPinnedTodo(value)),
+    hostTexts: textsOf(hostPinnedTodo(value)),
   };
 }
 
+/** A `mulberry32` draw in [0, 1), so a failing seed can be run again. */
+function drawsOf(seed: number): () => number {
+  let state = Math.imul(seed, 0x9e3779b1);
+  return () => {
+    state = (state + 0x6d2b79f5) | 0;
+    let mixed = Math.imul(state ^ (state >>> 15), 1 | state);
+    mixed = (mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed)) ^ mixed;
+    return ((mixed ^ (mixed >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/**
+ * User rows and turns of lists, clears, steers, and task steps: ones that name
+ * a task, ones that do not, and list calls. List ids repeat across the chat;
+ * a tool call's id is its own.
+ */
+function randomMessages(seed: number): OpenMessage[] {
+  const draw = drawsOf(seed);
+  const pick = <T,>(values: readonly T[]): T =>
+    values[Math.floor(draw() * values.length)];
+  let clock = 0;
+  const block = (): OpenContentBlock => {
+    clock += 1;
+    const at = clock;
+    const id = `block-${String(at)}`;
+    const taskId = pick(["1", "2", "3"]);
+    const action = pick(["create", "update"] as const);
+    const step = (items: ParsedTaskTodo[] | null): OpenContentBlock =>
+      taskBlock(
+        id,
+        at,
+        action === "create" ? "TaskCreate" : "TaskUpdate",
+        items,
+      );
+    return pick([
+      () => todoBlock(pick(["thread", "other"]), at, pick([["a"], ["b", "c"]])),
+      () => todoBlock(pick(["thread", "other"]), at, []),
+      () => step([parsedItem(action, taskId, `task ${id}`)]),
+      () => step([parsedItem(action, taskId, null)]),
+      () => step([parsedItem(action, null, null)]),
+      () => step([parsedItem(action, "unknown", null)]),
+      () => step([]),
+      () => step(null),
+      () => taskBlock(id, at, "TaskList", [parsedItem("list", null, null)]),
+      () => steerBlock(id, at, `queue-${id}`),
+      () => textBlock(id, at),
+    ])();
+  };
+  return Array.from({ length: 3 + Math.floor(draw() * 8) }, (_, index) => {
+    clock += 1;
+    const timestamp = clock;
+    return draw() < 0.3
+      ? userMessage(`user-${String(index)}`, timestamp)
+      : assistantMessage({
+          messageId: `message-${String(index)}`,
+          timestamp,
+          turnId: `turn-${String(index)}`,
+          blocks: Array.from({ length: 1 + Math.floor(draw() * 4) }, block),
+        });
+  });
+}
+
 describe("pinned-todo fold: renderer/host equivalence (real code, both sides)", () => {
+  const turns = (
+    ...blocks: readonly (readonly OpenContentBlock[])[]
+  ): readonly OpenMessage[] =>
+    blocks.map((held, index) =>
+      assistantMessage({
+        messageId: `a${String(index)}`,
+        timestamp: 10 * (index + 1),
+        turnId: `t${String(index)}`,
+        blocks: held,
+      }),
+    );
+
+  it.each([
+    {
+      name: "an empty list clears the same list",
+      messages: turns([todoBlock("x", 1, ["held"])], [todoBlock("x", 2, [])]),
+      texts: [],
+    },
+    {
+      name: "an empty list clears a list under another id",
+      messages: turns([todoBlock("x", 1, ["held"])], [todoBlock("y", 2, [])]),
+      texts: [],
+    },
+    {
+      name: "an empty list clears a task list",
+      messages: turns(
+        [taskCreateBlock("c", 1, "held")],
+        [todoBlock("x", 2, [])],
+      ),
+      texts: [],
+    },
+    {
+      name: "a clear drops what its own turn pinned before it",
+      messages: turns([taskCreateBlock("c", 1, "held"), todoBlock("x", 1, [])]),
+      texts: [],
+    },
+    {
+      name: "a task step after a clear pins the task list again",
+      messages: turns(
+        [taskCreateBlock("c1", 1, "First")],
+        [todoBlock("x", 2, [])],
+        [taskCreateBlock("c2", 3, "Second")],
+      ),
+      texts: ["First", "Second"],
+    },
+    {
+      name: "a list outranks a task step later in its turn",
+      messages: turns([
+        todoBlock("x", 1, ["listed"]),
+        taskCreateBlock("c", 1, "a task"),
+      ]),
+      texts: ["listed"],
+    },
+    {
+      name: "a text block under a to-do's id does not hide it",
+      messages: turns([todoBlock("x", 1, ["held"])], [textBlock("x", 2)]),
+      texts: ["held"],
+    },
+  ])("$name", ({ messages, texts }) => {
+    const { rendererTexts, hostTexts } = bothPinnedTodoTexts({
+      messages: [...messages],
+    });
+
+    expect(rendererTexts).toEqual(texts);
+    expect(hostTexts).toEqual(texts);
+  });
+
+  it("pins the same list on both sides over random chats", () => {
+    let pinned = 0;
+    for (let seed = 1; seed <= 400; seed += 1) {
+      const input = { ...CANONICAL_INPUT, messages: randomMessages(seed) };
+      const host = hostPinnedTodo(input);
+      expect(rendererPinnedTodo(input), `seed ${String(seed)}`).toEqual(host);
+      if (host !== null) pinned += 1;
+    }
+    // Neither outcome may be the only one compared.
+    expect(pinned).toBeGreaterThan(50);
+    expect(pinned).toBeLessThan(350);
+  });
+
   it("accumulates task-todo items across turns", () => {
     const { rendererTexts, hostTexts } = bothPinnedTodoTexts({
       messages: [

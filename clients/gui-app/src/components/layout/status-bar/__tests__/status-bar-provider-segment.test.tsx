@@ -1,5 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { domMax, LazyMotion } from "motion/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { StatusBarProviderSegment } from "@/components/layout/status-bar/status-bar-provider-segment";
 import {
@@ -774,26 +781,30 @@ describe("<StatusBarProviderSegment /> states", () => {
     expect(screen.getByTestId("status-bar-provider-mini-bar")).not.toBeNull();
   });
 
-  it("animates the reading in when a cold provider first reports, and not on first paint", () => {
+  it("animates the reading in when a cold provider first reports, and not on first paint", async () => {
+    const segmentView = (segment: StatusBarProviderSegmentModel) => (
+      <LazyMotion features={domMax}>
+        <TooltipProvider delayDuration={0}>
+          <StatusBarProviderSegment segment={segment} display={DISPLAY} />
+        </TooltipProvider>
+      </LazyMotion>
+    );
     const live = segmentFixture({
       windows: [windowFixture({ windowKey: "codex:primary" })],
     });
-    renderSegment(live, DISPLAY);
+    const firstPaint = render(segmentView(live));
     expect(
       screen.getByTestId("status-bar-provider-reading").style.opacity,
     ).toBe("1");
-    cleanup();
+    firstPaint.unmount();
 
-    const cold = renderSegment(segmentFixture({ state: "cold" }), DISPLAY);
-    cold.rerender(
-      <TooltipProvider delayDuration={0}>
-        <StatusBarProviderSegment segment={live} display={DISPLAY} />
-      </TooltipProvider>,
-    );
+    const cold = render(segmentView(segmentFixture({ state: "cold" })));
+    cold.rerender(segmentView(live));
     expect(screen.queryByTestId("status-bar-provider-cold-track")).toBeNull();
-    expect(
-      screen.getByTestId("status-bar-provider-reading").style.opacity,
-    ).toBe("0");
+    const reading = screen.getByTestId("status-bar-provider-reading");
+    // Motion starts at 0.001 so Chrome can rasterize the invisible first frame.
+    expect(Number.parseFloat(reading.style.opacity)).toBeLessThanOrEqual(0.001);
+    await waitFor(() => expect(reading.style.opacity).toBe("1"));
   });
 });
 

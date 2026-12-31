@@ -28,6 +28,9 @@ import {
   providersMutationKeys,
 } from "@/lib/query-keys";
 import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
+import { useIsKept } from "@/hooks/environment/use-kept-saves";
+import { keptProviderSaves } from "@/lib/environment/kept-saves";
+import { keptProfileRow } from "@/hooks/providers/kept-provider-changes";
 
 interface SetProfileEnabledContext {
   readonly hostId: string | null;
@@ -114,17 +117,40 @@ export function useProvidersSetProfileEnabledForClient(
   });
 }
 
+/** Whether a profile's row takes no press: its last one is the computer's own. */
+export function useProviderProfileSwitchHeld(
+  client: HostClient<HostRpcRegistry> | null,
+  providerId: string | null,
+): (profileId: string | null) => boolean {
+  const hostId = useRequesterHostId(client);
+  return usePendingProfiles(
+    providersMutationKeys.setProfileEnabled(hostId, providerId),
+  );
+}
+
+/**
+ * Whether the computer may still have a profile's switch where it was: for
+ * whatever it refuses until it has the change.
+ */
 export function useProviderProfileEnablementPending(
   client: HostClient<HostRpcRegistry> | null,
   providerId: string | null,
 ): (profileId: string | null) => boolean {
   const hostId = useRequesterHostId(client);
+  const held = useProviderProfileSwitchHeld(client, providerId);
+  const switching = usePendingRecordSwitches(hostId, providerId);
+  const kept = useIsKept(keptProviderSaves, hostId);
+  return (profileId) =>
+    held(profileId) ||
+    switching(profileId) ||
+    kept(keptProfileRow(providerId, profileId ?? "ambient", "enabled"));
+}
+
+function usePendingProfiles(
+  mutationKey: readonly unknown[],
+): (profileId: string | null) => boolean {
   const pendingVariables = useMutationStateOf(
-    {
-      mutationKey: providersMutationKeys.setProfileEnabled(hostId, providerId),
-      status: "pending",
-      exact: true,
-    },
+    { mutationKey, status: "pending", exact: true },
     selectMutationVariables,
   );
   const pendingProfileIds = new Set(
@@ -133,6 +159,45 @@ export function useProviderProfileEnablementPending(
     ),
   );
   return (profileId) => pendingProfileIds.has(profileId ?? "ambient");
+}
+
+function usePendingRecordSwitches(
+  hostId: string | null,
+  providerId: string | null,
+): (profileId: string | null) => boolean {
+  const pendingVariables = useMutationStateOf(
+    {
+      mutationKey: providersMutationKeys.switchProfileRecord(),
+      status: "pending",
+      exact: true,
+    },
+    selectMutationVariables,
+  );
+  const pendingProfileIds = new Set(
+    pendingVariables.flatMap((variables) =>
+      isRecordSwitchFor(variables, hostId, providerId)
+        ? [variables.profileId]
+        : [],
+    ),
+  );
+  return (profileId) => pendingProfileIds.has(profileId ?? "ambient");
+}
+
+function isRecordSwitchFor(
+  variables: unknown,
+  hostId: string | null,
+  providerId: string | null,
+): variables is RequestOfMethod<
+  HostRpcRegistry,
+  "providers.setProfileEnabled"
+> {
+  if (!isSetProfileEnabledRequest(variables)) return false;
+  if (hostId === null || providerId === null) return false;
+  if (!("providerId" in variables) || variables.providerId !== providerId)
+    return false;
+  if (!("on" in variables) || typeof variables.on !== "object") return false;
+  const target = variables.on;
+  return target !== null && "hostId" in target && target.hostId === hostId;
 }
 
 function isSetProfileEnabledRequest(

@@ -1,0 +1,33 @@
+---
+title: "Sandbox setup"
+description: "Prepare the tools new Linux or Windows sandboxes start with, and check which setup is in use."
+keywords: ['sandbox setup', 'setup script', 'image', 'repository', 'build failed']
+---
+
+If every sandbox needs the same tools, put the install steps in a setup script. Traycer builds an image from it, and new sandboxes start with the tools in place.
+
+<Steps>
+  <Step title="Choose the environment and system">
+    In **Settings**, pick **Personal** or your team and open **Sandboxes › Setup**. Choose **Linux** or **Windows**. Each has its own script.
+  </Step>
+  <Step title="Prepare the script">
+    Write it yourself, or choose **Set up with an agent** and review what it proposes. Keep credentials in [Secrets](/sandboxes-and-cloud/environments#secrets), not in the script.
+  </Step>
+  <Step title="Save and wait for the image">
+    **On save** says what happens to new and running sandboxes. Building the image uses credits. Wait for **Image ready** before you start a sandbox that needs the tools.
+  </Step>
+</Steps>
+
+In a team, Admins and Editors can change the setup.
+
+## Add a repository
+
+Once you've saved a script, click **Add repository** and select a GitHub repository. If the list is empty, link your GitHub account.
+
+Selecting a repository adds it to each system in this environment, Linux or Windows, that has a saved setup. A system without one doesn't get the repository. Changes you haven't pushed from another computer aren't included.
+
+## Check a build
+
+If you see **Build failed**, open the log to find the failing step. **History** lists earlier versions, and **In use** marks the one new sandboxes get.
+
+**Rebuild image** runs the script again and costs credits. **Use this version** goes back to an earlier version, which may also need a new build.

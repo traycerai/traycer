@@ -7,8 +7,12 @@ type PageBoards = CanvasPageItems["boards"];
 
 /** A page opens at this zoom, a size the boards read at, and never fitted. */
 const LANDING_ZOOM = 0.6;
-/** Where a page's first board lands on screen, leaving room for its title. */
-const LANDING_SPOT = { x: 60, y: 100 };
+/**
+ * Where a page's first board lands on screen. It leaves room above the board
+ * for its name and for the title an agent puts over the row, which would
+ * otherwise open underneath the tools bar.
+ */
+const LANDING_SPOT = { x: 60, y: 150 };
 
 /**
  * Where the view of a page lands: its first board at the landing spot, or the

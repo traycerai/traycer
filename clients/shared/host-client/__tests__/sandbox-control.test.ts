@@ -32,6 +32,7 @@ import {
   openSandboxAutomationViaHttp,
   patchSandboxViaHttp,
   runSandboxVerbViaHttp,
+  sandboxWakeRefusalMessage,
   updateSandboxVersionPolicyViaHttp,
   SANDBOX_VERB_FETCH_TIMEOUT_MS,
   SANDBOX_WAKE_TIMEOUT_DETAIL,
@@ -43,6 +44,13 @@ import {
   type SandboxWakeBudget,
   type SandboxWakeLimit,
 } from "../sandbox-control";
+import {
+  SANDBOX_RESUME_SLOT_UNAVAILABLE,
+  SANDBOX_RESUME_UNANSWERED,
+  SANDBOX_START_SLOT_UNAVAILABLE,
+  SANDBOX_START_UNANSWERED,
+  sandboxSummarySchema,
+} from "@traycer/protocol/host/sandbox-control";
 import { createOpaqueRedirectResponse } from "../../test-fixtures/opaque-redirect";
 
 const BASE = "https://server.example.test";
@@ -262,6 +270,28 @@ describe("runSandboxVerbViaHttp", () => {
     );
     expect(JSON.parse(String(fetchMock.mock.calls[2]?.[1]?.body))).toEqual({
       answerOnceRecorded: true,
+    });
+  });
+
+  it("sends force on a stop, as signing out everywhere asks", async () => {
+    const fetchMock = stubFetch(async () =>
+      jsonResponse(200, { sandbox: SUMMARY }),
+    );
+    await runSandboxVerbViaHttp(
+      BASE,
+      BEARER,
+      null,
+      SUMMARY.id,
+      "stop",
+      null,
+      VERB_TIMEOUT_MS,
+      false,
+      true,
+      true,
+    );
+    expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toEqual({
+      answerOnceRecorded: true,
+      force: true,
     });
   });
 
@@ -632,6 +662,85 @@ describe("runSandboxVerbViaHttp", () => {
         VERB_TIMEOUT_MS,
       ),
     ).toEqual({ kind: "unauthorized" });
+  });
+
+  it("carries filesStillSaving: true from a 502 refusal's sandbox operation and omits it when absent", async () => {
+    const operation = {
+      at: 1_791_000_020_000,
+      fromState: "stopped",
+      state: "stopped",
+      cause: "wake",
+      outcomeCause: "failure",
+      outcomeDetail: SANDBOX_START_SLOT_UNAVAILABLE,
+      actor: null,
+      gesture: null,
+    };
+    stubFetch(async () =>
+      jsonResponse(502, {
+        code: "provider_failed",
+        failureCode: SANDBOX_START_SLOT_UNAVAILABLE,
+        sandbox: { operation: { ...operation, filesStillSaving: true } },
+      }),
+    );
+    expect(
+      await runSandboxVerbViaHttp(
+        BASE,
+        BEARER,
+        null,
+        "sbx_1",
+        "start",
+        null,
+        VERB_TIMEOUT_MS,
+      ),
+    ).toEqual({
+      kind: "refused",
+      status: 502,
+      code: "provider_failed",
+      reason: null,
+      failureCode: SANDBOX_START_SLOT_UNAVAILABLE,
+      filesStillSaving: true,
+      shortfallMc: null,
+      creditSource: null,
+      newRateMcPerHour: null,
+      currentAwakeBurnMcPerHour: null,
+      message: null,
+    });
+
+    for (const body of [
+      {
+        code: "provider_failed",
+        failureCode: SANDBOX_START_SLOT_UNAVAILABLE,
+      },
+      {
+        code: "provider_failed",
+        failureCode: SANDBOX_START_SLOT_UNAVAILABLE,
+        sandbox: { operation },
+      },
+    ]) {
+      stubFetch(async () => jsonResponse(502, body));
+      const plain = await runSandboxVerbViaHttp(
+        BASE,
+        BEARER,
+        null,
+        "sbx_1",
+        "start",
+        null,
+        VERB_TIMEOUT_MS,
+      );
+      expect(plain).toEqual({
+        kind: "refused",
+        status: 502,
+        code: "provider_failed",
+        reason: null,
+        failureCode: SANDBOX_START_SLOT_UNAVAILABLE,
+        shortfallMc: null,
+        creditSource: null,
+        newRateMcPerHour: null,
+        currentAwakeBurnMcPerHour: null,
+        message: null,
+      });
+      expect(plain).not.toHaveProperty("filesStillSaving");
+    }
   });
 
   it("collapses an untyped 5xx and an HTML body into a network error without echoing the body", async () => {
@@ -1266,6 +1375,29 @@ describe("destroySandboxViaHttp", () => {
 });
 
 describe("patchSandboxViaHttp", () => {
+  it.each([
+    [204, "ok"],
+    [200, "network-error"],
+    [409, "refused"],
+  ] as const)("checks Hide acknowledgement %s", async (status, kind) => {
+    const request = {
+      hideDiskWarningForStopId: "stop-a",
+      displayName: null,
+      idleMinutes: null,
+      destroyAfterRestingMinutes: null,
+    };
+    const fetchMock = stubFetch(async () =>
+      status === 204
+        ? new Response(null, { status })
+        : jsonResponse(status, { code: "sandbox_transition_conflict" }),
+    );
+    expect(
+      (await patchSandboxViaHttp(BASE, BEARER, null, "sbx_1", request)).kind,
+    ).toBe(kind);
+    expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toEqual(
+      request,
+    );
+  });
   it("PATCHes the sandbox with the request as its body", async () => {
     const fetchMock = stubFetch(async () => jsonResponse(200, {}));
     const request = {
@@ -1454,9 +1586,40 @@ describe("fetchSandboxCostsViaHttp", () => {
     awakeBurnMillicreditsPerHour: 120,
   };
 
+  it.each([
+    {
+      timezone: "America/Los_Angeles",
+      query: "?timezone=America%2FLos_Angeles",
+    },
+    { timezone: null, query: "" },
+  ])(
+    "asks for the list's cost with timezone $timezone",
+    async ({ timezone, query }) => {
+      const fetchMock = stubFetch(async () => jsonResponse(200, COSTS));
+      await fetchSandboxCostsViaHttp(BASE, BEARER, null, timezone);
+      expect(String(fetchMock.mock.calls[0][0])).toBe(
+        `${BASE}/api/sandboxes/cost${query}`,
+      );
+    },
+  );
+
+  it.each([
+    { timezone: "Asia/Kolkata", query: "?timezone=Asia%2FKolkata" },
+    { timezone: null, query: "" },
+  ])(
+    "asks for one sandbox's cost with timezone $timezone",
+    async ({ timezone, query }) => {
+      const fetchMock = stubFetch(async () => jsonResponse(404, {}));
+      await fetchSandboxCostViaHttp(BASE, BEARER, null, "sbx_1", timezone);
+      expect(String(fetchMock.mock.calls[0][0])).toBe(
+        `${BASE}/api/sandboxes/sbx_1/cost${query}`,
+      );
+    },
+  );
+
   it("parses the user's cost view", async () => {
     const fetchMock = stubFetch(async () => jsonResponse(200, COSTS));
-    const result = await fetchSandboxCostsViaHttp(BASE, BEARER, null);
+    const result = await fetchSandboxCostsViaHttp(BASE, BEARER, null, null);
     expect(String(fetchMock.mock.calls[0][0])).toBe(
       `${BASE}/api/sandboxes/cost`,
     );
@@ -1479,7 +1642,7 @@ describe("fetchSandboxCostsViaHttp", () => {
         ],
       }),
     );
-    const result = await fetchSandboxCostsViaHttp(BASE, BEARER, null);
+    const result = await fetchSandboxCostsViaHttp(BASE, BEARER, null, null);
     if (result.kind !== "ok") throw new Error("expected ok");
     expect(
       result.costs.sandboxes.map((cost) => [
@@ -1501,7 +1664,13 @@ describe("fetchSandboxCostsViaHttp", () => {
         keptFilesMillicredits: 1_221,
       }),
     );
-    const result = await fetchSandboxCostViaHttp(BASE, BEARER, null, "sbx_1");
+    const result = await fetchSandboxCostViaHttp(
+      BASE,
+      BEARER,
+      null,
+      "sbx_1",
+      null,
+    );
     if (result.kind !== "ok") throw new Error("expected ok");
     expect(result.cost.keptFilesMillicredits).toBe(1_221);
   });
@@ -1513,7 +1682,7 @@ describe("fetchSandboxCostsViaHttp", () => {
         awakeBurnMillicreditsPerHour: "lots",
       }),
     );
-    expect(await fetchSandboxCostsViaHttp(BASE, BEARER, null)).toEqual({
+    expect(await fetchSandboxCostsViaHttp(BASE, BEARER, null, null)).toEqual({
       kind: "network-error",
       detail: "the sandbox cost did not match the contract",
     });
@@ -2628,6 +2797,268 @@ describe("ensureSandboxAwake", () => {
     },
   );
 
+  it.each([true, false] as const)(
+    "carries filesStillSaving (%s) from a 502 wake refusal and omits it when absent",
+    async (filesStillSaving) => {
+      const outcome = await ensureSandboxAwake(
+        deps({
+          initial: suspended,
+          wake: async () => ({
+            kind: "refused",
+            status: 502,
+            code: "provider_failed",
+            reason: null,
+            failureCode: SANDBOX_RESUME_SLOT_UNAVAILABLE,
+            ...(filesStillSaving ? { filesStillSaving: true as const } : {}),
+            shortfallMc: null,
+            creditSource: null,
+            newRateMcPerHour: null,
+            currentAwakeBurnMcPerHour: null,
+            message: null,
+          }),
+          reads: [awake],
+        }),
+      );
+      expect(outcome).toEqual({
+        kind: "failed",
+        detail: "the control plane refused the wake (provider_failed)",
+        failureCode: SANDBOX_RESUME_SLOT_UNAVAILABLE,
+        ...(filesStillSaving ? { filesStillSaving: true } : {}),
+      });
+      if (!filesStillSaving) {
+        expect(outcome).not.toHaveProperty("filesStillSaving");
+      }
+    },
+  );
+
+  it.each([
+    {
+      label: "with filesStillSaving: true",
+      filesStillSaving: true,
+      enriched: true,
+    },
+    {
+      label: "without filesStillSaving on the operation",
+      filesStillSaving: false,
+      enriched: true,
+    },
+    {
+      label: "with no operation enrichment",
+      filesStillSaving: false,
+      enriched: false,
+    },
+  ] as const)(
+    "carries filesStillSaving from a polled resting row $label",
+    async ({ filesStillSaving, enriched }) => {
+      const outcome = await ensureSandboxAwake(
+        deps({
+          initial: suspended,
+          wake: async () => ok,
+          reads: [
+            {
+              ...suspended,
+              state: "suspended",
+              failureCode: SANDBOX_RESUME_SLOT_UNAVAILABLE,
+              lastTransitionAt: suspended.lastTransitionAt + 1,
+              operation: enriched
+                ? {
+                    at: suspended.lastTransitionAt + 1,
+                    fromState: "resuming",
+                    state: "suspended",
+                    cause: "wake",
+                    outcomeCause: "failure",
+                    outcomeDetail: SANDBOX_RESUME_SLOT_UNAVAILABLE,
+                    ...(filesStillSaving
+                      ? { filesStillSaving: true as const }
+                      : {}),
+                    actor: null,
+                    gesture: null,
+                  }
+                : null,
+            },
+          ],
+        }),
+      );
+      expect(outcome).toEqual({
+        kind: "failed",
+        detail: "the sandbox stopped before it was awake",
+        failureCode: SANDBOX_RESUME_SLOT_UNAVAILABLE,
+        ...(filesStillSaving ? { filesStillSaving: true } : {}),
+      });
+      if (!filesStillSaving) {
+        expect(outcome).not.toHaveProperty("filesStillSaving");
+      }
+    },
+  );
+
+  describe("a wake answered awake", () => {
+    const answeredRow = sandboxSummarySchema.parse({
+      ...SUMMARY,
+      wakeOperationId: WAKE_OPERATION_ID,
+      lastTransitionAt: suspended.lastTransitionAt + 1,
+    });
+
+    it.each([
+      { name: "without", waitForCapacity: false },
+      { name: "with", waitForCapacity: true },
+    ])(
+      "ends on the answer with no list read, $name a capacity wait",
+      async ({ waitForCapacity }) => {
+        const initial = waitForCapacity ? supported : suspended;
+        const base = deps({
+          initial,
+          wake: async () => ({
+            kind: "ok",
+            settled: true,
+            sandbox: answeredRow,
+            wakeOperationId: WAKE_OPERATION_ID,
+          }),
+          reads: [awake],
+        });
+        const readFacts = vi.fn(base.readFacts);
+        // The observer beside a held capacity POST is left in its first pause.
+        const sleep = vi.fn(
+          waitForCapacity
+            ? () => new Promise<void>(() => undefined)
+            : base.sleep,
+        );
+        const reported = Promise.withResolvers<void>();
+        const onAnsweredAwake = vi.fn(() => reported.promise);
+        let ended = false;
+        const outcome = ensureSandboxAwake({
+          ...base,
+          supportsCapacityWait: waitForCapacity,
+          readFacts,
+          sleep,
+          onAnsweredAwake,
+        }).finally(() => {
+          ended = true;
+        });
+
+        await vi.waitFor(() => expect(onAnsweredAwake).toHaveBeenCalled());
+        expect(onAnsweredAwake.mock.calls).toEqual([[answeredRow]]);
+        expect(ended).toBe(false);
+        reported.resolve();
+
+        expect(await outcome).toEqual({ kind: "awake" });
+        expect(readFacts).not.toHaveBeenCalled();
+        expect(sleep).toHaveBeenCalledTimes(waitForCapacity ? 1 : 0);
+      },
+    );
+
+    it("rejects the wake when taking the answered row fails", async () => {
+      const failure = new Error("row not taken");
+
+      await expect(
+        ensureSandboxAwake({
+          ...deps({
+            initial: suspended,
+            wake: async () => ({
+              kind: "ok",
+              settled: true,
+              sandbox: answeredRow,
+              wakeOperationId: WAKE_OPERATION_ID,
+            }),
+            reads: [awake],
+          }),
+          onAnsweredAwake: async () => {
+            throw failure;
+          },
+        }),
+      ).rejects.toBe(failure);
+    });
+
+    it.each([
+      {
+        name: "is not settled",
+        initial: suspended,
+        settled: false,
+        sandbox: answeredRow,
+      },
+      {
+        name: "has no row",
+        initial: suspended,
+        settled: true,
+        sandbox: undefined,
+      },
+      {
+        name: "has a row that is not awake",
+        initial: suspended,
+        settled: true,
+        sandbox: { ...answeredRow, state: "resuming" as const },
+      },
+      {
+        name: "has a frozen row",
+        initial: suspended,
+        settled: true,
+        sandbox: { ...answeredRow, frozen: true },
+      },
+      {
+        name: "has another sandbox's row",
+        initial: suspended,
+        settled: true,
+        sandbox: { ...answeredRow, id: "sbx_2" },
+      },
+      {
+        name: "has a row with no operation id",
+        initial: suspended,
+        settled: true,
+        sandbox: { ...answeredRow, wakeOperationId: undefined },
+      },
+      {
+        name: "repeats the starting row's operation id",
+        initial: { ...suspended, wakeOperationId: WAKE_OPERATION_ID },
+        settled: true,
+        sandbox: answeredRow,
+      },
+      {
+        name: "has a row that has not moved on",
+        initial: suspended,
+        settled: true,
+        sandbox: {
+          ...answeredRow,
+          lastTransitionAt: suspended.lastTransitionAt,
+        },
+      },
+      {
+        name: "has a row older than the starting one",
+        initial: suspended,
+        settled: true,
+        sandbox: {
+          ...answeredRow,
+          lastTransitionAt: suspended.lastTransitionAt - 1,
+        },
+      },
+    ])(
+      "leaves the outcome to the list when the answer $name",
+      async ({ initial, settled, sandbox }) => {
+        const base = deps({
+          initial,
+          wake: async () => ({
+            kind: "ok",
+            settled,
+            sandbox,
+            wakeOperationId: sandbox?.wakeOperationId,
+          }),
+          reads: [awake],
+        });
+        const readFacts = vi.fn(base.readFacts);
+        const onAnsweredAwake = vi.fn(async () => undefined);
+
+        const outcome = await ensureSandboxAwake({
+          ...base,
+          readFacts,
+          onAnsweredAwake,
+        });
+
+        expect(outcome).toEqual({ kind: "awake" });
+        expect(readFacts).toHaveBeenCalledTimes(1);
+        expect(base.clock.t).toBe(1_000);
+        expect(onAnsweredAwake).not.toHaveBeenCalled();
+      },
+    );
+  });
+
   describe("with the CLI signal", () => {
     const creating: SandboxDialFacts = { ...suspended, state: "creating" };
 
@@ -3611,7 +4042,12 @@ describe("the IAP proxy credential", () => {
       jsonResponse(200, { sandboxes: [] }),
     );
 
-    await listSandboxesViaHttp(BASE, BEARER, PROXY_TOKEN);
+    await listSandboxesViaHttp(
+      BASE,
+      BEARER,
+      PROXY_TOKEN,
+      "sandbox-page:user-action",
+    );
 
     const headers = fetchMock.mock.calls[0][1]?.headers as Record<
       string,
@@ -3620,6 +4056,7 @@ describe("the IAP proxy credential", () => {
     expect(headers).toEqual({
       "Proxy-Authorization": `Bearer ${PROXY_TOKEN}`,
       Authorization: `Bearer ${BEARER}`,
+      "x-traycer-list-read": "sandbox-page:user-action",
       Accept: "application/json",
     });
     expect(Object.keys(headers)[0]).toBe("Proxy-Authorization");
@@ -3656,6 +4093,7 @@ describe("the IAP proxy credential", () => {
 
     expect(fetchMock.mock.calls[0][1]?.headers).toEqual({
       Authorization: `Bearer ${BEARER}`,
+      "x-traycer-list-read": "shared-client:user-action",
       Accept: "application/json",
     });
   });
@@ -3689,6 +4127,39 @@ describe("a redirect answered to a sandbox control call", () => {
 
       expect(fetchMock).toHaveBeenCalledTimes(1);
       expect(fetchMock.mock.calls[0][1]?.redirect).toBe("manual");
+    },
+  );
+});
+
+describe("sandboxWakeRefusalMessage", () => {
+  const FILES_STILL_SAVING =
+    "This sandbox's files are still being saved, so it can't start yet. Try again in a few minutes.";
+  const NO_ROOM =
+    "No room to start this sandbox right now. Its files are safe.";
+  const UNANSWERED =
+    "This sandbox hasn't started yet. It may still start by itself, and its files are unchanged. If it doesn't, try again in a few minutes.";
+
+  it.each([
+    [SANDBOX_START_SLOT_UNAVAILABLE, true, FILES_STILL_SAVING],
+    [SANDBOX_RESUME_SLOT_UNAVAILABLE, true, FILES_STILL_SAVING],
+    [SANDBOX_START_SLOT_UNAVAILABLE, false, NO_ROOM],
+    [SANDBOX_RESUME_SLOT_UNAVAILABLE, false, NO_ROOM],
+    [SANDBOX_START_UNANSWERED, false, UNANSWERED],
+    [SANDBOX_RESUME_UNANSWERED, true, UNANSWERED],
+    [
+      "start:firecracker-node-template-mismatch",
+      false,
+      "The sandbox image failed verification. The sandbox was stopped.",
+    ],
+    ["start:provider-timeout", true, null],
+    [null, true, null],
+    [undefined, false, null],
+  ] as const)(
+    "orders files-still-saving, no-room, unanswered and image verification for %s (saving: %s)",
+    (failureCode, filesStillSaving, expected) => {
+      expect(sandboxWakeRefusalMessage(failureCode, filesStillSaving)).toBe(
+        expected,
+      );
     },
   );
 });

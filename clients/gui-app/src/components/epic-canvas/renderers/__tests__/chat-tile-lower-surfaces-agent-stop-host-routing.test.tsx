@@ -480,7 +480,6 @@ function surfacesProps(
       unanswerableBusy: false,
       onAnswer: () => null,
       onSkip: () => null,
-      onFork: null,
       highlightedBlockId: null,
     },
     approvals: {
@@ -511,6 +510,7 @@ function surfacesProps(
     },
     composer: {
       sessionSettingsSeed: null,
+      supplyFiles: () => null,
       fallbackSettingsSeed: null,
       nodeId: CHAT_ID,
       isActive: true,
@@ -634,6 +634,34 @@ afterEach(() => {
 });
 
 describe("composer cascade-stop dialog host routing", () => {
+  it("shows live sub-agents and falls back to those present when Stop was pressed", async () => {
+    render(
+      tile(
+        surfacesProps(() => null),
+        new QueryClient(),
+      ),
+    );
+    const self = agentStopControlsMock.self;
+    changeAgentStopControls({
+      self,
+      descendants: [agentRow("child-2", "Child two")],
+    });
+    const dialog = within(await openStopChildrenDialog());
+    expect(dialog.getByRole("listitem").textContent).toBe("Child two");
+
+    changeAgentStopControls({
+      self,
+      descendants: [agentRow("child-3", "Child three")],
+    });
+    expect(dialog.getByRole("listitem").textContent).toBe("Child three");
+
+    changeAgentStopControls({ self, descendants: [] });
+    expect(dialog.getByRole("heading").textContent).toBe(
+      "Also stop 1 sub-agent?",
+    );
+    expect(dialog.getByRole("listitem").textContent).toBe("Child two");
+  });
+
   it("sends Stop all's agent.stop to the tab's own host, not the app-wide effective host", async () => {
     const queryClient = new QueryClient({
       defaultOptions: { mutations: { retry: false } },
@@ -1052,7 +1080,17 @@ describe("stop confirmation on a phone layout", () => {
 
     // Confirming must not stop only this turn behind the sub-agent's back.
     expect(onStopTurn).not.toHaveBeenCalled();
-    expect(await screen.findByText("Child one")).not.toBeNull();
+    const cascade = within(await screen.findByTestId("stop-children-dialog"));
+    expect(cascade.getByRole("listitem").textContent).toBe("Child one");
+
+    changeAgentStopControls({
+      self: agentStopControlsMock.self,
+      descendants: [],
+    });
+    expect(cascade.getByRole("heading").textContent).toBe(
+      "Also stop 1 sub-agent?",
+    );
+    expect(cascade.getByRole("listitem").textContent).toBe("Child one");
   });
 
   it("stops immediately on a desktop layout, with no confirmation at all", () => {

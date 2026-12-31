@@ -6,6 +6,7 @@ import { useSubmittedSecretInput } from "@/hooks/use-submitted-secret-input";
 import { RunnerHostContext } from "@/providers/runner-host-context";
 import { runnerMutationKeys } from "@/lib/query-keys/runner-mutation-keys";
 import { toastFromRunnerError } from "@/lib/runner-error-toast";
+import { platformOriginFromSignInUrl } from "@/lib/auth/platform-base-url";
 
 const UNAVAILABLE = "The desktop link opener is unavailable.";
 
@@ -79,21 +80,16 @@ function createConnectorLauncher(
   client: QueryClient,
 ) {
   function launchUrl(nonce: string): string {
-    if (!runner) throw new Error("Couldn't open your browser. Try again.");
-    const base = new URL(runner.authnBaseUrl);
+    const origin = runner && platformOriginFromSignInUrl(runner.signInUrl);
+    if (!origin) throw new Error("Couldn't open your browser. Try again.");
+    const launch = new URL("/connect/launch", origin);
     if (
-      base.protocol !== "https:" &&
-      !(
-        base.protocol === "http:" &&
-        ["localhost", "127.0.0.1", "[::1]"].includes(base.hostname)
-      )
+      launch.protocol !== "https:" &&
+      !["localhost", "127.0.0.1", "[::1]"].includes(launch.hostname)
     )
       throw new Error("Couldn't open your browser. Try again.");
-    base.pathname =
-      base.pathname.replace(/\/$/, "") + "/api/connector-returns/launch";
-    base.search = "";
-    base.hash = nonce;
-    return base.href;
+    launch.hash = nonce;
+    return launch.href;
   }
   return {
     copyLaunch: async (nonce: Promise<string | null>) => {

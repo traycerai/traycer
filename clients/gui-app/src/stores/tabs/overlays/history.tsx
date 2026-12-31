@@ -19,8 +19,8 @@ export const historyOverlayModule: SystemOverlayModule<"history"> = {
       input.value.length > 0
     );
   },
-  // The search, filters and scope live in stores that outlive the modal, and
-  // the promotion carries them into the tab's address: nothing to hand over.
+  // The search and filters live in a store that outlives the modal, and the
+  // promotion carries them into the tab's address: nothing to hand over.
   promotion: {
     prepare: () => undefined,
     abandon: () => undefined,

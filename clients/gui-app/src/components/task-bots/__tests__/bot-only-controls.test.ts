@@ -20,7 +20,10 @@ import {
  */
 describe("a chat whose role rests on a parent the task has not shown", () => {
   const bot = chatProjection("bot", { chatKind: "bot" });
-  const adopted = chatProjection("adopted", { parentId: "not-arrived" });
+  const adopted = chatProjection("adopted", {
+    parentId: "not-arrived",
+    parentKind: "none",
+  });
   const chats = {
     byId: { bot, adopted },
     allIds: ["bot", "adopted"],
@@ -29,11 +32,7 @@ describe("a chat whose role rests on a parent the task has not shown", () => {
   it("is not one of the task's bots", () => {
     const bots = summarizeTaskBots({
       chats: [bot, adopted].map((chat) => taskChatRowOf(chat, {})),
-      census: censusOf({
-        chatIds: chats.allIds,
-        artifactIds: [],
-        uncheckedChatIds: [],
-      }),
+      census: censusOf({ chatIds: chats.allIds, uncheckedChatIds: [] }),
       activity: EMPTY_EPIC_AGENT_ACTIVITY,
       needsYou: new Map(),
       failures: new Map(),
@@ -59,8 +58,14 @@ describe("a chat whose role rests on a parent the task has not shown", () => {
  */
 describe("a chat its computer could not check, under a parent the task has not shown", () => {
   const bot = chatProjection("bot", { chatKind: "bot" });
-  const unchecked = chatProjection("unchecked", { parentId: "elsewhere" });
-  const child = chatProjection("child", { parentId: "bot" });
+  const unchecked = chatProjection("unchecked", {
+    parentId: "elsewhere",
+    parentKind: "none",
+  });
+  const child = chatProjection("child", {
+    parentId: "bot",
+    parentKind: "chat",
+  });
   const chats = {
     byId: { bot, unchecked, child },
     allIds: ["bot", "unchecked", "child"],
@@ -90,7 +95,6 @@ describe("a chat its computer could not check, under a parent the task has not s
       chats: [bot, unchecked, child].map((chat) => taskChatRowOf(chat, {})),
       census: censusOf({
         chatIds: chats.allIds,
-        artifactIds: [],
         uncheckedChatIds: ["unchecked", "child"],
       }),
       activity: EMPTY_EPIC_AGENT_ACTIVITY,

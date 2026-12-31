@@ -1,6 +1,6 @@
-import type { ReactNode } from "react";
+import { useCallback, type ReactNode } from "react";
 import type { ChatSessionAnchor } from "@traycer/protocol/persistence/epic/schemas";
-import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
+import type { FollowedAccounts } from "@/hooks/providers/use-providers-list-query";
 import { providerCliIdForHarness } from "@/lib/provider-ordering";
 import {
   resolveProfilePin,
@@ -13,7 +13,7 @@ import {
 
 function resolveTombstonedProfileLabel(
   anchor: ChatSessionAnchor,
-  providers: ReadonlyArray<ProviderCliState>,
+  providers: FollowedAccounts["providers"],
   removedProfiles: readonly RemovedProviderProfile[],
   hostId: string,
 ): TombstonedProfileVerdict | null {
@@ -68,15 +68,16 @@ export function TombstonedProfileProvider({
   hostId,
   children,
 }: {
-  readonly providers: ReadonlyArray<ProviderCliState>;
+  readonly providers: FollowedAccounts["providers"];
   readonly removedProfiles: readonly RemovedProviderProfile[];
   readonly hostId: string;
   readonly children: ReactNode;
 }) {
-  const resolve = (
-    anchor: ChatSessionAnchor,
-  ): TombstonedProfileVerdict | null =>
-    resolveTombstonedProfileLabel(anchor, providers, removedProfiles, hostId);
+  const resolve = useCallback(
+    (anchor: ChatSessionAnchor): TombstonedProfileVerdict | null =>
+      resolveTombstonedProfileLabel(anchor, providers, removedProfiles, hostId),
+    [hostId, providers, removedProfiles],
+  );
   return (
     <TombstonedProfileContext.Provider value={resolve}>
       {children}

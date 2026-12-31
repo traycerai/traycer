@@ -12,6 +12,8 @@ import type {
 } from "@/lib/windows/types";
 import type { UnsyncedEditsEntry } from "@/stores/epics/open-epic/session-registry";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
+import { holdTypedOpening } from "@/components/layout/bridges/__tests__/window-reload-test-support";
+import { clearOpeningSends } from "@/stores/sandboxes/opening-send-store";
 
 const SNAPSHOT: DesktopAppUpdateSnapshot = {
   sequence: 0,
@@ -93,6 +95,7 @@ beforeEach(() => {
 
 afterEach(() => {
   delete (window as WindowWithLifecycle).runnerHost;
+  clearOpeningSends();
 });
 
 describe("requestAppUpdateInstall and confirmAppUpdateInstall", () => {
@@ -118,6 +121,39 @@ describe("requestAppUpdateInstall and confirmAppUpdateInstall", () => {
     expect(bridge.installUpdate).toHaveBeenCalledTimes(1);
     expect(useDesktopDialogStore.getState().activeDialog).toBeNull();
   });
+
+  it.each([
+    { shell: "has no cross-window check", rejects: false },
+    { shell: "has a cross-window check that rejects", rejects: true },
+  ])(
+    "asks about text typed in this window's opening when the shell $shell",
+    async ({ rejects }) => {
+      if (rejects)
+        (window as WindowWithLifecycle).runnerHost = {
+          appLifecycle: {
+            unsyncableWorkAcrossWindows: () =>
+              Promise.reject(new Error("main did not answer")),
+          },
+        };
+      holdTypedOpening();
+      const bridge = new FakeBridge();
+
+      await requestAppUpdateInstall(bridge);
+
+      expect(bridge.installUpdate).not.toHaveBeenCalled();
+      const state = useDesktopDialogStore.getState();
+      expect(state.activeDialog).toBe("update-unsynced-confirm");
+      expect(state.updateUnsyncedEpics).toEqual([
+        {
+          epicId: "epic-opening",
+          title: "next",
+          queueSize: 0,
+          isDirty: true,
+          unsyncable: true,
+        },
+      ]);
+    },
+  );
 
   it("confirmAppUpdateInstall closes the dialog and installs directly without re-polling", () => {
     const bridge = new FakeBridge();

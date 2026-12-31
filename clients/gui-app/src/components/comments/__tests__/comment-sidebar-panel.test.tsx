@@ -10,16 +10,17 @@ import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { EpicArtifactKind } from "@traycer/protocol/common/registry";
 import { CommentSidebarPanel } from "@/components/comments/comment-sidebar-panel";
-import {
-  requestCommentThreadAnchorReveal,
-  revealCommentThreadAnchor,
-} from "@/lib/comments/comment-editor-registry";
+import { requestCommentThreadAnchorReveal } from "@/lib/comments/comment-editor-registry";
 
 const mocks = vi.hoisted(() => ({
-  artifact: null as { readonly kind: EpicArtifactKind } | null,
+  artifact: null as {
+    readonly kind: EpicArtifactKind;
+    readonly folderName: string;
+  } | null,
   commentSidebarMounts: 0,
   onActivateThread: null as ((threadId: string) => void) | null,
   setFlashThread: vi.fn<(epicId: string, threadId: string) => void>(),
+  activeByEpicId: {} as Readonly<Record<string, string>>,
 }));
 
 vi.mock("@/hooks/epic/use-epic-session-host-client", () => ({
@@ -32,12 +33,13 @@ vi.mock("@/hooks/comments/use-lane-comment-threads", () => ({
 }));
 
 vi.mock("@/lib/comments/comment-editor-registry", () => ({
-  revealCommentThreadAnchor: vi.fn(),
   requestCommentThreadAnchorReveal: vi.fn(),
 }));
 
 vi.mock("@/lib/epic-selectors", () => ({
   useEpicArtifact: () => mocks.artifact,
+  useEpicArtifactBodySyncing: () => false,
+  useEpicPermissionRole: () => "owner",
   useEpicCommentRoomAvailability: () => ({ kind: "available" as const }),
 }));
 
@@ -48,15 +50,19 @@ vi.mock("@/stores/auth/auth-store", () => ({
 }));
 
 vi.mock("@/stores/comments/anchor-positions-store", () => ({
+  EMPTY_ANCHOR_POSITION_MAP: { positions: new Map() },
   useArtifactAnchorPositions: () => ({}),
 }));
 
 vi.mock("@/stores/comments/comment-threads-store", () => ({
-  useCommentThreadsStore: (
-    selector: (state: {
-      setFlashThread: (epicId: string, threadId: string) => void;
-    }) => unknown,
-  ) => selector({ setFlashThread: mocks.setFlashThread }),
+  useCommentThreadsStore: Object.assign(
+    (
+      selector: (state: {
+        setFlashThread: (epicId: string, threadId: string) => void;
+      }) => unknown,
+    ) => selector({ setFlashThread: mocks.setFlashThread }),
+    { getState: () => ({ activeByEpicId: mocks.activeByEpicId }) },
+  ),
 }));
 
 vi.mock("@/components/comments/comment-sidebar", () => ({
@@ -75,7 +81,7 @@ afterEach(() => {
   mocks.commentSidebarMounts = 0;
   mocks.onActivateThread = null;
   mocks.setFlashThread.mockClear();
-  vi.mocked(revealCommentThreadAnchor).mockClear();
+  mocks.activeByEpicId = {};
   vi.mocked(requestCommentThreadAnchorReveal).mockClear();
 });
 
@@ -83,9 +89,17 @@ describe("<CommentSidebarPanel />", () => {
   it.each(["spec", "ticket", "story", "review", "html", "canvas"] as const)(
     "renders CommentSidebar for a %s artifact",
     (kind) => {
-      mocks.artifact = { kind };
+      mocks.artifact = { kind, folderName: "artifact" };
 
-      render(<CommentSidebarPanel epicId="epic-1" activeArtifactId="a1" />);
+      render(
+        <CommentSidebarPanel
+          epicId="epic-1"
+          viewTabId="tab-1"
+          tileInstanceId="tile-1"
+          activeArtifactId="a1"
+          activeArtifactType="spec"
+        />,
+      );
 
       expect(screen.getByTestId("comment-sidebar")).toBeTruthy();
       expect(mocks.commentSidebarMounts).toBe(1);
@@ -95,10 +109,16 @@ describe("<CommentSidebarPanel />", () => {
   it.each(["file"] as const)(
     "renders nothing and never mounts CommentSidebar for a %s artifact",
     (kind) => {
-      mocks.artifact = { kind };
+      mocks.artifact = { kind, folderName: "artifact" };
 
       const { container } = render(
-        <CommentSidebarPanel epicId="epic-1" activeArtifactId="a1" />,
+        <CommentSidebarPanel
+          epicId="epic-1"
+          viewTabId="tab-1"
+          tileInstanceId="tile-1"
+          activeArtifactId="a1"
+          activeArtifactType="spec"
+        />,
       );
 
       expect(container.childNodes).toHaveLength(0);
@@ -110,39 +130,52 @@ describe("<CommentSidebarPanel />", () => {
   it("renders nothing while the artifact has not resolved yet", () => {
     mocks.artifact = null;
 
-    render(<CommentSidebarPanel epicId="epic-1" activeArtifactId="a1" />);
+    render(
+      <CommentSidebarPanel
+        epicId="epic-1"
+        viewTabId="tab-1"
+        tileInstanceId="tile-1"
+        activeArtifactId="a1"
+        activeArtifactType="spec"
+      />,
+    );
 
     expect(screen.queryByTestId("comment-sidebar")).toBeNull();
     expect(mocks.commentSidebarMounts).toBe(0);
   });
 
-  it("flashes the thread and reveals it through the frame's pending-reveal path for a canvas artifact", () => {
-    mocks.artifact = { kind: "canvas" };
-    render(<CommentSidebarPanel epicId="epic-1" activeArtifactId="a1" />);
+  it.each([
+    { kind: "canvas", card: "open", asked: true },
+    { kind: "canvas", card: "closed", asked: false },
+    { kind: "spec", card: "closed", asked: true },
+    { kind: "html", card: "closed", asked: true },
+  ] as const)(
+    "flashes the thread of a $kind artifact with its card $card, and asks for its place: $asked",
+    ({ kind, card, asked }) => {
+      mocks.artifact = { kind, folderName: "artifact" };
+      mocks.activeByEpicId = card === "open" ? { "epic-1": "thread-1" } : {};
+      render(
+        <CommentSidebarPanel
+          epicId="epic-1"
+          viewTabId="tab-1"
+          tileInstanceId="tile-1"
+          activeArtifactId="a1"
+          activeArtifactType="spec"
+        />,
+      );
 
-    mocks.onActivateThread?.("thread-1");
+      mocks.onActivateThread?.("thread-1");
 
-    expect(mocks.setFlashThread).toHaveBeenCalledWith("epic-1", "thread-1");
-    expect(requestCommentThreadAnchorReveal).toHaveBeenCalledWith(
-      "epic-1",
-      "a1",
-      "thread-1",
-    );
-    expect(revealCommentThreadAnchor).not.toHaveBeenCalled();
-  });
-
-  it("flashes the thread and reveals it through the Markdown editor registry for a spec artifact", () => {
-    mocks.artifact = { kind: "spec" };
-    render(<CommentSidebarPanel epicId="epic-1" activeArtifactId="a1" />);
-
-    mocks.onActivateThread?.("thread-1");
-
-    expect(mocks.setFlashThread).toHaveBeenCalledWith("epic-1", "thread-1");
-    expect(revealCommentThreadAnchor).toHaveBeenCalledWith(
-      "epic-1",
-      "a1",
-      "thread-1",
-    );
-    expect(requestCommentThreadAnchorReveal).not.toHaveBeenCalled();
-  });
+      expect(mocks.setFlashThread).toHaveBeenCalledWith("epic-1", "thread-1");
+      const place = {
+        epicId: "epic-1",
+        artifactId: "a1",
+        viewTabId: "tab-1",
+        tileInstanceId: "tile-1",
+      };
+      expect(vi.mocked(requestCommentThreadAnchorReveal).mock.calls).toEqual(
+        asked ? [[place, "thread-1"]] : [],
+      );
+    },
+  );
 });

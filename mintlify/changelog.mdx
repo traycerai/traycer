@@ -6,9 +6,42 @@ rss: true
 ---
 
 <Update label="v2.0.0">
-Terminal agents are now chats.
+Your agents are now bots. Talk to them from the app, your phone, a call or tools like Slack, and run them on your computer or in the cloud. Updating from 1.x? Read [what changed](/sandboxes-and-cloud/updating-from-1-x) first.
 
-- **Terminal agents** - each terminal agent becomes a chat in the [Agents](/panels/agents) panel, with its history, once its computer is on 2.0. New agents start as chats.
+**Bots**
+
+- **Bots, threads and workers** - each Task's agents are now [bots](/bots/overview), with their history. Ask a side question in a thread, and follow the workers a bot starts.
+- **Tracy (beta)** - a personal assistant with a chat of her own. Turn her on in **Settings › General › Beta**. See [Tracy](/bots/tracy).
+- **Calls** - talk to a bot out loud, with live captions. See [Call a bot](/bots/calls).
+- **Factories** - have a bot start on its own, for example on every new pull request. See [Factories](/bots/factories).
+- **Work items and dashboard** - see what a Task delivered: pull requests, reviews, artifacts and answers. See [Work items](/bots/work-items).
+- **Skills** - one library for you or your team, with approval for changes agents propose. See [Skills](/bots/skills).
+
+**Connectors**
+
+- **Services** - message a bot from Slack, Teams, Discord or Telegram, start it from GitHub, GitLab, Linear, Jira or Sentry events, and give it tools from services like Notion and Datadog. See [Connectors](/connectors/overview).
+
+**Computers and cloud**
+
+- **Sandboxes** - run a bot, or just its builds and tests, on a cloud computer. See [Sandboxes](/sandboxes-and-cloud/sandboxes).
+- **Environments** - share accounts, connectors, skills, variables and secrets between your computers and sandboxes, or with a team. See [Environments](/sandboxes-and-cloud/environments).
+- **Traycer Cloud** - open your Tasks when none of your computers is online. See [Traycer Cloud](/sandboxes-and-cloud/traycer-cloud).
+
+**Also new**
+
+- **Focused view** - read what a bot says to you, with its steps one click away.
+- **Model routing** - one page with tiers and one order of steps for every problem, plus **Test a model**. A step you set for a single problem no longer applies, so a problem you had turned off can switch again. See [Model routing](/settings/model-routing).
+- **Move a Task** - give a Task to a team, with its bots and history. See [Move a Task](/account/move-a-task).
+
+**Changed and removed**
+
+- **Terminal agents** become chats, with their history, once their computer is on 2.0.
+- **Supervised** and **Auto-accept edits** are replaced by **Auto**. See [Permissions](/settings/permissions).
+- The **Agents** panel is now **Bots**, and the **Home** tab is now the start page.
+- **Settings** has an **Environment** group in place of **Host**. Layout moved to **Appearance**, and notifications and sounds to **Alerts**.
+- **macOS 13** or later is required. On macOS 12 you can keep using your installed version.
+
+See the [GitHub release](https://github.com/traycerai/traycer/releases/tag/desktop-v2.0.0).
 </Update>
 
 <Update label="v1.5.4">
@@ -43,7 +76,7 @@ HTML artifacts and visual canvases, mobile simulators, and more control over pro
 - **Pull requests** - see stacked PRs together and filter the panel to **Open**, **Merged**, **Closed** or **All**. The panel follows the current pane’s host. See [Pull Requests](/panels/pull-requests).
 - **Providers** - choose OpenCode 1 or 2 for new and existing chats, see Cursor Max Mode availability, and request Claude Ultracode per chat on supported models. See [Providers](/settings/providers).
 - **Native subagents** - choose whether each supported provider can use its own subagents. See [Native subagents](/settings/providers#native-subagents).
-- **Read replies aloud** - use **Read reply aloud** next to **Copy** on a finished reply to listen with an on-device voice. See [Agents](/panels/agents#read-replies-aloud).
+- **Read replies aloud** - use **Read reply aloud** next to **Copy** on a finished reply to listen with an on-device voice. See [Agents](/bots/chat#read-replies-aloud).
 - **Per-chat routing** - choose **Wait it out here** from a chat tab’s **On a usage limit or error** menu to keep that chat on its current account instead of switching. See [Usage limits and routing](/agents-and-models/usage-limits-and-routing#keep-one-chat-on-its-account).
 - **Windows data folder** - choose or move Traycer’s data folder to a fixed local NTFS drive with the [data-folder commands](/cli/commands#data-folder).
 - **Windows installation** - install Desktop with Scoop. See [Install with Scoop](/install#install-with-scoop-on-windows).
@@ -66,7 +99,7 @@ See the [GitHub release](https://github.com/traycerai/traycer/releases/tag/deskt
 Profile sync across devices, independent subagent chats, and safer quitting with terminals in use.
 
 * **Provider profiles** — use **Sync profiles…** in Providers to copy supported sign-ins to your other devices. **Sync now** copies them once; **Keep in sync** also follows new profiles and name and color changes.
-* **Subagents** — continue a completed Claude Code or Codex native subagent as an independent chat in the same Task, using its existing conversation and workspace. See [Continue a subagent as a chat](/panels/agents#continue-a-subagent-as-a-chat).
+* **Subagents** — continue a completed Claude Code or Codex native subagent as an independent chat in the same Task, using its existing conversation and workspace. See [Continue a subagent as a chat](/bots/chat#continue-a-subagent-as-a-chat).
 * **Quitting with terminals** — **Stop the host if nothing is running, otherwise ask** now also asks when the Host reports a terminal still in use, including a quiet command running inside its shell. You can keep the Host running, stop it and quit, or cancel.
 
 See the [GitHub release](https://github.com/traycerai/traycer/releases/tag/desktop-v1.5.0).
@@ -110,7 +143,6 @@ Model routing, Auto mode, version history for artifacts, machines that work toge
 - **Search every chat** — ⌘⇧F / Ctrl+Shift+F searches your prompts, agent replies, and notices across all your chats on the current machine (terminal agents aren't included), and matching messages also appear in History.
 - **Drafts** — your unsent Start page and chat drafts, in one searchable list. Open it from the avatar menu. On the Start page, ⌘S / Ctrl+S shows that page's drafts.
 - **In-app browser** — browser tabs on the Start page (⌘⌥B / Ctrl+Alt+B), device presets for testing at phone and tablet sizes, and a new **Settings › Browser** page for search engine, tab placement, and agent access.
-- **Home tab** — everything that needs you and everything that's running, across all your Tasks. Turn it on in **Settings › Layout › Tabs**.
 - **Faster and lighter** — the Host's storage was rebuilt: database queries run in the background instead of blocking the Host, and chats are saved row by row instead of rewriting the whole conversation. Separately, big chats open much faster after a restart, the app uses less memory, and on a Mac the Host uses less memory and closing a big Task is much smoother.
 - **Mobile** — Android on Google Play and iPhone on TestFlight. The latest iPhone beta signs in through the system sign-in sheet, opens with a short guided tour, has a pull-up composer for long messages, shows artifact version history and export, and lets you request account deletion.
 - **Agents** — Grok supports editing earlier messages, native `/compact`, and image attachments; Claude Opus 5.5, GPT-6 Astra, GPT-6 Sol, GPT-6 Luna, and Grok 4.7 are on Traycer Inference; the model picker has a reasoning slider; Stop now works even when the agent's provider has stopped responding; and signing in to a provider account no longer interrupts running chats.

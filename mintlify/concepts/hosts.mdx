@@ -1,72 +1,60 @@
 ---
 title: "Hosts"
-description: "Understand the Traycer process that runs agents, terminals and file access on each of your machines."
+description: "Understand the Traycer process that runs agents, terminals and file access on each of your computers."
+keywords: ['host', 'hosts', 'computer', 'host picker', 'computer picker', 'change host', 'wsl']
 ---
 
-A **host** is the Traycer process that connects the app to workspace folders, files, terminals, git state and coding agents on one machine. Each machine you use runs its own host. The app can use a host on the same computer or on another machine you've added to your account.
+A **host** is the Traycer process on one computer. It runs the agents and terminals there, and reads that computer's folders and git state. The app is a window onto your hosts.
 
-Traycer connects automatically to the host on this computer. If it can't reach that host, it tries another of your online hosts. If no computer is online, it connects to Traycer Cloud.
+Every computer you use runs its own host. A [sandbox](/sandboxes-and-cloud/sandboxes) is a cloud computer with a host of its own.
 
-You can still draft a new Task or agent in Traycer Cloud. When the picker suggests **New Personal sandbox**, check the rate below the draft. Opening the composer costs nothing.
+## What stays on a host
 
-After you start typing, choose **Start once** to load models and commands for this draft, or **Always start when I type** to start automatically on future drafts for your account on this device. To change your mind, choose **Turn off automatic startup** below the composer. You can also start from **Select model** before typing.
+| Stays on the computer | Follows you to every device |
+|---|---|
+| Workspace folders, worktrees and uncommitted changes | Your Tasks |
+| Terminals and running commands | Published conversations |
+| Installed tools and local sign-ins | Settings, if the computer runs [Personal](/sandboxes-and-cloud/profile-sync) |
+| Browser tabs and [port forwards](/concepts/hosts/port-forwarding) | |
 
-The sandbox uses credits while awake, even if you never send the draft. **Send** uses the same sandbox. To mention project files with `@`, add a folder containing the files on that sandbox.
+See [Sync and offline](/concepts/sync-and-offline) for what is saved where.
 
-## What The Host Owns
+## Choose a host
 
-The host owns live work that depends on the machine it runs on:
+Your laptop and a workstation can both be hosts, each with its own folders and tools. To add one, see [Remote hosts](/concepts/hosts/remote-hosts).
 
-- workspace-folder access
-- file previews
-- git diffs
-- terminal sessions
-- agents, and the provider and coding-agent setup that depends on tools installed on that machine
-- in-app browser sessions and [port forwards](/concepts/hosts/port-forwarding)
+You pick a host wherever the work is about to start or the data lives on one computer:
 
-Cloud sync carries your Tasks and their history across machines, but live work still runs on the host that started it. See [Sync and offline](/concepts/sync-and-offline).
+| Place | What the computer picker does |
+|---|---|
+| New Task composer | Chooses where the Task's first bot runs. |
+| New bot | Chooses where that bot runs. |
+| **New terminal** | Chooses the computer and folder the terminal opens in. |
+| Forking an agent | Chooses where the fork runs. |
+| **Settings › Worktrees** | Chooses whose worktrees you see. |
 
-## Multiple Hosts
-
-You can have more than one host. For example, your laptop and a workstation can each run a host, and each works with the folders and tools on its own machine.
-
-To add one, open the host picker in Settings and choose **Add host…**. See [Remote hosts](/concepts/hosts/remote-hosts).
-
-The picker shows each host's status and any updates in progress.
+Traycer uses the host on this computer when it can, then another of your online hosts. If none is online, it uses [Traycer Cloud](/sandboxes-and-cloud/traycer-cloud), so you can still open your Tasks.
 
 <Note>
 Traycer on native Windows and Traycer inside WSL are separate hosts, each with its own folders, tools and agents.
 </Note>
 
-## Choosing A Host
+## Tabs and their host
 
-| Place | What the host picker does |
+A tab belongs to the host it was opened on, even while you work with another one.
+
+| Tab | When its host is offline |
 |---|---|
-| The start-page composer | Chooses where a new Task's first agent runs. |
-| The **Start a new bot** dialog | Chooses where the new bot runs. |
-| **New terminal** | Chooses the host and folder where the terminal opens. |
-| The fork dialog | Chooses where the forked agent runs. |
-| Settings | Chooses which host's settings you view and change. |
+| **Bot, thread or worker** | You can read the last published copy. Click **Change host** to continue it on another computer: yours on one that runs Personal, a team's on another of the team's hosts. |
+| **Terminal** | Wait for the computer to reconnect. If the terminal has closed for good, start a new one. |
+| **File preview** and **Git diff** | They load again when the host is back. |
 
-## Tabs And Their Host
+Moving an agent takes its conversation. Files, uncommitted changes, terminals and port forwards stay behind. See [Tabs on another host](/reference/troubleshooting#host-bound-tabs) for the messages you may see.
 
-Agents, terminals, files and diffs stay on the host where you opened them, even when Traycer connects to another host.
+Agents can also work with agents on your other hosts. See [Agent-to-agent](/concepts/agent-to-agent).
 
-| Tab | Behavior |
-|---|---|
-| **Agent** | If its host is offline, you can clone the agent on the computer Traycer is connected to. The original stays on its host. |
-| **Terminal** | Wait for the computer to reconnect. If the terminal is permanently closed, start a new one. |
-| **File preview** and **Git diff** | Load again when their host comes back online. |
+## Manage hosts
 
-When a tab's host is unreachable, the tab says so. See [Host-Bound Tabs](/reference/troubleshooting#host-bound-tabs).
-
-## Hosts And Agent-To-Agent Work
-
-Agents can work with agents on other hosts in the same Task. What works across hosts depends on each agent's owner; see [Agent-to-Agent](/concepts/agent-to-agent).
-
-## Where To Manage Hosts
-
-- [Settings › Host › Overview](/settings/host): status, updates, data, ports, installation and Doctor for each host.
-- [Troubleshooting](/reference/troubleshooting): status words, startup messages, logs and reporting an issue.
-- [Resource monitor](/concepts/hosts/resource-monitor): CPU and memory for each host's agents and shells.
-- [Port forwarding](/concepts/hosts/port-forwarding): reaching a port on one machine from another.
+- [Settings › Hosts](/settings/host): status, updates, ports, data and diagnostics.
+- [Resource monitor](/concepts/hosts/resource-monitor): CPU and memory on each host.
+- [Troubleshooting](/reference/troubleshooting): a host that won't start or connect.

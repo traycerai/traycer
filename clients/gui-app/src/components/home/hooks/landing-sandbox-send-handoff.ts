@@ -3,7 +3,6 @@ import {
   confirmPendingSandboxSendEpic,
   dropLeftMarkedSendsForDraft,
   handPendingSandboxSend,
-  pendingSandboxSendChatId,
   returnPendingSandboxSend,
   returnPendingSandboxSendToDraft,
   stagedSandboxDestination,
@@ -23,10 +22,6 @@ import {
   type DesktopLandingHandoff,
   type PreparedDesktopLandingSource,
 } from "./desktop-landing-handoff";
-import {
-  readNewBotsDetailedView,
-  startNewBotInView,
-} from "@/stores/courier/courier-detailed-view-store";
 import {
   readStagedSandbox,
   type StagedSandbox,
@@ -48,6 +43,8 @@ export type LandingGiveBack =
   | { readonly kind: "saved"; readonly draftId: string };
 
 export interface LandingSandboxSendHandoff {
+  /** The held send's id, which the opening recorded for it carries too. */
+  readonly sendId: string;
   readonly desktop?: DesktopLandingHandoff;
   readonly isCurrent: () => boolean;
   readonly confirm: () => void;
@@ -124,6 +121,7 @@ function issuedLandingHandoff(
     (useAuthStore.getState().profile?.userId ?? null) === userId &&
     usePendingSandboxSendStore.getState().sends[id]?.delivery === null;
   return {
+    sendId: id,
     ...(desktop === null ? {} : { desktop }),
     isCurrent,
     confirm: () => confirmPendingSandboxSendEpic(id),
@@ -196,7 +194,6 @@ export function handLandingSandboxSend(
       ? null
       : preflightDesktopHandoff(desktopSource, pendingInput, ports);
   if (desktopSource !== null && expected === null) return refuseHand(null, 3);
-  const detailedView = readNewBotsDetailedView();
   let unwind = (): boolean => false;
   // Written by the issue's capture callback, which control flow cannot see.
   const preConsume: { text: string | null; revision: number | null } = {
@@ -272,12 +269,6 @@ export function handLandingSandboxSend(
   if (desktopSource !== null && desktop === null) {
     unwindDesktop();
     return refuseHand(issued.id, 7);
-  }
-  // The task's first bot uses the view chosen at this Send.
-  try {
-    startNewBotInView(pendingSandboxSendChatId(issued.id), detailedView);
-  } catch (error) {
-    return refuseDesktop(error);
   }
   if (desktop !== null && !desktop.current()) {
     unwindDesktop();

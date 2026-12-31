@@ -21,6 +21,7 @@ import type {
   StoredCredentials,
   TrayEpic,
   TrayIndicatorState,
+  OpenedWebhookLink,
 } from "@traycer-clients/shared/platform/runner-host";
 import { createInertSelectionAuthorityClient } from "@traycer-clients/shared/test-fixtures/selection-authority";
 import {
@@ -33,6 +34,7 @@ import {
   pqKeyWire,
   staticKeyHex,
 } from "@traycer-clients/shared/test-fixtures/pq-public-keys";
+import type { ConnectorAppLink } from "@traycer/protocol/environment/connector-app-links";
 import {
   DesktopRunnerHost,
   type DesktopPreloadBridge,
@@ -119,6 +121,7 @@ interface FakeBridgeHandle {
   emitConnectorReturn(delivery: ConnectorReturnDelivery): void;
   connectorReturnBridgeSubscriptionCount(): number;
   connectorReturnOwnerSnapshots(): readonly (readonly string[])[];
+  emitConnectorAppLink(link: ConnectorAppLink): void;
 }
 
 function buildFakeBridge(
@@ -137,6 +140,7 @@ function buildFakeBridge(
     (delivery: ConnectorReturnDelivery) => void
   >();
   const connectorReturnOwners: Array<readonly string[]> = [];
+  const connectorAppLinkHandlers = new Set<(link: ConnectorAppLink) => void>();
 
   const tokenSlot = { value: null as string | null };
   const respawnCounter = { count: 0 };
@@ -181,6 +185,9 @@ function buildFakeBridge(
     rebuildSandboxSetup: vi.fn(async () => ({
       kind: "route-missing" as const,
     })),
+    cancelSandboxSetupBuild: vi.fn(async () => ({
+      kind: "route-missing" as const,
+    })),
     useSandboxSetupBuild: vi.fn(async () => ({
       kind: "route-missing" as const,
     })),
@@ -189,15 +196,12 @@ function buildFakeBridge(
       detail: "test",
     }),
     listEnvironments: () => Promise.resolve({ kind: "unauthorized" as const }),
-    getTeamChatAutoArchive: () =>
-      Promise.resolve({ kind: "unauthorized" as const }),
-    setTeamChatAutoArchive: () =>
-      Promise.resolve({ kind: "unauthorized" as const }),
     saveAutoPolicy: () => Promise.resolve({ kind: "unauthorized" as const }),
     attachTaskEnvironment: () =>
       Promise.resolve({ kind: "unauthorized" as const }),
     botConnectorSettings: () =>
       Promise.resolve({ kind: "unauthorized" as const }),
+    taskMove: () => Promise.resolve({ kind: "unavailable" as const }),
     skillsRequest: () => Promise.resolve({ kind: "unauthorized" as const }),
     getSandboxCost: () => Promise.resolve({ kind: "unauthorized" as const }),
     getSandbox: () => Promise.resolve({ kind: "unauthorized" as const }),
@@ -218,6 +222,10 @@ function buildFakeBridge(
       detail: "test",
     }),
     mintVoiceSession: async () => ({
+      kind: "network-error" as const,
+      detail: "test",
+    }),
+    answerVoiceCard: async () => ({
       kind: "network-error" as const,
       detail: "test",
     }),
@@ -342,6 +350,7 @@ function buildFakeBridge(
     listUserSessions: async () => ({ kind: "network-error" as const }),
     revokeUserSession: async () => ({ kind: "network-error" as const }),
     revokeAllSessions: async () => ({ kind: "network-error" as const }),
+    claimWhatsNew: async () => ({ kind: "network-error" as const }),
     mintHostCredential: async () => ({ kind: "network-error" as const }),
     requestStepUpChallenge: async () => ({ kind: "network-error" as const }),
     verifyStepUpChallenge: async () => ({ kind: "network-error" as const }),
@@ -360,6 +369,10 @@ function buildFakeBridge(
     },
     setConnectorReturnOwners: (attemptIds: readonly string[]) => {
       connectorReturnOwners.push([...attemptIds]);
+    },
+    onConnectorAppLink: (handler: (link: ConnectorAppLink) => void) => {
+      connectorAppLinkHandlers.add(handler);
+      return { dispose: () => connectorAppLinkHandlers.delete(handler) };
     },
     onAuthCallback: (_handler: () => void) => ({
       dispose: () => undefined,
@@ -925,6 +938,7 @@ function buildFakeBridge(
       getSaveLogins: async () => true,
       setSaveLogins: async (enabled) => enabled,
       forgetLogins: async () => true,
+      registerDirectLoginRemoval: () => ({ dispose: () => undefined }),
       closeRealTabsOfTask: async () => undefined,
       clearSavedLoginSite: async () => true,
       onFindChange: (_handler) => ({ dispose: () => undefined }),
@@ -975,6 +989,7 @@ function buildFakeBridge(
       getHostControllerStatus: async () => {
         throw new Error("getHostControllerStatus not used in test");
       },
+      reopenForHostUpdate: vi.fn(async () => undefined),
       convergeReady: async () => {
         throw new Error("convergeReady not used in test");
       },
@@ -1115,6 +1130,9 @@ function buildFakeBridge(
     connectorReturnOwnerSnapshots(): readonly (readonly string[])[] {
       return connectorReturnOwners;
     },
+    emitConnectorAppLink(link: ConnectorAppLink): void {
+      for (const handler of connectorAppLinkHandlers) handler(link);
+    },
   };
 }
 
@@ -1146,6 +1164,67 @@ describe("DesktopRunnerHost connector return bridge", () => {
     bridge.emitConnectorReturn(delivery);
     expect(observed).toEqual([delivery]);
     expect(bridge.connectorReturnBridgeSubscriptionCount()).toBe(0);
+    host.dispose();
+  });
+});
+
+describe("DesktopRunnerHost connector app link bridge", () => {
+  it("forwards a link and disposes the preload subscription", () => {
+    const bridge = buildFakeBridge(null);
+    const host = new DesktopRunnerHost({
+      bridge: bridge.bridge,
+      signInUrl: "https://auth.example.invalid/sign-in",
+    });
+    const observed: ConnectorAppLink[] = [];
+    const link: ConnectorAppLink = { kind: "telegram-settings" };
+    const subscription = host.onConnectorAppLink((value) =>
+      observed.push(value),
+    );
+
+    bridge.emitConnectorAppLink(link);
+    subscription.dispose();
+    bridge.emitConnectorAppLink(link);
+
+    expect(observed).toEqual([link]);
+    host.dispose();
+  });
+});
+
+describe("DesktopRunnerHost webhook links", () => {
+  it("passes a link from the preload on until disposed", () => {
+    const listeners = new Set<(link: OpenedWebhookLink) => void>();
+    const host = new DesktopRunnerHost({
+      bridge: {
+        ...buildFakeBridge(null).bridge,
+        onWebhookLink: (handler) => {
+          listeners.add(handler);
+          return { dispose: () => listeners.delete(handler) };
+        },
+      },
+      signInUrl: "https://auth.example.invalid/sign-in",
+    });
+    const opened = vi.fn();
+
+    const subscription = host.webhookLinks.onOpened(opened);
+    for (const listener of listeners) listener({ environmentId: "env-1" });
+    expect(opened).toHaveBeenCalledExactlyOnceWith({ environmentId: "env-1" });
+
+    subscription.dispose();
+    expect(listeners.size).toBe(0);
+    host.dispose();
+  });
+
+  it("subscribes to nothing with a preload that has no webhook link", () => {
+    const host = new DesktopRunnerHost({
+      bridge: buildFakeBridge(null).bridge,
+      signInUrl: "https://auth.example.invalid/sign-in",
+    });
+    const opened = vi.fn();
+
+    const subscription = host.webhookLinks.onOpened(opened);
+    subscription.dispose();
+
+    expect(opened).not.toHaveBeenCalled();
     host.dispose();
   });
 });
@@ -1265,6 +1344,7 @@ describe("DesktopRunnerHost sandbox setup build adapters", () => {
       "page/older",
     );
     await host.rebuildSandboxSetup("bearer", "env-1", approval);
+    await host.cancelSandboxSetupBuild("bearer", "env-1", approval);
     await host.useSandboxSetupBuild("bearer", "env-1", "build-1", 7);
 
     expect(fake.bridge.listSandboxSetupBuilds).toHaveBeenCalledWith(
@@ -1282,11 +1362,37 @@ describe("DesktopRunnerHost sandbox setup build adapters", () => {
       "env-1",
       approval,
     );
+    expect(fake.bridge.cancelSandboxSetupBuild).toHaveBeenCalledWith(
+      "bearer",
+      "env-1",
+      approval,
+    );
     expect(fake.bridge.useSandboxSetupBuild).toHaveBeenCalledWith(
       "bearer",
       "env-1",
       "build-1",
       7,
+    );
+  });
+});
+
+describe("DesktopRunnerHost list read attribution", () => {
+  it("forwards caller and reason to the preload for sandbox and registered-host lists", async () => {
+    const fake = buildFakeBridge(null);
+    const listSandboxes = vi.spyOn(fake.bridge, "listSandboxes");
+    const listRegisteredHosts = vi.spyOn(fake.bridge, "listRegisteredHosts");
+    const host = new DesktopRunnerHost({
+      bridge: fake.bridge,
+      signInUrl: "https://auth.example.invalid/sign-in",
+    });
+
+    await host.listSandboxes("bearer", "capacity-wake:timer");
+    await host.listRegisteredHosts("bearer", "desktop-window:user-action");
+
+    expect(listSandboxes).toHaveBeenCalledWith("bearer", "capacity-wake:timer");
+    expect(listRegisteredHosts).toHaveBeenCalledWith(
+      "bearer",
+      "desktop-window:user-action",
     );
   });
 });
@@ -1353,6 +1459,36 @@ describe("DesktopRunnerHost.runSandboxVerb once-recorded flag", () => {
     expect(runSandboxVerb.mock.calls).toEqual([
       [...args, false, true],
       [...args],
+    ]);
+  });
+});
+
+describe("DesktopRunnerHost.runSandboxVerb force flag", () => {
+  it("hands the bridge force on Suspend and Stop, and never on Resume", async () => {
+    const runSandboxVerb = vi.fn<DesktopPreloadBridge["runSandboxVerb"]>(
+      async () => ({ kind: "ok", settled: false, state: "stopping" }),
+    );
+    const host = new DesktopRunnerHost({
+      bridge: { ...buildFakeBridge(null).bridge, runSandboxVerb },
+      signInUrl: "https://auth.example.invalid/sign-in",
+    });
+
+    for (const verb of ["suspend", "stop", "resume"] as const)
+      await host.runSandboxVerb(
+        "bearer-1",
+        "sbx_1",
+        verb,
+        null,
+        87_000,
+        undefined,
+        true,
+        true,
+      );
+
+    expect(runSandboxVerb.mock.calls).toEqual([
+      ["bearer-1", "sbx_1", "suspend", null, 87_000, false, true, true],
+      ["bearer-1", "sbx_1", "stop", null, 87_000, false, true, true],
+      ["bearer-1", "sbx_1", "resume", null, 87_000, false, true],
     ]);
   });
 });
@@ -1738,6 +1874,10 @@ describe("DesktopRunnerHost.onLocalHostChange", () => {
     fake.bridge.revokeAllSessions = revokeAllSessions;
     fake.bridge.requestStepUpChallenge = requestStepUpChallenge;
     fake.bridge.verifyStepUpChallenge = verifyStepUpChallenge;
+    const claimWhatsNew = vi.fn(async () => ({
+      kind: "network-error" as const,
+    }));
+    fake.bridge.claimWhatsNew = claimWhatsNew;
     const host = new DesktopRunnerHost({
       bridge: fake.bridge,
       signInUrl: "https://auth.example.invalid/sign-in",
@@ -1769,6 +1909,10 @@ describe("DesktopRunnerHost.onLocalHostChange", () => {
     expect(revokeAllSessions).toHaveBeenCalledWith("jwt");
     expect(requestStepUpChallenge).toHaveBeenCalledWith("jwt");
     expect(verifyStepUpChallenge).toHaveBeenCalledWith("jwt", "123456");
+    await expect(host.claimWhatsNew("jwt", "2.0")).resolves.toEqual({
+      kind: "network-error",
+    });
+    expect(claimWhatsNew).toHaveBeenCalledWith("jwt", "2.0");
   });
 
   it("settles a cancelled session list without waiting for the main-process reply", async () => {

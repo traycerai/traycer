@@ -27,6 +27,7 @@ function chat(id: string, overrides: Partial<TaskChatRow>): TaskChatRow {
     id,
     title: id,
     parentId: null,
+    parentKind: "none",
     threadOf: null,
     chatKind: null,
     appearance: undefined,
@@ -67,7 +68,7 @@ function inputOf(chats: ReadonlyArray<TaskChatRow>, reads: Reads) {
     turn,
     working: new Set([...turn, ...(reads.background ?? [])]),
   };
-  const ids = { artifactIds: [], uncheckedChatIds: [] };
+  const ids = { uncheckedChatIds: [] };
   return {
     chats,
     ...ids,
@@ -529,7 +530,7 @@ describe("a bot's archived threads", () => {
     thread("old-latest", { threadOf: "old-bot", archivedAt: 9 }),
   ];
 
-  it("lists every archived thread of a live bot, untitled too, most recently archived first, as rows and as ids", () => {
+  it("lists every archived thread of a live bot, untitled too, most recently archived first", () => {
     const found = summarizeTaskBots(inputOf(chats, {})).find(
       (summary) => summary.chat.id === "bot",
     );
@@ -541,18 +542,11 @@ describe("a bot's archived threads", () => {
       "first",
       "untitled",
     ]);
-    expect(found.archivedThreadIds).toEqual([
-      "latest",
-      "middle",
-      "first",
-      "untitled",
-    ]);
   });
 
-  it("lists an archived bot's archived threads, most recently archived first, as rows and as ids", () => {
+  it("lists an archived bot's archived threads, most recently archived first", () => {
     const [archived] = archivedTaskBots({
       chats,
-      artifactIds: [],
       uncheckedChatIds: [],
     });
 
@@ -561,7 +555,6 @@ describe("a bot's archived threads", () => {
       "old-latest",
       "old-first",
     ]);
-    expect(archived.threadIds).toEqual(["old-latest", "old-first"]);
   });
 
   it("lists every untitled archived bot, with the archived threads it has", () => {
@@ -574,7 +567,6 @@ describe("a bot's archived threads", () => {
         }),
         chat("bare-bot", { chatKind: "bot", archivedAt: 5, title: "" }),
       ],
-      artifactIds: [],
       uncheckedChatIds: [],
     });
 
@@ -582,9 +574,14 @@ describe("a bot's archived threads", () => {
       "bare-bot",
       "blank-bot",
     ]);
-    const byId = new Map(archived.map((entry) => [entry.chat.id, entry]));
-    expect(byId.get("blank-bot")?.threadIds).toEqual(["blank-bot-thread"]);
-    expect(byId.get("bare-bot")?.threadIds).toEqual([]);
+    const threadsByBot = new Map(
+      archived.map((entry) => [
+        entry.chat.id,
+        entry.threads.map((row) => row.id),
+      ]),
+    );
+    expect(threadsByBot.get("blank-bot")).toEqual(["blank-bot-thread"]);
+    expect(threadsByBot.get("bare-bot")).toEqual([]);
   });
 
   it("offers an archived bot only if it was written in, has a name, or has an archived thread listed under it", () => {
@@ -618,7 +615,6 @@ describe("a bot's archived threads", () => {
         }),
         chat("older-host-bot", { chatKind: "bot", archivedAt: 5 }),
       ],
-      artifactIds: [],
       uncheckedChatIds: [],
     });
 
@@ -628,6 +624,23 @@ describe("a bot's archived threads", () => {
       "older-host-bot",
       "written-bot",
     ]);
+  });
+
+  it("leaves out an archived unlabelled chat whose parent's kind is unconfirmed, and lists one whose kind is settled", () => {
+    const archived = archivedTaskBots({
+      chats: [
+        chat("top", {}),
+        chat("settled", { archivedAt: 5 }),
+        chat("pending", {
+          parentId: "top",
+          parentKind: "unconfirmed",
+          archivedAt: 6,
+        }),
+      ],
+      uncheckedChatIds: [],
+    });
+
+    expect(archived.map((entry) => entry.chat.id)).toEqual(["settled"]);
   });
 
   it("leaves out an agent that states a parent bot and a chat the host is still moving", () => {
@@ -648,7 +661,6 @@ describe("a bot's archived threads", () => {
     ).find((summary) => summary.chat.id === "bot");
 
     expect(found?.archivedThreads.map((row) => row.id)).toEqual(["kept"]);
-    expect(found?.archivedThreadIds).toEqual(["kept"]);
   });
 
   it("lists none for a bot with no archived thread", () => {

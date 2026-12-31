@@ -35,7 +35,6 @@
       "clients/desktop/src/electron-main/startup/__tests__/quit-transaction-deadline.test.ts": 1,
       "clients/desktop/src/electron-main/startup/host-wake-recovery.ts": 1,
       "clients/gui-app/scripts/seed-canvas-fixture-browser.mjs": 1,
-      "clients/gui-app/src/components/diff/__tests__/diff-content-primitive-edit-hydration.test.tsx": 1,
       "clients/gui-app/src/components/layout-editor/__tests__/surface-placement-bar.test.tsx": 1,
       "clients/gui-app/src/lib/epics/epic-existence-poll.ts": 1,
       "clients/gui-app/src/lib/sandboxes/sandbox-wake.ts": 1,
@@ -81,7 +80,6 @@
       "clients/desktop/src/electron-main/ipc/platform-ipc.ts": 1,
       "clients/desktop/src/electron-main/ipc/traycer-cli-ipc.ts": 1,
       "clients/desktop/src/electron-main/perf/perf-renderer-log.ts": 1,
-      "clients/desktop/src/electron-main/windows/moved-tab-layout.ts": 1,
       "clients/desktop/src/electron-main/windows/window-factory.ts": 1,
       "clients/desktop/src/electron-main/windows/window-geometry.ts": 1,
       "clients/desktop/src/electron-main/windows/window-zoom.ts": 1,
@@ -223,7 +221,6 @@
     },
     "errorMessage": {
       "clients/desktop/src/electron-main/host/host-controller.ts": 1,
-      "clients/gui-app/src/components/settings/secrets/add-secret-dialog.tsx": 1,
       "clients/gui-app/src/lib/browser-view/tiles/webrtc-media-registry.ts": 1,
       "clients/gui-app/src/lib/workspace/file-edit-runtime.ts": 1,
       "clients/gui-app/src/stores/epics/open-epic/runtime/worker-runtime-environment.ts": 1,

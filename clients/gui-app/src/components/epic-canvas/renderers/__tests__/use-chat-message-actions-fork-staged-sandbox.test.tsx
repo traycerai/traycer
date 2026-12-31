@@ -1,15 +1,13 @@
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
-import {
-  FORK_ON_SOURCE_HOST,
-  useChatMessageActions,
-} from "@/components/epic-canvas/renderers/use-chat-message-actions";
+import { useChatMessageActions } from "@/components/epic-canvas/renderers/use-chat-message-actions";
 import type { ChatMessageActionsInput } from "@/components/epic-canvas/renderers/use-chat-message-actions";
 import type { ChatForkDialogTarget } from "@/components/chat/chat-fork-dialog";
 import type { ChatActions } from "@/hooks/chats/use-chat-actions";
-import type { NewStagedSandboxTarget } from "@/components/composer/use-sandbox-staging";
 import { openChatClone } from "@/lib/chats/chat-clone-registry";
+import { makeMessageAt } from "@/components/chat/__tests__/chat-message-fixtures";
+import { supplyWithNoComputer } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 vi.mock("@/components/epic-canvas/hooks/use-tab-host-id", () => ({
   useTabHostId: () => "host-1",
@@ -30,22 +28,6 @@ const SETTINGS: ChatRunSettings = {
   serviceTier: null,
   agentMode: "regular",
   profileId: null,
-};
-
-const NEW_SANDBOX: NewStagedSandboxTarget = {
-  kind: "new",
-  configuration: { kind: "personal" },
-  shape: {
-    os: "linux",
-    cpus: 2,
-    memoryMb: 4096,
-    diskMb: 20_480,
-    region: "us-east",
-    idleMinutes: 30,
-    destroyAfterRestingMinutes: 10_080,
-  },
-  name: "",
-  wakeString: "Suspend keeps memory",
 };
 
 // Every member present and typed: a partial stub behind a cast would hide a
@@ -93,6 +75,8 @@ function inputFor(
     dispatchUi: vi.fn(),
     activeInlineEdit: null,
     canModifyMessages: true,
+    sendWaits: false,
+    sendWaitsRefusal: () => null,
     canAct: true,
     messageDelivery: null,
     setupCardShown: false,
@@ -122,60 +106,104 @@ function inputFor(
     revertOnEditRevertArtifacts: true,
     messageInput: true,
     queuedCount: 0,
+    supplyFiles: supplyWithNoComputer,
     getDraftBlobBridgeSupported: () => true,
   };
 }
 
-describe("forkAtAssistantMessage's staged sandbox", () => {
-  it("lands the fork dialog on the new sandbox a host chip's New row described", () => {
+describe("an assistant message's fork action", () => {
+  it("opens a plain fork at a completed message using its persisted id", () => {
     const setForkTarget =
       vi.fn<(target: ChatForkDialogTarget | null) => void>();
     const { result } = renderHook(() =>
       useChatMessageActions(inputFor(setForkTarget)),
     );
+    const actions = result.current.messageActionsFor({
+      ...makeMessageAt(1, "assistant", 1),
+      completedAt: 2,
+      persistentMessageId: "persisted-message-1",
+    });
+    if (actions?.type !== "assistant" || actions.fork === null) {
+      throw new Error("expected a fork action");
+    }
+    const { fork } = actions;
 
     act(() => {
-      result.current.forkAtAssistantMessage(null, "plain", null, {
-        initialHostId: null,
-        onlyHostIds: null,
-        stagedSandbox: NEW_SANDBOX,
-        carriesComposerDraft: false,
-      });
+      fork.onFork();
     });
 
     expect(setForkTarget).toHaveBeenCalledWith(
       expect.objectContaining({
         sourceChatId: "chat-1",
+        assistantMessageId: "persisted-message-1",
         initialHostId: null,
         onlyHostIds: null,
-        stagedSandbox: NEW_SANDBOX,
+        stagedSandbox: null,
+        carriesComposerDraft: false,
       }),
     );
   });
 
-  it("stages no sandbox for a per-message fork", () => {
+  it("offers no fork while the turn runs, though its question is answered", () => {
+    const { result } = renderHook(() =>
+      useChatMessageActions(inputFor(vi.fn())),
+    );
+
+    const actions = result.current.messageActionsFor({
+      ...makeMessageAt(1, "assistant", 1),
+      persistentMessageId: "message-1",
+      runState: "running",
+      segments: [
+        {
+          id: "interview-1",
+          kind: "interview",
+          status: "completed",
+          toolName: null,
+          questions: [],
+          answers: [],
+          draftAnswers: [],
+          outcome: "answered",
+          settlement: null,
+          error: null,
+          delivery: null,
+          forkedWithoutAnswer: false,
+        },
+      ],
+    });
+
+    expect(actions).toMatchObject({ type: "assistant", fork: null });
+  });
+});
+
+describe("the chat's clone flow, opened from beside its tile", () => {
+  it("does not offer a fork until the thread’s bot is known", () => {
+    renderHook(() =>
+      useChatMessageActions({
+        ...inputFor(vi.fn()),
+        forkParent: { kind: "awaiting-bot" },
+      }),
+    );
+    expect(openChatClone("chat-1")).toBe(false);
+  });
+
+  it("carries the draft from the whole-chat Clone button", () => {
     const setForkTarget =
       vi.fn<(target: ChatForkDialogTarget | null) => void>();
     const { result } = renderHook(() =>
       useChatMessageActions(inputFor(setForkTarget)),
     );
-
     act(() => {
-      result.current.forkAtAssistantMessage(
-        "message-1",
-        "plain",
-        null,
-        FORK_ON_SOURCE_HOST,
-      );
+      result.current.cloneChat();
     });
-
     expect(setForkTarget).toHaveBeenCalledWith(
-      expect.objectContaining({ stagedSandbox: null }),
+      expect.objectContaining({
+        sourceChatId: "chat-1",
+        assistantMessageId: null,
+        carriesComposerDraft: true,
+      }),
     );
   });
-});
 
-describe("the chat's clone flow, opened from beside its tile", () => {
   it("opens the fork dialog on the whole chat, carrying the draft, while the tile is mounted", () => {
     const setForkTarget =
       vi.fn<(target: ChatForkDialogTarget | null) => void>();
@@ -199,5 +227,50 @@ describe("the chat's clone flow, opened from beside its tile", () => {
     );
     unmount();
     expect(openChatClone("chat-1")).toBe(false);
+  });
+
+  const CLONE_SOURCE = {
+    epicId: "epic-1",
+    chatId: "chat-1",
+    sourceHostId: "host-1",
+    sourceTileInstanceId: "instance-1",
+  };
+
+  it("forks in the originating pane and withdraws the action when it closes", () => {
+    const firstPane = vi.fn();
+    const secondPane = vi.fn();
+    const first = renderHook(() => useChatMessageActions(inputFor(firstPane)));
+    const second = inputFor(secondPane);
+    renderHook(() =>
+      useChatMessageActions({
+        ...second,
+        node: { ...second.node, instanceId: "instance-2" },
+      }),
+    );
+    expect(openChatClone(CLONE_SOURCE)).toBe(true);
+    expect(firstPane).toHaveBeenCalledTimes(1);
+    first.unmount();
+    expect(openChatClone(CLONE_SOURCE)).toBe(false);
+    expect(secondPane).not.toHaveBeenCalled();
+  });
+
+  it("opens a published copy’s fork for the owner, not its serving computer", () => {
+    const open = vi.fn();
+    renderHook(() =>
+      useChatMessageActions({ ...inputFor(open), ownerHostId: "owner" }),
+    );
+    expect(openChatClone(CLONE_SOURCE)).toBe(false);
+    expect(openChatClone({ ...CLONE_SOURCE, sourceHostId: "owner" })).toBe(
+      true,
+    );
+    expect(open).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects the same tile id on a different source host", () => {
+    const open = vi.fn();
+    renderHook(() => useChatMessageActions(inputFor(open)));
+    const other = { ...CLONE_SOURCE, sourceHostId: "host-2" };
+    expect(openChatClone(other)).toBe(false);
+    expect(open).not.toHaveBeenCalled();
   });
 });

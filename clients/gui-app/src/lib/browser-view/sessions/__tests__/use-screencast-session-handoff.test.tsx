@@ -1,6 +1,9 @@
-import { act, cleanup, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { BrowserScreencastOpenRequest } from "@traycer/protocol/host/browser/contracts";
+import type {
+  BrowserScreencastOpenRequest,
+  BrowserScreencastServerFrame,
+} from "@traycer/protocol/host/browser/contracts";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
 import type {
@@ -37,15 +40,21 @@ function unusedClientMethod(): never {
 /**
  * A fake `browser.screencast` client that records what each subscription
  * PRESENTED and which of them were closed - the two facts the handoff is made
- * of. Frames are not exercised here.
+ * of.
  */
 function createSubscribingClientHarness(): {
   readonly client: IHostStreamClient<HostStreamRpcRegistry>;
   readonly presented: Array<string | null>;
   readonly closed: number[];
+  readonly emitFrame: (frame: BrowserScreencastServerFrame) => void;
+  readonly sent: StreamFrameEnvelope[];
 } {
   const presented: Array<string | null> = [];
   const closed: number[] = [];
+  const sent: StreamFrameEnvelope[] = [];
+  const frameHandlers: Array<
+    (envelope: StreamFrameEnvelope, payload: Uint8Array | null) => void
+  > = [];
   const client: IHostStreamClient<HostStreamRpcRegistry> = {
     // The cloud verdict re-key (`IHostStreamClient.notifyCloudVerdictChanged`)
     // is part of the interface this double stands in for; the handoff never
@@ -56,10 +65,14 @@ function createSubscribingClientHarness(): {
       const index = presented.length;
       presented.push((params as BrowserScreencastOpenRequest).handoffToken);
       const session: IStreamSession = {
-        sendClientFrame(_envelope: StreamFrameEnvelope) {},
-        onServerFrame() {},
+        sendClientFrame(envelope: StreamFrameEnvelope) {
+          sent.push(envelope);
+        },
+        onServerFrame(handler) {
+          frameHandlers.push(handler);
+        },
         onStatusChange(handler) {
-          handler("connecting", null, null, null);
+          handler("open", null, null, null);
         },
         getNegotiatedSchemaVersion: () => null,
         hasSentOpenRequest(): boolean {
@@ -97,13 +110,22 @@ function createSubscribingClientHarness(): {
     onClosed: () => () => {},
     instanceId: "use-screencast-session-handoff-test-client",
   };
-  return { client, presented, closed };
+  return {
+    client,
+    presented,
+    closed,
+    sent,
+    emitFrame(frame) {
+      frameHandlers.at(-1)?.({ ...frame }, new Uint8Array([0xff, 0xd8, 0xff]));
+    },
+  };
 }
 
 const TAB = { hostId: "host-1", sessionId: "session-1", tabId: "tab-1" };
 
 function Harness(props: {
   readonly client: IHostStreamClient<HostStreamRpcRegistry>;
+  readonly visible?: boolean;
 }): React.JSX.Element {
   const session = useScreencastSession({
     captureArea: null,
@@ -113,7 +135,7 @@ function Harness(props: {
     sessionId: TAB.sessionId,
     tabId: TAB.tabId,
     viewerId: "viewer-1",
-    visible: true,
+    visible: props.visible ?? true,
     onRequestNewTab: null,
     onRequestCloseTab: null,
     captureDormantSnapshot: () => {},
@@ -130,10 +152,19 @@ function Harness(props: {
   } = session.refs;
   return (
     <div ref={tileRef}>
+      <span data-testid="lifecycle">{session.lifecycle}</span>
+      <span data-testid="presentation">{session.presentation}</span>
       <div ref={viewportRef}>
         {/* eslint-disable-next-line jsx-a11y/media-has-caption -- the video plane's paint surface, not media content. */}
         <video ref={videoRef} />
-        <img ref={imageRef} alt="surface" />
+        <img
+          ref={imageRef}
+          alt="surface"
+          src={session.image?.src}
+          onLoad={() => {
+            if (session.image !== null) session.notePresented(session.image);
+          }}
+        />
         <button ref={overlayButtonRef} type="button" />
         <textarea ref={imeInputRef} />
       </div>
@@ -197,5 +228,60 @@ describe("useScreencastSession handoff token", () => {
 
     expect(harness.presented).toEqual([null]);
     expect(harness.closed).toEqual([]);
+  });
+
+  it("keeps a painted picture through a same-client hide and show until identical JPEG bytes are confirmed decoded", async () => {
+    const harness = createSubscribingClientHarness();
+    const view = render(<Harness client={harness.client} />);
+    const firstFrame: BrowserScreencastServerFrame = {
+      kind: "frame",
+      hasBinaryPayload: true,
+      sequence: 1,
+      metadata: {
+        offsetTop: 0,
+        pageScaleFactor: 1,
+        deviceWidth: 800,
+        deviceHeight: 600,
+        scrollOffsetX: 0,
+        scrollOffsetY: 0,
+        timestamp: 1,
+      },
+    };
+
+    act(() => harness.emitFrame(firstFrame));
+    const picture = view.getByAltText("surface");
+    expect(picture.getAttribute("src")).toContain("data:image/jpeg;base64,");
+    const firstSrc = picture.getAttribute("src");
+    fireEvent.load(picture);
+    expect(view.getByTestId("lifecycle").textContent).toBe("live");
+
+    view.rerender(<Harness client={harness.client} visible={false} />);
+    view.rerender(<Harness client={harness.client} visible />);
+    expect(view.getByAltText("surface").getAttribute("src")).toBe(firstSrc);
+    expect(view.getByTestId("presentation").textContent).toBe("opening");
+
+    Object.defineProperties(picture, {
+      complete: { configurable: true, value: true },
+      naturalWidth: { configurable: true, value: 800 },
+      currentSrc: { configurable: true, value: firstSrc },
+    });
+    act(() =>
+      harness.emitFrame({
+        ...firstFrame,
+        sequence: 2,
+        metadata: { ...firstFrame.metadata, timestamp: 2 },
+      }),
+    );
+    expect(view.getByAltText("surface").getAttribute("src")).toBe(firstSrc);
+    expect(
+      harness.sent.some(
+        (frame) => frame.kind === "ack" && frame.sequence === 2,
+      ),
+    ).toBe(true);
+    expect(view.getByTestId("presentation").textContent).toBe("opening");
+    // An unchanged src doesn't generate another load event.
+    await act(async () => {});
+    expect(view.getByTestId("presentation").textContent).toBe("live");
+    expect(view.getByTestId("lifecycle").textContent).toBe("live");
   });
 });

@@ -10,6 +10,10 @@ import {
   type HostOverrideWriteAnswer,
   type McpServerName,
 } from "@traycer-clients/shared/environment/host-overrides";
+import type {
+  EnvironmentConnectorSummary,
+  GithubConnectorSummary,
+} from "@traycer/protocol/environment/connector-installs";
 import { harnessIdOfProvider } from "@traycer/protocol/host/environment/item-identity";
 import {
   PROVIDER_DISPLAY_NAMES,
@@ -21,6 +25,10 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import type { ConfigurationItem } from "@/hooks/environment/team/use-configuration-items-query";
+import {
+  useConnectorServices,
+  type ConnectorServicesResult,
+} from "@/hooks/environment/use-connector-services";
 import {
   useDeleteHostOverrideMutation,
   usePutHostOverrideMutation,
@@ -37,6 +45,7 @@ import {
   type AntigravityAccountTabContext,
 } from "@/components/settings/panels/antigravity-account-selection";
 import { registerSettingsEscapeConsumer } from "@/components/settings/settings-escape-consumers";
+import { TruncatedTextWithTooltip } from "@/components/settings/truncated-text-with-tooltip";
 import { cn } from "@/lib/utils";
 import {
   HostOverrideWriteNotice,
@@ -85,6 +94,63 @@ function resolveTargetConnectorKey(
   if (focusKey === null) return null;
   if (focusKey.startsWith(prefix)) return focusKey.slice(prefix.length);
   return focusKey;
+}
+
+function readableConnectorServices(
+  services: ConnectorServicesResult,
+): readonly EnvironmentConnectorSummary[] | null {
+  if (
+    !services.isViewAllowed() ||
+    services.accessRefused ||
+    services.isPending ||
+    services.isError ||
+    services.data === undefined
+  ) {
+    return null;
+  }
+  return services.data.connectors;
+}
+
+function githubAccountOf(
+  serverId: string,
+  connectors: readonly EnvironmentConnectorSummary[],
+): GithubConnectorSummary["github"]["accounts"][number] | undefined {
+  return connectors
+    .flatMap((service) => ("github" in service ? service.github.accounts : []))
+    .find(
+      (account) =>
+        account.toolsServerId === serverId || account.linkId === serverId,
+    );
+}
+
+function envConnectorStatusWord(
+  server: McpServerName,
+  effectiveEnabled: boolean,
+  connectors: readonly EnvironmentConnectorSummary[] | null,
+  serversError: boolean,
+): "Connected" | "Not connected" | "Disabled" | null {
+  if (!effectiveEnabled) return "Disabled";
+  if (connectors === null) return null;
+  const namedService = connectors.find(
+    (service) =>
+      (service.tools?.serverId ?? service.actionSnapshot.tools?.serverId) ===
+      server.id,
+  );
+  if (
+    namedService?.tools?.status === "connected" ||
+    namedService?.events?.status === "connected"
+  ) {
+    return "Connected";
+  }
+  // The server can hide a connected tools side. Only the entry shows its state then.
+  if (namedService?.tools) return "Not connected";
+  const account = githubAccountOf(server.id, connectors);
+  if (account !== undefined) {
+    return account.status === "connected" ? "Connected" : "Not connected";
+  }
+  if (serversError) return null;
+  if (server.oauthDisconnected) return "Not connected";
+  return "Connected";
 }
 
 function HostConnectorInlineAddForm(props: {
@@ -265,6 +331,8 @@ export function HostConnectorsSegment(props: {
     select: answerAsIs,
     enabled: environmentId !== null,
   });
+  const services = useConnectorServices(environmentId);
+  const readableConnectors = readableConnectorServices(services);
 
   const putOverride = usePutHostOverrideMutation();
   const deleteOverride = useDeleteHostOverrideMutation();
@@ -494,6 +562,12 @@ export function HostConnectorsSegment(props: {
               parsedToggle !== null && parsedToggle.success
                 ? parsedToggle.data.enabled
                 : envEnabled;
+            const statusWord = envConnectorStatusWord(
+              server,
+              effectiveEnabled,
+              readableConnectors,
+              serversQuery.isError,
+            );
             return (
               <li
                 key={server.id}
@@ -509,20 +583,22 @@ export function HostConnectorsSegment(props: {
                 tabIndex={-1}
                 data-host-override-row={overrideRow !== null ? "" : undefined}
                 className={cn(
-                  "flex flex-col gap-1.5 rounded-lg border border-border/60 px-3 py-2.5",
+                  "@container flex flex-col gap-1.5 rounded-lg border border-border/60 px-3 py-2.5",
                   overrideRow !== null && "pl-4",
                 )}
               >
                 <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-                  <div className="flex min-w-0 flex-1 items-center gap-2">
+                  <div className="flex min-w-[min(10rem,100%)] flex-1 items-center gap-2">
                     <span className="truncate text-ui-sm font-medium text-foreground">
                       {server.name}
                     </span>
-                    <span className="shrink-0 text-ui-xs text-muted-foreground">
-                      {effectiveEnabled ? "Connected" : "Disabled"}
-                    </span>
+                    {statusWord !== null ? (
+                      <span className="shrink-0 text-ui-xs text-muted-foreground">
+                        {statusWord}
+                      </span>
+                    ) : null}
                   </div>
-                  <div className="flex shrink-0 flex-wrap items-center gap-2">
+                  <div className="flex max-w-full min-w-0 items-center gap-2 @xl:max-w-1/2">
                     <ConnectorToggleSource
                       serverName={server.name}
                       hostDisplayName={hostDisplayName}
@@ -577,11 +653,12 @@ export function HostConnectorsSegment(props: {
           })}
 
           {addedServers.map((row) => {
+            const native = row.origin === "provider_config";
             const name = row.key.slice(prefix.length);
             const parsed = hostMcpServerValueSchema.safeParse(row.value);
             const validServer = parsed.success ? parsed.data : null;
             const enabled =
-              validServer !== null ? (validServer.enabled ?? true) : false;
+              validServer !== null && validServer.enabled !== false;
             const detail =
               validServer !== null
                 ? (validServer.url ?? validServer.command ?? "")
@@ -594,29 +671,30 @@ export function HostConnectorsSegment(props: {
                   else rowRefs.current.delete(name);
                 }}
                 tabIndex={-1}
-                data-host-override-row=""
-                className="flex flex-col gap-1.5 rounded-lg border border-border/60 py-2.5 pr-3 pl-4"
+                data-host-override-row={native ? undefined : ""}
+                className="@container flex flex-col gap-1.5 rounded-lg border border-border/60 py-2.5 pr-3 pl-4"
               >
                 <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-                  <div className="flex min-w-0 flex-1 flex-col">
+                  <div className="flex min-w-[min(10rem,100%)] flex-1 flex-col">
                     <div className="flex min-w-0 items-center gap-2">
                       <span className="truncate text-ui-sm font-medium text-foreground">
                         {name}
                       </span>
                       <span className="shrink-0 text-ui-xs text-muted-foreground">
-                        {enabled ? "Connected" : "Disabled"}
+                        {enabled ? "Connected" : "Off"}
                       </span>
                     </div>
                     {detail.length > 0 ? (
-                      <span className="truncate font-mono text-ui-xs text-muted-foreground">
-                        {detail}
-                      </span>
+                      <TruncatedTextWithTooltip
+                        text={detail}
+                        className="truncate font-mono text-ui-xs text-muted-foreground"
+                      />
                     ) : null}
                   </div>
-                  <div className="flex shrink-0 flex-wrap items-center gap-2">
+                  <div className="flex max-w-full min-w-0 items-center gap-2 @xl:max-w-1/2">
                     <HostValueSource
-                      kind="host-only"
-                      environmentName={environmentName}
+                      kind={native ? "inherited" : "host-only"}
+                      environmentName={native ? providerName : environmentName}
                       className={undefined}
                     />
                     {canEdit && environmentId !== null ? (
@@ -693,7 +771,7 @@ function ConnectorToggleSource(props: {
       <HostValueSource
         kind={overrideRevision === null ? "inherited" : "overridden"}
         environmentName={props.environmentName}
-        className={undefined}
+        className={overrideRevision === null ? undefined : "shrink-0"}
       />
       {overrideRevision !== null && props.canReset ? (
         <UseDefaultButton

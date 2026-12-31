@@ -1,3 +1,4 @@
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import {
   accountWriteLifetimeCurrent,
   captureAccountWriteLifetime,
@@ -27,22 +28,23 @@ import {
 
 import { workspaceMutationKeys } from "@/lib/query-keys";
 import { DropdownMenuLabel } from "@/components/ui/dropdown-menu";
+import { ChatHostPicker } from "./chat-host-picker";
 import { HostSection, WorkspaceHostSwitcher } from "./host-section";
 import {
   useHostOptions,
-  type LocalHostReading,
+  type HostOptions,
 } from "@/components/settings/host-scope/use-host-options";
 import {
   connectingHostOption,
   findHostOption,
-  unavailableHostOption,
+  noComputerOption,
+  unlistedHostOption,
   type HostScopeOption,
 } from "@/components/settings/host-scope/host-scope-model";
 import type { HostHealthState } from "@/components/settings/host-scope/host-health";
 import type { HostLeaseSnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import { useHostLease } from "@/hooks/host/use-host-lease";
 import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
-import { NO_HOST_OPTION_REFUSALS } from "@/components/settings/host-scope/host-option-model";
 import type { PreparedWorkspaceFolder } from "@traycer/protocol/host/epic/unary-schemas";
 import type {
   RepoBranchPrefixState,
@@ -57,7 +59,6 @@ import type {
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@/lib/host";
 import { useComposerSurfaceHostPin } from "@/hooks/host/use-composer-surface-host-pin";
-import { useAddressableHostId } from "@/hooks/host/use-addressable-host-id";
 import { useHostClientFor } from "@/hooks/host/use-host-client-for";
 import { useHostDirectoryList } from "@/hooks/host/use-host-directory-list-query";
 import { useWorktreeListByWorkspacePathsForClient } from "@/hooks/worktree/use-worktree-list-by-workspace-paths-query";
@@ -82,6 +83,7 @@ import {
 } from "@/hooks/workspace/use-workspace-folder-actions";
 import { useWorkspaceRecordRecentWorkspace } from "@/hooks/workspace/use-workspace-record-recent-workspace-mutation";
 import {
+  releaseAutomaticDraftProfile,
   useLandingDraftNamedHostId,
   useLandingDraftStore,
   type LandingDraftWorkspaceSnapshot,
@@ -111,13 +113,11 @@ import {
 import { PrimaryChangeLiveRegion } from "./primary-change-live-region";
 import { usePrimaryChangeAnnouncement } from "./use-primary-change-announcement";
 import {
-  applySeedIntentOverride,
   defaultFolderIntent,
   mainCheckoutHasCommit,
   rememberedNeedsBranchValidation,
   seedEntryForFolder,
   type SeedFolderContext,
-  type SeedIntentOverride,
 } from "@/lib/worktree/worktree-intent-seeding";
 import { useHostQueries } from "@/hooks/host/use-host-queries";
 import {
@@ -128,6 +128,7 @@ import {
 } from "@/lib/worktree/default-branch-name";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { bindingEntryToFolderIntent } from "@/lib/worktree/binding-to-intent";
+import { useRememberLiveFolders } from "@/stores/chats/last-live-chat";
 import {
   WorktreeScriptsDialog,
   type WorktreeScriptsContext,
@@ -151,9 +152,9 @@ import {
   QUEUE_EDIT_FOLDERS_FIXED_NOTE,
   QUEUE_EDIT_FOLDERS_READ_ONLY_NOTE,
   locationSelectionChanges,
+  branchForSummary,
   workspaceRunBranchLabel,
 } from "./workspace-run-item";
-import { reportableErrorToast } from "@/lib/reportable-error-toast";
 import { workspaceFolderName } from "@/lib/worktree/workspace-folder-name";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 import { trackUserInitiatedWorktreeWrite } from "@/lib/worktree/user-worktree-analytics";
@@ -172,16 +173,13 @@ import type { WorktreeBusyHolder } from "@traycer/protocol/framework/worktree-bu
 import { useRecentWorkspaces } from "./use-recent-workspaces";
 import { RecentWorkspacesSection } from "./recent-workspaces-section";
 
-import { ConsequencesBlock } from "@/components/composer/consequences-block";
-import { useOpenLandingStagedTerminal } from "@/components/composer/use-staged-sandbox-send";
 import {
-  useInTaskSandboxStagingSurface,
   useSandboxStaging,
   type SandboxStaging,
   type SandboxStagingSurface,
 } from "@/components/composer/use-sandbox-staging";
 import type { HostSwitcherComposerMode } from "@/components/settings/host-scope/host-switcher";
-import { useHostReadinessController } from "@/components/layout/host-readiness-controller-context";
+import { useAwaitsHostOnStartPage } from "@/components/layout/host-readiness-controller-context";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { HOST_PROGRESS_IDLE_HEADING } from "@/lib/host/host-progress-copy";
 /**
@@ -233,11 +231,17 @@ type BoundOwnerSurface = {
   // received). Lets the chip distinguish "still loading"
   // (spinner) from "resolved with no folders" (a folderless epic / degraded
   // host — a real terminal state, not an indefinite spinner).
+  /** Display only. An empty string means the inherited listing is pending. */
+  readonly inheritedFolder?: string | null;
   readonly bindingResolved: boolean;
   readonly onBindingCommitted:
     | ((changedWorkspacePaths: ReadonlyArray<string>) => void)
     | null;
   readonly onMoveToHost: ((targetHostId: string) => void) | null;
+  /** The chat takes no person's message, so its folders are shown, not changed. */
+  readonly readOnly: boolean;
+  /** The task has no folders, so only the computer is shown. */
+  readonly folderless: boolean;
 };
 
 /** The bound surface is always a chat's. */
@@ -344,11 +348,8 @@ interface HostWorkspaceSelectorProps {
 
 export function HostWorkspaceSelector(props: HostWorkspaceSelectorProps) {
   const directoryList = useHostDirectoryList();
-  const activeHostId = useAddressableHostId();
   const directoryEntries = directoryList.data ?? [];
-  const activeEntry =
-    directoryEntries.find((entry) => entry.hostId === activeHostId) ?? null;
-  const hostLabel = activeEntry?.label ?? "Local";
+  const localHostId = useReactiveLocalHostId();
   const ownerHostId =
     props.surface.kind === "home" ? null : props.surface.hostId;
   const ownerHostEntry =
@@ -358,9 +359,12 @@ export function HostWorkspaceSelector(props: HostWorkspaceSelectorProps) {
         null);
   const ownerHostClient = useHostClientFor(ownerHostEntry);
   // In-epic operations stay on the bound host even when it disappears.
+  const unknown = directoryList.isLoading ? "Connecting…" : "Unavailable";
   const inEpicHostLabel =
     ownerHostEntry?.label ??
-    (directoryList.data === undefined ? hostLabel : "Unavailable");
+    (ownerHostId !== null && ownerHostId === localHostId
+      ? "This computer"
+      : unknown);
 
   if (props.surface.kind === "home") {
     return (
@@ -386,7 +390,7 @@ function HomeSurface(props: HomeSurfaceProps) {
   // Must be the SAME host `ActiveHostWorkspaceControls` resolves for the
   // scope below - the staged slot and the folder rows it stages into have to
   // agree on which machine they describe. That resolution is the composer
-  // surface pin (pin ?? effective), so read the same primitive; a draft opened
+  // surface pin (its pick ?? `newBotHost`), so read the same hook; a draft opened
   // for one machine is fixed to it instead, as its composer's placement is.
   const namedHostId = useLandingDraftNamedHostId(props.draftId);
   const namedHostClient = useHostClientForHostId(namedHostId);
@@ -397,11 +401,10 @@ function HomeSurface(props: HomeSurfaceProps) {
     props.draftId,
     namedHostId,
   );
-  const openTerminalInstead = useOpenLandingStagedTerminal(surfaceKey);
   // The landing composer creates the task, so there is none yet.
   const sandboxStaging = useMemo<SandboxStagingSurface>(
-    () => ({ surfaceKey, task: null, openTerminalInstead }),
-    [openTerminalInstead, surfaceKey],
+    () => ({ surfaceKey, task: null, stageAction: "send" }),
+    [surfaceKey],
   );
   const stagingKey = useMemo<WorktreeStagingKey>(
     () => ({
@@ -418,7 +421,7 @@ function HomeSurface(props: HomeSurfaceProps) {
       layout="inline"
       workspaceSeed={null}
       seedIntent={null}
-      seedIntentOverride={null}
+      folderless={false}
       hostScope={
         namedHostId === null
           ? { kind: "active" }
@@ -441,12 +444,15 @@ function HomeSurface(props: HomeSurfaceProps) {
  * Two host scopes, and the name is now historical: `fixed` addresses a
  * caller-supplied host with an inert picker, and what used to be the "active"
  * scope is the composer's window-keyed SURFACE PIN, which
- * resolves to `pin ?? effective` and follows the effective host only until the
- * user names one. Neither scope writes the app-wide selection any more.
+ * resolves to `pin ?? newBotHost` and follows that rule only until the user
+ * names one. Neither scope writes the app-wide selection any more.
  */
 type ActiveHostWorkspaceControlsProps = {
   readonly stagingKey: WorktreeStagingKey;
   readonly workspaceSeed: LandingDraftWorkspaceSnapshot | null;
+  readonly onSeededWorkspaceEdit?:
+    | ((snapshot: LandingDraftWorkspaceSnapshot) => void)
+    | null;
   /**
    * The source conversation's intent for seeding the folder rows (top
    * precedence in the picker's seeding). `null` on the landing composer, and on
@@ -455,29 +461,47 @@ type ActiveHostWorkspaceControlsProps = {
    * workspace as the latest conversation.
    */
   readonly seedIntent: WorktreeIntent | null;
-  /**
-   * Per-folder transform applied on top of `seedIntent` when seeding: force
-   * every seeded folder to a new worktree carrying the working tree ("A/B
-   * Fork"). `null` stages the seed verbatim (the Cross Question fork's "same
-   * working copy" semantics).
-   */
-  readonly seedIntentOverride: SeedIntentOverride | null;
   // "inline" (landing composer): folder rows with the host chip pushed to the
   // far right of row 1. "stacked" (chat fork): a file-tree-style Host list above a Folders section, no trailing
   // chip.
   readonly layout: HostWorkspaceControlsLayout;
   readonly hostScope: HostWorkspaceControlsHostScope;
   readonly disabled: boolean;
-  /**
-   * A composer's sandbox staging (the sandboxes redesign): the picker offers
-   * New sandbox rows, a pick only stages, and the consequences block renders
-   * under the row. `null` for a surface that does not create work on a new
-   * host (the fork dialog).
-   */
+  /** A pick only stages a sandbox on surfaces that support it. */
+
   readonly sandboxStaging: SandboxStagingSurface | null;
+  /** The chat starts with no folders, so only the computer is offered. */
+  readonly folderless: boolean;
 };
 
 type HostWorkspaceControlsLayout = "inline" | "stacked";
+
+/** The host a scope's rows describe, and the client that reads it. */
+function useScopedHost(
+  hostScope: ActiveHostWorkspaceControlsProps["hostScope"],
+) {
+  // Fixed and dialog-local choices take precedence over the composer's pin.
+  const composerPin = useComposerSurfaceHostPin();
+  const active = hostScope.kind === "active";
+  const activeHostId = active
+    ? composerPin.resolvedHostId
+    : hostWorkspaceControlsScopeHostId(hostScope);
+  const poolUnavailable = usePoolComputerUnavailable(activeHostId);
+  // Only the serving computer is read through the client that follows it.
+  const following = composerPin.resolvedFrom === "effective";
+  const composerHostClient = useHostClientForHostId(
+    active && !following ? activeHostId : null,
+  );
+  const scopedClient = active ? composerHostClient : hostScope.hostClient;
+  return {
+    composerPin,
+    activeHostId,
+    activeHostClient:
+      poolUnavailable || activeHostId === null ? null : scopedClient,
+    /** Nothing picked: the chip can stand for this machine while it starts. */
+    unpicked: active && composerPin.honoredSelection === null,
+  };
+}
 
 export function ActiveHostWorkspaceControls(
   props: ActiveHostWorkspaceControlsProps,
@@ -486,37 +510,19 @@ export function ActiveHostWorkspaceControls(
     props.disabled,
     props.stagingKey.surface,
   );
-  // Fixed and dialog-local choices take precedence over the composer's pin.
-  const composerPin = useComposerSurfaceHostPin();
-  const activeHostId =
-    props.hostScope.kind === "active"
-      ? composerPin.resolvedHostId
-      : hostWorkspaceControlsScopeHostId(props.hostScope);
-  // A pin whose host went offline follows the serving peer. Only an
-  // honored pin can read its own machine's folders.
-  const poolUnavailable = usePoolComputerUnavailable(activeHostId);
-  const pinResolvedHostClient = useHostClientForHostId(
-    props.hostScope.kind === "active" ? composerPin.honoredSelection : null,
-  );
-  const scopedClient =
-    props.hostScope.kind === "active"
-      ? pinResolvedHostClient
-      : props.hostScope.hostClient;
-  const activeHostClient = poolUnavailable ? null : scopedClient;
+  const { composerPin, activeHostId, activeHostClient, unpicked } =
+    useScopedHost(props.hostScope);
   // The merged list supplies both the picker row and the workspace label.
   // A fixed scope keeps its own row even when the list cannot name its host.
   const hostOptions = useHostOptions();
   const listedHostOption = findHostOption(hostOptions.hosts, activeHostId);
-  const following =
-    props.hostScope.kind === "active" && composerPin.honoredSelection === null;
   const hostLabel =
-    listedHostOption?.name ?? (following ? "Local" : "Unavailable");
+    listedHostOption?.name ?? (unpicked ? "Local" : "Unavailable");
   const activeRows = useActiveHostRows({
     activeHostId,
-    following,
+    following: unpicked,
     hostLabel,
-    hosts: hostOptions.hosts,
-    localHost: hostOptions.localHost,
+    hostOptions,
     surface: props.stagingKey.surface,
   });
   const staging = useSandboxStaging({
@@ -524,7 +530,9 @@ export function ActiveHostWorkspaceControls(
     memoryHostId: activeHostId,
     hosts: hostOptions.hosts,
   });
-  const sandboxStaged = sandboxIsStaged(staging);
+  const foldersHidden = [props.folderless, sandboxIsStaged(staging)].some(
+    Boolean,
+  );
   const visibleHostOptions = hostPickerOptionsForScope(
     props.hostScope,
     activeRows.selected,
@@ -535,6 +543,7 @@ export function ActiveHostWorkspaceControls(
     props.stagingKey,
     props.workspaceSeed,
     activeHostId,
+    props.onSeededWorkspaceEdit,
   );
   const workspaceSource = useMemo<HomeWorkspaceSource>(
     () => inertWorkspaceSourceWhenDisabled(disabled, homeWorkspaceSource),
@@ -595,6 +604,8 @@ export function ActiveHostWorkspaceControls(
       props.stagingKey.surface === "landing" &&
       props.stagingKey.draftId !== null
     ) {
+      if (hostId !== activeHostId)
+        releaseAutomaticDraftProfile(props.stagingKey.draftId);
       useLandingDraftStore
         .getState()
         .restoreDraftWorkspaceForHost(props.stagingKey.draftId, hostId);
@@ -642,8 +653,8 @@ export function ActiveHostWorkspaceControls(
           // rows identically; only `view` differs.)
           intent="pin"
         />
-        <SandboxStagingExtras staging={staging} disabled={disabled} />
-        {sandboxStaged ? null : (
+        {staging?.sheet}
+        {foldersHidden ? null : (
           <section
             aria-label="Folders"
             data-testid="host-workspace-selector-folders-section"
@@ -658,10 +669,9 @@ export function ActiveHostWorkspaceControls(
               hostLabel={hostLabel}
               stagingKey={props.stagingKey}
               seedIntent={props.seedIntent}
-              seedIntentOverride={props.seedIntentOverride}
               restingMode="rows"
               hostSlot={null}
-              sandboxStaged={false}
+              foldersHidden={false}
               disabled={disabled}
               disabledReason={disabledReason}
             />
@@ -706,14 +716,13 @@ export function ActiveHostWorkspaceControls(
         hostLabel={hostLabel}
         stagingKey={props.stagingKey}
         seedIntent={props.seedIntent}
-        seedIntentOverride={props.seedIntentOverride}
         restingMode="summary"
         hostSlot={deviceSelect}
-        sandboxStaged={sandboxStaged}
+        foldersHidden={foldersHidden}
         disabled={disabled}
         disabledReason={disabledReason}
       />
-      <SandboxStagingExtras staging={staging} disabled={disabled} />
+      {staging?.sheet}
     </>
   );
 }
@@ -725,8 +734,7 @@ function useWorkspaceControlsDisablement(
   readonly disabled: boolean;
   readonly disabledReason: string | null;
 } {
-  const { startPageAwaitingHost } = useHostReadinessController();
-  const hostStarting = startPageAwaitingHost && surface === "landing";
+  const hostStarting = useAwaitsHostOnStartPage(surface === "landing");
   return {
     disabled: propDisabled || hostStarting,
     disabledReason: hostStarting ? HOST_PROGRESS_IDLE_HEADING : null,
@@ -738,21 +746,20 @@ function useActiveHostRows(args: {
   readonly activeHostId: string | null;
   readonly following: boolean;
   readonly hostLabel: string;
-  readonly hosts: readonly HostScopeOption[];
-  readonly localHost: LocalHostReading;
+  readonly hostOptions: HostOptions;
   readonly surface: WorktreeStagingKey["surface"];
 }): ActiveHostRows {
-  const { startPageAwaitingHost } = useHostReadinessController();
+  const hostStarting = useAwaitsHostOnStartPage(args.surface === "landing");
   // The directory's retained id: known before this machine's row is listed,
   // and kept while its host is down.
   const localHostId = useReactiveLocalHostId();
+  const { localHost } = args.hostOptions;
   // A host already running needs no stand-in once nothing is bringing it up:
   // the composer gets its host as soon as the authority dials it.
   const awaitedLocalHostId =
     args.following &&
-    startPageAwaitingHost &&
-    args.surface === "landing" &&
-    (!args.localHost.running || args.localHost.settingUp)
+    hostStarting &&
+    (!localHost.running || localHost.settingUp)
       ? localHostId
       : null;
   const lease = useHostLease(args.activeHostId ?? awaitedLocalHostId);
@@ -760,11 +767,11 @@ function useActiveHostRows(args: {
     activeHostId: args.activeHostId,
     following: args.following,
     hostLabel: args.hostLabel,
-    hosts: args.hosts,
+    hostOptions: args.hostOptions,
     awaitedLocalHostId,
     localHostId,
     lease,
-    takingHostDown: args.localHost.takingDown,
+    takingHostDown: localHost.takingDown,
   });
 }
 
@@ -811,11 +818,12 @@ function activeHostRows(args: {
   readonly localHostId: string | null;
   readonly lease: HostLeaseSnapshot | null;
   readonly takingHostDown: boolean;
-  readonly hosts: readonly HostScopeOption[];
+  readonly hostOptions: HostOptions;
   readonly following: boolean;
   readonly hostLabel: string;
 }): ActiveHostRows {
-  const { activeHostId, hosts } = args;
+  const { activeHostId, hostOptions } = args;
+  const { hosts } = hostOptions;
   const shownHostId = activeHostId ?? args.awaitedLocalHostId;
   const listed = findHostOption(hosts, shownHostId);
   const phase =
@@ -843,11 +851,18 @@ function activeHostRows(args: {
     }
     return { shownHostId: null, selected: null, listed: null, hosts };
   }
+  if (activeHostId === POOL_HOST_ID)
+    return {
+      shownHostId: activeHostId,
+      selected: noComputerOption(),
+      listed: null,
+      hosts,
+    };
   const selected =
     activeListed ??
     (args.following
       ? connectingHostOption(activeHostId, null)
-      : unavailableHostOption(activeHostId, args.hostLabel));
+      : unlistedHostOption(activeHostId, args.hostLabel, hostOptions));
   return { shownHostId: activeHostId, selected, listed: activeListed, hosts };
 }
 
@@ -929,32 +944,6 @@ function sandboxIsStaged(staging: SandboxStaging | null): boolean {
   return staging !== null && staging.stage !== null;
 }
 
-/** The consequences block under the staged host, and the shape sheet. */
-function SandboxStagingExtras(props: {
-  readonly staging: SandboxStaging | null;
-  readonly disabled: boolean;
-}): ReactNode {
-  if (props.staging === null) return null;
-  return (
-    <>
-      {props.staging.consequences === null ? null : (
-        <ConsequencesBlock
-          input={props.staging.consequences}
-          onMoveFirst={null}
-          onOpenTerminalInstead={
-            props.disabled ? null : props.staging.openTerminalInstead
-          }
-          onChooseAnotherHost={
-            props.disabled ? null : props.staging.chooseAnotherHost
-          }
-          chooseAnotherHostLabel={props.staging.chooseAnotherHostLabel}
-        />
-      )}
-      {props.staging.sheet}
-    </>
-  );
-}
-
 function HomeWorkspaceRows(props: {
   readonly workspaceSource: HomeWorkspaceSource;
   readonly resolvedFolders: ReadonlyArray<ResolvedFolder>;
@@ -979,13 +968,10 @@ function HomeWorkspaceRows(props: {
    * per-epic / per-folder memory / default seeding applies instead.
    */
   readonly seedIntent: WorktreeIntent | null;
-  // Per-folder transform on top of `seedIntent` (A/B Fork → new worktree
-  // carrying the working tree; null = verbatim). See `SeedIntentOverride`.
-  readonly seedIntentOverride: SeedIntentOverride | null;
   readonly restingMode: "rows" | "summary";
   readonly hostSlot: ReactNode;
-  /** A sandbox is staged, so the summary shows no folder control. */
-  readonly sandboxStaged: boolean;
+  /** A sandbox is staged or the chat takes no folders: the summary shows no folder control. */
+  readonly foldersHidden: boolean;
   readonly disabled: boolean;
   readonly disabledReason: string | null;
 }) {
@@ -995,7 +981,6 @@ function HomeWorkspaceRows(props: {
     activeHostClient,
     stagingKey,
     seedIntent,
-    seedIntentOverride,
   } = props;
   // Remembered defaults are host-local, so every read and write here is bound
   // to the surface's target host. Both maps are stable references (the bucket
@@ -1334,17 +1319,10 @@ function HomeWorkspaceRows(props: {
         ).name,
         summary,
       };
-      // A fork surface may override the seed's per-folder disposition (Cross
-      // Question → local, A/B Fork → new worktree carrying the working tree);
-      // the overridden entry stays top-precedence like the verbatim seed.
-      const seedEntry = applySeedIntentOverride({
-        override: seedIntentOverride,
-        seedEntry:
-          seedIntent?.entries.find(
-            (entry) => entry.workspacePath === summary.workspacePath,
-          ) ?? null,
-        folder,
-      });
+      const seedEntry =
+        seedIntent?.entries.find(
+          (entry) => entry.workspacePath === summary.workspacePath,
+        ) ?? null;
       const epicEntry = epicEntryFor(summary.workspacePath);
       const remembered = rememberedFor(summary.workspacePath);
       // A seed (the source conversation's live binding) is authoritative and
@@ -1379,7 +1357,6 @@ function HomeWorkspaceRows(props: {
     resolvedPrimaryPath,
     branchesByValidationPath,
     seedIntent,
-    seedIntentOverride,
   ]);
 
   const baseItems = useMemo<ReadonlyArray<WorkspaceRunItem>>(
@@ -1541,7 +1518,7 @@ function HomeWorkspaceRows(props: {
         <HomeWorkspaceSummaryControl
           items={items}
           hostSlot={props.hostSlot}
-          sandboxStaged={props.sandboxStaged}
+          foldersHidden={props.foldersHidden}
           addFolderPending={addFolderPending}
           onAddFolder={addFolders}
           onEditEnvironment={handleEditEnvironment}
@@ -1588,7 +1565,7 @@ function HomeWorkspaceRows(props: {
 function HomeWorkspaceSummaryControl(props: {
   readonly items: ReadonlyArray<WorkspaceRunItem>;
   readonly hostSlot: ReactNode;
-  readonly sandboxStaged: boolean;
+  readonly foldersHidden: boolean;
   readonly addFolderPending: boolean;
   readonly onAddFolder: AddFolderHandler;
   readonly onEditEnvironment: (workspacePath: string) => void;
@@ -1622,7 +1599,7 @@ function HomeWorkspaceSummaryControl(props: {
           {props.hostSlot}
         </div>
       )}
-      {props.sandboxStaged ? null : (
+      {props.foldersHidden ? null : (
         <div className="min-w-0 flex-[1_1_auto] max-w-[min(100%,34rem)] overflow-hidden">
           <WorkspaceFolderSummaryControl
             onFirstTaskSetupComplete={
@@ -2099,14 +2076,6 @@ function repoIdentifierForResolvedFolder(
   return entry.kind === "local-only" ? null : entry.repoIdentifier;
 }
 
-function branchForSummary(
-  summary: WorktreeWorkspaceSummaryV15 | null,
-): string | null {
-  if (summary === null) return null;
-  const mainEntry = summary.worktrees.find((w) => w.isMain) ?? null;
-  return mainEntry?.branch ?? summary.mainBranch ?? null;
-}
-
 interface InEpicSurfaceProps {
   readonly surface: BoundOwnerSurface;
   readonly hostLabel: string;
@@ -2114,36 +2083,32 @@ interface InEpicSurfaceProps {
   readonly hostClient: HostClient<HostRpcRegistry> | null;
 }
 
+interface FolderRemoval {
+  readonly workspacePath: string;
+  readonly stagedKey: WorktreeStagingKey;
+  readonly lifetime: AccountWriteLifetime;
+  readonly priorDraft: WorktreeFolderIntent | null;
+  readonly holders: readonly WorktreeBusyHolder[];
+  readonly stopTargets: readonly TeardownStopTarget[];
+  readonly failures: Readonly<Record<string, string>>;
+}
+
+function restoreFolderChoice({
+  lifetime,
+  stagedKey,
+  priorDraft,
+}: FolderRemoval): void {
+  if (priorDraft === null) return;
+  applyWorktreeStagingWrite(lifetime, (staging) => {
+    staging.seedIntent(stagedKey, { entries: [priorDraft] });
+  });
+}
+
 // Coordinates host-bound folder metadata, staged worktree edits, add/remove
 // mutations, in one owner-scoped surface.
 // eslint-disable-next-line complexity
 function InEpicSurface(props: InEpicSurfaceProps) {
   const { surface } = props;
-  const hostOptions = useHostOptions();
-  const chatStagingSurface = useInTaskSandboxStagingSurface(
-    surface.epicId,
-    `chat-transfer:${surface.ownerId}`,
-    null,
-    null,
-  );
-  const chatStaging = useSandboxStaging({
-    surface: surface.onMoveToHost !== null ? chatStagingSurface : null,
-    memoryHostId: props.activeHostId,
-    hosts: hostOptions.hosts,
-    transfer: true,
-  });
-  const pickerHosts =
-    props.activeHostId === null ||
-    findHostOption(hostOptions.hosts, props.activeHostId) !== null
-      ? hostOptions.hosts
-      : [
-          unavailableHostOption(props.activeHostId, props.hostLabel),
-          ...hostOptions.hosts,
-        ];
-  // The folder a removal disclosure hides until the person decides.
-  const [pendingRemovedPath, setPendingRemovedPath] = useState<string | null>(
-    null,
-  );
   const setEntryModeMutation = useWorktreeSetEntryModeForClient(
     props.hostClient,
   );
@@ -2159,16 +2124,14 @@ function InEpicSurface(props: InEpicSurfaceProps) {
     hasActiveTurn: false,
   });
   const stopManagedCommand = useManagedCommandStop();
-  const [teardownDialog, setTeardownDialog] = useState<{
-    readonly workspacePath: string;
-    readonly lifetime: AccountWriteLifetime;
-    readonly priorDraft: WorktreeFolderIntent | null;
-    readonly holders: readonly WorktreeBusyHolder[];
-    readonly stopTargets: readonly TeardownStopTarget[];
-    readonly failures: Readonly<Record<string, string>>;
-  } | null>(null);
+  const [teardownDialog, setTeardownDialog] = useState<FolderRemoval | null>(
+    null,
+  );
   const [teardownCommitPending, setTeardownCommitPending] = useState(false);
-  const [commitRunPending, setCommitRunPending] = useState(false);
+  const [removingPaths, setRemovingPaths] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const discardRevision = useRef(0);
   const teardownRunIdRef = useRef(0);
   const removeBindingEntryMutation = useWorkspaceBindingRemoveEntryForClient(
     props.hostClient,
@@ -2258,6 +2221,31 @@ function InEpicSurface(props: InEpicSurfaceProps) {
         ),
       ),
     [bindingEntries, rememberedByPath, summariesByPath],
+  );
+  useRememberLiveFolders(
+    {
+      epicId: surface.epicId,
+      chatId: surface.ownerId,
+      hostId: surface.hostId,
+    },
+    useMemo(
+      () =>
+        surface.bindingResolved
+          ? bindingEntries.map((entry, index) => ({
+              entry,
+              summary: workspaces[index],
+              missing: surface.missingWorktreePaths.includes(
+                entry.workspacePath,
+              ),
+            }))
+          : null,
+      [
+        surface.bindingResolved,
+        surface.missingWorktreePaths,
+        bindingEntries,
+        workspaces,
+      ],
+    ),
   );
 
   // In-epic surfaces address their bound owner host (`props.activeHostId` is
@@ -2405,57 +2393,54 @@ function InEpicSurface(props: InEpicSurfaceProps) {
     stagedWorkspacePaths,
   );
   const discardStagedFolders = useCallback((): void => {
-    // Same per-run token as Cancel: an in-flight captured removal must not
-    // apply the choice the user just abandoned.
+    // Only an explicit discard abandons earlier confirmed choices.
+    discardRevision.current += 1;
     teardownRunIdRef.current += 1;
     setTeardownCommitPending(false);
     setTeardownDialog(null);
     clearStagedWorktreeIntent(stagedKey);
-    setPendingRemovedPath(null);
   }, [clearStagedWorktreeIntent, stagedKey]);
-  // Removes the disclosed folder once its holders have stopped. Cancellation
-  // may suppress the removal, never the acknowledgment of one that committed.
-  const removeDisclosedFolder = useCallback(
-    (
+  // Every successful write owes its own acknowledgement, even when a
+  // second row has already started a mutation on the same observer.
+  const removeFolder = useCallback(
+    async (
       workspacePath: string,
-      isCancelled: () => boolean,
-      lifetime: AccountWriteLifetime,
-    ): void => {
-      if (isCancelled()) {
-        setCommitRunPending(false);
-        return;
-      }
-      void removeBindingEntryMutation
+      dialog: FolderRemoval | null,
+    ): Promise<void> => {
+      const lifetime =
+        dialog === null ? captureAccountWriteLifetime() : dialog.lifetime;
+      const key = dialog?.stagedKey ?? stagedKey;
+      const revision = discardRevision.current;
+      if (dialog)
+        setRemovingPaths((paths) => new Set(paths).add(workspacePath));
+      const removed = await removeBindingEntryMutation
         .mutateAsync({
           epicId: surface.epicId,
           ownerId: surface.ownerId,
           ownerKind: BOUND_OWNER_KIND,
           workspacePath,
         })
-        .then(() => {
-          applyWorktreeStagingWrite(lifetime, (staging) => {
-            pendingDefaultPathsRef.current.delete(workspacePath);
-            staging.unstageEntry(stagedKey, workspacePath);
-          });
-          setPendingRemovedPath(null);
-          setCommitRunPending(false);
-          handleBindingCommitted([workspacePath]);
-        })
-        .catch((error: unknown) => {
-          setCommitRunPending(false);
-          if (isCancelled()) return;
-          setPendingRemovedPath(null);
-          reportableErrorToast(
-            folderRemovalFailureMessage(workspacePath, error),
-            undefined,
-            {
-              title: "Folder update incomplete",
-              message: null,
-              code: null,
-              source: "Worktree update",
-            },
-          );
+        .then(
+          () => true,
+          () => false,
+        );
+      if (dialog)
+        setRemovingPaths((paths) => {
+          const remaining = new Set(paths);
+          remaining.delete(workspacePath);
+          return remaining;
         });
+      if (!removed) {
+        // The mutation reports the error, even after another removal starts.
+        if (dialog && discardRevision.current === revision)
+          restoreFolderChoice(dialog);
+        return;
+      }
+      applyWorktreeStagingWrite(lifetime, (staging) => {
+        pendingDefaultPathsRef.current.delete(workspacePath);
+        staging.unstageEntry(key, workspacePath);
+      });
+      handleBindingCommitted([workspacePath]);
     },
     [
       handleBindingCommitted,
@@ -2470,7 +2455,6 @@ function InEpicSurface(props: InEpicSurfaceProps) {
     if (dialog === null || teardownCommitPending) return;
     const runId = ++teardownRunIdRef.current;
     setTeardownCommitPending(true);
-    setCommitRunPending(true);
     const isCancelled = (): boolean => teardownRunIdRef.current !== runId;
     const failures = await runGuiComposedTeardown({
       stopTargets: dialog.stopTargets,
@@ -2483,13 +2467,9 @@ function InEpicSurface(props: InEpicSurfaceProps) {
         }),
       isCancelled,
     });
-    if (isCancelled()) {
-      setCommitRunPending(false);
-      return;
-    }
+    if (isCancelled()) return;
     setTeardownCommitPending(false);
     if (failures.length > 0) {
-      setCommitRunPending(false);
       setTeardownDialog({
         ...dialog,
         failures: failuresByHolderKey(failures),
@@ -2497,9 +2477,9 @@ function InEpicSurface(props: InEpicSurfaceProps) {
       return;
     }
     setTeardownDialog(null);
-    removeDisclosedFolder(dialog.workspacePath, isCancelled, dialog.lifetime);
+    await removeFolder(dialog.workspacePath, dialog);
   }, [
-    removeDisclosedFolder,
+    removeFolder,
     stopManagedCommand,
     surface.epicId,
     surface.hostId,
@@ -2509,45 +2489,9 @@ function InEpicSurface(props: InEpicSurfaceProps) {
   const cancelFolderRemoval = useCallback((): void => {
     teardownRunIdRef.current += 1;
     setTeardownCommitPending(false);
-    setCommitRunPending(false);
-    setPendingRemovedPath(null);
-    if (teardownDialog !== null && teardownDialog.priorDraft !== null) {
-      const priorDraft = teardownDialog.priorDraft;
-      applyWorktreeStagingWrite(teardownDialog.lifetime, (staging) => {
-        staging.stageIntent(stagedKey, { entries: [priorDraft] });
-      });
-    }
+    if (teardownDialog !== null) restoreFolderChoice(teardownDialog);
     setTeardownDialog(null);
-  }, [stagedKey, teardownDialog]);
-  const removeFolderNow = useCallback(
-    (workspacePath: string): void => {
-      const lifetime = captureAccountWriteLifetime();
-      removeBindingEntryMutation.mutate(
-        {
-          epicId: surface.epicId,
-          ownerId: surface.ownerId,
-          ownerKind: BOUND_OWNER_KIND,
-          workspacePath,
-        },
-        {
-          onSuccess: () => {
-            applyWorktreeStagingWrite(lifetime, (staging) => {
-              pendingDefaultPathsRef.current.delete(workspacePath);
-              staging.unstageEntry(stagedKey, workspacePath);
-            });
-            handleBindingCommitted([workspacePath]);
-          },
-        },
-      );
-    },
-    [
-      handleBindingCommitted,
-      removeBindingEntryMutation,
-      stagedKey,
-      surface.epicId,
-      surface.ownerId,
-    ],
-  );
+  }, [teardownDialog]);
   const requestChatFolderRemoval = useCallback(
     (workspacePath: string): void => {
       const snapshot = snapshotOwnerTeardown(
@@ -2558,14 +2502,14 @@ function InEpicSurface(props: InEpicSurfaceProps) {
         }),
       );
       if (snapshot.holders.length === 0) {
-        removeFolderNow(workspacePath);
+        void removeFolder(workspacePath, null);
         return;
       }
       const priorDraft = stagedEntryByPath.get(workspacePath) ?? null;
       pendingDefaultPathsRef.current.delete(workspacePath);
       unstageWorktreeEntry(stagedKey, workspacePath);
-      setPendingRemovedPath(workspacePath);
       setTeardownDialog({
+        stagedKey,
         workspacePath,
         lifetime: captureAccountWriteLifetime(),
         priorDraft,
@@ -2575,7 +2519,7 @@ function InEpicSurface(props: InEpicSurfaceProps) {
       });
     },
     [
-      removeFolderNow,
+      removeFolder,
       snapshotOwnerTeardown,
       stagedEntryByPath,
       stagedKey,
@@ -2628,15 +2572,12 @@ function InEpicSurface(props: InEpicSurfaceProps) {
     queueEditItemId,
   ]);
 
-  const handleSelectHostForChat = (hostId: string): void => {
-    if (hostId !== props.activeHostId) surface.onMoveToHost?.(hostId);
-  };
-
   // While a queued message is edited the picker changes only where, and on
   // which branch, the folders already there run. Adding, removing or locating
   // a folder writes the chat's binding at once, before Save, and Cancel could
-  // not take that back.
+  // not take that back. A read-only chat's folders take no change at all.
   const bindingLocked =
+    surface.readOnly ||
     (surface.isOwnerActive && !surface.hasActiveTurn) ||
     queueEditItemId !== null;
   const bindingLockNotice =
@@ -2766,15 +2707,17 @@ function InEpicSurface(props: InEpicSurfaceProps) {
         }
         if (intent.kind === "local") {
           unstageWorktreeEntry(stagedKey, ws.workspacePath);
-          setEntryModeMutation.mutate(
-            {
+          void setEntryModeMutation
+            .mutateAsync({
               epicId: surface.epicId,
               ownerId: surface.ownerId,
               ownerKind: BOUND_OWNER_KIND,
               workspacePath: ws.workspacePath,
-            },
-            { onSuccess: () => handleBindingCommitted([ws.workspacePath]) },
-          );
+            })
+            .then(
+              () => handleBindingCommitted([ws.workspacePath]),
+              () => undefined,
+            );
           return;
         }
         if (intent.kind === "import") {
@@ -2787,8 +2730,8 @@ function InEpicSurface(props: InEpicSurfaceProps) {
             surface.binding,
             ws.workspacePath,
           );
-          importMutation.mutate(
-            {
+          void importMutation
+            .mutateAsync({
               epicId: surface.epicId,
               ownerId: surface.ownerId,
               ownerKind: BOUND_OWNER_KIND,
@@ -2800,14 +2743,14 @@ function InEpicSurface(props: InEpicSurfaceProps) {
                   isPrimary: boundEntry?.isPrimary ?? true,
                 },
               ],
-            },
-            {
-              onSuccess: (result) => {
+            })
+            .then(
+              (result) => {
                 handleBindingCommitted([ws.workspacePath]);
                 trackUserInitiatedWorktreeWrite([intent], result);
               },
-            },
-          );
+              () => undefined,
+            );
           return;
         }
         stageWorktreeIntent(stagedKey, { entries: [intent] });
@@ -2858,6 +2801,10 @@ function InEpicSurface(props: InEpicSurfaceProps) {
       const defaultNewBranchName = branchDefault.name;
       const branchPrefixWarning = branchDefault.warning;
       const currentBranch = branchForSummary(ws);
+      const savedBranch =
+        ws.resolvedAt === null
+          ? branchForSavedLocation(entry, currentMode, currentIntent)
+          : null;
       const otherWorktrees = ws.worktrees.filter((w) => !w.isMain);
       const liveResolvedAt =
         summariesByPath.get(ws.workspacePath)?.resolvedAt ?? ws.resolvedAt;
@@ -2875,6 +2822,7 @@ function InEpicSurface(props: InEpicSurfaceProps) {
       return {
         currentMode,
         modeLabel,
+        savedBranch,
         removePending,
         isPrimary,
         currentIntent,
@@ -2906,11 +2854,16 @@ function InEpicSurface(props: InEpicSurfaceProps) {
   const workspaceRunItems = useMemo<ReadonlyArray<WorkspaceRunItem>>(
     () =>
       workspaces
-        .filter((ws) => ws.workspacePath !== pendingRemovedPath)
+        .filter(
+          (ws) =>
+            ws.workspacePath !== teardownDialog?.workspacePath &&
+            !removingPaths.has(ws.workspacePath),
+        )
         .map((ws) => {
           const {
             currentMode,
             modeLabel,
+            savedBranch,
             removePending,
             isPrimary,
             currentIntent,
@@ -3039,9 +2992,10 @@ function InEpicSurface(props: InEpicSurfaceProps) {
             isGitRepo: rowIsGitRepo,
             mode: currentMode,
             branchLabel:
-              currentMode === "local"
+              savedBranch ??
+              (currentMode === "local"
                 ? (currentBranch ?? modeLabel)
-                : branchLabel,
+                : branchLabel),
             summary: ws,
             currentIntent,
             defaultNewBranchName,
@@ -3098,7 +3052,8 @@ function InEpicSurface(props: InEpicSurfaceProps) {
       addFolderMutation,
       deriveInEpicRowState,
       folderActions,
-      pendingRemovedPath,
+      removingPaths,
+      teardownDialog,
       handleBindingCommitted,
       requestChatFolderRemoval,
       stagedKey,
@@ -3220,37 +3175,30 @@ function InEpicSurface(props: InEpicSurfaceProps) {
     ],
   );
 
-  // Only a queued message's edit is read-only until its line is known to take
+  // Of a chat that takes messages, only a queued message's edit is read-only until its line is known to take
   // its folders, and says to update the host only once that line is known older.
   const readOnly =
-    surface.queueEdit !== null &&
-    surface.queueEdit.carriesWorktreeIntent !== true;
+    surface.readOnly ||
+    (surface.queueEdit !== null &&
+      surface.queueEdit.carriesWorktreeIntent !== true);
   const readOnlyNote =
     surface.queueEdit?.carriesWorktreeIntent === false
       ? QUEUE_EDIT_FOLDERS_READ_ONLY_NOTE
       : undefined;
-  const hostSwitcher = (
-    <WorkspaceHostSwitcher
-      hosts={pickerHosts}
-      readHosts={hostOptions.readHosts}
-      activeHostId={props.activeHostId}
-      onSelect={handleSelectHostForChat}
-      intent="pin"
-      refusalByHostId={NO_HOST_OPTION_REFUSALS}
-      inertExceptHostId={null}
-      disabled={surface.onMoveToHost === null}
-      isLoading={hostOptions.isLoading}
-      listsFailed={hostOptions.listsFailed}
-      onRetryLists={hostOptions.retryLists}
-      composer={stagingComposer(chatStaging)}
-      surface="inline"
-    />
-  );
-  const hostSwitcherSlot = (
-    <span className="flex w-full min-w-0">
-      {hostSwitcher}
-      {chatStaging === null ? null : chatStaging.sheet}
+  const hostSwitcherSlot = surface.readOnly ? (
+    // Plain text, at the tone of the folder beside it: a disabled picker is
+    // the faintest thing in the row and offers a choice there is none of.
+    <span className="block min-w-0 truncate px-1.5 py-1 text-ui-sm text-muted-foreground">
+      {props.hostLabel}
     </span>
+  ) : (
+    <ChatHostPicker
+      epicId={surface.epicId}
+      chatId={surface.ownerId}
+      hostId={surface.hostId}
+      hostLabel={props.hostLabel}
+      onMoveToHost={surface.onMoveToHost}
+    />
   );
 
   return (
@@ -3269,35 +3217,42 @@ function InEpicSurface(props: InEpicSurfaceProps) {
         >
           {hostSwitcherSlot}
         </div>
-        <div className="min-w-0 flex-[1_1_auto] max-w-[min(100%,34rem)] overflow-hidden">
-          <WorkspaceFolderSummaryControl
-            items={recentAwareWorkspaceRunItems}
-            readOnly={readOnly}
-            readOnlyNote={readOnlyNote}
-            bindingResolved={surface.bindingResolved}
-            addFolderPending={
-              folderActions.isPreparing || addFolderMutation.isPending
-            }
-            addFolderDisabled={bindingLocked}
-            addFolderDisabledReason={bindingLocked ? bindingLockNotice : null}
-            onAddFolder={addFoldersToOwnerBinding}
-            draftPending={hasStagedFolderChanges || pendingRemovedPath !== null}
-            onDiscardStaged={discardStagedFolders}
-            discardDisabled={commitRunPending || teardownCommitPending}
-            onEditEnvironment={handleEditEnvironment}
-            // Repository settings write the chat's checkout at once, which a
-            // cancelled edit could not take back.
-            environmentDisabledReason={
-              queueEditItemId === null ? null : QUEUE_EDIT_FOLDERS_FIXED_NOTE
-            }
-            refresh={summariesRefresh}
-            popoverTestId="workspace-rows-popover"
-            recentWorkspaces={recentWorkspacesSection}
-            recentWorkspaceCount={recentWorkspaces.entries.length}
-            moveToRecent={recentWorkspacesSupported}
-            popoverSide="top"
-          />
-        </div>
+        {surface.folderless ? null : (
+          <div className="min-w-0 flex-[1_1_auto] max-w-[min(100%,34rem)] overflow-hidden">
+            <WorkspaceFolderSummaryControl
+              items={recentAwareWorkspaceRunItems}
+              readOnly={readOnly}
+              readOnlyNote={readOnlyNote}
+              inheritedFolder={surface.inheritedFolder}
+              bindingResolved={surface.bindingResolved}
+              addFolderPending={
+                folderActions.isPreparing || addFolderMutation.isPending
+              }
+              addFolderDisabled={bindingLocked}
+              addFolderDisabledReason={bindingLocked ? bindingLockNotice : null}
+              onAddFolder={addFoldersToOwnerBinding}
+              draftPending={
+                hasStagedFolderChanges ||
+                teardownDialog !== null ||
+                removingPaths.size > 0
+              }
+              onDiscardStaged={discardStagedFolders}
+              discardDisabled={removingPaths.size > 0 || teardownCommitPending}
+              onEditEnvironment={handleEditEnvironment}
+              // Repository settings write the chat's checkout at once, which a
+              // cancelled edit could not take back.
+              environmentDisabledReason={
+                queueEditItemId === null ? null : QUEUE_EDIT_FOLDERS_FIXED_NOTE
+              }
+              refresh={summariesRefresh}
+              popoverTestId="workspace-rows-popover"
+              recentWorkspaces={recentWorkspacesSection}
+              recentWorkspaceCount={recentWorkspaces.entries.length}
+              moveToRecent={recentWorkspacesSupported}
+              popoverSide="top"
+            />
+          </div>
+        )}
       </div>
       <WorktreeScriptsDialog
         open={scriptsTarget !== null}
@@ -3326,17 +3281,6 @@ function InEpicSurface(props: InEpicSurfaceProps) {
 // default (new worktree); a non-git folder can only be Local. The seeding effect
 // stages a pick shortly after mount, so this is the transient pre-seed state. A
 // supported staged entry's own kind wins.
-function folderRemovalFailureMessage(
-  workspacePath: string,
-  error: unknown,
-): string {
-  const folder = workspaceFolderName(workspacePath);
-  const hostMessage =
-    error instanceof Error && error.message.length > 0 ? error.message : null;
-  const detail = hostMessage === null ? "" : ` (${hostMessage})`;
-  return `Couldn't update "${folder}"${detail}. Remove it again to retry.`;
-}
-
 function deriveHomeRowMode(
   capturedEntry: WorktreeFolderIntent | null,
   isGitRepo: boolean,
@@ -3383,4 +3327,18 @@ function findBindingEntry(
     binding.entries.find((entry) => entry.workspacePath === workspacePath) ??
     null
   );
+}
+
+// An unresolved disk row is not evidence of a rename. This hint belongs
+// only to the bound path and must never become a branch picker default.
+function branchForSavedLocation(
+  entry: WorktreeBindingEntry | null,
+  mode: "local" | "worktree",
+  intent: WorktreeFolderIntent | null,
+): string | null {
+  if (!entry || mode !== entry.mode) return null;
+  if (mode === "local") return entry.branch;
+  return intent?.kind === "import" && intent.worktreePath === entry.worktreePath
+    ? entry.branch
+    : null;
 }

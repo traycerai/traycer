@@ -23,7 +23,8 @@ import { describe, expect, it } from "vitest";
  *   `data-join-active`). A `:has()` on a local component root stays allowed.
  * - the same selector spelled as a Tailwind variant (`has-[...]`,
  *   `group-has-[...]`, `[&:has(...)]`) on the app-scope owners - the column
- *   frame, the shell and the root route components. `group-has-*` on a tab or
+ *   frame, the shell, the root route components and the frame around an open
+ *   chat, whose descendants are the whole transcript. `group-has-*` on a tab or
  *   row host is a local group and stays allowed everywhere else.
  *
  * The CSS check reads selectors through lightningcss, so nesting, `:is()` /
@@ -38,13 +39,14 @@ const SRC_DIR = path.resolve(
   "..",
 );
 
-/** Files whose classes style the whole window; a `has` variant here is app-scope. */
+/** Files whose classes style the whole window or a whole chat; a `has` variant here is app-scope. */
 const APP_SCOPE_TSX = [
+  "components/epic-canvas/surface-host/stable-tile-surface-host.tsx",
   "components/layout/app-column-frame.tsx",
   "components/layout/app-shell.tsx",
   "routes/root-route-components.tsx",
 ];
-const HAS_VARIANT = /(?<![\w-])(?:group-|peer-)?has-|\[&:has\(/;
+const HAS_VARIANT = /(?<![\w-])(?:(?:not|in|group|peer)-)*has-|:has\(/;
 
 function sourceFiles(dir: string, extensions: ReadonlyArray<string>): string[] {
   return readdirSync(dir).flatMap((name) => {
@@ -270,15 +272,20 @@ describe("broad :has() selectors", () => {
 });
 
 describe("has variants on the app-scope owners", () => {
-  it("matches has-*, group-has-* and [&:has(...)] but not a local group class", () => {
+  it("matches has-*, group-has-*, not-has-* and :has() anywhere in a variant, but not a local group class", () => {
     expect(HAS_VARIANT.test('className="group-has-[[data-a]]:p-2"')).toBe(true);
     expect(HAS_VARIANT.test('className="md:has-[[data-a]]:p-2"')).toBe(true);
     expect(HAS_VARIANT.test('className="[&:has([data-a])]:p-2"')).toBe(true);
+    // No utility behind these two: Tailwind reads this file, and would ship them.
+    expect(HAS_VARIANT.test('className="md:not-has-[[data-a]]"')).toBe(true);
+    expect(HAS_VARIANT.test('className="[&:not(:has([data-a]))>div]"')).toBe(
+      true,
+    );
     expect(HAS_VARIANT.test('className="group/tab flex has_not"')).toBe(false);
     expect(HAS_VARIANT.test("this.hasError = true")).toBe(false);
   });
 
-  it("appears in none of the column frame, the shell or the root route components", () => {
+  it("appears in none of the files whose elements hold the whole window or a whole chat", () => {
     const offences = APP_SCOPE_TSX.filter((file) =>
       HAS_VARIANT.test(
         readFileSync(path.join(SRC_DIR, file), "utf8")

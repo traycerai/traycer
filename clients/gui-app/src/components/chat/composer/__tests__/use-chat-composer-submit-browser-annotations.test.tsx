@@ -226,6 +226,7 @@ function mountSubmit(args: {
       hasPendingApprovals: false,
       sendDisabled: false,
       sendDisabledHint: null,
+      sendNoticeRef: null,
       workspaceBlocked: false,
       imagesUnsupported: args.imagesUnsupported,
       attachmentPreparationPending: false,
@@ -235,6 +236,7 @@ function mountSubmit(args: {
       queueEditTargetId: null,
       // The gate is off in these fixtures: they predate it and assert the
       // inline behaviour, which is what `false` preserves exactly.
+      supplyFiles: () => null,
       getDraftBlobBridgeSupported: () => false,
     }),
   );
@@ -925,6 +927,7 @@ describe("useChatComposerSubmit: a refusal at the live re-check is logged", () =
           hasPendingApprovals: false,
           sendDisabled: props.sendDisabled,
           sendDisabledHint: null,
+          sendNoticeRef: null,
           workspaceBlocked: false,
           imagesUnsupported: false,
           attachmentPreparationPending: false,
@@ -932,6 +935,7 @@ describe("useChatComposerSubmit: a refusal at the live re-check is logged", () =
           onSideChat: null,
           targetHostId: "host-tab",
           queueEditTargetId: null,
+          supplyFiles: () => null,
           getDraftBlobBridgeSupported: () => false,
         }),
       {

@@ -115,6 +115,10 @@ import {
   type ManagedCommandChatSessionStub,
 } from "@/stores/managed-commands/test-support/managed-command-chat-session";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import {
+  DEFAULT_LAYOUT_SNAPSHOT,
+  useLayoutStore,
+} from "@/stores/layout/layout-store";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { WORKSPACE_COMPOSER_READY } from "@/lib/composer/workspace-composer-availability";
 import { NO_PROVIDER_FALLBACK } from "@/components/chat/fallback/fallback-state";
@@ -131,14 +135,11 @@ import {
   ChatLowerInteractionSurfaces,
   type ChatLowerInteractionSurfacesProps,
 } from "@/components/epic-canvas/renderers/chat-tile-lower-surfaces";
-import {
-  RestoredChatComposerOwner,
-  RestoredChatComposerSnapshot,
-} from "@/components/chat/composer/restored-chat-composer";
+import { OpeningChatComposerOwner } from "@/components/chat/composer/opening-chat-composer";
 import { ComposerStartupTileContext } from "@/components/chat/composer/composer-startup-text-context";
-import type { BoundRestoredChatDraft } from "@/lib/composer/restored-chat-draft";
 import { SAMPLE_QUEUE } from "@/components/sample-workspace/sample-workspace-scene";
 import { WithTestQueryClient } from "@/__tests__/with-test-query-client";
+import { drawQueueAsRows } from "@/components/epic-canvas/__tests__/queue-rows-test-support";
 
 const EPIC_ID = "epic-1";
 const TAB_ID = "tab-1";
@@ -227,7 +228,6 @@ function surfacesProps(): ChatLowerInteractionSurfacesProps {
       unanswerableBusy: false,
       onAnswer: () => null,
       onSkip: () => null,
-      onFork: null,
       highlightedBlockId: null,
     },
     approvals: {
@@ -258,6 +258,7 @@ function surfacesProps(): ChatLowerInteractionSurfacesProps {
     },
     composer: {
       sessionSettingsSeed: null,
+      supplyFiles: () => null,
       fallbackSettingsSeed: null,
       nodeId: CHAT_ID,
       isActive: true,
@@ -337,6 +338,18 @@ afterEach(() => {
 });
 
 describe("background section and composer spacing", () => {
+  // The section is the full row; Default folds it into a chip.
+  beforeEach(() => {
+    useLayoutStore.setState({
+      ...DEFAULT_LAYOUT_SNAPSHOT,
+      overrides: { background: { size: "full" } },
+    });
+  });
+
+  afterEach(() => {
+    useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
+  });
+
   it("keeps the composer flush when a managed command is the only background work", () => {
     renderSurfaces();
 
@@ -463,6 +476,8 @@ function composerShellClasses(): ReadonlyArray<string> {
 }
 
 describe("composer top-corner join under the dock frame", () => {
+  beforeEach(drawQueueAsRows);
+
   it("squares the composer shell top corners when the dock frame holds a queued message", () => {
     const base = surfacesProps();
     renderInChatTile(
@@ -503,7 +518,7 @@ describe("composer top-corner join under the dock frame", () => {
     expect(composerShellClasses()).not.toContain("rounded-t-none");
   });
 
-  it("squares the restored-draft composer shell top corners when the dock frame holds a queued message", () => {
+  it("squares the new task composer shell top corners when the dock frame holds a queued message", () => {
     const base = surfacesProps();
     const tile = {
       epicId: EPIC_ID,
@@ -511,26 +526,23 @@ describe("composer top-corner join under the dock frame", () => {
       viewTabId: TAB_ID,
       tileInstanceId: "tile-1",
     };
-    const binding: BoundRestoredChatDraft = {
+    const binding = {
       tile,
       hostId: HOST_ID,
-      canRetain: () => true,
-      mayConfirm: () => true,
-      mayEdit: () => true,
     };
 
     renderInChatTile(
-      <RestoredChatComposerOwner
-        binding={binding}
-        showPending
-        liveRouteMatches
-        livePresented
-        maySettle
+      <OpeningChatComposerOwner
+        tile={binding.tile}
+        hostId={binding.hostId}
+        preLive={null}
+        topJoin={null}
+        routeMatches
+        presented
         liveReadOnly={false}
         composing={false}
       >
         <ComposerStartupTileContext value={tile}>
-          <RestoredChatComposerSnapshot tile={tile} verdict="writable" />
           <ChatLowerInteractionSurfaces
             {...base}
             queue={{
@@ -539,7 +551,7 @@ describe("composer top-corner join under the dock frame", () => {
             }}
           />
         </ComposerStartupTileContext>
-      </RestoredChatComposerOwner>,
+      </OpeningChatComposerOwner>,
     );
 
     expect(composerShellClasses()).toContain("rounded-t-none");

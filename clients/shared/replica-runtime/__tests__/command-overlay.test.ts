@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  commandOutcomeUnknown,
   createCommandQueue,
   COMMAND_AUTO_RETRY_WINDOW_MS,
   COMMAND_SELF_RETRY_MAX_DELAY_MS,
@@ -663,6 +664,49 @@ describe("createCommandQueue", () => {
     expect(queue.list()[0]?.state).toBe("committed");
   });
 
+  it("keeps a write whose failed attempt may have run unknown through its retry, until it commits", async () => {
+    let answer: (resolution: CommandResolution) => void = () => undefined;
+    const queue = makeQueue({
+      ...DEFAULT_QUEUE_OPTIONS,
+      send: (command) => {
+        if (command.attempts === 1) {
+          queue.noteMayHaveRun(command.commandId);
+          return Promise.reject(new Error("offline"));
+        }
+        return new Promise((resolve) => {
+          answer = resolve;
+        });
+      },
+    });
+    const read = (): CommandRecord<Intent> => queue.list()[0];
+    queue.enqueue({ intent: { value: "a" }, expectedEntityVersion: null });
+    await settleQueueMicrotasks();
+
+    expect(read()).toMatchObject({ delivery: "queued", mayHaveRun: true });
+    expect(commandOutcomeUnknown(read())).toBe(true);
+
+    queue.retryPending();
+    expect(read()).toMatchObject({ delivery: "sending", mayHaveRun: true });
+    expect(commandOutcomeUnknown(read())).toBe(true);
+
+    answer(committed("host-a"));
+    await settleQueueMicrotasks();
+    expect(read().state).toBe("committed");
+    expect(commandOutcomeUnknown(read())).toBe(false);
+  });
+
+  it("does not read a plain queued write as unknown", async () => {
+    const queue = makeQueue({
+      ...DEFAULT_QUEUE_OPTIONS,
+      send: () => Promise.reject(new Error("offline")),
+    });
+    queue.enqueue({ intent: { value: "a" }, expectedEntityVersion: null });
+    await settleQueueMicrotasks();
+
+    expect(queue.list()[0].delivery).toBe("queued");
+    expect(commandOutcomeUnknown(queue.list()[0])).toBe(false);
+  });
+
   it("does not auto-retry an unknown outcome; retry(commandId) is explicit", async () => {
     let attempts = 0;
     const unknown = vi.fn();
@@ -831,5 +875,67 @@ describe("createCommandQueue", () => {
     queue.resolve(command.commandId, committed("host-2"));
     expect(queue.list()[0]?.state).toBe("superseded");
     expect(onResolved).toHaveBeenCalledTimes(2);
+  });
+
+  it("settles a batch together: one publish, an onResolved each, and the next-in-line is never sent", async () => {
+    const sent: string[] = [];
+    const onResolved = vi.fn();
+    const heard: string[][] = [];
+    const queue = makeQueue({
+      ...DEFAULT_QUEUE_OPTIONS,
+      onResolved,
+      // The head's outcome is lost, so nothing holds the queue's send slot.
+      classifyFailure: () => ({ kind: "unknown-outcome", reason: "dropped" }),
+      send: (command) => {
+        sent.push(command.commandId);
+        return sent.length === 1
+          ? Promise.reject(new Error("dropped"))
+          : new Promise<CommandResolution>(() => undefined);
+      },
+    });
+    const head = queue.enqueue({
+      intent: { value: "head" },
+      expectedEntityVersion: null,
+    });
+    const next = queue.enqueue({
+      intent: { value: "next" },
+      expectedEntityVersion: null,
+    });
+    const last = queue.enqueue({
+      intent: { value: "last" },
+      expectedEntityVersion: null,
+    });
+    if (head === null || next === null || last === null) {
+      throw new Error("expected commands");
+    }
+    await settleQueueMicrotasks();
+    expect(sent).toEqual([head.commandId]);
+    queue.subscribe(() => {
+      heard.push(queue.list().map((record) => record.state));
+    });
+    const superseded: CommandResolution = {
+      kind: "superseded",
+      observedAtMs: 456,
+      via: "authoritative-projection",
+    };
+
+    queue.resolveAll([
+      { commandId: head.commandId, resolution: superseded },
+      { commandId: next.commandId, resolution: superseded },
+    ]);
+    await settleQueueMicrotasks();
+
+    // Listeners hear both settled at once, never the head alone.
+    expect(heard[0]).toEqual(["superseded", "superseded", "pending"]);
+    expect(onResolved.mock.calls.map(([record]) => record.commandId)).toEqual([
+      head.commandId,
+      next.commandId,
+    ]);
+    expect(sent).toEqual([head.commandId, last.commandId]);
+    expect(queue.list().map((record) => record.state)).toEqual([
+      "superseded",
+      "superseded",
+      "pending",
+    ]);
   });
 });

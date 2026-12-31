@@ -29,6 +29,7 @@ import {
   useBotChannelUpdateMutation,
   type BotChannelUpdate,
 } from "@/hooks/bot-connectors/use-bot-channel-update-mutation";
+import type { BotChannelsRead } from "@/hooks/bot-connectors/use-bot-channels-query";
 import { hashAppQueryKey } from "@/lib/query/query-key-hash";
 import { botConnectorQueryKeys } from "@/lib/query-keys";
 
@@ -42,14 +43,14 @@ const CONNECT = {
 
 interface HookProps {
   readonly bot: ConnectorBotKey;
-  readonly connectPicture: (() => Promise<boolean>) | null;
+  readonly connectPicture: () => Promise<void>;
 }
 
 let queryClient: QueryClient;
 
 function mountHook(
   server: Server,
-  connectPicture: (() => Promise<boolean>) | null,
+  connectPicture: () => Promise<void>,
 ): RenderHookResult<
   UseMutationResult<ConnectedBotChannel, Error, BotChannelUpdate>,
   HookProps
@@ -83,12 +84,12 @@ function channelsOf(
   signInOf: { identity: string; session: number },
   bot: ConnectorBotKey,
 ): unknown {
-  return queryClient.getQueryData(
+  return queryClient.getQueryData<BotChannelsRead>(
     botConnectorQueryKeys.channels(
       { client: server.client, signIn: signInOf },
       bot,
     ),
-  );
+  )?.channels;
 }
 
 beforeEach(() => {
@@ -105,11 +106,34 @@ afterEach(() => {
 });
 
 describe("a Connect pressed on a mounted mutation", () => {
+  it("checks the channel again after the picture upload", async () => {
+    const server = createServer({});
+    const key = botConnectorQueryKeys.channels(
+      { client: server.client, signIn: clientSignIn(server) },
+      BOT,
+    );
+    const read = { channels: server.state.channels, mayChange: true };
+    queryClient.setQueryData<BotChannelsRead>(key, read);
+    const hook = mountHook(server, () => {
+      queryClient.setQueryData<BotChannelsRead>(key, {
+        ...read,
+        failed: ["slack"],
+      });
+      return Promise.resolve();
+    });
+    await act(async () => {
+      await expect(
+        hook.result.current.mutateAsync(CONNECT),
+      ).rejects.toMatchObject({ failure: { kind: "unavailable" } });
+    });
+    expect(opsOf(server, "channels.update")).toEqual([]);
+  });
+
   it("runs wholly for the bot it was pressed for, though the same hook is drawn for another bot before it answers", async () => {
     const gate = Promise.withResolvers<void>();
     const server = createServer({ channelUpdateGate: gate.promise });
-    const pictureA = vi.fn<() => Promise<boolean>>(() => Promise.resolve(true));
-    const pictureB = vi.fn<() => Promise<boolean>>(() => Promise.resolve(true));
+    const pictureA = vi.fn<() => Promise<void>>(() => Promise.resolve());
+    const pictureB = vi.fn<() => Promise<void>>(() => Promise.resolve());
     const hook = mountHook(server, pictureA);
     const pressed = clientSignIn(server);
 
@@ -142,7 +166,7 @@ describe("a Connect pressed on a mounted mutation", () => {
   it("puts its answer under the session it was pressed in when the same person signs in again before it answers", async () => {
     const gate = Promise.withResolvers<void>();
     const server = createServer({ channelUpdateGate: gate.promise });
-    const hook = mountHook(server, null);
+    const hook = mountHook(server, () => Promise.resolve());
     const pressed = clientSignIn(server);
 
     act(() => {

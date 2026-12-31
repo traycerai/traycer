@@ -6,10 +6,14 @@ import type {
   PrFilesSection,
 } from "@traycer/protocol/host/pr-schemas";
 import { Button } from "@/components/ui/button";
+import { DIFF_TILE_DND_TYPE } from "@/components/epic-canvas/dnd/dnd";
+import { useTileDragSource } from "@/components/epic-canvas/dnd/use-tile-drag-source";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { modifiersFromMouseEvent } from "@/lib/canvas/tile-open/intent";
+import { useOpenEpicId } from "@/lib/epic-selectors";
 import { makePrDiffTile } from "@/lib/pr/pr-diff-tile";
 import type { PrQuoteTo } from "@/lib/pr/pr-quote";
+import { cn } from "@/lib/utils";
 import { PrDetailFilesChanged } from "@/components/epic-canvas/pr/pr-detail-sections";
 import { PrExternalGitHubLink } from "@/components/epic-canvas/pr/pr-external-github-link";
 
@@ -90,6 +94,13 @@ function PrOpenDiffButton(props: {
   );
 
   const { viewTabId } = props;
+  const { isDraggable, setNodeRef, listeners, isDragging } = useTileDragSource({
+    kind: DIFF_TILE_DND_TYPE,
+    epicId: useOpenEpicId(),
+    viewTabId,
+    tile,
+  });
+  const grabCursor = isDragging ? "cursor-grabbing" : "cursor-grab";
   const openDiff = useCallback(
     (event: MouseEvent<HTMLButtonElement>): void => {
       openTile(
@@ -110,12 +121,14 @@ function PrOpenDiffButton(props: {
 
   return (
     <Button
+      ref={setNodeRef}
+      {...listeners}
       type="button"
       variant="outline"
       size="xs"
       onClick={openDiff}
       data-testid="pr-detail-open-diff"
-      className="h-7 shrink-0"
+      className={cn("h-7 shrink-0", isDraggable ? grabCursor : null)}
     >
       <FileDiff className="size-3.5 shrink-0" aria-hidden />
       Open diff

@@ -2,9 +2,8 @@
 // directory, and for `cdp-client-browser.mjs`, which CI runs
 // (`.github/workflows/browser-regressions.yml`). The CI-run regressions are
 // Playwright specs in `browser-tests/` and launch Chrome through Playwright.
-// Two manual instruments (`window-host-modal-alignment-browser.mjs`,
-// `host-boot-family-gallery-browser.mjs`) still carry their own standalone
-// launchers.
+// One manual instrument (`host-boot-family-gallery-browser.mjs`) still carries
+// its own standalone launcher.
 //
 // Each driver used to carry its own copy of "find Chrome, spawn it, wait for
 // DevTools", and the copies drifted: only one of them honoured `CHROME_BIN`,
@@ -102,6 +101,9 @@ export async function launchChromeWithDevTools(
         "--disable-default-apps",
         "--disable-extensions",
         "--disable-features=Translate",
+        // As the specs' Chrome: a resize can deadlock with it on
+        // (`browser-tests/support/fixtures.ts`).
+        "--disable-main-frame-before-activation",
         "--disable-sync",
         "--no-default-browser-check",
         "--no-first-run",

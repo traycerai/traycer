@@ -52,6 +52,7 @@ import {
 } from "../task-sandbox";
 import {
   hostRow,
+  recordingOutput,
   SANDBOX_SELECTION,
   summary,
   TASK_CLOUD_EMAIL,
@@ -181,13 +182,7 @@ function ctx(): CommandContext {
       environment: "production",
       logger: noopLogger,
     },
-    output: {
-      progress: vi.fn(),
-      human: vi.fn(),
-      humanRequired: vi.fn(),
-      emitResult: vi.fn(),
-      emitError: vi.fn(),
-    },
+    output: recordingOutput(),
     progress: vi.fn(),
   };
 }
@@ -300,7 +295,7 @@ describe("planTaskSandbox", () => {
       undefined,
     );
 
-    await planTaskSandbox(cloud, "acme", SANDBOX_SELECTION);
+    await planTaskSandbox(cloud, "acme", SANDBOX_SELECTION, recordingOutput());
 
     expect(catalogueMock).toHaveBeenCalledWith(
       "https://server.traycer.ai",
@@ -329,7 +324,7 @@ describe("planTaskSandbox", () => {
     );
 
     const error = await rejection(() =>
-      planTaskSandbox(cloud, "acme", SANDBOX_SELECTION),
+      planTaskSandbox(cloud, "acme", SANDBOX_SELECTION, recordingOutput()),
     );
 
     expect(error.code).toBe(CLI_ERROR_CODES.AUTH_REJECTED);
@@ -342,6 +337,7 @@ describe("planTaskSandbox", () => {
       taskCloud(TASK_CLOUD_EMAIL),
       null,
       SANDBOX_SELECTION,
+      recordingOutput(),
     );
     expect(plan.teamId).toBeNull();
     expect(plan.environmentId).toBeNull();
@@ -359,6 +355,7 @@ describe("planTaskSandbox", () => {
       taskCloud(TASK_CLOUD_EMAIL),
       "acme",
       SANDBOX_SELECTION,
+      recordingOutput(),
     );
     expect(plan.teamId).toBe("team-acme");
     expect(plan.environmentId).toBe("env-acme");
@@ -372,7 +369,12 @@ describe("planTaskSandbox", () => {
 
   it("refuses a team slug the person does not belong to", async () => {
     const error = await rejection(() =>
-      planTaskSandbox(taskCloud(TASK_CLOUD_EMAIL), "other", SANDBOX_SELECTION),
+      planTaskSandbox(
+        taskCloud(TASK_CLOUD_EMAIL),
+        "other",
+        SANDBOX_SELECTION,
+        recordingOutput(),
+      ),
     );
     expect(error.code).toBe(CLI_ERROR_CODES.NOT_FOUND);
     expect(error.message).toContain("--sandbox --team");
@@ -386,10 +388,15 @@ describe("planTaskSandbox", () => {
       detail: "timeout",
     });
     const error = await rejection(() =>
-      planTaskSandbox(taskCloud(TASK_CLOUD_EMAIL), null, {
-        harnessId: "traycer",
-        model: "some-model",
-      }),
+      planTaskSandbox(
+        taskCloud(TASK_CLOUD_EMAIL),
+        null,
+        {
+          harnessId: "traycer",
+          model: "some-model",
+        },
+        recordingOutput(),
+      ),
     );
     expect(error.code).toBe(CLI_ERROR_CODES.HOST_BUSY);
     expect(error.message).toContain("couldn't check which models");
@@ -644,6 +651,183 @@ describe("readyTaskSandbox", () => {
     expect(proxies[0]).toBe("proxy-old");
     expect(proxies.at(-1)).toBe("proxy-new");
     expect(new Set(proxies)).toEqual(new Set(["proxy-old", "proxy-new"]));
+  });
+
+  describe("a wake answered awake", () => {
+    const asleep = summary({ state: "suspended" });
+    const answeredAt = asleep.lastTransitionAt + 1;
+
+    function awakeAnswer(
+      guestConfigured: boolean | null,
+    ): SandboxLifecycleVerbFetchResult {
+      const wakeOperationId = "0b1f6a52-9d0e-4c53-8a57-2f4f2d7a9c11";
+      return {
+        kind: "ok",
+        settled: true,
+        state: "awake",
+        wakeOperationId,
+        sandbox: summary({
+          state: "awake",
+          guestConfigured,
+          wakeOperationId,
+          lastTransitionAt: answeredAt,
+        }),
+      };
+    }
+
+    function answerAwake(guestConfigured: boolean | null): void {
+      verbMock.mockResolvedValue(awakeAnswer(guestConfigured));
+    }
+
+    function listRow(row: SandboxSummary): void {
+      listMock.mockResolvedValue({
+        kind: "ok",
+        response: { sandboxes: [row] },
+      });
+    }
+
+    function ready() {
+      return readyTaskSandbox(
+        taskCloud(TASK_CLOUD_EMAIL),
+        asleep.hostId,
+        asleep,
+        null,
+      );
+    }
+
+    it("ends the wait on the answer and reads the list only to check the host", async () => {
+      answerAwake(true);
+      listRow(
+        summary({
+          state: "awake",
+          guestConfigured: true,
+          lastTransitionAt: answeredAt,
+        }),
+      );
+
+      await expect(ready()).resolves.toEqual(CONNECTABLE);
+      expect(verbMock).toHaveBeenCalledTimes(1);
+      expect(listMock).toHaveBeenCalledTimes(1);
+      expect(listMock.mock.calls[0]?.[4]).toBe("cli-task:user-action");
+      expect(waitMock).toHaveBeenCalledBefore(listMock);
+    });
+
+    it("ends the pause still running when the answer arrives during a capacity wait", async () => {
+      const row = summary({
+        state: "suspended",
+        capacityWaitSupported: true,
+      });
+      const pauseEntered = Promise.withResolvers<AbortSignal | undefined>();
+      vi.mocked(sleep).mockImplementationOnce(
+        (_ms, _value, options) =>
+          new Promise((_resolve, reject) => {
+            const signal = options?.signal;
+            signal?.addEventListener("abort", () => reject(signal.reason));
+            pauseEntered.resolve(signal);
+          }),
+      );
+      const reply = Promise.withResolvers<SandboxLifecycleVerbFetchResult>();
+      verbMock.mockReturnValue(reply.promise);
+      listRow(
+        summary({
+          state: "awake",
+          guestConfigured: true,
+          lastTransitionAt: answeredAt,
+        }),
+      );
+
+      const pending = readyTaskSandbox(
+        taskCloud(TASK_CLOUD_EMAIL),
+        row.hostId,
+        row,
+        null,
+      );
+      const signal = await pauseEntered.promise;
+      expect(signal?.aborted).toBe(false);
+      reply.resolve(awakeAnswer(true));
+
+      await expect(pending).resolves.toEqual(CONNECTABLE);
+      expect(signal?.aborted).toBe(true);
+    });
+
+    it("keeps a later list row read while the answer was under way", async () => {
+      const row = summary({
+        state: "suspended",
+        capacityWaitSupported: true,
+      });
+      const laterAt = answeredAt + 1;
+      const secondPauseEntered = Promise.withResolvers<void>();
+      vi.mocked(sleep)
+        .mockImplementationOnce(async () => undefined)
+        .mockImplementationOnce(
+          (_ms, _value, options) =>
+            new Promise((_resolve, reject) => {
+              const signal = options?.signal;
+              signal?.addEventListener("abort", () => reject(signal.reason));
+              secondPauseEntered.resolve();
+            }),
+        );
+      const reply = Promise.withResolvers<SandboxLifecycleVerbFetchResult>();
+      verbMock.mockReturnValue(reply.promise);
+      listMock
+        .mockResolvedValueOnce({
+          kind: "ok",
+          response: {
+            sandboxes: [
+              summary({ state: "resuming", lastTransitionAt: laterAt }),
+            ],
+          },
+        })
+        .mockResolvedValue({
+          kind: "ok",
+          response: {
+            sandboxes: [
+              summary({
+                state: "awake",
+                guestConfigured: true,
+                lastTransitionAt: answeredAt,
+              }),
+            ],
+          },
+        });
+
+      const pending = readyTaskSandbox(
+        taskCloud(TASK_CLOUD_EMAIL),
+        row.hostId,
+        row,
+        null,
+      );
+      const refused = rejection(() => pending);
+      await secondPauseEntered.promise;
+      reply.resolve(awakeAnswer(true));
+
+      expect((await refused).code).toBe(CLI_ERROR_CODES.HOST_UNREACHABLE);
+      expect(listMock).toHaveBeenCalledTimes(2);
+    });
+
+    it("remembers the setup report the answer carried", async () => {
+      answerAwake(true);
+      listRow(
+        summary({
+          state: "awake",
+          guestConfigured: null,
+          lastTransitionAt: answeredAt,
+        }),
+      );
+
+      const error = await rejection(ready);
+      expect(error.code).toBe(CLI_ERROR_CODES.HOST_UNREACHABLE);
+      expect(listMock).toHaveBeenCalledTimes(1);
+    });
+
+    it("refuses a later list row that is older than the answered one", async () => {
+      answerAwake(null);
+      listRow(summary({ state: "awake" }));
+
+      const error = await rejection(ready);
+      expect(error.code).toBe(CLI_ERROR_CODES.HOST_UNREACHABLE);
+      expect(listMock).toHaveBeenCalledTimes(1);
+    });
   });
 
   describe("while observing a sandbox", () => {
@@ -1281,7 +1465,7 @@ describe("readyTaskSandbox", () => {
           ).toEqual([true]);
           expect(verbMock).toHaveBeenCalledTimes(1);
           expect(messages).toContain(
-            `Waiting for room in this region. To cancel, run traycer sandbox cancel-wake ${supported.id} ${OPERATION_ID}`,
+            `Waiting for room. To cancel, run traycer sandbox cancel-wake ${supported.id} ${OPERATION_ID}`,
           );
         });
 
@@ -1436,9 +1620,7 @@ describe("readyTaskSandbox", () => {
           );
 
           expect(verbMock.mock.calls[0]).not.toContain(true);
-          expect(messages.join("\n")).not.toContain(
-            "Waiting for room in this region",
-          );
+          expect(messages.join("\n")).not.toContain("Waiting for room");
         });
 
         it("points a person at the queued-waits listing when the wake times out", async () => {
@@ -1626,21 +1808,48 @@ describe("readyTaskSandbox", () => {
     [
       "stopped",
       "start:firecracker-node-slot-unavailable",
-      "No room to start this sandbox right now. Try again in a few minutes.",
+      false,
+      "No room to start this sandbox right now. Its files are safe.",
+    ],
+    [
+      "stopped",
+      "start:firecracker-node-slot-unavailable",
+      true,
+      "This sandbox's files are still being saved, so it can't start yet. Try again in a few minutes.",
+    ],
+    [
+      "stopped",
+      "start:firecracker-node-unanswered",
+      false,
+      "This sandbox hasn't started yet. It may still start by itself, and its files are unchanged. If it doesn't, try again in a few minutes.",
     ],
     [
       "stopped",
       "start:provider-timeout",
+      false,
       "couldn't wake the sandbox (start:provider-timeout).",
     ],
     [
       "suspended",
       "resume:firecracker-node-slot-unavailable",
-      "No room to start this sandbox right now. Try again in a few minutes.",
+      false,
+      "No room to start this sandbox right now. Its files are safe.",
+    ],
+    [
+      "suspended",
+      "resume:firecracker-node-slot-unavailable",
+      true,
+      "This sandbox's files are still being saved, so it can't start yet. Try again in a few minutes.",
+    ],
+    [
+      "suspended",
+      "resume:firecracker-node-unanswered",
+      false,
+      "This sandbox hasn't started yet. It may still start by itself, and its files are unchanged. If it doesn't, try again in a few minutes.",
     ],
   ] as const)(
-    "reports a typed wake refusal to task-sandbox for a %s sandbox with %s",
-    async (state, failureCode, expected) => {
+    "reports a typed wake refusal to task-sandbox for a %s sandbox with %s (saving: %s)",
+    async (state, failureCode, filesStillSaving, expected) => {
       const accepted = summary({ state, hostId: "host-sbx-1" });
       verbMock.mockResolvedValue({
         kind: "refused",
@@ -1648,6 +1857,7 @@ describe("readyTaskSandbox", () => {
         code: "provider_failed",
         reason: null,
         failureCode,
+        ...(filesStillSaving ? { filesStillSaving: true as const } : {}),
         shortfallMc: null,
         newRateMcPerHour: null,
         currentAwakeBurnMcPerHour: null,

@@ -41,7 +41,7 @@ if is_ci; then
   workspace_check_lane="${WORKSPACE_CHECK_LANE:-all}"
 fi
 
-# LOCAL runs differ from CI in three ways, all for memory. Agents commit from
+# LOCAL runs differ from CI in four ways, all for memory. Agents commit from
 # several worktrees at once, and each check below holds a whole type program
 # resident, so a commit used to cost ~8 GB (gui-app `tsgo -b`, never warm) +
 # ~5 GB (whole-project type-aware lint) + ~5 GB (desktop's vite build), times
@@ -58,7 +58,8 @@ fi
 #      admission off.
 #   2. Lint covers only the files this branch changed
 #      (scripts/lint-changed-files.mjs); CI lints every affected project.
-#   3. No `build`: bundling verifies packaging, not types, and CI runs it.
+#   3. Format covers only the staged files; CI checks the whole repository.
+#   4. No `build`: bundling verifies packaging, not types, and CI runs it.
 #      The exception is @traycer/protocol, whose build is a declaration emit
 #      plus registry validation, errors `compile` (--noEmit) cannot see. It
 #      builds locally when affected (~1.35 GB, no bundler).
@@ -76,8 +77,37 @@ run_lint_checks() {
 run_format_checks() {
   if is_ci; then
     bun run format:check
-  else
+  elif [ -z "${PRE_COMMIT:-}" ]; then
+    # A manual workspace check has no preceding format hook.
     bun run format
+  fi
+}
+
+# A manual pre-commit run checks the whole tree, as do formatter changes
+# and commits with more files than one command line should carry.
+run_local_format() {
+  local file files=()
+  # Git supplies the index to commit hooks. A manual --all-files run can
+  # have nothing staged even when tracked files need formatting.
+  if [ -z "${GIT_INDEX_FILE:-}" ]; then
+    bun run format
+    return
+  fi
+  # Left out: a gitlink, which is that repository's to format, and a symlink,
+  # whose target oxfmt would rewrite.
+  while IFS= read -r -d '' file; do
+    case "$file" in
+      package.json|bun.lock|.oxfmtrc.json|.prettierignore|.gitignore) bun run format; return ;;
+    esac
+    if [ -f "$file" ] && [ ! -L "$file" ]; then files+=("./$file"); fi
+  done < <(git diff --cached --name-only --no-renames -z --ignore-submodules=all)
+  if [ "${#files[@]}" -gt 500 ]; then
+    bun run format
+  elif [ "${#files[@]}" -gt 0 ]; then
+    # Naming a file turns off oxfmt's own .gitignore lookup, so both of the
+    # ignore files a whole run reads are passed.
+    bun x --no-install oxfmt --ignore-path=.gitignore \
+      --ignore-path=.prettierignore --no-error-on-unmatched-pattern "${files[@]}"
   fi
 }
 
@@ -145,7 +175,14 @@ run_local_affected() {
   run_local_protocol_build "${base}"
 }
 
-if is_ci && [ -n "${NX_BASE:-}" ] && [ -n "${NX_HEAD:-}" ]; then
+# The format hook runs before, and independently of, the workspace slot.
+if [ "${1:-}" = --format ]; then
+  if is_ci; then
+    run_format_checks
+  else
+    run_local_format
+  fi
+elif is_ci && [ -n "${NX_BASE:-}" ] && [ -n "${NX_HEAD:-}" ]; then
   echo "Affected workspace checks (${NX_BASE}..${NX_HEAD})..."
   run_affected --base="${NX_BASE}" --head="${NX_HEAD}" --tui=false
 else

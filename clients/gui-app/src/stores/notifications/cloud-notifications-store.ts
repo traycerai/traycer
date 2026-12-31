@@ -1,5 +1,6 @@
 import { replaceEqualDeep } from "@tanstack/react-query";
 import { knownFeedPayload } from "@/lib/notifications/feed-payload";
+import { notificationEntityFromHostEntry } from "@/lib/notifications/notification-entity";
 import { create } from "zustand";
 import {
   isMethodIncompatibleClose,
@@ -8,8 +9,8 @@ import {
 import type { TimerHandle } from "@traycer-clients/shared/host-transport/timer-handle";
 import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
 import {
-  hostNotificationsCloudFeedSubscribeServerFrameSchemaV112,
-  type HostNotificationsCloudFeedRowV112,
+  hostNotificationsCloudFeedSubscribeServerFrameSchemaV117,
+  type HostNotificationsCloudFeedRowV117,
   type HostNotificationsCloudFeedSummary,
   type HostNotificationsEntityRef,
 } from "@traycer/protocol/host/notifications/contracts";
@@ -34,6 +35,7 @@ import {
 export type CloudOccurrenceReadDelivery = "pending" | "sending" | "failed";
 
 export interface CloudOccurrenceRead {
+  readonly readAt: number;
   /** `null` when the click was made before any account was known. */
   readonly accountId: string | null;
   readonly delivery: CloudOccurrenceReadDelivery;
@@ -90,9 +92,9 @@ export interface CloudEntryReadOverlay {
 
 export interface CloudNotificationsRawSnapshot {
   readonly rows: Readonly<
-    Partial<Record<string, HostNotificationsCloudFeedRowV112>>
+    Partial<Record<string, HostNotificationsCloudFeedRowV117>>
   >;
-  readonly rowList: ReadonlyArray<HostNotificationsCloudFeedRowV112>;
+  readonly rowList: ReadonlyArray<HostNotificationsCloudFeedRowV117>;
   readonly summary: HostNotificationsCloudFeedSummary;
   readonly version: number;
 }
@@ -155,7 +157,7 @@ export interface CloudNotificationsState {
    * activation still asks for it.
    */
   readonly rows: Readonly<
-    Partial<Record<string, HostNotificationsCloudFeedRowV112>>
+    Partial<Record<string, HostNotificationsCloudFeedRowV117>>
   >;
   readonly summary: HostNotificationsCloudFeedSummary | null;
   /** Last accepted unprojected server snapshot (kept rows + kept summary), kept
@@ -230,8 +232,10 @@ export interface CloudNotificationsState {
   readonly refusedFeedClientId: string | null;
   readonly mutationOverlay: CloudMutationOverlay;
   /**
-   * Read marks an activation owes entries it ran without holding (a push
-   * tapped before its row reached this window), by entry id. Each waits for
+   * Read marks owed to the server, by entry id: of an activation that ran
+   * without holding its entry (a push tapped before its row reached this
+   * window), and of a row read while the server could not take it. The row
+   * shows read meanwhile, for as long as the app is open. Each waits for
    * the lane to serve the account the click was made in and goes only to that
    * account; an entry for another account is dropped once a different one is
    * served. A click made before any account was known owes its mark to no
@@ -265,10 +269,10 @@ export interface CloudNotificationsState {
   }): void;
   dropOccurrenceReads(entryIds: ReadonlyArray<string>): void;
   applySnapshot(input: {
-    readonly rows: ReadonlyArray<HostNotificationsCloudFeedRowV112>;
+    readonly rows: ReadonlyArray<HostNotificationsCloudFeedRowV117>;
     readonly summary: HostNotificationsCloudFeedSummary;
     readonly version: number;
-  }): ReadonlyArray<HostNotificationsCloudFeedRowV112> | null;
+  }): ReadonlyArray<HostNotificationsCloudFeedRowV117> | null;
   /**
    * Paints the replica tier's copy of the feed before this session's first
    * snapshot. A no-op once a snapshot landed. It leaves `hasSnapshot` false
@@ -279,7 +283,7 @@ export interface CloudNotificationsState {
    */
   seedFromReplica(input: {
     readonly accountId: string;
-    readonly rows: ReadonlyArray<HostNotificationsCloudFeedRowV112>;
+    readonly rows: ReadonlyArray<HostNotificationsCloudFeedRowV117>;
     readonly summary: HostNotificationsCloudFeedSummary;
     readonly sourceGeneration: number | null;
   }): void;
@@ -488,7 +492,7 @@ export function cloudNotificationFeedId(entryId: string): string {
 }
 
 function rowKey(
-  row: Pick<HostNotificationsCloudFeedRowV112, "entryId">,
+  row: Pick<HostNotificationsCloudFeedRowV117, "entryId">,
 ): string {
   return cloudNotificationFeedId(row.entryId);
 }
@@ -498,7 +502,7 @@ function rowKey(
  * predicates (the seam's `needsAttention`), and nothing for a bot row, which
  * the kept summary already leaves out.
  */
-function countedOnRead(row: HostNotificationsCloudFeedRowV112): {
+function countedOnRead(row: HostNotificationsCloudFeedRowV117): {
   readonly unread: number;
   readonly attention: number;
 } {
@@ -506,7 +510,34 @@ function countedOnRead(row: HostNotificationsCloudFeedRowV112): {
   return notificationSummaryContribution(row.entry, EVERY_SEVERITY_COUNTED);
 }
 
-function isDroppedCloudRow(row: HostNotificationsCloudFeedRowV112): boolean {
+/** The painted feed with `row`, which it shows unread, read at `readAt`. */
+function readPaint(
+  state: Pick<CloudNotificationsState, "rows" | "summary">,
+  row: HostNotificationsCloudFeedRowV117,
+  readAt: number,
+): Pick<CloudNotificationsState, "rows" | "summary"> {
+  const counted = countedOnRead(row);
+  const { summary } = state;
+  return {
+    rows: {
+      ...state.rows,
+      [rowKey(row)]: { ...row, entry: { ...row.entry, readAt } },
+    },
+    summary:
+      summary === null
+        ? null
+        : {
+            ...summary,
+            unreadCount: Math.max(0, summary.unreadCount - counted.unread),
+            attentionCount: Math.max(
+              0,
+              summary.attentionCount - counted.attention,
+            ),
+          },
+  };
+}
+
+function isDroppedCloudRow(row: HostNotificationsCloudFeedRowV117): boolean {
   return isDroppedNotification(row.entry, row.entryId);
 }
 
@@ -516,14 +547,14 @@ function isDroppedCloudRow(row: HostNotificationsCloudFeedRowV112): boolean {
 function keptCloudFeed(
   previous: CloudNotificationsState["rows"],
   input: {
-    readonly rows: ReadonlyArray<HostNotificationsCloudFeedRowV112>;
+    readonly rows: ReadonlyArray<HostNotificationsCloudFeedRowV117>;
     readonly summary: HostNotificationsCloudFeedSummary;
   },
 ): {
-  readonly rows: ReadonlyArray<HostNotificationsCloudFeedRowV112>;
+  readonly rows: ReadonlyArray<HostNotificationsCloudFeedRowV117>;
   readonly summary: HostNotificationsCloudFeedSummary;
 } {
-  const rows: HostNotificationsCloudFeedRowV112[] = [];
+  const rows: HostNotificationsCloudFeedRowV117[] = [];
   let { totalCount, unreadCount, attentionCount } = input.summary;
   for (const row of input.rows) {
     const dropped = isDroppedCloudRow(row);
@@ -532,7 +563,15 @@ function keptCloudFeed(
       // (including payloads under new read markers) across that boundary.
       const kept = replaceEqualDeep(previous[rowKey(row)], row);
       knownFeedPayload(kept.entry);
-      rows.push(kept);
+      const chatId = notificationEntityFromHostEntry(kept.entry)?.chatId;
+      rows.push(
+        chatId === undefined || chatId === kept.entry.chatId
+          ? kept
+          : replaceEqualDeep(previous[rowKey(row)], {
+              ...kept,
+              entry: { ...kept.entry, chatId },
+            }),
+      );
     }
     if (!dropped && !isBotNotification(row.entry)) continue;
     const counted = notificationSummaryContribution(
@@ -563,31 +602,10 @@ function emptyMutationOverlay(accountId: string | null): CloudMutationOverlay {
   };
 }
 
-function visibleSummaryCounts(
-  rows: Iterable<HostNotificationsCloudFeedRowV112 | undefined>,
-): {
-  readonly total: number;
-  readonly unread: number;
-  readonly attention: number;
-} {
-  let total = 0;
-  let unread = 0;
-  let attention = 0;
-  for (const row of rows) {
-    if (row === undefined) continue;
-    total += 1;
-    const counted = notificationSummaryContribution(
-      row.entry,
-      EVERY_SEVERITY_COUNTED,
-    );
-    unread += counted.unread;
-    attention += counted.attention;
-  }
-  return { total, unread, attention };
-}
-
 const LOCAL_ENTRY_READ_TOKEN = "local";
 const ENTITY_READ_TOKEN = "entity-read";
+/** A read in `occurrenceReads`: shown until the server applies it. */
+const OWED_READ_TOKEN = "owed";
 
 function readOwnRecordEntry<T>(
   record: Readonly<Partial<Record<string, T>>>,
@@ -650,9 +668,9 @@ function stripPendingEntryReadToken(
 // every clear or expiry. Share against the previous visible rows only.
 function rowsRecordFromList(
   previous: CloudNotificationsState["rows"] | null,
-  rowList: ReadonlyArray<HostNotificationsCloudFeedRowV112>,
-): Partial<Record<string, HostNotificationsCloudFeedRowV112>> {
-  const rows: Partial<Record<string, HostNotificationsCloudFeedRowV112>> = {};
+  rowList: ReadonlyArray<HostNotificationsCloudFeedRowV117>,
+): Partial<Record<string, HostNotificationsCloudFeedRowV117>> {
+  const rows: Partial<Record<string, HostNotificationsCloudFeedRowV117>> = {};
   for (const row of rowList) {
     const key = rowKey(row);
     // Compare the visible row for marker overlays. A changed row already
@@ -732,6 +750,80 @@ function withEntryReadOverlay(
       ? deleteOwnRecordEntry(baseOverlay.entryReads, entryId)
       : setOwnRecordEntry(baseOverlay.entryReads, entryId, nextEntryRead);
   return { ...baseOverlay, entryReads };
+}
+
+/**
+ * `overlay` with every read owed to `accountId` for one of `rows`. It has no
+ * expiry: the person read the row, and only the server's own answer says
+ * more. A server-ended row is left as the cloud has it.
+ */
+function withOwedReads(
+  overlay: CloudMutationOverlay,
+  owed: CloudNotificationsState["occurrenceReads"],
+  accountId: string | null,
+  rows: CloudNotificationsState["rows"],
+): CloudMutationOverlay {
+  let next = overlay;
+  for (const [entryId, read] of Object.entries(owed)) {
+    const row = rows[cloudNotificationFeedId(entryId)];
+    if (
+      read === undefined ||
+      read.accountId === null ||
+      read.accountId !== accountId ||
+      row === undefined ||
+      isServerEndedCloudNotificationKind(row.entry.kind)
+    )
+      continue;
+    const existing = readOwnRecordEntry(next.entryReads, entryId);
+    if (existing?.pending.some(({ token }) => token === OWED_READ_TOKEN))
+      continue;
+    next = withEntryReadOverlay(
+      next,
+      entryId,
+      upsertPendingEntryRead(
+        existing,
+        {
+          token: OWED_READ_TOKEN,
+          readAt: read.readAt,
+          expiresAt: Number.POSITIVE_INFINITY,
+        },
+        false,
+      ),
+    );
+  }
+  return next;
+}
+
+/** The painted feed with each row `overlay` holds an owed read for read. */
+function paintOwedReads(
+  painted: Pick<CloudNotificationsState, "rows" | "summary">,
+  overlay: CloudMutationOverlay,
+): Pick<CloudNotificationsState, "rows" | "summary"> {
+  let next = { rows: painted.rows, summary: painted.summary };
+  for (const [entryId, read] of Object.entries(overlay.entryReads)) {
+    const row = next.rows[cloudNotificationFeedId(entryId)];
+    const owed = read?.pending.find(({ token }) => token === OWED_READ_TOKEN);
+    if (owed !== undefined && row?.entry.readAt === null)
+      next = readPaint(next, row, owed.readAt);
+  }
+  return next;
+}
+
+/** Ends the owed reads of `entryIds`, applied or no longer to be sent. */
+function withoutOwedReads(
+  state: Pick<CloudNotificationsState, "occurrenceReads" | "mutationOverlay">,
+  entryIds: ReadonlyArray<string>,
+): Pick<CloudNotificationsState, "occurrenceReads" | "mutationOverlay"> {
+  const occurrenceReads = { ...state.occurrenceReads };
+  let { mutationOverlay } = state;
+  for (const entryId of entryIds) {
+    delete occurrenceReads[entryId];
+    const existing = readOwnRecordEntry(mutationOverlay.entryReads, entryId);
+    const next = removePendingEntryRead(existing, OWED_READ_TOKEN);
+    if (existing !== undefined && next !== existing)
+      mutationOverlay = withEntryReadOverlay(mutationOverlay, entryId, next);
+  }
+  return { occurrenceReads, mutationOverlay };
 }
 
 function confirmEntryReadInOverlay(input: {
@@ -847,10 +939,10 @@ function applyBulkClearWithoutRawSnapshot(
   currentSummary: HostNotificationsCloudFeedSummary | null,
   scope: CloudBulkClearScope,
 ): {
-  readonly rows: Partial<Record<string, HostNotificationsCloudFeedRowV112>>;
+  readonly rows: Partial<Record<string, HostNotificationsCloudFeedRowV117>>;
   readonly summary: HostNotificationsCloudFeedSummary | null;
 } {
-  const rows: Partial<Record<string, HostNotificationsCloudFeedRowV112>> = {};
+  const rows: Partial<Record<string, HostNotificationsCloudFeedRowV117>> = {};
   let removedTotal = 0;
   let removedUnread = 0;
   let removedAttention = 0;
@@ -859,10 +951,7 @@ function applyBulkClearWithoutRawSnapshot(
   let remainingVisibleAttention = 0;
   for (const [key, row] of Object.entries(currentRows)) {
     if (row === undefined) continue;
-    const counted = notificationSummaryContribution(
-      row.entry,
-      EVERY_SEVERITY_COUNTED,
-    );
+    const counted = countedOnRead(row);
     if (scope.coveredEntryIds.has(row.entryId)) {
       removedTotal += 1;
       removedUnread += counted.unread;
@@ -936,11 +1025,10 @@ export function isServerEndedCloudNotificationKind(kind: string): boolean {
 }
 
 /** Captures the visible rows and off-window summary counts covered by a
- * bulk `clearAll` gesture at dispatch time, using the authoritative raw
+ * bulk clear or mark-all-read at dispatch time, using the authoritative raw
  * snapshot when present so intermediate optimistic overlays do not skew it.
  * A server-ended row ({@link isServerEndedCloudNotificationKind}) is never
- * covered: the cloud leaves it in place, so hiding it here would show a
- * clear the cloud did not make. */
+ * covered: the cloud leaves it in place and preserves its read marker. */
 export function captureCloudBulkClearScope(
   state: Pick<CloudNotificationsState, "rows" | "summary" | "rawSnapshot">,
 ): CloudBulkClearScope {
@@ -951,25 +1039,27 @@ export function captureCloudBulkClearScope(
   const summary =
     state.rawSnapshot !== null ? state.rawSnapshot.summary : state.summary;
   const coveredEntryIds = new Set<string>();
+  let total = 0;
+  let unread = 0;
+  let attention = 0;
   for (const row of rowList) {
-    if (
-      row !== undefined &&
-      !isServerEndedCloudNotificationKind(row.entry.kind)
-    ) {
+    if (row === undefined) continue;
+    total += 1;
+    const counted = countedOnRead(row);
+    unread += counted.unread;
+    attention += counted.attention;
+    if (!isServerEndedCloudNotificationKind(row.entry.kind)) {
       coveredEntryIds.add(row.entryId);
     }
   }
-  const visible = visibleSummaryCounts(rowList);
   return {
     coveredEntryIds,
     coveredOffWindowTotal:
-      summary === null ? 0 : Math.max(0, summary.totalCount - visible.total),
+      summary === null ? 0 : Math.max(0, summary.totalCount - total),
     coveredOffWindowUnread:
-      summary === null ? 0 : Math.max(0, summary.unreadCount - visible.unread),
+      summary === null ? 0 : Math.max(0, summary.unreadCount - unread),
     coveredOffWindowAttention:
-      summary === null
-        ? 0
-        : Math.max(0, summary.attentionCount - visible.attention),
+      summary === null ? 0 : Math.max(0, summary.attentionCount - attention),
   };
 }
 
@@ -1149,17 +1239,17 @@ function resolveOverlayReadAt(
 }
 
 function projectSnapshotWithOverlay(
-  keptRows: ReadonlyArray<HostNotificationsCloudFeedRowV112>,
+  keptRows: ReadonlyArray<HostNotificationsCloudFeedRowV117>,
   keptSummary: HostNotificationsCloudFeedSummary,
   overlay: CloudMutationOverlay,
 ): {
-  readonly rows: ReadonlyArray<HostNotificationsCloudFeedRowV112>;
+  readonly rows: ReadonlyArray<HostNotificationsCloudFeedRowV117>;
   readonly summary: HostNotificationsCloudFeedSummary;
 } {
   if (isOverlayEmpty(overlay)) {
     return { rows: keptRows, summary: keptSummary };
   }
-  const projectedRows: HostNotificationsCloudFeedRowV112[] = [];
+  const projectedRows: HostNotificationsCloudFeedRowV117[] = [];
   let totalCount = keptSummary.totalCount;
   let unreadCount = keptSummary.unreadCount;
   let attentionCount = keptSummary.attentionCount;
@@ -1169,10 +1259,7 @@ function projectSnapshotWithOverlay(
 
   for (const row of keptRows) {
     const cleared = isCloudEntryClearedInOverlay(row.entryId, overlay);
-    const rawContribution = notificationSummaryContribution(
-      row.entry,
-      EVERY_SEVERITY_COUNTED,
-    );
+    const rawContribution = countedOnRead(row);
     if (cleared) {
       totalCount -= 1;
       unreadCount -= rawContribution.unread;
@@ -1193,10 +1280,7 @@ function projectSnapshotWithOverlay(
     }
     projectedRows.push(projectedRow);
     remainingVisibleTotal += 1;
-    const finalContribution = notificationSummaryContribution(
-      projectedRow.entry,
-      EVERY_SEVERITY_COUNTED,
-    );
+    const finalContribution = countedOnRead(projectedRow);
     remainingVisibleUnread += finalContribution.unread;
     remainingVisibleAttention += finalContribution.attention;
   }
@@ -1280,17 +1364,30 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
     entityReadRetries: {},
     occurrenceReads: {},
     queueOccurrenceRead: (entryId, accountId) =>
-      set((state) => ({
-        occurrenceReads: {
+      set((state) => {
+        const readAt = Date.now();
+        const occurrenceReads: CloudNotificationsState["occurrenceReads"] = {
           ...state.occurrenceReads,
           [entryId]: {
+            readAt,
             accountId,
             delivery: "pending",
             attempt: null,
             sentInGeneration: null,
           },
-        },
-      })),
+        };
+        const mutationOverlay = withOwedReads(
+          overlayBaseForAccount(state.mutationOverlay, state.accountId),
+          occurrenceReads,
+          state.accountId,
+          state.rows,
+        );
+        return {
+          ...paintOwedReads(state, mutationOverlay),
+          occurrenceReads,
+          mutationOverlay,
+        };
+      }),
     occurrenceDelivery: { key: null, generation: 0 },
     observeOccurrenceDelivery: (key) =>
       set((state) => {
@@ -1333,11 +1430,8 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
         if (read?.delivery !== "sending" || read.attempt !== attempt) {
           return state;
         }
+        if (applied) return withoutOwedReads(state, [entryId]);
         const occurrenceReads = { ...state.occurrenceReads };
-        if (applied) {
-          delete occurrenceReads[entryId];
-          return { occurrenceReads };
-        }
         const delivery = state.occurrenceDelivery;
         const sendAgain =
           delivery.key !== null &&
@@ -1350,10 +1444,9 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
       }),
     dropOccurrenceReads: (entryIds) =>
       set((state) => {
-        if (entryIds.length === 0) return state;
-        const occurrenceReads = { ...state.occurrenceReads };
-        for (const entryId of entryIds) delete occurrenceReads[entryId];
-        return { occurrenceReads };
+        return entryIds.length === 0
+          ? state
+          : withoutOwedReads(state, entryIds);
       }),
     applySnapshot: (input) => {
       const currentVersion = get().version;
@@ -1361,21 +1454,26 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
       // uses accepted snapshots to drive cross-plane completion reconciliation.
       if (currentVersion !== null && input.version < currentVersion)
         return null;
-      const arrivals: HostNotificationsCloudFeedRowV112[] = [];
+      const arrivals: HostNotificationsCloudFeedRowV117[] = [];
       const kept = keptCloudFeed(get().rawSnapshot?.rows ?? get().rows, input);
       const now = Date.now();
       set((state) => {
-        const activeOverlay = pruneMutationOverlay(
-          overlayBaseForAccount(state.mutationOverlay, state.accountId),
-          input.version,
-          now,
-        );
         const rawSnapshot: CloudNotificationsRawSnapshot = {
           rows: rowsRecordFromList(null, kept.rows),
           rowList: kept.rows,
           summary: kept.summary,
           version: input.version,
         };
+        const activeOverlay = withOwedReads(
+          pruneMutationOverlay(
+            overlayBaseForAccount(state.mutationOverlay, state.accountId),
+            input.version,
+            now,
+          ),
+          state.occurrenceReads,
+          state.accountId,
+          rawSnapshot.rows,
+        );
         const projected = projectSnapshotWithOverlay(
           kept.rows,
           kept.summary,
@@ -1416,17 +1514,19 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
         )
           return state;
         const kept = keptCloudFeed(state.rows, input);
-        const rows: Partial<Record<string, HostNotificationsCloudFeedRowV112>> =
+        const rows: Partial<Record<string, HostNotificationsCloudFeedRowV117>> =
           {};
         for (const row of kept.rows) rows[rowKey(row)] = row;
+        const mutationOverlay = withOwedReads(
+          overlayBaseForAccount(state.mutationOverlay, input.accountId),
+          state.occurrenceReads,
+          input.accountId,
+          rows,
+        );
         return {
           accountId: input.accountId,
-          rows,
-          summary: kept.summary,
-          mutationOverlay: overlayBaseForAccount(
-            state.mutationOverlay,
-            input.accountId,
-          ),
+          ...paintOwedReads({ rows, summary: kept.summary }, mutationOverlay),
+          mutationOverlay,
           copyVersion: input.sourceGeneration,
           paintedFrom: "replica",
         };
@@ -1489,27 +1589,9 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
             ? state
             : { mutationOverlay: nextOverlay };
         }
-        const counted = countedOnRead(row);
         return {
-          rows: {
-            ...state.rows,
-            [key]: { ...row, entry: { ...row.entry, readAt } },
-          },
+          ...readPaint(state, row, readAt),
           mutationOverlay: nextOverlay,
-          summary:
-            state.summary === null
-              ? null
-              : {
-                  ...state.summary,
-                  unreadCount: Math.max(
-                    0,
-                    state.summary.unreadCount - counted.unread,
-                  ),
-                  attentionCount: Math.max(
-                    0,
-                    state.summary.attentionCount - counted.attention,
-                  ),
-                },
         };
       }),
     markAllReadLocally: (readAt) =>
@@ -1518,27 +1600,8 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
           state.mutationOverlay,
           state.accountId,
         );
-        const scopeRows =
-          state.rawSnapshot !== null
-            ? state.rawSnapshot.rowList
-            : Object.values(state.rows);
-        const scopeSummary =
-          state.rawSnapshot !== null
-            ? state.rawSnapshot.summary
-            : state.summary;
-        const visible = visibleSummaryCounts(scopeRows);
-        // A server-ended row is neither covered nor shown read: the cloud's
-        // mark-all-read never reaches it, and its own read by id shows it
-        // read once that lands.
-        const coveredEntryIds = new Set<string>();
-        for (const row of scopeRows) {
-          if (
-            row !== undefined &&
-            !isServerEndedCloudNotificationKind(row.entry.kind)
-          ) {
-            coveredEntryIds.add(row.entryId);
-          }
-        }
+        const scope = captureCloudBulkClearScope(state);
+        const coveredEntryIds = new Set(scope.coveredEntryIds);
         const rows = { ...state.rows };
         let serverEndedUnread = 0;
         let serverEndedAttention = 0;
@@ -1559,14 +1622,8 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
         const bulkOverlay: CloudBulkReadOverlay = {
           readAt,
           coveredEntryIds,
-          coveredOffWindowUnread:
-            scopeSummary === null
-              ? 0
-              : Math.max(0, scopeSummary.unreadCount - visible.unread),
-          coveredOffWindowAttention:
-            scopeSummary === null
-              ? 0
-              : Math.max(0, scopeSummary.attentionCount - visible.attention),
+          coveredOffWindowUnread: scope.coveredOffWindowUnread,
+          coveredOffWindowAttention: scope.coveredOffWindowAttention,
           floor: null,
           expiresAt: Date.now() + CLOUD_MUTATION_OVERLAY_TTL_MS,
         };
@@ -1708,30 +1765,9 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
         if (row === undefined || row.entry.readAt !== null) {
           return { mutationOverlay: nextOverlay };
         }
-        const counted = countedOnRead(row);
         return {
-          rows: {
-            ...state.rows,
-            [key]: {
-              ...row,
-              entry: { ...row.entry, readAt: effectiveReadAt },
-            },
-          },
+          ...readPaint(state, row, effectiveReadAt),
           mutationOverlay: nextOverlay,
-          summary:
-            state.summary === null
-              ? null
-              : {
-                  ...state.summary,
-                  unreadCount: Math.max(
-                    0,
-                    state.summary.unreadCount - counted.unread,
-                  ),
-                  attentionCount: Math.max(
-                    0,
-                    state.summary.attentionCount - counted.attention,
-                  ),
-                },
         };
       }),
     dropEntryReadOverlay: ({ entryId, token, accountId, overlayEpoch }) =>
@@ -1827,10 +1863,7 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
         if (row === undefined) return { mutationOverlay: nextOverlay };
         const rows = { ...state.rows };
         delete rows[key];
-        const counted = notificationSummaryContribution(
-          row.entry,
-          EVERY_SEVERITY_COUNTED,
-        );
+        const counted = countedOnRead(row);
         return {
           rows,
           mutationOverlay: nextOverlay,
@@ -2139,8 +2172,8 @@ export function openCloudNotificationsStream(
   onAuthError: (() => void) | null,
   onSnapshot:
     | ((input: {
-        readonly rows: ReadonlyArray<HostNotificationsCloudFeedRowV112>;
-        readonly arrivals: ReadonlyArray<HostNotificationsCloudFeedRowV112>;
+        readonly rows: ReadonlyArray<HostNotificationsCloudFeedRowV117>;
+        readonly arrivals: ReadonlyArray<HostNotificationsCloudFeedRowV117>;
       }) => void)
     | null,
 ): () => void {
@@ -2190,7 +2223,7 @@ export function openCloudNotificationsStream(
         return;
       }
       const parsed =
-        hostNotificationsCloudFeedSubscribeServerFrameSchemaV112.safeParse(
+        hostNotificationsCloudFeedSubscribeServerFrameSchemaV117.safeParse(
           envelope,
         );
       if (!parsed.success) {
@@ -2215,7 +2248,7 @@ export function openCloudNotificationsStream(
             acceptedState.rawSnapshot !== null
               ? acceptedState.rawSnapshot.rowList
               : Object.values(acceptedState.rows).filter(
-                  (row): row is HostNotificationsCloudFeedRowV112 =>
+                  (row): row is HostNotificationsCloudFeedRowV117 =>
                     row !== undefined,
                 );
           onSnapshot?.({ rows: acceptedRows, arrivals });

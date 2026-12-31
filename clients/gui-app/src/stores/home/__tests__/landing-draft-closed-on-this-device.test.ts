@@ -27,6 +27,7 @@ import {
 import { resetLandingDraftRetirementsForTests } from "@/lib/drafts/landing-draft-retirement";
 import { STAGED_NEW_TARGET } from "@/stores/composer/__tests__/staged-sandbox-fixtures";
 import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
+import { setMobileApp } from "@/lib/mobile-app";
 import { EMPTY_LANDING_DRAFT_CONTENT } from "@/stores/home/landing-draft-content";
 import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
 import {
@@ -193,6 +194,7 @@ function resetStores(): void {
 }
 
 beforeEach(() => {
+  setMobileApp(true);
   resetStores();
   useAuthStore.setState({
     status: "signed-in",
@@ -208,6 +210,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  setMobileApp(false);
   setDraftLocalEditListener(null);
   setDraftLocalFlushListener(null);
   setDraftLocalDeleteListener(null);
@@ -248,7 +251,12 @@ function saveUpgradePayload(): void {
       state: {
         drafts: upgradedRows(),
         omittedDrafts: [
-          { id: "up-omitted", adoptionHostId: HOST_A, closed: false },
+          {
+            id: "up-omitted",
+            adoptionHostId: HOST_A,
+            closed: false,
+            closedOnThisDevice: false,
+          },
         ],
         activeDraftId: ACTIVE,
         resumeDraftId: null,
@@ -310,7 +318,7 @@ async function listOnHost(
 }
 
 describe("a store upgraded with many open drafts", () => {
-  it("keeps one open here, flags every other draft with its content intact, lists them in the Drafts control and tells the mirror nothing", async () => {
+  it("on the phone keeps one open here, flags every other draft with its content intact, lists them in the Drafts control and tells the mirror nothing", async () => {
     saveUpgradePayload();
 
     await rehydrate();
@@ -518,7 +526,8 @@ describe("what the rule meets while it runs", () => {
     });
   });
 
-  it("converges two windows with different drafts in front on one open draft, never none, without writing in turn", () => {
+  it("keeps independently open desktop drafts through two projections without writing in turn", () => {
+    setMobileApp(false);
     const projected = (value: string) => ({
       type: "doc",
       content: [
@@ -552,11 +561,11 @@ describe("what the rule meets while it runs", () => {
     });
 
     project("window-a-draft");
-    expect(openIds()).toHaveLength(1);
+    expect(openIds()).toHaveLength(2);
     project("window-b-draft");
-    expect(openIds()).toHaveLength(1);
+    expect(openIds()).toHaveLength(2);
     project("window-a-draft");
-    expect(openIds()).toHaveLength(1);
+    expect(openIds()).toHaveLength(2);
     stop();
 
     expect(writes).toBeLessThanOrEqual(12);

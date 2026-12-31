@@ -1,7 +1,11 @@
-import type { BodyOwnerCoverage } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
+import type {
+  BodyOwnerCoverage,
+  LanePinEvidence,
+} from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import {
   SUPERSEDED_BODY_GRANT,
   type ConfirmedChatMutation,
+  type UnlistedChatRows,
 } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 /**
  * {@link EpicRuntimeCorePorts} over a composed {@link EpicReplicaRuntime}.
@@ -33,7 +37,7 @@ import {
 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { RecordListRecencyPatch } from "@traycer/protocol/host/epic/record-list-revision";
 import type { ChatRecordDelta } from "@traycer-clients/shared/host-transport/chat-records-stream-client";
-import type { ArtifactRoomColdState } from "../artifact-room-tier";
+import type { ArtifactBodyColdState } from "../artifact-body-tier";
 import type {
   PendingChatCreation,
   PendingChatCreationCloudRow,
@@ -69,16 +73,6 @@ import type { EpicRuntimeCorePorts } from "./epic-runtime-core";
 import type { ArtifactBodyMaterialization } from "./epic-runtime-worker-host";
 
 export interface EpicRuntimeCorePortSource {
-  /** Synchronous and local: whether the root replica holds these bytes now. */
-  hasAttachmentBytes(hash: string): boolean;
-  /**
-   * WAITS for a hash that has not synced yet, resolving `null` only when the
-   * signal aborts. That is the contract, not a defect - see the guard below.
-   */
-  readAttachmentBytes(
-    hash: string,
-    signal: AbortSignal,
-  ): Promise<Uint8Array | null>;
   /**
    * Take the runtime's body lease and return its release.
    *
@@ -90,7 +84,8 @@ export interface EpicRuntimeCorePortSource {
    */
   acquireBodyLease(artifactId: string): () => void;
   bodyDocKey(artifactId: string): string | null;
-  encodeColdState(docKey: string): ArtifactRoomColdState | null;
+  encodeColdState(docKey: string): ArtifactBodyColdState | null;
+  bodyPublishedSeq?(docKey: string): number | undefined;
   bodyAttachment?(docKey: string): AttachmentId | null;
   noteOfferedAttachment?(docKey: string, attachment: AttachmentId): void;
   cancelBodyCarryAvailability?(docKey: string): void;
@@ -103,6 +98,9 @@ export interface EpicRuntimeCorePortSource {
   readBodyTakeoverSeed?(
     input: RuntimeWorkerCallRequest<"body/takeover-seed">,
   ): Promise<ArtifactBodyTakeoverSeed | null>;
+  readBodySessionRecords?(
+    input: RuntimeWorkerCallRequest<"body/session-records">,
+  ): Promise<RuntimeWorkerCallResponse<"body/session-records">>;
   acceptBodyCarry?(
     input: RuntimeWorkerCallRequest<"body/accept-carry">,
     isCurrentTarget: () => boolean,
@@ -116,8 +114,6 @@ export interface EpicRuntimeCorePortSource {
     sourceDocGuid: string | null,
     targetDocGuid: string,
   ): ArtifactBodyReplaySource | null;
-  /** Live bytes for a room that states no identity. See the runtime member. */
-  encodeForwardOnly(docKey: string): Uint8Array | null;
   /**
    * Observe a materialized room's doc. Returns the detach.
    *
@@ -138,7 +134,7 @@ export interface EpicRuntimeCorePortSource {
    *
    * `localClientId` is the main-side `Awareness.clientID` the frame speaks
    * for; the room excludes it from its remote-peer pin. See the runtime
-   * member and `ArtifactRoomReplicaEntry.relayedLocalClientId`.
+   * member and `ArtifactBodyReplicaEntry.relayedLocalClientId`.
    */
   applyBodyAwareness(
     docKey: string,
@@ -214,9 +210,11 @@ export interface EpicRuntimeCorePortSource {
     issuedAtSeq: number | null,
   ): void;
   applyChatRecordTouches(patches: readonly RecordListRecencyPatch[]): void;
-  applyChatRecordDelta(delta: ChatRecordDelta): void;
+  applyChatRecordDeltas(deltas: readonly ChatRecordDelta[]): void;
   applyConfirmedChatMutation(mutation: ConfirmedChatMutation): void;
+  applyUnlistedChatRows(change: UnlistedChatRows): void;
   markChatRecordListAuthoritative(): void;
+  noteChatRecordListCycle(statusCycle: number): void;
   markChatRecordListNotAuthoritative(): void;
   beginPendingChatCreation(pending: PendingChatCreation): void;
   carryPendingChatCreations(creations: readonly RetainedChatCreation[]): void;
@@ -229,10 +227,12 @@ export interface EpicRuntimeCorePortSource {
   reprojectForViewerChange(): void;
   discardUnsyncedEdits(): void;
   requestFreshSnapshot(hostChanged: boolean): void;
+  refreshArtifactMembership(): Promise<boolean>;
   retryMigration(): void;
   retryChatMigration(): void;
   retryWriteCommand(commandId: string): void;
   discardWriteCommand(commandId: string): void;
+  observeLanePins(evidence: LanePinEvidence): void;
   detachTransport(): void;
   dispose(): void;
 }
@@ -796,9 +796,11 @@ export function buildEpicRuntimeCorePorts(
     attachBodyObserver(docKey, cold.docGuid, attachment ?? undefined);
     holdResidentLease(docKey, release);
     const { workerOwesBodyWork, ...seed } = cold;
+    const publishedSeq = source.bodyPublishedSeq?.(docKey);
     return {
       docKey,
       ...seed,
+      ...(publishedSeq === undefined ? {} : { publishedSeq }),
       ...(attachment !== null && workerOwesBodyWork === true
         ? { workerOwesBodyWork }
         : {}),
@@ -812,20 +814,6 @@ export function buildEpicRuntimeCorePorts(
     release: () => void,
     request: RuntimeWorkerCallRequest<"body/materialize">,
   ): ArtifactBodyMaterialization {
-    const forwardOnly = source.encodeForwardOnly(docKey);
-    if (forwardOnly !== null) {
-      namedHolds.delete(docKey);
-      attachBodyObserver(docKey, null, undefined);
-      holdResidentLease(docKey, release);
-      return {
-        docKey,
-        update: forwardOnly,
-        docGuid: null,
-        seedMode: "full",
-        hostStateVector: null,
-        awarenessFrames: source.encodeBodyPeerAwareness(docKey),
-      };
-    }
     holdAwaitingDemand(docKey, release);
     if (request.binding !== undefined) detachBodyObserver(docKey);
     const grant =
@@ -867,71 +855,14 @@ export function buildEpicRuntimeCorePorts(
     return replay === null ? {} : { replay };
   }
 
-  /** Cancellable waits, by the caller's id. Closure state, not module state. */
-  const pendingAwaits = new Map<number, AbortController>();
-
   return {
-    attachments: {
-      /**
-       * The WAITING read, keyed by the caller's id so it can be cancelled.
-       *
-       * Built on the runtime's own signal-shaped read rather than beside it:
-       * that machinery already holds in-flight waits outside the doc and
-       * re-points them across a replica swap, which is the hard part and is
-       * already tested. What the bridge adds is a NAME for the wait, because
-       * an `AbortSignal` cannot cross a `postMessage` and a call in flight has
-       * no other handle.
-       */
-      await: (awaitId, hash) => {
-        const controller = new AbortController();
-        pendingAwaits.set(awaitId, controller);
-        return source
-          .readAttachmentBytes(hash, controller.signal)
-          .then((bytes) => {
-            pendingAwaits.delete(awaitId);
-            return bytes;
-          });
-      },
-      cancel: (awaitId) => {
-        const controller = pendingAwaits.get(awaitId);
-        // `false` for an id that was never pending or has already settled.
-        // Bytes can land while a cancel is in flight, so that race is
-        // inherent - a no-op, not a fault.
-        if (controller === undefined) return false;
-        pendingAwaits.delete(awaitId);
-        controller.abort();
-        return true;
-      },
-      cancelAll: () => {
-        const pending = [...pendingAwaits.values()];
-        // Cleared BEFORE aborting: each abort settles a promise whose `.then`
-        // deletes its own entry, and mutating the map mid-iteration is how a
-        // wait gets skipped and left parked.
-        pendingAwaits.clear();
-        for (const controller of pending) controller.abort();
-      },
-      /**
-       * NON-WAITING, which is this port's whole contract.
-       *
-       * The runtime's own read waits indefinitely for a hash that has not
-       * synced and resolves `null` only when its signal aborts - deliberately,
-       * for a main-thread caller that holds one. Across the bridge there is no
-       * signal to abort, so an unguarded read parks the call forever and holds
-       * a call slot open for the life of the worker.
-       *
-       * The guard that used to live on main - `hasAttachmentBytes`, which
-       * every caller was required to check first and which was documented as
-       * "not optional" - lives HERE now, where it is a local synchronous read
-       * and cannot be forgotten by a caller.
-       */
-      read: (hash) =>
-        source.hasAttachmentBytes(hash)
-          ? source.readAttachmentBytes(hash, new AbortController().signal)
-          : Promise.resolve(null),
-    },
+    refreshArtifactMembership: () => source.refreshArtifactMembership(),
     bodies: {
       readTakeoverSeed: (input) =>
         source.readBodyTakeoverSeed?.(input) ?? Promise.resolve(null),
+      readSessionRecords: (input) =>
+        source.readBodySessionRecords?.(input) ??
+        Promise.resolve({ records: [] }),
       acceptCarry: (input) => {
         const { artifactId, binding: expected, target, docGuid } = input;
         if (!matchesBodyBinding(expected) || target.docGuid !== docGuid) {
@@ -1142,9 +1073,11 @@ type RecordPlaneCommand = Extract<
     kind:
       | "apply-chat-records"
       | "apply-chat-record-touches"
-      | "apply-chat-record-delta"
+      | "apply-chat-record-deltas"
       | "apply-confirmed-chat-mutation"
+      | "apply-unlisted-chat-rows"
       | "mark-chat-records-authoritative"
+      | "note-chat-record-list-cycle"
       | "mark-chat-records-not-authoritative";
   }
 >;
@@ -1184,8 +1117,10 @@ function isRecordPlaneCommand(
     case "apply-chat-records":
     case "apply-chat-record-touches":
     case "apply-confirmed-chat-mutation":
-    case "apply-chat-record-delta":
+    case "apply-unlisted-chat-rows":
+    case "apply-chat-record-deltas":
     case "mark-chat-records-authoritative":
+    case "note-chat-record-list-cycle":
     case "mark-chat-records-not-authoritative":
       return true;
     default:
@@ -1223,11 +1158,17 @@ function applyRecordPlaneCommand(
     case "apply-confirmed-chat-mutation":
       source.applyConfirmedChatMutation(command.payload.mutation);
       return;
-    case "apply-chat-record-delta":
-      source.applyChatRecordDelta(command.payload.delta);
+    case "apply-unlisted-chat-rows":
+      source.applyUnlistedChatRows(command.payload.change);
+      return;
+    case "apply-chat-record-deltas":
+      source.applyChatRecordDeltas(command.payload.deltas);
       return;
     case "mark-chat-records-authoritative":
       source.markChatRecordListAuthoritative();
+      return;
+    case "note-chat-record-list-cycle":
+      source.noteChatRecordListCycle(command.payload.statusCycle);
       return;
     case "mark-chat-records-not-authoritative":
       source.markChatRecordListNotAuthoritative();
@@ -1325,6 +1266,9 @@ function applyArgumentCommand(
       return;
     case "discard-write-command":
       source.discardWriteCommand(command.payload.commandId);
+      return;
+    case "observe-lane-pins":
+      source.observeLanePins(command.payload);
       return;
     case "detach-transport":
       // Ends the transport while the replica lives on. The member is

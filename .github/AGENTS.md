@@ -100,8 +100,12 @@ rerun CI.
   hashes only the file it lints. `build` keeps the desktop renderer's
   React-compiled modules instead (`TRAYCER_REACT_COMPILER_CACHE_DIR`, read by
   `clients/desktop/scripts/react-compiler-plugin.ts`), keyed on each module's
-  code, the compiler options and `bun.lock`, so a renderer change recompiles
-  only the modules it changed. A failed compile is never stored. The build
+  code, compiler options, configuration and installed compiler dependencies.
+  Both jobs can restore an older lock’s archive because each module checks
+  these inputs before reuse. A failed compile is never stored. `test.yml`'s macOS
+  packaging job restores the same cache from `main` and never saves it; an
+  entry is keyed on the module's path from the Vite root, so the Linux entries
+  hit there. The build
   lane sets `NX_LEGACY_AFFECTED=false`, so it runs the build tasks whose own
   inputs changed rather than every target of a touched project. Desktop's
   build depends on no other build: it compiles protocol, gui-app and
@@ -109,6 +113,8 @@ rerun CI.
   of its own. html-source is an implicit dependency of desktop, so a change
   to its production files still selects desktop's build. Protocol's build
   still runs when a protocol input changes.
+- Don't cache Bun's package store on Linux runners, because restoring it takes
+  longer than the install.
 - A protocol test file over 10 s fails the `test (@traycer/protocol)` leg
   unless `protocol/test-budget-allowlist.json` names it with a reason. It runs
   once more alone first, because a file's time on the runner moves by half

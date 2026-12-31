@@ -21,15 +21,23 @@ import { buildHostClaimCommand } from "../host-claim";
 import { forgetCliTeamHostToken } from "../../internal/cli-host-tokens";
 import type { CommandContext } from "../../runner/runner";
 import {
+  cliCredentialsPath,
   hostEnrollmentRecordPath,
   hostPidMetadataPath,
 } from "../../store/paths";
 import { CLI_CLIENT_IDENTITY } from "../../cli-version";
+import { completeCredentialsReserve } from "../../internal/__tests__/credentials-reserve-test-support";
 import { nextCasePerson } from "../../internal/__tests__/case-person-test-support";
 import {
   removeStoredSignIn,
   seedStoredSignIn,
 } from "../../__tests__/support/stored-sign-in";
+
+await vi.hoisted(async () => {
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
 
 const HOST_ID = "11111111-1111-4111-8111-111111111111";
 const OTHER_HOST_ID = "22222222-2222-4222-8222-222222222222";
@@ -609,8 +617,13 @@ async function publishHost(
 function installFetch(): void {
   vi.stubGlobal(
     "fetch",
-    async (input: RequestInfo | URL): Promise<Response> => {
+    async (
+      input: RequestInfo | URL,
+      init: RequestInit | undefined,
+    ): Promise<Response> => {
       const url = new URL(requestUrl(input));
+      if (url.pathname.endsWith("/team-release") && init?.method === "GET")
+        return new Response(null, { status: 404 });
       if (harness.state.offline) throw new TypeError("fetch failed");
       if (url.pathname === "/api/v3/user/negotiated") {
         return acceptedIdentity();
@@ -831,6 +844,9 @@ beforeEach(async () => {
   harness.state.lifecycleEvents.length = 0;
   harness.state.onPrompt = null;
   await seedStoredSignIn(harness.state.signIn, person.userId);
+  // The reserve writer shares the pass file's lock. Finish it on real time
+  // before the fake confirmation clock can exhaust the final discard's budget.
+  await completeCredentialsReserve(cliCredentialsPath(config.environment));
   const secondComputerTokens = new Map([
     [HOST_ID, { token: OLD_PASS, expiresAtMs: Date.now() + 3_600_000 }],
     [OTHER_HOST_ID, { token: OTHER_PASS, expiresAtMs: Date.now() + 3_600_000 }],

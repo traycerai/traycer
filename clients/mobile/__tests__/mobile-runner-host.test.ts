@@ -1,3 +1,18 @@
+import { assertListReadEquivalence } from "@traycer/protocol/common/__tests__/list-check-equivalence";
+import {
+  CHECK_BODY_BYTES,
+  LIST_CHECK_HEADER,
+  LIST_CHECK_ROUTES,
+  PHONE_BASE_TOTAL_BYTES,
+  canonicalJsonStringify,
+  listAnswerDigest,
+  listRowTag,
+} from "@traycer/protocol/common/list-check";
+import { fetchRegisteredHostsViaHttp } from "@traycer-clients/shared/host-client/remote-fetcher";
+import { readCheckedSandboxList } from "@/hooks/sandboxes/checked-sandbox-list";
+import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import { manualRedirectFetch } from "../src/manual-redirect-fetch";
+import { nativeRequest } from "../src/native-environment-transport";
 import {
   afterEach,
   beforeEach,
@@ -24,6 +39,11 @@ import type {
 } from "@traycer-clients/shared/platform/runner-host";
 import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import {
+  ENVIRONMENT_PROVIDERS_RESULT,
+  ENVIRONMENT_SECRETS_ANSWERS,
+  environmentProvidersFetch,
+} from "@traycer-clients/shared/test-fixtures/environment-providers-answers";
+import {
   AUTH_ERROR_STORE_UNAVAILABLE,
   AuthService,
 } from "@/lib/auth/auth-service";
@@ -41,6 +61,7 @@ import {
 } from "./connector-return-fixtures";
 import { createAuthBoundHostDirectory } from "@/lib/host/auth-bound-host-directory";
 import type { HostDirectoryService } from "@/lib/host/host-directory-service";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { MobileSandboxArtifacts } from "../src/sandbox-artifacts-plugin";
 import {
@@ -104,8 +125,13 @@ vi.mock("@/lib/windows/browser-unload-protection", () => ({
 
 const nativeMocks = vi.hoisted(() => ({
   browserOpen: vi.fn(),
+  canOpenUrl: vi.fn(),
   httpRequests: new Array<HttpOptions>(),
-  httpAnswers: new Array<{ readonly status: number; readonly data: unknown }>(),
+  httpAnswers: new Array<{
+    readonly status: number;
+    readonly data: unknown;
+    readonly headers?: Record<string, string>;
+  }>(),
   storageKeys: vi.fn(),
   storageGet: vi.fn(),
   storageSet: vi.fn(),
@@ -199,7 +225,7 @@ vi.mock("@capacitor/core", async (importOriginal) => {
         return {
           status: answer?.status ?? 302,
           data: answer?.data ?? "",
-          headers: {},
+          headers: answer?.headers ?? {},
           url: options.url,
         };
       },
@@ -335,6 +361,7 @@ function fireNetworkCallbackOnly(status: {
 vi.mock("@capacitor/app-launcher", () => ({
   AppLauncher: {
     openUrl: nativeMocks.browserOpen,
+    canOpenUrl: nativeMocks.canOpenUrl,
   },
 }));
 
@@ -366,7 +393,10 @@ const runnerOptions: MobileRunnerHostOptions = {
   linkCodeScanner: null,
   deviceDescriber: null,
   linkLoginDeepLinks: null,
+  webhookLinks: null,
   connectorReturns: null,
+  connectorAppLinks: null,
+  connectorLinks: null,
   // The native save leg has its own suite (`file-save.test.ts`); `null` is
   // the dev-web answer, and keeps the plugin pair out of these tests.
   fileSave: null,
@@ -377,6 +407,7 @@ const runnerOptions: MobileRunnerHostOptions = {
   // `null` is every other platform's answer.
   systemBack: null,
   statusBarTap: null,
+  haptics: null,
   deviceDictation: null,
   appBadge: null,
   hostPageView: null,
@@ -557,11 +588,15 @@ function runnerAround(
     linkCodeScanner: null,
     deviceDescriber: null,
     linkLoginDeepLinks: null,
+    webhookLinks: null,
     connectorReturns: null,
+    connectorAppLinks: null,
+    connectorLinks: null,
     fileSave: null,
     canCopyImages: true,
     systemBack: null,
     statusBarTap: null,
+    haptics: null,
     deviceDictation: null,
     appBadge: null,
     hostPageView: null,
@@ -638,11 +673,15 @@ function runnerWithAuthSheet(
     linkCodeScanner: null,
     deviceDescriber: null,
     linkLoginDeepLinks: null,
+    webhookLinks: null,
     connectorReturns: null,
+    connectorAppLinks: null,
+    connectorLinks: null,
     fileSave: null,
     canCopyImages: true,
     systemBack: null,
     statusBarTap: null,
+    haptics: null,
     deviceDictation: null,
     appBadge: null,
     hostPageView: null,
@@ -718,11 +757,15 @@ function runnerWithVoiceAudio(voiceAudio: MobileVoiceAudio): MobileRunnerHost {
     linkCodeScanner: null,
     deviceDescriber: null,
     linkLoginDeepLinks: null,
+    webhookLinks: null,
     connectorReturns: null,
+    connectorAppLinks: null,
+    connectorLinks: null,
     fileSave: null,
     canCopyImages: true,
     systemBack: null,
     statusBarTap: null,
+    haptics: null,
     deviceDictation: null,
     appBadge: null,
     hostPageView: null,
@@ -1009,6 +1052,22 @@ describe("MobileRunnerHost", () => {
     ]);
   });
 
+  it.each(ENVIRONMENT_SECRETS_ANSWERS)(
+    "counts an environment's providers from $server",
+    async ({ secrets }) => {
+      const fetchMock = vi.fn<typeof fetch>(environmentProvidersFetch(secrets));
+      vi.stubGlobal("fetch", fetchMock);
+
+      await expect(
+        runner(null).getEnvironmentProviders("fake-bearer", "env-1"),
+      ).resolves.toEqual(ENVIRONMENT_PROVIDERS_RESULT);
+      expect(fetchMock.mock.calls.map(([input]) => input)).toEqual([
+        "http://localhost:32350/api/v3/environments/env-1/secrets?omit=holders,removed",
+        "http://localhost:32350/api/v3/environments/env-1/secrets/harness-connections",
+      ]);
+    },
+  );
+
   it("sends force only for a manual suspend through the phone transport", async () => {
     const host = runner(null);
     const sandboxFetch = vi
@@ -1105,6 +1164,7 @@ describe("MobileRunnerHost", () => {
       { status: 200, data: { builds: [] } },
       { status: 200, data: { text: "build log", before: null, detail: null } },
       { status: 200, data: { buildId: "build-new" } },
+      { status: 200, data: { buildIds: ["build-new"] } },
       {
         status: 200,
         data: {
@@ -1144,6 +1204,9 @@ describe("MobileRunnerHost", () => {
       host.rebuildSandboxSetup("bearer", "env-1", approval),
     ).resolves.toEqual({ kind: "ok", value: { buildId: "build-new" } });
     await expect(
+      host.cancelSandboxSetupBuild("bearer", "env-1", approval),
+    ).resolves.toEqual({ kind: "ok", value: { buildIds: ["build-new"] } });
+    await expect(
       host.useSandboxSetupBuild("bearer", "env-1", "build-1", 7),
     ).resolves.toEqual({
       kind: "ok",
@@ -1174,6 +1237,11 @@ describe("MobileRunnerHost", () => {
       },
       {
         url: "http://localhost:5010/api/sandboxes/setup/environments/env-1/rebuild",
+        method: "POST",
+        data: approval,
+      },
+      {
+        url: "http://localhost:5010/api/sandboxes/setup/environments/env-1/cancel",
         method: "POST",
         data: approval,
       },
@@ -1453,6 +1521,715 @@ describe("MobileRunnerHost", () => {
       return auth;
     }
 
+    async function phoneLists() {
+      const stored = storedFixtureUser();
+      nativeMocks.storage.set(CREDENTIALS_KEY, JSON.stringify(stored));
+      vi.stubGlobal(
+        "fetch",
+        vi.fn<typeof fetch>(async (input) =>
+          String(input).includes("/api/v3/hosts")
+            ? Response.json({ hosts: [] })
+            : userRecord(),
+        ),
+      );
+      const host = runner(null);
+      const auth = authService(host);
+      await auth.start();
+      await host.refreshHostFleet();
+      vi.stubGlobal("fetch", manualRedirectFetch(fetch, nativeRequest));
+      let order = 0;
+      const sandboxes = async () => {
+        const session = auth.beginSandboxListQuery(stored.user.id);
+        if (!session) throw new Error("Missing account query");
+        const result = await readCheckedSandboxList(
+          session,
+          "chat-dock:timer",
+          session.current,
+          ++order,
+        );
+        if (!result || !session.current()) {
+          result?.discard();
+          return null;
+        }
+        result.commit();
+        return result.response;
+      };
+      const hosts = async () => {
+        const listing = await host.listRegisteredHosts(stored.token);
+        if (listing.kind !== "ok") throw new Error("Missing directory");
+        expect(host.fleetHoldsListing(listing.response)).toBe(true);
+        return listing.response;
+      };
+      return { host, stored, hosts, sandboxes };
+    }
+
+    const listRows = {
+      hosts: [
+        registryRow("one", "offline", null),
+        registryRow("two", "connectable", null),
+      ],
+      sandboxes: [
+        sandboxSummaryFixture({ id: "first" }),
+        sandboxSummaryFixture({ id: "second" }),
+      ],
+    };
+
+    it.each(["hosts", "sandboxes"] as const)(
+      "matches whole %s reads through the native bridge, including rollback",
+      async (operation) => {
+        const phone = await phoneLists();
+        const query =
+          operation === "hosts" ? { include: "sandboxState,owner,pqKey" } : {};
+        const hint = { [LIST_CHECK_HEADER]: operation + "/1" };
+        const rows = listRows[operation];
+        const original = { [operation]: rows };
+        const changed = { ...rows[0], displayName: "Changed" };
+        const edited = { [operation]: [rows[1], changed] };
+        const digest = (data: object) =>
+          listAnswerDigest(operation, query, data);
+        const base = digest(original);
+        const next = digest(edited);
+        const observations = [
+          { data: original, check: null },
+          {
+            data: original,
+            check: { rev: 1, kind: "unchanged", base, digest: base },
+          },
+          {
+            data: edited,
+            check: {
+              rev: 1,
+              kind: "patch",
+              base,
+              digest: next,
+              order: [1, changed],
+            },
+          },
+          {
+            data: original,
+            check: {
+              rev: 1,
+              kind: "whole",
+              base: next,
+              digest: base,
+              data: original,
+            },
+          },
+          {
+            data: edited,
+            check: { rev: 1, kind: "patch", base, digest: next, order: [1, 0] },
+            fallback: true,
+          },
+          { data: original, check: { status: 404 }, fallback: true, old: true },
+          { data: original, check: null, old: true },
+          { data: original, check: null },
+          {
+            data: original,
+            check: { rev: 1, kind: "unchanged", base, digest: base },
+          },
+        ];
+        let previous: object | null = null;
+        await assertListReadEquivalence(
+          observations,
+          async ({ data }) => {
+            nativeMocks.httpAnswers.push({ status: 200, data, headers: hint });
+            const result =
+              operation === "hosts"
+                ? await fetchRegisteredHostsViaHttp(
+                    runnerOptions.authnBaseUrl,
+                    phone.stored.token,
+                  )
+                : await phone.host.listSandboxes(
+                    phone.stored.token,
+                    "phone-directory:focus",
+                  );
+            if (result.kind !== "ok") throw new Error("Ordinary read failed");
+            expect(nativeMocks.httpRequests.at(-1)?.method).toBe("GET");
+            return result.response;
+          },
+          async ({ data, check, fallback, old }) => {
+            const start = nativeMocks.httpRequests.length;
+            if (check)
+              nativeMocks.httpAnswers.push({
+                status: check.status ?? 200,
+                data: check,
+              });
+            if (!check || fallback)
+              nativeMocks.httpAnswers.push({
+                status: 200,
+                data,
+                headers: old ? {} : hint,
+              });
+            const answer = await phone[operation]();
+            expect(answer).not.toBe(previous);
+            previous = answer;
+            const sent = nativeMocks.httpRequests.slice(start);
+            expect(sent.map((request) => request.method)).toEqual(
+              fallback ? ["POST", "GET"] : [check ? "POST" : "GET"],
+            );
+            if (check) {
+              expect(sent[0].disableRedirects).toBe(true);
+              expect(new URL(sent[0].url).pathname).toBe(
+                LIST_CHECK_ROUTES[operation],
+              );
+              const input =
+                check.base === next || check.status === 404
+                  ? [rows[1], changed]
+                  : rows;
+              const proof = canonicalJsonStringify({
+                ...query,
+                check: {
+                  rev: 1,
+                  base: digest({ [operation]: input }),
+                  map: input
+                    .map((row) => listRowTag(operation, query, row))
+                    .join(""),
+                },
+              });
+              expect(sent[0].data === proof).toBe(true);
+              expect(
+                new TextEncoder().encode(proof).length,
+              ).toBeLessThanOrEqual(CHECK_BODY_BYTES);
+            }
+            return answer;
+          },
+        );
+      },
+    );
+
+    it.each(["older first", "newer first"])(
+      "keeps the newer directory and its hint during rollback (%s)",
+      async (order) => {
+        const phone = await phoneLists();
+        const original = { hosts: listRows.hosts };
+        nativeMocks.httpAnswers.push({
+          status: 200,
+          data: original,
+          headers: { [LIST_CHECK_HEADER]: "hosts/1" },
+        });
+        await phone.hosts();
+        const query = { include: "sandboxState,owner,pqKey" };
+        const base = listAnswerDigest("hosts", query, original);
+        const latest = { hosts: [listRows.hosts[1]] };
+        const digest = listAnswerDigest("hosts", query, latest);
+        const started = Promise.withResolvers<void>();
+        const older = Promise.withResolvers<Response>();
+        const newer = Promise.withResolvers<Response>();
+        const second = Promise.withResolvers<void>();
+        const transport = vi
+          .fn<typeof fetch>()
+          .mockImplementationOnce(() => {
+            started.resolve();
+            return older.promise;
+          })
+          .mockImplementationOnce(() => {
+            second.resolve();
+            return newer.promise;
+          })
+          .mockResolvedValueOnce(Response.json({ hosts: [] }));
+        vi.stubGlobal("fetch", transport);
+        const refresh = phone.host.refreshHostFleet();
+        await started.promise;
+        const listing = phone.hosts();
+        await second.promise;
+        const complete = () =>
+          newer.resolve(
+            Response.json({ rev: 1, kind: "patch", base, digest, order: [1] }),
+          );
+        if (order === "older first") {
+          older.resolve(new Response(null, { status: 404 }));
+          expect((await refresh).kind).toBe("published");
+          expect(phone.host.selectionFleet.snapshot().registryComplete).toBe(
+            false,
+          );
+          complete();
+          expect(await listing).toEqual(latest);
+        } else {
+          complete();
+          expect(await listing).toEqual(latest);
+          older.resolve(new Response(null, { status: 404 }));
+          expect((await refresh).kind).toBe("published");
+        }
+        expect(transport.mock.calls.map(([, init]) => init?.method)).toEqual(
+          order === "older first" ? ["POST", "POST", "GET"] : ["POST", "POST"],
+        );
+        expect(phone.host.selectionFleet.snapshot().registryHostIds).toEqual([
+          "two",
+        ]);
+        vi.stubGlobal("fetch", manualRedirectFetch(fetch, nativeRequest));
+        nativeMocks.httpAnswers.push({
+          status: 200,
+          data: { rev: 1, kind: "unchanged", base: digest, digest },
+        });
+        expect(await phone.hosts()).toEqual(latest);
+        expect(nativeMocks.httpRequests.at(-1)?.method).toBe("POST");
+      },
+    );
+
+    it.each([
+      [404, 200],
+      [404, 401],
+      [404, 500],
+      [200, 200], // Malformed check answer
+      [401, null],
+      [403, null],
+      [500, null],
+    ] as const)(
+      "delivers a late directory %i (recovery %s) without replacing the newer fleet base",
+      async (status, recovery) => {
+        const phone = await phoneLists();
+        const seed = { hosts: listRows.hosts };
+        nativeMocks.httpAnswers.push({
+          status: 200,
+          data: seed,
+          headers: { [LIST_CHECK_HEADER]: "hosts/1" },
+        });
+        await phone.hosts();
+        const query = { include: "sandboxState,owner,pqKey" };
+        const base = listAnswerDigest("hosts", query, seed);
+        const latest = { hosts: [seed.hosts[1]] };
+        const digest = listAnswerDigest("hosts", query, latest);
+        const sent = Promise.withResolvers<void>();
+        const reply = Promise.withResolvers<Response>();
+        const transport = vi
+          .fn<typeof fetch>()
+          .mockImplementationOnce(() => {
+            sent.resolve();
+            return reply.promise;
+          })
+          .mockResolvedValueOnce(
+            Response.json({ rev: 1, kind: "patch", base, digest, order: [1] }),
+          )
+          .mockResolvedValueOnce(
+            Response.json(seed, { status: recovery ?? 200 }),
+          );
+        vi.stubGlobal("fetch", transport);
+        const listing = phone.host.listRegisteredHosts(phone.stored.token);
+        await sent.promise;
+        expect(await phone.host.refreshHostFleet()).toEqual({
+          kind: "published",
+        });
+        reply.resolve(new Response(null, { status }));
+        const outcome = recovery ?? status;
+        expect(await listing).toStrictEqual(
+          outcome === 200
+            ? { kind: "ok", response: seed }
+            : outcome === 500
+              ? { kind: "network-error" }
+              : { kind: "unauthorized", status: outcome },
+        );
+        expect(transport.mock.calls.map(([, init]) => init?.method)).toEqual(
+          recovery ? ["POST", "POST", "GET"] : ["POST", "POST"],
+        );
+        if (recovery)
+          expect(transport.mock.calls[2][1]?.signal).toBe(
+            transport.mock.calls[0][1]?.signal,
+          );
+        expect(phone.host.selectionFleet.snapshot().registryHostIds).toEqual([
+          "two",
+        ]);
+        vi.stubGlobal("fetch", manualRedirectFetch(fetch, nativeRequest));
+        nativeMocks.httpAnswers.push({
+          status: 200,
+          data: { rev: 1, kind: "unchanged", base: digest, digest },
+        });
+        expect(await phone.hosts()).toStrictEqual(latest);
+        expect(nativeMocks.httpRequests.at(-1)?.method).toBe("POST");
+      },
+    );
+
+    it("does not repeat an in-flight directory recovery when a newer fleet publishes", async () => {
+      const phone = await phoneLists();
+      nativeMocks.httpAnswers.push({
+        status: 200,
+        data: { hosts: [] },
+        headers: { [LIST_CHECK_HEADER]: "hosts/1" },
+      });
+      await phone.hosts();
+      const sent = Promise.withResolvers<void>();
+      const recovery = Promise.withResolvers<Response>();
+      const transport = vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(new Response(null, { status: 404 }))
+        .mockImplementationOnce(() => {
+          sent.resolve();
+          return recovery.promise;
+        })
+        .mockResolvedValueOnce(Response.json({ hosts: listRows.hosts }));
+      vi.stubGlobal("fetch", transport);
+      const listing = phone.host.listRegisteredHosts(phone.stored.token);
+      await sent.promise;
+      expect(await phone.host.refreshHostFleet()).toEqual({
+        kind: "published",
+      });
+      recovery.resolve(new Response(null, { status: 403 }));
+      expect(await listing).toEqual({ kind: "unauthorized", status: 403 });
+      expect(transport.mock.calls.map(([, init]) => init?.method)).toEqual([
+        "POST",
+        "GET",
+        "GET",
+      ]);
+    });
+
+    it("keeps absent, null and pinned keys through a lastSeenAt-only patch", async () => {
+      clearHostKeyPinStore();
+      try {
+        const phone = await phoneLists();
+        const pinned = {
+          ...registryRow("keyed", "connectable", null),
+          publicKey: staticKeyHex("phone-patch"),
+          pqPublicKey: pqKeyWire("phone-patch"),
+        };
+        const seed = {
+          hosts: [
+            listRows.hosts[0],
+            { ...listRows.hosts[1], pqPublicKey: null },
+            pinned,
+          ],
+        };
+        const changed = {
+          ...pinned,
+          status: { ...pinned.status, lastSeenAt: "2026-12-29T00:00:00.000Z" },
+        };
+        const latest = { hosts: [seed.hosts[0], seed.hosts[1], changed] };
+        const query = { include: "sandboxState,owner,pqKey" };
+        const base = listAnswerDigest("hosts", query, seed);
+        const digest = listAnswerDigest("hosts", query, latest);
+        nativeMocks.httpAnswers.push(
+          {
+            status: 200,
+            data: seed,
+            headers: { [LIST_CHECK_HEADER]: "hosts/1" },
+          },
+          {
+            status: 200,
+            data: {
+              rev: 1,
+              kind: "patch",
+              base,
+              digest,
+              order: [0, 1, changed],
+            },
+          },
+          {
+            status: 200,
+            data: { rev: 1, kind: "unchanged", base: digest, digest },
+          },
+        );
+        await phone.hosts();
+        expect(await phone.hosts()).toStrictEqual(latest);
+        expect(await phone.hosts()).toStrictEqual(latest);
+        expect(
+          heldHostPqKey(pinned.hostId, pinned.publicKey) === pinned.pqPublicKey,
+        ).toBe(true);
+        expect(
+          nativeMocks.httpRequests.map((request) => request.method),
+        ).toEqual(["GET", "POST", "POST"]);
+      } finally {
+        clearHostKeyPinStore();
+      }
+    });
+
+    it("drops a fleet refresh before dispatch when an unhinted directory wins during credential lookup", async () => {
+      const phone = await phoneLists();
+      const lookup = Promise.withResolvers<StoredCredentials | null>();
+      const get = vi
+        .spyOn(phone.host.tokenStore, "get")
+        .mockReturnValueOnce(lookup.promise);
+      try {
+        const refresh = phone.host.refreshHostFleet();
+        nativeMocks.httpAnswers.push({
+          status: 200,
+          data: { hosts: listRows.hosts },
+        });
+        await phone.hosts();
+        lookup.resolve(phone.stored);
+        expect(await refresh).toEqual({ kind: "published" });
+        expect(
+          nativeMocks.httpRequests.map((request) => request.method),
+        ).toEqual(["GET"]);
+        expect(phone.host.selectionFleet.snapshot().registryHostIds).toEqual([
+          "one",
+          "two",
+        ]);
+      } finally {
+        get.mockRestore();
+      }
+    });
+
+    it.each(["ordinary", "hinted", "recovery", "patch"])(
+      "pins a late %s fleet answer without replacing the newer keyless directory",
+      async (mode) => {
+        clearHostKeyPinStore();
+        try {
+          const phone = await phoneLists();
+          const row = {
+            ...registryRow("late", "connectable", null),
+            publicKey: staticKeyHex("late"),
+          };
+          const pqPublicKey = pqKeyWire("late");
+          const older = { hosts: [{ ...row, pqPublicKey }] };
+          const newer = { hosts: [row, listRows.hosts[1]] };
+          const digest = (data: object) =>
+            listAnswerDigest(
+              "hosts",
+              { include: "sandboxState,owner,pqKey" },
+              data,
+            );
+          const hint = { [LIST_CHECK_HEADER]: "hosts/1" };
+          const transport = vi.fn<typeof fetch>();
+          if (mode === "patch" || mode === "recovery") {
+            nativeMocks.httpAnswers.push({
+              status: 200,
+              data: { hosts: [] },
+              headers: hint,
+            });
+            await phone.hosts();
+            if (mode === "recovery")
+              transport.mockResolvedValueOnce(
+                new Response(null, { status: 404 }),
+              );
+          }
+          const answer = (data: { hosts: HostListItem[] }) =>
+            mode === "patch"
+              ? Response.json({
+                  rev: 1,
+                  kind: "patch",
+                  base: digest({ hosts: [] }),
+                  digest: digest(data),
+                  order: data.hosts,
+                })
+              : Response.json(data, {
+                  headers: mode === "ordinary" ? {} : hint,
+                });
+          const sent = Promise.withResolvers<void>();
+          const pending = Promise.withResolvers<Response>();
+          transport
+            .mockImplementationOnce(() => {
+              sent.resolve();
+              return pending.promise;
+            })
+            .mockResolvedValueOnce(answer(newer))
+            .mockResolvedValueOnce(
+              mode === "ordinary"
+                ? answer(newer)
+                : Response.json({
+                    rev: 1,
+                    kind: "unchanged",
+                    base: digest(newer),
+                    digest: digest(newer),
+                  }),
+            );
+          vi.stubGlobal("fetch", transport);
+          const refresh = phone.host.refreshHostFleet();
+          await sent.promise;
+          expect(await phone.hosts()).toStrictEqual(newer);
+          const published = phone.host.selectionFleet.snapshot();
+          pending.resolve(answer(older));
+          expect(await refresh).toEqual({ kind: "published" });
+          expect(phone.host.selectionFleet.snapshot()).toEqual(published);
+          expect
+            .soft(heldHostPqKey(row.hostId, row.publicKey) === pqPublicKey)
+            .toBe(true);
+          const next = await phone.host.listRegisteredHosts(phone.stored.token);
+          expect(next).toStrictEqual({
+            kind: "ok",
+            response: { hosts: [listRows.hosts[1]] },
+          });
+          expect(transport.mock.calls.map(([, init]) => init?.method)).toEqual([
+            ...(mode === "recovery" ? ["POST"] : []),
+            mode === "patch" ? "POST" : "GET",
+            mode === "patch" ? "POST" : "GET",
+            mode === "ordinary" ? "GET" : "POST",
+          ]);
+        } finally {
+          clearHostKeyPinStore();
+        }
+      },
+    );
+
+    it.each([
+      ["cold", '{"hosts":[]}', "published"],
+      ["cold", "<html>proxy</html>", "unavailable"],
+      ["cold", '{"hosts":null}', "unavailable"],
+      ["cold", "500", "unavailable"],
+      ["cold", "timeout", "unavailable"],
+      ["recovery", '{"hosts":[]}', "published"],
+      ["recovery", "500", "unavailable"],
+      ["recovery", "timeout", "unavailable"],
+      ["recovery", "<html>proxy</html>", "unavailable"],
+      ["recovery", '{"hosts":null}', "unavailable"],
+    ])(
+      "reports the outcome of a superseded %s fleet GET returning %s",
+      async (start, body, expected) => {
+        const phone = await phoneLists();
+        const pending = Promise.withResolvers<Response>();
+        const sent = Promise.withResolvers<void>();
+        const transport = vi.fn<typeof fetch>();
+        if (start === "recovery") {
+          nativeMocks.httpAnswers.push({
+            status: 200,
+            data: { hosts: [] },
+            headers: { [LIST_CHECK_HEADER]: "hosts/1" },
+          });
+          await phone.hosts();
+          transport.mockResolvedValueOnce(new Response(null, { status: 404 }));
+        }
+        transport
+          .mockImplementationOnce(() => {
+            sent.resolve();
+            return pending.promise;
+          })
+          .mockResolvedValueOnce(Response.json({ hosts: listRows.hosts }));
+        vi.stubGlobal("fetch", transport);
+        const refresh = phone.host.refreshHostFleet();
+        await sent.promise;
+        await phone.hosts();
+        const published = phone.host.selectionFleet.snapshot();
+        if (body === "timeout")
+          pending.reject(new DOMException("Timed out", "TimeoutError"));
+        else
+          pending.resolve(
+            new Response(body, { status: body === "500" ? 500 : 200 }),
+          );
+        expect(await refresh).toEqual({ kind: expected });
+        expect(phone.host.selectionFleet.snapshot()).toEqual(published);
+        expect(transport.mock.calls.map(([, init]) => init?.method)).toEqual(
+          start === "recovery" ? ["POST", "GET", "GET"] : ["GET", "GET"],
+        );
+      },
+    );
+
+    it.each(["rotate", "sign out"])(
+      "retires both pending checks before late recovery on %s",
+      async (change) => {
+        const phone = await phoneLists();
+        for (const operation of ["hosts", "sandboxes"] as const) {
+          nativeMocks.httpAnswers.push({
+            status: 200,
+            data: { [operation]: [] },
+            headers: { [LIST_CHECK_HEADER]: operation + "/1" },
+          });
+          await phone[operation]();
+        }
+        const started = Promise.withResolvers<void>();
+        const answer = Promise.withResolvers<Response>();
+        const sends: string[] = [];
+        vi.stubGlobal(
+          "fetch",
+          vi.fn<typeof fetch>(async (url, init) => {
+            if (
+              !String(url).includes("/api/v3/hosts") &&
+              !String(url).includes("/api/sandboxes")
+            )
+              return userRecord();
+            sends.push(init?.method ?? "GET");
+            if (sends.length === 2) started.resolve();
+            if (init?.method === "POST") return answer.promise;
+            return Response.json({ hosts: [] });
+          }),
+        );
+        const fleet = phone.host.refreshHostFleet();
+        const sandboxes = phone.sandboxes();
+        await started.promise;
+        if (change === "sign out")
+          await phone.host.tokenStore.delete(phone.stored.token);
+        else
+          await phone.host.tokenStore.signIn(
+            { token: "rotated", refreshToken: "rotated-refresh" },
+            phone.stored.user,
+          );
+        answer.resolve(new Response(null, { status: 404 }));
+        expect(await fleet).toEqual({ kind: "superseded" });
+        expect(await sandboxes).toBeNull();
+        expect(sends).toEqual(["POST", "POST"]);
+        if (change === "rotate") {
+          const listing = await phone.host.listRegisteredHosts("rotated");
+          expect(listing.kind).toBe("ok");
+          expect(sends.at(-1)).toBe("GET");
+        }
+      },
+    );
+
+    it("stays on ordinary reads when an older bridge returns no headers", async () => {
+      const phone = await phoneLists();
+      for (const operation of ["hosts", "sandboxes"] as const) {
+        const data = { [operation]: [] };
+        for (let i = 0; i < 2; i++) {
+          nativeMocks.httpAnswers.push({ status: 200, data });
+          expect(await phone[operation]()).toEqual(data);
+        }
+      }
+      expect(nativeMocks.httpRequests.map((request) => request.method)).toEqual(
+        ["GET", "GET", "GET", "GET"],
+      );
+    });
+
+    it("evicts the older list when their combined wire bytes exceed the phone budget", async () => {
+      const phone = await phoneLists();
+      const padding = "x".repeat(PHONE_BASE_TOTAL_BYTES / 2);
+      nativeMocks.httpAnswers.push(
+        {
+          status: 200,
+          data: { hosts: [{ ...listRows.hosts[0], displayName: padding }] },
+          headers: { [LIST_CHECK_HEADER]: "hosts/1" },
+        },
+        {
+          status: 200,
+          data: { sandboxes: [{ ...listRows.sandboxes[0], future: padding }] },
+          headers: { [LIST_CHECK_HEADER]: "sandboxes/1" },
+        },
+        { status: 200, data: { hosts: [] } },
+      );
+      await phone.hosts();
+      expect((await phone.sandboxes())?.sandboxes).toHaveLength(1);
+      await phone.hosts();
+      expect(nativeMocks.httpRequests.at(-1)?.method).toBe("GET");
+    });
+
+    it.each([401, 403, 307, 308])(
+      "does not retry or redirect native checks after %i",
+      async (status) => {
+        const phone = await phoneLists();
+        for (const operation of ["hosts", "sandboxes"] as const) {
+          nativeMocks.httpAnswers.push(
+            {
+              status: 200,
+              data: { [operation]: [] },
+              headers: { [LIST_CHECK_HEADER]: operation + "/1" },
+            },
+            {
+              status,
+              data: {},
+              headers: { location: "https://elsewhere.invalid" },
+            },
+          );
+          await phone[operation]();
+          if (operation === "hosts") {
+            const listing = await phone.host.listRegisteredHosts(
+              phone.stored.token,
+            );
+            expect(listing.kind).toBe(
+              status < 400 ? "network-error" : "unauthorized",
+            );
+          } else {
+            await expect(phone.sandboxes()).rejects.toThrow();
+          }
+        }
+        expect(
+          nativeMocks.httpRequests.map((request) => [
+            request.method,
+            request.disableRedirects,
+          ]),
+        ).toEqual([
+          ["GET", true],
+          ["POST", true],
+          ["GET", true],
+          ["POST", true],
+        ]);
+      },
+    );
+
     function pushBinding(): PushBindingPluginSlice {
       return {
         boot: vi.fn(async () => ({
@@ -1528,12 +2305,33 @@ describe("MobileRunnerHost", () => {
         seed: (): void => {},
       },
       {
-        name: "an undecryptable item",
+        name: "an Android item evicted on read by secure storage 0.15",
         seed: (): void => {
           nativeMocks.storage.set(CREDENTIALS_KEY, "ciphertext");
-          nativeMocks.storageGet.mockRejectedValue(
-            new Error("Item with given key does not exist"),
+          nativeMocks.storageGet.mockImplementation(
+            async ({ key }: { key: string }) => {
+              nativeMocks.storage.delete(key);
+              throw new Error("Item with given key does not exist");
+            },
           );
+        },
+      },
+      {
+        name: "an undecodable iOS keychain item",
+        seed: (): void => {
+          nativeMocks.storage.set(CREDENTIALS_KEY, "invalid UTF-8");
+          nativeMocks.storageGet.mockRejectedValue(
+            Object.assign(new Error("Keychain error -26275: Decode error"), {
+              code: "-26275",
+            }),
+          );
+        },
+      },
+      {
+        name: "a malformed Android preference",
+        seed: (): void => {
+          nativeMocks.storage.set(CREDENTIALS_KEY, "malformed");
+          nativeMocks.storageGet.mockRejectedValue(new Error("bad base-64"));
         },
       },
       {
@@ -1561,6 +2359,26 @@ describe("MobileRunnerHost", () => {
         signedOutCause: "no-credentials",
       });
       expect(auth.getLastError()).toBeNull();
+      expect(credentialsReads()).toBeLessThanOrEqual(1);
+      expect(nativeMocks.storageRemove).not.toHaveBeenCalledWith({
+        key: CREDENTIALS_KEY,
+      });
+    });
+
+    it("keeps credentials while the iOS keychain is locked before first unlock", async () => {
+      const stored = storedFixtureUser();
+      nativeMocks.storage.set(CREDENTIALS_KEY, JSON.stringify(stored));
+      const locked = Object.assign(
+        new Error("Keychain error -25308: Interaction not allowed"),
+        { code: "-25308" },
+      );
+      const host = runnerWithFleet(() => Promise.resolve([]));
+      nativeMocks.storageKeys.mockRejectedValueOnce(locked);
+      await expect(host.secureStorage.get(CREDENTIALS_KEY)).rejects.toBe(
+        locked,
+      );
+      await expect(host.tokenStore.get()).resolves.toEqual(stored);
+      expect(nativeMocks.storageRemove).not.toHaveBeenCalled();
     });
 
     it("reports the store unavailable when the credentials read throws, and reads storage again on the next get", async () => {
@@ -1797,12 +2615,37 @@ describe("MobileRunnerHost", () => {
       registryRow("a-host", "connectable", null),
       registryRow("b-host", "unknown", null),
     ]);
-    await host.listRegisteredHosts("access-token");
+    await host.listRegisteredHosts("access-token", "phone-fleet:ring");
+
+    const [, init] = vi.mocked(fetch).mock.calls.at(-1) ?? [];
+    expect(new Headers(init?.headers).get("x-traycer-list-read")).toBe(
+      "phone-fleet:ring",
+    );
 
     expect(fleetRoutes(host)).toEqual([
       ["a-host", "relay"],
       ["b-host", "relay-unconfirmed"],
     ]);
+  });
+
+  it("labels a Send arrival on the phone directory request", async () => {
+    const { host } = await signedInOverRegistry([]);
+    const joined = vi.fn();
+    await host.listRegisteredHosts("access-token", { joined });
+    const [, init] = vi.mocked(fetch).mock.calls.at(-1) ?? [];
+    expect(new Headers(init?.headers).get("x-traycer-list-read")).toBe(
+      "registry-directory:ring",
+    );
+    expect(joined).not.toHaveBeenCalled();
+  });
+
+  it("sends the list-read header for sandbox directory reads", async () => {
+    const { host } = await signedInOverRegistry([]);
+    await host.listSandboxes("access-token", "phone-directory:focus");
+    const [, init] = vi.mocked(fetch).mock.calls.at(-1) ?? [];
+    expect(new Headers(init?.headers).get("x-traycer-list-read")).toBe(
+      "phone-directory:focus",
+    );
   });
 
   it("listRegisteredHosts asks for host keys and refuses a later missing key", async () => {
@@ -2571,6 +3414,11 @@ describe("MobileRunnerHost", () => {
       publicKey: remoteS,
       pqPublicKey,
     });
+    const teamComputer: HostListItem = {
+      ...registryRow("team-computer", "connectable", null),
+      kind: "machine",
+      owner: { kind: "team", id: "team-1", name: "Team" },
+    };
     const listing = (row: HostListItem): Promise<HostListFetchResult> =>
       Promise.resolve({ kind: "ok", response: { hosts: [row] } });
     const unreachable = (): Promise<HostListFetchResult> =>
@@ -2580,6 +3428,38 @@ describe("MobileRunnerHost", () => {
         .snapshot()
         .hosts.map((entry) => entry.hostId)
         .sort();
+
+    it.each(["installed app", "dev page"])(
+      "keeps a team computer out of selection when the personal computer goes offline in the %s",
+      async (entry) => {
+        const host =
+          entry === "dev page"
+            ? devFleet([() => listing(teamComputer)])
+            : (
+                await signedInOverRegistry([
+                  registryRow(devEntry.hostId, "connectable", null),
+                  teamComputer,
+                ])
+              ).host;
+        if (entry === "dev page") await host.refreshHostFleet();
+
+        const authority = mountTestSelectionAuthority({
+          hosts: host.selectionFleet.snapshot().hosts,
+          readyComputers: [devEntry.hostId, teamComputer.hostId],
+          authenticatedSessions: true,
+        });
+        expect(authority.snapshot().servingPeer).toEqual({
+          kind: "computer",
+          hostId: devEntry.hostId,
+        });
+
+        authority.goCold(devEntry.hostId);
+        authority.finishReturnDamping();
+
+        expect(authority.hasLiveTransport(teamComputer.hostId)).toBe(true);
+        expect(authority.snapshot().servingPeer).toEqual({ kind: "pool" });
+      },
+    );
 
     it("does not serve a retained keyless remote once its K is held", async () => {
       const host = devFleet([() => listing(remote(null)), unreachable]);
@@ -4094,6 +4974,25 @@ describe("MobileRunnerHost", () => {
     expect(receive).toHaveBeenCalledTimes(1);
     expect(nextReceive).toHaveBeenCalledWith(connectorReturnDelivery(0x36));
     nextSubscription.dispose();
+  });
+
+  it("asks the phone about Telegram only when its scheme is asked for", async () => {
+    nativeMocks.canOpenUrl.mockReset();
+    const host = runner(null);
+
+    expect(await host.getRegisteredUrlSchemes(["traycer", "slack"])).toEqual(
+      [],
+    );
+    expect(nativeMocks.canOpenUrl).not.toHaveBeenCalled();
+
+    nativeMocks.canOpenUrl.mockResolvedValueOnce({ value: true });
+    expect(await host.getRegisteredUrlSchemes(["slack", "tg"])).toEqual(["tg"]);
+    expect(nativeMocks.canOpenUrl).toHaveBeenCalledWith({
+      url: "tg://resolve",
+    });
+
+    nativeMocks.canOpenUrl.mockResolvedValueOnce({ value: false });
+    expect(await host.getRegisteredUrlSchemes(["tg"])).toEqual([]);
   });
 
   describe("onAuthCallback", () => {

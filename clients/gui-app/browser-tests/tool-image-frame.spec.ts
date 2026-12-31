@@ -110,7 +110,7 @@ for (const [family, finalId] of [
   }) => {
     await expect(
       page.locator(`[data-case="undecoded-${finalId}"] [role="status"]`),
-    ).toHaveText("Loading image");
+    ).toHaveText("Loading image…");
     await expectSameBox(page, `undecoded-${finalId}`, `loaded-${finalId}`);
   });
 }

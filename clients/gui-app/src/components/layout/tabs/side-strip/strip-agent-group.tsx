@@ -1,18 +1,25 @@
+import { useChatRowMove } from "@/hooks/chats/use-chat-row-move";
+import { usePausedService } from "@/stores/task-bots/paused-services-store";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { useChatRowOpenRef } from "@/components/epic-canvas/sidebar/use-chat-row-open-ref";
-import { useLayoutSettingPart } from "@/components/layout-editor/use-layout-surface";
 import { notificationChatOf } from "@/components/notifications/notification-chat";
 import { NotificationChatMark } from "@/components/notifications/notification-chat-mark";
+import { useFrontSentBot } from "@/components/task-bots/task-panel/use-draft-task-bots";
+import type { InitialChatHandoff } from "@/stores/epics/initial-chat-handoff-store";
+import { selectHostActiveSurfaceRefs } from "@/stores/tabs/selectors";
+import { useTabsStore } from "@/stores/tabs/store";
 import { OpenTaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { tileIntent } from "@/lib/canvas/tile-open/intent";
 import {
-  useRegisteredEpicLiveAgents,
+  type RegisteredEpicLiveAgent,
+  useRegisteredEpicDrawnAgents,
   useRegisteredEpicSessionHostId,
 } from "@/lib/epic-selectors";
 import { activateTabIntent, resourceEpicTabIntent } from "@/lib/tab-navigation";
-import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
+import { knownChatPublicId } from "@/lib/chats/held-chat-public-id";
+import { jumpOnPlacement } from "@/lib/chats/request-placed-transcript-jump";
 import {
   clearPaneOutline,
   flashPaneOf,
@@ -50,8 +57,7 @@ const NO_FOCUS = {
  * tab, so the strip stays one tablist and the selected tab is still the one
  * `aria-selected` names.
  *
- * Expanded shows five agents and then "Show N more"; the layout editor's
- * sample task's group is Side tab view's part on the canvas.
+ * Expanded shows five agents and then "Show N more".
  */
 export function StripAgentGroup(props: {
   readonly group: StripTaskGroup | null;
@@ -71,7 +77,12 @@ function StripAgentGroupBody(props: {
 }): ReactNode {
   const { group } = props;
   const activate = useNeedsYouActivation();
-  const part = useLayoutSettingPart("sideStripView");
+  const sent = useFrontSentBot(group.epicId, group.tabId);
+  const visible = useTabsStore(
+    (state) =>
+      sent !== null &&
+      selectHostActiveSurfaceRefs(state).some((ref) => ref.id === group.tabId),
+  );
   const fade =
     group.disclosure?.animate === true ? STRIP_AGENT_FADE_IN_CLASS : undefined;
   return (
@@ -80,17 +91,20 @@ function StripAgentGroupBody(props: {
       role="group"
       aria-labelledby={stripTaskRowId(group.tabId)}
       data-testid="strip-agent-group"
-      data-ghost={group.ghost ? "1" : undefined}
       // A collapsed task with nobody waiting keeps the group its chevron
       // controls, but out of the accessibility tree.
       hidden={group.rows.length === 0}
-      ref={group.epicId === null ? part : undefined}
       className={STRIP_AGENT_GROUP_CLASS}
     >
       {props.caption}
       {group.rows.map((row) => (
         <div key={row.agent.id} className={fade}>
-          <GroupRow group={group} row={row} onNeedsYou={activate} />
+          <GroupRow
+            group={group}
+            sent={visible && sent?.chatId === row.agent.id ? sent : null}
+            row={row}
+            onNeedsYou={activate}
+          />
         </div>
       ))}
       {group.more > 0 ? (
@@ -109,6 +123,7 @@ function StripAgentGroupBody(props: {
 }
 
 function GroupRow(props: {
+  readonly sent: InitialChatHandoff | null;
   readonly group: StripTaskGroup;
   readonly row: StripGroupRow;
   readonly onNeedsYou: (row: MergedNotificationRow) => void;
@@ -140,25 +155,33 @@ function GroupRow(props: {
       />
     );
   }
-  if (group.epicId === null) {
-    return (
-      <StripAgentRow
-        agent={row.agent}
-        onScreen={false}
-        onClick={undefined}
-        onHoverChange={undefined}
-      />
-    );
-  }
   return (
     <OpenAgentRow
       epicId={group.epicId}
       tabId={group.tabId}
       active={group.active}
+      sent={props.sent}
       agent={row.agent}
       prompt={row.prompt}
       onNeedsYou={onNeedsYou}
     />
+  );
+}
+
+// Only the label and color follow a sent draft. Hover, flash and click
+// still target the actual chat tile once the canvas has adopted it.
+function isOpeningBot(
+  sent: InitialChatHandoff | null,
+  agent: StripAgent,
+  live: RegisteredEpicLiveAgent | null,
+): boolean {
+  return (
+    sent !== null &&
+    agent.id === sent.chatId &&
+    agent.id === agent.openId &&
+    agent.titleKind === "bot" &&
+    live?.userId === sent.userId &&
+    live.hostId === sent.hostId
   );
 }
 
@@ -177,6 +200,7 @@ function GroupRow(props: {
  * whose chat is on screen outlines its pane.
  */
 function OpenAgentRow(props: {
+  readonly sent: InitialChatHandoff | null;
   readonly epicId: string;
   readonly tabId: string;
   readonly active: boolean;
@@ -185,23 +209,29 @@ function OpenAgentRow(props: {
   readonly onNeedsYou: (row: MergedNotificationRow) => void;
 }): ReactNode {
   const { epicId, tabId, active, agent, prompt, onNeedsYou } = props;
+  const pausedService = usePausedService(epicId, agent.id);
+  const move = useChatRowMove(epicId, agent.id);
   const refs = useMemo(
-    () => [{ epicId, agentId: agent.id }],
-    [epicId, agent.id],
+    () => [
+      { epicId, agentId: agent.id },
+      { epicId, agentId: agent.openId },
+    ],
+    [epicId, agent.id, agent.openId],
   );
-  const [live] = useRegisteredEpicLiveAgents(refs);
+  const [live, opened] = useRegisteredEpicDrawnAgents(refs);
+  // The row opens its waiting worker, under that worker's own name and host.
+  const opensOwn = agent.openId === agent.id;
   const sessionHostId = useRegisteredEpicSessionHostId(epicId);
   const openRef = useChatRowOpenRef({
     epicId,
-    nodeId: agent.id,
-    nodeName: agent.title ?? "",
-    ownerHostId: live?.hostId ?? null,
-    ownerUserId: live?.userId ?? null,
+    nodeId: agent.openId,
+    nodeName: (opensOwn ? agent.title : opened?.title) ?? "",
+    ownerHostId: opened?.hostId ?? null,
+    ownerUserId: opened?.userId ?? null,
     sessionHostId,
   });
-  const { openTile } = useEpicTileNavigation();
+  const { openTileReportingPlacement } = useEpicTileNavigation();
   const navigate = useNavigate();
-  const requestJump = useChatTranscriptJumpStore((state) => state.requestJump);
   const identity = useMemo(() => openRef(), [openRef]);
   const onScreen = useAgentOnScreen(tabId, identity);
   const [hovering, setHovering] = useState(false);
@@ -217,7 +247,9 @@ function OpenAgentRow(props: {
   return (
     <StripAgentRow
       agent={agent}
-      onScreen={onScreen !== null}
+      move={move}
+      pausedService={pausedService}
+      onScreen={onScreen !== null || isOpeningBot(props.sent, agent, live)}
       onHoverChange={setHovering}
       leadMark={
         <OpenTaskChatMark
@@ -241,8 +273,24 @@ function OpenAgentRow(props: {
           return;
         }
         const node = openRef();
+        const land = jumpOnPlacement(
+          {
+            chatId: agent.openId,
+            publicId: knownChatPublicId({
+              taskId: epicId,
+              chatId: agent.openId,
+              ownerHostId: opened?.hostId ?? null,
+              ownerUserId: opened?.userId ?? null,
+            }),
+          },
+          { kind: "end" },
+        );
         if (active) {
-          openTile(tileIntent(node, { tabId }, "single", "direct_ui"), "user");
+          const { placement } = openTileReportingPlacement(
+            tileIntent(node, { tabId }, "single", "direct_ui"),
+            "user",
+          );
+          land(placement);
         } else {
           // Tile placement alone does not activate another task's header tab.
           activateTabIntent(
@@ -252,15 +300,16 @@ function OpenAgentRow(props: {
               tabId,
               name: undefined,
               focus: NO_FOCUS,
-              preparation: { kind: "open-tile", node, gesture: "single" },
+              preparation: {
+                kind: "open-tile",
+                node,
+                gesture: "single",
+                onPlacement: land,
+              },
               includeNestedFocus: true,
             }),
             undefined,
           );
-        }
-        // Parked, so a chat this click opens picks it up when it mounts.
-        if (node.type === "chat") {
-          requestJump(node.hostId, node.id, { kind: "end" });
         }
       }}
     />

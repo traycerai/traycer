@@ -9,12 +9,13 @@ import {
   SkillStoreShell,
   WHOLE_ENVIRONMENT,
   answered,
+  byPerson,
   chooseSkillMode,
-  deletedSkill,
   environmentRow,
   findListRow,
   historyVersion,
   listedSkill,
+  logEntry,
   minutesAgo,
   mountSkillsPage,
   needsApprovalRowButtons,
@@ -26,7 +27,10 @@ import {
   findNotice,
   type ListedSkill,
   type Place,
+  openNeedsApproval,
 } from "./skill-store-test-support";
+import { MAY_BE_MADE, NO_REACH } from "./skill-store-lost-answers-test-support";
+import { deletion, skillLine } from "./history-test-support";
 
 vi.mock("@/components/diff/diff-content-primitive", async () => {
   const { DiffStandIn, DiffFrameStandIn } = await import("./diff-stand-in");
@@ -38,7 +42,7 @@ vi.mock("@/components/diff/diff-content-primitive", async () => {
 
 afterEach(unmountSkillsPage);
 
-const RESTORES = "Accepting restores this skill.";
+const RESTORES = "Approving restores this skill.";
 const BOT = (name: string, chatId: string): Place => ({
   kind: "bot",
   chatId,
@@ -210,19 +214,15 @@ describe("an offline restore of a loaded version", () => {
 
     pressTwiceWhileEnabled(restore);
 
-    const notice = await findNotice("Couldn't restore notes.");
-    expect(
-      within(notice).getByText(
-        "Couldn't reach Traycer. Try again in a moment.",
-      ),
-    ).toBeTruthy();
+    const notice = await findNotice(NO_REACH);
+    expect(within(notice).getByText(MAY_BE_MADE)).toBeTruthy();
     await waitFor(() => {
       expect(harness.queryClient.isMutating()).toBe(0);
       expect(harness.queryClient.isFetching()).toBe(0);
     });
 
     expect(shell.writes()).toHaveLength(1);
-    expect(notices("Couldn't restore notes.")).toHaveLength(1);
+    expect(notices(NO_REACH)).toHaveLength(1);
     expect(
       within(dialog)
         .getByRole("button", { name: /First draft/ })
@@ -267,7 +267,7 @@ describe("an offline restore of a loaded version", () => {
 
     release();
 
-    await findNotice("Couldn't restore notes.");
+    await findNotice(NO_REACH);
     await waitFor(() => {
       expect(harness.queryClient.isMutating()).toBe(0);
       expect(harness.queryClient.isFetching()).toBe(0);
@@ -388,13 +388,28 @@ function skillAt(
 }
 
 describe("the search", () => {
-  it("is kept through Deleted", async () => {
+  it("is kept through History", async () => {
     const shell = new SkillStoreShell();
     shell.skills = [
       skillAt("notes", [WHOLE_ENVIRONMENT], "Team notes"),
       skillAt("scribe-skill", [BOT("Scribe", "chat-scribe")], "For Scribe"),
     ];
-    shell.deleted = [deletedSkill({ skillId: "retired" })];
+    shell.log = [
+      logEntry({
+        at: minutesAgo(5),
+        by: byPerson("Dana"),
+        lines: [
+          skillLine(
+            "retired",
+            deletion("r-v1", {
+              state: "open",
+              base: "r-gone",
+              version: "r-v1",
+            }),
+          ),
+        ],
+      }),
+    ];
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
     await findListRow("notes");
@@ -404,10 +419,10 @@ describe("the search", () => {
     );
     expect(screen.queryByRole("button", { name: /^notes/ })).toBeNull();
 
-    await user.click(screen.getByRole("tab", { name: /^Deleted/ }));
+    await user.click(screen.getByRole("tab", { name: /^History/ }));
     expect(await screen.findByText("retired")).toBeTruthy();
 
-    await user.click(screen.getByRole("tab", { name: /^Skills/ }));
+    await user.click(screen.getByRole("tab", { name: /^Shared/ }));
 
     expect(searchBoxText()).toBe("scribe");
     expect(await findListRow("scribe-skill")).toBeTruthy();
@@ -450,7 +465,6 @@ function restoringProposal(fields: Partial<ListedSkill>): SkillStoreShell {
     listedSkill({
       skillId: "notes",
       shared: "v-gone",
-      frozen: false,
       inUse: {
         version: "w-back",
         name: "notes",
@@ -462,7 +476,13 @@ function restoringProposal(fields: Partial<ListedSkill>): SkillStoreShell {
       ...fields,
     }),
   ];
-  goneVersion(shell, "v-gone");
+  // A deletion keeps the files it deleted, and a review still shows all of a
+  // bring-back as added.
+  shell.addVersion(
+    "v-gone",
+    { "SKILL.md": "brought back\n" },
+    { name: "notes", gone: true },
+  );
   shell.addVersion(
     "w-back",
     { "SKILL.md": "brought back\n" },
@@ -472,7 +492,7 @@ function restoringProposal(fields: Partial<ListedSkill>): SkillStoreShell {
 }
 
 async function openDecision(user: UserEvent): Promise<HTMLElement> {
-  const strip = await screen.findByRole("region", { name: "Needs approval" });
+  const strip = await openNeedsApproval();
   await user.click(needsApprovalRowButtons(strip, false)[0]);
   const review = await screen.findByRole("dialog");
   await waitFor(() => {
@@ -481,18 +501,42 @@ async function openDecision(user: UserEvent): Promise<HTMLElement> {
   return review;
 }
 
-describe("Accepting restores this skill", () => {
-  it("shows it to the reviewer, after the other notes, when a removed skill's proposal brings it back", async () => {
+describe("Approving restores this skill", () => {
+  it("shows it to the reviewer, after the other notes, when a deleted skill's proposal brings it back", async () => {
     mountSkillsPage(restoringProposal({}), "team", "admin");
     const user = userEvent.setup();
 
     const review = await openDecision(user);
 
     const text = review.textContent;
-    const useAt = text.indexOf("Already in use");
+    const useAt = text.indexOf("already use");
     const restoreAt = text.indexOf(RESTORES);
     expect(useAt).toBeGreaterThanOrEqual(0);
     expect(restoreAt).toBeGreaterThan(useAt);
+  });
+
+  it("is a restore in the review's title too, with nothing of the skill in use here", async () => {
+    mountSkillsPage(
+      restoringProposal({
+        mode: "supervised",
+        inUse: null,
+        waiting: [
+          waitingChange({
+            version: "w-back",
+            name: "notes",
+            changes: { text: true, places: true },
+          }),
+        ],
+      }),
+      "team",
+      "admin",
+    );
+    const user = userEvent.setup();
+
+    const review = await openDecision(user);
+
+    expect(within(review).getByText("Restore from Scribe")).toBeTruthy();
+    expect(within(review).getByText(RESTORES)).toBeTruthy();
   });
 
   it("does not show it for a skill that was never shared", async () => {
@@ -501,7 +545,7 @@ describe("Accepting restores this skill", () => {
       listedSkill({
         skillId: "brand-new",
         shared: null,
-        frozen: true,
+        mode: "supervised",
         inUse: null,
         waiting: [waitingChange({ version: "w-new", name: "brand-new" })],
       }),
@@ -513,7 +557,7 @@ describe("Accepting restores this skill", () => {
     );
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
-    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    const strip = await openNeedsApproval();
     await user.click(needsApprovalRowButtons(strip, false)[0]);
     const review = await screen.findByRole("dialog");
 
@@ -527,7 +571,7 @@ describe("Accepting restores this skill", () => {
       listedSkill({
         skillId: "notes",
         shared: "v1",
-        frozen: true,
+        mode: "supervised",
         inUse: {
           version: "v1",
           name: "notes",
@@ -550,16 +594,16 @@ describe("Accepting restores this skill", () => {
     const review = await openDecision(user);
 
     expect(within(review).queryByText(RESTORES)).toBeNull();
-    expect(within(review).queryByText("Removes this skill.")).toBeNull();
+    expect(within(review).queryByText("Deletes this skill.")).toBeNull();
   });
 
-  it("does not show it for a waiting removal", async () => {
+  it("does not show it for a waiting deletion", async () => {
     const shell = new SkillStoreShell();
     shell.skills = [
       listedSkill({
         skillId: "notes",
         shared: "v1",
-        frozen: true,
+        mode: "supervised",
         inUse: {
           version: "v1",
           name: "notes",
@@ -576,11 +620,11 @@ describe("Accepting restores this skill", () => {
     goneVersion(shell, "w-back");
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
-    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    const strip = await openNeedsApproval();
     await user.click(needsApprovalRowButtons(strip, false)[0]);
     const review = await screen.findByRole("dialog");
 
-    expect(await within(review).findByText("Removes this skill.")).toBeTruthy();
+    expect(await within(review).findByText("Deletes this skill.")).toBeTruthy();
     expect(within(review).queryByText(RESTORES)).toBeNull();
   });
 
@@ -591,6 +635,8 @@ describe("Accepting restores this skill", () => {
     const review = await openDecision(user);
 
     expect(within(review).queryByText(RESTORES)).toBeNull();
-    expect(within(review).queryByRole("button", { name: "Accept" })).toBeNull();
+    expect(
+      within(review).queryByRole("button", { name: "Approve" }),
+    ).toBeNull();
   });
 });

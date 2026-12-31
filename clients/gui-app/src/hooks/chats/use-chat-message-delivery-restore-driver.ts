@@ -23,12 +23,17 @@ import {
   refreshInitialHandoff,
   sameWithdrawnOpening,
   selectInitialChatHandoff,
+  selectUnsettledFollowUps,
   useInitialChatHandoffStore,
   type InitialChatHandoff,
   type InitialChatHandoffScope,
 } from "@/stores/epics/initial-chat-handoff-store";
 import { desktopLandingSends } from "@/lib/persist/landing-sends-port";
-import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
+import { desktopUndeliveredSends } from "@/lib/persist/undelivered-sends-port";
+import {
+  messageDeliveryIsFrom,
+  type ChatSessionStoreHandle,
+} from "@/stores/chats/chat-session-store";
 import {
   readComposerDraftSnapshot,
   restoreBrowserComposerDraft,
@@ -37,6 +42,8 @@ import {
   type ComposerDraftRestore,
 } from "@/stores/composer/composer-draft-store";
 import { contentIsSubmittable } from "@/lib/composer/composer-content";
+import { containsPendingInlineImageNode } from "@/lib/composer/image-atoms";
+import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 import { appendBlocks } from "@/components/chat/quote/append-quote-to-draft";
 
 /**
@@ -104,6 +111,44 @@ function identifiedHandoff(
   );
 }
 
+// A desktop window may install `undeliveredSends` without `landingSends`; either
+// bridge puts delivery restoration on the desktop synchronous path rather than
+// the browser localStorage journal.
+function isDesktopRestore(): boolean {
+  return desktopLandingSends() || desktopUndeliveredSends();
+}
+
+function consumeSettledOpeningHandoff(input: {
+  readonly ordinary: boolean;
+  readonly scope: InitialChatHandoffScope;
+  readonly hostId: string;
+  readonly chatId: string;
+  readonly messageId: string;
+  readonly frozen: InitialChatHandoff | null | undefined;
+}): boolean {
+  if (input.ordinary) return true;
+  const row = refreshInitialHandoff(input.scope, true);
+  if (row === undefined) return false;
+  if (
+    !row?.opening ||
+    row.chatId !== input.chatId ||
+    row.messageId !== input.messageId
+  ) {
+    return true;
+  }
+  // A repeated claim skips merge. Only a queue frozen before the
+  // original claim belongs to it.
+  if (
+    row.hostId !== input.hostId ||
+    !row.opening.withdrawn ||
+    input.frozen === null ||
+    (input.frozen && !sameWithdrawnOpening(row, input.frozen))
+  ) {
+    return false;
+  }
+  return consumeWithdrawnOpening(row);
+}
+
 // A receipt replay skips the merge. Re-read the durable handoff at every
 // admission and settlement check, including inside the document queue.
 function ordinaryWithdrawal(
@@ -120,11 +165,11 @@ function ordinaryWithdrawal(
   if (row === null) return true;
   if (row === undefined || !identifiedHandoff(row, scope)) return false;
   if (row.messageId !== messageId) return true;
-  const queued = row.followUps?.length;
   return (
     row.chatId === chatId &&
     row.opening === undefined &&
-    (row.followUps === undefined || queued === 0)
+    selectUnsettledFollowUps(useInitialChatHandoffStore.getState(), row)
+      .length === 0
   );
 }
 
@@ -143,6 +188,14 @@ export function useChatMessageDeliveryRestoreDriver(
     })),
   );
   const replaceDraft = useComposerDraftStore((state) => state.replaceDraft);
+  const pendingInlineImage = useComposerDraftStore((state) => {
+    if (messageDelivery?.state.phase !== "withdrawn") return false;
+    const row =
+      state.drafts[
+        chatDraftKey({ epicId: handle.epicId, chatId: handle.chatId })
+      ];
+    return row !== undefined && containsPendingInlineImageNode(row.content);
+  });
   const lifetime = useSyncExternalStore(
     subscribeDraftOwnerLifetime,
     readDraftOwnerLifetimeSnapshot,
@@ -180,7 +233,7 @@ export function useChatMessageDeliveryRestoreDriver(
     const { hostId, epicId, chatId } = claim;
     const scope = { hostId, epicId, userId: profileUserId };
     const { messageId, revision } = restoration;
-    const desktop = desktopLandingSends();
+    const desktop = isDesktopRestore();
     const ordinary = !desktop && !supportsExclusiveDraftWrites();
     const ownsDraft = (): boolean =>
       desktop ||
@@ -201,9 +254,8 @@ export function useChatMessageDeliveryRestoreDriver(
         !queueEditOpenForChat(hostId, epicId, chatId) &&
         live.connectionStatus === "open" &&
         live.accessVerdictEpoch === live.connectionEpoch &&
-        live.access?.role === "owner" &&
-        live.access.canAct &&
-        live.access.ownerUserId === profileUserId &&
+        live.access?.canAct === true &&
+        messageDeliveryIsFrom(live, profileUserId) &&
         delivery?.messageId === messageId &&
         delivery.revision === revision &&
         delivery.state.phase === "withdrawn"
@@ -219,31 +271,40 @@ export function useChatMessageDeliveryRestoreDriver(
       if (ordinary) return mergedIntoDraft(restoration.content, draft);
       frozen = freezeWithdrawnOpening(scope, chatId, messageId);
       if (frozen === undefined) return null;
-      const queued = frozen?.followUps;
-      const prompt = queued?.length
+      const queued = frozen
+        ? selectUnsettledFollowUps(
+            useInitialChatHandoffStore.getState(),
+            frozen,
+          )
+        : [];
+      const prompt = queued.length
         ? appendBlocks(restoration.content, taskFollowUpBlocks(queued))
         : restoration.content;
       return mergedIntoDraft(prompt, draft);
     };
+    let recoveryRegistered = false;
+    const onRecovery = (): void => {
+      recoveryRegistered = true;
+    };
     const settle = (result: ComposerDraftRestore): void => {
-      if (result === "refused" || !current()) return;
-      const row = ordinary ? null : refreshInitialHandoff(scope, true);
-      if (row === undefined) return;
+      if (result === "refused") {
+        if (!desktop && recoveryRegistered && current()) {
+          store.releaseMessageDeliveryRestoreHold(messageId);
+        }
+        return;
+      }
+      if (!current()) return;
       if (
-        row?.opening &&
-        row.chatId === chatId &&
-        row.messageId === messageId
+        !consumeSettledOpeningHandoff({
+          ordinary,
+          scope,
+          hostId,
+          chatId,
+          messageId,
+          frozen,
+        })
       ) {
-        // A repeated claim skips merge. Only a queue frozen before the
-        // original claim belongs to it.
-        if (
-          row.hostId !== hostId ||
-          !row.opening.withdrawn ||
-          frozen === null ||
-          (frozen && !sameWithdrawnOpening(row, frozen))
-        )
-          return;
-        if (!consumeWithdrawnOpening(row)) return;
+        return;
       }
       store.settleMessageDeliveryRestoration(
         restoration,
@@ -260,7 +321,9 @@ export function useChatMessageDeliveryRestoreDriver(
         address,
         merge,
         claim,
-        ordinary ? { ordinaryDeliveryCurrent: current } : current,
+        ordinary
+          ? { ordinaryDeliveryCurrent: current, onRecovery }
+          : { current, onRecovery },
       ).then(settle);
       return () => {
         active = false;
@@ -284,9 +347,12 @@ export function useChatMessageDeliveryRestoreDriver(
     canAct,
     connectionStatus,
     draftTarget,
+    handle.chatId,
+    handle.epicId,
     handle.store,
     lifetime,
     messageDelivery,
+    pendingInlineImage,
     profileUserId,
     replaceDraft,
     retryRevision,

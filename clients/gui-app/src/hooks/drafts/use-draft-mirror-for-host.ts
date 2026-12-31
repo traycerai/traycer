@@ -11,6 +11,7 @@ import { useRequestContextUserId } from "@/hooks/host/use-request-context-user-i
 import { remoteAwareOwnerIdentityKey } from "@/lib/host/transport-key";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
+import { useDraftPlacePeer } from "./use-draft-place-peer";
 import { useStreamAuthRevalidator } from "@/lib/host/stream-auth-revalidator";
 import {
   holdDraftMirrorSession,
@@ -23,12 +24,17 @@ import {
 } from "@/lib/drafts/draft-mirror-coordinator";
 
 /**
- * Acquires a refcounted `drafts.list` + `drafts.subscribe` session for
- * `hostId`. No-ops when the host is unreachable or predates the methods
- * (`E_HOST_UNSUPPORTED` / missing manifest) — stores stay device-local.
+ * Acquires a refcounted session for the drafts for `hostId`: a `drafts.list` +
+ * `drafts.subscribe` one with that computer, or one with the pool while they
+ * are kept in the cloud. No-ops when that peer is unreachable or predates the
+ * methods (`E_HOST_UNSUPPORTED` / missing manifest) — stores stay device-local.
  */
 export function useDraftMirrorForHost(hostId: string | null): void {
-  const client = useHostClientForHostId(hostId);
+  const { peerHostId, client } = useDraftPlacePeer(
+    hostId,
+    useHostClientForHostId(hostId),
+  );
+  const inCloud = peerHostId === POOL_HOST_ID;
   const entry = useHostDirectoryEntryForHostId(hostId);
   const auth = useStreamAuthRevalidator();
   const streamBinding = useHostStreamClientBindingFor(entry, auth);
@@ -43,6 +49,7 @@ export function useDraftMirrorForHost(hostId: string | null): void {
   const requestAccountId = useRequestContextUserId(client);
   const transportKey = remoteAwareOwnerIdentityKey(entry, accountId);
   const unarySupport = useHostMethodSupport(hostId, "drafts.upsert");
+  const cloudSupport = useHostMethodSupport(POOL_HOST_ID, "drafts.saveForHost");
   const readiness = useReactiveHostReadiness(client);
   const subscribe = useCallback(
     (listener: () => void) => {
@@ -69,13 +76,22 @@ export function useDraftMirrorForHost(hostId: string | null): void {
       hostId === null ||
       hostId === POOL_HOST_ID ||
       client === null ||
-      streamBinding === null ||
       accountId === null ||
-      accountId !== requestAccountId ||
-      streamBinding.transportKey !== transportKey
+      accountId !== requestAccountId
     )
       return null;
-    if (unarySupport !== true || !readiness.isReady) return null;
+    if (inCloud) {
+      // The first listing is what asks the pool, so not knowing yet is no no.
+      if (cloudSupport === false) return null;
+      return { hostId, client, streamClient: null, timing: undefined };
+    }
+    if (
+      streamBinding === null ||
+      streamBinding.transportKey !== transportKey ||
+      unarySupport !== true ||
+      !readiness.isReady
+    )
+      return null;
     return {
       hostId,
       client,
@@ -85,7 +101,9 @@ export function useDraftMirrorForHost(hostId: string | null): void {
   }, [
     accountId,
     client,
+    cloudSupport,
     hostId,
+    inCloud,
     readiness.isReady,
     requestAccountId,
     streamBinding,

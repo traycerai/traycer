@@ -161,10 +161,11 @@ const WORKSPACE_COMPOSER_UNRESOLVED: WorkspaceComposerAvailability = {
   disabledHint: UNRESOLVED_WORKSPACE_FOLDER_HINT,
 };
 
-const WORKSPACE_COMPOSER_RESOLUTION_ERROR: WorkspaceComposerAvailability = {
-  status: "blocked",
-  disabledHint: WORKSPACE_FOLDER_CHECK_FAILED_HINT,
-};
+export const WORKSPACE_COMPOSER_RESOLUTION_ERROR: WorkspaceComposerAvailability =
+  {
+    status: "blocked",
+    disabledHint: WORKSPACE_FOLDER_CHECK_FAILED_HINT,
+  };
 
 export function workspaceComposerCanStart(
   availability: WorkspaceComposerAvailability,

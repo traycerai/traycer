@@ -267,6 +267,34 @@ describe("<Toaster /> toast placement", () => {
     // out from under an already-showing toast.
     expect(lastSonnerToasterProps().position).toBe("bottom-right");
   });
+
+  it("reconsiders a tile change when the last visible toast closes", async () => {
+    const { rerender } = render(<Toaster />);
+    await primeMeasurement(rerender);
+    stubToasterList.visible = true;
+    await act(async () => {
+      rerender(<Toaster />);
+      await flush();
+    });
+    await act(async () => {
+      registerTile("covers-default", BOTTOM_RIGHT_RECT);
+      await flush();
+    });
+    expect(lastSonnerToasterProps().position).toBe("bottom-right");
+
+    stubToasterList.visible = false;
+    await act(async () => {
+      rerender(<Toaster />);
+      await flush();
+    });
+    stubToasterList.visible = true;
+    await act(async () => {
+      rerender(<Toaster />);
+      await flush();
+    });
+
+    expect(lastSonnerToasterProps().position).not.toBe("bottom-right");
+  });
 });
 
 /** Shows and hides the stubbed toast list once so the wrapper measures a

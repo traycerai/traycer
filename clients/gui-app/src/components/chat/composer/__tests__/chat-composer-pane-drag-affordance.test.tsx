@@ -33,6 +33,11 @@ import {
 } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import { runTimersUntilQuiet } from "@/components/chat/composer/__tests__/editor-timer-support";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
+import {
+  installHostDirectoryRows,
+  resetHostDirectoryRows,
+  sandboxHostEntry,
+} from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 
 const answers = vi.hoisted(() => ({
   harnesses: [] as ReadonlyArray<GuiHarnessOption>,
@@ -101,6 +106,7 @@ vi.mock("@/hooks/sandboxes/use-sandbox-catalogue-query", () => ({
   }),
 }));
 vi.mock("@/hooks/sandboxes/use-sandbox-list-query", () => ({
+  useSandboxHostListed: () => false,
   useSandboxRow: () => undefined,
 }));
 vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
@@ -131,18 +137,23 @@ vi.mock("@/hooks/providers/use-providers-set-profile-enabled-mutation", () => ({
   useProvidersSetProfileEnabledForClient: () => ({ mutate: () => undefined }),
   useProviderProfileEnablementPending: () => () => false,
 }));
-vi.mock("@/components/chat/composer/use-chat-composer-submit", () => ({
-  useChatComposerSubmit: () => ({
-    submitDraft: () => undefined,
-    steerConflict: {
-      open: false,
-      onOpenChange: () => undefined,
-      onRestart: () => undefined,
-      changed: null,
-    },
-    annotationPreparationPending: false,
-  }),
-}));
+vi.mock("@/components/chat/composer/use-chat-composer-submit", async () => {
+  const { IDLE_HANDOVER } =
+    await import("./chat-composer-submit-mock-fixtures");
+  return {
+    useChatComposerSubmit: () => ({
+      handover: IDLE_HANDOVER,
+      submitDraft: () => undefined,
+      steerConflict: {
+        open: false,
+        onOpenChange: () => undefined,
+        onRestart: () => undefined,
+        changed: null,
+      },
+      annotationPreparationPending: false,
+    }),
+  };
+});
 vi.mock("@/components/chat/composer/provider-reauth-banner", () => ({
   ProviderReauthBanner: () => null,
 }));
@@ -184,9 +195,7 @@ vi.mock("@/hooks/host/use-reactive-local-host-id", () => ({
 vi.mock("@/hooks/composer/use-workspace-mention-roots", () => ({
   useWorkspaceMentionRoots: () => [],
 }));
-vi.mock("@/lib/attachments/use-attachment-blob-src", () => ({
-  useEpicAttachmentBytesPresence: () => null,
-}));
+vi.mock("@/lib/attachments/use-attachment-blob-src", () => ({}));
 vi.mock("@/hooks/use-epic-store", () => ({
   useMaybeEpicStore: () => null,
 }));
@@ -325,6 +334,7 @@ beforeEach(() => {
   answers.harnesses = [harnessRow("traycer", {})];
   answers.providers = [providerRow("traycer", null)];
   answers.tabHostId = "host-local";
+  installHostDirectoryRows([sandboxHostEntry("host-local", null)]);
   answers.localHostId = null;
   fileDrops.resolveDroppedFilePaths.mockReset();
   fileDrops.resolveDroppedFilePaths.mockResolvedValue([REPORT_PATH]);
@@ -338,6 +348,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   cleanup();
+  resetHostDirectoryRows();
   try {
     await runTimersUntilQuiet();
   } finally {
@@ -352,6 +363,7 @@ function composerElement(restingSandbox: RestingChatSandbox | null) {
       isActive
       sendDisabled={false}
       sendDisabledHint={null}
+      sendDisabledNotice="toast"
       mentionRoots={[]}
       runWorkingDirectory={null}
       fallbackToGlobalMentionRoots={false}
@@ -368,6 +380,7 @@ function composerElement(restingSandbox: RestingChatSandbox | null) {
       steerProtocolSupported
       autoPermissionModeProtocolSupported={null}
       ultracodeProtocolSupported={false}
+      supplyFiles={() => null}
       getDraftBlobBridgeSupported={() => false}
       getActiveTurnForSteer={() => null}
       editingQueueItemId={null}

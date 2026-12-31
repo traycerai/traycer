@@ -7,7 +7,8 @@ import {
   GitBranch,
   GitPullRequest,
   Globe2,
-  Layers,
+  LayoutDashboard,
+  type LucideIcon,
 } from "lucide-react";
 import { memo, type ReactElement, type ReactNode } from "react";
 import { MaterialFileIcon } from "@/components/material-file-icon";
@@ -16,20 +17,16 @@ import { ComposerChipClipboardTwin } from "@/components/chat/composer/nodes/comp
 import { useComposerChipSelection } from "@/lib/composer/composer-chip-selection";
 import { MentionOpenButton } from "@/components/chat/mention-open-button";
 import { mentionTarget } from "@/components/chat/mention-target";
+import { sentMessageParts } from "@/components/chat/sent-message-parts";
 import {
-  createLegacyMentionAttachment,
   inferPathKind,
-} from "@/lib/composer/mentions";
+  mentionChipLabel,
+} from "@/lib/composer/mentions/attachments";
 import {
   mentionAttrsFromAttachment,
   mentionPlainTextFromAttrs,
 } from "@/lib/composer/tiptap-json-content";
-import { splitPromptIntoComposerSegments } from "@/lib/composer/segments";
-import type {
-  Attachment,
-  ComposerPromptSegment,
-  MentionAttachment,
-} from "@/lib/composer/types";
+import type { Attachment, MentionAttachment } from "@/lib/composer/types";
 import { basenameOfPath } from "@/lib/path";
 import { cn } from "@/lib/utils";
 import { COURIER_PERSON_FILL } from "@/components/courier/courier-cards";
@@ -40,7 +37,11 @@ import {
   EpicArtifactIcon,
   StaticEpicNodeIcon,
 } from "@/components/epic-canvas/epic-node-tab-icon";
+import { TracyGlyph } from "@/components/bots/tracy-glyph";
+import { CloudChatMark } from "@/components/task-bots/cloud-chat-mark";
 import { TaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
+import { TaskIcon } from "@/components/epics/task-icon";
+import { useAssistantTaskOwnership } from "@/hooks/epic/use-is-assistant-task";
 import { useMaybeOpenEpicId } from "@/lib/epic-selectors";
 
 const MENTION_ICON_CLASS = "size-3.5 shrink-0 text-muted-foreground";
@@ -77,96 +78,20 @@ function ChatUserMessageContentImpl({
   attachments,
   openMentions,
 }: ChatUserMessageContentProps): ReactNode {
-  const segments = splitPromptIntoComposerSegments(content);
-  if (segments.length === 0) return content;
-  const mentionsByPath = new Map(
-    attachments
-      .filter(
-        (attachment): attachment is MentionAttachment =>
-          attachment.kind === "mention",
-      )
-      .map((mention) => [mention.path, mention]),
-  );
-  let offset = 0;
-  return withClosingMention(segments, mentionsByPath).flatMap((segment) => {
-    const start = offset;
-    if (segment.type === "mention") {
-      offset += segment.path.length + 1;
-      const sent = sentMentionAt(segment.path, mentionsByPath);
-      if (sent === null) {
-        // A token no attachment names is drawn from its text alone, which
-        // cannot tell where it ends or what it names: it opens nothing.
-        return [
-          <ChatUserMessageMentionChip
-            key={`m-${start}-${segment.path}`}
-            openable={false}
-            mention={createLegacyMentionAttachment(segment.path)}
-          />,
-        ];
-      }
-      const chip = (
-        <ChatUserMessageMentionChip
-          key={`m-${start}-${segment.path}`}
-          openable={openMentions}
-          mention={sent.mention}
-        />
-      );
-      return sent.after.length === 0
-        ? [chip]
-        : [chip, <span key={`p-${start}`}>{sent.after}</span>];
+  return sentMessageParts(content, attachments).map((part) => {
+    if (part.kind === "text") {
+      return <span key={part.start}>{part.text}</span>;
     }
-    offset += segment.text.length;
-    return [<span key={`t-${start}`}>{segment.text}</span>];
+    // Its text alone cannot tell where a mention ends or what it names.
+    const openable = openMentions && part.attached;
+    return (
+      <ChatUserMessageMentionChip
+        key={part.start}
+        openable={openable}
+        mention={part.mention}
+      />
+    );
   });
-}
-
-/** A mention token that ends the text, and the text before it. */
-const CLOSING_TOKEN = /(^|\s)@([^\s@]+)$/u;
-
-/**
- * The segments with a last token an attachment names drawn as its mention.
- * The split leaves a token that ends the text as text, as it may still be
- * being typed; a sent message's attachment says it was not.
- */
-function withClosingMention(
-  segments: ReadonlyArray<ComposerPromptSegment>,
-  mentionsByPath: ReadonlyMap<string, MentionAttachment>,
-): ReadonlyArray<ComposerPromptSegment> {
-  const last = segments.at(-1);
-  if (last?.type !== "text") return segments;
-  const match = CLOSING_TOKEN.exec(last.text);
-  if (match === null || sentMentionAt(match[2], mentionsByPath) === null) {
-    return segments;
-  }
-  const before = last.text.slice(0, match.index + match[1].length);
-  return [
-    ...segments.slice(0, -1),
-    ...(before.length === 0 ? [] : [{ type: "text" as const, text: before }]),
-    { type: "mention", path: match[2] },
-  ];
-}
-
-/** What may follow a mention in a sentence without being part of it. */
-const TRAILING_PUNCTUATION = /[.,;:!?)\]}'"]$/;
-
-/**
- * The attachment a token names, and the text after it: the whole token when
- * an attachment names it, else the longest one left after dropping the
- * sentence's punctuation from its end, which stays as text.
- */
-function sentMentionAt(
-  token: string,
-  mentionsByPath: ReadonlyMap<string, MentionAttachment>,
-): { readonly mention: MentionAttachment; readonly after: string } | null {
-  let path = token;
-  for (;;) {
-    const mention = mentionsByPath.get(path);
-    if (mention !== undefined) {
-      return { mention, after: token.slice(path.length) };
-    }
-    if (!TRAILING_PUNCTUATION.test(path)) return null;
-    path = path.slice(0, -1);
-  }
 }
 
 interface ChatUserMessageMentionChipProps {
@@ -187,24 +112,21 @@ function ChatUserMessageMentionChipImpl({
   openable,
 }: ChatUserMessageMentionChipProps): ReactNode {
   useComposerChipSelection();
+  const assistantOwner = useAssistantTaskOwnership(
+    "epicId" in mention ? mention.epicId : null,
+  );
+  if (assistantOwner === "other") {
+    // Another person's Tracy in a shared task is plain text: opens nothing,
+    // triggers no task lookup, and carries no clipboard token with her ids.
+    return <span data-find-include="true">{mentionChipLabel(mention)}</span>;
+  }
   const target = openable ? mentionTarget(mention) : null;
   const pathKind = mention.pathKind ?? inferPathKind(mention.path);
   // A GitHub mention's `path` is a synthetic token (`github-pr:org/repo#12`),
-  // not a filesystem path: taking its basename would read `repo#12`, and
-  // showing it as the tooltip would put the raw token in front of the user.
-  // Both facts it needs are already on the attachment - the `#12` / `repo#12`
-  // label the composer chip used, and the `org/repo#12 · title` description.
+  // not a filesystem path: showing it as the tooltip would put the raw token in
+  // front of the user. The attachment holds the `org/repo#12 · title` instead.
   const isGithub = isGithubMentionContextType(mention.contextType);
   const isBrowserTab = mention.contextType === "browser-tab";
-  const usesLabel =
-    isGithub ||
-    isBrowserTab ||
-    mention.contextType === "git" ||
-    mention.contextType === "worktree" ||
-    "epicId" in mention;
-  const label = usesLabel
-    ? mention.label
-    : basenameOfPath(mention.path) || mention.path;
   const filename = basenameOfPath(mention.path) || mention.path;
   const tooltip =
     isGithub ||
@@ -220,7 +142,7 @@ function ChatUserMessageMentionChipImpl({
         pathKind={pathKind}
         filename={filename}
       />
-      <span className="truncate">{label}</span>
+      <span className="truncate">{mentionChipLabel(mention)}</span>
       <MentionClipboardTwin mention={mention} />
     </>
   );
@@ -263,6 +185,24 @@ function MentionClipboardTwin({
   );
 }
 
+/**
+ * The kinds with one icon of their own. Untinted, unlike the composer row's
+ * state-coloured icon: a sent message is a record of what was referenced, and
+ * a PR that has merged since would have this chip asserting a state that went
+ * stale on the reader.
+ */
+const PLAIN_MENTION_ICONS: Partial<
+  Record<MentionAttachment["contextType"], LucideIcon>
+> = {
+  git: GitBranch,
+  worktree: FolderGit2,
+  "dashboard-request": LayoutDashboard,
+  bot: Bot,
+  github_pull_request: GitPullRequest,
+  github_issue: CircleDot,
+  "browser-tab": Globe2,
+};
+
 function MentionChipIcon({
   mention,
   pathKind,
@@ -273,29 +213,18 @@ function MentionChipIcon({
       <MaterialFileIcon filename={filename} className="size-3.5 shrink-0" />
     );
   }
-  if (mention.contextType === "git") {
-    return <GitBranch className={MENTION_ICON_CLASS} aria-hidden />;
-  }
-  if (mention.contextType === "worktree") {
-    return <FolderGit2 className={MENTION_ICON_CLASS} aria-hidden />;
+  const PlainIcon = PLAIN_MENTION_ICONS[mention.contextType];
+  if (PlainIcon !== undefined) {
+    return <PlainIcon className={MENTION_ICON_CLASS} aria-hidden />;
   }
   if (mention.contextType === "epic") {
-    return <Layers className={MENTION_ICON_CLASS} aria-hidden />;
-  }
-  if (mention.contextType === "bot") {
-    return <Bot className={MENTION_ICON_CLASS} aria-hidden />;
-  }
-  // Untinted, unlike the composer row's state-coloured icon: a sent message is
-  // a record of what was referenced, and a PR that has merged since would have
-  // this chip asserting a state that went stale on the reader.
-  if (mention.contextType === "github_pull_request") {
-    return <GitPullRequest className={MENTION_ICON_CLASS} aria-hidden />;
-  }
-  if (mention.contextType === "github_issue") {
-    return <CircleDot className={MENTION_ICON_CLASS} aria-hidden />;
-  }
-  if (mention.contextType === "browser-tab") {
-    return <Globe2 className={MENTION_ICON_CLASS} aria-hidden />;
+    return (
+      <TaskIcon
+        taskId={mention.epicId}
+        unknown="task"
+        className={MENTION_ICON_CLASS}
+      />
+    );
   }
   // A chat mention of the open task wears its mark; a terminal or a chat from
   // another task keeps the static node icon.
@@ -338,6 +267,11 @@ function ChatMentionChipIcon(props: {
   readonly chatId: string;
 }): ReactElement {
   const openEpicId = useMaybeOpenEpicId();
+  const assistantOwner = useAssistantTaskOwnership(props.epicId);
+  if (assistantOwner === "own") {
+    // The mark's pixels are whole only at its own size.
+    return <TracyGlyph size="xs" className="size-4 shrink-0" />;
+  }
   const glyph = (
     <StaticEpicNodeIcon type="chat" className={NODE_MENTION_ICON_CLASS} />
   );
@@ -347,7 +281,15 @@ function ChatMentionChipIcon(props: {
       chat={{ chatId: props.chatId, ownerUserId: null, hostId: null }}
       className={NODE_MENTION_ICON_CLASS}
       mascotSize={14}
-      fallback={glyph}
+      fallback={
+        <CloudChatMark
+          epicId={props.epicId}
+          chatId={props.chatId}
+          className={NODE_MENTION_ICON_CLASS}
+          mascotSize={14}
+          fallback={glyph}
+        />
+      }
     />
   );
 }

@@ -1,4 +1,9 @@
-import { hostDispatchIsCurrent } from "../dispatch-lifetime";
+import { WithdrawableStreamWrites } from "./withdrawable-stream-writes";
+import {
+  hostDispatchIsCurrent,
+  hostWithdrawal,
+  noteHostHandoff,
+} from "../dispatch-lifetime";
 import type { RemoteDialInterest } from "../dial-priority";
 import {
   CLIENT_CAPABILITY_LOCAL_RECORD_STALLED_V1,
@@ -13,6 +18,7 @@ import {
   checkCompatibility,
   isRpcErrorCode,
   schemaVersionSchema,
+  UNARY_CAPABILITY_HOST_IDEMPOTENCY_KEY,
   UNARY_CAPABILITY_IDEMPOTENCY_KEY,
   type ConnectionManifest,
   type FatalErrorDetails,
@@ -28,6 +34,8 @@ import {
 import {
   STREAM_CAPABILITY_MUX_V1,
   STREAM_CAPABILITY_HOST_CREDENTIAL_PROVISION,
+  STREAM_CAPABILITY_READS_AGAIN_AFTER_SLEEP,
+  STREAM_CAPABILITY_HOST_CREDENTIAL_STATE_UPDATES,
   hostStreamFatalErrorFrameSchema,
   hostStreamOpenAckFrameSchema,
   type ClientStreamOpenFrame,
@@ -39,10 +47,12 @@ import {
   splitConnectionManifest,
   SERVES_EVERY_INSTALLED_MAJOR,
 } from "@traycer/protocol/framework/capability-manifest";
+import { readHostRefusal } from "@traycer/protocol/host/older-host-refusal";
 import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-floor";
 import {
   HOST_TUNNEL_OPEN_METHOD,
   LOOPBACK_SESSION_TUNNEL_OPEN_METHOD,
+  PAGE_EGRESS_OPEN_METHOD,
   streamMethodForbidsChunking,
   streamMethodIsTunnel,
 } from "@traycer/protocol/host/tunnel-stream";
@@ -51,6 +61,7 @@ import {
   checkStreamMethodCompatibility,
 } from "@traycer/protocol/framework/stream-compat";
 import { isOlderVersion } from "@traycer/protocol/framework/compat-helpers";
+import { remoteCodeForLog } from "@traycer/protocol/framework/remote-code-for-log";
 import type { VersionedStreamRpcRegistry } from "@traycer/protocol/framework/versioned-stream-rpc";
 import {
   clockSkewStreamReason,
@@ -70,6 +81,7 @@ import type { IStreamWebSocketFactory } from "../stream-websocket";
 import type {
   IStreamSession,
   StreamCloseReason,
+  StreamSignInVerdict,
   StreamConnectionStatus,
   StreamFrameEnvelope,
 } from "../stream-session";
@@ -85,6 +97,7 @@ import {
   HostRequestAbortedError,
   HostRpcError,
   HostTransportFailureError,
+  IdempotencyKeyUnsupportedError,
   markMayHaveReachedHost,
   markRequestNotSent,
   markUpdateRestartRefusedBeforeEntry,
@@ -92,7 +105,6 @@ import {
   negotiatedVersionMeetsRequirement,
   remoteTerminalRpcErrorCode,
   selectUnaryPeerVersion,
-  transportFailureBeforeSend,
   RetryableTransportError,
   SESSION_CLOSE_REQUEST_ID,
   type RequestOfMethod,
@@ -105,8 +117,12 @@ import {
 } from "./rpc-codec";
 import {
   prepareStreamSubscribeRequest,
+  selectStateSubscribeLine,
   selectStreamSubscribeVersion,
+  STATE_STREAM_VERSION_UNAVAILABLE,
+  stateStreamNeedsSelection,
   type ParamsOf,
+  notifySubscribeWritten,
   type StreamParamsProvider,
 } from "./stream-codec";
 import type { StreamMethodSupport } from "../stream-session";
@@ -145,10 +161,12 @@ import {
   MuxMessageSizeError,
   QosClass,
   SESSION_CONTROL_STREAM_ID,
+  negotiatesPacedCredits,
   SESSION_CAPABILITY_BODY_COMPRESSION,
   SESSION_CAPABILITY_CREDENTIAL_UPDATE,
   SESSION_CAPABILITY_CLOUD_VERDICT_UPDATE,
   SESSION_CAPABILITY_FINE_CREDITS,
+  SESSION_CAPABILITY_PACED_CREDITS,
   SESSION_CAPABILITY_RESUME,
   SESSION_CAPABILITY_TUNNEL_STREAMS,
   creditPayloadSchema,
@@ -200,6 +218,7 @@ import { PLAIN_MUX_CHANNEL, type MuxChannel } from "./mux-channel";
 import {
   RelaySocket,
   type RelayKillReason,
+  RELAY_CLIENT_CLOSE_REASONS,
   RELAY_RELINK_CLOSE_CODE,
   RELAY_RELINK_CLOSE_REASON,
   type RelayLegEnd,
@@ -239,6 +258,15 @@ const BULK_QOS_STREAM_METHODS: ReadonlySet<string> = new Set([
   // does; its own per-stream window (`tunnel-stream.ts`) sits above this.
   HOST_TUNNEL_OPEN_METHOD,
   LOOPBACK_SESSION_TUNNEL_OPEN_METHOD,
+  PAGE_EGRESS_OPEN_METHOD,
+]);
+
+/** The frames of a stream or a request, beside those of the session itself. */
+const SENDERS_STEP_FRAMES: ReadonlySet<number> = new Set([
+  MuxFrameType.REQUEST,
+  MuxFrameType.SUBSCRIBE,
+  MuxFrameType.STREAM_FRAME,
+  MuxFrameType.CLOSE,
 ]);
 
 function qosForStreamMethod(method: string): QosClassValue {
@@ -319,6 +347,8 @@ function qosForStreamMethod(method: string): QosClassValue {
  *    was rejected, a known host-leg peer loss arrived, or a phase deadline
  *    elapsed with the host silent. The host's own transport plane answered (or
  *    failed to), so this is `confirmed-refusal` evidence.
+ *  - `relay-before-open` - a live grant failed to upgrade. Only the shared
+ *    authority knows whether this is first contact or a returning computer.
  *  - `not-host-evidence` - we tore the connection down ourselves (a caller's
  *    reconnect nudge), could not present a credential (no bearer), or the
  *    relay killed only its client leg for a policy/future reason. The host
@@ -328,7 +358,10 @@ function qosForStreamMethod(method: string): QosClassValue {
  * it was written: `confirmed-refusal` requires evidence from the HOST's
  * transport plane, and a client's own teardown request is self-evidence.
  */
-type ConnectionLossProvenance = "host-transport-plane" | "not-host-evidence";
+type ConnectionLossProvenance =
+  | "host-transport-plane"
+  | "not-host-evidence"
+  | "relay-before-open";
 
 /**
  * What armed a backoff wait: the loss of a connection the host's door had
@@ -441,6 +474,7 @@ export interface RemoteSessionEvidence<
     hostInstanceId: string | null | undefined,
   ): void;
   sessionLost(hostId: string, sessionId: string, transportKind: Kind): void;
+  relayRetired?(hostId: string, sessionId: string): void;
   reportDialSuccess(
     hostId: string,
     attemptId: string,
@@ -451,6 +485,7 @@ export interface RemoteSessionEvidence<
     hostId: string,
     attemptId: string,
     transportKind: Kind,
+    beforeRelayOpen: boolean,
   ): void;
   /**
    * A refusal the relay gave by answering that it holds no leg for the host
@@ -750,12 +785,29 @@ export interface LocalPreparedStreamOpen {
   ) => "none" | "immediate" | "backoff";
 }
 
+/** A local attach ended before its ready boundary. The delay reflects the
+ * active timer after synchronous pulls. A later wake may still shorten it. */
+export type LocalCarrierExit = {
+  attempt: number;
+  closeClass:
+    | "transport"
+    | "admission"
+    | "connect"
+    | "terminal"
+    | "closed"
+    | "withdrawn";
+  rung: number;
+  delayMs: number;
+  resumeTried: boolean;
+};
+
 /** A stream-only mux on the host's authenticated local `/stream` socket. */
 export interface LocalSessionOptions<
   RpcRegistry extends VersionedRpcRegistry,
   StreamRegistry extends VersionedStreamRpcRegistry,
 > extends SessionCommonOptions<RpcRegistry, StreamRegistry> {
   readonly localUrl: () => string | null;
+  readonly onLocalEarlyExit?: (exit: LocalCarrierExit) => void;
   readonly auth: PoolSessionAuth;
   readonly evidence: RemoteSessionEvidence<"local-ws"> | null;
   readonly prepareOpen: (
@@ -769,6 +821,9 @@ export interface LocalSessionOptions<
   readonly onHostCredentialState: (
     state: HostCredentialState,
     canProvision: boolean,
+    sessionId: string,
+    /** Last definite sign-in while the local handshake was in flight. */
+    signInState: "active" | "needs-reauth" | undefined,
   ) => void;
 }
 
@@ -779,13 +834,17 @@ interface BoundSessionEvidence {
     sessionId: string,
     hostInstanceId: string | null | undefined,
   ): void;
-  lost(hostId: string, sessionId: string): void;
+  lost(hostId: string, sessionId: string, idle: boolean): void;
   dialSuccess(
     hostId: string,
     attemptId: string,
     hostInstanceId: string | undefined,
   ): void;
-  dialRefusal(hostId: string, attemptId: string): void;
+  dialRefusal(
+    hostId: string,
+    attemptId: string,
+    beforeRelayOpen: boolean,
+  ): void;
   dialHostAbsent(hostId: string, attemptId: string, parkId: string): void;
   hostAbsenceEnded(hostId: string, parkId: string): void;
   dialIndeterminate(hostId: string, attemptId: string): void;
@@ -807,11 +866,15 @@ function bindSessionEvidence<Kind extends RemoteSessionTransportKind>(
   return {
     established: (hostId, sessionId, hostInstanceId) =>
       evidence.sessionEstablished(hostId, sessionId, kind, hostInstanceId),
-    lost: (hostId, sessionId) => evidence.sessionLost(hostId, sessionId, kind),
+    lost: (hostId, sessionId, idle) => {
+      if (idle && kind === "remote-relay" && evidence.relayRetired)
+        evidence.relayRetired(hostId, sessionId);
+      else evidence.sessionLost(hostId, sessionId, kind);
+    },
     dialSuccess: (hostId, attemptId, hostInstanceId) =>
       evidence.reportDialSuccess(hostId, attemptId, kind, hostInstanceId),
-    dialRefusal: (hostId, attemptId) =>
-      evidence.reportDialRefusal(hostId, attemptId, kind),
+    dialRefusal: (hostId, attemptId, beforeRelayOpen) =>
+      evidence.reportDialRefusal(hostId, attemptId, kind, beforeRelayOpen),
     dialHostAbsent: (hostId, attemptId, parkId) =>
       evidence.reportDialHostAbsent(hostId, attemptId, parkId, kind),
     hostAbsenceEnded: (hostId, parkId) =>
@@ -1155,6 +1218,8 @@ export interface IRemoteSession<
    */
   subscribeMethodSupport(listener: () => void): () => void;
   close(): void;
+  /** Close a pooled relay after its final reader leaves, immediately or after linger. */
+  closeAfterLastReader?(): void;
 }
 
 type SessionPhase =
@@ -1230,6 +1295,11 @@ interface ImmediateRedial {
   spent: boolean;
 }
 
+interface GuardedStateDeclaration {
+  readonly streamId: number;
+  readonly stream: LogicalStream;
+}
+
 interface ActiveConnection {
   readonly generation: number;
   /** The grant this relay attach presented; `null` on a direct pool leg. */
@@ -1298,6 +1368,9 @@ interface ActiveConnection {
    * negotiated.
    */
   readonly ledger: ResumeLedger;
+  readonly withdrawable: WithdrawableStreamWrites;
+  /** Per-frame authorization guards for retained state SUBSCRIBE writes. */
+  readonly stateDeclarationWrites: Map<number, GuardedStateDeclaration>;
   /** Both peers advertised `SESSION_CAPABILITY_RESUME`; set at `openAck`. */
   resumeNegotiated: boolean;
   /**
@@ -1445,6 +1518,62 @@ interface CapacityStreak {
   subscribedAt: number;
 }
 
+const ARTIFACT_ANSWER_OWED_KINDS = new Set([
+  "applyUpdate",
+  "needPublishedSeq",
+  "needSessionRecords",
+  "ping",
+]);
+
+const CANVAS_ANSWER_OWED_KINDS = new Set([
+  "ping",
+  "setTitle",
+  "addPage",
+  "renamePage",
+  "removePage",
+  "reorderPages",
+  "addBoard",
+  "moveBoards",
+  "moveItems",
+  "resizeBoard",
+  "setBoardMetadata",
+  "assignBoardsPage",
+  "removeBoard",
+  "reorderBoards",
+  "addNote",
+  "updateNote",
+  "removeNote",
+  "removeNotes",
+  "undo",
+  "redo",
+]);
+
+const CHAT_ANSWER_OWED_KINDS = new Set(["send", "loadRange", "resnapshot"]);
+
+/**
+ * Whether an outbound `STREAM_FRAME` owes an inbound host response on its
+ * stream. Ephemeral presence/awareness frames and fire-and-forget streams
+ * return false so they never arm the session-silence probe.
+ */
+function streamFrameExpectsResponse(
+  method: string,
+  envelope: StreamFrameEnvelope,
+): boolean {
+  if (method === "artifact.subscribe") {
+    return ARTIFACT_ANSWER_OWED_KINDS.has(envelope.kind);
+  }
+  if (method === "canvas.subscribe") {
+    return CANVAS_ANSWER_OWED_KINDS.has(envelope.kind);
+  }
+  if (method === "chat.subscribe") {
+    return (
+      CHAT_ANSWER_OWED_KINDS.has(envelope.kind) ||
+      typeof envelope.actionId === "string"
+    );
+  }
+  return false;
+}
+
 export class RemoteSession<
   RpcRegistry extends VersionedRpcRegistry,
   StreamRegistry extends VersionedStreamRpcRegistry,
@@ -1461,6 +1590,7 @@ export class RemoteSession<
     readonly generation: number;
     readonly ack: SessionOpenAckPayload;
     readonly credentialState: HostCredentialState | null;
+    readonly signInState: "active" | "needs-reauth" | undefined;
   } | null = null;
   private localHostProvisionSupported = false;
   private readonly localPreparedOpens = new WeakMap<
@@ -1712,6 +1842,8 @@ export class RemoteSession<
    * the session, with every multiplexed stream inheriting it.
    */
   private openFrameCloudAuthorized: boolean | undefined = undefined;
+  /** What the last `open` advertised; its `openAck` is read against it. */
+  private openFrameCapabilities: readonly string[] = [];
   /**
    * Bounds the rare "valid-but-rejected" loop: authn keeps accepting the
    * bearer (revalidation returns "rotated") yet the host keeps FATAL-ing the
@@ -1754,6 +1886,12 @@ export class RemoteSession<
    * arrive during it.
    */
   private backoffCollapsed = false;
+  /**
+   * A local credential write failure can hurry one fresh relay dial per
+   * outage. A replacement timer cancels a pending wake. Only sustained
+   * health earns another one, even across a successful claim or fresh open.
+   */
+  private credentialWake: "available" | "waiting" | "spent" = "available";
   /**
    * Whether the pending `backoffTimer` was armed by the loss of an admitted
    * connection: the one wait a parked read's retryable rejection may still
@@ -1869,6 +2007,15 @@ export class RemoteSession<
    * clear on this stream's own first frame still finds it.
    */
   private readonly firstFrameDeadlines = new Map<number, TimerHandle>();
+  /**
+   * Per-stream silence deadlines armed by answer-owed outbound `STREAM_FRAME`
+   * edits; cleared on any inbound frame for that stream or connection teardown.
+   */
+  private readonly outboundFrameDeadlines = new Map<number, TimerHandle>();
+  private readonly withdrawableReplies = new Map<
+    number,
+    { stop: AbortController; remaining: number }
+  >();
 
   /**
    * Throttled connect-loop failure logging (see `dial-failure-log.ts`). The
@@ -2136,7 +2283,10 @@ export class RemoteSession<
     if (connection === null || connection.admitted) {
       return;
     }
-    this.withholdUnadmittedLeg();
+    // Queued legs were withdrawn separately. The owner is retiring a
+    // started dial with a fixed first-rung wait, without advancing it.
+    const opening = this.withholdUnadmittedLeg();
+    this.emitLocalExit(opening, "withdrawn", 1);
   }
 
   /**
@@ -2144,14 +2294,18 @@ export class RemoteSession<
    * the identity it was dialed for: nothing it carries reached the host's
    * session, so this is the withheld attach, with no outcome.
    */
-  private withholdUnadmittedLeg(): void {
+  private withholdUnadmittedLeg(): number | null {
     this.dropConnection(
       `withheld an attach: ${IDENTITY_WITHHELD.detail}`,
       null,
       false,
       null,
     );
+    // A close during drop has already reported. A close in the backoff
+    // listener sees a retired dial, so return its pre-arm ordinal.
+    const opening = this.localOpening();
     this.retryWithheldAttach(IDENTITY_WITHHELD.detail);
+    return opening;
   }
 
   isClosed(): boolean {
@@ -2783,11 +2937,9 @@ export class RemoteSession<
       // attempt's uncertainty is the retry messenger's wrapper, which engages
       // because these details are non-null.
       return Promise.reject(
-        transportFailureBeforeSend({
-          message: `Remote session cannot honour the idempotency key a replay of '${method}' requires`,
-          requestId,
-          method,
-        }),
+        markRequestNotSent(
+          new IdempotencyKeyUnsupportedError({ requestId, method }),
+        ),
       );
     }
     const streamId = this.allocateStreamId();
@@ -2938,6 +3090,9 @@ export class RemoteSession<
       streamId,
       method,
       paramsProvider,
+      onSubscribeWritten: paramsProvider.onSubscribeWritten,
+      claimDeclaration: paramsProvider.claimDeclaration,
+      declarationStillAuthorized: paramsProvider.declarationStillAuthorized,
       // Recomputed against the host manifest at (re)subscribe; a provisional
       // client-canonical version is fine until then.
       schemaVersion: this.clientStreamCanonical(method),
@@ -2957,6 +3112,10 @@ export class RemoteSession<
 
   /** Pushes a rotated bearer in place if the host advertised the capability. */
   notifyBearerRotated(): void {
+    if (this.phase === "reconnecting") {
+      this.wakeCredentialRebuild();
+      return;
+    }
     const connection = this.connection;
     if (
       this.phase !== "ready" ||
@@ -3231,10 +3390,26 @@ export class RemoteSession<
 
   /** Tears the session down permanently: closes the socket, fails everything. */
   close(): void {
+    this.finishClose(false);
+  }
+
+  closeAfterLastReader(): void {
+    this.finishClose(true);
+  }
+
+  private finishClose(lastReaderLeft: boolean): void {
     if (this.phase === "closed") {
       return;
     }
+    // A masked detach can still read ready. Only a physically attached
+    // session with no work left may retire without reporting an outage.
+    const idle =
+      lastReaderLeft &&
+      this.isHostAttached() &&
+      this.pendingUnary.size === 0 &&
+      this.subscriptions.size === 0;
     this.dialFailures.recordAbandoned();
+    const opening = this.localOpening();
     this.phase = "closed";
     this.pendingForceGeneration = null;
     this.restoredStreamIds.clear();
@@ -3244,7 +3419,7 @@ export class RemoteSession<
     // a closed session the next time somebody's clock came right.
     this.clearClockPark();
     this.clearAllTimers();
-    this.teardownConnection("closed-by-caller", false);
+    this.teardownConnection("closed-by-caller", false, idle);
     for (const stream of this.subscriptions.values()) {
       this.traffic?.end(stream.streamId, true);
       stream.notifyStatus("closed", { kind: "caller" }, null);
@@ -3262,6 +3437,7 @@ export class RemoteSession<
     );
     this.settleReadyWaiters(false, null);
     this.emitClosed();
+    this.emitLocalExit(opening, "closed", 0);
   }
 
   // ---- LogicalStreamPort ------------------------------------------------- //
@@ -3280,14 +3456,47 @@ export class RemoteSession<
       // Fixed-per-stream class (per-stream FIFO invariant); a large binary is
       // still chunked at 64 KiB but stays this stream's class (the chunk
       // source overrides >1 MiB bodies to BULK).
-      this.enqueueMessage(connection, {
+      const signal = hostWithdrawal(envelope);
+      if (signal?.aborted) return;
+      const message: OutboundMessage = {
         type: MuxFrameType.STREAM_FRAME,
-        dispatchIsCurrent: () => hostDispatchIsCurrent(envelope),
+        dispatchIsCurrent: () =>
+          !signal?.aborted && hostDispatchIsCurrent(envelope),
         streamId,
         qos: stream.qos,
         json: { ...envelope },
         binary: binaryPayload,
-      });
+      };
+      if (signal && this.dial.kind === "relay" && connection.resumeNegotiated) {
+        this.enqueueMessageWithSeq(
+          connection,
+          message,
+          connection.withdrawable.track(signal, connection.ledger, () =>
+            this.nextSeq(streamId),
+          ),
+        );
+      } else if (signal) {
+        // Without a replaceable ledger slot the first pull is irreversible.
+        let first = true;
+        this.enqueueMessageWithSeq(connection, message, () => {
+          if (first) {
+            first = false;
+            noteHostHandoff(signal);
+          }
+          return this.nextSeq(streamId);
+        });
+      } else {
+        this.enqueueMessage(connection, message);
+      }
+      if (streamFrameExpectsResponse(stream.method, envelope)) {
+        this.expectStreamReply(
+          connection,
+          streamId,
+          stream.method,
+          envelope.kind,
+          signal,
+        );
+      }
     } catch (error) {
       if (
         !(error instanceof MuxMessageSizeError) &&
@@ -3368,6 +3577,7 @@ export class RemoteSession<
     // timer would re-subscribe a stream the consumer has already abandoned.
     this.clearStreamReopen(streamId);
     this.clearFirstFrameDeadline(streamId);
+    this.clearOutboundFrameDeadline(streamId);
     this.clearReassemblyWatchdog(streamId);
     this.stallReopenedStreamIds.delete(streamId);
     // Locally-closed is terminal: clear any partial inbound accumulator and
@@ -3383,6 +3593,21 @@ export class RemoteSession<
     if (this.phase === "ready")
       connection?.scheduler.dropStreamOutbound(streamId);
     return nextSeq;
+  }
+
+  reopenAfterHandlerFailure(streamId: number): void {
+    const stream = this.subscriptions.get(streamId);
+    if (stream === undefined || this.phase === "closed") return;
+    // CLOSE tombstones the id on both peers. Carry the backoff to its
+    // replacement until a frame actually makes it through the handler.
+    const attempts = this.streamReopenAttempts.get(streamId);
+    this.closeStream(streamId, "handler-failed");
+    const freshId = this.allocateStreamId();
+    stream.adoptStreamIdForReopen(freshId);
+    this.subscriptions.set(freshId, stream);
+    if (attempts !== undefined)
+      this.streamReopenAttempts.set(freshId, attempts);
+    this.scheduleStreamReopen(stream, null);
   }
 
   closeStream(streamId: number, reason: string): void {
@@ -3545,7 +3770,7 @@ export class RemoteSession<
         this.dialAttemptId(generation),
         "indeterminate",
       );
-      this.goTerminalFatal(provision.fatal);
+      this.goTerminalFatal(provision.fatal, null);
       return;
     }
     // No grant (signed out / revoked / transient CS failure): stay in backoff.
@@ -3591,6 +3816,7 @@ export class RemoteSession<
       generation,
       "backoff",
       "failed-dial",
+      "connect",
     );
     this.dialFailures.recordFailure({
       cause: `could not mint an attach grant: ${provision.detail}`,
@@ -3820,6 +4046,7 @@ export class RemoteSession<
     const capabilities = new Set(frame.capabilities ?? []);
     capabilities.add(STREAM_CAPABILITY_MUX_V1);
     capabilities.add(CLIENT_CAPABILITY_FINAL_STOP);
+    capabilities.add(STREAM_CAPABILITY_HOST_CREDENTIAL_STATE_UPDATES);
     if (options.takesOwnDeleteVerdict === true)
       capabilities.add(CLIENT_CAPABILITY_OWN_DELETE_VERDICT_V1);
     if (options.showsLocalRecordStalled === true)
@@ -3920,6 +4147,11 @@ export class RemoteSession<
     this.localPendingAck = {
       generation,
       credentialState: ack.data.hostCredentialState,
+      signInState:
+        ack.data.hostCredentialState === "active" ||
+        ack.data.hostCredentialState === "needs-reauth"
+          ? ack.data.hostCredentialState
+          : undefined,
       ack: {
         manifest: {
           rpc: this.clientManifests.rpc,
@@ -3933,6 +4165,20 @@ export class RemoteSession<
     this.localHostProvisionSupported = ack.data.capabilities.includes(
       STREAM_CAPABILITY_HOST_CREDENTIAL_PROVISION,
     );
+    if (
+      ack.data.capabilities.includes(STREAM_CAPABILITY_READS_AGAIN_AFTER_SLEEP)
+    ) {
+      socket.surviveSleeps(() => {
+        // What is on screen may be from before the sleep, and a read that
+        // failed around it waits for this signal. Stamp the in-channel clock on
+        // the surviving leg so an edit sent right after wake gets a full fresh
+        // silence window instead of inheriting pre-sleep silence.
+        if (this.isCurrent(generation) && this.isReady()) {
+          connection.lastInChannelInboundAt = Date.now();
+          this.emitAvailabilityRecovered();
+        }
+      });
+    }
     this.armPhaseTimer(
       generation,
       LOCAL_STREAM_OPEN_ACK_TIMEOUT_MS,
@@ -4022,7 +4268,7 @@ export class RemoteSession<
           }
           const provenance = this.legEndProvenance(socket());
           const cause =
-            provenance === "host-transport-plane"
+            provenance !== "not-host-evidence"
               ? describeSocketClose(this.phase, info)
               : `${describeSocketClose(this.phase, info)} after its attach grant expired`;
           if (immediateRedialEarned) {
@@ -4052,8 +4298,8 @@ export class RemoteSession<
   ): ActiveConnection {
     const scheduler = new PriorityScheduler({
       ...(this.dial.kind === "local" ? { localCarrier: true } : {}),
-      write: (frame, reportSent) =>
-        this.writeFrame(generation, frame, reportSent),
+      write: (frame, reportSent, reportWritten) =>
+        this.writeFrame(generation, frame, reportSent, reportWritten),
       onWriteError: () =>
         this.handleConnectionLost(
           generation,
@@ -4086,6 +4332,8 @@ export class RemoteSession<
       credentialUpdateSupported: false,
       unsentBearers: new Map(),
       writtenChunkBearers: new Map(),
+      stateDeclarationWrites: new Map(),
+      withdrawable: new WithdrawableStreamWrites(),
       cloudVerdictUpdateSupported: false,
       idempotencyKeySupported: false,
       bodyCompressionSupported: false,
@@ -4134,8 +4382,10 @@ export class RemoteSession<
    */
   private legEndProvenance(socket: RelaySocket): ConnectionLossProvenance {
     const expiresAt = this.connection?.attachGrantExpiresAt ?? null;
-    if (!socket.hasOpened() && expiresAt !== null && Date.now() >= expiresAt) {
-      return "not-host-evidence";
+    if (!socket.hasOpened() && this.dial.kind === "relay") {
+      return expiresAt !== null && Date.now() >= expiresAt
+        ? "not-host-evidence"
+        : "relay-before-open";
     }
     return "host-transport-plane";
   }
@@ -4725,42 +4975,45 @@ export class RemoteSession<
     // needed push because the two reads happened to agree.
     const sentCloudAuthorized = this.options.cloudAuthorized?.();
     this.openFrameCloudAuthorized = sentCloudAuthorized;
+    // Advertised UNCONDITIONALLY: every entry describes what this client can
+    // COPE with, never what it demands, so a host that has never heard of
+    // one simply strips the key (zod objects are non-strict) and keeps
+    // behaving exactly as it does today. There is deliberately no version
+    // branch here — a capability the peer ignores must be indistinguishable
+    // from one it never received.
+    const capabilities: string[] = [
+      SESSION_CAPABILITY_BODY_COMPRESSION,
+      SESSION_CAPABILITY_FINE_CREDITS,
+      SESSION_CAPABILITY_PACED_CREDITS,
+      SESSION_CAPABILITY_RESUME,
+      CLIENT_CAPABILITY_EPIC_WRITE_PATH_V1,
+      ...(this.dial.kind === "relay" && this.evidence !== null
+        ? [CLIENT_CAPABILITY_FINAL_STOP]
+        : []),
+      ...(this.options.showsNobodySignedIn
+        ? [CLIENT_CAPABILITY_NOBODY_SIGNED_IN_V1]
+        : []),
+      ...(this.options.showsLocalRecordStalled === true
+        ? [CLIENT_CAPABILITY_LOCAL_RECORD_STALLED_V1]
+        : []),
+      ...(this.options.takesOwnDeleteVerdict === true
+        ? [CLIENT_CAPABILITY_OWN_DELETE_VERDICT_V1]
+        : []),
+      ...(this.options.readsProfileRefusalCodes === true
+        ? [CLIENT_CAPABILITY_PROFILE_REFUSAL_CODES_V1]
+        : []),
+      ...(this.options.readsTaskUnavailable === true
+        ? [CLIENT_CAPABILITY_TASK_UNAVAILABLE_V1]
+        : []),
+    ];
+    this.openFrameCapabilities = capabilities;
     const open: SessionOpenPayload = {
       muxVersion: CURRENT_MUX_VERSION,
       bearer: openAuth.bearer,
       manifest: this.clientManifests,
       authz: openAuth.authz,
       resume: null,
-      // Advertised UNCONDITIONALLY: every entry describes what this client can
-      // COPE with, never what it demands, so a host that has never heard of
-      // one simply strips the key (zod objects are non-strict) and keeps
-      // behaving exactly as it does today. There is deliberately no version
-      // branch here — a capability the peer ignores must be indistinguishable
-      // from one it never received.
-      capabilities: [
-        SESSION_CAPABILITY_BODY_COMPRESSION,
-        SESSION_CAPABILITY_FINE_CREDITS,
-        SESSION_CAPABILITY_RESUME,
-        CLIENT_CAPABILITY_EPIC_WRITE_PATH_V1,
-        ...(this.dial.kind === "relay" && this.evidence !== null
-          ? [CLIENT_CAPABILITY_FINAL_STOP]
-          : []),
-        ...(this.options.showsNobodySignedIn
-          ? [CLIENT_CAPABILITY_NOBODY_SIGNED_IN_V1]
-          : []),
-        ...(this.options.showsLocalRecordStalled === true
-          ? [CLIENT_CAPABILITY_LOCAL_RECORD_STALLED_V1]
-          : []),
-        ...(this.options.takesOwnDeleteVerdict === true
-          ? [CLIENT_CAPABILITY_OWN_DELETE_VERDICT_V1]
-          : []),
-        ...(this.options.readsProfileRefusalCodes === true
-          ? [CLIENT_CAPABILITY_PROFILE_REFUSAL_CODES_V1]
-          : []),
-        ...(this.options.readsTaskUnavailable === true
-          ? [CLIENT_CAPABILITY_TASK_UNAVAILABLE_V1]
-          : []),
-      ],
+      capabilities,
       clientIdentity: this.clientIdentity,
       windowLineageId: this.options.windowLineageId?.(),
       // Read HERE, per handshake, not captured at construction: this session
@@ -4791,6 +5044,27 @@ export class RemoteSession<
       "localUrl" in this.options &&
       this.localPendingAck?.generation === generation
     ) {
+      // The host subscribes to changes as soon as it sends its ACK. Keep
+      // the latest statement with that ACK until this leg passes its PONG.
+      if (
+        message.streamId === SESSION_CONTROL_STREAM_ID &&
+        message.type === MuxFrameType.HOST_CREDENTIAL_STATE &&
+        message.binary === null
+      ) {
+        const parsed = hostCredentialStatePayloadSchema.safeParse(message.json);
+        if (parsed.success) {
+          this.localPendingAck = {
+            ...this.localPendingAck,
+            credentialState: parsed.data.state,
+            signInState:
+              parsed.data.state === "active" ||
+              parsed.data.state === "needs-reauth"
+                ? parsed.data.state
+                : this.localPendingAck.signInState,
+          };
+          return;
+        }
+      }
       // The host can announce a restart or final stop as soon as it switches
       // framing. Match the notice against this leg's ACK without opening any
       // subscriptions before the first PONG.
@@ -4842,11 +5116,15 @@ export class RemoteSession<
         return;
       }
       case MuxFrameType.HOST_CREDENTIAL_STATE: {
-        if (!("localUrl" in this.options) || !this.localHostProvisionSupported)
-          return;
+        if (!("localUrl" in this.options)) return;
         const parsed = hostCredentialStatePayloadSchema.safeParse(message.json);
         if (parsed.success)
-          this.options.onHostCredentialState(parsed.data.state, true);
+          this.options.onHostCredentialState(
+            parsed.data.state,
+            this.localHostProvisionSupported,
+            this.announcedSessionId ?? this.openingSessionId(),
+            undefined,
+          );
         return;
       }
       case MuxFrameType.LOCAL_PONG: {
@@ -5174,7 +5452,7 @@ export class RemoteSession<
       "client",
     );
     if (!compat.ok) {
-      this.goTerminalFatal(compat.details);
+      this.goTerminalFatal(compat.details, null);
       return;
     }
     // Set with the manifest, before either capability publish below: a tunnel
@@ -5207,9 +5485,9 @@ export class RemoteSession<
     connection.cloudVerdictUpdateSupported = parsed.data.capabilities.includes(
       SESSION_CAPABILITY_CLOUD_VERDICT_UPDATE,
     );
-    connection.idempotencyKeySupported = parsed.data.capabilities.includes(
-      UNARY_CAPABILITY_IDEMPOTENCY_KEY,
-    );
+    connection.idempotencyKeySupported =
+      parsed.data.capabilities.includes(UNARY_CAPABILITY_IDEMPOTENCY_KEY) ||
+      parsed.data.capabilities.includes(UNARY_CAPABILITY_HOST_IDEMPOTENCY_KEY);
     connection.bodyCompressionSupported =
       this.dial.kind !== "local" &&
       parsed.data.capabilities.includes(SESSION_CAPABILITY_BODY_COMPRESSION);
@@ -5231,6 +5509,16 @@ export class RemoteSession<
       connection.scheduler.adoptNegotiatedCreditWindow(
         FINE_INITIAL_BULK_SEND_CREDITS,
       );
+    }
+    if (
+      this.dial.kind !== "local" &&
+      negotiatesPacedCredits(
+        this.openFrameCapabilities,
+        parsed.data.capabilities,
+      )
+    ) {
+      connection.scheduler.paceBulk();
+      connection.inboundCredits.grantPaced();
     }
     connection.hostInstanceId =
       this.dial.kind === "pool" ? undefined : parsed.data.hostInstanceId;
@@ -5305,6 +5593,8 @@ export class RemoteSession<
         this.options.onHostCredentialState(
           localAck.credentialState,
           this.localHostProvisionSupported,
+          this.openingSessionId(),
+          localAck.signInState,
         );
       if (
         !this.isCurrent(generation) ||
@@ -5313,8 +5603,13 @@ export class RemoteSession<
       )
         return;
     }
-    for (const stream of this.subscriptions.values()) {
+    const streams = this.streamsForOpen();
+    if (!this.isCurrent(generation) || this.connection !== connection) return;
+    for (const stream of streams) {
+      // A view can disappear while reading visibility or reopening a peer.
+      if (this.subscriptions.get(stream.streamId) !== stream) continue;
       this.openSubscription(connection, stream);
+      if (!this.isCurrent(generation) || this.connection !== connection) return;
     }
     this.startReauthLoop();
     this.maybeReachReadyBoundary();
@@ -5322,6 +5617,21 @@ export class RemoteSession<
     // The session can carry frames from here: release every `sendUnary`
     // caller parked through this attach.
     this.settleReadyWaiters(true, null);
+  }
+
+  private streamsForOpen(): Iterable<LogicalStream> {
+    if (!this.hasReachedReadyOnce || this.dial.kind !== "relay")
+      return this.subscriptions.values();
+
+    // Fresh relay sessions replay snapshots in request order. Read each view
+    // once, keeping both groups stable and the entire fan-out in this turn.
+    const visible: LogicalStream[] = [];
+    const rest: LogicalStream[] = [];
+    for (const stream of Array.from(this.subscriptions.values())) {
+      if (stream.isVisibleChat()) visible.push(stream);
+      else rest.push(stream);
+    }
+    return visible.concat(rest);
   }
 
   /**
@@ -5830,6 +6140,132 @@ export class RemoteSession<
     this.firstFrameDeadlines.clear();
   }
 
+  /**
+   * Arms the silence check for an answer-owed outbound `STREAM_FRAME`. Mirrors
+   * {@link armFirstFrameDeadline}: waits for whole-session silence of
+   * `SESSION_SILENCE_TIMEOUT_MS`, re-arming for the remainder if another stream
+   * spoke in the meantime, and raises the existing liveness probe when silent.
+   */
+  private expectStreamReply(
+    connection: ActiveConnection,
+    streamId: number,
+    method: string,
+    kind: string,
+    signal: AbortSignal | undefined,
+  ): void {
+    if (this.options.livenessProbe === null) return;
+    if (!this.outboundFrameDeadlines.has(streamId)) {
+      this.armOutboundFrameDeadline(
+        connection.generation,
+        streamId,
+        method,
+        kind,
+        SESSION_SILENCE_TIMEOUT_MS,
+      );
+      if (signal)
+        this.withdrawableReplies.set(streamId, {
+          stop: new AbortController(),
+          remaining: 0,
+        });
+    }
+    // A shared silence deadline remains owed while any other request waits.
+    const replies = this.withdrawableReplies.get(streamId);
+    if (!replies) return;
+    if (!signal) {
+      replies.stop.abort();
+      this.withdrawableReplies.delete(streamId);
+      return;
+    }
+    replies.remaining++;
+    signal.addEventListener(
+      "abort",
+      () => {
+        if (--replies.remaining === 0)
+          this.clearOutboundFrameDeadline(streamId);
+      },
+      { once: true, signal: replies.stop.signal },
+    );
+  }
+
+  private armOutboundFrameDeadline(
+    generation: number,
+    streamId: number,
+    method: string,
+    kind: string,
+    delayMs: number,
+  ): void {
+    if (this.options.livenessProbe === null) {
+      return;
+    }
+    const timer = setTimeout(() => {
+      this.outboundFrameDeadlines.delete(streamId);
+      if (!this.subscriptions.has(streamId)) {
+        return;
+      }
+      const connection = this.connection;
+      if (
+        connection !== null &&
+        connection.resumeNegotiated &&
+        this.awaitingHostBack(connection)
+      ) {
+        this.armOutboundFrameDeadline(
+          generation,
+          streamId,
+          method,
+          kind,
+          SESSION_SILENCE_TIMEOUT_MS,
+        );
+        return;
+      }
+      const remainingMs =
+        connection === null
+          ? 0
+          : SESSION_SILENCE_TIMEOUT_MS -
+            (Date.now() - connection.lastInChannelInboundAt);
+      if (
+        remainingMs > 0 &&
+        connection !== null &&
+        this.isCurrent(generation) &&
+        this.isReady()
+      ) {
+        this.armOutboundFrameDeadline(
+          generation,
+          streamId,
+          method,
+          kind,
+          remainingMs,
+        );
+        return;
+      }
+      this.clearOutboundFrameDeadline(streamId);
+      this.raiseSilenceCandidate(
+        generation,
+        `outbound:${method}#${streamId}:${kind}`,
+      );
+    }, delayMs);
+    this.outboundFrameDeadlines.set(streamId, timer);
+  }
+
+  private clearOutboundFrameDeadline(streamId: number): void {
+    this.withdrawableReplies.get(streamId)?.stop.abort();
+    this.withdrawableReplies.delete(streamId);
+    const timer = this.outboundFrameDeadlines.get(streamId);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      this.outboundFrameDeadlines.delete(streamId);
+    }
+  }
+
+  private clearAllOutboundFrameDeadlines(): void {
+    for (const timer of this.outboundFrameDeadlines.values()) {
+      clearTimeout(timer);
+    }
+    this.outboundFrameDeadlines.clear();
+    for (const replies of this.withdrawableReplies.values())
+      replies.stop.abort();
+    this.withdrawableReplies.clear();
+  }
+
   private openSubscription(
     connection: ActiveConnection,
     stream: LogicalStream,
@@ -5877,29 +6313,45 @@ export class RemoteSession<
       hostManifest.stream,
     );
     const requiredVersion = stream.requiredSchemaVersion;
-    const clientCanonical = selectedClientManifest[stream.method];
-    const hostCanonical = hostManifest.stream[stream.method];
-    const pinnedVersionSupported =
-      requiredVersion === null ||
-      (hostCanonical !== undefined &&
-        hostCanonical.major === requiredVersion.major &&
-        hostCanonical.minor >= requiredVersion.minor);
-    const compat = pinnedVersionSupported
-      ? checkStreamMethodCompatibility(
+    const explicitState =
+      stream.method === "epic.state.subscribe" && requiredVersion !== null;
+    const hostOffer = hostManifest.stream[stream.method];
+    const stateLine = explicitState
+      ? selectStateSubscribeLine(
           this.options.streamRegistry,
-          selectedClientManifest,
-          hostManifest.stream,
-          "client",
-          stream.method,
+          this.clientManifests.stream[stream.method],
+          hostOffer,
+          requiredVersion,
         )
-      : {
-          ok: false as const,
-          details: incompatibleStreamDetails(
-            stream.method,
-            clientCanonical,
-            hostCanonical,
-          ),
-        };
+      : null;
+    const clientCanonical =
+      stateLine?.client ?? selectedClientManifest[stream.method];
+    const hostCanonical = stateLine?.host ?? hostOffer;
+    const pinnedVersionSupported = explicitState
+      ? stateLine !== null
+      : requiredVersion === null ||
+        (hostCanonical !== undefined &&
+          hostCanonical.major === requiredVersion.major &&
+          hostCanonical.minor >= requiredVersion.minor);
+    const compat =
+      stateLine !== null
+        ? { ok: true as const }
+        : pinnedVersionSupported
+          ? checkStreamMethodCompatibility(
+              this.options.streamRegistry,
+              selectedClientManifest,
+              hostManifest.stream,
+              "client",
+              stream.method,
+            )
+          : {
+              ok: false as const,
+              details: incompatibleStreamDetails(
+                stream.method,
+                clientCanonical,
+                hostCanonical,
+              ),
+            };
     if (
       !compat.ok ||
       clientCanonical === undefined ||
@@ -5917,7 +6369,23 @@ export class RemoteSession<
             hostCanonical,
           )
         : compat.details;
-      stream.goFatal(details);
+      stream.goFatal(
+        explicitState
+          ? {
+              ...details,
+              code: STATE_STREAM_VERSION_UNAVAILABLE,
+              reason: `Stream method '${stream.method}' cannot declare requested schema @${requiredVersion.major}.${requiredVersion.minor}`,
+            }
+          : details,
+      );
+      this.traffic?.end(stream.streamId, true);
+      this.subscriptions.delete(stream.streamId);
+      this.clearStreamReopen(stream.streamId);
+      this.stallReopenedStreamIds.delete(stream.streamId);
+      return;
+    }
+    if (!stream.mayDeclare()) {
+      stream.goFatal(stateStreamNeedsSelection());
       this.traffic?.end(stream.streamId, true);
       this.subscriptions.delete(stream.streamId);
       this.clearStreamReopen(stream.streamId);
@@ -6429,7 +6897,7 @@ export class RemoteSession<
    * {@link onResumableHostDetached}).
    */
   private takeHostDownEdge(): void {
-    this.retractSession();
+    this.retractSession(false);
     // A detach is a DOWN edge even though the socket survives, so the two
     // things every other loss edge does through `handleConnectionLost` have to
     // happen here too - this path does not reach that funnel.
@@ -6529,6 +6997,9 @@ export class RemoteSession<
       stream.notifyHeld();
     }
     this.takeHostDownEdge();
+    if (this.isCurrent(connection.generation) && this.isParkedAfterReady()) {
+      this.reportParkedRefusal(connection.generation);
+    }
   }
 
   /**
@@ -6574,6 +7045,7 @@ export class RemoteSession<
     connection: ActiveConnection,
   ): void {
     connection.scheduler.pause();
+    this.clearParkTimer();
     this.clearSilenceProbe();
     this.clearResumeAckTimer();
     connection.startedExchanges += 1;
@@ -6649,6 +7121,17 @@ export class RemoteSession<
       connection.streamsReset = true;
       this.markStreamsReconnecting(null);
     }
+    if (
+      this.isCurrent(connection.generation) &&
+      this.isParkedAfterReady() &&
+      this.parkTimer === null
+    ) {
+      if (this.reportedParkId === null) {
+        this.reportParkedRefusal(connection.generation);
+      } else {
+        this.armParkTimer(connection.generation);
+      }
+    }
   }
 
   /**
@@ -6691,6 +7174,8 @@ export class RemoteSession<
       return;
     }
     connection.ledger.trimReceived(received);
+    connection.withdrawable.prune(connection.ledger);
+    this.pruneStateDeclarationWrites(connection);
     this.clearResumeAckTimer();
     exchange.answered = true;
     connection.admittedExchanges = exchange.id;
@@ -6718,6 +7203,7 @@ export class RemoteSession<
     const resumedFromDown = !connection.hostAttached && !connection.masked;
     this.clearMaskTimer();
     this.clearHoldTimer();
+    this.clearParkTimer();
     connection.resumeExchange = null;
     connection.masked = false;
     connection.detachedAt = null;
@@ -6732,6 +7218,7 @@ export class RemoteSession<
     );
     if (resumedFromDown) {
       this.takeResumedEdge(connection);
+      this.endPark(this.takeReportedPark());
     } else if (this.stableResetTimer === null) {
       // A relink stood the probation down without the session going down.
       this.armStableResetTimer();
@@ -6926,12 +7413,15 @@ export class RemoteSession<
       return;
     }
     if (reason === "revoked") {
-      this.goTerminalFatal({
-        code: "UNAUTHORIZED",
-        reason: "Host access was revoked",
-        incompatibleMethods: null,
-        upgradeGuidance: null,
-      });
+      this.goTerminalFatal(
+        {
+          code: "UNAUTHORIZED",
+          reason: "Host access was revoked",
+          incompatibleMethods: null,
+          upgradeGuidance: null,
+        },
+        null,
+      );
       return;
     }
     if (reason === "suspended") {
@@ -6956,7 +7446,13 @@ export class RemoteSession<
       // still `not-host-evidence`, still `indeterminate`.
       this.raiseReconnectBackoffToMax();
     }
-    this.handleConnectionLost(generation, `peer-gone:${reason}`, provenance);
+    // The cause is logged, closes the leg and becomes the next dial's `prev`,
+    // so it names the reason only from the known set.
+    this.handleConnectionLost(
+      generation,
+      `peer-gone:${relayKillReasonForCause(reason)}`,
+      provenance,
+    );
   }
 
   /**
@@ -7027,6 +7523,7 @@ export class RemoteSession<
       generation,
       "backoff",
       armedBy,
+      "transport",
     );
     this.dialFailures.recordFailure({ cause, context: "", retryInMs });
     // THE host-plane funnel: every relay-socket close, Noise/handshake
@@ -7054,7 +7551,11 @@ export class RemoteSession<
     // faithful one-attempt-one-outcome report.
     this.reportEvidenceOutcome(
       lostAttempt,
-      provenance === "host-transport-plane" ? "refusal" : "indeterminate",
+      provenance === "not-host-evidence"
+        ? "indeterminate"
+        : provenance === "relay-before-open"
+          ? provenance
+          : "refusal",
     );
   }
 
@@ -7141,6 +7642,8 @@ export class RemoteSession<
       this.traffic.connectionLost();
     }
     this.leaveLeg(connection);
+    const endedPark = this.takeReportedPark();
+    this.clearParkTimer();
     this.clearReauthTimer();
     this.clearStandingTimer();
     this.clearStableResetTimer();
@@ -7154,6 +7657,7 @@ export class RemoteSession<
       provenance,
       "admitted-loss",
     );
+    this.endPark(endedPark);
   }
 
   /**
@@ -7401,7 +7905,7 @@ export class RemoteSession<
     this.noteConnectionLost();
     this.phase = "reconnecting";
     this.restoredStreamIds.clear();
-    this.teardownConnection(cause, keepLeg);
+    this.teardownConnection(cause, keepLeg, false);
     // A pending per-stream reopen's job transfers to the next handshake: the
     // openAck replay re-subscribes every stream in `subscriptions`, so a timer
     // that survived the drop would only issue a DUPLICATE subscribe for a
@@ -7535,7 +8039,7 @@ export class RemoteSession<
       this.handleUnauthorizedSessionFatal(generation, details, auth);
       return;
     }
-    this.goTerminalFatal(details);
+    this.goTerminalFatal(readHostRefusal(details), null);
   }
 
   /**
@@ -7626,11 +8130,15 @@ export class RemoteSession<
       // revalidation was in flight.
       return;
     }
+    if (typeof outcome === "object") {
+      this.goTerminalFatal(details, { signIn: outcome.signIn });
+      return;
+    }
     if (
       outcome === "rejected" ||
       (outcome === "local-plane-retained" && this.dial.kind !== "local")
     ) {
-      this.goTerminalFatal(details);
+      this.goTerminalFatal(details, null);
       return;
     }
     if (outcome === "local-plane-retained") {
@@ -7642,13 +8150,14 @@ export class RemoteSession<
         this.noProgressUnauthorizedReconnects >=
         MAX_NO_PROGRESS_UNAUTHORIZED_RECONNECTS
       ) {
-        this.goTerminalFatal(details);
+        this.goTerminalFatal(details, null);
         return;
       }
       const retryInMs = this.scheduleReconnectForFailedGeneration(
         generation,
         "backoff",
         "failed-dial",
+        "admission",
       );
       this.dialFailures.recordFailure({
         cause: "local authorization is retained without a cloud verdict",
@@ -7664,6 +8173,7 @@ export class RemoteSession<
         generation,
         "backoff",
         "failed-dial",
+        "admission",
       );
       this.dialFailures.recordFailure({
         cause:
@@ -7710,7 +8220,7 @@ export class RemoteSession<
         this.noProgressUnauthorizedReconnects >=
         MAX_NO_PROGRESS_UNAUTHORIZED_RECONNECTS
       ) {
-        this.goTerminalFatal(details);
+        this.goTerminalFatal(details, null);
         return;
       }
     } else {
@@ -7720,6 +8230,7 @@ export class RemoteSession<
       generation,
       redial,
       "failed-dial",
+      "admission",
     );
     this.dialFailures.recordFailure({
       cause:
@@ -7803,6 +8314,7 @@ export class RemoteSession<
     this.clockParkUnsubscribe = clock.subscribeToRecovery(() => {
       this.resumeFromClockPark();
     });
+    const opening = this.localOpening();
     this.finishDial();
     this.reportEvidenceOutcome(this.credentialAttemptId(), "indeterminate");
     // Nothing redials until the clock is corrected: a wait for the streams.
@@ -7816,6 +8328,7 @@ export class RemoteSession<
     if (this.isClosed()) {
       this.clearClockPark();
     }
+    this.emitLocalExit(opening, "admission", 0);
     return true;
   }
 
@@ -7902,15 +8415,21 @@ export class RemoteSession<
     }
   }
 
-  private goTerminalFatal(details: FatalErrorDetails): void {
+  private goTerminalFatal(
+    details: FatalErrorDetails,
+    signInVerdict: StreamSignInVerdict | null,
+  ): void {
     if (this.phase === "closed") {
       return;
     }
     // One-shot, not throttled: terminal means the loop is OVER, so the
-    // absence of further retry lines must not read as recovery.
+    // absence of further retry lines must not read as recovery. The reason
+    // is the other end's text: it reaches the person through the errors
+    // below, and this line gives only its length.
     console.warn(
-      `[remote-session] remote session (host ${this.options.hostId}) closed terminally: ${details.code}: ${details.reason}`,
+      `[remote-session] remote session (host ${this.options.hostId}) closed terminally: code=${remoteCodeForLog(details.code)} reasonChars=${details.reason.length}`,
     );
+    const opening = this.localOpening();
     this.terminalFatalDetails = details;
     this.phase = "closed";
     // Terminal means every recorded demand dies with the loop - the field's
@@ -7921,10 +8440,16 @@ export class RemoteSession<
     // See `close()`: not a timer, so not reachable by `clearAllTimers`.
     this.clearClockPark();
     this.clearAllTimers();
-    this.teardownConnection("session-fatal", false);
+    this.teardownConnection("session-fatal", false, false);
     for (const stream of this.subscriptions.values()) {
       this.traffic?.end(stream.streamId, true);
-      stream.goFatal(details);
+      if (signInVerdict === null) stream.goFatal(details);
+      else
+        stream.notifyStatus(
+          "closed",
+          { kind: "fatalError", details, signInVerdict },
+          null,
+        );
     }
     this.subscriptions.clear();
     this.rejectAllPendingUnary(
@@ -7941,6 +8466,7 @@ export class RemoteSession<
     // and carry this verdict - waiting cannot help a terminal session.
     this.settleReadyWaiters(false, null);
     this.emitClosed();
+    this.emitLocalExit(opening, "terminal", 0);
   }
 
   /**
@@ -7954,6 +8480,7 @@ export class RemoteSession<
     this.stableResetTimer = setTimeout(() => {
       this.stableResetTimer = null;
       this.reconnectAttempt = 0;
+      this.credentialWake = "available";
       // The dial-failure log's recovery line waits for the same proof: a
       // flapping connection that never survives the dwell never logs
       // "recovered", so the log cannot claim a recovery the ladder does not
@@ -8142,6 +8669,7 @@ export class RemoteSession<
    */
   private armBackoffTimer(armedAt: number, delayMs: number, now: number): void {
     this.finishDial();
+    if (this.credentialWake === "waiting") this.credentialWake = "available";
     this.backoffArmedAt = armedAt;
     this.backoffDelayMs = delayMs;
     this.backoffTimer = setTimeout(
@@ -8244,7 +8772,15 @@ export class RemoteSession<
     generation: number,
     redial: "backoff" | "recovery",
     armedBy: WaitArmedBy,
+    failure: LocalCarrierExit["closeClass"],
   ): number {
+    // Arming the timer finishes the dial. Remember only the ordinal and
+    // rung on this stack, before the scheduler advances them.
+    const opening = this.localOpening();
+    const rung = Math.max(
+      0,
+      this.reconnectAttempt - this.recoveryRungOffset + 1,
+    );
     const retryInMs = this.scheduleReconnect();
     this.backoffFollowsAdmittedLoss = armedBy === "admitted-loss";
     this.consumePendingForce(generation);
@@ -8263,7 +8799,40 @@ export class RemoteSession<
       this.backoffDelayMs > 0
     )
       this.notifyBackoffEntered();
+    if (opening === generation) this.emitLocalExit(opening, failure, rung);
     return retryInMs;
+  }
+
+  // Snapshot eligibility before the transition retires the dial. Never
+  // invoke the observer while it could still close that same dial again.
+  private localOpening(): number | null {
+    return this.dial.kind === "local" && this.dialInProgress && !this.isClosed()
+      ? this.connectGeneration
+      : null;
+  }
+
+  private emitLocalExit(
+    attempt: number | null,
+    closeClass: LocalCarrierExit["closeClass"],
+    rung: number,
+  ): void {
+    if (attempt === null || !("localUrl" in this.options)) return;
+    const delayMs =
+      this.backoffTimer !== null && this.connectGeneration === attempt
+        ? this.backoffDelayMs
+        : 0;
+    try {
+      // Local carriers always rebuild. Only a relay can attempt a resume.
+      this.options.onLocalEarlyExit?.({
+        attempt,
+        closeClass,
+        rung,
+        delayMs,
+        resumeTried: false,
+      });
+    } catch {
+      // Logging must not affect teardown or the selected reconnect delay.
+    }
   }
 
   /** {@link LogicalStream.onBackoffEntered}, for every subscribed stream. */
@@ -8370,6 +8939,7 @@ export class RemoteSession<
       generation,
       "backoff",
       "failed-dial",
+      "connect",
     );
     this.dialFailures.recordFailure({
       cause: `the connect path threw before dialing: ${
@@ -8556,17 +9126,42 @@ export class RemoteSession<
     return () => counter.next++;
   }
 
-  /** Writes `frame`, reporting the bytes it hands the socket. */
+  /**
+   * Writes `frame`, reporting the bytes it hands the socket, and that the
+   * socket took them. A frame that ends a stream or the connection instead
+   * tells nobody inside the call that sent it.
+   */
   private async writeFrame(
     generation: number,
     frame: EncodeMuxFrameInput,
     reportSent: (bytes: number) => void,
+    reportWritten: () => void,
   ): Promise<void> {
     if (!this.isCurrent(generation)) {
       return;
     }
     const connection = this.connection;
     if (connection === null) {
+      return;
+    }
+    const stream =
+      frame.type === MuxFrameType.SUBSCRIBE
+        ? this.subscriptions.get(frame.streamId)
+        : undefined;
+    const declaration =
+      stream?.declarationStillAuthorized === undefined
+        ? null
+        : { streamId: frame.streamId, stream };
+    if (
+      declaration !== null &&
+      !this.stateDeclarationIsAuthorized(declaration)
+    ) {
+      await Promise.resolve();
+      this.refuseUnwritableStateDeclaration(
+        generation,
+        declaration,
+        frame.seq !== 0,
+      );
       return;
     }
     // Taken here: once written, a frame is resent only from the ledger, whose
@@ -8589,6 +9184,7 @@ export class RemoteSession<
           this.discardLocalControl(connection, frame);
           return;
         }
+        await Promise.resolve();
         this.dropUnwritableCredential(generation);
         return;
       }
@@ -8613,10 +9209,16 @@ export class RemoteSession<
     // The bytes about to be sealed are appended before the seal, in pull order:
     // the scheduler runs one write at a time, so ring order is wire order, and
     // a write that fails below leaves the frame in the gap rather than nowhere.
-    connection.ledger.append(plaintext);
+    const index = connection.ledger.append(plaintext);
+    connection.withdrawable.prune(connection.ledger);
+    if (index !== null && declaration !== null)
+      connection.stateDeclarationWrites.set(index, declaration);
+    if (connection.stateDeclarationWrites.size > 0)
+      this.pruneStateDeclarationWrites(connection);
     if (pending !== undefined && !pending.sealed) {
       pending.detachAbort();
       pending.sealed = true;
+      noteHostHandoff(pending.abortSignal);
     }
     await this.sealAndSend(
       generation,
@@ -8628,6 +9230,9 @@ export class RemoteSession<
         ? this.outboundSeq.get(frame.streamId)
         : undefined,
       null,
+      declaration,
+      reportWritten,
+      index,
     );
   }
 
@@ -8659,6 +9264,9 @@ export class RemoteSession<
         reportSent,
         undefined,
         { exchange, replacesIndex: null },
+        connection.stateDeclarationWrites.get(index) ?? null,
+        null,
+        index,
       );
       return;
     }
@@ -8683,6 +9291,9 @@ export class RemoteSession<
       reportSent,
       undefined,
       { exchange, replacesIndex: rewritten ? index : null },
+      null,
+      null,
+      null,
     );
   }
 
@@ -8749,11 +9360,93 @@ export class RemoteSession<
    * and the next one starts a fresh ledger, with no resume.
    */
   private dropUnwritableCredential(generation: number): void {
+    if (!this.isCurrent(generation)) return;
+    const admittedRelay =
+      this.dial.kind === "relay" && this.connection?.admitted === true;
     this.handleConnectionLost(
       generation,
       "the session's credential can no longer be written",
       "not-host-evidence",
     );
+    // Arm the ordinary rung first. A rotation during teardown may already
+    // have supplied the credential. Otherwise its announcement can wake us.
+    if (
+      admittedRelay &&
+      generation === this.connectGeneration &&
+      this.backoffTimer !== null &&
+      this.credentialWake === "available"
+    ) {
+      this.credentialWake = "waiting";
+      this.wakeCredentialRebuild();
+    }
+  }
+
+  private wakeCredentialRebuild(): void {
+    const timer = this.backoffTimer;
+    if (
+      this.credentialWake !== "waiting" ||
+      timer === null ||
+      this.backoffCollapsed ||
+      this.dial.kind !== "relay"
+    )
+      return;
+
+    // Availability only. The fresh dial obtains its own grant and checks
+    // authority again at open and send, even if it changed during jitter.
+    this.credentialWake = "spent";
+    if (
+      !this.dial.identityAdmitted() ||
+      this.dial.auth.currentFingerprint() === null
+    ) {
+      this.credentialWake =
+        this.backoffTimer === timer ? "waiting" : "available";
+      return;
+    }
+    if (this.backoffTimer === timer)
+      this.collapseBackoff("credential available");
+  }
+
+  private pruneStateDeclarationWrites(connection: ActiveConnection): void {
+    for (const index of connection.stateDeclarationWrites.keys()) {
+      if (connection.ledger.retains(index)) break;
+      connection.stateDeclarationWrites.delete(index);
+    }
+  }
+
+  private stateDeclarationIsAuthorized(
+    declaration: GuardedStateDeclaration,
+  ): boolean {
+    return (
+      this.subscriptions.get(declaration.streamId) === declaration.stream &&
+      declaration.stream.declarationStillAuthorized?.() === true
+    );
+  }
+
+  private refuseUnwritableStateDeclaration(
+    generation: number,
+    declaration: GuardedStateDeclaration,
+    retireCarrier: boolean,
+  ): void {
+    const current =
+      this.subscriptions.get(declaration.streamId) === declaration.stream;
+    if (current) this.detachStream(declaration.streamId);
+    // An unconfirmed declaration in the resume gap needs a fresh status
+    // proof. The gap must drain before status can continue, so abandon the
+    // carrier rather than replay the declaration using a held proof.
+    if (retireCarrier) {
+      this.handleConnectionLost(
+        generation,
+        "state selection changed before its subscription was written",
+        "not-host-evidence",
+      );
+    }
+    if (current) {
+      try {
+        declaration.stream.goFatal(stateStreamNeedsSelection());
+      } catch (error) {
+        console.error("[remote-session] stream close listener threw", error);
+      }
+    }
   }
 
   private discardLocalControl(
@@ -8846,6 +9539,9 @@ export class RemoteSession<
     reportSent: (bytes: number) => void,
     localSequence: { next: number } | undefined,
     resume: { exchange: ResumeExchange; replacesIndex: number | null } | null,
+    declaration: GuardedStateDeclaration | null,
+    reportWritten: (() => void) | null,
+    index: number | null,
   ): Promise<void> {
     const exchange = resume?.exchange ?? null;
     const replacesIndex = resume?.replacesIndex ?? null;
@@ -8859,14 +9555,30 @@ export class RemoteSession<
       this.isLegCurrent(connection, leg) &&
       !connection.channelRetired &&
       (exchange === null || connection.resumeExchange === exchange);
-    let sealed: Uint8Array;
-    try {
-      sealed = await connection.channel.encrypt(muxFrame);
-    } catch (cause) {
-      if (!current()) {
-        return;
+    const inSendersStep = this.writesInSendersStep(connection, muxFrame);
+    let sealed = muxFrame;
+    if (!inSendersStep) {
+      try {
+        sealed = await connection.channel.encrypt(muxFrame);
+        if (index !== null && current()) {
+          const replacement = connection.withdrawable.replace(
+            index,
+            muxFrame,
+            connection.ledger,
+          );
+          if (replacement !== null) {
+            // A withdrawal can arrive during either the initial seal or a
+            // resume seal. The unused ciphertext never reaches the socket.
+            muxFrame = replacement;
+            sealed = await connection.channel.encrypt(replacement);
+          }
+        }
+      } catch (cause) {
+        if (!current()) {
+          return;
+        }
+        throw cause;
       }
-      throw cause;
     }
     if (!current()) {
       return;
@@ -8931,6 +9643,13 @@ export class RemoteSession<
       return;
     }
     if (!current()) return;
+    if (
+      declaration !== null &&
+      !this.stateDeclarationIsAuthorized(declaration)
+    ) {
+      this.refuseUnwritableStateDeclaration(generation, declaration, true);
+      return;
+    }
     // A rewrite reaches the ledger only as it is sent; one that would evict a
     // retained frame to fit is not sent, and its entry stands.
     if (
@@ -8957,20 +9676,58 @@ export class RemoteSession<
       }
       this.inboundTransfers.noteSubscribeSent(subscribeStreamId, Date.now());
     }
+    if (index !== null && muxFrame[1] === MuxFrameType.STREAM_FRAME)
+      connection.withdrawable.handedOff(index);
     // Charged whatever `sendData` answers: the bytes may have left.
     reportSent(
       this.dial.kind === "local" ? sealed.byteLength : muxFrame.byteLength,
     );
     // The first pull is this grant's send. A gap replay seals the same
     // CREDIT again and must not take the next grant off the queue.
-    if (exchange === null && muxFrame[1] === MuxFrameType.CREDIT) {
+    if (
+      exchange === null &&
+      muxFrame[1] === MuxFrameType.CREDIT &&
+      decodeMuxFrame(muxFrame).streamId === SESSION_CONTROL_STREAM_ID
+    ) {
       this.noteInboundCreditSent();
     }
     if (!connection.socket.sendData(sealed)) {
+      if (inSendersStep) {
+        // Losing the leg ends streams, and their listeners may not run inside
+        // the call that is still sending on one of them.
+        await Promise.resolve();
+        if (!current()) return;
+      }
       this.handleLegLost(generation, "write-failed", "host-transport-plane");
       return;
     }
+    if (subscribeStreamId !== null)
+      notifySubscribeWritten(
+        this.subscriptions.get(subscribeStreamId)?.onSubscribeWritten,
+        "mux",
+      );
     provision?.done(true);
+    reportWritten?.();
+  }
+
+  /**
+   * Whether `muxFrame` reaches the socket before its sender's call returns.
+   * Nothing is sealed on the way to this computer, and awaiting a seal that
+   * does nothing would put a person's message, or the question a chat opens
+   * with, behind every drawing the same key press has queued. Only for a frame
+   * of a stream or a request, on a connection that may still write: any other
+   * outcome ends or drains the connection, which must not happen inside the
+   * sender's call.
+   */
+  private writesInSendersStep(
+    connection: ActiveConnection,
+    muxFrame: Uint8Array,
+  ): boolean {
+    return (
+      this.dial.kind === "local" &&
+      SENDERS_STEP_FRAMES.has(muxFrame[1]) &&
+      this.localWriteGuards.get(connection)?.mayContinue() === true
+    );
   }
 
   private nextSeq(streamId: number): number {
@@ -9079,6 +9836,7 @@ export class RemoteSession<
    * a still-active stream.
    */
   private markStreamTerminal(streamId: number): void {
+    this.clearOutboundFrameDeadline(streamId);
     if (this.terminalStreamIds.has(streamId)) {
       return;
     }
@@ -9173,6 +9931,7 @@ export class RemoteSession<
     // the guard: an id no longer subscribed has no deadline worth keeping
     // either.
     this.clearFirstFrameDeadline(streamId);
+    this.clearOutboundFrameDeadline(streamId);
     if (!this.subscriptions.has(streamId)) {
       return;
     }
@@ -9243,10 +10002,7 @@ export class RemoteSession<
       this.dialAttemptId(this.connectGeneration),
       connection.hostInstanceId,
     );
-    this.announceSession(
-      `${this.evidenceScope}:s${this.connectGeneration}`,
-      connection.hostInstanceId,
-    );
+    this.announceSession(this.openingSessionId(), connection.hostInstanceId);
     // Recovery is NOT held behind the dwell either: every ready boundary is
     // availability evidence, the clean first open included - queries that
     // raced this session's first dial have already errored pre-send and
@@ -9323,7 +10079,7 @@ export class RemoteSession<
   /** The caller classifies a failed dial from its own transport evidence. */
   private reportEvidenceOutcome(
     attemptId: string,
-    outcome: "refusal" | "indeterminate",
+    outcome: "refusal" | "indeterminate" | "relay-before-open",
   ): void {
     const hostId = this.options.hostId;
     const evidence = this.evidence;
@@ -9334,7 +10090,7 @@ export class RemoteSession<
       evidence.dialIndeterminate(hostId, attemptId);
       return;
     }
-    evidence.dialRefusal(hostId, attemptId);
+    evidence.dialRefusal(hostId, attemptId, outcome === "relay-before-open");
   }
 
   /**
@@ -9361,6 +10117,10 @@ export class RemoteSession<
     this.evidence?.hostAbsenceEnded(this.options.hostId, parkId);
   }
 
+  private openingSessionId(): string {
+    return `${this.evidenceScope}:s${this.connectGeneration}`;
+  }
+
   private announceSession(
     sessionId: string,
     hostInstanceId: string | undefined,
@@ -9368,7 +10128,7 @@ export class RemoteSession<
     // A generation cannot reach its ready boundary twice, so an announcement
     // while one is outstanding would mean the retraction funnel was bypassed.
     // Retract first rather than leaking the previous id.
-    this.retractSession();
+    this.retractSession(false);
     this.announcedSessionId = sessionId;
     this.evidence?.established(
       this.options.hostId,
@@ -9377,11 +10137,11 @@ export class RemoteSession<
     );
   }
 
-  private retractSession(): void {
+  private retractSession(idle: boolean): void {
     const sessionId = this.announcedSessionId;
     if (sessionId === null) return;
     this.announcedSessionId = null;
-    this.evidence?.lost(this.options.hostId, sessionId);
+    this.evidence?.lost(this.options.hostId, sessionId, idle);
   }
 
   /**
@@ -9504,7 +10264,11 @@ export class RemoteSession<
     release?.();
   }
 
-  private teardownConnection(reason: string, keepLeg: boolean): void {
+  private teardownConnection(
+    reason: string,
+    keepLeg: boolean,
+    idle: boolean,
+  ): void {
     // THE retraction funnel. All three teardown paths pass through here -
     // `dropConnection` (a transport loss), `goTerminalFatal` (a revoked
     // credential, a mid-session plan downgrade, an incompatible handshake) and
@@ -9516,7 +10280,7 @@ export class RemoteSession<
     // session really has ended, and the authority's transitions are
     // idempotent, so a redundant retraction costs nothing while a missing one
     // is the defect.
-    this.retractSession();
+    this.retractSession(idle);
     this.endPark(this.takeReportedPark());
     this.releaseDoorAdmission();
     const connection = this.connection;
@@ -9544,6 +10308,7 @@ export class RemoteSession<
     // leaking a 5s timer or logging a phantom verdict line.
     this.clearSilenceProbe();
     this.clearAllFirstFrameDeadlines();
+    this.clearAllOutboundFrameDeadlines();
     // The connection did not survive its dwell, so the streak is not forgiven.
     // This is the single choke point for losing a connection - every drop,
     // fatal and caller close routes through here - which is what keeps the
@@ -9658,6 +10423,26 @@ export class RemoteSession<
   }
 
   /**
+   * Ready-phase park after `RESUME_MASK_MS` has lapsed with the host still
+   * detached on an open relay leg and no resume exchange in flight.
+   */
+  private isParkedAfterReady(): boolean {
+    const connection = this.connection;
+    return (
+      connection !== null &&
+      this.phase === "ready" &&
+      !connection.relinking &&
+      !connection.hostAttached &&
+      !connection.masked &&
+      connection.resumeExchange === null
+    );
+  }
+
+  private isParkedAbsent(): boolean {
+    return this.isParkedBeforeReady() || this.isParkedAfterReady();
+  }
+
+  /**
    * One refusal now, and another every `NOISE_HANDSHAKE_TIMEOUT_MS` while the
    * park lasts — the cadence the handshake timeout gave the authority before
    * parking existed, so a host that is really gone still reaches the
@@ -9683,13 +10468,17 @@ export class RemoteSession<
     // Teardown has cleared every timer by then; arming one here would hold the
     // closed session for another interval (see the clock park for the same
     // hazard and the same remedy).
-    if (!this.isCurrent(generation) || !this.isParkedBeforeReady()) {
+    if (!this.isCurrent(generation) || !this.isParkedAbsent()) {
       return;
     }
+    this.armParkTimer(generation);
+  }
+
+  private armParkTimer(generation: number): void {
     this.clearParkTimer();
     this.parkTimer = setTimeout(() => {
       this.parkTimer = null;
-      if (!this.isCurrent(generation) || !this.isParkedBeforeReady()) {
+      if (!this.isCurrent(generation) || !this.isParkedAbsent()) {
         return;
       }
       this.reportParkedRefusal(generation);
@@ -9749,12 +10538,16 @@ export class RemoteSession<
    * session-level reconnect landing first simply replays it and the pending
    * timer is dropped as redundant.
    *
-   * `retryCause` is the fatal's details, or `null` for a stall re-open.
+   * `retryCause` is the fatal's details, or `null` for a local re-open.
    */
   private scheduleStreamReopen(
     stream: LogicalStream,
     retryCause: FatalErrorDetails | null,
   ): void {
+    // A handler can start a rebuild before it throws. The next handshake
+    // owns replay then. A host hold keeps this connection and needs the timer.
+    const connection = this.connection;
+    if (connection === null || this.phase !== "ready") return;
     const streamId = stream.streamId;
     const attempt = this.streamReopenAttempts.get(streamId) ?? 0;
     this.streamReopenAttempts.set(streamId, attempt + 1);
@@ -9763,6 +10556,12 @@ export class RemoteSession<
     // The host's details ride as the transition's `retryCause` instead, so a
     // consumer counting failed attempts can name the code.
     stream.notifyStatus("reconnecting", null, retryCause);
+    // A callback can synchronously close the stream or replace its connection.
+    const stillCurrent = () =>
+      this.connection === connection &&
+      this.phase === "ready" &&
+      this.subscriptions.get(streamId) === stream;
+    if (!stillCurrent()) return;
     const existing = this.streamReopenTimers.get(streamId);
     if (existing !== null && existing !== undefined) {
       clearTimeout(existing);
@@ -9779,22 +10578,7 @@ export class RemoteSession<
     );
     const timer = setTimeout(() => {
       this.streamReopenTimers.delete(streamId);
-      // Anything that closed the stream or the session in the meantime wins:
-      // `subscriptions` no longer holding it is exactly that signal.
-      if (this.phase === "closed") {
-        return;
-      }
-      if (this.subscriptions.get(streamId) !== stream) {
-        return;
-      }
-      const connection = this.connection;
-      // Not ready: the session is between sockets and will replay every
-      // subscription itself once the next `open` is accepted. The stream
-      // already carries its fresh, never-tombstoned id (re-keyed at the
-      // FATAL), so returning here cannot strand it.
-      if (connection === null || this.phase !== "ready") {
-        return;
-      }
+      if (!stillCurrent()) return;
       this.openSubscription(connection, stream);
     }, delay);
     this.streamReopenTimers.set(streamId, timer);
@@ -9953,6 +10737,30 @@ function attachGrantExpiresAt(grant: AttachGrant, requestedAt: number): number {
 }
 
 /**
+ * A close reason as the log carries it: named when this client wrote it. One
+ * the other end sent can be any text, so it reads `other` with its length.
+ */
+function closeReasonForLog(reason: string): string {
+  if (reason === "") return "";
+  return RELAY_CLIENT_CLOSE_REASONS.has(reason)
+    ? ` reason=${reason}`
+    : ` reason=other reasonChars=${reason.length}`;
+}
+
+/** A relay kill reason that costs the connection, or `other` for one this build does not know. */
+function relayKillReasonForCause(reason: RelayKillReason): string {
+  switch (reason) {
+    case "reauth_timeout":
+    case "host_gone":
+    case "policy_violation":
+    case "session_reset":
+      return reason;
+    default:
+      return "other";
+  }
+}
+
+/**
  * A `DialFailureLog` cause for a relay-socket close. The browser WebSocket
  * strips the discriminating fault: a DNS failure (the outage this logging was
  * written for was a relay hostname with NO DNS record), a refused/blocked
@@ -9966,8 +10774,7 @@ function describeSocketClose(
   phase: SessionPhase,
   info: { readonly code: number; readonly reason: string },
 ): string {
-  const reason = info.reason === "" ? "" : ` reason=${info.reason}`;
-  const base = `the relay socket closed (code=${info.code}${reason})`;
+  const base = `the relay socket closed (code=${info.code}${closeReasonForLog(info.reason)})`;
   if (phase === "connecting") {
     return `${base} before attach_ack - a DNS failure, a refused/blocked connection, and a relay-rejected upgrade (bad or wrong-environment grant) all look exactly like this`;
   }

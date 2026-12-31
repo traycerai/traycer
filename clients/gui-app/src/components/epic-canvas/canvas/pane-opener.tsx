@@ -58,12 +58,15 @@ import {
   isSearchRunSubpageId,
   parseSearchRunSubpageId,
 } from "@/lib/commands/sources/open/search-target";
+import { useArtifactsPageRankedByComputer } from "@/lib/commands/sources/open/artifacts-subpage";
 import { isFilesResultSubpageId } from "@/lib/commands/sources/open/files-result-subpage";
 import type {
   CommandContext,
   CommandItem as CommandItemShape,
 } from "@/lib/commands/types";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { CanvasSkeleton } from "@/components/epic-canvas/skeletons/canvas-skeleton";
+import { useHeldLandingStore } from "@/stores/epics/canvas/held-landing-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
 import {
@@ -631,6 +634,9 @@ function OpenerCommand(props: OpenerCommandProps) {
 }
 
 export function PaneOpener(props: PaneOpenerProps) {
+  const landingHeld = useHeldLandingStore((state) =>
+    state.heldTabIds.has(props.tabId),
+  );
   const userId = useAuthStore((state) => state.profile?.userId ?? null);
   const stages = useStagedSandboxStore((state) => state.bySurface);
   const hasContent = useEpicCanvasStore((state) =>
@@ -666,6 +672,7 @@ export function PaneOpener(props: PaneOpenerProps) {
   // The pending message already occupies this empty pane. Keep the opener's
   // input and focus registration unmounted until the send releases it.
   if (hasPendingMessage) return null;
+  if (landingHeld) return <CanvasSkeleton />;
   return <AvailablePaneOpener {...props} />;
 }
 
@@ -762,10 +769,15 @@ function AvailablePaneOpener(props: PaneOpenerProps) {
   // The Files step-2 result lists come pre-ranked from `workspace.searchPaths`
   // (host Fuse, typo/transposition tolerant). The opener must NOT re-score or
   // re-order them or drop typo matches, and must not hide the typed
-  // notice/truncation rows under a non-matching query. Ranking stays ON for
-  // the Files step-1 source picker and every other opener page.
+  // notice/truncation rows under a non-matching query. The Artifacts page of a
+  // task read through the index lane holds the serving computer's title hits,
+  // in its order, under the same rule. Ranking stays ON for the Files step-1
+  // source picker and every other opener page.
+  const artifactsRankedByComputer = useArtifactsPageRankedByComputer(epicId);
   const hostRankedResultSubpage =
-    activeSubpage !== null && isFilesResultSubpageId(activeSubpage.id);
+    activeSubpage !== null &&
+    (isFilesResultSubpageId(activeSubpage.id) ||
+      (activeSubpage.id === "open:artifacts" && artifactsRankedByComputer));
 
   const rootGridActive = activeSubpage === null && query.trim() === "";
   const rankQuery =

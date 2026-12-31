@@ -81,6 +81,8 @@ export const EMPTY_PRE_ACK_LIST: ReadonlyArray<{
  * `disabled:opacity-0` restores hidden-at-rest (`cn` keeps it over
  * the base rule), and `disabled:group-hover/tree-item:opacity-50` keeps the
  * control dimmed once the row reveals it, signalling it is non-interactive.
+ * An index hold or disconnect uses aria-disabled instead. Keep that button
+ * hidden at rest too, with its usual dim hover and focus and visible open menu.
  *
  * While a child create is pending the control instead stays pinned visible (at
  * the base 50% dim) so its inline spinner reads as progress regardless of hover.
@@ -93,7 +95,7 @@ export function rowAddControlRevealClass(
   if (addChildIsPending || revealed) {
     return "transition-opacity disabled:opacity-50";
   }
-  return "opacity-0 transition-opacity disabled:opacity-0 focus-visible:opacity-100 group-hover/tree-item:opacity-100 aria-expanded:opacity-100 disabled:group-hover/tree-item:opacity-50";
+  return "opacity-0 transition-opacity disabled:opacity-0 focus-visible:opacity-100 group-hover/tree-item:opacity-100 aria-expanded:opacity-100 disabled:group-hover/tree-item:opacity-50 aria-disabled:opacity-0 aria-disabled:group-hover/tree-item:opacity-50 aria-disabled:focus-visible:opacity-50 aria-disabled:aria-expanded:opacity-100";
 }
 
 const TICKET_STATUS_DOT_CLASSES: Record<TicketStatus, string> = {
@@ -207,10 +209,14 @@ export function rowControlSize(revealed: boolean): "icon-xs-row" | "icon-xs" {
 
 /**
  * Where a row's second control (add child) sits: left of the "…", or at the
- * row's end on touch, where the "…" is not drawn.
+ * row's end on touch, where the "…" is not drawn. There it fills the room the
+ * row's padding leaves it, 1px short of the row's edges: rows sit at fractional
+ * positions at some font sizes, and it must not reach into the next one.
  */
 export function rowSecondControlClass(revealed: boolean): string {
-  return revealed ? "right-1" : "right-7";
+  return revealed
+    ? "inset-y-px right-0 h-auto w-9"
+    : "top-1/2 right-7 -translate-y-1/2";
 }
 
 /**
@@ -262,14 +268,16 @@ export function chatRowClassName(state: {
  * sample workspace's sidebar so the two draw one row.
  */
 export function artifactRowClassName(state: {
+  readonly heightClass: string;
   readonly isDragging: boolean;
   readonly padRightClass: string;
   readonly selectionMode: boolean;
   readonly isActive: boolean;
 }): string {
   return cn(
-    "flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded-md text-left text-ui-sm font-normal transition-colors",
+    "flex min-w-0 flex-1 items-center gap-1.5 rounded-md text-left text-ui-sm font-normal transition-colors",
     "focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-2",
+    state.heightClass,
     state.isDragging && "cursor-grabbing opacity-60",
     state.padRightClass,
     state.selectionMode && "cursor-pointer",

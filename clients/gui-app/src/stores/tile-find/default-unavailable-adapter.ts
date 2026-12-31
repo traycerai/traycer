@@ -38,7 +38,7 @@ export function createUnavailableTileFindAdapter(args: {
   readonly tileKind: TileKindId;
   readonly message: string | null;
 }): TileFindAdapter {
-  let snapshot = createUnavailableTileFindSnapshot({
+  const initialSnapshot = createUnavailableTileFindSnapshot({
     tileKind: args.tileKind,
     requestId: 0,
     query: "",
@@ -46,6 +46,7 @@ export function createUnavailableTileFindAdapter(args: {
     replaceText: "",
     message: args.message,
   });
+  let snapshot = initialSnapshot;
   const listeners = new Set<() => void>();
 
   const publish = (next: TileFindStateSnapshot): void => {
@@ -75,6 +76,10 @@ export function createUnavailableTileFindAdapter(args: {
       listeners.add(listener);
       return () => {
         listeners.delete(listener);
+        // A tile comes back to this adapter for a moment whenever its pane gains
+        // or loses focus. A request kept from before would pass for an open
+        // search, and its words would be searched in the tile's own adapter.
+        snapshot = initialSnapshot;
       };
     },
     search: updateFromSearchInput,

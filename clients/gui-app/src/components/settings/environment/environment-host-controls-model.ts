@@ -1,7 +1,10 @@
+import { useListedHosts } from "./use-listed-hosts";
+import { thisComputerLabel } from "@/components/settings/host-scope/this-computer-label";
 import { createContext, useMemo } from "react";
 import {
   HOST_OVERRIDE_KINDS,
   harnessIdOfOverride,
+  isOwnHostSetting,
   overrideKeyName,
   type HostOverrideKind,
   type HostOverrideSummaryEntryRead,
@@ -47,9 +50,9 @@ export const OS_LABEL: Readonly<Record<HostOs, string>> = {
   windows: "Windows",
 };
 
-/** Only Claude Code currently provides its own built-in command classifier. */
+/** Providers that supply their own built-in Auto mode command classifier. */
 export function providerHasNativeAutoJudge(providerId: ProviderId): boolean {
-  return providerId === "claude-code";
+  return providerId === "claude-code" || providerId === "antigravity";
 }
 
 export interface EnvironmentOverrideHost {
@@ -57,6 +60,7 @@ export interface EnvironmentOverrideHost {
   readonly name: string;
   readonly shortId: string;
   readonly duplicateName: boolean;
+  readonly ownSandbox?: boolean;
   /** `name` when unique, or `${name} · ${shortId}` when two hosts share a name. */
   readonly displayName: string;
   readonly kind: "computer" | "sandbox";
@@ -83,7 +87,8 @@ export function entryMatchesScope(
   entry: HostOverrideSummaryEntryRead,
   scope: OverrideScopeMatch,
 ): boolean {
-  if (!scope.kinds.includes(entry.kind)) return false;
+  if (!isOwnHostSetting(entry) || !scope.kinds.includes(entry.kind))
+    return false;
   if (scope.exactKey !== null && entry.key !== scope.exactKey) return false;
   if (scope.keyPrefix !== null && !entry.key.startsWith(scope.keyPrefix)) {
     return false;
@@ -101,29 +106,6 @@ export function diffingHostIdsFor(
   const ids: string[] = [];
   for (const host of summary) {
     if (host.entries.some((entry) => entryMatchesScope(entry, scope))) {
-      ids.push(host.hostId);
-    }
-  }
-  return ids;
-}
-
-/**
- * Host IDs from authn's summary that differ on any provider's override whose
- * key ends with `keySuffix` (e.g. `:<mcpServerId>` or `:store:<skillId>`).
- */
-export function diffingHostIdsForKeySuffix(
-  summary: readonly HostOverrideSummaryHostRead[] | undefined,
-  kinds: readonly HostOverrideKind[],
-  keySuffix: string,
-): readonly string[] {
-  if (summary === undefined) return [];
-  const ids: string[] = [];
-  for (const host of summary) {
-    if (
-      host.entries.some(
-        (entry) => kinds.includes(entry.kind) && entry.key.endsWith(keySuffix),
-      )
-    ) {
       ids.push(host.hostId);
     }
   }
@@ -182,19 +164,6 @@ export function formatUsedByLabel(total: number, differing: number): string {
   return `Used by ${using} of ${total} hosts`;
 }
 
-/** Formats `"Differs on Linux VM"` or `"Differs on 11 hosts"` (short ID on duplicate names). */
-export function formatDiffersLabel(
-  hosts: ReadonlyMap<string, Pick<EnvironmentOverrideHost, "displayName">>,
-  diffingIds: readonly string[],
-): string {
-  if (diffingIds.length === 1) {
-    const match = hosts.get(diffingIds[0]);
-    if (match !== undefined) return `Differs on ${match.displayName}`;
-    return "Differs on 1 host";
-  }
-  return `Differs on ${diffingIds.length} hosts`;
-}
-
 function deduplicateNamedHosts<
   T extends { readonly hostId: string; readonly name: string },
 >(hosts: readonly T[]): readonly T[] {
@@ -227,12 +196,6 @@ export function formatHostLabelWithDisambiguator(
   });
 }
 
-function stripSkillKeyPrefix(raw: string): string {
-  if (raw.startsWith("store:")) return raw.slice("store:".length);
-  if (raw.startsWith("builtin:")) return raw.slice("builtin:".length);
-  return raw;
-}
-
 function focusKeyForOverrideEntry(
   entry: HostOverrideSummaryEntryRead,
 ): string | null {
@@ -243,11 +206,8 @@ function focusKeyForOverrideEntry(
       return null;
     case "shell":
       return "shell";
-    case "skill_provider_toggle":
-      return stripSkillKeyPrefix(overrideKeyName(entry.kind, entry.key));
     case "mcp_server_toggle":
     case "host_mcp_server":
-    case "host_skill":
     case "variable":
     case "host_variable":
     case "env_override":
@@ -355,7 +315,7 @@ function hostStatusLabel(args: {
   readonly sandboxState: string | null;
 }): string {
   if (args.isThisComputer) {
-    return args.os === "macos" ? "This Mac" : "This computer";
+    return thisComputerLabel(args.os);
   }
   if (args.kind === "sandbox") {
     if (args.sandboxState === null || args.sandboxState === "awake") return "";
@@ -461,6 +421,7 @@ function buildOverrideHostEntries(args: {
       name,
       shortId,
       duplicateName,
+      ownSandbox: scopeById.get(hostId)?.sandbox?.ownerKind === "user",
       displayName: formatHostDisplayName({
         name,
         shortId,
@@ -497,6 +458,8 @@ export interface EnvironmentOverrideHostList {
    * all 4 hosts") waits for this, while confirmed hosts stay usable before it.
    */
   readonly complete: boolean;
+  readonly retry: () => void;
+  readonly scopeKey: string;
   /** A listed host whose own status is still unread: it joins `hosts` once read. */
   readonly pendingHostId: string | null;
 }
@@ -533,13 +496,14 @@ export function useEnvironmentOverrideHostList(): EnvironmentOverrideHostList {
     () => (sandboxList === null ? null : listedSandboxRows(sandboxList)),
     [sandboxList],
   );
+  const listed = useListedHosts(membership);
   const complete =
     membership.state === "ready" && !membership.thisComputerUnread;
   const hosts = useMemo(() => {
     if (!isPool) return [];
     return buildOverrideHostEntries({
       isTeamEnvironment,
-      membershipHosts: membership.hosts,
+      membershipHosts: listed,
       hostRecords: hostList.data?.hosts ?? [],
       inventoryRows: inventory.data ?? [],
       scopeHosts: globalScope.hosts,
@@ -552,11 +516,14 @@ export function useEnvironmentOverrideHostList(): EnvironmentOverrideHostList {
     isPool,
     isTeamEnvironment,
     listedSandboxes,
-    membership.hosts,
+    listed,
   ]);
   return {
     hosts,
     state: membership.state,
+    retry: membership.retry,
+    scopeKey:
+      target.kind === "team" ? `team:${target.environmentId}` : "personal",
     complete,
     pendingHostId: membership.unreadListedHostId,
   };

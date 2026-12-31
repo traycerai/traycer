@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { hostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import { buildStreamManifest } from "@traycer/protocol/framework/stream-compat";
 import {
@@ -10,6 +10,7 @@ import {
   identityFromAuthenticatedUser,
 } from "@traycer/protocol/auth/request-context";
 import type {
+  BrowserScreencastClientFrame,
   BrowserScreencastServerFrame,
   BrowserSessionsClientFrame,
   BrowserSessionsServerFrame,
@@ -29,6 +30,7 @@ import type {
 } from "../ws-stream-factory";
 import { BrowserScreencastStreamClient } from "../browser-screencast-stream-client";
 import { BrowserSessionsStreamClient } from "../browser-sessions-stream-client";
+import { FakeStreamClient } from "../__testing__/fake-stream-client";
 import type {
   StreamCloseReason,
   StreamConnectionStatus,
@@ -99,11 +101,13 @@ const PRIMARY_DELTA_WITH_A_FIRST_MINUTE_REMOVAL: Extract<
   issuedAt: 1_000,
   removalId: "primary-removal-1",
   removalsOnly: false,
+  justUsed: false,
 };
 /** The same delta as a line that answers no removal takes it: unnamed. */
 const {
   removalId: _removalId,
   removalsOnly: _removalsOnly,
+  justUsed: _justUsedOnLatest,
   ...PRIMARY_DELTA_UNNAMED
 } = PRIMARY_DELTA_WITH_A_FIRST_MINUTE_REMOVAL;
 
@@ -341,6 +345,29 @@ describe("BrowserSessionsStreamClient", () => {
     stream.sendClientFrame(CLOSE_TAB_FRAME);
     expect(sockets[0].textSent).toHaveLength(beforeClose + 1);
   });
+
+  it("reports sendsFingerPairs only from browser.sessions 2.13, and not before a version is negotiated", () => {
+    const wsStreamClient = new FakeStreamClient(false);
+    const stream = new BrowserSessionsStreamClient({
+      wsStreamClient,
+      scope: { kind: "epic", epicId: "epic-1" },
+      callbacks: {
+        onServerFrame: () => undefined,
+        onConnectionStatus: () => undefined,
+      },
+    });
+    const session = wsStreamClient.sessions[0];
+    if (session === undefined) throw new Error("expected a subscribed session");
+
+    expect(stream.sendsFingerPairs()).toBe(false);
+
+    session.negotiatedSchemaVersion = { major: 2, minor: 12 };
+    expect(stream.sendsFingerPairs()).toBe(false);
+
+    session.negotiatedSchemaVersion = { major: 2, minor: 13 };
+    expect(stream.sendsFingerPairs()).toBe(true);
+    stream.close();
+  });
 });
 
 describe("BrowserScreencastStreamClient", () => {
@@ -452,6 +479,45 @@ describe("BrowserScreencastStreamClient", () => {
       stream.close();
     },
   );
+
+  it("reports channel touch only from screencast 2.9, and not before a version is negotiated", () => {
+    const makeStream = () => {
+      const { factory, sockets } = makeFactory();
+      const stream = new BrowserScreencastStreamClient({
+        wsStreamClient: makeClient(factory),
+        scope: { kind: "independent" },
+        viewerId: "viewer-1",
+        sessionId: "browser-session-1",
+        tabId: "browser-tab-1",
+        maxWidth: 1280,
+        maxHeight: 720,
+        quality: 80,
+        format: "jpeg",
+        role: "tile",
+        handoffToken: null,
+        callbacks: {
+          onServerFrame: () => undefined,
+          onConnectionStatus: () => undefined,
+        },
+      });
+      return { socket: sockets[0], stream };
+    };
+
+    const pending = makeStream();
+    pending.socket.fireOpen();
+    expect(pending.stream.servesChannelTouch()).toBe(false);
+    pending.stream.close();
+
+    for (const [minor, serves] of [
+      [8, false],
+      [9, true],
+    ] as const) {
+      const { socket, stream } = makeStream();
+      completeHandshakeAtBrowserScreencastMinor(socket, minor);
+      expect(stream.servesChannelTouch()).toBe(serves);
+      stream.close();
+    }
+  });
 
   it("projects resumeField only after screencast 2.6 negotiation", () => {
     const arm = {
@@ -756,6 +822,85 @@ describe("BrowserScreencastStreamClient", () => {
     expect(received).toEqual(delivered);
     stream.close();
   });
+
+  it.each([7, 8])(
+    "at screencast 2.%s, carries touch selection, menu and clipboard frames only from 2.8",
+    (minor) => {
+      const { factory, sockets } = makeFactory();
+      const received: BrowserScreencastServerFrame[] = [];
+      const stream = new BrowserScreencastStreamClient({
+        wsStreamClient: makeClient(factory),
+        scope: { kind: "independent" },
+        viewerId: "viewer-1",
+        sessionId: "browser-session-1",
+        tabId: "browser-tab-1",
+        maxWidth: 1280,
+        maxHeight: 720,
+        quality: 80,
+        format: "jpeg",
+        role: "tile",
+        handoffToken: null,
+        callbacks: {
+          onServerFrame: (frame) => {
+            received.push(frame);
+          },
+          onConnectionStatus: () => undefined,
+        },
+      });
+      const socket = sockets[0];
+      completeHandshakeAtBrowserScreencastMinor(socket, minor);
+      const beforeInput = socket.textSent.length;
+      const selection = {
+        kind: "touchSelection",
+        hasBinaryPayload: false,
+        viewportEpoch: 4,
+        documentRevision: 1,
+        selection: {
+          start: { x: 10, y: 20, width: 2, height: 16 },
+          end: { x: 90, y: 20, width: 2, height: 16 },
+          editable: false,
+        },
+      } as const satisfies BrowserScreencastServerFrame;
+      const clipboard = {
+        kind: "clipboardText",
+        hasBinaryPayload: false,
+        armEpoch: 1,
+        seq: 1,
+        text: "copied",
+      } as const satisfies BrowserScreencastServerFrame;
+      const handle = {
+        kind: "touchSelectionHandle",
+        hasBinaryPayload: false,
+        armEpoch: 1,
+        seq: 2,
+        which: "start",
+        phase: "move",
+        castSequence: null,
+        viewportEpoch: 4,
+        normalizedX: 0.1,
+        normalizedY: 0.3,
+      } as const satisfies BrowserScreencastClientFrame;
+      const paste = {
+        kind: "touchMenuAction",
+        hasBinaryPayload: false,
+        armEpoch: 1,
+        seq: 3,
+        action: "paste",
+        text: "pasted",
+      } as const;
+
+      socket.fireText(selection);
+      socket.fireText(clipboard);
+      stream.sendClientFrame(handle);
+      stream.sendClientFrame(paste);
+
+      expect(received).toEqual(minor === 8 ? [selection, clipboard] : []);
+      expect(socket.textSent.slice(beforeInput).map(parseSent)).toEqual(
+        minor === 8 ? [handle, paste] : [],
+      );
+      stream.close();
+    },
+  );
 });
 
 describe("browser.sessions / browser.screencast with independent scope", () => {
@@ -774,7 +919,7 @@ describe("browser.sessions / browser.screencast with independent scope", () => {
     completeHandshake(sockets[0]);
 
     const subscribeFrame = parseSent(sockets[0].textSent[1]);
-    expect(subscribeFrame.schemaVersion).toMatchObject({ major: 2, minor: 10 });
+    expect(subscribeFrame.schemaVersion).toMatchObject({ major: 2, minor: 16 });
     expect(subscribeFrame.params).toEqual({ scope: { kind: "independent" } });
 
     stream.close();
@@ -970,7 +1115,7 @@ describe("browser.sessions epic scope", () => {
     completeHandshake(sockets[0]);
 
     const subscribeFrame = parseSent(sockets[0].textSent[1]);
-    expect(subscribeFrame.schemaVersion).toMatchObject({ major: 2, minor: 10 });
+    expect(subscribeFrame.schemaVersion).toMatchObject({ major: 2, minor: 16 });
     expect(subscribeFrame.params).toEqual({
       scope: { kind: "epic", epicId: "epic-1" },
     });
@@ -1517,11 +1662,16 @@ describe("browser.sessions@2.5 and @2.6 minor gate", () => {
       hasBinaryPayload: false,
       ...snapshotPayload,
     };
-    const deltaFrame: BrowserSessionsClientFrame = {
+    const deltaFrame: Extract<
+      BrowserSessionsClientFrame,
+      { kind: "remotePartitionCookiesDelta" }
+    > = {
       kind: "remotePartitionCookiesDelta",
       hasBinaryPayload: false,
       ...deltaPayload,
+      justUsed: false,
     };
+    const { justUsed: _justUsed, ...deltaFrameBefore214 } = deltaFrame;
     const forgetFrame: BrowserSessionsClientFrame = {
       kind: "forgetRemotePartitionCookies",
       hasBinaryPayload: false,
@@ -1608,7 +1758,9 @@ describe("browser.sessions@2.5 and @2.6 minor gate", () => {
     expect(stream25.sendRemotePartitionCookiesSnapshot(snapshotPayload)).toBe(
       false,
     );
-    expect(stream25.sendRemotePartitionCookiesDelta(deltaPayload)).toBe(false);
+    expect(stream25.sendRemotePartitionCookiesDelta(deltaPayload, false)).toBe(
+      false,
+    );
     expect(stream25.sendForgetRemotePartitionCookies(forgetPayload)).toBe(
       false,
     );
@@ -1629,7 +1781,9 @@ describe("browser.sessions@2.5 and @2.6 minor gate", () => {
     expect(stream25.sendRemotePartitionCookiesSnapshot(snapshotPayload)).toBe(
       false,
     );
-    expect(stream25.sendRemotePartitionCookiesDelta(deltaPayload)).toBe(false);
+    expect(stream25.sendRemotePartitionCookiesDelta(deltaPayload, false)).toBe(
+      false,
+    );
     expect(stream25.sendForgetRemotePartitionCookies(forgetPayload)).toBe(
       false,
     );
@@ -1689,7 +1843,9 @@ describe("browser.sessions@2.5 and @2.6 minor gate", () => {
     expect(stream26.sendRemotePartitionCookiesSnapshot(snapshotPayload)).toBe(
       true,
     );
-    expect(stream26.sendRemotePartitionCookiesDelta(deltaPayload)).toBe(true);
+    expect(stream26.sendRemotePartitionCookiesDelta(deltaPayload, false)).toBe(
+      true,
+    );
     expect(stream26.sendForgetRemotePartitionCookies(forgetPayload)).toBe(true);
     expect(stream26.sendRemotePartitionReleaseFlushed(releasePayload)).toBe(
       true,
@@ -1738,7 +1894,9 @@ describe("browser.sessions@2.5 and @2.6 minor gate", () => {
     expect(stream26.sendRemotePartitionCookiesSnapshot(snapshotPayload)).toBe(
       false,
     );
-    expect(stream26.sendRemotePartitionCookiesDelta(deltaPayload)).toBe(false);
+    expect(stream26.sendRemotePartitionCookiesDelta(deltaPayload, false)).toBe(
+      false,
+    );
     expect(stream26.sendForgetRemotePartitionCookies(forgetPayload)).toBe(
       false,
     );
@@ -1760,10 +1918,12 @@ describe("browser.sessions@2.5 and @2.6 minor gate", () => {
     });
     completeHandshakeAtBrowserSessionsMinor(sockets27[0], 7);
     const sentBefore27 = sockets27[0].textSent.length;
-    expect(stream27.sendRemotePartitionCookiesDelta(deltaPayload)).toBe(true);
+    expect(stream27.sendRemotePartitionCookiesDelta(deltaPayload, false)).toBe(
+      true,
+    );
     expect(stream27.sendForgetRemotePartitionCookies(forgetPayload)).toBe(true);
     expect(sockets27[0].textSent.slice(sentBefore27).map(parseSent)).toEqual([
-      deltaFrame,
+      deltaFrameBefore214,
       forgetFrame,
     ]);
     stream27.close();
@@ -1794,7 +1954,125 @@ describe("browser.sessions@2.5 and @2.6 minor gate", () => {
         removedKeys: [{ domain: "example.com", name: "later", path: "/" }],
       },
     ]);
-    expect(sentAtMinor(7)).toEqual([PRIMARY_DELTA_WITH_A_FIRST_MINUTE_REMOVAL]);
+    const { justUsed: _justUsed, ...primaryDeltaBefore214 } =
+      PRIMARY_DELTA_WITH_A_FIRST_MINUTE_REMOVAL;
+    expect(sentAtMinor(7)).toEqual([primaryDeltaBefore214]);
+  });
+});
+
+describe("browser.sessions@2.14 field gate", () => {
+  const frames: ReadonlyArray<{
+    readonly frame: BrowserSessionsClientFrame;
+    readonly field: string;
+  }> = [
+    {
+      field: "inUse",
+      frame: {
+        kind: "electronTabState",
+        hasBinaryPayload: false,
+        registrationId: "reg-1",
+        sessionId: "session-1",
+        tabId: "tab-1",
+        url: "https://example.com/",
+        title: null,
+        status: "ready",
+        viewed: true,
+        userActivated: false,
+        inUse: true,
+      },
+    },
+    { field: "justUsed", frame: PRIMARY_DELTA_WITH_A_FIRST_MINUTE_REMOVAL },
+    {
+      field: "justUsed",
+      frame: {
+        kind: "remotePartitionCookiesDelta",
+        hasBinaryPayload: false,
+        domain: "example.com",
+        cookies: [],
+        removedKeys: [],
+        capturedAt: 1_000,
+        removalId: null,
+        justUsed: true,
+      },
+    },
+    {
+      field: "importedSites",
+      frame: {
+        kind: "primaryProfileCaptured",
+        hasBinaryPayload: false,
+        requestId: "capture-1",
+        storageState: null,
+        status: "unavailable",
+        reason: null,
+        importedSites: ["example.com"],
+      },
+    },
+  ];
+
+  function sentAtMinor(
+    minor: number,
+    frame: BrowserSessionsClientFrame,
+  ): Record<string, unknown> {
+    const { factory, sockets } = makeFactory();
+    const stream = new BrowserSessionsStreamClient({
+      wsStreamClient: makeClient(factory),
+      scope: { kind: "epic", epicId: "epic-1" },
+      callbacks: {
+        onServerFrame: () => undefined,
+        onConnectionStatus: () => undefined,
+      },
+    });
+    completeHandshakeAtBrowserSessionsMinor(sockets[0], minor);
+    const sentBefore = sockets[0].textSent.length;
+    stream.sendClientFrame(frame);
+    const sent = sockets[0].textSent.slice(sentBefore).map(parseSent);
+    stream.close();
+    expect(sent).toHaveLength(1);
+    return sent[0];
+  }
+
+  it.each(frames)(
+    "sends $field on $frame.kind to a 2.14 home and not to a 2.13 one",
+    ({ frame, field }) => {
+      expect(sentAtMinor(14, frame)).toHaveProperty(field);
+      const older = sentAtMinor(13, frame);
+      expect(older).toMatchObject({ kind: frame.kind });
+      expect(older).not.toHaveProperty(field);
+    },
+  );
+});
+
+describe("browser.sessions@2.15 typed addresses", () => {
+  it.each([
+    [15, ["electronTabSeedRequest"]],
+    [14, []],
+  ])("at 2.%i sends %j", (minor, kinds) => {
+    const { factory, sockets } = makeFactory();
+    const stream = new BrowserSessionsStreamClient({
+      wsStreamClient: makeClient(factory),
+      scope: { kind: "epic", epicId: "epic-1" },
+      callbacks: {
+        onServerFrame: () => undefined,
+        onConnectionStatus: () => undefined,
+      },
+    });
+    expect(stream.supportsTypedAddressLogins()).toBe(false);
+    completeHandshakeAtBrowserSessionsMinor(sockets[0], minor);
+    expect(stream.supportsTypedAddressLogins()).toBe(minor >= 15);
+    const sentBefore = sockets[0].textSent.length;
+    stream.sendClientFrame({
+      kind: "electronTabSeedRequest",
+      hasBinaryPayload: false,
+      requestId: "seed-1",
+      sessionId: "session-1",
+      tabId: "tab-1",
+      registrationId: "registration-1",
+      url: "https://example.com/",
+    });
+    expect(
+      sockets[0].textSent.slice(sentBefore).map((raw) => parseSent(raw).kind),
+    ).toEqual(kinds);
+    stream.close();
   });
 });
 
@@ -1894,5 +2172,129 @@ describe("a host offering the browser streams only at @1", () => {
       "unsupported",
     );
     stream.close();
+  });
+});
+
+describe("browser.sessions@2.11 phone density gate", () => {
+  it("lifts electronViewportRequest without phoneDensity at @2.10 and @2.8, and preserves it at @2.11", () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const openAtMinor = (minor: number) => {
+        const { factory, sockets } = makeFactory();
+        const received: BrowserSessionsServerFrame[] = [];
+        const stream = new BrowserSessionsStreamClient({
+          wsStreamClient: makeClient(factory),
+          scope: { kind: "epic", epicId: "epic-1" },
+          callbacks: {
+            onServerFrame: (frame) => received.push(frame),
+            onConnectionStatus: () => undefined,
+          },
+        });
+        completeHandshakeAtBrowserSessionsMinor(sockets[0], minor);
+        return { socket: sockets[0], received, stream };
+      };
+
+      const v28 = openAtMinor(8);
+      expect(v28.stream.supportsPhoneDensity()).toBe(false);
+      v28.socket.fireText({
+        kind: "electronViewportRequest",
+        hasBinaryPayload: false,
+        requestId: "req-28",
+        sessionId: "sess-1",
+        tabId: "tab-1",
+        registrationId: "reg-1",
+        revision: 1,
+        intent: { mode: "fit" },
+        geometry: { width: 390, height: 844, dpr: 2 },
+      });
+      expect(v28.received).toEqual([
+        {
+          kind: "electronViewportRequest",
+          hasBinaryPayload: false,
+          requestId: "req-28",
+          sessionId: "sess-1",
+          tabId: "tab-1",
+          registrationId: "reg-1",
+          revision: 1,
+          intent: { mode: "fit" },
+          geometry: { width: 390, height: 844, dpr: 2 },
+          touch: false,
+          remoteHolder: false,
+          phoneDensity: false,
+        },
+      ]);
+      v28.stream.close();
+
+      const v210 = openAtMinor(10);
+      expect(v210.stream.supportsPhoneDensity()).toBe(false);
+      v210.socket.fireText({
+        kind: "electronViewportRequest",
+        hasBinaryPayload: false,
+        requestId: "req-210",
+        sessionId: "sess-1",
+        tabId: "tab-1",
+        registrationId: "reg-1",
+        revision: 2,
+        intent: { mode: "fit" },
+        geometry: { width: 390, height: 844, dpr: 2.5 },
+        touch: true,
+        remoteHolder: true,
+      });
+      expect(v210.received).toEqual([
+        {
+          kind: "electronViewportRequest",
+          hasBinaryPayload: false,
+          requestId: "req-210",
+          sessionId: "sess-1",
+          tabId: "tab-1",
+          registrationId: "reg-1",
+          revision: 2,
+          intent: { mode: "fit" },
+          geometry: { width: 390, height: 844, dpr: 2.5 },
+          touch: true,
+          remoteHolder: true,
+          phoneDensity: false,
+        },
+      ]);
+      v210.stream.close();
+
+      const v211 = openAtMinor(11);
+      expect(v211.stream.supportsPhoneDensity()).toBe(true);
+      v211.socket.fireText({
+        kind: "electronViewportRequest",
+        hasBinaryPayload: false,
+        requestId: "req-211",
+        sessionId: "sess-1",
+        tabId: "tab-1",
+        registrationId: "reg-1",
+        revision: 3,
+        intent: { mode: "fit" },
+        geometry: { width: 390, height: 844, dpr: 2.509915 },
+        touch: true,
+        remoteHolder: true,
+        phoneDensity: true,
+      });
+      expect(v211.received).toEqual([
+        {
+          kind: "electronViewportRequest",
+          hasBinaryPayload: false,
+          requestId: "req-211",
+          sessionId: "sess-1",
+          tabId: "tab-1",
+          registrationId: "reg-1",
+          revision: 3,
+          intent: { mode: "fit" },
+          geometry: { width: 390, height: 844, dpr: 2.509915 },
+          touch: true,
+          remoteHolder: true,
+          phoneDensity: true,
+        },
+      ]);
+      v211.stream.close();
+
+      expect(warnSpy).not.toHaveBeenCalled();
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 });

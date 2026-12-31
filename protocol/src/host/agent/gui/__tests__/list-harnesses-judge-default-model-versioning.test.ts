@@ -6,10 +6,11 @@ import {
   agentGuiListHarnessesV92,
 } from "@traycer/protocol/host/agent/gui/contracts";
 import {
-  listGuiHarnessesResponseSchema,
   listGuiHarnessesResponseSchemaV91,
   listGuiHarnessesResponseSchemaV92,
+  listGuiHarnessesResponseSchema,
   listGuiHarnessesResponseSchemaV100,
+  listGuiHarnessesResponseSchemaV101,
   type GuiHarnessOption,
 } from "@traycer/protocol/host/agent/gui/unary-schemas";
 
@@ -39,7 +40,7 @@ function liveRowWithJudgeDefaultModel(): GuiHarnessOption {
   };
 }
 
-describe("agent.gui.listHarnesses registry: 9.1 and 9.2 frozen, 10.0 the head", () => {
+describe("agent.gui.listHarnesses registry: 9.1, 9.2 and 10.x bindings", () => {
   it("binds the frozen 9.1 line and its response schema", () => {
     const entry = hostRpcRegistry["agent.gui.listHarnesses"][9];
     expect(entry.latestMinor).toBe(2);
@@ -65,18 +66,17 @@ describe("agent.gui.listHarnesses registry: 9.1 and 9.2 frozen, 10.0 the head", 
     ).toBe(false);
   });
 
-  it("binds the live schema on the 10.1 head, with 10.0 frozen below it", () => {
-    const head = hostRpcRegistry["agent.gui.listHarnesses"][10];
-    expect(head.latestMinor).toBe(1);
+  it("binds 10.0 and 10.1 to their frozen schemas below the head", () => {
+    const line = hostRpcRegistry["agent.gui.listHarnesses"][10];
     // 10.0 is released (`host-v1.5.1`) and froze when 10.1 opened.
-    expect(head.versions[0].contract.responseSchema).toBe(
+    expect(line.versions[0].contract.responseSchema).toBe(
       listGuiHarnessesResponseSchemaV100,
     );
-    expect(head.versions[1].contract.responseSchema).toBe(
-      listGuiHarnessesResponseSchema,
+    expect(line.versions[1].contract.responseSchema).toBe(
+      listGuiHarnessesResponseSchemaV101,
     );
     expect(
-      Object.hasOwn(head.versions[1], "responseGrowthProjectionGated"),
+      Object.hasOwn(line.versions[1], "responseGrowthProjectionGated"),
     ).toBe(false);
   });
 });

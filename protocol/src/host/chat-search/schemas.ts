@@ -1,5 +1,8 @@
 import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
+import { chatAppearanceSchema } from "@traycer/protocol/host/epic/chat-appearance";
+import { externalMessagePlaceSchema } from "@traycer/protocol/persistence/epic/outside-conversation";
+import { chatKindSchema } from "@traycer/protocol/host/bot/schemas";
 
 /**
  * Host <-> client wire shapes for `chat.search`: full-text search over the
@@ -9,8 +12,10 @@ import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
  *
  * `chatMatches` holds chats whose TITLE matches; `messageMatches` holds chats
  * whose message text matches. The client draws the divider between them from
- * the structure rather than inferring it, and a chat never appears in both: a
- * title match carries `messageMatchCount` instead of being repeated below.
+ * the structure rather than inferring it. A request that asks for both lists
+ * gets each chat in one: a title match carries `messageMatchCount` instead of
+ * being repeated below. A request for the messages alone (`1.2`) gets every
+ * chat whose text matches, whatever its title.
  *
  * ## Owner rows only
  *
@@ -59,15 +64,18 @@ export const chatSearchScopeSchema = lazySchema(() =>
 export type ChatSearchScope = z.infer<typeof chatSearchScopeSchema>;
 
 /**
- * Whose words a body match may land on. `human` is only the prompts a person
- * typed (`user` documents not sent by another agent); `assistant` is only the
- * chat's own replies (`assistant` documents). Notices, cards and prompts
- * another agent sent into the chat match under `any` alone. `person` (`1.1`)
- * is the conversation as the person reads it in a bot's or a thread's chat:
- * the prompts a person typed and the `reply` documents. Title matches are
- * unaffected.
+ * Whose words a body match may land on. `human` selects what people wrote,
+ * also from a connected service. `event` (1.5) selects the events a service
+ * reported; a host before 1.5 returns them under `human`. `assistant` selects
+ * the chat's own replies. `person` (1.1) selects every user document and the
+ * `reply` documents delivered to the person. Title matches are unaffected.
  */
 export const chatSearchRoleFilterSchema = lazySchema(() =>
+  z.enum(["any", "human", "assistant", "person", "event"]),
+);
+
+/** The role filters `chat.search@1.1` to `1.4` name. */
+export const chatSearchRoleFilterSchemaV14 = lazySchema(() =>
   z.enum(["any", "human", "assistant", "person"]),
 );
 
@@ -132,9 +140,15 @@ export const chatSearchRequestSchema = lazySchema(() =>
     harness: z.string().min(1).nullable(),
     mode: chatSearchModeSchema,
     chatCursor: cursorSchema,
-    chatLimit: pageSizeSchema,
+    /** `null` (`1.2`) leaves the list out: it comes back empty, no cursor. */
+    chatLimit: pageSizeSchema.nullable(),
+    /**
+     * A page goes on as the first one began: it leaves out the chats whose
+     * title matches exactly when the first page did.
+     */
     messageCursor: cursorSchema,
-    messageLimit: pageSizeSchema,
+    /** `null` (`1.2`) as above; title matches are still counted. */
+    messageLimit: pageSizeSchema.nullable(),
   }),
 );
 export type ChatSearchRequest = z.infer<typeof chatSearchRequestSchema>;
@@ -164,6 +178,26 @@ export const chatSearchLifecycleStateSchema = lazySchema(() =>
   z.enum(["active", "archived"]),
 );
 
+/**
+ * What a match's chat is, for a client that has not opened its task (`1.3`):
+ * its kind, and the bot it belongs to - itself for a bot, the bot a thread is
+ * of. `bot` is null when the host does not hold that bot for the same owner.
+ */
+export const chatSearchChatMarkSchema = lazySchema(() =>
+  z.object({
+    chatKind: chatKindSchema,
+    bot: z
+      .object({
+        chatId: z.string(),
+        title: z.string(),
+        /** Null for the mascot drawn from its chat id. */
+        appearance: chatAppearanceSchema.nullable(),
+      })
+      .nullable(),
+  }),
+);
+export type ChatSearchChatMark = z.infer<typeof chatSearchChatMarkSchema>;
+
 /** The chat a group belongs to; `(epicId, ownerUserId, chatId)` is its key. */
 const chatSearchChatFields = {
   epicId: lazySchema(() => z.string()),
@@ -172,9 +206,11 @@ const chatSearchChatFields = {
   title: lazySchema(() => z.string()),
   lifecycleState: chatSearchLifecycleStateSchema,
   updatedAt: lazySchema(() => z.number()),
+  /** Null for a chat whose kind was never stated, or that is not marked yet. */
+  mark: lazySchema(() => chatSearchChatMarkSchema.nullable()),
 };
 
-export const chatSearchMessageHitSchema = lazySchema(() =>
+const chatSearchMessageHitSchemaV13 = lazySchema(() =>
   z.object({
     messageId: z.string(),
     tier: chatSearchTierSchema,
@@ -184,6 +220,36 @@ export const chatSearchMessageHitSchema = lazySchema(() =>
     /** The document was cut at the index's size cap; later text is unsearched. */
     truncated: z.boolean(),
     snippet: chatSearchSnippetSchema,
+  }),
+);
+/** Only the visible attribution. No vendor account, delivery, or place IDs. */
+export const chatSearchWriterSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    z.object({ kind: z.literal("self") }),
+    z.object({ kind: z.literal("agent"), title: z.string().nullable() }),
+    z.object({
+      kind: z.literal("external"),
+      provider: z.string(),
+      displayName: z.string().nullable(),
+      place: externalMessagePlaceSchema
+        .pick({
+          kind: true,
+          name: true,
+          threadKey: true,
+          threadReference: true,
+          threadTitle: true,
+          thread: true,
+        })
+        .optional(),
+    }),
+  ]),
+);
+export type ChatSearchWriter = z.infer<typeof chatSearchWriterSchema>;
+
+export const chatSearchMessageHitSchema = lazySchema(() =>
+  chatSearchMessageHitSchemaV13.extend({
+    /** Absent on older hosts and where the writer is unknown. */
+    writer: chatSearchWriterSchema.optional(),
   }),
 );
 export type ChatSearchMessageHit = z.infer<typeof chatSearchMessageHitSchema>;
@@ -198,13 +264,19 @@ export const chatSearchChatMatchSchema = lazySchema(() =>
 );
 export type ChatSearchChatMatch = z.infer<typeof chatSearchChatMatchSchema>;
 
-export const chatSearchMessageMatchSchema = lazySchema(() =>
+const chatSearchMessageMatchSchemaV13 = lazySchema(() =>
   z.object({
     ...chatSearchChatFields,
     /** At least one: `best` is one of them. */
     matchCount: z.number().int().positive(),
-    best: chatSearchMessageHitSchema,
+    best: chatSearchMessageHitSchemaV13,
     /** A page of this chat's matching rows under `scope: chat`; else empty. */
+    messages: z.array(chatSearchMessageHitSchemaV13),
+  }),
+);
+export const chatSearchMessageMatchSchema = lazySchema(() =>
+  chatSearchMessageMatchSchemaV13.extend({
+    best: chatSearchMessageHitSchema,
     messages: z.array(chatSearchMessageHitSchema),
   }),
 );
@@ -212,12 +284,12 @@ export type ChatSearchMessageMatch = z.infer<
   typeof chatSearchMessageMatchSchema
 >;
 
-export const chatSearchResponseSchema = lazySchema(() =>
+export const chatSearchResponseSchemaV13 = lazySchema(() =>
   z.object({
     chatMatches: z.array(chatSearchChatMatchSchema),
     /** Bounded like the request cursors: a page's cursor is the next request's. */
     chatNextCursor: cursorSchema,
-    messageMatches: z.array(chatSearchMessageMatchSchema),
+    messageMatches: z.array(chatSearchMessageMatchSchemaV13),
     messageNextCursor: cursorSchema,
     /**
      * `partial` while the host's index has not yet caught up with every chat,
@@ -226,7 +298,40 @@ export const chatSearchResponseSchema = lazySchema(() =>
     indexState: z.enum(["complete", "partial"]),
   }),
 );
+export const chatSearchResponseSchema = lazySchema(() =>
+  chatSearchResponseSchemaV13.extend({
+    messageMatches: z.array(chatSearchMessageMatchSchema),
+  }),
+);
 export type ChatSearchResponse = z.infer<typeof chatSearchResponseSchema>;
+
+/**
+ * The answer up to `chat.search@1.2`, whose matches do not say what kind of
+ * chat they are in.
+ */
+export const chatSearchResponseSchemaV12 = lazySchema(() =>
+  chatSearchResponseSchemaV13.extend({
+    chatMatches: z.array(chatSearchChatMatchSchema.omit({ mark: true })),
+    messageMatches: z.array(
+      chatSearchMessageMatchSchemaV13.omit({ mark: true }),
+    ),
+  }),
+);
+
+/** `chat.search@1.2` to `1.4`: a request cannot ask for events alone. */
+export const chatSearchRequestSchemaV14 = lazySchema(() =>
+  chatSearchRequestSchema.extend({
+    roleFilter: chatSearchRoleFilterSchemaV14,
+  }),
+);
+
+/** `chat.search@1.1`: every request asks for both lists. */
+export const chatSearchRequestSchemaV11 = lazySchema(() =>
+  chatSearchRequestSchemaV14.extend({
+    chatLimit: pageSizeSchema,
+    messageLimit: pageSizeSchema,
+  }),
+);
 
 /**
  * `chat.search@1.0`: the request and the answer with the tiers and role
@@ -235,20 +340,20 @@ export type ChatSearchResponse = z.infer<typeof chatSearchResponseSchema>;
  * `reply` hit to send a 1.0 caller.
  */
 export const chatSearchRequestSchemaV10 = lazySchema(() =>
-  chatSearchRequestSchema.extend({
+  chatSearchRequestSchemaV11.extend({
     tiers: z.array(chatSearchTierSchemaV10).min(1).nullable(),
     roleFilter: chatSearchRoleFilterSchemaV10,
   }),
 );
 
 const chatSearchMessageHitSchemaV10 = lazySchema(() =>
-  chatSearchMessageHitSchema.extend({ tier: chatSearchTierSchemaV10 }),
+  chatSearchMessageHitSchemaV13.extend({ tier: chatSearchTierSchemaV10 }),
 );
 
 export const chatSearchResponseSchemaV10 = lazySchema(() =>
-  chatSearchResponseSchema.extend({
+  chatSearchResponseSchemaV12.extend({
     messageMatches: z.array(
-      chatSearchMessageMatchSchema.extend({
+      chatSearchMessageMatchSchemaV13.omit({ mark: true }).extend({
         best: chatSearchMessageHitSchemaV10,
         messages: z.array(chatSearchMessageHitSchemaV10),
       }),

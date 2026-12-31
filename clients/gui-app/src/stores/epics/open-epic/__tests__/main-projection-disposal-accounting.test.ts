@@ -46,7 +46,10 @@ describe("main projection accounting during synchronous warm-session disposal", 
     });
     try {
       registry.acquire(opened.epicId, () => opened);
-      opened.projection.apply({ heldAttachmentHashes: ["before-disposal"] }, 1);
+      opened.projection.apply(
+        { locallyDivergentRoomIds: ["before-disposal"] },
+        1,
+      );
       expect(
         memory.epicReplicas.estimatedMainProjectionHeapBytes(),
       ).toBeGreaterThan(baselineProjectionBytes);
@@ -58,7 +61,7 @@ describe("main projection accounting during synchronous warm-session disposal", 
       opened.store.setState({ isDirty: true });
       maxLive = 0;
       opened.projection.apply(
-        { isDirty: false, heldAttachmentHashes: ["during-disposal"] },
+        { isDirty: false, locallyDivergentRoomIds: ["during-disposal"] },
         2,
       );
 

@@ -32,6 +32,7 @@ describe("mascot drawing reuse", () => {
           mascot: look,
           pose: MASCOT_AT_REST,
           size: "sm",
+          sprite: null,
           testId: "drawing-reuse",
         }),
       );

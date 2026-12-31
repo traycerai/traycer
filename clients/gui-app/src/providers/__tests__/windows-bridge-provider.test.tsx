@@ -1006,7 +1006,8 @@ describe("<WindowsBridgeProvider />", () => {
         tabId: string,
       ) => fake.bridge.requestOpenEpicInNewWindow(epicId, title, tabId),
       ownership: {
-        snapshot: () => fake.bridge.ownership.snapshot(),
+        snapshot: (admission: number | undefined) =>
+          fake.bridge.ownership.snapshot(admission),
         onChange: (
           handler: Parameters<typeof fake.bridge.ownership.onChange>[0],
         ) => fake.bridge.ownership.onChange(handler),
@@ -1047,6 +1048,7 @@ describe("<WindowsBridgeProvider />", () => {
   });
 
   it("flushes file-edit recovery on pagehide/beforeunload without a desktop bridge (web path)", async () => {
+    const close = vi.spyOn(fileEditRuntimeRegistry, "flushForWindowClose");
     const flushRecoverySpy = vi
       .spyOn(fileEditRuntimeRegistry, "flushRecovery")
       .mockResolvedValue(undefined);
@@ -1073,6 +1075,8 @@ describe("<WindowsBridgeProvider />", () => {
     });
     expect(flushRecoverySpy).toHaveBeenCalledTimes(2);
 
+    expect(close).not.toHaveBeenCalled();
+    close.mockRestore();
     flushRecoverySpy.mockRestore();
   });
 

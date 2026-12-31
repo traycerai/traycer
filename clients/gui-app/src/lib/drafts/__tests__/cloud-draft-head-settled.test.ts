@@ -35,6 +35,10 @@ import {
 } from "@/lib/drafts/landing-draft-retirement";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  forgetDraftComputers,
+  registerPersonalDraftComputers,
+} from "@/lib/drafts/__tests__/draft-computers";
 
 type AbandonListener = (
   abandoned: CloudChatSummary,
@@ -172,6 +176,7 @@ beforeEach(() => {
     status: "signed-in",
     contextMetadata: { userId: "user-1", username: "user-1" },
   });
+  registerPersonalDraftComputers("user-1", [HOST_ID, OWNER_HOST_ID]);
 });
 
 afterEach(() => {
@@ -180,6 +185,7 @@ afterEach(() => {
   useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
   resetLandingDraftRetirementsForTests();
   useAuthStore.setState({ contextMetadata: null });
+  forgetDraftComputers();
 });
 
 describe("cloudDraftHeadSettled", () => {

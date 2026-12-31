@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { mentionAttachmentFromSuggestion } from "../attachments";
-import type { BrowserTabMentionEntry } from "@/lib/composer/types";
+import {
+  mentionAttachmentFromSuggestion,
+  mentionChipLabel,
+} from "../attachments";
+import type {
+  BrowserTabMentionEntry,
+  WorkspaceEntry,
+} from "@/lib/composer/types";
 
 function browserTabEntry(
   fields: Partial<BrowserTabMentionEntry>,
@@ -54,5 +60,27 @@ describe("mentionAttachmentFromSuggestion browser-tab entries", () => {
       browserTabEntry({ contextOnly: true, hostId: "other-host" }),
     );
     expect(attachment).toBeNull();
+  });
+});
+
+describe("workspace file mentions from the @ menu", () => {
+  it("keeps the ordinary file chip and does not assign computer facts", () => {
+    const attachment = mentionAttachmentFromSuggestion({
+      kind: "file",
+      id: "/repo/src/app.ts",
+      label: "app.ts",
+      relPath: "src/app.ts",
+      absolutePath: "/repo/src/app.ts",
+      workspacePath: "/repo",
+      description: "src",
+    } satisfies WorkspaceEntry);
+
+    expect(attachment).toMatchObject({
+      contextType: "file",
+      hostId: null,
+      hostName: null,
+    });
+    if (attachment === null) throw new Error("expected file mention");
+    expect(mentionChipLabel(attachment)).toBe("app.ts");
   });
 });

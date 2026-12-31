@@ -6,11 +6,14 @@ import {
   SEEDED,
   answerHost,
   createChatCalls,
+  deliveryLines,
+  expectDeliveredLine,
   holdLocksAsForeignWindow,
   main,
   markedRuns,
   mocks,
   mount,
+  readListAnsweringAfter,
   pendingDispatchInFlight,
   reloadFromMain,
   seed,
@@ -28,7 +31,14 @@ import {
   type MarkedRow,
 } from "./marked-pending-send-harness";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { SANDBOX_CANNOT_OPEN_TASK_COPY } from "@/hooks/epic/use-epic-attach-environment-mutation";
 import {
   HostRequestAbortedError,
   HostRpcError,
@@ -111,6 +121,33 @@ async function expectRecordedUncertainty(row: MarkedRow): Promise<void> {
 }
 
 describe("a marked claimed row's create outcome, recorded by main", () => {
+  it("logs one delivery timing line for a delivered marked send, with each step in order", async () => {
+    const { lines } = deliveryLines();
+    seed({
+      ...SEEDED,
+      send: {
+        id: "send-marked-timing",
+        landingSource: {
+          draftId: "draft-1",
+          windowId: "window-1",
+          ownershipEpoch: null,
+          clearRevision: 0,
+        },
+      },
+    });
+    answerHost(SANDBOX_HOST, CODEX_READY);
+    readListAnsweringAfter(50);
+    mount();
+
+    await waitFor(() => {
+      expect(lines()).toHaveLength(1);
+    });
+    await runsSettled();
+    // Main wrote this claim: the marked path, not the window's own store.
+    expect(syncCount("record-driver-receipt")).toBe(1);
+    expectDeliveredLine(lines()[0], "send-marked-timing");
+  });
+
   it("refuses a create answered with a refusal, on the same line a legacy row shows", async () => {
     const row = await seedMarkedClaim("sending", false);
     mocks.createChatRefusal = {
@@ -152,6 +189,26 @@ describe("a marked claimed row's create outcome, recorded by main", () => {
     await expectRecordedRefusal(row);
     expect(warning).toHaveBeenCalledTimes(1);
     expect(warning.mock.calls[0][0]).toBe(AGENT_CHAT_NOTICE);
+  });
+
+  it("refuses a create whose sandbox may not open the task, and says so once", async () => {
+    const error = vi.spyOn(toast, "error");
+    onTestFinished(() => error.mockRestore());
+    const row = await seedMarkedClaim("sending", false);
+    mocks.createChatError = new HostRpcError({
+      code: "FORBIDDEN",
+      message: "This request does not have editor access to the epic",
+      requestId: "request-1",
+      method: "epic.createChat",
+      fatalDetails: null,
+    });
+    answerHost(SANDBOX_HOST, CODEX_READY);
+    mount();
+
+    await expectRecordedRefusal(row);
+    expect(error.mock.calls.map(([message]) => message)).toEqual([
+      SANDBOX_CANNOT_OPEN_TASK_COPY,
+    ]);
   });
 
   it("records a create that may have reached the host as uncertain and offers Retry", async () => {
@@ -202,16 +259,65 @@ describe("a marked claimed row's create outcome, recorded by main", () => {
     expect(markedRuns()).toHaveLength(runsBefore);
   });
 
-  it("refuses the repeat of an accepted create, once Retry sends the same request again", async () => {
-    const row = await seedMarkedClaim("sending", false);
-    main.script("record-driver-receipt", "held", false);
+  it("logs a marked send whose claim main refuses as not-sent", async () => {
+    const { lines } = deliveryLines();
+    const finish = main.finish.bind(main);
+    const refuseClaim = vi
+      .spyOn(main, "finish")
+      .mockImplementation((request) =>
+        request.kind === "claim-driver" ? "held" : finish(request),
+      );
+    onTestFinished(() => {
+      refuseClaim.mockRestore();
+    });
+    seed({
+      ...SEEDED,
+      send: {
+        id: "send-marked-claim-held",
+        landingSource: {
+          draftId: "draft-1",
+          windowId: "window-1",
+          ownershipEpoch: null,
+          clearRevision: 0,
+        },
+      },
+    });
     answerHost(SANDBOX_HOST, CODEX_READY);
     mount();
 
+    await waitFor(() => {
+      expect(lines()).toHaveLength(1);
+    });
+    await runsSettled();
+    expect(lines()).toEqual([
+      expect.objectContaining({
+        pendingId: "send-marked-claim-held",
+        outcome: "not-sent",
+      }),
+    ]);
+    expect(lines()[0]).not.toHaveProperty("claimedMs");
+    expect(createChatCalls()).toEqual([]);
+  });
+
+  it("refuses the repeat of an accepted create, once Retry sends the same request again", async () => {
+    const row = await seedMarkedClaim("sending", false);
+    // The first ask and the one after each of the four waits.
+    for (let ask = 0; ask < 5; ask += 1)
+      main.script("record-driver-receipt", "held", false);
+    answerHost(SANDBOX_HOST, CODEX_READY);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    mount();
+
+    await main.whenAsked("record-driver-receipt", 1);
+    await act(() => vi.advanceTimersByTimeAsync(100 + 400 + 1_500 + 5_000));
+    vi.useRealTimers();
     const retry = await screen.findByTestId("pending-sandbox-dispatch-retry");
     await runsSettled();
     expect(createChatCalls()).toHaveLength(1);
-    expect(syncCount("record-driver-receipt")).toBe(1);
+    expect(syncCount("record-driver-receipt")).toBe(5);
     expect(syncCount("uncertain-driver")).toBe(1);
     expect(servedPending(row)).toMatchObject({
       dispatch: { status: "uncertain" },

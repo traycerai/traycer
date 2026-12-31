@@ -18,7 +18,9 @@ export function formatNotification(
       : "a task";
   switch (event.kind) {
     case NOTIFICATION_EVENT_TYPES.INVITED:
-      return `${event.actorName} invited you to ${target}`;
+      return epicTitle
+        ? `${event.actorName} invited you to collaborate on "${epicTitle}"`
+        : `${event.actorName} invited you to collaborate`;
     case NOTIFICATION_EVENT_TYPES.ROLE_CHANGED:
       return `${event.actorName} changed your role in ${target} to "${event.newRole}"`;
     case NOTIFICATION_EVENT_TYPES.REVOKED:

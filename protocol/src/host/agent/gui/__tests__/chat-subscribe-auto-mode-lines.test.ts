@@ -70,6 +70,21 @@ import {
   chatSubscribeV166,
   chatSubscribeV167,
   chatSubscribeV168,
+  chatSubscribeV169,
+  chatSubscribeV170,
+  chatSubscribeV171,
+  chatSubscribeV172,
+  chatSubscribeV173,
+  chatSubscribeV174,
+  chatSubscribeV175,
+  chatSubscribeV176,
+  chatSubscribeV177,
+  chatSubscribeV178,
+  chatSubscribeV179,
+  chatSubscribeV180,
+  chatSubscribeV181,
+  chatSubscribeV182,
+  chatSubscribeV183,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import { supportsAutoPermissionMode } from "@traycer/protocol/host/agent/gui/chat-frame-compat";
 import {
@@ -288,6 +303,21 @@ const CHAT_SUBSCRIBE_LINES = [
   { label: "1.66", contract: chatSubscribeV166 },
   { label: "1.67", contract: chatSubscribeV167 },
   { label: "1.68", contract: chatSubscribeV168 },
+  { label: "1.69", contract: chatSubscribeV169 },
+  { label: "1.70", contract: chatSubscribeV170 },
+  { label: "1.71", contract: chatSubscribeV171 },
+  { label: "1.72", contract: chatSubscribeV172 },
+  { label: "1.73", contract: chatSubscribeV173 },
+  { label: "1.74", contract: chatSubscribeV174 },
+  { label: "1.75", contract: chatSubscribeV175 },
+  { label: "1.76", contract: chatSubscribeV176 },
+  { label: "1.77", contract: chatSubscribeV177 },
+  { label: "1.78", contract: chatSubscribeV178 },
+  { label: "1.79", contract: chatSubscribeV179 },
+  { label: "1.80", contract: chatSubscribeV180 },
+  { label: "1.81", contract: chatSubscribeV181 },
+  { label: "1.82", contract: chatSubscribeV182 },
+  { label: "1.83", contract: chatSubscribeV183 },
 ] as const;
 
 // The boundary is never restated as a literal - that minor has been renumbered

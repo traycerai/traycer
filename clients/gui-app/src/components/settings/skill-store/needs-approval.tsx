@@ -1,17 +1,8 @@
-import { Fragment, useState, type ReactNode } from "react";
-import { Sparkles, XIcon } from "lucide-react";
-import { UnreadCountBadge } from "@/components/notifications/unread-count-badge";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { Sparkles } from "lucide-react";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/checkbox";
-import {
-  Dialog,
-  DialogClose,
-  DialogContent,
-  DialogFooter,
-  DialogTitle,
-} from "@/components/ui/dialog";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useSkillAgentReview } from "@/hooks/skill-store/use-skill-agent-review";
 import {
@@ -19,954 +10,686 @@ import {
   useSkillBulkSettle,
   type SkillBulkSettleInput,
 } from "@/hooks/skill-store/use-skill-store-writes";
-import { useCompactRelativeTime } from "@/lib/relative-time";
 import {
-  isNewSkill,
-  skillDisplaySourceOf,
   skillName,
-  type SkillInUse,
-  type SkillPlace,
-  type WaitingChange,
+  type NewSkillsMode,
+  type SkillList,
 } from "@/lib/skill-store/skill-store-answers";
 import {
-  NO_PERSONAL_COMPUTER_FOR_AGENT_REVIEW,
+  NO_OWN_HOST_FOR_AGENT_REVIEW,
   authorName,
-  competingChangePhrase,
   formatNaturalList,
-  possessive,
-  reviewAllWaitingPrompt,
-  reviewSelectedWaitingPrompt,
-  sourceUpdateName,
-  waitingRowKindLabel,
-  waitingSkillSummary,
+  requestAction,
+  WHO_GETS_IT,
+  REVIEW_ATTACHED_PROMPT,
+  skillsToReview,
+  waitingAction,
 } from "@/lib/skill-store/skill-store-words";
 import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import { cn } from "@/lib/utils";
-import { AuthorChatMark } from "./author-chat-mark";
-import { InfoTip } from "./info-tip";
+import { authorValue } from "./author-value";
+import { focusOpenTab } from "./focus-open-tab";
+import { BulkSettleConfirmDialog } from "./needs-approval-confirm";
 import {
-  CUSTOMIZED_MARK,
-  FROZEN,
-  customizedTooltipFor,
-} from "./skill-dialog-words";
+  acceptTargetsFor,
+  confirmRowsSignature,
+  confirmWarranted,
+  declineTargetsFor,
+  partitionWaitingRows,
+  pruneSelected,
+  rowWaitingSignature,
+  type BulkConfirmState,
+} from "./needs-approval-model";
+import { PlacesCell } from "./places-cell";
+import { RowAge } from "./row-age";
+import { CUSTOMIZED, customizedMark } from "./skill-dialog-words";
 import type { WaitingRow } from "./skill-list-model";
-import { SkillPlaceChip } from "./skill-place-chip";
+import { placeValue } from "./skill-table-model";
+import {
+  RowControls,
+  RowOpener,
+  RowTick,
+  TableRow,
+  TickableTable,
+  type TableColumns,
+} from "./skill-table-parts";
+import { TableRowsBody, TableRowsTools } from "./table-rows";
+import {
+  A_TO_Z,
+  NEWEST_THEN_OLDEST,
+  sortAfterPress,
+  type TableSort,
+} from "./table-sort";
+import { TableSortHead } from "./table-sort-head";
 import { unavailableAria } from "./unavailable-aria";
+import {
+  NEWEST_FIRST,
+  type KeptWaitingView,
+  type WaitingSort,
+} from "./use-kept-tables";
+import { useTableRows, type RowColumn, type TableRows } from "./use-table-rows";
+import { WaitingAuthors } from "./waiting-authors";
 
-type BulkConfirmKind = "accept" | "decline";
+const COLUMNS: TableColumns = {
+  grid: cn(
+    // At medium width the names keep their room, and descriptions end earlier.
+    "@xl/skills:gap-x-3 @xl/skills:grid-cols-[1rem_minmax(0,1.6fr)_4.5rem_minmax(0,1.05fr)_minmax(0,1.1fr)_3.5rem]",
+    "@3xl/skills:gap-x-4 @3xl/skills:grid-cols-[1rem_minmax(0,1.9fr)_minmax(0,0.8fr)_minmax(0,1.1fr)_minmax(0,1fr)_3.5rem]",
+  ),
+  count: 6,
+};
 
-interface BulkConfirmState {
-  readonly kind: BulkConfirmKind;
-  /** Frozen while a bulk mutation + reread is in flight so the dialog cannot morph mid-reread. */
-  readonly snapshotRows: readonly WaitingRow[];
+/**
+ * Needs approval: a row for each skill with waiting changes. An admin settles
+ * several at once, asked first where that would drop or replace something, or
+ * goes through them with an agent; a member only reads. How many wait is the
+ * tab's to say.
+ */
+export function NeedsApproval(props: {
+  readonly environment: SkillsPickEnvironment;
+  readonly rows: readonly WaitingRow[];
+  readonly newSkillsMode: NewSkillsMode;
+  readonly newSkillsIn: SkillList["newSkillsIn"];
+  readonly onSources: () => void;
+  /** `through`: the skills as the table shows them, by their ids; null where that is all of them, the newest first. */
+  readonly onOpenReview: (
+    row: WaitingRow,
+    through: readonly string[] | null,
+  ) => void;
+  readonly kept: KeptWaitingView;
+}): ReactNode {
+  if (props.rows.length === 0)
+    return (
+      <NothingWaits
+        personal={props.environment.personal}
+        // New skills raised in a repository do not wait here, whatever their mode.
+        newSkillsWait={
+          props.newSkillsMode === "supervised" && props.newSkillsIn === null
+        }
+        onSources={props.onSources}
+      />
+    );
+  return <WaitingTable {...props} />;
 }
 
-function rowWaitingSignature(row: WaitingRow): string {
-  return `${row.skill.shared ?? ""}:${row.changes.map((change) => change.version).join(",")}`;
-}
-
-function confirmRowsSignature(rows: readonly WaitingRow[]): string {
-  return rows
-    .map((row) => `${row.skill.skillId}:${rowWaitingSignature(row)}`)
-    .join("\0");
-}
-
-function confirmWarranted(
-  kind: BulkConfirmKind,
-  rows: readonly WaitingRow[],
-): boolean {
-  if (rows.length === 0) return false;
-  const parts = partitionWaitingRows(rows);
-  return kind === "accept"
-    ? parts.competing.length > 0 || parts.customizedUpdates.length > 0
-    : parts.competing.length > 0;
-}
-
-function resolveConfirmRows(
-  confirm: BulkConfirmState | null,
-  selectedRows: readonly WaitingRow[],
-  bulkBusy: boolean,
-): readonly WaitingRow[] {
-  if (confirm === null) return [];
-  return bulkBusy ? confirm.snapshotRows : selectedRows;
-}
-
-function pruneSelected(
-  selected: ReadonlyMap<string, string>,
-  selectableRows: readonly WaitingRow[],
-): ReadonlyMap<string, string> {
-  if (selected.size === 0) return selected;
-  const current = new Map(
-    selectableRows.map((row) => [row.skill.skillId, rowWaitingSignature(row)]),
+function NothingWaits(props: {
+  readonly personal: boolean;
+  readonly newSkillsWait: boolean;
+  readonly onSources: () => void;
+}): ReactNode {
+  return (
+    <div className="flex flex-col items-center gap-1 rounded-lg border border-border/60 px-4 py-8 text-center text-ui-sm">
+      <p className="font-medium">Nothing to approve.</p>
+      <p className="max-w-[48ch] text-pretty text-muted-foreground">
+        Agents' changes to Supervised skills show up here.
+        {props.newSkillsWait ? " So do their new skills." : ""}
+      </p>
+      <Button
+        type="button"
+        variant="underlined"
+        size="inline"
+        className="mt-1"
+        onClick={props.onSources}
+      >
+        How new skills start
+      </Button>
+    </div>
   );
-  let changed = false;
-  for (const [id, signature] of selected) {
-    if (current.get(id) !== signature) {
-      changed = true;
-      break;
+}
+
+/** Of a deletion that is in effect here while an admin decides for the rest. */
+const NOT_IN_USE = "Not in use";
+
+function kindOf({ skill, changes }: WaitingRow): string {
+  return changes.length > 1
+    ? "Several changes"
+    : requestAction(skill, changes[0]);
+}
+
+/** What the table can be filtered and grouped by. */
+function columnsIn(
+  environment: SkillsPickEnvironment,
+): readonly RowColumn<WaitingRow>[] {
+  return [
+    {
+      id: "what",
+      label: "What",
+      valuesOf: (row) => [{ key: kindOf(row), label: kindOf(row), mark: null }],
+      inOrder: null,
+    },
+    {
+      id: "from",
+      label: "From",
+      valuesOf: ({ changes }) => changes.map(({ by }) => authorValue(by)),
+      inOrder: null,
+    },
+    {
+      id: "who",
+      label: WHO_GETS_IT,
+      valuesOf: ({ places }) =>
+        places.length === 0
+          ? [{ key: NOT_IN_USE, label: NOT_IN_USE, mark: null }]
+          : places.map((place) => placeValue(environment, place)),
+      inOrder: null,
+    },
+  ];
+}
+
+function wordsOf(row: WaitingRow): string {
+  return `${skillName(row.skill)}\n${lineOf(row)}`;
+}
+
+/** Under the skill's name: what it is for, or, with several changes to choose from, whose they are. */
+function lineOf({ changes, descriptionLine }: WaitingRow): string {
+  if (changes.length === 1) return descriptionLine;
+  const names = [...new Set(changes.map(({ by }) => authorName(by)))];
+  return names.length === 1
+    ? `${String(changes.length)} changes from ${names[0]}.`
+    : `From ${formatNaturalList(names)}.`;
+}
+
+function sortedWaiting(
+  environment: SkillsPickEnvironment,
+  rows: readonly WaitingRow[],
+  { column, reversed }: TableSort<WaitingSort>,
+): readonly WaitingRow[] {
+  if (column === "when") return reversed ? rows.toReversed() : rows;
+  const direction = reversed ? -1 : 1;
+  const word = (row: WaitingRow): string => {
+    switch (column) {
+      case "name":
+        return skillName(row.skill);
+      case "what":
+        return kindOf(row);
+      case "from":
+        return authorName(row.changes[0].by);
+      case "who":
+        return row.places.length === 0
+          ? NOT_IN_USE
+          : placeValue(environment, row.places[0]).label;
     }
-  }
-  if (!changed) return selected;
-  const next = new Map<string, string>();
-  for (const [id, signature] of selected) {
-    if (current.get(id) === signature) next.set(id, signature);
-  }
-  return next;
-}
-
-interface PartitionedRows {
-  readonly competing: readonly WaitingRow[];
-  readonly customizedUpdates: readonly WaitingRow[];
-  readonly straightforward: readonly WaitingRow[];
-  readonly unambiguous: readonly WaitingRow[];
-}
-
-function partitionWaitingRows(rows: readonly WaitingRow[]): PartitionedRows {
-  const competing: WaitingRow[] = [];
-  const customizedUpdates: WaitingRow[] = [];
-  const straightforward: WaitingRow[] = [];
-  const unambiguous: WaitingRow[] = [];
-  for (const row of rows) {
-    if (row.changes.length > 1) {
-      competing.push(row);
-      continue;
-    }
-    unambiguous.push(row);
-    if (row.customized && sourceUpdateName(row.changes[0]) !== null) {
-      customizedUpdates.push(row);
-    } else {
-      straightforward.push(row);
-    }
-  }
-  return { competing, customizedUpdates, straightforward, unambiguous };
-}
-
-function nonEmptyPlaces(
-  places: readonly SkillPlace[],
-): SkillInUse["places"] | null {
-  return places.length === 0 ? null : [places[0], ...places.slice(1)];
-}
-
-function headerCheckboxState(
-  selectableCount: number,
-  selectedCount: number,
-): boolean | "indeterminate" {
-  if (selectedCount === 0) return false;
-  if (selectableCount > 0 && selectedCount === selectableCount) return true;
-  return "indeterminate";
-}
-
-function acceptTargetsFor(rows: readonly WaitingRow[]): SkillBulkSettleInput {
-  return {
-    choice: "accept",
-    targets: rows.map((row) => ({
-      skill: row.skill,
-      change: row.changes[0],
-    })),
   };
+  return [...rows].sort((a, b) => direction * word(a).localeCompare(word(b)));
 }
 
-function declineTargetsFor(rows: readonly WaitingRow[]): SkillBulkSettleInput {
-  return {
-    choice: "decline",
-    skills: rows.map((row) => row.skill),
-  };
+/** The skills of a table that is searched, filtered, sorted or grouped, as they stand in it; null for `rows` as they are. */
+function orderOnScreen(
+  { shown, groups }: TableRows<WaitingRow>,
+  rows: readonly WaitingRow[],
+): readonly string[] | null {
+  const inSight =
+    groups === null
+      ? shown
+      : groups.flatMap(({ folded, rows: under }) => (folded ? [] : under));
+  const order = [...new Set(inSight)];
+  return order.length === rows.length &&
+    order.every((row, at) => row === rows[at])
+    ? null
+    : order.map(({ skill }) => skill.skillId);
+}
+
+function WaitingTable(props: {
+  readonly environment: SkillsPickEnvironment;
+  readonly rows: readonly WaitingRow[];
+  readonly newSkillsMode: NewSkillsMode;
+  readonly onOpenReview: (
+    row: WaitingRow,
+    through: readonly string[] | null,
+  ) => void;
+  readonly kept: KeptWaitingView;
+}): ReactNode {
+  const { environment, rows, kept } = props;
+  const { sort } = kept;
+  const columns = columnsIn(environment);
+  const table = useTableRows({
+    rows: sortedWaiting(environment, rows, sort),
+    wordsOf,
+    filterBy: columns,
+    groupings: columns,
+    kept,
+  });
+  const decides = rows.some(({ skill }) => skill.reviewer);
+  const openReview = (row: WaitingRow) =>
+    props.onOpenReview(row, orderOnScreen(table, rows));
+  const settling = useSettling({
+    environment,
+    all: rows,
+    shown: table.shown.filter(({ skill }) => skill.reviewer),
+    unfolded: table.unfolded.filter(({ skill }) => skill.reviewer),
+    newSkillsMode: props.newSkillsMode,
+    onOpenReview: openReview,
+  });
+  const { chosen, busy } = settling;
+  const page = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const node = page.current;
+    // With nothing left to decide the table goes, and what has the keyboard
+    // with it.
+    return () => {
+      if (node?.contains(document.activeElement)) focusOpenTab(node);
+    };
+  }, []);
+  const review = (
+    label: string,
+    says: string | null,
+    reviewed: readonly WaitingRow[],
+  ) => (
+    <ReviewWithAgent
+      label={label}
+      says={says}
+      environment={environment}
+      rows={reviewed}
+      off={busy || reviewed.length === 0}
+    />
+  );
+  const head = (column: WaitingSort, label: string): ReactNode => (
+    <TableSortHead
+      column={column}
+      label={label}
+      words={column === "when" ? NEWEST_THEN_OLDEST : A_TO_Z}
+      runsDown={column === "when"}
+      sort={sort}
+      align={column === "when" ? "end" : "start"}
+      shownNarrow={column === "name" || column === "when"}
+      className=""
+      onSort={(pressed) =>
+        kept.onSort(sortAfterPress(sort, pressed, NEWEST_FIRST))
+      }
+    />
+  );
+  return (
+    <div ref={page} className="flex min-w-0 flex-col gap-4">
+      {decides ? null : (
+        <p className="text-ui-sm text-muted-foreground">
+          An admin decides on these.
+        </p>
+      )}
+      <TableRowsTools
+        table={table}
+        searchLabel="Search changes"
+        beside={34.5}
+        countedAs={{ one: "skill", many: "skills" }}
+        after={
+          decides
+            ? review(
+                "Review all with an agent",
+                table.shown.length === 0
+                  ? null
+                  : "Opens a chat with all of these attached.",
+                table.shown,
+              )
+            : null
+        }
+      />
+      <TickableTable
+        label="Needs approval"
+        rowCount={table.rowCount}
+        columns={COLUMNS}
+        tickAll={
+          decides
+            ? {
+                of: settling.tickable,
+                ticked: chosen.length,
+                words: "Select all waiting changes",
+                disabled: busy,
+                onPress: settling.onTickAll,
+              }
+            : null
+        }
+        heads={
+          <>
+            {head("name", "Skill")}
+            {head("what", "What")}
+            {head("from", "From")}
+            {head("who", WHO_GETS_IT)}
+            {head("when", "When")}
+          </>
+        }
+        actions={
+          <>
+            {review("Review with an agent", null, chosen)}
+            <SettleButton
+              label="Decline"
+              variant="outline"
+              off={busy}
+              pending={settling.sending === "decline"}
+              onPress={settling.onDecline}
+            />
+            <SettleButton
+              label="Approve"
+              variant="default"
+              off={busy}
+              pending={settling.sending === "accept"}
+              onPress={settling.onAccept}
+            />
+          </>
+        }
+      >
+        <TableRowsBody
+          table={table}
+          columns={COLUMNS}
+          noneMatch="Nothing matches."
+          renderRow={(row, rowIndex) => (
+            <WaitingTableRow
+              key={row.skill.skillId}
+              environment={environment}
+              row={row}
+              rowIndex={rowIndex}
+              ticked={settling.isTicked(row)}
+              busy={busy}
+              onTick={() => settling.onTick(row)}
+              onOpen={() => openReview(row)}
+            />
+          )}
+        />
+      </TickableTable>
+      {settling.question}
+    </div>
+  );
 }
 
 /**
- * The Needs approval panel at the top of the Skills tab: one row per skill
- * with waiting changes, fixed-height Variation A action header, single-dialog
- * bulk confirmation for risky/competing cases, and folderless "Review with an
- * agent" launch.
+ * Which of the rows shown are ticked, and accepting or declining those. A tick
+ * goes when what waits on its skill changes, and one that the filter leaves out
+ * counts again after it.
  */
-export function NeedsApproval(props: {
-  readonly pickKey: string;
+function useSettling(input: {
   readonly environment: SkillsPickEnvironment;
-  readonly rows: readonly WaitingRow[];
-  readonly newSkillsFrozen: boolean;
-  readonly newSkillsDisabled: boolean;
-  readonly onChangeNewSkills: () => void;
+  readonly all: readonly WaitingRow[];
+  /** The ones shown that the person decides on. */
+  readonly shown: readonly WaitingRow[];
+  /** Those of `shown` under no folded heading, which one press ticks. */
+  readonly unfolded: readonly WaitingRow[];
+  readonly newSkillsMode: NewSkillsMode;
   readonly onOpenReview: (row: WaitingRow) => void;
-}): ReactNode {
-  if (props.rows.length === 0) return null;
-  const selectableRows = props.rows.filter((row) => row.skill.reviewer);
-  const explainsNewSkills =
-    props.newSkillsFrozen && props.rows.some((row) => isNewSkill(row.skill));
-  if (selectableRows.length === 0) {
-    return (
-      <MemberNeedsApproval
-        environmentName={props.environment.name}
-        rows={props.rows}
-        explainsNewSkills={explainsNewSkills}
-        onOpenReview={props.onOpenReview}
-      />
-    );
-  }
-  return (
-    <AdminNeedsApproval
-      pickKey={props.pickKey}
-      environment={props.environment}
-      rows={props.rows}
-      selectableRows={selectableRows}
-      explainsNewSkills={explainsNewSkills}
-      newSkillsDisabled={props.newSkillsDisabled}
-      onChangeNewSkills={props.onChangeNewSkills}
-      onOpenReview={props.onOpenReview}
-    />
-  );
-}
-
-function NeedsApprovalNewSkillsLine(props: {
-  readonly environmentName: string;
-  readonly reviewer: boolean;
-  readonly disabled: boolean;
-  readonly onChange: () => void;
-}): ReactNode {
-  return (
-    <p className="px-3 pb-1.5 text-ui-xs text-muted-foreground wrap-anywhere">
-      New skills in {props.environmentName} start {FROZEN}, so new ones wait
-      here.
-      {props.reviewer ? (
-        <>
-          {" "}
-          <span className="text-foreground">
-            <Button
-              type="button"
-              variant="plain-link"
-              size="inline-xs"
-              className="underline underline-offset-2"
-              disabled={props.disabled}
-              onClick={props.onChange}
-            >
-              Change
-            </Button>
-          </span>
-        </>
-      ) : null}
-    </p>
-  );
-}
-
-function MemberNeedsApproval(props: {
-  readonly environmentName: string;
-  readonly rows: readonly WaitingRow[];
-  readonly explainsNewSkills: boolean;
-  readonly onOpenReview: (row: WaitingRow) => void;
-}): ReactNode {
-  return (
-    <section
-      aria-label="Needs approval"
-      className="@container/approval flex min-w-0 flex-col overflow-hidden rounded-lg border border-border/60 bg-foreground/3"
-    >
-      <div className="flex h-12 shrink-0 items-center gap-2 px-3">
-        <div className="flex min-w-0 flex-1 items-center gap-2">
-          <span className="truncate text-ui-sm font-semibold">
-            Needs approval
-          </span>
-          <UnreadCountBadge
-            count={props.rows.length}
-            size="sm"
-            testId="skills-needs-approval-count"
-            corner={null}
-            noun="waiting"
-          />
-          <InfoTip label="An admin decides." mark="info" side="top" />
-        </div>
-      </div>
-      {props.explainsNewSkills ? (
-        <NeedsApprovalNewSkillsLine
-          environmentName={props.environmentName}
-          reviewer={false}
-          disabled={false}
-          onChange={() => undefined}
-        />
-      ) : null}
-      {props.rows.map((row) => (
-        <NeedsApprovalRow
-          key={row.skill.skillId}
-          row={row}
-          selectable={false}
-          selected={false}
-          disabled={false}
-          onToggle={() => undefined}
-          onOpenReview={() => props.onOpenReview(row)}
-        />
-      ))}
-    </section>
-  );
-}
-
-function AdminNeedsApproval(props: {
-  readonly pickKey: string;
-  readonly environment: SkillsPickEnvironment;
-  readonly rows: readonly WaitingRow[];
-  readonly selectableRows: readonly WaitingRow[];
-  readonly explainsNewSkills: boolean;
-  readonly newSkillsDisabled: boolean;
-  readonly onChangeNewSkills: () => void;
-  readonly onOpenReview: (row: WaitingRow) => void;
-}): ReactNode {
-  const { environment, rows, selectableRows } = props;
-  const [selected, setSelected] = useState<ReadonlyMap<string, string>>(
+}) {
+  const { environment, all, shown, unfolded, newSkillsMode } = input;
+  const [ticked, setTicked] = useState<ReadonlyMap<string, string>>(
     () => new Map(),
   );
   const [confirmState, setConfirmState] = useState<BulkConfirmState | null>(
     null,
   );
-  const bulkSettle = useSkillBulkSettle(environment.environmentId);
+  const settle = useSkillBulkSettle(environment.environmentId);
   const anyWritePending = useSkillAnyWriteOnItsWay();
-  const bulkBusy = bulkSettle.isPending || anyWritePending;
+  const busy = settle.isPending || anyWritePending;
   const agentReview = useSkillAgentReview();
 
-  const selectableKey = confirmRowsSignature(selectableRows);
-  const [trackedPickKey, setTrackedPickKey] = useState(props.pickKey);
-  const [trackedSelectableKey, setTrackedSelectableKey] =
-    useState(selectableKey);
-  if (trackedPickKey !== props.pickKey) {
-    setTrackedPickKey(props.pickKey);
-    setTrackedSelectableKey(selectableKey);
-    setSelected(new Map());
-    setConfirmState(null);
-  } else if (!bulkBusy && trackedSelectableKey !== selectableKey) {
-    setTrackedSelectableKey(selectableKey);
-    const pruned = pruneSelected(selected, selectableRows);
-    if (pruned !== selected) setSelected(pruned);
+  const rowsKey = confirmRowsSignature(all);
+  const [trackedKey, setTrackedKey] = useState(rowsKey);
+  if (!busy && trackedKey !== rowsKey) {
+    setTrackedKey(rowsKey);
+    const pruned = pruneSelected(ticked, all);
+    if (pruned !== ticked) setTicked(pruned);
   }
 
-  const isRowSelected = (row: WaitingRow): boolean =>
-    selected.get(row.skill.skillId) === rowWaitingSignature(row);
-  const selectedRows = selectableRows.filter(isRowSelected);
-  const hasSelection = selectedRows.length > 0;
-  const dialogStillValid =
+  const isTicked = (row: WaitingRow): boolean =>
+    ticked.get(row.skill.skillId) === rowWaitingSignature(row);
+  const chosen = shown.filter(isTicked);
+  const stillAsked =
     confirmState !== null &&
-    (bulkBusy ||
-      (confirmWarranted(confirmState.kind, selectedRows) &&
-        confirmRowsSignature(selectedRows) ===
+    (busy ||
+      (confirmWarranted(confirmState.kind, chosen) &&
+        confirmRowsSignature(chosen) ===
           confirmRowsSignature(confirmState.snapshotRows)));
-  if (confirmState !== null && !dialogStillValid) {
-    setConfirmState(null);
-  }
-  const activeConfirm = dialogStillValid ? confirmState : null;
-  const confirmRows = resolveConfirmRows(activeConfirm, selectedRows, bulkBusy);
+  if (confirmState !== null && !stillAsked) setConfirmState(null);
+  const asked = stillAsked ? confirmState : null;
+  const askedOf = busy ? (asked?.snapshotRows ?? []) : chosen;
 
-  const toggleRow = (row: WaitingRow): void => {
-    const signature = rowWaitingSignature(row);
-    setSelected((prev) => {
-      const next = new Map(prev);
-      if (next.get(row.skill.skillId) === signature) {
-        next.delete(row.skill.skillId);
-      } else {
-        next.set(row.skill.skillId, signature);
-      }
-      return next;
-    });
-  };
-
-  const handleHeaderCheckbox = (): void => {
-    if (hasSelection) {
-      setSelected(new Map());
-      setConfirmState(null);
-      return;
-    }
-    setSelected(
-      new Map(
-        selectableRows.map((row) => [
-          row.skill.skillId,
-          rowWaitingSignature(row),
-        ]),
-      ),
-    );
-  };
-
-  const runBulk = (input: SkillBulkSettleInput): void => {
-    bulkSettle.mutate(input, {
-      onSuccess: (result) => {
-        if (result.settled.length > 0 || result.stale > 0) {
-          setSelected(new Map());
-          setConfirmState(null);
-        }
+  const send = (sent: SkillBulkSettleInput): void => {
+    settle.mutate(sent, {
+      onSuccess: ({ settled, stale }) => {
+        if (settled.length === 0 && stale === 0) return;
+        // What failed or was left out stays ticked, to try again. One that came
+        // too late has changed, and loses its tick by that.
+        const done = new Set(settled.map(({ skill }) => skill.skillId));
+        setTicked((now) => new Map([...now].filter(([id]) => !done.has(id))));
+        setConfirmState(null);
       },
     });
   };
-
-  const handleAcceptClick = (): void => {
-    if (!hasSelection || bulkBusy) return;
-    const parts = partitionWaitingRows(selectedRows);
-    if (selectedRows.length === 1 && parts.competing.length === 1) {
-      props.onOpenReview(parts.competing[0]);
+  const onAccept = (): void => {
+    if (busy) return;
+    const parts = partitionWaitingRows(chosen);
+    if (chosen.length === 1 && parts.competing.length === 1) {
+      input.onOpenReview(parts.competing[0]);
       return;
     }
-    if (parts.competing.length === 0 && parts.customizedUpdates.length === 0) {
-      runBulk(acceptTargetsFor(selectedRows));
-      return;
-    }
-    setConfirmState({ kind: "accept", snapshotRows: selectedRows });
+    if (parts.competing.length === 0 && parts.customizedUpdates.length === 0)
+      send(acceptTargetsFor(chosen, newSkillsMode));
+    else setConfirmState({ kind: "accept", snapshotRows: chosen });
   };
-
-  const handleDeclineClick = (): void => {
-    if (!hasSelection || bulkBusy) return;
-    const parts = partitionWaitingRows(selectedRows);
-    if (parts.competing.length === 0) {
-      runBulk(declineTargetsFor(selectedRows));
-      return;
-    }
-    setConfirmState({ kind: "decline", snapshotRows: selectedRows });
+  const onDecline = (): void => {
+    if (busy) return;
+    if (confirmWarranted("decline", chosen))
+      setConfirmState({ kind: "decline", snapshotRows: chosen });
+    else send(declineTargetsFor(chosen));
   };
-
-  const handleAgentReview = (targets: readonly WaitingRow[]): void => {
-    if (bulkBusy || !agentReview.available) return;
-    const prompt =
-      targets.length === 0
-        ? reviewAllWaitingPrompt(environment.name)
-        : reviewSelectedWaitingPrompt(environment.name, targets);
-    if (agentReview.launch(prompt)) {
-      setConfirmState(null);
-    }
-  };
-
-  const pendingChoice = bulkSettle.isPending
-    ? bulkSettle.variables.choice
-    : null;
-
-  return (
-    <section
-      aria-label="Needs approval"
-      className="@container/approval flex min-w-0 flex-col overflow-hidden rounded-lg border border-border/60 bg-foreground/3"
-    >
-      <AdminNeedsApprovalHeader
-        rowsCount={rows.length}
-        selectableCount={selectableRows.length}
-        selectedCount={selectedRows.length}
-        bulkBusy={bulkBusy}
-        pendingChoice={pendingChoice}
-        agentHidden={agentReview.hidden}
-        agentAvailable={agentReview.available}
-        onHeaderCheckbox={handleHeaderCheckbox}
-        onDecline={handleDeclineClick}
-        onAccept={handleAcceptClick}
-        onAgentReview={() =>
-          handleAgentReview(hasSelection ? selectedRows : [])
-        }
-      />
-      {props.explainsNewSkills ? (
-        <NeedsApprovalNewSkillsLine
-          environmentName={environment.name}
-          reviewer
-          disabled={props.newSkillsDisabled}
-          onChange={props.onChangeNewSkills}
-        />
-      ) : null}
-      {rows.map((row) => (
-        <NeedsApprovalRow
-          key={row.skill.skillId}
-          row={row}
-          selectable={row.skill.reviewer}
-          selected={isRowSelected(row)}
-          disabled={bulkBusy}
-          onToggle={() => toggleRow(row)}
-          onOpenReview={() => props.onOpenReview(row)}
-        />
-      ))}
-      {activeConfirm === null ? null : (
+  return {
+    chosen,
+    tickable: new Set([...unfolded, ...chosen]).size,
+    busy,
+    isTicked,
+    /** Which of the two is on its way; null for neither. */
+    sending: settle.isPending ? settle.variables.choice : null,
+    onAccept,
+    onDecline,
+    onTick: (row: WaitingRow): void => {
+      const next = new Map(ticked);
+      if (isTicked(row)) next.delete(row.skill.skillId);
+      else next.set(row.skill.skillId, rowWaitingSignature(row));
+      setTicked(next);
+    },
+    onTickAll: (): void =>
+      setTicked(
+        new Map(
+          chosen.length > 0
+            ? []
+            : unfolded.map((row) => [
+                row.skill.skillId,
+                rowWaitingSignature(row),
+              ]),
+        ),
+      ),
+    question:
+      asked === null ? null : (
         <BulkSettleConfirmDialog
-          kind={activeConfirm.kind}
+          kind={asked.kind}
           personal={environment.personal}
-          rows={confirmRows}
-          pending={bulkBusy}
+          rows={askedOf}
+          pending={busy}
           agentHidden={agentReview.hidden}
           agentAvailable={agentReview.available}
-          onReviewWithAgent={() => handleAgentReview(confirmRows)}
+          onReviewWithAgent={() => {
+            if (busy || !agentReview.available) return;
+            if (
+              agentReview.launch(
+                REVIEW_ATTACHED_PROMPT,
+                skillsToReview(environment, askedOf),
+              )
+            )
+              setConfirmState(null);
+          }}
           onConfirm={(targets) => {
-            setConfirmState({
-              kind: activeConfirm.kind,
-              snapshotRows: confirmRows,
-            });
-            runBulk(
-              activeConfirm.kind === "accept"
-                ? acceptTargetsFor(targets)
+            setConfirmState({ kind: asked.kind, snapshotRows: askedOf });
+            send(
+              asked.kind === "accept"
+                ? acceptTargetsFor(targets, newSkillsMode)
                 : declineTargetsFor(targets),
             );
           }}
           onClose={() => setConfirmState(null)}
         />
-      )}
-    </section>
+      ),
+  };
+}
+
+/** Opens a new chat that goes through `rows` with an agent. Not offered on a phone. */
+function ReviewWithAgent(props: {
+  readonly label: string;
+  /** On hover, while it can be pressed; null for nothing. */
+  readonly says: string | null;
+  readonly environment: SkillsPickEnvironment;
+  readonly rows: readonly WaitingRow[];
+  /** Kept in its place while there is nothing to press it for. */
+  readonly off: boolean;
+}): ReactNode {
+  const { environment, rows, off } = props;
+  const review = useSkillAgentReview();
+  if (review.hidden) return null;
+  const reason = off || review.available ? null : NO_OWN_HOST_FOR_AGENT_REVIEW;
+  return (
+    <TooltipWrapper
+      label={reason ?? props.says}
+      side="top"
+      sideOffset={undefined}
+      align="end"
+    >
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        aria-disabled={off || undefined}
+        {...unavailableAria(reason)}
+        className="aria-disabled:cursor-default aria-disabled:opacity-50"
+        onClick={() => {
+          if (off || !review.available) return;
+          review.launch(
+            REVIEW_ATTACHED_PROMPT,
+            skillsToReview(environment, rows),
+          );
+        }}
+      >
+        <Sparkles aria-hidden />
+        {props.label}
+      </Button>
+    </TooltipWrapper>
   );
 }
 
-function AdminNeedsApprovalHeader(props: {
-  readonly rowsCount: number;
-  readonly selectableCount: number;
-  readonly selectedCount: number;
-  readonly bulkBusy: boolean;
-  readonly pendingChoice: BulkConfirmKind | null;
-  readonly agentHidden: boolean;
-  readonly agentAvailable: boolean;
-  readonly onHeaderCheckbox: () => void;
-  readonly onDecline: () => void;
-  readonly onAccept: () => void;
-  readonly onAgentReview: () => void;
+function SettleButton(props: {
+  readonly label: "Approve" | "Decline";
+  readonly variant: "default" | "outline";
+  readonly off: boolean;
+  readonly pending: boolean;
+  readonly onPress: () => void;
 }): ReactNode {
-  const hasSelection = props.selectedCount > 0;
-  const headerChecked = headerCheckboxState(
-    props.selectableCount,
-    props.selectedCount,
-  );
-  const noComputerReason =
-    !props.bulkBusy && !props.agentAvailable
-      ? NO_PERSONAL_COMPUTER_FOR_AGENT_REVIEW
-      : null;
-  const agentTooltip =
-    noComputerReason ?? (props.bulkBusy ? null : "Review with an agent");
-
   return (
-    <div className="flex min-h-12 shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1.5 px-3 py-1.5 @min-[26rem]/approval:h-12 @min-[26rem]/approval:flex-nowrap @min-[26rem]/approval:py-0">
-      <div className="flex min-w-0 basis-full items-center gap-2 @min-[26rem]/approval:flex-1 @min-[26rem]/approval:basis-auto">
-        <TooltipWrapper
-          label={hasSelection ? "Clear selection" : null}
-          side="top"
-          sideOffset={undefined}
-          align="start"
-        >
-          <Checkbox
-            checked={headerChecked}
-            disabled={props.bulkBusy}
-            aria-label={
-              hasSelection ? "Clear selection" : "Select all waiting changes"
-            }
-            onCheckedChange={props.onHeaderCheckbox}
+    <Button
+      type="button"
+      variant={props.variant}
+      size="sm"
+      // Not `disabled`, which would drop the keyboard while the press is on its way.
+      aria-disabled={props.off || undefined}
+      className="aria-disabled:pointer-events-none aria-disabled:opacity-50"
+      onClick={props.onPress}
+    >
+      {props.pending ? <MutedAgentSpinner /> : null}
+      {props.label}
+    </Button>
+  );
+}
+
+function WaitingTableRow(props: {
+  readonly environment: SkillsPickEnvironment;
+  readonly row: WaitingRow;
+  readonly rowIndex: number;
+  readonly ticked: boolean;
+  readonly busy: boolean;
+  readonly onTick: () => void;
+  readonly onOpen: () => void;
+}): ReactNode {
+  const { row, ticked } = props;
+  const { skill, changes, places } = row;
+  const name = skillName(skill);
+  return (
+    <TableRow
+      columns={COLUMNS}
+      rowIndex={props.rowIndex}
+      onOpen={props.onOpen}
+      ticked={ticked}
+      className="grid-cols-[1rem_minmax(0,1fr)] @3xs/skills:grid-cols-[1rem_minmax(0,1fr)_auto]"
+    >
+      <RowControls className="flex self-start pt-1 @xl/skills:self-center @xl/skills:pt-0">
+        {skill.reviewer ? (
+          <RowTick
+            label={`Select ${name}`}
+            ticked={ticked}
+            disabled={props.busy}
+            onTick={props.onTick}
           />
-        </TooltipWrapper>
-        {hasSelection ? (
-          <span className="truncate text-ui-sm font-semibold tabular-nums">
-            {props.selectedCount} selected
+        ) : null}
+      </RowControls>
+      <span
+        role="cell"
+        className="col-start-2 row-start-1 flex min-w-0 flex-col"
+      >
+        <span className="flex min-w-0 items-center gap-1.5 font-medium @max-3xs/skills:flex-col @max-3xs/skills:items-start">
+          <RowOpener rowKey={skill.skillId} className="">
+            {name}
+          </RowOpener>
+          <EditedHere row={row} />
+        </span>
+        <span className="truncate text-ui-xs text-muted-foreground">
+          {lineOf(row)}
+        </span>
+      </span>
+      <span className="col-span-2 row-start-2 @3xs/skills:col-start-2 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5 text-ui-xs text-muted-foreground @xl/skills:contents">
+        <span
+          role="cell"
+          className="shrink-0 @xl/skills:col-start-3 @xl/skills:row-start-1 @xl/skills:min-w-0 @xl/skills:truncate"
+        >
+          {waitingAction(skill, changes)}
+        </span>
+        <span
+          role="cell"
+          className="flex min-w-0 @xl/skills:col-start-4 @xl/skills:row-start-1"
+        >
+          <WaitingAuthors changes={changes} />
+        </span>
+        {places.length === 0 ? (
+          <span
+            role="cell"
+            className="@xl/skills:col-start-5 @xl/skills:row-start-1"
+          >
+            {NOT_IN_USE}
           </span>
         ) : (
-          <>
-            <span className="truncate text-ui-sm font-semibold">
-              Needs approval
-            </span>
-            <UnreadCountBadge
-              count={props.rowsCount}
-              size="sm"
-              testId="skills-needs-approval-count"
-              corner={null}
-              noun="waiting"
-            />
-          </>
+          <PlacesCell
+            environment={props.environment}
+            places={places}
+            said={false}
+            className="@xl/skills:col-start-5"
+          />
         )}
-      </div>
-      <div className="flex shrink-0 items-center gap-1.5">
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          disabled={!hasSelection || props.bulkBusy}
-          onClick={props.onDecline}
-        >
-          {props.pendingChoice === "decline" ? <MutedAgentSpinner /> : null}
-          Decline
-        </Button>
-        <Button
-          type="button"
-          variant={hasSelection ? "default" : "outline"}
-          size="sm"
-          disabled={!hasSelection || props.bulkBusy}
-          onClick={props.onAccept}
-        >
-          {props.pendingChoice === "accept" ? <MutedAgentSpinner /> : null}
-          Accept
-        </Button>
-        {props.agentHidden ? null : (
-          <TooltipWrapper
-            label={agentTooltip}
-            side="top"
-            sideOffset={undefined}
-            align="end"
-          >
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={props.bulkBusy}
-              {...unavailableAria(noComputerReason)}
-              className="aria-disabled:cursor-default aria-disabled:opacity-50"
-              onClick={props.onAgentReview}
-            >
-              <Sparkles className="size-3.5" aria-hidden />
-              <span className="@max-[35rem]/approval:sr-only">
-                Review with an agent
-              </span>
-            </Button>
-          </TooltipWrapper>
-        )}
-      </div>
-    </div>
-  );
-}
-
-function NeedsApprovalRow(props: {
-  readonly row: WaitingRow;
-  readonly selectable: boolean;
-  readonly selected: boolean;
-  readonly disabled: boolean;
-  readonly onToggle: () => void;
-  readonly onOpenReview: () => void;
-}): ReactNode {
-  const { row } = props;
-  const name = skillName(row.skill);
-  const kindLabel = waitingRowKindLabel(row.skill, row.changes);
-  const competing = row.changes.length > 1;
-  const reachPlaces = nonEmptyPlaces(row.places);
-  const customizedTooltip = customizedTooltipFor(
-    skillDisplaySourceOf(row.skill),
-  );
-  return (
-    <div
-      className={cn(
-        "flex min-w-0 items-start gap-2.5 border-t border-border/60 px-3 py-1.5 hover:bg-foreground/5 @min-[47.5rem]/approval:min-h-10 @min-[47.5rem]/approval:items-center @min-[47.5rem]/approval:py-0",
-        props.selected && "bg-foreground/5",
-      )}
-    >
-      {props.selectable ? (
-        <Checkbox
-          checked={props.selected}
-          disabled={props.disabled}
-          aria-label={`Select ${name}`}
-          className="mt-1 @min-[47.5rem]/approval:mt-0"
-          onCheckedChange={props.onToggle}
-        />
-      ) : null}
-      <button
-        type="button"
-        onClick={props.onOpenReview}
-        className="grid min-w-0 flex-1 grid-cols-[minmax(0,max-content)_minmax(4.5rem,1fr)] items-center gap-x-2.5 gap-y-0.5 py-0.5 text-left text-ui-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/50 @min-[47.5rem]/approval:min-h-10 @min-[47.5rem]/approval:grid-cols-[min(8.5rem,18%)_minmax(0,min(15.5rem,28%))_minmax(0,1fr)_auto_auto] @min-[47.5rem]/approval:py-1.5"
-      >
-        <span
-          className={cn(
-            "col-start-1 row-start-1 min-w-0 truncate text-ui-xs font-semibold",
-            competing ? "text-warning-foreground" : "text-foreground",
-          )}
-        >
-          {kindLabel}
-        </span>
-        <span className="col-span-2 col-start-1 row-start-2 flex min-w-0 flex-wrap items-center gap-1.5 @min-[47.5rem]/approval:col-span-1 @min-[47.5rem]/approval:col-start-2 @min-[47.5rem]/approval:row-start-1 @min-[47.5rem]/approval:flex-nowrap">
-          <span className="min-w-0 truncate font-medium">{name}</span>
-          {row.customized ? (
-            <TooltipWrapper
-              label={customizedTooltip}
-              side="top"
-              sideOffset={undefined}
-              align="center"
-            >
-              <Badge variant="warning" className="shrink-0">
-                {CUSTOMIZED_MARK.label}
-              </Badge>
-            </TooltipWrapper>
-          ) : null}
-        </span>
-        <span className="col-span-2 col-start-1 row-start-3 min-w-0 truncate text-ui-xs text-muted-foreground @min-[47.5rem]/approval:col-span-1 @min-[47.5rem]/approval:col-start-3 @min-[47.5rem]/approval:row-start-1">
-          {row.descriptionLine}
-        </span>
-        <span className="col-span-2 col-start-1 row-start-4 flex max-w-full min-w-0 justify-self-start overflow-hidden @min-[47.5rem]/approval:col-span-1 @min-[47.5rem]/approval:col-start-4 @min-[47.5rem]/approval:row-start-1 @min-[47.5rem]/approval:max-w-32 @min-[47.5rem]/approval:justify-self-end @min-[58rem]/approval:max-w-44">
-          {reachPlaces === null ? null : (
-            <SkillPlaceChip places={reachPlaces} owner={row.skill.owner} />
-          )}
-        </span>
-        <WaitingRowAuthors changes={row.changes} latestAt={row.latestAt} />
-      </button>
-    </div>
-  );
-}
-
-/** Requesters and newest age on a Needs approval row; leaf so the minute clock repaints only this. */
-function WaitingRowAuthors(props: {
-  readonly changes: readonly [WaitingChange, ...WaitingChange[]];
-  readonly latestAt: number;
-}): ReactNode {
-  const age = useCompactRelativeTime(props.latestAt);
-  const multiple = props.changes.length > 1;
-  return (
-    <span className="col-start-2 row-start-1 flex max-w-full min-w-0 items-center justify-end overflow-hidden text-ui-xs whitespace-nowrap text-muted-foreground @min-[47.5rem]/approval:col-start-5 @min-[47.5rem]/approval:min-w-[4.5rem] @min-[47.5rem]/approval:max-w-32 @min-[58rem]/approval:max-w-44">
-      <span className="flex min-w-0 items-center overflow-hidden">
-        {props.changes.map((change, index) => (
-          <Fragment key={change.version}>
-            {index > 0 ? <span className="shrink-0">,&nbsp;</span> : null}
-            <span
-              className={cn(
-                "flex items-center gap-0.5 overflow-hidden",
-                multiple && sourceUpdateName(change) !== null
-                  ? "max-w-[min(100%,max(3.5rem,55%))] shrink-0"
-                  : "min-w-0",
-              )}
-            >
-              <AuthorChatMark author={change.by} />
-              <span className="min-w-0 truncate">{authorName(change.by)}</span>
-            </span>
-          </Fragment>
-        ))}
       </span>
-      <span className="shrink-0 tabular-nums">&nbsp;·&nbsp;{age}</span>
-    </span>
-  );
-}
-
-interface BulkConfirmSpec {
-  readonly title: string;
-  readonly primaryLabel: string | null;
-  readonly primaryTargets: readonly WaitingRow[];
-  readonly competing: readonly WaitingRow[];
-  readonly customizedCallouts: readonly WaitingRow[];
-  readonly summaryLead: string | null;
-  readonly summaryRows: readonly WaitingRow[];
-}
-
-function acceptConfirmPrimary(
-  rows: readonly WaitingRow[],
-  parts: PartitionedRows,
-): {
-  readonly label: string | null;
-  readonly targets: readonly WaitingRow[];
-} {
-  if (parts.competing.length === 0) {
-    return {
-      label:
-        rows.length === 1
-          ? "Replace & accept"
-          : `Replace & accept all ${String(rows.length)}`,
-      targets: rows,
-    };
-  }
-  if (parts.unambiguous.length === 0) {
-    return { label: null, targets: [] };
-  }
-  const verb =
-    parts.customizedUpdates.length > 0 ? "Replace & accept" : "Accept";
-  return {
-    label: `${verb} ${String(parts.unambiguous.length)}, skip ${String(parts.competing.length)}`,
-    targets: parts.unambiguous,
-  };
-}
-
-function declineConfirmPrimary(
-  rows: readonly WaitingRow[],
-  competing: readonly WaitingRow[],
-): string {
-  if (rows.length === 1 && competing.length === 1) {
-    const count = competing[0].changes.length;
-    return count === 2 ? "Decline both" : `Decline all ${String(count)}`;
-  }
-  return `Decline all ${String(rows.length)}`;
-}
-
-function bulkConfirmSummary(
-  kind: BulkConfirmKind,
-  parts: PartitionedRows,
-): {
-  readonly lead: string | null;
-  readonly rows: readonly WaitingRow[];
-} {
-  if (kind === "decline") {
-    return parts.unambiguous.length > 0
-      ? { lead: "Also declining:", rows: parts.unambiguous }
-      : { lead: null, rows: [] };
-  }
-  if (parts.competing.length > 0 && parts.unambiguous.length > 0) {
-    return { lead: "Ready to accept now:", rows: parts.unambiguous };
-  }
-  if (parts.competing.length === 0 && parts.straightforward.length > 0) {
-    return { lead: "Also accepting:", rows: parts.straightforward };
-  }
-  return { lead: null, rows: [] };
-}
-
-function bulkConfirmSpec(
-  kind: BulkConfirmKind,
-  rows: readonly WaitingRow[],
-): BulkConfirmSpec {
-  const parts = partitionWaitingRows(rows);
-  const summary = bulkConfirmSummary(kind, parts);
-  if (kind === "decline") {
-    return {
-      title: "Decline selected changes?",
-      primaryLabel: declineConfirmPrimary(rows, parts.competing),
-      primaryTargets: rows,
-      competing: parts.competing,
-      customizedCallouts: [],
-      summaryLead: summary.lead,
-      summaryRows: summary.rows,
-    };
-  }
-  const primary = acceptConfirmPrimary(rows, parts);
-  let title = "Accept selected changes?";
-  if (parts.competing.length === 0) {
-    title =
-      rows.length === 1
-        ? "Accept 1 selected change?"
-        : `Accept ${String(rows.length)} selected changes?`;
-  }
-  return {
-    title,
-    primaryLabel: primary.label,
-    primaryTargets: primary.targets,
-    competing: parts.competing,
-    customizedCallouts: parts.customizedUpdates,
-    summaryLead: summary.lead,
-    summaryRows: summary.rows,
-  };
-}
-
-function BulkSettleConfirmDialog(props: {
-  readonly kind: BulkConfirmKind;
-  readonly personal: boolean;
-  readonly rows: readonly WaitingRow[];
-  readonly pending: boolean;
-  readonly agentHidden: boolean;
-  readonly agentAvailable: boolean;
-  readonly onReviewWithAgent: () => void;
-  readonly onConfirm: (targets: readonly WaitingRow[]) => void;
-  readonly onClose: () => void;
-}): ReactNode {
-  const spec = bulkConfirmSpec(props.kind, props.rows);
-  const noComputerReason =
-    !props.pending && !props.agentAvailable
-      ? NO_PERSONAL_COMPUTER_FOR_AGENT_REVIEW
-      : null;
-
-  return (
-    <Dialog
-      open
-      onOpenChange={(open) => {
-        if (!open && !props.pending) props.onClose();
-      }}
-    >
-      <DialogContent
-        layout="banded"
-        showCloseButton={false}
-        aria-describedby={undefined}
-        className="flex max-h-[min(86dvh,calc(100dvh-2rem),calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom)))] w-[min(92vw,34rem,var(--safe-area-width))] flex-col overflow-hidden sm:max-w-[min(92vw,34rem,var(--safe-area-width))]"
+      <span
+        role="cell"
+        className="@max-3xs/skills:col-span-full @3xs/skills:col-start-3 @3xs/skills:row-start-1 text-end text-ui-xs whitespace-nowrap text-muted-foreground tabular-nums @xl/skills:col-start-6"
       >
-        <div className="flex min-w-0 shrink-0 items-start gap-2.5 py-3 ps-4 pe-3">
-          <DialogTitle className="min-w-0 flex-1">{spec.title}</DialogTitle>
-          <DialogClose asChild>
-            <Button
-              type="button"
-              variant="muted"
-              size="icon-sm"
-              disabled={props.pending}
-              aria-label="Close"
-            >
-              <XIcon />
-            </Button>
-          </DialogClose>
-        </div>
-        <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 pb-4">
-          {spec.competing.map((row) => (
-            <WarningCallout
-              key={row.skill.skillId}
-              name={skillName(row.skill)}
-              badge={`${String(row.changes.length)} changes`}
-              body={competingCalloutBody(props.kind, row)}
-            />
-          ))}
-          {spec.customizedCallouts.map((row) => {
-            const source = sourceUpdateName(row.changes[0]) ?? "Traycer";
-            return (
-              <WarningCallout
-                key={row.skill.skillId}
-                name={skillName(row.skill)}
-                badge={CUSTOMIZED_MARK.label}
-                body={
-                  props.personal
-                    ? `Accepting replaces your edits with ${possessive(source)} version.`
-                    : `Accepting replaces your team's edits with ${possessive(source)} version.`
-                }
-              />
-            );
-          })}
-          {spec.summaryLead === null ? null : (
-            <p className="text-ui-sm text-muted-foreground">
-              {spec.summaryLead}{" "}
-              {formatNaturalList(
-                spec.summaryRows.map((row) =>
-                  waitingSkillSummary(row.skill, row.changes),
-                ),
-              )}
-              .
-            </p>
-          )}
-        </div>
-        <DialogFooter className="flex-row flex-wrap items-center justify-end gap-2">
-          <Button
-            type="button"
-            variant="outline"
-            disabled={props.pending}
-            onClick={props.onClose}
-          >
-            Cancel
-          </Button>
-          {props.agentHidden ? null : (
-            <TooltipWrapper
-              label={noComputerReason}
-              side="top"
-              sideOffset={undefined}
-              align="center"
-            >
-              <Button
-                type="button"
-                variant="outline"
-                disabled={props.pending}
-                {...unavailableAria(noComputerReason)}
-                className="aria-disabled:cursor-default aria-disabled:opacity-50"
-                onClick={props.onReviewWithAgent}
-              >
-                <Sparkles className="size-3.5" aria-hidden />
-                Review with an agent
-              </Button>
-            </TooltipWrapper>
-          )}
-          {spec.primaryLabel === null ? null : (
-            <Button
-              type="button"
-              disabled={props.pending}
-              onClick={() => props.onConfirm(spec.primaryTargets)}
-            >
-              {props.pending ? <MutedAgentSpinner /> : null}
-              {spec.primaryLabel}
-            </Button>
-          )}
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+        <RowAge at={row.latestAt} />
+      </span>
+    </TableRow>
   );
 }
 
-function WarningCallout(props: {
-  readonly name: string;
-  readonly badge: string;
-  readonly body: string;
-}): ReactNode {
+/** On an imported skill with edits of its own, which an update from its repository would replace. */
+function EditedHere(props: { readonly row: WaitingRow }): ReactNode {
+  const { source, mode } = props.row.skill;
+  if (source === null || !source.customized) return null;
   return (
-    <div className="flex flex-col gap-1 rounded-lg border border-warning/30 bg-warning/10 px-3 py-2.5 text-warning-foreground">
-      <div className="flex flex-wrap items-center gap-1.5 text-ui-sm font-semibold">
-        <span>{props.name}</span>
-        <Badge variant="warning">{props.badge}</Badge>
-      </div>
-      <p className="text-ui-sm">{props.body}</p>
-    </div>
+    <TooltipWrapper
+      label={customizedMark(source, mode).tooltip}
+      side="top"
+      sideOffset={undefined}
+      align="center"
+    >
+      <Badge
+        variant="muted"
+        className="@max-3xs/skills:h-auto @max-3xs/skills:max-w-full @max-3xs/skills:wrap-anywhere @max-3xs/skills:whitespace-normal"
+      >
+        {CUSTOMIZED}
+      </Badge>
+    </TooltipWrapper>
   );
-}
-
-function competingCalloutBody(kind: BulkConfirmKind, row: WaitingRow): string {
-  const { skill, changes } = row;
-  if (changes.length === 2) {
-    const first = competingChangePhrase(skill, changes[0]);
-    const second = competingChangePhrase(skill, changes[1]);
-    return kind === "accept"
-      ? `Both ${first} and ${second} are waiting. Choose one or merge them before settling.`
-      : `Declining drops both ${first} and ${second}.`;
-  }
-  return kind === "accept"
-    ? `${String(changes.length)} competing changes are waiting on this skill. Choose one or merge them before settling.`
-    : `Declining drops all ${String(changes.length)} waiting changes on this skill.`;
 }

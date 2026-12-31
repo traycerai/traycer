@@ -8,6 +8,9 @@ import {
   commentsListThreadsResponseSchemaPreAnchor,
   commentsListThreadsResponseSchemaPreCanvasPoint,
   commentsListThreadsResponseSchemaPreHtml,
+  commentsListThreadsResponseSchemaPreNoteId,
+  commentsListThreadsResponseSchemaPreBesideQuote,
+  commentsListThreadsResponseSchemaPreBoardSpot,
   commentsSetThreadStatusRequestSchema,
   commentsSetThreadStatusResponseSchema,
 } from "./schemas";
@@ -69,7 +72,7 @@ export const commentsListThreadsV13 = defineRpcContract({
   method: "comments.listThreads",
   schemaVersion: { major: 1, minor: 3 } as const,
   requestSchema: commentsListThreadsRequestSchema,
-  responseSchema: commentsListThreadsResponseSchema,
+  responseSchema: commentsListThreadsResponseSchemaPreNoteId,
 });
 export const commentsListThreadsUpgradeV12ToV13 = defineUpgradePath<
   typeof commentsListThreadsV12,
@@ -77,6 +80,57 @@ export const commentsListThreadsUpgradeV12ToV13 = defineUpgradePath<
 >({
   from: commentsListThreadsV12.schemaVersion,
   to: commentsListThreadsV13.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
+/** 1.4 adds the drawn item a canvas-point anchor is on; 1.3 stays frozen. */
+export const commentsListThreadsV14 = defineRpcContract({
+  method: "comments.listThreads",
+  schemaVersion: { major: 1, minor: 4 } as const,
+  requestSchema: commentsListThreadsRequestSchema,
+  responseSchema: commentsListThreadsResponseSchemaPreBesideQuote,
+});
+export const commentsListThreadsUpgradeV13ToV14 = defineUpgradePath<
+  typeof commentsListThreadsV13,
+  typeof commentsListThreadsV14
+>({
+  from: commentsListThreadsV13.schemaVersion,
+  to: commentsListThreadsV14.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
+/** 1.5 adds the words beside the quote of an artifact anchor; 1.4 stays frozen. */
+export const commentsListThreadsV15 = defineRpcContract({
+  method: "comments.listThreads",
+  schemaVersion: { major: 1, minor: 5 } as const,
+  requestSchema: commentsListThreadsRequestSchema,
+  responseSchema: commentsListThreadsResponseSchemaPreBoardSpot,
+});
+export const commentsListThreadsUpgradeV14ToV15 = defineUpgradePath<
+  typeof commentsListThreadsV14,
+  typeof commentsListThreadsV15
+>({
+  from: commentsListThreadsV14.schemaVersion,
+  to: commentsListThreadsV15.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
+/** 1.6 adds the board a canvas-point anchor is on; 1.5 stays frozen. */
+export const commentsListThreadsV16 = defineRpcContract({
+  method: "comments.listThreads",
+  schemaVersion: { major: 1, minor: 6 } as const,
+  requestSchema: commentsListThreadsRequestSchema,
+  responseSchema: commentsListThreadsResponseSchema,
+});
+export const commentsListThreadsUpgradeV15ToV16 = defineUpgradePath<
+  typeof commentsListThreadsV15,
+  typeof commentsListThreadsV16
+>({
+  from: commentsListThreadsV15.schemaVersion,
+  to: commentsListThreadsV16.schemaVersion,
   upgradeRequest: (request) => request,
   upgradeResponse: (response) => response,
 });

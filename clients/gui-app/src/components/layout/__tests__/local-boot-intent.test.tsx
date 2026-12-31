@@ -1,3 +1,4 @@
+import type { ReactElement } from "react";
 import {
   afterEach,
   beforeEach,
@@ -21,6 +22,7 @@ import {
   DefaultHostReadyGate,
   HostReadinessControllerProvider,
 } from "@/components/layout/host-readiness-controller";
+import { useHostReadinessController } from "@/components/layout/host-readiness-controller-context";
 import { WindowHostModalHost } from "@/components/layout/dialogs/window-host-modal-host";
 import {
   HostCompatibilityProvider,
@@ -199,6 +201,16 @@ function messengerFactory(): MessengerFactory<HostRpcRegistry> {
     });
 }
 
+function StartPageDraft(): ReactElement {
+  const { startPageAwaitingHost } = useHostReadinessController();
+  return (
+    <input
+      data-testid="start-page-draft"
+      data-awaiting-host={String(startPageAwaitingHost)}
+    />
+  );
+}
+
 interface MountedChain {
   readonly setStartPageShown: (shown: boolean) => void;
 }
@@ -240,7 +252,7 @@ function mountRealChain(
             >
               <DefaultHostReadyGate>
                 <main>app</main>
-                <input data-testid="start-page-draft" />
+                <StartPageDraft />
               </DefaultHostReadyGate>
             </HostReadinessControllerProvider>
           </HostCompatibilityProvider>
@@ -380,13 +392,6 @@ describe("local-boot intent", () => {
                 <DefaultHostReadyGate>
                   <main>app</main>
                 </DefaultHostReadyGate>
-                {/* The gate no longer draws "Connecting to Traycer Host…"
-                    itself for this kind (the window narrator, D10, owns it
-                    now) - see default-host-ready-gate.test.tsx deliverable D.
-                    Mounted here as the settle anchor: the modal appearing
-                    with NO local bootstrap body is the positive proof this
-                    surface reached its settled non-local state, which the
-                    negative assertions below then get to run after. */}
                 <WindowHostModalHost bypassed={false} />
               </HostReadinessControllerProvider>
             </HostCompatibilityProvider>
@@ -395,34 +400,10 @@ describe("local-boot intent", () => {
       </RunnerHostProvider>,
     );
 
-    // The surface settles on the non-local wait: the window narrator comes up
-    // - the positive proof this reached its non-local settled state.
-    //
-    // EITHER presentation counts as the anchor. This stack mounts the real
-    // gate, so which form the narrator takes depends on whether the gate is
-    // still blocking - a detail this fixture is not about, and pinning one
-    // testid here would turn a settle anchor into an accidental presentation
-    // assertion that goes vacuous when the other form renders.
-    await waitFor(() => {
-      expect(
-        screen.queryByTestId("window-host-modal") ??
-          screen.queryByTestId("window-host-startup-card"),
-      ).toBeTruthy();
-    });
-    // WHAT THIS FENCE IS ABOUT, and what it is not. It is about ARMING: the
-    // local lifecycle's two calls below belong to a machine the user is not
-    // pointed at, and neither may run. It is NOT about the card. An earlier
-    // version of this fixture also pinned the card as bodiless for a remote
-    // target - no spinner, no "Starting Traycer…" - and that pin was the
-    // reported launch: the narrator's card rendering as nothing but the
-    // `Open settings` link for exactly this selection, while the two boot
-    // surfaces before it (which cannot know the target) drew the full card.
-    // The card is drawn now, whatever the target: the same idle heading the
-    // surfaces before it use, which names no machine.
-    // What the card must still NOT do is offer a host-management action
-    // against this machine: nothing has failed and nothing is slow, so there
-    // is no Retry of any kind on it.
-    expect(screen.queryByTestId("window-host-modal-retry")).toBeNull();
+    // The app opens without waiting for that computer, and offers no action
+    // against this machine.
+    await screen.findByRole("main");
+    expect(screen.queryByTestId("window-host-startup-layer")).toBeNull();
     expect(screen.queryByTestId("local-host-provisioning-retry")).toBeNull();
     // The two calls the blocker was about: both belong to a machine the user
     // is not pointed at, and neither may run.
@@ -568,14 +549,14 @@ describe("local-boot intent", () => {
       expect(spy.removalStateCalls()).toBe(0);
     });
 
-    it("blocks a running, still-connecting host when the Start page is not shown", async () => {
+    it("opens any other page while a running host is still connecting", async () => {
       mountRealChain(buildManagementSpy().management, "running", false);
 
       await waitFor(() => {
         expect(localLeaseStatus()).toBe("connecting");
-        expect(gateReadiness()).not.toBeNull();
+        expect(screen.getByTestId("start-page-draft")).toBeTruthy();
       });
-      expect(screen.queryByTestId("start-page-draft")).toBeNull();
+      expect(screen.queryByTestId("host-ready-gate")).toBeNull();
     });
 
     it("lets the Start page through while this machine's host starts", async () => {
@@ -587,7 +568,7 @@ describe("local-boot intent", () => {
       expect(screen.queryByTestId("host-ready-gate")).toBeNull();
     });
 
-    it("blocks the same start when the Start page is not shown", async () => {
+    it("opens any other page while this machine's host starts", async () => {
       const spy = buildManagementSpy();
       mountRealChain(spy.management, "known-but-down", false);
 
@@ -595,9 +576,9 @@ describe("local-boot intent", () => {
         expect(spy.removalStateCalls()).toBeGreaterThan(0);
       });
       await waitFor(() => {
-        expect(gateReadiness()).toBe("loading-host");
+        expect(screen.getByTestId("start-page-draft")).toBeTruthy();
       });
-      expect(screen.queryByTestId("start-page-draft")).toBeNull();
+      expect(screen.queryByTestId("host-ready-gate")).toBeNull();
     });
 
     it("keeps its children mounted when the Start page route is left before the host is ready", async () => {
@@ -619,15 +600,20 @@ describe("local-boot intent", () => {
       expect(screen.queryByTestId("host-ready-gate")).toBeNull();
     });
 
-    it("still blocks a first install, which has no local host id to target", async () => {
+    it("opens the app on a first install, which has no local host id to target", async () => {
       mountRealChain(buildManagementSpy().management, "first-install", true);
 
       await waitFor(() => {
-        expect(gateReadiness()).toBe("loading-host");
+        expect(screen.getByTestId("start-page-draft")).toBeTruthy();
       });
-      expect(screen.queryByTestId("runtime-fallback")).toBeNull();
       expect(useSelectionAuthorityStore.getState().targetHostId).toBeNull();
-      expect(screen.queryByTestId("start-page-draft")).toBeNull();
+      expect(screen.queryByTestId("host-ready-gate")).toBeNull();
+      // The composer says the host is starting, not that there is no host.
+      await waitFor(() => {
+        expect(
+          screen.getByTestId("start-page-draft").dataset.awaitingHost,
+        ).toBe("true");
+      });
     });
 
     it("keeps the block until the removal read answers, then lets the page through", async () => {

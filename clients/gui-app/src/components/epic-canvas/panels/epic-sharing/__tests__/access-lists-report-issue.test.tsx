@@ -24,6 +24,7 @@ function renderPeopleError(): void {
         pendingRevokeUserId={null}
         onRoleChange={() => undefined}
         onRevokeRequest={() => undefined}
+        onMoveToOwnerTeam={null}
       />
     </TooltipProvider>,
   );
@@ -36,6 +37,7 @@ function renderTeamsError(): void {
         loadState="error"
         rows={[]}
         accessPermission="owner"
+        canShare
         pending={{
           anyMutation: false,
           shareTeamId: null,
@@ -43,6 +45,8 @@ function renderTeamsError(): void {
         }}
         onShareTeam={() => undefined}
         onRevokeRequest={() => undefined}
+        movableTeamIds={new Set()}
+        onMoveTeam={() => undefined}
       />
     </TooltipProvider>,
   );

@@ -1,3 +1,7 @@
+import {
+  beginMove,
+  useMoveActivityBridge,
+} from "@/stores/settings/move-activity";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   act,
@@ -50,27 +54,16 @@ import { appLogger } from "@/lib/logger";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useVoiceSessionStore } from "@/stores/voice/voice-session-store";
 import { useSignOutConfirmStore } from "@/stores/auth/sign-out-confirm-store";
+import { useWhatsNewStore } from "@/stores/onboarding/whats-new-store";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
 import type { SandboxCatalogue } from "@traycer/protocol/host/sandbox-control";
 
 const routerState = vi.hoisted(() => ({ pathname: "/" }));
-/**
- * The directory's answer, as the gate's attach-pending cover reads it.
- *
- * Mocked rather than driven through a real `HostDirectoryService`: the cover
- * consumes one boolean, and standing up a service would pin its commit rules a
- * second time (they are pinned against the real service in
- * `host-directory-service.test.ts`) while telling us nothing about this reader.
- * Defaults to `false`, which is what a tree with no host binding answers
- * anyway - so every existing fixture keeps its meaning, and only the
- * no-local-host case below can even reach the arm that consumes it.
- */
-const discovery = vi.hoisted(() => ({ concluded: false }));
-
 vi.mock("@/hooks/host/use-host-discovery-concluded", () => ({
-  useHostDiscoveryConcluded: () => discovery.concluded,
+  useHostDiscoveryConcluded: () => false,
   useHostDiscoveryFailed: () => false,
 }));
 
@@ -266,44 +259,6 @@ function renderGateWithCli(
       view.rerender(tree(next, nextPresentation));
     },
   };
-}
-
-/**
- * The gate on a shell that cannot boot a local host - the phone, and a browser
- * window.
- *
- * Its own harness rather than a parameter on `renderGateWithCli`, whose
- * `hasLocalHost: undefined` every other fixture depends on: this is the ONE
- * population where the narrator's discovery wait is reachable at all
- * (`windowNarrationAwaitsDiscovery` returns false whenever a local host can be
- * expected), so it is a different shell rather than a variation of that one.
- */
-function renderRemoteOnlyGate(readiness: SurfaceReadiness): RenderResult {
-  const runnerHost = new MockRunnerHost({
-    signInUrl: "https://auth.traycer.invalid/sign-in",
-    authnBaseUrl: "http://localhost:5005",
-    localHost: null,
-    hosts: [],
-    workspaceFolderPickerPaths: undefined,
-    hasLocalHost: false,
-    traycerCli: undefined,
-  });
-  const client = new QueryClient({
-    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-  });
-  return render(
-    <QueryClientProvider client={client}>
-      <RunnerHostProvider runnerHost={runnerHost}>
-        <HostReadinessControllerContext.Provider
-          value={controllerFor(readiness, PRESENTATION, false)}
-        >
-          <HostReadyGate>
-            <main>app</main>
-          </HostReadyGate>
-        </HostReadinessControllerContext.Provider>
-      </RunnerHostProvider>
-    </QueryClientProvider>,
-  );
 }
 
 /**
@@ -590,13 +545,13 @@ const SLOW_PRESENTATION: DefaultHostReadinessPresentation = {
 beforeEach(() => {
   routerState.pathname = "/";
   hostStatus.data = undefined;
-  discovery.concluded = false;
   useAuthStore.setState({ status: "signed-in" });
   useSignOutConfirmStore.setState({ open: false, status: "idle" });
 });
 
 afterEach(() => {
   cleanup();
+  useWhatsNewStore.setState(useWhatsNewStore.getInitialState());
   useSelectionAuthorityStore.getState().reset();
   useAuthStore.getState().setSignedOut();
   useSignOutConfirmStore.setState({ open: false, status: "idle" });
@@ -605,6 +560,7 @@ afterEach(() => {
     reportIssueAvailable: false,
     reportIssueContext: null,
   });
+  useVoiceSessionStore.setState(useVoiceSessionStore.getInitialState(), true);
 });
 
 describe("<HostReadyGate />", () => {
@@ -613,7 +569,7 @@ describe("<HostReadyGate />", () => {
     try {
       const gate = renderGate({ kind: "loading-host" }, PRESENTATION);
       const startTime = Date.now();
-      expect(screen.getByTestId("host-gate-attach-pending")).toBeTruthy();
+      expect(screen.getByTestId("host-gate-launch-mark")).toBeTruthy();
       expect(screen.getByTestId("brand-entrance")).toBeTruthy();
       expect(screen.queryByRole("main")).toBeNull();
 
@@ -742,6 +698,21 @@ describe("<HostReadyGate />", () => {
       expect(within(cover).getByTestId("local-host-removed-quit")).toBeTruthy();
     });
 
+    it("holds the card until the What's new tour is left", () => {
+      const gate = renderEarlyOpened({ kind: "loading-host" });
+      act(() => {
+        useWhatsNewStore.setState({ phase: "launch", drawn: true });
+      });
+      gate.setReadiness({ kind: "removed-host" }, PRESENTATION, false);
+      const card = "host-ready-gate-cover-removed-host";
+      expect(screen.queryByTestId(card)).toBeNull();
+
+      act(() => {
+        useWhatsNewStore.setState({ phase: "closed", drawn: false });
+      });
+      expect(screen.getByTestId(card)).toBeTruthy();
+    });
+
     it("keeps the editor, its text and its focus through a failed Retry, and drops the cover on ready", () => {
       const retryProvisioning = vi.fn();
       const failed: DefaultHostReadinessPresentation = {
@@ -816,6 +787,58 @@ describe("<HostReadyGate />", () => {
     }
   });
 
+  it("keeps the pressing phone mounted when its only host drops and releases the hold without marking it ready", () => {
+    vi.useFakeTimers();
+    try {
+      useAuthStore.setState({
+        contextMetadata: { userId: "phone", username: "Phone" },
+      });
+      useSelectionAuthorityStore.setState({ targetHostId: "mac" });
+      function AboveGate() {
+        useMoveActivityBridge("phone");
+        return null;
+      }
+      render(<AboveGate />);
+      const harness = renderGate({ kind: "ready" }, PRESENTATION);
+      const main = screen.getByRole("main");
+      const attemptId = crypto.randomUUID();
+      act(() => {
+        beginMove({
+          attemptId,
+          hostId: "mac",
+          hostName: "Atlas",
+          userId: "phone",
+          direction: "team_to_personal",
+          sourceEnvironmentId: "source",
+          targetEnvironmentId: "personal",
+          destinationKind: "personal",
+          commitGeneration: 5,
+          lastAnswer: Date.now(),
+          committed: false,
+          acceptanceId: null,
+          stopped: false,
+        });
+        useSelectionAuthorityStore.setState({ targetHostId: null });
+      });
+      harness.setReadiness({ kind: "mobile-no-host" }, PRESENTATION);
+      expect(screen.getByRole("main")).toBe(main);
+      act(() => {
+        vi.advanceTimersByTime(59_999);
+      });
+      expect(screen.getByRole("main")).toBe(main);
+      act(() => {
+        vi.advanceTimersByTime(1);
+      });
+      expect(screen.getByTestId("host-ready-gate").dataset.readiness).toBe(
+        "mobile-no-host",
+      );
+      harness.setReadiness({ kind: "ready" }, PRESENTATION);
+      expect(screen.getByRole("main")).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("still full-screens mobile-no-host after the gate has latched", () => {
     // The one post-latch splash exception: a mobile shell with no host at all
     // has no app worth keeping mounted, and is not reachable via a desktop
@@ -829,13 +852,43 @@ describe("<HostReadyGate />", () => {
     );
   });
 
+  it("ends a running call as unreachable when the latched app gives way to mobile-no-host", () => {
+    const end = vi.fn();
+    useVoiceSessionStore.setState({
+      phase: "live",
+      driver: { start: vi.fn(), startLanding: vi.fn(), end, setMuted: vi.fn() },
+    });
+    const harness = renderGate({ kind: "ready" }, PRESENTATION);
+    expect(end).not.toHaveBeenCalled();
+
+    harness.setReadiness({ kind: "mobile-no-host" }, PRESENTATION);
+
+    expect(end).toHaveBeenCalledExactlyOnceWith("unreachable");
+  });
+
+  it("ends a running call as unreachable on /settings, where the app stays mounted with no host", () => {
+    const end = vi.fn();
+    useVoiceSessionStore.setState({
+      phase: "live",
+      driver: { start: vi.fn(), startLanding: vi.fn(), end, setMuted: vi.fn() },
+    });
+    routerState.pathname = "/settings/shell";
+    const harness = renderGate({ kind: "ready" }, PRESENTATION);
+    expect(end).not.toHaveBeenCalled();
+
+    harness.setReadiness({ kind: "mobile-no-host" }, PRESENTATION);
+
+    expect(screen.getByRole("main")).toBeTruthy();
+    expect(end).toHaveBeenCalledExactlyOnceWith("unreachable");
+  });
+
   describe("a person with no host, whose first host can be a sandbox", () => {
     afterEach(() => {
       sandboxes.catalogue = null;
       useStagedSandboxStore.setState({ bySurface: {} });
     });
 
-    it("mounts the app, and so the landing composer, while a sandbox is staged there", () => {
+    function stageLandingSandbox(): void {
       useStagedSandboxStore.getState().stage("landing:window-test", {
         kind: "new",
         configuration: { kind: "personal" },
@@ -851,9 +904,34 @@ describe("<HostReadyGate />", () => {
         name: "",
         wakeString: null,
       });
+    }
+
+    it("mounts the app, and so the landing composer, while a sandbox is staged there", () => {
+      stageLandingSandbox();
       renderGate({ kind: "mobile-no-host" }, PRESENTATION);
       expect(screen.getByRole("main")).toBeTruthy();
       expect(screen.queryByTestId("host-ready-gate")).toBeNull();
+    });
+
+    it("ends a running call as unreachable while a staged sandbox keeps the app mounted with no host", () => {
+      const end = vi.fn();
+      useVoiceSessionStore.setState({
+        phase: "live",
+        driver: {
+          start: vi.fn(),
+          startLanding: vi.fn(),
+          end,
+          setMuted: vi.fn(),
+        },
+      });
+      stageLandingSandbox();
+      const harness = renderGate({ kind: "ready" }, PRESENTATION);
+      expect(end).not.toHaveBeenCalled();
+
+      harness.setReadiness({ kind: "mobile-no-host" }, PRESENTATION);
+
+      expect(screen.getByRole("main")).toBeTruthy();
+      expect(end).toHaveBeenCalledExactlyOnceWith("unreachable");
     });
 
     it("mounts the app when the catalogue offers a shape to stage", () => {
@@ -932,24 +1010,13 @@ describe("<HostReadyGate />", () => {
     expect(screen.queryByTestId("host-ready-gate")).toBeNull();
   });
 
-  it("defers loading-host to the window narrator: draws the frame and no card of the KIND's own", () => {
-    // The window narrator now speaks for this kind. The gate used to
-    // draw the setup card itself (the host-boot view, wrapped in a max-w-md
-    // shadowed Card); it now draws only the shared frame
-    // (header + background) and leaves the card to the narrator, so the two
-    // surfaces never describe the same fact twice.
-    //
-    // ASSERTED PER-KIND, not as "no Card anywhere". While the authority is
-    // still DETACHED the narrator is structurally silent
-    // (`deriveWindowNarration` returns silent on `attached: false`), and the
-    // attach-pending card below covers that gap - so a blanket
-    // `[data-slot="card"]` absence would forbid the one surface that keeps
-    // the frame from being a blank page. What must not come back is the
-    // gate's own readiness-kind card.
+  it("draws only the launch mark while it holds the app for a narrator-owned kind", () => {
     renderGate({ kind: "loading-host" }, PRESENTATION);
     const gate = screen.getByTestId("host-ready-gate");
-    expect(gate.dataset.narratedByWindowModal).toBe("true");
-    expect(screen.queryByTestId("host-ready-gate-loading-host")).toBeNull();
+    const mark = within(gate).getByTestId("host-gate-launch-mark");
+    expect(within(mark).getByTestId("brand-entrance")).toBeTruthy();
+    expect(gate.querySelector('[data-slot="card"]')).toBeNull();
+    expect(within(gate).queryByRole("button")).toBeNull();
   });
 
   it("defers unavailable-host (slow local start) to the window narrator: no kind card, no Retry here", () => {
@@ -960,120 +1027,10 @@ describe("<HostReadyGate />", () => {
     // offer two Retry buttons for one fact.
     renderGate({ kind: "unavailable-host" }, SLOW_PRESENTATION);
     const gate = screen.getByTestId("host-ready-gate");
-    expect(gate.dataset.narratedByWindowModal).toBe("true");
+    expect(within(gate).getByTestId("host-gate-launch-mark")).toBeTruthy();
     expect(screen.queryByTestId("host-ready-gate-unavailable-host")).toBeNull();
     expect(screen.queryByTestId("local-host-retry")).toBeNull();
     expect(screen.queryByText("This tab's host is unavailable.")).toBeNull();
-  });
-
-  describe("the attach gap - who speaks before the narrator can", () => {
-    /**
-     * The narrator is silent by CONSTRUCTION until the selection kernel
-     * attaches, and for a narrator-owned kind the gate draws no card. Nothing
-     * covered the interval between those two facts, so a launch showed a bare
-     * header over an empty page for the whole attach latency - under a
-     * `data-narrated-by-window-modal="true"` attribute asserting a narrator
-     * that was provably not rendering yet.
-     *
-     * One speaker at every moment: this card shows only while the narrator
-     * cannot speak, and yields the instant it can.
-     */
-    it("covers the frame while the authority is still DETACHED", () => {
-      renderGate({ kind: "loading-host" }, PRESENTATION);
-      expect(screen.getByTestId("host-gate-attach-pending")).toBeTruthy();
-    });
-
-    it("yields as soon as the authority attaches, so it can never double-speak with the narrator", () => {
-      renderGate({ kind: "loading-host" }, PRESENTATION);
-      expect(screen.getByTestId("host-gate-attach-pending")).toBeTruthy();
-
-      act(() => {
-        useSelectionAuthorityStore.getState().applyKernelSnapshot({
-          attached: true,
-          targetHostId: "local-host",
-          effectiveHostId: "local-host",
-          servingPeer: { kind: "computer", hostId: "local-host" },
-          noPeerPresentation: null,
-          leases: [
-            {
-              hostId: "local-host",
-              status: "connecting",
-              dead: null,
-            },
-          ],
-          selectionRevision: 1,
-        });
-      });
-
-      expect(screen.queryByTestId("host-gate-attach-pending")).toBeNull();
-    });
-  });
-
-  describe("the discovery wait - the cover's SECOND reason to speak", () => {
-    /**
-     * `windowNarrationAwaitsDiscovery` has two readers, and the whole point of
-     * sharing one definition is that they agree about which frames are covered.
-     * The narrator's side is pinned in `window-narration.test.ts` and
-     * `window-narration-discovery-wait.test.tsx`; this is the gate's side.
-     *
-     * Reachable only on a shell that cannot boot a local host: with a local
-     * host expected the narrator tells a cold-start story instead, and the
-     * predicate never waits. So these use the remote-only harness.
-     */
-    it("keeps the cover up while ATTACHED with discovery unconcluded", () => {
-      // The launch this whole surface is about: the kernel has attached, so the
-      // detached arm no longer applies, and the authority's lease list is empty
-      // because nothing has asked the registry yet. Without the second reason,
-      // this frame is a bare header over an empty page.
-      renderRemoteOnlyGate({ kind: "loading-host" });
-
-      act(() => {
-        useSelectionAuthorityStore.getState().applyKernelSnapshot({
-          attached: true,
-          targetHostId: null,
-          effectiveHostId: null,
-          servingPeer: null,
-          noPeerPresentation: null,
-          leases: [],
-          selectionRevision: 1,
-        });
-      });
-
-      expect(screen.getByTestId("host-gate-attach-pending")).toBeTruthy();
-    });
-
-    it("yields the instant discovery concludes, so it cannot double-speak with the narrator", () => {
-      // The discriminating half: identical state, the only difference being
-      // that an attempt has now concluded - at which point the narrator owns
-      // the words and this cover must be gone.
-      renderRemoteOnlyGate({ kind: "loading-host" });
-
-      const attach = (revision: number): void => {
-        act(() => {
-          useSelectionAuthorityStore.getState().applyKernelSnapshot({
-            attached: true,
-            targetHostId: null,
-            effectiveHostId: null,
-            servingPeer: null,
-            noPeerPresentation: null,
-            leases: [],
-            selectionRevision: revision,
-          });
-        });
-      };
-
-      attach(1);
-      expect(screen.getByTestId("host-gate-attach-pending")).toBeTruthy();
-
-      // Flipped IN PLACE on the same mounted tree - a remount would re-run
-      // every arm from scratch and prove nothing about the transition. The
-      // store publish is what re-renders the gate, so the cover re-reads the
-      // hook and yields.
-      discovery.concluded = true;
-      attach(2);
-
-      expect(screen.queryByTestId("host-gate-attach-pending")).toBeNull();
-    });
   });
 
   it("no longer draws the bootstrap.log path/details itself - moved to the window modal, not dropped", () => {
@@ -1096,7 +1053,7 @@ describe("<HostReadyGate />", () => {
     renderGate({ kind: "unavailable-host" }, SLOW_PRESENTATION);
 
     const gate = screen.getByTestId("host-ready-gate");
-    expect(gate.dataset.narratedByWindowModal).toBe("true");
+    expect(within(gate).getByTestId("host-gate-launch-mark")).toBeTruthy();
     expect(screen.queryByTestId("local-host-bootstrap-log-path")).toBeNull();
     expect(screen.queryByTestId("local-host-bootstrap-details")).toBeNull();
   });
@@ -1251,44 +1208,28 @@ describe("<HostReadyGate />", () => {
     expect(
       screen.getByTestId("local-host-loading-toggle-details"),
     ).toBeTruthy();
-    expect(screen.queryByTestId("host-boot-open-settings")).toBeNull();
     expect(
       screen.getAllByRole("button", { name: "Open settings" }),
     ).toHaveLength(1);
-    // Nothing is starting: no boot headline.
-    expect(screen.queryByTestId("local-host-loading-stage")).toBeNull();
+    // Nothing is starting, so nothing says so.
     expect(screen.queryByText("Starting Traycer…")).toBeNull();
   });
 
-  it("draws restoring-request-context as the shared boot surface: idle heading, no bar, Show details and Open settings", () => {
-    // A WAIT, not a terminal, and it can sit between the attach cover and the
-    // narrator's card on any launch. It used to be a bare "Restoring
-    // authenticated session…" line with no controls - a fourth card shape in
-    // a launch that must have one. Now it is the same card, the same idle
-    // sentence and the same footer pair as the surfaces on either side of it,
-    // so the hand-off is invisible. The
-    // testids are the boot BODY's own (`local-host-loading-*`): the surface
-    // is that body with no lane, not a look-alike.
+  it("draws restoring-request-context as the launch mark, not a card", () => {
     renderGateWithCli(
       { kind: "restoring-request-context" },
       PRESENTATION,
       new MockTraycerCli(),
     );
 
-    const card = screen.getByTestId(
+    const wait = screen.getByTestId(
       "host-ready-gate-restoring-request-context",
     );
-    expect(card.getAttribute("data-surface")).toBe(HOST_BOOT_CARD_SURFACE);
-    expect(screen.getByTestId("local-host-loading-stage").textContent).toBe(
-      "Starting Traycer…",
-    );
-    // No lane, so no measured position and no bar.
-    expect(screen.queryByRole("progressbar")).toBeNull();
-    expect(screen.queryByText("Restoring authenticated session…")).toBeNull();
+    expect(within(wait).getByTestId("brand-entrance")).toBeTruthy();
     expect(
-      screen.getByTestId("local-host-loading-toggle-details"),
-    ).toBeTruthy();
-    expect(screen.getByTestId("host-boot-open-settings")).toBeTruthy();
+      document.querySelector(`[data-surface="${HOST_BOOT_CARD_SURFACE}"]`),
+    ).toBeNull();
+    expect(screen.queryByRole("button")).toBeNull();
     // Still the gate's block: the app is not mounted behind it.
     expect(screen.queryByRole("main")).toBeNull();
   });
@@ -1332,9 +1273,7 @@ describe("<HostReadyGate />", () => {
       },
     );
     const gate = screen.getByTestId("host-ready-gate");
-    expect(gate.dataset.narratedByWindowModal).toBe("true");
-    // Per-kind, not "no Card anywhere" - see the loading-host pin above for
-    // why the attach-pending cover is deliberately exempt.
+    expect(within(gate).getByTestId("host-gate-launch-mark")).toBeTruthy();
     expect(screen.queryByTestId("host-ready-gate-unavailable-host")).toBeNull();
     expect(screen.queryByText("Traycer Host is unavailable")).toBeNull();
     expect(screen.queryByText("This tab's host is unavailable.")).toBeNull();
@@ -1467,7 +1406,7 @@ describe("<HostReadyGate />", () => {
     }
 
     it.each(["inside", "after"] as const)(
-      "the authority clock closes the real remote no-peer presentation on recovery %s its deadline",
+      "over a mounted app the authority clock draws only the offline card, and closes it on remote recovery %s its deadline",
       (recoveryTiming) => {
         const { authority, reporterId, incarnationId, remoteHostId } =
           authorityWithConnectingRemote();
@@ -1489,11 +1428,7 @@ describe("<HostReadyGate />", () => {
             hasBeenReady: true,
             hasLocalHost: false,
           });
-          expect(
-            screen
-              .getByTestId("window-host-startup-card")
-              .getAttribute("data-cause"),
-          ).toBe("cold-start");
+          expect(screen.queryByTestId("window-host-startup-layer")).toBeNull();
           expect(screen.queryByTestId("window-host-modal")).toBeNull();
 
           if (recoveryTiming === "inside") {
@@ -1502,7 +1437,9 @@ describe("<HostReadyGate />", () => {
               "connecting",
             );
             syncAuthorityStore(authority);
-            expect(screen.getByTestId("window-host-startup-card")).toBeTruthy();
+            expect(
+              screen.queryByTestId("window-host-startup-layer"),
+            ).toBeNull();
           } else {
             authority.clock.advance(HOST_STARTING_BUDGET_MS + 1);
             expect(authority.engine.snapshot().noPeerPresentation).toBe(
@@ -1535,7 +1472,7 @@ describe("<HostReadyGate />", () => {
             hostId: remoteHostId,
           });
           expect(authority.engine.snapshot().noPeerPresentation).toBeNull();
-          expect(screen.queryByTestId("window-host-startup-card")).toBeNull();
+          expect(screen.queryByTestId("window-host-startup-layer")).toBeNull();
           expect(screen.queryByTestId("window-host-modal")).toBeNull();
           expect(screen.getByRole("main").textContent).toBe("app");
         } finally {
@@ -1544,7 +1481,7 @@ describe("<HostReadyGate />", () => {
       },
     );
 
-    it("the real narrator closes the post-service offline card when the pool returns", () => {
+    it("the real narrator draws nothing while reconnecting, then closes the post-service offline card when the pool returns", () => {
       const hostId = "computer-that-served";
       const deadHost: HostLeaseSnapshot = {
         hostId,
@@ -1565,7 +1502,7 @@ describe("<HostReadyGate />", () => {
         hasBeenReady: true,
         hasLocalHost: false,
       });
-      expect(screen.queryByTestId("window-host-startup-card")).toBeNull();
+      expect(screen.queryByTestId("window-host-startup-layer")).toBeNull();
       expect(screen.queryByTestId("window-host-modal")).toBeNull();
 
       const publishLostComputer = (
@@ -1584,11 +1521,7 @@ describe("<HostReadyGate />", () => {
       };
       publishLostComputer("connecting", 2);
       expect(screen.queryByTestId("window-host-modal")).toBeNull();
-      expect(
-        screen
-          .getByTestId("window-host-startup-card")
-          .getAttribute("data-cause"),
-      ).toBe("cold-start");
+      expect(screen.queryByTestId("window-host-startup-layer")).toBeNull();
       publishLostComputer("offline", 3);
       expect(
         screen
@@ -1608,12 +1541,12 @@ describe("<HostReadyGate />", () => {
       });
       act(() => setReadiness({ kind: "ready" }));
 
-      expect(screen.queryByTestId("window-host-startup-card")).toBeNull();
+      expect(screen.queryByTestId("window-host-startup-layer")).toBeNull();
       expect(screen.queryByTestId("window-host-modal")).toBeNull();
       expect(screen.getByRole("main").textContent).toBe("app");
     });
 
-    it("keeps the real startup card at the original 15-second mark after a late pool restart announcement", () => {
+    it("draws nothing over a mounted app at the original 15-second mark after a late pool restart announcement", () => {
       const { authority, reporterId, incarnationId, computerHostId } =
         authorityWithServingComputer(true);
       try {
@@ -1623,7 +1556,7 @@ describe("<HostReadyGate />", () => {
           hasBeenReady: true,
           hasLocalHost: false,
         });
-        expect(screen.queryByTestId("window-host-startup-card")).toBeNull();
+        expect(screen.queryByTestId("window-host-startup-layer")).toBeNull();
         expect(screen.queryByTestId("window-host-modal")).toBeNull();
 
         loseAuthorityPeer(
@@ -1646,7 +1579,7 @@ describe("<HostReadyGate />", () => {
           "connecting",
         );
         syncAuthorityStore(authority);
-        expect(screen.getByTestId("window-host-startup-card")).toBeTruthy();
+        expect(screen.queryByTestId("window-host-startup-layer")).toBeNull();
 
         const announcementDelayMs = 1_000;
         authority.clock.advance(announcementDelayMs);
@@ -1662,14 +1595,14 @@ describe("<HostReadyGate />", () => {
           "connecting",
         );
         syncAuthorityStore(authority);
-        expect(screen.getByTestId("window-host-startup-card")).toBeTruthy();
+        expect(screen.queryByTestId("window-host-startup-layer")).toBeNull();
 
         authority.clock.advance(HOST_STARTING_BUDGET_MS - announcementDelayMs);
         expect(authority.engine.snapshot().noPeerPresentation).toBe(
           "connecting",
         );
         syncAuthorityStore(authority);
-        expect(screen.getByTestId("window-host-startup-card")).toBeTruthy();
+        expect(screen.queryByTestId("window-host-startup-layer")).toBeNull();
         expect(screen.queryByTestId("window-host-modal")).toBeNull();
 
         authority.engine.ingestEvidence(
@@ -1687,7 +1620,7 @@ describe("<HostReadyGate />", () => {
         });
         expect(authority.engine.snapshot().noPeerPresentation).toBeNull();
         syncAuthorityStore(authority);
-        expect(screen.queryByTestId("window-host-startup-card")).toBeNull();
+        expect(screen.queryByTestId("window-host-startup-layer")).toBeNull();
         expect(screen.queryByTestId("window-host-modal")).toBeNull();
         expect(screen.getByRole("main").textContent).toBe("app");
       } finally {
@@ -1695,7 +1628,7 @@ describe("<HostReadyGate />", () => {
       }
     });
 
-    it("keeps the cold-start card through a local restart hold before the no-peer clock starts", () => {
+    it("keeps the launch mark through a local restart hold before the no-peer clock starts", () => {
       const authority = authorityWithLocalColdStartHold();
       try {
         expect(authority.engine.snapshot().effectiveHostId).toBeNull();
@@ -1713,31 +1646,19 @@ describe("<HostReadyGate />", () => {
           hasBeenReady: false,
           hasLocalHost: true,
         });
-        expect(
-          screen
-            .getByTestId("window-host-startup-card")
-            .getAttribute("data-cause"),
-        ).toBe("cold-start");
+        expect(screen.getByTestId("host-gate-launch-mark")).toBeTruthy();
 
         authority.clock.advance(COLD_START_LOCAL_RESTART_HOLD_CEILING_MS - 1);
         expect(authority.engine.snapshot().noPeerPresentation).toBeNull();
         syncAuthorityStore(authority);
-        expect(
-          screen
-            .getByTestId("window-host-startup-card")
-            .getAttribute("data-cause"),
-        ).toBe("cold-start");
+        expect(screen.getByTestId("host-gate-launch-mark")).toBeTruthy();
 
         authority.clock.advance(1);
         expect(authority.engine.snapshot().noPeerPresentation).toBe(
           "connecting",
         );
         syncAuthorityStore(authority);
-        expect(
-          screen
-            .getByTestId("window-host-startup-card")
-            .getAttribute("data-cause"),
-        ).toBe("cold-start");
+        expect(screen.getByTestId("host-gate-launch-mark")).toBeTruthy();
         expect(screen.queryByTestId("window-host-modal")).toBeNull();
 
         authority.clock.advance(HOST_STARTING_BUDGET_MS - 1);
@@ -1766,7 +1687,7 @@ describe("<HostReadyGate />", () => {
       { recoveryPeer: "pool", deadline: "inside" },
       { recoveryPeer: "pool", deadline: "after" },
     ] as const)(
-      "the authority clock keeps the card until $recoveryPeer recovers $deadline its deadline",
+      "over a mounted app the authority clock draws only the offline card until $recoveryPeer recovers $deadline its deadline",
       ({ recoveryPeer, deadline }) => {
         const { authority, reporterId, incarnationId, computerHostId } =
           authorityWithServingComputer(true);
@@ -1781,7 +1702,7 @@ describe("<HostReadyGate />", () => {
             hasBeenReady: true,
             hasLocalHost: false,
           });
-          expect(screen.queryByTestId("window-host-startup-card")).toBeNull();
+          expect(screen.queryByTestId("window-host-startup-layer")).toBeNull();
           expect(screen.queryByTestId("window-host-modal")).toBeNull();
 
           loseAuthorityPeer(
@@ -1804,11 +1725,7 @@ describe("<HostReadyGate />", () => {
             "connecting",
           );
           syncAuthorityStore(authority);
-          expect(
-            screen
-              .getByTestId("window-host-startup-card")
-              .getAttribute("data-cause"),
-          ).toBe("cold-start");
+          expect(screen.queryByTestId("window-host-startup-layer")).toBeNull();
 
           if (deadline === "inside") {
             authority.clock.advance(HOST_STARTING_BUDGET_MS - 1);
@@ -1816,7 +1733,9 @@ describe("<HostReadyGate />", () => {
             expect(authority.engine.snapshot().noPeerPresentation).toBe(
               "connecting",
             );
-            expect(screen.getByTestId("window-host-startup-card")).toBeTruthy();
+            expect(
+              screen.queryByTestId("window-host-startup-layer"),
+            ).toBeNull();
             expect(screen.queryByTestId("window-host-modal")).toBeNull();
           } else {
             authority.clock.advance(HOST_STARTING_BUDGET_MS);
@@ -1853,7 +1772,7 @@ describe("<HostReadyGate />", () => {
               : { kind: "computer", hostId: computerHostId },
           );
           expect(authority.engine.snapshot().noPeerPresentation).toBeNull();
-          expect(screen.queryByTestId("window-host-startup-card")).toBeNull();
+          expect(screen.queryByTestId("window-host-startup-layer")).toBeNull();
           expect(screen.queryByTestId("window-host-modal")).toBeNull();
           expect(screen.getByRole("main").textContent).toBe("app");
           act(() => setReadiness({ kind: "ready" }));
@@ -1888,7 +1807,7 @@ describe("<HostReadyGate />", () => {
         expect(authority.engine.snapshot().effectiveHostId).toBeNull();
         expect(authority.engine.snapshot().noPeerPresentation).toBeNull();
         syncAuthorityStore(authority);
-        expect(screen.queryByTestId("window-host-startup-card")).toBeNull();
+        expect(screen.queryByTestId("window-host-startup-layer")).toBeNull();
         expect(screen.queryByTestId("window-host-modal")).toBeNull();
         expect(screen.getByRole("main").textContent).toBe("app");
 
@@ -1907,7 +1826,7 @@ describe("<HostReadyGate />", () => {
           kind: "computer",
           hostId: computerHostId,
         });
-        expect(screen.queryByTestId("window-host-startup-card")).toBeNull();
+        expect(screen.queryByTestId("window-host-startup-layer")).toBeNull();
         expect(screen.queryByTestId("window-host-modal")).toBeNull();
       } finally {
         authority.dispose();
@@ -1924,9 +1843,7 @@ describe("<HostReadyGate />", () => {
       expect(
         screen.getByTestId("host-ready-gate-provisioning-error"),
       ).toBeTruthy();
-      expect(
-        screen.getByTestId("host-ready-gate").dataset.narratedByWindowModal,
-      ).toBe("false");
+      expect(screen.queryByTestId("host-gate-launch-mark")).toBeNull();
     });
 
     it("B (positive control): the window narrator CAN render in this harness, on the ∅ authority state", () => {
@@ -2111,13 +2028,12 @@ describe("<HostReadyGate />", () => {
 
   it("still draws its own card for a NON-narrated kind (removed-host), pinning the deferral as selective, not blanket", () => {
     // The window narrator owns exactly three kinds. Everything else - here,
-    // a user having removed the host - is still the gate's card to draw, with
-    // `data-narrated-by-window-modal="false"`. Without this pin, a future
-    // change that made `windowNarratorOwns` return `true` for everything
+    // a user having removed the host - is still the gate's card to draw.
+    // Without this pin, a future change that made `windowNarratorOwns` return `true` for everything
     // would still pass every test above.
     renderGate({ kind: "removed-host" }, PRESENTATION);
     const gate = screen.getByTestId("host-ready-gate");
-    expect(gate.dataset.narratedByWindowModal).toBe("false");
+    expect(within(gate).queryByTestId("host-gate-launch-mark")).toBeNull();
     expect(gate.querySelector('[data-slot="card"]')).not.toBeNull();
   });
 });

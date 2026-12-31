@@ -176,6 +176,19 @@ afterEach(() => {
 });
 
 describe("<RootView /> bucket order (C15)", () => {
+  it("shows a task activity time without changing its palette label", () => {
+    const activeTask = {
+      ...epicItem("epic:active", "Recently active task"),
+      taskActivityAtMs: Date.now() - 3 * 60 * 60_000 - 5 * 60_000,
+    };
+    render(<Harness initialQuery="" items={[activeTask]} />);
+
+    expect(
+      screen.getByRole("option", { name: "Recently active task" }),
+    ).toBeTruthy();
+    expect(document.querySelector("time")?.textContent).toBe("3h");
+  });
+
   it("keeps the default group order - Tasks before Actions - at rest", () => {
     render(<Harness initialQuery="" items={ITEMS} />);
 

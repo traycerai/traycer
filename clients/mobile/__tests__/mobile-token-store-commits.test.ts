@@ -94,11 +94,15 @@ function hostAt(authnBaseUrl: string): MobileRunnerHost {
     linkCodeScanner: null,
     deviceDescriber: null,
     linkLoginDeepLinks: null,
+    webhookLinks: null,
     connectorReturns: null,
+    connectorAppLinks: null,
+    connectorLinks: null,
     fileSave: null,
     canCopyImages: true,
     systemBack: null,
     statusBarTap: null,
+    haptics: null,
     deviceDictation: null,
     appBadge: null,
     deliveredNotifications: null,
@@ -302,6 +306,49 @@ afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+});
+
+describe("mobile host-token family persistence", () => {
+  it.each(["sign-out", "same-user sign-in"])(
+    "keeps a pass through refresh but refuses a late save after %s",
+    async (change) => {
+      const app = host();
+      const userId = "user-family-bound";
+      let bearer = accessToken("family-a");
+      app.hostTokens.bindSignIn((id) => (id === userId ? bearer : null));
+      const pass = { token: "host-pass-a", expiresAtMs: Date.now() + 60_000 };
+      const save = (computer: string) =>
+        app.hostTokens.adopt(
+          userId,
+          computer,
+          pass,
+          app.hostTokens.era(userId),
+          () => true,
+        );
+      await signInWithFamily(app, userId, "family-a", "first");
+      await expect(save("first")).resolves.toBe(true);
+      await signInWithFamily(app, userId, "family-a", "rotated");
+      expect(app.hostTokens.current(userId, "first")).toEqual(pass);
+
+      // The renderer still has the old bearer when the storage commit lands.
+      if (change === "sign-out") await app.tokenStore.delete(undefined);
+      else await signInWithFamily(app, userId, "family-b", "replacement");
+      await expect.soft(save("late")).resolves.toBe(false);
+      expect.soft(app.hostTokens.heldFor(userId).size).toBe(0);
+      const reloaded = host();
+      reloaded.hostTokens.bindSignIn(() => accessToken("family-a"));
+      await reloaded.hostTokens.whenLoaded();
+      expect(reloaded.hostTokens.heldFor(userId).size).toBe(0);
+
+      if (change === "sign-out")
+        await signInWithFamily(app, userId, "family-b", "replacement");
+      bearer = accessToken("family-b");
+      await expect(save("second")).resolves.toBe(true);
+      expect(app.hostTokens.heldFor(userId)).toEqual(
+        new Map([["second", pass]]),
+      );
+    },
+  );
 });
 
 describe("MobileTokenStore stored credential reads", () => {

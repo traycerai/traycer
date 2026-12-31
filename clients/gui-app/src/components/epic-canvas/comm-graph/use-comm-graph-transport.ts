@@ -1,34 +1,28 @@
 /**
- * The transport: the controls that MOVE the epic's time cursor, and the single
- * playback tick.
+ * The transport: what the bar shows of the epic's time cursor, and what its
+ * controls ask for. It moves the cursor for a press and for nothing else: play's
+ * tick, and what a position comes to as messages are held, are the tile's
+ * (`use-comm-graph-playback.ts`).
  *
- * ONE OWNER, always. The tick lives with the controls, so the cursor cannot
- * double-step no matter how many things are watching it. That ownership used to
- * belong to the sidebar timeline panel; the panel is gone and the on-canvas
- * transport bar inherited it wholesale.
+ * THE CURSOR IS WHAT IS ASKED FOR. It moves at once, and every step counts from
+ * it. A step onto a message that is not held yet waits for it, so no press is
+ * lost while messages load, and is dropped if they cannot be. What is drawn is
+ * the held feed's `position`, which follows once they are held.
  *
- * LIVE IS `cursor === null`, not a flag beside the cursor. Everything here that
- * looks like a mode change is really just the cursor landing on, or leaving, the
- * newest row - which is why "scrub to the end", "play to the end" and "press
- * Live" all converge on the same state instead of three that must be kept in
- * agreement.
- *
- * The store outlives this hook (it is per epic, not per tile), so unmounting the
- * graph freezes playback where it stands rather than restarting it: `playing`
- * stays true and the next mount picks the tick back up.
+ * LIVE IS `cursor === null`, not a flag beside the cursor, and a place of its
+ * own after the newest message: being held on that message is not live.
  */
-import { useCallback, useEffect, useMemo, useRef } from "react";
-import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
+import { useCallback, useEffect, useRef } from "react";
 import {
-  commGraphCursorForEvent,
-  nextCommGraphTimelineEvent,
-  type CommGraphTimeCursor,
-} from "@/lib/comm-graph/comm-graph-timeline";
+  COMM_GRAPH_FIRST_POSITION,
+  type CommGraphHeldFeed,
+} from "@/lib/comm-graph/held-feed";
+import type { CommGraphTimeCursor } from "@/lib/comm-graph/comm-graph-timeline";
 import {
-  commGraphCursorAtEnd,
-  commGraphCursorIndex,
-  commGraphPlaybackPace,
+  commGraphIsShown,
+  commGraphKnownPlace,
 } from "@/lib/comm-graph/comm-graph-transport";
+import { takeCommGraphSteps } from "@/components/epic-canvas/comm-graph/use-comm-graph-playback";
 import {
   readCommGraphTimelineEpicState,
   useCommGraphCursor,
@@ -53,13 +47,13 @@ import {
 export { BASE_STEP_MS } from "@/lib/comm-graph/comm-graph-transport";
 
 export interface CommGraphTransport {
-  /** `null` = live: the cursor tracks the newest row as rows arrive. */
+  /** The position asked for. `null` = live: it tracks the newest row. */
   readonly cursor: CommGraphTimeCursor | null;
+  /** When that is, or `null` while live and while no message says it yet. */
+  readonly cursorMs: number | null;
   readonly following: boolean;
   readonly playing: boolean;
   readonly speed: number;
-  /** Cursor position as a track index; live is the LAST index, not a sentinel. */
-  readonly cursorIndex: number;
   readonly togglePlay: () => void;
   readonly cycleSpeed: () => void;
   /** Re-attach to live, remembering where the cursor was for `returnToReplay`. */
@@ -72,75 +66,36 @@ export interface CommGraphTransport {
   readonly returnCursor: CommGraphTimeCursor | null;
   /** Detach again onto `returnCursor`; a no-op when there is none. */
   readonly returnToReplay: () => void;
-  /**
-   * Seek the cursor onto a row. Detaching is a CONSEQUENCE of landing on a row
-   * that is not the newest, not a separate action - which is what keeps "scrub
-   * back and you are detached" and "scrub to the end and you are live" from
-   * needing to agree with each other.
-   */
-  readonly seekToEvent: (event: CommGraphEvent) => void;
+  /** Go to the task's first message, held or not. */
+  readonly goToFirst: () => void;
+  /** Go to a message's place, or to live. */
+  readonly moveTo: (cursor: CommGraphTimeCursor | null) => void;
   readonly stepForward: () => void;
   readonly stepBackward: () => void;
 }
 
 export function useCommGraphTransport(
   epicId: string,
-  events: ReadonlyArray<CommGraphEvent>,
+  held: CommGraphHeldFeed,
 ): CommGraphTransport {
   const cursor = useCommGraphCursor(epicId);
   const playing = useCommGraphPlaying(epicId);
   const speed = useCommGraphSpeed(epicId);
   const returnCursor = useCommGraphReturnCursor(epicId);
 
-  // The playback timer must not restart every time a live frame lands, so the
-  // array it reads is reached through a ref and kept out of the effect's
-  // dependencies. Only the cursor moving, the speed changing, or play/pause
-  // reschedules a tick.
-  const eventsRef = useRef(events);
+  // Read through a ref, so that a live frame does not hand every control a new
+  // callback.
+  const heldRef = useRef(held);
   useEffect(() => {
-    eventsRef.current = events;
-  }, [events]);
+    heldRef.current = held;
+  }, [held]);
 
-  const cursorIndex = useMemo(
-    () => commGraphCursorIndex(events, cursor),
-    [cursor, events],
+  const moveTo = useCallback(
+    (next: CommGraphTimeCursor | null) => {
+      useCommGraphTimelineStore.getState().jumpToCursor(epicId, next);
+    },
+    [epicId],
   );
-
-  const cursorKey = cursor === null ? "live" : commGraphCursorKey(cursor);
-  useEffect(() => {
-    if (!playing) return;
-    // ONE TICK, HOWEVER MANY ROWS. Past the renderer's tick floor a shorter
-    // timer buys nothing, so the fast end of the ladder advances several rows
-    // on a tick of the same length instead - see `commGraphPlaybackPace`.
-    const pace = commGraphPlaybackPace(speed);
-    const timer = setTimeout(() => {
-      const store = useCommGraphTimelineStore.getState();
-      let landed = readCommGraphTimelineEpicState(epicId).cursor;
-      for (let row = 0; row < pace.rowsPerTick; row += 1) {
-        const next = nextCommGraphTimelineEvent(eventsRef.current, landed);
-        if (next === null) {
-          // Caught up: playback re-attaches to live rather than parking on the
-          // last row, so the graph keeps evolving instead of freezing one event
-          // behind whatever the agents do next. Reached MID-TICK as readily as
-          // at the top of one, which is why the loop returns rather than
-          // breaking - a partial advance followed by "and also go live" would
-          // write the cursor twice for one tick.
-          store.setPlaying(epicId, false);
-          store.setCursor(epicId, null);
-          return;
-        }
-        landed = commGraphCursorForEvent(next);
-      }
-      // ONE WRITE per tick, at the row the loop walked to: writing each
-      // intermediate row would re-render (and re-plan) the whole graph for
-      // states nobody is going to see.
-      store.setCursor(epicId, landed);
-    }, pace.tickMs);
-    return () => {
-      clearTimeout(timer);
-    };
-    // `cursorKey` is the schedule trigger: each landed step queues the next one.
-  }, [cursorKey, epicId, playing, speed]);
 
   const followLive = useCallback(() => {
     const store = useCommGraphTimelineStore.getState();
@@ -149,99 +104,65 @@ export function useCommGraphTransport(
     // not erase the position a previous press saved.
     if (current !== null) store.setReturnCursor(epicId, current);
     store.setPlaying(epicId, false);
-    store.setCursor(epicId, null);
-  }, [epicId]);
+    moveTo(null);
+  }, [epicId, moveTo]);
 
   const returnToReplay = useCallback(() => {
-    const store = useCommGraphTimelineStore.getState();
     const target = readCommGraphTimelineEpicState(epicId).returnCursor;
-    if (target === null) return;
-    // Through `seekToEvent`'s rule rather than a raw set: the remembered row
-    // may have BECOME the newest row (nothing arrived since), and landing
-    // there is live, not a detachment.
-    if (commGraphCursorAtEnd(eventsRef.current, target)) return;
-    store.setCursor(epicId, target);
-  }, [epicId]);
+    if (target !== null) moveTo(target);
+  }, [epicId, moveTo]);
+
+  const goToFirst = useCallback(() => {
+    const current = heldRef.current;
+    moveTo(
+      current.state === "ready"
+        ? commGraphKnownPlace(current, COMM_GRAPH_FIRST_POSITION)
+        : COMM_GRAPH_FIRST_POSITION,
+    );
+  }, [moveTo]);
 
   const cycleSpeed = useCallback(() => {
     useCommGraphTimelineStore.getState().cycleSpeed(epicId);
   }, [epicId]);
 
-  const seekToEvent = useCallback(
-    (event: CommGraphEvent) => {
-      const store = useCommGraphTimelineStore.getState();
-      const next = commGraphCursorForEvent(event);
-      // Landing on the newest row IS live. Setting a cursor there instead would
-      // pin the playhead to the right edge and then quietly refuse to advance
-      // when the next row arrived.
-      if (commGraphCursorAtEnd(eventsRef.current, next)) {
-        store.setCursor(epicId, null);
-        return;
-      }
-      store.setCursor(epicId, next);
-    },
+  const stepForward = useCallback(
+    () => takeCommGraphSteps(epicId, heldRef.current, 1),
     [epicId],
   );
-
-  const stepBy = useCallback(
-    (delta: number) => {
-      const all = eventsRef.current;
-      if (all.length === 0) return;
-      const current = commGraphCursorIndex(
-        all,
-        readCommGraphTimelineEpicState(epicId).cursor,
-      );
-      const nextIndex = current + delta;
-      if (nextIndex <= 0) {
-        seekToEvent(all[0]);
-        return;
-      }
-      if (nextIndex >= all.length - 1) {
-        // Off the end is live, by the same rule the tick uses.
-        useCommGraphTimelineStore.getState().setCursor(epicId, null);
-        return;
-      }
-      seekToEvent(all[nextIndex]);
-    },
-    [epicId, seekToEvent],
+  const stepBackward = useCallback(
+    () => takeCommGraphSteps(epicId, heldRef.current, -1),
+    [epicId],
   );
-
-  const stepForward = useCallback(() => stepBy(1), [stepBy]);
-  const stepBackward = useCallback(() => stepBy(-1), [stepBy]);
 
   const togglePlay = useCallback(() => {
     const store = useCommGraphTimelineStore.getState();
     const current = readCommGraphTimelineEpicState(epicId);
-    if (current.playing) {
-      store.setPlaying(epicId, false);
-      return;
-    }
-    const all = eventsRef.current;
     // Play from live replays the session from the beginning; play while
     // detached resumes from where the cursor sits.
-    if (current.cursor === null && all.length > 0) {
-      store.setCursor(epicId, commGraphCursorForEvent(all[0]));
-    }
-    store.setPlaying(epicId, true);
-  }, [epicId]);
+    if (!current.playing && current.cursor === null) goToFirst();
+    store.setPlaying(epicId, !current.playing);
+  }, [epicId, goToFirst]);
 
+  const place =
+    cursor === COMM_GRAPH_FIRST_POSITION && commGraphIsShown(held, cursor)
+      ? held.position
+      : cursor;
   return {
     cursor,
+    // The first message's own time is known once it is held.
+    cursorMs:
+      place === COMM_GRAPH_FIRST_POSITION ? null : (place?.timestamp ?? null),
     following: cursor === null,
     playing,
     speed,
-    cursorIndex,
     togglePlay,
     cycleSpeed,
     followLive,
     returnCursor,
     returnToReplay,
-    seekToEvent,
+    goToFirst,
+    moveTo,
     stepForward,
     stepBackward,
   };
-}
-
-function commGraphCursorKey(cursor: CommGraphTimeCursor): string {
-  return `${cursor.timestamp}:${cursor.hostId}:${cursor.id}:${cursor.eventId ?? ""}`;
 }

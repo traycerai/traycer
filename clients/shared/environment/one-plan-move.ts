@@ -5,11 +5,13 @@
 import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import {
+  MODEL_KEY_ROW_PREFIX,
   moveCredentialHandoffSchema,
   moveDirectionSchema,
   moveOperationSchema,
   movePlanSummarySchema,
   moveRowSchema,
+  moveRowSettingKindSchema,
   type MoveDirection,
 } from "@traycer/protocol/environment/move-plan";
 import type { HostEffectiveSettingsSnapshot } from "@traycer/protocol/host/environment/effective-settings-contracts";
@@ -35,6 +37,17 @@ const revisionSchema = lazySchema(() =>
   z.string().regex(/^(0|[1-9]\d{0,18})$/u),
 );
 
+const rowKindSchema = lazySchema(() => z.object({ settingKind: z.string() }));
+
+/** A row of a kind this app doesn't know: a store of another version names it. */
+function isUnknownRow(row: unknown): boolean {
+  const named = rowKindSchema.safeParse(row);
+  return (
+    named.success &&
+    !moveRowSettingKindSchema.safeParse(named.data.settingKind).success
+  );
+}
+
 export const onePlanMovePlanSchema = lazySchema(() =>
   z.object({
     planId: z.uuid(),
@@ -43,7 +56,12 @@ export const onePlanMovePlanSchema = lazySchema(() =>
     targetEnvironmentId: z.string().min(1).nullable(),
     targetTeamId: z.uuid().nullable(),
     firstMoveToPersonal: z.boolean(),
-    rows: z.array(moveRowSchema),
+    rows: z.preprocess(
+      (rows) =>
+        Array.isArray(rows) ? rows.filter((row) => !isUnknownRow(row)) : rows,
+      z.array(moveRowSchema),
+    ),
+    choosableRowIds: z.array(z.string().min(1)).optional(),
     summary: movePlanSummarySchema,
     destRevision: revisionSchema.nullable(),
     overrideRevision: revisionSchema,
@@ -97,6 +115,7 @@ export interface OnePlanMoveTarget {
 export interface OnePlanMoveAcceptanceRequest {
   readonly target: OnePlanMoveTarget;
   readonly plan: OnePlanMovePlan;
+  readonly keptRowIds?: readonly string[];
   /** One per Confirm press: authn's idempotency key with the plan hash. */
   readonly attemptId: string;
   readonly hostVersion: string;
@@ -258,12 +277,25 @@ export async function recordOnePlanMoveAcceptance(
   request: OnePlanMoveAcceptanceRequest,
 ): Promise<OnePlanMoveAcceptance> {
   const { plan } = request;
+  const keys = (request.keptRowIds ?? []).map((id) => "keep:" + id);
+  for (const id of plan.choosableRowIds ?? []) {
+    if (
+      id.startsWith(MODEL_KEY_ROW_PREFIX) &&
+      !request.keptRowIds?.includes(id)
+    )
+      keys.push("keep:shared:" + id);
+  }
   const answer = await sendSettings(
     cloud,
     "POST",
     hostMovePath(hostId, "move-acceptances"),
     {
       ...targetBody(request.target),
+      ...(keys.length
+        ? {
+            keyChoices: keys.map((key) => ({ key, choice: "stays" })),
+          }
+        : {}),
       expectedPlanHash: plan.planHash,
       expectedDestRevision: plan.destRevision,
       expectedOverrideRevision: plan.overrideRevision,

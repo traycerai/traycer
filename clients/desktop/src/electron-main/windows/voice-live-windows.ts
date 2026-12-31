@@ -28,7 +28,7 @@ export class VoiceLiveWindows {
       // A session that goes live in a window already in the background is
       // away from the start.
       this.live.set(windowId, {
-        indicator: { muted: false, pausedForDictation: false },
+        indicator: { muted: false },
         away: this.unfocused.has(windowId),
       });
     } else {
@@ -44,11 +44,7 @@ export class VoiceLiveWindows {
   /** What the live session in `windowId` reports; ignored while it is not live. */
   setIndicator(windowId: string, indicator: VoiceSessionIndicator): void {
     const state = this.live.get(windowId);
-    if (
-      state === undefined ||
-      (state.indicator.muted === indicator.muted &&
-        state.indicator.pausedForDictation === indicator.pausedForDictation)
-    ) {
+    if (state === undefined || state.indicator.muted === indicator.muted) {
       return;
     }
     this.live.set(windowId, { ...state, indicator });

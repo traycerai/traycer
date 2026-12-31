@@ -192,6 +192,31 @@ function piecesMatchWhole(pieces: readonly string[], subject: string): boolean {
 }
 
 /**
+ * Every model of `catalog` that `pattern` matches, as ids, in the order they
+ * are tried: an exact id first, then the rest in catalog order. `[]` when
+ * nothing matches or the pattern is blank.
+ *
+ * Exact first because a pattern that IS an id is the person naming one model,
+ * and another model that only has that text as its display name must not go
+ * ahead of it. The Model routing page numbers a pattern's matches with this,
+ * and the host tries them with this, so the two orders cannot differ.
+ */
+export function resolveModelFamilyAgainstCatalog(
+  catalog: readonly TierModelIdentity[],
+  pattern: string,
+): readonly string[] {
+  const needle = pattern.trim().toLowerCase();
+  if (needle.length === 0) return [];
+  const exact = catalog.find((model) => model.slug.toLowerCase() === needle);
+  const ordered = exact === undefined ? [] : [exact.slug];
+  for (const model of catalog) {
+    if (ordered.includes(model.slug)) continue;
+    if (modelMatchesPattern(pattern, model)) ordered.push(model.slug);
+  }
+  return ordered;
+}
+
+/**
  * The failed model as routing matches it: its ID, plus the display name the
  * failed harness's `catalog` gives that ID. With no catalog, or no entry for
  * the ID, the "name" is the ID again, which makes the match ID-only.

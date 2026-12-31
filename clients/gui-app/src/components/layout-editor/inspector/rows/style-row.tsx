@@ -68,7 +68,6 @@ export function StyleRow(props: {
       }
       revertLabel={`Revert ${label}`}
       stacked
-      selected={false}
       availability={props.availability}
       depth={props.depth}
       control={

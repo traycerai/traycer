@@ -1,33 +1,23 @@
 import "../../../../../__tests__/test-browser-apis";
-import { createElement, type ReactNode } from "react";
-import { cleanup, screen, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
-import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
+import { cleanup } from "@testing-library/react";
+import type { QueryClient } from "@tanstack/react-query";
 import { afterEach, vi } from "vitest";
 import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import type { EnvironmentSecretV12 } from "@traycer/protocol/host/environment-schemas";
 import type { EnvironmentMcpServerDeclaration } from "@traycer/protocol/host/environment/configuration-contracts";
 import type { HostRpcRegistry } from "@/lib/host";
-import { isRecord } from "@/lib/editor/prosemirror-json";
 import {
   negotiateMethods,
   reachableHost,
   teamEnvironments,
 } from "./mcp-skills-test-support";
 import {
-  createFakeEnvironmentAuthn,
-  type FakeEnvironmentAuthn,
-} from "./environment-authn-test-support";
-import {
-  mountSignedInTeamPage as mountTeamHarness,
   requireTeamEnvironmentAuthnBinding,
   requireTeamHostClient,
   resetTeamPageHarness,
-  setTeamEnvironmentCloudOverride,
   TEAM_TEST_VIEWER,
   windowHostScopeMock,
-  type TeamPageHarness,
 } from "./team-configuration-test-support";
 import {
   RETIRED_PROVIDER_VARIABLES,
@@ -64,7 +54,6 @@ vi.mock(
   }),
 );
 
-const appQueryClients: QueryClient[] = [];
 const mutationCacheUnsubscribers: Array<() => void> = [];
 const consoleSpyRestorers: Array<() => void> = [];
 
@@ -110,61 +99,13 @@ function captureConsoleOutput(): unknown[][] {
   return output;
 }
 
-let fakeAuthn: FakeEnvironmentAuthn | null = null;
-
 afterEach(() => {
   cleanup();
-  fakeAuthn?.restore();
-  fakeAuthn = null;
   resetTeamPageHarness();
   resetNegotiatedManifests();
   for (const unsubscribe of mutationCacheUnsubscribers.splice(0)) unsubscribe();
   for (const restore of consoleSpyRestorers.splice(0)) restore();
-  for (const client of appQueryClients.splice(0)) client.clear();
 });
-
-const MCP_WRITE_PATHS = /\/(mcp-servers(\/|$)|items\/mcp_server$)/u;
-
-function mountTeamPage(
-  source: Parameters<typeof mountTeamHarness>[0],
-  served: MockHandlerMap<HostRpcRegistry>,
-): TeamPageHarness {
-  const harness = mountTeamHarness(source, served);
-  const authn = createFakeEnvironmentAuthn(served);
-  fakeAuthn = authn;
-  const cloud = requireTeamEnvironmentAuthnBinding().auth.environmentCloud();
-  setTeamEnvironmentCloudOverride({
-    ...cloud,
-    transport: (request) =>
-      request.method !== "GET" && MCP_WRITE_PATHS.test(request.url)
-        ? authn.cloud.transport(request)
-        : cloud.transport(request),
-  });
-  return {
-    ...harness,
-    paramsOf: (method) => [
-      ...harness.paramsOf(method),
-      ...authn.paramsOf(method),
-    ],
-  };
-}
-
-function rejectMcpPutResponse(): void {
-  const cloud = requireTeamEnvironmentAuthnBinding().auth.environmentCloud();
-  setTeamEnvironmentCloudOverride({
-    ...cloud,
-    transport: async (request) => {
-      const answer = await cloud.transport(request);
-      if (
-        request.method === "POST" &&
-        new URL(request.url).pathname.endsWith("/mcp-servers")
-      ) {
-        throw new Error("Safe MCP write failure");
-      }
-      return answer;
-    },
-  });
-}
 
 const PUT_1_1 = { major: 1, minor: 1 };
 
@@ -223,67 +164,6 @@ function handlers(options: {
   };
 }
 
-const SAVED = { outcome: "saved" as const, reason: null };
-
-async function openServerCard(name: string): Promise<void> {
-  const row = (await screen.findAllByRole("listitem")).find(
-    (item) => within(item).queryByText(name) !== null,
-  );
-  if (row === undefined) throw new Error(`No row for ${name}.`);
-  await userEvent.click(within(row).getByRole("button", { expanded: false }));
-}
-
-async function openAdd(): Promise<HTMLElement> {
-  await userEvent.click(
-    await screen.findByRole("button", { name: "Add custom" }),
-  );
-  return screen.findByRole("dialog");
-}
-
-async function choose(
-  dialog: HTMLElement,
-  field: string,
-  option: string,
-): Promise<void> {
-  await userEvent.click(within(dialog).getByRole("combobox", { name: field }));
-  await userEvent.click(await screen.findByRole("option", { name: option }));
-}
-
-async function fillPersonalPatTarget(dialog: HTMLElement): Promise<void> {
-  await userEvent.type(within(dialog).getByLabelText("Name"), "github");
-  await userEvent.type(
-    within(dialog).getByLabelText("Web address"),
-    "https://api.acme.test/mcp",
-  );
-  await choose(dialog, "Credential", "Secret");
-}
-
-async function submitPersonalPat(
-  dialog: HTMLElement,
-  secret: string,
-): Promise<void> {
-  await userEvent.type(within(dialog).getByLabelText("Secret value"), secret);
-  await userEvent.click(within(dialog).getByRole("button", { name: "Add" }));
-}
-
-function withAppQueryClient(
-  harness: TeamPageHarness,
-  queryClient: QueryClient,
-) {
-  const TeamPageWrapper = harness.Wrapper;
-  return function Wrapper(props: { readonly children: ReactNode }): ReactNode {
-    return createElement(
-      TeamPageWrapper,
-      null,
-      createElement(
-        QueryClientProvider,
-        { client: queryClient },
-        props.children,
-      ),
-    );
-  };
-}
-
 const FAKE_TEAM_MCP_PAT = "synthetic-team-mcp-pat";
 
 function containsTeamPat(value: unknown): boolean {
@@ -329,42 +209,14 @@ function mutationCacheContainsTeamPat(
   );
 }
 
-function requestContainsTeamPat(request: unknown): boolean {
-  if (!isRecord(request) || !isRecord(request.credential)) return false;
-  return (
-    request.credential.kind === "pat" &&
-    request.credential.pat === FAKE_TEAM_MCP_PAT
-  );
-}
-
-function personalPatRequestMatches(request: unknown): boolean {
-  return (
-    isRecord(request) &&
-    request.serverId === null &&
-    requestContainsTeamPat(request)
-  );
-}
-
 export {
-  appQueryClients,
   captureMutationObservers,
   captureConsoleOutput,
-  mountTeamPage,
-  rejectMcpPutResponse,
   PUT_1_1,
   negotiate,
   secret,
   handlers,
-  SAVED,
-  openServerCard,
-  openAdd,
-  choose,
-  fillPersonalPatTarget,
-  submitPersonalPat,
-  withAppQueryClient,
   FAKE_TEAM_MCP_PAT,
   containsTeamPat,
   mutationCacheContainsTeamPat,
-  requestContainsTeamPat,
-  personalPatRequestMatches,
 };

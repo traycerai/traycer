@@ -162,7 +162,7 @@ describe("the delete toast's description carries the host's reason", () => {
     const parts = partsFor([failure("epic-2", REFUSAL)], [success("epic-1")]);
 
     expect(parts.level).toBe("warning");
-    expect(parts.message).toBe("Deleted 1 of 2; 1 failed.");
+    expect(parts.message).toBe("Deleted 1 of 2 tasks");
     expect(parts.detail).toBe(REFUSAL);
   });
 
@@ -179,6 +179,7 @@ describe("the delete toast's description carries the host's reason", () => {
         failed: [{ worktreePath: "/w/feature", reason: "Directory busy." }],
         uncertain: [],
       },
+      null,
     );
 
     expect(toastCalls.warning).toHaveLength(1);
@@ -193,11 +194,11 @@ describe("the delete toast's description carries the host's reason", () => {
     // for an empty outcome, which takes the other branch of the emitter - so a
     // join that silently dropped its first argument would still look right
     // here, and only the paired case above can tell them apart.
-    emitTaskDeleteSummaryToast(partsFor([failure("epic-1", REFUSAL)], []), {
-      removed: [],
-      failed: [],
-      uncertain: [],
-    });
+    emitTaskDeleteSummaryToast(
+      partsFor([failure("epic-1", REFUSAL)], []),
+      { removed: [], failed: [], uncertain: [] },
+      null,
+    );
 
     expect(toastCalls.error).toHaveLength(1);
     expect(toastCalls.error[0]?.description).toBe(REFUSAL);
@@ -238,9 +239,7 @@ describe("withSkippedWorktreeCleanup", () => {
     );
 
     expect(parts.level).toBe("warning");
-    expect(parts.message).toBe(
-      "Deleted 1 of 2; 1 failed. · 1 worktree not removed",
-    );
+    expect(parts.message).toBe("Deleted 1 of 2 tasks · 1 worktree not removed");
     expect(parts.detail).toBe(
       `${REFUSAL} · ${WORKTREE_CLEANUP_SKIPPED_DETAIL}`,
     );

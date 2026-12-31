@@ -20,6 +20,14 @@ vi.mock("@/lib/host-error-toast", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host-error-toast")>()),
   toastFromHostError: vi.fn(),
 }));
+// The real `host-error-toast` reaches the module under test through
+// `history-navigation`'s import of the session controller, so the mock above
+// would load that module against the real toast whatever the import order.
+// Standing the controller in cuts the path; `history-navigation` reads only
+// this from it.
+vi.mock("@/lib/registries/epic-session-controller", () => ({
+  getEpicSessionController: vi.fn(),
+}));
 
 import { toast } from "sonner";
 import { toastFromHostError } from "@/lib/host-error-toast";

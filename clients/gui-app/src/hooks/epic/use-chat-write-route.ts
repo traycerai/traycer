@@ -33,6 +33,7 @@ import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { readRecordWriteServingHostId } from "@/hooks/epic/use-epic-record-mutation-client";
 import { readHostCannotTakeWrite } from "@/hooks/host/use-host-cannot-take-write";
+import { isSandboxConnected } from "@/lib/sandboxes/sandbox-host-away";
 import {
   subscribeRecordWriteRouting,
   type OwnerGoneRecordWriteMethod,
@@ -70,38 +71,6 @@ export function resolveChatWriteRoute(args: {
       ? args.chatsById[args.nodeId]
       : undefined,
   );
-}
-
-/** How many blocking rows a bulk refusal names before it summarises. */
-const NAMED_BLOCKED_ROWS = 3;
-
-/**
- * The refusal sentence for a MULTI-target action that contains unaddressable
- * chats, or `null` when none do.
- *
- * A destructive multi-select refuses as a whole rather than partly succeeding:
- * a user who selects five, confirms, and sees four vanish is least likely to
- * notice the one that silently remained, and a clean refusal is recoverable
- * where a silent partial is not. That only holds if the refusal is
- * ACTIONABLE - one that does not say which row to deselect is a dead end - so
- * this names the blocking rows.
- */
-export function describeBlockedChatWrites(
-  blockedTitles: readonly string[],
-): string | null {
-  if (blockedTitles.length === 0) return null;
-  const named = blockedTitles
-    .slice(0, NAMED_BLOCKED_ROWS)
-    .map((title) => `“${title}”`);
-  const remaining = blockedTitles.length - named.length;
-  const list =
-    remaining > 0
-      ? `${named.join(", ")} and ${remaining} more`
-      : named.join(", ");
-  if (blockedTitles.length === 1) {
-    return `${list} isn’t adopted by its host yet, so it can’t be deleted. Deselect it to delete the rest.`;
-  }
-  return `Some agents aren’t adopted by their host yet, so they can’t be deleted: ${list}. Deselect them to delete the rest.`;
 }
 
 const EMPTY_CHATS_BY_ID: Readonly<Record<string, ChatProjection>> =
@@ -154,7 +123,8 @@ function chatWriteTarget(
 /**
  * The route for one of a chat row's writes now: {@link resolveChatWriteRoute},
  * then `"computer-needed"` when the computer that write would be sent to
- * cannot take it ({@link readHostCannotTakeWrite}). The one rule for a row's
+ * cannot take it ({@link readHostCannotTakeWrite}). A sandbox with a session
+ * up takes it, whatever its lease still says. The one rule for a row's
  * control and for a selection that sends the same write to several rows.
  */
 export function readChatWriteRoute(args: {
@@ -171,10 +141,9 @@ export function readChatWriteRoute(args: {
   const chat = Object.hasOwn(args.chatsById, args.nodeId)
     ? args.chatsById[args.nodeId]
     : undefined;
-  return readHostCannotTakeWrite(
-    chatWriteTarget(chat, args.method, args.sessionHostId),
-    args.readLocalHostId,
-  )
+  const target = chatWriteTarget(chat, args.method, args.sessionHostId);
+  if (target !== null && isSandboxConnected(target)) return route;
+  return readHostCannotTakeWrite(target, args.readLocalHostId)
     ? "computer-needed"
     : route;
 }

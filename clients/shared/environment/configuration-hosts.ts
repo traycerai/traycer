@@ -93,13 +93,17 @@ export interface EnvironmentHostSummaries {
 
 function reportedItemState(
   status: "applied" | "pending" | "failed" | "unsupported",
-  hostKind: "personal" | "sandbox",
-  online: boolean,
 ): EnvironmentHostItemApply["state"] {
   if (status === "applied") return "applied";
-  if (status !== "pending") return "not_applied";
-  return !online && hostKind === "sandbox" ? "waiting_resume" : "received";
+  return status === "pending" ? "received" : "not_applied";
 }
+
+/**
+ * Whether a list carries the sandboxes that have been idle for 14 days. The
+ * Settings pages leave them out. A move can still pick one, and its chats are
+ * named by it.
+ */
+export type IdleSandboxes = "listed" | "left-out";
 
 /**
  * authn's 404 `environment_not_found` and 403 `environment_action_forbidden` are
@@ -109,14 +113,8 @@ function reportedItemState(
 async function requestHostRows(
   cloud: EnvironmentCloud,
   environmentId: string,
-  view: "summary" | "reports" | { readonly hostId: string },
+  suffix: string,
 ): Promise<EnvironmentAnswer> {
-  const suffix =
-    typeof view === "object"
-      ? `&view=variables&hostId=${encodeURIComponent(view.hostId)}`
-      : view === "summary"
-        ? "&view=summary"
-        : "";
   const answer = await sendSettings(
     cloud,
     "GET",
@@ -151,9 +149,11 @@ function summaryOf(row: SummaryRow): EnvironmentHostSummary {
 export async function readConfigurationHostSummaries(
   cloud: EnvironmentCloud,
   environmentId: string,
+  idleSandboxes: IdleSandboxes,
 ): Promise<EnvironmentHostSummaries> {
+  const omit = idleSandboxes === "left-out" ? "&omit=idleSandboxes" : "";
   const result = parseSettings(
-    await requestHostRows(cloud, environmentId, "summary"),
+    await requestHostRows(cloud, environmentId, `&view=summary${omit}`),
     summariesSchema,
   );
   return {
@@ -161,11 +161,39 @@ export async function readConfigurationHostSummaries(
   };
 }
 
+/** Why a computer lacks a secret it should have. */
+const computerSecretMissingCodeSchema = z.enum([
+  "unreadable",
+  "too_large",
+  "not_text",
+]);
+export type ComputerSecretMissingCode = z.infer<
+  typeof computerSecretMissingCodeSchema
+>;
+
 const hostVariablesSchema = z.object({
   hostId: z.string().min(1),
   kind: authnHostRowSchema.shape.hostKind,
   hasLocalRow: z.boolean().nullable(),
   variableNames: z.array(z.string()),
+  /**
+   * The secrets this computer says it lacks. Null from a host that takes no
+   * secrets, or an authn that doesn't say.
+   */
+  computerSecrets: z
+    .object({
+      /** The set of secrets it holds; null while it holds none. */
+      set: z.string().nullable(),
+      missing: z.array(
+        z.object({
+          secretId: z.string().min(1),
+          /** Null for a reason this build doesn't know. */
+          code: computerSecretMissingCodeSchema.nullable().catch(null),
+        }),
+      ),
+    })
+    .nullable()
+    .catch(null),
 });
 export type HostVariables = z.infer<typeof hostVariablesSchema>;
 const variablesResponseSchema = z.union([
@@ -179,7 +207,11 @@ export async function readHostVariables(
   hostId: string,
 ): Promise<HostVariables | null> {
   const result = parseSettings(
-    await requestHostRows(cloud, environmentId, { hostId }),
+    await requestHostRows(
+      cloud,
+      environmentId,
+      `&view=variables&hostId=${encodeURIComponent(hostId)}`,
+    ),
     variablesResponseSchema,
   );
   if ("host" in result)
@@ -200,6 +232,7 @@ export async function readHostVariables(
               (item) => item.kind === "variable" && item.status === "applied",
             )
             .map((item) => item.key),
+    computerSecrets: null,
   };
 }
 
@@ -209,7 +242,7 @@ export async function readConfigurationHostList(
   environmentId: string,
 ): Promise<EnvironmentHostListResponseV13> {
   const { hosts } = parseSettings(
-    await requestHostRows(cloud, environmentId, "reports"),
+    await requestHostRows(cloud, environmentId, ""),
     authnHostsSchema,
   );
   return {
@@ -223,11 +256,7 @@ export async function readConfigurationHostList(
             reportedAt === null
               ? []
               : row.items.map((item) => {
-                  const state = reportedItemState(
-                    item.status,
-                    row.hostKind,
-                    row.online,
-                  );
+                  const state = reportedItemState(item.status);
                   return {
                     itemKey: `${item.kind}:${item.key}`,
                     state,

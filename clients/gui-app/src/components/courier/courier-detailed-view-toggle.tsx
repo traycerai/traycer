@@ -16,18 +16,19 @@ import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { usePaneActivationFocusIntent } from "@/components/epic-canvas/pane-activation";
 import {
-  useCourierViewEyeShown,
+  courierViewSwitchLabel,
+  useCourierViewSwitch,
   useIsUnwrittenBot,
 } from "@/components/courier/use-courier-chat";
 import { useMotionEnabled } from "@/lib/animation/use-motion-enabled";
-import { useArrangementValue } from "@/lib/layout-overrides";
+import { useArrangementValue, useRegionValues } from "@/lib/layout-overrides";
 import { cn } from "@/lib/utils";
 import {
   setCourierDetailedView,
-  setNewBotsDetailedView,
+  setDefaultDetailedView,
   setUnwrittenBotDetailedView,
   useCourierDetailedView,
-  useNewBotsDetailedView,
+  useDefaultDetailedView,
 } from "@/stores/courier/courier-detailed-view-store";
 import { useTileFindStore } from "@/stores/tile-find";
 
@@ -48,6 +49,12 @@ const FLOATING_EYE_GAP_PX = 6;
 
 /** The eye's distance from the pane's right edge. */
 const FLOATING_EYE_EDGE_PX = 4;
+
+/**
+ * The eye's lower edge from the top of the conversation, set on the pane: the
+ * actions of a tall message hold just below it (`courier-side-capsule.ts`).
+ */
+const EYE_BOTTOM = "--courier-eye-bottom";
 
 /** The chat whose view the eye floating over its conversation switches. */
 export function CourierViewEyeScope(props: {
@@ -70,7 +77,7 @@ export function CourierViewEyeScope(props: {
 
 /**
  * The eye floating at the top right of the chat's conversation, where the
- * chat offers the switch (`useCourierViewEyeShown`): it takes no row and no
+ * chat shows the switch (`useCourierViewSwitch`): it takes no row and no
  * column, and stays the same button across a switch. It sits in the pane the
  * conversation fills, below anything drawn in flow above the conversation and
  * below the tile's find bar while that is open, and left of the minimap's
@@ -78,7 +85,7 @@ export function CourierViewEyeScope(props: {
  * it does not fit above the dock (a short pane with a list open in the dock)
  * it is not drawn. `hidden` while a subagent's conversation is open in the
  * chat's place: it is not a chat of its own. In a bot nothing has been
- * written in, the pick is also the view the bots made after it start in.
+ * written in, the pick is also this device's default view.
  */
 export function CourierFloatingEye(props: {
   readonly hidden: boolean;
@@ -93,16 +100,23 @@ export function CourierFloatingEye(props: {
   const chatId = scope?.chatId ?? "";
   const loaded = scope?.loaded ?? false;
   const hasMessages = scope?.hasMessages ?? false;
-  const shown = useCourierViewEyeShown(chatId, loaded, hasMessages);
+  const viewSwitch = useCourierViewSwitch(chatId);
   const detailed = useCourierDetailedView(chatId);
   const unwrittenBot = useIsUnwrittenBot(chatId, loaded, hasMessages);
+  // An empty thread keeps the way out of Detailed view.
+  const shown =
+    viewSwitch !== "hidden" &&
+    loaded &&
+    (hasMessages || detailed || unwrittenBot);
   const findOpen = useTileFindBarOpen();
   // A move of the minimap to the other side moves its rail with no resize.
   const minimapSide = useArrangementValue("minimapSide");
+  const beside = useRegionValues("messageButtons").position === "beside";
   const [spot, setSpot] = useState<FloatingEyeSpot>({
     top: FLOATING_EYE_GAP_PX,
     right: FLOATING_EYE_EDGE_PX,
     fits: true,
+    bottomInConversation: 0,
   });
   const place = useCallback(
     (holder: HTMLDivElement | null) => {
@@ -110,14 +124,15 @@ export function CourierFloatingEye(props: {
       const pane = holder.parentElement;
       if (pane === null) return;
       const reposition = (): void => {
-        setSpot(
-          floatingEyeSpot({
-            pane,
-            eye: holder,
-            dock,
-            railOnRight: minimapSide === "right",
-          }),
-        );
+        const next = floatingEyeSpot({
+          pane,
+          eye: holder,
+          dock,
+          railOnRight: minimapSide === "right",
+        });
+        setSpot(next);
+        if (beside)
+          pane.style.setProperty(EYE_BOTTOM, `${next.bottomInConversation}px`);
       };
       reposition();
       let frame = 0;
@@ -165,9 +180,10 @@ export function CourierFloatingEye(props: {
         cancelAnimationFrame(frame);
         observer.disconnect();
         drawn.disconnect();
+        if (beside) pane.style.removeProperty(EYE_BOTTOM);
       };
     },
-    [findOpen, dock, minimapSide],
+    [findOpen, dock, minimapSide, beside],
   );
   if (scope === null || props.hidden || !shown) return null;
   return (
@@ -184,6 +200,7 @@ export function CourierFloatingEye(props: {
     >
       <ViewEye
         detailed={detailed}
+        disabled={viewSwitch === "disabled"}
         onSwitch={(next) => {
           if (unwrittenBot) setUnwrittenBotDetailedView(chatId, next);
           else setCourierDetailedView(chatId, next);
@@ -250,6 +267,8 @@ interface FloatingEyeSpot {
   readonly right: number;
   /** Whether it fits above the dock; it is not drawn where it does not. */
   readonly fits: boolean;
+  /** Its lower edge from the top of the conversation, px. */
+  readonly bottomInConversation: number;
 }
 
 /**
@@ -299,17 +318,29 @@ function floatingEyeSpot(input: {
   const fits =
     dock === null ||
     eyeBottom + FLOATING_EYE_GAP_PX <= dock.getBoundingClientRect().top;
-  return { top, right, fits };
+  return {
+    top,
+    right,
+    fits,
+    bottomInConversation: top + size - conversationTop,
+  };
 }
 
 /**
  * The same eye in the New task composer's footer row, before any bot exists:
- * it picks the view the task's first bot, and every bot made after it, starts
- * in on this device. A chat that already exists keeps its own view.
+ * it picks this device's default view, which the task's first bot opens in, as
+ * does every bot chat and thread the person has not switched. Settings shows
+ * the same default.
  */
-export function NewBotsDetailedViewToggle(): ReactNode {
-  const detailed = useNewBotsDetailedView();
-  return <ViewEye detailed={detailed} onSwitch={setNewBotsDetailedView} />;
+export function DefaultViewToggle(): ReactNode {
+  const detailed = useDefaultDetailedView();
+  return (
+    <ViewEye
+      detailed={detailed}
+      disabled={false}
+      onSwitch={setDefaultDetailedView}
+    />
+  );
 }
 
 /**
@@ -323,13 +354,14 @@ export function NewBotsDetailedViewToggle(): ReactNode {
  * one button in both views, so the focus stays on it across a switch.
  */
 function ViewEye(props: {
+  readonly disabled: boolean;
   readonly detailed: boolean;
   readonly onSwitch: (detailed: boolean) => void;
 }): ReactNode {
-  const { detailed, onSwitch } = props;
+  const { detailed, disabled, onSwitch } = props;
   const motion = useMotionEnabled();
   const focusIntent = usePaneActivationFocusIntent();
-  const roomy = use(ViewEyeRoomContext);
+  const roomy = use(ViewEyeRoomContext) && !disabled;
   // The tooltip's own open and close, held shut while the words have room.
   const [tooltipOpen, setTooltipOpen] = useState(false);
   // Counts taps on a touch screen; each one restarts the words' two seconds.
@@ -344,6 +376,7 @@ function ViewEye(props: {
       window.clearTimeout(timer);
     };
   }, [taps]);
+  const label = courierViewSwitchLabel({ disabled, detailed });
   const wordsText = detailed ? "Detailed view" : "Focused view";
   // The focus stays on the eye across a switch, and the card that takes the
   // composer's place does not take it on its next frame: the pane is told
@@ -367,7 +400,7 @@ function ViewEye(props: {
     // Finger-sized on touch: a 24px button has no slop of its own.
     <span data-mobile-shell-touch-scope="" className="contents">
       <TooltipWrapper
-        label={wordsText}
+        label={disabled ? label : wordsText}
         open={!roomy && (tooltipOpen || tapWords)}
         onOpenChange={setTooltipOpen}
         side="top"
@@ -379,24 +412,28 @@ function ViewEye(props: {
           type="button"
           variant="outline"
           size="icon-pill"
-          aria-label={detailed ? "Leave detailed view" : "Detailed view"}
+          aria-label={label}
+          aria-disabled={disabled}
+          className="aria-disabled:opacity-50"
           aria-pressed={detailed}
+          data-before-access=""
           data-testid="courier-detailed-view-toggle"
           onPointerDown={(event) => {
             pressedBy.current = event.pointerType;
           }}
           onClick={(event) => {
-            const from = event.currentTarget;
-            focusUntil.current =
-              from.ownerDocument.activeElement === from
-                ? Date.now() + VIEW_EYE_FOCUS_HOLD_MS
-                : 0;
             // A key press has no pointer down of its own: it shows no words.
             const tapped =
               event.detail > 0 &&
               (pressedBy.current === "touch" || pressedBy.current === "pen");
             pressedBy.current = "";
             if (tapped) setTaps((n) => n + 1);
+            if (disabled) return;
+            const from = event.currentTarget;
+            focusUntil.current =
+              from.ownerDocument.activeElement === from
+                ? Date.now() + VIEW_EYE_FOCUS_HOLD_MS
+                : 0;
             onSwitch(!detailed);
           }}
         >

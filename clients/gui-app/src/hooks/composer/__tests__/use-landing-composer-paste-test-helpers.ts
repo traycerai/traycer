@@ -39,7 +39,7 @@ export function makeHandle(
     // Paths commit independently of image insertion (A1: mixed may be 2 undo steps).
     beginPathInsertion: () => (paths) => {
       if (paths.length > 0) {
-        insertedPaths.push([...paths]);
+        insertedPaths.push(paths.map((path) => path.text));
         focusCalls.count += 1;
       }
       return true;
@@ -54,6 +54,7 @@ export function makeHandle(
 /** A landing paste rig with no file route to speak of: files never upload. */
 export const NO_FILE_ROUTE: ComposerFileRoute = {
   target: null,
+  awaitsUpload: true,
   put: () => Promise.reject(new Error("no file upload in this test")),
   settleDraft: () => undefined,
 };

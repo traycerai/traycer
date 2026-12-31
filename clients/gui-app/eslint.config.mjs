@@ -291,11 +291,7 @@ const fixedPaletteFiles = [
   // Vendor brand marks. The fill IS the logo; a theme token would be wrong.
   "src/components/icons/editor-icons.tsx",
 
-  // The tour's diorama: a fixed dark scene rendered inside `StandaloneShell`,
-  // including a simulated macOS window's traffic lights. It does not follow
-  // the app theme because it is a picture OF an app, not the app.
-  "src/components/onboarding/onboarding-page.tsx",
-  "src/components/onboarding/onboarding-diorama.tsx",
+  // The setup's panels, which sit over the tour's fixed night scene.
   "src/components/onboarding/onboarding-host-picker.tsx",
   "src/components/onboarding/onboarding-login-import-stage.tsx",
   "src/components/onboarding/onboarding-detected-agents.tsx",
@@ -1296,16 +1292,15 @@ const restyleExemptions = [
     // its glyph stays legible over the wrapped text underneath; and
     // `@max-[30rem]:px-0` folds a row's stop control to an icon when its
     // CONTAINER narrows, which no size can be conditional on.
-    files: ["src/components/layout/shell/mobile-nav-drawer.tsx"],
+    files: [
+      "src/components/layout/shell/mobile-nav-drawer.tsx",
+      "src/components/layout/shell/sidebar-task-history.tsx",
+    ],
     contracts: [{ pattern: "^Button$", allow: ["spacing"] }],
   },
   {
     files: ["src/components/chat/segments/next-steps-action-group.tsx"],
     contracts: [{ pattern: "^Button$", allow: ["color", "spacing"] }],
-  },
-  {
-    files: ["src/components/home-focus/home-focus-rows.tsx"],
-    contracts: [{ pattern: "^Button$", allow: ["spacing"] }],
   },
   {
     // The last row of a settings list whose `<li>`s are `px-5 py-2.5`, with
@@ -1464,15 +1459,6 @@ const restyleExemptions = [
     contracts: [{ pattern: "^Input$", allow: ["color"] }],
   },
   {
-    // An input used as the TITLE of the thing being edited - it is the
-    // heading, and it keeps the heading's type when it turns into a field.
-    files: ["src/components/settings/panels/provider-skill-detail-dialog.tsx"],
-    contracts: [
-      { pattern: "^Input$", allow: ["typography", ...fontSizeTokens] },
-      { pattern: "^Label$", allow: ["spacing"] },
-    ],
-  },
-  {
     // The theme editor's own chrome, in fixed colours on purpose, as its
     // Button entry above already says.
     files: ["src/components/settings/themes/theme-editor-panel.tsx"],
@@ -1496,19 +1482,23 @@ const restyleExemptions = [
     // A script editor: a code well that fills its row, with its own gutter and
     // a focus ring drawn INSIDE the box because the box is flush with the
     // dialog's edge.
-    //
-    // And the FRAME around it: one box per OS, with the tab strip as that
-    // box's header. The frame, its fill and the header's rule belong to the
-    // panel being drawn rather than to the tabs, which is why they are on the
-    // root and the list rather than reachable by a variant;
-    // `focus-within:border-ring` lights the whole frame when the editor inside
-    // it takes focus.
     files: ["src/components/workspaces/repo-scripts-fields.tsx"],
     contracts: [
       {
         pattern: "^Textarea$",
         allow: ["color", "spacing", "effects", "focus-visible:ring-inset"],
       },
+    ],
+  },
+  {
+    // The FRAME around a script editor: one box per script, with the platform
+    // tab strip as that box's header. The frame, its fill and the header's
+    // rule belong to the panel being drawn rather than to the tabs, which is
+    // why they are on the root and the list rather than reachable by a
+    // variant; `focus-within:border-ring` lights the whole frame when the
+    // editor inside it takes focus.
+    files: ["src/components/workspaces/script-os-tabs.tsx"],
+    contracts: [
       {
         pattern: "^Tabs$|^TabsContent$",
         allow: ["color", "shape", "focus-within:border-ring"],
@@ -1711,8 +1701,7 @@ const restyleExemptions = [
   {
     // The discovery popover replaces Radix's default open/close animation and
     // the plate's ring with its own scale/opacity keyframes and box-shadow
-    // (onboarding-diorama.css's sibling stylesheet, onboarding-agents.css),
-    // driven by `data-motion`/`data-visible` rather than the `layout` prop -
+    // (onboarding-agents.css), driven by `data-motion`/`data-visible` rather than the `layout` prop -
     // no `layout` value expresses "cancel the ring for a hand-drawn shadow".
     files: ["src/components/onboarding/onboarding-provider-discovery.tsx"],
     contracts: [
@@ -1930,6 +1919,14 @@ const epicTabRouteConstructionBan = {
 };
 const tabNavigationStoreActionBans = tabNavigationStoreActionRestrictions([]);
 
+// A browser test page's query client comes from `createPageQueryClient`, which
+// hashes a service in a key by its instance, as the app's client does.
+const pageQueryClientBan = {
+  selector: "NewExpression[callee.name='QueryClient']",
+  message:
+    "Use createPageQueryClient from src/__tests__/browser/page-query-client.ts. A plain QueryClient hashes a service in a key by its fields, so a field that changes empties the query in the middle of a test.",
+};
+
 // Every general-purpose app file gets these regardless of the nested-focus-
 // boundary allowlist below - overrides that scope out a boundary action must
 // still spread this array back in, not drop it by writing a from-scratch
@@ -2036,6 +2033,24 @@ function syntaxRestrictions({ exempt, nestedFocus, tabNavigation }) {
       : tabNavigationStoreActionRestrictions(tabNavigation)),
   ];
 }
+
+// The `__tests__` block says why each exemption is here.
+const testSyntaxRestrictions = syntaxRestrictions({
+  exempt: [
+    "nativeTitleTooltip",
+    "forwardRef",
+    "selectById",
+    "selectionAuthority",
+    "tileOpen",
+    "linkEgressBridge",
+    "linkEgressHook",
+  ],
+  nestedFocus: null,
+  tabNavigation: [
+    "useEpicCanvasStore.setActiveTab",
+    "useLandingDraftStore.setActiveDraft",
+  ],
+});
 
 export default tseslint.config(
   // `src/lib/cn-tables.ts` is `cn build` output (see `cn.config.mjs`): machine
@@ -2366,11 +2381,14 @@ export default tseslint.config(
     },
   },
   {
-    // Two more raw-primitive consumers, restated here minus `overlayPortal`
-    // rather than folded into the block above so neither file inherits the
-    // shadcn-only rule turn-offs by accident.
+    // More raw-primitive consumers, restated here minus `overlayPortal`
+    // rather than folded into the block above so no file inherits the
+    // shadcn-only rule turn-offs by accident. The task-surface modals
+    // (schema migration, task move) cover the task only, not the window.
     files: [
       "src/components/epic-canvas/dialogs/epic-migration-modal.tsx",
+      "src/components/epic-canvas/dialogs/task-window-frame.tsx",
+      "src/components/task-move/task-move-moving.tsx",
       "src/components/command-palette/palette-item-row.tsx",
     ],
     rules: {
@@ -2528,23 +2546,20 @@ export default tseslint.config(
       // would not survive review, and no rule in this file is the right place to
       // catch it. Everything short of it - a mock, a fixture, a harness
       // component - is scaffolding these two bans were never written about.
-      "no-restricted-syntax": syntaxRestrictions({
-        exempt: [
-          "nativeTitleTooltip",
-          "forwardRef",
-          "selectById",
-          "selectionAuthority",
-          "tileOpen",
-          "linkEgressBridge",
-          "linkEgressHook",
-        ],
-        nestedFocus: null,
-        tabNavigation: [
-          "useEpicCanvasStore.setActiveTab",
-          "useLandingDraftStore.setActiveDraft",
-        ],
-      }),
+      "no-restricted-syntax": testSyntaxRestrictions,
     },
+  },
+  {
+    // Below the `__tests__` block, whose value this one extends.
+    files: ["src/__tests__/browser/**/*.{ts,tsx}"],
+    rules: {
+      "no-restricted-syntax": [...testSyntaxRestrictions, pageQueryClientBan],
+    },
+  },
+  {
+    // The helper the ban names.
+    files: ["src/__tests__/browser/page-query-client.ts"],
+    rules: { "no-restricted-syntax": testSyntaxRestrictions },
   },
   {
     // The cloud-bearer fence's one gui-app allowance. `auth-service.test.ts`
@@ -2698,6 +2713,9 @@ export default tseslint.config(
       // The notification feed holds an on-screen row that just left so its
       // exit can play. Same committed-ref derivation as the chat tree.
       "src/hooks/notifications/use-notification-feed-presence.ts",
+      // An answered issue the reader has on the screen stays open when it
+      // would fold. Same committed-ref derivation as the chat tree.
+      "src/components/courier/use-folded-outside-rows.ts",
     ],
     rules: {
       "react-hooks/refs": "off",
@@ -2932,9 +2950,12 @@ export default tseslint.config(
             "brand-entrance-*", // src/styles/auth-arrival.css
             "appearance-wallpaper-*", // src/components/home/appearance-wallpaper.css
             "landing-appearance-surface", // src/components/home/appearance-wallpaper.css
-            "onboarding-*", // a <style> element inside onboarding-page.tsx
-            "diorama-*", // src/components/onboarding/onboarding-diorama.css
+            "onboarding-*", // src/components/onboarding/*.css
             "session-import-*", // src/components/onboarding/onboarding-import.css
+            // src/components/whats-new/whats-new.css - a night scene with its
+            // own colours in every theme.
+            "whats-new",
+            "whats-new-*",
             // src/components/share-on-x/share-image.css - the share
             // pictures, drawn in pixels and in the social palette.
             "share-image",
@@ -3109,9 +3130,8 @@ export default tseslint.config(
     //     card's literals and the `--background` / `--primary` / … it sets
     //     inline are the thing being previewed; a token there would preview
     //     the current theme instead of the one under the cursor.
-    //   - the onboarding diorama is artwork on `StandaloneShell`'s fixed dark
-    //     backdrop (see the full-bleed note in AGENTS.md), with its own node
-    //     palette that is deliberately not the app's tokens.
+    //     `ThemeScope` does the same for a whole subtree: it writes a theme's
+    //     registered tokens as custom properties and nothing else.
     //   - the terminal output tile's find decorations are drawn in the
     //     TERMINAL's palette: the two literals are `--term-ansi-yellow` and
     //     `--term-ansi-bright-yellow` verbatim. Those ANSI roles are written
@@ -3122,19 +3142,10 @@ export default tseslint.config(
     files: [
       "src/components/settings/themes/theme-editor-panel.tsx",
       "src/components/settings/themes/theme-inspector.tsx",
-      "src/components/onboarding/onboarding-diorama.tsx",
+      "src/components/settings/themes/theme-scope.tsx",
       "src/components/epic-canvas/renderers/managed-command-output-tile.tsx",
       "src/components/settings/panels/link-phone-qr-tile.tsx",
     ],
-    rules: {
-      "shadcn/no-inline-styles": "off",
-    },
-  },
-  {
-    // The onboarding page's one `<style>` element and its backdrop image.
-    // The element carries the diorama's keyframes, which are written against
-    // its own `--onboarding-*` custom properties and have no utility form.
-    files: ["src/components/onboarding/onboarding-page.tsx"],
     rules: {
       "shadcn/no-inline-styles": "off",
     },
@@ -3152,11 +3163,16 @@ export default tseslint.config(
     // Inlining these helpers at 34 call sites to satisfy it would be a worse
     // codebase, so the rule is off where the helper is used and stays on
     // everywhere else in those files' directories.
+    // `browser-touch-selection.tsx` and `browser-touch-menu.tsx` place the
+    // touch UI in `containBox`'s painted frame, at percentages of the host's
+    // frame coordinates (`browser-touch-placement.ts`).
     // `simulator-surface.tsx` reads `deviceMediaStyle(frame, rotation)` and
     // `deviceFrameStyle(frame)` (`lib/simulator-view/simulator-input-encoding`),
     // a measured box plus the rotation that turns a sideways device's
     // portrait framebuffer - width, height, left, top and transform only.
     files: [
+      "src/components/browser-tile/browser-touch-menu.tsx",
+      "src/components/browser-tile/browser-touch-selection.tsx",
       "src/components/browser-tile/browser-viewport-frame.tsx",
       "src/components/chat/chat-progress-icon.tsx",
       "src/components/chat/context-usage-chip.tsx",
@@ -3174,7 +3190,6 @@ export default tseslint.config(
       "src/components/epic-canvas/sidebar/epic-sidebar-chat-tree.tsx",
       "src/components/epic-canvas/sidebar/epic-sidebar-cloud-chat-row.tsx",
       "src/components/epic-canvas/sidebar/epic-sidebar-file-tree.tsx",
-      "src/components/home-focus/home-focus-rows.tsx",
       "src/components/home/pickers/harness-model-picker-footers.tsx",
       "src/components/home/terminal-panel/landing-terminal-panel.tsx",
       "src/components/layout/header/app-header.tsx",
@@ -3182,7 +3197,7 @@ export default tseslint.config(
       "src/components/notifications/notification-indicator-icon.tsx",
       "src/components/notifications/notifications-popover.tsx",
       "src/components/resources/resource-monitor-popover.tsx",
-      "src/components/settings/panels/appearance-settings-panel.tsx",
+      "src/components/settings/appearance/tools-sections.tsx",
       "src/components/simulator-tile/simulator-surface.tsx",
       "src/components/ui/hover-card.tsx",
       "src/components/ui/shimmer.tsx",
@@ -3277,6 +3292,30 @@ export default tseslint.config(
     },
   },
   {
+    // The phone's History is all touch targets, and each is a REAL 44px at
+    // every root font size: at the default 15px, `min-h-11` measures 41.25px.
+    files: ["src/components/epics/mobile/*.tsx"],
+    rules: {
+      "shadcn/no-arbitrary-values": [
+        "error",
+        { allow: [...sanctionedArbitraryValues, "*-[44px]", "*-[44px]!"] },
+      ],
+    },
+  },
+  {
+    // History's whole-list rows are 44px under a finger at every root font
+    // size, and the list's height is counted in the same 44px: with
+    // `min-h-11` (41.25px at the default 15px root) the two would differ and
+    // a list that fits would still scroll.
+    files: ["src/components/epics/history-browse-list.tsx"],
+    rules: {
+      "shadcn/no-arbitrary-values": [
+        "error",
+        { allow: [...sanctionedArbitraryValues, "min-h-[44px]"] },
+      ],
+    },
+  },
+  {
     // The bots view's jump-back arrow is a REAL 44px circle under a finger:
     // at the default 15px root a rem-based `size-11` measures 41.25px.
     files: ["src/components/chat/scroll-to-end-pill.tsx"],
@@ -3284,6 +3323,34 @@ export default tseslint.config(
       "shadcn/no-arbitrary-values": [
         "error",
         { allow: [...sanctionedArbitraryValues, "size-[44px]"] },
+      ],
+    },
+  },
+  {
+    // The small controls in the phone's panels each take a tap within a REAL
+    // 44px at every root font size, and the computer list's heading keeps
+    // clear of one or two of them.
+    files: [
+      "src/components/epic-canvas/git-diff/diff-tab-toolbar.tsx",
+      "src/components/home/host-workspace-selector/recent-workspaces-section.tsx",
+      "src/components/layout/header/rate-limit-popover.tsx",
+      "src/components/resources/resource-monitor-popover.tsx",
+      "src/components/settings/host-scope/host-choice-list.tsx",
+      "src/components/settings/host-scope/host-refresh-buttons.tsx",
+      "src/components/settings/panels/shell/shell-program-combobox.tsx",
+      "src/components/ui/label.tsx",
+    ],
+    rules: {
+      "shadcn/no-arbitrary-values": [
+        "error",
+        {
+          allow: [
+            ...sanctionedArbitraryValues,
+            "*-[44px]",
+            "pe-[48px]",
+            "pe-[92px]",
+          ],
+        },
       ],
     },
   },

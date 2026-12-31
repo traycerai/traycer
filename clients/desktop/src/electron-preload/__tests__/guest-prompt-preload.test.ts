@@ -15,7 +15,8 @@ vi.mock("electron", () => ({
       args: unknown[];
     }) => Reflect.apply(func, undefined, args),
   },
-  ipcRenderer: { sendSync: () => true },
+  // The preload also listens for main's questions as it loads.
+  ipcRenderer: { sendSync: () => true, on: () => undefined },
   webFrame: {
     executeJavaScriptInIsolatedWorld: (
       _worldId: number,
@@ -30,8 +31,13 @@ vi.mock("electron", () => ({
 }));
 
 async function loadPreload() {
-  const frame: { prompt: ((message: string) => unknown) | undefined } = {
+  const frame: {
+    prompt: ((message: string) => unknown) | undefined;
+    addEventListener: () => void;
+  } = {
     prompt: undefined,
+    // The preload listens for the page's presses as it loads.
+    addEventListener: () => undefined,
   };
   vi.resetModules();
   vi.stubGlobal("window", frame);

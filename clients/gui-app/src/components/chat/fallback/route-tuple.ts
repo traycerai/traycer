@@ -24,11 +24,7 @@ export function routeTupleOf(
   tuple: ChatRunSettings,
   resolvers: FallbackIdentityResolvers,
 ): RouteTuple {
-  const destination = fallbackDestinationOfTuple(
-    tuple,
-    resolvers.labelFor,
-    resolvers.modelLabelFor,
-  );
+  const destination = fallbackDestinationOfTuple(tuple, resolvers);
   return {
     harnessId: tuple.harnessId,
     providerLabel: destination.providerLabel,

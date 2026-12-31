@@ -28,12 +28,14 @@ import {
   DISCLOSURE_HIDDEN_OPTIONS,
   DISCLOSURE_OPTIONS,
   DOCK_DISPLAY_OPTIONS,
+  MESSAGE_QUEUE_DISPLAY_OPTIONS,
   EDGE_SIDE_OPTIONS,
   LOCATION_ROW_ID,
+  HIGHLIGHT_UNREAD_OPTIONS,
   READING_WIDTH_OPTIONS,
   SHOWN_HIDDEN_OPTIONS,
   SIDE_ROW_ID,
-  SIDE_STRIP_VIEW_OPTIONS,
+  SIDE_TAB_VIEW_OPTIONS,
   TAB_OVERFLOW_OPTIONS,
   TAB_STRIP_PLACEMENT_OPTIONS,
   type SegmentOption,
@@ -53,8 +55,9 @@ import {
   setRegionShown,
   toggleHiddenProvider,
 } from "@/components/layout-editor/layout-gestures";
-import { LAYOUT } from "@/components/settings/panels/layout-settings.definitions";
+import { LAYOUT_MEMBERS } from "@/components/settings/panels/layout-settings.definitions";
 import {
+  setTaskTitleAction,
   writeArrangement,
   writeArrangementField,
 } from "@/lib/layout/arrangement-gestures";
@@ -67,6 +70,7 @@ import {
   railPanelToStackBelow,
   removeRailDivider,
   stackRailPanelWithBelow,
+  TASK_TITLE_ACTION_IDS,
   toggleStatusBarSurface,
   unstackRail,
   unstackRailPanel,
@@ -76,6 +80,7 @@ import {
   type OrderGroupId,
 } from "@/lib/layout/layout-arrangement";
 import { resetLayout } from "@/lib/layout/layout-diff";
+import { TASK_TITLE_ACTIONS } from "@/lib/layout/task-title-actions";
 import {
   effectiveLayoutValues,
   LAYOUT_PRESET_IDS,
@@ -324,6 +329,7 @@ function sizeOptions(
   if (region === "thinking" || region === "toolActivity") {
     return hides ? DISCLOSURE_HIDDEN_OPTIONS : DISCLOSURE_OPTIONS;
   }
+  if (region === "messageQueue") return MESSAGE_QUEUE_DISPLAY_OPTIONS;
   return hides ? DOCK_DISPLAY_OPTIONS : ACCESS_DISPLAY_OPTIONS;
 }
 
@@ -637,29 +643,27 @@ function displayEntries(
 ): ReadonlyArray<SweepEntry> {
   const display = displayControl(region, values);
   if (display === null) return [];
-  return (
-    display.options
-      // Bots always stays shown: its Hidden is disabled, so no write reaches it.
-      .filter(
-        (option) =>
-          option.value !== display.current &&
-          !(region === "railBots" && option.value === "hidden"),
-      )
-      .map((option) => ({
-        id: `region-display:${region}:${option.value}`,
-        source: "region-display",
-        mirrors: display.mirrors(option.value),
-        given: NO_GIVEN,
-        write: {
-          label: `${display.ariaLabel}: ${option.label}`,
-          run: () => {
-            display.write(option.value);
-          },
+  return display.options
+    // Bots always stays shown: its Hidden is disabled, so no write reaches it.
+    .filter(
+      (option) =>
+        option.value !== display.current &&
+        !(region === "railBots" && option.value === "hidden"),
+    )
+    .map((option) => ({
+      id: `region-display:${region}:${option.value}`,
+      source: "region-display",
+      mirrors: display.mirrors(option.value),
+      given: NO_GIVEN,
+      write: {
+        label: `${display.ariaLabel}: ${option.label}`,
+        run: () => {
+          display.write(option.value);
         },
-        covers: [`display:${region}`],
-        controls: [radioControl(region, display.ariaLabel, option.label)],
-      }))
-  );
+      },
+      covers: [`display:${region}`],
+      controls: [radioControl(region, display.ariaLabel, option.label)],
+    }));
 }
 
 function positionHostEntries(
@@ -1383,9 +1387,10 @@ function providerEntries(input: SweepPlanInput): ReadonlyArray<SweepEntry> {
 
 type SegmentFieldKey =
   | "tabStripPlacement"
-  | "sideStripView"
+  | "sideTabView"
   | "taskTabLayout"
-  | "readingWidth";
+  | "readingWidth"
+  | "highlightUnread";
 
 interface SegmentFieldSpec<K extends SegmentFieldKey> {
   readonly key: K;
@@ -1447,7 +1452,7 @@ function resourceReadingsEntries(
   context: LayoutFormContext,
   given: ReadonlyArray<SweepStep>,
 ): ReadonlyArray<SweepEntry> {
-  const label = LAYOUT.definitions.resourceReadings.label;
+  const label = LAYOUT_MEMBERS.resourceReadings.label;
   const on = context.values.resourceMonitor.agentRows;
   return [
     {
@@ -1475,7 +1480,7 @@ function toolbarStyleEntries(
   context: LayoutFormContext,
   given: ReadonlyArray<SweepStep>,
 ): ReadonlyArray<SweepEntry> {
-  const label = LAYOUT.definitions.toolbarStyle.label;
+  const label = LAYOUT_MEMBERS.toolbarStyle.label;
   return TOOLBAR_STYLE_EXAMPLES.filter(
     (example) =>
       example.patch.toolbarStyle !== context.values.model.toolbarStyle,
@@ -1503,7 +1508,7 @@ function sidebarStartCollapsedEntries(
   context: LayoutFormContext,
   given: ReadonlyArray<SweepStep>,
 ): ReadonlyArray<SweepEntry> {
-  const label = LAYOUT.definitions.sidebarStartCollapsed.label;
+  const label = LAYOUT_MEMBERS.sidebarStartCollapsed.label;
   return [
     {
       id: "surface-row:sidebarStartCollapsed",
@@ -1524,11 +1529,36 @@ function sidebarStartCollapsedEntries(
   ];
 }
 
+/** The buttons by the task title: each of the menu's actions ticked on its own. */
+function taskTitleActionEntries(
+  arrangement: LayoutArrangement,
+  given: ReadonlyArray<SweepStep>,
+): ReadonlyArray<SweepEntry> {
+  return TASK_TITLE_ACTION_IDS.map((id) => {
+    const { label } = TASK_TITLE_ACTIONS[id];
+    const shown = arrangement.taskTitleActions.includes(id);
+    return {
+      id: `surface-row:taskTitleActions:${id}`,
+      source: "surface-row",
+      mirrors: null,
+      given,
+      write: {
+        label: `${LAYOUT_MEMBERS.taskTitleActions.label}: ${label} ${shown ? "off" : "on"}`,
+        run: () => {
+          setTaskTitleAction(id, !shown);
+        },
+      },
+      covers: ["definition:taskTitleActions", "arrangement:taskTitleActions"],
+      controls: [checkControl(NO_ROW, label)],
+    };
+  });
+}
+
 function mobileFooterEntries(
   context: LayoutFormContext,
   given: ReadonlyArray<SweepStep>,
 ): ReadonlyArray<SweepEntry> {
-  const label = LAYOUT.definitions.mobileFooter.label;
+  const label = LAYOUT_MEMBERS.mobileFooter.label;
   return [
     {
       id: "surface-row:mobileFooter",
@@ -1595,18 +1625,20 @@ function areaRowEntries(
         current: arrangement.taskTabLayout,
         given,
       });
-    case "sideStripView":
+    case "sideTabView":
       return segmentFieldEntries({
-        key: "sideStripView",
+        key: "sideTabView",
         label: "Side tab view",
-        options: SIDE_STRIP_VIEW_OPTIONS,
-        current: arrangement.sideStripView,
+        options: SIDE_TAB_VIEW_OPTIONS,
+        current: arrangement.sideTabView,
         given,
       });
     case "sidebarSide":
       return sidebarSideEntries(arrangement, given);
     case "sidebarStartCollapsed":
       return sidebarStartCollapsedEntries(context, given);
+    case "taskTitleActions":
+      return taskTitleActionEntries(arrangement, given);
     case "resourceReadings":
       return resourceReadingsEntries(context, given);
     case "readingWidth":
@@ -1619,6 +1651,14 @@ function areaRowEntries(
       });
     case "wideReadingWidth":
       return wideReadingWidthEntries(given);
+    case "highlightUnread":
+      return segmentFieldEntries({
+        key: "highlightUnread",
+        label: "Highlight unread messages",
+        options: HIGHLIGHT_UNREAD_OPTIONS,
+        current: arrangement.highlightUnread,
+        given,
+      });
     case "toolbarStyle":
       return toolbarStyleEntries(context, given);
     case "mobileFooter":

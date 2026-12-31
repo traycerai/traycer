@@ -1,7 +1,14 @@
 import "fake-indexeddb/auto";
 import { IDBFactory } from "fake-indexeddb";
+import { createStore } from "idb-keyval";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import { SETTINGS } from "@/lib/bots-in-tasks/__tests__/first-send-test-support";
+import { persistKey } from "@/lib/persist/keys";
+import type { ClosedHeaderTab } from "@/lib/tab-recovery/history";
+import type { DesktopWindowsBridge } from "@/lib/windows/types";
+import type { LandingDraftWorkspaceSnapshot } from "@/stores/home/landing-draft-store";
+import type { WorktreeStagingKey } from "@/stores/worktree/worktree-intent-staging-store";
 
 const USER = "user-1";
 const TARGET = {
@@ -11,6 +18,8 @@ const TARGET = {
   thread: null,
   fork: null,
   anchorTitle: null,
+  anchorText: null,
+  startMessage: null,
 } as const;
 
 async function loadStore(): Promise<
@@ -22,7 +31,26 @@ async function loadStore(): Promise<
 
 beforeEach(() => {
   globalThis.indexedDB = new IDBFactory();
+  // The staged folder picks persist here and would rehydrate the next case.
+  window.localStorage.clear();
 });
+
+type Store = typeof import("@/stores/task-bots/chat-draft-store");
+type Draft = import("@/stores/task-bots/chat-draft-store").ChatDraft;
+
+function frozenSubmission(draft: Draft): NonNullable<Draft["submission"]> {
+  return {
+    revision: 0,
+    files: [],
+    request: {
+      epicId: draft.epicId,
+      hostId: draft.hostId,
+      chatId: draft.chatId,
+      title: "",
+      parentId: null,
+    },
+  };
+}
 
 describe("a chat draft", () => {
   it("starts empty, with its own chat and message ids, and nothing sent", async () => {
@@ -62,16 +90,16 @@ describe("a chat draft", () => {
     ).toBe(6);
   });
 
-  it("holds a quote before an empty paragraph", async () => {
+  it("holds a begun paragraph with no empty one after it", async () => {
     const { createChatDraft } = await loadStore();
-    const quote: JsonContent = {
-      type: "blockquote",
-      content: [{ type: "paragraph" }],
+    const begun: JsonContent = {
+      type: "paragraph",
+      content: [{ type: "text", text: "Add a webhook: " }],
     };
 
-    const draft = await createChatDraft(TARGET, quote);
+    const draft = await createChatDraft(TARGET, begun);
 
-    expect(draft.content.content).toEqual([quote, { type: "paragraph" }]);
+    expect(draft.content.content).toEqual([begun]);
   });
 
   it("keeps its target, thread, fork and ids through a restart", async () => {
@@ -215,17 +243,7 @@ describe("closing a chat draft", () => {
     const { createChatDraft, changeChatDraft, closeChatDraft, readChatDraft } =
       await loadStore();
     const draft = await createChatDraft(TARGET, null);
-    const submission = {
-      revision: 0,
-      files: [],
-      request: {
-        epicId: draft.epicId,
-        hostId: draft.hostId,
-        chatId: draft.chatId,
-        title: "",
-        parentId: null,
-      },
-    };
+    const submission = frozenSubmission(draft);
     await changeChatDraft(draft, (current) => ({
       ...current,
       submission,
@@ -238,9 +256,6 @@ describe("closing a chat draft", () => {
     );
   });
 });
-
-type Store = typeof import("@/stores/task-bots/chat-draft-store");
-type Draft = import("@/stores/task-bots/chat-draft-store").ChatDraft;
 
 const BLOB = new File([new Uint8Array([1, 2, 3])], "notes.txt", {
   type: "text/plain",
@@ -259,17 +274,7 @@ async function inState(
     files: [
       { hash: "h", fileName: "notes.txt", mediaType: "text/plain", file: BLOB },
     ],
-    submission: {
-      revision: 0,
-      files: [],
-      request: {
-        epicId: current.epicId,
-        hostId: current.hostId,
-        chatId: current.chatId,
-        title: "",
-        parentId: null,
-      },
-    },
+    submission: frozenSubmission(current),
     destination: state === "done" ? current.chatId : null,
     issue:
       state === "done"
@@ -284,6 +289,286 @@ async function inState(
   }));
   return draft;
 }
+
+/**
+ * The store and the two workspace stores it clears, from one module graph, so a
+ * case reads the same instances that closing a draft writes.
+ */
+async function loadStoreWithWorkspace() {
+  const store = await loadStore();
+  const staging =
+    await import("@/stores/worktree/worktree-intent-staging-store");
+  const snapshots =
+    await import("@/stores/worktree/seeded-workspace-snapshot-store");
+  const keyOf = (draft: Draft, hostId: string): WorktreeStagingKey => ({
+    surface: "owner",
+    hostId,
+    epicId: draft.epicId,
+    ownerKind: "chat",
+    ownerId: draft.id,
+  });
+  const stageIntent = (key: WorktreeStagingKey): void => {
+    staging.useWorktreeIntentStagingStore.getState().setIntent(key, {
+      entries: [
+        {
+          kind: "local",
+          workspacePath: "/repo/app",
+          repoIdentifier: null,
+          isPrimary: true,
+        },
+      ],
+    });
+  };
+  const stageSnapshot = (key: WorktreeStagingKey): void => {
+    snapshots.useSeededWorkspaceSnapshotStore.getState().setSnapshot(key, {
+      folders: ["/repo/app"],
+      folderInfoByPath: {},
+      primaryPath: "/repo/app",
+    });
+  };
+  return { store, staging, snapshots, keyOf, stageIntent, stageSnapshot };
+}
+
+describe("closing a bot draft that has folders picked", () => {
+  it("forgets them with the draft, on every computer it was pointed at", async () => {
+    const { store, staging, snapshots, keyOf, stageIntent, stageSnapshot } =
+      await loadStoreWithWorkspace();
+    const draft = await store.createChatDraft(TARGET, null);
+    const current = keyOf(draft, TARGET.hostId);
+    const switchedAwayFrom = keyOf(draft, "host-2");
+    stageIntent(current);
+    stageSnapshot(current);
+    // Leaving a computer drops its snapshot but keeps the pick staged there.
+    stageIntent(switchedAwayFrom);
+
+    await store.closeChatDraft(USER, draft.id);
+
+    expect(staging.readStagedWorktreeIntent(current)).toBeNull();
+    expect(staging.readStagedWorktreeIntent(switchedAwayFrom)).toBeNull();
+    expect(snapshots.readSeededWorkspaceSnapshot(current)).toBeNull();
+  });
+
+  it("keeps them for a draft it keeps for a retry", async () => {
+    const { store, staging, snapshots, keyOf, stageIntent, stageSnapshot } =
+      await loadStoreWithWorkspace();
+    const draft = await inState(store, USER, "unconfirmed");
+    const current = keyOf(draft, TARGET.hostId);
+    stageIntent(current);
+    stageSnapshot(current);
+
+    await store.closeChatDraft(USER, draft.id);
+
+    expect(staging.readStagedWorktreeIntent(current)).not.toBeNull();
+    expect(snapshots.readSeededWorkspaceSnapshot(current)).not.toBeNull();
+  });
+});
+
+describe("who chose a bot draft's computer", () => {
+  it("lets the rule and a hold move it, and a person's pick end both", async () => {
+    const store = await loadStore();
+    const draft = await store.createChatDraft(
+      { ...TARGET, hostChosenBy: "rule" },
+      null,
+    );
+
+    await store.setChatDraftHost(draft, "host-2", "rule");
+    await store.setChatDraftHost(draft, "host-3", "hold");
+    const held = await store.readChatDraft(USER, draft.id);
+    await store.setChatDraftHost(draft, "host-4", "rule");
+    const letGo = await store.readChatDraft(USER, draft.id);
+
+    expect(held).toMatchObject({ hostId: "host-3", hostChosenBy: "hold" });
+    expect(letGo).toMatchObject({ hostId: "host-4", hostChosenBy: "rule" });
+  });
+
+  it("never lets an automatic host replace a person's", async () => {
+    const store = await loadStore();
+    const draft = await store.createChatDraft(
+      { ...TARGET, hostChosenBy: "rule" },
+      null,
+    );
+    await store.setChatDraftHost(draft, "host-2", "person");
+
+    await store.setChatDraftHost(draft, "host-3", "rule");
+    await store.setChatDraftHost(draft, "host-4", "hold");
+
+    expect(await store.readChatDraft(USER, draft.id)).toMatchObject({
+      hostId: "host-2",
+      hostChosenBy: "person",
+    });
+  });
+
+  it("never moves a draft saved by an earlier app, which has no chooser, except by a person", async () => {
+    const store = await loadStore();
+    const draft = await store.createChatDraft(TARGET, null);
+    expect(draft.hostChosenBy).toBeUndefined();
+
+    await store.setChatDraftHost(draft, "host-2", "rule");
+    await store.setChatDraftHost(draft, "host-3", "hold");
+    const unmoved = await store.readChatDraft(USER, draft.id);
+    await store.setChatDraftHost(draft, "host-4", "person");
+
+    expect(unmoved).toMatchObject({ hostId: TARGET.hostId });
+    expect(unmoved?.hostChosenBy).toBeUndefined();
+    expect(await store.readChatDraft(USER, draft.id)).toMatchObject({
+      hostId: "host-4",
+      hostChosenBy: "person",
+    });
+  });
+
+  it("holds the host it already has without dropping what was chosen on it", async () => {
+    const store = await loadStore();
+    const draft = await store.createChatDraft(
+      { ...TARGET, hostChosenBy: "rule" },
+      null,
+    );
+    await store.setChatDraftWorkspace(draft, TARGET.hostId, PICKED);
+
+    await store.setChatDraftHost(draft, TARGET.hostId, "hold");
+
+    expect(await store.readChatDraft(USER, draft.id)).toMatchObject({
+      hostId: TARGET.hostId,
+      hostChosenBy: "hold",
+      workspace: PICKED,
+    });
+  });
+});
+
+describe("a bot draft's computer and settings", () => {
+  it("can be picked again until its send is frozen, and not after", async () => {
+    const store = await loadStore();
+    const draft = await store.createChatDraft(TARGET, null);
+    await store.setChatDraftHost(draft, "host-2", "person");
+    await store.recordDraftPick(draft, {}, SETTINGS);
+    const picked = await store.readChatDraft(USER, draft.id);
+    expect(picked).toMatchObject({ hostId: "host-2", settings: SETTINGS });
+    await store.changeChatDraft(draft, (current) => ({
+      ...current,
+      submission: frozenSubmission(current),
+    }));
+
+    await store.setChatDraftHost(draft, "host-3", "person");
+    await store.recordDraftPick(
+      draft,
+      {},
+      { ...SETTINGS, model: "claude-opus" },
+    );
+
+    expect(await store.readChatDraft(USER, draft.id)).toMatchObject({
+      hostId: "host-2",
+      settings: SETTINGS,
+      revision: 2,
+    });
+  });
+});
+
+const PICKED: LandingDraftWorkspaceSnapshot = {
+  folders: ["/repo/app"],
+  folderInfoByPath: {
+    "/repo/app": {
+      path: "/repo/app",
+      name: "app",
+      repoIdentifier: null,
+      hostId: TARGET.hostId,
+    },
+  },
+  primaryPath: "/repo/app",
+};
+
+describe("a draft's task folders", () => {
+  it("are stored with the draft, an emptied pick included, and read back after a restart", async () => {
+    const first = await loadStore();
+    const draft = await first.createChatDraft(TARGET, null);
+    await first.setChatDraftWorkspace(draft, TARGET.hostId, PICKED);
+
+    const second = await loadStore();
+    expect((await second.readChatDraft(USER, draft.id))?.workspace).toEqual(
+      PICKED,
+    );
+
+    // An emptied pick is a choice of its own: `null` would seed folders again.
+    const emptied = { folders: [], folderInfoByPath: {}, primaryPath: null };
+    await second.setChatDraftWorkspace(draft, TARGET.hostId, emptied);
+
+    const third = await loadStore();
+    const stored = await third.readChatDraft(USER, draft.id);
+    expect(stored?.workspace).toEqual(emptied);
+    expect(stored?.revision).toBe(2);
+  });
+
+  it.each<{
+    readonly draftIs: string;
+    readonly arrange: (current: Draft) => Draft;
+    readonly editedOn: string;
+  }>([
+    {
+      draftIs: "on another computer than the edit",
+      arrange: (current) => current,
+      editedOn: "host-2",
+    },
+    {
+      draftIs: "a fork",
+      arrange: (current) => ({
+        ...current,
+        thread: { botChatId: "bot-1", anchorMessageId: null, anchorAt: null },
+        fork: {
+          forkSource: {
+            boundary: "assistantMessage" as const,
+            sourceChatId: "bot-1",
+            assistantMessageId: "a-1",
+            interviewBlockId: null,
+            carriedInterviews: "settled" as const,
+            sourceOwnerUserId: null,
+          },
+          worktreeIntent: null,
+        },
+      }),
+      editedOn: TARGET.hostId,
+    },
+    {
+      draftIs: "frozen for sending",
+      arrange: (current) => ({
+        ...current,
+        submission: frozenSubmission(current),
+      }),
+      editedOn: TARGET.hostId,
+    },
+    {
+      draftIs: "already delivered",
+      arrange: (current) => ({ ...current, destination: current.chatId }),
+      editedOn: TARGET.hostId,
+    },
+  ])(
+    "are not written to a draft that is $draftIs",
+    async ({ arrange, editedOn }) => {
+      const store = await loadStore();
+      const draft = await store.createChatDraft(TARGET, null);
+      const arranged = await store.changeChatDraft(draft, arrange);
+
+      await store.setChatDraftWorkspace(draft, editedOn, PICKED);
+
+      expect(await store.readChatDraft(USER, draft.id)).toEqual(arranged);
+    },
+  );
+
+  it("are dropped when the draft moves to another computer", async () => {
+    const store = await loadStore();
+    const draft = await store.createChatDraft(TARGET, null);
+    const picked = await store.setChatDraftWorkspace(
+      draft,
+      TARGET.hostId,
+      PICKED,
+    );
+    expect(picked?.workspace).toEqual(PICKED);
+
+    await store.setChatDraftHost(draft, "host-2", "person");
+
+    expect(await store.readChatDraft(USER, draft.id)).toMatchObject({
+      hostId: "host-2",
+      workspace: null,
+    });
+  });
+});
 
 describe("closing a chat draft the host refused for good", () => {
   it("deletes it with its local files, from storage and from the published map", async () => {
@@ -305,6 +590,100 @@ describe("closing a chat draft the host refused for good", () => {
     expect((await store.readChatDraft(USER, draft.id))?.files).toHaveLength(1);
   });
 });
+
+/** Makes this a desktop window whose main answers `snapshot` for who holds which task. */
+async function connectWindow(
+  snapshot: DesktopWindowsBridge["ownership"]["snapshot"],
+): Promise<typeof import("@/lib/windows/desktop-epic-ownership")> {
+  const ownership = await import("@/lib/windows/desktop-epic-ownership");
+  const { createDesktopWindowsBridgeForTests } =
+    await import("@/lib/windows/test-support/desktop-windows-bridge");
+  const bridge = createDesktopWindowsBridgeForTests(
+    { claims: [], releases: [], focusRequests: [], perWindowUpdates: [] },
+    { ok: true },
+  );
+  ownership.setDesktopEpicOwnershipBridge({
+    ...bridge,
+    ownership: { ...bridge.ownership, snapshot },
+  });
+  return ownership;
+}
+
+/** A closed task tab that holds `draft`. */
+function taskTabWith(draft: Draft): ClosedHeaderTab {
+  return {
+    kind: "epic",
+    tab: { tabId: `tab-of-${draft.id}`, epicId: draft.epicId, name: "A task" },
+    canvas: {
+      root: {
+        kind: "pane",
+        id: "pane-1",
+        tabInstanceIds: ["tile-1"],
+        activeTabId: "tile-1",
+        previewTabId: null,
+        activationHistory: ["tile-1"],
+      },
+      activePaneId: "pane-1",
+      tilesByInstanceId: {
+        "tile-1": {
+          type: "chat-draft",
+          id: draft.id,
+          instanceId: "tile-1",
+          name: "New chat",
+          hostId: draft.hostId,
+        },
+      },
+      sizesByGroupId: {},
+    },
+    index: 0,
+  };
+}
+
+/** Closes a task tab holding `draft` in window `windowId`, as its history saves it. */
+async function closeTaskTabIn(windowId: string, draft: Draft): Promise<void> {
+  const history = await import("@/lib/tab-recovery/history");
+  Reflect.set(globalThis, "runnerHost", { windows: { windowId } });
+  try {
+    await history.configureTabRecoveryHistory(draft.userId);
+    history.recordClosedHeaderTab(taskTabWith(draft));
+    await history.flushTabRecoveryHistory();
+  } finally {
+    Reflect.deleteProperty(globalThis, "runnerHost");
+  }
+}
+
+/** Lets nothing be read from or saved to the lists of closed tabs until the returned call. */
+async function holdClosedTabLists(): Promise<() => void> {
+  const lists = createStore(persistKey("tab-recovery"), "history");
+  const taken = Promise.withResolvers<void>();
+  let held = true;
+  void lists("readwrite", (list) => {
+    const hold = (): void => {
+      taken.resolve();
+      if (held) list.count().onsuccess = hold;
+    };
+    list.count().onsuccess = hold;
+    return Promise.resolve();
+  });
+  await taken.promise;
+  return () => {
+    held = false;
+  };
+}
+
+/** Runs `run` once a sweep has asked for the lists of closed tabs. */
+function asClosedTabsAreRead(run: () => void): void {
+  const spy = vi
+    .spyOn(IDBObjectStore.prototype, "getAll")
+    .mockImplementationOnce(function (this: IDBObjectStore, ...args) {
+      spy.mockRestore();
+      const read = this.getAll(...args);
+      if (this.transaction.db.name === persistKey("tab-recovery")) run();
+      // Another part of the app read its own database first.
+      else asClosedTabsAreRead(run);
+      return read;
+    });
+}
 
 describe("sweeping the drafts of closed tabs", () => {
   it("deletes closed drafts that were never sent, were refused for good, or were confirmed clean", async () => {
@@ -358,15 +737,193 @@ describe("sweeping the drafts of closed tabs", () => {
     expect(await store.readChatDraft("user-2", theirs.id)).toBeDefined();
   });
 
+  it("keeps every draft it has not judged once the layout read is no longer the account's", async () => {
+    const store = await loadStore();
+    const drafts = [
+      await inState(store, USER, "unsent"),
+      await inState(store, USER, "unsent"),
+    ];
+    const remove = vi.spyOn(IDBCursor.prototype, "delete");
+    try {
+      await store.sweepClosedChatDrafts(USER, () =>
+        remove.mock.calls.length === 0 ? new Set() : null,
+      );
+    } finally {
+      remove.mockRestore();
+    }
+
+    const kept = await Promise.all(
+      drafts.map((draft) => store.readChatDraft(USER, draft.id)),
+    );
+    expect(kept.filter((draft) => draft !== undefined)).toHaveLength(1);
+  });
+
+  it("keeps a draft while any window can reopen the closed tab it is in, and deletes it after", async () => {
+    const store = await loadStore();
+    const reopenable = await inState(store, USER, "unsent");
+    const closed = await inState(store, USER, "unsent");
+    await closeTaskTabIn("window-2", reopenable);
+
+    await store.sweepClosedChatDrafts(USER, new Set());
+    expect(await store.readChatDraft(USER, reopenable.id)).toEqual(reopenable);
+    expect(await store.readChatDraft(USER, closed.id)).toBeUndefined();
+
+    const history = await import("@/lib/tab-recovery/history");
+    for (const { id } of history.useTabRecoveryHistory.getState().entries)
+      history.removeRecoveryEntry(id);
+    await history.flushTabRecoveryHistory();
+    await store.sweepClosedChatDrafts(USER, new Set());
+    expect(await store.readChatDraft(USER, reopenable.id)).toBeUndefined();
+  });
+
+  it("keeps a draft whose tab was closed before the saved list of closed tabs has loaded", async () => {
+    const store = await loadStore();
+    const history = await import("@/lib/tab-recovery/history");
+    const draft = await inState(store, USER, "unsent");
+    const release = await holdClosedTabLists();
+    const loaded = history.configureTabRecoveryHistory(USER);
+    history.recordClosedHeaderTab(taskTabWith(draft));
+    asClosedTabsAreRead(release);
+
+    await store.sweepClosedChatDrafts(USER, new Set());
+
+    expect(await store.readChatDraft(USER, draft.id)).toEqual(draft);
+    await loaded;
+  });
+
+  it("keeps a draft whose closed tab waits to be saved behind another one", async () => {
+    const store = await loadStore();
+    const history = await import("@/lib/tab-recovery/history");
+    const before = await inState(store, USER, "unsent");
+    const draft = await inState(store, USER, "unsent");
+    await history.configureTabRecoveryHistory(USER);
+    await history.flushTabRecoveryHistory();
+    const release = await holdClosedTabLists();
+    history.recordClosedHeaderTab(taskTabWith(before));
+    history.recordClosedHeaderTab(taskTabWith(draft));
+    asClosedTabsAreRead(release);
+
+    await store.sweepClosedChatDrafts(USER, new Set());
+
+    expect(await store.readChatDraft(USER, draft.id)).toEqual(draft);
+    await history.flushTabRecoveryHistory();
+  });
+
+  it("deletes nothing when the account signs out while the closed tabs are read", async () => {
+    const store = await loadStore();
+    const draft = await inState(store, USER, "unsent");
+    let openIds: ReadonlySet<string> | null = new Set();
+    asClosedTabsAreRead(() => {
+      openIds = null;
+    });
+
+    await store.sweepClosedChatDrafts(USER, () => openIds);
+
+    expect(await store.readChatDraft(USER, draft.id)).toEqual(draft);
+  });
+
+  it("keeps a draft whose tab is reopened while the closed tabs are read", async () => {
+    const store = await loadStore();
+    const draft = await inState(store, USER, "unsent");
+    const openIds = new Set<string>();
+    asClosedTabsAreRead(() => openIds.add(draft.id));
+
+    await store.sweepClosedChatDrafts(USER, () => new Set(openIds));
+
+    expect(await store.readChatDraft(USER, draft.id)).toEqual(draft);
+  });
+
+  it("keeps a draft whose tab is reopened and then moved to another window", async () => {
+    const store = await loadStore();
+    const openIds = new Set<string>();
+    await connectWindow(() => {
+      openIds.add(draft.id);
+      return Promise.resolve([]);
+    });
+    const draft = await inState(store, USER, "unsent");
+    asClosedTabsAreRead(() => openIds.clear());
+
+    await store.sweepClosedChatDrafts(USER, () => new Set(openIds));
+
+    expect(await store.readChatDraft(USER, draft.id)).toEqual(draft);
+  });
+
+  it("neither deletes nor hands over a draft another window takes over meanwhile", async () => {
+    const store = await loadStore();
+    await connectWindow(async () => {
+      await sibling.sweepClosedChatDrafts(USER, new Set([unsent.id, sent.id]));
+      return [];
+    });
+    const unsent = await inState(store, USER, "unsent");
+    const sent = await inState(store, USER, "done");
+    await store.saveChatDraftLater(sent, () => ({ type: "doc", content: [] }));
+    const sibling = await loadStore();
+
+    const owed = await store.sweepClosedChatDrafts(USER, new Set());
+
+    expect(owed).toEqual([]);
+    for (const { id } of [unsent, sent])
+      expect(await store.readChatDraft(USER, id)).toBeDefined();
+  });
+
+  it("keeps a draft open in another window although main did not answer that window", async () => {
+    const store = await loadStore();
+    const draft = await inState(store, USER, "unsent");
+    const sibling = await loadStore();
+    await connectWindow(() => Promise.resolve(null));
+
+    await sibling.sweepClosedChatDrafts(USER, new Set([draft.id]));
+    await store.sweepClosedChatDrafts(USER, new Set());
+
+    expect(await store.readChatDraft(USER, draft.id)).toBeDefined();
+  });
+
+  it("deletes nothing when the closed tabs cannot be read", async () => {
+    const store = await loadStore();
+    const draft = await inState(store, USER, "unsent");
+    const unreadable = vi
+      .spyOn(IDBObjectStore.prototype, "getAll")
+      .mockImplementation(() => {
+        throw new Error("unreadable");
+      });
+    try {
+      await expect(
+        store.sweepClosedChatDrafts(USER, new Set()),
+      ).rejects.toThrow("unreadable");
+    } finally {
+      unreadable.mockRestore();
+    }
+
+    expect(await store.readChatDraft(USER, draft.id)).toEqual(draft);
+  });
+
+  it("deletes nothing when main does not answer for the window's account", async () => {
+    const store = await loadStore();
+    await connectWindow(() => Promise.resolve(null));
+    const draft = await inState(store, USER, "unsent");
+
+    await store.sweepClosedChatDrafts(USER, new Set());
+
+    expect(await store.readChatDraft(USER, draft.id)).toEqual(draft);
+  });
+
+  it("deletes nothing when the window's account changes before main answers", async () => {
+    const store = await loadStore();
+    let admission = 1;
+    const ownership = await connectWindow(() => {
+      admission = 2;
+      return Promise.resolve([]);
+    });
+    ownership.setOwnershipAdmission(() => admission);
+    const draft = await inState(store, USER, "unsent");
+
+    await store.sweepClosedChatDrafts(USER, new Set());
+
+    expect(await store.readChatDraft(USER, draft.id)).toEqual(draft);
+  });
+
   it("keeps drafts opened or marked open while the ownership snapshot is in flight, and deletes pre-existing closed ones", async () => {
     const store = await loadStore();
-    const ownership = await import("@/lib/windows/desktop-epic-ownership");
-    const { createDesktopWindowsBridgeForTests } =
-      await import("@/lib/windows/test-support/desktop-windows-bridge");
-    const baseBridge = createDesktopWindowsBridgeForTests(
-      { claims: [], releases: [], focusRequests: [], perWindowUpdates: [] },
-      { ok: true },
-    );
     const snapshotStarted = Promise.withResolvers<void>();
     const snapshotAnswer = Promise.withResolvers<
       Array<{
@@ -375,15 +932,9 @@ describe("sweeping the drafts of closed tabs", () => {
         readonly windowId: string;
       }>
     >();
-    ownership.setDesktopEpicOwnershipBridge({
-      ...baseBridge,
-      ownership: {
-        ...baseBridge.ownership,
-        snapshot: () => {
-          snapshotStarted.resolve();
-          return snapshotAnswer.promise;
-        },
-      },
+    const ownership = await connectWindow(() => {
+      snapshotStarted.resolve();
+      return snapshotAnswer.promise;
     });
     try {
       const closed = await inState(store, USER, "unsent");

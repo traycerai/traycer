@@ -201,7 +201,7 @@ describe("doc-update translates to hostStateVectorBase64: null, always - this wi
     // every adapter, where it would be enforced three times and eventually
     // only twice". Dropping it HERE was that prediction coming true - a
     // delayed update from a generation a reseed had replaced reached
-    // `ArtifactRoomTier.applyUpdate` with nothing left to compare against, and
+    // `ArtifactBodyTier.applyUpdate` with nothing left to compare against, and
     // `Y.applyUpdate` spliced two histories that share no ancestor.
     const translated = laneBodyTranslationOf(docUpdate());
     if (

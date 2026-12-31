@@ -75,11 +75,16 @@ export interface BrowserCookieChangeObserverOptions {
    * One window's delta, and the entries of its `removedKeys` that ended a
    * session cookie. That list never goes on the wire: each home's send reads
    * it to leave those removals out for a home below `browser.sessions@2.7`.
+   * `justUsed`: a change in it came as the person used the site
+   * ({@link isJustUsed}).
    */
   readonly emit: (
     delta: BrowserPrimaryProfileDelta,
     sessionCookieRemovals: readonly BrowserPrimaryProfileRemovedCookieKey[],
+    justUsed: boolean,
   ) => void;
+  /** Whether the person has just used a page of `site`, a registrable domain. */
+  readonly isJustUsed: (site: string) => boolean;
   /**
    * This jar's OWN browsing wrote `key` - the desktop owns it from here on,
    * whatever an earlier observed frame contributed (universal-sign-in ticket
@@ -224,6 +229,11 @@ interface CoalescingWindow {
    * delta has carried it out yet.
    */
   siteRemoved: boolean;
+  /**
+   * A page's own change of a cookie, not Chromium's housekeeping nor a host's
+   * sign-in written here, came as the person used the site.
+   */
+  justUsed: boolean;
 }
 
 /** A failed slice read is retried this many times before its window drops. */
@@ -548,6 +558,13 @@ export class BrowserCookieChangeObserver {
       window.siteRemoved = true;
       this.options.onSiteRemoval(scope);
     }
+    if (
+      !window.justUsed &&
+      (!removed ||
+        (!HOUSEKEEPING_REMOVAL_CAUSES.has(cause) && cause !== "overwrite"))
+    ) {
+      window.justUsed = this.options.isJustUsed(scope);
+    }
     if (normalized === null) return;
     const keyId = cookieKeyId(normalized);
     if (!removed) {
@@ -646,6 +663,7 @@ export class BrowserCookieChangeObserver {
       }, BROWSER_COOKIE_DELTA_MAX_WAIT_MS),
       failedReads: 0,
       siteRemoved: false,
+      justUsed: false,
     };
     this.windows.set(domain, window);
     return window;
@@ -712,7 +730,11 @@ export class BrowserCookieChangeObserver {
       return;
     }
     try {
-      this.options.emit(slice.delta, slice.sessionCookieRemovals);
+      this.options.emit(
+        slice.delta,
+        slice.sessionCookieRemovals,
+        window.justUsed,
+      );
     } catch (error) {
       log.warn("[browser-view] cookie delta capture failed", {
         error: describeLogError(error),
@@ -752,6 +774,7 @@ export class BrowserCookieChangeObserver {
     }
     window.failedReads = Math.max(window.failedReads, failed.failedReads + 1);
     if (failed.siteRemoved) window.siteRemoved = true;
+    if (failed.justUsed) window.justUsed = true;
   }
 
   /** Removals a site's instruction, waiting on a read, carries instead. */

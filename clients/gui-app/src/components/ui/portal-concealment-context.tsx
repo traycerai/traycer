@@ -12,7 +12,7 @@ import { createContext, useContext } from "react";
  * Context crosses portals, so this carries the concealment over the boundary
  * the styling cannot.
  *
- * Consumers un-present the way `usePaneAwareContentGuard` does: return null
+ * Consumers un-present the way `PaneFocusedContent` does: return null
  * for the portal CONTENT only, keeping the logical open state and any staged
  * form state in the owning component — both live on fibers inside the
  * concealed (state-preserving) subtree — so the surface re-presents intact

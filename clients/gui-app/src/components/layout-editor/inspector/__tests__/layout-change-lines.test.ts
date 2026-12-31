@@ -73,6 +73,26 @@ describe("a display change and a style change are two separate lines", () => {
   });
 });
 
+it("names the message button position change and restores the session's original choice", () => {
+  const entry = snapshotWithOverrides({
+    messageButtons: { position: "beside" },
+  });
+  const current = snapshotWithOverrides({
+    messageButtons: { position: "below" },
+  });
+
+  const { styles } = sessionChangeLines(entry, current);
+  expect(styles).toMatchObject([
+    {
+      key: "messageButtons.position",
+      label: "Message buttons: Position",
+      before: "Beside",
+      after: "Below",
+    },
+  ]);
+  expect(revertSessionLine(current, entry, styles[0].revert)).toEqual(entry);
+});
+
 describe("a non-`style`-keyed style row (Model's Reasoning control)", () => {
   it("names the line by the row's own label, and words the value by its example", () => {
     const snapshot = snapshotWithOverrides({
@@ -90,10 +110,10 @@ describe("a non-`style`-keyed style row (Model's Reasoning control)", () => {
   });
 });
 
-describe("a dock member's Chip+Hidden is one setting, not two", () => {
+describe("a dock member's Full row+Hidden is one setting, not two", () => {
   it("folds shown and size into one line, reverted as one step", () => {
     const snapshot = snapshotWithOverrides({
-      runningAgents: { shown: "hidden", size: "chip" },
+      runningAgents: { shown: "hidden", size: "full" },
     });
 
     const result = lines(snapshot);
@@ -212,6 +232,21 @@ describe("arrangementChangeLine - Reading width", () => {
   });
 });
 
+describe("arrangementChangeLine - Highlight unread messages", () => {
+  it("words the choice and its shipped default as the control does", () => {
+    const line = arrangementChangeLine({
+      kind: "field",
+      field: "highlightUnread",
+      current: "worth-reading",
+      baseline: "all",
+    });
+
+    expect(line.label).toBe("Highlight unread messages");
+    expect(line.current).toBe("Important only");
+    expect(line.baseline).toBe("Default: All updates");
+  });
+});
+
 /**
  * `wideReadingWidthPx` is a continuous number, not one of a small option set
  * like `readingWidth` above - `fieldWord` formats it directly rather than
@@ -231,6 +266,21 @@ describe("arrangementChangeLine - Wide column width", () => {
     expect(line.baseline).toBe(
       `Default: ${DEFAULT_ARRANGEMENT.wideReadingWidthPx}px`,
     );
+  });
+});
+
+describe("arrangementChangeLine - Buttons by the task title", () => {
+  it("names the chosen buttons, and None for the shipped list", () => {
+    const line = arrangementChangeLine({
+      kind: "field",
+      field: "taskTitleActions",
+      current: ["dashboard", "cleanUpWorktrees"],
+      baseline: DEFAULT_ARRANGEMENT.taskTitleActions,
+    });
+
+    expect(line.label).toBe("Buttons by the task title");
+    expect(line.current).toBe("Dashboard, Clean up worktrees");
+    expect(line.baseline).toBe("Default: None");
   });
 });
 
@@ -298,7 +348,7 @@ describe("sessionChangeLines", () => {
       const entry = sessionSnapshot("default", {}, DEFAULT_ARRANGEMENT);
       const current = sessionSnapshot(
         "default",
-        { runningAgents: { shown: "hidden", size: "chip" } },
+        { runningAgents: { shown: "hidden", size: "full" } },
         DEFAULT_ARRANGEMENT,
       );
 
@@ -349,12 +399,7 @@ describe("sessionChangeLines", () => {
         },
       });
 
-      // Minimap and Home tab read identically under both presets, so a
-      // switch between them names no line for either.
       expect(lines.styles.some((line) => line.label === "Minimap")).toBe(false);
-      expect(lines.styles.some((line) => line.label === "Home tab")).toBe(
-        false,
-      );
     });
   });
 
@@ -383,7 +428,7 @@ describe("sessionChangeLines", () => {
         {},
         {
           ...DEFAULT_ARRANGEMENT,
-          sidebarSide: "right",
+          sidebarSide: "left",
         },
       );
 
@@ -392,16 +437,16 @@ describe("sessionChangeLines", () => {
       expect(lines.arrangement).toContainEqual({
         key: "sidebarSide",
         label: "Sidebar side",
-        before: "Left",
-        after: "Right",
+        before: "Right",
+        after: "Left",
         revert: {
           kind: "changes",
           changes: [
             {
               kind: "field",
               field: "sidebarSide",
-              current: "right",
-              baseline: "left",
+              current: "left",
+              baseline: "right",
             },
           ],
         },
@@ -469,7 +514,7 @@ describe("sessionChangeLines", () => {
       const entry = sessionSnapshot("default", {}, DEFAULT_ARRANGEMENT);
       const changed: LayoutArrangement = {
         ...DEFAULT_ARRANGEMENT,
-        sidebarSide: "right",
+        sidebarSide: "left",
       };
       const reverted: LayoutArrangement = {
         ...changed,
@@ -526,7 +571,7 @@ describe("revertSessionLine", () => {
       const current = sessionSnapshot(
         "default",
         {
-          runningAgents: { shown: "hidden", size: "chip" },
+          runningAgents: { shown: "hidden", size: "full" },
           mic: { shown: "hidden" },
         },
         DEFAULT_ARRANGEMENT,
@@ -567,7 +612,7 @@ describe("revertSessionLine", () => {
       // The preset switch itself, and the other value it visibly moved,
       // survive this one line's revert untouched.
       expect(afterKeys).toContain("preset");
-      expect(afterKeys).toContain("runningAgents.display");
+      expect(afterKeys).toContain("thinking.display");
     });
   });
 
@@ -579,7 +624,7 @@ describe("revertSessionLine", () => {
         {},
         {
           ...DEFAULT_ARRANGEMENT,
-          sidebarSide: "right",
+          sidebarSide: "left",
           minimapSide: "left",
         },
       );
@@ -689,7 +734,7 @@ describe("revertSessionLine", () => {
         {},
         {
           ...DEFAULT_ARRANGEMENT,
-          sidebarSide: "right",
+          sidebarSide: "left",
         },
       );
       const lines = sessionChangeLines(entry, current);
@@ -700,7 +745,7 @@ describe("revertSessionLine", () => {
 
       expect(result.basePreset).toBe(entry.basePreset);
       expect(result.overrides).toEqual(entry.overrides);
-      expect(result.arrangement.sidebarSide).toBe("right");
+      expect(result.arrangement.sidebarSide).toBe("left");
 
       expect(styleKeys(result, entry)).toEqual([]);
       expect(arrangementKeys(result, entry)).toEqual(["sidebarSide"]);
@@ -716,7 +761,7 @@ describe("revertSession", () => {
       {},
       {
         ...DEFAULT_ARRANGEMENT,
-        sidebarSide: "right",
+        sidebarSide: "left",
         hiddenProviders: [USAGE_PROVIDER_IDS[0]],
       },
     );

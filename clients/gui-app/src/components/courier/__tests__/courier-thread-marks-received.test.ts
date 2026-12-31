@@ -60,7 +60,7 @@ describe("courierThreadMarks received exchange rows", () => {
       now: AT,
       unseen: { after: AT - 1, upTo: AT + 1 },
       greetedAt: null,
-      group: true,
+      teamChat: true,
       viewerUserId: null,
       ownerUserId: null,
       authors: null,

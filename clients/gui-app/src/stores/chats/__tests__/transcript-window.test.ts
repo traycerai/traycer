@@ -1,3 +1,10 @@
+import {
+  displayedIds,
+  rememberDrawnScreen,
+  forgetDrawnScreens,
+} from "../drawn-screen";
+import { model } from "./transcript-list-rows-fixtures";
+import { transcriptListRows } from "../transcript-list-rows";
 import { describe, expect, it } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ImageResolutionEntry } from "@traycer/protocol/persistence/epic/schemas";
@@ -30,12 +37,15 @@ import {
   applyIndexChange,
   applyRangeResponse,
   applySkeletonChunk,
+  receivedOrdinals,
+  rangeCoveredByPrefix,
+  skeletonOrdinalByRowId,
   applyWindowedSnapshot,
+  classifyRewrittenRows,
   emptyTranscriptWindow,
   evictTranscriptWindowToBudget,
   holdsEveryRecordFrom,
   hydratedRecords,
-  isActiveTurnStreamingEcho,
   mapWindowMessages,
   rangeRecordsInstalled,
   planTranscriptHydration,
@@ -50,6 +60,7 @@ import {
   unhydratedRowCount,
   updateWindowMessage,
   TRANSCRIPT_WINDOW_MAX_BYTES,
+  type RewrittenRows,
   type TranscriptWindow,
 } from "@/stores/chats/transcript-window";
 
@@ -1049,7 +1060,7 @@ describe("the carried skeleton", () => {
     expect(second.carriedSkeleton).toBe(held.skeleton);
   });
 
-  it("a second void after a partial replacement carries the partial skeleton", () => {
+  it("a second void after a partial replacement still names the drawn tail", () => {
     const voided = reindexed(windowWithSkeleton(4), { epoch: 2, rowCount: 5 });
     const partial = applySkeletonChunk(voided, {
       epoch: 2,
@@ -1059,11 +1070,159 @@ describe("the carried skeleton", () => {
     });
     const second = reindexed(partial, { epoch: 3, rowCount: 5 });
 
-    expect(second.carriedSkeleton).toBe(partial.skeleton);
-    expect(second.carriedSkeleton.map((entry) => entry?.rowId)).toEqual([
-      "row-new-0",
-      "row-new-1",
+    expect(second.carriedSkeleton).toBe(voided.carriedSkeleton);
+    expect(second.carriedSkeleton).toHaveLength(4);
+  });
+
+  it("keeps the pre-stream order if a same-epoch prefix duplicates an inherited id and is interrupted", () => {
+    const original = windowWithSkeleton(4);
+    const { epoch } = original;
+    const replacing = rebuildSnapshot(original, { epoch, rowCount: 4 });
+    const partial = applySkeletonChunk(replacing, {
+      epoch,
+      fromOrdinal: 0,
+      entries: [skeletonEntry("row-1", 0)],
+      isFinal: false,
+    });
+    expect(partial.skeleton.slice(0, 2).map((e) => e?.rowId)).toEqual([
+      "row-1",
+      "row-1",
     ]);
+    expect(receivedOrdinals(partial).get("row-1")).toBe(0);
+    const next = reindexed(partial, { epoch: epoch + 1, rowCount: 4 });
+    expect(next.carriedSkeleton).toBe(original.skeleton);
+  });
+
+  it("does not lose the names of the last replies when thirteen rebuilds stop in the prefix", () => {
+    const count = 34_200;
+    const original = windowWithSkeleton(count);
+    let window = original;
+    for (let epoch = 8; epoch <= 20; epoch++) {
+      window = reindexed(window, { epoch, rowCount: count + 1 });
+      expect(window.skeleton[34195]).toBeUndefined();
+      expect(window.carriedSkeleton[34195]).toBe(original.skeleton[34195]);
+      expect(window.carriedSkeleton[34196]).toBe(original.skeleton[34196]);
+      window = applySkeletonChunk(window, {
+        epoch,
+        fromOrdinal: 0,
+        entries: [skeletonEntry("changed", 0)],
+        isFinal: false,
+      });
+    }
+  });
+
+  it("does not rebuild a growing position map on each chunk for a held answer at the end", () => {
+    const rowCount = 34_200;
+    const original = windowWithSkeleton(rowCount);
+    const ordinal = rowCount - 2;
+    const answer = rangeResponse({
+      epoch: 1,
+      fromOrdinal: ordinal,
+      rowIds: [`row-${ordinal}`],
+      messages: [userMessage(`row-${ordinal}`, ordinal)],
+    });
+    let current = rebuildSnapshot(original, { epoch: 1, rowCount });
+    const positions = skeletonOrdinalByRowId(current.skeleton);
+    for (let fromOrdinal = 0; fromOrdinal < rowCount; fromOrdinal += 1000) {
+      const end = Math.min(rowCount, fromOrdinal + 1000);
+      current = applySkeletonChunk(current, {
+        epoch: 1,
+        fromOrdinal,
+        entries: skeletonEntries(fromOrdinal, end - fromOrdinal),
+        isFinal: end === rowCount,
+      });
+      expect(rangeCoveredByPrefix(current, answer)).toBe(end > ordinal);
+      expect(skeletonOrdinalByRowId(current.skeleton)).toBe(positions);
+    }
+  });
+
+  it("keeps a drawn reply under pressure until its renamed part is ready or the turn disappears", () => {
+    const rowId = assistantRowId("held");
+    const part = rowId + ":part:0";
+    const identity = {
+      tileInstanceId: "pressure",
+      epicId: "task",
+      chatId: "chat",
+    };
+    const entries = skeletonEntries(0, 10);
+    entries[1] = { ...skeletonEntry(rowId, 1), role: "assistant" };
+    const old = applyRangeResponse(
+      { ...windowWithSkeleton(10), skeleton: entries },
+      rangeResponse({
+        epoch: 1,
+        fromOrdinal: 1,
+        rowIds: [rowId],
+        messages: [assistantMessage("a", "held", 1)],
+      }),
+      null,
+      null,
+    );
+    if (!old.screenScope) throw new Error("Missing session scope");
+    const drawn = transcriptListRows({
+      window: old,
+      rendered: [model(rowId)],
+      oldHistory: null,
+      splitLongTurns: true,
+    });
+    rememberDrawnScreen({
+      owner: old.screenScope,
+      identity,
+      rows: drawn,
+      first: 1,
+      last: 1,
+      epoch: old.epoch,
+      atEnd: false,
+    });
+    const full = applyRangeResponse(
+      old,
+      rangeResponse({
+        epoch: 1,
+        fromOrdinal: 8,
+        rowIds: ["row-8"],
+        messages: [
+          messageWithText(
+            userMessage("row-8", 8),
+            "x".repeat(TRANSCRIPT_WINDOW_MAX_BYTES),
+          ),
+        ],
+      }),
+      null,
+      null,
+    );
+    expect(
+      evictTranscriptWindowToBudget(
+        full,
+        TRANSCRIPT_WINDOW_MAX_BYTES,
+        null,
+        [],
+      ).records.messages.has("a"),
+    ).toBe(true);
+    const rebased = rebuildSnapshot(full, { epoch: 2, rowCount: 10 });
+    const prefix = applySkeletonChunk(rebased, {
+      epoch: 2,
+      fromOrdinal: 0,
+      entries: skeletonEntries(0, 3),
+      isFinal: false,
+    });
+    const suffix = skeletonEntries(3, 7);
+    suffix[0] = { ...skeletonEntry(part, 3), role: "assistant" };
+    const split = applySkeletonChunk(prefix, {
+      epoch: 2,
+      fromOrdinal: 3,
+      entries: suffix,
+      isFinal: true,
+    });
+    expect(split.records.messages.has("a")).toBe(true);
+    const again = rebuildSnapshot(split, { epoch: 3, rowCount: 10 });
+    expect(again.records.messages.has("a")).toBe(true);
+    const gone = applySkeletonChunk(again, {
+      epoch: 3,
+      fromOrdinal: 0,
+      entries: skeletonEntries(0, 10),
+      isFinal: true,
+    });
+    expect(gone.records.messages.has("a")).toBe(false);
+    forgetDrawnScreens([identity.tileInstanceId]);
   });
 
   it("a zero-row void clears the carry", () => {
@@ -1072,6 +1231,65 @@ describe("the carried skeleton", () => {
 
     expect(zeroed.carriedSkeleton).toEqual([]);
   });
+
+  it.each([null, 1])(
+    "an empty same-epoch snapshot retires the drawn rows before another rebuild (revision %s)",
+    (indexRevision) => {
+      const original = windowWithSkeleton(4);
+      if (!original.screenScope) throw new Error("Missing session scope");
+      const identity = {
+        tileInstanceId: "empty-rebuild",
+        epicId: "task",
+        chatId: "chat",
+      };
+      rememberDrawnScreen({
+        owner: original.screenScope,
+        identity,
+        rows: transcriptListRows({
+          window: null,
+          rendered: [model("row-0")],
+          oldHistory: null,
+          splitLongTurns: true,
+        }),
+        first: 0,
+        last: 0,
+        epoch: original.epoch,
+        atEnd: false,
+      });
+      const held = appendLiveRecords(
+        reindexed(original, { epoch: 2, rowCount: 5 }),
+        { messages: [userMessage("new-send", 6)], events: [] },
+      );
+      expect(displayedIds(held)?.has("row-0")).toBe(true);
+      expect(held.carriedSkeleton).toHaveLength(4);
+      const empty = applyWindowedSnapshot(
+        {
+          ...held,
+          interruptedSendOrdinals: new Map([
+            ["old-send", { ordinal: 4, createdAt: null }],
+          ]),
+        },
+        {
+          epoch: 2,
+          rowCount: 0,
+          indexRevision,
+          tail: { fromOrdinal: 0, messages: [], events: [] },
+        },
+        null,
+        null,
+      );
+      const reopened = rebuildSnapshot(empty, { epoch: 2, rowCount: 5 });
+      expect(empty.rowCount).toBe(0);
+      expect(displayedIds(reopened)).toBeNull();
+      expect(empty.interruptedSendOrdinals).toBeNull();
+      expect(empty.liveMessages.map((m) => m.messageId)).toEqual(["new-send"]);
+      expect(empty.screenScope).not.toBe(held.screenScope);
+      expect(empty.carriedSkeleton).toEqual([]);
+      expect(reopened.screenScope).toBe(empty.screenScope);
+      expect(reopened.carriedSkeleton).toEqual([]);
+      forgetDrawnScreens([identity.tileInstanceId]);
+    },
+  );
 
   it("the snapshot that clears invalidated leaves the carry in place", () => {
     const voided = reindexed(windowWithSkeleton(4), { epoch: 2, rowCount: 5 });
@@ -1148,61 +1366,96 @@ describe("the carried skeleton", () => {
   });
 });
 
-describe("isActiveTurnStreamingEcho", () => {
-  const turnId = "T";
-  const rowId = assistantRowId(turnId);
+describe("classifyRewrittenRows", () => {
+  // An earlier turn and its message, then the running turn split around a
+  // message that joined it, then a message past a row that has not arrived.
+  const rows = [
+    { rowId: "earlier-message", createdAt: 10, role: "user" },
+    { rowId: assistantRowId("earlier"), createdAt: 10, role: "assistant" },
+    {
+      rowId: `${assistantRowId("T")}:part:0`,
+      createdAt: 100,
+      role: "assistant",
+    },
+    { rowId: "joined-message", createdAt: 100, role: "user" },
+    {
+      rowId: `${assistantRowId("T")}:part:1`,
+      createdAt: 100,
+      role: "assistant",
+    },
+    undefined,
+    { rowId: "stranded-message", createdAt: 100, role: "user" },
+  ] as const;
 
-  it("is false when the frame carries a reindexed change", () => {
-    expect(
-      isActiveTurnStreamingEcho(
-        [
-          {
-            type: "updated",
-            entries: [{ ordinal: 0, entry: skeletonEntry(rowId, 0) }],
-          },
-          { type: "reindexed" },
-        ],
-        turnId,
-      ),
-    ).toBe(false);
+  const window = rows.reduce<TranscriptWindow>(
+    (seeded, row, ordinal) =>
+      row === undefined
+        ? seeded
+        : applySkeletonChunk(seeded, {
+            epoch: 1,
+            fromOrdinal: ordinal,
+            entries: [{ ...skeletonEntry(row.rowId, ordinal), ...row }],
+            isFinal: false,
+          }),
+    applyWindowedSnapshot(
+      emptyTranscriptWindow(),
+      {
+        epoch: 1,
+        rowCount: rows.length,
+        indexRevision: null,
+        tail: { fromOrdinal: rows.length, messages: [], events: [] },
+      },
+      null,
+      null,
+    ),
+  );
+
+  function classify(
+    ordinals: readonly number[],
+    activeTurnId: string | null,
+  ): RewrittenRows {
+    const entries = ordinals.map((ordinal) => {
+      const entry = window.skeleton[ordinal];
+      if (entry === undefined) throw new Error("expected an indexed row");
+      return { ordinal, entry };
+    });
+    return classifyRewrittenRows(
+      window,
+      [{ type: "updated", entries }],
+      activeTurnId,
+    );
+  }
+
+  it("tells a streamed slice, a joined message and any other row apart in one frame", () => {
+    expect(classify([1, 2, 3, 4], "T")).toEqual({
+      echoed: [2, 4],
+      joined: [3],
+      other: [1],
+    });
   });
 
-  it("is false when an updated entry names a row outside the active turn", () => {
-    // An event row id, not an assistant row of any turn.
-    expect(
-      isActiveTurnStreamingEcho(
-        [
-          {
-            type: "updated",
-            entries: [{ ordinal: 0, entry: skeletonEntry("event-row-1", 0) }],
-          },
-        ],
-        turnId,
-      ),
-    ).toBe(false);
+  it("counts every row as other while no turn is active", () => {
+    expect(classify([2, 3, 4], null)).toEqual({
+      echoed: [],
+      joined: [],
+      other: [2, 3, 4],
+    });
   });
 
-  it("is false when the frame carries no updated change at all", () => {
-    expect(
-      isActiveTurnStreamingEcho(
-        [{ type: "appended", entries: skeletonEntries(0, 1) }],
-        turnId,
-      ),
-    ).toBe(false);
+  it("does not join a message to the turn across a hole in the skeleton", () => {
+    expect(classify([6], "T")).toEqual({
+      echoed: [],
+      joined: [],
+      other: [6],
+    });
   });
 
-  it("is false when there is no active turn", () => {
-    expect(
-      isActiveTurnStreamingEcho(
-        [
-          {
-            type: "updated",
-            entries: [{ ordinal: 0, entry: skeletonEntry(rowId, 0) }],
-          },
-        ],
-        null,
-      ),
-    ).toBe(false);
+  it("does not join another turn's message to the active turn", () => {
+    expect(classify([0], "T")).toEqual({
+      echoed: [],
+      joined: [],
+      other: [0],
+    });
   });
 });
 
@@ -1557,6 +1810,43 @@ describe("range response for a projected oversized split turn", () => {
     ).toEqual([
       { fromOrdinal: turnFrom + 2, toOrdinal: turnFrom + turnIds.length },
     ]);
+  });
+
+  it("stales only a rewritten joined message and keeps it drawn", () => {
+    const { window, slice, turnIds, turnFrom } = fixture();
+    const held = applyRangeResponse(window, slice, null, null);
+    expect(held.spans.flatMap((span) => span.rowIds)).toEqual(turnIds);
+    const steered = held.skeleton[turnFrom + 1];
+    if (steered === undefined) throw new Error("expected the steered row");
+
+    const updated = applyIndexChange(held, {
+      activeTurnId: "turn-1",
+      epoch: 1,
+      rowCount: window.rowCount,
+      indexRevision: 1,
+      changes: [
+        {
+          type: "updated",
+          entries: [
+            {
+              ordinal: turnFrom + 1,
+              entry: { ...steered, bodyDigest: "rewritten" },
+            },
+          ],
+        },
+      ],
+    });
+
+    expect(updated.spans.flatMap((span) => span.rowIds)).toEqual([
+      turnIds[0],
+      turnIds[2],
+    ]);
+    expect(updated.staleSpans.flatMap((span) => span.rowIds)).toEqual([
+      turnIds[1],
+    ]);
+    expect(
+      hydratedRecords(updated).messages.map((message) => message.messageId),
+    ).toContain("steered");
   });
 });
 

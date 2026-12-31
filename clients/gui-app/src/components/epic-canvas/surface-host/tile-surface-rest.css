@@ -1,0 +1,27 @@
+/*
+ * A hosted record at rest (`StableTileSurfaceHost`) is covered: nothing of it
+ * is drawn, and the empty clip takes every click, hover and drag. Neither
+ * declaration is inherited, so a switch restyles the record's own box and
+ * nothing in it.
+ */
+[data-resting] {
+  opacity: 0;
+  clip-path: inset(50%);
+}
+
+/*
+ * What takes text isn't visible either, so that neither a caret nor a key gets
+ * in, and what could rise above the page can't. These few elements are all that
+ * a switch restyles inside the record. Nothing that holds a part of an answer
+ * belongs here: a code block takes the focus too, and naming it restyles each
+ * of its words. `tile-surface-rest.ts` keeps the focus out of the rest.
+ */
+[data-resting]
+  :is(input, textarea, select, [contenteditable], dialog, [popover]) {
+  visibility: hidden;
+}
+
+/* All of it, while a selection reaches in (`tile-surface-rest.ts`). */
+[data-resting][data-closed] {
+  visibility: hidden;
+}

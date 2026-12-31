@@ -13,6 +13,7 @@ import {
   queryOptions,
   useMutation,
   useQuery,
+  type MutationStatus,
   type UseQueryResult,
 } from "@tanstack/react-query";
 import { MAX_REPORT_IMAGES } from "@traycer-clients/shared/support/image-attachment-guards";
@@ -94,6 +95,7 @@ import {
   toastFromRunnerErrorWithOptions,
 } from "@/lib/runner-error-toast";
 import { ownValue } from "@/lib/own-value";
+import { APPEARANCE_LABEL } from "@/lib/settings-sections";
 
 // "opened" is the honest terminal state for a public-draft open when nothing
 // was ever privately delivered (no-DSN Case B, or a definite failure) - never
@@ -117,7 +119,6 @@ const ROUTE_TEMPLATE_LABELS: Readonly<
   "/draft/new": "New task draft",
   "/draft/$draftId": "Task draft",
   "/sample-workspace": "Sample workspace",
-  "/home": "Home",
   "/onboarding": "Onboarding",
   "/settings": "Settings",
   "/settings/": "Settings",
@@ -126,7 +127,7 @@ const ROUTE_TEMPLATE_LABELS: Readonly<
   "/settings/alerts": "Settings - Alerts",
   "/settings/app-diagnostics": "Settings - App diagnostics",
   "/settings/app-notifications": "Settings - Sounds",
-  "/settings/appearance": "Settings - Appearance",
+  "/settings/appearance": `Settings - ${APPEARANCE_LABEL}`,
   "/settings/browser": "Settings - Browser",
   "/settings/browser-agent-access": "Settings - Browser agent access",
   "/settings/machine-setup": "Settings - Machine setup",
@@ -143,10 +144,11 @@ const ROUTE_TEMPLATE_LABELS: Readonly<
   "/settings/general": "Settings - General",
   "/settings/host": "Settings - Host",
   "/settings/keybindings": "Settings - Keybindings",
-  "/settings/layout": "Settings - Layout",
+  "/settings/layout": `Settings - ${APPEARANCE_LABEL}`,
   "/settings/link-phone": "Settings - Link mobile app",
   "/settings/notifications": "Settings - Notifications",
   "/settings/opening-behavior": "Settings - Opening behavior",
+  "/settings/message-review": "Settings - Message review",
   "/settings/permissions": "Settings - Permissions",
   "/settings/providers": "Settings - Providers",
   "/settings/sandboxes": "Settings - Sandboxes",
@@ -365,6 +367,7 @@ function deriveGateFlags(input: {
   readonly form: ReportIssueFormState;
   readonly gateErrorVisible: boolean;
   readonly occurrence: DesktopFingerprintOccurrence | null;
+  readonly occurrencePending: boolean;
   readonly hasImages: boolean;
 }): ReportIssueGateFlags {
   const gateApplies = !input.hasErrorEnvelope;
@@ -383,7 +386,8 @@ function deriveGateFlags(input: {
   return {
     gateSatisfied,
     showGateError: input.gateErrorVisible && !gateSatisfied,
-    showFrequencyChips: input.hasErrorEnvelope && !occurrenceIsRepeat,
+    showFrequencyChips:
+      input.hasErrorEnvelope && !input.occurrencePending && !occurrenceIsRepeat,
     showLocationSelector: !input.hasErrorEnvelope && input.form.type === "bug",
   };
 }
@@ -393,6 +397,7 @@ function deriveReportIssueFlags(input: {
   readonly form: ReportIssueFormState;
   readonly gateErrorVisible: boolean;
   readonly occurrence: DesktopFingerprintOccurrence | null;
+  readonly occurrencePending: boolean;
   readonly snapshot: DesktopSupportSnapshot | null;
   readonly snapshotIsError: boolean;
   readonly submitIsSuccess: boolean;
@@ -405,23 +410,34 @@ function deriveReportIssueFlags(input: {
   return { ...delivery, ...gate };
 }
 
-function fingerprintOccurrenceQueryOptions(
+function useFingerprintOccurrence(
+  draftId: number,
+  freezeStatus: MutationStatus,
   support: DesktopSupportDialogProps["support"],
   fingerprint: string | null,
 ) {
-  return queryOptions({
-    queryKey: runnerQueryKeys.supportFingerprintOccurrence(
-      supportBridgeQueryScopeId(support),
-      fingerprint ?? "",
-    ),
-    queryFn: (): Promise<DesktopFingerprintOccurrence | null> => {
-      if (support === null || fingerprint === null) {
-        return Promise.resolve(null);
-      }
-      return support.getFingerprintOccurrence(fingerprint);
-    },
-    enabled: support !== null && fingerprint !== null,
-  });
+  const canRead = support !== null && fingerprint !== null;
+  const query = useQuery(
+    queryOptions({
+      queryKey: runnerQueryKeys.supportFingerprintOccurrence(
+        supportBridgeQueryScopeId(support),
+        fingerprint ?? "",
+        draftId,
+      ),
+      queryFn: (): Promise<DesktopFingerprintOccurrence | null> => {
+        if (support === null || fingerprint === null) {
+          return Promise.resolve(null);
+        }
+        return support.getFingerprintOccurrence(fingerprint);
+      },
+      enabled:
+        canRead && (freezeStatus === "success" || freezeStatus === "error"),
+    }),
+  );
+  return {
+    occurrence: query.data ?? null,
+    occurrencePending: canRead && query.isPending,
+  };
 }
 
 function supportSnapshotQueryOptions(
@@ -514,16 +530,13 @@ export function ReportIssueDialog(
 
   const snapshotQuery = useQuery(supportSnapshotQueryOptions(support, open));
   const snapshot = snapshotQuery.data ?? null;
-  const occurrenceQuery = useQuery(
-    fingerprintOccurrenceQueryOptions(support, fingerprint),
-  );
-  const occurrence = occurrenceQuery.data ?? null;
 
   const attachments = useReportIssueAttachments();
 
   const {
     data: freezeEvidenceData,
     isError: freezeEvidenceIsError,
+    status: freezeStatus,
     mutate: freezeEvidence,
   } = useMutation({
     mutationKey: runnerMutationKeys.supportFreezeEvidence(),
@@ -534,6 +547,12 @@ export function ReportIssueDialog(
       );
     },
   });
+  const { occurrence, occurrencePending } = useFingerprintOccurrence(
+    draftId,
+    freezeStatus,
+    support,
+    fingerprint,
+  );
   const reportId = freezeEvidenceData?.reportId ?? null;
 
   // The computer the reported chat runs on, read once like the route above.
@@ -585,7 +604,7 @@ export function ReportIssueDialog(
       // before KB2) - just appended to the user's own words instead of
       // masquerading as them in the textarea/gate.
       intent: composeIntentForSubmission(form.intent, legacyContext),
-      frequency: form.frequency,
+      frequency: showFrequencyChips ? form.frequency : null,
       location:
         form.type === "bug" && form.locationChanged ? form.locationValue : null,
       allowContact: true,
@@ -684,6 +703,7 @@ export function ReportIssueDialog(
     form,
     gateErrorVisible,
     occurrence,
+    occurrencePending,
     snapshot,
     snapshotIsError: snapshotQuery.isError || freezeEvidenceIsError,
     submitIsSuccess: submitMutation.isSuccess,

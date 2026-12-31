@@ -454,13 +454,12 @@ test("the refusal line stands clear above the box and drag chip, and updates the
       // TooltipContent is intentionally `pointer-events-none`, so restore
       // hit-testing synchronously just for the elementFromPoint probe to
       // confirm nothing paints above the refusal line at its centre.
-      const prev = content.style.pointerEvents;
       try {
-        content.style.pointerEvents = "auto";
+        content.style.setProperty("pointer-events", "auto", "important");
         const hit = document.elementFromPoint(x, y);
         return hit !== null && line.contains(hit);
       } finally {
-        content.style.pointerEvents = prev;
+        content.style.removeProperty("pointer-events");
       }
     },
     {

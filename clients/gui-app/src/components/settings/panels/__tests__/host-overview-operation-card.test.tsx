@@ -27,15 +27,6 @@ vi.mock("@/components/settings/host-scope/use-host-scope", async () => {
   };
 });
 
-// `HostRestartSessions` (mounted inside `RestartHostConfirmDialog` and
-// `HostBusyForceDeferDialog`, both reachable from this card's Restart
-// controls) calls `useFocusModel()` -> `useConnectableHostIds()` ->
-// `useHostDirectoryList()`, which reads `binding.directory` unconditionally
-// at render time and subscribes via `directory.onChange` in an effect. A
-// binding mock with no `directory` throws ("Invalid value used as weak map
-// key" / "directory.onChange is not a function") the moment either dialog
-// opens, so every fixture below needs one even though this suite never reads
-// its answer.
 interface HostBindingMock {
   readonly hostClient: unknown;
   readonly directory: {
@@ -100,6 +91,8 @@ import {
   HOST_UPDATE_COMPLETE_ACKNOWLEDGE_MS,
   useHostUpdateBannerStore,
 } from "@/stores/settings/host-update-banner-store";
+import { ConfigurationSourceContext } from "@/components/settings/environment/configuration-source";
+import { teamConfigSource } from "@/components/settings/panels/__tests__/team-config-source-fixture";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { HostSettingsPanel } from "@/components/settings/panels/host-settings-panel";
 import {
@@ -1396,9 +1389,8 @@ describe("HostOverviewOperationCard — record-derived parks", () => {
     hostBindingMock.current = bindingWith(fixture.client);
     scopeOverrides.current = scopeFrom("host-a", fixture);
     const queryClient = renderPanel();
-    // The failure line lands on the answer card's own answer, on Updates;
-    // the force control that triggers it is the notices strip's operation
-    // card, which is on screen on every tab regardless.
+    // The failure and the force control that triggers it are both in the
+    // notices strip, which is on screen on every tab.
     await selectHostOverviewTab("updates");
 
     const forceButton = await screen.findByTestId(
@@ -1417,7 +1409,7 @@ describe("HostOverviewOperationCard — record-derived parks", () => {
       expect(installCalls).toEqual([]);
       expect(screen.queryByTestId("host-busy-force-defer-dialog")).toBeNull();
       expect(
-        screen.getByTestId("host-overview-update-attempt-failed").textContent,
+        screen.getByTestId("host-overview-update-failure").textContent,
       ).toContain("v1.3.0-rc.3 needs Traycer CLI 1.3.0 or newer on host-a.");
     });
   });
@@ -1458,7 +1450,6 @@ describe("HostOverviewOperationCard — record-derived parks", () => {
     hostBindingMock.current = bindingWith(fixture.client);
     scopeOverrides.current = scopeFrom("host-a", fixture);
     const queryClient = renderPanel();
-    // The failure line lands on the answer card's own answer, on Updates.
     await selectHostOverviewTab("updates");
 
     fireEvent.click(
@@ -1474,7 +1465,7 @@ describe("HostOverviewOperationCard — record-derived parks", () => {
       // this no-mutation pin and closed-dialog assertion redden that ablation.
       expect(installCalls).toEqual([]);
       expect(
-        screen.getByTestId("host-overview-update-attempt-failed").textContent,
+        screen.getByTestId("host-overview-update-failure").textContent,
       ).toContain(
         "Traycer couldn't verify that v1.3.0-rc.3 can be installed on host-a.",
       );
@@ -2216,6 +2207,46 @@ describe("HostOverviewOperationCard — onForceRestart (attempt park)", () => {
     renderPanel();
 
     await screen.findByTestId("host-overview-operation-force-restart");
+  });
+
+  it("an attempt park on a team's computer offers a viewer no Force restart…", async () => {
+    let installationReads = 0;
+    const fixture = buildOverviewHostFixture({
+      hostId: "host-a",
+      isLocalMachine: true,
+      hostVersion: "1.5.0",
+      overrideHandlers: {
+        "host.status": () => attemptParkStatus(2),
+        "host.getInstallationInfo": () => {
+          installationReads += 1;
+          return { status: "unmanaged" as const };
+        },
+      },
+    });
+    recordNegotiatedHostMethods("host-a", ALL_OVERVIEW_METHODS);
+    hostBindingMock.current = bindingWith(fixture.client);
+    scopeOverrides.current = scopeFrom("host-a", fixture);
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    render(
+      <ConfigurationSourceContext.Provider value={teamConfigSource("viewer")}>
+        <QueryClientProvider client={queryClient}>
+          <RunnerHostProvider runnerHost={makeRunnerHost()}>
+            <HostSettingsPanel />
+          </RunnerHostProvider>
+        </QueryClientProvider>
+      </ConfigurationSourceContext.Provider>,
+    );
+
+    await screen.findByTestId("host-overview-operation-card");
+    await waitFor(() => {
+      expect(installationReads).toBeGreaterThan(0);
+      expect(queryClient.isFetching()).toBe(0);
+    });
+    expect(
+      screen.queryByTestId("host-overview-operation-force-restart"),
+    ).toBeNull();
   });
 
   it("an attempt park with an OBSERVED staged wait offers no Force restart… - Restart cannot activate a stage", async () => {

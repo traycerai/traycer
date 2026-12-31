@@ -1,3 +1,6 @@
+import { holdQueuedRow } from "@/components/chat/chat-dock-row-drag";
+import { UnsentSendActions } from "./chat-message-user-body";
+import { useUnsentSend } from "./waiting-send-context";
 import {
   DndContext,
   PointerSensor,
@@ -62,8 +65,11 @@ import { ComposerContentPreview } from "@/components/chat/composer/composer-cont
 import { NotificationDigestCard } from "@/components/chat/notification-digest-card";
 import { composerDisplayPlainText } from "@/lib/composer/composer-clipboard";
 import {
+  goesIntoRunningTurn,
   isReceivedAgentResponse,
+  isWaitingPersonSend,
   queuePausedAfterError,
+  queueSummary,
 } from "@/components/chat/chat-queue-utils";
 import {
   QUEUE_PAUSED_AFTER_ERROR_TOOLTIP,
@@ -75,13 +81,21 @@ import {
   useQueuedMessageRowSortable,
   type QueuedMessageDropPreview,
 } from "@/components/chat/queued-message-reorder-dnd";
-import { queueItemSteerLocked } from "@/lib/chat/queue-item-predicates";
+import {
+  queueItemRestartsTurn,
+  queueItemSteerLocked,
+} from "@/lib/chat/queue-item-predicates";
 import type { ChatSessionState } from "@/stores/chats/chat-session-store";
 import {
   MANAGED_COMMAND_OUTPUT_WINDOW_TITLE,
   MANAGED_COMMAND_QUEUED_CHIP_TOOLTIP,
 } from "@/lib/managed-commands/managed-command-copy";
+import {
+  ManagedCommandHostPill,
+  ManagedCommandHostTooltip,
+} from "@/components/managed-commands/managed-command-host-pill";
 import { ManagedCommandMonitorIcon } from "@/components/managed-commands/managed-command-monitor-icon";
+import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { useManagedCommandDoor } from "@/lib/managed-commands/use-managed-command-door";
 import {
   isOptimisticQueuedItem,
@@ -92,7 +106,16 @@ import { QueuedMessageStagesContext } from "@/components/chat/queued-message-sta
 import { formatClockTime } from "@/lib/relative-time";
 import { isDrainingQueueItem } from "@/lib/chat/draining-queue-item";
 import { mergeRefs } from "@/lib/merge-refs";
+import { PersonAvatar } from "@/components/identity/person-avatar";
+import { courierPersonName } from "@/components/courier/courier-reply-quote";
+import { usePersonIdentityResolver } from "@/hooks/identity/use-person-identity";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { cn } from "@/lib/utils";
+import { useChatDockSectionAttached } from "@/components/chat/chat-dock-compact-context";
+import {
+  ChatDockAttachedPanelBody,
+  ChatDockPillActions,
+} from "@/components/chat/chat-dock-attached-panel";
 import {
   CHAT_DOCK_PANEL_LIST,
   CHAT_DOCK_PANEL_ROW,
@@ -160,7 +183,7 @@ export interface QueuedMessagePanelProps {
    *  dock's shared frame (L-97). */
   readonly separated: boolean;
   /**
-   * Whether the list is unfolded. Owned by the caller, not the panel (#2441):
+   * Whether the full row's list is unfolded. Owned by the caller, not the panel (#2441):
    * the panel unmounts whenever the queue drains, so a fold it kept itself
    * came back open with the next queued message.
    */
@@ -187,6 +210,8 @@ function queueItemAllowsReorder(item: OpenChatQueuedItem): boolean {
 }
 
 export function QueuedMessagePanel(props: QueuedMessagePanelProps) {
+  // Attached above the composer because its chip is the open one.
+  const attached = useChatDockSectionAttached("queue");
   // The received agent rows the user unfolded to read (#2441). Panel-local on
   // purpose: an agent row's default is the one-line one, so forgetting these
   // on a remount costs a click, never room.
@@ -212,22 +237,11 @@ export function QueuedMessagePanel(props: QueuedMessagePanelProps) {
     () => actionableItems.filter(queueItemAllowsReorder).length,
     [actionableItems],
   );
-  const agentCount = useMemo(
-    () => items.filter(isReceivedAgentResponse).length,
-    [items],
-  );
   const queueStatus = props.queue.status;
   const pausedAfterErrorTooltip = queuePausedAfterErrorTooltip(props.queue);
-  const hasSteerRestartPending = useMemo(
-    () =>
-      actionableItems.some(
-        (item) =>
-          item.kind === "prompt" &&
-          item.status === "steer_requested" &&
-          item.steerRequest?.mode === "interrupt_restart",
-      ),
-    [actionableItems],
-  );
+  const { steerRestartPending } = use(QueuedMessageStagesContext);
+  const hasSteerRestartPending =
+    steerRestartPending === true || actionableItems.some(queueItemRestartsTurn);
   const reorderDnd = useQueuedMessageReorderDnd({
     items: actionableItems,
     onReorder: props.onReorder,
@@ -278,7 +292,31 @@ export function QueuedMessagePanel(props: QueuedMessagePanelProps) {
     row?.scrollIntoView({ block: "nearest", behavior: "smooth" });
   }, [props.editingQueueItemId, items]);
 
+  // Escape puts back the row in hand and leaves the list it is in open.
+  const dragging = reorderDnd.dragging;
+  useEffect(() => (dragging ? holdQueuedRow() : undefined), [dragging]);
+
   if (items.length === 0) return null;
+
+  const onLegacyResume =
+    props.canAct &&
+    !props.readOnly &&
+    props.editingQueueItemId === null &&
+    props.queue.status === "paused" &&
+    props.queue.pausedReason === "user" &&
+    items.every(
+      (item) =>
+        item.kind === "prompt" &&
+        item.sender.type === "user" &&
+        item.message.kind === "user" &&
+        item.status === "paused" &&
+        item.delivery === "next_turn" &&
+        item.targetTurnId === null &&
+        item.steerRequest === null &&
+        item.fallbackReason === null,
+    )
+      ? props.onLegacyResume
+      : null;
 
   const list = (
     <DndContext
@@ -330,6 +368,24 @@ export function QueuedMessagePanel(props: QueuedMessagePanelProps) {
     </DndContext>
   );
 
+  if (attached) {
+    return (
+      <>
+        {onLegacyResume !== null || props.readOnly ? (
+          <ChatDockPillActions>
+            <QueuedMessageActions
+              onLegacyResume={onLegacyResume}
+              readOnly={props.readOnly}
+            />
+          </ChatDockPillActions>
+        ) : null}
+        <ChatDockAttachedPanelBody section="queue" testId="queued-message-list">
+          {list}
+        </ChatDockAttachedPanelBody>
+      </>
+    );
+  }
+
   return (
     <Collapsible
       open={props.open}
@@ -343,30 +399,9 @@ export function QueuedMessagePanel(props: QueuedMessagePanelProps) {
       variant="panel"
     >
       <QueuedMessageHeader
-        onLegacyResume={
-          props.canAct &&
-          !props.readOnly &&
-          props.editingQueueItemId === null &&
-          props.queue.status === "paused" &&
-          props.queue.pausedReason === "user" &&
-          items.length > 0 &&
-          items.every(
-            (item) =>
-              item.kind === "prompt" &&
-              item.sender.type === "user" &&
-              item.message.kind === "user" &&
-              item.status === "paused" &&
-              item.delivery === "next_turn" &&
-              item.targetTurnId === null &&
-              item.steerRequest === null &&
-              item.fallbackReason === null,
-          )
-            ? props.onLegacyResume
-            : null
-        }
+        onLegacyResume={onLegacyResume}
         open={props.open}
-        count={items.length}
-        agentCount={agentCount}
+        summary={queueSummary(items)}
         queueStatus={queueStatus}
         turnRunning={props.activeTurnStatus !== null}
         readOnly={props.readOnly}
@@ -409,39 +444,40 @@ function queuePausedAfterErrorTooltip(
     : QUEUE_PAUSED_AFTER_ERROR_TOOLTIP;
 }
 
-function messageCount(count: number): string {
-  return count === 1 ? "1 message" : `${count} messages`;
-}
-
 /**
- * The header's count, split once agents are in it (#2441): "2 messages · 12
- * from agents" says how much of the queue is the user's own pending sends and
- * how much is replies they only read.
+ * The queue's controls that belong to the whole list: Resume while the person
+ * paused it, and who manages it for someone who can only read.
  */
-function queueHeaderSummary(input: {
-  readonly count: number;
-  /** How many of `count` are received agent messages. */
-  readonly agentCount: number;
-}): string {
-  if (input.agentCount === 0) {
-    return messageCount(input.count);
-  }
-  const fromAgents =
-    input.agentCount === 1
-      ? "1 from an agent"
-      : `${input.agentCount} from agents`;
-  if (input.agentCount === input.count) {
-    return `${messageCount(input.count)} from ${input.count === 1 ? "an agent" : "agents"}`;
-  }
-  return `${messageCount(input.count - input.agentCount)} · ${fromAgents}`;
+function QueuedMessageActions(props: {
+  readonly onLegacyResume: (() => string | null) | null;
+  readonly readOnly: boolean;
+}): ReactNode {
+  return (
+    <>
+      {props.onLegacyResume !== null ? (
+        <Button
+          type="button"
+          size="icon-xs"
+          variant="ghost"
+          aria-label="Resume queue"
+          onClick={props.onLegacyResume}
+        >
+          <Play aria-hidden className="size-3.5" />
+        </Button>
+      ) : null}
+      {props.readOnly ? (
+        <span className="flex shrink-0 items-center px-3 text-ui-xs text-muted-foreground">
+          Owner manages queue
+        </span>
+      ) : null}
+    </>
+  );
 }
 
-function QueuedMessageHeader(props: {
+export function QueuedMessageHeader(props: {
   readonly onLegacyResume: (() => string | null) | null;
   readonly open: boolean;
-  readonly count: number;
-  /** How many of `count` are received agent messages. */
-  readonly agentCount: number;
+  readonly summary: string;
   readonly queueStatus: ChatSessionState["queue"]["status"];
   /**
    * This chat's turn is running. A runnable queue with no turn running is not
@@ -450,8 +486,7 @@ function QueuedMessageHeader(props: {
   readonly turnRunning: boolean;
   readonly readOnly: boolean;
 }) {
-  const { count, agentCount, queueStatus, turnRunning, readOnly, open } = props;
-  const summary = queueHeaderSummary({ count, agentCount });
+  const { summary, queueStatus, turnRunning, readOnly, open } = props;
   const tooltip =
     queueStatus === "paused"
       ? "Waiting for the chat to be ready"
@@ -506,22 +541,10 @@ function QueuedMessageHeader(props: {
           </span>
         </CollapsibleTrigger>
       </TooltipWrapper>
-      {props.onLegacyResume !== null ? (
-        <Button
-          type="button"
-          size="icon-xs"
-          variant="ghost"
-          aria-label="Resume queue"
-          onClick={props.onLegacyResume}
-        >
-          <Play aria-hidden className="size-3.5" />
-        </Button>
-      ) : null}
-      {readOnly ? (
-        <span className="flex shrink-0 items-center px-3 text-ui-xs text-muted-foreground">
-          Owner manages queue
-        </span>
-      ) : null}
+      <QueuedMessageActions
+        onLegacyResume={props.onLegacyResume}
+        readOnly={readOnly}
+      />
     </div>
   );
 
@@ -770,11 +793,13 @@ function QueuedMessageRowContent(props: {
   readonly handleSteerNow: () => void;
 }) {
   const item = props.item;
+  const recovery = useUnsentSend(item.kind === "prompt" ? item.messageId : "");
   const showCancelOnly =
     props.showManagedCommandCancel || props.showSignInParkCancel;
   const framed =
     props.showOwnerActions || showCancelOnly || props.canAbortSteer;
   const compact = agentFoldCompact(props.agentFold);
+  const unconfirmed = props.localMark === "unconfirmed";
 
   return (
     <div className="min-w-0 flex-1">
@@ -788,6 +813,7 @@ function QueuedMessageRowContent(props: {
           // what it did.
           "-my-0.5 py-0.5 pr-1 wrap-break-word",
           compact ? CONTENT_SCROLL_COMPACT : CONTENT_SCROLL_FULL,
+          item.kind === "managed-command" && CONTENT_SCROLL_SHELL_TOUCH,
           CHAT_DOCK_PANEL_ROW_TEXT,
         )}
         data-testid="queued-message-content-scroll"
@@ -827,6 +853,15 @@ function QueuedMessageRowContent(props: {
         </QueuedMessageFloatingChrome>
         <QueuedMessageRowText item={item} agentFold={props.agentFold} />
       </div>
+      {isOptimisticQueuedItem(item) ? (
+        <span
+          role="status"
+          className={unconfirmed ? "text-xs text-muted-foreground" : "sr-only"}
+        >
+          {unconfirmed ? "Couldn't check whether this was sent." : "Sending"}
+        </span>
+      ) : null}
+      {unconfirmed ? <UnsentSendActions unsent={recovery} /> : null}
       {/* A folded agent row is one line, its held reason included: the
           reason comes back with the rest of the message when it is unfolded
           (#2441). */}
@@ -842,6 +877,13 @@ function QueuedMessageRowContent(props: {
 
 /** A row's text at its usual three-line cap. */
 const CONTENT_SCROLL_FULL = "max-h-[calc(3lh+--spacing(1))] overflow-y-auto";
+/**
+ * Added for a shell's row on touch, where its host's name wraps in the chip
+ * instead of being cut: three lines would leave the text and Cancel below the
+ * fold.
+ */
+const CONTENT_SCROLL_SHELL_TOUCH =
+  "pointer-coarse:max-h-[calc(6lh+--spacing(1))]";
 /**
  * A folded agent row's box. NOT clipped (#2441): the sender chip
  * and the status toolbar float in this box and are taller than a text line,
@@ -1077,9 +1119,19 @@ function QueuedMessageFallbackReason(props: {
  */
 
 /** The one badge a queued row's provenance calls for, or `null` for none. */
-function queuedMessageProvenanceBadge(item: OpenChatQueuedItem): ReactNode {
+function queuedMessageProvenanceBadge(
+  item: OpenChatQueuedItem,
+  viewerUserId: string | null,
+): ReactNode {
   if (isReceivedAgentResponse(item))
     return <ReceivedAgentBadge sender={item.sender} />;
+  if (
+    isWaitingPersonSend(item) &&
+    item.sender.type === "user" &&
+    viewerUserId !== null &&
+    item.sender.userId !== viewerUserId
+  )
+    return <OtherPersonBadge userId={item.sender.userId} />;
   if (item.kind === "managed-command")
     return (
       <ManagedCommandBadge
@@ -1099,7 +1151,8 @@ function queuedMessageProvenanceBadge(item: OpenChatQueuedItem): ReactNode {
 function QueuedMessageProvenanceChip(props: {
   readonly item: OpenChatQueuedItem;
 }): ReactNode {
-  const badge = queuedMessageProvenanceBadge(props.item);
+  const viewerUserId = useAuthStore((state) => state.profile?.userId ?? null);
+  const badge = queuedMessageProvenanceBadge(props.item, viewerUserId);
   if (badge === null) return null;
   return (
     <span
@@ -1133,17 +1186,25 @@ export function ManagedCommandBadge(props: {
   readonly hostId: string | null;
 }) {
   const openOutput = useManagedCommandDoor();
+  const chatHostId = use(TabHostContext);
 
   return (
     <TooltipWrapper
-      label={MANAGED_COMMAND_QUEUED_CHIP_TOOLTIP}
+      label={
+        <ManagedCommandHostTooltip
+          shellHostId={props.hostId}
+          chatHostId={chatHostId}
+        >
+          {MANAGED_COMMAND_QUEUED_CHIP_TOOLTIP}
+        </ManagedCommandHostTooltip>
+      }
       side="top"
       sideOffset={6}
       align={undefined}
     >
       <button
         type="button"
-        className="inline-flex shrink-0 items-center gap-1 rounded-sm border border-border/60 bg-muted/60 px-1.5 py-0.5 text-ui-xs font-medium text-muted-foreground enabled:hover:text-foreground"
+        className="inline-flex max-w-full min-w-0 shrink-0 items-center gap-1 rounded-sm border border-border/60 bg-muted/60 px-1.5 py-0.5 text-ui-xs font-medium text-muted-foreground enabled:hover:text-foreground"
         data-testid="queued-managed-command-badge"
         disabled={openOutput === null}
         onClick={() => {
@@ -1163,7 +1224,13 @@ export function ManagedCommandBadge(props: {
             className={undefined}
           />
         )}
-        <span>{MANAGED_COMMAND_OUTPUT_WINDOW_TITLE}</span>
+        <span className="shrink-0">{MANAGED_COMMAND_OUTPUT_WINDOW_TITLE}</span>
+        <ManagedCommandHostPill
+          shellHostId={props.hostId}
+          chatHostId={chatHostId}
+          showTooltip={false}
+          className="max-w-40 shrink text-start pointer-coarse:max-w-full"
+        />
       </button>
     </TooltipWrapper>
   );
@@ -1557,15 +1624,9 @@ function queuedMessageStatusLabel(
 ): QueuedMessageStatusLabel {
   if (isDrainingQueueItem(item)) return QUEUED_MESSAGE_QUEUED_LABEL;
   if (item.status === "paused") return QUEUED_MESSAGE_PAUSED_LABEL;
-  if (
-    item.delivery === "same_turn" ||
-    item.status === "steer_requested" ||
-    item.status === "steering" ||
-    item.status === "injected"
-  ) {
-    return QUEUED_MESSAGE_STEER_LABEL;
-  }
-  return QUEUED_MESSAGE_QUEUED_LABEL;
+  return goesIntoRunningTurn(item)
+    ? QUEUED_MESSAGE_STEER_LABEL
+    : QUEUED_MESSAGE_QUEUED_LABEL;
 }
 
 /**
@@ -1706,6 +1767,30 @@ function QueuedMessageLocalMarkIcon(props: {
     );
   }
   return null;
+}
+
+/** Whose message a row is, where it is not the viewer's own: the picture alone
+ * where the panel is narrow, so the message keeps the line. */
+function OtherPersonBadge(props: { readonly userId: string }): ReactNode {
+  const identify = usePersonIdentityResolver();
+  const identity = identify(props.userId);
+  const name = courierPersonName(identity?.displayName ?? null, props.userId);
+  return (
+    <span
+      className="relative inline-flex min-w-0 items-center gap-1 rounded-sm border border-border/60 bg-foreground/5 px-1.5 py-0.5 text-ui-xs font-medium text-muted-foreground"
+      data-testid="queued-message-person-badge"
+    >
+      <PersonAvatar
+        userId={props.userId}
+        name={name}
+        avatarUrl={identity?.avatarUrl ?? null}
+        size="xs"
+      />
+      <span className="min-w-0 max-w-[8rem] truncate @max-md:sr-only">
+        {name}
+      </span>
+    </span>
+  );
 }
 
 /**

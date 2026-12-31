@@ -1,5 +1,7 @@
+import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import {
+  cpSync,
   chmodSync,
   existsSync,
   linkSync,
@@ -7,16 +9,22 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
+  truncateSync,
   writeFileSync,
 } from "node:fs";
+import fsPromises from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { platform as osPlatform } from "node:os";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { c as tarCreate } from "tar";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { HostHeldVersionRecord } from "@traycer/protocol/config/installation";
 import type { DataRootResolution } from "@traycer/protocol/config/data-root";
 import type { AttemptRecoveryEvidenceObservation } from "../../host/update-recovery-evidence";
 
@@ -61,16 +69,16 @@ const dataRootMock = vi.hoisted(() => ({ movedRoot: null as string | null }));
 vi.mock("@traycer/protocol/config/data-root", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("@traycer/protocol/config/data-root")>();
-  const { homedir } = await import("node:os");
+  const { homedir } = await import("node:os"); // home-use homedir fixture mocked install root
   return {
     ...actual,
     currentDataRootResolution: (): DataRootResolution => {
-      const bootstrapDir = actual.dataBootstrapDir(homedir());
+      const bootstrapDir = actual.dataBootstrapDir(homedir()); // home-use homedir fixture mocked bootstrap directory
       const movedRoot = dataRootMock.movedRoot;
       if (movedRoot === null) {
         return {
           kind: "default",
-          root: actual.defaultDataRoot(homedir()),
+          root: actual.defaultDataRoot(homedir()), // home-use homedir fixture mocked install root
           bootstrapDir,
         };
       }
@@ -89,6 +97,95 @@ vi.mock("@traycer/protocol/config/data-root", async (importOriginal) => {
   };
 });
 
+// What reached the disk and what moved, in order: a `sync:<path>` once a
+// flush returned, a `rename:<from>><to>` once a rename did.
+// `freeBytes` is what the volume says is free, `null` for the real answer;
+// `askedAt` lists where it was asked. A flush of a path that ends in
+// `fullAt` finds the disk full.
+const disk = vi.hoisted(() => ({
+  events: [] as string[],
+  freeBytes: null as number | null,
+  askedAt: [] as string[],
+  fullAt: null as string | null,
+  // While this folder exists, nothing is free.
+  takenUpBy: null as string | null,
+  failSyncAfterRenameFrom: null as string | null,
+  failSyncAfterRenameTo: null as string | null,
+  failSyncAt: null as string | null,
+  failRenameTo: null as string | null,
+  failStagedReadPath: null as string | null,
+  stagedReadCount: 0,
+}));
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return {
+    ...actual,
+    readFile: async (...args: Parameters<typeof actual.readFile>) => {
+      if (
+        String(args[0]) === disk.failStagedReadPath &&
+        ++disk.stagedReadCount === 2
+      ) {
+        throw Object.assign(new Error("EIO: simulated staged sidecar read"), {
+          code: "EIO",
+        });
+      }
+      return actual.readFile(...args);
+    },
+    open: async (...args: Parameters<typeof actual.open>) => {
+      const handle = await actual.open(...args);
+      const sync = handle.sync.bind(handle);
+      handle.sync = async () => {
+        const path = String(args[0]);
+        if (disk.fullAt !== null && path.endsWith(disk.fullAt)) {
+          disk.askedAt.push(path);
+          disk.takenUpBy = dirname(path);
+          throw Object.assign(new Error("ENOSPC: simulated"), {
+            code: "ENOSPC",
+          });
+        }
+        if (disk.failSyncAt === path) {
+          disk.failSyncAt = null;
+          throw Object.assign(
+            new Error("EIO: simulated directory sync failure"),
+            {
+              code: "EIO",
+            },
+          );
+        }
+        await sync();
+        disk.events.push(`sync:${String(args[0])}`);
+      };
+      return handle;
+    },
+    statfs: async (path: string) => {
+      if (disk.freeBytes === null) return actual.statfs(path);
+      disk.askedAt.push(path);
+      const takenUp = disk.takenUpBy !== null && existsSync(disk.takenUpBy);
+      return { bavail: takenUp ? 0 : disk.freeBytes, bsize: 1 };
+    },
+    rename: async (...args: Parameters<typeof actual.rename>) => {
+      const from = String(args[0]);
+      const to = String(args[1]);
+      if (disk.failRenameTo === to) {
+        disk.failRenameTo = null;
+        throw Object.assign(new Error("EIO: simulated record rename failure"), {
+          code: "EIO",
+        });
+      }
+      await actual.rename(...args);
+      disk.events.push(`rename:${from}>${to}`);
+      if (
+        disk.failSyncAfterRenameFrom === from ||
+        disk.failSyncAfterRenameTo === to
+      ) {
+        disk.failSyncAt = dirname(to);
+        disk.failSyncAfterRenameFrom = null;
+        disk.failSyncAfterRenameTo = null;
+      }
+    },
+  };
+});
+
 const recoveryEvidenceMock = vi.hoisted(() => ({ observe: vi.fn() }));
 vi.mock("../../host/update-recovery-evidence", async (importOriginal) => {
   const actual =
@@ -98,6 +195,51 @@ vi.mock("../../host/update-recovery-evidence", async (importOriginal) => {
   return {
     ...actual,
     observeAttemptRecoveryEvidence: recoveryEvidenceMock.observe,
+  };
+});
+
+const updateOriginMock = vi.hoisted(() => ({ byDesktop: false }));
+vi.mock("../../host/update-contender", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../host/update-contender")>();
+  return { ...actual, runByDesktop: () => updateOriginMock.byDesktop };
+});
+
+const heldVersionMock = vi.hoisted(() => ({
+  value: null as HostHeldVersionRecord | null,
+}));
+vi.mock("@traycer/protocol/config/installation", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@traycer/protocol/config/installation")
+    >();
+  return {
+    ...actual,
+    readHostHeldVersion: async () => heldVersionMock.value,
+  };
+});
+
+const stageFloorMock = vi.hoisted(() => ({
+  failure: null as Error | null,
+  failOnCall: 1 as 1 | 2,
+  calls: 0,
+}));
+vi.mock("../apply", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../apply")>();
+  return {
+    ...actual,
+    checkStagedHostFloor: async (
+      ...args: Parameters<typeof actual.checkStagedHostFloor>
+    ) => {
+      stageFloorMock.calls += 1;
+      if (
+        stageFloorMock.failure !== null &&
+        stageFloorMock.calls === stageFloorMock.failOnCall
+      ) {
+        throw stageFloorMock.failure;
+      }
+      return actual.checkStagedHostFloor(...args);
+    },
   };
 });
 
@@ -154,20 +296,23 @@ import type {
 } from "../../registry";
 import { config } from "../../config";
 import { makeMldsaKey } from "../../registry/__tests__/mldsa-test-helpers";
-import { CLI_ERROR_CODES, CliError } from "../../runner/errors";
+import { CLI_ERROR_CODES, CliError, cliError } from "../../runner/errors";
 import { acquireCliLock } from "../../store/cli-lock";
 import {
   decideHostDownloadPromotion,
   downloadAndStageHost,
   resolveUpdatePlan,
+  type HostDownloadOutcome,
 } from "../download-stage";
 import {
   updateAttemptRecordPath,
   acquireUpdateAttemptLock,
+  commitAttemptMutation,
   readUpdateAttemptRecord,
   type HostUpdateAttemptIdentity,
   type HostUpdateAttemptRecord,
 } from "@traycer-clients/shared/host-update";
+import { commitExecutorOnlyAttemptMutation } from "@traycer-clients/shared/host-update/store";
 import { encodeInstallGeneration } from "@traycer-clients/shared/host-version/install-generation";
 import {
   expectReached,
@@ -394,6 +539,32 @@ function stageFrom(
   });
 }
 
+function downloadAutomatic(
+  latest: string,
+  versions: readonly FakeVersionSpec[],
+  options: {
+    readonly downloadGate?: Promise<void> | null;
+    readonly onDownloadStart?: (() => void) | null;
+    readonly beforeExtract?: () => Promise<void>;
+  },
+): Promise<HostDownloadOutcome> {
+  return downloadAndStageHost({
+    environment: ENV,
+    versionRequest: null,
+    automatic: true,
+    onProgress: noopProgress,
+    registryClient: fakeRegistryClient({
+      latest,
+      versions,
+      downloadGate: options.downloadGate ?? null,
+      onDownloadStart: options.onDownloadStart ?? null,
+    }),
+    onWillDownload: null,
+    beforeExtract: options.beforeExtract ?? (async () => {}),
+    ownAttempt: null,
+  });
+}
+
 async function writeInstall(
   version: string,
   overrides: Partial<HostInstallRecord>,
@@ -449,23 +620,78 @@ function attemptRecord(
   };
 }
 
-// Promote-time STATE INJECTION: a raw, test-only write straight to the
-// canonical `update-attempt.json` path `download-stage.ts`'s promote-time
-// guard reads - NOT a conforming reproduction of a real concurrent-process
-// race. The public `downloadAndStageHost` holds its outer stage-maintenance
-// capability for the whole segment (acquire through transfer through
-// promote) and currently exposes no adoption input a second contender could
-// use to legitimately hold or hand off that same capability mid-segment, so
-// there is no way, today, for a second REAL contender to reach and write
-// this file while this call's transfer is in flight without that write
-// itself being refused by the very capability this call holds. This helper
-// bypasses that entirely and writes the bytes directly, which is sufficient
-// to exercise the guard's OWN read-and-decide logic in isolation, but it is
-// not evidence that the modeled race is reachable through any currently
-// public API. If `downloadAndStageHost` (or its shared segment machinery)
-// ever gains an adoption input - the same shape `withCliUpdateExecutionSegment`
-// already supports for other callers - this locking argument, and whether
-// the race these tests model becomes actually reachable, must be revisited.
+async function seedParkedAttempt(input: {
+  readonly installed: HostInstallRecord;
+  readonly stage: HostStagedRecord;
+  readonly trigger?: "automatic" | "manual" | "support-floor";
+}): Promise<HostUpdateAttemptRecord> {
+  const acquired = await acquireUpdateAttemptLock({
+    hostHomeDir: hostHomeFor(ENV),
+    reason: "seed-parked-attempt",
+    waitMs: 0,
+    pollIntervalMs: 10,
+  });
+  if (acquired.kind !== "acquired") {
+    throw new Error(`expected the seeding lock, got ${acquired.kind}`);
+  }
+  try {
+    const created = await commitAttemptMutation({
+      handle: acquired.handle,
+      intent: {
+        kind: "create",
+        request: {
+          targetVersion: input.stage.version,
+          trigger: input.trigger ?? "automatic",
+          action: "start",
+          expected: null,
+          newAttemptId: "parked-automatic-update",
+          initialPhase: "preparing",
+          initialContinuation: null,
+          claim: {
+            installedVersion: input.installed.version,
+            installGeneration: encodeInstallGeneration(input.installed),
+            stageFingerprint: input.stage.stageId,
+            allowDowngrade: false,
+            acceptStoreFormatLoss: false,
+          },
+          nowIso: "2026-01-01T00:00:00.000Z",
+        },
+      },
+    });
+    if (created.kind !== "committed") {
+      throw new Error(`seed create failed: ${created.kind}`);
+    }
+    const parked = await commitAttemptMutation({
+      handle: acquired.handle,
+      intent: {
+        kind: "advance",
+        held: created.identity,
+        advance: {
+          phase: "waiting-for-work",
+          continuation: "resume-apply",
+          progress: null,
+          error: null,
+          claimRefresh: null,
+          verification: null,
+          nowIso: "2026-01-01T00:01:00.000Z",
+        },
+      },
+    });
+    if (parked.kind !== "committed") {
+      throw new Error(`seed park failed: ${parked.kind}`);
+    }
+    return parked.record;
+  } finally {
+    await acquired.handle.release();
+  }
+}
+
+// State injection for the ordinary/unparked route: these tests model an
+// attempt that appears while a normal stage-maintenance segment owns its
+// capability. The dedicated automatic waiting-for-work replacement case
+// below exercises the unlocked transfer route with real parked records. A
+// normal download keeps its segment lock for transfer; only an exact eligible
+// automatic park can release both locks and recheck before promotion.
 function writeAttemptRecord(overrides: Partial<HostUpdateAttemptRecord>): void {
   const home = hostHomeFor(ENV);
   mkdirSync(home, { recursive: true });
@@ -529,12 +755,201 @@ describe("downloadAndStageHost", () => {
     // path from an earlier test whose files are already gone - that would
     // make a "the slot was released" check succeed without a release.
     lastFakeArchivePath = "";
+    disk.events = [];
+    disk.freeBytes = null;
+    disk.askedAt = [];
+    disk.fullAt = null;
+    disk.takenUpBy = null;
+    disk.failSyncAfterRenameFrom = null;
+    disk.failSyncAfterRenameTo = null;
+    disk.failSyncAt = null;
+    disk.failRenameTo = null;
+    disk.failStagedReadPath = null;
+    disk.stagedReadCount = 0;
+    updateOriginMock.byDesktop = false;
+    heldVersionMock.value = null;
+    stageFloorMock.failure = null;
+    stageFloorMock.calls = 0;
   });
 
   afterEach(() => {
     rmSync(sandboxRoot, { recursive: true, force: true });
     rmSync(archiveTmpDir, { recursive: true, force: true });
     recoveryEvidenceMock.observe.mockReset();
+    updateOriginMock.byDesktop = false;
+    heldVersionMock.value = null;
+    stageFloorMock.failure = null;
+    stageFloorMock.calls = 0;
+  });
+
+  // The fake's archive is a bare executable, which needs no unpacking room.
+  // This one hands over a compressed archive of it.
+  function compressedArchiveClient(version: string): RegistryClient {
+    const base = fakeRegistryClient({
+      latest: version,
+      versions: [{ version, yanked: false }],
+      downloadGate: null,
+      onDownloadStart: null,
+    });
+    return {
+      ...base,
+      async downloadAndVerify(entry, asset, onProgress) {
+        const downloaded = await base.downloadAndVerify(
+          entry,
+          asset,
+          onProgress,
+        );
+        const dir = dirname(downloaded.archivePath);
+        const archivePath = join(dir, "host.tar.gz");
+        await tarCreate({ file: archivePath, cwd: dir, gzip: true }, [
+          executableBasename(),
+        ]);
+        renameSync(`${downloaded.archivePath}.owner`, `${archivePath}.owner`);
+        rmSync(downloaded.archivePath);
+        lastFakeArchivePath = archivePath;
+        return { ...downloaded, archivePath };
+      },
+    };
+  }
+
+  it.each([
+    {
+      when: "there is no room to unpack the download",
+      fill: (): void => {
+        disk.freeBytes = 7;
+      },
+      client: (): RegistryClient => compressedArchiveClient("1.5.0"),
+    },
+    {
+      when: "the disk fills while the unpacked files are flushed",
+      fill: (): void => {
+        disk.freeBytes = 7;
+        disk.fullAt = executableBasename();
+      },
+      client: (): RegistryClient =>
+        fakeRegistryClient({
+          latest: "1.5.0",
+          versions: [{ version: "1.5.0", yanked: false }],
+          downloadGate: null,
+          onDownloadStart: null,
+        }),
+    },
+  ])(
+    "stages nothing and keeps nothing of the download when $when",
+    async ({ fill, client }) => {
+      await writeInstall("1.0.0", {});
+      const installed = snapshotTree(installDirFor(ENV));
+      fill();
+
+      await expect(
+        downloadAndStageHost({
+          environment: ENV,
+          versionRequest: null,
+          automatic: false,
+          onProgress: noopProgress,
+          registryClient: client(),
+          onWillDownload: null,
+          beforeExtract: async () => {},
+          ownAttempt: null,
+        }),
+      ).rejects.toMatchObject({
+        code: "E_HOST_DISK_FULL",
+        // What is free once the refused try has gone, not while it is there.
+        details: { freeBytes: 7 },
+      });
+
+      expect(existsSync(stagedDirFor(ENV))).toBe(false);
+      // The first place asked, or the file flushed, is in the temp folder.
+      const asked = disk.askedAt[0];
+      const tempDir = disk.fullAt === null ? asked : dirname(asked);
+      expect(tempDir).not.toBe(hostHomeFor(ENV));
+      expect(existsSync(tempDir)).toBe(false);
+      expect(existsSync(lastFakeArchivePath)).toBe(false);
+      expect(snapshotTree(installDirFor(ENV))).toEqual(installed);
+    },
+  );
+
+  it.each([
+    {
+      damage: "cut short",
+      apply: (program: string) => truncateSync(program, 1),
+      message: "(1 of ",
+    },
+    {
+      damage: "changed without a change of its length",
+      apply: (program: string) =>
+        writeFileSync(program, readFileSync(program).fill("#", 0, 1)),
+      message: "is not the one in the archive",
+    },
+  ])(
+    "stages nothing when the unpacked program is $damage before its checksum is taken",
+    async ({ apply, message }) => {
+      await writeInstall("1.0.0", {});
+      const realOpen = fsPromises.open;
+      let damaged = false;
+      const open = vi
+        .spyOn(fsPromises, "open")
+        .mockImplementation(async (path, flags, mode) => {
+          const handle = await realOpen(path, flags, mode);
+          if (!damaged && basename(String(path)) === executableBasename()) {
+            damaged = true;
+            const close = handle.close.bind(handle);
+            handle.close = async () => {
+              await close();
+              apply(String(path));
+            };
+          }
+          return handle;
+        });
+
+      try {
+        await expect(
+          downloadAndStageHost({
+            environment: ENV,
+            versionRequest: null,
+            automatic: false,
+            onProgress: noopProgress,
+            registryClient: compressedArchiveClient("1.5.0"),
+            onWillDownload: null,
+            // From here on, the next file opened is the one being unpacked. The
+            // library imports `open` by name; this hands it the stand-in.
+            beforeExtract: async () => syncBuiltinESMExports(),
+            ownAttempt: null,
+          }),
+        ).rejects.toMatchObject({
+          code: "E_HOST_INSTALL_FAILED",
+          message: expect.stringContaining(message),
+        });
+      } finally {
+        open.mockRestore();
+        syncBuiltinESMExports();
+      }
+
+      expect(damaged).toBe(true);
+      expect(existsSync(stagedDirFor(ENV))).toBe(false);
+    },
+  );
+
+  it("stages a compressed download with the checksum of its program", async () => {
+    await writeInstall("1.0.0", {});
+
+    await downloadAndStageHost({
+      environment: ENV,
+      versionRequest: null,
+      automatic: false,
+      onProgress: noopProgress,
+      registryClient: compressedArchiveClient("1.5.0"),
+      onWillDownload: null,
+      beforeExtract: async () => {},
+      ownAttempt: null,
+    });
+
+    expect(await readHostStagedRecordAt(stagedDirFor(ENV))).toMatchObject({
+      version: "1.5.0",
+      executableSha256: createHash("sha256")
+        .update(readFileSync(join(stagedDirFor(ENV), executableBasename())))
+        .digest("hex"),
+    });
   });
 
   it("throws E_HOST_NOT_INSTALLED when no host is installed", async () => {
@@ -557,6 +972,54 @@ describe("downloadAndStageHost", () => {
       }),
     ).rejects.toMatchObject({ code: CLI_ERROR_CODES.HOST_NOT_INSTALLED });
   });
+
+  // Windows opens no folder, so it has no folder flush.
+  it.skipIf(process.platform === "win32")(
+    "has the staged files and their record on the disk before the stage takes its name, and the home folder after",
+    async () => {
+      await writeInstall("1.0.0", {});
+
+      await downloadAndStageHost({
+        environment: ENV,
+        versionRequest: "1.5.0",
+        automatic: false,
+        onProgress: noopProgress,
+        registryClient: fakeRegistryClient({
+          latest: "1.5.0",
+          versions: [{ version: "1.5.0", yanked: false }],
+          downloadGate: null,
+          onDownloadStart: null,
+        }),
+        onWillDownload: null,
+        beforeExtract: async () => {},
+        ownAttempt: null,
+      });
+
+      const suffix = `>${stagedDirFor(ENV)}`;
+      const published = disk.events.findIndex(
+        (event) => event.startsWith("rename:") && event.endsWith(suffix),
+      );
+      expect(published).toBeGreaterThanOrEqual(0);
+      const temp = disk.events[published].slice(
+        "rename:".length,
+        -suffix.length,
+      );
+      const before = disk.events.slice(0, published);
+      const record = join(temp, "staged.json");
+      const recorded = before.indexOf(`rename:${record}.tmp>${record}`);
+      expect(recorded).toBeGreaterThanOrEqual(0);
+      expect(before.slice(0, recorded)).toContain(
+        `sync:${join(temp, executableBasename())}`,
+      );
+      expect(before.slice(recorded + 1)).toEqual([
+        `sync:${record}`,
+        `sync:${temp}`,
+      ]);
+      expect(disk.events.slice(published + 1)).toContain(
+        `sync:${hostHomeFor(ENV)}`,
+      );
+    },
+  );
 
   it("a delivered restarting attempt is completed before download stages the next version", async () => {
     await writeInstall("1.2.0", {});
@@ -1162,6 +1625,59 @@ describe("downloadAndStageHost", () => {
         });
         await expectUntouchedStage();
       });
+    },
+  );
+
+  it("preserves a newer canonical stage when its sidecar read fails at the locked download decision", async () => {
+    await writeInstall("1.0.0", {});
+    let started = (): void => undefined;
+    let release = (): void => undefined;
+    const downloading = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const run = stageFrom(null, "1.5.0", () => started(), gate);
+    await downloading;
+    await writeUnreadableStage("1.6.0");
+    // Let reconciliation read it. Only the locked promotion read fails.
+    disk.failStagedReadPath = join(stagedDirFor(ENV), "staged.json");
+    release();
+
+    await expect.soft(run).rejects.toMatchObject({ code: "EIO" });
+    disk.failStagedReadPath = null;
+    expect((await readHostStagedRecordAt(stagedDirFor(ENV)))?.stageId).toBe(
+      "unreadable-stage",
+    );
+  });
+
+  it.each(["before", "during"])(
+    "keeps the stage if install recovery becomes unreadable %s a download",
+    async (when) => {
+      const installed = await writeInstall("1.0.0", {});
+      await stageFrom(null, "1.5.0", () => undefined, null);
+      const stage = snapshotTree(stagedDirFor(ENV));
+      const aside = `${installDirFor(ENV)}.old-1000`;
+      const damageInstall = () => {
+        rmSync(installed.executablePath);
+        mkdirSync(aside);
+        writeFileSync(join(aside, "install.json"), "{}");
+      };
+      if (when === "before") damageInstall();
+      const onDownloadStart = vi.fn(() => {
+        if (when === "during") damageInstall();
+      });
+      const versions = ["1.5.0", "1.6.0"].map((version) => ({
+        version,
+        yanked: false,
+      }));
+      await expect(
+        downloadAutomatic("1.6.0", versions, { onDownloadStart }),
+      ).rejects.toMatchObject({ code: "E_HOST_INSTALL_RECORD_INVALID" });
+      expect(onDownloadStart).toHaveBeenCalledTimes(when === "before" ? 0 : 1);
+      expect(snapshotTree(stagedDirFor(ENV))).toEqual(stage);
+      expect(readFileSync(join(aside, "install.json"), "utf8")).toBe("{}");
     },
   );
 
@@ -2002,15 +2518,611 @@ describe("downloadAndStageHost", () => {
     expect(leftoverEntries).toEqual([]);
   });
 
-  // Promote-time attempt guard (Host Update Layer Redesign): these tests use
-  // promote-time STATE INJECTION after the outer admission snapshot and
-  // before phase 3's re-read. This is focused fault injection, not proof of a
-  // currently representable conforming race: public download owns its outer
-  // capability across the transfer and exposes no adoption input for a second
-  // writer. The gate/release timing exercises the guard's real read-and-decide
-  // behavior against real staged I/O; if download adoption is ever added, the
-  // reachability and locking argument must be revisited separately.
-  describe("promote-time attempt guard", () => {
+  // Attempt admission and stage promotion. The ordinary stage-maintenance
+  // route keeps its lock through transfer; the eligible automatic parked
+  // route snapshots both locks briefly and rechecks the park at promotion.
+  describe("parked automatic replacement and ordinary promotion guards", () => {
+    const versions = [
+      { version: "6.5.6", yanked: false },
+      { version: "6.5.7", yanked: false },
+      { version: "6.5.8", yanked: false },
+      { version: "6.6.9", yanked: false },
+      { version: "6.7.0", yanked: false },
+    ];
+    async function setupParkedStage(
+      installedVersion: string,
+      installOverrides: Partial<HostInstallRecord>,
+    ) {
+      const installed = await writeInstall(installedVersion, installOverrides);
+      await expect(
+        downloadAutomatic("6.5.8", versions, {}),
+      ).resolves.toMatchObject({
+        outcome: "promoted",
+        stagedVersion: "6.5.8",
+      });
+      const stage = await readHostStagedRecord(ENV);
+      if (stage === null) throw new Error("fixture stage was not written");
+      const park = await seedParkedAttempt({ installed, stage });
+      return { installed, stage, park };
+    }
+
+    it("promotes a newer automatic stage over a waiting-for-work target without touching the installed host", async () => {
+      const {
+        installed,
+        stage: parkedStage,
+        park: seededAttempt,
+      } = await setupParkedStage("6.5.7", {});
+      const attemptBefore = await readUpdateAttemptRecord(hostHomeFor(ENV));
+      expect(attemptBefore.kind).toBe("valid");
+      if (attemptBefore.kind !== "valid") {
+        throw new Error("parked attempt was not written to disk");
+      }
+      expect(attemptBefore.value).toMatchObject({
+        attemptId: seededAttempt.attemptId,
+        targetVersion: "6.5.8",
+        trigger: "automatic",
+        phase: "waiting-for-work",
+        continuation: "resume-apply",
+        claim: { stageFingerprint: parkedStage.stageId },
+      });
+      const installedBytes = readFileSync(installed.executablePath);
+
+      const gate = makeGate();
+      const downloadStarted = makeGate();
+      const unlockedPhases: string[] = [];
+      const proveLocksReleased = async (phase: string): Promise<void> => {
+        const attemptLock = await acquireUpdateAttemptLock({
+          hostHomeDir: hostHomeFor(ENV),
+          reason: `probe-${phase}`,
+          waitMs: 0,
+          pollIntervalMs: 10,
+        });
+        if (attemptLock.kind !== "acquired") {
+          throw new Error(`attempt lock was held during ${phase}`);
+        }
+        try {
+          const cliLock = await acquireCliLock({
+            environment: ENV,
+            reason: `probe-${phase}`,
+            waitMs: 0,
+            pollIntervalMs: 10,
+          });
+          await cliLock.release();
+        } finally {
+          await attemptLock.handle.release();
+        }
+        unlockedPhases.push(phase);
+      };
+      const downloadPromise = downloadAutomatic("6.6.9", versions, {
+        downloadGate: gate.promise,
+        onDownloadStart: () => downloadStarted.release(),
+        beforeExtract: () => proveLocksReleased("extract"),
+      });
+      try {
+        await Promise.race([
+          downloadStarted.promise,
+          downloadPromise.then(() => {
+            throw new Error("replacement completed before its transfer gate");
+          }),
+        ]);
+        await proveLocksReleased("download");
+      } finally {
+        gate.release();
+      }
+      const outcome = await downloadPromise;
+
+      expect(outcome).toMatchObject({
+        outcome: "promoted",
+        stagedVersion: "6.6.9",
+      });
+      expect(unlockedPhases).toEqual(["download", "extract"]);
+      const stageAfter = await readHostStagedRecord(ENV);
+      expect(stageAfter?.version).toBe("6.6.9");
+      const attemptAfter = await readUpdateAttemptRecord(hostHomeFor(ENV));
+      expect(attemptAfter.kind).toBe("valid");
+      if (attemptAfter.kind !== "valid") {
+        throw new Error("replacement waiting attempt was not written to disk");
+      }
+      expect(attemptAfter.value).toMatchObject({
+        targetVersion: "6.6.9",
+        trigger: "automatic",
+        phase: "waiting-for-work",
+        continuation: "resume-apply",
+        claim: { stageFingerprint: stageAfter?.stageId },
+      });
+      expect(attemptAfter.value.attemptId).not.toBe(
+        attemptBefore.value.attemptId,
+      );
+      expect(attemptAfter.value.claim?.stageFingerprint).not.toBe(
+        attemptBefore.value.claim?.stageFingerprint,
+      );
+      expect(readFileSync(installed.executablePath)).toEqual(installedBytes);
+    });
+
+    async function assertInterruptedPromotion(
+      boundary: string,
+      canonicalVersion: string | null,
+      attemptVersion: string,
+    ): Promise<void> {
+      const { installed } = await setupParkedStage("6.5.7", {});
+
+      const stagePath = stagedDirFor(ENV);
+      const home = hostHomeFor(ENV);
+      const oldOne = join(home, "staged.old-fixture-a");
+      const oldTwo = join(home, "staged.old-fixture-b");
+      cpSync(stagePath, oldOne, { recursive: true });
+      cpSync(stagePath, oldTwo, { recursive: true });
+      if (boundary === "all old-aside invalidations are synced") {
+        disk.failSyncAfterRenameFrom = oldOne;
+      } else if (boundary === "the current stage is moved aside") {
+        disk.failSyncAfterRenameFrom = stagePath;
+      } else if (boundary === "before the replacement park record rename") {
+        disk.failRenameTo = updateAttemptRecordPath(home);
+      } else if (boundary === "the replacement park is published") {
+        disk.failSyncAfterRenameTo = updateAttemptRecordPath(home);
+      } else {
+        disk.failSyncAfterRenameTo = stagePath;
+      }
+
+      const promotion = downloadAutomatic("6.6.9", versions, {});
+      if (
+        boundary === "before the replacement park record rename" ||
+        boundary === "the replacement park is published"
+      ) {
+        await expect(promotion).rejects.toMatchObject({
+          code: CLI_ERROR_CODES.HOST_INSTALL_RECORD_INVALID,
+          message: expect.stringContaining(
+            "host update attempt state cannot be verified",
+          ),
+        });
+      } else {
+        await expect(promotion).rejects.toThrow(
+          /simulated directory sync failure/,
+        );
+      }
+
+      const canonical = await readHostStagedRecord(ENV);
+      expect(canonical?.version ?? null).toBe(canonicalVersion);
+      const attempt = await readUpdateAttemptRecord(home);
+      expect(attempt.kind).toBe("valid");
+      if (attempt.kind !== "valid") throw new Error("attempt record vanished");
+      expect(attempt.value).toMatchObject({
+        targetVersion: attemptVersion,
+        phase: "waiting-for-work",
+        continuation: "resume-apply",
+      });
+      const names = readdirSync(home);
+      expect(names.filter((name) => name.startsWith("staged.old-"))).toEqual(
+        [],
+      );
+      expect(
+        names.filter((name) => name.startsWith("staged.dead-")).length,
+      ).toBeGreaterThanOrEqual(2);
+      if (canonicalVersion === "6.6.9") {
+        expect(attempt.value.claim?.stageFingerprint).toBe(canonical?.stageId);
+      }
+      expect(readFileSync(installed.executablePath, "utf8")).toBe("binary");
+    }
+
+    for (const fixture of [
+      {
+        boundary: "all old-aside invalidations are synced",
+        canonicalVersion: "6.5.8",
+        attemptVersion: "6.5.8",
+      },
+      {
+        boundary: "the current stage is moved aside",
+        canonicalVersion: null,
+        attemptVersion: "6.5.8",
+      },
+      {
+        boundary: "the replacement park is published",
+        canonicalVersion: null,
+        attemptVersion: "6.6.9",
+      },
+      {
+        boundary: "the candidate becomes canonical",
+        canonicalVersion: "6.6.9",
+        attemptVersion: "6.6.9",
+      },
+    ] as const) {
+      it.skipIf(process.platform === "win32")(
+        `does not roll back when replacement is interrupted at ${fixture.boundary}`,
+        async () =>
+          assertInterruptedPromotion(
+            fixture.boundary,
+            fixture.canonicalVersion,
+            fixture.attemptVersion,
+          ),
+      );
+    }
+
+    it("keeps the old park when the replacement park record rename fails", async () => {
+      await assertInterruptedPromotion(
+        "before the replacement park record rename",
+        null,
+        "6.5.8",
+      );
+    });
+
+    it("lets one background replacement win and cleans only the losing download's temp", async () => {
+      const { stage: startingStage } = await setupParkedStage("6.5.7", {});
+
+      const firstGate = makeGate();
+      const secondGate = makeGate();
+      const firstStarted = makeGate();
+      const secondStarted = makeGate();
+      const first = downloadAutomatic("6.6.9", versions, {
+        downloadGate: firstGate.promise,
+        onDownloadStart: () => firstStarted.release(),
+      });
+      const second = downloadAutomatic("6.6.9", versions, {
+        downloadGate: secondGate.promise,
+        onDownloadStart: () => secondStarted.release(),
+      });
+      const waitForStart = (
+        started: Gate,
+        download: Promise<unknown>,
+      ): Promise<void> =>
+        Promise.race([
+          started.promise,
+          download.then(() => {
+            throw new Error("replacement completed before its transfer gate");
+          }),
+        ]);
+      try {
+        await Promise.all([
+          waitForStart(firstStarted, first),
+          waitForStart(secondStarted, second),
+        ]);
+        firstGate.release();
+        const winner = await first;
+        expect(winner).toMatchObject({
+          outcome: "promoted",
+          stagedVersion: "6.6.9",
+        });
+        const winningStage = await readHostStagedRecord(ENV);
+        if (winningStage === null)
+          throw new Error("winning stage was not written");
+        secondGate.release();
+        await expect(second).rejects.toMatchObject({
+          code: CLI_ERROR_CODES.HOST_UPDATE_ATTEMPT_ACTIVE,
+        });
+        expect((await readHostStagedRecord(ENV))?.stageId).toBe(
+          winningStage.stageId,
+        );
+        const attempt = await readUpdateAttemptRecord(hostHomeFor(ENV));
+        expect(attempt.kind).toBe("valid");
+        if (attempt.kind === "valid") {
+          expect(attempt.value.targetVersion).toBe("6.6.9");
+          expect(attempt.value.claim?.stageFingerprint).toBe(
+            winningStage.stageId,
+          );
+        }
+      } finally {
+        firstGate.release();
+        secondGate.release();
+        await Promise.all([
+          first.catch(() => undefined),
+          second.catch(() => undefined),
+        ]);
+      }
+      expect(readdirSync(stagingRootFor(ENV))).toEqual([]);
+    });
+
+    it.each(["force", "continue", "defer"] as const)(
+      "%s can claim the same park during transfer and makes the replacement yield",
+      async (action) => {
+        const { stage: startingStage, park } = await setupParkedStage(
+          "6.5.7",
+          {},
+        );
+        const gate = makeGate();
+        const started = makeGate();
+        const replacement = downloadAutomatic("6.6.9", versions, {
+          downloadGate: gate.promise,
+          onDownloadStart: () => started.release(),
+        });
+        try {
+          await Promise.race([
+            started.promise,
+            replacement.then(() => {
+              throw new Error("replacement completed before its transfer gate");
+            }),
+          ]);
+          const lock = await acquireUpdateAttemptLock({
+            hostHomeDir: hostHomeFor(ENV),
+            reason: `claim-${action}-during-download`,
+            waitMs: 0,
+            pollIntervalMs: 10,
+          });
+          if (lock.kind !== "acquired")
+            throw new Error("park claim lock was held");
+          try {
+            const expected = {
+              attemptId: park.attemptId,
+              generation: park.generation,
+              sequence: park.sequence,
+            };
+            if (action === "defer") {
+              const deferred = await commitExecutorOnlyAttemptMutation({
+                handle: lock.handle,
+                intent: {
+                  kind: "retire-park",
+                  expected,
+                  continuation: "resume-apply",
+                  installGeneration: park.claim?.installGeneration ?? "",
+                  nowIso: new Date().toISOString(),
+                },
+              });
+              expect(deferred.kind).toBe("committed");
+            } else {
+              const claimed = await commitAttemptMutation({
+                handle: lock.handle,
+                intent: {
+                  kind: "resume",
+                  request: {
+                    targetVersion: park.targetVersion,
+                    trigger: "automatic",
+                    action,
+                    expected,
+                    newAttemptId: `claimed-${action}`,
+                    initialPhase: "preparing",
+                    initialContinuation: null,
+                    claim: park.claim ?? null,
+                    nowIso: "2026-01-01T00:02:00.000Z",
+                  },
+                },
+              });
+              expect(claimed.kind).toBe("committed");
+            }
+          } finally {
+            await lock.handle.release();
+          }
+          gate.release();
+          await expect(replacement).rejects.toMatchObject({
+            code: CLI_ERROR_CODES.HOST_UPDATE_ATTEMPT_ACTIVE,
+          });
+        } finally {
+          gate.release();
+          await replacement.catch(() => undefined);
+        }
+        expect((await readHostStagedRecord(ENV))?.stageId).toBe(
+          startingStage.stageId,
+        );
+        const after = await readUpdateAttemptRecord(hostHomeFor(ENV));
+        expect(after.kind).toBe("valid");
+        if (after.kind === "valid") {
+          expect(after.value.attemptId).toBe(park.attemptId);
+          if (action === "defer") {
+            expect(after.value.phase).toBe("superseded");
+            expect(after.value.execution).toBe("terminal");
+          } else {
+            expect(after.value.generation).toBeGreaterThan(park.generation);
+            expect(after.value.phase).toBe("preparing");
+          }
+        }
+        expect(readdirSync(stagingRootFor(ENV))).toEqual([]);
+      },
+    );
+
+    it.each(["manual", "support-floor", "active", "activation"] as const)(
+      "keeps an automatic replacement away from a %s attempt and succeeds after it clears",
+      async (guardKind) => {
+        const { installed } = await setupParkedStage("6.5.7", {});
+        await downloadAutomatic("6.6.9", versions, {});
+        const replacedStage = await readHostStagedRecord(ENV);
+        if (replacedStage === null)
+          throw new Error("replacement stage was not written");
+
+        rmSync(updateAttemptRecordPath(hostHomeFor(ENV)), { force: true });
+        if (guardKind === "manual" || guardKind === "support-floor") {
+          await seedParkedAttempt({
+            installed,
+            stage: replacedStage,
+            trigger: guardKind,
+          });
+        } else {
+          if (guardKind === "active") {
+            recoveryEvidenceMock.observe.mockResolvedValue({
+              evidence: {
+                installed: { kind: "verified", version: installed.version },
+                staged: { kind: "absent" },
+                running: {
+                  kind: "verified",
+                  version: installed.version,
+                  owner: "host-home-bound",
+                },
+              },
+              fingerprint: `installed-${installed.version}-running-${installed.version}`,
+              runningDiagnosis: "classified",
+              runningRefusal: null,
+              identityCompared: true,
+              installIdentity: null,
+              stageFingerprint: null,
+            } satisfies AttemptRecoveryEvidenceObservation);
+          }
+          writeAttemptRecord({
+            attemptId: `parked-${guardKind}`,
+            targetVersion: replacedStage.version,
+            trigger: "automatic",
+            phase: guardKind === "active" ? "applying" : "waiting-to-activate",
+            execution: guardKind === "active" ? "active" : "parked",
+            continuation: guardKind === "active" ? null : "activate",
+          });
+        }
+        const attemptBefore = await readUpdateAttemptRecord(hostHomeFor(ENV));
+        const stageBefore = await readHostStagedRecord(ENV);
+        let transferStarted = false;
+        await expect(
+          downloadAutomatic("6.7.0", versions, {
+            onDownloadStart: () => {
+              transferStarted = true;
+            },
+          }),
+        ).rejects.toMatchObject({
+          code: CLI_ERROR_CODES.HOST_UPDATE_ATTEMPT_ACTIVE,
+        });
+        expect(transferStarted).toBe(false);
+        expect(await readHostStagedRecord(ENV)).toEqual(stageBefore);
+        expect(await readUpdateAttemptRecord(hostHomeFor(ENV))).toEqual(
+          attemptBefore,
+        );
+
+        rmSync(updateAttemptRecordPath(hostHomeFor(ENV)), { force: true });
+        await expect(
+          downloadAutomatic("6.7.0", versions, {}),
+        ).resolves.toMatchObject({
+          outcome: "promoted",
+          stagedVersion: "6.7.0",
+        });
+      },
+    );
+
+    it("requires the replacement to be newer than both the installed version and the parked target", async () => {
+      const { stage, park } = await setupParkedStage("6.5.6", {});
+      await expect(
+        downloadAutomatic("6.5.7", versions, {}),
+      ).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.HOST_UPDATE_ATTEMPT_ACTIVE,
+      });
+      await expect(
+        downloadAutomatic("6.5.8", versions, {}),
+      ).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.HOST_UPDATE_ATTEMPT_ACTIVE,
+      });
+      expect(await readHostStagedRecord(ENV)).toEqual(stage);
+      expect(await readUpdateAttemptRecord(hostHomeFor(ENV))).toMatchObject({
+        kind: "valid",
+        value: { attemptId: park.attemptId, targetVersion: "6.5.8" },
+      });
+      await expect(
+        downloadAutomatic("6.6.9", versions, {}),
+      ).resolves.toMatchObject({
+        outcome: "promoted",
+        stagedVersion: "6.6.9",
+      });
+    });
+
+    it("a held install refuses replacement and can proceed after the hold is released", async () => {
+      const { installed, stage, park } = await setupParkedStage("6.5.7", {
+        installId: "held-instance",
+      });
+      heldVersionMock.value = {
+        version: installed.version,
+        installId: "held-instance",
+      };
+
+      await expect(
+        downloadAutomatic("6.6.9", versions, {}),
+      ).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.HOST_UPDATE_ATTEMPT_ACTIVE,
+      });
+      expect(await readHostStagedRecord(ENV)).toEqual(stage);
+      expect(await readUpdateAttemptRecord(hostHomeFor(ENV))).toMatchObject({
+        kind: "valid",
+        value: { attemptId: park.attemptId, targetVersion: stage.version },
+      });
+
+      heldVersionMock.value = null;
+      await expect(
+        downloadAutomatic("6.6.9", versions, {}),
+      ).resolves.toMatchObject({
+        outcome: "promoted",
+        stagedVersion: "6.6.9",
+      });
+    });
+
+    it.each([1, 2] as const)(
+      "a store-format floor refusal on check %i leaves the park intact",
+      async (failOnCall) => {
+        const { stage, park } = await setupParkedStage("6.5.7", {});
+        const failure = cliError({
+          code: CLI_ERROR_CODES.HOST_STORE_FORMAT_FLOOR,
+          message: "candidate cannot read the stored format",
+          details: { targetVersion: "6.6.9" },
+          exitCode: 1,
+        });
+        stageFloorMock.failure = failure;
+        stageFloorMock.failOnCall = failOnCall;
+        stageFloorMock.calls = 0;
+
+        await expect(downloadAutomatic("6.6.9", versions, {})).rejects.toBe(
+          failure,
+        );
+        expect(stageFloorMock.calls).toBe(failOnCall);
+        expect(await readHostStagedRecord(ENV)).toEqual(stage);
+        expect(await readUpdateAttemptRecord(hostHomeFor(ENV))).toMatchObject({
+          kind: "valid",
+          value: { attemptId: park.attemptId, targetVersion: stage.version },
+        });
+
+        stageFloorMock.failure = null;
+        stageFloorMock.calls = 0;
+        await expect(
+          downloadAutomatic("6.6.9", versions, {}),
+        ).resolves.toMatchObject({
+          outcome: "promoted",
+          stagedVersion: "6.6.9",
+        });
+      },
+    );
+
+    it("the app replaces with its exact pin while a terminal request keeps ordinary admission", async () => {
+      await setupParkedStage("6.5.7", {});
+      updateOriginMock.byDesktop = true;
+
+      await expect(
+        downloadAndStageHost({
+          environment: ENV,
+          versionRequest: "6.6.9",
+          automatic: false,
+          onProgress: noopProgress,
+          registryClient: fakeRegistryClient({
+            latest: "6.7.0",
+            versions,
+            downloadGate: null,
+            onDownloadStart: null,
+          }),
+          onWillDownload: null,
+          beforeExtract: async () => {},
+          ownAttempt: null,
+        }),
+      ).resolves.toMatchObject({ outcome: "promoted", stagedVersion: "6.6.9" });
+      expect((await readHostStagedRecord(ENV))?.version).toBe("6.6.9");
+      const appPark = await readUpdateAttemptRecord(hostHomeFor(ENV));
+      expect(appPark).toMatchObject({
+        kind: "valid",
+        value: { trigger: "automatic", targetVersion: "6.6.9" },
+      });
+
+      updateOriginMock.byDesktop = false;
+      let terminalTransferStarted = false;
+      await expect(
+        downloadAndStageHost({
+          environment: ENV,
+          versionRequest: "6.7.0",
+          automatic: false,
+          onProgress: noopProgress,
+          registryClient: fakeRegistryClient({
+            latest: "6.7.0",
+            versions,
+            downloadGate: null,
+            onDownloadStart: () => {
+              terminalTransferStarted = true;
+            },
+          }),
+          onWillDownload: null,
+          beforeExtract: async () => {},
+          ownAttempt: null,
+        }),
+      ).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.HOST_UPDATE_ATTEMPT_ACTIVE,
+      });
+      expect(terminalTransferStarted).toBe(false);
+      expect((await readHostStagedRecord(ENV))?.version).toBe("6.6.9");
+    });
+
     it("a parked waiting-to-activate attempt appearing during a background/latest download's transfer window yields at promote and preserves the parked attempt's staged bytes", async () => {
       await writeInstall("1.0.0", {});
       const versions = [
@@ -2060,10 +3172,9 @@ describe("downloadAndStageHost", () => {
         ownAttempt: null,
       });
       await started.promise;
-      // Promote-time STATE INJECTION after the outer admission snapshot and
-      // before phase 3's re-read. A conforming second writer cannot currently
-      // produce this state while public download holds its outer capability;
-      // this case isolates the guard's response if those bytes are observed.
+      // This models an attempt appearing on the ordinary locked route. The
+      // automatic waiting-for-work replacement path uses a real claim and
+      // never relies on this state injection.
       writeAttemptRecord({
         attemptId: "parked-attempt-1",
         targetVersion: "1.2.0",

@@ -5,6 +5,11 @@ import type {
   ChatAccessVerdict,
   ChatRoleFact,
 } from "@traycer/protocol/host/agent/gui/chat-subscribe-access-publication";
+import type {
+  ChatRecordSummaryStreamV112,
+  ChatRecordSummaryV116,
+  ChatRecordSummaryV17,
+} from "@traycer/protocol/host/epic/chat-records";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import {
   recordNegotiatedHostMethods,
@@ -13,6 +18,8 @@ import {
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import type { ChatMigrationResult } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 import { submitCapture } from "./chat-tile-queue-edit-captures";
+import { taskPanelChatList } from "@/components/task-bots/chat-rows";
+import { chatListRow } from "@/lib/registries/test-support/record-list-rows";
 import {
   CHAT_ARTIFACT,
   chatHarness,
@@ -31,6 +38,7 @@ import {
   SHELL_UNDER_A,
   toastTitles,
 } from "./chat-tile-queue-edit-harness";
+import { drawQueueAsRows } from "./queue-rows-test-support";
 
 // Host access verdicts on `chat.subscribe@1.63` drive the tile's composer and
 // report/retry actions, while task-level set-aside still keeps the live tile
@@ -43,6 +51,25 @@ const AGENT_NOTICE =
   "Workers take their work from their bot. Message the bot instead.";
 const OWNER = "owner-1";
 
+type ListedChat = ChatRecordSummaryV17 &
+  Pick<ChatRecordSummaryStreamV112, "publicId" | "ownerEpoch"> &
+  Partial<
+    Pick<
+      ChatRecordSummaryV116,
+      "chatKind" | "threadOf" | "anchorMessageId" | "anchorAt" | "parentKind"
+    >
+  >;
+
+function listedChat(overrides: Partial<ListedChat>): ListedChat {
+  return {
+    ...chatListRow(CHAT_ARTIFACT.id, "Chat 1", 1),
+    ownerUserId: OWNER,
+    originHostId: CHAT_ARTIFACT.hostId,
+    publicId: null,
+    ...overrides,
+  };
+}
+
 const DONE: ChatMigrationResult = {
   runId: 1,
   quiet: false,
@@ -54,6 +81,8 @@ const DONE: ChatMigrationResult = {
   setAsideChatIds: [],
   counts: { labelled: 0, unchecked: 0, setAside: 0, waiting: 0 },
 };
+
+beforeEach(drawQueueAsRows);
 
 beforeEach(() => {
   resetNegotiatedManifests();
@@ -121,6 +150,61 @@ async function openChatWithVerdict(): Promise<void> {
 }
 
 describe("host access verdicts on a live tile", () => {
+  it.each(["record-first", "access-first"] as const)(
+    "keeps the task panel and message box on their own frame in %s order",
+    async (order) => {
+      await openChatWithVerdict();
+      const handle = liveHandle();
+      handle.store
+        .getState()
+        .applyChatRecords(
+          [listedChat({ chatKind: "bot", parentKind: "none" })],
+          null,
+        );
+      expect(taskPanelChatList(handle.store.getState(), CHAT_ARTIFACT.id)).toBe(
+        "bots",
+      );
+
+      const applyRoleRow = (): void => {
+        act(() => {
+          handle.store.getState().applyChatRecords(
+            [
+              listedChat({
+                revision: 2,
+                chatKind: "agent",
+                parentChatId: "bot-a",
+                parentKind: "chat",
+              }),
+            ],
+            null,
+          );
+        });
+      };
+      const applyAccess = (): void =>
+        hostSays({ kind: "agent" }, { kind: "refused", code: "agent" });
+
+      if (order === "record-first") {
+        applyRoleRow();
+        expect(
+          taskPanelChatList(handle.store.getState(), CHAT_ARTIFACT.id),
+        ).toBe("agents");
+        expect(sendBox()).not.toBeNull();
+        applyAccess();
+        expect(sendBox()).toBeNull();
+      } else {
+        applyAccess();
+        expect(sendBox()).toBeNull();
+        expect(
+          taskPanelChatList(handle.store.getState(), CHAT_ARTIFACT.id),
+        ).toBe("bots");
+        applyRoleRow();
+        expect(
+          taskPanelChatList(handle.store.getState(), CHAT_ARTIFACT.id),
+        ).toBe("agents");
+      }
+    },
+  );
+
   it("opens on bot/allowed and closes when the host says updating", async () => {
     await openChatWithVerdict();
     expect(sendBox()).not.toBeNull();
@@ -139,7 +223,96 @@ describe("host access verdicts on a live tile", () => {
     expect(screen.queryByText(UPDATING_NOTICE)).toBeNull();
   });
 
-  it("shows unchecked notice and Report issue without Try again on unchecked-no-evidence, and reports as the tile kind", async () => {
+  it("offers Try again for a kindless child and waits for the host to allow writing", async () => {
+    const retry = vi.fn();
+    await openChatWithVerdict();
+    const { store } = liveHandle();
+    act(() => {
+      recordNegotiatedHostMethods(CHAT_ARTIFACT.hostId, [
+        "epic.retryChatMigration",
+      ]);
+      store.setState({ retryChatMigration: retry });
+      store.getState().applyChatRecords(
+        [
+          listedChat({
+            chatId: "parent",
+            chatKind: "bot",
+            parentKind: "none",
+          }),
+          listedChat({ parentChatId: "parent", parentKind: "chat" }),
+        ],
+        null,
+      );
+    });
+    hostSays(
+      {
+        kind: "historical",
+        historical: { state: "unchecked", reason: "no-evidence" },
+      },
+      { kind: "refused", code: "unchecked-no-evidence" },
+    );
+    expect(taskPanelChatList(store.getState(), CHAT_ARTIFACT.id)).toBe(
+      "agents",
+    );
+    expect(sendBox()).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(retry).toHaveBeenCalledTimes(1);
+    expect(sendBox()).toBeNull();
+    hostSays({ kind: "bot" }, { kind: "allowed" });
+    expect(sendBox()).not.toBeNull();
+  });
+
+  it("retires Try again on terminal close until the new stream confirms the refusal", async () => {
+    await openChatWithVerdict();
+    act(() => {
+      recordNegotiatedHostMethods(CHAT_ARTIFACT.hostId, [
+        "epic.retryChatMigration",
+      ]);
+    });
+    hostSays(
+      {
+        kind: "historical",
+        historical: { state: "unchecked", reason: "no-evidence" },
+      },
+      { kind: "refused", code: "unchecked-no-evidence" },
+    );
+    expect(screen.getByTestId("chat-migration-retry")).not.toBeNull();
+    act(() => {
+      chatHarness.callbacks().onConnectionStatus(
+        "closed",
+        {
+          kind: "fatalError",
+          signInVerdict: null,
+          details: {
+            code: "CHAT_NOT_VISIBLE",
+            reason: "Chat is not visible",
+            incompatibleMethods: null,
+            upgradeGuidance: null,
+          },
+        },
+        null,
+        null,
+      );
+    });
+    expect(screen.queryByTestId("chat-migration-retry")).toBeNull();
+    expect(sendBox()).toBeNull();
+    expect(screen.getByRole("button", { name: "Report issue" })).not.toBeNull();
+    act(() =>
+      chatHarness.callbacks().onConnectionStatus("open", null, null, null),
+    );
+    expect(screen.queryByTestId("chat-migration-retry")).toBeNull();
+    act(() => emitChatSnapshot(chatHarness.callbacks(), "owner", []));
+    hostSays(
+      {
+        kind: "historical",
+        historical: { state: "unchecked", reason: "unreachable" },
+      },
+      { kind: "refused", code: "unchecked-unreachable" },
+    );
+    expect(screen.getByTestId("chat-migration-retry")).not.toBeNull();
+  });
+
+  it("keeps Report issue without Try again when the host lacks the retry method", async () => {
     const retry = vi.fn();
     await openChatWithVerdict();
     act(() => {

@@ -29,6 +29,10 @@ import {
   promoteTileFindUiToDurable,
 } from "@/stores/tile-find/tile-find-store";
 import {
+  evictLastLiveChat,
+  evictLastLiveChatsForEpic,
+} from "@/stores/chats/last-live-chat";
+import {
   chatTabPersistenceChatKey,
   type ChatTabPersistenceIdentity,
 } from "@/stores/chats/chat-tab-persistence-key";
@@ -71,6 +75,7 @@ export function evictChatTabPersistenceForChat(identity: ChatIdentity): void {
   evictToolOpenStoreForChat(identity);
   evictSubagentOpenStoreForChat(identity);
   evictTileFindUiForChat(identity);
+  evictLastLiveChat(identity);
 }
 
 /**
@@ -103,6 +108,7 @@ export function evictChatTabPersistenceForEpics(
     evictToolOpenStoresForEpic(epicId);
     evictSubagentOpenStoresForEpic(epicId);
     evictTileFindUiForEpic(epicId);
+    evictLastLiveChatsForEpic(epicId);
   }
 }
 

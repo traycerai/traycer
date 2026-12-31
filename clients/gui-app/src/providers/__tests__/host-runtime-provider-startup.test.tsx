@@ -6,6 +6,7 @@ import { HostRuntimeProvider, hostRpcRegistry } from "@/lib/host";
 import { HostRuntimeBootFallback } from "@/components/host/host-runtime-boot-fallback";
 import { RunnerHostContext } from "@/providers/runner-host-context";
 import { transportEvidenceRelay } from "@/lib/host/transport-evidence";
+import { setMobileApp } from "@/lib/mobile-app";
 
 /**
  * `HostRuntimeProvider` driven through its REAL startup path.
@@ -100,11 +101,7 @@ function renderProvider(runnerHost: MockRunnerHost): void {
           registry={hostRpcRegistry}
           fallback={
             <div data-testid="startup-fallback">
-              <HostRuntimeBootFallback
-                onConfigureShell={() => undefined}
-                onOpenSettings={() => undefined}
-                onMenuOpenSettings={() => undefined}
-              />
+              <HostRuntimeBootFallback onMenuOpenSettings={() => undefined} />
             </div>
           }
           // THE POINT OF THIS SUITE. `null` is what every production shell
@@ -126,6 +123,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  setMobileApp(false);
 });
 
 describe("HostRuntimeProvider startup (real messenger path)", () => {
@@ -154,12 +152,19 @@ describe("HostRuntimeProvider startup (real messenger path)", () => {
     // children mounted synchronously, the suite above stops proving anything.
     expect(screen.queryByTestId("startup-fallback")).not.toBeNull();
     expect(screen.queryByTestId("startup-complete")).toBeNull();
-    // Desktop renders the real boot card here, unchanged: this window IS a
-    // host starting on a machine that has one, so the heading and the
-    // `Open settings` escape hatch both mean what they say. The installed
-    // mobile app takes the other branch in `HostRuntimeBootFallback`, where the
-    // same window is only a keychain read.
-    expect(screen.queryByTestId("host-boot-open-settings")).not.toBeNull();
+    expect(screen.queryByTestId("host-runtime-boot-surface")).not.toBeNull();
+  });
+
+  it("shows the animated mark on the native launch background during mobile sign-in restore", async () => {
+    setMobileApp(true);
+    renderProvider(buildRunnerHost());
+
+    const mark = screen.getByTestId("brand-entrance-mark-shimmer");
+    expect(mark.closest("[data-boot-ground]")).not.toBeNull();
+    expect(screen.queryByRole("button")).toBeNull();
+
+    await screen.findByTestId("startup-complete");
+    expect(mark.isConnected).toBe(false);
   });
 
   it("tells the runtime messenger about the host list from the directory's changes, so a thawed sandbox's verdict can end", async () => {
@@ -185,7 +190,12 @@ describe("HostRuntimeProvider startup (real messenger path)", () => {
       "reportEvidence",
     );
     function refusalOutcome(attemptId: string): string | null {
-      transportEvidenceRelay.reportDialRefusal("H", attemptId, "remote-relay");
+      transportEvidenceRelay.reportDialRefusal(
+        "H",
+        attemptId,
+        "remote-relay",
+        false,
+      );
       const report = reportEvidence.mock.lastCall?.[0];
       return report?.kind === "dial" && report.attemptId === attemptId
         ? report.outcome

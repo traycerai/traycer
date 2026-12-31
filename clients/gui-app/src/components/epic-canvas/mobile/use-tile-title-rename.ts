@@ -1,5 +1,12 @@
-import type { TerminalTabControl } from "@/components/epic-canvas/canvas/use-terminal-tab-control";
-import { useRenameCanvasTab } from "@/components/epic-canvas/canvas/use-rename-canvas-tab";
+import {
+  canRenameTerminalTab,
+  type TerminalTabControl,
+} from "@/components/epic-canvas/canvas/use-terminal-tab-control";
+import {
+  useRenameCanvasTab,
+  useTabRenameEditor,
+  type TabRenameEditor,
+} from "@/components/epic-canvas/canvas/use-rename-canvas-tab";
 import { tileRenameKind } from "@/components/epic-canvas/mobile/use-switcher-rename";
 import { useChatWriteRoute } from "@/hooks/epic/use-chat-write-route";
 import { useTerminalRenameFor } from "@/hooks/terminal/use-terminal-rename-for-mutation";
@@ -10,7 +17,10 @@ import type { HostClient } from "@traycer-clients/shared/host-client/host-client
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 
 /** Whether the phone may rename a tile from its title, and how. */
-export interface TileTitleRename {
+export interface TileTitleRename extends Pick<
+  TabRenameEditor,
+  "editor" | "isBlocked"
+> {
   readonly editable: boolean;
   readonly commit: (next: string) => void;
 }
@@ -29,6 +39,10 @@ export function useTileTitleRename(args: {
 }): TileTitleRename {
   const { epicId, tabId, tile, terminalControl, terminalHostClient } = args;
   const canMutate = isEditableRole(useEpicPermissionRole());
+  const renameKind = tileRenameKind(tile);
+  const { editor, startBlocked, isBlocked, send } = useTabRenameEditor(
+    renameKind === "artifact" ? tile.id : null,
+  );
   // A chat the host's chat store cannot address must not become EDITABLE:
   // refusing at commit would discard what was typed. A same-id row on another
   // host cannot decide this tile's editability; its owning host validates.
@@ -40,16 +54,13 @@ export function useTileTitleRename(args: {
     tile.id,
     "epic.renameChat",
   );
-  const terminalRenamable =
-    terminalControl === null ||
-    terminalControl.mode === "legacy" ||
-    (terminalControl.mode === "capable" && terminalControl.canMutate);
+  const terminalRenamable = canRenameTerminalTab(terminalControl);
   const rename = useRenameCanvasTab(epicId, tabId);
   const { mutate: renameLegacyTerminal } =
     useTerminalRenameFor(terminalHostClient);
   const commit = (next: string): void => {
     if (tile.type !== "terminal") {
-      rename(tile, next);
+      rename(tile, next, send(next));
       return;
     }
     if (terminalControl?.mode === "capable") {
@@ -60,9 +71,15 @@ export function useTileTitleRename(args: {
     renameLegacyTerminal({ sessionId: tile.id, title: next });
   };
   const editable =
-    tileRenameKind(tile) !== null &&
+    renameKind !== null &&
     canMutate &&
+    !startBlocked &&
     chatWriteRoute === "registry-rpc" &&
     terminalRenamable;
-  return { editable, commit };
+  return {
+    editable,
+    commit,
+    editor,
+    isBlocked: () => (tile.type === "terminal" && !editable) || isBlocked(),
+  };
 }

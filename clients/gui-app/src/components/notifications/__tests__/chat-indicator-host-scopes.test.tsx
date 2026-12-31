@@ -107,7 +107,19 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", async () => {
 
 vi.mock("@/hooks/host/use-notifications-serving-host-entry", async () => {
   const state = await import("./chat-indicator-host-scopes-state");
-  return { useNotificationsServingHostId: () => state.servingHost.value };
+  return {
+    useNotificationsServingHostId: () => state.servingHost.value,
+    useNotificationsServingHost: () => {
+      const hostId = state.servingHost.value;
+      const entry = hostId === null ? null : state.entryForHostId(hostId);
+      return {
+        computer: entry,
+        entry,
+        cloudOnly: false,
+        local: hostId === state.HOST_A,
+      };
+    },
+  };
 });
 
 vi.mock("@/lib/notifications/notification-feed-mode", async (importActual) => {
@@ -1177,13 +1189,11 @@ describe("ChatIndicatorHostScopes", () => {
     function chatCount(value: unknown, folded: boolean): number | null {
       if (typeof value !== "object" || value === null) return null;
       if (folded) {
-        if (
-          !(
-            "indicators" in value &&
-            "attested" in value &&
-            "freshHosts" in value
-          )
-        )
+        if (!(
+          "indicators" in value &&
+          "attested" in value &&
+          "freshHosts" in value
+        ))
           return null;
         return chatCount(value.indicators, false);
       }
@@ -1695,6 +1705,49 @@ describe("ChatIndicatorHostScopes", () => {
     expect(harness.hosts.get(HOST_A)?.asked).toEqual([]);
     expect(harness.hosts.get(HOST_B)?.asked).toEqual([]);
     expect(screen.getByTestId(`probe-${HOST_A}-chat-a`).textContent).toBe("");
+  });
+
+  it("drops a computer's cached answer when it stops being asked, and not again while the same ones stay unasked", async () => {
+    feedMode.value = "cloud";
+    servingHost.value = HOST_A;
+    const harness = createHarness([]);
+    const cachedAnswers = (hostId: string) =>
+      harness.queryClient.getQueryCache().findAll({
+        queryKey: notificationsQueryKeys.indicatorScope(hostId),
+      }).length;
+    // A new scopes array on every call, naming the same chats.
+    const tree = () => (
+      <HostScopeSurface
+        client={harness.queryClient}
+        visible
+        freshnessMode="base"
+        tabs={[
+          { hostId: HOST_A, chatId: "chat-a" },
+          { hostId: HOST_B, chatId: "chat-b" },
+        ]}
+      >
+        {null}
+      </HostScopeSurface>
+    );
+
+    primeChatQueries(harness.queryClient, HOST_B, ["chat-b"]);
+    const view = render(tree());
+    expect(cachedAnswers(HOST_B)).toBe(0);
+    await act(() => fetchesSettled(harness.queryClient));
+    expect(cachedAnswers(HOST_A)).toBe(1);
+
+    primeChatQueries(harness.queryClient, HOST_B, ["chat-b"]);
+    view.rerender(tree());
+    expect(cachedAnswers(HOST_B)).toBe(1);
+
+    act(() => {
+      useCloudNotificationsStore.getState().applySnapshot({
+        rows: [],
+        summary: { totalCount: 0, unreadCount: 0, attentionCount: 0 },
+        version: 1,
+      });
+    });
+    expect(cachedAnswers(HOST_A)).toBe(0);
   });
 
   it.each([

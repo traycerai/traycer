@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   listUserSessionsResponseSchema,
   mintHostCredentialResponseSchema,
+  userSessionListItemSchema,
   verifyStepUpResponseSchema,
 } from "../devices-sessions";
 
@@ -27,6 +28,34 @@ describe("devices and sessions auth DTO schemas", () => {
     });
 
     expect(parsed.sessions[0]?.familyId).toBe("family-1");
+  });
+
+  it("reads a session with, without and with a null hostId, and no other new key", () => {
+    const item = {
+      familyId: "family-1",
+      clientKind: "sandbox",
+      displayLabel: "build box",
+      platform: "linux",
+      appVersion: null,
+      location: null,
+      createdAt: "2026-07-01T00:00:00.000Z",
+      lastSeenAt: "2026-07-08T00:00:00.000Z",
+      revoked: false,
+      revokedAt: null,
+      revokedBy: null,
+      current: false,
+    };
+
+    expect(userSessionListItemSchema.parse(item)).toEqual(item);
+    for (const hostId of ["host-1", null]) {
+      expect(userSessionListItemSchema.parse({ ...item, hostId })).toEqual({
+        ...item,
+        hostId,
+      });
+    }
+    expect(() =>
+      userSessionListItemSchema.parse({ ...item, hostName: "build box" }),
+    ).toThrow();
   });
 
   it("rejects unexpected fields so account-security contract drift fails closed", () => {

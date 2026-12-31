@@ -1,5 +1,7 @@
+import { withListTrigger } from "@/lib/list-reads";
+import { useQueryClient } from "@tanstack/react-query";
 import { SandboxCapacityWait } from "@/components/hosts/sandbox-capacity-wait";
-import type { ReactNode } from "react";
+import { useLayoutEffect, useRef, type ReactNode } from "react";
 import {
   hostSandboxStateWord,
   type HostSandboxState,
@@ -51,10 +53,12 @@ import { TileDoorCoverLayer } from "@/components/hosts/tile-door-cover";
 import { useTileDoorCover } from "@/hooks/host/use-tile-door-cover";
 import { useHoldNobodySignedInSession } from "@/hooks/host/use-hold-nobody-signed-in-session";
 import type { DoorStateCoverVariant } from "@/lib/host/window-narration";
+import { requestSandboxPage } from "@/stores/sandboxes/sandbox-page-request-store";
+import { coverBrowserGuestTiles } from "@/lib/browser-view/guest/persistent-browser-guest-host";
 
 /**
  * Wraps a tile's body and carries its team-host disclosure. On a sandbox host
- * that is frozen, asleep or waking, a non-chat tile's body stays mounted,
+ * that is frozen, asleep or waking, a tile's body stays mounted,
  * hidden and inert, while the overlay owns its status and actions:
  * the state beside Out of credits (with its removal date when known),
  * "Suspended, resumes on your next action" with Resume, "Stopped" with Start,
@@ -67,30 +71,30 @@ import type { DoorStateCoverVariant } from "@/lib/host/window-narration";
  * render of every tile, sandbox or not and overlay or not, so neither the
  * directory's first answer nor toggling `inert` ever remounts the body.
  *
- * Reads the tile's own host (`useTabHostId`). Live chats own their lifecycle
- * surfaces and stay interactive; their team disclosure still mounts here.
- * Any tile, chat or not, on a computer that is not the window's own is hidden
+ * Reads the tile's own host (`useTabHostId`). A `staysOpen` tile owns its lifecycle
+ * surfaces and stays interactive; its team disclosure still mounts here.
+ * Any tile, `staysOpen` or not, on a computer that is not the window's own is hidden
  * the same way under its door cover (`TileDoorCoverLayer`) while that computer
  * refuses this account with a state of its own. With no host runtime above the tile
  * at all the children come back unwrapped: there is no directory to read.
  */
 export function SandboxTileStateFrame(props: {
-  /** The chat a chat tile shows; null for every other tile. */
-  readonly chat: { readonly epicId: string; readonly chatId: string } | null;
+  /** A conversation or a message box, which says the sandbox's state itself. */
+  readonly staysOpen: boolean;
   readonly children: ReactNode;
 }): ReactNode {
   // A tile rendered with no host runtime above it (a shell mounted bare, a
   // tile under test) has no directory to read and no sandbox to frame.
   if (useHostBinding() === null) return props.children;
   return (
-    <SandboxTileStateFrameInRuntime chat={props.chat}>
+    <SandboxTileStateFrameInRuntime staysOpen={props.staysOpen}>
       {props.children}
     </SandboxTileStateFrameInRuntime>
   );
 }
 
 function SandboxTileStateFrameInRuntime(props: {
-  readonly chat: { readonly epicId: string; readonly chatId: string } | null;
+  readonly staysOpen: boolean;
   readonly children: ReactNode;
 }): ReactNode {
   const hostId = useTabHostId();
@@ -104,21 +108,35 @@ function SandboxTileStateFrameInRuntime(props: {
   // awake sandbox or not. Only the overlay and `inert` vary.
   const waking =
     useIsMutatingOf({ mutationKey: sandboxMutationKeys.wake(hostId) }) > 0;
-  const sandboxTile = props.chat === null && facts !== null;
+  const catchingUp =
+    useIsMutatingOf({ mutationKey: sandboxMutationKeys.wakeCatchUp(hostId) }) >
+    0;
+  const sandboxTile = !props.staysOpen && facts !== null;
   const summary =
     useSandboxRow("hostId", sandboxTile ? hostId : null, sandboxTile) ?? null;
-  const stateOverlay = sandboxTile ? listedTileOverlay(facts, summary) : null;
+  const stateOverlay = sandboxTile
+    ? listedTileOverlay(facts, summary, catchingUp)
+    : null;
   const overlay = wakingOverlay(stateOverlay, waking);
   // A sandbox's own state comes first: asleep or frozen, it is not answering.
   const doorCover = useTileDoorCover(hostId);
   useHoldNobodySignedInSession(hostId);
   const hidden = overlay !== null || doorCover !== null;
+  const bodyRef = useRef<HTMLDivElement>(null);
+  // A page drawn natively is outside the tile, above the whole app: it is
+  // hidden with the body, so the overlay shows and takes the pointer.
+  useLayoutEffect(() => {
+    const body = bodyRef.current;
+    if (!hidden || body === null) return;
+    return coverBrowserGuestTiles(body);
+  }, [hidden]);
   return (
     <div
       className="relative flex h-full min-h-0 min-w-0 flex-1 flex-col"
       data-sandbox-tile-state={overlay === null ? "live" : overlay.kind}
     >
       <div
+        ref={bodyRef}
         className={cn("contents", hidden && "invisible")}
         inert={hidden}
         aria-hidden={hidden ? true : undefined}
@@ -145,10 +163,18 @@ function SandboxTileStateFrameInRuntime(props: {
   );
 }
 
+/**
+ * `catchingUp`: this window's wake just landed and the directory is still
+ * being read up to it. Only then is an awake row newer than the directory's
+ * word; at any other time it can be the row from before the last sleep.
+ */
 function listedTileOverlay(
   facts: RemoteHostSandboxFacts,
   summary: SandboxSummary | null,
+  catchingUp: boolean,
 ): SandboxTileOverlay | null {
+  if (catchingUp && summary?.state === "awake")
+    return sandboxTileOverlay(summary.state, facts.frozen || summary.frozen);
   if (summary !== null && sandboxCapacityWait(summary) !== null)
     return sandboxTileOverlay(summary.state, false);
   return sandboxTileOverlay(facts.state, facts.frozen);
@@ -270,6 +296,7 @@ function SandboxTileOverlayLayer(props: {
                 summary={summary}
                 verb={overlay.verb}
                 label={overlay.label}
+                variant="default"
               />
             ) : (
               <SandboxTileRowMissing />
@@ -299,6 +326,7 @@ function SandboxTileListRetry({
   readonly retry: () => Promise<unknown>;
 }): ReactNode {
   // Track fetching only while the button is visible. Mounting it must not retry.
+  const queryClient = useQueryClient();
   const { isFetching } = useSandboxList(false);
   return (
     <>
@@ -309,7 +337,11 @@ function SandboxTileListRetry({
         variant="outline"
         disabled={isFetching}
         data-testid="sandbox-tile-overlay-retry-list"
-        onClick={() => void retry()}
+        onClick={() =>
+          void withListTrigger(queryClient, "sandbox-query:user-action", () =>
+            retry(),
+          )
+        }
       >
         {isFetching ? (
           <AgentSpinningDots
@@ -324,10 +356,11 @@ function SandboxTileListRetry({
   );
 }
 
-function SandboxTileWakeButton(props: {
+export function SandboxTileWakeButton(props: {
   readonly summary: SandboxSummary;
   readonly verb: SandboxLifecycleVerb;
   readonly label: string;
+  readonly variant: "default" | "outline";
 }): ReactNode {
   const verb = useSandboxVerb(props.summary);
   const operation = useSandboxOperation(props.summary.id);
@@ -346,6 +379,7 @@ function SandboxTileWakeButton(props: {
       <Button
         type="button"
         size="sm"
+        variant={props.variant}
         disabled={pending}
         data-testid="sandbox-tile-overlay-wake"
         onClick={() => verb.mutate(props.verb)}
@@ -367,6 +401,7 @@ function SandboxTileWakeButton(props: {
           shown?.kind === "failed" && shown.verb !== "destroy" ? shown : null
         }
         busy={pending}
+        onDetails={() => requestSandboxPage(props.summary.id, null)}
         onRetry={(pressed) => {
           if (pressed !== "destroy") verb.mutate(pressed);
         }}

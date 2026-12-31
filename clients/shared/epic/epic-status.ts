@@ -1,4 +1,9 @@
-import type { EpicArtifactSync } from "@traycer/protocol/host/epic/status-subscribe";
+import type { EpicMigrationLesson } from "@traycer/protocol/host/epic/migration-lesson";
+import type { RefusedChange } from "@traycer/protocol/host/epic/refused-changes";
+import type {
+  EpicArtifactSync,
+  EpicConversionLoss,
+} from "@traycer/protocol/host/epic/status-subscribe";
 import type {
   EpicCloudFreshness,
   EpicDurabilityPauseReasonV15,
@@ -45,6 +50,16 @@ export type EpicCloudSyncDurability = {
    * not reported.
    */
   readonly outboundSyncBlocked: boolean | undefined;
+  /**
+   * The reader's own changes that were accepted at first and refused later
+   * (`epic.status.subscribe@1.3`): always the whole list, until each is
+   * dismissed on the host. `undefined` is a host that does not report them.
+   */
+  readonly refusedChanges: readonly RefusedChange[] | undefined;
+  /** Items whose conversion used an earlier version or could not recover (`epic.status.subscribe@1.5`). */
+  readonly conversionLoss?: EpicConversionLoss | undefined;
+  /** What the host says about the migration lesson (`epic.status.subscribe@1.6`). `undefined` takes back the word before it. */
+  readonly lesson?: EpicMigrationLesson | undefined;
 };
 
 /**
@@ -65,4 +80,7 @@ export const NO_CLOUD_SYNC_DURABILITY: EpicCloudSyncDurability = {
   artifactSync: undefined,
   liveUpdatesDelayed: undefined,
   outboundSyncBlocked: undefined,
+  refusedChanges: undefined,
+  conversionLoss: undefined,
+  lesson: undefined,
 };

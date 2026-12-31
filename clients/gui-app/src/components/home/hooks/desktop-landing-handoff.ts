@@ -27,6 +27,7 @@ import {
   waitPendingSandboxSendReservation,
 } from "@/lib/sandboxes/pending-sandbox-send-ownership";
 import {
+  pendingSandboxRecoveryDraftId,
   returnUnissuedLandingSandboxSend,
   type PendingSandboxSendInput,
 } from "@/lib/sandboxes/pending-sandbox-send";
@@ -78,7 +79,8 @@ export interface DesktopLandingHandoff {
   readonly removeSource: () => Promise<boolean>;
   readonly issueCurrent: () => boolean;
   readonly unwindBeforeConsume: () => boolean;
-  readonly recoverUnissued: () => Promise<boolean>;
+  /** Gives the message back; the draft that holds it, or `null` when it is held. */
+  readonly recoverUnissued: () => Promise<string | null>;
   /** Records that the create is about to go out. */
   readonly markCreateIssued: () => void;
   readonly confirmAccepted: () => Promise<boolean>;
@@ -265,7 +267,6 @@ export function createDesktopLandingHandoff(
   const witness = { consumed: false };
   let granted: (() => boolean) | null = null;
   let storedStageRaw: string | null = null;
-  let receipt = false;
   let sourceToken: string | null = null;
   let sourceRetired = false;
   let finished = false;
@@ -321,7 +322,8 @@ export function createDesktopLandingHandoff(
   };
   // Read through a call: a synchronous store or port callback may grant or finish mid-check.
   const holdsGrant = (): boolean => granted?.() === true;
-  const isFinished = (): boolean => finished;
+  const localIssueCurrent = (): boolean =>
+    !finished && postConsumeCurrent() && holdsGrant();
   const liveSelectionHeld = (
     liveSend: PendingSandboxSend,
     liveStage: StagedSandbox,
@@ -371,31 +373,6 @@ export function createDesktopLandingHandoff(
       expectedRaw: raw,
       writeAdmissionId: source.writeAdmissionId,
     });
-  const exactLive = (): boolean => {
-    try {
-      if (
-        finished ||
-        !postConsumeCurrent() ||
-        !holdsGrant() ||
-        currentDesktopClearRevision() !== revision
-      )
-        return false;
-      const stored = readUndeliveredSendAt(key);
-      const storedStage = readUndeliveredSendAt(stageKey);
-      return (
-        stored.revision === revision &&
-        stored.value === raw &&
-        storedStageRaw !== null &&
-        storedStage.revision === revision &&
-        storedStage.value === storedStageRaw &&
-        !isFinished() &&
-        postConsumeCurrent() &&
-        holdsGrant()
-      );
-    } catch {
-      return false;
-    }
-  };
   const retirementCurrent = (): boolean =>
     storedStageRaw !== null &&
     port.sourceRetired({
@@ -408,22 +385,23 @@ export function createDesktopLandingHandoff(
       writeAdmissionId: source.writeAdmissionId,
     });
   /** The first check that leaves the issue not current, in order; `null` while it holds. */
-  const issueStop = (): string | null => {
-    if (!receipt) return "no-receipt";
-    if (sourceToken === null) return "no-token";
-    if (!exactLive()) return "records-changed";
-    if (!port.sourceCurrent(id, sourceToken)) return "source-not-current";
+  const issueStop = (token: string | null): string | null => {
+    if (token === null) return "no-token";
+    if (!localIssueCurrent()) return "records-changed";
+    // Main checks the token against both exact stored records and the Clear
+    // revision. The source's absence or retirement is a separate proof.
+    if (!port.sourceCurrent(id, token)) return "source-not-current";
     if (sourceRetired && !retirementCurrent()) return "retirement-not-current";
     if (!sourceRetired && !sourceAbsent()) return "source-present";
-    if (!port.sourceCurrent(id, sourceToken)) return "source-not-current";
-    if (!exactLive()) return "records-changed";
+    if (!port.sourceCurrent(id, token)) return "source-not-current";
+    if (!localIssueCurrent()) return "records-changed";
     return null;
   };
   let loggedIssueStop: string | null = null;
-  const issueCurrent = (): boolean => {
+  const checkIssue = (token: string | null): boolean => {
     let stop: string | null;
     try {
-      stop = issueStop();
+      stop = issueStop(token);
     } catch {
       stop = "threw";
     }
@@ -433,6 +411,7 @@ export function createDesktopLandingHandoff(
     loggedIssueStop = stop;
     return stop === null;
   };
+  const issueCurrent = (): boolean => checkIssue(sourceToken);
   const scopeStable = (): boolean => !finished && witness.consumed && stable();
   const refuseRemoval = (check: number): false => {
     logLandingSendStop("remove-source-refused", { pendingId: id, check });
@@ -447,7 +426,12 @@ export function createDesktopLandingHandoff(
         if (exclusive === null || !reservationCurrent() || !scopeStable())
           return refuseRemoval(2);
         granted = exclusive;
-        if (!selectEquivalent() || !exactLive() || storedStageRaw === null)
+        if (
+          !selectEquivalent() ||
+          storedStageRaw === null ||
+          currentDesktopClearRevision() !== revision ||
+          !localIssueCurrent()
+        )
           return refuseRemoval(3);
         const answer = await port.removeSource({
           kind: "remove-source",
@@ -461,13 +445,12 @@ export function createDesktopLandingHandoff(
           command: source.command,
         });
         if (answer.kind !== "source-removed") return refuseRemoval(4);
-        if (finished || !exactLive() || !sourceAbsent() || !exactLive()) {
+        if (!checkIssue(answer.token)) {
           port.finish({ kind: "cancel", pendingId: id, token: answer.token });
           return refuseRemoval(5);
         }
         sourceToken = answer.token;
-        receipt = true;
-        return issueCurrent();
+        return true;
       } catch {
         return refuseRemoval(6);
       }
@@ -645,9 +628,9 @@ export function createDesktopLandingHandoff(
           state,
           stable: stable(),
         });
-        return Promise.resolve(false);
+        return Promise.resolve(null);
       }
-      // Proven never sent: held or not, this send goes back without a lookup.
+      // Never to be sent: held or not, this send goes back without a lookup.
       recordPendingSandboxLandingIssue(id, "never");
       return returnUnissuedLandingSandboxSend({
         id,
@@ -656,7 +639,9 @@ export function createDesktopLandingHandoff(
         originalText: input.raw,
         originalRevision: revision,
         current: () => stable() && reservationCurrent(),
-      });
+      }).then((returned) =>
+        returned ? pendingSandboxRecoveryDraftId(id) : null,
+      );
     },
     confirmAccepted,
     finishConfirmation: () => {

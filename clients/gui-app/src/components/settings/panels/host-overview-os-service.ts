@@ -20,10 +20,17 @@ import {
   hostServiceWriteLatches,
   useHostServiceWriteLatchStore,
 } from "@/components/settings/panels/host-service-write-latch-store";
+import { HOST_SERVICE_REGISTER_RESPONSE_TIMEOUT_MS } from "@/lib/host-rpc-policy/host-service-register-response-timeout";
 import type { HostRpcRegistry } from "@/lib/host";
 
-/** How long a probable register-restart holds the page without other release. */
-const REGISTER_RESTART_LATCH_MS = 45_000;
+/**
+ * How long a probable register-restart holds the page without other release:
+ * the request's own response budget plus 15 s for a restart that outlasts a
+ * lost settle or an unmounted panel. A settled answer or a scope flip still
+ * releases it at once.
+ */
+const REGISTER_RESTART_LATCH_MS =
+  HOST_SERVICE_REGISTER_RESPONSE_TIMEOUT_MS + 15_000;
 /** How long an accepted deregister holds it - the detached CLI can fail late. */
 const DEREGISTER_ACCEPTED_LATCH_MS = 60_000;
 
@@ -90,7 +97,7 @@ export function useOverviewOsService(input: {
       loading: input.loading,
       hostName,
     }),
-    manifestLine: ok === null ? null : `${ok.label} · ${ok.manifestPath}`,
+    manifestLine: ok === null ? null : serviceManifestLine(ok),
     degrade: input.statusDegrade,
     canRegister:
       input.registerDegrade === null &&
@@ -151,11 +158,12 @@ export function useOverviewOsService(input: {
       deregister.mutate(undefined, {
         onSuccess: (response) => {
           if (response.outcome === "accepted") {
-            // Deliberately not "Deregistered". The CLI was dispatched detached
-            // because it kills this host mid-command; nobody here ever learns
-            // whether it finished, and claiming otherwise is the one thing that
-            // response shape exists to prevent.
-            toast.success(`Stopping ${hostName} and deregistering it`);
+            // Acceptance starts the detached operation without confirming completion.
+            toast.success(
+              input.foregroundRun
+                ? `Removing the login registration for ${hostName}`
+                : `Stopping ${hostName} and deregistering it`,
+            );
             return;
           }
           toast.error(describeServiceDeregisterFailure(response, hostName));
@@ -317,8 +325,17 @@ function useServiceWriteLatchLifecycle(
   };
 }
 
+/** Where the registration is written; its label too, where the path lacks it. */
+function serviceManifestLine(
+  ok: Extract<HostServiceStatusResponse, { outcome: "ok" }>,
+): string {
+  return ok.manifestPath.includes(ok.label)
+    ? ok.manifestPath
+    : `${ok.label} · ${ok.manifestPath}`;
+}
+
 /**
- * What the registration IS, in a sentence, including when the host could not
+ * What the registration IS, in a few words, including when the host could not
  * answer.
  *
  * The bridge-era copy had two states, registered and not; over RPC there is a
@@ -332,34 +349,32 @@ function describeServiceState(input: {
   readonly hostName: string;
 }): string {
   if (input.status === undefined) {
-    return input.loading
-      ? "Checking service registration…"
-      : `Couldn't read ${input.hostName}'s service registration.`;
+    return input.loading ? "Checking…" : "Couldn't be read";
   }
   switch (input.status.outcome) {
     case "ok":
       if (input.status.state === "not-installed") {
-        return "Not registered. The OS service manifest is required for the host to survive logout.";
+        return "Not registered";
       }
       if (input.status.state === "externally-managed") {
         // The registration EXISTS — this is the normal state of a
         // Desktop-managed machine — it just is not the CLI's to change, so the
         // verbs below are withheld rather than offered-and-refused.
-        return "Registered and managed by Traycer Desktop, which owns this host's service registration.";
+        return "Managed by Traycer Desktop";
       }
       return input.status.state === "running"
-        ? "Registered and running. The OS service manifest starts the host at user login."
-        : "Registered but not running. The OS service manifest starts the host at user login.";
+        ? "Registered and running"
+        : "Registered, not running";
     case "externally-managed":
       // The host did not consult the CLI: an external supervisor owns its
       // service lifecycle, and the canonical label the CLI would inspect is
       // not the unit actually running this host. No label or manifest line to
       // show — the supervising unit is outside the CLI's sight.
-      return `${input.hostName}'s service is managed by an external supervisor, which owns its registration.`;
+      return "Managed by an external supervisor";
     case "cli-unavailable":
-      return `${input.hostName} has no Traycer CLI, so its service registration can't be read from here.`;
+      return `Unknown: ${input.hostName} has no Traycer CLI`;
     default:
-      return `${input.hostName} couldn't read its own service registration.`;
+      return "Couldn't be read";
   }
 }
 

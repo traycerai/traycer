@@ -1,4 +1,11 @@
-import { useLayoutEffect, useRef, type RefObject } from "react";
+import {
+  useCallback,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type RefCallback,
+  type RefObject,
+} from "react";
 
 /**
  * Lays the open sheet over its slot, an empty `fixed` box that CSS sizes
@@ -9,18 +16,24 @@ import { useLayoutEffect, useRef, type RefObject } from "react";
  * reflow around the card moves the sheet's origin, and a move cannot be
  * observed but the ancestor resizing with it can.
  *
+ * Tracking the slot through a callback ref guarantees pinning rebinds when
+ * the slot element is replaced while expanded (for example when the viewport
+ * crosses the phone/desktop breakpoint).
+ *
  * The bottom edge is pinned and the top is a floor, not a fixed value: a pull
  * on the grabber holds the top lower through `--composer-sheet-top`.
  */
 export function useComposerSheetPin(expanded: boolean): {
-  slotRef: RefObject<HTMLDivElement | null>;
+  slotRef: RefCallback<HTMLDivElement>;
   sheetRef: RefObject<HTMLDivElement | null>;
 } {
-  const slotRef = useRef<HTMLDivElement | null>(null);
+  const [slot, setSlot] = useState<HTMLDivElement | null>(null);
+  const slotRef = useCallback((nextSlot: HTMLDivElement | null) => {
+    setSlot((current) => (current === nextSlot ? current : nextSlot));
+  }, []);
   const sheetRef = useRef<HTMLDivElement | null>(null);
 
   useLayoutEffect(() => {
-    const slot = slotRef.current;
     const sheet = sheetRef.current;
     if (!expanded || slot === null || sheet === null) return undefined;
     const pin = (): void => {
@@ -45,7 +58,7 @@ export function useComposerSheetPin(expanded: boolean): {
       observer.disconnect();
       Object.assign(sheet.style, { left: "", top: "", width: "", bottom: "" });
     };
-  }, [expanded]);
+  }, [expanded, slot]);
 
   return { slotRef, sheetRef };
 }

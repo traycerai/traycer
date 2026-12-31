@@ -30,16 +30,18 @@ import { useFrameCommentsEnabled } from "@/hooks/comments/use-frame-comments-ena
 import { artifactPagePaths } from "@/lib/sandbox/artifact-serving";
 import type {
   SandboxBridgeHost,
-  SandboxSize,
   SandboxStatus,
 } from "@/lib/sandbox/bridge-host";
 import {
   ArtifactPagesFrame,
   type ArtifactPagesNavigator,
+  type ArtifactPagePreview,
   type ProvenPage,
 } from "./artifact-pages-frame";
 
 const noop = (): void => undefined;
+/** The items drawn on an html page, which takes none. */
+const NOTHING_DRAWN: ReadonlyMap<string, never> = new Map<string, never>();
 
 type ArtifactSource = Extract<SandboxSource, { kind: "artifact" }>;
 
@@ -125,19 +127,14 @@ function pageSourcesFor(
   return new Map(ordered.map((page) => [page, { ...served, entryPath: page }]));
 }
 
-/**
- * The page sized the way its caller lays it out: a tile fills its panel
- * (`height` null), a chat card follows its page's own height.
- */
-interface CommentFrameSizing {
-  readonly height: number | null;
-  readonly className: string;
-  readonly onSize: (size: SandboxSize) => void;
+interface CommentFramePropsBase {
+  readonly openingNotice?: ReactNode;
+  readonly preview?: ArtifactPagePreview;
   readonly onStatus: (status: SandboxStatus) => void;
 }
 
 export function HtmlArtifactCommentSurface(
-  props: CommentFrameSizing & {
+  props: CommentFramePropsBase & {
     readonly draftOwner: string;
     readonly commentCardId?: string;
     readonly epicId: string;
@@ -150,6 +147,8 @@ export function HtmlArtifactCommentSurface(
     readonly caption: ReactNode;
     readonly toolbarControls: ReactNode;
     readonly menuItems: ReactNode;
+    readonly versionItem?: ReactNode;
+    readonly keepPlaceFor?: string;
     /**
      * Comments only while the surface is raised. A chat card's transcript row
      * clips whatever paints outside it, the comment draft included, so its
@@ -182,12 +181,13 @@ export function HtmlArtifactCommentSurface(
         source={props.source}
         title={props.artifactTitle}
         caption={props.caption}
-        height={props.height}
-        className={props.className}
-        onSize={props.onSize}
+        preview={props.preview}
         onStatus={props.onStatus}
         toolbarControls={props.toolbarControls}
         menuItems={props.menuItems}
+        versionItem={props.versionItem}
+        openingNotice={props.openingNotice}
+        keepPlaceFor={props.keepPlaceFor}
         raiseToComment={props.raiseToComment}
         commentable={props.commentable}
         viewTabId={props.viewTabId}
@@ -210,12 +210,14 @@ export function HtmlArtifactOlderVersionComments(props: {
   );
 }
 
-interface CommentFrameProps extends CommentFrameSizing {
+interface CommentFrameProps extends CommentFramePropsBase {
   readonly source: ArtifactSource;
   readonly title: string;
   readonly caption: ReactNode;
   readonly toolbarControls: ReactNode;
   readonly menuItems: ReactNode;
+  readonly versionItem?: ReactNode;
+  readonly keepPlaceFor?: string;
   readonly raiseToComment: boolean;
   readonly commentable: boolean;
   readonly viewTabId: string;
@@ -224,6 +226,7 @@ interface CommentFrameProps extends CommentFrameSizing {
 function ProvidedCommentFrame(props: CommentFrameProps) {
   const events = useContext(CanvasFrameEventsContext);
   if (events === null) return null;
+  const frame = <HtmlArtifactCommentFrame {...props} events={events} />;
   return (
     // Around the draft as well as the frame: the draft is a sibling of the
     // frame, so an expansion raised inside the frame would leave it outside
@@ -234,7 +237,11 @@ function ProvidedCommentFrame(props: CommentFrameProps) {
       title={props.title}
       commentsInline={!props.raiseToComment}
     >
-      <HtmlArtifactCommentFrame {...props} events={events} />
+      {props.preview ? (
+        <div className="flex h-full flex-col">{frame}</div>
+      ) : (
+        frame
+      )}
     </ArtifactExpansion>
   );
 }
@@ -360,9 +367,12 @@ function HtmlArtifactCommentFrame(
       tool: commenting ? "comment" : "select",
       play: true,
       playedBoard: page,
+      page: null,
       commenting,
       setCommenting,
+      outlinesSelection: false,
       order,
+      drawn: { pages: [], boards: order },
       sourceForBoard: (path) => pageSources.get(path) ?? null,
       // A thread on another page opens that page as a link would, so Back
       // returns from it. Its pins and its selection follow once that page has
@@ -372,7 +382,10 @@ function HtmlArtifactCommentFrame(
         if (path !== page) pagesFrame.current?.openPage(path);
         return true;
       },
-      revealCanvasPoint: () => false,
+      notePages: NOTHING_DRAWN,
+      placedOn: () => ({ notes: NOTHING_DRAWN, boards: NOTHING_DRAWN }),
+      placedBoards: NOTHING_DRAWN,
+      revealCanvasPin: () => false,
       clearNodeSelection: noop,
     }),
     [commenting, setCommenting, order, pageSources, page],
@@ -392,6 +405,15 @@ function HtmlArtifactCommentFrame(
           page !== null && events.sourceAdopted?.(page, before, after) === true,
       ),
     [events, page],
+  );
+  const [reloads, setReloads] = useState(0);
+  const { onReloadable } = events;
+  useEffect(
+    () =>
+      page === null || !commentable
+        ? undefined
+        : onReloadable?.(page, () => setReloads((count) => count + 1)),
+    [onReloadable, page, commentable],
   );
   // An older page is filed nowhere: no view to reveal a thread in or index
   // anchors from, and no board for a selection or its pins.
@@ -445,11 +467,9 @@ function HtmlArtifactCommentFrame(
         ref={pagesFrame}
         source={served}
         title={props.title}
-        className={props.className}
-        height={props.height}
+        preview={props.preview}
         commenting={commenting}
         onCommentPage={setBoard}
-        onSize={props.onSize}
         // The caller's own watch (a crash). A page says it is ready before it
         // becomes the board, so the board effect above tells the comment
         // machinery instead.
@@ -472,6 +492,7 @@ function HtmlArtifactCommentFrame(
           ) : null
         }
         sourceEquivalent={sourceEquivalent}
+        remountKey={String(reloads)}
         toolbarControls={
           <>
             {props.toolbarControls}
@@ -485,11 +506,14 @@ function HtmlArtifactCommentFrame(
           </>
         }
         menuItems={props.menuItems}
+        versionItem={props.versionItem}
+        openingNotice={props.openingNotice}
+        keepPlaceFor={props.keepPlaceFor}
       />
       {/* Whatever the page on show: a draft begun on the current version
           outlasts a move off it, and still posts on what it is anchored to. */}
       <CommentDraftActivity raiseToComment={props.raiseToComment}>
-        {events.renderCommentDraft?.()}
+        {events.renderCommentDraft?.(null)}
       </CommentDraftActivity>
     </>
   );

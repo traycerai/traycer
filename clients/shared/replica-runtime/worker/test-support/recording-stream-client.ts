@@ -26,12 +26,15 @@ import type {
   StreamFrameEnvelope,
 } from "@traycer-clients/shared/host-transport/i-stream-session";
 import type { ParamsOf } from "@traycer-clients/shared/host-transport/ws-stream-client";
+import { stateStreamNeedsSelection } from "@traycer/protocol/host-transport/remote/stream-codec";
 
 export interface RecordedSession {
   readonly method: string;
   /** `null` for the plain `subscribe` form, which freezes its params. */
   readonly paramsProvider: (() => unknown) | null;
   readonly initialParams: unknown;
+  /** The minimum a `subscribeWithParamsProviderAtVersion` open asked for; `null` otherwise. */
+  readonly requiredVersion: SchemaVersion | null;
   /** Frames the proxy host sent on this session. */
   readonly sent: Array<{
     readonly envelope: StreamFrameEnvelope;
@@ -65,6 +68,19 @@ export interface RecordedSession {
   setNegotiatedVersion(version: SchemaVersion | null): void;
   /** Re-reads the provider, as a wire re-subscribe would. */
   readParams(): unknown;
+  /**
+   * A fresh wire declaration, as the transport makes it: a pinned session's
+   * provider is claimed first, and a spent claim ends the session with
+   * `STREAM_DECLARATION_REQUIRES_SELECTION` and no params read (`null`).
+   * Continuing a held subscription is not a declaration, so it never calls this.
+   */
+  declare(): unknown;
+}
+
+interface PinnedOpen {
+  readonly version: SchemaVersion;
+  readonly claim: (() => boolean) | undefined;
+  readonly read: (negotiated: SchemaVersion | null) => unknown;
 }
 
 export interface RecordingStreamClient {
@@ -78,12 +94,15 @@ export interface RecordingStreamClient {
 
 export function createRecordingStreamClient(): RecordingStreamClient {
   const sessions: RecordedSession[] = [];
-  const methodVersions = new Map<string, SchemaVersion | null>();
+  const methodVersions = new Map<string, SchemaVersion | null>([
+    ["epic.state.subscribe", { major: 1, minor: 0 }],
+  ]);
 
   function build(
     method: string,
     paramsProvider: (() => unknown) | null,
     initialParams: unknown,
+    pinned: PinnedOpen | null,
   ): { readonly session: IStreamSession; readonly recorded: RecordedSession } {
     let frameHandler: ServerFrameHandler | null = null;
     let statusHandler: StatusChangeHandler | null = null;
@@ -118,6 +137,7 @@ export function createRecordingStreamClient(): RecordingStreamClient {
       method,
       paramsProvider,
       initialParams,
+      requiredVersion: pinned?.version ?? null,
       sent,
       reconnectCount: () => reconnects,
       closeCount: () => closes,
@@ -137,7 +157,31 @@ export function createRecordingStreamClient(): RecordingStreamClient {
         negotiated = version;
       },
       readParams: () =>
-        paramsProvider === null ? initialParams : paramsProvider(),
+        pinned !== null
+          ? pinned.read(negotiated)
+          : paramsProvider === null
+            ? initialParams
+            : paramsProvider(),
+      declare: () => {
+        if (pinned?.claim?.() === false) {
+          statusHandler?.(
+            "closed",
+            {
+              kind: "fatalError",
+              details: stateStreamNeedsSelection(),
+              signInVerdict: null,
+            },
+            null,
+            null,
+          );
+          return null;
+        }
+        return pinned !== null
+          ? pinned.read(negotiated)
+          : paramsProvider === null
+            ? initialParams
+            : paramsProvider();
+      },
     };
     return { session, recorded };
   }
@@ -147,7 +191,7 @@ export function createRecordingStreamClient(): RecordingStreamClient {
       method: Method,
       params: ParamsOf<HostStreamRpcRegistry, Method>,
     ): IStreamSession {
-      const built = build(method, null, params);
+      const built = build(method, null, params, null);
       sessions.push(built.recorded);
       return built.session;
     },
@@ -157,11 +201,30 @@ export function createRecordingStreamClient(): RecordingStreamClient {
       method: Method,
       paramsProvider: StreamParamsProvider<HostStreamRpcRegistry, Method>,
     ): IStreamSession {
-      // `null` for the same reason `createWorkerStreamClient` passes it - this
-      // double stands in for the worker side of the proxy, where the version
-      // main negotiated is not observable.
-      const readParams = (): unknown => paramsProvider(null);
-      const built = build(method, readParams, readParams());
+      // A real socket supplies its negotiated version on each wire declaration.
+      const readParams = (): unknown =>
+        paramsProvider(methodVersions.get(method) ?? null);
+      const built = build(method, readParams, readParams(), null);
+      sessions.push(built.recorded);
+      return built.session;
+    },
+    subscribeWithParamsProviderAtVersion<
+      Method extends keyof HostStreamRpcRegistry & string,
+    >(
+      method: Method,
+      schemaVersion: SchemaVersion,
+      paramsProvider: StreamParamsProvider<HostStreamRpcRegistry, Method>,
+    ): IStreamSession {
+      // Nothing is read at open: a declaration reads the provider, through
+      // `declare()` or `readParams()`, as the wire does. It is told the
+      // version this session negotiated (`setNegotiatedVersion`), else the
+      // method's (`setMethodVersion`).
+      const built = build(method, null, null, {
+        version: schemaVersion,
+        claim: paramsProvider.claimDeclaration,
+        read: (negotiated) =>
+          paramsProvider(negotiated ?? methodVersions.get(method) ?? null),
+      });
       sessions.push(built.recorded);
       return built.session;
     },

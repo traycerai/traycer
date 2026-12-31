@@ -78,8 +78,7 @@ export const epicSchemaPreCancelled = lazySchema(() =>
  *
  * The on-disk shape stores artifacts in four parallel maps (specs,
  * tickets, stories, reviews) at V100; this schema collapses them into
- * a single `artifacts` map plus `deletedArtifacts` mirror, mirroring
- * the wire protocol's `epicArtifactLight*` family. The legacy
+ * a single `artifacts` map plus `deletedArtifacts` mirror. The legacy
  * migration chain that terminates at V200 is responsible for producing
  * this unified shape before a record reaches the registry. Legacy V100
  * executions are converted to tickets (with nested spec/review children)

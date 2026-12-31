@@ -4,6 +4,7 @@ import {
   jsonContentForPrompt,
   landingMocks,
   queryClientWrapper,
+  hostRuntimeWrapper,
   setupLandingComposerActions,
   SUBMITTED_PROMPT,
   TEST_HOST_ID,
@@ -15,10 +16,17 @@ import {
   type LandingComposerActions,
 } from "@/components/home/hooks/use-landing-composer-actions";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
+import { HostBelowMinimumError } from "@/lib/host/host-below-minimum-error";
+import { HOST_UPDATE_SKEW_COPY } from "@/lib/host/version-skew-copy";
+import {
+  __resetTabNavigationHydrationForTesting,
+  tabNavigationController,
+} from "@/lib/tab-navigation";
 import { useFirstTaskGuideStore } from "@/stores/onboarding/first-task-guide-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
+  stopOpening,
   selectHasActiveInitialChatHandoffForEpic,
   selectInitialChatHandoff,
   useInitialChatHandoffStore,
@@ -30,8 +38,10 @@ import {
   usePendingTaskFailure,
 } from "@/stores/home/pending-task";
 import { tabItemId } from "@/stores/tabs/layout";
+import { selectHostFocusedRef } from "@/stores/tabs/selectors";
 import { useTabsStore } from "@/stores/tabs/store";
 import { QueryClient } from "@tanstack/react-query";
+import { useNavigate } from "@tanstack/react-router";
 import { act, render, renderHook, waitFor } from "@testing-library/react";
 import {
   createEpicRequestSchemaV15,
@@ -44,7 +54,13 @@ import {
   resetDoorbellHosts,
 } from "@/providers/__tests__/cloud-recovery-doorbell-test-support";
 import { OpeningIntentStreams } from "@/providers/opening-intent-streams";
+import { markTargetAnswer } from "@traycer/protocol/host-transport/remote/rpc-types";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { hostFatalError } from "@traycer-clients/shared/host-transport/ws-rpc-client";
+import {
+  TEAM_MEMBERSHIP_REQUIRED,
+  TEAM_MEMBERSHIP_REQUIRED_MESSAGE,
+} from "@traycer-clients/shared/host-transport/local-open-auth";
 import {
   readStagedWorktreeIntent,
   stagedWorktreeIntentRevision,
@@ -70,7 +86,30 @@ import {
   type ComposerWebLocks,
 } from "@/stores/composer/__tests__/composer-web-locks-fixture";
 import { installFakeWebLocks } from "@/lib/persist/test-support/fake-web-locks";
-import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
+import { createLandingAttachmentFixture } from "./landing-attachment-fixture";
+import { RunnerHostContext } from "@/providers/runner-host-context";
+import * as registry from "@/lib/registries/chat-session-registry";
+import {
+  createLegacyChatStream,
+  emitLegacySnapshot,
+} from "@/stores/chats/__tests__/chat-session-test-support";
+import { plainRestoreTarget } from "@/hooks/chats/test-support/plain-restore-target";
+import { useInitialChatHandoffDriver } from "@/hooks/chats/use-initial-chat-handoff-driver";
+import { useChatMessageDeliveryRestoreDriver } from "@/hooks/chats/use-chat-message-delivery-restore-driver";
+import {
+  readComposerDraftSnapshot,
+  useComposerDraftStore,
+} from "@/stores/composer/composer-draft-store";
+import { NO_FILES } from "@/lib/composer/message-files";
+import {
+  deviceFile,
+  docOfDeviceFiles,
+} from "@/lib/composer/__tests__/file-computer-fixtures";
+import {
+  installHostDirectoryRows,
+  resetHostDirectoryRows,
+  sandboxHostEntry,
+} from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 
 vi.mock(
   "@/hooks/host/use-host-directory-entry",
@@ -135,6 +174,18 @@ function openDraftTab(draftId: string, prompt: string): void {
     systemTabs: { history: null, settings: null },
     stripOrder: [draftRef],
   });
+}
+
+/** The task the selected tab shows, or `null` when it is not a task's tab. */
+function epicIdOnScreen(): string | null {
+  const ref = selectHostFocusedRef(useTabsStore.getState());
+  return ref?.kind === "epic"
+    ? (useEpicCanvasStore.getState().tabsById[ref.id]?.epicId ?? null)
+    : null;
+}
+
+function MountedOpeningIntentStreams() {
+  return <OpeningIntentStreams navigate={useNavigate()} />;
 }
 
 function handoffOf(epicId: string) {
@@ -319,6 +370,16 @@ function loseFirstAnswer() {
     );
   });
   return () => savedAtDispatch;
+}
+
+function retryFailure(message: string): HostRpcError {
+  return new HostRpcError({
+    code: "RPC_ERROR",
+    message,
+    requestId: "req-retry",
+    method: "epic.create",
+    fatalDetails: null,
+  });
 }
 
 function pick(path: string): WorktreeIntent {
@@ -690,6 +751,8 @@ describe("useLandingComposerActions durable create intent", () => {
     });
 
     pressTask(result.current.actions, draftId, SUBMITTED_PROMPT);
+    const { leased } = await stopReservedTask(draftId);
+    expect(useInitialChatHandoffStore.getState().openingStops).toHaveLength(1);
     submitDraft(result.current.actions, draftId, SUBMITTED_PROMPT);
 
     await waitFor(() => {
@@ -704,6 +767,8 @@ describe("useLandingComposerActions durable create intent", () => {
       expect(runtime.store.getState().isSubmitting).toBe(false);
     });
 
+    expect(useInitialChatHandoffStore.getState().openingStops).toHaveLength(0);
+    expect(leased()).toBe(false);
     const firstIds = sentIdsAt(0);
     expect(landingMocks.navigate).not.toHaveBeenCalled();
     expect(useEpicCanvasStore.getState().openTabOrder).toEqual([]);
@@ -1228,7 +1293,6 @@ describe("useLandingComposerActions durable create intent", () => {
           current.result.current.actions.startTaskOnStagedSandbox({
             draftId,
             owner: null,
-            sandboxTeamId: null,
             text: SUBMITTED_PROMPT,
             hand,
           }),
@@ -1251,6 +1315,588 @@ describe("useLandingComposerActions durable create intent", () => {
       expect(epicCreateCalls()).toHaveLength(2);
       expect(sentIdsAt(1)).toEqual(firstIds);
       expect(epicCreateCalls()[1][1]).toEqual(firstCall[1]);
+    },
+  );
+
+  it.each(["the sent draft", "newer typing", "another task"] as const)(
+    "opens the task Retry confirms according to the tab on screen: %s",
+    async (shown) => {
+      recordNegotiatedHostManifest(TEST_HOST_ID, {
+        "epic.create": { major: 1, minor: 7 },
+      });
+      const draftId = "draft-retry-placement";
+      openDraftTab(draftId, SUBMITTED_PROMPT);
+      const otherTabId = useEpicCanvasStore
+        .getState()
+        .openEpicTabInBackground("epic-other", "Other task");
+      const { result, runtime } = setupActionsHarness(draftId);
+      loseFirstAnswer();
+      pressTask(result.current.actions, draftId, SUBMITTED_PROMPT);
+      const completed = submitUntilSettled(result.current.actions, draftId);
+      await act(async () => {
+        await completed;
+        await locks.idle();
+      });
+      const { epicId } = sentIdsAt(0);
+      const row = handoffOf(epicId);
+      if (row === null) throw new Error("expected the saved opening");
+      const newer = jsonContentForPrompt("newer words");
+      if (shown === "newer typing") {
+        act(() => {
+          runtime.setSnapshot(newer, null);
+          runtime.flush();
+        });
+      }
+      if (shown === "another task") {
+        act(() => {
+          const ref = { kind: "epic" as const, id: otherTabId };
+          useTabsStore.setState((state) => ({
+            items: [...state.items, { kind: "tab", id: tabItemId(ref), ref }],
+            activeItemId: tabItemId(ref),
+            stripOrder: [...state.stripOrder, ref],
+          }));
+        });
+      }
+
+      await act(async () => {
+        await result.current.actions.retryOpening(row);
+      });
+      await act(() => locks.idle());
+
+      expect(
+        useLandingDraftStore
+          .getState()
+          .drafts.filter(({ id }) => id === draftId)
+          .map(({ content }) => content),
+      ).toEqual(shown === "newer typing" ? [newer] : []);
+      expect(
+        Object.values(useEpicCanvasStore.getState().tabsById).filter(
+          (tab) => tab?.epicId === epicId,
+        ),
+      ).toHaveLength(1);
+      expect(epicIdOnScreen()).toBe(
+        {
+          "the sent draft": epicId,
+          "newer typing": null,
+          "another task": "epic-other",
+        }[shown],
+      );
+      expect(landingMocks.navigate).toHaveBeenCalledTimes(
+        shown === "the sent draft" ? 1 : 0,
+      );
+    },
+  );
+
+  it.each([
+    {
+      reply: "no computer to ask",
+      failure: () =>
+        retryFailure(
+          `Host '${TEST_HOST_ID}' does not expose a WebSocket endpoint`,
+        ),
+      shown: ["Couldn’t confirm task creation. Retry to check."],
+    },
+    {
+      reply: "a computer of a team this person has left",
+      failure: () =>
+        hostFatalError(
+          {
+            kind: "fatalError",
+            details: {
+              code: TEAM_MEMBERSHIP_REQUIRED,
+              reason: TEAM_MEMBERSHIP_REQUIRED_MESSAGE,
+              incompatibleMethods: null,
+              upgradeGuidance: null,
+            },
+          },
+          "req-retry",
+          "epic.create",
+          "beforeRequest",
+        ),
+      shown: [
+        TEAM_MEMBERSHIP_REQUIRED_MESSAGE,
+        "Couldn’t confirm task creation. Retry to check.",
+      ],
+    },
+    {
+      reply: "a computer that needs an update",
+      failure: () =>
+        new HostBelowMinimumError({
+          requestId: "req-retry",
+          method: "epic.create",
+        }),
+      shown: [
+        HOST_UPDATE_SKEW_COPY.title,
+        "Couldn’t confirm task creation. Retry to check.",
+      ],
+    },
+    {
+      reply: "the computer's own refusal",
+      failure: () => {
+        const refusal = retryFailure("The task could not be created");
+        markTargetAnswer(refusal);
+        return refusal;
+      },
+      shown: [
+        "Couldn't create task.",
+        "Couldn’t confirm task creation. Retry to check.",
+      ],
+    },
+  ])(
+    "says the task was not created only when the computer answered Retry: $reply",
+    async ({ failure, shown }) => {
+      recordNegotiatedHostManifest(TEST_HOST_ID, {
+        "epic.create": { major: 1, minor: 7 },
+      });
+      const draftId = "draft-retry-computer-away";
+      openDraftTab(draftId, SUBMITTED_PROMPT);
+      const { result } = setupActionsHarness(draftId);
+      loseFirstAnswer();
+      pressTask(result.current.actions, draftId, SUBMITTED_PROMPT);
+      const completed = submitUntilSettled(result.current.actions, draftId);
+      await act(async () => {
+        await completed;
+        await locks.idle();
+      });
+      const row = handoffOf(sentIdsAt(0).epicId);
+      if (row === null) throw new Error("expected the saved opening");
+      vi.mocked(toast).mockClear();
+      vi.mocked(toast.error).mockClear();
+      landingMocks.request.mockRejectedValue(failure());
+
+      await act(async () => {
+        await result.current.actions.retryOpening(row);
+      });
+
+      expect(epicCreateCalls()).toHaveLength(2);
+      expect(
+        [
+          ...vi.mocked(toast).mock.calls,
+          ...vi.mocked(toast.error).mock.calls,
+        ].map(([title]) => title),
+      ).toEqual(shown);
+      expect(handoffOf(row.epicId)?.opening).toEqual(row.opening);
+      expect(result.current.actions.isPending).toBe(false);
+    },
+  );
+
+  async function stopReservedTask(draftId: string) {
+    const reservation = taskReservationsSnapshot().get(draftId);
+    if (!reservation?.userId)
+      throw new Error("Expected a signed in reservation");
+    const target = {
+      ...reservation,
+      userId: reservation.userId,
+      snapshotHostId: reservation.hostId,
+    };
+    act(() => {
+      stopOpening(target);
+    });
+    const chat = createLegacyChatStream();
+    const { epicId, chatId, hostId, userId } = target;
+    const sessions = registry.getChatSessionRegistry();
+    const host = await createLandingAttachmentFixture({
+      userId,
+      hostId,
+      token: "test",
+      teamEnvironments: [],
+    });
+    const client = new QueryClient();
+    const Runtime = hostRuntimeWrapper(host.binding);
+    const Queries = queryClientWrapper(client);
+    const wrapper = ({ children }: { readonly children: React.ReactNode }) => (
+      <RunnerHostContext value={host.runnerHost}>
+        <Runtime>
+          <Queries>{children}</Queries>
+        </Runtime>
+      </RunnerHostContext>
+    );
+    registry.__setChatStreamClientFactoryForTests(
+      (epic, id, callbacks, servingHost) => {
+        expect([epic, id, servingHost]).toEqual([epicId, chatId, hostId]);
+        return chat.streamClientFactory(epic, id, callbacks);
+      },
+    );
+    onTestFinished(() => {
+      registry.__setChatStreamClientFactoryForTests(null);
+      sessions.forceRelease(epicId, chatId, hostId);
+      host.dispose();
+      client.clear();
+    });
+    render(<MountedOpeningIntentStreams />, { wrapper });
+    const leased = () =>
+      sessions.hasSessionWhere(
+        epicId,
+        (id, computer, _handle, demand) =>
+          id === chatId && computer === hostId && demand > 0,
+      );
+    const reopen = () => {
+      const tile = renderHook(
+        () => registry.useFollowedChatSessionHandle(epicId, chatId, hostId),
+        { wrapper },
+      );
+      const handle = tile.result.current;
+      if (!handle) throw new Error("Expected an open session");
+      return handle;
+    };
+    const snapshot = (withdrawn: boolean) => {
+      const { messageId } = target;
+      const callbacks = chat.callbacks();
+      emitLegacySnapshot(
+        {
+          ...callbacks,
+          onSnapshot: (frame) =>
+            callbacks.onSnapshot({
+              ...frame,
+              snapshot: {
+                ...frame.snapshot,
+                runStatus: withdrawn ? "idle" : "running",
+                activeTurn: withdrawn
+                  ? null
+                  : {
+                      agentMode: "regular",
+                      sameTurnSteeringSupported: false,
+                      turnId: "seed",
+                      status: "starting",
+                      harnessId: "claude",
+                      model: "haiku",
+                      profileId: null,
+                      userMessageId: messageId,
+                      startedAt: 2,
+                      updatedAt: 2,
+                      reasoningEffort: null,
+                      serviceTier: null,
+                    },
+                messageDelivery: withdrawn
+                  ? {
+                      messageId,
+                      revision: 2,
+                      state: {
+                        phase: "withdrawn",
+                        code: "MESSAGE_START_INTERRUPTED",
+                        reason: "Stopped",
+                        missingHashes: [],
+                        restore: {
+                          content: jsonContentForPrompt(SUBMITTED_PROMPT),
+                        },
+                        restoreClaimed: false,
+                      },
+                      worktreeIntent: null,
+                    }
+                  : null,
+              },
+            }),
+        },
+        target,
+        { pendingFallback: undefined, pendingReturn: undefined },
+      );
+    };
+    return { chat, target, leased, reopen, snapshot };
+  }
+
+  it("keeps Stop across a lost answer, then restores a withdrawal once Retry confirms the opening", async () => {
+    recordNegotiatedHostManifest(TEST_HOST_ID, {
+      "epic.create": { major: 1, minor: 7 },
+    });
+    const draftId = "lost-stop";
+    openDraftTab(draftId, SUBMITTED_PROMPT);
+    const { result } = setupActionsHarness(draftId);
+    loseFirstAnswer();
+    pressTask(result.current.actions, draftId, SUBMITTED_PROMPT);
+    const { chat, target, leased, reopen, snapshot } =
+      await stopReservedTask(draftId);
+    const { epicId, chatId, messageId, userId } = target;
+    const queue = ["sent", "unsent"].map((text) => ({
+      text,
+      messageId: text,
+      clientActionId: text,
+      deliveryPolicy: "after_safe_point" as const,
+    }));
+    act(() => {
+      useInitialChatHandoffStore
+        .getState()
+        .attachFollowUps(target, chatId, messageId, queue);
+    });
+    const completed = submitUntilSettled(result.current.actions, draftId);
+    await act(async () => {
+      await completed;
+      await locks.idle();
+    });
+    expect(leased()).toBe(false);
+    expect(epicCreateCalls()).toHaveLength(1);
+    const saved = handoffOf(epicId);
+    if (!saved) throw new Error("Expected retryable opening");
+    expect(saved.opening?.committed).toBe(false);
+    expect(saved.followUps).toEqual(queue);
+    const handle = reopen();
+    act(() => snapshot(false));
+    expect(chat.sent).toMatchObject([{ kind: "stop", turnId: "seed" }]);
+    const draftTarget = plainRestoreTarget(epicId, chatId);
+    const options = {
+      handle,
+      nodeId: chatId,
+      profileUserId: userId,
+      draftTarget,
+      scope: target,
+      getDraftBlobBridgeSupported: () => false,
+      isQueueEditOpen: () => false,
+      supplyFiles: () => {
+        throw new Error("unexpected attachment");
+      },
+    };
+    act(() => {
+      useInitialChatHandoffStore
+        .getState()
+        .markFollowUpsSettled(saved, ["sent"]);
+      snapshot(true);
+    });
+    renderHook(() => {
+      const waitingForFollowUps = useInitialChatHandoffDriver(options);
+      useChatMessageDeliveryRestoreDriver({ ...options, waitingForFollowUps });
+    });
+    await act(() => locks.idle());
+    expect(chat.sent).toHaveLength(1);
+    expect(handoffOf(epicId)?.followUps).toEqual(queue);
+    await act(async () => {
+      await result.current.actions.retryOpening(saved);
+      await locks.idle();
+    });
+    await act(() => locks.idle());
+    expect(sentIdsAt(1)).toEqual(sentIdsAt(0));
+    expect(chat.sent.map((frame) => frame.kind)).toEqual([
+      "stop",
+      "messageDeliveryRestored",
+    ]);
+    const text = JSON.stringify(
+      readComposerDraftSnapshot({ epicId, chatId }).content,
+    );
+    expect(text).toContain(SUBMITTED_PROMPT);
+    expect(text.match(/"unsent"/g)).toHaveLength(1);
+    expect(text).not.toContain('"sent"');
+  });
+
+  it("follows a hidden chat when the pending intent commits after Stop", async () => {
+    recordNegotiatedHostManifest(TEST_HOST_ID, {
+      "epic.create": { major: 1, minor: 7 },
+    });
+    onTestFinished(resetDoorbellHosts);
+    const draftId = "hidden-stop";
+    openDraftTab(draftId, SUBMITTED_PROMPT);
+    const { result } = setupActionsHarness(draftId);
+    const answer = Promise.withResolvers<void>();
+    landingMocks.request.mockImplementation(async (method, payload) => {
+      if (method !== "epic.create") return {};
+      await answer.promise;
+      return createIntentAnswer(payload, 2, () => ({
+        kind: "creating-task",
+        backend: "records",
+        retry: null,
+      }));
+    });
+    pressTask(result.current.actions, draftId, SUBMITTED_PROMPT);
+    const completed = submitUntilSettled(result.current.actions, draftId);
+    const { chat, leased, snapshot } = await stopReservedTask(draftId);
+    await act(async () => {
+      answer.resolve();
+      await completed;
+      await locks.idle();
+    });
+    expect(leased()).toBe(false);
+    const stream = doorbellHosts.clients.get(TEST_HOST_ID)?.sessions.at(-1);
+    if (!stream) throw new Error("Expected pending intent stream");
+    const { intent } = createIntentAnswer(
+      epicCreateCalls()[0][1],
+      3,
+      (epicId) => ({
+        kind: "chat-committed",
+        chatKind: "bot",
+        task: taskFixture(epicId),
+        permissionState: "verified",
+        retry: null,
+      }),
+    );
+    act(() =>
+      stream.emit(
+        { kind: "transition", hasBinaryPayload: false, intent },
+        null,
+      ),
+    );
+    await act(() => locks.idle());
+    expect(leased()).toBe(true);
+    act(() => snapshot(false));
+    expect(chat.sent).toMatchObject([{ kind: "stop", turnId: "seed" }]);
+    act(() => snapshot(true));
+    expect(leased()).toBe(false);
+    expect(useInitialChatHandoffStore.getState().openingStops).toHaveLength(0);
+  });
+
+  it("leaves the starting route alone when a frame confirms the task before the window's tabs load", async () => {
+    recordNegotiatedHostManifest(TEST_HOST_ID, {
+      "epic.create": { major: 1, minor: 7 },
+    });
+    onTestFinished(resetDoorbellHosts);
+    const draftId = "draft-cold-start";
+    openDraftTab(draftId, SUBMITTED_PROMPT);
+    const { result } = setupActionsHarness(draftId);
+    landingMocks.request.mockImplementation((method, payload) =>
+      Promise.resolve(
+        method === "epic.create"
+          ? createIntentAnswer(payload, 2, () => ({
+              kind: "creating-task",
+              backend: "records",
+              retry: null,
+            }))
+          : {},
+      ),
+    );
+    pressTask(result.current.actions, draftId, SUBMITTED_PROMPT);
+    const completed = submitUntilSettled(result.current.actions, draftId);
+    await act(async () => {
+      await completed;
+      await locks.idle();
+    });
+    const { epicId } = sentIdsAt(0);
+
+    __resetTabNavigationHydrationForTesting();
+    render(<MountedOpeningIntentStreams />);
+    const session = doorbellHosts.clients.get(TEST_HOST_ID)?.sessions.at(-1);
+    if (session === undefined) throw new Error("expected an open stream");
+    const { intent } = createIntentAnswer(epicCreateCalls()[0][1], 3, () => ({
+      kind: "chat-committed",
+      chatKind: "bot",
+      task: taskFixture(epicId),
+      permissionState: "verified",
+      retry: null,
+    }));
+    act(() => {
+      session.emit(
+        { kind: "transition", hasBinaryPayload: false, intent },
+        null,
+      );
+    });
+    await act(() => locks.idle());
+    const { result: navigate } = renderHook(() => useNavigate());
+    act(() => {
+      tabNavigationController.setHydrationReady(true, navigate.current, false);
+    });
+
+    expect(handoffOf(epicId)?.opening?.intent?.kind).toBe("chat-committed");
+    expect(
+      Object.values(useEpicCanvasStore.getState().tabsById).map(
+        (tab) => tab?.epicId,
+      ),
+    ).toEqual([epicId]);
+    expect(epicIdOnScreen()).toBeNull();
+    expect(landingMocks.navigate).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { when: "still waiting", committed: false, told: 1 },
+    { when: "created from another window meanwhile", committed: true, told: 0 },
+  ])(
+    "tells $told time(s) that a Retry sent nothing for its file with the task $when",
+    async ({ committed, told }) => {
+      recordNegotiatedHostManifest(TEST_HOST_ID, {
+        "epic.create": { major: 1, minor: 7 },
+      });
+      const file = await deviceFile("a.csv");
+      const content = docOfDeviceFiles([file]);
+      const draftId = "draft-retry-file";
+      openDraftTab(draftId, SUBMITTED_PROMPT);
+      const runtime = draftRuntimeRegistry.getOrHydrate(draftId);
+      if (runtime === null) throw new Error("expected draft runtime");
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: 0 } },
+      });
+      onTestFinished(() => queryClient.clear());
+      // One client throughout, as the app's: the fixture makes one per render.
+      const { result: placement } = renderHook(() => useTestPlacementTarget());
+      const { result } = renderHook(
+        () => useLandingComposerActions(placement.current),
+        { wrapper: queryClientWrapper(queryClient) },
+      );
+      const asked = Promise.withResolvers<void>();
+      const answer = Promise.withResolvers<{
+        missing: string[];
+        unread: string[];
+      }>();
+      let asks = 0;
+      landingMocks.request.mockImplementation((method, payload) => {
+        if (method === "epic.create")
+          return Promise.resolve(
+            createIntentAnswer(payload, 2, () => ({
+              kind: "creating-task",
+              backend: "records",
+              retry: null,
+            })),
+          );
+        if (method !== "drafts.findFiles") return Promise.resolve({});
+        asks += 1;
+        if (asks === 1) return Promise.resolve({ missing: [], unread: [] });
+        asked.resolve();
+        return answer.promise;
+      });
+      const settled = Promise.withResolvers<boolean>();
+      act(() => {
+        result.current.beginTask({
+          runtime,
+          content,
+          hostId: TEST_HOST_ID,
+          toolbar: defaultToolbar(),
+          slashCatalog: null,
+        });
+      });
+      act(() => {
+        result.current.submit({
+          draftId,
+          editor: {
+            ...editorHandleForPrompt(SUBMITTED_PROMPT),
+            getJSON: () => content,
+          },
+          slashCatalog: null,
+          owner: null,
+          settled: settled.resolve,
+          toolbar: defaultToolbar(),
+        });
+      });
+      await act(async () => {
+        await settled.promise;
+        await locks.idle();
+      });
+      const { epicId, clientActionId } = sentIdsAt(0);
+      const row = handoffOf(epicId);
+      if (row === null) throw new Error("expected the saved opening");
+      // A team's computer refuses a file that nobody can supply.
+      installHostDirectoryRows([
+        sandboxHostEntry(TEST_HOST_ID, { id: "team-1", name: "Team" }),
+      ]);
+      onTestFinished(resetHostDirectoryRows);
+      vi.mocked(toast.error).mockClear();
+
+      await act(async () => {
+        const retry = result.current.retryOpening(row);
+        await asked.promise;
+        if (committed) {
+          useInitialChatHandoffStore.getState().recordOpeningAnswer(
+            row,
+            clientActionId,
+            createIntentAnswer(epicCreateCalls()[0][1], 3, (id) => ({
+              kind: "chat-committed",
+              chatKind: "bot",
+              task: taskFixture(id),
+              permissionState: "verified",
+              retry: null,
+            })),
+          );
+          await locks.idle();
+        }
+        answer.resolve({ missing: [file.hash], unread: [] });
+        await retry;
+      });
+
+      expect(handoffOf(epicId)?.opening?.committed).toBe(committed);
+      expect(epicCreateCalls()).toHaveLength(1);
+      expect(toast.error).toHaveBeenCalledTimes(told);
     },
   );
 
@@ -1440,7 +2086,7 @@ describe("useLandingComposerActions durable create intent", () => {
       const answer = createIntentAnswer(epicCreateCalls()[0][1], 2, step);
       // The subscribed stream is the only way the host's later frames reach the
       // handoff: a stale revision and another intent's frame change nothing.
-      render(<OpeningIntentStreams />);
+      render(<MountedOpeningIntentStreams />);
       const client = doorbellHosts.clients.get(TEST_HOST_ID);
       const session = client?.sessions.at(-1);
       expect(client?.subscribes.at(-1)).toMatchObject({
@@ -1491,6 +2137,10 @@ describe("useLandingComposerActions durable create intent", () => {
       expect(useFirstTaskGuideStore.getState().status).toBe("finished");
       // The commit releases the pick it was sent with.
       expect(readStagedWorktreeIntent(slot)).toBeNull();
+      // The person is still on the sent draft, so its tab shows the task.
+      expect(epicIdOnScreen()).toBe(ids.epicId);
+      expect(useTabsStore.getState().items).toHaveLength(1);
+      expect(landingMocks.navigate).toHaveBeenCalledTimes(1);
     },
   );
 
@@ -1534,7 +2184,7 @@ describe("useLandingComposerActions durable create intent", () => {
         holdAnswer.release();
       }
       await act(() => locks.idle());
-      const view = render(<OpeningIntentStreams />);
+      const view = render(<MountedOpeningIntentStreams />);
       const session = doorbellHosts.clients.get(TEST_HOST_ID)?.sessions.at(-1);
       if (session === undefined) throw new Error("expected an open stream");
       const row = handoffOf(ids.epicId);
@@ -1567,6 +2217,7 @@ describe("useLandingComposerActions durable create intent", () => {
           },
           {
             content: jsonContentForPrompt("from the other tab"),
+            files: NO_FILES,
             contentText: "from the other tab",
             attachments: [],
             settings: row.settings,

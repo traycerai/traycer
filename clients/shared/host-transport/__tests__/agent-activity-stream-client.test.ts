@@ -186,6 +186,32 @@ describe("AgentActivityStreamClient", () => {
     expect(session.close).toHaveBeenCalledTimes(1);
   });
 
+  it("passes on when each working agent's run started", () => {
+    const session = new StubSession();
+    const onState = vi.fn();
+    new AgentActivityStreamClient({
+      wsStreamClient: makeWsStreamClient(session),
+      plane: null,
+      callbacks: { onState, onConnectionStatus: vi.fn() },
+    });
+
+    const byEpic = {
+      "epic-1": {
+        working: ["agent-1"],
+        turn: ["agent-1"],
+        since: { "agent-1": 1_798_000_000_000 },
+      },
+    };
+    session.emitFrame({
+      kind: "state",
+      servedBy: "local",
+      byEpic,
+      hasBinaryPayload: false,
+    });
+
+    expect(onState).toHaveBeenCalledWith("local", byEpic, null);
+  });
+
   it("pins a selected plane to the local-only minor via subscribeAtVersion, never plain subscribe", () => {
     const session = new StubSession();
     const wsStreamClient = makeWsStreamClient(session);

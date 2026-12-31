@@ -51,7 +51,6 @@ function element(overrides: Record<string, unknown>): Record<string, unknown> {
     elementId: null,
     classNames: [],
     textPreview: "hi",
-    inlineStyle: "",
     ariaRole: null,
     accessibleName: null,
     box: BOX,
@@ -69,7 +68,9 @@ interface Harness {
   >;
   readonly onPageError: Mock<(error: CanvasPageError) => void>;
   readonly onRelativeLink: Mock<(href: string) => void>;
-  readonly onArtifactLink: Mock<(link: SandboxArtifactLink) => void>;
+  readonly onArtifactLink: Mock<
+    (link: SandboxArtifactLink, documentSignal: AbortSignal) => void
+  >;
   readonly onDoubleClick: Mock<(element: CanvasElement) => void>;
   readonly onShortcut: Mock<(press: SandboxShortcutPress) => void>;
   /** The newest request posted with this method. */
@@ -97,7 +98,8 @@ function createHarness(options: {
     vi.fn<(selection: CanvasTextSelection | null) => void>();
   const onPageError = vi.fn<(error: CanvasPageError) => void>();
   const onRelativeLink = vi.fn<(href: string) => void>();
-  const onArtifactLink = vi.fn<(link: SandboxArtifactLink) => void>();
+  const onArtifactLink =
+    vi.fn<(link: SandboxArtifactLink, documentSignal: AbortSignal) => void>();
   const onDoubleClick = vi.fn<(element: CanvasElement) => void>();
   const onShortcut = vi.fn<(press: SandboxShortcutPress) => void>();
   const host = new SandboxBridgeHost({
@@ -327,13 +329,13 @@ describe("canvas requests", () => {
     expect(tidRequest.params).toEqual({ tid: "hero", nonce: NONCE });
     harness.host.receive(
       respond(tidRequest, {
-        element: element({ inlineStyle: "display: none" }),
+        element: element({ textPreview: "by tid" }),
         nonce: NONCE,
       }),
     );
     await expect(byTid).resolves.toMatchObject({
       marker: 7,
-      inlineStyle: "display: none",
+      textPreview: "by tid",
     });
 
     const byMarker = harness.host.describeElement({ marker: 7 });
@@ -350,7 +352,7 @@ describe("canvas requests", () => {
     const malformed = harness.host.describeElement({ tid: "hero" });
     harness.host.receive(
       respond(harness.requestOf("traycer/canvas/describe-element"), {
-        element: element({ inlineStyle: "s".repeat(16_001) }),
+        element: element({ textPreview: "p".repeat(201) }),
         nonce: NONCE,
       }),
     );
@@ -359,57 +361,6 @@ describe("canvas requests", () => {
     const silent = harness.host.describeElement({ tid: "hero" });
     await vi.advanceTimersByTimeAsync(PING_TIMEOUT_MS);
     await expect(silent).resolves.toBeNull();
-  });
-
-  it("resolves the complete markup a described element carries", async () => {
-    const harness = createHarness({ canvas: true, ready: true });
-    const markup = '<p class="lead">\n  Hello <em>there</em>\n</p>';
-    const answer = harness.host.describeElement({ tid: "hero" });
-    harness.host.receive(
-      respond(harness.requestOf("traycer/canvas/describe-element"), {
-        element: element({ outerHtml: markup }),
-        nonce: NONCE,
-      }),
-    );
-    await expect(answer).resolves.toMatchObject({ outerHtml: markup });
-  });
-
-  it("still describes an element whose markup was too large to send", async () => {
-    const harness = createHarness({ canvas: true, ready: true });
-    const answer = harness.host.describeElement({ marker: 7 });
-    harness.host.receive(
-      respond(harness.requestOf("traycer/canvas/describe-element"), {
-        element: element({ outerHtml: null }),
-        nonce: NONCE,
-      }),
-    );
-    const described = await answer;
-    expect(described).toMatchObject({ marker: 7 });
-    expect(described?.outerHtml ?? null).toBeNull();
-  });
-
-  it("resolves null for a described element whose markup exceeds 65536 bytes", async () => {
-    const harness = createHarness({ canvas: true, ready: true });
-    const answer = harness.host.describeElement({ tid: "hero" });
-    harness.host.receive(
-      respond(harness.requestOf("traycer/canvas/describe-element"), {
-        element: element({ outerHtml: "a".repeat(65_537) }),
-        nonce: NONCE,
-      }),
-    );
-    await expect(answer).resolves.toBeNull();
-  });
-
-  it("resolves null for a described element whose markup is not a string", async () => {
-    const harness = createHarness({ canvas: true, ready: true });
-    const answer = harness.host.describeElement({ tid: "hero" });
-    harness.host.receive(
-      respond(harness.requestOf("traycer/canvas/describe-element"), {
-        element: element({ outerHtml: 7 }),
-        nonce: NONCE,
-      }),
-    );
-    await expect(answer).resolves.toBeNull();
   });
 
   it("resolves the text snapshot a described element carries", async () => {
@@ -480,6 +431,62 @@ describe("canvas requests", () => {
     },
   );
 
+  it("tells the page of every picture, however many arrive together", async () => {
+    const harness = createHarness({ canvas: true, ready: true });
+    const image = (index: number, isThere: boolean) => ({
+      src: `picture-${index}`,
+      words: "Image unavailable",
+      isThere,
+    });
+    const requests = () =>
+      harness.sent.filter(
+        ({ method }) => method === "traycer/canvas/show-images",
+      );
+    for (let index = 0; index < 64; index++)
+      harness.host.showImages([image(index, false)]);
+    harness.host.showImages([image(63, true)]);
+    expect(requests()).toHaveLength(1);
+    expect(requests()[0].params).toEqual({
+      images: [image(0, false)],
+      nonce: NONCE,
+    });
+
+    harness.host.receive(respond(requests()[0], { nonce: NONCE }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(requests()).toHaveLength(2);
+    // The latest state of each, and once.
+    expect(requests()[1].params).toEqual({
+      images: [
+        ...Array.from({ length: 62 }, (_, index) => image(index + 1, false)),
+        image(63, true),
+      ],
+      nonce: NONCE,
+    });
+
+    // One lost answer does not hold up the next message for good.
+    harness.host.receive(respond(harness.requestOf("ping"), {}));
+    harness.host.showImages([image(1, true)]);
+    await vi.advanceTimersByTimeAsync(PING_TIMEOUT_MS);
+    expect(requests()).toHaveLength(3);
+  });
+
+  it("keeps the pictures while other requests use up the limit", () => {
+    const harness = createHarness({ canvas: true, ready: true });
+    const sentFor = (method: string) =>
+      harness.sent.filter((sent) => sent.method === `traycer/canvas/${method}`);
+    for (let index = 0; index < 32; index++)
+      void harness.host.hitTest({ x: index, y: 1 });
+    const image = { src: "picture", words: "Image unavailable", isThere: true };
+    harness.host.showImages([image]);
+    expect(sentFor("hit-test")).toHaveLength(32);
+    expect(sentFor("show-images")).toHaveLength(0);
+
+    harness.host.receive(respond(sentFor("hit-test")[0], { nonce: NONCE }));
+    expect(sentFor("show-images").map(({ params }) => params)).toEqual([
+      { images: [image], nonce: NONCE },
+    ]);
+  });
+
   it("ignores an answer with the wrong or missing nonce, then times out", async () => {
     const harness = createHarness({ canvas: true, ready: true });
     const answer = harness.host.hitTest({ x: 1, y: 1 });
@@ -543,6 +550,28 @@ describe("canvas requests", () => {
     expect(canvasRequests(harness)).toHaveLength(32);
     await expect(harness.host.elementBox({ marker: 99 })).resolves.toBeNull();
     expect(canvasRequests(harness)).toHaveLength(32);
+  });
+
+  it("tells a page to stop watching while it owes every answer it may", () => {
+    const harness = createHarness({ canvas: true, ready: true });
+    for (let index = 0; index < 32; index += 1) {
+      void harness.host.elementBox({ marker: index });
+    }
+
+    harness.host.stopWatchingSight();
+
+    expect(canvasRequests(harness).slice(32)).toEqual([
+      notification("traycer/canvas/stop-watching-sight", { nonce: NONCE }),
+    ]);
+    // A watch asked for once there is room reaches the page after the stop.
+    harness.host.receive(
+      respond(canvasRequests(harness)[0], { box: BOX, nonce: NONCE }),
+    );
+    void harness.host.watchElementPlace({ tid: "row" });
+    expect(canvasRequests(harness).slice(32)).toMatchObject([
+      { method: "traycer/canvas/stop-watching-sight" },
+      { method: "traycer/canvas/element-box" },
+    ]);
   });
 
   it("settles every request in flight when the host is disposed", async () => {
@@ -1065,7 +1094,7 @@ describe("canvas page errors outside a healthy ready page", () => {
     await expectOtherChannelsShut(harness);
   });
 
-  it("delivers a page error once a late valid proof follows the load watchdog", async () => {
+  it("opens a board whose valid proof follows the load watchdog", async () => {
     const harness = createHarness({ canvas: true, ready: false });
     await vi.advanceTimersByTimeAsync(LOAD_TIMEOUT_MS);
     expect(harness.host.status).toBe("crashed");
@@ -1075,12 +1104,42 @@ describe("canvas page errors outside a healthy ready page", () => {
     expect(harness.onPageError).not.toHaveBeenCalled();
 
     harness.host.receive(documentReady(NONCE, 120));
+    expect(harness.host.status).toBe("ready");
     harness.host.receive(pageError({ message: "late" }));
     expect(harness.onPageError).toHaveBeenCalledOnce();
     expect(harness.onPageError).toHaveBeenCalledWith({
       message: "late",
       stack: "at x",
     });
+  });
+
+  it("does not count a break against a board that follows a link with a query", async () => {
+    const harness = createHarness({ canvas: true, ready: false });
+    harness.host.receive(
+      notification("traycer/notifications/document-ready", {
+        nonce: NONCE,
+        height: 120,
+        url: "https://board.test/boards/a.html",
+      }),
+    );
+    harness.host.frameLoaded();
+    void harness.host.navigateCanvas({ search: "?tab=2", hash: "" });
+    harness.host.setConnectionAway(true);
+    harness.host.frameLoaded();
+    await vi.advanceTimersByTimeAsync(LOAD_TIMEOUT_MS * 2);
+    expect(harness.host.status).toBe("loading");
+
+    harness.host.setConnectionAway(false);
+    await vi.advanceTimersByTimeAsync(LOAD_TIMEOUT_MS);
+    expect(harness.host.status).toBe("crashed");
+  });
+
+  it("keeps a board crashed whose late proof follows an early error and draws nothing", async () => {
+    const harness = createHarness({ canvas: true, ready: false });
+    harness.host.receive(notification(EARLY_ERROR, { message: "early" }));
+    await vi.advanceTimersByTimeAsync(LOAD_TIMEOUT_MS);
+    harness.host.receive(documentReady(NONCE, 10));
+    expect(harness.host.status).toBe("crashed");
     await expectOtherChannelsShut(harness);
   });
 
@@ -1240,10 +1299,6 @@ describe("canvas double-click", () => {
       { element: element({ generated: true }) },
     ],
     ["a string element", { element: "p" }],
-    [
-      "markup over 65536 bytes",
-      { element: element({ outerHtml: "a".repeat(65_537) }) },
-    ],
   ])("drops a double-click carrying %s", (_label, overrides) => {
     const harness = createHarness({ canvas: true, ready: true });
     harness.host.receive(doubleClick(overrides));
@@ -1399,6 +1454,27 @@ describe("page activity from a commentable html page", () => {
     expect(heard[2]).toEqual({ kind: "layout" });
   });
 
+  it.each([
+    {
+      page: "a canvas board",
+      make: () => createHarness({ canvas: true, ready: true }),
+    },
+    { page: "a page the app has for reading", make: () => commentable(true) },
+  ])("hears of a change of sight from $page, and of no layout", ({ make }) => {
+    const harness = make();
+    const heard = listen(harness);
+
+    harness.host.receive(
+      notification("traycer/canvas/sight", { nonce: NONCE }),
+    );
+    harness.host.receive(
+      notification("traycer/canvas/layout", { nonce: NONCE }),
+    );
+    vi.advanceTimersToNextFrame();
+
+    expect(heard).toEqual([{ kind: "sight" }]);
+  });
+
   it("drops a board's reports even after the app asked it to edit", () => {
     const harness = createHarness({ canvas: true, ready: true });
     edit(harness);
@@ -1518,11 +1594,42 @@ describe("artifact links from a served html artifact page", () => {
 
     harness.host.receive(link({}));
 
-    expect(harness.onArtifactLink).toHaveBeenCalledExactlyOnceWith({
-      href: "../sibling/index.html",
-      pagePath: "a/b/index.html",
-      pageUrl: PAGE,
-    });
+    expect(harness.onArtifactLink).toHaveBeenCalledExactlyOnceWith(
+      {
+        href: "../sibling/index.html",
+        pagePath: "a/b/index.html",
+        pageUrl: PAGE,
+      },
+      expect.any(AbortSignal),
+    );
+  });
+
+  it("hands each report its document's signal: aborted when the next document begins, the new document's live until disposal", () => {
+    const harness = htmlPage(true);
+    harness.host.receive(link({}));
+    const first = harness.onArtifactLink.mock.calls[0][1];
+
+    // The frame's load of the document already proven does not end it.
+    harness.host.frameLoaded();
+    expect(first.aborted).toBe(false);
+    // A further load is the next document.
+    harness.host.frameLoaded();
+    expect(first.aborted).toBe(true);
+
+    harness.host.receive(
+      notification("traycer/notifications/document-ready", {
+        nonce: NONCE,
+        height: 10,
+      }),
+    );
+    harness.host.receive(link({}));
+    const second = harness.onArtifactLink.mock.calls[1][1];
+    expect(second).not.toBe(first);
+    expect(second.aborted).toBe(false);
+
+    harness.host.dispose();
+    expect(second.aborted).toBe(true);
+    expect(first.aborted).toBe(true);
   });
 
   it.each([

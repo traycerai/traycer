@@ -1,6 +1,7 @@
-import { Bot, CornerDownRight } from "lucide-react";
-import { useThreadPlacementSupported } from "@/hooks/epic/use-epic-chat-mutations";
-import { ThreadPlacementDialog } from "./thread-placement-dialog";
+import { notificationMenuEntry } from "@/components/notifications/notification-menu-entry";
+import { Bot } from "lucide-react";
+import { MakeRoleDialog } from "@/components/chat-role-change/make-role-dialog";
+import { useHasRoleChange } from "@/lib/chat-role-change/supported-changes";
 import { useState, use, useCallback, useRef, type ReactNode } from "react";
 import {
   chatRowArchiveState,
@@ -23,8 +24,9 @@ import {
   OverlayAnchorHoldContext,
   useOverlayAnchorHold,
 } from "@/components/ui/overlay-anchor-hold";
+import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { useEpicStore } from "@/hooks/use-epic-store";
-import { EPIC_NODE_SENTENCE_NOUNS } from "@/lib/artifacts/node-display";
+import { chatDeleteTitle } from "@/lib/bots-in-tasks/chat-title-kind";
 import { settleDetachedEpicMutation } from "@/lib/artifacts/detached-epic-mutation";
 import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
 import { hasPrimaryFocusIntent } from "@/lib/focus/primary-focus-coordinator";
@@ -34,6 +36,7 @@ import {
   useEpicPermissionRole,
 } from "@/lib/epic-selectors";
 import { cn } from "@/lib/utils";
+import { useChatsDrawnAhead } from "@/providers/open-chat-rows-context";
 import { isProvisionalRecordRow } from "@/stores/epics/open-epic/record-stand-ins";
 import { useRowPressOpensMenu } from "./row-press-menu-context";
 import { useTaskPanelDrawerClose } from "./task-panel-drawer-context";
@@ -67,7 +70,8 @@ export function ManagedThreadRow(props: {
   const provisional = useEpicStore((state) =>
     isProvisionalRecordRow(state, chatId),
   );
-  const canMutate = canEdit && connected && !provisional;
+  const ahead = useChatsDrawnAhead();
+  const canMutate = canEdit && connected && !provisional && !ahead;
   const hold = use(OverlayAnchorHoldContext);
   const row = useRef<HTMLDivElement | null>(null);
   const deleteHold = useRef<(() => void) | null>(null);
@@ -98,10 +102,10 @@ export function ManagedThreadRow(props: {
     commit: commitRename,
     onKeyDown: onRenameKeyDown,
   } = manage.rename;
-  const [action, setAction] = useState<"move" | "promote" | null>(null);
-  if (!canMutate && action !== null) setAction(null);
+  const [promoting, setPromoting] = useState(false);
+  if (promoting && !canMutate) setPromoting(false);
   useOverlayAnchorHold(
-    action !== null || isRenaming || deletion.open || deletion.pending,
+    promoting || isRenaming || deletion.open || deletion.pending,
   );
   return (
     <>
@@ -112,7 +116,7 @@ export function ManagedThreadRow(props: {
         contextMenu={
           isRenaming ? null : (
             <ThreadRowMenuContent
-              onAction={setAction}
+              onPromote={() => setPromoting(true)}
               epicId={epicId}
               chatId={chatId}
               canMutate={canMutate}
@@ -155,7 +159,7 @@ export function ManagedThreadRow(props: {
         )}
         {isRenaming ? null : (
           <ThreadRowMenuContent
-            onAction={setAction}
+            onPromote={() => setPromoting(true)}
             epicId={epicId}
             chatId={chatId}
             canMutate={canMutate}
@@ -183,25 +187,23 @@ export function ManagedThreadRow(props: {
           />
         )}
       </SidebarRowMenuHost>
-      {action !== null && (
-        <ThreadPlacementDialog
+      {promoting ? (
+        <MakeRoleDialog
           epicId={epicId}
           chatId={chatId}
           title={displayTitle}
-          action={action}
-          close={() => setAction(null)}
+          from="thread"
+          to="bot"
+          close={() => setPromoting(false)}
         />
-      )}
+      ) : null}
       <AgentDeleteConfirmDialog
         nodeId={chatId}
         blockedReason={manage.botDeleteReason}
         open={deletion.open}
         onOpenChange={deletion.setOpen}
-        title={`Delete ${EPIC_NODE_SENTENCE_NOUNS.chat} "${displayTitle}"?`}
-        description={deletion.disclosure.description}
-        cascadeSummary={deletion.disclosure.cascadeSummary}
-        cascadeNestedUnder={deletion.disclosure.cascadeNestedUnder}
-        actionLabel="Delete"
+        title={chatDeleteTitle("thread", displayTitle)}
+        actionLabel="Delete thread"
         isPending={deletion.pending}
         onConfirm={deletion.confirm}
         onPresent={() => {
@@ -235,10 +237,11 @@ export function ManagedThreadRow(props: {
  * The thread's menu entries, resolved where a menu renders them. The archive
  * entry reads the thread's own status, so it is soft-disabled with its reason
  * while the thread works, as on every chat row; a host without the method
- * offers no archive entry at all.
+ * offers no archive entry at all. A thread is moved by dragging its row, so
+ * no entry moves it.
  */
 function ThreadRowMenuContent(props: {
-  readonly onAction: (action: "move" | "promote") => void;
+  readonly onPromote: () => void;
   readonly epicId: string;
   readonly chatId: string;
   readonly canMutate: boolean;
@@ -246,7 +249,8 @@ function ThreadRowMenuContent(props: {
   readonly render: (entries: ReadonlyArray<SidebarRowMenuEntry>) => ReactNode;
 }): ReactNode {
   const { epicId, chatId, canMutate, manage } = props;
-  const supported = useThreadPlacementSupported(manage.ownerHostId);
+  const supported = useHasRoleChange(manage.ownerHostId);
+  const assistantTask = useIsAssistantTask(epicId);
   const movable = useEpicStore((state) => {
     const chat = state.chats.byId[chatId];
     return (
@@ -293,31 +297,28 @@ function ThreadRowMenuContent(props: {
         onPerformDelete: manage.deletion.perform,
       },
       {
-        first: [],
+        first: [
+          notificationMenuEntry({ epicId, chatId, hostId: manage.ownerHostId }),
+        ],
         beforeDelete:
-          movable && supported
-            ? (["move", "promote"] as const).map(
-                (action): SidebarRowMenuEntry => ({
+          movable && supported && !assistantTask
+            ? [
+                {
                   kind: "item",
-                  id: action,
-                  label: action === "move" ? "Move thread…" : "Make bot…",
-                  icon:
-                    action === "move" ? (
-                      <CornerDownRight className="size-3.5" />
-                    ) : (
-                      <Bot className="size-3.5" />
-                    ),
+                  id: "promote",
+                  label: "Make bot…",
+                  icon: <Bot className="size-3.5" />,
                   disabled:
                     !canMutate || manage.writeRoutes.rename !== "registry-rpc",
                   disabledTooltip: null,
                   variant: "default",
                   testIds: {
-                    dropdown: `thread-${action}-${chatId}`,
-                    context: `thread-context-${action}-${chatId}`,
+                    dropdown: `thread-promote-${chatId}`,
+                    context: `thread-context-promote-${chatId}`,
                   },
-                  onSelect: () => props.onAction(action),
-                }),
-              )
+                  onSelect: props.onPromote,
+                },
+              ]
             : [],
       },
     ),

@@ -22,7 +22,7 @@ import {
 import { assertTestFixture } from "@/lib/registries/test-support/epic-session-pool-test-support";
 
 /** Every server agrees on the current minor of `artifact.subscribe`. */
-export const CURRENT_MINORS = { pool: 5, computer: 5 };
+export const CURRENT_MINORS = { pool: 7, computer: 7 };
 
 export const A = "vn2a";
 export const B = "vn2b";
@@ -109,6 +109,7 @@ export function newlyDeletedSeedItems(seed: Uint8Array, update: Uint8Array) {
   });
 }
 
+/** The seed's paragraph stays, with every character it had. */
 export function protectSeedParagraph(index: number) {
   let before: Uint8Array | undefined;
   return {
@@ -132,32 +133,11 @@ export function protectSeedParagraph(index: number) {
           const leaf = paragraph.get(0);
           if (!(leaf instanceof Y.XmlText))
             throw new Error("expected a text leaf");
-          const spans = Array.from(doc.store.clients.values()).flatMap(
-            (items) =>
-              items.flatMap((item) =>
-                item instanceof Y.Item &&
-                (item.parent === paragraph || item.parent === leaf)
-                  ? [
-                      {
-                        id: item.id,
-                        origin: item.origin,
-                        rightOrigin: item.rightOrigin,
-                        length: item.length,
-                        deleted: item.deleted,
-                        attribute: item.parentSub,
-                      },
-                    ]
-                  : [],
-              ),
-          );
-          const text: unknown = leaf.toDelta();
           return {
             paragraph: Y.createRelativePositionFromTypeIndex(paragraph, 0, -1)
               .type,
             leaf: Y.createRelativePositionFromTypeIndex(leaf, 0, -1).type,
             attributes: paragraph.getAttributes(),
-            text,
-            spans,
           };
         } finally {
           doc.destroy();

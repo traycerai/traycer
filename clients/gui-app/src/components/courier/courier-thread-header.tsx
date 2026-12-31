@@ -10,7 +10,7 @@ import {
 import { BOT_CONNECTION_COPY } from "@/components/task-bots/bot-connections-copy";
 import { ExternalProviderMark } from "@/components/task-bots/external-provider-mark";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
-import { knownChatAuthorityMismatch } from "@/components/task-bots/chat-authority";
+import { knownChatOwnerMismatch } from "@/components/task-bots/chat-authority";
 import {
   openBotChat,
   threadMatchesTile,
@@ -141,6 +141,7 @@ export function CourierThreadHeader(props: {
           <BotMascot
             chatId={facts.botChatId}
             appearance={facts.botAppearance}
+            taskId={null}
           />
         ) : (
           <MessagesSquare className="size-3.5" aria-hidden />
@@ -222,7 +223,7 @@ function ExternalThreadLink(props: {
       variant="ghost"
       size="sm"
       className="min-w-0 max-w-1/3 shrink"
-      onClick={() => void openLink(props.url, "app", null)}
+      onClick={() => void openLink(props.url, "service", null)}
     >
       <span className="truncate">
         {BOT_CONNECTION_COPY.openIn(connectorProviderLabel(props.provider))}
@@ -267,9 +268,9 @@ function threadHeaderFacts(
   const candidateBot = Object.hasOwn(chats, botChatId)
     ? chats[botChatId]
     : null;
-  const parentMismatch =
-    candidateBot !== null && knownChatAuthorityMismatch(chat, candidateBot);
-  const bot = parentMismatch ? null : candidateBot;
+  const ownerMismatch =
+    candidateBot !== null && knownChatOwnerMismatch(chat, candidateBot);
+  const bot = ownerMismatch ? null : candidateBot;
   return {
     botChatId,
     botName: bot === null ? BOT_NAME_FALLBACK : displayTitle(bot.title, "bot"),

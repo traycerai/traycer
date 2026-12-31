@@ -58,6 +58,10 @@ public class ArtifactSchemeHandlerTest {
     /** Fewer readers than files, which is how the WebView drains bodies. */
     private static final int READERS = 2;
     private static final String MEDIA_TYPE = "application/octet-stream";
+    /** One response's identity, shared by every span of the original file. */
+    private static final String REPRESENTATION = "a".repeat(64);
+    /** The same size and media type, under another identity: a replacement. */
+    private static final String REPLACEMENT = "b".repeat(64);
     private static final long WAIT_SECONDS = 10;
 
     private Page page;
@@ -143,6 +147,49 @@ public class ArtifactSchemeHandlerTest {
         } catch (IOException expected) {
             assertEquals(SPAN_BYTES, read);
             assertFalse(expected instanceof EOFException);
+        }
+    }
+
+    @Test
+    public void identity_aLaterSpanFromAReplacementOfEqualSizeAndType_isAnIOExceptionNotACleanEnd() throws Exception {
+        page.laterRepresentationId = REPLACEMENT;
+        int total = SPAN_BYTES + 1;
+        InputStream body = open("swapped.bin", fileBytes(total, 6));
+        byte[] buffer = new byte[64 * 1024];
+        int read = 0;
+        try {
+            while (read < total) {
+                int n = body.read(buffer);
+                if (n == -1) fail("clean end after " + read + " of " + total + " bytes");
+                read += n;
+            }
+            fail("read the declared total across a replaced file");
+        } catch (IOException expected) {
+            assertEquals(SPAN_BYTES, read);
+            assertFalse(expected instanceof EOFException);
+        }
+    }
+
+    @Test
+    public void identity_everySpanOfOneStableFile_arrivesAsOneBodyUnderOneIdentity() throws Exception {
+        byte[] file = fileBytes(2 * SPAN_BYTES + 5, 7);
+        assertArrayEquals(file, readAll(open("stable.bin", file)));
+        assertEquals(Arrays.asList(REPRESENTATION), page.answeredIdentities());
+    }
+
+    @Test
+    public void identity_aFirstSpanWithoutAValidIdentity_isRefusedBeforeAnyByteIsServed() {
+        String[] invalid = {null, "", "a".repeat(63), "A".repeat(64), "g".repeat(64)};
+        for (String representationId : invalid) {
+            page = new Page();
+            handler = new ArtifactSchemeHandler(page);
+            page.handler = handler;
+            page.representationId = representationId;
+            page.files.put("refused.bin", fileBytes(16, 8));
+
+            WebResourceResponse response = handler.intercept(new FileRequest("refused.bin"));
+
+            assertEquals(String.valueOf(representationId), 503, response.getStatusCode());
         }
     }
 
@@ -257,6 +304,11 @@ public class ArtifactSchemeHandlerTest {
         volatile CountDownLatch heldLaterSpans;
         /** Later spans are answered unavailable instead of with bytes. */
         volatile boolean unavailableLaterSpans;
+        /** The identity every span carries; {@code null} sends none. */
+        volatile String representationId = REPRESENTATION;
+        /** When set, spans after the first carry this identity instead. */
+        volatile String laterRepresentationId;
+        private final List<String> identities = Collections.synchronizedList(new ArrayList<>());
 
         @Override
         boolean isReady() {
@@ -286,6 +338,13 @@ public class ArtifactSchemeHandlerTest {
             }
         }
 
+        /** The distinct identities answered, in first-seen order. */
+        List<String> answeredIdentities() {
+            synchronized (identities) {
+                return new ArrayList<>(new java.util.LinkedHashSet<>(identities));
+            }
+        }
+
         List<String> cancels() {
             synchronized (cancels) {
                 return new ArrayList<>(cancels);
@@ -306,6 +365,10 @@ public class ArtifactSchemeHandlerTest {
                     data.put("offset", span.offset);
                     data.put("totalBytes", (long) file.length);
                     data.put("mediaType", MEDIA_TYPE);
+                    String identity = span.offset > 0 && laterRepresentationId != null
+                        ? laterRepresentationId : representationId;
+                    if (identity != null) data.put("representationId", identity);
+                    identities.add(identity);
                     data.put("base64", Base64.encodeToString(Arrays.copyOfRange(file, from, to), Base64.NO_WRAP));
                 }
                 handler.respond(new PluginCall(null, "SandboxArtifacts", span.requestId, "respond", data));

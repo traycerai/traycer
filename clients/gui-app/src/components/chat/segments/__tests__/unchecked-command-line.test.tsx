@@ -12,6 +12,7 @@ describe("UncheckedCommandLine", () => {
       "python3 -c \"import subprocess; subprocess.run(['date'])\"";
     render(
       <UncheckedCommandLine
+        findUnitId="segment:notice"
         message={`Traycer did not check this command before it ran: ${command}`}
       />,
     );

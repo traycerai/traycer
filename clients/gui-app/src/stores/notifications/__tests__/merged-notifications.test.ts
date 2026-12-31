@@ -3,17 +3,12 @@ import type {
   HostNotificationEntry,
   HostNotificationsCloudFeedRow,
   HostNotificationsCloudFeedRowV111,
-  HostNotificationsCloudFeedRowV112,
+  HostNotificationsCloudFeedRowV117,
 } from "@traycer/protocol/host/notifications/contracts";
-import {
-  type NotificationEntry,
-  NOTIFICATION_EVENT_TYPES,
-} from "@traycer/protocol/notifications/notification-entry";
 import {
   appLocalFeedId,
   rowFromAppLocalEntry,
   rowFromCloudFeedRow,
-  rowFromGlobalEntry,
   rowFromHostEntry,
 } from "@/stores/notifications/merged-notifications";
 import { classifyNotificationLifecycle } from "@/lib/notifications/notification-lifecycle";
@@ -21,6 +16,8 @@ import { notificationSummaryContribution } from "@/lib/notifications/dropped-not
 import { EVERY_SEVERITY_COUNTED } from "@/lib/notifications/notification-count-gate";
 import type { AppLocalNotificationEntry } from "@/stores/notifications/app-local-notifications-store";
 import type { HostNotificationFeedEntry } from "@/stores/notifications/host-notifications-store";
+import { collabInviteRow } from "./collab-invite-row-fixture";
+import { CONNECTOR_APPROVED_ROW } from "./connector-approved-row-fixture";
 
 function hostEntry(
   id: string,
@@ -45,23 +42,6 @@ function hostEntry(
       chatTitle: "Deploy checkout fix",
       taskTitle: "Checkout notifications",
       approvalId: "approval-1",
-    },
-  };
-}
-
-function globalEntry(
-  id: string,
-  createdAt: number,
-  readAt: number | null,
-): NotificationEntry {
-  return {
-    id,
-    createdAt,
-    readAt,
-    event: {
-      kind: NOTIFICATION_EVENT_TYPES.INVITED,
-      epicId: "epic-1",
-      actorName: "Alice",
     },
   };
 }
@@ -385,6 +365,37 @@ describe("merged notifications feed", () => {
     });
   });
 
+  it("opens the bot's own chat from a bot.service row", () => {
+    const entry: HostNotificationFeedEntry = {
+      id: "notification-bot-service",
+      updatedAt: 10,
+      readAt: null,
+      kind: "bot.service",
+      sourceRef: null,
+      severity: "needs_action",
+      outcome: null,
+      resolvedAt: null,
+      epicId: "epic-1",
+      chatId: "chat-1",
+      payload: {
+        kind: "bot_service",
+        epicId: "epic-1",
+        chatId: "chat-1",
+        chatTitle: "Triage bot",
+        taskTitle: "Checkout",
+        service: "slack",
+        cause: "credits",
+        account: null,
+      },
+    };
+
+    expect(rowFromHostEntry(entry).payload).toEqual({
+      kind: "chat",
+      epicId: "epic-1",
+      chatId: "chat-1",
+    });
+  });
+
   it("labels a paused completed chat row and keeps its Done navigation", () => {
     const row = rowFromHostEntry({
       id: "agent.stopped:chat-1",
@@ -538,10 +549,14 @@ describe("merged notifications feed", () => {
     });
   });
 
-  it("splits global notification titles from their collaboration context", () => {
-    expect(rowFromGlobalEntry(globalEntry("global", 10, null))).toMatchObject({
-      title: "Alice invited you to a task",
-      body: "Collaboration",
+  it("shows a feed invitation title with its collaboration context", () => {
+    expect(
+      rowFromCloudFeedRow(
+        collabInviteRow({ entryId: "global", epicId: "epic-1", readAt: null }),
+      ),
+    ).toMatchObject({
+      title: "Roadmap",
+      body: "Alice invited you to collaborate",
     });
   });
 
@@ -692,6 +707,7 @@ describe("merged notifications feed", () => {
         taskTitle: "Checkout notifications",
         requestId: "request-1",
         requestKind: "input",
+        blockId: "block-1",
       },
     };
     // Same resolvableRequestStatus branch as interview - resolvedAt only.
@@ -747,7 +763,13 @@ describe("merged notifications feed", () => {
     expect(rowFromHostEntry(requestWaiting)).toMatchObject({
       title: "Checkout notifications",
       hostKind: "request.opened",
-      payload: { kind: "chat", epicId: "epic-1", chatId: "chat-1" },
+      payload: {
+        kind: "chat",
+        epicId: "epic-1",
+        chatId: "chat-1",
+        requestId: "request-1",
+        requestBlockId: "block-1",
+      },
     });
     expect(rowFromHostEntry(approvalResolved)).toMatchObject({
       title: "Checkout notifications",
@@ -933,7 +955,6 @@ describe("merged notifications feed", () => {
       payload: { kind: "chat", epicId: "epic-1", chatId: "chat-1" },
       hostKind: null,
       appLocalKind: "stream.transport.error",
-      globalEntry: null,
       severity: "failure",
       outcome: null,
       resolvedAt: null,
@@ -974,8 +995,10 @@ describe("merged notifications feed", () => {
     });
   });
 
-  it("projects global category as collaboration, with an invitation as the one attention-grade event", () => {
-    const invited = rowFromGlobalEntry(globalEntry("global", 10, null));
+  it("projects a feed invitation as the attention-grade collaboration event", () => {
+    const invited = rowFromCloudFeedRow(
+      collabInviteRow({ entryId: "global", epicId: "epic-1", readAt: null }),
+    );
     expect(invited).toMatchObject({
       category: "collaboration",
       resolvedAt: null,
@@ -986,16 +1009,30 @@ describe("merged notifications feed", () => {
       tier: "invitation",
     });
 
-    const commented = rowFromGlobalEntry({
-      ...globalEntry("comment", 11, null),
-      event: {
-        kind: NOTIFICATION_EVENT_TYPES.COMMENT_ADDED,
+    const commented = rowFromCloudFeedRow({
+      entryId: "comment",
+      originHostId: "00000000-0000-0000-0000-000000000000",
+      coalesceKey: "collab:comment:threadCreated:thread-1",
+      entry: {
+        id: "comment",
+        updatedAt: 11,
+        readAt: null,
+        kind: "collab.thread.created",
+        sourceRef: null,
+        severity: "info",
+        outcome: "completed",
         epicId: "epic-1",
-        artifactType: "spec",
-        artifactId: "artifact-1",
-        threadId: "thread-1",
-        actorName: "Alice",
+        chatId: null,
+        payload: {
+          kind: "collab_thread_created",
+          epicId: "epic-1",
+          artifactType: "spec",
+          artifactId: "artifact-1",
+          threadId: "thread-1",
+          actorName: "Alice",
+        },
       },
+      presentation: { epicTitle: "Roadmap", chatTitle: null },
     });
     expect(commented).toMatchObject({
       category: "collaboration",
@@ -1238,29 +1275,12 @@ describe("merged notifications feed", () => {
   });
 
   describe("collaboration cloud rows", () => {
-    it("projects collab.invited as a collaboration invitation excluded from unread and attention counts", () => {
-      const feedRow: HostNotificationsCloudFeedRowV111 = {
+    it("projects collab.invited as a collaboration invitation counted as unread and attention", () => {
+      const feedRow = collabInviteRow({
         entryId: "collab-invite-1",
-        originHostId: "00000000-0000-0000-0000-000000000000",
-        coalesceKey: "collab:access:epic-1",
-        entry: {
-          id: "collab-invite-1",
-          updatedAt: 100,
-          readAt: null,
-          kind: "collab.invited",
-          sourceRef: null,
-          severity: "needs_action",
-          outcome: "completed",
-          epicId: "epic-1",
-          chatId: null,
-          payload: {
-            kind: "collab_invited",
-            epicId: "epic-1",
-            actorName: "Alice",
-          },
-        },
-        presentation: { epicTitle: "Roadmap", chatTitle: null },
-      };
+        epicId: "epic-1",
+        readAt: null,
+      });
 
       const row = rowFromCloudFeedRow(feedRow);
       expect(row.category).toBe("collaboration");
@@ -1271,7 +1291,7 @@ describe("merged notifications feed", () => {
       });
       expect(
         notificationSummaryContribution(feedRow.entry, EVERY_SEVERITY_COUNTED),
-      ).toEqual({ unread: 0, attention: 0 });
+      ).toEqual({ unread: 1, attention: 1 });
     });
 
     it("projects collab.thread.created as a recent artifact collaboration row counted toward unread", () => {
@@ -1398,7 +1418,7 @@ describe("merged notifications feed", () => {
   describe("a team's waiting review count cloud rows", () => {
     const pendingRow = (
       payload: Record<string, unknown>,
-    ): HostNotificationsCloudFeedRowV112 => ({
+    ): HostNotificationsCloudFeedRowV117 => ({
       entryId: "review-pending-1",
       originHostId: "00000000-0000-0000-0000-000000000000",
       coalesceKey: "a2a-review-queue:env-1",
@@ -1545,7 +1565,7 @@ describe("merged notifications feed", () => {
     });
 
     it("strips markdown from personReply preview on cloud rows", () => {
-      const feedRow: HostNotificationsCloudFeedRowV112 = {
+      const feedRow: HostNotificationsCloudFeedRowV117 = {
         entryId: "cloud-reply-md-1",
         originHostId: "00000000-0000-0000-0000-000000000000",
         coalesceKey: "agent.stopped:chat-1",
@@ -1556,6 +1576,93 @@ describe("merged notifications feed", () => {
       expect(row.body).toBe(
         "build_bot_1 • #6215 squash-merged as c41184a3ba. Browser checks are running.",
       );
+    });
+  });
+
+  describe("bot.told and connector.approved rows", () => {
+    function botToldEntry(
+      blockId: string | undefined,
+    ): HostNotificationsCloudFeedRowV117["entry"] {
+      return {
+        id: "told-1",
+        updatedAt: 320,
+        readAt: null,
+        kind: "bot.told",
+        sourceRef: "told-1",
+        severity: "done",
+        outcome: "completed",
+        epicId: "epic-1",
+        chatId: "bot-1",
+        payload: {
+          kind: "bot_told",
+          epicId: "epic-1",
+          chatId: "bot-1",
+          messageId: "answer-1",
+          ...(blockId === undefined ? {} : { blockId }),
+          title: "Incident triage found a cause",
+          message: "Carts reach the summary page without a total.",
+        },
+      };
+    }
+
+    it.each([
+      {
+        where: "the message alone",
+        blockId: undefined,
+        told: {},
+      },
+      {
+        where: "the answer block",
+        blockId: "block-7",
+        told: { blockId: "block-7" },
+      },
+    ])(
+      "projects bot.told to $where and keeps the bot's own title over the task's",
+      ({ blockId, told }) => {
+        const entry = botToldEntry(blockId);
+        const expectedPayload = {
+          kind: "chat",
+          epicId: "epic-1",
+          chatId: "bot-1",
+          messageId: "answer-1",
+          told,
+        };
+
+        const hostRow = rowFromHostEntry(entry);
+        const cloudRow = rowFromCloudFeedRow({
+          entryId: "cloud-told-1",
+          originHostId: "host-a",
+          coalesceKey: "bot.told:told-1",
+          entry,
+          presentation: {
+            epicTitle: "Checkout reliability",
+            chatTitle: "Incident triage",
+          },
+        });
+
+        for (const row of [hostRow, cloudRow]) {
+          expect(row).toMatchObject({
+            title: "Incident triage found a cause",
+            body: "Carts reach the summary page without a total.",
+          });
+          expect(row.payload).toEqual(expectedPayload);
+        }
+      },
+    );
+
+    it("projects connector.approved to that environment's Connectors service", () => {
+      const row = rowFromCloudFeedRow(CONNECTOR_APPROVED_ROW);
+
+      expect(row).toMatchObject({
+        title: "A Sentry admin approved Acme",
+        body: "Sentry",
+        category: "collaboration",
+      });
+      expect(row.payload).toEqual({
+        kind: "connectors",
+        environmentId: "env-1",
+        catalogueId: "sentry",
+      });
     });
   });
 });

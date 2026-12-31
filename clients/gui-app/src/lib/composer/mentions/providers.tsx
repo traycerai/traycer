@@ -11,6 +11,7 @@ import type {
   MentionSuggestionEntry,
   WorkspaceEntry,
 } from "@/lib/composer/types";
+import { isAnyAssistantTaskId } from "@/hooks/epic/use-is-assistant-task";
 import { basenameOfPath } from "@/lib/path";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import type {
@@ -56,6 +57,7 @@ import {
   worktreeIcon,
 } from "./mention-entry-display";
 import {
+  labelHoldsWords,
   rankRootSearchEntries,
   type RankedRootSearch,
 } from "./root-search-ranking";
@@ -340,6 +342,13 @@ export interface ComposerMentionProviderContext {
    */
   readonly recentPicks: ReadonlyMap<string, number>;
   /**
+   * This task's artifact rows the serving computer's title search matched for
+   * `query`, by row id, at their place in its answer. The root search counts
+   * them as matched and keeps them in that order. Empty where the task reads
+   * its own artifacts, or while the answer is for an earlier query.
+   */
+  readonly titleSearchRanks: ReadonlyMap<string, number>;
+  /**
    * How many hosts the Hosts category would list. Their rows come from the
    * host directory and `useHostMentionEntries` builds them; the registry only
    * needs the count to offer the category in its place in the root list.
@@ -355,6 +364,8 @@ export interface ComposerMentionProviderContext {
 export interface RootSearchRow {
   readonly entry: MentionMenuEntry;
   readonly path: string | null;
+  /** See `RootSearchCandidate.serverRank`. */
+  readonly serverRank: number | null;
 }
 
 /**
@@ -424,9 +435,9 @@ export const ROOT_MENTION_STEP: MentionFlowStep = { kind: "root" };
 export abstract class ComposerMentionProvider {
   abstract readonly id: MentionProviderId;
   /**
-   * The category's place in the root list, lowest first. Bots, team members and artifacts
-   * lead: they are what a message in a task most often points at, and the
-   * last categories in the list sit below the menu's fold.
+   * The category's place in the root list, lowest first. Bots, team members,
+   * artifacts and tasks lead: they are what a message in a task most often
+   * points at, and the last categories in the list sit below the menu's fold.
    */
   abstract readonly rootOrder: number;
   protected abstract readonly label: string;
@@ -454,6 +465,7 @@ export abstract class ComposerMentionProvider {
     return this.rootSearchEntries(context).map((entry) => ({
       entry,
       path: null,
+      serverRank: null,
     }));
   }
 
@@ -827,7 +839,7 @@ class GitMentionProvider extends ComposerMentionProvider {
 
 class EpicMentionProvider extends ComposerMentionProvider {
   readonly id = "epic" as const;
-  readonly rootOrder = 40;
+  readonly rootOrder = 3;
   protected readonly label = "Task";
   protected readonly description = "Accessible tasks";
 
@@ -1220,6 +1232,16 @@ class ArtifactMentionProvider extends ComposerMentionProvider {
     );
   }
 
+  rootSearchRows(
+    context: ComposerMentionProviderContext,
+  ): ReadonlyArray<RootSearchRow> {
+    return this.rootSearchEntries(context).map((entry) => ({
+      entry,
+      path: null,
+      serverRank: context.titleSearchRanks.get(entry.id) ?? null,
+    }));
+  }
+
   rootEpicRequests(
     context: ComposerMentionProviderContext,
   ): ReadonlyArray<MentionEpicRequest> {
@@ -1299,8 +1321,7 @@ class GithubMentionProvider extends ComposerMentionProvider {
     this.section = section;
     const isPullRequests = section === "pull-requests";
     this.id = isPullRequests ? "pull-requests" : "issues";
-    // After Git's 30 (repo-flavoured context belongs beside it), before the
-    // Task category at 40.
+    // After Git's 30: repo-flavoured context belongs beside it.
     this.rootOrder = isPullRequests ? 32 : 34;
     this.label = isPullRequests ? "Pull requests" : "Issues";
     this.description = isPullRequests
@@ -1536,6 +1557,7 @@ class MentionProviderRegistry {
             providerId: provider.id,
             path: row.path,
             pickedAt: context.recentPicks.get(row.entry.id) ?? null,
+            serverRank: row.serverRank,
           })),
         ),
         // Sources match on the raw query - only the ranking string rewrites.
@@ -1706,6 +1728,7 @@ function pathSearchRows(
       ? suggestionEntry(entry).map((menuEntry) => ({
           entry: menuEntry,
           path: entry.relPath,
+          serverRank: null,
         }))
       : [],
   );
@@ -1714,13 +1737,11 @@ function pathSearchRows(
 function suggestionEntry(entry: MentionSuggestionEntry): MentionMenuEntry[] {
   const action = suggestionAction(entry);
   if (action === null) return [];
-  // Agent rows are the only ones whose `updatedAt` approximates activity (it
-  // bumps on streaming ticks); a terminal's is its start time, so terminals
-  // keep a null clock and no badge semantics apply outside Agents. Archived
-  // Agents get no time either: the record clock is bumped by the archive
-  // write itself (and other metadata writes), so it would always claim the
-  // archive action as "activity" - the badge alone tells their story.
+  // Task suggestions carry the listing's activity clock. Only live Agents
+  // have a comparable clock: archiving bumps the timestamp, and a terminal's
+  // timestamp is its start time.
   const isAgent = entry.kind === "epic-chat";
+  const terminalId = entry.kind === "epic-terminal" ? entry.terminalId : null;
   return [
     {
       id: entry.id,
@@ -1728,11 +1749,15 @@ function suggestionEntry(entry: MentionSuggestionEntry): MentionMenuEntry[] {
       label: entry.label,
       detail: detailForSuggestion(entry),
       description: descriptionForSuggestion(entry),
-      searchText: null,
+      searchText: isAgent ? entry.chatId : terminalId,
       disabledReason: null,
       icon: iconForSuggestion(entry),
       action,
-      updatedAt: isAgent && !entry.archived ? entry.updatedAt : null,
+      updatedAt:
+        entry.kind === "epic" ||
+        (isAgent && !entry.archived && !isAnyAssistantTaskId(entry.epicId))
+          ? entry.updatedAt
+          : null,
       archived: isAgent ? entry.archived : false,
       dormant: entry.kind === "browser-tab" && entry.dormant,
       preview: previewForSuggestion(entry),
@@ -1766,7 +1791,8 @@ function rankedChatSuggestionEntries(
 /**
  * Rows the Task's panel already orders (Bots, Threads): best label match
  * first, and at equal match the panel's own order, so an empty query lists
- * them exactly as the panel does.
+ * them exactly as the panel does. A label holding every word of the query, in
+ * any order, matches ahead of one that only resembles it.
  */
 function listedSuggestionEntries(
   entries: ReadonlyArray<EpicChatMentionEntry>,
@@ -1774,9 +1800,13 @@ function listedSuggestionEntries(
 ): ReadonlyArray<MentionMenuEntry> {
   if (context.currentEpicId === null) return EMPTY_MENU_ENTRIES;
   const normalizedQuery = context.query.trim().toLowerCase();
+  const words = normalizedQuery.split(/\s+/);
   return entries
     .flatMap((entry, index) => {
       const score = scoreLabelAndId(entry.label, entry.chatId, normalizedQuery);
+      if (labelHoldsWords(entry.label, words)) {
+        return [{ entry, score: Math.min(score ?? 300, 300), index }];
+      }
       if (score === null) return [];
       return [{ entry, score, index }];
     })

@@ -1,5 +1,10 @@
 import { renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { hostRpcRegistry } from "@traycer/protocol/host/registry";
+import {
+  recordNegotiatedHostMethods,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import {
   useHostReportsCurrentTraycer,
@@ -31,6 +36,7 @@ vi.mock("@/hooks/host/use-host-directory-entry", () => ({
 afterEach(() => {
   world.entry = null;
   world.appVersion = "2.0.0";
+  resetNegotiatedManifests();
 });
 
 function entryReporting(version: string | null): HostDirectoryEntry {
@@ -122,5 +128,30 @@ describe("useHostReportsCurrentTraycer", () => {
 
     world.appVersion = null;
     expect(reportsCurrent(HOST)).toBe(false);
+  });
+});
+
+// The directory keeps the version a computer last reported, which can lag an
+// update; what the computer itself answered in this run does not.
+describe("a computer this app has reached", () => {
+  function both(): { readonly older: boolean; readonly current: boolean } {
+    return renderHook(() => ({
+      older: useHostReportsOlderTraycer(HOST),
+      current: useHostReportsCurrentTraycer(HOST),
+    })).result.current;
+  }
+
+  it("is current by its handshake, whatever older version is stored", () => {
+    world.entry = entryReporting("1.9.0");
+    recordNegotiatedHostMethods(HOST, Object.keys(hostRpcRegistry));
+
+    expect(both()).toEqual({ older: false, current: true });
+  });
+
+  it("is older by its handshake, whatever newer version is stored", () => {
+    world.entry = entryReporting("2.0.0");
+    recordNegotiatedHostMethods(HOST, ["epic.listChatRecords"]);
+
+    expect(both()).toEqual({ older: true, current: false });
   });
 });

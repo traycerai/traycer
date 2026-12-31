@@ -41,6 +41,30 @@ function task(light: EpicLight): TaskLight {
 }
 
 describe("buildEpicMentionSuggestionsFromTasks", () => {
+  it("uses newer listing activity but never lets older activity replace the task update time", () => {
+    const makeTask = (id: string, updatedAt: number) =>
+      task(epic({ id, title: id, initialUserPrompt: "", updatedAt }));
+    const suggestions = buildEpicMentionSuggestionsFromTasks(
+      [
+        { ...makeTask("recent-activity", 10), recentAt: 30 },
+        { ...makeTask("newer-document-update", 40), recentAt: 20 },
+        makeTask("remote-only-fallback", 50),
+      ],
+      "",
+      10,
+    );
+
+    expect(
+      Object.fromEntries(
+        suggestions.map(({ epicId, updatedAt }) => [epicId, updatedAt]),
+      ),
+    ).toEqual({
+      "recent-activity": 30,
+      "newer-document-update": 40,
+      "remote-only-fallback": 50,
+    });
+  });
+
   it("matches the new task label and the legacy epic label", () => {
     const tasks = [
       task(

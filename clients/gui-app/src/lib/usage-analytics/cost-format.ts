@@ -60,14 +60,36 @@ export function describeCostHeadline(
     return { amount: "No usage in this window", footnote: null };
   }
   const amount = `${formatUsd(totals.knownCostUsd)}*`;
-  if (coverage.unpricedFactCount === 0) {
-    return { amount, footnote: FOOTNOTE_BASE };
-  }
-  const turnWord = coverage.unpricedFactCount === 1 ? "turn" : "turns";
+  const uncounted = uncountedTurnsNote(coverage);
   return {
     amount,
-    footnote: `${FOOTNOTE_BASE} · ${coverage.unpricedFactCount} ${turnWord} not counted`,
+    footnote:
+      uncounted === null ? FOOTNOTE_BASE : `${FOOTNOTE_BASE} · ${uncounted}`,
   };
+}
+
+/**
+ * The one sentence for turns a figure leaves out: `usage` where a turn
+ * reported nothing, `cost` where it has tokens and no cost.
+ */
+export function leftOutTurnsNote(
+  count: number,
+  cause: "usage" | "cost",
+): string {
+  const turns = count === 1 ? "turn" : "turns";
+  const why = cause === "usage" ? "no usage reported" : "no recorded cost";
+  return `Leaves out ${count.toLocaleString("en-US")} ${turns} with ${why}.`;
+}
+
+/**
+ * Turns no price was found for, short enough for a footnote; `null` when
+ * every turn is in the figure. {@link usageCostTooltip} says it whole.
+ */
+export function uncountedTurnsNote(coverage: UsageCostCoverage): string | null {
+  const { unpricedFactCount } = coverage;
+  if (unpricedFactCount === 0) return null;
+  const turnWord = unpricedFactCount === 1 ? "turn" : "turns";
+  return `${unpricedFactCount} ${turnWord} not counted`;
 }
 
 /**
@@ -89,11 +111,7 @@ export function usageCostTooltip(
     `${formatUsd(providerReported.costUsd)} is from exact pricing, ${formatUsd(modelPriced.costUsd)} is estimated from public rates.`,
   ];
   if (coverage.unpricedFactCount > 0) {
-    const turnWord = coverage.unpricedFactCount === 1 ? "turn" : "turns";
-    const verb = coverage.unpricedFactCount === 1 ? "isn't" : "aren't";
-    sentences.push(
-      `${coverage.unpricedFactCount} ${turnWord} had no pricing available and ${verb} included.`,
-    );
+    sentences.push(leftOutTurnsNote(coverage.unpricedFactCount, "cost"));
   }
   return sentences.join(" ");
 }

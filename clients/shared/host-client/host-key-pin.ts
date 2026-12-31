@@ -29,6 +29,17 @@ import type { TimerHandle } from "../host-transport/timer-handle";
  * against the host and its static key, and an absent key cannot erase it.
  */
 
+/** Every remembered PQ pin, from one reading of the store. */
+export interface HostPqPinReading {
+  /**
+   * Whether no pin write has begun since the reading. Ask in the same turn as
+   * the answer is used: a pin written later may differ from it.
+   */
+  isCurrent(): boolean;
+  /** What `readPq` answered for this host when the reading was made. */
+  pqKeyFor(hostId: string, publicKey: string): string | null;
+}
+
 /** The store a shell backs the pins with; see `installHostKeyPinStore`. */
 export interface HostKeyPinStore {
   /** The key pinned for `hostId`, or `null` when this host has never been seen. */
@@ -49,6 +60,8 @@ export interface HostKeyPinStore {
   pin(hostId: string, publicKey: string): Promise<string>;
   /** PQ pin access follows the same atomic first-write rule as the static pin. */
   readPq(hostId: string, publicKey: string): Promise<string | null>;
+  /** One durable reading for a pass over many hosts. Rejects when `readPq` may. */
+  readAllPq(): Promise<HostPqPinReading>;
   pinPq(
     hostId: string,
     publicKey: string,
@@ -644,6 +657,10 @@ export async function applyHostKeyPinsGuarded(
   const notices: Array<() => void> = [];
   const pinning = installed;
   const admitted: HostListItem[] = [];
+  // Shared by the hosts compared before; a first comparison reads for itself.
+  // Started inside the loop: awaited ahead of it, a cached row could be dialed
+  // before the first-read fence below is up.
+  let sharedPqReading: Promise<HostPqPinReading | null> | null = null;
   for (const host of hosts) {
     if (!isCurrent()) return { hosts: [...hosts], notify: () => undefined };
     const offered = host.pqPublicKey ?? null;
@@ -766,9 +783,19 @@ export async function applyHostKeyPinsGuarded(
     let readFailed = false;
     if (pinning !== null) {
       try {
-        firstRead?.start();
-        durable = await (firstRead?.read ??
-          pinning.store.readPq(host.hostId, host.publicKey));
+        let reading: HostPqPinReading | null = null;
+        if (firstRead === null) {
+          sharedPqReading ??= pinning.store.readAllPq().catch(() => null);
+          reading = await sharedPqReading;
+        }
+        if (reading !== null && reading.isCurrent()) {
+          durable = reading.pqKeyFor(host.hostId, host.publicKey);
+        } else {
+          // A failed or overtaken reading decides nothing for this host.
+          firstRead?.start();
+          durable = await (firstRead?.read ??
+            pinning.store.readPq(host.hostId, host.publicKey));
+        }
         if (durable !== null) {
           decodeHostPqPublicKey(durable);
           // Held before the first-read gate opens, even by a refresh that has

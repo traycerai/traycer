@@ -1,4 +1,5 @@
 import { EMPTY_CHAT_RECORD_REFS } from "@/stores/epics/open-epic/chat-record-refs";
+import { INERT_ARTIFACT_RECORDS } from "@/stores/epics/open-epic/test-support/root-state-port-fixture";
 import { idleWriteAdmission } from "@/stores/epics/open-epic/test-support/write-admission-fixture";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fetchEnvironmentTransport } from "@traycer-clients/shared/environment/environment-cloud";
@@ -18,6 +19,7 @@ import {
   RouterProvider,
 } from "@tanstack/react-router";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { Profiler } from "react";
 import { create, createStore } from "zustand";
 import * as Y from "yjs";
 import { Awareness } from "y-protocols/awareness";
@@ -88,12 +90,15 @@ vi.mock("@/hooks/epics/use-cloud-epic-tasks-query", () => ({
       isError: false,
       refetch: vi.fn(),
     },
+    firstPageError: null,
+    refetch: () => Promise.resolve(undefined),
     fetchNextPage: vi.fn(),
     hasNextPage: false,
     isFetchingNextPage: false,
   }),
 }));
 
+import { NO_INDEX_WRITES } from "@/stores/epics/artifact-index/index-write-overlay";
 import { DesktopDialogHost } from "@/components/layout/dialogs/desktop-dialog-host";
 import { ReportIssueDialogHost } from "@/components/layout/dialogs/report-issue-dialog-host";
 
@@ -322,6 +327,7 @@ function createBaseRunnerHost(): IRunnerHost {
     poolBaseUrl: "",
     hasLocalHost: true,
     canCopyImages: true,
+    readsClipboardQuietly: false,
     validateAuthTokenIdentity: () =>
       Promise.resolve({ kind: "rejected" as const }),
     listRegisteredHosts: () =>
@@ -329,6 +335,7 @@ function createBaseRunnerHost(): IRunnerHost {
     listUserSessions: () => Promise.resolve({ kind: "network-error" as const }),
     revokeUserSession: () =>
       Promise.resolve({ kind: "network-error" as const }),
+    claimWhatsNew: () => Promise.resolve({ kind: "network-error" as const }),
     revokeAllSessions: () =>
       Promise.resolve({ kind: "network-error" as const }),
     mintHostCredential: () =>
@@ -345,6 +352,7 @@ function createBaseRunnerHost(): IRunnerHost {
     linkCodeScanner: null,
     deviceDescriber: null,
     linkLoginDeepLinks: null,
+    webhookLinks: null,
     updateHostVersionPolicy: () =>
       Promise.resolve({ kind: "network-error" as const }),
     readHostOwnership: () => Promise.resolve({ kind: "unauthorized" as const }),
@@ -360,16 +368,14 @@ function createBaseRunnerHost(): IRunnerHost {
     listSandboxSetupBuilds: () => Promise.resolve({ kind: "route-missing" }),
     readSandboxSetupBuildLog: () => Promise.resolve({ kind: "route-missing" }),
     rebuildSandboxSetup: () => Promise.resolve({ kind: "route-missing" }),
+    cancelSandboxSetupBuild: () => Promise.resolve({ kind: "route-missing" }),
     useSandboxSetupBuild: () => Promise.resolve({ kind: "route-missing" }),
-    getTeamChatAutoArchive: () =>
-      Promise.resolve({ kind: "unauthorized" as const }),
-    setTeamChatAutoArchive: () =>
-      Promise.resolve({ kind: "unauthorized" as const }),
     saveAutoPolicy: () => Promise.resolve({ kind: "unauthorized" as const }),
     attachTaskEnvironment: () =>
       Promise.resolve({ kind: "unauthorized" as const }),
     botConnectorSettings: () =>
       Promise.resolve({ kind: "unauthorized" as const }),
+    taskMove: () => Promise.resolve({ kind: "unavailable" as const }),
     skillsRequest: () => Promise.resolve({ kind: "unauthorized" as const }),
     getSandboxCost: () => Promise.resolve({ kind: "unauthorized" as const }),
     getSandbox: () => Promise.resolve({ kind: "unauthorized" as const }),
@@ -405,6 +411,8 @@ function createBaseRunnerHost(): IRunnerHost {
     connectorReturnScheme: null,
     connectorReturnStore: null,
     onConnectorReturn: () => ({ dispose: () => undefined }),
+    onConnectorLink: () => ({ dispose: () => undefined }),
+    onConnectorAppLink: () => ({ dispose: () => undefined }),
     deviceFlow: { start: () => Promise.resolve(null) },
     secureStorage: {
       get: () => Promise.resolve(null),
@@ -465,6 +473,7 @@ function createBaseRunnerHost(): IRunnerHost {
         voiceSelection: null,
       }),
     mintVoiceSession: () => Promise.resolve({ kind: "dormant" as const }),
+    answerVoiceCard: () => Promise.resolve({ kind: "unavailable" as const }),
     endVoiceSession: () =>
       Promise.resolve({ kind: "ok" as const, closedAt: null }),
     setVoiceSessionLive: () => Promise.resolve(),
@@ -486,6 +495,7 @@ function createBaseRunnerHost(): IRunnerHost {
     appIconBadge: null,
     systemBack: null,
     statusBarTap: null,
+    haptics: null,
     deviceDictation: null,
   };
 }
@@ -553,14 +563,21 @@ function createDirtyEpicHandle(
   const chatRecordListAnswerSequence = createStore<number>(() => 0);
   const store = create<OpenEpicState>()((set, get) => ({
     ...idleWriteAdmission,
+    noteArtifactWriteReceipt: () => undefined,
     displayedWriterByArtifactId: {},
+    heldForRecordsByArtifactId: {},
     epicId,
     doc,
     awareness,
     bindingVersion: 0,
     installedArm: null,
     poolTaskStatus: null,
+    artifactRecordMode: null,
+    artifactRecordDisplayMode: null,
+    artifactMembershipNeedsSnapshot: false,
+    refreshArtifactMembership: () => Promise.resolve(false),
     poolTaskUnserved: null,
+    indexWrites: NO_INDEX_WRITES,
     poolReplacementWriteEvidence: null,
     poolReplacementReparentFailures: [],
     chatSnapshotIncompleteSeq: 0,
@@ -573,9 +590,11 @@ function createDirtyEpicHandle(
     chatRecordInitialPermissionModes: {},
     evictedChatIds: new Set(),
     chatRecordListAuthoritative: true,
+    chatRecordListCycle: null,
     ordinaryTeamCensusHostId: null,
     chatRecordListReaders: 0,
     chatRecordListFailed: false,
+    poolChatList: null,
     chatPublicationRedirectRevision: null,
     chatPublicationRedirectRevisionSupported: false,
     chatPublicationTargetCoverage: [],
@@ -599,6 +618,8 @@ function createDirtyEpicHandle(
     snapshotMeta: null,
     permissionRole: null,
     confirmedPermissionRole: null,
+    permissionRevision: 0,
+    statusAuthorityEpoch: null,
     connectionStatus: "open",
     hostTransportStatus: "open",
     recordsTransportStatus: "open",
@@ -612,6 +633,11 @@ function createDirtyEpicHandle(
     artifactSync: null,
     liveUpdatesDelayed: false,
     outboundSyncBlocked: false,
+    refusedChanges: [],
+    conversionLoss: null,
+    lesson: null,
+    hasCurrentStatusSnapshot: false,
+    statusCycle: 0,
     durabilityLegsNegotiated: false,
     durabilityStatusNegotiated: false,
     retainedDurabilityStatus: null,
@@ -621,6 +647,7 @@ function createDirtyEpicHandle(
     accessLost: false,
     epicDeleted: null,
     snapshotLoaded: true,
+    reloading: false,
     snapshotFetchError: null,
     migration: {
       status: "idle",
@@ -668,6 +695,13 @@ function createDirtyEpicHandle(
     preparePoolReplacementWrites: () => new Map(),
     pendingPoolReplacementAdoptions: () => [],
     retainWriteCommandSend: () => undefined,
+    laneWriteStanding: () => "send",
+    laneWriteHandedOff: () => undefined,
+    writeCommandFailure: () => ({
+      ok: false,
+      failure: { kind: "unknown-outcome", reason: "" },
+    }),
+    laneWriteApplied: () => null,
     writeCommandSend: () => null,
     followReplacementWrites: () => undefined,
     retryWriteCommand: () => undefined,
@@ -679,6 +713,7 @@ function createDirtyEpicHandle(
     applyChatRecordSnapshot: () => undefined,
     peekChatIngestSeq: () => 0,
     markChatRecordListAuthoritative: () => undefined,
+    noteChatRecordListCycle: () => undefined,
     setChatRecordListFailed: (failed) => {
       set({ chatRecordListFailed: failed });
     },
@@ -702,8 +737,14 @@ function createDirtyEpicHandle(
       });
       chatRecordListAnswerSequence.setState(answerSequence);
     },
-    applyChatRecordDelta: () => undefined,
-    applyChatRecordRefDelta: () => undefined,
+    chatsAhead: null,
+    aheadTakenBack: null,
+    aloneInTask: false,
+    showChatsAhead: () => undefined,
+    applyChatRecordDeltas: () => undefined,
+    applyChatRecordRefDeltas: () => undefined,
+    refusesChatRow: () => false,
+    applyChatRowsReadById: () => undefined,
     applyConfirmedChatMutation: () => undefined,
     republishChatRecordsForCurrentUser: () => undefined,
     beginPendingChatCreation: () => undefined,
@@ -723,12 +764,6 @@ function createDirtyEpicHandle(
     ingestFenceIdentity: 0,
     deleteArtifact: () => Promise.resolve(false),
     reparentArtifact: () => Promise.resolve(false),
-    readAttachmentBytes: () => Promise.resolve(null),
-    hasAttachmentBytes: () => false,
-    // The WAITING leg, distinct from the prompt read above - see
-    // `epic-replica-reads.ts`, whose headers say the two must not be merged.
-    awaitAttachmentBytes: () => Promise.resolve(null),
-    heldAttachmentHashes: [],
     bodyResidencyVersion: 0,
     getArtifactFragment: () => null,
     getArtifactBodyAwareness: () => null,
@@ -762,6 +797,7 @@ function createDirtyEpicHandle(
     wakeTransport: () => undefined,
     isClean: () => !store.getState().isDirty,
     hotArtifactRoomIdsForTests: () => [],
+    ...INERT_ARTIFACT_RECORDS,
   };
 }
 
@@ -794,11 +830,21 @@ function buildEpicTask(
   };
 }
 
+/** The phase of every commit that drew the dialogs' host. */
+const dialogHostCommits: string[] = [];
+
 function buildRouter(runnerHost: IRunnerHost, initialPath: string) {
   const rootRoute = createRootRoute({
     component: () => (
       <RunnerHostProvider runnerHost={runnerHost}>
-        <DesktopDialogHost />
+        <Profiler
+          id="dialogs"
+          onRender={(_id, phase) => {
+            dialogHostCommits.push(phase);
+          }}
+        >
+          <DesktopDialogHost />
+        </Profiler>
         <ReportIssueDialogHost />
       </RunnerHostProvider>
     ),
@@ -858,6 +904,7 @@ async function flushDialogEffects(): Promise<void> {
 
 function resetStores(): void {
   cloudEpicTasks.data = [];
+  dialogHostCommits.length = 0;
   useDesktopDialogStore.getState().close();
   useDesktopDialogStore.setState({
     reportIssueAvailable: false,
@@ -876,6 +923,32 @@ function resetStores(): void {
 }
 
 describe("<DesktopDialogHost />", () => {
+  it("shows the latest task activity as a compact time in Open task in New Window", async () => {
+    const now = Date.now();
+    const calls: {
+      openInNewWindow: Array<{
+        readonly epicId: string;
+        readonly title: string;
+        readonly tabId: string;
+      }>;
+    } = { openInNewWindow: [] };
+    setDesktopEpicOwnershipBridge(createDesktopWindowsBridgeForTests(calls));
+    cloudEpicTasks.data = [
+      Object.assign(
+        buildEpicTask("e-activity", "Activity task", now - 9 * 60 * 60_000),
+        { recentAt: now - (3 * 60 + 5) * 60_000 },
+      ),
+    ];
+    useDesktopDialogStore.getState().openEpicInNewWindow();
+
+    renderDesktopDialogHost(createRunnerHost([], [], []), "/");
+
+    const row = await screen.findByTestId(
+      "open-epic-new-window-row-e-activity",
+    );
+    expect(row.querySelector("time")?.textContent).toBe("3h");
+  });
+
   beforeEach(() => {
     window.localStorage.clear();
     resetStores();
@@ -884,6 +957,20 @@ describe("<DesktopDialogHost />", () => {
   afterEach(() => {
     cleanup();
     resetStores();
+  });
+
+  it("draws nothing in a task switch while no dialog is open", async () => {
+    const store = useEpicCanvasStore.getState();
+    const first = store.openEpicTab("e-first", "First");
+    store.openEpicTab("e-second", "Second");
+    renderDesktopDialogHost(createRunnerHost([], [], []), "/");
+    await waitFor(() => expect(dialogHostCommits).toContain("mount"));
+    dialogHostCommits.length = 0;
+
+    act(() => useEpicCanvasStore.getState().setActiveTab(first));
+
+    expect(useEpicCanvasStore.getState().activeTabId).toBe(first);
+    expect(dialogHostCommits).toEqual([]);
   });
 
   it("renders About Details from the desktop support snapshot", async () => {

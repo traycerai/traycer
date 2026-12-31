@@ -1,13 +1,30 @@
+import { artifactProjection } from "@/components/chat/__tests__/agent-reference-chip-support";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createMemoryHistory,
   type RouterHistory,
 } from "@tanstack/react-router";
 import { createPersistentMemoryHistory } from "@/lib/persistent-history";
+import { chatViewPersistenceIdentity } from "@/stores/chats/chat-tab-persistence-key";
+import {
+  peekSavedChatTabState,
+  exactChatTabState,
+  restoreChatTabStateForMount,
+  saveChatTabState,
+  commitChatTabStateToDurable,
+} from "@/stores/chats/chat-tab-state-cache";
+import {
+  pendingHydrationRestore,
+  rememberPendingHydrationRestore,
+} from "@/stores/chats/chat-tab-pending-hydration-restore";
 import { goBack, goForward } from "@/lib/commands/actions/history-navigation";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
-import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import {
+  rememberClosedCourierPosition,
+  useEpicCanvasStore,
+} from "@/stores/epics/canvas/store";
 import type {
+  EpicArtifactRef,
   EpicCanvasTileRef,
   EpicNodeRef,
 } from "@/stores/epics/canvas/types";
@@ -33,6 +50,12 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
 import { commitPlainTerminalDeletion } from "@/lib/terminals/plain-terminal-presentation-invalidation";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import { WHOLE_LIST_MODE } from "@/stores/epics/open-epic/test-support/whole-list-mode";
+import {
+  cacheChatSession,
+  holdsCachedChatSession,
+} from "@/lib/registries/__tests__/cached-chat-session-fixture";
+import { __getChatSessionRegistryForTests } from "@/lib/registries/chat-session-registry";
 
 const VIEWER_USER_ID = "viewer-a";
 
@@ -94,7 +117,7 @@ function bindActiveHost(): string {
 
 /** A chat tile ref bound to the active host - the only ref kind the cloud-known
  * exemption applies to. */
-function chatRef(hostId: string): EpicNodeRef {
+function chatRef(hostId: string): EpicArtifactRef {
   return {
     id: "chat-a",
     instanceId: "inst-chat-a",
@@ -172,6 +195,13 @@ function seedLiveEpicSession(
   handle.store.setState((state) => ({
     snapshotLoaded: authority.snapshotLoaded,
     chatRecordListAuthoritative: authority.chatRecordListAuthoritative,
+    artifactRecordMode: WHOLE_LIST_MODE,
+    artifacts: {
+      allIds: liveNodeIds,
+      byId: Object.fromEntries(
+        liveNodeIds.map((id) => [id, artifactProjection(id)]),
+      ),
+    },
     tree: {
       ...state.tree,
       nodeById: Object.fromEntries(
@@ -629,6 +659,71 @@ describe("goBack / goForward — skip closed Tasks", () => {
 });
 
 describe("goBack / goForward — preview-reopen closed sub-tabs", () => {
+  it.each(["pending", "scrolled"])(
+    "Back restores the same Focused tile's %s position for both the opening and the list",
+    (kind) => {
+      const hostId = bindActiveHost();
+      const store = useEpicCanvasStore.getState();
+      const tabId = store.openEpicTab("e1", "Task");
+      const chat = chatRef(hostId);
+      store.openTileInTab(tabId, SPEC_A);
+      store.openTileInTab(tabId, chat);
+      const paneId = requirePaneId(tabId);
+      const view = chatViewPersistenceIdentity(
+        {
+          tileInstanceId: chat.instanceId,
+          epicId: "e1",
+          chatId: chat.id,
+          hostId,
+        },
+        true,
+      );
+      const other = { ...view, tileInstanceId: "other" };
+      const place = {
+        mode: "free-scrolling" as const,
+        anchorMessageId: "target",
+        anchorIndex: 1,
+        offset: 23,
+      };
+      if (kind === "pending") {
+        saveChatTabState({ identity: other, ...place });
+        rememberPendingHydrationRestore(view, place);
+      } else {
+        saveChatTabState({
+          identity: view,
+          ...place,
+          anchorMessageId: "click",
+        });
+      }
+      store.closeCanvasTab(tabId, paneId, chat.instanceId);
+      expect(pendingHydrationRestore(view)).toBeNull();
+      expect(exactChatTabState(view)).toBeNull();
+      // Unmount publishes the latest position after the synchronous sweep.
+      const final = commitChatTabStateToDurable({ identity: view, ...place });
+      if (kind === "scrolled")
+        rememberClosedCourierPosition(chat.instanceId, view, final);
+      saveChatTabState({ identity: other, ...place, anchorMessageId: "later" });
+      const landing = nestedHref("e1", tabId, paneId, chat.instanceId);
+      const history = seedPersistentHistory([landing, `/epics/e1/${tabId}`], 1);
+      vi.spyOn(history, "go").mockImplementation(() => {});
+      goBack({ history });
+      expect(requirePreviewTabId(tabId)).toBe(chat.instanceId);
+      expect(pendingHydrationRestore(view)).toEqual(
+        kind === "pending" ? place : null,
+      );
+      expect(
+        pendingHydrationRestore(view) ?? peekSavedChatTabState(view),
+      ).toEqual(place);
+      expect(
+        restoreChatTabStateForMount(view, ["click", "target", "later"]),
+      ).toEqual(place);
+      expect(
+        peekSavedChatTabState({ ...view, tileInstanceId: "fresh" })
+          ?.anchorMessageId,
+      ).toBe("later");
+    },
+  );
+
   it("reopens a closed tile as a preview, reusing its original instanceId in its original pane", () => {
     const store = useEpicCanvasStore.getState();
     const tabId = store.openEpicTab("e1", "Task");
@@ -1179,41 +1274,26 @@ describe("goBack / goForward — preview-reopen closed sub-tabs", () => {
     expect(requirePreviewTabId(tabId)).toBe(SPEC_A.instanceId);
   });
 
-  it("drops the cache entry and does not restore a locally self-deleted record, even when the epic session is evicted", () => {
+  it("restores a new preview after an individual delete and a background restore", () => {
     const store = useEpicCanvasStore.getState();
     const tabId = store.openEpicTab("e1", "Task");
-    store.openTileInTab(tabId, SPEC_A);
+    // The individual delete answers while no task session can observe its
+    // tombstone. A new session then sees the restored row.
+    store.markArtifactSelfDeleted(SPEC_A.id);
+    seedLiveEpicSession("e1", [SPEC_A.id], {
+      snapshotLoaded: true,
+      chatRecordListAuthoritative: true,
+    });
+    const restored = { ...SPEC_A, instanceId: "restored-spec-a" };
+    store.openTileInTab(tabId, restored);
     const paneId = requirePaneId(tabId);
-    store.closeCanvasTab(tabId, paneId, SPEC_A.instanceId);
-    // Simulate a successful local delete's optimistic tombstone (see
-    // `markArtifactSelfDeleted` in epic-sidebar.tsx). No live session is
-    // seeded - registry.peek("e1") returns null, simulating the epic's
-    // session having been evicted past the MRU cap.
-    useEpicCanvasStore.setState((state) => ({
-      selfDeletedArtifactIds: new Set([
-        ...state.selfDeletedArtifactIds,
-        SPEC_A.id,
-      ]),
-    }));
-
-    const landing = nestedHref("e1", tabId, paneId, SPEC_A.instanceId);
+    store.closeCanvasTab(tabId, paneId, restored.instanceId);
+    const landing = nestedHref("e1", tabId, paneId, restored.instanceId);
     const history = seedPersistentHistory([landing, `/epics/e1/${tabId}`], 1);
-    const goSpy = vi.spyOn(history, "go").mockImplementation(() => {});
 
     goBack({ history });
 
-    expect(goSpy).toHaveBeenCalledWith(-1);
-    const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
-    const pane =
-      canvas !== undefined && canvas.activePaneId !== null
-        ? findPaneById(canvas.root, canvas.activePaneId)
-        : null;
-    expect(pane?.previewTabId).toBeNull();
-    expect(
-      useEpicCanvasStore.getState().closedTilePayloadsByTabId[tabId]?.[
-        SPEC_A.instanceId
-      ],
-    ).toBeUndefined();
+    expect(requirePreviewTabId(tabId)).toBe(restored.instanceId);
   });
 
   it("restores when no live session exists to check against (can't prove the record is gone)", () => {
@@ -1525,5 +1605,81 @@ describe("goBack / goForward — preview-reopen closed sub-tabs", () => {
         ? findPaneById(canvas.root, canvas.activePaneId)
         : null;
     expect(pane?.previewTabId).toBeNull();
+  });
+});
+
+describe("goBack — a closed chat tile whose bot moved computers", () => {
+  afterEach(() => {
+    __getChatSessionRegistryForTests().disposeAll();
+  });
+
+  /** Opens then closes the viewer's chat, and steps back onto its entry. */
+  function goBackOntoMovedChat(meanwhile: (tabId: string) => void): {
+    readonly tabId: string;
+    readonly closed: EpicArtifactRef;
+  } {
+    const hostId = bindActiveHost();
+    const closed = { ...chatRef(hostId), ownerUserId: VIEWER_USER_ID };
+    const store = useEpicCanvasStore.getState();
+    const tabId = store.openEpicTab("e1", "Task");
+    store.openTileInTab(tabId, closed);
+    const paneId = requirePaneId(tabId);
+    store.closeCanvasTab(tabId, paneId, closed.instanceId);
+    seedCloudChatList(hostId, [cloudRow(closed.id, true, "host-new")]);
+    meanwhile(tabId);
+
+    const landing = nestedHref("e1", tabId, paneId, closed.instanceId);
+    const history = seedPersistentHistory([landing, `/epics/e1/${tabId}`], 1);
+    vi.spyOn(history, "go").mockImplementation(() => {});
+    goBack({ history });
+    return { tabId, closed };
+  }
+
+  it("restores it on the new computer under a fresh instance, forgetting the old one", () => {
+    const { tabId, closed } = goBackOntoMovedChat(() => {});
+
+    const restoredId = requirePreviewTabId(tabId);
+    expect(restoredId).not.toBe(closed.instanceId);
+    expect(tileByContentId(tabId, closed.id)).toEqual({
+      ...closed,
+      instanceId: restoredId,
+      hostId: "host-new",
+    });
+    expect(
+      useEpicCanvasStore.getState().closedTilePayloadsByTabId[tabId]?.[
+        closed.instanceId
+      ],
+    ).toBeUndefined();
+  });
+
+  it("ends the new computer's stale refusal from an earlier move", () => {
+    const destination = { epicId: "e1", chatId: "chat-a", hostId: "host-new" };
+
+    goBackOntoMovedChat(() => {
+      cacheChatSession(destination, "CHAT_NOT_VISIBLE");
+    });
+
+    expect(holdsCachedChatSession(destination)).toBe(false);
+  });
+
+  it("goes to the tab already open on the new computer rather than adding one", () => {
+    const current: EpicArtifactRef = {
+      ...chatRef("host-new"),
+      instanceId: "inst-chat-current",
+      ownerUserId: VIEWER_USER_ID,
+    };
+    const { tabId } = goBackOntoMovedChat((openTabId) => {
+      const store = useEpicCanvasStore.getState();
+      store.openTileInTab(openTabId, current);
+      store.openTileInTab(openTabId, SPEC_A);
+    });
+
+    const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+    const pane = findPaneById(canvas?.root ?? null, requirePaneId(tabId));
+    expect(pane?.tabInstanceIds).toEqual([
+      current.instanceId,
+      SPEC_A.instanceId,
+    ]);
+    expect(pane?.activeTabId).toBe(current.instanceId);
   });
 });

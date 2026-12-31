@@ -10,6 +10,7 @@ import {
 import {
   useChatSearchMessageRows,
   type ChatSearchBaseRequest,
+  type ChatSearchReadScope,
 } from "@/hooks/chats/use-chat-search-query";
 import { collapseIdenticalSnippets } from "@/lib/chat-search/chat-search-results";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -20,6 +21,7 @@ export function ChatSearchExpandedRows(
   props: ChatSearchExpansionTarget & {
     readonly client: HostClient<HostRpcRegistry> | null;
     readonly base: ChatSearchBaseRequest;
+    readonly readScope?: ChatSearchReadScope;
     readonly onOpenMessage: (hit: ChatSearchMessageHit) => void;
     readonly lead: ChatSearchRowLead;
   },
@@ -39,13 +41,12 @@ export function ChatSearchExpandedRows(
   } = props;
   const navProps = useChatSearchNavProps();
   const childTabIndex = navProps.onKeyDown === undefined ? 0 : -1;
-  const [cursors, setCursors] = useState<ReadonlyArray<string>>([]);
-  const status = useChatSearchMessageRows({
+  const { showMore, status } = usePagedRows({
     client,
     base,
     epicId,
     chatId,
-    cursors,
+    readScope: props.readScope,
   });
   const messages = status.kind === "ready" ? status.messages : [];
   const snippets = collapseIdenticalSnippets(
@@ -153,9 +154,7 @@ export function ChatSearchExpandedRows(
                   disabled={!expanded || status.loadingMore}
                   className={CONTINUATION_CLASS}
                   onClick={() => {
-                    const next = status.nextCursor;
-                    if (next !== null)
-                      setCursors((current) => [...current, next]);
+                    if (status.nextCursor !== null) showMore(status.nextCursor);
                   }}
                 >
                   Show more matches
@@ -167,6 +166,38 @@ export function ChatSearchExpandedRows(
       </div>
     </>
   );
+}
+
+/** The chat's rows, whose paging goes on by itself past an unfinished page. */
+function usePagedRows(
+  request: Omit<Parameters<typeof useChatSearchMessageRows>[0], "cursors">,
+) {
+  // A cursor belongs to the request it came back for, and a row can stay open
+  // while the query around it changes.
+  const { base, chatId, epicId } = request;
+  const key = JSON.stringify([base, epicId, chatId, request.readScope?.key]);
+  const [paging, setPaging] = useState<{
+    readonly key: string;
+    readonly cursors: ReadonlyArray<string>;
+  }>({ key, cursors: [] });
+  const cursors = paging.key === key ? paging.cursors : [];
+  const status = useChatSearchMessageRows({ ...request, cursors });
+  // React's "adjust state during render" idiom, as `useChatSearchResults`.
+  const follow = status.kind === "ready" ? status.follow : null;
+  if (follow !== null) setPaging({ key, cursors: [...cursors, follow] });
+  return {
+    status,
+    showMore: (cursor: string) =>
+      setPaging((previous) =>
+        previous.key === key && previous.cursors.includes(cursor)
+          ? previous
+          : {
+              key,
+              cursors:
+                previous.key === key ? [...previous.cursors, cursor] : [cursor],
+            },
+      ),
+  };
 }
 
 const CONTINUATION_CLASS =

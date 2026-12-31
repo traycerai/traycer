@@ -6,6 +6,10 @@
  * `reingestPendingImages` (mount-time restart for any surviving `b64content`
  * node - the upgrade path for every large draft already out there).
  */
+import {
+  ComposerImageJobs,
+  type ImageJob,
+} from "@/lib/composer/composer-image-jobs";
 import { renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Mock } from "vitest";
@@ -31,6 +35,7 @@ import {
 } from "@/lib/composer/__tests__/composer-image-preparation-fixtures";
 import {
   LANDING_IMAGE_BUDGET_BYTES,
+  LANDING_IMAGE_MAX_BYTES_PER_IMAGE,
   registerExtraImageRootSource,
   resetLandingImageBudgetReservationsForTesting,
   type LandingImageBudgetReservation,
@@ -111,7 +116,6 @@ registerExtraImageRootSource({
     return [];
   },
 });
-
 const landingImageStoreMocks = vi.hoisted(() => ({
   put: vi.fn<(bytes: ImageBytes) => Promise<string>>(),
   actualPut: null as ((bytes: ImageBytes) => Promise<string>) | null,
@@ -170,10 +174,8 @@ function fakeEditor(initial: JsonContent): {
 }
 
 /** Runs the job immediately, with a signal that never aborts. */
-function immediateRunPendingImageJob(
-  job: (signal: AbortSignal) => Promise<void>,
-): void {
-  void job(new AbortController().signal);
+function immediateRunPendingImageJob(job: ImageJob): void {
+  void job(new AbortController().signal, (insert) => insert());
 }
 
 /** The budget's real reservation, which the module's mock wraps: a fixture without it fails the case instead of refusing. */
@@ -646,13 +648,13 @@ describe("a failed ingest removes the node and toasts, keeping no inline bytes",
  * whose controller never aborts.
  */
 function controllableRunPendingImageJob(): {
-  readonly run: (job: (signal: AbortSignal) => Promise<void>) => void;
+  readonly run: (job: ImageJob) => void;
   readonly abort: () => void;
 } {
   const controller = new AbortController();
   return {
-    run: (job: (signal: AbortSignal) => Promise<void>) => {
-      void job(controller.signal);
+    run: (job: ImageJob) => {
+      void job(controller.signal, (insert) => insert());
     },
     abort: () => {
       controller.abort();
@@ -677,6 +679,44 @@ describe("F5: the 15s deadline and abort responsiveness (use-composer-pending-im
   afterEach(() => {
     vi.clearAllTimers();
     vi.useRealTimers();
+  });
+
+  it("keeps a saved inline picture when decoding times out and drops the held press", async () => {
+    const decode = vi.fn(() => Promise.withResolvers<never>().promise);
+    vi.stubGlobal("createImageBitmap", decode);
+    try {
+      const bytes = bytesToBase64(pngBytesWithHeader(3000, 1000, 8192));
+      const editor = fakeEditor({
+        type: "doc",
+        content: [pendingImageNode("saved", bytes, "image/png")],
+      });
+      const jobs = new ComposerImageJobs();
+      const { result } = renderHook(() =>
+        useComposerPendingImageIngest({
+          editorRef: { current: editor.handle },
+          runPendingImageJob: (job) => {
+            void jobs.run(new AbortController().signal, job);
+          },
+          draftId: null,
+        }),
+      );
+
+      result.current.reingestPendingImages();
+      const held = jobs.captureDraft(() => () => true);
+      await vi.advanceTimersByTimeAsync(IMAGE_READ_TIMEOUT_MS - 1);
+      expect(decode).toHaveBeenCalledOnce();
+      expect(jobs.pending).toBe(true);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(jobs.pending).toBe(false);
+      expect(held()).toBe(false);
+      expect(jobs.captureDraft(() => () => true)()).toBe(true);
+      expect(landingImageStoreMocks.put).not.toHaveBeenCalled();
+      expect(editor.removeImageAttachmentById).not.toHaveBeenCalled();
+      expect(editor.rewriteImageAttachmentHashById).not.toHaveBeenCalled();
+      expect(toastMocks.reportableErrorToast).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("an image write that never resolves fails at the 15s deadline: the node is removed, a toast fires, and the reservation is released", async () => {
@@ -840,9 +880,11 @@ describe("noteContentImages: edge-triggered, safe to call on every change", () =
    * passes before the first job would have started either way.
    */
   function countingRunPendingImageJob(counter: JobCounter) {
-    return (job: (signal: AbortSignal) => Promise<void>): void => {
+    return (job: ImageJob): void => {
       counter.count += 1;
-      counter.settled.push(job(new AbortController().signal));
+      counter.settled.push(
+        job(new AbortController().signal, (insert) => insert()),
+      );
     };
   }
 
@@ -1105,6 +1147,45 @@ describe("preparation runs INSIDE the job, and its output is what lands", () => 
     // complement of the fallback cases above.
     expect(rewrite.byHashEligible).toBe(true);
   });
+
+  it("admits a compressible rich paste when only its capped reservation fits", async () => {
+    installCodecDoubles();
+    const held = realReserve()(null, [
+      { hash: null, bytes: LANDING_IMAGE_BUDGET_BYTES - 6 * 1024 * 1024 },
+    ]);
+    if (held === null) throw new Error("Could not reserve the draft budget");
+    const sourceBytes = pngBytesWithHeader(3000, 1000, 10 * 1024 * 1024);
+    const editor = fakeEditor({ type: "doc", content: [] });
+    const { result } = renderHook(() =>
+      useComposerPendingImageIngest({
+        editorRef: { current: editor.handle },
+        runPendingImageJob: immediateRunPendingImageJob,
+        draftId: null,
+      }),
+    );
+
+    const outcomes = result.current.ingestPastedComposerImages([
+      {
+        fileName: "compressible.png",
+        mimeType: "image/png",
+        b64content: bytesToBase64(sourceBytes),
+      },
+    ]);
+
+    expect(outcomes.at(0)?.kind).toBe("accepted");
+    expect(
+      landingImageBudgetMocks.reserveLandingImageBudget.mock.calls[0]?.[1],
+    ).toEqual([{ hash: null, bytes: LANDING_IMAGE_MAX_BYTES_PER_IMAGE }]);
+    await waitFor(() =>
+      expect(editor.rewriteImageAttachmentHashById).toHaveBeenCalledTimes(1),
+    );
+    const afterRewrite = realReserve()(null, [
+      { hash: null, bytes: 6 * 1024 * 1024 - 1024 },
+    ]);
+    expect(afterRewrite).not.toBeNull();
+    afterRewrite?.release();
+    held.release();
+  });
 });
 
 describe("a full budget does not delete an image the draft already holds", () => {
@@ -1273,7 +1354,7 @@ describe("the budget's admission while the image roots cannot be read", () => {
       useComposerPendingImageIngest({
         editorRef: { current: editor.handle },
         runPendingImageJob: (job) => {
-          jobs.push(job(new AbortController().signal));
+          jobs.push(job(new AbortController().signal, (insert) => insert()));
         },
         draftId: null,
       }),

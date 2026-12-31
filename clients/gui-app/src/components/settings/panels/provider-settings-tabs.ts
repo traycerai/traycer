@@ -5,7 +5,8 @@ import type {
 } from "@traycer/protocol/host/provider-schemas";
 
 /**
- * A tab the detail pane can render. Every wire tab, plus `account` — which is
+ * A tab the detail pane can render: every wire tab but `skills`, which a
+ * computer advertises for released apps, plus `account` — which is
  * CLIENT-ONLY and deliberately never added to `providerSettingsTabSchema`.
  *
  * The API key and the profile/limits surfaces answer different questions
@@ -22,7 +23,10 @@ import type {
  * MCP/Plugins/Skills with it. Nothing about "does this provider take an API
  * key?" needs the host to say so anyway; `state.apiKey.supported` already does.
  */
-export type ProviderTabKey = ProviderSettingsTab | "account" | "permissions";
+export type ProviderTabKey =
+  | Exclude<ProviderSettingsTab, "skills">
+  | "account"
+  | "permissions";
 
 /**
  * Stable display order for the provider detail tab bar. Unsupported tabs are
@@ -34,7 +38,7 @@ export type ProviderTabKey = ProviderSettingsTab | "account" | "permissions";
  * selection ({@link supportedTabsFor} keeps this order), so a provider with
  * neither account nor usage still opens on a sensible first tab (env, mcp, …).
  *
- * `modelProviders` sits after `env` and before the three inventory tabs, for
+ * `modelProviders` sits after `env` and before the two inventory tabs, for
  * two reasons. It is CONFIGURATION - which upstream models this provider can
  * reach at all - rather than an inventory of things installed into it, so it
  * belongs with the other configuration tabs. And placing it there cannot move
@@ -60,7 +64,6 @@ export const PROVIDER_TAB_ORDER: readonly ProviderTabKey[] = [
   "modelProviders",
   "mcp",
   "plugins",
-  "skills",
 ];
 
 /**
@@ -125,7 +128,9 @@ export interface ProviderTabInputs {
 export function supportedTabsFor(
   input: ProviderTabInputs,
 ): readonly ProviderTabKey[] {
-  const advertised = new Set<ProviderTabKey>(input.advertised);
+  const advertised = new Set<ProviderSettingsTab | ProviderTabKey>(
+    input.advertised,
+  );
   return PROVIDER_TAB_ORDER.filter((tab) => {
     if (tab === "account") return input.apiKeySupported;
     if (tab === "permissions") return input.autoModeSupported;
@@ -186,6 +191,15 @@ export function providerSupportsManagedProfiles(
   providerId: ProviderId,
 ): boolean {
   return (
+    providerId === "kiro" || providerSupportsPersonalProfileSignIn(providerId)
+  );
+}
+
+// Synced Personal profiles require browser OAuth. Kiro signs in locally in a terminal.
+export function providerSupportsPersonalProfileSignIn(
+  providerId: ProviderId,
+): boolean {
+  return (
     providerId === "claude-code" ||
     providerId === "codex" ||
     providerId === "grok" ||
@@ -230,28 +244,3 @@ export const PROVIDER_DESCRIPTIONS: Record<ProviderId, string> = {
   commandcode:
     "Command Code - a coding CLI via your Command Code account; install it yourself and sign in from a terminal.",
 };
-
-/**
- * Which page the provider rail and tabs are drawn for. Providers keeps every
- * tab the provider has. A Local computer's Connectors or Skills page is the
- * same rail narrowed to that one tab (`mcp` or `skills`). The `supportedTabs`
- * wire is unchanged; the narrowing is here.
- */
-export type ProvidersPanelView = "providers" | "mcp-servers" | "skills";
-
-const VIEW_TAB: Readonly<
-  Record<Exclude<ProvidersPanelView, "providers">, ProviderTabKey>
-> = {
-  "mcp-servers": "mcp",
-  skills: "skills",
-};
-
-/** `tabs` as `view` shows them. */
-export function tabsForView(
-  tabs: readonly ProviderTabKey[],
-  view: ProvidersPanelView,
-): readonly ProviderTabKey[] {
-  if (view === "providers") return tabs;
-  const only = VIEW_TAB[view];
-  return tabs.filter((tab) => tab === only);
-}

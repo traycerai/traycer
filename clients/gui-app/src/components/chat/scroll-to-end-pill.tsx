@@ -9,16 +9,12 @@ import {
 import { cn } from "@/lib/utils";
 import type { ScrollToEndPillState } from "@/components/chat/chat-scroll-to-end-pill-state";
 
-/**
- * Whether the arrow carries a dot while a reply arrived below the reader.
- * Turn it off here and the arrow looks the same in every state.
- */
-const SHOW_NEW_REPLY_DOT: boolean = true;
-
 function scrollToEndPillLabel(state: ScrollToEndPillState): string {
   switch (state.kind) {
     case "streaming":
       return `${state.workingVerb}…`;
+    case "new-activity":
+      return "New activity";
     case "new-reply":
       return "New reply";
     case "plain":
@@ -29,8 +25,8 @@ function scrollToEndPillLabel(state: ScrollToEndPillState): string {
 
 /** What the arrow does, said in words: its name and its tooltip. */
 function scrollToEndArrowName(state: ScrollToEndPillState): string {
-  return state.kind === "new-reply"
-    ? "New reply, jump to latest"
+  return state.kind === "new-reply" || state.kind === "new-activity"
+    ? `${scrollToEndPillLabel(state)}, jump to latest`
     : "Jump to latest";
 }
 
@@ -82,6 +78,7 @@ export function ScrollToEndPill({
     <button
       type="button"
       aria-hidden={visible ? undefined : true}
+      data-before-access=""
       data-chat-scroll-pill=""
       data-chat-scroll-pill-state={state.kind}
       aria-label={arrow ? arrowName : "Scroll to end"}
@@ -111,7 +108,7 @@ export function ScrollToEndPill({
             aria-hidden
             data-testid="scroll-to-end-pill-arrow"
           />
-          {SHOW_NEW_REPLY_DOT && state.kind === "new-reply" ? (
+          {state.kind === "new-reply" || state.kind === "new-activity" ? (
             <span
               aria-hidden
               data-testid="scroll-to-end-pill-new-reply-dot"

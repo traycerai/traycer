@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
@@ -21,6 +21,7 @@ import {
 import type { HistoryHostContribution } from "../compose-history-page";
 import { hostRpcRegistry } from "@traycer/protocol/host/registry";
 import {
+  type SettledHistoryContribution,
   __resetHistoryContributionsForTests,
   applyHistoryContributionToCachedPage,
   noteUnfilteredHistoryContribution,
@@ -491,5 +492,132 @@ describe("noteUnfilteredHistoryContribution read ordering", () => {
     noteUnfilteredHistoryContribution(ACCOUNT, "host-1", newer, 2);
 
     expect(unfilteredHistoryContribution(ACCOUNT, "host-1")).toBe(newer);
+  });
+
+  describe("between two windows of one computer", () => {
+    beforeEach(() => {
+      vi.useFakeTimers({ now: 1_000 });
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    /** A window of its own: its own copy of the module. */
+    async function openWindow() {
+      vi.resetModules();
+      const module = await import("../history-local-contribution");
+      const handOn = () =>
+        module.settledHistoryContribution(ACCOUNT, "host-1", null);
+      return {
+        /** Reads and learns `contribution` at the present time. */
+        read: (contribution: HistoryHostContribution) =>
+          module.noteUnfilteredHistoryContribution(
+            ACCOUNT,
+            "host-1",
+            contribution,
+            module.startUnfilteredHistoryContributionRead(),
+          ),
+        hold: () =>
+          module.noteUnfilteredHistoryContributionPending(ACCOUNT, "host-1"),
+        shown: () => module.unfilteredHistoryContribution(ACCOUNT, "host-1"),
+        handOn,
+        take: (answer: SettledHistoryContribution | null) => {
+          if (answer === null) throw new Error("Expected an answer to take");
+          module.noteHistoryContribution(ACCOUNT, "host-1", {
+            filters: null,
+            ...answer,
+          });
+        },
+      };
+    }
+
+    it("keeps a newer answer over one another window read earlier", async () => {
+      const here = await openWindow();
+      const there = await openWindow();
+      there.read(older);
+      vi.setSystemTime(1_001);
+      here.read(newer);
+
+      vi.setSystemTime(5_000);
+      here.take(there.handOn());
+
+      expect(here.shown()).toBe(newer);
+    });
+
+    it("takes a newer answer, and releases the paint it answers", async () => {
+      const here = await openWindow();
+      const there = await openWindow();
+      here.read(older);
+      here.hold();
+      vi.setSystemTime(1_001);
+      there.read(newer);
+
+      here.take(there.handOn());
+
+      expect(here.shown()).toBe(newer);
+    });
+
+    it("keeps its own read that started after a taken one, though the clock went back", async () => {
+      const here = await openWindow();
+      const there = await openWindow();
+      there.read(older);
+      here.take(there.handOn());
+
+      vi.setSystemTime(500);
+      here.read(newer);
+
+      expect(here.shown()).toBe(newer);
+    });
+
+    it("keeps a newer answer over one from a window that began several reads at once", async () => {
+      const here = await openWindow();
+      const there = await openWindow();
+      for (let read = 0; read < 4; read += 1) there.read(older);
+      vi.setSystemTime(1_001);
+      there.read(older);
+      vi.setSystemTime(1_002);
+      here.read(newer);
+
+      here.take(there.handOn());
+
+      expect(here.shown()).toBe(newer);
+    });
+
+    it("does not take an answer begun in the same millisecond, whichever read of it", async () => {
+      const here = await openWindow();
+      const there = await openWindow();
+      here.read(newer);
+      there.read(older);
+      there.read(older);
+
+      here.take(there.handOn());
+
+      expect(here.shown()).toBe(newer);
+    });
+
+    it("hands nothing on while the clock, once set back, is behind its answer", async () => {
+      vi.setSystemTime(2_000);
+      const here = await openWindow();
+      const there = await openWindow();
+      there.read(older);
+      vi.setSystemTime(1_001);
+      there.read(older);
+      vi.setSystemTime(1_002);
+      here.read(newer);
+
+      expect(there.handOn()).toBeNull();
+      expect(here.shown()).toBe(newer);
+
+      vi.setSystemTime(2_000);
+      expect(there.handOn()).not.toBeNull();
+    });
+
+    it("hands nothing on while a read is under way", async () => {
+      const here = await openWindow();
+      here.read(older);
+      here.hold();
+
+      expect(here.handOn()).toBeNull();
+    });
   });
 });

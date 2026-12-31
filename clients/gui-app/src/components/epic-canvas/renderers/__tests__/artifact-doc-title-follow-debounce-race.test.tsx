@@ -300,7 +300,7 @@ describe("useArtifactDocTitleFollow - flushPersist re-validates before sending",
     unmount();
   });
 
-  it("ORDINARY SEQUENTIAL TYPING still persists (anti-vacuity control)", () => {
+  it("ORDINARY SEQUENTIAL TYPING still persists (anti-vacuity control)", async () => {
     const editor = makeEditor();
     const { unmount } = renderTitleFollow(editor);
 
@@ -316,10 +316,11 @@ describe("useArtifactDocTitleFollow - flushPersist re-validates before sending",
       title: "A",
     });
 
-    // The successful RPC round-trip's local echo - exactly what
-    // `renameArtifactInTab` plus the doc's own live rename would leave
-    // behind - so the next edit is read against "A", not the create-flow
-    // default.
+    // The first rename settles before the next edit, as a real round trip
+    // does, and leaves its local echo - exactly what `renameArtifactInTab`
+    // plus the doc's own live rename would leave behind - so the next edit is
+    // read against "A", not the create-flow default.
+    await act(async () => Promise.resolve());
     setArtifact({ title: "A" });
 
     act(() => {

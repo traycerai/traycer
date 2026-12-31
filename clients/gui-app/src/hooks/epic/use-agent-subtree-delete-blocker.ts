@@ -61,10 +61,12 @@ export function useAgentSubtreeDeleteBlocker(
     ids.length === 0
       ? null
       : agentSubtreeDeleteBlockedReason(
-          handle.store.getState(),
-          handle.epicId,
+          {
+            state: handle.store.getState(),
+            epicId: handle.epicId,
+            sessionHostId,
+          },
           ids,
-          sessionHostId,
         ),
   );
 }

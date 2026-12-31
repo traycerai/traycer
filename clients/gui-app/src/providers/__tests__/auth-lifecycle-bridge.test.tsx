@@ -1,3 +1,6 @@
+import { SettingsEnvironmentPickPersistLifecycleBridge } from "@/providers/settings-environment-pick-persist-lifecycle-bridge";
+import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
+import { armSettingsOpenIntent } from "@/stores/tabs/settings-open-intent-store";
 import {
   markInitialChatLanded,
   useInitialChatLanded,
@@ -8,8 +11,10 @@ import {
   noteNewTaskBot,
 } from "@/lib/bots-in-tasks/new-task-bot";
 import { useChatPowers } from "@/lib/bots-in-tasks/use-chat-powers";
+import { INERT_ARTIFACT_RECORDS } from "@/stores/epics/open-epic/test-support/root-state-port-fixture";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { act, cleanup, render, renderHook } from "@testing-library/react";
+import { createStore } from "zustand";
 
 import { EpicSessionLifecycleBridge } from "@/providers/auth-lifecycle-bridge";
 import { __getChatSessionRegistryForTests } from "@/lib/registries/chat-session-registry";
@@ -17,7 +22,8 @@ import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-reg
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useWatchHostStore } from "@/stores/host-scope/watch-host-store";
 import { useAddHostDialogStore } from "@/stores/settings/add-host-dialog-store";
-import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
+
+import { useConnectorLinkStore } from "@/stores/settings/connector-link-store";
 import { useMoveProgressDialogStore } from "@/stores/settings/move-progress-dialog-store";
 import { useMoveSheetStore } from "@/stores/settings/move-sheet-store";
 import { useOnePlanMoveStore } from "@/stores/settings/one-plan-move-store";
@@ -44,10 +50,11 @@ import { holdPendingSandboxSendOwnership } from "@/lib/sandboxes/pending-sandbox
 import { pendingSend } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import { useLandingPanelStore } from "@/stores/home/landing-panel-store";
 import {
-  openSandboxDetails,
-  useSandboxDetailsStore,
-} from "@/stores/sandboxes/sandbox-details-store";
+  requestSandboxPage,
+  useSandboxPageRequestStore,
+} from "@/stores/sandboxes/sandbox-page-request-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
+import { useTaskMoveDialogStore } from "@/stores/task-move/task-move-dialog-store";
 import {
   requestSandboxesPageConfiguration,
   useSandboxesPageStore,
@@ -94,6 +101,7 @@ function fakeOpenEpicHandle(id: string): OpenEpicStoreHandle & {
           writeCommands: [],
           hostTransportStatus: "open",
           snapshotMeta: null,
+          chatRecordListAnswerSequence: createStore<number>(() => 0),
         }) as never,
       subscribe: () => () => undefined,
     } as never,
@@ -105,6 +113,7 @@ function fakeOpenEpicHandle(id: string): OpenEpicStoreHandle & {
     wakeTransport: () => undefined,
     isClean: () => true,
     hotArtifactRoomIdsForTests: () => [],
+    ...INERT_ARTIFACT_RECORDS,
     disposeCount: 0,
   };
   return h;
@@ -200,11 +209,13 @@ describe("<EpicSessionLifecycleBridge />", () => {
     useWatchHostStore.setState({ scopedHostId: null });
     window.localStorage.clear();
     useAddHostDialogStore.getState().closeDialog();
-    useProvidersFocusStore.getState().clearFocusHarnessId();
-    useProvidersFocusStore.getState().clearFocusTab();
+    useSettingsHostScopeStore.setState({ providerRequest: null });
+
+    useConnectorLinkStore.getState().clear();
     useOnePlanMoveStore.getState().close();
     useMoveProgressDialogStore.getState().closeDialog();
     useMoveSheetStore.getState().closeSheet();
+    useTaskMoveDialogStore.getState().reset();
   });
 
   it("clears every live Epic and chat session on sign-out", () => {
@@ -580,23 +591,34 @@ describe("<EpicSessionLifecycleBridge />", () => {
     expect(useLandingPanelStore.getState().terminalRequest).toBeNull();
   });
 
-  it("closes the Details drawer and resets the Sandboxes page on user-switch", () => {
-    openSandboxDetails("sbx-alice");
-    requestSandboxesPageConfiguration({ kind: "team", teamId: "team-alice" });
+  it.each([
+    {
+      leaving: "user-switch",
+      leave: () => resetAuth("signed-in", "bob@example.com", "user-bob"),
+    },
+    { leaving: "sign-out", leave: signOut },
+  ])(
+    "drops a sandbox's page request and resets the Sandboxes page on $leaving",
+    ({ leave }) => {
+      requestSandboxPage("sbx-alice", null);
+      requestSandboxesPageConfiguration({ kind: "team", teamId: "team-alice" });
 
-    render(
-      <EpicSessionLifecycleBridge>
-        <div />
-      </EpicSessionLifecycleBridge>,
-    );
+      render(
+        <EpicSessionLifecycleBridge>
+          <div />
+        </EpicSessionLifecycleBridge>,
+      );
 
-    act(() => {
-      resetAuth("signed-in", "bob@example.com", "user-bob");
-    });
+      act(() => {
+        leave();
+      });
 
-    expect(useSandboxDetailsStore.getState().sandboxId).toBeNull();
-    expect(useSandboxesPageStore.getState().requestedConfiguration).toBeNull();
-  });
+      expect(useSandboxPageRequestStore.getState().request).toBeNull();
+      expect(
+        useSandboxesPageStore.getState().requestedConfiguration,
+      ).toBeNull();
+    },
+  );
 
   it("drops the landed-create markers on user-switch, so a chat tile waits for its record again", () => {
     markInitialChatLanded("host-1", "epic-landed", "chat-landed");
@@ -784,6 +806,28 @@ describe("<EpicSessionLifecycleBridge />", () => {
     expect(useMoveProgressDialogStore.getState().target).not.toBeNull();
   });
 
+  it("clears task move dialog and draft state when identity is torn down", () => {
+    useTaskMoveDialogStore.getState().openOverview({
+      taskId: "task-1",
+      taskTitle: "Task",
+      environmentId: "env-acme",
+      teamName: "Acme",
+    });
+    useTaskMoveDialogStore.getState().setDraftChoices("task-1\nenv-acme", {
+      targetHostId: "host-a",
+      offline: {},
+      privateTicked: new Set(["chat-private"]),
+    });
+    render(
+      <EpicSessionLifecycleBridge>
+        <div />
+      </EpicSessionLifecycleBridge>,
+    );
+    act(signOut);
+    expect(useTaskMoveDialogStore.getState().target).toBeNull();
+    expect(useTaskMoveDialogStore.getState().draftsByKey.size).toBe(0);
+  });
+
   it("closes the Add-host dialog on sign-out", () => {
     useAddHostDialogStore.getState().openDialog(["host-owned-by-alice"]);
 
@@ -800,55 +844,82 @@ describe("<EpicSessionLifecycleBridge />", () => {
     expect(useAddHostDialogStore.getState().open).toBe(false);
   });
 
-  it("drops a pending Providers deep-link intent on user-switch", () => {
-    // The most dangerous of the three module-level stores on this boundary:
-    // `focusHostId` names account A's machine and `startSignIn` asks Providers
-    // to begin a sign-in the moment it consumes the intent. Left armed,
-    // account B's Providers could select A's host id and then run A's pending
-    // profile sign-in against whichever host B lands on.
-    useProvidersFocusStore.getState().setProfileFocus({
-      harnessId: "claude",
-      hostId: "host-owned-by-alice",
-      profileId: "profile-alice",
-      startSignIn: true,
-    });
-
+  it.each([
+    { change: "sign-out", act: signOut },
+    {
+      change: "user-switch",
+      act: () => resetAuth("signed-in", "bob@example.com", "user-bob"),
+    },
+  ])("drops a connector link that arrived, on $change", (given) => {
+    useConnectorLinkStore
+      .getState()
+      .arrive({ catalogueId: "gitlab", environmentId: "env-alice" });
     render(
       <EpicSessionLifecycleBridge>
         <div />
       </EpicSessionLifecycleBridge>,
     );
+    expect(useConnectorLinkStore.getState().link).not.toBeNull();
+
+    act(given.act);
+
+    expect(useConnectorLinkStore.getState().link).toBeNull();
+  });
+
+  it("drops a pending Providers deep-link intent on user-switch", () => {
+    render(
+      <EpicSessionLifecycleBridge>
+        <SettingsEnvironmentPickPersistLifecycleBridge />
+      </EpicSessionLifecycleBridge>,
+    );
+    armSettingsOpenIntent({
+      section: "providers",
+      draft: null,
+      tab: null,
+      resetToGeneral: false,
+      hostId: "host-owned-by-alice",
+      provider: {
+        harnessId: "claude",
+        profileId: "profile-alice",
+        startSignIn: true,
+      },
+    });
 
     act(() => {
       resetAuth("signed-in", "bob@example.com", "user-bob");
     });
 
-    const focus = useProvidersFocusStore.getState();
-    expect(focus.focusHostId).toBeNull();
-    expect(focus.focusProfileId).toBeNull();
-    expect(focus.focusHarnessId).toBeNull();
-    expect(focus.startSignIn).toBe(false);
+    expect(useSettingsHostScopeStore.getState().providerRequest).toBeNull();
   });
 
   it("leaves a pending Providers deep-link alone when the identity has not changed", () => {
     // The counterweight. A deep link is armed by a click and consumed on the
     // next Providers mount, so a bridge that cleared it on every render would
     // break the feature outright while still passing the case above.
-    useProvidersFocusStore.getState().setProfileFocus({
-      harnessId: "claude",
-      hostId: "host-a",
-      profileId: "profile-a",
-      startSignIn: true,
-    });
-
     render(
       <EpicSessionLifecycleBridge>
-        <div />
+        <SettingsEnvironmentPickPersistLifecycleBridge />
       </EpicSessionLifecycleBridge>,
     );
+    armSettingsOpenIntent({
+      section: "providers",
+      draft: null,
+      tab: null,
+      resetToGeneral: false,
+      hostId: "host-a",
+      provider: {
+        harnessId: "claude",
+        profileId: "profile-a",
+        startSignIn: true,
+      },
+    });
 
-    expect(useProvidersFocusStore.getState().focusHostId).toBe("host-a");
-    expect(useProvidersFocusStore.getState().startSignIn).toBe(true);
+    expect(useSettingsHostScopeStore.getState().providerRequest?.hostId).toBe(
+      "host-a",
+    );
+    expect(
+      useSettingsHostScopeStore.getState().providerRequest?.startSignIn,
+    ).toBe(true);
   });
 
   it("leaves an open Add-host dialog alone when the identity has not changed", () => {

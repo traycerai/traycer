@@ -6,8 +6,6 @@ import { FingerChevron } from "./tree-node-chevron";
 import { STATUS_DOT_CLASSES, STATUS_LABELS } from "./epic-sidebar-tree-shared";
 import { cn } from "@/lib/utils";
 
-export type ArtifactUnreadMarkerVariant = "self" | "descendant";
-
 export interface ArtifactRowViewProps {
   readonly nodeId: string;
   readonly nodeName: string;
@@ -23,12 +21,11 @@ export interface ArtifactRowViewProps {
   readonly iconStyle: { color: string | undefined } | undefined;
   readonly statusValue: number | null;
   readonly showStatusDot: boolean;
-  readonly unreadMarkerVariant: ArtifactUnreadMarkerVariant | null;
 }
 
 /**
- * What an artifact row draws inside its row element: chevron, unread marker,
- * icon, name and status dot.
+ * What an artifact row draws inside its row element: chevron, icon, name and
+ * status dot.
  *
  * Presentational on purpose: the artifact tree wraps it in its draggable
  * button (or its selection label) and keeps every data and dnd concern, and
@@ -46,10 +43,6 @@ export function ArtifactRowView(props: ArtifactRowViewProps): ReactNode {
       />
       {props.selection}
       <span className="flex min-w-0 flex-1 items-center gap-1.5">
-        <ArtifactUnreadMarker
-          nodeId={props.nodeId}
-          variant={props.unreadMarkerVariant}
-        />
         <ArtifactNodeIcon
           Icon={props.Icon}
           artifactIconColorMode={props.artifactIconColorMode}
@@ -95,37 +88,6 @@ export function ArtifactNodeIcon(props: {
       )}
       style={props.iconStyle}
     />
-  );
-}
-
-export function ArtifactUnreadMarker(props: {
-  readonly nodeId: string;
-  readonly variant: ArtifactUnreadMarkerVariant | null;
-}): ReactNode {
-  if (props.variant === null) {
-    // Reserve the bar's footprint so the icon column stays aligned and a row
-    // never shifts horizontally as it toggles read/unread.
-    return <span aria-hidden className="h-4 w-0.5 shrink-0" />;
-  }
-  const label =
-    props.variant === "self" ? "Unread artifact" : "Contains unread artifacts";
-  return (
-    <LazySidebarTooltipWrapper
-      label={label}
-      side="top"
-      sideOffset={undefined}
-      align={undefined}
-    >
-      <span
-        aria-label={label}
-        data-testid={`epic-sidebar-unread-${props.nodeId}`}
-        data-unread-marker={props.variant}
-        className={cn(
-          "h-4 w-0.5 shrink-0 rounded-full",
-          props.variant === "self" ? "bg-info" : "bg-info/50",
-        )}
-      />
-    </LazySidebarTooltipWrapper>
   );
 }
 

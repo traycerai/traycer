@@ -106,7 +106,7 @@ const ACTIVITY_PATHS_ALLOWLIST: readonly CountedAllowlistEntry[] = [
     initializer: "ownedPaths",
     expectedCount: 1,
     reason:
-      "the Sweep dialog's act-time forced proof, cached under hostQueryKeys.sweepWorktreeCandidates - deliberately OUTSIDE the worktree.listAllForHost method scope, so it is not a multi-path key under that scope at all",
+      "the Sweep dialog's cached first read and forced proof (one shared request helper), cached under hostQueryKeys.sweepWorktreeCandidates - deliberately OUTSIDE the worktree.listAllForHost method scope, so it is not a multi-path key under that scope at all",
   },
 ];
 
@@ -135,7 +135,7 @@ const INCLUDE_ACTIVITY_ALLOWLIST: readonly CountedAllowlistEntry[] = [
     initializer: "true",
     expectedCount: 1,
     reason:
-      "the Sweep dialog's act-time forced proof - selection-mode, own key, outside the listAllForHost method scope",
+      "the Sweep dialog's cached first read and forced proof (one shared request helper) - selection-mode, own key, outside the listAllForHost method scope",
   },
   {
     file: "hooks/epic/use-task-delete-worktree-candidates-query.ts",

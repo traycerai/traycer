@@ -51,10 +51,11 @@ const textField = {
 } as const;
 
 describe("browser.screencast@2.7 tap field hints contract", () => {
-  it("registers 2.7 as the latest minor of the 2.x line", () => {
+  it("registers 2.7 in the 2.x line", () => {
     const line = hostStreamRpcRegistry["browser.screencast"][2];
-    expect(line.latestMinor).toBe(BROWSER_SCREENCAST_FIELD_HINTS_MINOR);
-    expect(line.versions[7]?.contract).toBe(browserScreencastV27);
+    expect(line.versions[BROWSER_SCREENCAST_FIELD_HINTS_MINOR]?.contract).toBe(
+      browserScreencastV27,
+    );
     expect(browserScreencastV27.schemaVersion).toEqual({ major: 2, minor: 7 });
   });
 

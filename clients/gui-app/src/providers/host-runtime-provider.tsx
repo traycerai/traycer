@@ -1,3 +1,4 @@
+import { withListTrigger } from "@/lib/list-reads";
 import {
   createContext,
   use,
@@ -21,6 +22,7 @@ import { hostTokenUnaryRevalidator } from "@traycer-clients/shared/auth/host-tok
 import { processReleasedHosts } from "@traycer-clients/shared/host-transport/released-sign-on";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import {
+  clearDoorStatesOnNewHostToken,
   noteHostTokenRefusal,
   noteHostTokenRenewal,
 } from "@/lib/host/host-door-observer";
@@ -38,7 +40,10 @@ import type { CredentialRenewalProbe } from "@traycer-clients/shared/host-transp
 import type { VersionedRpcRegistry } from "@traycer/protocol/framework/index";
 import { AuthService } from "@/lib/auth/auth-service";
 import { createStreamAuthRevalidator } from "@/lib/auth/stream-auth-revalidator";
-import { createAuthBoundHostDirectory } from "@/lib/host/auth-bound-host-directory";
+import {
+  createAuthBoundHostDirectory,
+  seedRememberedHosts,
+} from "@/lib/host/auth-bound-host-directory";
 import { HostDirectoryService } from "@/lib/host/host-directory-service";
 import { confirmRowWhenHidden } from "@/lib/host/hidden-window-row-confirm";
 import {
@@ -47,9 +52,11 @@ import {
   type RuntimeHostMessengerBinding,
 } from "@/lib/host/host-messenger";
 import { subscribeTaskHostRefusalReset } from "@/hooks/epic/use-task-hosts-query";
+import { subscribeTaskListRecovery } from "@/lib/host/task-list-recovery";
 import { subscribeSignInReadsReask } from "@/lib/auth/sign-in-moves";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { recordingRefusedHost } from "@/lib/host/refused-host";
+import { createAwakeChatSandboxes } from "@/lib/host/awake-chat-sandboxes";
 import { mountReturnWatch } from "@/lib/host/return-watch";
 import { acquireRendererSelectionKernel } from "@/lib/host/renderer-selection-kernel";
 import {
@@ -68,6 +75,7 @@ import {
   readEffectiveHostIdSnapshot,
   useSelectionAuthorityStore,
 } from "@/stores/host/selection-authority-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { authQueryKeys } from "@/lib/query-keys";
 import { refreshHostListOnSandboxFrozen } from "@/lib/sandboxes/sandbox-frozen-terminal";
 import {
@@ -267,6 +275,9 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
       const isDisposed = (): boolean => lifecycle.disposed;
 
       const auth = new AuthService({ runnerHost });
+      const stopClearingDoorStates = clearDoorStatesOnNewHostToken(
+        runnerHost.hostTokens,
+      );
       // The auth-derived wiring lives in `createAuthBoundHostDirectory` so a
       // test can exercise THESE accessors rather than plausible re-typings of
       // them; that substitution is how two auth-boundary defects survived four
@@ -281,10 +292,12 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
         // the registered-hosts observers refetch off this invalidation
         // through their own credential-fenced path instead of running a
         // second 60s interval against the same endpoint.
-        onRegistryPollTick: () => {
-          void queryClient.invalidateQueries({
-            queryKey: authQueryKeys.registeredHostsAll(),
-          });
+        onRegistryPollTick: (reason) => {
+          void withListTrigger(queryClient, `account-refresh:${reason}`, () =>
+            queryClient.invalidateQueries({
+              queryKey: authQueryKeys.registeredHostsAll(),
+            }),
+          );
         },
       });
 
@@ -388,9 +401,11 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
                 refreshHostListOnSandboxFrozen(fatal, {
                   refreshDirectory: () => directory.refresh(),
                   invalidateRegisteredHosts: () =>
-                    queryClient.invalidateQueries(
-                      { queryKey: authQueryKeys.registeredHostsAll() },
-                      { cancelRefetch: false },
+                    withListTrigger(queryClient, "reconcile", () =>
+                      queryClient.invalidateQueries(
+                        { queryKey: authQueryKeys.registeredHostsAll() },
+                        { cancelRefetch: false },
+                      ),
                     ),
                 });
               },
@@ -578,6 +593,11 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
           ? mountReturnWatch({
               kernel: selectionKernel,
               directory,
+              awakeChatSandboxes: createAwakeChatSandboxes({
+                queryClient,
+                auth,
+                directory,
+              }),
               requestContextProvider,
               registry,
               auth: createStreamAuthRevalidator(auth),
@@ -630,6 +650,9 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
             directory.dispose();
             return;
           }
+          // Not awaited: only a key check stands before the rows, and a listing
+          // that lands first wins.
+          void seedRememberedHosts(auth, runnerHost, directory);
           phase = "runtime.start";
           activeRuntime.start();
           // AFTER `runtime.start()`: the runtime installs the connection
@@ -690,6 +713,7 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
 
       return () => {
         lifecycle.disposed = true;
+        stopClearingDoorStates();
         selectionBridge?.dispose();
         // The kernel and its relay binding are NOT torn down here - they
         // belong to the renderer load (see `acquireRendererSelectionKernel`).
@@ -723,6 +747,24 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
       requestCoordinator,
       queryClient,
     ]);
+
+    // Pending claims outlive Settings, but only for the account that claimed them.
+    useEffect(
+      () =>
+        useAuthStore.subscribe((next, previous) => {
+          const userId = previous.contextMetadata?.userId;
+          if (userId !== undefined && userId !== next.contextMetadata?.userId)
+            queryClient.removeQueries({
+              queryKey: authQueryKeys.claimPlacementsFor(userId),
+            });
+        }),
+      [queryClient],
+    );
+
+    useEffect(() => {
+      if (binding === null) return;
+      return subscribeTaskListRecovery(binding, runnerHost, queryClient);
+    }, [binding, runnerHost, queryClient]);
 
     // A frozen window's failures describe the freeze, not its hosts, so the
     // window's kernel holds them back while it sleeps (`noteSuspended`). An

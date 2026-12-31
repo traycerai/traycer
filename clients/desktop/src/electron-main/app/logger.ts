@@ -62,6 +62,35 @@ export function initLogger(): void {
 }
 
 /**
+ * Stops printing to an output whose reader has gone, such as a closed terminal
+ * or a launcher that ended. Every line written there fails with an `error` event
+ * on the stream. Unheard, that is an uncaught exception, and logging it prints
+ * the next line to the same dead output, without end. `traycer-desktop.log`
+ * still gets every line.
+ */
+export function stopPrintingToClosedOutputs(): void {
+  const closed = new Set<NodeJS.WriteStream>();
+  const { stdout, stderr } = process;
+  for (const output of [stdout, stderr]) {
+    output.on("error", (error: Error) => {
+      if (closed.has(output)) return;
+      closed.add(output);
+      log.warn("[desktop] output closed - no longer printing to it", {
+        output: output === stderr ? "stderr" : "stdout",
+        error: describeLogError(error),
+      });
+    });
+  }
+  const { console: transport } = log.transports;
+  const print = transport.writeFn;
+  transport.writeFn = (options) => {
+    const { level } = options.message;
+    const output = level === "error" || level === "warn" ? stderr : stdout;
+    if (!closed.has(output)) print(options);
+  };
+}
+
+/**
  * Runs {@link sanitizeLogValue} over every structured argument of every log
  * call, in one place, before any transport sees it.
  *

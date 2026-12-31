@@ -182,6 +182,7 @@ function makeFakeClient(): FakeClient {
           closed = true;
         },
         setDemand: () => undefined,
+        refreshNames: () => undefined,
       };
     },
     callbacks: () => {
@@ -222,6 +223,7 @@ function makeReopeningClient(): ReopeningClient {
       setDemand: (demand) => {
         client.demands.push(demand);
       },
+      refreshNames: () => undefined,
     };
   };
   return { factory, opened };
@@ -1071,7 +1073,11 @@ describe("global scope support", () => {
             upgradeGuidance: null,
           },
         });
-        return { close: () => undefined, setDemand: () => undefined };
+        return {
+          close: () => undefined,
+          setDemand: () => undefined,
+          refreshNames: () => undefined,
+        };
       },
     });
 

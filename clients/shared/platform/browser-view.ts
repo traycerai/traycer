@@ -171,6 +171,10 @@ export function browserZoomStepForKey(key: string): 1 | -1 | 0 | null {
   return null;
 }
 
+/** Names a guest's registration on the element that holds its `<webview>`. */
+export const BROWSER_GUEST_REGISTRATION_ATTRIBUTE =
+  "data-browser-guest-registration";
+
 /**
  * The person's input at a guest whose input is held, or whether the app page
  * holds keyboard focus for that guest (`focused`, `blurred`).
@@ -196,13 +200,11 @@ export interface BrowserViewGuestDrawHoldApplied {
 /**
  * Main's word to the app page about an agent's input to one of its guests.
  * Chromium moves window focus to any guest that gets a mouse press, an
- * agent's included, and tells the app page so over the same frame channel
- * these travel on. That order is what makes them usable:
+ * agent's included. Main and the app page coordinate that move:
  *
- * - `begin` / `end` bracket one agent input command. Any focus move the
- *   command causes reaches the page inside its bracket, so the page can put
- *   the person's element back and keep the move from app code. `end` follows
- *   once that move has been handed back, not the agent page's answer.
+ * - `begin` / `end` bracket one agent input command so the page can put the
+ *   person's element back and keep the move from app code. Field edits and
+ *   touch menu actions need guest focus until their last step.
  * - `personPress` arrives before the person's press moves focus into that
  *   guest, so the page leaves that move alone.
  * - `reclaim` asks the page to take focus back into its own frame now, and
@@ -220,6 +222,7 @@ export type BrowserViewAgentFocusSignal =
       readonly bracketId: string;
       readonly registrationId: string;
       readonly agentRegistrationIds: readonly string[];
+      readonly holdsGuestFocus?: true;
     }
   | {
       readonly kind: "end";
@@ -287,13 +290,41 @@ export interface BrowserViewGuestViewportRequested {
   readonly intent: BrowserViewportIntent;
   readonly zoom: number;
   readonly remoteHolder: boolean;
+  /** A phone holds Fit, including when the display already has its density. */
+  readonly phoneFit?: boolean;
+  /** The current capture could not verify the full-size drawing. */
+  readonly fitBlocked?: boolean;
+  /** Guest box pixels per page pixel after accounting for window zoom. */
+  readonly densityScale?: number;
 }
+
+export type BrowserViewGuestViewportEvent =
+  | BrowserViewGuestViewportRequested
+  | {
+      readonly registrationId: string;
+      readonly requestId: string;
+      readonly fitBlocked: boolean;
+      readonly revision: number;
+    }
+  | {
+      readonly registrationId: string;
+      readonly requestId: string;
+      readonly holdScale: boolean;
+    };
 
 export interface BrowserViewGuestViewportResult {
   readonly requestId: string;
   readonly registrationId: string;
   readonly revision: number;
   readonly applied: boolean;
+  /** How much the tile scales the page down to fit it; 1 at full size. */
+  readonly squeeze: number;
+  /** A phone Fit drawn at page size with the excess outside the pane. */
+  readonly clipped?: boolean;
+  /** Wait for cancellation before leaving the currently drawn scale. */
+  readonly beforeFitShrink?: boolean;
+  /** Where the shown page is drawn, in the window's own CSS pixels. */
+  readonly corner: { readonly x: number; readonly y: number } | null;
 }
 
 export interface BrowserViewElectronViewport extends BrowserViewNativeTabCapability {
@@ -304,6 +335,7 @@ export interface BrowserViewElectronViewport extends BrowserViewNativeTabCapabil
   readonly geometry: BrowserViewportGeometry;
   readonly touch: boolean;
   readonly remoteHolder: boolean;
+  readonly phoneDensity?: boolean;
 }
 
 export interface BrowserViewAttachSurface extends BrowserViewNativeTabCapability {
@@ -885,6 +917,23 @@ export function isBrowserSessionsWindowCapRefusal(
   return errorMessage === BROWSER_SESSIONS_WINDOW_CAP_MESSAGE;
 }
 
+/** What main answers an open with for a host its directory does not list. */
+export const BROWSER_SESSIONS_UNKNOWN_HOST_MESSAGE =
+  "This host is not in the directory.";
+
+/**
+ * Did main turn this open away for a reason of its own, one that says nothing
+ * of whether the host can be reached?
+ */
+export function isBrowserSessionsRefusedByMain(
+  errorMessage: string | null,
+): boolean {
+  return (
+    isBrowserSessionsWindowCapRefusal(errorMessage) ||
+    errorMessage === BROWSER_SESSIONS_UNKNOWN_HOST_MESSAGE
+  );
+}
+
 /**
  * The renderer's name for one stream. Main keys its own streams by this plus
  * the sender's window id, and never dedupes across windows: one subscriber is
@@ -1029,18 +1078,18 @@ export interface BrowserViewBridge {
    * the remembered localStorage origins, and recreate the open primary tiles at
    * their URLs on the empty jar.
    *
-   * Called by Settings alongside the `forgetLogins` frame that shreds each
-   * connected host's slice; there is no host fan-out any more (universal-sign-in
-   * decision 6). The ledger is what reaches a host that was disconnected, and
-   * it is written before a cookie moves so an in-flight observation for a
-   * forgotten site cannot land behind the clear.
-   *
-   * Answers whether the user CONFIRMED. Main raises the native dialog (the
-   * renderer is not a trustworthy place to gate the most destructive action
-   * the browser surface has), so `false` means nothing was touched here and
-   * the caller must not send the host frames either.
+   * Main raises the native confirmation and assigns one request per
+   * connected computer for this account. Only personal computers catch up
+   * through the ledger. Cancellation returns false. An incomplete send
+   * rejects, and a successful send does not acknowledge remote erasure.
    */
   forgetLogins(): Promise<boolean>;
+  /** Offers only this open direct connection for a removal confirmed by main. */
+  registerDirectLoginRemoval(
+    userId: string,
+    hostId: string,
+    send: () => boolean,
+  ): { dispose: () => void };
   /**
    * The person's role on task `epicId` stopped being editable in this window:
    * main closes that task's real tabs here. It touches no other task's tab
@@ -1192,7 +1241,7 @@ export interface BrowserViewBridge {
     handler: (request: BrowserViewGuestReleaseRequested) => void,
   ): { dispose: () => void };
   onGuestViewportRequested(
-    handler: (request: BrowserViewGuestViewportRequested) => void,
+    handler: (request: BrowserViewGuestViewportEvent) => void,
   ): { dispose: () => void };
   reportGuestViewportResult(
     input: BrowserViewGuestViewportResult,

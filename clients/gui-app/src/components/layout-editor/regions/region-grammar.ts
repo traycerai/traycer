@@ -3,8 +3,9 @@ import type {
   LayoutArrangement,
   OrderGroupId,
   BarHost,
+  HighlightUnread,
   ReadingWidth,
-  SideStripView,
+  SideTabView,
   TaskTabLayout,
   TabStripPlacement,
 } from "@/lib/layout/layout-arrangement";
@@ -23,7 +24,7 @@ import type {
  *
  * A section is not written per region anywhere: a region declares its rows in
  * the fixed grammar order and one renderer draws them, which is what keeps the
- * docked inspector and the full-width `Settings > Layout` host the same form
+ * docked inspector and the full-width Layout tab in Settings the same form
  * (L-03). Every row is generic over the region id, so a row naming a key the
  * region does not have is a compile error rather than a runtime test.
  *
@@ -35,6 +36,7 @@ export type SurfaceGroupId =
   | "topBar"
   | "sidebar"
   | "chat"
+  | "agent"
   | "composer"
   | "statusBar";
 
@@ -45,10 +47,18 @@ export const SURFACE_GROUPS: ReadonlyArray<{
 }> = [
   { id: "topBar", label: "Task tabs" },
   { id: "sidebar", label: "Sidebar" },
-  { id: "chat", label: "Agent" },
+  { id: "chat", label: "Conversation" },
+  { id: "agent", label: "Agent" },
   { id: "composer", label: "Composer" },
   { id: "statusBar", label: "Usage and resources" },
 ];
+
+/** A surface's name, wherever it is written: the form, Settings, search. */
+export function surfaceGroupLabel(id: SurfaceGroupId): string {
+  const surface = SURFACE_GROUPS.find((group) => group.id === id);
+  if (surface === undefined) throw new Error(`no layout surface "${id}"`);
+  return surface.label;
+}
 
 /**
  * What a right-click on a customizable element offers (L-19).
@@ -219,6 +229,12 @@ export const DOCK_DISPLAY_OPTIONS: ReadonlyArray<SegmentOption> = [
   { value: "hidden", label: "Hidden" },
 ];
 
+/** The Message queue's `size`, which has no Hidden. */
+export const MESSAGE_QUEUE_DISPLAY_OPTIONS: ReadonlyArray<SegmentOption> = [
+  { value: "full", label: "Full row" },
+  { value: "chip", label: "Chip" },
+];
+
 /** Access's `size`, which has no Hidden. */
 export const ACCESS_DISPLAY_OPTIONS: ReadonlyArray<SegmentOption> = [
   { value: "full", label: "Icon and label" },
@@ -271,24 +287,20 @@ export const TAB_STRIP_PLACEMENT_OPTIONS: ReadonlyArray<{
   { value: "right", label: "Right" },
 ];
 
-export const SIDE_STRIP_VIEW_OPTIONS: ReadonlyArray<{
-  readonly value: SideStripView;
+export const SIDE_TAB_VIEW_OPTIONS: ReadonlyArray<{
+  readonly value: SideTabView;
   readonly label: string;
 }> = [
-  { value: "layered", label: "Tabs only" },
-  { value: "activity", label: "Tabs and agents" },
+  { value: "tabs", label: "Tabs only" },
+  { value: "bots", label: "Tabs, bots and threads" },
 ];
 
-/** Why Side tab view does nothing at the top: its row and the canvas both say it. */
-export const SIDE_STRIP_VIEW_AT_TOP =
+/** Why Side tab view does nothing while the tabs are at the top. */
+export const SIDE_TAB_VIEW_AT_TOP =
   "Set Placement to Left or Right to use this.";
 
 /** Why Tab overflow does nothing while the tabs are a side strip. */
 export const TAB_OVERFLOW_AT_SIDE = "Set Placement to Top to use this.";
-
-/** Why it shows nothing on the collapsed rail, which the canvas says. */
-export const SIDE_STRIP_VIEW_COLLAPSED =
-  "Shows when the tab strip is expanded.";
 
 /** How tabs fit a horizontal strip. */
 export const TAB_OVERFLOW_OPTIONS: ReadonlyArray<{
@@ -297,6 +309,15 @@ export const TAB_OVERFLOW_OPTIONS: ReadonlyArray<{
 }> = [
   { value: "scroll", label: "Scroll" },
   { value: "shrink", label: "Shrink to fit" },
+];
+
+/** Which unread messages stand out. */
+export const HIGHLIGHT_UNREAD_OPTIONS: ReadonlyArray<{
+  readonly value: HighlightUnread;
+  readonly label: string;
+}> = [
+  { value: "all", label: "All updates" },
+  { value: "worth-reading", label: "Important only" },
 ];
 
 export const EDGE_SIDE_OPTIONS: ReadonlyArray<SegmentOption> = [

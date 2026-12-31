@@ -82,13 +82,13 @@ describe("app serving decision uses the cached team binding", () => {
     resetNegotiatedManifests();
   });
 
-  it("lets matching Guide calls use the team peer while account policy stays on the pool", () => {
+  it("lets matching skill uploads use the team peer while account policy stays on the pool", () => {
     useSelectionAuthorityStore.setState({
       servingPeer: { kind: "computer", hostId: teamComputer.hostId },
     });
     recordNegotiatedHostMethods(teamComputer.hostId, [
       "autoPolicy.get",
-      "environment.configuration.guide.get",
+      "environment.configuration.skills.upload",
     ]);
     queryClient.setQueryData(
       hostQueryKeys.method<HostRpcRegistry, "environment.binding.read">(
@@ -118,7 +118,7 @@ describe("app serving decision uses the cached team binding", () => {
     expect(serving.servingPeerEnvironmentId).toBe("environment-team");
     expect(
       hostRpcServingTierHostId(
-        "environment.configuration.guide.get",
+        "environment.configuration.skills.upload",
         null,
         plan,
         null,
@@ -128,7 +128,7 @@ describe("app serving decision uses the cached team binding", () => {
     ).toBe(teamComputer.hostId);
     expect(
       hostRpcServingTierHostId(
-        "environment.configuration.guide.get",
+        "environment.configuration.skills.upload",
         null,
         plan,
         null,
@@ -185,7 +185,7 @@ describe("app serving decision uses the cached team binding", () => {
     expect(serving.servingPeerEnvironmentId).toBe("environment-team");
     expect(
       hostRpcServingTierHostId(
-        "environment.configuration.guide.set",
+        "environment.configuration.skills.upload",
         null,
         createHostRpcTierPlan(pool),
         null,

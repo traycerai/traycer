@@ -1,4 +1,4 @@
-import { act, cleanup, renderHook } from "@testing-library/react";
+import { cleanup, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   ChatSearchMessageHit,
@@ -10,13 +10,19 @@ import {
 } from "@/hooks/chats/use-chat-search-message-hits";
 import type {
   ChatSearchBaseRequest,
+  ChatSearchStatus,
   useChatSearchResults,
 } from "@/hooks/chats/use-chat-search-query";
 import type { ChatSearchMergedResults } from "@/lib/chat-search/chat-search-results";
 
 const methodSupport = vi.hoisted(() => ({ current: true as boolean | null }));
+const searchMinor = vi.hoisted(() => ({ current: 1 }));
 vi.mock("@/hooks/host/use-host-supports-method", () => ({
   useHostMethodSupport: () => methodSupport.current,
+  useHostMethodSchemaVersion: () => ({
+    major: 1,
+    minor: searchMinor.current,
+  }),
 }));
 
 const readiness = vi.hoisted(() => ({
@@ -77,6 +83,7 @@ function messageMatch(input: {
     title: `title-${input.chatId}`,
     lifecycleState: "active",
     updatedAt: Date.now(),
+    mark: null,
     matchCount: 1,
     best: messageHit({ messageId: `${input.chatId}-m1` }),
     messages: [],
@@ -114,19 +121,25 @@ function renderMessageHits(initialProps: HitsProps) {
   );
 }
 
+const showMoreChats = (): void => {};
+const showMoreMessages = (): void => {};
+
+function serveStatus(status: ChatSearchStatus): void {
+  useChatSearchResultsMock.mockReturnValue({
+    status,
+    requestKey: "request-1",
+    showMoreChats,
+    showMoreMessages,
+  });
+}
+
 function latestCall(): {
+  readonly hostId: string | null;
   readonly base: ChatSearchBaseRequest | null;
-  readonly messageCursors: ReadonlyArray<string>;
 } {
-  const calls = useChatSearchResultsMock.mock.calls;
-  expect(calls.length).toBeGreaterThan(0);
-  const lastCall = calls[calls.length - 1] as [
-    {
-      readonly base: ChatSearchBaseRequest | null;
-      readonly messageCursors: ReadonlyArray<string>;
-    },
-  ];
-  return lastCall[0];
+  const call = useChatSearchResultsMock.mock.lastCall;
+  if (call === undefined) throw new Error("expected the search to be asked");
+  return call[0];
 }
 
 const VALID_SCOPE: ChatSearchSurfaceScope = {
@@ -137,12 +150,13 @@ const VALID_SCOPE: ChatSearchSurfaceScope = {
 afterEach(() => {
   cleanup();
   useChatSearchResultsMock.mockReset();
+  searchMinor.current = 1;
   setReachable(true);
 });
 
 describe("useChatSearchMessageHits: absent gates", () => {
   it("is absent when the trimmed query is shorter than 2 characters", () => {
-    useChatSearchResultsMock.mockReturnValue({ kind: "idle" });
+    serveStatus({ kind: "idle" });
 
     const { result } = renderMessageHits({
       hostId: "host-1",
@@ -155,7 +169,7 @@ describe("useChatSearchMessageHits: absent gates", () => {
   });
 
   it("is absent when the host is unreachable, even with a long query", () => {
-    useChatSearchResultsMock.mockReturnValue({ kind: "idle" });
+    serveStatus({ kind: "idle" });
     setReachable(false);
 
     const { result } = renderMessageHits({
@@ -169,7 +183,7 @@ describe("useChatSearchMessageHits: absent gates", () => {
   });
 
   it("is absent when the host answered the handshake without chat.search", () => {
-    useChatSearchResultsMock.mockReturnValue({ kind: "idle" });
+    serveStatus({ kind: "idle" });
     methodSupport.current = false;
 
     const { result } = renderMessageHits({
@@ -183,7 +197,7 @@ describe("useChatSearchMessageHits: absent gates", () => {
   });
 
   it("is absent when the surface has no scope", () => {
-    useChatSearchResultsMock.mockReturnValue({ kind: "idle" });
+    serveStatus({ kind: "idle" });
 
     const { result } = renderMessageHits({
       hostId: "host-1",
@@ -196,7 +210,7 @@ describe("useChatSearchMessageHits: absent gates", () => {
   });
 
   it("is absent when the query hook reports the host as unsupported", () => {
-    useChatSearchResultsMock.mockReturnValue({ kind: "unsupported" });
+    serveStatus({ kind: "unsupported" });
 
     const { result } = renderMessageHits({
       hostId: "host-1",
@@ -209,8 +223,8 @@ describe("useChatSearchMessageHits: absent gates", () => {
 });
 
 describe("useChatSearchMessageHits: pass-through statuses", () => {
-  it("passes loading through", () => {
-    useChatSearchResultsMock.mockReturnValue({ kind: "loading" });
+  it("passes loading through, with whether the host is failing it", () => {
+    serveStatus({ kind: "loading", failing: true });
 
     const { result } = renderMessageHits({
       hostId: "host-1",
@@ -218,14 +232,11 @@ describe("useChatSearchMessageHits: pass-through statuses", () => {
       scope: VALID_SCOPE,
     });
 
-    expect(result.current).toEqual({ kind: "loading" });
+    expect(result.current).toEqual({ kind: "loading", failing: true });
   });
 
   it("passes an error through", () => {
-    useChatSearchResultsMock.mockReturnValue({
-      kind: "error",
-      message: "Host went away",
-    });
+    serveStatus({ kind: "error", message: "Host went away" });
 
     const { result } = renderMessageHits({
       hostId: "host-1",
@@ -241,15 +252,17 @@ describe("useChatSearchMessageHits: pass-through statuses", () => {
 });
 
 describe("useChatSearchMessageHits: ready shape", () => {
-  it("carries the merged messages and loading-more flag, with showMore a function", () => {
-    useChatSearchResultsMock.mockReturnValue({
+  it("carries both sections, the request they answer and both continuations", () => {
+    const results = mergedResults({
+      messageMatches: [messageMatch({ chatId: "c1" })],
+      messageNextCursor: "c1",
+    });
+    serveStatus({
       kind: "ready",
-      results: mergedResults({
-        messageMatches: [messageMatch({ chatId: "c1" })],
-        messageNextCursor: "c1",
-      }),
+      results,
       loadingMore: false,
       loadMoreError: null,
+      recheck: null,
     });
 
     const { result } = renderMessageHits({
@@ -258,44 +271,44 @@ describe("useChatSearchMessageHits: ready shape", () => {
       scope: VALID_SCOPE,
     });
 
-    if (result.current.kind !== "ready") {
-      throw new Error("expected a ready status");
-    }
-    expect(result.current.messages).toHaveLength(1);
-    expect(result.current.loadingMore).toBe(false);
-    expect(typeof result.current.showMore).toBe("function");
-    // The base a chat-scoped expansion re-asks with is the one these rows were
-    // ranked under, not one the surface rebuilt from the raw query.
-    expect(result.current.expansionBase).toEqual(latestCall().base);
-  });
-
-  it("has no showMore when there is no next cursor", () => {
-    useChatSearchResultsMock.mockReturnValue({
+    expect(result.current).toEqual({
       kind: "ready",
-      results: mergedResults({
-        messageMatches: [messageMatch({ chatId: "c1" })],
-        messageNextCursor: null,
-      }),
+      results,
       loadingMore: false,
       loadMoreError: null,
+      recheck: null,
+      requestKey: "request-1",
+      showMoreChats,
+      showMoreMessages,
+      // The base a chat-scoped expansion re-asks with is the one these rows
+      // were ranked under, not one the surface rebuilt from the raw query.
+      expansionBase: latestCall().base,
     });
-
-    const { result } = renderMessageHits({
-      hostId: "host-1",
-      query: "hello world",
-      scope: VALID_SCOPE,
-    });
-
-    if (result.current.kind !== "ready") {
-      throw new Error("expected a ready status");
-    }
-    expect(result.current.showMore).toBeNull();
   });
 });
 
 describe("useChatSearchMessageHits: fixed request fields", () => {
-  it("sends a ranked, unfiltered request with the trimmed query and the forwarded scope", () => {
-    useChatSearchResultsMock.mockReturnValue({ kind: "idle" });
+  it.each([
+    { minor: 1, tiers: ["user", "reply"], roleFilter: "person" },
+    { minor: 0, tiers: ["user"], roleFilter: "human" },
+  ])(
+    "asks a chat.search@1.$minor host for $tiers as $roleFilter",
+    ({ minor, tiers, roleFilter }) => {
+      searchMinor.current = minor;
+      serveStatus({ kind: "idle" });
+
+      renderMessageHits({
+        hostId: "host-1",
+        query: "hello world",
+        scope: VALID_SCOPE,
+      });
+
+      expect(latestCall().base).toMatchObject({ tiers, roleFilter });
+    },
+  );
+
+  it("sends a ranked, undated request with the trimmed query and the forwarded scope", () => {
+    serveStatus({ kind: "idle" });
 
     renderMessageHits({
       hostId: "host-1",
@@ -308,44 +321,11 @@ describe("useChatSearchMessageHits: fixed request fields", () => {
       throw new Error("expected a request to have been sent");
     }
     expect(base.mode).toBe("ranked");
-    expect(base.tiers).toBeNull();
-    expect(base.roleFilter).toBe("any");
     expect(base.dateRange).toBeNull();
     expect(base.harness).toBeNull();
     expect(base.query).toBe("hello world");
     expect(base.scope).toEqual(VALID_SCOPE);
-  });
-});
-
-describe("useChatSearchMessageHits: paging", () => {
-  it("resets the paging cursor when the host changes, even under an unchanged query", () => {
-    useChatSearchResultsMock.mockReturnValue({
-      kind: "ready",
-      results: mergedResults({
-        messageMatches: [messageMatch({ chatId: "c1" })],
-        messageNextCursor: "cur-1",
-      }),
-      loadingMore: false,
-      loadMoreError: null,
-    });
-
-    const { rerender, result } = renderMessageHits({
-      hostId: "host-1",
-      query: "hello world",
-      scope: VALID_SCOPE,
-    });
-
-    act(() => {
-      if (result.current.kind === "ready" && result.current.showMore !== null) {
-        result.current.showMore();
-      }
-    });
-    rerender({ hostId: "host-1", query: "hello world", scope: VALID_SCOPE });
-
-    expect(latestCall().messageCursors).toEqual(["cur-1"]);
-
-    rerender({ hostId: "host-2", query: "hello world", scope: VALID_SCOPE });
-
-    expect(latestCall().messageCursors).toEqual([]);
+    // The host is part of what a page cursor belongs to.
+    expect(latestCall().hostId).toBe("host-1");
   });
 });

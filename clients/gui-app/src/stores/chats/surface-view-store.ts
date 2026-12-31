@@ -1,6 +1,7 @@
 import { startTransition, useEffect, useMemo, useState } from "react";
 import type { StoreApi } from "zustand";
 import { shallow } from "zustand/shallow";
+import { whenIdle } from "@/lib/when-idle";
 
 /**
  * What a surface's view store says about the render that revealed it: whether
@@ -87,15 +88,6 @@ function snapshotStore<T>(store: StoreApi<T>, state: T): StoreApi<T> {
     setState: store.setState,
     subscribe: () => () => {},
   };
-}
-
-function whenIdle(run: () => void): () => void {
-  if (typeof window.requestIdleCallback === "function") {
-    const id = window.requestIdleCallback(run, { timeout: 2000 });
-    return () => window.cancelIdleCallback(id);
-  }
-  const id = window.setTimeout(run, 0);
-  return () => window.clearTimeout(id);
 }
 
 /**

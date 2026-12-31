@@ -1,3 +1,4 @@
+import { mayLeaveStartupTile } from "@/lib/composer/startup-keys";
 /**
  * Runs one {@link TileOpenPlan}. The resolver decides,
  * this dispatches - no placement logic lives here.
@@ -9,6 +10,7 @@
  * tab out of the tile tree entirely, so it has no focus target to commit.
  */
 import { toast } from "sonner";
+import { notePersonTileOpening } from "@/lib/browser-view/tiles/person-tile-opening";
 import type { AnalyticsSource } from "@/lib/analytics";
 import {
   convertBrowserTabToPip,
@@ -31,12 +33,16 @@ import {
 } from "@/stores/epics/canvas/store";
 import {
   TILE_AUTHORITY_REFUSED,
+  TILE_NOT_PLACED,
   type TilePlacement,
 } from "@/stores/epics/canvas/actions";
 import type { ChatPlacementAuthority } from "@/lib/chats/chat-placement-authority";
 import type { ChatOpenAddress } from "@/lib/chats/chat-open-expectations";
 import { markTileOpenRequested } from "./tile-open-provenance";
-import { markExplicitNestedFocusIntent } from "@/lib/nested-focus-navigation-intent";
+import {
+  markExplicitNestedFocusIntent,
+  nameExplicitlyChosenTile,
+} from "@/lib/nested-focus-navigation-intent";
 import {
   isBrowserSessionTileRef,
   type EpicCanvasTileRef,
@@ -95,7 +101,7 @@ function trackIfCanvasChanged(
  * artifact's current version, instead of staying on whatever it was showing.
  * Any other open (the sidebar row) leaves the tile's choice alone.
  */
-function adoptIntentHtmlVersion(
+export function adoptIntentHtmlVersion(
   args: Pick<ExecuteTileOpenArgs, "node" | "store" | "adoptHtmlVersion">,
   tabId: string,
   instanceId: string,
@@ -131,6 +137,7 @@ function showInMobileSecondary(
     ) {
       return TILE_AUTHORITY_REFUSED;
     }
+
     adoptIntentHtmlVersion(args, tabId, existingInstanceId);
     return selectMobileSecondary(plan, args, existingInstanceId, undefined)
       ? { kind: "focused-existing", instanceId: existingInstanceId }
@@ -247,7 +254,7 @@ type PlacementReport = (placement: TilePlacement) => void;
 export function executeTileOpen(
   args: ExecuteTileOpenArgs,
 ): NestedFocusTarget | null {
-  return runTileOpen(args, null);
+  return notePersonOpening(args, runTileOpen(args, null));
 }
 
 /**
@@ -259,10 +266,40 @@ export function executeTileOpenReportingPlacement(
   args: ExecuteTileOpenArgs,
   report: PlacementReport,
 ): NestedFocusTarget | null {
-  return runTileOpen(args, report);
+  return notePersonOpening(args, runTileOpen(args, report));
+}
+
+/** A background open has no target: the person stays on another tile. */
+function notePersonOpening(
+  args: ExecuteTileOpenArgs,
+  target: NestedFocusTarget | null,
+): NestedFocusTarget | null {
+  if (args.provenance === "user" && target?.tileInstanceId !== undefined) {
+    notePersonTileOpening(target.tileInstanceId);
+  }
+  return target;
 }
 
 function runTileOpen(
+  args: ExecuteTileOpenArgs,
+  report: PlacementReport | null,
+): NestedFocusTarget | null {
+  const { plan } = args;
+  // A blocked navigation must stop before the split fallback. Retrying as
+  // a tab would attempt the very same refused draft twice in one gesture.
+  if (
+    (plan.kind === "split" ||
+      (plan.kind === "open-in-pane" && plan.mode !== "background")) &&
+    !mayLeaveStartupTile(plan.tabId, () => true)
+  ) {
+    report?.(TILE_NOT_PLACED);
+    return null;
+  }
+
+  return applyTileOpen(args, report);
+}
+
+function applyTileOpen(
   args: ExecuteTileOpenArgs,
   report: PlacementReport | null,
 ): NestedFocusTarget | null {
@@ -325,15 +362,15 @@ function runTileOpen(
 
   const commit = (
     prepare: () => NestedFocusTarget | null,
-  ): NestedFocusTarget | null =>
-    epicId === null
-      ? prepare()
-      : navigateNested(
-          epicId,
-          tabId,
-          prepare,
-          addressAuthority === undefined ? args.provenance : "automatic",
-        );
+  ): NestedFocusTarget | null => {
+    if (epicId === null) return prepare();
+    if (addressAuthority === undefined)
+      return navigateNested(epicId, tabId, prepare, args.provenance);
+    const target = navigateNested(epicId, tabId, prepare, "automatic");
+    if (args.provenance === "user" && target !== null)
+      nameExplicitlyChosenTile(epicId, tabId, target);
+    return target;
+  };
 
   // A store opener: its `prepare*` form, or with `report` its `place*` twin,
   // which runs the same reducer and also returns the placement.
@@ -366,6 +403,7 @@ function runTileOpen(
         report?.(TILE_AUTHORITY_REFUSED);
         return null;
       }
+
       adoptIntentHtmlVersion(args, tabId, plan.instanceId);
       const focused = store.prepareSetActiveTileTabFocusTarget(
         tabId,

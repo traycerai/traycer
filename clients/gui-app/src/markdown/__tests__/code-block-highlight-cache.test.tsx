@@ -153,14 +153,13 @@ describe("streamed fenced code blocks in a hidden chat", () => {
     const content = openFence(2);
     const first = render(<Message content={content} isStreaming />);
     pause();
-    expect(first.container.querySelector(".traycer-md-shiki")).not.toBeNull();
+    expect(first.container.querySelector("pre.shiki")).not.toBeNull();
     first.unmount();
     const highlights = vi.spyOn(core, "codeToHast");
 
     const second = render(<Message content={content} isStreaming />);
 
-    expect(second.container.querySelector(".traycer-md-shiki")).not.toBeNull();
-    expect(second.container.querySelector(".shiki")).not.toBeNull();
+    expect(second.container.querySelector("pre.shiki")).not.toBeNull();
     expect(highlights).not.toHaveBeenCalled();
   });
 
@@ -336,9 +335,7 @@ describe("streamed fenced code blocks in a hidden chat", () => {
 
     const second = render(<Message content={content} isStreaming />);
 
-    expect(second.container.querySelectorAll(".traycer-md-shiki")).toHaveLength(
-      2,
-    );
+    expect(second.container.querySelectorAll("pre.shiki")).toHaveLength(2);
     expect(highlights).not.toHaveBeenCalled();
   });
 

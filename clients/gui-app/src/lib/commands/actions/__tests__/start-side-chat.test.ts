@@ -15,6 +15,13 @@ import {
   type StartSideChatArgs,
 } from "@/lib/commands/actions/start-side-chat";
 import type { CreateChatCommand } from "@/lib/commands/actions/new-chat";
+import { messageFiles, NO_FILES } from "@/lib/composer/message-files";
+import { testWritePress } from "@/lib/composer/__tests__/file-attachment-fixtures";
+import {
+  deviceFile,
+  docOfDeviceFiles,
+  fileComputer,
+} from "@/lib/composer/__tests__/file-computer-fixtures";
 import type { CreateChatMutationInput } from "@/hooks/epic/use-epic-chat-mutations";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 import { setMobileApp } from "@/lib/mobile-app";
@@ -139,6 +146,7 @@ function baseArgs(overrides: Partial<StartSideChatArgs>): StartSideChatArgs {
     sourceOwnerUserId: null,
     command: "side",
     content: QUESTION_CONTENT,
+    files: NO_FILES,
     settings: SETTINGS,
     accountContext: { type: "PERSONAL" },
     worktreeIntent: null,
@@ -240,6 +248,47 @@ describe("startSideChat", () => {
       expect(handoff?.clientActionId).toBe(
         request.initialMessage?.clientActionId,
       );
+    });
+
+    it("sends the file the step settled with the first message", async () => {
+      const file = await deviceFile("a.csv");
+      const content = docOfDeviceFiles([file]);
+      const computer = fileComputer({
+        hostId: HOST_ID,
+        files: [file],
+        held: [file],
+      });
+      const outcome = await computer.supply(content, testWritePress().press);
+      if (outcome.kind !== "supplied") throw new Error("not supplied");
+      const recorder = createChatRecorder();
+
+      startSideChat(
+        baseArgs({
+          createChat: recorder.createChat,
+          content,
+          files: outcome.files,
+        }),
+      );
+
+      const sent = recorder.calls[0].request.initialMessage?.content;
+      expect(
+        messageFiles(sent ?? EMPTY_CONTENT).map(({ hash }) => hash),
+      ).toEqual([file.hash]);
+    });
+
+    it("does not create a side chat for a file the step did not settle", async () => {
+      const file = await deviceFile("a.csv");
+      const recorder = createChatRecorder();
+
+      expect(
+        startSideChat(
+          baseArgs({
+            createChat: recorder.createChat,
+            content: docOfDeviceFiles([file]),
+          }),
+        ),
+      ).toBeNull();
+      expect(recorder.calls).toEqual([]);
     });
 
     it("does not create a side chat when main cannot save its first message", () => {

@@ -1,10 +1,7 @@
 import { listTerminalsResponseSchemaV23 } from "@traycer/protocol/host/terminal/unary-schemas";
 import type { CanonicalTerminalSessionInfoWithLifecycleOwner } from "@traycer/protocol/host/terminal/unary-schemas";
-import {
-  callHostRpc,
-  parseCanonicalHostResponse,
-  toAgentCliError,
-} from "../internal/host-rpc";
+import { callHostRpc, toAgentCliError } from "../internal/host-rpc";
+import { parseCanonicalHostResponse } from "../internal/canonical-host-response";
 import { resolveEpicId } from "../internal/agent-context";
 import type { CommandFn } from "../runner/runner";
 

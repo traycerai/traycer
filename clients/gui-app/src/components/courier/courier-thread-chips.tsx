@@ -1,13 +1,21 @@
 import type { ReactNode } from "react";
 import { ChevronRight } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
-import { displayTitle } from "@/lib/display-title";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import type { CourierChatScope } from "@/components/courier/courier-chat-scope";
-import { courierClockLabel } from "@/components/courier/courier-time-label";
+import { threadChipWords } from "@/components/courier/courier-thread-chip-words";
+import { courierThreadFindUnitId } from "@/components/courier/courier-find-units";
+import { useCourierBubbleTimeLabel } from "@/components/courier/courier-time-label";
+import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import {
+  formatFullTimestamp,
+  hasRenderableMessageTime,
+} from "@/lib/relative-time";
 import { PersonAvatar } from "@/components/identity/person-avatar";
 import { TaskChatTabMascot } from "@/components/task-bots/bot-mascot";
+import { useTaskChatNameDrag } from "@/components/task-bots/task-panel/use-task-panel-chat-drag";
 import { Button } from "@/components/ui/button";
+import { useThreadStarter } from "@/components/courier/thread-starter";
 import { useMentionNamesInText } from "@/hooks/composer/use-mention-names-in-text";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { useAuthStore, type AuthProfile } from "@/stores/auth/auth-store";
@@ -15,7 +23,6 @@ import { openThread } from "@/lib/bots-in-tasks/open-task-pane";
 import {
   viewerThreadsAt,
   threadPreviewLine,
-  threadPreviewTitle,
 } from "@/lib/bots-in-tasks/start-thread";
 import { cn } from "@/lib/utils";
 import {
@@ -77,11 +84,24 @@ function ThreadChip(props: {
     hostId: thread.hostId,
     chatId: thread.id,
   });
+  const newestLine = useMentionNamesInText(
+    threadPreviewLine(summary?.newest?.text ?? ""),
+    "dropped",
+  );
+  const words = threadChipWords(thread, newestLine);
   const inFront = useThreadInFront(scope.taskId, thread.id);
   const count = summary?.count ?? null;
   const side = CHIP_ALIGN[props.align];
+  const { setNodeRef, onPointerDown, cursorClass } = useTaskChatNameDrag({
+    chatId: thread.id,
+    hostId: thread.hostId,
+    jump: null,
+  });
   return (
-    <div className={cn("flex w-full min-w-0 items-start", side.row)}>
+    <div
+      data-chat-find-unit={courierThreadFindUnitId(thread.id)}
+      className={cn("flex w-full min-w-0 items-start", side.row)}
+    >
       <span
         aria-hidden
         className={cn(
@@ -90,11 +110,14 @@ function ThreadChip(props: {
         )}
       />
       <Button
+        ref={setNodeRef}
+        onPointerDown={onPointerDown}
         type="button"
         variant="card-row"
         size="thread-chip"
-        className={cn("w-fit max-w-lg min-w-0 shrink", side.chip)}
+        className={cn("w-fit max-w-lg min-w-0 shrink", side.chip, cursorClass)}
         data-testid="courier-thread-chip"
+        data-find-include="true"
         aria-current={inFront ? "true" : undefined}
         onClick={() => {
           openThread(scope.taskId, thread.id, null);
@@ -103,15 +126,23 @@ function ThreadChip(props: {
         <span className="flex min-w-0 flex-1 flex-col gap-1">
           <span className="flex min-w-0 items-center gap-2.5">
             <span className="min-w-0 truncate font-semibold text-foreground">
-              {displayTitle(thread.title, "thread")}
+              {words.title}
             </span>
-            <span className="flex shrink-0 items-center gap-0.5 text-ui-sm font-semibold text-info-foreground">
+            <span
+              data-find-skip=""
+              className="flex shrink-0 items-center gap-0.5 text-ui-sm font-semibold text-info-foreground"
+            >
               {count === null || count === 0 ? null : messageCountLabel(count)}
               <ChevronRight className="size-3.5" aria-hidden />
             </span>
           </span>
           {summary === null ? null : (
-            <ThreadChipNewest scope={scope} summary={summary} />
+            <ThreadChipNewest
+              threadId={thread.id}
+              scope={scope}
+              summary={summary}
+              words={words.newest}
+            />
           )}
         </span>
       </Button>
@@ -124,34 +155,56 @@ function ThreadChip(props: {
  * has yet, said only when the whole thread is loaded and holds nothing.
  */
 function ThreadChipNewest(props: {
+  readonly threadId: string;
   readonly scope: CourierChatScope;
   readonly summary: CourierThreadSummary;
+  readonly words: string;
 }): ReactNode {
   const newest = props.summary.newest;
-  const newestLine = useMentionNamesInText(
-    threadPreviewLine(newest?.text ?? ""),
-    "dropped",
-  );
   if (newest === null) {
     return props.summary.count === 0 ? (
-      <span className="truncate text-ui-xs text-muted-foreground">
-        Started by you. No replies yet.
+      <span
+        data-find-skip=""
+        className="truncate text-ui-xs text-muted-foreground"
+      >
+        <ThreadChipStarter threadId={props.threadId} />
+        No replies yet.
       </span>
     ) : null;
   }
   return (
     <span className="flex min-w-0 items-center gap-1.5 text-ui-xs text-muted-foreground">
       <ThreadChipAuthor scope={props.scope} newest={newest} />
-      <span className="min-w-0 flex-1 truncate">
-        {threadPreviewTitle(newestLine)}
-      </span>
-      {newest.at === null ? null : (
-        <span className="shrink-0 tabular-nums">
-          {courierClockLabel(newest.at)}
-        </span>
-      )}
+      <span className="min-w-0 flex-1 truncate">{props.words}</span>
+      {newest.at === null ? null : <ThreadChipTime at={newest.at} />}
     </span>
   );
+}
+
+/** The newest message's Slack-style timestamp on a thread chip. */
+function ThreadChipTime(props: { readonly at: number }): ReactNode {
+  const valid = hasRenderableMessageTime(props.at);
+  const label = useCourierBubbleTimeLabel(valid ? props.at : null);
+  if (label === null) return null;
+  return (
+    <span data-find-skip="" className="shrink-0 tabular-nums">
+      <TooltipWrapper
+        label={formatFullTimestamp(props.at)}
+        side="top"
+        sideOffset={6}
+        align="end"
+      >
+        <time dateTime={new Date(props.at).toISOString()}>{label}</time>
+      </TooltipWrapper>
+    </span>
+  );
+}
+
+/** Who started a thread nobody has written in yet, where that is known. */
+function ThreadChipStarter(props: { readonly threadId: string }): ReactNode {
+  const starter = useThreadStarter(props.threadId, null);
+  if (starter === null) return null;
+  return `Started by ${starter.kind === "you" ? "you" : starter.name}. `;
 }
 
 /** The newest message's writer: the bot's mascot, or a person's picture, and the name. */
@@ -202,11 +255,15 @@ function viewerAsSender(
 
 /**
  * Who wrote last, kept to half the line so a long bot name truncates rather
- * than pushing the line past the chip.
+ * than pushing the line past the chip. Find leaves it out, as it does the
+ * name above a message: it would match on every chip the bot wrote last in.
  */
 function ThreadChipName(props: { readonly name: string }): ReactNode {
   return (
-    <b className="min-w-0 max-w-1/2 truncate font-semibold text-foreground/80">
+    <b
+      data-find-skip=""
+      className="min-w-0 max-w-1/2 truncate font-semibold text-foreground/80"
+    >
       {props.name}
     </b>
   );

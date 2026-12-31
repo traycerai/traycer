@@ -1,13 +1,10 @@
+import type { SandboxListTransport } from "@traycer-clients/shared/host-client/sandbox-control";
+import { type ListRead } from "@traycer/protocol/common/list-read";
 import { invokeRunnerHost } from "./runner-host-invoke";
 import {
   type SandboxSetupBuildCalls,
   type SandboxSetupBuildReturn,
 } from "@traycer-clients/shared/platform/sandbox-setup-builds";
-import type {
-  TeamChatAutoArchiveReadResult,
-  TeamChatAutoArchiveSetRequest,
-  TeamChatAutoArchiveWriteResult,
-} from "@traycer-clients/shared/host-client/team-chat-auto-archive";
 import type { HostOwnershipResult } from "@traycer-clients/shared/host-client/host-ownership";
 import type { TeamComputersResult } from "@traycer-clients/shared/host-client/team-computers";
 import type { TeamComputerInstallTokenResult } from "@traycer-clients/shared/host-client/team-computer-install";
@@ -21,6 +18,10 @@ import type {
   TaskEnvironmentAttachmentRequest,
   TaskEnvironmentAttachmentResult,
 } from "@traycer-clients/shared/host-client/task-environment-attachment";
+import type {
+  TaskMoveCall,
+  TaskMoveResult,
+} from "@traycer-clients/shared/host-client/task-move";
 import type { EnvironmentDirectoryResult } from "@traycer-clients/shared/host-client/environment-directory";
 import type { SandboxCatalogueReadinessRequest } from "@traycer/protocol/host/sandbox-control";
 import { ipcRenderer } from "electron";
@@ -38,6 +39,8 @@ import type {
   MintHostCredentialRequest,
   RetainedStepUpVerifyFetchResult,
   RevokeAllSessionsFetchResult,
+  WhatsNewClaimFetchResult,
+  WhatsNewRelease,
   RevokeUserSessionFetchResult,
   StepUpChallengeFetchResult,
   SandboxAutomationFetchResult,
@@ -66,6 +69,8 @@ import type {
   SandboxVersionPolicyFetchResult,
   UpdateHostVersionPolicyFetchResult,
   UpdateHostVersionPolicyInput,
+  VoiceAnswerFetchResult,
+  VoiceAnswerRequest,
   VoiceAvailabilityFetchResult,
   VoiceSessionEndFetchResult,
   VoiceSessionIndicator,
@@ -157,7 +162,10 @@ export interface AuthBridgeSurface {
   validateAuthTokenIdentity(
     token: string,
   ): Promise<AuthIdentityValidationResult>;
-  listRegisteredHosts(bearerToken: string): Promise<DesktopHostListFetchResult>;
+  listRegisteredHosts(
+    bearerToken: string,
+    read: ListRead | "arrival" | void,
+  ): Promise<DesktopHostListFetchResult>;
   listUserSessions(bearerToken: string): Promise<ListUserSessionsFetchResult>;
   revokeUserSession(
     bearerToken: string,
@@ -165,6 +173,10 @@ export interface AuthBridgeSurface {
     useStepUpCredential: boolean,
   ): Promise<RevokeUserSessionFetchResult>;
   revokeAllSessions(bearerToken: string): Promise<RevokeAllSessionsFetchResult>;
+  claimWhatsNew(
+    bearerToken: string,
+    release: WhatsNewRelease,
+  ): Promise<WhatsNewClaimFetchResult>;
   mintHostCredential(
     bearerToken: string,
     request: MintHostCredentialRequest,
@@ -208,8 +220,13 @@ export interface AuthBridgeSurface {
   listSandboxSetupBuilds: SandboxSetupBuildCalls["listSandboxSetupBuilds"];
   readSandboxSetupBuildLog: SandboxSetupBuildCalls["readSandboxSetupBuildLog"];
   rebuildSandboxSetup: SandboxSetupBuildCalls["rebuildSandboxSetup"];
+  cancelSandboxSetupBuild: SandboxSetupBuildCalls["cancelSandboxSetupBuild"];
   useSandboxSetupBuild: SandboxSetupBuildCalls["useSandboxSetupBuild"];
-  listSandboxes(bearerToken: string): Promise<SandboxListFetchResult>;
+  readonly sandboxListTransport: SandboxListTransport;
+  listSandboxes(
+    bearerToken: string,
+    read: ListRead | void,
+  ): Promise<SandboxListFetchResult>;
   listEnvironments(bearerToken: string): Promise<EnvironmentDirectoryResult>;
   saveAutoPolicy(
     bearerToken: string,
@@ -223,15 +240,20 @@ export interface AuthBridgeSurface {
     bearerToken: string,
     request: BotConnectorSettingsRequest,
   ): Promise<BotConnectorSettingsResult>;
+  taskMove(bearerToken: string, call: TaskMoveCall): Promise<TaskMoveResult>;
   skillsRequest(
     bearerToken: string,
     route: SkillsRoute,
     body: object,
   ): Promise<SkillsRequestResult>;
-  getSandboxCosts(bearerToken: string): Promise<SandboxCostsFetchResult>;
+  getSandboxCosts(
+    bearerToken: string,
+    timezone: string | null,
+  ): Promise<SandboxCostsFetchResult>;
   getSandboxCost(
     bearerToken: string,
     sandboxId: string,
+    timezone: string | null,
   ): Promise<SandboxCostFetchResult>;
   getSandbox(
     bearerToken: string,
@@ -249,6 +271,11 @@ export interface AuthBridgeSurface {
     bearerToken: string,
     request: VoiceSessionMintRequest,
   ): Promise<VoiceSessionMintFetchResult>;
+  answerVoiceCard(
+    bearerToken: string,
+    voiceSessionId: string,
+    request: VoiceAnswerRequest,
+  ): Promise<VoiceAnswerFetchResult>;
   endVoiceSession(
     bearerToken: string,
     voiceSessionId: string,
@@ -325,17 +352,6 @@ export interface AuthBridgeSurface {
   ): Promise<EnvironmentProvidersFetchResult>;
   beginAuthAttempt(): void;
   onAuthCallback(handler: Listener<void>): Disposable;
-
-  getTeamChatAutoArchive(
-    bearerToken: string,
-    teamId: string,
-  ): Promise<TeamChatAutoArchiveReadResult>;
-
-  setTeamChatAutoArchive(
-    bearerToken: string,
-    teamId: string,
-    request: TeamChatAutoArchiveSetRequest,
-  ): Promise<TeamChatAutoArchiveWriteResult>;
 }
 
 export function buildAuthBridge(): AuthBridgeSurface {
@@ -346,10 +362,11 @@ export function buildAuthBridge(): AuthBridgeSurface {
         token,
       ) as Promise<AuthIdentityValidationResult>,
 
-    listRegisteredHosts: (bearerToken) =>
+    listRegisteredHosts: (bearerToken, read) =>
       invokeRunnerHost(
         RunnerHostInvoke.listRegisteredHosts,
         bearerToken,
+        read,
       ) as Promise<DesktopHostListFetchResult>,
 
     listUserSessions: (bearerToken) =>
@@ -371,6 +388,13 @@ export function buildAuthBridge(): AuthBridgeSurface {
         RunnerHostInvoke.revokeAllSessions,
         bearerToken,
       ) as Promise<RevokeAllSessionsFetchResult>,
+
+    claimWhatsNew: (bearerToken, release) =>
+      invokeRunnerHost(
+        RunnerHostInvoke.claimWhatsNew,
+        bearerToken,
+        release,
+      ) as Promise<WhatsNewClaimFetchResult>,
 
     mintHostCredential: (bearerToken, request) =>
       invokeRunnerHost(
@@ -462,6 +486,14 @@ export function buildAuthBridge(): AuthBridgeSurface {
         approval,
       ) as SandboxSetupBuildReturn<"rebuildSandboxSetup">,
 
+    cancelSandboxSetupBuild: (bearer, environmentId, approval) =>
+      invokeRunnerHost(
+        RunnerHostInvoke.cancelSandboxSetupBuild,
+        bearer,
+        environmentId,
+        approval,
+      ) as SandboxSetupBuildReturn<"cancelSandboxSetupBuild">,
+
     useSandboxSetupBuild: (bearer, environmentId, buildId, turnOnCount) =>
       invokeRunnerHost(
         RunnerHostInvoke.useSandboxSetupBuild,
@@ -471,10 +503,23 @@ export function buildAuthBridge(): AuthBridgeSurface {
         turnOnCount,
       ) as SandboxSetupBuildReturn<"useSandboxSetupBuild">,
 
-    listSandboxes: (bearerToken) =>
+    sandboxListTransport: {
+      prepare: () => invokeRunnerHost(RunnerHostInvoke.prepareSandboxList),
+      send: (id, request) =>
+        invokeRunnerHost(RunnerHostInvoke.sendSandboxList, id, request),
+      finish: (id, outcome, patch) =>
+        invokeRunnerHost(
+          RunnerHostInvoke.finishSandboxList,
+          id,
+          outcome,
+          patch,
+        ),
+    },
+    listSandboxes: (bearerToken, read) =>
       invokeRunnerHost(
         RunnerHostInvoke.listSandboxes,
         bearerToken,
+        read,
       ) as Promise<SandboxListFetchResult>,
 
     listEnvironments: (bearerToken) =>
@@ -503,6 +548,12 @@ export function buildAuthBridge(): AuthBridgeSurface {
         bearerToken,
         request,
       ) as Promise<BotConnectorSettingsResult>,
+    taskMove: (bearerToken, call) =>
+      invokeRunnerHost(
+        RunnerHostInvoke.taskMove,
+        bearerToken,
+        call,
+      ) as Promise<TaskMoveResult>,
     skillsRequest: (bearerToken, route, body) =>
       invokeRunnerHost(
         RunnerHostInvoke.skillsRequest,
@@ -511,17 +562,19 @@ export function buildAuthBridge(): AuthBridgeSurface {
         body,
       ) as Promise<SkillsRequestResult>,
 
-    getSandboxCosts: (bearerToken) =>
+    getSandboxCosts: (bearerToken, timezone) =>
       invokeRunnerHost(
         RunnerHostInvoke.getSandboxCosts,
         bearerToken,
+        timezone,
       ) as Promise<SandboxCostsFetchResult>,
 
-    getSandboxCost: (bearerToken, sandboxId) =>
+    getSandboxCost: (bearerToken, sandboxId, timezone) =>
       invokeRunnerHost(
         RunnerHostInvoke.getSandboxCost,
         bearerToken,
         sandboxId,
+        timezone,
       ) as Promise<SandboxCostFetchResult>,
 
     getSandbox: (bearerToken, sandboxId) =>
@@ -550,6 +603,14 @@ export function buildAuthBridge(): AuthBridgeSurface {
         bearerToken,
         request,
       ) as Promise<VoiceSessionMintFetchResult>,
+
+    answerVoiceCard: (bearerToken, voiceSessionId, request) =>
+      invokeRunnerHost(
+        RunnerHostInvoke.answerVoiceCard,
+        bearerToken,
+        voiceSessionId,
+        request,
+      ) as Promise<VoiceAnswerFetchResult>,
 
     endVoiceSession: (bearerToken, voiceSessionId) =>
       invokeRunnerHost(
@@ -632,7 +693,7 @@ export function buildAuthBridge(): AuthBridgeSurface {
         verb,
         gesture,
         timeoutMs,
-        ...(verb === "suspend" && force === true
+        ...((verb === "suspend" || verb === "stop") && force === true
           ? [false, answerOnceRecorded === true, true]
           : answerOnceRecorded === true
             ? [waitForCapacity === true, true]
@@ -698,19 +759,6 @@ export function buildAuthBridge(): AuthBridgeSurface {
     beginAuthAttempt: () => undefined,
 
     onAuthCallback: (handler) => subscribeAuthCallback(handler),
-    getTeamChatAutoArchive: (bearerToken, teamId) =>
-      invokeRunnerHost(
-        RunnerHostInvoke.getTeamChatAutoArchive,
-        bearerToken,
-        teamId,
-      ) as Promise<TeamChatAutoArchiveReadResult>,
-    setTeamChatAutoArchive: (bearerToken, teamId, request) =>
-      invokeRunnerHost(
-        RunnerHostInvoke.setTeamChatAutoArchive,
-        bearerToken,
-        teamId,
-        request,
-      ) as Promise<TeamChatAutoArchiveWriteResult>,
   };
 }
 

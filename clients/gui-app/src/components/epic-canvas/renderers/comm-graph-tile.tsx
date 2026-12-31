@@ -5,15 +5,21 @@
  * preferring the epic session host among available relay candidates.
  *
  * CANVAS PLUS TRANSPORT. The graph fills the tile and a media-player bar is
- * docked under it: play/pause, speed, and a scrubber whose track carries one
- * marker per captured event. The bar gets the FULL merged array while the canvas
- * gets the as-of-cursor prefix - the track spans everything captured, the graph
- * shows everything up to the playhead.
+ * docked under it: play/pause, speed, and a scrubber over the held messages. The
+ * bar shows where the person or play wants to be, and the canvas the picture
+ * (`comm-graph-picture.ts`) at the last such position whose messages are held.
  *
  * The cursor itself is per-epic shared state, so closing and reopening the tile
  * does not rewind the epic's playback position.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   DEFAULT_COMM_GRAPH_VIEW,
@@ -28,17 +34,35 @@ import type {
 import { CommGraphCanvas } from "@/components/epic-canvas/comm-graph/comm-graph-canvas";
 import { CommGraphOfficeCanvas } from "@/components/epic-canvas/comm-graph/office/comm-graph-office-canvas";
 import { OFFICE_VIEWS } from "@/lib/comm-graph/office/views/office-view";
+import { useEpicHasChats } from "@/lib/epic-selectors";
 import type { OfficeViewId } from "@/lib/comm-graph/office/office-types";
 import { officeBenchOverride } from "@/components/epic-canvas/comm-graph/office/office-bench";
 import { OfficeViewPicker } from "@/components/epic-canvas/comm-graph/office/office-view-picker";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { CommGraphViewModeToggle } from "@/components/epic-canvas/comm-graph/comm-graph-view-mode-toggle";
-import { useCommGraphAgents } from "@/components/epic-canvas/comm-graph/use-comm-graph-agents";
+import {
+  useCommGraphAgents,
+  useCommGraphKnownAgents,
+} from "@/components/epic-canvas/comm-graph/use-comm-graph-agents";
 import { useCommGraphJump } from "@/components/epic-canvas/comm-graph/use-comm-graph-jump";
-import { useCommGraphSnapshot } from "@/components/epic-canvas/comm-graph/use-comm-graph-snapshot";
+import { useCommGraphHeldFeed } from "@/components/epic-canvas/comm-graph/use-comm-graph-held-feed";
+import { useCommGraphPlayback } from "@/components/epic-canvas/comm-graph/use-comm-graph-playback";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
-import { useCommGraphTimelineProjection } from "@/components/epic-canvas/comm-graph/use-comm-graph-timeline";
+import {
+  useCommGraphPictureRows,
+  useCommGraphTimelineProjection,
+} from "@/components/epic-canvas/comm-graph/use-comm-graph-timeline";
+import { CommGraphTileLayout } from "@/components/epic-canvas/comm-graph/comm-graph-layout";
+import {
+  CommGraphDetailsContext,
+  CommGraphPairSourceContext,
+  CommGraphSelectionScopeContext,
+} from "@/components/epic-canvas/comm-graph/comm-graph-details-context";
 import { CommGraphTransportBar } from "@/components/epic-canvas/comm-graph/comm-graph-transport-bar";
+import {
+  CommGraphNotice,
+  CommGraphNoticeFrame,
+} from "@/components/epic-canvas/comm-graph/comm-graph-notice";
 import {
   createCommGraphFindAdapter,
   type CommGraphFindRenderer,
@@ -234,11 +258,8 @@ function officeViewForCanvas(
       officeCameraView: resolvedViewId,
     };
   }
-  // THE PROJECTION. `officeCamera` is where the office's framing lives; the
-  // canvas reads a plain camera and is told nothing about the split. `null`
-  // becomes the neutral camera, which is what that canvas reads as "fit
-  // yourself" - and what `isDefaultCommGraphView` then answers `true` for,
-  // so an unframed office still arms auto-fit exactly as it always has.
+  // The canvas reads a plain camera. A neutral camera asks it to choose
+  // the opening framing after it has measured the floor and viewport.
   return { ...view, ...(view.officeCamera ?? NEUTRAL_CAMERA) };
 }
 
@@ -250,7 +271,10 @@ const EMPTY_COMM_GRAPH_FIND_RENDERER: CommGraphFindRenderer = {
   clear: () => undefined,
 };
 
-function EmptyCommGraph(props: { readonly tileInstanceId: string }) {
+function EmptyCommGraph(props: {
+  readonly tileInstanceId: string;
+  readonly notice: ReactNode;
+}) {
   const findAdapter = useMemo(
     () =>
       createCommGraphFindAdapter({
@@ -262,37 +286,49 @@ function EmptyCommGraph(props: { readonly tileInstanceId: string }) {
   useRegisterTileFindAdapter(findAdapter);
 
   return (
-    <div className="flex h-full w-full items-center justify-center p-6 text-center text-ui-sm text-muted-foreground">
-      <p data-testid="comm-graph-empty">
-        No agents in this task yet. The communication graph fills in as agents
-        are created and start talking to each other.
-      </p>
-    </div>
+    <CommGraphNoticeFrame notice={props.notice}>
+      <div className="flex min-h-0 flex-1 items-center justify-center p-6 text-center text-ui-sm text-muted-foreground">
+        <p
+          data-testid="comm-graph-empty"
+          data-comm-graph-empty=""
+          tabIndex={-1}
+          className="outline-hidden"
+        >
+          No agents in this task yet. The communication graph fills in as agents
+          are created and start talking to each other.
+        </p>
+      </div>
+    </CommGraphNoticeFrame>
   );
 }
 
 export function CommGraphTile(props: CommGraphTileProps) {
   const { node, viewTabId } = props;
-  // Only the office draws a model; the node graph asks no host for one.
-  const { nodes: epicAgents, hostIds } = useCommGraphAgents(
-    node.view.mode === "office",
-  );
+  const listed = useCommGraphAgents();
+  const hasChats = useEpicHasChats();
+  // The Epic SESSION's host - the machine this epic tab rides. NOT
+  // `useTabHostId()`: this tile's own binding is the inert placeholder.
+  const tabHostId = useEpicSessionHostId();
+  const held = useCommGraphHeldFeed(node.epicId, listed.hostIds, tabHostId);
+  useCommGraphPlayback(node.epicId, held);
+  const rows = useCommGraphPictureRows(held);
+  const known = useCommGraphKnownAgents(listed, held, {
+    placedEvents: rows.placedEvents,
+    // Only the office draws a model; the node graph asks no host for one.
+    readsModels: node.view.mode === "office",
+  });
   // THE DEV BENCH, substituted as far upstream as there is: everything below -
   // the timeline projection, the visible set, the partition, the plan - runs on
   // whatever this is, so a benched office is the office. `null` in production,
   // where the whole thing folds away. The SUBSCRIPTIONS stay on the real epic's
   // hosts: a synthetic agent's host is a label, not a machine to dial.
-  const agents = officeBenchOverride() ?? epicAgents;
-  // The Epic SESSION's host - the machine this epic tab rides. NOT
-  // `useTabHostId()`: this tile's own binding is the inert placeholder.
-  const tabHostId = useEpicSessionHostId();
-  const snapshot = useCommGraphSnapshot(node.epicId, hostIds, tabHostId);
-  const projection = useCommGraphTimelineProjection(
-    node.epicId,
-    snapshot.events,
-    agents,
-    snapshot.lastArrival,
-  );
+  const bench = officeBenchOverride();
+  const epicAgents = bench ?? known.nodes;
+  const projection = useCommGraphTimelineProjection(node.epicId, held, rows, {
+    nodes: bench ?? known.placeableNodes,
+    namedOnlyIds: known.namedOnlyIds,
+    foreignEndOf: known.foreignEndOf,
+  });
   const updateView = useEpicCanvasStore((s) => s.updateCommGraphTileViewInTab);
   const updateCamera = useEpicCanvasStore(
     (s) => s.updateCommGraphTileCameraInTab,
@@ -303,15 +339,14 @@ export function CommGraphTile(props: CommGraphTileProps) {
   // The detail panels jump to source exactly like the timeline rows do - same
   // resolver, same degrade for `origin: null`.
   const {
-    canOpenAgentForEvent,
     canJump,
     jump,
     canJumpToSender,
     jumpToSender,
     canJumpToCreated,
     jumpToCreated,
-    openAgent,
-  } = useCommGraphJump(node.epicId, agents, projection.asOfEvents);
+    openerOf,
+  } = useCommGraphJump(node.epicId, epicAgents);
 
   // The CAMERA, patched. A renderer knows where it has been panned to and
   // nothing else, and its write lands on a debounce - so a whole-value write
@@ -360,10 +395,11 @@ export function CommGraphTile(props: CommGraphTileProps) {
   );
 
   const canvasKey = `${node.view.mode}:${resolvedViewId}`;
+  const agents = projection.placedAgents;
   const drawReady = agents.length > 0 && node.view.mode === "office";
 
   // Only the cloud relay can declare its initial history caught up.
-  const feedSettled = snapshot.initialHistoryCaughtUp;
+  const feedSettled = held.opened;
 
   const viewForCanvas = useMemo(
     () => officeViewForCanvas(node.view, resolvedViewId, witnessedMove),
@@ -538,8 +574,17 @@ export function CommGraphTile(props: CommGraphTileProps) {
     [node.id, node.view, resolvedViewId, updateView, viewTabId],
   );
 
-  if (agents.length === 0) {
-    return <EmptyCommGraph tileInstanceId={node.instanceId} />;
+  const notice = <CommGraphNotice epicId={node.epicId} held={held} />;
+  const hasMessages =
+    held.events.length > 0 || held.older === "more" || held.newer === "more";
+  // Not `agents`: where nobody has a place, the canvas still holds an open
+  // detail panel, and the bar leads to a position that shows somebody.
+  if (epicAgents.length === 0 && !hasChats && !hasMessages) {
+    return (
+      <CommGraphTileLayout bar={null}>
+        <EmptyCommGraph tileInstanceId={node.instanceId} notice={notice} />
+      </CommGraphTileLayout>
+    );
   }
 
   // ONE props object for both renderings: they are two drawings of the same
@@ -551,11 +596,17 @@ export function CommGraphTile(props: CommGraphTileProps) {
     // both speak the same adapter contract, so switching mode re-registers
     // rather than leaving the tile without a find surface.
     tileInstanceId: node.instanceId,
+    epicAgents,
     agents,
     agentIds: projection.visibleAgentIds,
-    events: projection.asOfEvents,
-    hosts: snapshot.hosts,
+    events: rows.drawnEvents,
+    placedEvents: rows.placedEvents,
+    asOfEvents: rows.asOfEvents,
+    foreignEndOf: known.foreignEndOf,
+    held,
+    hosts: held.hosts,
     initialHistoryCaughtUp: feedSettled,
+    position: held.position,
     playing: projection.playing,
     pulse: projection.pulse,
     pulseKey: projection.pulseEventKey,
@@ -566,49 +617,50 @@ export function CommGraphTile(props: CommGraphTileProps) {
       <CommGraphViewModeToggle
         mode={node.view.mode}
         onModeChange={handleModeChange}
-        // The office lays its chrome out as one ROW and places this in it; the
-        // node graph has no row, so there the toggle keeps pinning itself to
-        // the canvas's top-right corner.
-        className={node.view.mode === "office" ? "static" : undefined}
       />
     ),
+    notice,
     // NOT `node.view`: a camera framed under another office is neutralised
     // before the canvas is built from it, never after.
     view: viewForCanvas,
     onCameraChange: handleCameraChange,
-    canOpenAgentForEvent,
     canJump,
     onJump: jump,
     canJumpToSender,
     onJumpToSender: jumpToSender,
     canJumpToCreated,
     onJumpToCreated: jumpToCreated,
-    onOpenAgent: openAgent,
+    openerOf,
   };
 
   return (
-    <div className="flex h-full min-h-0 w-full min-w-0 flex-col">
-      <div className="min-h-0 min-w-0 flex-1">
-        {node.view.mode === "office" ? (
-          <CommGraphOfficeCanvas
-            key={canvasKey}
-            {...canvasProps}
-            onCameraChange={handleOfficeCameraChange}
-            officeView={OFFICE_VIEWS[resolvedViewId]}
-            ready={drawReady}
-            onRegisterFlush={registerOfficeFlush}
-            viewPicker={
-              <OfficeViewPicker
-                choice={choice}
-                onChoose={handleOfficeViewChange}
+    <CommGraphTileLayout
+      bar={<CommGraphTransportBar epicId={node.epicId} held={held} />}
+    >
+      <CommGraphSelectionScopeContext value={held.selectionScope}>
+        <CommGraphDetailsContext value={held.readDetails}>
+          <CommGraphPairSourceContext value={held.pairSource}>
+            {node.view.mode === "office" ? (
+              <CommGraphOfficeCanvas
+                key={canvasKey}
+                {...canvasProps}
+                onCameraChange={handleOfficeCameraChange}
+                officeView={OFFICE_VIEWS[resolvedViewId]}
+                ready={drawReady}
+                onRegisterFlush={registerOfficeFlush}
+                viewPicker={
+                  <OfficeViewPicker
+                    choice={choice}
+                    onChoose={handleOfficeViewChange}
+                  />
+                }
               />
-            }
-          />
-        ) : (
-          <CommGraphCanvas {...canvasProps} />
-        )}
-      </div>
-      <CommGraphTransportBar epicId={node.epicId} events={snapshot.events} />
-    </div>
+            ) : (
+              <CommGraphCanvas {...canvasProps} />
+            )}
+          </CommGraphPairSourceContext>
+        </CommGraphDetailsContext>
+      </CommGraphSelectionScopeContext>
+    </CommGraphTileLayout>
   );
 }

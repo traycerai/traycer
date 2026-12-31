@@ -19,6 +19,7 @@ vi.mock(
 
 const olderHostUpdate = vi.hoisted(() => ({
   update: vi.fn(),
+  stopWork: null,
   pending: false,
   writable: true,
   remotePending: false,
@@ -58,9 +59,14 @@ import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { HostLeaseSnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
-import { HostUpdateRequiredSlot } from "@/components/settings/panels/host-overview-panel";
+import { HostUpdateRequiredSlot } from "@/components/settings/host-scope/host-update-required-slot";
 import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
-import type { HostHealthState } from "@/components/settings/host-scope/host-health";
+import { clientFloorRefusal } from "@/components/host/__tests__/client-floor-fixture";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  deriveHostHealth,
+  type HostHealthState,
+} from "@/components/settings/host-scope/host-health";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 
 /**
@@ -152,6 +158,51 @@ describe("<HostUpdateRequiredSlot />", () => {
     renderSlot("update-required");
 
     expect(updateButton().textContent).toBe("Update now");
+  });
+
+  it("directs the user to update the app when this computer rejects the client", () => {
+    const lease: HostLeaseSnapshot = {
+      hostId: "host-a",
+      status: "dead",
+      dead: {
+        reason: "incompatible",
+        detail: {
+          code: "INCOMPATIBLE",
+          hostVersion: null,
+          minSupportedVersion: null,
+          clientCompatibility:
+            clientFloorRefusal().clientCompatibilityRequirement,
+        },
+      },
+    };
+    seedLeases([lease]);
+    const health = deriveHostHealth({
+      lease,
+      authorityAttached: true,
+      item: null,
+      isLocalMachine: true,
+      hasLiveSession: false,
+      service: undefined,
+      nowMs: Date.now(),
+    });
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <HostUpdateRequiredSlot
+          host={hostScopeOptionFixture({
+            hostId: "host-a",
+            name: "Laptop",
+            isLocalMachine: true,
+            health,
+          })}
+        />
+      </QueryClientProvider>,
+    );
+    expect(health.label).toBe("App update required");
+    expect(health.detail).toBe(
+      "Update the Traycer app to connect to this computer.",
+    );
+    expect(screen.queryByTestId("host-scope-update-host")).toBeNull();
+    expect(screen.getByRole("button", { name: "Reload" })).toBeTruthy();
   });
 
   it("withholds a generic incompatible lease when the card's health word is stopped", () => {

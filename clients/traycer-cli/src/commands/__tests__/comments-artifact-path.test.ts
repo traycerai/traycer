@@ -211,3 +211,51 @@ describe("comments set-status artifact path normalization (CLI-022)", () => {
     });
   });
 });
+
+describe("comments list of a comment on a drawn item", () => {
+  it("keeps the item's key, and names it in the printed thread", async () => {
+    const data = {
+      createdByUserId: "user-1",
+      anchorKind: "canvas-point",
+      page: "page-1",
+      x: 10,
+      y: -4,
+      noteId: "note-7",
+    };
+    rpcMock.mockResolvedValue({
+      artifacts: [
+        {
+          artifactPath: "canvases/study",
+          kind: "canvas",
+          title: "Study",
+          warning: null,
+          threads: [
+            {
+              thread: {
+                threadId: "thread-1",
+                resolved: false,
+                createdAt: 1,
+                comments: [],
+                data,
+              },
+              anchorStatus: "present",
+              anchorOrder: null,
+              anchorWarning: null,
+            },
+          ],
+        },
+      ],
+    });
+
+    const result = await buildCommentsListCommand({
+      epicId: null,
+      artifactPaths: [],
+      status: null,
+    })(fakeCtx());
+
+    expect(result.data).toMatchObject({
+      artifacts: [{ threads: [{ thread: { data } }] }],
+    });
+    expect(result.human).toContain('note="note-7"');
+  });
+});

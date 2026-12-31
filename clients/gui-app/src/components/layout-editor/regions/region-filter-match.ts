@@ -8,8 +8,9 @@ import {
   SURFACE_GROUPS,
   type SurfaceGroupId,
 } from "@/components/layout-editor/regions/region-grammar";
+import type { SettingsAvailabilityContext } from "@/lib/settings/settings-availability";
 import type { LayoutFacts } from "@/components/layout-editor/regions/row-availability";
-import { LAYOUT } from "@/components/settings/panels/layout-settings.definitions";
+import { APPEARANCE } from "@/components/settings/panels/appearance-settings.definitions";
 import type { HighlightRange } from "@/lib/git/path-highlight";
 import { effectiveLayoutValues } from "@/lib/layout/layout-presets";
 import type { LayoutSnapshot } from "@/lib/layout/layout-snapshot";
@@ -62,12 +63,13 @@ export interface LayoutFindResult {
 /**
  * Every area whose name the query matches, then every setting it matches:
  * name matches first, then options, state words and keywords, each in the
- * registry's reading order.
+ * registry's reading order. An area's own keywords rank with the settings'.
  */
 export function layoutFindResults(
   query: string,
   snapshot: LayoutSnapshot,
   facts: LayoutFacts,
+  shell: SettingsAvailabilityContext | undefined,
 ): ReadonlyArray<LayoutFindResult> {
   if (query.trim().length === 0) return [];
   const values = effectiveLayoutValues(snapshot.basePreset, snapshot.overrides);
@@ -87,19 +89,24 @@ export function layoutFindResults(
   };
 
   for (const area of SURFACE_GROUPS) {
-    add(wordStartMatch(area.label, query) === null ? null : -1, {
+    const named = wordStartMatch(area.label, query) !== null;
+    const areaKeyword = named
+      ? null
+      : firstMatch(APPEARANCE.definitions[area.id].keywords, query);
+    add(named ? -1 : rowRank(false, areaKeyword), {
       key: `area:${area.id}`,
       kind: "area",
       area: area.id,
       region: null,
       anchor: null,
       label: area.label,
-      detail: null,
+      detail: areaKeyword,
     });
-    const rows = Object.values(LAYOUT.definitions).filter(
+    const rows = Object.values(APPEARANCE.definitions).filter(
       (definition) => definition.kind === "row" && definition.group === area.id,
     );
     for (const row of rows) {
+      if (shell !== undefined && !row.availableWhen(shell)) continue;
       const keyword = firstMatch(row.keywords, query);
       add(rowRank(wordStartMatch(row.label, query) !== null, keyword), {
         key: row.key,

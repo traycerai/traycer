@@ -198,6 +198,11 @@ const minuteClock = createSharedClock(MINUTE_MS);
 const { subscribe } = minuteClock;
 const sampledNowOf = minuteClock.sampledNow;
 
+/** Subscribe to the shared 60s clock for leaf timestamp hooks. */
+export const subscribeMinuteClock = subscribe;
+/** Current sample of the shared 60s clock, for `useSyncExternalStore`. */
+export const sampledMinuteNow = sampledNowOf;
+
 /**
  * The SECOND clock, for the provider-fallback grace countdown alone.
  *
@@ -232,6 +237,14 @@ export function formatRelativeTimestamp(
   if (hours < 24) return `${hours}h ago`;
   if (days === 1) return "Yesterday";
   return formatShortDate(createdAt, now);
+}
+
+/** A time inside a sentence: "built just now", "built 4h ago", "built Mar 5". */
+export function relativeTimeInSentence(at: number, now: number): string {
+  const label = formatRelativeTimestamp(at, now);
+  return label === "Just now" || label === "Yesterday"
+    ? label.toLowerCase()
+    : label;
 }
 
 /**
@@ -466,20 +479,37 @@ function isSameLocalDay(a: number, b: number): boolean {
   );
 }
 
-function formatDayScopedTime(
-  timestamp: number,
-  now: number,
-  precision: MessageTimePrecision,
-): string {
-  // No `hour12` here, unlike `formatResetDateTime`. A transcript stamp reads
-  // down a column of times the viewer scans, so it should be written the way
-  // their own locale writes a clock - "15:45" where that is the convention.
-  const time = new Date(timestamp).toLocaleTimeString(
+// Date.toLocaleTimeString with options creates a formatter for each call.
+// Share it across rows with the same sample, without pinning the viewer's
+// default locale or time zone across clock updates.
+const messageClocks = new Map<
+  MessageTimePrecision,
+  { sample: number; formatter: Intl.DateTimeFormat }
+>();
+
+function messageClock(sample: number, precision: MessageTimePrecision) {
+  const cached = messageClocks.get(precision);
+  if (cached?.sample === sample) return cached.formatter;
+  const formatter = new Intl.DateTimeFormat(
     undefined,
     precision === "second"
       ? { hour: "numeric", minute: "2-digit", second: "2-digit" }
       : { hour: "numeric", minute: "2-digit" },
   );
+  messageClocks.set(precision, { sample, formatter });
+  return formatter;
+}
+
+function formatDayScopedTime(
+  timestamp: number,
+  now: number,
+  formatter: Intl.DateTimeFormat,
+): string {
+  const date = new Date(timestamp);
+  // Intl.format throws for an invalid instant. Date returned "Invalid Date".
+  const time = Number.isNaN(date.getTime())
+    ? date.toString()
+    : formatter.format(date);
   if (isSameLocalDay(timestamp, now)) return time;
   return `${formatShortDate(timestamp, now)}, ${time}`;
 }
@@ -500,7 +530,7 @@ function formatDayScopedTime(
  * form for a component that must survive a day rollover.
  */
 export function formatMessageTime(timestamp: number, now: number): string {
-  return formatDayScopedTime(timestamp, now, "minute");
+  return formatDayScopedTime(timestamp, now, messageClock(now, "minute"));
 }
 
 /**
@@ -512,7 +542,24 @@ export function formatMessageTimeWithSeconds(
   timestamp: number,
   now: number,
 ): string {
-  return formatDayScopedTime(timestamp, now, "second");
+  return formatDayScopedTime(timestamp, now, messageClock(now, "second"));
+}
+
+/**
+ * When something came, for a narrow column of a list: the time alone today,
+ * then "Yesterday", then the date.
+ */
+export function formatTimeOrDay(timestamp: number, now: number): string {
+  if (isSameLocalDay(timestamp, now)) return formatMessageTime(timestamp, now);
+  const today = new Date(now);
+  const yesterday = new Date(
+    today.getFullYear(),
+    today.getMonth(),
+    today.getDate() - 1,
+  );
+  return isSameLocalDay(timestamp, yesterday.getTime())
+    ? "Yesterday"
+    : formatShortDate(timestamp, now);
 }
 
 /**
@@ -553,24 +600,41 @@ export function formatFullTimestamp(timestamp: number): string {
   });
 }
 
-/**
- * {@link formatMessageTime} bound to the shared 60s clock.
- *
- * The subscription is there for one transition only: a stamp showing "3:45 PM"
- * has to become "Sep 10, 3:45 PM" once the day rolls over under a tab left
- * open overnight. Reading the clock at render time instead would freeze the
- * label at whatever the last render happened to observe, which is not coarse
- * but wrong.
- *
- * Same leaf-component guidance as {@link useRelativeTimestamp}: call it from a
- * small leaf (`<ChatMessageTimestamp />`) so the tick repaints that one element
- * rather than the transcript row around it.
- */
+interface MessageDay {
+  readonly key: string;
+  readonly now: number;
+  readonly formatter: Intl.DateTimeFormat;
+}
+
+let lastMessageDay: { sample: number; day: MessageDay } | undefined;
+
+// A new subscription can resample the clock on every scroll. A stamp
+// already drawn only needs to change on a local day or format change.
+function sampledMessageDay(): MessageDay {
+  const sample = sampledNowOf();
+  if (lastMessageDay?.sample === sample) return lastMessageDay.day;
+  const formatter = messageClock(sample, "minute");
+  const key = JSON.stringify([
+    new Date(sample).toDateString(),
+    formatter.resolvedOptions(),
+  ]);
+  const day =
+    lastMessageDay?.day.key === key
+      ? lastMessageDay.day
+      : { key, now: sample, formatter };
+  lastMessageDay = { sample, day };
+  return day;
+}
+
 export function useMessageTime(timestamp: number): string {
-  // Using the returned sample lets the React Compiler key the label on
-  // both the current time and `timestamp`.
-  const now = useSyncExternalStore(subscribe, sampledNowOf, sampledNowOf);
-  return formatMessageTime(timestamp, now);
+  // Use the returned snapshot for both inputs so the React Compiler
+  // cannot cache the first label across midnight or a time zone change.
+  const day = useSyncExternalStore(
+    subscribe,
+    sampledMessageDay,
+    sampledMessageDay,
+  );
+  return formatDayScopedTime(timestamp, day.now, day.formatter);
 }
 
 /**

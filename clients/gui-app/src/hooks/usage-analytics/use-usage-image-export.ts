@@ -31,6 +31,8 @@ export interface UseUsageImageExportParams {
    */
   readonly getExportNode: () => HTMLElement | null;
   readonly fileName: string;
+  /** What the toasts call the picture. */
+  readonly subject: "usage" | "dashboard";
   /** Heading drawn above the captured region ("Usage"). */
   readonly heading: string;
   /** Muted line beside the heading (scope or date range) - `null` for none. */
@@ -128,6 +130,7 @@ export function useUsageImageExport(
   const {
     getExportNode,
     fileName,
+    subject,
     heading,
     subheading,
     errorSource,
@@ -167,7 +170,9 @@ export function useUsageImageExport(
           action: "copy",
           source: analyticsSource,
         });
-        toast.success("Usage image copied");
+        toast.success(
+          subject === "usage" ? "Usage image copied" : "Dashboard image copied",
+        );
         return;
       }
       // `null` is the user cancelling the picker or the sheet - a no-op, not
@@ -188,8 +193,8 @@ export function useUsageImageExport(
     onError: (err, input) => {
       if (input.action === "copy") {
         appLogger.errorSummary("[usage] image copy failed", {}, err);
-        reportableErrorToast("Failed to copy usage image", undefined, {
-          title: "Could not copy usage image",
+        reportableErrorToast(`Failed to copy ${subject} image`, undefined, {
+          title: `Could not copy ${subject} image`,
           message: null,
           code: null,
           source: errorSource,
@@ -198,8 +203,8 @@ export function useUsageImageExport(
       }
       if (input.action === "share") {
         appLogger.errorSummary("[usage] image share failed", {}, err);
-        reportableErrorToast("Failed to share usage image", undefined, {
-          title: "Could not share usage image",
+        reportableErrorToast(`Failed to share ${subject} image`, undefined, {
+          title: `Could not share ${subject} image`,
           message: null,
           code: null,
           source: errorSource,
@@ -207,8 +212,8 @@ export function useUsageImageExport(
         return;
       }
       appLogger.errorSummary("[usage] image download failed", {}, err);
-      reportableErrorToast("Failed to download usage image", undefined, {
-        title: "Could not download usage image",
+      reportableErrorToast(`Failed to download ${subject} image`, undefined, {
+        title: `Could not download ${subject} image`,
         message: null,
         code: null,
         source: errorSource,

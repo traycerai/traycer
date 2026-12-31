@@ -58,6 +58,15 @@ import {
  * computer runs an older Traycer is not, though it states its kind.
  */
 
+const assistant = vi.hoisted(() => ({ task: false }));
+vi.mock("@/hooks/epic/use-is-assistant-task", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/epic/use-is-assistant-task")
+  >()),
+  useIsAssistantTask: (epicId: string | null) =>
+    assistant.task && epicId === EPIC_ID,
+}));
+
 const EPIC_ID = "epic-bubble-thread";
 const HOST = "host-bubble";
 const BOT = "bot-1";
@@ -73,6 +82,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  assistant.task = false;
   cleanup();
   useChatDrafts.setState(new Map(), true);
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
@@ -94,7 +104,7 @@ function BubbleOfBot(props: {
     <CourierBubbleActions
       scope={scope}
       author="Bot"
-      anchor={{ messageId: "m-1", at: null, text: "hello" }}
+      anchor={{ messageId: "m-1", at: null, text: "hello", from: "bot" }}
       rowId="m-1"
       quoted={{ kind: "message", messageId: "m-1" }}
       details={null}
@@ -160,6 +170,14 @@ describe("a bot's bubble's actions", () => {
 });
 
 describe("a bot's bubble", () => {
+  it("offers no Create thread in the assistant task", () => {
+    assistant.task = true;
+    renderBubble(null);
+
+    expect(screen.getByRole("button", { name: "Reply" })).not.toBeNull();
+    expect(offersCreateThread()).toBe(false);
+  });
+
   it("offers Create thread while the bot is a stated bot a person may write to", () => {
     renderBubble(null);
 
@@ -211,7 +229,7 @@ function BubbleOf(props: {
     <CourierBubbleActions
       scope={scope}
       author="Bot"
-      anchor={{ messageId: "m-1", at: null, text: "hello" }}
+      anchor={{ messageId: "m-1", at: null, text: "hello", from: "bot" }}
       rowId={props.rowId}
       quoted={{ kind: "message", messageId: "m-1" }}
       details={null}
@@ -509,8 +527,8 @@ describe("a bubble in a thread's conversation", () => {
           carriedInterviews: "settled",
           sourceOwnerUserId: "owner-1",
         },
-        titlePrefix: null,
       },
+      startMessage: { from: "bot", text: "hello" },
       submission: null,
     });
     const chats = __getOpenEpicRegistryForTests()
@@ -570,6 +588,7 @@ describe("a bubble in the bot's own conversation", () => {
     expect(draft).toMatchObject({
       thread: { botChatId: BOT, anchorMessageId: "m-1", anchorAt: null },
       fork: null,
+      startMessage: { from: "bot", text: "hello" },
       submission: null,
     });
     expect(start).not.toHaveBeenCalled();

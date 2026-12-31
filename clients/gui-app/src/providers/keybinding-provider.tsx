@@ -45,6 +45,7 @@ import {
 import { selectLandingTerminalSurfaceActive } from "@/components/home/terminal-panel/landing-terminal-surface-binding";
 import { useKeybindingStore } from "@/stores/settings/keybinding-store";
 import { useTabsStore } from "@/stores/tabs/store";
+import { useTileFindStore } from "@/stores/tile-find";
 import { isTextHistoryShortcut } from "@traycer-clients/shared/keybindings/text-history-shortcut";
 import { focusBrowserAddressForShortcut } from "@/lib/browser-view/tiles/browser-address-shortcut";
 import { openDialogSurfaces } from "@/components/ui/dialog-surfaces";
@@ -302,6 +303,7 @@ export function KeybindingProvider(props: KeybindingProviderProps) {
     const cleanLeaderModifierFromEvent = (
       event: KeyboardEvent,
     ): LeaderModifier | null => {
+      if (isMac() && event.ctrlKey) return null;
       const modKeyHeld = hasPlatformModKey(event);
       const cleanMod = modKeyHeld && !event.altKey && !event.shiftKey;
       const cleanAlt = event.altKey && !modKeyHeld && !event.shiftKey;
@@ -336,7 +338,7 @@ export function KeybindingProvider(props: KeybindingProviderProps) {
     };
 
     const skipAppActions = (event: KeyboardEvent): boolean => {
-      if (isAnyDialogOpen()) {
+      if (isAnyDialogOpen() && !findsInExpandedPage(event)) {
         if (hasLeaderModifier(event)) spendHintSession();
         else resetHintSession();
         return true;
@@ -761,4 +763,18 @@ function isAnyDialogOpen(): boolean {
     if (node.dataset.leaderScope === undefined) return true;
   }
   return false;
+}
+
+/**
+ * An expanded page or canvas is a modal dialog, and it is still its tile's own
+ * content with the tile's find bar drawn in it. So the find keys pass that
+ * dialog; any other dialog takes the find bar's owner away.
+ */
+function findsInExpandedPage(event: KeyboardEvent): boolean {
+  const kind = useTileFindStore.getState().activeOwner?.tileKind;
+  if (kind !== "html" && kind !== "canvas") return false;
+  const chord = resolveMatchingChord(event);
+  const actionId =
+    chord === null ? undefined : findActionMatchForChord(chord)?.actionId;
+  return actionId === "tile.find.open" || actionId === "tile.find.next";
 }

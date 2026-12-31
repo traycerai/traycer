@@ -69,6 +69,7 @@ import {
   acknowledgeRemotePartitionForget,
   browserRemotePartitionsFilePath,
   flushPendingRemotePartitionWriteBack,
+  followListedMachines,
   initRemotePartitionStore,
   MAX_PENDING_REMOTE_REMOVALS,
   PENDING_REMOVAL_DELTA_BATCH,
@@ -1182,6 +1183,210 @@ describe("remote-partition-store", () => {
           (delta) => delta.removalId,
         ),
       ).toEqual(["removal-host-2"]);
+    });
+  });
+
+  describe("followListedMachines", () => {
+    const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1_000;
+    const START = 1_700_000_000_000;
+    const NONE_LISTED: ReadonlySet<string> = new Set();
+
+    async function recordMachine(
+      userId: string,
+      hostId: string,
+    ): Promise<string> {
+      const partition = remotePartitionFor(userId, hostId);
+      await recordRemotePartition({ userId, hostId, partition });
+      return partition;
+    }
+
+    it("removes a profile 30 days after its machine was first missing, and not a moment earlier", async () => {
+      const partition = await recordMachine("user-a", "host-1");
+
+      await followListedMachines("user-a", NONE_LISTED, START);
+      await followListedMachines(
+        "user-a",
+        NONE_LISTED,
+        START + THIRTY_DAYS_MS - 1,
+      );
+      expect(electronState.storageClears).toEqual([]);
+      expect(remotePartitionsOfUser("user-a")).toEqual([partition]);
+
+      await followListedMachines("user-a", NONE_LISTED, START + THIRTY_DAYS_MS);
+      expect(electronState.storageClears).toEqual([partition]);
+      expect(remotePartitionsOfUser("user-a")).toEqual([]);
+    });
+
+    it("starts over for a machine that is listed again", async () => {
+      const partition = await recordMachine("user-a", "host-1");
+      const listed: ReadonlySet<string> = new Set(["host-1"]);
+      const DAY_MS = 24 * 60 * 60 * 1_000;
+
+      await followListedMachines("user-a", NONE_LISTED, START);
+      await followListedMachines("user-a", listed, START + 10 * DAY_MS);
+      await followListedMachines("user-a", NONE_LISTED, START + 11 * DAY_MS);
+      await followListedMachines(
+        "user-a",
+        NONE_LISTED,
+        START + 11 * DAY_MS + THIRTY_DAYS_MS - 1,
+      );
+      expect(remotePartitionsOfUser("user-a")).toEqual([partition]);
+
+      await followListedMachines(
+        "user-a",
+        NONE_LISTED,
+        START + 11 * DAY_MS + THIRTY_DAYS_MS,
+      );
+      expect(remotePartitionsOfUser("user-a")).toEqual([]);
+    });
+
+    it("leaves another account's profiles untouched, however long they are missing from this account's list", async () => {
+      const own = await recordMachine("user-a", "host-1");
+      const other = await recordMachine("user-b", "host-1");
+
+      await followListedMachines("user-a", NONE_LISTED, START);
+      await followListedMachines("user-a", NONE_LISTED, START + THIRTY_DAYS_MS);
+
+      expect(electronState.storageClears).toEqual([own]);
+      expect(remotePartitionsOfUser("user-b")).toEqual([other]);
+    });
+
+    it("keeps the date across a restart", async () => {
+      const partition = await recordMachine("user-a", "host-1");
+      await followListedMachines("user-a", NONE_LISTED, START);
+
+      await initRemotePartitionStore(browserRemotePartitionsFilePath());
+      await followListedMachines(
+        "user-a",
+        NONE_LISTED,
+        START + THIRTY_DAYS_MS - 1,
+      );
+      expect(remotePartitionsOfUser("user-a")).toEqual([partition]);
+      await followListedMachines("user-a", NONE_LISTED, START + THIRTY_DAYS_MS);
+
+      expect(remotePartitionsOfUser("user-a")).toEqual([]);
+    });
+
+    it("tries a removal that failed again on the next read", async () => {
+      const partition = await recordMachine("user-a", "host-1");
+      await followListedMachines("user-a", NONE_LISTED, START);
+      setRemotePartitionRemovalHook(async () => {
+        throw new Error("clear failed");
+      });
+
+      await expect(
+        followListedMachines("user-a", NONE_LISTED, START + THIRTY_DAYS_MS),
+      ).rejects.toThrow("clear failed");
+      expect(remotePartitionsOfUser("user-a")).toEqual([partition]);
+
+      setRemotePartitionRemovalHook(async () => undefined);
+      await followListedMachines(
+        "user-a",
+        NONE_LISTED,
+        START + THIRTY_DAYS_MS + 1,
+      );
+
+      expect(remotePartitionsOfUser("user-a")).toEqual([]);
+    });
+
+    it.each<[string, () => Promise<void>, () => boolean]>([
+      [
+        "a forget",
+        () => recordPendingRemotePartitionForget("user-a", "host-1", 5_000),
+        () =>
+          remotePartitionEntryFor("user-a", "host-1")?.pendingForgetAt ===
+          5_000,
+      ],
+      [
+        "a removal waiting to be sent",
+        () =>
+          recordPendingRemotePartitionRemovals({
+            userId: "user-a",
+            hostId: "host-1",
+            domain: "example.com",
+            removedKeys: [
+              {
+                domain: "example.com",
+                name: "sid",
+                path: "/",
+                valueDigest: null,
+              },
+            ],
+            presentCookies: [],
+            capturedAt: 1_000,
+          }),
+        () =>
+          remotePartitionEntryFor("user-a", "host-1")?.pendingRemovals
+            .length === 1,
+      ],
+      [
+        "an unanswered removal",
+        () =>
+          recordUnansweredRemotePartitionRemoval({
+            userId: "user-a",
+            hostId: "host-1",
+            removalId: "removal-1",
+            delta: {
+              domain: "example.com",
+              cookies: [],
+              removedKeys: [
+                {
+                  domain: "example.com",
+                  name: "sid",
+                  path: "/",
+                  valueDigest: null,
+                },
+              ],
+              capturedAt: 1_000,
+              removalId: "removal-1",
+            },
+          }),
+        () =>
+          unansweredRemotePartitionRemovals("user-a", "host-1").length === 1,
+      ],
+    ])(
+      "wipes the data of a profile whose home is still owed %s, and keeps its row and that list",
+      async (_label, owe, stillOwed) => {
+        const partition = await recordMachine("user-a", "host-1");
+        await owe();
+
+        await followListedMachines("user-a", NONE_LISTED, START);
+        await followListedMachines(
+          "user-a",
+          NONE_LISTED,
+          START + THIRTY_DAYS_MS,
+        );
+
+        expect(electronState.storageClears).toEqual([partition]);
+        expect(remotePartitionEntryFor("user-a", "host-1")).not.toBeNull();
+        expect(stillOwed()).toBe(true);
+      },
+    );
+
+    it("writes the wait beside the index, which a desktop that reads rows strictly still reads whole", async () => {
+      const partition = await recordMachine("user-a", "host-1");
+      await recordMachine("user-a", "host-2");
+
+      await followListedMachines("user-a", new Set(["host-2"]), START);
+
+      const index = JSON.parse(
+        await readFile(browserRemotePartitionsFilePath(), "utf8"),
+      ) as { readonly entries: readonly unknown[] };
+      expect(
+        index.entries.map(
+          (row) => releasedIndexRowSchema.safeParse(row).success,
+        ),
+      ).toEqual([true, true]);
+      const waiting = JSON.parse(
+        await readFile(
+          join(
+            electronState.userDataDir,
+            "browser-remote-partition-missing-machines.json",
+          ),
+          "utf8",
+        ),
+      ) as { readonly missingSince: Record<string, number> };
+      expect(waiting.missingSince).toEqual({ [partition]: START });
     });
   });
 });

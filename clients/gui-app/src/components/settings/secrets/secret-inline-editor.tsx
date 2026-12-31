@@ -9,6 +9,13 @@ import {
 } from "react";
 import { SecretsFormSubmit } from "@/components/settings/secrets/secrets-list-layout";
 import { pendingFocusProps } from "@/components/settings/secrets/use-secrets-focus-keeper";
+import {
+  newSecretAudience,
+  savedSecretAudience,
+  useSecretComputersView,
+  type SecretComputersView,
+} from "@/components/settings/secrets/secret-computers";
+import { SecretComputersCustodyLine } from "@/components/settings/secrets/secret-computers-lines";
 import { SecretValueField } from "@/components/settings/secrets/secret-value-field";
 import {
   useEscapeDismiss,
@@ -30,7 +37,10 @@ import {
   SecretAddLimitDomainsToggle,
 } from "@/components/settings/secrets/secret-inline-editor-environment-create";
 import { useDomainPatternRows } from "@/components/settings/secrets/secret-inline-editor-environment-draft";
-import { SECRET_REPLACE_ANYWAY_LABEL } from "@/lib/sandboxes/secrets-page-copy";
+import {
+  SECRET_REPLACE_ANYWAY_LABEL,
+  type SecretAudience,
+} from "@/lib/sandboxes/secrets-page-copy";
 
 export type SecretInlineEditorMode =
   | { readonly kind: "add" }
@@ -67,6 +77,14 @@ export interface SecretReplaceSubmission {
   readonly value: string;
 }
 
+export interface SecretCreateSubmission {
+  readonly name: string;
+  readonly value: string;
+  /** Names the typed value where the value itself must not go. */
+  readonly valueId: symbol;
+  readonly destinationPatterns: readonly string[];
+}
+
 interface SecretInlineEditorProps {
   readonly mode: SecretInlineEditorMode;
   readonly isPending: boolean;
@@ -74,11 +92,7 @@ interface SecretInlineEditorProps {
   readonly focusOnOpen: boolean;
   readonly externalProblem: SecretEditorProblem | null;
   readonly onClearExternalProblem: () => void;
-  readonly onCreateValue: (input: {
-    readonly name: string;
-    readonly value: string;
-    readonly destinationPatterns: readonly string[];
-  }) => void;
+  readonly onCreateValue: (input: SecretCreateSubmission) => void;
   readonly onReplaceValue: (input: SecretReplaceSubmission) => void;
   readonly onSwitchToReplace: (entry: ExistingSecretLookupEntry) => void;
   readonly onCancel: () => void;
@@ -323,6 +337,16 @@ function isUntouchedEditor(
   );
 }
 
+/** Who gets the typed value: the replaced key's readers, or a new key's. */
+function editorAudience(
+  computers: SecretComputersView,
+  mode: SecretInlineEditorProps["mode"],
+): SecretAudience {
+  return mode.kind === "replace"
+    ? savedSecretAudience(computers, mode.secretId)
+    : newSecretAudience(computers, true);
+}
+
 /**
  * Add secret as the list's first row: two fields, Limit domains, Cancel and
  * Save secret; a name the server answers is taken by an environment key can
@@ -331,6 +355,7 @@ function isUntouchedEditor(
  */
 export function SecretInlineEditor(props: SecretInlineEditorProps): ReactNode {
   const { mode, isPending } = props;
+  const computers = useSecretComputersView();
   const replacing = mode.kind === "replace";
   const anyway = replacing && mode.anyway;
   const baseId = useId();
@@ -458,6 +483,7 @@ export function SecretInlineEditor(props: SecretInlineEditorProps): ReactNode {
     props.onCreateValue({
       name: trimmedName,
       value,
+      valueId: draft.id,
       destinationPatterns: patterns.evaluated.canonicalPatterns,
     });
   };
@@ -495,6 +521,7 @@ export function SecretInlineEditor(props: SecretInlineEditorProps): ReactNode {
         }}
         onNamePaste={onNamePaste}
       />
+      <SecretComputersCustodyLine audience={editorAudience(computers, mode)} />
       <EditorFooter
         limitsOpen={!replacing && patterns.rows.length > 0}
         toggle={

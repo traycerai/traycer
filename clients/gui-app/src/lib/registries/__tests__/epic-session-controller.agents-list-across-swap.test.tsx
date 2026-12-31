@@ -1,10 +1,11 @@
 /**
  * A task whose serving host changes (computer to pool, pool to computer) swaps
  * its mounted session for a successor, and the successor's chat rows come only
- * from its own first list read, which starts after it is mounted. The agents list the sidebar reads must not go empty in
- * between: the successor holds the rows the outgoing session showed until its
- * first answer, opens them against its own host, and drops them on that answer
- * or on a failed read. The controller, the registry, both stores and their
+ * from its own first list read, which starts after it is mounted. The agents
+ * list the sidebar reads must not go empty in between: the successor holds the
+ * rows the outgoing session showed, opens them against its own host, keeps
+ * those its first answer does not name, and drops them all on a failed read
+ * before any answer. The controller, the registry, both stores and their
  * runtime workers are real; only the lane transport is driven.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -356,7 +357,7 @@ describe("the agents list across an in-place session swap", () => {
       published.unmount();
     });
 
-    it("drops the provisional rows on the first list answer", async () => {
+    it("keeps the provisional row of a chat the first list answer omits, beside the chat it serves", async () => {
       const swapped = await swapAcross(direction, false);
 
       act(() => {
@@ -365,13 +366,14 @@ describe("the agents list across an in-place session swap", () => {
           .applyChatRecords([chatListRow(CHAT_A, "A served", 2)], null);
       });
       await waitFor(() =>
-        expect(swapped.successor.store.getState().chats.allIds).toEqual([
-          CHAT_A,
-        ]),
+        expect(
+          swapped.successor.store.getState().chats.byId[CHAT_A].title,
+        ).toBe("A served"),
       );
-      const served = swapped.successor.store.getState().chats.byId[CHAT_A];
-      expect(served.title).toBe("A served");
-      expect(served.hostId).not.toBeNull();
+      const state = swapped.successor.store.getState();
+      expect(state.chats.byId[CHAT_A].hostId).not.toBeNull();
+      expect(state.chats.allIds).toEqual([CHAT_A, CHAT_B]);
+      expect(isProvisionalRecordRow(state, CHAT_B)).toBe(true);
     });
 
     it("drops the provisional rows when the list read failed", async () => {
@@ -422,14 +424,12 @@ describe("the agents list across an in-place session swap", () => {
         successorState().applyChatRecords([chatListRow(CHAT_A, "A", 2)], null);
       });
       await waitFor(() =>
-        expect(successorState().chats.allIds).toEqual([CHAT_A]),
+        expect(isProvisionalRecordRow(successorState(), CHAT_A)).toBe(false),
       );
 
       const { chatPublicationTargetCoverage, chats } = successorState();
       expect(chatPublicationTargetCoverage).toEqual([CHAT_A]);
-      expect([
-        ...new Set([...chats.allIds, ...chatPublicationTargetCoverage]),
-      ]).toEqual([CHAT_A]);
+      expect(chats.allIds).toEqual([CHAT_A, CHAT_B]);
     });
   });
 

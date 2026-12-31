@@ -32,9 +32,9 @@ import {
 } from "@/stores/layout/layout-store";
 import {
   setCourierDetailedView,
-  setNewBotsDetailedView,
+  setDefaultDetailedView,
   useCourierDetailedView,
-  useNewBotsDetailedView,
+  useDefaultDetailedView,
 } from "@/stores/courier/courier-detailed-view-store";
 
 /**
@@ -217,6 +217,19 @@ describe("the Detailed view eye", () => {
 
     // paneBox.right (360) - rail.left (330) + 6 = 36px
     expect(wrapper.style.right).toBe("36px");
+    expect(pane.style.getPropertyValue("--courier-eye-bottom")).toBe("");
+    act(() => {
+      useLayoutStore
+        .getState()
+        .setRegionValues("messageButtons", { position: "beside" });
+    });
+    expect(pane.style.getPropertyValue("--courier-eye-bottom")).toBe("30px");
+    act(() => {
+      useLayoutStore
+        .getState()
+        .setRegionValues("messageButtons", { position: "below" });
+    });
+    expect(pane.style.getPropertyValue("--courier-eye-bottom")).toBe("");
   });
 
   it("moves left of the minimap rail when minimapSide flips from left to right with no resize", () => {
@@ -399,7 +412,7 @@ describe("the Detailed view eye", () => {
       at: 1,
     };
 
-    it("is not drawn while nothing has been sent since the update", () => {
+    it("explains how to switch and ignores a press until the chat folds", () => {
       setCourierDetailedView(BOT, false);
 
       mountToggleFor({
@@ -410,10 +423,17 @@ describe("the Detailed view eye", () => {
         hidden: false,
       });
 
-      expect(toggle()).toBeNull();
+      const eye = screen.getByRole("button", {
+        name: "Send a message to switch to Focused view",
+      });
+      expect(eye.getAttribute("aria-disabled")).toBe("true");
+      eye.focus();
+      expect(document.activeElement).toBe(eye);
+      fireEvent.click(eye);
+      expect(toggle()?.getAttribute("aria-disabled")).toBe("true");
     });
 
-    it("is drawn pressed when the chat is kept in Detailed view, and gone once the person leaves it", () => {
+    it("is drawn pressed when the chat is kept in Detailed view, and disabled once the person leaves it", () => {
       setCourierDetailedView(BOT, true);
       mountToggleFor({
         headerChat: null,
@@ -426,7 +446,7 @@ describe("the Detailed view eye", () => {
 
       fireEvent.click(screen.getByTestId("courier-detailed-view-toggle"));
 
-      expect(toggle()).toBeNull();
+      expect(toggle()?.getAttribute("aria-disabled")).toBe("true");
     });
 
     it("is drawn once her first message has folded the old conversation", () => {
@@ -503,7 +523,7 @@ describe("the Detailed view eye", () => {
 
   describe("as the pick of the view new bots start in", () => {
     function Default(): string {
-      return useNewBotsDetailedView() ? "detailed" : "focused";
+      return useDefaultDetailedView() ? "detailed" : "focused";
     }
     function ChatView(): string {
       return useCourierDetailedView(BOT) ? "detailed" : "focused";
@@ -530,7 +550,7 @@ describe("the Detailed view eye", () => {
     }
 
     it("sets the chat and the default from an empty bot", () => {
-      setNewBotsDetailedView(false);
+      setDefaultDetailedView(false);
       setCourierDetailedView(BOT, false);
       mountWithReaders(false);
 
@@ -541,7 +561,7 @@ describe("the Detailed view eye", () => {
     });
 
     it("sets only the chat from a bot with messages", () => {
-      setNewBotsDetailedView(false);
+      setDefaultDetailedView(false);
       setCourierDetailedView(BOT, false);
       mountWithReaders(true);
 

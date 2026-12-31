@@ -1,3 +1,4 @@
+import { PLAIN_FIND_RENDERING } from "@/components/chat/__tests__/chat-find-rendering-fixture";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   cleanup,
@@ -207,8 +208,9 @@ function live(
 }
 
 function Providers(props: { readonly children: ReactNode }) {
+  const [queryClient] = useState(() => new QueryClient());
   return (
-    <QueryClientProvider client={new QueryClient()}>
+    <QueryClientProvider client={queryClient}>
       <ChatExpansionTestProviders tileInstanceId={TILE_INSTANCE_ID}>
         {props.children}
       </ChatExpansionTestProviders>
@@ -260,7 +262,6 @@ describe.each([
             segment={card}
             backgroundToolBlockIds={new Set()}
             nextStepActions={null}
-            forkAction={null}
             interviewDeliveryRetry={null}
             harnessId={null}
             turnId={null}
@@ -283,11 +284,12 @@ describe.each([
     it("indexes the captions as a find unit whose anchor is mounted with the card collapsed", () => {
       const row = renderedRow(input(BLOCKS));
       const card = onlyCard(row);
-      const units = buildChatFindRows([row], TILE_INSTANCE_ID, new Set(), {
-        hideReasoning: false,
-        queuePauseReasonProtocolSupported: null,
-        splitLongTurns: true,
-      })[0].units;
+      const units = buildChatFindRows(
+        [row],
+        TILE_INSTANCE_ID,
+        new Set(),
+        PLAIN_FIND_RENDERING,
+      )[0].units;
       const captionUnit = units.find(
         (unit) =>
           unit.text.includes("first plot") && unit.text.includes("Image 2"),
@@ -309,7 +311,6 @@ describe.each([
             segment={card}
             backgroundToolBlockIds={new Set()}
             nextStepActions={null}
-            forkAction={null}
             interviewDeliveryRetry={null}
             harnessId={null}
             turnId={null}
@@ -383,11 +384,12 @@ describe.each([
       "w-tool",
     ]);
 
-    const units = buildChatFindRows([row], TILE_INSTANCE_ID, new Set(), {
-      hideReasoning: false,
-      queuePauseReasonProtocolSupported: null,
-      splitLongTurns: true,
-    })[0].units;
+    const units = buildChatFindRows(
+      [row],
+      TILE_INSTANCE_ID,
+      new Set(),
+      PLAIN_FIND_RENDERING,
+    )[0].units;
     const captionUnits = units.filter(
       (unit) =>
         unit.text.includes("first plot") && unit.text.includes("Image 2"),
@@ -404,7 +406,6 @@ describe.each([
           segment={card}
           backgroundToolBlockIds={new Set()}
           nextStepActions={null}
-          forkAction={null}
           interviewDeliveryRetry={null}
           harnessId={null}
           turnId={null}
@@ -490,9 +491,10 @@ function viewCaptions(): ReadonlyArray<string> {
 }
 
 function galleryUnits(card: SubagentSegment, caption: string) {
-  return buildSubagentChatFindRows(card, TILE_INSTANCE_ID)[0].units.filter(
-    (unit) => unit.text.includes(caption),
-  );
+  return buildSubagentChatFindRows(card, {
+    ...PLAIN_FIND_RENDERING,
+    tileInstanceId: TILE_INSTANCE_ID,
+  })[0].units.filter((unit) => unit.text.includes(caption));
 }
 
 describe.each([

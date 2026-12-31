@@ -26,14 +26,20 @@ describe("regionValuesHidden", () => {
 });
 
 describe("HideableRegionId (checked indirectly, since it is a compile-time type)", () => {
-  it("access, model and toolActivity are the only regions whose default value bag has no shown leaf", () => {
+  it("only regions without a visibility control omit the shown leaf", () => {
     const regionIds = Object.keys(
       PRESET_VALUES.default,
     ) as ReadonlyArray<RegionId>;
     const unhideable = regionIds.filter(
       (id) => !("shown" in PRESET_VALUES.default[id]),
     );
-    expect(unhideable.sort()).toEqual(["access", "model", "toolActivity"]);
+    expect(unhideable.sort()).toEqual([
+      "access",
+      "messageButtons",
+      "messageQueue",
+      "model",
+      "toolActivity",
+    ]);
   });
 });
 
@@ -51,6 +57,15 @@ describe("what each preset ships", () => {
       ),
     ).toEqual({});
   });
+
+  it.each(["default", "compact", "detailed"] as const)(
+    "puts message buttons above the message in %s",
+    (preset) => {
+      expect(effectiveLayoutValues(preset, {}).messageButtons.position).toBe(
+        "above",
+      );
+    },
+  );
 
   it("ships Slider on Default and Compact, and List on Detailed", () => {
     expect(PRESET_VALUES.default.model.reasoningControl).toBe("slider");
@@ -395,8 +410,9 @@ describe("resolvePersistedOverrides migrates a stored `auto` off the plain rail 
 
 describe("a layout saved before the Sandboxes member", () => {
   it.each<{ readonly preset: LayoutPresetId; readonly size: "full" | "chip" }>([
-    { preset: "default", size: "full" },
+    { preset: "default", size: "chip" },
     { preset: "compact", size: "chip" },
+    { preset: "detailed", size: "full" },
   ])("shows Sandboxes at $size size under $preset", ({ preset, size }) => {
     const overrides = resolvePersistedRecordOverrides(
       { todo: { shown: "hidden" } },

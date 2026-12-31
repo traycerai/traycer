@@ -1,5 +1,6 @@
 import { useLayoutEffect, useMemo, useState, type ReactNode } from "react";
 import type { StoreApi } from "zustand/vanilla";
+import { ChatsAheadScope } from "@/components/epic-canvas/chats-ahead-scope";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import {
   BotTabStatesContext,
@@ -35,11 +36,13 @@ export function BotTabStatesScope(props: {
     <BotTabStatesContext value={open ? store : null}>
       <ThreadTabStatesContext value={open ? threadStore : null}>
         {open ? (
-          <BotTabStatesReader
-            epicId={props.epicId}
-            store={store}
-            threadStore={threadStore}
-          />
+          <ChatsAheadScope>
+            <BotTabStatesReader
+              epicId={props.epicId}
+              store={store}
+              threadStore={threadStore}
+            />
+          </ChatsAheadScope>
         ) : null}
         {props.children}
       </ThreadTabStatesContext>

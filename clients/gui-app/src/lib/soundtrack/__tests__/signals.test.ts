@@ -14,12 +14,13 @@ const WINDOW = MIX_TUNING.doneWindowMs;
 
 type Row = Pick<
   MergedNotificationRow,
-  "source" | "severity" | "readAt" | "createdAt"
+  "source" | "hostKind" | "severity" | "readAt" | "createdAt"
 >;
 
 function rowOf(overrides: Partial<Row>): Row {
   return {
     source: "host",
+    hostKind: null,
     severity: "done",
     readAt: null,
     createdAt: NOW,
@@ -69,7 +70,13 @@ describe("feedSignalsOfRows", () => {
   });
 
   it("leaves out an unread task invitation: attention-grade, but no agent is waiting", () => {
-    const rows = [rowOf({ source: "global", severity: "needs_action" })];
+    const rows = [
+      rowOf({
+        source: "cloud",
+        hostKind: "collab.invited",
+        severity: "needs_action",
+      }),
+    ];
     expect(feedSignalsOfRows(rows, NOW).blocking).toBe(0);
   });
 

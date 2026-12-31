@@ -2,15 +2,12 @@ import { expect, test } from "@playwright/test";
 
 import { fixture } from "./support/fixtures.ts";
 
-/**
- * Existing field links can open the host provider editor directly. Neither
- * the machine tools nor the narrow back control can cover its first input.
- */
-
+/** `oneRow`: the seven tabs fit beside the rails; a menu replaces them if not. */
 const VIEWPORTS = [
-  { width: 1280, height: 720 },
-  { width: 1440, height: 900 },
-  { width: 1800, height: 1000 },
+  { width: 1100, height: 720, oneRow: false },
+  { width: 1280, height: 720, oneRow: false },
+  { width: 1440, height: 900, oneRow: true },
+  { width: 1800, height: 1000, oneRow: true },
 ] as const;
 
 interface Rect {
@@ -30,7 +27,7 @@ interface WrapReport {
 }
 
 for (const viewport of VIEWPORTS) {
-  test(`host tabs stay off the provider menu at ${viewport.width}×${viewport.height}`, async ({
+  test(`host tabs stay off the Overview control at ${viewport.width}×${viewport.height}`, async ({
     page,
   }) => {
     await page.setViewportSize({
@@ -38,15 +35,13 @@ for (const viewport of VIEWPORTS) {
       height: viewport.height,
     });
     await page.goto(fixture("host-overview-tabs-wrap"));
-    const trigger = page.getByTestId("host-provider-menu-trigger");
+    const trigger = page.getByTestId("overview-control");
     await expect(trigger).toBeVisible();
     await trigger.scrollIntoViewIfNeeded();
 
     const tools = page.locator("[data-slot=tabs-trigger]");
-    if (viewport.width === 1280) {
-      await expect(
-        page.getByRole("button", { name: "Back to overview" }),
-      ).toBeVisible();
+    if (!viewport.oneRow) {
+      await expect(page.getByTestId("host-overview-tab-select")).toBeVisible();
       await expect(tools.filter({ visible: true })).toHaveCount(0);
       await expect(trigger).toBeInViewport();
       await trigger.click({ trial: true });
@@ -86,7 +81,7 @@ for (const viewport of VIEWPORTS) {
             failures.push(`${name} overlaps the tab body`);
           }
           if (overlaps(box, menuBox)) {
-            failures.push(`${name} overlaps the provider menu`);
+            failures.push(`${name} overlaps the Overview control`);
           }
         }
         if (listBox.bottom > bodyBox.top + 0.5) {
@@ -102,7 +97,7 @@ for (const viewport of VIEWPORTS) {
             named === null ? "" : (named.getAttribute("data-slot") ?? "");
           const testId =
             named === null ? "" : (named.getAttribute("data-testid") ?? "");
-          failures.push(`provider menu centre hit ${slot} ${testId}`.trim());
+          failures.push(`Overview control centre hit ${slot} ${testId}`.trim());
         }
         return {
           triggerCount: triggers.length,
@@ -120,9 +115,7 @@ for (const viewport of VIEWPORTS) {
       const body = document.querySelector(
         "[data-testid=host-overview-tab-body]",
       );
-      const menu = document.querySelector(
-        "[data-testid=host-provider-menu-trigger]",
-      );
+      const menu = document.querySelector("[data-testid=overview-control]");
       if (list === null || body === null || menu === null) {
         return {
           triggerCount: triggers.length,
@@ -130,7 +123,7 @@ for (const viewport of VIEWPORTS) {
           menuInsetDelta: 0,
           clearance: 0,
           listWidth: 0,
-          failures: ["missing tab list, tab body, or provider menu"],
+          failures: ["missing tab list, tab body, or Overview control"],
         };
       }
       return measure(list, body, menu, triggers);

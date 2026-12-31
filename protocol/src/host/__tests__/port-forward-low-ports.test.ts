@@ -4,19 +4,22 @@ import { prepareRequestPayload } from "@traycer/protocol/host-transport/remote/r
 import { HostRpcError } from "@traycer/protocol/host-transport/remote/rpc-types";
 import { hostRpcRegistry } from "@traycer/protocol/host/index";
 import {
+  PORT_FORWARD_MAX_PORT,
+  PORT_FORWARD_MIN_PORT,
   heldPortForwardLeaseSchema,
   hostPortForwardAcquireLeaseV10,
   hostPortForwardAcquireLeaseV11,
   ownedPortForwardSchema,
   portForwardListForHostV10,
   portForwardListForHostV11,
+  portForwardPortSchema,
   projectPortForwardListForHostResponseToV10,
   type OwnedPortForward,
 } from "@traycer/protocol/host/port-forward";
 
-const ACCEPTED_ON_11 = [1, 80, 1023, 1024, 65_535];
+const ACCEPTED_ON_11 = [1, 80, 443, 1023, 1024, 65_535];
 const REFUSED_ON_11 = [0, 65_536, 80.5, -1];
-const LOW_PORTS = [1, 80, 1023];
+const LOW_PORTS = [1, 80, 443, 1023];
 const HIGH_PORTS = [1024, 65_535];
 
 function outcomes(
@@ -90,10 +93,22 @@ function held(port: number) {
 }
 
 describe("port forward contracts: ports below 1024", () => {
+  it("sets PORT_FORWARD_MIN_PORT to 1 and accepts 1, 80, 443 and 1023 while refusing 0 and 65536", () => {
+    expect(PORT_FORWARD_MIN_PORT).toBe(1);
+    expect(PORT_FORWARD_MAX_PORT).toBe(65_535);
+    expect(
+      outcomes(portForwardPortSchema, (port) => port, ACCEPTED_ON_11),
+    ).toEqual([true, true, true, true, true, true]);
+    expect(
+      outcomes(portForwardPortSchema, (port) => port, REFUSED_ON_11),
+    ).toEqual([false, false, false, false]);
+  });
+
   it("acquireLease request carries ports 1-65535 on 1.1 and 1024-65535 on 1.0", () => {
     const v11 = hostPortForwardAcquireLeaseV11.requestSchema;
     const v10 = hostPortForwardAcquireLeaseV10.requestSchema;
     expect(outcomes(v11, acquireRequest, ACCEPTED_ON_11)).toEqual([
+      true,
       true,
       true,
       true,
@@ -110,6 +125,7 @@ describe("port forward contracts: ports below 1024", () => {
       false,
       false,
       false,
+      false,
     ]);
     expect(outcomes(v10, acquireRequest, HIGH_PORTS)).toEqual([true, true]);
   });
@@ -118,6 +134,7 @@ describe("port forward contracts: ports below 1024", () => {
     const v11 = hostPortForwardAcquireLeaseV11.responseSchema;
     const v10 = hostPortForwardAcquireLeaseV10.responseSchema;
     expect(outcomes(v11, heldResponse, ACCEPTED_ON_11)).toEqual([
+      true,
       true,
       true,
       true,
@@ -134,6 +151,7 @@ describe("port forward contracts: ports below 1024", () => {
       false,
       false,
       false,
+      false,
     ]);
     expect(outcomes(v10, heldResponse, HIGH_PORTS)).toEqual([true, true]);
   });
@@ -147,8 +165,9 @@ describe("port forward contracts: ports below 1024", () => {
     const v10 = portForwardListForHostV10.responseSchema;
     expect(
       outcomes(v11, heldList, [...ACCEPTED_ON_11, ...REFUSED_ON_11]),
-    ).toEqual([true, true, true, true, true, false, false, false, false]);
+    ).toEqual([true, true, true, true, true, true, false, false, false, false]);
     expect(outcomes(v10, heldList, [...LOW_PORTS, ...HIGH_PORTS])).toEqual([
+      false,
       false,
       false,
       false,
@@ -233,6 +252,12 @@ describe("projectPortForwardListForHostResponseToV10", () => {
       owned: [
         keep,
         owned({ forwardId: "low-target", targetPort: 80 }),
+        owned({
+          forwardId: "low-target-high-bound",
+          targetPort: 80,
+          requestedPort: 80,
+          boundPort: 52_143,
+        }),
         owned({ forwardId: "low-requested", requestedPort: 443 }),
         owned({ forwardId: "low-bound", boundPort: 1023 }),
         owned({ forwardId: "unbound", boundPort: null }),

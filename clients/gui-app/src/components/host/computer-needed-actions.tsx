@@ -1,5 +1,6 @@
+import { invalidateListAfterMutation } from "@/lib/list-reads";
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
-import { useSyncExternalStore, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import {
   useMutation,
   useQueryClient,
@@ -20,6 +21,11 @@ import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { ConnectComputerAction } from "@/components/host/connect-computer-action";
 import {
+  claimSandboxStart,
+  useSandboxStartRunning,
+  type SandboxStartAuth,
+} from "@/components/host/sandbox-starts";
+import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
@@ -30,7 +36,8 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
-import { openSandboxDetails } from "@/stores/sandboxes/sandbox-details-store";
+import { requestSandboxPage } from "@/stores/sandboxes/sandbox-page-request-store";
+import { getSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
 import { useHostBinding, type HostDirectoryService } from "@/lib/host";
 import { cn } from "@/lib/utils";
 import { useDurableStreamTransportFactory } from "@/lib/host/use-durable-stream-transport";
@@ -40,6 +47,7 @@ import { useAuthUser } from "@/hooks/auth/use-auth-user-query";
 import { sandboxListReadBoundary } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { useSandboxCatalogue } from "@/hooks/sandboxes/use-sandbox-catalogue-query";
 import { useSandboxDefaultsLookup } from "@/hooks/sandboxes/use-sandbox-defaults";
+import { useTaskSandboxScope } from "@/hooks/sandboxes/use-task-sandbox-scope";
 import { useTeamBundleBalances } from "@/hooks/sandboxes/use-team-bundle-balances";
 import { teamEnvironmentQueryOptions } from "@/hooks/sandboxes/use-team-environment-query";
 import { sandboxCreateFailureMessage } from "@/hooks/sandboxes/sandbox-failure-copy";
@@ -74,13 +82,17 @@ import {
   accountWriteLifetimeCurrent,
   captureAccountWriteLifetime,
 } from "@/lib/persist/preference-storage";
-import { toastWakeFailed } from "@/lib/sandboxes/sandbox-wake";
+import {
+  followPressedWake,
+  readListedRow,
+  toastWakeFailed,
+} from "@/lib/sandboxes/sandbox-wake";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   useStagedSandboxStore,
   type HandoffOwnerWatch,
 } from "@/stores/composer/staged-sandbox-store";
-import { suggestionIsEditable } from "@/components/composer/use-pool-sandbox-default";
+import { suggestionIsEditable } from "@/lib/sandboxes/sandbox-suggestions";
 import {
   composerSurfaceKey,
   newConversationSurfaceKey,
@@ -104,6 +116,11 @@ export interface ComposerSandboxPlacement {
   readonly watchPlacement: HandoffOwnerWatch | null;
   readonly originatingChatHostId?: string;
   /**
+   * The New bot tab the sandbox is for. It is placed on that draft alone, so
+   * a pick or a stage of the task's next bot supersedes nothing here.
+   */
+  readonly draftId?: string;
+  /**
    * Releases a caller-named placement as a sandbox start claims this surface,
    * only when that start can act.
    */
@@ -118,12 +135,10 @@ export interface ComposerSandboxPlacement {
   readonly afterSandboxReady: (() => void) | null;
 }
 
-type PoolSandboxAuth = HostRuntimeBinding<HostRpcRegistry>["auth"];
-
 function chatCreateAllowed(
   hostId: string | undefined,
   queryClient: QueryClient,
-  auth: PoolSandboxAuth,
+  auth: SandboxStartAuth,
 ): boolean {
   if (hostId === undefined) return true;
   // The list can publish before React commits the new composer slot.
@@ -145,17 +160,21 @@ function watchSandboxPlacement(
   placement: ComposerSandboxPlacement,
   windowId: string | undefined,
 ): PlacementWatch {
+  if (placement.draftId !== undefined) {
+    let gone = false;
+    const stop = placement.watchPlacement?.(() => {
+      gone = true;
+    });
+    return { canPlace: () => !gone, stop: () => stop?.() };
+  }
   const stageKey =
     placement.epicId === null
       ? placement.surfaceKey
       : newConversationSurfaceKey(placement.epicId);
-  const pinKey =
-    placement.epicId === null
-      ? stagedSandboxPinSurfaceKey(
-          stageKey,
-          composerSurfaceKey(windowId ?? browserTabId()),
-        )
-      : stageKey;
+  const pinKey = stagedSandboxPinSurfaceKey(
+    stageKey,
+    composerSurfaceKey(windowId ?? browserTabId()),
+  );
   let superseded = false;
   const supersede = (): void => {
     superseded = true;
@@ -193,50 +212,8 @@ interface PressGuard {
   readonly current: () => boolean;
 }
 
-interface SandboxFlight {
-  readonly isCurrent: () => boolean;
-}
-
-// An accepted start can outlive its composer. Only the run that took this
-// slot can release it, and a sign-in change or a Clear leaves the slot free.
-const flights = new WeakMap<PoolSandboxAuth, Map<string, SandboxFlight>>();
-const flightListeners = new Set<() => void>();
-
-function subscribeFlights(onChange: () => void): () => void {
-  flightListeners.add(onChange);
-  const unsubscribeAuth = useAuthStore.subscribe(onChange);
-  return () => {
-    flightListeners.delete(onChange);
-    unsubscribeAuth();
-  };
-}
-
-function notifyFlights(): void {
-  for (const listener of flightListeners) listener();
-}
-
-function claimSandboxFlight(
-  auth: PoolSandboxAuth,
-  surfaceKey: string,
-  current: () => boolean,
-  releaseNamedHost: (() => boolean) | undefined,
-): (() => void) | null {
-  if (!current()) return null;
-  const active = flights.get(auth) ?? new Map<string, SandboxFlight>();
-  if (active.get(surfaceKey)?.isCurrent()) return null;
-  if (releaseNamedHost?.() === false) return null;
-  const flight = { isCurrent: current };
-  flights.set(auth, active);
-  active.set(surfaceKey, flight);
-  notifyFlights();
-  return () => {
-    if (active.get(surfaceKey) !== flight) return;
-    active.delete(surfaceKey);
-    notifyFlights();
-  };
-}
-
 export function ComputerNeededActions(props: {
+  readonly compact?: boolean;
   readonly placement: ComposerSandboxPlacement | null;
 }): ReactNode {
   const binding = useHostBinding();
@@ -244,17 +221,72 @@ export function ComputerNeededActions(props: {
   return (
     <div className="flex flex-wrap items-center gap-2">
       {binding !== null ? (
-        <StartSandbox binding={binding} placement={placement} />
+        <StartSandbox
+          binding={binding}
+          placement={placement}
+          size={props.compact ? "sm" : "default"}
+          arrowSize={props.compact ? "icon-sm" : "icon"}
+        />
       ) : null}
       <ConnectComputerAction
         beforeOpen={placement?.releaseNamedHostOnConnect ?? null}
-        size="default"
+        size={props.compact ? "sm" : "default"}
       />
     </div>
   );
 }
 
+/** Starts `row`; `undefined` while the task's owner is being read. */
+function StartSandboxButton(props: {
+  readonly size: "sm" | "default";
+  /** The arrow that opens the other sandboxes sits right beside it. */
+  readonly joined: boolean;
+  readonly row: NewRowFacts | undefined;
+  readonly loading: boolean;
+  readonly rereading: boolean;
+  readonly pending: boolean;
+  readonly onStart: (row: NewRowFacts) => void;
+}): ReactNode {
+  const { row } = props;
+  const uncreatable = row?.uncreatable === true;
+  const loading = props.loading || row === undefined;
+  const button = (
+    <Button
+      type="button"
+      size={props.size}
+      className={cn(props.joined && "rounded-r-none")}
+      disabled={props.pending || loading || uncreatable}
+      aria-busy={props.rereading}
+      onClick={() => {
+        if (row !== undefined) props.onStart(row);
+      }}
+    >
+      {loading || props.rereading ? (
+        <AgentSpinningDots
+          className={undefined}
+          testId={undefined}
+          variant={undefined}
+        />
+      ) : null}
+      Start a sandbox
+    </Button>
+  );
+  if (!uncreatable) return button;
+  // A disabled button takes no pointer events: the tooltip sits on an
+  // enabled wrapper around it.
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <span className="inline-flex">{button}</span>
+      </TooltipTrigger>
+      <TooltipContent>{SANDBOXES_CANT_BE_CREATED}</TooltipContent>
+    </Tooltip>
+  );
+}
+
 function StartSandbox(props: {
+  readonly size: "sm" | "default";
+  readonly arrowSize: "icon-sm" | "icon";
   readonly binding: HostRuntimeBinding<HostRpcRegistry>;
   readonly placement: ComposerSandboxPlacement | null;
 }): ReactNode {
@@ -283,12 +315,17 @@ function StartSandbox(props: {
     },
   });
   const openTransport = useDurableStreamTransportFactory();
-  const pending = useSyncExternalStore(
-    subscribeFlights,
-    () => flights.get(auth)?.get(surfaceKey)?.isCurrent() === true,
-  );
-  const rows = newRowFacts({ user, teamBalanceMc, catalogue, defaults });
-  const personal = rows[0];
+  const pending = useSandboxStartRunning(auth, surfaceKey, epicId);
+  const scope = useTaskSandboxScope(epicId);
+  const rows = newRowFacts({
+    user,
+    teamBalanceMc,
+    catalogue,
+    defaults,
+    scope,
+  });
+  // Personal, or the team's own in a team's task.
+  const primary = rows.at(0);
 
   const teamEnvironmentForCreate = async (
     teamId: string,
@@ -320,13 +357,14 @@ function StartSandbox(props: {
     const { configuration, shape } = row;
     if (shape === null) return;
     const { operation, current } = guard;
-    const release = claimSandboxFlight(
-      auth,
+    const running = claimSandboxStart(auth, {
       surfaceKey,
-      current,
-      placement?.releaseNamedHost,
-    );
-    if (release === null) return;
+      epicId,
+      draftId: placement?.draftId ?? null,
+      isCurrent: current,
+      releaseNamedHost: placement?.releaseNamedHost,
+    });
+    if (running === null) return;
     try {
       const environmentId =
         configuration.kind === "team"
@@ -366,18 +404,34 @@ function StartSandbox(props: {
         return;
       }
 
+      running.created(result.accepted.hostId);
       await finishPoolSandboxStart({
         accepted: result.accepted,
+        readRow: () =>
+          readListedRow(auth, result.accepted.hostId, {
+            client: queryClient,
+            userId,
+            current,
+          }),
+        onCreated: (row) => {
+          followPressedWake({
+            client: queryClient,
+            binding: { auth, directory },
+            row,
+          });
+        },
         current,
         directory,
         openTransport,
         onReady: () => {
           if (guard.destination?.canPlace() === false) return;
           if (placement === null) {
-            openSandboxDetails({
-              summary: result.accepted.sandbox,
-              listBoundary,
-            });
+            // The tour goes on by itself: Settings cannot open over it.
+            if (getSystemTabModalApi() === null) return;
+            requestSandboxPage(
+              { summary: result.accepted.sandbox, listBoundary },
+              null,
+            );
             return;
           }
           placement.place(result.accepted.hostId);
@@ -387,7 +441,7 @@ function StartSandbox(props: {
     } catch {
       if (current()) toastWakeFailed();
     } finally {
-      release();
+      running.release();
     }
   };
 
@@ -410,6 +464,7 @@ function StartSandbox(props: {
       teamBalanceMc,
       catalogue: read.data,
       defaults,
+      scope,
     }).find(
       (candidate) => stageConfigurationKey(candidate.configuration) === key,
     );
@@ -432,50 +487,32 @@ function StartSandbox(props: {
   };
 
   const rereading = catalogueState === "error" && catalogueQuery.isFetching;
-  const startButton = (
-    <Button
-      type="button"
-      className={cn(placement !== null && "rounded-r-none")}
-      disabled={pending || catalogueState === "loading" || personal.uncreatable}
-      aria-busy={rereading}
-      onClick={() => void pressStart(personal)}
-    >
-      {catalogueState === "loading" || rereading ? (
-        <AgentSpinningDots
-          className={undefined}
-          testId={undefined}
-          variant={undefined}
-        />
-      ) : null}
-      Start a sandbox
-    </Button>
+  // No sandbox of the viewer's may join the task.
+  if (primary === undefined && scope.kind !== "pending") return null;
+  const primaryButton = (
+    <StartSandboxButton
+      size={props.size}
+      joined={placement !== null}
+      row={primary}
+      loading={catalogueState === "loading"}
+      rereading={rereading}
+      pending={pending}
+      onStart={(row) => void pressStart(row)}
+    />
   );
-
-  const personalButton = personal.uncreatable ? (
-    // A disabled button takes no pointer events: the tooltip sits on an
-    // enabled wrapper around it.
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <span className="inline-flex">{startButton}</span>
-      </TooltipTrigger>
-      <TooltipContent>{SANDBOXES_CANT_BE_CREATED}</TooltipContent>
-    </Tooltip>
-  ) : (
-    startButton
-  );
-  if (placement === null) return personalButton;
+  if (placement === null) return primaryButton;
 
   return (
     <div className="inline-flex">
-      {personalButton}
+      {primaryButton}
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <Button
             type="button"
-            size="icon"
+            size={props.arrowSize}
             className="rounded-l-none"
             aria-label="Host: none selected"
-            disabled={pending}
+            disabled={pending || primary === undefined}
           >
             <ChevronDown aria-hidden />
           </Button>
@@ -514,7 +551,7 @@ function refreshSandboxCreateLists(
   result: SandboxCreateFetchResult,
 ): void {
   void directory.refresh();
-  void queryClient.invalidateQueries({
+  void invalidateListAfterMutation(queryClient, {
     queryKey: authQueryKeys.registeredHostsAll(),
   });
   if (

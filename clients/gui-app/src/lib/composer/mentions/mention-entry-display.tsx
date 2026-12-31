@@ -10,6 +10,7 @@ import {
   Monitor,
   type LucideIcon,
 } from "lucide-react";
+import { TracyGlyph } from "@/components/bots/tracy-glyph";
 import { ThreadGlyph } from "@/components/task-bots/thread-glyph";
 import type { ReactElement } from "react";
 import { MaterialFileIcon } from "@/components/material-file-icon";
@@ -18,9 +19,13 @@ import {
   StaticEpicNodeIcon,
 } from "@/components/epic-canvas/epic-node-tab-icon";
 import { BrowserFavicon } from "@/components/epic-canvas/browser-favicon";
+import { BotMascot } from "@/components/task-bots/bot-mascot";
+import { ThreadMark } from "@/components/task-bots/thread-mark";
 import { TaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
+import { isAnyAssistantTaskId } from "@/hooks/epic/use-is-assistant-task";
 import { EPIC_NODE_ICONS } from "@/lib/artifacts/node-display";
 import type {
+  EpicChatMentionEntry,
   MentionPreview,
   MentionSuggestionEntry,
   WorkspaceEntry,
@@ -196,13 +201,14 @@ export function iconForSuggestion(entry: MentionSuggestionEntry): ReactElement {
       );
     // A bot, thread or agent wears the mark its tab does.
     case "epic-chat":
+      if (isAnyAssistantTaskId(entry.epicId)) {
+        return <TracyGlyph size="xs" className={NODE_ROW_ICON_CLASS} />;
+      }
       return (
         <TaskChatMark
           chat={{ chatId: entry.chatId, ownerUserId: null, hostId: null }}
           className={NODE_ROW_ICON_CLASS}
-          fallback={
-            <StaticEpicNodeIcon type="chat" className={NODE_ROW_ICON_CLASS} />
-          }
+          fallback={cloudChatMark(entry)}
         />
       );
     case "epic-terminal":
@@ -211,6 +217,25 @@ export function iconForSuggestion(entry: MentionSuggestionEntry): ReactElement {
       );
     case "browser-tab":
       return <BrowserFavicon isolated={false} className={MENU_ICON_CLASS} />;
+  }
+}
+
+/** The mark of a chat the open task does not record, as the Bots tab draws it. */
+function cloudChatMark(entry: EpicChatMentionEntry): ReactElement {
+  switch (entry.cloudRole) {
+    case "bot":
+      return (
+        <BotMascot
+          chatId={entry.chatId}
+          appearance={null}
+          taskId={entry.epicId}
+          size="xs"
+        />
+      );
+    case "thread":
+      return <ThreadMark className={NODE_ROW_ICON_CLASS} />;
+    case null:
+      return <StaticEpicNodeIcon type="chat" className={NODE_ROW_ICON_CLASS} />;
   }
 }
 

@@ -95,6 +95,7 @@ const OWNER_B = `a${UNIT_SEPARATOR}b`;
 function freshTable() {
   return createChatRecordTable({
     getCurrentUserId: () => null,
+    servingHostId: () => "host-serving",
     onBeforePublish: () => undefined,
     now: () => 0,
   });
@@ -240,6 +241,7 @@ describe("createChatRecordTable - a delta reads the home of its OWN row", () => 
     let viewer: string | null = null;
     const table = createChatRecordTable({
       getCurrentUserId: () => viewer,
+      servingHostId: () => "host-serving",
       onBeforePublish: () => undefined,
       now: () => 0,
     });
@@ -340,6 +342,7 @@ describe("createChatRecordTable - a rejected point-read still retires a pending 
     const publishes = { value: 0 };
     const table = createChatRecordTable({
       getCurrentUserId: () => "user-a",
+      servingHostId: () => "host-serving",
       onBeforePublish: () => {
         publishes.value += 1;
       },

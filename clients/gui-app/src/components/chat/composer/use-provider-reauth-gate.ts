@@ -1,4 +1,7 @@
+import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import { useEffect, useRef } from "react";
+import { useSurfacePresence } from "@/components/epic-tabs/surface-presence";
+import { useListActivity } from "@/components/home/composer/surface-activity-hooks";
 import { toast } from "sonner";
 import {
   PROVIDER_DISPLAY_NAMES,
@@ -239,6 +242,27 @@ export function useLandingProviderReauthGate(
   });
 }
 
+/** The failed account can need sign-in or have been removed altogether. */
+export function useRunReauthGate(
+  client: HostClient<HostRpcRegistry> | null,
+  run: Pick<ChatRunSettings, "harnessId" | "profileId"> | null,
+): ProviderReauthGate {
+  const providerId =
+    run === null ? null : providerCliIdForHarness(run.harnessId);
+  const enabled = providerId !== null;
+  const query = useProvidersListForClient(client, {
+    enabled,
+    subscribed: enabled,
+  });
+  return resolveProviderReauthGate({
+    list: query.data,
+    providerId,
+    profileId: run?.profileId ?? null,
+    enabled,
+    authoritative: false,
+  });
+}
+
 export function useProviderReauthGate(
   harnessId: GuiHarnessId,
   profileId: string | null,
@@ -256,7 +280,8 @@ export function useProviderReauthGate(
 ): ProviderReauthGate {
   const providerId = providerCliIdForHarness(harnessId);
   const enabled = active && providerId !== null;
-  const query = useTabProvidersList({ enabled, subscribed: enabled });
+  const query = useTabProvidersList(useListActivity(enabled));
+  const presence = useSurfacePresence(active);
   const gate = resolveProviderReauthGate({
     list: query.data,
     providerId,
@@ -279,6 +304,8 @@ export function useProviderReauthGate(
   // would clear during that gap and double-fire. Holding the provider id also
   // means a provider the user merely *switched to* (already authenticated) never
   // phantom-fires, and deactivating the composer (`state` -> null) can't either.
+  // Behind the screen it waits: a kept chat keeps its verdict there, and only
+  // the chat the person looks at speaks.
   //
   // Scoped to `provider_unauthenticated` only (the ambient case this toast copy
   // was written for). Profile-specific reasons appear in the banner.
@@ -291,30 +318,35 @@ export function useProviderReauthGate(
   const providerAuthenticated =
     state !== null && isProviderAmbientAuthenticated(state);
   const signedOutProviderRef = useRef<ProviderId | null>(null);
-  useEffect(() => {
-    if (providerUnauthenticated && providerId !== null) {
-      if (signedOutProviderRef.current !== providerId) {
-        signedOutProviderRef.current = providerId;
-        reportableErrorToast(
-          `${PROVIDER_DISPLAY_NAMES[providerId]} is signed out`,
-          undefined,
-          {
-            title: "Provider signed out",
-            message: null,
-            code: null,
-            source: "Agent",
-          },
-        );
-      }
-    } else if (
-      providerAuthenticated &&
-      providerId !== null &&
-      signedOutProviderRef.current === providerId
-    ) {
-      signedOutProviderRef.current = null;
-      toast.success(`${PROVIDER_DISPLAY_NAMES[providerId]} reconnected`);
-    }
-  }, [providerUnauthenticated, providerAuthenticated, providerId]);
+  useEffect(
+    () =>
+      presence.during(() => {
+        if (providerUnauthenticated && providerId !== null) {
+          if (signedOutProviderRef.current !== providerId) {
+            signedOutProviderRef.current = providerId;
+            reportableErrorToast(
+              `${PROVIDER_DISPLAY_NAMES[providerId]} is signed out`,
+              undefined,
+              {
+                title: "Provider signed out",
+                message: null,
+                code: null,
+                source: "Agent",
+              },
+            );
+          }
+        } else if (
+          providerAuthenticated &&
+          providerId !== null &&
+          signedOutProviderRef.current === providerId
+        ) {
+          signedOutProviderRef.current = null;
+          toast.success(`${PROVIDER_DISPLAY_NAMES[providerId]} reconnected`);
+        }
+        return undefined;
+      }),
+    [presence, providerUnauthenticated, providerAuthenticated, providerId],
+  );
 
   return gate;
 }

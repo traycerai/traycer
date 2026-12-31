@@ -542,9 +542,8 @@ describe("AuthService - a host refusing the bearer of a session authn refused", 
     expect(atVerdict.hostRefusedHeldBearer).toBe(true);
     const validationAtVerdict = authn.validationCalls;
     const refreshAtVerdict = authn.refreshCalls;
-    // Not vacuous: the verdict itself cost a round trip to each route, so
-    // "unchanged" below is a count that could have moved.
-    expect(validationAtVerdict).toBeGreaterThan(0);
+    // Not vacuous: the verdict itself cost a refresh, so "unchanged" below is
+    // a count that could have moved.
     expect(refreshAtVerdict).toBeGreaterThan(0);
     expect(expiry.count()).toBe(1);
 
@@ -848,7 +847,6 @@ describe("AuthService - a host refusing the bearer of a session authn refused", 
     const { service, expiry } = await startRefusedSession(authn, EXPIRED_TOKEN);
     const validationAtVerdict = authn.validationCalls;
     const refreshAtVerdict = authn.refreshCalls;
-    expect(validationAtVerdict).toBeGreaterThan(0);
     expect(refreshAtVerdict).toBeGreaterThan(0);
     expect(expiry.count()).toBe(1);
     // The credentials a host transport would still be holding while the

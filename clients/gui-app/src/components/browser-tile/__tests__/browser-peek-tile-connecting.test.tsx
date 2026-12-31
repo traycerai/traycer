@@ -18,6 +18,7 @@ import {
   type HostLine,
   type MountedTile,
 } from "./browser-peek-tile-connecting-fixture";
+import { UNAIMED_WHEEL } from "@/lib/browser-view/sessions/screencast-input-encoding";
 import { act, cleanup } from "@testing-library/react";
 import { renderPeekTile } from "@/components/browser-tile/__tests__/browser-peek-tile-render";
 import { FakeStreamClient } from "@/components/browser-tile/__tests__/browser-peek-tile-stream-fixture";
@@ -104,7 +105,16 @@ describe.each(HOST_LINES)(
         "sends %s as it would once open",
         (_name, action) => {
           const onceOpen = sentOnceOpen(action, line);
-          expect(onceOpen.length).toBeGreaterThan(0);
+          if (action === ACTIONS["a tap"]) {
+            // Both streams are blank. Only the newer host takes the
+            // zero-distance control claim. Neither gets a page press.
+            expect(onceOpen).toEqual([
+              { kind: "arm", hasBinaryPayload: false },
+              ...(line.minor >= 2
+                ? [{ ...UNAIMED_WHEEL, hasBinaryPayload: false }]
+                : []),
+            ]);
+          } else expect(onceOpen.length).toBeGreaterThan(0);
 
           actBeforeOpen(action, line, connect);
 
@@ -193,6 +203,7 @@ describe.each(HOST_LINES)(
         const pressAfterPaint = (): Array<Record<string, unknown>> => {
           const before = reachedHost().length;
           paintPage(7);
+          expect(reachedHost()).toHaveLength(before);
           mouseClick();
           grantNewestClaim();
           settleFrames();

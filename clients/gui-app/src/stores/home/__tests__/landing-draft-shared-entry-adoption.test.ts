@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { landingDraftKey } from "@/lib/persist";
+import { isRecord } from "@/lib/editor/prosemirror-json";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   landingDocument,
@@ -15,6 +16,12 @@ import { resetDraftMirrorCoordinatorForTests } from "@/lib/drafts/draft-mirror-c
 import { resetLandingDraftRetirementsForTests } from "@/lib/drafts/landing-draft-retirement";
 import { STAGED_NEW_TARGET } from "@/stores/composer/__tests__/staged-sandbox-fixtures";
 import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
+import { setMobileApp } from "@/lib/mobile-app";
+import {
+  __resetTabSyncCoordinatorForTesting,
+  installTabSyncCoordinator,
+} from "@/lib/tab-sync/tab-sync-coordinator";
+import { useTabsStore } from "@/stores/tabs/store";
 import type { LandingDraftIntro } from "@/stores/home/landing-draft-intro";
 import {
   adoptLandingDraft,
@@ -49,8 +56,11 @@ function bindOwner(userId: string | null): void {
 }
 
 function resetStores(): void {
+  setMobileApp(false);
   bindOwner(null);
   useLandingDraftStore.setState(useLandingDraftStore.getInitialState(), true);
+  useTabsStore.setState(useTabsStore.getInitialState(), true);
+  __resetTabSyncCoordinatorForTesting();
   window.localStorage.clear();
   resetLandingDraftRetirementsForTests();
   resetDraftMirrorCoordinatorForTests();
@@ -69,6 +79,7 @@ afterEach(() => {
   setDraftLocalEditListener(null);
   setDraftLocalFlushListener(null);
   setDraftLocalDeleteListener(null);
+  resetDraftMirrorCoordinatorForTests();
   resetStores();
 });
 
@@ -125,7 +136,9 @@ function seedSharedEntry(rows: readonly SharedRow[]): void {
       adoptLandingDraft(row.id, OWNER_HOST_ID);
       const saved = rowOf(row.id);
       if (saved === undefined) throw new Error(`${row.id} was not created`);
-      landingDraftRememberSynced(row.id, 1, saved.generation, OWNER_HOST_ID);
+      landingDraftRememberSynced(row.id, 1, saved.generation, {
+        ownerHostId: OWNER_HOST_ID,
+      });
     }
     if (row.closed === true) store.closeDraft(row.id);
   }
@@ -157,6 +170,41 @@ function expectSharedEntryGone(): void {
   expect(window.localStorage.getItem(SHARED_DEVICE_ONLY_KEY)).toBeNull();
 }
 
+async function reloadAccountDrafts(
+  expectedOpenIds: readonly string[],
+): Promise<void> {
+  const savedStorage = Array.from(
+    { length: window.localStorage.length },
+    (_, index) => {
+      const key = window.localStorage.key(index);
+      return key === null
+        ? null
+        : ([key, window.localStorage.getItem(key)] as const);
+    },
+  ).filter((entry) => entry !== null);
+  resetDraftMirrorCoordinatorForTests();
+  __resetTabSyncCoordinatorForTesting();
+  useLandingDraftStore.setState(useLandingDraftStore.getInitialState(), true);
+  useTabsStore.setState(useTabsStore.getInitialState(), true);
+  window.localStorage.clear();
+  for (const [key, value] of savedStorage) {
+    if (value !== null) window.localStorage.setItem(key, value);
+  }
+  const ready = Promise.resolve();
+  installTabSyncCoordinator({ readyPromise: ready });
+  await ready;
+  await useLandingDraftStore.persist.rehydrate();
+  await useTabsStore.persist.rehydrate();
+  await vi.waitFor(() =>
+    expect(
+      useTabsStore
+        .getState()
+        .stripOrder.map(({ id }) => id)
+        .sort(),
+    ).toEqual([...expectedOpenIds].sort()),
+  );
+}
+
 it("adopts own-marked and unmarked rows once, and a second load or a switch away and back adds no copy", async () => {
   seedSharedEntry([
     { id: "own-intro", text: "intro text", introFor: OWNER_A },
@@ -186,6 +234,270 @@ it("adopts own-marked and unmarked rows once, and a second load or a switch away
   expect(draftIds()).toEqual(ids);
   expect(savedIds(OWNER_A)).toEqual(ids);
   expectSharedEntryGone();
+});
+
+it("folds the shared browser entry once, then restores its front and a newly opened draft", async () => {
+  setMobileApp(false);
+  const ids = ["old-tab-0", "old-tab-1", "old-tab-2", "old-tab-3", "old-tab-4"];
+  seedSharedEntry(
+    ids.map((id, index) => ({
+      id,
+      text: `shared synced text ${String(index)}`,
+    })),
+  );
+  installTabSyncCoordinator({ readyPromise: Promise.resolve() });
+  await vi.waitFor(() =>
+    expect(useTabsStore.getState().stripOrder).toEqual([]),
+  );
+
+  bindOwner(OWNER_A);
+
+  const openAfterFirstStart = useLandingDraftStore
+    .getState()
+    .drafts.filter(isOpenLandingDraft)
+    .map(({ id }) => id);
+  expect(openAfterFirstStart).toEqual(["old-tab-4"]);
+  expect(useTabsStore.getState().stripOrder.map(({ id }) => id)).toEqual([
+    "old-tab-4",
+  ]);
+  for (const [index, id] of ids.entries()) {
+    const row = rowOf(id);
+    expect(row?.content).toEqual(typed(`shared synced text ${String(index)}`));
+    if (id === "old-tab-4") {
+      expect(row?.closedOnThisDevice).not.toBe(true);
+    } else {
+      expect(row?.closedOnThisDevice).toBe(true);
+    }
+  }
+
+  const newlyOpened = useLandingDraftStore.getState().createDraft(null);
+  useLandingDraftStore
+    .getState()
+    .setDraftContent(newlyOpened, typed("opened after first start"), null);
+  const saved = window.localStorage.getItem(landingDraftKey(OWNER_A));
+  if (saved === null) throw new Error("expected the account draft entry");
+  useLandingDraftStore.setState(useLandingDraftStore.getInitialState(), true);
+  useTabsStore.setState(useTabsStore.getInitialState(), true);
+  window.localStorage.setItem(landingDraftKey(OWNER_A), saved);
+  await useLandingDraftStore.persist.rehydrate();
+  await useTabsStore.persist.rehydrate();
+
+  expect(
+    useLandingDraftStore
+      .getState()
+      .drafts.filter(isOpenLandingDraft)
+      .map(({ id }) => id)
+      .sort(),
+  ).toEqual(["old-tab-4", newlyOpened].sort());
+  expect(
+    useTabsStore
+      .getState()
+      .stripOrder.map(({ id }) => id)
+      .sort(),
+  ).toEqual(["old-tab-4", newlyOpened].sort());
+});
+
+it.each([
+  {
+    label: "active draft with inline markers",
+    activeIndex: 127,
+    resumeIndex: null,
+    expectedIndex: 127,
+    deviceOnlyIntro: true,
+  },
+  {
+    label: "resume draft",
+    activeIndex: null,
+    resumeIndex: 111,
+    expectedIndex: 111,
+    deviceOnlyIntro: false,
+  },
+  {
+    label: "newest draft",
+    activeIndex: null,
+    resumeIndex: null,
+    expectedIndex: 299,
+    deviceOnlyIntro: false,
+  },
+])(
+  "folds an interrupted account write to its $label instead of restoring 300 open rows",
+  async ({ activeIndex, resumeIndex, expectedIndex, deviceOnlyIntro }) => {
+    setMobileApp(false);
+    installTabSyncCoordinator({ readyPromise: Promise.resolve() });
+    bindOwner(OWNER_A);
+    const ids = Array.from(
+      { length: 300 },
+      (_, index) => `interrupted-${String(index)}`,
+    );
+    for (const id of ids) {
+      useLandingDraftStore.getState().createDraftWithId(id, null);
+      useLandingDraftStore
+        .getState()
+        .setDraftContent(id, typed(`typed ${id}`), null);
+      useLandingDraftStore.getState().openDraft(id);
+    }
+    useLandingDraftStore.setState({
+      activeDraftId: activeIndex === null ? null : ids[activeIndex],
+      resumeDraftId: resumeIndex === null ? null : ids[resumeIndex],
+    });
+    const key = landingDraftKey(OWNER_A);
+    const saved = window.localStorage.getItem(key);
+    if (saved === null)
+      throw new Error("expected the interrupted account entry");
+    const parsed: unknown = JSON.parse(saved);
+    if (
+      !isRecord(parsed) ||
+      !isRecord(parsed.state) ||
+      !Array.isArray(parsed.state.drafts)
+    )
+      throw new Error("expected account draft rows");
+    const { severalDraftTabs: _marker, ...legacyState } = parsed.state;
+    const legacyRows = parsed.state.drafts.map((row) => {
+      if (!isRecord(row)) throw new Error("expected a draft row");
+      const { closedOnThisDevice: _closedOnThisDevice, ...legacy } = row;
+      return { ...legacy, closed: false };
+    });
+    const introRows = deviceOnlyIntro
+      ? legacyRows
+          .slice(0, 3)
+          .map((row) => ({ ...row, intro: introFor(OWNER_A) }))
+      : [];
+    const sharedRows = deviceOnlyIntro ? legacyRows.slice(3) : legacyRows;
+    window.localStorage.setItem(
+      key,
+      JSON.stringify({
+        ...parsed,
+        state: { ...legacyState, drafts: sharedRows },
+      }),
+    );
+    if (introRows.length > 0)
+      window.localStorage.setItem(
+        `${key}:device-only`,
+        JSON.stringify(introRows),
+      );
+    bindOwner(null);
+    useLandingDraftStore.setState(useLandingDraftStore.getInitialState(), true);
+    useTabsStore.setState(useTabsStore.getInitialState(), true);
+    bindOwner(OWNER_A);
+    await useLandingDraftStore.persist.rehydrate();
+
+    expect(draftIds()).toHaveLength(300);
+    expect(
+      useLandingDraftStore
+        .getState()
+        .drafts.filter(isOpenLandingDraft)
+        .map(({ id }) => id),
+    ).toEqual([ids[expectedIndex]]);
+    await vi.waitFor(() =>
+      expect(useTabsStore.getState().stripOrder.map(({ id }) => id)).toEqual([
+        ids[expectedIndex],
+      ]),
+    );
+    expect(
+      useLandingDraftStore
+        .getState()
+        .drafts.find(({ id }) => id === ids[expectedIndex])?.content,
+    ).toEqual(typed(`typed ${ids[expectedIndex]}`));
+
+    await reloadAccountDrafts([ids[expectedIndex]]);
+    expect(
+      useLandingDraftStore
+        .getState()
+        .drafts.filter(isOpenLandingDraft)
+        .map(({ id }) => id),
+    ).toEqual([ids[expectedIndex]]);
+    useLandingDraftStore.getState().openDraft(ids[5]);
+    useLandingDraftStore.getState().openDraft(ids[6]);
+    const savedAfterIntentionalOpens = window.localStorage.getItem(
+      landingDraftKey(OWNER_A),
+    );
+    if (savedAfterIntentionalOpens === null)
+      throw new Error("expected saved account rows after opening drafts");
+    window.localStorage.setItem(
+      landingDraftKey(OWNER_A),
+      savedAfterIntentionalOpens,
+    );
+    await reloadAccountDrafts([ids[expectedIndex], ids[5], ids[6]]);
+    expect(
+      useLandingDraftStore
+        .getState()
+        .drafts.filter(isOpenLandingDraft)
+        .map(({ id }) => id)
+        .sort(),
+    ).toEqual([ids[expectedIndex], ids[5], ids[6]].sort());
+  },
+);
+
+it("keeps the front tab when a marked account adopts open shared rows", async () => {
+  setMobileApp(false);
+  bindOwner(OWNER_A);
+  for (const [id, textValue] of [
+    ["own-background", "own background text"],
+    ["own-front", "own front text"],
+  ] as const) {
+    useLandingDraftStore.getState().createDraftWithId(id, null);
+    useLandingDraftStore.getState().setDraftContent(id, typed(textValue), null);
+    useLandingDraftStore.getState().openDraft(id);
+  }
+  expect(useLandingDraftStore.getState().activeDraftId).toBe("own-front");
+  expect(
+    useLandingDraftStore
+      .getState()
+      .drafts.filter(isOpenLandingDraft)
+      .map(({ id }) => id),
+  ).toEqual(["own-background", "own-front"]);
+  seedSharedEntry([
+    { id: "shared-one", text: "shared one text" },
+    { id: "shared-two", text: "shared two text" },
+  ]);
+
+  const accountKey = landingDraftKey(OWNER_A);
+  const savedAccount = window.localStorage.getItem(accountKey);
+  const shared = window.localStorage.getItem(LANDING_DRAFT_PERSIST_KEY);
+  if (savedAccount === null || shared === null)
+    throw new Error("expected both saved draft entries");
+  expect(savedLandingState(accountKey).severalDraftTabs).toBe(true);
+  resetDraftMirrorCoordinatorForTests();
+  __resetTabSyncCoordinatorForTesting();
+  useLandingDraftStore.setState(useLandingDraftStore.getInitialState(), true);
+  useTabsStore.setState(useTabsStore.getInitialState(), true);
+  window.localStorage.setItem(accountKey, savedAccount);
+  window.localStorage.setItem(LANDING_DRAFT_PERSIST_KEY, shared);
+  installTabSyncCoordinator({ readyPromise: Promise.resolve() });
+  bindOwner(OWNER_A);
+  await useLandingDraftStore.persist.rehydrate();
+  await useTabsStore.persist.rehydrate();
+
+  expect(useTabsStore.getState().stripOrder.map(({ id }) => id)).toEqual([
+    "own-front",
+  ]);
+  expect(
+    useLandingDraftStore
+      .getState()
+      .drafts.filter(isOpenLandingDraft)
+      .map(({ id }) => id),
+  ).toEqual(["own-front"]);
+  for (const [id, content] of [
+    ["own-background", "own background text"],
+    ["own-front", "own front text"],
+    ["shared-one", "shared one text"],
+    ["shared-two", "shared two text"],
+  ] as const) {
+    expect(rowOf(id)?.content).toEqual(typed(content));
+  }
+  expect(rowOf("own-background")?.closedOnThisDevice).toBe(true);
+  expect(rowOf("shared-one")?.closedOnThisDevice).toBe(true);
+  expect(rowOf("shared-two")?.closedOnThisDevice).toBe(true);
+
+  const savedRows = savedLandingState(accountKey).drafts;
+  if (!Array.isArray(savedRows)) throw new Error("expected saved account rows");
+  for (const row of savedRows) {
+    if (!isRecord(row) || typeof row.id !== "string")
+      throw new Error("expected saved draft rows");
+    if (row.id.startsWith("shared-")) {
+      expect(row.closedOnThisDevice).toBeUndefined();
+    }
+  }
 });
 
 it("leaves a row marked by another account's intro in the shared entry until that account loads", () => {
@@ -527,7 +839,7 @@ it("does not reopen an omitted draft whose close is requested when the shared en
   expect(draftIds()).toEqual([]);
   expect(
     useLandingDraftStore.getState().omittedDrafts.get("closing-draft"),
-  ).toEqual(closingOmitted);
+  ).toEqual({ ...closingOmitted, closedOnThisDevice: true });
   expect(useLandingDraftStore.getState().activeDraftId).toBeNull();
   expect(useLandingDraftStore.getState().resumeDraftId).toBeNull();
   expect(savedLandingState(landingDraftKey(OWNER_A))).toMatchObject({

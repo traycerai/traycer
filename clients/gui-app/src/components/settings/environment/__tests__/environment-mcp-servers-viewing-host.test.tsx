@@ -1,18 +1,14 @@
 import "../../../../../__tests__/test-browser-apis";
 import { useContext } from "react";
-import {
-  cleanup,
-  render,
-  screen,
-  waitFor,
-  within,
-} from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { authnMcpServerItemValueSchema } from "@traycer-clients/shared/environment/authn-environment-schemas";
 import { mockRemoteHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
 import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
+import { press } from "./environment-connectors-plain-row-support";
 import { providerIdToGuiHarnessId } from "@/lib/provider-ordering";
 import {
   declaredServer,
@@ -87,18 +83,13 @@ const METHODS = {
   "environment.configuration.items": { major: 1, minor: 0 },
 } as const;
 
-async function openServerCard(name: string): Promise<void> {
-  const row = (await screen.findAllByRole("listitem")).find(
-    (item) => within(item).queryByText(name) !== null,
-  );
-  if (row === undefined) throw new Error(`No row for ${name}.`);
-  await userEvent.click(within(row).getByRole("button", { expanded: false }));
-}
-
 describe("The MCP servers page, viewing another host", () => {
-  it("sends the revision the first save stored when the next staged tool change is saved", async () => {
+  it("uses the returned revision and readback toggles for the next tool press", async () => {
     negotiateMethods(METHODS);
-    const host = { revision: 4 };
+    const host = {
+      revision: 4,
+      toolToggles: {} as Record<string, Record<string, boolean>>,
+    };
     const sentRevisions: Array<number | null> = [];
     const harness = mountSignedInTeamPage(poolSource("editor"), {
       "environment.configuration.mcpServers.list": () => ({
@@ -109,7 +100,7 @@ describe("The MCP servers page, viewing another host", () => {
             item: {
               key: "github",
               revision: host.revision,
-              toolToggles: {},
+              toolToggles: host.toolToggles,
               offFor: [],
             },
           }),
@@ -117,8 +108,11 @@ describe("The MCP servers page, viewing another host", () => {
       }),
       "environment.configuration.items.put": (request) => {
         sentRevisions.push(request.revision);
-        host.revision = 5;
-        return { outcome: "saved" as const, revision: 5 };
+        host.revision += 1;
+        host.toolToggles = authnMcpServerItemValueSchema.parse(
+          request.value,
+        ).toolToggles;
+        return { outcome: "saved" as const, revision: host.revision };
       },
       "environment.host.list": () => ({
         hosts: [
@@ -154,18 +148,13 @@ describe("The MCP servers page, viewing another host", () => {
     });
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
 
-    await openServerCard("github");
-    const search = await screen.findByRole("switch", { name: "github search" });
-    expect(screen.getByRole("switch", { name: "github open" })).toBeTruthy();
+    await press("github", "Tools");
+    const search = await screen.findByRole("switch", { name: "github Search" });
+    expect(screen.getByRole("switch", { name: "github Open" })).toBeTruthy();
     const listsBeforeSave = harness.paramsOf(
       "environment.configuration.mcpServers.list",
     ).length;
     await userEvent.click(search);
-    expect(
-      harness.paramsOf("environment.configuration.items.put"),
-    ).toHaveLength(0);
-    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
-
     await waitFor(() => {
       expect(sentRevisions).toEqual([4]);
     });
@@ -185,13 +174,16 @@ describe("The MCP servers page, viewing another host", () => {
       ).toBeGreaterThan(listsBeforeSave);
       expect(
         screen
-          .getByRole("switch", { name: "github open" })
+          .getByRole("switch", { name: "github Open" })
           .hasAttribute("disabled"),
       ).toBe(false);
     });
-    await userEvent.click(screen.getByRole("switch", { name: "github open" }));
-    expect(sentRevisions).toEqual([4]);
-    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(
+      screen
+        .getByRole("switch", { name: "github Search" })
+        .getAttribute("aria-checked"),
+    ).toBe("false");
+    await userEvent.click(screen.getByRole("switch", { name: "github Open" }));
 
     await waitFor(() => {
       expect(sentRevisions).toEqual([4, 5]);
@@ -202,7 +194,10 @@ describe("The MCP servers page, viewing another host", () => {
       revision: 5,
       value: {
         toolToggles: {
-          [providerIdToGuiHarnessId("codex")]: { open: false },
+          [providerIdToGuiHarnessId("codex")]: {
+            search: false,
+            open: false,
+          },
         },
       },
     });

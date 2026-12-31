@@ -1,3 +1,6 @@
+import { DirectLoginRemovals } from "../browser-sessions/direct-login-removals";
+import { registerRemoteMcpLogin } from "./remote-mcp-login";
+import { showOpenDialog } from "../app/open-dialog";
 import { BrowserDesktopControl } from "../browser-sessions/browser-desktop-control";
 import { createNativeCaptureDrawSignal } from "../browser-view/capture/native-capture-draw-signal";
 import {
@@ -158,9 +161,11 @@ import {
   type RemoteNetworkAnswer,
 } from "../browser-view/remote-network/remote-networks";
 import { followRemoteAccount } from "../browser-view/remote-network/remote-account-departure";
+import { fetchHostTrustAnchor } from "../browser-view/remote-network/remote-trust-anchor";
 import {
   acknowledgeRemotePartitionForget,
   flushPendingRemotePartitionWriteBack,
+  followListedMachines,
   isPersistedRemotePartition,
   isRemoteIsolatedPartition,
   isRemotePartition,
@@ -180,6 +185,7 @@ import {
   openRemoteTunnelSession,
   type BrowserSessionsTransportDeps,
 } from "../browser-sessions/browser-sessions-transport";
+import { mainSignInBearer } from "../browser-sessions/main-sign-in-bearer";
 import type {
   BrowserViewNativeTabCapability,
   LoginImportResult,
@@ -605,6 +611,7 @@ export function registerBrowserViewIpc(
     const window = bridge.windowRegistry.getRecordById(windowId)?.window;
     return isElectronBrowserWindow(window) ? window : null;
   };
+  const directRemovals = new DirectLoginRemovals(bridge);
   const manager = new BrowserViewManager({
     attachRendererGuest: (windowId, request) =>
       requestRendererGuestMount(bridge, windowId, request),
@@ -670,13 +677,7 @@ export function registerBrowserViewIpc(
       if (!isElectronBrowserWindow(window) || window.isDestroyed()) {
         return { release: () => undefined };
       }
-      const held = holdBackgroundRendering(window.webContents);
-      return {
-        // A closed window's WebContents throws on any call.
-        release: () => {
-          if (!window.isDestroyed()) held.release();
-        },
-      };
+      return holdBackgroundRendering(window.webContents);
     },
     nativeCaptureDrawSignal,
     // Electron's own box for a page dialog, with its buttons, so a relayed
@@ -700,6 +701,26 @@ export function registerBrowserViewIpc(
       if (!isElectronBrowserWindow(window) || window.isDestroyed()) return 1;
       return screen.getDisplayMatching(window.getBounds()).scaleFactor;
     },
+    windowZoom: (windowId) => {
+      const window = bridge.windowRegistry.getRecordById(windowId)?.window;
+      if (!isElectronBrowserWindow(window) || window.isDestroyed()) return 1;
+      return window.webContents.getZoomFactor();
+    },
+    isWindowFocused: (windowId) => {
+      const window = bridge.windowRegistry.getRecordById(windowId)?.window;
+      return window?.isDestroyed() === false && window.isFocused();
+    },
+    pointerScreenPoint: () => screen.getCursorScreenPoint(),
+    windowScreenPoint: (windowId, point) => {
+      const window = bridge.windowRegistry.getRecordById(windowId)?.window;
+      if (!isElectronBrowserWindow(window) || window.isDestroyed()) return null;
+      const content = window.getContentBounds();
+      const zoom = window.webContents.getZoomFactor();
+      return {
+        x: content.x + point.x * zoom,
+        y: content.y + point.y * zoom,
+      };
+    },
     notifyHostWindowRendererReset: (windowId) => {
       bridge.markRendererUnavailable(windowId);
       // The renderer's tab bindings die with it, so the host-side rebind is
@@ -707,6 +728,7 @@ export function registerBrowserViewIpc(
       // the fresh renderer and new state every forget path must keep in step.
       // This reproduces what a renderer-owned socket did.
       sessions.closeWindow(windowId);
+      directRemovals.closeWindow(windowId);
     },
     send: (windowId, channel, payload) =>
       bridge.safeSendToWindow(windowId, channel, payload),
@@ -764,7 +786,7 @@ export function registerBrowserViewIpc(
       };
       return resolveRemote();
     },
-    seedStorageState: async (input, webContents) => {
+    seedStorageState: async (input, webContents, isWanted) => {
       if (input.seedStorageState === null || input.profile === "isolated") {
         return null;
       }
@@ -779,6 +801,7 @@ export function registerBrowserViewIpc(
           | "account-changed"
           | "owned-by-desktop"
           | "nothing-applied"
+          | "page-left"
           | BrowserObservedProfileOutcome,
       ): null => {
         log.info("[browser-view] refused a home's sign-in seed for a tab", {
@@ -860,9 +883,10 @@ export function registerBrowserViewIpc(
           durableJar: isPrimaryDurable,
         }),
         (site) =>
-          homePartition === null
+          !isWanted() ||
+          (homePartition === null
             ? isPrimaryDurable && isPrimaryJarWriteStale(primaryJar, site)
-            : isHomePartitionSeedStale(homePartition, input.hostId, site),
+            : isHomePartitionSeedStale(homePartition, input.hostId, site)),
       );
       // One verdict for the whole seed. The frame-level refusals are the ones
       // that mean "this write may not land at all" - above all `ledger-unacked`,
@@ -870,7 +894,9 @@ export function registerBrowserViewIpc(
       // acked pruning it when the create arrived. Seeding the localStorage of
       // a site whose cookies were just refused would restore by another door
       // exactly what the forget removed.
-      if (result.outcome !== "applied") return refuseSeed(result.outcome);
+      if (result.outcome !== "applied") {
+        return refuseSeed(isWanted() ? result.outcome : "page-left");
+      }
       // The localStorage half has no per-key merge: installing it runs
       // `clear()` and rewrites the whole origin, which is a DESTRUCTIVE write
       // however add-only the cookie half was. Two shapes therefore refuse it,
@@ -1170,27 +1196,28 @@ export function registerBrowserViewIpc(
       };
     },
     bearerToken: () => jarPlanePrincipal()?.token ?? null,
-    listRegisteredHosts: fetchRegisteredHostsUnpinned,
+    listRegisteredHosts: (url, token) =>
+      fetchRegisteredHostsUnpinned(url, token, "desktop-browser:user-action"),
     now: () => Date.now(),
   });
+  const signInBearer = mainSignInBearer(jarPlanePrincipal);
   const transportDepsFor = (hostId: string): BrowserSessionsTransportDeps => ({
     authnBaseUrl: () => bridge.options.authnBaseUrl,
     endpoint: () => browserSessionsDirectory.endpoint(hostId),
     liveRow: () => browserSessionsDirectory.peek(hostId),
     confirmRow: (stillWaiting, ended) =>
       browserSessionsDirectory.confirmRows(stillWaiting, ended),
-    bearer: () => {
-      const principal = jarPlanePrincipal();
-      if (principal === null) return null;
-      return {
-        getBearerToken: () => principal.token,
-        identity: { userId: principal.userId },
-      };
-    },
+    bearer: signInBearer,
     cloudAuthorized: () => jarPlanePrincipal() !== null,
     appVersion: app.getVersion(),
     hostTokens: bridge.hostTokens,
   });
+  registerRemoteMcpLogin(
+    bridge,
+    browserSessionsDirectory,
+    transportDepsFor,
+    () => jarPlanePrincipal()?.userId ?? null,
+  );
   const openBrowserTransport: BrowserSessionsRegistryDeps["openTransport"] = (
     target,
     userId,
@@ -1224,7 +1251,8 @@ export function registerBrowserViewIpc(
         return await readPrimaryJarOf(userId, captureLedgeredPrimaryProfile);
       },
       // A HOST-issued whole-jar read - and the final capture at a window's
-      // close or quit - runs behind any whole-jar barrier, holding the
+      // close or quit - runs behind any whole-jar barrier, and for a moment
+      // behind the single-site writes asked for before it, holding the
       // serializer's read lease through the read so no barrier can open
       // under it: taken while the login import writes site by site, it
       // would carry some sites imported and some not, and the host would
@@ -1235,7 +1263,7 @@ export function registerBrowserViewIpc(
       // re-runs unfinished forgets through this same serializer, and a
       // lease held across it is a cycle with any barrier requested
       // meanwhile (see `captureLedgeredPrimaryProfile`). `waitMs` bounds
-      // the barrier wait alone; the reconciliation is boot work that is
+      // those two waits alone; the reconciliation is boot work that is
       // over long before a close or a host's ask, and a quit that lands
       // during it waits for it, which is the shell's own budget's to bound.
       // A switch of `primary`'s account still queued is waited for first, so
@@ -1452,8 +1480,18 @@ export function registerBrowserViewIpc(
       if (stillWanted) guestsClosedForWipe.push(...closed);
     },
     lookup: (host) => lookupHost(host, { all: true, verbatim: true }),
-    onPartitionDelta: ({ userId, hostId, delta }) =>
-      sessions.sendRemotePartitionCookiesDelta(userId, hostId, delta),
+    fetchTrustAnchor: (hostId) => {
+      const principal = jarPlanePrincipal();
+      return principal === null
+        ? Promise.resolve(null)
+        : fetchHostTrustAnchor(
+            bridge.options.authnBaseUrl,
+            principal.token,
+            hostId,
+          );
+    },
+    onPartitionDelta: ({ userId, hostId, delta, justUsed }) =>
+      sessions.sendRemotePartitionCookiesDelta(userId, hostId, delta, justUsed),
   });
   remoteNetworks = createdRemoteNetworks;
   setRemotePartitionRemovalHook((partition) =>
@@ -1504,6 +1542,7 @@ export function registerBrowserViewIpc(
   const followAccountForDurableJar = (): void => {
     const accountId = jarPlanePrincipal()?.userId ?? null;
     if (accountId === followedPrimaryAccountId) return;
+    directRemovals.cancelPending();
     followedPrimaryAccountId = accountId;
     const switchAccount = (): void => {
       setBrowserPrimaryAccount(accountId);
@@ -1561,9 +1600,26 @@ export function registerBrowserViewIpc(
     });
   };
   bridge.authSession.on("change", followAccountForRemoteTabs);
+  let followedListing: ReadonlySet<string> | null = null;
+  const removeProfilesOfGoneMachines = (): void => {
+    const userId = jarPlanePrincipal()?.userId ?? null;
+    const listed = browserSessionsDirectory.listedHostIds();
+    if (userId === null || listed === null || listed === followedListing) {
+      return;
+    }
+    followedListing = listed;
+    void followListedMachines(userId, listed, Date.now()).catch(
+      (error: unknown) => {
+        log.warn("[remote-network] following the listed machines failed", {
+          error: describeLogError(error),
+        });
+      },
+    );
+  };
   const stopFollowingDirectoryForRemoteTabs =
     browserSessionsDirectory.subscribe(() => {
       createdRemoteNetworks.followDirectory();
+      removeProfilesOfGoneMachines();
     });
 
   bridge.handleInvoke(
@@ -1580,6 +1636,15 @@ export function registerBrowserViewIpc(
         ),
         "closedHere",
       );
+    },
+  );
+
+  bridge.handleInvoke(
+    RunnerHostInvoke.browserViewDirectRemoval,
+    (event, payload) => {
+      const windowId = readSenderWindowId(bridge, event);
+      manager.windows.ensureResetListener(windowId);
+      return directRemovals.handle(windowId, payload, followedPrimaryAccountId);
     },
   );
 
@@ -1647,7 +1712,7 @@ export function registerBrowserViewIpc(
   bridge.handleInvoke(
     RunnerHostInvoke.browserViewGuestViewportResult,
     (event, payload) => {
-      manager.viewport.reportPresentation(
+      return manager.viewport.reportPresentation(
         readSenderWindowId(bridge, event),
         browserViewIpcPayload.guestViewportResult.parse(payload),
       );
@@ -1700,6 +1765,16 @@ export function registerBrowserViewIpc(
       manager.reportHeldGuestInput(
         readSenderWindowId(bridge, event),
         browserViewIpcPayload.guestHeldInputReport.parse(payload),
+      );
+    },
+  );
+
+  bridge.handleInvoke(
+    RunnerHostInvoke.browserViewGuestPressReport,
+    (event, payload) => {
+      manager.viewport.answerWindowPress(
+        readSenderWindowId(bridge, event),
+        browserViewIpcPayload.guestPressReport.parse(payload),
       );
     },
   );
@@ -2049,15 +2124,18 @@ export function registerBrowserViewIpc(
       // For the account the confirmation was raised under, and nothing once
       // `primary` is another account's or switching to one.
       const accountId = followedPrimaryAccountId;
+      const epoch = primaryJarEpoch;
+      const routes = directRemovals.forAccount(accountId);
+      const sendMain =
+        accountId === null ? null : sessions.prepareForgetLogins(accountId);
       if (!(await confirmDestructiveInMain(FORGET_ALL_LOGINS_CONFIRMATION))) {
         log.info("[browser-view] forget-all was not confirmed");
         return false;
       }
-      if (!primaryJarServes(accountId)) {
+      if (!primaryJarServes(accountId) || epoch !== primaryJarEpoch) {
         log.info("[browser-view] the account changed before forget-all ran");
         return false;
       }
-      const epoch = primaryJarEpoch;
       const revision = await recordForgetAllBrowserLogins();
       // A switch that lands from here on, up to the forget's turn on the jar,
       // leaves the forget pending in this account's ledger, which re-runs it
@@ -2071,14 +2149,25 @@ export function registerBrowserViewIpc(
         // the next launch re-runs it.
         await markBrowserForgetLedgerCleared(revision);
       }
-      // The host frames go out from HERE, not from a renderer: the
-      // stream is main's, and a `forgetLogins` frame shreds the sending
-      // account's whole slice on that host. A cancelled dialog therefore
-      // cannot reach a host at all, rather than relying on a renderer to
-      // honour the verdict it was told.
-      const hosts =
-        accountId === null ? 0 : sessions.forgetLoginsOnEveryHost(accountId);
-      log.info("[browser-view] told the connected hosts to forget", { hosts });
+      // Once recorded, an interrupted removal is a partial failure.
+      if (!primaryJarServes(accountId) || epoch !== primaryJarEpoch) {
+        throw new Error("Could not send Remove all after the account changed");
+      }
+      // Main takes precedence over a window's temporary direct fallback.
+      // One request per computer, even across windows and tasks.
+      const { connected, sent } = await directRemovals.send(
+        routes,
+        sendMain?.() ?? new Map(),
+      );
+      log.info("[browser-view] told the connected hosts to forget", {
+        hosts: sent,
+        connected,
+      });
+      if (sent !== connected) {
+        throw new Error(
+          "Could not send Remove all to every connected computer",
+        );
+      }
       return true;
     },
   );
@@ -2155,9 +2244,9 @@ export function registerBrowserViewIpc(
     // import into a rejected invoke that the user retries and Sentry
     // records. Zero hosts is an honest answer here - the next capture
     // carries the logins.
-    pushJarToHosts: async () => {
+    pushJarToHosts: async (importedSites) => {
       try {
-        return await sessions.capturePrimaryProfileOnEveryHost();
+        return await sessions.capturePrimaryProfileOnEveryHost(importedSites);
       } catch (error) {
         log.warn("[browser-view] pushing the imported logins failed", {
           error: describeLogError(error),
@@ -2193,9 +2282,11 @@ export function registerBrowserViewIpc(
             { name: "All files", extensions: ["*"] },
           ],
         };
-        const result = isElectronBrowserWindow(parentWindow)
-          ? await dialog.showOpenDialog(parentWindow, options)
-          : await dialog.showOpenDialog(options);
+        const result = await showOpenDialog(
+          "login",
+          isElectronBrowserWindow(parentWindow) ? parentWindow : undefined,
+          options,
+        );
         const picked = result.canceled ? undefined : result.filePaths[0];
         if (picked === undefined) return null;
         const path = normalizePickedFilePath(picked);
@@ -2417,9 +2508,9 @@ function toBrowserViewWindow(
 
 const FORGET_ALL_LOGINS_CONFIRMATION: MainConfirmation = {
   title: "Remove all website sessions?",
-  message: "Remove every saved website session?",
-  detail:
-    "Open Traycer browser tabs reload signed out, and agent sessions using them may be interrupted. This cannot be undone.",
+  message:
+    "Remove all your saved website sessions here and request removal on your personal computers, sandboxes and connected team computers?",
+  detail: "Tabs may reload and interrupt bots.",
   confirmLabel: "Remove all",
 };
 

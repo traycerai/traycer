@@ -63,6 +63,13 @@ export const turnCheckpointManifestEntrySchema = lazySchema(() =>
     // artifact"), and so the many manifest-entry constructors don't each have to
     // spell out `artifact: null`. Read it with a falsy check (`!entry.artifact`).
     artifact: checkpointArtifactTagSchema.nullish(),
+    // The file `beforeHash` was read from, every link in `filePath` followed:
+    // for a create, where the file will be; for a delete, which removes a link
+    // and not what it leads to, the real folder and the name in it. An undo
+    // writes only while `filePath` still leads here, since a link that moved
+    // would put this text over another file. Absent on an entry recorded before
+    // the field existed and on one that is not undoable.
+    realPath: z.string().optional(),
   }),
 );
 export type TurnCheckpointManifestEntry = z.infer<
@@ -291,6 +298,13 @@ export const restoreStartedManifestSchema = lazySchema(() =>
 export type RestoreStartedManifest = z.infer<
   typeof restoreStartedManifestSchema
 >;
+
+/**
+ * The `reason` of a file that was not undone because its path leads to another
+ * file than the one that was edited ({@link TurnCheckpointManifestEntry}'s
+ * `realPath`). The app words it for the person.
+ */
+export const RESTORE_REASON_PATH_MOVED = "path_moved";
 
 export const restoreResultEntrySchema = lazySchema(() =>
   z.object({

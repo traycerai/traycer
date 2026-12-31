@@ -29,6 +29,7 @@ import {
   type DesktopStateLogger,
   type DesktopStateTimer,
 } from "../desktop-state-service";
+import { DESKTOP_STATE_ROUTES } from "../desktop-state-routes";
 import { createFsActivity } from "./desktop-state-test-support";
 
 const START_MS = 1_735_689_600_000;
@@ -2344,6 +2345,86 @@ describe("DesktopStateService", () => {
     },
   );
 
+  it("keeps the saved draft permission when a first edit waits for the settings file to recover", async () => {
+    const dir = requireDirectory();
+    const accountId = "account-a";
+    const key = "traycer-gui-app:composer-run-settings";
+    const id = { key, accountId };
+    const stem = `composer-run-settings.${accountHash(accountId)}.json`;
+    const startSettings = (control: FsControl) =>
+      startWithRoutes(
+        dir,
+        control,
+        DESKTOP_STATE_ROUTES.filter((route) => route.key === key),
+      );
+    const read = (service: DesktopStateService) =>
+      service.loadAccount({
+        requestId: "load-settings",
+        accountId,
+        importReport: { kind: "complete", values: {} },
+        emailImport: null,
+        admit: () => true,
+        stillAdmitted: () => true,
+      });
+    const pick = {
+      kind: "run-draft",
+      draftKey: "draft",
+      followsDefault: true,
+      settings: {
+        harnessId: "codex",
+        model: "model",
+        permissionMode: "auto",
+        profileId: null,
+        ultracode: false,
+        reasoningEffort: "high",
+        serviceTier: null,
+        agentMode: "regular",
+      },
+    } as const;
+    const first = startSettings(new FsControl());
+    await read(first.service);
+    await first.service.setItem({
+      requestId: "pick",
+      id,
+      edit: { version: 2, fields: [], operation: pick },
+    });
+    await first.service.flush();
+
+    const control = new FsControl();
+    let failedReads = 0;
+    control.readFileError = (path) => {
+      if (basename(path) !== stem || failedReads >= 2) return null;
+      failedReads += 1;
+      return errno("EIO");
+    };
+    const fresh = startSettings(control);
+    expect((await read(fresh.service))?.records[key]?.value).toBeNull();
+    await advanceSettled(fresh.clock, fresh.fs, 1_000);
+    const automatic = {
+      ...pick,
+      onlyIfMissing: true,
+      settings: { ...pick.settings, permissionMode: "full_access" },
+    } as const;
+    const submitted = await fresh.service.setItem({
+      requestId: "first-edit",
+      id,
+      edit: { version: 2, fields: [], operation: automatic },
+    });
+    expect(submitted.outcome).toBe("held");
+    expect(failedReads).toBe(2);
+    await advanceSettled(fresh.clock, fresh.fs, 5_000);
+    await fresh.service.flush();
+
+    const next = startSettings(new FsControl());
+    expect((await read(next.service))?.records[key]?.value).toMatchObject({
+      state: {
+        landingRunSettingsByDraftId: {
+          draft: { settings: pick.settings, followsDefault: true },
+        },
+      },
+    });
+  });
+
   it.each(["stale", "later edit"] as const)(
     "retries a scoped cleanup after a startup read fault (%s)",
     async (live) => {
@@ -4186,6 +4267,34 @@ describe("DesktopStateService", () => {
         outcome: "durable",
         record: { value: themeRecord("edited") },
       });
+    });
+
+    it("keeps batched edits owed when the confirmed file survives a failed sync and rollback", async () => {
+      const dir = requireDirectory();
+      await writeMarkedStore(dir, "layout", 1, themeRecord("on-disk"));
+      const control = new FsControl();
+      const { clock, fs, service } = start(dir, control);
+      await service.load();
+      const value = themeRecord("edited");
+      const requestId = "batched";
+      await service.setItem({ requestId, id: layoutId, value });
+      const waiting = service.awaitDurable({ requestId });
+      let renames = 0;
+      control.renameError = (_from, to) =>
+        basename(to) === "layout.json" && ++renames === 2 ? errno("EIO") : null;
+      control.syncDirectoryError = () => (renames === 1 ? errno("EIO") : null);
+      const confirmed = pinnedOn(value, "new-pin");
+      const result = await service.saveConfirmed(
+        confirmPin("confirm", confirmed),
+      );
+      expect(result.saved).toBe(true);
+      await expect(waiting).resolves.toMatchObject({ outcome: "owed" });
+      await advanceSettled(clock, fs, 1_000);
+      await expect(service.awaitDurable({ requestId })).resolves.toMatchObject({
+        outcome: "durable",
+        record: { value: confirmed },
+      });
+      expect(await reopenedLayout(dir)).toEqual(confirmed);
     });
 
     it("answers owed while a failed write is retried, then durable once the retry lands", async () => {

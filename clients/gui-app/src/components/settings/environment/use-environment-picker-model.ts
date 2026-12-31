@@ -1,3 +1,5 @@
+import { useOnePlanMoveStore } from "@/stores/settings/one-plan-move-store";
+import { useMovingHost } from "@/stores/settings/move-activity";
 import { useEffect, useSyncExternalStore } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type {
@@ -15,13 +17,17 @@ import {
 } from "@/components/settings/environment/environment-picker-model";
 import { useEnvironmentStatusModel } from "@/components/settings/environment/use-environment-status-model";
 import type { HostScope } from "@/components/settings/host-scope/use-host-scope";
-import { useSettingsDefaultHostId } from "@/components/settings/settings-default-host";
+import { useSettingsEnvironmentDefaultHost } from "@/components/settings/settings-default-host";
 import {
   environmentPickValue,
   PERSONAL_PICK,
   type EnvironmentPick,
 } from "@/lib/settings-environment-pages";
-import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
+import {
+  currentConfirmedMove,
+  reconcileHostPlacement,
+  useSettingsEnvironmentPickStore,
+} from "@/stores/settings/settings-environment-pick-store";
 
 function sameEnvironmentPick(
   left: EnvironmentPick,
@@ -56,6 +62,7 @@ function useHoldLocalPick(
   statuses: ReadonlyMap<string, EnvironmentStatusResponseV11 | null>,
 ): boolean {
   const hostId = pick?.kind === "local" ? pick.hostId : null;
+  const confirmed = useSettingsEnvironmentPickStore(currentConfirmedMove);
   const pending = useMoveProgressDialogStore(
     ({ target }) =>
       target?.hostId === hostId && target.destinationKind === "local",
@@ -70,18 +77,35 @@ function useHoldLocalPick(
           {},
         );
   const subscribe = useQueryEntrySubscribe(key);
-  const waiting = useSyncExternalStore(subscribe, () => {
-    if (key === null || hostId === null) return false;
+  const status = useSyncExternalStore(subscribe, () => {
+    if (key === null || hostId === null) return undefined;
     const state = client.getQueryState<EnvironmentStatusResponseV14>(key);
-    if (state === undefined) return false;
-    return (
+    if (state === undefined) return undefined;
+    if (
       state.isInvalidated ||
       state.status !== "success" ||
-      state.data !== statuses.get(hostId) ||
-      state.data?.moveDestination?.kind === "local"
-    );
+      state.data !== statuses.get(hostId)
+    )
+      return null;
+    return state.data;
   });
-  return pending || waiting;
+  // Overview may be closed when another window moves this computer again.
+  useEffect(() => {
+    if (confirmed?.hostId === hostId && pick?.kind === "local" && status)
+      reconcileHostPlacement(confirmed, pick, status, undefined);
+  }, [confirmed, hostId, pick, status]);
+  const covered = useOnePlanMoveStore(
+    (state) => state.coveredBy?.hostId === hostId,
+  );
+  const moving = useMovingHost(hostId);
+  return (
+    covered ||
+    moving !== null ||
+    confirmed?.hostId === hostId ||
+    pending ||
+    status === null ||
+    status?.moveDestination?.kind === "local"
+  );
 }
 
 /**
@@ -103,7 +127,8 @@ export function useEnvironmentPickerModel(
 ): EnvironmentPickerStatusModel {
   const model = useEnvironmentStatusModel(scope);
   const pick = useSettingsEnvironmentPickStore((state) => state.pick);
-  const pageHostId = useSettingsDefaultHostId(scope.activeHostId);
+  const { hostId: pageHostId, isOwnComputer } =
+    useSettingsEnvironmentDefaultHost(scope, scope.activeHostId);
   // The default belongs to the host it was written for: this page's.
   const shownDefault = useSettingsEnvironmentPickStore((state) =>
     state.pick === null && state.defaultHostId === pageHostId
@@ -113,8 +138,8 @@ export function useEnvironmentPickerModel(
   const setPickUnprompted = useSettingsEnvironmentPickStore(
     (state) => state.setPickUnprompted,
   );
-  const setDefaultPick = useSettingsEnvironmentPickStore(
-    (state) => state.setDefaultPick,
+  const setWindowDefaultPick = useSettingsEnvironmentPickStore(
+    (state) => state.setWindowDefaultPick,
   );
   const statuses = model.statuses;
   const shown = pick ?? shownDefault;
@@ -146,12 +171,19 @@ export function useEnvironmentPickerModel(
     const current = useSettingsEnvironmentPickStore.getState();
     if (
       current.defaultHostId === pageHostId &&
+      current.defaultHostIsOwn === isOwnComputer &&
       sameEnvironmentPick(current.defaultPick, defaultPick)
     ) {
       return;
     }
-    setDefaultPick(defaultPick, pageHostId);
-  }, [defaultMoved, defaultPick, setDefaultPick, pageHostId]);
+    setWindowDefaultPick(defaultPick, pageHostId, isOwnComputer);
+  }, [
+    defaultMoved,
+    defaultPick,
+    isOwnComputer,
+    setWindowDefaultPick,
+    pageHostId,
+  ]);
   // Only the pick this render found stale: a newer pick is left alone.
   useEffect(() => {
     if (staleHostId === null) return;

@@ -21,6 +21,7 @@ import {
 import { useWorktreeIntentStagingStore } from "@/stores/worktree/worktree-intent-staging-store";
 import type { WorktreeIntent } from "@traycer/protocol/host/worktree-schemas";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 const CONTENT: JsonContent = {
   type: "doc",
@@ -458,7 +459,7 @@ function submitQueueEdit(target: ChatTileHarness): string {
   const actionId = target.handle.store.getState().submitQueueEdit({
     queueItemId: QUEUE_ITEM_ID,
     editSessionId: "edit-session-1",
-    content: EDITED,
+    content: sendable(EDITED),
     restore: { content: EDITED, browserAnnotations: [] },
     settings: SETTINGS,
     intent: "save",
@@ -476,7 +477,7 @@ function submitQueueEditAndFollowUp(target: ChatTileHarness): {
   const editActionId = target.handle.store.getState().submitQueueEdit({
     queueItemId: QUEUE_ITEM_ID,
     editSessionId: "edit-session-1",
-    content: EDITED,
+    content: sendable(EDITED),
     restore: { content: EDITED, browserAnnotations: [] },
     settings: OTHER_SETTINGS,
     intent: "save",

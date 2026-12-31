@@ -1,5 +1,5 @@
 import { createRoot } from "react-dom/client";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { encodeBase64 } from "@traycer-clients/shared/cloud-chat/bytes";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
@@ -24,12 +24,13 @@ import type { SandboxArtifactLink } from "@/lib/sandbox/bridge-host";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * The real `HtmlArtifactFrame` showing a page at tree path `a/b` that links to
- * other artifacts in the tree, under a context that records what the frame
- * hands the app. Only a real browser can make a click trusted, and the prelude
- * reports only trusted clicks.
+ * other artifacts in the tree, one of them nested inside it, under a context
+ * that records what the frame hands the app. Only a real browser can make a
+ * click trusted, and the prelude reports only trusted clicks.
  */
 interface ProbeWindow extends Window {
   __treeLinks?: {
@@ -42,7 +43,7 @@ interface ProbeWindow extends Window {
   };
 }
 const probeWindow: ProbeWindow = window;
-const PAGE_HTML = `<!doctype html><html><head><meta charset="utf-8"></head><body><h1>Tree links page</h1><p><a id="sibling" href="../sibling/index.html">Sibling</a> <a id="top" href="../../top/">Top</a> <a id="self" href="?tab=2">This page</a></p></body></html>`;
+const PAGE_HTML = `<!doctype html><html><head><meta charset="utf-8"></head><body><h1>Tree links page</h1><p><a id="sibling" href="../sibling/index.html">Sibling</a> <a id="top" href="../../top/">Top</a> <a id="child" href="2-child/">Child</a> <a id="self" href="?tab=2">This page</a></p></body></html>`;
 const pageBytes = new TextEncoder().encode(PAGE_HTML);
 const PAGE_SHA = "b".repeat(64);
 const manifest: ArtifactManifest = {
@@ -162,7 +163,7 @@ const runnerHost: IRunnerHost = Object.assign(
 const container = document.getElementById("root");
 if (container === null) throw new Error("fixture root missing");
 createRoot(container).render(
-  <QueryClientProvider client={new QueryClient()}>
+  <QueryClientProvider client={createPageQueryClient()}>
     <RunnerHostProvider runnerHost={runnerHost}>
       <TooltipProvider>
         <HtmlArtifactLinkContext value={(link) => links.push(link)}>

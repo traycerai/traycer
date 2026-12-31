@@ -1,17 +1,25 @@
 import { type ReactNode } from "react";
-import { ChevronRight, Menu } from "lucide-react";
+import { ChevronRight } from "lucide-react";
 import { Link } from "@tanstack/react-router";
 import { useShallow } from "zustand/react/shallow";
-import { Button } from "@/components/ui/button";
 import { APP_HEADER_HEIGHT_CLASS } from "@/components/layout/header/app-header-height";
 import { SETTINGS_SECTIONS } from "@/lib/settings-sections";
+import { MobileMenuButton } from "@/components/layout/header/mobile-menu-button";
+import { MobileSidebarButton } from "@/components/layout/header/mobile-sidebar-button";
+import { MobileHeaderControls } from "@/components/layout/header/mobile-header-controls";
+import { RailNotifications } from "@/components/layout/header/rail-notifications";
 import { RateLimitIconButton } from "@/components/layout/header/rate-limit-icon";
 import { ResourceMonitorPopover } from "@/components/resources/resource-monitor-popover";
-import { MobileNotificationsButton } from "@/components/notifications/mobile-notifications-button";
 import { MobileEpicHeaderTitle } from "@/components/epic-canvas/mobile/epic-mobile-header-actions";
 import { MobileArtifactSyncControl } from "@/components/layout/header/mobile-artifact-sync-control";
 import { useMobileStripForm } from "@/components/layout/tabs/mobile-strip-form-context";
 import { useKeyboardFocusOwner } from "@/hooks/ui/use-keyboard-focus-layout";
+import { useMobileQuestionEditingActive } from "@/hooks/ui/use-mobile-question-editing";
+import {
+  HeaderCallControl,
+  HeaderlessCallRow,
+} from "@/components/layout/voice/header-call-control";
+import { useStatusColumn } from "@/lib/layout/status-column";
 import "@/components/layout/shell/mobile-shell-touch-targets.css";
 import { useRegisteredEpicTitle } from "@/lib/epic-selectors";
 import { useRegionShown, useStatusBarVisible } from "@/lib/layout-overrides";
@@ -27,18 +35,55 @@ import { useTaskCreatePending } from "@/stores/home/pending-task";
 
 /**
  * The phone app header. Replaces the desktop tab strip + control cluster with a
- * hamburger (opens the navigation drawer), the current surface title, and a
- * right slot the focused surface fills with its own actions. Rendered only
- * below md (see `AppHeader`), so desktop is untouched. While the form draws the
- * strip, the strip carries the menu and Notifications, so the header gives up
- * the hamburger and the bell. On a task showing one tile, the title is the tab
- * in front and the task's panel button follows the bell, both drawn by that task's
+ * button that brings the sidebar or the menu, the current surface title, and a right slot the focused surface
+ * fills with its own actions. Rendered only below md (see `AppHeader`), so
+ * desktop is untouched. The sidebar's and the menu's own top rows start with
+ * their button in the same place, so while the sidebar is open beside the content
+ * the header draws none. The bell is theirs too, never the header's: a tap at the
+ * top of the screen is the system's, to scroll to the top. On a task showing one tile, the title is the tab
+ * in front and the task's panel button is at the end, both drawn by that task's
  * view. While the focus layout serves a composer or a terminal, the row gives
  * its height up; it stays mounted, so its chords stay registered.
  */
 export function MobileAppHeader(): ReactNode {
+  return (
+    <>
+      <MobileHeaderRow />
+      <MobileCallRow />
+      <RailNotifications />
+    </>
+  );
+}
+
+function useMobileHeaderCollapsed(): boolean {
+  const keyboardFocusHidden = useKeyboardFocusOwner() !== null;
+  const questionEditing = useMobileQuestionEditingActive();
+  return keyboardFocusHidden || questionEditing;
+}
+
+/**
+ * A call whose message box is off screen, in a row of its own: under an upright
+ * phone's header, whose row keeps its title, and in the header's place while
+ * the keyboard has it give its height up.
+ */
+function MobileCallRow(): ReactNode {
+  const upright = useMobileStripForm() === null;
+  const headerHidden = useMobileHeaderCollapsed();
+  if (headerHidden) return <HeaderlessCallRow />;
+  return upright ? <HeaderCallControl place="row" /> : null;
+}
+
+/** That call in the header's own row, on a screen wider than an upright phone's. */
+function HeaderRowCall(): ReactNode {
+  const upright = useMobileStripForm() === null;
+  const headerHidden = useMobileHeaderCollapsed();
+  return upright || headerHidden ? null : <HeaderCallControl place="phone" />;
+}
+
+function MobileHeaderRow(): ReactNode {
   const setNavOpen = useMobileNavStore((state) => state.setOpen);
-  const stripMounted = useMobileStripForm() !== null;
+  const statusColumn = useStatusColumn() !== null;
+  const stripForm = useMobileStripForm();
   // Resolved, not read from a cell: the presented surface's registered actions,
   // derived from the same tab layout the title comes from. See
   // `useMobileHeaderRightActions` for why display is a resolution rather than
@@ -63,12 +108,12 @@ export function MobileAppHeader(): ReactNode {
   const taskInert = useTaskCreatePending(epicId);
   const title = useMobileHeaderTitle(surface, epicId, epicTabId);
   // An epic tab whose one-tile view names its front tab here: the view draws
-  // that name, and the panel button after the bell, into the two slots.
+  // that name, and the panel button at the end, into the two slots.
   const frontTab = useMobileHeaderStore(
     (state) => epicTabId !== null && state.frontTabTabIds.has(epicTabId),
   );
-  // A task's row is its tab's name, the bell and the task's own controls, and
-  // nothing else: the two readings stay on the footer when it is on.
+  // A task's row is the leading button, its tab's name and the task's own
+  // controls, and nothing else: the two readings stay on the footer when it is on.
   const showGlobalResourceMonitor =
     !frontTab && !footerShown && resourceMonitorShown;
   const showUsageLimits = !frontTab && !footerShown && usageLimitsShown;
@@ -76,81 +121,84 @@ export function MobileAppHeader(): ReactNode {
     (state) => state.setTaskActionsSlot,
   );
   const settingsSection = settingsSectionLabel(surface);
-  const collapsed = useKeyboardFocusOwner() !== null;
+  const collapsed = useMobileHeaderCollapsed();
+  const controls = (
+    <MobileHeaderControls tabId={taskInert ? null : epicTabId}>
+      {showUsageLimits ? <RateLimitIconButton form="glyph" /> : null}
+      {showGlobalResourceMonitor ? (
+        // The owner of `app.resources.open` on this viewport while the
+        // footer is off; with the footer on, this glyph is not drawn and the
+        // footer's own readout takes the chord.
+        <ResourceMonitorPopover
+          trigger="header-button"
+          form="glyph"
+          claimsOpenAction
+        />
+      ) : null}
+    </MobileHeaderControls>
+  );
   return (
-    <header
-      hidden={collapsed}
-      data-testid="app-header"
-      data-variant="app"
-      data-mobile-shell-touch-scope=""
-      // `bg-background`, not the desktop header's `bg-canvas`: canvas exists to
-      // mark window chrome (title bar + tab strip) apart from content, and at
-      // this width there is no tab strip - the row is just a title sitting on
-      // the page, so the 1.5% lightness step between the two tokens read as a
-      // seam rather than as intent.
-      // The row is a plain header height: the status-bar strip above it is
-      // reserved by `#root`, and `bg-background` is the same token the strip
-      // shows, so the two read as one surface without the header having to
-      // reach under the bar.
-      // The height is the shared token the toaster clears on the phone, so
-      // the two cannot drift apart.
-      className={cn(
-        APP_HEADER_HEIGHT_CLASS,
-        "relative z-20 flex shrink-0 items-center gap-2 bg-background px-2 text-foreground after:absolute after:inset-x-0 after:bottom-0 after:z-1 after:h-px after:bg-border/90 after:content-[''] pointer-coarse:touch-chrome",
-      )}
-    >
-      {stripMounted ? null : (
-        <Button
-          type="button"
-          variant="muted"
-          size="icon-touch"
-          aria-label="Open menu"
-          data-testid="mobile-nav-trigger"
-          onClick={() => setNavOpen(true)}
-          className="shrink-0"
-        >
-          <Menu className="size-4" />
-        </Button>
-      )}
-      <MobileHeaderTitleSlot
-        title={title}
-        settingsSection={settingsSection}
-        epicId={epicId}
-        frontTab={frontTab}
-        inert={taskInert}
-      />
-      {/* Right cluster: global status controls sit parallel to the hamburger,
+    <>
+      <header
+        hidden={collapsed}
+        data-testid="app-header"
+        data-variant="app"
+        data-mobile-shell-touch-scope=""
+        // `bg-background`, not the desktop header's `bg-canvas`: canvas exists to
+        // mark window chrome (title bar + tab strip) apart from content, and at
+        // this width there is no tab strip - the row is just a title sitting on
+        // the page, so the 1.5% lightness step between the two tokens read as a
+        // seam rather than as intent.
+        // The row is a plain header height: the status-bar strip above it is
+        // reserved by `#root`, and `bg-background` is the same token the strip
+        // shows, so the two read as one surface without the header having to
+        // reach under the bar.
+        // The height is the shared token the toaster clears on the phone, so
+        // the two cannot drift apart.
+        className={cn(
+          APP_HEADER_HEIGHT_CLASS,
+          "relative z-20 flex shrink-0 items-center gap-2 bg-background px-2 text-foreground after:absolute after:inset-x-0 after:bottom-0 after:z-1 after:h-px after:bg-border/90 after:content-[''] pointer-coarse:touch-chrome",
+        )}
+      >
+        {stripForm === "hidden" ? <MobileSidebarButton /> : null}
+        {/* The closed Duo's top left corner is hard to press, so there the edge
+          swipe alone opens the menu. */}
+        {stripForm === null && !statusColumn ? (
+          <MobileMenuButton
+            label="Open menu"
+            testId="mobile-nav-trigger"
+            onClick={() => setNavOpen(true)}
+          />
+        ) : null}
+        <MobileHeaderTitleSlot
+          title={title}
+          settingsSection={settingsSection}
+          epicId={epicId}
+          frontTab={frontTab}
+          inert={taskInert}
+        />
+        <HeaderRowCall />
+        {/* Right cluster: global status controls sit parallel to the leading button,
           mirroring the desktop header's rate-limit + resource-monitor gating
           (navDisabled never applies here - MobileAppHeader only renders for the
           "app" variant), and giving both up to the footer when it is on. They come before the surface-provided actions so a
           surface's own controls (e.g. the epic overflow) land outermost. */}
-      <div className="flex shrink-0 items-center gap-1">
-        {showUsageLimits ? <RateLimitIconButton form="glyph" /> : null}
-        {showGlobalResourceMonitor ? (
-          // The owner of `app.resources.open` on this viewport while the
-          // footer is off; with the footer on, this glyph is not drawn and the
-          // footer's own readout takes the chord.
-          <ResourceMonitorPopover
-            trigger="header-button"
-            form="glyph"
-            claimsOpenAction
-          />
-        ) : null}
-        {/* Last of the global controls, matching the desktop header's order
-            (rate limit -> resource monitor -> bell). */}
-        {stripMounted ? null : <MobileNotificationsButton />}
-        <span className="contents" inert={taskInert}>
-          {epicId === null ? null : (
-            <MobileArtifactSyncControl key={epicId} epicId={epicId} />
-          )}
-          {frontTab ? (
-            <span ref={setTaskActionsSlot} className="contents" />
-          ) : (
-            rightActions
-          )}
-        </span>
-      </div>
-    </header>
+        <div className="flex shrink-0 items-center gap-1">
+          {statusColumn ? null : controls}
+          <span className="contents" inert={taskInert}>
+            {epicId === null ? null : (
+              <MobileArtifactSyncControl key={epicId} epicId={epicId} />
+            )}
+            {frontTab ? (
+              <span ref={setTaskActionsSlot} className="contents" />
+            ) : (
+              rightActions
+            )}
+          </span>
+        </div>
+      </header>
+      {statusColumn ? controls : null}
+    </>
   );
 }
 
@@ -256,13 +304,11 @@ function MobileHeaderTitleSlot(props: MobileHeaderTitleSlotProps): ReactNode {
 type MobileHeaderSurface =
   | { readonly kind: "epic"; readonly tabId: string }
   | { readonly kind: "history" }
-  | { readonly kind: "home" }
   | { readonly kind: "settings"; readonly path: string | null }
   | { readonly kind: "composer" };
 
 const COMPOSER_SURFACE: MobileHeaderSurface = { kind: "composer" };
 const HISTORY_SURFACE: MobileHeaderSurface = { kind: "history" };
-const HOME_SURFACE: MobileHeaderSurface = { kind: "home" };
 
 /**
  * Resolves the presented surface from the tab layout that renders it, NOT from
@@ -278,29 +324,19 @@ const HOME_SURFACE: MobileHeaderSurface = { kind: "home" };
  * screen - for an epic, for History and for Settings alike.
  */
 function useMobileHeaderSurface(): MobileHeaderSurface {
-  const homeTabEnabled = useRegionShown("homeTab");
   // A draft whose Send is pending presents the task it opens.
   const sendingTabId = useFocusedDraftTask()?.tabId ?? null;
   return useTabsStore(
     useShallow((state): MobileHeaderSurface => {
       const focused = selectHostFocusedRef(state);
-      // Home is the one presented surface with no focused ref to resolve: it
-      // holds the selection as `activeItemId === null`, which reads here as "no
-      // ref" exactly like an empty layout does.
       if (focused === null) {
-        return homeTabEnabled && state.activeItemId === null
-          ? HOME_SURFACE
-          : COMPOSER_SURFACE;
+        return COMPOSER_SURFACE;
       }
       switch (focused.kind) {
         case "epic":
           return { kind: "epic", tabId: focused.id };
         case "history":
           return HISTORY_SURFACE;
-        // Unreachable: Home is never a strip ref, so `selectHostFocusedRef`
-        // cannot answer with one. Present for the exhaustive switch.
-        case "home":
-          return HOME_SURFACE;
         case "settings":
           return {
             kind: "settings",
@@ -373,7 +409,6 @@ function useMobileHeaderTitle(
   if (surface.kind === "epic") return firstResolvedTitle(liveTitle, tabName);
   if (surface.kind === "settings") return "Settings";
   if (surface.kind === "history") return "History";
-  if (surface.kind === "home") return "Home";
   // Titles name a place you navigated TO. The composer surfaces - landing and
   // drafts - are where you already are, and each one opens with a hero greeting
   // that carries the page, so "Traycer" and "New task" were both labelling the

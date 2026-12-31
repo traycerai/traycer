@@ -54,12 +54,17 @@ export function newestStartedFirst(
  * An approval can be for any tool the bot calls, and the prompt's record does
  * not say which, so its word stays true for all of them.
  */
-const NEEDS_YOU_ASK = {
+const NEEDS_YOU_ASK: Readonly<Record<NeedsYouReason, string>> = {
   approval: "approve an action",
   reply: "a question",
   secret: "approve a secret",
-  request: "a request",
-} as const;
+  credits: "add credits",
+  sign_in: "sign in again",
+  access_ended: "reconnect a service",
+  permissions: "allow new permissions",
+  approved: "finish adding it",
+  turned_down: "request turned down",
+};
 
 /** What a bot waiting on the person asks of them: "a question". */
 export function needsYouAsk(reason: NeedsYouReason): string {
@@ -72,6 +77,14 @@ export interface BotActivityParts {
   readonly detail: string | null;
 }
 
+/** Whether another mark already says all a resting "Idle" would. */
+export function idleIsSaid(
+  activity: BotActivityParts,
+  otherMark: boolean,
+): boolean {
+  return otherMark && activity.word === "Idle";
+}
+
 /**
  * A bot's activity on its row, in two parts: "Working" or "Waiting" while it
  * or anything under it works, else its resting word, "Replied" or "Idle",
@@ -80,13 +93,13 @@ export interface BotActivityParts {
 export function botActivityParts(
   state: TaskBotState,
   bot: TaskChatRow,
-  readState: ReadState,
+  unread: boolean,
   now: number,
 ): BotActivityParts {
   if (state.activity === "working") return { word: "Working", detail: null };
   if (state.activity === "waiting") return { word: "Waiting", detail: null };
   return {
-    word: botReplied(readState, bot) ? "Replied" : "Idle",
+    word: unread ? "Replied" : "Idle",
     detail: panelTimeLabel(bot.updatedAt, now),
   };
 }

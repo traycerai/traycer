@@ -365,6 +365,7 @@ function installStore(
       read: pq.read,
       pin: () => Promise.resolve(staticKey),
       readPq: pq.readPq,
+      readAllPq: () => Promise.reject(new Error("no shared reading")),
       pinPq: pq.pinPq,
       describeLocation: () => "test",
     },

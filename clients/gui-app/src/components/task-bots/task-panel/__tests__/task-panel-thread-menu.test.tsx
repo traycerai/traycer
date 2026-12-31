@@ -5,6 +5,7 @@
  * store; only the writes the menu sends, the task's cloud chats and the
  * activity the host reports are replaced, so each write is a spy.
  */
+import { fixtureTreeSlice } from "@/__tests__/browser/chat-tree-fixture-session";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useState, type ReactNode } from "react";
 import { taskPanelLayout } from "@/components/task-bots/task-panel/__tests__/task-panel-virtual-layout";
@@ -33,16 +34,25 @@ import {
   warmEpic,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import type { CloudChatSummaryV16 } from "@traycer/protocol/host/epic/cloud-chat-kind";
-import { PARENT_BOT_PRIVATE_TOOLTIP } from "@/lib/chats/chat-sharing-ux";
+import {
+  PARENT_BOT_PRIVATE_TOOLTIP,
+  UNPUBLISHED_SHARING_TOOLTIP,
+} from "@/lib/chats/chat-sharing-ux";
 import {
   setCloudChats,
   setCloudSharingDefault,
   setRunningChats,
 } from "@/components/epic-canvas/sidebar/__tests__/chat-tree-host-mocks";
 import { SET_CLOUD_CHAT_VISIBILITY_METHOD } from "@/hooks/epic/use-chat-sharing-support";
-import type { ArchiveChatMutationInput } from "@/hooks/epic/use-epic-chat-mutations";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
+import type {
+  ArchiveChatMutationInput,
+  DeleteChatMutationInput,
+} from "@/hooks/epic/use-epic-chat-mutations";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
-import { epicMutationKeys } from "@/lib/query-keys";
+import type { PreviewChatRoleChangeResponse } from "@traycer/protocol/host/epic/chat-role-change";
+import type { HostRpcRegistry } from "@traycer/protocol/host/index";
+import { epicMutationKeys, queryKeys } from "@/lib/query-keys";
 import { displayTitle } from "@/lib/display-title";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -145,6 +155,7 @@ vi.mock("@/hooks/epic/use-epic-session-host-client", () => {
 vi.mock("@/hooks/host/use-older-host-update", () => ({
   useOlderHostUpdate: () => ({
     update: () => undefined,
+    stopWork: null,
     pending: false,
     writable: true,
     remotePending: false,
@@ -167,12 +178,20 @@ vi.mock("@tanstack/react-router", async (importOriginal) => ({
   }) => options.select({ location: { pathname: "/epics" } }),
 }));
 
+const pointer = vi.hoisted(() => ({ coarse: false }));
+vi.mock("@/hooks/ui/use-coarse-pointer", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/hooks/ui/use-coarse-pointer")>()),
+  useCoarsePointer: () => pointer.coarse,
+}));
 const sends = vi.hoisted(() => ({
   archive: vi.fn<(input: ArchiveChatMutationInput) => Promise<void>>(),
-  archiveMany: vi.fn(),
   rename: vi.fn(),
-  placement: vi.fn(),
-  deleteChat: vi.fn(),
+  deleteChat:
+    vi.fn<
+      (
+        input: DeleteChatMutationInput,
+      ) => Promise<{ deleted: boolean; publicationChatId: null }>
+    >(),
   visibility: vi.fn(),
 }));
 vi.mock("@/hooks/epic/use-epic-chat-mutations", async (importOriginal) => ({
@@ -186,16 +205,12 @@ vi.mock("@/hooks/epic/use-epic-chat-mutations", async (importOriginal) => ({
         await sends.archive(input);
       },
     }),
-  useEpicArchiveChats: () => ({
-    mutateAsync: sends.archiveMany,
-    isPending: false,
-  }),
-  useThreadPlacement: () => ({ mutate: sends.placement, isPending: false }),
   useEpicRenameChat: () => ({ mutateAsync: sends.rename, isPending: false }),
-  useEpicDeleteChat: () => ({
-    mutateAsync: sends.deleteChat,
-    isPending: false,
-  }),
+  useEpicDeleteChat: () =>
+    useMutation({
+      mutationFn: (input: DeleteChatMutationInput) => sends.deleteChat(input),
+      retry: false,
+    }),
 }));
 vi.mock(
   "@/hooks/epic/use-epic-chat-visibility-mutations",
@@ -209,6 +224,32 @@ vi.mock(
     }),
   }),
 );
+
+// The confirm dialog asks the thread's computer what it can change. No
+// connection reaches one here, so the answer is put in the query cache.
+vi.mock("@/hooks/host/use-host-stream-client-for", () => ({
+  useHostStreamClientBindingFor: () => null,
+}));
+vi.mock("@/lib/host/stream-auth-revalidator", () => ({
+  useStreamAuthRevalidator: () => null,
+}));
+
+const changes = vi.hoisted(() => ({ changeChatRole: vi.fn() }));
+vi.mock("@/lib/chat-role-change/change-chat-role", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/lib/chat-role-change/change-chat-role")
+  >()),
+  changeChatRole: changes.changeChatRole,
+}));
+
+const assistant = vi.hoisted(() => ({ task: false }));
+vi.mock("@/hooks/epic/use-is-assistant-task", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/epic/use-is-assistant-task")
+  >()),
+  useIsAssistantTask: (epicId: string | null) =>
+    assistant.task && epicId === EPIC_ID,
+}));
 
 const EPIC_ID = "epic-thread-menu";
 const HOST = "host-a";
@@ -273,7 +314,7 @@ function published(
 }
 
 function warmTask(extra: ChatProjection[]): void {
-  warmEpic(EPIC_ID, [
+  const chats = [
     bot(BOT, "Release helper", {}),
     thread(LIVE, "Live thread", {}),
     thread("t-old", "Old thread", { archivedAt: 50 }),
@@ -283,13 +324,16 @@ function warmTask(extra: ChatProjection[]): void {
       archivedAt: 41,
     }),
     ...extra,
-  ]);
+  ];
+  warmEpic(EPIC_ID, chats);
   const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
   if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
   handleHostIds.set(handle, HOST);
   act(() => {
     handle.store.setState({
+      tree: fixtureTreeSlice(chats.map((chat) => ({ ...chat, type: "chat" }))),
       snapshotLoaded: true,
+      chatRecordListAuthoritative: true,
       permissionRole: "owner",
       connectionStatus: "open",
     });
@@ -417,6 +461,25 @@ function renderTab(_tab: "bots", inDrawer: boolean): QueryClient {
   return client;
 }
 
+/** What the thread's computer answered when asked what it can change. */
+function answerSupportedChanges(client: QueryClient): void {
+  client.setQueryData(
+    [
+      ...queryKeys.hostMethod<HostRpcRegistry, "epic.previewChatRoleChange">(
+        HOST,
+        "epic.previewChatRoleChange",
+        { kind: "supported", epicId: EPIC_ID },
+      ),
+      ME,
+    ],
+    {
+      kind: "supported",
+      changes: [{ from: "thread", to: "bot" }],
+      undo: true,
+    } satisfies PreviewChatRoleChangeResponse,
+  );
+}
+
 function showArchived(on: boolean): void {
   act(() => {
     useLeftPanelStore
@@ -433,14 +496,17 @@ const MANAGE_METHODS = {
   "epic.setChatArchived": { major: 1, minor: 1 },
   "epic.deleteChat": { major: 1, minor: 2 },
   "epic.renameChat": { major: 1, minor: 1 },
+  "epic.previewChatRoleChange": { major: 1, minor: 0 },
+  "epic.changeChatRole": { major: 1, minor: 0 },
   [SET_CLOUD_CHAT_VISIBILITY_METHOD]: { major: 1, minor: 1 },
 };
 
 beforeEach(() => {
   taskPanelLayout.reset();
   for (const spy of Object.values(sends)) spy.mockReset();
+  changes.changeChatRole.mockReset();
+  changes.changeChatRole.mockResolvedValue(undefined);
   sends.rename.mockResolvedValue({});
-  sends.archiveMany.mockResolvedValue([{ status: "fulfilled" }]);
   sends.deleteChat.mockResolvedValue({
     deleted: true,
     publicationChatId: null,
@@ -461,6 +527,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  assistant.task = false;
+  pointer.coarse = false;
   cleanup();
   resetPrimaryFocusCoordinatorForTests();
   coolAllEpics();
@@ -514,16 +582,20 @@ const THREAD_MENU = [
   "Rename",
   "Archive",
   "Share with task",
-  "Move thread…",
   "Make bot…",
   "Delete",
 ];
 
-it("keeps thread moves off hosts that only accept generic parent changes", async () => {
-  recordNegotiatedHostManifest(HOST, {
-    ...MANAGE_METHODS,
-    "epic.reparentChat": { major: 1, minor: 0 },
-  });
+const WITHOUT_ROLE_CHANGE = Object.fromEntries(
+  Object.entries(MANAGE_METHODS).filter(
+    ([method]) =>
+      method !== "epic.previewChatRoleChange" &&
+      method !== "epic.changeChatRole",
+  ),
+);
+
+it("offers no Make bot on a host without the role change methods", async () => {
+  recordNegotiatedHostManifest(HOST, WITHOUT_ROLE_CHANGE);
   renderTab("bots", false);
   await openMore(LIVE);
   expect(entryLabels()).toEqual([
@@ -534,47 +606,16 @@ it("keeps thread moves off hosts that only accept generic parent changes", async
   ]);
 });
 
-it("hides promotion if the host reconnects without branch support", async () => {
+it("hides promotion if the host reconnects without the role change methods", async () => {
   renderTab("bots", false);
   await openMore(LIVE);
   await userEvent.click(screen.getByRole("menuitem", { name: "Make bot…" }));
   await screen.findByRole("dialog");
   act(() => {
-    recordNegotiatedHostManifest(HOST, {
-      ...MANAGE_METHODS,
-      "epic.reparentChat": { major: 1, minor: 0 },
-    });
+    recordNegotiatedHostManifest(HOST, WITHOUT_ROLE_CHANGE);
   });
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-  expect(sends.placement).not.toHaveBeenCalled();
-});
-
-it("excludes descendants and moves to a thread of another bot", async () => {
-  warmTaskWith([
-    thread("child", "Child", { originThreadId: LIVE }),
-    bot("other", "Engineering", {}),
-    thread("target", "Payments", { threadOf: "other" }),
-  ]);
-  renderTab("bots", false);
-  await openMore(LIVE);
-  const user = userEvent.setup();
-  await user.click(screen.getByRole("menuitem", { name: "Move thread…" }));
-  const dialog = within(await screen.findByRole("dialog"));
-  expect(dialog.queryByRole("button", { name: /Child/ })).toBeNull();
-  await user.click(
-    dialog.getByRole("button", { name: "Engineering / Payments" }),
-  );
-  await user.click(dialog.getByRole("button", { name: "Move thread" }));
-  expect(sends.placement).toHaveBeenCalledWith(
-    {
-      epicId: EPIC_ID,
-      chatId: LIVE,
-      hostId: HOST,
-      newParentId: "target",
-      threadAction: "move",
-    },
-    expect.anything(),
-  );
+  expect(changes.changeChatRole).not.toHaveBeenCalled();
 });
 
 it("dismisses promotion when edit permission is lost", async () => {
@@ -584,23 +625,24 @@ it("dismisses promotion when edit permission is lost", async () => {
   await screen.findByRole("dialog");
   setRole(null);
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-  expect(sends.placement).not.toHaveBeenCalled();
+  expect(changes.changeChatRole).not.toHaveBeenCalled();
 });
 
 it("requires confirmation before promoting a thread on its own host", async () => {
-  renderTab("bots", false);
+  const client = renderTab("bots", false);
+  answerSupportedChanges(client);
   await openMore(LIVE);
   const user = userEvent.setup();
   await user.click(screen.getByRole("menuitem", { name: "Make bot…" }));
-  expect(sends.placement).not.toHaveBeenCalled();
-  await user.click(await screen.findByRole("button", { name: "Make bot" }));
-  expect(sends.placement).toHaveBeenCalledWith(
+  await screen.findByRole("dialog");
+  expect(changes.changeChatRole).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("button", { name: "Make bot" }));
+  expect(changes.changeChatRole).toHaveBeenCalledWith(
     {
       epicId: EPIC_ID,
-      chatId: LIVE,
       hostId: HOST,
-      newParentId: null,
-      threadAction: "promote",
+      chats: [{ id: LIVE, kind: "thread" }],
+      place: { kind: "bot" },
     },
     expect.anything(),
   );
@@ -625,11 +667,22 @@ describe.each<MenuKind>(["more", "context"])(
         "Rename",
         "Archive",
         "Make private",
-        "Move thread…",
         "Make bot…",
         "Delete",
       ]);
     });
+
+    it.each(["private", "task"] as const)(
+      "offers no sharing or Make bot entry in the assistant task (%s thread)",
+      async (visibility) => {
+        assistant.task = true;
+        setCloudChats([published(LIVE, visibility)]);
+        renderTab("bots", false);
+        await OPENERS[kind](LIVE);
+
+        expect(entryLabels()).toEqual(["Rename", "Archive", "Delete"]);
+      },
+    );
 
     it("archives that thread on its own host, and not its bot", async () => {
       renderTab("bots", false);
@@ -721,14 +774,11 @@ describe.each<MenuKind>(["more", "context"])(
       renderTab("bots", false);
       await OPENERS[kind](LIVE);
 
-      const share = await screen.findByTestId(
-        entryId(kind, "share-item", LIVE).replace(
-          "context-share-item",
-          "context-share",
-        ),
-      );
+      const share = await screen.findByRole("menuitem", {
+        name: "Share with task",
+        description: UNPUBLISHED_SHARING_TOOLTIP,
+      });
       expect(isDisabled(share)).toBe(true);
-      expect(share.textContent).toContain("Publishes shortly");
       await userEvent.setup().click(share);
       expect(sends.visibility).not.toHaveBeenCalled();
     });
@@ -754,7 +804,9 @@ describe.each<MenuKind>(["more", "context"])(
       expect(sends.deleteChat).not.toHaveBeenCalled();
       const dialog = await screen.findByRole("dialog");
       expect(within(dialog).getByText(/Live thread/)).not.toBeNull();
-      await user.click(within(dialog).getByRole("button", { name: "Delete" }));
+      await user.click(
+        within(dialog).getByRole("button", { name: "Delete thread" }),
+      );
 
       await waitFor(() => {
         expect(sends.deleteChat).toHaveBeenCalledTimes(1);
@@ -936,6 +988,14 @@ describe("the thread's menu on a phone", () => {
       "Thread actions for Live thread",
     );
   });
+
+  it("lists no entry that moves the thread on touch, where rows drag after a hold", () => {
+    pointer.coarse = true;
+    renderTab("bots", true);
+    openContext(LIVE);
+
+    expect(entryLabels()).toEqual(THREAD_MENU);
+  });
 });
 
 describe('focus after closing what a thread\'s "…" opened', () => {
@@ -1009,14 +1069,13 @@ describe("Show archived in the Bots tab", () => {
       screen.getByTestId("task-panel-archived-threads-row").textContent,
     ).toContain("1 archived thread");
     expect(
-      within(screen.getByTestId("task-panel-archived-threads-row")).getByRole(
+      within(screen.getByTestId("task-panel-archived-threads-row")).queryByRole(
         "button",
-        { name: "Restore" },
       ),
-    ).not.toBeNull();
+    ).toBeNull();
   });
 
-  it("offers Unarchive and Delete on it, and Unarchive restores that thread", async () => {
+  it("offers Unarchive and Delete on it, and Unarchive brings back that thread", async () => {
     setCloudChats([published("t-old", "private")]);
     showArchived(true);
     renderTab("bots", false);
@@ -1026,7 +1085,6 @@ describe("Show archived in the Bots tab", () => {
       "Rename",
       "Unarchive",
       "Share with task",
-      "Move thread…",
       "Make bot…",
       "Delete",
     ]);
@@ -1386,6 +1444,71 @@ describe("an archived set-aside thread", () => {
   });
 });
 
+describe("an archived bot's menu", () => {
+  const UNARCHIVE_OLD_BOT = {
+    epicId: EPIC_ID,
+    chatId: OLD_BOT,
+    hostId: HOST,
+    archived: false,
+  };
+
+  it.each(["more", "context"] as const)(
+    "offers only Unarchive (%s), which brings back the bot alone",
+    async (kind) => {
+      showArchived(true);
+      renderTab("bots", false);
+      if (kind === "more") await openMore(OLD_BOT);
+      else
+        fireEvent.contextMenu(
+          screen.getByTestId(`task-panel-bot-menu-host-${OLD_BOT}`),
+          { clientX: 40, clientY: 12 },
+        );
+      const unarchive = await screen.findByRole("menuitem", {
+        name: "Unarchive",
+      });
+      expect(entryLabels()).toEqual(["Unarchive"]);
+
+      await userEvent.setup().click(unarchive);
+
+      await waitFor(() => {
+        expect(sends.archive.mock.calls).toEqual([[UNARCHIVE_OLD_BOT]]);
+      });
+    },
+  );
+
+  it("is there for a set-aside bot, which does not open", async () => {
+    showArchived(true);
+    setAside([OLD_BOT]);
+    renderTab("bots", false);
+
+    const row = screen.getByTestId("task-panel-archived-bot-row");
+    expect(within(row).getAllByRole("button")).toEqual([
+      screen.getByTestId(`epic-sidebar-more-${OLD_BOT}`),
+    ]);
+    await openMore(OLD_BOT);
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("menuitem", { name: "Unarchive" }));
+    await waitFor(() => {
+      expect(sends.archive.mock.calls).toEqual([[UNARCHIVE_OLD_BOT]]);
+    });
+  });
+
+  it("shows Unarchive disabled while the task has no connection", async () => {
+    showArchived(true);
+    renderTab("bots", false);
+    setConnection("closed");
+    await openMore(OLD_BOT);
+
+    const unarchive = await screen.findByRole("menuitem", {
+      name: "Unarchive",
+    });
+    expect(isDisabled(unarchive)).toBe(true);
+    fireEvent.click(unarchive);
+    expect(sends.archive).not.toHaveBeenCalled();
+  });
+});
+
 describe("a live thread that turns set-aside while its menu is open", () => {
   it("closes the menu and sends nothing", async () => {
     renderTab("bots", false);
@@ -1435,7 +1558,7 @@ describe("Show archived lists every archived thread, titled or not", () => {
       extra: { anchorMessageId: "message-1" },
     },
   ])(
-    "lists $what with its fallback title, its menu and its place in the count and in Restore",
+    "lists $what with its fallback title, its menu and its place in the count",
     async ({ extra }) => {
       setCloudChats([published("t-blank", "private")]);
       warmTaskWith([thread("t-blank", "", { archivedAt: 60, ...extra })]);
@@ -1448,31 +1571,16 @@ describe("Show archived lists every archived thread, titled or not", () => {
           .closest("[data-row-key]")
           ?.getAttribute("data-row-key"),
       ).toBe("archived-thread:t-blank");
-      const line = screen.getByTestId("task-panel-archived-threads-row");
-      expect(line.textContent).toContain("2 archived threads");
+      expect(
+        screen.getByTestId("task-panel-archived-threads-row").textContent,
+      ).toContain("2 archived threads");
       await openMore("t-blank");
       expect(entryLabels()).toEqual([
         "Rename",
         "Unarchive",
         "Share with task",
-        "Move thread…",
         "Make bot…",
         "Delete",
-      ]);
-
-      await userEvent.setup().keyboard("{Escape}");
-      await userEvent
-        .setup()
-        .click(within(line).getByRole("button", { name: "Restore" }));
-      await waitFor(() => {
-        expect(sends.archiveMany).toHaveBeenCalledTimes(1);
-      });
-      const [call] = sends.archiveMany.mock.calls[0] as [
-        { chats: ReadonlyArray<{ chatId: string }> },
-      ];
-      expect(call.chats.map((chat) => chat.chatId).sort()).toEqual([
-        "t-blank",
-        "t-old",
       ]);
     },
   );
@@ -1501,7 +1609,6 @@ describe("Show archived lists every archived thread, titled or not", () => {
       "Rename",
       "Unarchive",
       "Share with task",
-      "Move thread…",
       "Make bot…",
       "Delete",
     ]);
@@ -1510,7 +1617,7 @@ describe("Show archived lists every archived thread, titled or not", () => {
     ).toContain("2 archived threads");
   });
 
-  it("lists a titled archived thread under an untitled archived bot, with the bot's own row and fallback title", async () => {
+  it("lists a titled archived thread under an untitled archived bot, with the bot's own row and fallback title", () => {
     warmTaskWith([
       bot("bot-blank", "", { archivedAt: 42 }),
       thread("t-kept", "Kept thread", {
@@ -1528,17 +1635,6 @@ describe("Show archived lists every archived thread, titled or not", () => {
     expect(botRow.textContent).toContain(displayTitle("", "bot"));
     expect(botRow.textContent).toContain("1 thread");
     expect(archivedRow("t-kept").textContent).toContain("Kept thread");
-
-    await userEvent
-      .setup()
-      .click(within(botRow).getByRole("button", { name: "Restore" }));
-    await waitFor(() => {
-      expect(sends.archiveMany).toHaveBeenCalledTimes(2);
-    });
-    const [threads] = sends.archiveMany.mock.calls[1] as [
-      { chats: ReadonlyArray<{ chatId: string }> },
-    ];
-    expect(threads.chats.map((chat) => chat.chatId)).toEqual(["t-kept"]);
   });
 
   it("lists neither an agent that states a parent bot nor a chat the host is still moving", () => {
@@ -1580,6 +1676,60 @@ describe("an open delete confirmation in the bots tab", () => {
       .click(await screen.findByTestId(`epic-sidebar-delete-${LIVE}`));
     expect(await screen.findByRole("dialog")).not.toBeNull();
   }
+
+  it("keeps the thread-only question while a worker computer returns, then refreshes on failure", async () => {
+    const remote = "worker-computer";
+    warmTaskWith([
+      chatProjection("worker", {
+        title: "Release reviewer",
+        chatKind: "agent",
+        hostId: remote,
+        userId: ME,
+        parentId: LIVE,
+      }),
+    ]);
+    const authority = mountTestSelectionAuthority({
+      accountId: ME,
+      localHostId: HOST,
+      hosts: [
+        { hostId: HOST, kind: "local", teamOwned: false, route: "relay" },
+      ],
+      readyComputers: [HOST],
+    });
+    authority.publishRegistry([HOST]);
+    const held = Promise.withResolvers<never>();
+    sends.deleteChat.mockReturnValueOnce(held.promise);
+    await openConfirmation();
+    const dialog = within(screen.getByRole("dialog"));
+    const kept = dialog.getByText(/will be kept/).textContent;
+    await userEvent
+      .setup()
+      .click(dialog.getByRole("button", { name: "Delete thread" }));
+    await waitFor(() =>
+      expect(
+        dialog.getByTestId("confirm-action").getAttribute("aria-disabled"),
+      ).toBe("true"),
+    );
+    act(() => {
+      authority.publishRegistry([HOST, remote]);
+    });
+    expect(dialog.getByRole("button", { name: "Delete thread" })).toBeTruthy();
+    expect(dialog.getByText(/will be kept/).textContent).toBe(kept);
+    expect(dialog.getByRole("checkbox").getAttribute("aria-checked")).toBe(
+      "false",
+    );
+    held.reject(new Error("Delete failed"));
+    expect(
+      await dialog.findByRole("button", { name: "Delete both" }),
+    ).toBeTruthy();
+    expect(dialog.getByText(/the worker "Release reviewer"/)).toBeTruthy();
+    expect(dialog.queryByRole("checkbox")).toBeNull();
+    expect(sends.deleteChat).toHaveBeenCalledExactlyOnceWith({
+      epicId: EPIC_ID,
+      chatId: LIVE,
+      hostId: HOST,
+    });
+  });
 
   it("closes when the person is demoted to a viewer, and sends no delete", async () => {
     await openConfirmation();

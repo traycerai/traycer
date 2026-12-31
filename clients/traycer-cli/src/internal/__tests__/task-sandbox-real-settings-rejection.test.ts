@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -13,7 +13,12 @@ import * as credentialsStore from "../../store/credentials-store";
 import { planTaskSandbox } from "../task-sandbox";
 import { readTaskCloud } from "../task-placement";
 import { fetchSandboxCatalogueViaHttp } from "@traycer-clients/shared/host-client/sandbox-control";
-import { SANDBOX_SELECTION, sandboxCatalogue } from "./task-cloud-test-support";
+import {
+  SANDBOX_SELECTION,
+  sandboxCatalogue,
+  recordingOutput,
+} from "./task-cloud-test-support";
+import { disposeAndRemoveCredentialsDirectory } from "./credentials-reserve-test-support";
 
 const originalCreateCliCredentialsStore =
   credentialsStore.createCliCredentialsStore;
@@ -110,7 +115,9 @@ beforeEach(async () => {
 
 afterEach(async () => {
   vi.unstubAllGlobals();
-  await rm(home, { recursive: true, force: true });
+  const dir = home;
+  home = "";
+  await disposeAndRemoveCredentialsDirectory(dir, []);
 });
 
 describe("sandbox defaults settings through the real environment transport", () => {
@@ -145,7 +152,7 @@ describe("sandbox defaults settings through the real environment transport", () 
     });
 
     await expect(
-      planTaskSandbox(cloud, null, SANDBOX_SELECTION),
+      planTaskSandbox(cloud, null, SANDBOX_SELECTION, recordingOutput()),
     ).rejects.toMatchObject({
       code: CLI_ERROR_CODES.AUTH_REJECTED,
       message: "traycer: sign in again with `traycer login`, then retry.",

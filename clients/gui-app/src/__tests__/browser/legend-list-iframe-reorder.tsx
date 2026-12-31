@@ -1,5 +1,5 @@
 import { LegendList } from "@legendapp/list/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { SandboxFrame } from "@/components/sandbox/sandbox-frame";
@@ -8,6 +8,7 @@ import type { SandboxStatus } from "@/lib/sandbox/bridge-host";
 import { ResolvedThemeContext } from "@/providers/use-resolved-theme";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * The chat transcript's list (`LegendList`) holding two rows that each run a
@@ -87,7 +88,7 @@ export function Harness() {
   );
 }
 
-const client = new QueryClient();
+const client = createPageQueryClient();
 const container = document.getElementById("root");
 if (container !== null) {
   // The providers `SandboxFrame` reads through `useOpenLink` (a mutation, so a

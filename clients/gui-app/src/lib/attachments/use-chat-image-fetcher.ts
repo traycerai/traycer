@@ -1,3 +1,4 @@
+import { chatPictureScope } from "./sent-chat-pictures";
 import { useCallback, useMemo } from "react";
 
 import {
@@ -15,10 +16,14 @@ import type {
   ScopedImageBytesFetcher,
 } from "@/lib/attachments/image-blob-cache";
 import { persistTranscriptImageBytes } from "@/lib/attachments/transcript-image-bytes-store";
+import {
+  ChatImageMissingError,
+  ImageSourceNotReadyError,
+} from "@/lib/attachments/can-image-still-come";
+import type { ImageBlobUrlState } from "@/lib/attachments/use-image-blob-url";
 import type { ImageBytes } from "@/lib/attachments/image-bytes";
 import { base64ToBytes } from "@/lib/composer/image-base64";
 import { getImageBytes } from "@/lib/composer/landing-image-store";
-import { readHeldEpicAttachmentBytes } from "@/lib/epic-replica-reads";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { isLocalHomedEpicHandle } from "@/lib/epic-selectors";
@@ -27,6 +32,7 @@ import {
   authorizesCloudCapability,
   useAuthStore,
 } from "@/stores/auth/auth-store";
+import { CHAT_CONTENT_READ_RESPONSE_TIMEOUT_MS } from "@/lib/host-rpc-policy/chat-content-read-response-timeout";
 import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
 
 /**
@@ -109,9 +115,7 @@ function chatPlaneReadSelector(
  *
  * These callers are not renderers: nothing paints while they run, and each has
  * a defined "couldn't get it" behavior (drop the image from the clipboard
- * write / report it unavailable). An unbounded wait would hang a Cmd+C instead,
- * which is what the old `hasAttachmentBytes` pre-check existed to avoid - the
- * bound replaces that pre-check rather than being added on top of it.
+ * write / report it unavailable). An unbounded wait would hang a Cmd+C instead.
  */
 export const CHAT_ATTACHMENT_READ_TIMEOUT_MS = 8_000;
 
@@ -122,6 +126,14 @@ export const CHAT_ATTACHMENT_READ_TIMEOUT_MS = 8_000;
  * RPC retry once the host recovers.
  */
 export const LANDING_FALLBACK_TIMEOUT_MS = 1_000;
+
+/**
+ * How long the computer is asked alone before this window's own image store is
+ * looked at too. A computer may take up to an hour over one image
+ * ({@link CHAT_CONTENT_READ_RESPONSE_TIMEOUT_MS}), and nobody waits that long
+ * for a picture they attached here.
+ */
+export const OWN_IMAGE_HEAD_START_MS = 1_000;
 
 async function readLandingImageBytesBounded(
   hash: string,
@@ -206,16 +218,11 @@ function isHostUnsupported(error: unknown): boolean {
   return error instanceof HostRpcError && isUnservedMethodCode(error.code);
 }
 
+type ChatImageRead = ImageBytesResult | "missing" | null;
+
 /**
- * The chat-plane leg: ask the peer serving the chat (the scope's host) for one
- * attachment's bytes.
- *
- * Returns `null` for every "these bytes are not obtainable here" answer - the
- * peer said `missing`, the peer predates the method (an older Traycer cloud
- * too), or there is no chat scope / no reachable peer - so the caller can fall
- * through to the doc replica. It
- * THROWS for transient failures, which is what keeps the image blob cache's
- * retry ladder alive for a blob that is one publish away.
+ * Only a peer that answered can say the picture is missing. A missing
+ * scope or unsupported method returns null. Both still try the local store.
  *
  * The response's `mediaType` rides along with the bytes rather than being
  * dropped: it is derived from the delivered bytes' magic bytes and is the only
@@ -228,8 +235,9 @@ async function readChatAttachmentFromHost(
   scope: ChatAttachmentScopeValue | null,
   hash: string,
   signal: AbortSignal,
-): Promise<ImageBytesResult | null> {
-  if (scope === null || scope.client === null) return null;
+): Promise<ChatImageRead> {
+  if (scope === null) return null;
+  if (scope.client === null) throw new ImageSourceNotReadyError();
   const buildKey = hostBuildKey(scope);
   if (buildKey !== null && hostBuildsWithoutChatAttachmentRead.has(buildKey)) {
     return null;
@@ -252,26 +260,26 @@ async function readChatAttachmentFromHost(
     // spent by a session that asked for the disk leg precisely because it may
     // hold none. Binding the floor to the frame is the only check the
     // replacement cannot outrun.
-    const response =
-      plane === null
-        ? await scope.client.requestWithSignal(
-            "epic.readChatAttachment",
-            request,
-            signal,
-          )
-        : await scope.client.requestWithSignalRequiringHostMethodVersion(
-            "epic.readChatAttachment",
-            request,
-            signal,
-            {
-              method: "epic.readChatAttachment",
-              version: {
-                major: 1,
-                minor: READ_CHAT_ATTACHMENT_LOCAL_ONLY_MINOR,
+    const response = await scope.client.requestWithOptions(
+      "epic.readChatAttachment",
+      request,
+      {
+        idempotencyKey: null,
+        responseTimeoutMs: CHAT_CONTENT_READ_RESPONSE_TIMEOUT_MS,
+        requiredHostMethodVersion:
+          plane === null
+            ? null
+            : {
+                method: "epic.readChatAttachment",
+                version: {
+                  major: 1,
+                  minor: READ_CHAT_ATTACHMENT_LOCAL_ONLY_MINOR,
+                },
               },
-            },
-          );
-    if (!response.ok) return null;
+        signal,
+      },
+    );
+    if (!response.ok) return "missing";
     const bytes = base64ToBytes(response.bytesBase64);
     if (bytes === null) {
       // A malformed base64 body is a wire bug, not an absent image: throwing
@@ -296,34 +304,42 @@ async function readChatAttachmentFromHost(
 }
 
 /**
- * The legacy leg: the epic Y.Doc's content-addressed `attachments` map.
- *
- * Guarded, and the guard is not optional - but it is no longer a separate
- * `hasAttachmentBytes` pre-check on this side. The guard moved INTO the worker
- * (`epic-replica-reads.ts`'s `readHeldEpicAttachmentBytes`), which answers
- * `null` for a hash the replica does not hold rather than waiting for one to
- * arrive. Before that, an unguarded read parked the chain forever on exactly
- * the case the chat-plane leg above is supposed to own, and the blob cache
- * never retried the leg that could actually succeed. One call now carries both
- * halves, which is why the predicate stopped being a thing a caller can
- * forget.
- *
- * Answers `mediaType: null`: the doc map holds raw bytes with no sniffed
- * header, so this leg has no verdict of its own and the caller's declared type
- * stands - unchanged behavior for every doc-resident image.
+ * The chat plane's answer, or this window's own copy when that answer takes
+ * longer than {@link OWN_IMAGE_HEAD_START_MS}. A window without a copy goes on
+ * waiting for the computer. The read nobody needs any more is cancelled.
  */
-async function readAttachmentFromEpicDoc(
-  handle: OpenEpicStoreHandle | null,
+async function readChatPlaneOrOwnCopy(
+  scope: ChatAttachmentScopeValue | null,
   hash: string,
-): Promise<ImageBytesResult | null> {
-  if (handle === null) return null;
-  // Through the replica-read seam, in its non-waiting variant - the same
-  // guarded read this leg always did, now expressed as one contract that
-  // survives the replica moving into the runtime worker.
-  const bytes = await readHeldEpicAttachmentBytes(handle, hash);
-  return bytes === null
-    ? null
-    : { bytes: new Uint8Array(bytes), mediaType: null };
+  signal: AbortSignal,
+): Promise<ChatImageRead> {
+  const read = new AbortController();
+  const cancel = (): void => read.abort();
+  if (signal.aborted) cancel();
+  signal.addEventListener("abort", cancel, { once: true });
+  let headStart: number | undefined;
+  const ownCopy = new Promise<ImageBytesResult>((resolve) => {
+    headStart = window.setTimeout(() => {
+      getImageBytes(hash).then(
+        (bytes) => {
+          if (bytes !== undefined) resolve({ bytes, mediaType: null });
+        },
+        () => {
+          // Partition missing (tests, no IndexedDB): only the computer has it.
+        },
+      );
+    }, OWN_IMAGE_HEAD_START_MS);
+  });
+  try {
+    return await Promise.race([
+      readChatAttachmentFromHost(scope, hash, read.signal),
+      ownCopy,
+    ]);
+  } finally {
+    window.clearTimeout(headStart);
+    signal.removeEventListener("abort", cancel);
+    cancel();
+  }
 }
 
 /**
@@ -340,9 +356,8 @@ async function readAttachmentFromEpicDoc(
  *    the blob the owning host published, where the server applies the chat's
  *    ACL; Traycer cloud, for a chat read at rest, reads that published blob
  *    with the reader's own bearer.
- * 3. The epic doc's `attachments` map - legacy hashes written before the move,
- *    and artifact-plane hashes that a chat message happens to reference. Behind
- *    a presence check; see `readAttachmentFromEpicDoc`.
+ * 3. This window's own image store, which holds what was attached here. It is
+ *    asked once leg 2 has no image, and beside it when leg 2 is slow.
  *
  * With no chat scope (a chat-shaped surface rendered outside a tile) leg 2 is
  * skipped, which is exactly where those surfaces already were.
@@ -359,12 +374,12 @@ export function useChatImageFetcher(
     async (hash, signal) => {
       // Re-read per fetch, not captured at hook time: a Retry or a late
       // render after a demotion must see the verdict as it is now.
-      let fromChatPlane: ImageBytesResult | null = null;
+      let fromChatPlane: ChatImageRead = null;
       let hasChatPlaneError = false;
       let chatPlaneError: unknown;
       if (chatPlaneLegAdmitted(handle, scope)) {
         try {
-          fromChatPlane = await readChatAttachmentFromHost(scope, hash, signal);
+          fromChatPlane = await readChatPlaneOrOwnCopy(scope, hash, signal);
         } catch (error: unknown) {
           if (
             signal.aborted ||
@@ -375,14 +390,12 @@ export function useChatImageFetcher(
           hasChatPlaneError = true;
           chatPlaneError = error;
         }
+      } else if (scope !== null) {
+        hasChatPlaneError = true;
+        chatPlaneError = new ImageSourceNotReadyError();
       }
-      if (fromChatPlane !== null) return fromChatPlane;
-      // A transient RPC failure must not silently fall back to the legacy doc
-      // replica, only to the local content-addressed landing store below.
-      if (!hasChatPlaneError) {
-        const fromDoc = await readAttachmentFromEpicDoc(handle, hash);
-        if (fromDoc !== null) return fromDoc;
-      }
+      if (fromChatPlane !== null && fromChatPlane !== "missing")
+        return fromChatPlane;
       try {
         const fromLanding = hasChatPlaneError
           ? await readLandingImageBytesBounded(hash, signal)
@@ -394,6 +407,8 @@ export function useChatImageFetcher(
         // Partition missing (tests, no IndexedDB) is hash-only unavailable.
       }
       if (hasChatPlaneError) throw chatPlaneError;
+      if (fromChatPlane === "missing")
+        throw new ChatImageMissingError("Chat image unavailable");
       throw new Error(`Image attachment ${hash} unavailable`);
     },
     [scope, handle],
@@ -402,6 +417,21 @@ export function useChatImageFetcher(
     const fetcher = { scopeKey: chatAttachmentScopeKey(handle, scope), fetch };
     return persistBytes ? persistTranscriptImageBytes(fetcher) : fetcher;
   }, [handle, scope, fetch, persistBytes]);
+}
+
+/**
+ * What a chat image says instead of `status` while the chat's computer is offline,
+ * or null. Traycer cloud is asked in that computer's place: a read there is
+ * still loading, but not having the image is no answer from the computer.
+ */
+export function chatImageWaitsFor(
+  scope: ChatAttachmentScopeValue | null,
+  status: ImageBlobUrlState["status"],
+): string | null {
+  if (scope === null) return null;
+  const waiting =
+    scope.servingHostId === scope.hostId ? "loading" : "unavailable";
+  return status === waiting ? scope.imageWaitsFor : null;
 }
 
 /**
@@ -414,24 +444,18 @@ export function useChatImageFetcher(
  * the bare hash, a hash learned from any other chat would be served from cache
  * before that ACL ever ran.
  *
- * Deliberately a DIFFERENT namespace from the artifact leg's key even where
- * both fall back to the same epic doc replica. The two subjects are only
- * provably equivalent on that shared fallback, and which leg answers is decided
- * per read inside the fetcher - so treating them as one subject would make the
- * cache the thing that decides two authorizations are interchangeable, which is
- * the class of judgment being taken away from it here. The cost is one extra
- * fetch for an image referenced from both a chat and an artifact.
+ * Deliberately a DIFFERENT namespace from the artifact leg's key: sharing one
+ * would make the cache decide that two authorizations are interchangeable. The
+ * cost is one extra fetch for an image referenced from both a chat and an
+ * artifact.
  */
 function chatAttachmentScopeKey(
   handle: OpenEpicStoreHandle | null,
   scope: ChatAttachmentScopeValue | null,
 ): string {
-  return JSON.stringify([
-    "chat-attachment",
-    scope?.hostId ?? "",
-    scope?.epicId ?? handle?.epicId ?? "",
-    scope?.chatId ?? "",
-  ]);
+  return chatPictureScope(
+    scope ?? { hostId: "", epicId: handle?.epicId ?? "", chatId: "" },
+  );
 }
 
 export type ChatAttachmentByteReader = (
@@ -444,11 +468,8 @@ export type ChatAttachmentByteReader = (
  * `CHAT_ATTACHMENT_READ_TIMEOUT_MS`.
  *
  * For the non-rendering consumers - the clipboard re-inline on a copied user
- * message, and draft hash resolution. These used to pre-check
- * `hasAttachmentBytes` and read the doc directly; they now go through the host,
- * so they need a bound instead of a pre-check. `null` keeps their existing skip
- * behavior verbatim: the clipboard write leaves the image as a bare hash, and a
- * draft reports the image as unavailable.
+ * message, and draft hash resolution. On `null` the clipboard write leaves the
+ * image as a bare hash, and a draft reports the image as unavailable.
  *
  * Bytes only, deliberately: both consumers re-attach the image to a model that
  * already carries its own media type, so the host's sniffed verdict has no

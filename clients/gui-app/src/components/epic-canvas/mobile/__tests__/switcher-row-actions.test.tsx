@@ -23,7 +23,6 @@ import type { EpicArtifactRecord } from "@traycer/protocol/host/epic/state-subsc
 import { SwitcherRowActions } from "@/components/epic-canvas/mobile/switcher-row-actions";
 import {
   EpicSessionContext,
-  handleHostIds,
   __getOpenEpicRegistryForTests,
 } from "@/lib/registries/epic-session-registry";
 import {
@@ -48,14 +47,19 @@ import type {
   ArtifactProjection,
   ChatProjection,
 } from "@/stores/epics/open-epic/types";
-import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
-import { openPoolWriteAdoptionFixture } from "@/stores/epics/open-epic/test-support/pool-write-adoption-fixture";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { mountWriteGateFleet } from "@/lib/host/test-support/write-gate-fleet";
 import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import {
+  serveArtifactShare,
+  SHARE_METHODS,
+  type ShareHost,
+} from "@/components/epic-canvas/artifact-share/__tests__/artifact-share-rig";
+import { setArtifactSharingDogfoodEnvironment } from "@/lib/artifacts/artifact-sharing-dogfood";
+import { createArtifactShareServer } from "@/components/epic-canvas/artifact-share/test-support/artifact-share-server";
 
 vi.mock("sonner", () => ({
   toast: { error: vi.fn(), success: vi.fn() },
@@ -73,7 +77,7 @@ const {
     deleteChatMutate: vi.fn(),
     deleteArtifactMutate: vi.fn(),
     exportMutate,
-    renameArtifactMutate: vi.fn(),
+    renameArtifactMutate: vi.fn(() => Promise.resolve({ updated: true })),
     // A hook the row's menu body calls on mount, so its call count says
     // whether the body is mounted.
     useEpicExportArtifacts: vi.fn(() => ({
@@ -86,6 +90,24 @@ const {
 vi.mock("@/hooks/epic/use-epic-export-artifacts-mutation", () => ({
   useEpicExportArtifacts,
 }));
+
+const indexedExportCalls = vi.hoisted(() => ({ count: 0 }));
+
+vi.mock("@/hooks/epic/use-index-artifact-export", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/hooks/epic/use-index-artifact-export")
+    >();
+  return {
+    ...actual,
+    useIndexArtifactExport: (
+      ...args: Parameters<typeof actual.useIndexArtifactExport>
+    ) => {
+      indexedExportCalls.count += 1;
+      return actual.useIndexArtifactExport(...args);
+    },
+  };
+});
 
 vi.mock("@/hooks/epic/use-epic-chat-mutations", () => ({
   useEpicDeleteChat: () => ({ mutate: deleteChatMutate, isPending: false }),
@@ -111,7 +133,7 @@ vi.mock("@/hooks/epic/use-epic-node-mutations", async (importOriginal) => {
         : { mutate: deleteArtifactMutate, isPending: false };
     },
     useEpicRenameArtifact: () => ({
-      mutate: renameArtifactMutate,
+      mutateAsync: renameArtifactMutate,
       isPending: false,
     }),
   };
@@ -248,6 +270,7 @@ describe("SwitcherRowActions chat delete", () => {
         kind="chat"
         nodeId={NODE_ID}
         name="Shared agent"
+        artifactType={null}
         pressHandle={null}
       />,
       { wrapper: Wrapper },
@@ -266,6 +289,56 @@ describe("SwitcherRowActions chat delete", () => {
       hostId: HOST_B,
     });
   });
+
+  it.each([
+    {
+      kind: "worker",
+      chatKind: "agent",
+      parentId: null,
+      noun: "worker",
+    },
+    {
+      kind: "unclassified chat",
+      chatKind: undefined,
+      parentId: "unresolved-parent",
+      noun: "agent",
+    },
+  ] as const)(
+    "names the $kind in its delete dialog",
+    ({ chatKind, parentId, noun }) => {
+      handle.store.setState({
+        chats: {
+          byId: {
+            [NODE_ID]: { ...ownedChat(HOST_B), chatKind, parentId },
+          },
+          allIds: [NODE_ID],
+        },
+      });
+
+      render(
+        <SwitcherRowActions
+          epicId={EPIC_ID}
+          tabId={tabId}
+          kind="chat"
+          nodeId={NODE_ID}
+          name="Shared agent"
+          artifactType={null}
+          pressHandle={null}
+        />,
+        { wrapper: Wrapper },
+      );
+      fireEvent.pointerDown(screen.getByTestId(`switcher-more-${NODE_ID}`), {
+        button: 0,
+      });
+      fireEvent.click(screen.getByTestId(`switcher-delete-${NODE_ID}`));
+
+      expect(
+        within(screen.getByRole("dialog")).getByRole("heading", {
+          name: `Delete ${noun} "Shared agent"?`,
+        }),
+      ).not.toBeNull();
+    },
+  );
 });
 
 describe("SwitcherRowActions chat controls when the owner's computer cannot take them", () => {
@@ -279,6 +352,7 @@ describe("SwitcherRowActions chat controls when the owner's computer cannot take
         kind="chat"
         nodeId={NODE_ID}
         name="Shared agent"
+        artifactType={null}
         pressHandle={null}
       />,
       { wrapper: Wrapper },
@@ -438,6 +512,7 @@ describe("artifact export", () => {
         kind="artifact"
         nodeId={ARTIFACT_NODE_ID}
         name="Artifact One"
+        artifactType="spec"
         pressHandle={null}
       />,
       { wrapper: Wrapper },
@@ -466,8 +541,6 @@ describe("artifact export", () => {
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).not.toBe(0);
 
-    // A leaf has nothing nested to carry. Checked while the menu is open:
-    // selecting an item closes it, after which every item is absent.
     expect(
       screen.queryByTestId(`switcher-export-nested-pdf-${ARTIFACT_NODE_ID}`),
     ).toBeNull();
@@ -511,6 +584,7 @@ describe("artifact export", () => {
         kind="artifact"
         nodeId={ARTIFACT_NODE_ID}
         name="Artifact One"
+        artifactType="spec"
         pressHandle={null}
       />,
       { wrapper: Wrapper },
@@ -544,6 +618,7 @@ describe("artifact export", () => {
         kind="artifact"
         nodeId={ARTIFACT_NODE_ID}
         name="Artifact One"
+        artifactType="spec"
         pressHandle={null}
       />,
       { wrapper: Wrapper },
@@ -573,6 +648,7 @@ describe("artifact export", () => {
         kind="artifact"
         nodeId={ARTIFACT_NODE_ID}
         name="Artifact One"
+        artifactType="spec"
         pressHandle={null}
       />,
       { wrapper: Wrapper },
@@ -585,7 +661,9 @@ describe("artifact export", () => {
     expect(document.activeElement).toBe(items[0]);
   });
 
-  it("has no export items on a chat row", () => {
+  it("has no export items on a chat row, and mounts neither exporter for it", () => {
+    useEpicExportArtifacts.mockClear();
+    indexedExportCalls.count = 0;
     render(
       <SwitcherRowActions
         epicId={EPIC_ID}
@@ -593,6 +671,7 @@ describe("artifact export", () => {
         kind="chat"
         nodeId={NODE_ID}
         name="Shared agent"
+        artifactType={null}
         pressHandle={null}
       />,
       { wrapper: Wrapper },
@@ -606,6 +685,8 @@ describe("artifact export", () => {
       screen.queryByTestId(`switcher-export-markdown-${NODE_ID}`),
     ).toBeNull();
     expect(screen.queryByTestId(`switcher-export-pdf-${NODE_ID}`)).toBeNull();
+    expect(useEpicExportArtifacts).not.toHaveBeenCalled();
+    expect(indexedExportCalls.count).toBe(0);
   });
 
   it("keeps the artifact menu without a role, with export enabled and Rename disabled", () => {
@@ -622,6 +703,7 @@ describe("artifact export", () => {
         kind="artifact"
         nodeId={ARTIFACT_NODE_ID}
         name="Artifact One"
+        artifactType="spec"
         pressHandle={null}
       />,
       { wrapper: Wrapper },
@@ -655,6 +737,7 @@ describe("artifact export", () => {
           kind="artifact"
           nodeId={ARTIFACT_NODE_ID}
           name="Artifact One"
+          artifactType={kind}
           pressHandle={null}
         />,
         { wrapper: Wrapper },
@@ -673,6 +756,78 @@ describe("artifact export", () => {
       ).toBeNull();
     },
   );
+});
+
+describe("artifact share", () => {
+  afterEach(() => {
+    resetNegotiatedManifests();
+    useAuthStore.setState(useAuthStore.getInitialState(), true);
+  });
+
+  function openMenu(
+    kind: "artifact" | "chat",
+    nodeId: string,
+    environment: "staging" | "production",
+  ): ShareHost {
+    seedArtifact(artifactProjection({ id: ARTIFACT_NODE_ID, kind: "spec" }));
+    const server = createArtifactShareServer({});
+    const host = serveArtifactShare({
+      handle,
+      methods: SHARE_METHODS,
+      read: server.read,
+      update: server.update,
+    });
+    setArtifactSharingDogfoodEnvironment(environment);
+    render(
+      <SwitcherRowActions
+        epicId={EPIC_ID}
+        tabId={tabId}
+        kind={kind}
+        nodeId={nodeId}
+        name="Row"
+        artifactType={kind === "artifact" ? "spec" : null}
+        pressHandle={null}
+      />,
+      { wrapper: host.Wrapper },
+    );
+    fireEvent.pointerDown(screen.getByTestId(`switcher-more-${nodeId}`), {
+      button: 0,
+    });
+    return host;
+  }
+
+  it("opens the share dialog from an artifact row's menu", async () => {
+    openMenu("artifact", ARTIFACT_NODE_ID, "staging");
+    const share = screen.getByRole("menuitem", { name: "Share" });
+    await waitFor(() =>
+      expect(share.hasAttribute("data-disabled")).toBe(false),
+    );
+
+    fireEvent.click(share);
+
+    const dialog = await screen.findByRole("dialog", {
+      name: "Share artifact",
+    });
+    expect(
+      await within(dialog).findByRole("switch", { name: "Public link" }),
+    ).toBeTruthy();
+  });
+
+  it("has no Share on an artifact row in a production install", () => {
+    const host = openMenu("artifact", ARTIFACT_NODE_ID, "production");
+
+    expect(screen.getByRole("menuitem", { name: "Rename" })).toBeTruthy();
+    expect(screen.queryByRole("menuitem", { name: "Share" })).toBeNull();
+    expect(host.queryClient.isFetching()).toBe(0);
+    expect(host.reads).toEqual([]);
+  });
+
+  it("has no Share on an agent row", () => {
+    openMenu("chat", NODE_ID, "staging");
+
+    expect(screen.getByRole("menuitem", { name: "Delete" })).toBeTruthy();
+    expect(screen.queryByRole("menuitem", { name: "Share" })).toBeNull();
+  });
 });
 
 describe("artifact rename while the field becomes busy", () => {
@@ -695,6 +850,7 @@ describe("artifact rename while the field becomes busy", () => {
         kind="artifact"
         nodeId={ARTIFACT_NODE_ID}
         name="Artifact One"
+        artifactType="spec"
         pressHandle={null}
       />,
       { wrapper: Wrapper },
@@ -777,7 +933,6 @@ describe("artifact rename while the field becomes busy", () => {
  */
 describe("delete disclosure", () => {
   const CHILD_AGENT_ID = "agent-child";
-  const CHAT_ID = "chat-child";
   const UNDONE = "This action cannot be undone.";
 
   function seedTree(
@@ -799,24 +954,6 @@ describe("delete disclosure", () => {
     });
   }
 
-  function chatProjection(parentId: string): ChatProjection {
-    return {
-      id: CHAT_ID,
-      title: "Chat under an artifact",
-      parentId,
-      createdAt: 1,
-      updatedAt: 2,
-      userId: VIEWER_ID,
-      ownedByViewer: true,
-      hostId: HOST_B,
-      isTitleEditedByUser: false,
-      docResident: false,
-      pendingMove: false,
-      settings: null,
-      archivedAt: null,
-    };
-  }
-
   function openDeleteDialog(
     kind: "artifact" | "chat",
     nodeId: string,
@@ -828,6 +965,7 @@ describe("delete disclosure", () => {
         kind={kind}
         nodeId={nodeId}
         name="Row"
+        artifactType={kind === "artifact" ? "spec" : null}
         pressHandle={null}
       />,
       { wrapper: Wrapper },
@@ -842,94 +980,6 @@ describe("delete disclosure", () => {
   function markChatListAnswered(): void {
     handle.store.getState().markChatRecordListAuthoritative();
   }
-
-  it("counts an artifact's subtree in the sidebar's sentence, whatever the agent lists have answered", () => {
-    seedTree(
-      [
-        artifactProjection({ id: ARTIFACT_NODE_ID, kind: "spec" }),
-        artifactProjection({
-          id: "ticket-child",
-          kind: "ticket",
-          parentId: ARTIFACT_NODE_ID,
-        }),
-      ],
-      [],
-    );
-
-    const dialog = openDeleteDialog("artifact", ARTIFACT_NODE_ID);
-
-    expect(within(dialog).getByText(UNDONE)).toBeTruthy();
-    expect(within(dialog).getByTestId("confirm-cascade-meta").textContent).toBe(
-      "This will also delete 1 ticket nested under it.",
-    );
-  });
-
-  it("offers the restore in the sidebar's sentence where the host serves it", () => {
-    deletedArtifacts.available = true;
-    seedTree(
-      [
-        artifactProjection({ id: ARTIFACT_NODE_ID, kind: "spec" }),
-        artifactProjection({
-          id: "ticket-child",
-          kind: "ticket",
-          parentId: ARTIFACT_NODE_ID,
-        }),
-      ],
-      [],
-    );
-
-    const dialog = openDeleteDialog("artifact", ARTIFACT_NODE_ID);
-
-    expect(
-      within(dialog).getByText(
-        "You can bring it back from Deleted artifacts. Artifacts nested under it come back separately.",
-      ),
-    ).toBeTruthy();
-    expect(within(dialog).getByTestId("confirm-cascade-meta").textContent).toBe(
-      "This will also delete 1 ticket nested under it.",
-    );
-  });
-
-  /**
-   * The delete leaves a chat standing when its `parentId` corruptly names the
-   * artifact. The switcher used to walk the raw `parentId` and promise to
-   * delete it. This pins the count at the consumer: the family rule itself is
-   * what the next case reads, since a chat is not an artifact kind either way.
-   */
-  it("promises no delete of an agent whose parent corruptly names the artifact", () => {
-    seedTree(
-      [artifactProjection({ id: ARTIFACT_NODE_ID, kind: "spec" })],
-      [chatProjection(ARTIFACT_NODE_ID)],
-    );
-
-    const dialog = openDeleteDialog("artifact", ARTIFACT_NODE_ID);
-
-    expect(within(dialog).getByText(UNDONE)).toBeTruthy();
-    expect(within(dialog).queryByTestId("confirm-cascade-meta")).toBeNull();
-  });
-
-  /**
-   * The family rule: nothing walks through the chat, so the artifact beyond it
-   * is promoted to the root and survives. A walk through it would count a row
-   * the delete keeps.
-   */
-  it("promises no delete of an artifact reached only through a corrupt agent parent", () => {
-    seedTree(
-      [
-        artifactProjection({ id: ARTIFACT_NODE_ID, kind: "spec" }),
-        artifactProjection({
-          id: "ticket-beyond-chat",
-          kind: "ticket",
-          parentId: CHAT_ID,
-        }),
-      ],
-      [chatProjection(ARTIFACT_NODE_ID)],
-    );
-
-    const dialog = openDeleteDialog("artifact", ARTIFACT_NODE_ID);
-
-    expect(within(dialog).queryByTestId("confirm-cascade-meta")).toBeNull();
-  });
 
   it("states no agent count while the chat list is unanswered", () => {
     seedTree(
@@ -977,128 +1027,4 @@ describe("delete disclosure", () => {
       ),
     ).toBeTruthy();
   });
-});
-
-it("submits the switcher delete witness for a pool parent with a moved child", async () => {
-  const predecessorReply = Promise.withResolvers<{
-    readonly hostId: string;
-  }>();
-  const predecessorStarted = Promise.withResolvers<void>();
-  const fixture = openPoolWriteAdoptionFixture({
-    epoch: "switcher-confirmation",
-    epicId: EPIC_ID,
-    userId: VIEWER_ID,
-    artifactIds: [ARTIFACT_NODE_ID, "artifact-source", "ticket-child"],
-    initialParents: { "ticket-child": "artifact-source" },
-    write: (_commandId, intent) => {
-      if (
-        intent.kind === "reparent-artifact" &&
-        intent.artifactId === "ticket-child"
-      ) {
-        predecessorStarted.resolve();
-        return predecessorReply.promise;
-      }
-      return Promise.resolve({ hostId: POOL_HOST_ID });
-    },
-  });
-  handleHostIds.set(fixture.handle, POOL_HOST_ID);
-  useAuthStore.getState().setSignedIn(
-    {
-      userId: VIEWER_ID,
-      userName: "Test viewer",
-      email: "viewer@example.com",
-    },
-    { userId: VIEWER_ID, username: "test-viewer" },
-    [],
-  );
-  realArtifactDelete.active = true;
-
-  try {
-    const moveSubmission = fixture.handle.store.getState().submitWriteCommand({
-      kind: "reparent-artifact",
-      artifactId: "ticket-child",
-      parentId: ARTIFACT_NODE_ID,
-    });
-    if (moveSubmission === "busy")
-      throw new Error("the fixture unexpectedly occupied its child move");
-    const moveId = await moveSubmission;
-    if (moveId === null) throw new Error("the fixture refused its child move");
-    await predecessorStarted.promise;
-    await waitFor(() => {
-      expect(
-        fixture.handle.store.getState().artifacts.byId["ticket-child"]
-          ?.parentId,
-      ).toBe(ARTIFACT_NODE_ID);
-    });
-
-    render(
-      <QueryClientProvider client={queryClient}>
-        <EpicSessionContext.Provider value={fixture.handle}>
-          <SwitcherRowActions
-            epicId={EPIC_ID}
-            tabId={tabId}
-            kind="artifact"
-            nodeId={ARTIFACT_NODE_ID}
-            name="Original artifact title"
-            pressHandle={null}
-          />
-        </EpicSessionContext.Provider>
-      </QueryClientProvider>,
-    );
-    fireEvent.pointerDown(
-      screen.getByTestId(`switcher-more-${ARTIFACT_NODE_ID}`),
-      { button: 0 },
-    );
-    fireEvent.click(screen.getByTestId(`switcher-delete-${ARTIFACT_NODE_ID}`));
-    expect(
-      await screen.findByTestId("confirm-destructive-dialog"),
-    ).toBeTruthy();
-    fireEvent.click(screen.getByTestId("confirm-action"));
-
-    let submittedDelete = fixture.handle.store
-      .getState()
-      .writeCommands.find(
-        (command) => command.intent.kind === "delete-artifact",
-      );
-    await waitFor(() => {
-      submittedDelete = fixture.handle.store
-        .getState()
-        .writeCommands.find(
-          (command) => command.intent.kind === "delete-artifact",
-        );
-      expect(submittedDelete).toBeDefined();
-    });
-    if (
-      submittedDelete === undefined ||
-      submittedDelete.intent.kind !== "delete-artifact"
-    ) {
-      throw new Error("the confirmed delete was not submitted locally");
-    }
-    expect(submittedDelete.intent.confirmedWitness).toEqual({
-      kind: "delete-artifact",
-      taskId: EPIC_ID,
-      artifact: { id: ARTIFACT_NODE_ID, kind: "spec", createdAt: 10 },
-      parentId: null,
-      descendants: [
-        {
-          artifact: { id: "ticket-child", kind: "spec", createdAt: 10 },
-          parentId: ARTIFACT_NODE_ID,
-        },
-      ],
-    });
-
-    predecessorReply.resolve({ hostId: POOL_HOST_ID });
-    const [moveOutcome, deleteOutcome] = await Promise.all([
-      fixture.handle.store.getState().waitForWriteCommand(moveId),
-      fixture.handle.store
-        .getState()
-        .waitForWriteCommand(submittedDelete.commandId),
-    ]);
-    expect(moveOutcome.state).toBe("committed");
-    expect(deleteOutcome.state).toBe("committed");
-  } finally {
-    predecessorReply.resolve({ hostId: POOL_HOST_ID });
-    fixture.handle.dispose();
-    useAuthStore.getState().setSignedOut();
-  }
 });

@@ -6,13 +6,17 @@ import {
   render,
   screen,
 } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import type { ToolCallManagedCommandStarted } from "@traycer/protocol/persistence/epic/content-blocks";
 import type { ChatManagedCommand } from "@traycer/protocol/host/managed-command/unary-schemas";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
-import { ChatTranscriptProvider } from "@/components/chat/chat-transcript-context";
+import {
+  ChatHostContext,
+  ChatTranscriptProvider,
+} from "@/components/chat/chat-transcript-context";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import {
   openStoreForTest,
@@ -29,6 +33,7 @@ import { findOpenTileInTab } from "@/stores/epics/canvas/canvas-selectors";
 import { makeManagedCommandOutputTileRef } from "@/stores/epics/canvas/tile-schema/managed-command-output-tile";
 import { useToolOpenStore } from "@/stores/chats/tool-open-store";
 import { ToolSegment } from "../tool-segment";
+import { cardTitle } from "./managed-command-card-title";
 
 /**
  * The `traycer_run_shell` call as a shell rather than a wrench row.
@@ -56,6 +61,7 @@ const COMMAND_ID = "cmd-1";
 const COMMAND_LINE = "tail -f deploy.log";
 
 let epicHandle: OpenedStoreForTest;
+let queryClient: QueryClient;
 let session: ManagedCommandChatSessionStub;
 
 function shell(over: Partial<ChatManagedCommand>): ChatManagedCommand {
@@ -82,21 +88,25 @@ function shell(over: Partial<ChatManagedCommand>): ChatManagedCommand {
  */
 function treeWithoutTranscript(node: ReactNode): ReactNode {
   return (
-    <EpicSessionContext.Provider value={epicHandle}>
-      <TabHostProvider hostId="host-1">
-        <TooltipProvider>{node}</TooltipProvider>
-      </TabHostProvider>
-    </EpicSessionContext.Provider>
+    <QueryClientProvider client={queryClient}>
+      <EpicSessionContext.Provider value={epicHandle}>
+        <TabHostProvider hostId="host-1">
+          <TooltipProvider>{node}</TooltipProvider>
+        </TabHostProvider>
+      </EpicSessionContext.Provider>
+    </QueryClientProvider>
   );
 }
 
 function tree(node: ReactNode): ReactNode {
   return (
-    <ChatTranscriptProvider
-      value={{ chatId: CHAT_ID, hostId: "host-1", payerHostId: "host-1" }}
-    >
-      {treeWithoutTranscript(node)}
-    </ChatTranscriptProvider>
+    <ChatHostContext value="host-1">
+      <ChatTranscriptProvider
+        value={{ chatId: CHAT_ID, hostId: "host-1", payerHostId: "host-1" }}
+      >
+        {treeWithoutTranscript(node)}
+      </ChatTranscriptProvider>
+    </ChatHostContext>
   );
 }
 
@@ -157,6 +167,7 @@ function renderCall(input: {
 }
 
 beforeEach(() => {
+  queryClient = new QueryClient();
   epicHandle = openStoreForTest({
     epicId: EPIC_ID,
     userId: null,
@@ -196,7 +207,9 @@ describe("the run_shell start card", () => {
       session.setCommands([shell({})]);
     });
 
-    expect(screen.getByText("Monitor · deploy watcher")).toBeTruthy();
+    expect(
+      screen.getByText(cardTitle("Monitor · deploy watcher")),
+    ).toBeTruthy();
     expect(screen.getByText("Running")).toBeTruthy();
 
     act(() => {
@@ -215,7 +228,9 @@ describe("the run_shell start card", () => {
     // One card, later. Not a second entry in the feed.
     expect(screen.getByText("Exited · code 1")).toBeTruthy();
     expect(screen.queryByText("Running")).toBeNull();
-    expect(screen.getAllByText("Monitor · deploy watcher")).toHaveLength(1);
+    expect(
+      screen.getAllByText(cardTitle("Monitor · deploy watcher")),
+    ).toHaveLength(1);
   });
 
   it("follows a rename and a monitor flip, because the record is the source", () => {
@@ -226,7 +241,7 @@ describe("the run_shell start card", () => {
       ]);
     });
 
-    expect(screen.getByText("Shell · db migration")).toBeTruthy();
+    expect(screen.getByText(cardTitle("Shell · db migration"))).toBeTruthy();
   });
 
   it("keeps the command the CALL asked for, not the shell's current spec", () => {
@@ -243,7 +258,7 @@ describe("the run_shell start card", () => {
     // Expand the body and read what actually rendered, rather than merely
     // asserting the live re-spec's absence: the persisted call command has to
     // be the thing shown, not just "nothing else is".
-    fireEvent.click(screen.getByText("Monitor · deploy watcher"));
+    fireEvent.click(screen.getByText(cardTitle("Monitor · deploy watcher")));
 
     expect(screen.getByText(COMMAND_LINE)).toBeTruthy();
     expect(screen.queryByText(/--since 1h/)).toBeNull();
@@ -262,7 +277,9 @@ describe("the run_shell start card", () => {
     });
 
     // Persisted identity survives the record...
-    expect(screen.getByText("Monitor · deploy watcher")).toBeTruthy();
+    expect(
+      screen.getByText(cardTitle("Monitor · deploy watcher")),
+    ).toBeTruthy();
     // ...and the status segment goes entirely: a frozen "Running" would be the
     // card claiming to know something it does not.
     expect(screen.queryByText("Running")).toBeNull();
@@ -480,7 +497,9 @@ describe("the run_shell start card", () => {
       session.setCommands([shell({})]);
     });
 
-    expect(screen.queryByText("Monitor · deploy watcher")).toBeNull();
+    expect(
+      screen.queryByText(cardTitle("Monitor · deploy watcher")),
+    ).toBeNull();
     expect(
       screen.queryByTestId(`managed-command-start-door-${COMMAND_ID}`),
     ).toBeNull();
@@ -527,7 +546,9 @@ describe("the run_shell start card", () => {
       </TooltipProvider>,
     );
 
-    expect(screen.getByText("Monitor · deploy watcher")).toBeTruthy();
+    expect(
+      screen.getByText(cardTitle("Monitor · deploy watcher")),
+    ).toBeTruthy();
     const door = screen.queryByTestId(
       `managed-command-start-door-${COMMAND_ID}`,
     );
@@ -541,7 +562,9 @@ describe("the run_shell start card", () => {
       session.setCommands([shell({})]);
     });
 
-    expect(screen.getByText("Monitor · deploy watcher")).toBeTruthy();
+    expect(
+      screen.getByText(cardTitle("Monitor · deploy watcher")),
+    ).toBeTruthy();
     expect(screen.getByText("Running")).toBeTruthy();
   });
 
@@ -555,7 +578,7 @@ describe("the run_shell start card", () => {
       session.setCommands([shell({})]);
     });
 
-    fireEvent.focus(screen.getByText("Monitor · deploy watcher"));
+    fireEvent.focus(screen.getByText(cardTitle("Monitor · deploy watcher")));
     expect(screen.queryByRole("tooltip")).toBeNull();
     expect(screen.queryByText(/\/work\/repo/)).toBeNull();
   });
@@ -613,7 +636,9 @@ describe("the start card on a stream that carries open shells only", () => {
       lastStatus: { state: "running", pid: 4410, startedAtMs: 10 },
     });
 
-    expect(screen.getByText("Monitor · deploy watcher")).toBeTruthy();
+    expect(
+      screen.getByText(cardTitle("Monitor · deploy watcher")),
+    ).toBeTruthy();
     expect(screen.queryByText("Running")).toBeNull();
     expect(screen.queryByLabelText("Shell running")).toBeNull();
   });

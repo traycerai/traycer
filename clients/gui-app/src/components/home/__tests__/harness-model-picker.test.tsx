@@ -148,6 +148,7 @@ import type {
   ServiceTier,
 } from "@/components/home/data/landing-options";
 import type { MaxModeContext } from "@/components/home/data/model-max-mode";
+import { ChatModelContext } from "@/components/chat/chat-model-label";
 import {
   PROVIDER_PROFILE_ACCENT_COLORS,
   type ProviderCliState,
@@ -215,6 +216,8 @@ const queryMock = vi.hoisted(() => ({
   // deletes its entry; a `refetch` of the slot is recorded and re-renders the
   // hook's caller, as a settled query does.
   refusedModelSlots: new Map<string, Error>(),
+  // Harnesses whose models are still to answer.
+  heldModelHarnesses: new Set<string>(),
   harnessesLoading: false,
   harnessesError: null as Error | null,
   catalogHarnessesLoading: false,
@@ -687,6 +690,15 @@ vi.mock("@/hooks/harnesses/use-gui-harness-catalog", () => ({
         refetch: () => Promise.resolve({ data: undefined }),
       };
     }
+    if (queryMock.heldModelHarnesses.has(harnessId)) {
+      return {
+        data: undefined,
+        isPending: true,
+        isError: false,
+        error: null,
+        refetch: () => Promise.resolve({ data: undefined }),
+      };
+    }
     const slot = `${harnessId}:${activity.profileId ?? "<ambient>"}`;
     const refusal = activity.enabled
       ? queryMock.refusedModelSlots.get(slot)
@@ -820,7 +832,6 @@ import {
   type ComposerToolbarStore,
 } from "@/stores/composer/composer-toolbar-store";
 import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
-import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
 import { useProviderProfileAddFlowStore } from "@/stores/settings/provider-profile-add-flow-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { AccountPreferencesGate } from "@/providers/account-preferences-gate";
@@ -1451,6 +1462,7 @@ describe("<HarnessModelPicker />", () => {
     queryMock.modelsByClient = new Map();
     queryMock.selectedModelsByProfile = new Map();
     queryMock.refusedModelSlots = new Map();
+    queryMock.heldModelHarnesses.clear();
     queryMock.catalogHarnessesByClient = new Map();
     queryMock.unresolvedHostIds = new Set();
     queryMock.endpointAbsentHostIds = new Set();
@@ -1473,7 +1485,6 @@ describe("<HarnessModelPicker />", () => {
     profileUsageHookMock.runTargetHostIds = [];
     profileUsageHookMock.calls = [];
     openSettingsMock.mockClear();
-    useProvidersFocusStore.getState().clearFocusHarnessId();
     useKeybindingStore.getState().resetAll();
     // Memory is a module singleton read by `commitSelection`; reset so a
     // seeded record can't leak between tests.
@@ -4368,25 +4379,15 @@ describe("<HarnessModelPicker />", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Add API key" }));
 
-    expect(useProvidersFocusStore.getState().focusHarnessId).toBe("openrouter");
-    expect(useProvidersFocusStore.getState().focusTab).toBe("account");
-    expect(openSettingsMock).toHaveBeenCalledWith({
-      section: "providers",
-      resetToGeneral: false,
-      tab: null,
-      draft: null,
-      hostId: null,
-    });
+    expect(openSettingsMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        hostId: "default",
+        section: "providers",
+        provider: { harnessId: "openrouter", tab: "account" },
+      }),
+    );
   });
 
-  // The end-to-end half of the Set up CLI destination, through the REAL
-  // `openProviderSettings`. The seam is asserted in
-  // `pickers/__tests__/harness-model-picker-empty-setup-cta.test.tsx`, but with
-  // a stand-in callback that honours the argument by construction - so a
-  // regression INSIDE this callback (the unconditional `setFocusTab("usage")`
-  // this replaced) would leave that file green, and the sibling test below,
-  // which asserts the "usage" destination, would stay green by definition.
-  // Only a click through the real picker can tell the two apart.
   it("sends Set up CLI to General through the picker's own settings callback", async () => {
     // Built on OpenRouter rather than OpenCode because an unavailable provider
     // is only kept in the rail when it takes an API key - which is what the
@@ -4410,23 +4411,24 @@ describe("<HarnessModelPicker />", () => {
       },
     ];
 
-    renderPicker(undefined);
+    renderPicker({ createProfileHostId: "host-b" });
 
     await openPicker();
     fireEvent.click(screen.getByRole("tab", { name: "OpenRouter" }));
     fireEvent.click(screen.getByRole("button", { name: "Set up CLI" }));
 
-    expect(useProvidersFocusStore.getState()).toMatchObject({
-      focusHarnessId: "openrouter",
-      focusTab: "general",
-    });
-    expect(openSettingsMock).toHaveBeenCalledWith({
-      section: "providers",
-      resetToGeneral: false,
-      tab: null,
-      draft: null,
-      hostId: null,
-    });
+    expect(openSettingsMock.mock.calls).toMatchObject([
+      [
+        {
+          section: "providers",
+          hostId: "host-b",
+          provider: {
+            harnessId: "openrouter",
+            tab: "general",
+          },
+        },
+      ],
+    ]);
   });
 
   it("opens settings on the picker's exact provider, profile, and host", async () => {
@@ -4450,21 +4452,21 @@ describe("<HarnessModelPicker />", () => {
       screen.getByRole("button", { name: "Provider CLI settings" }),
     );
 
-    expect(useProvidersFocusStore.getState()).toMatchObject({
-      focusHarnessId: "claude",
-      focusHostId: "host-b",
-      focusTargetHostId: "host-b",
-      focusProfileId: "work-profile",
-      startSignIn: false,
-      focusTab: "usage",
-    });
-    expect(openSettingsMock).toHaveBeenCalledWith({
-      section: "providers",
-      resetToGeneral: false,
-      tab: null,
-      draft: null,
-      hostId: null,
-    });
+    expect(openSettingsMock.mock.calls).toMatchObject([
+      [
+        {
+          section: "providers",
+          hostId: "host-b",
+          provider: {
+            harnessId: "claude",
+
+            profileId: "work-profile",
+            startSignIn: false,
+            tab: "usage",
+          },
+        },
+      ],
+    ]);
   });
 
   function refuseWorkSlot(
@@ -4538,20 +4540,193 @@ describe("<HarnessModelPicker />", () => {
     await openPickerByTriggerName("Select model, Work");
     fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
 
-    expect(useProvidersFocusStore.getState()).toMatchObject({
-      focusHarnessId: "claude",
-      focusHostId: "host-b",
-      focusTargetHostId: "host-b",
-      focusProfileId: "work-profile",
-      startSignIn: true,
+    expect(openSettingsMock.mock.calls).toMatchObject([
+      [
+        {
+          section: "providers",
+          hostId: "host-b",
+          provider: {
+            harnessId: "claude",
+
+            profileId: "work-profile",
+            startSignIn: true,
+          },
+        },
+      ],
+    ]);
+  });
+
+  describe("Kiro catalog sign-in", () => {
+    const advice =
+      "Open Settings → Providers, select this Kiro account, and sign in again or update its API key.";
+    afterEach(() =>
+      useDesktopDialogStore.setState({ reportIssueAvailable: false }),
+    );
+
+    beforeEach(() => {
+      const kiro: HarnessOption = {
+        ...CLAUDE_HARNESS,
+        id: "kiro",
+        label: "Kiro",
+      };
+      queryMock.harnesses = [kiro];
+      queryMock.catalogHarnesses = [catalogHarness(kiro, [])];
+      queryMock.providerStates = [
+        providerCliStateWithProfiles({
+          providerId: "kiro",
+          profiles: claudeProfilesForDropdown(),
+          loginCapability: {
+            oauthArgs: ["login"],
+            terminalLogin: {},
+            remoteSafe: null,
+            codePaste: null,
+            token: { vars: ["KIRO_API_KEY"] },
+            selfOpensBrowser: null,
+          },
+        }),
+      ];
     });
-    expect(openSettingsMock).toHaveBeenCalledWith({
-      section: "providers",
-      resetToGeneral: false,
-      tab: null,
-      draft: null,
-      hostId: null,
+
+    function signOutDefault(
+      workStatus: "authenticated" | "unauthenticated",
+    ): void {
+      queryMock.providerStates = queryMock.providerStates.map((state) => ({
+        ...state,
+        auth: { ...state.auth, status: "unauthenticated" },
+        localSignIn: { status: "signed-out", needsSignIn: true },
+        profiles: [
+          legacyProfile({
+            profileId: "work-profile",
+            label: "Work",
+            kind: "managed",
+            enabled: true,
+            authStatus: workStatus,
+          }),
+        ],
+      }));
+    }
+
+    async function openKiroFailure(
+      profileId: string | null,
+      message: string,
+    ): Promise<void> {
+      queryMock.refusedModelSlots.set(
+        `kiro:${profileId ?? "<ambient>"}`,
+        new HostRpcError({
+          code: "RPC_ERROR",
+          message,
+          requestId: "req-kiro",
+          method: "agent.gui.listModels",
+          fatalDetails: null,
+        }),
+      );
+      useDesktopDialogStore.setState({ reportIssueAvailable: true });
+      recordNegotiatedHostManifest("host-b", {
+        "providers.startTerminalLogin": { major: 3, minor: 0 },
+      });
+      renderPickerWithTerminalLogin({
+        terminalLoginSurface: landingTerminalSurface(),
+        selection: { harnessId: "kiro", modelSlug: "", profileId },
+        createProfileHostId: "host-b",
+      });
+      await openPickerByTriggerName(/^Select model/);
+      screen.getByText(message);
+    }
+
+    it.each(["signed in", "signed out"])(
+      "opens only the browsed account for sign-in when the default is %s",
+      async (status) => {
+        if (status === "signed out") signOutDefault("unauthenticated");
+        await openKiroFailure("work-profile", advice);
+        expect(screen.getAllByRole("button", { name: "Sign in" })).toHaveLength(
+          1,
+        );
+        expect(
+          screen.queryByRole("button", { name: "Report issue" }),
+        ).toBeNull();
+        fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+        expect(openSettingsMock.mock.calls).toMatchObject([
+          [
+            {
+              section: "providers",
+              hostId: "host-b",
+              provider: {
+                harnessId: "kiro",
+
+                profileId: "work-profile",
+                startSignIn: true,
+                tab: "usage",
+              },
+            },
+          ],
+        ]);
+
+        expect(queryMock.terminalLoginRequests).toHaveLength(0);
+      },
+    );
+
+    it.each(["loading", "loaded"])(
+      "hides default sign-in while the managed catalog is %s",
+      async (status) => {
+        signOutDefault("authenticated");
+        if (status === "loading") queryMock.heldModelHarnesses.add("kiro");
+        queryMock.selectedModelsByProfile.set("kiro:work-profile", [
+          model({ harnessId: "kiro", slug: "work-only", label: "Work only" }),
+        ]);
+        renderPicker({
+          selection: {
+            harnessId: "kiro",
+            modelSlug: "",
+            profileId: "work-profile",
+          },
+          createProfileHostId: "host-b",
+        });
+        await openPickerByTriggerName(/, Work$/);
+        await screen.findByRole("option", {
+          name: status === "loading" ? /Loading models/ : /Work only/,
+        });
+        expect(screen.queryByRole("button", { name: "Sign in" })).toBeNull();
+      },
+    );
+
+    it("still signs in the default account when browsing it", async () => {
+      signOutDefault("unauthenticated");
+      renderPicker({
+        selection: { harnessId: "kiro", modelSlug: "", profileId: null },
+        createProfileHostId: "host-b",
+      });
+      await openPickerByTriggerName(/^Select model/);
+      fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+      expect(openSettingsMock.mock.calls).toMatchObject([
+        [
+          {
+            section: "providers",
+            hostId: "host-b",
+            provider: {
+              harnessId: "kiro",
+
+              profileId: "ambient",
+              startSignIn: true,
+            },
+          },
+        ],
+      ]);
     });
+
+    it.each([
+      { profileId: null, message: advice },
+      {
+        profileId: "work-profile",
+        message: "Kiro model discovery failed: session timed out",
+      },
+    ])(
+      "keeps a report action for an unrelated failure on $profileId",
+      async ({ profileId, message }) => {
+        await openKiroFailure(profileId, message);
+        screen.getByRole("button", { name: "Report issue" });
+        expect(screen.queryByRole("button", { name: "Sign in" })).toBeNull();
+      },
+    );
   });
 
   it("starts a listed account's sign-in in Settings from its row in the account list", async () => {
@@ -4580,20 +4755,20 @@ describe("<HarnessModelPicker />", () => {
     await openPickerByTriggerName(/^Claude Opus 4\.7/);
     fireEvent.click(screen.getByRole("button", { name: "Sign in to Work" }));
 
-    expect(useProvidersFocusStore.getState()).toMatchObject({
-      focusHarnessId: "claude",
-      focusHostId: "host-b",
-      focusTargetHostId: "host-b",
-      focusProfileId: "work-profile",
-      startSignIn: true,
-    });
-    expect(openSettingsMock).toHaveBeenCalledWith({
-      section: "providers",
-      resetToGeneral: false,
-      tab: null,
-      draft: null,
-      hostId: null,
-    });
+    expect(openSettingsMock.mock.calls).toMatchObject([
+      [
+        {
+          section: "providers",
+          hostId: "host-b",
+          provider: {
+            harnessId: "claude",
+
+            profileId: "work-profile",
+            startSignIn: true,
+          },
+        },
+      ],
+    ]);
   });
 
   it("withholds Sign in once the account's row reads waiting, before any models refetch", async () => {
@@ -4678,12 +4853,19 @@ describe("<HarnessModelPicker />", () => {
       screen.getByRole("button", { name: "Provider CLI settings" }),
     );
 
-    expect(useProvidersFocusStore.getState()).toMatchObject({
-      focusHarnessId: "claude",
-      focusHostId: "default-host-1",
-      focusTargetHostId: "default-host-1",
-      focusProfileId: "work-profile",
-    });
+    expect(openSettingsMock.mock.calls).toMatchObject([
+      [
+        {
+          section: "providers",
+          hostId: "default-host-1",
+          provider: {
+            harnessId: "claude",
+
+            profileId: "work-profile",
+          },
+        },
+      ],
+    ]);
   });
 
   it("keeps the query when switching harness, re-scopes the results, and commits", async () => {
@@ -5483,6 +5665,19 @@ describe("<HarnessModelPicker />", () => {
   });
 
   /**
+   * The global test shim answers a pointer query with `matches: false`, which
+   * is the fine-pointer arm. A spy, so the suite's `restoreAllMocks` puts the
+   * shim back and a coarse pointer cannot leak into the next test.
+   */
+  function stubCoarsePointer(coarse: boolean): void {
+    const shim = window.matchMedia.bind(window);
+    vi.spyOn(window, "matchMedia").mockImplementation((query) => ({
+      ...shim(query),
+      matches: coarse && query === "(pointer: coarse)",
+    }));
+  }
+
+  /**
    * Search-on-open is a hardware-keyboard convenience, and the panel is opened
    * on every harness or model change. On a touch pointer the same focus is a
    * software keyboard over the list the tap was aiming at, so it stands down.
@@ -5492,28 +5687,6 @@ describe("<HarnessModelPicker />", () => {
    * the gate is deleted.
    */
   describe("search autofocus", () => {
-    /**
-     * The global test shim answers every media query with `matches: false`,
-     * which is the fine-pointer arm. This narrows the coarse-pointer query
-     * alone so the rest of the app's queries keep the shim's answer.
-     */
-    function stubCoarsePointer(coarse: boolean): void {
-      Object.defineProperty(window, "matchMedia", {
-        configurable: true,
-        writable: true,
-        value: (query: string) => ({
-          matches: coarse && query === "(pointer: coarse)",
-          media: query,
-          onchange: null,
-          addEventListener: () => undefined,
-          removeEventListener: () => undefined,
-          addListener: () => undefined,
-          removeListener: () => undefined,
-          dispatchEvent: () => false,
-        }),
-      });
-    }
-
     it("focuses the search when a fine pointer is driving", async () => {
       stubCoarsePointer(false);
       renderPicker(undefined);
@@ -5533,11 +5706,51 @@ describe("<HarnessModelPicker />", () => {
 
       expect(document.activeElement).not.toBe(input);
       // Declining strands nothing here: the trigger is a still-mounted button
-      // in the composer toolbar, and closing restores the composer's caret.
+      // in the composer toolbar, and closing leaves focus on it.
       expect(document.activeElement).toBe(
         screen.getByRole("button", { name: /^GPT-5\.5/ }),
       );
     });
+  });
+
+  // Focusing the message box raises a phone's keyboard, and a label opened by
+  // the focus handed back has nothing on a touch screen to close it.
+  it("gives focus back to the trigger, without its label, when the list closes on a coarse pointer", async () => {
+    stubCoarsePointer(true);
+    const messageBox = document.createElement("textarea");
+    document.body.append(messageBox);
+    const unregister = registerComposerFocus(
+      "coarse-close-composer",
+      {
+        focus: (isCurrent) => {
+          if (isCurrent()) messageBox.focus();
+        },
+        containsActiveElement: (activeElement) => activeElement === messageBox,
+        isEligible: () => true,
+      },
+      true,
+      () => true,
+    );
+
+    try {
+      renderPicker(undefined);
+      const trigger = screen.getByRole("button", { name: /^GPT-5\.5/ });
+      const search = await openPicker();
+      // The person tapped into the search, so closing has focus to hand back.
+      search.focus();
+      fireEvent.keyDown(search, { key: "Escape" });
+
+      await waitFor(() => expect(document.activeElement).toBe(trigger));
+      expect(screen.queryByRole("tooltip")).toBeNull();
+      // A tablet's keyboard still reaches the label.
+      act(() => trigger.blur());
+      act(() => trigger.focus());
+      expect(await screen.findByRole("tooltip")).not.toBeNull();
+    } finally {
+      unregister();
+      messageBox.remove();
+      resetPrimaryFocusCoordinatorForTests();
+    }
   });
 
   describe("HarnessModelPicker with an embedding", () => {
@@ -5567,6 +5780,7 @@ describe("<HarnessModelPicker />", () => {
         followSelectionRef: null,
         onOpenChange: null,
         footer: null,
+        listsHarness: null,
       };
     }
 
@@ -5603,6 +5817,34 @@ describe("<HarnessModelPicker />", () => {
     async function openJudgePicker(): Promise<HTMLInputElement> {
       return openPickerByTriggerName("Judge face");
     }
+
+    it("still lists a provider the host never judges on in a composer's picker", async () => {
+      const codex: HarnessOption = { ...CODEX_HARNESS, canJudge: false };
+      queryMock.harnesses = [codex, CLAUDE_HARNESS];
+      queryMock.catalogHarnesses = [
+        catalogHarness(codex, codexModels()),
+        catalogHarness(CLAUDE_HARNESS, claudeModels()),
+      ];
+      renderPicker({ embedding: null });
+
+      await openPickerByTriggerName(/^GPT-5\.5/);
+
+      expect(screen.getByRole("tab", { name: "Codex" })).not.toBeNull();
+    });
+
+    it("leaves an unlisted provider off the rail while the model catalog has not answered", async () => {
+      queryMock.catalogHarnesses = [];
+      const embedding: HarnessModelPickerEmbedding = {
+        ...markedEmbedding(),
+        listsHarness: (row) => row.id !== "claude",
+      };
+      renderPicker({ embedding });
+
+      await openJudgePicker();
+
+      expect(screen.getByRole("tab", { name: "Codex" })).not.toBeNull();
+      expect(screen.queryByRole("tab", { name: "Claude" })).toBeNull();
+    });
 
     it("commits a rail click onto the embedding's provider-switch slug, not composer memory", async () => {
       seedProviderMemory();
@@ -5944,6 +6186,7 @@ describe("<HarnessModelPicker />", () => {
           followSelectionRef: null,
           onOpenChange: input.spies.onOpenChange,
           footer: input.footer,
+          listsHarness: null,
         };
       }
 
@@ -6205,6 +6448,64 @@ describe("<HarnessModelPicker />", () => {
       const tooltipText = (await screen.findByRole("tooltip")).textContent;
       expect(tooltipText).toContain("Max Mode");
       expect(tooltipText).toContain(MAX_COPY);
+    });
+
+    it("marks the chip by what the chat's tab kept, and the opened picker only by the models themselves", async () => {
+      queryMock.heldModelHarnesses.add("cursor");
+      const selection: HarnessModelSelection = {
+        harnessId: "cursor",
+        modelSlug: "max-only",
+        profileId: null,
+      };
+      const look = {
+        key: "chat",
+        label: "Max Only",
+        model: {
+          ...maxOnlyModel(),
+          description: null,
+          deprecationNotice: null,
+        },
+      };
+      const picker = () => (
+        <ChatModelContext
+          value={{
+            key: look.key,
+            personalComputer: false,
+            online: true,
+            dismissed: false,
+            dismissLastSignIn: () => undefined,
+            saved: look,
+            current: null,
+            stillAuthorized: () => true,
+            tabId: "tab",
+            instanceId: "tile",
+            chatId: "chat",
+            hostId: TEST_HOST_ID,
+            viewer: "me",
+            owner: "me",
+            harnessId: selection.harnessId,
+            profileId: selection.profileId,
+            slug: selection.modelSlug,
+          }}
+        >
+          {harness.element(false, undefined)}
+        </ChatModelContext>
+      );
+      const harness = pickerHarness({
+        selection,
+        runTargetHostId: TEST_HOST_ID,
+        maxModeContext: {
+          kind: "chat",
+          tuple: { reasoningEffort: null, serviceTier: null },
+        },
+      });
+      const { rerender } = render(picker());
+      await openPickerByTriggerName(/Max Only.*Max Mode/);
+      expect(screen.queryByTestId("model-max-mode-badge")).toBeNull();
+
+      queryMock.heldModelHarnesses.clear();
+      rerender(picker());
+      expect(screen.getByTestId("model-max-mode-badge")).not.toBeNull();
     });
 
     it("shows no chip marker or tooltip row in the none context or while the tuple is unknown", async () => {

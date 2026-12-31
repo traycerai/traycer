@@ -8,9 +8,10 @@ import type {
 import {
   chatSearchDateRange,
   chatSearchHitJumpTarget,
+  chatSearchUnfinishedCursor,
   chatSearchGroupKey,
-  chatSearchTaskTitleIndex,
-  type ChatSearchTitledTask,
+  chatSearchTaskIndex,
+  type ChatSearchListedTask,
   highlightSegments,
   mergeChatSearchExpansionPages,
   mergeChatSearchPages,
@@ -30,6 +31,7 @@ function chatMatch(input: {
     title: input.title ?? `title-${input.chatId}`,
     lifecycleState: "active",
     updatedAt: 1_000,
+    mark: null,
     titleHighlights: [],
     messageMatchCount: input.messageMatchCount ?? 0,
   };
@@ -65,6 +67,7 @@ function messageMatch(input: {
     title: input.title ?? `title-${input.chatId}`,
     lifecycleState: "active",
     updatedAt: 1_000,
+    mark: null,
     matchCount: input.matchCount ?? 1,
     best: input.best ?? messageHit({ messageId: `${input.chatId}-m1` }),
     messages: [...(input.messages ?? [])],
@@ -172,6 +175,42 @@ describe("mergeChatSearchPages", () => {
     });
 
     expect(merged.chatNextCursor).toBe("cursor-2");
+  });
+});
+
+describe("chatSearchUnfinishedCursor", () => {
+  const empty = response({ messageNextCursor: "next" });
+  const rows = response({
+    messageMatches: [messageMatch({ chatId: "c1" })],
+    messageNextCursor: "next",
+  });
+
+  it("goes on only from a last page that is empty and has a cursor", () => {
+    expect(chatSearchUnfinishedCursor([empty, rows], "messages")).toBeNull();
+    expect(chatSearchUnfinishedCursor([rows, empty], "messages")).toBe("next");
+    expect(
+      chatSearchUnfinishedCursor([rows, response({})], "messages"),
+    ).toBeNull();
+    // Each section is read on its own rows and cursor.
+    expect(chatSearchUnfinishedCursor([empty], "chats")).toBeNull();
+  });
+
+  it("waits for a page still in flight", () => {
+    expect(
+      chatSearchUnfinishedCursor([empty, undefined], "messages"),
+    ).toBeNull();
+  });
+
+  it("reads past 20 empty pages in a row and no more", () => {
+    const empties = (count: number) =>
+      Array.from({ length: count }, () => empty);
+
+    expect(chatSearchUnfinishedCursor([rows, ...empties(20)], "messages")).toBe(
+      "next",
+    );
+    expect(
+      chatSearchUnfinishedCursor([rows, ...empties(21)], "messages"),
+    ).toBeNull();
   });
 });
 
@@ -324,25 +363,47 @@ describe("chatSearchDateRange", () => {
   });
 });
 
-describe("chatSearchTaskTitleIndex", () => {
+describe("chatSearchTaskIndex", () => {
   function task(epic: {
     readonly id: string;
     readonly title: string;
     readonly initialUserPrompt: string;
-  }): ChatSearchTitledTask {
+  }): ChatSearchListedTask {
     return { epic: { light: { ...epic } } };
   }
 
   it("indexes each listed epic's display title by id and skips epic-less rows", () => {
-    const index = chatSearchTaskTitleIndex([
+    const index = chatSearchTaskIndex([
       task({ id: "e1", title: "First task", initialUserPrompt: "" }),
       { epic: null },
       task({ id: "e2", title: "", initialUserPrompt: "" }),
     ]);
 
-    expect(index.get("e1")).toBe("First task");
-    expect(index.get("e2")).toBe("Untitled task");
+    expect(index.get("e1")?.title).toBe("First task");
+    expect(index.get("e2")?.title).toBe("Untitled task");
     expect(index.size).toBe(2);
+  });
+
+  it("carries a row's kind and appearance, null when the row names none", () => {
+    const index = chatSearchTaskIndex([
+      {
+        ...task({ id: "f1", title: "Line", initialUserPrompt: "" }),
+        kind: "factory",
+        appearance: { color: "green" },
+      },
+      task({ id: "e1", title: "First task", initialUserPrompt: "" }),
+    ]);
+
+    expect(index.get("f1")).toEqual({
+      title: "Line",
+      kind: "factory",
+      appearance: { color: "green" },
+    });
+    expect(index.get("e1")).toEqual({
+      title: "First task",
+      kind: null,
+      appearance: null,
+    });
   });
 });
 

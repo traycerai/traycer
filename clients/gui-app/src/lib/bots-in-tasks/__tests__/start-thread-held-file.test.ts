@@ -37,8 +37,9 @@ import {
   type FakeStreamSession,
 } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
-import { profileResponse } from "@/components/settings/environment/__tests__/team-chat-auto-archive-test-support";
+import { profileResponse } from "@/lib/auth/__tests__/profile-response";
 import { useEpicSendChatDraft } from "@/hooks/epic/use-epic-chat-mutations";
+import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { AuthService } from "@/lib/auth/auth-service";
 import { sendChatDraft } from "@/lib/bots-in-tasks/first-send";
 import { HostDirectoryService } from "@/lib/host/host-directory-service";
@@ -56,6 +57,7 @@ import {
   readChatDraft,
   useChatDrafts,
 } from "@/stores/task-bots/chat-draft-store";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 vi.mock("sonner", () => ({
   toast: Object.assign(vi.fn(), {
@@ -315,7 +317,10 @@ async function refusedThreadDraftSend() {
         ),
       ),
     );
-  const hook = renderHook(() => useEpicSendChatDraft(OWNER_ID), { wrapper });
+  const hook = renderHook(
+    () => useEpicSendChatDraft(useTabHostClient(), OWNER_ID),
+    { wrapper },
+  );
 
   const created = await createChatDraft(
     {
@@ -325,6 +330,8 @@ async function refusedThreadDraftSend() {
       thread: { botChatId: BOT_ID, anchorMessageId: null, anchorAt: null },
       fork: null,
       anchorTitle: null,
+      anchorText: null,
+      startMessage: null,
     },
     null,
   );
@@ -336,11 +343,20 @@ async function refusedThreadDraftSend() {
 
   const sending = sendChatDraft(draft, {
     settings: SETTINGS,
+    showsAnotherPick: false,
+    threadIsAway: false,
     workspaceMode: null,
     flushLocalDraft: null,
     readPendingEdit: null,
     onFlushError: null,
-    dispatch: (request) => hook.result.current.mutateAsync(request),
+    dispatch: (request) =>
+      hook.result.current.mutateAsync({
+        ...request,
+        initialMessage: request.initialMessage && {
+          ...request.initialMessage,
+          content: sendable(request.initialMessage.content),
+        },
+      }),
   });
 
   await firstDispatched.promise;

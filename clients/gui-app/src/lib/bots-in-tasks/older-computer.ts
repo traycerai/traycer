@@ -1,56 +1,31 @@
 import { useMemo, useSyncExternalStore } from "react";
-import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { isHostVersionBelow } from "@traycer/protocol/host/minimum-host-version";
+import { isStrictlyNewerHostVersion } from "@traycer/protocol/host/version-order";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
-import { readHostDirectoryEntry } from "@traycer-clients/shared/host-client/host-connection-registry";
+import {
+  readHostDirectoryEntry,
+  subscribeAnyHostRowChanged,
+} from "@traycer-clients/shared/host-client/host-connection-registry";
+import {
+  cloudChatListQueryKey,
+  cloudChatViewerIdSnapshot,
+  type CachedCloudChatList,
+} from "@/lib/chats/cloud-chat-list-cache";
 import {
   hostLabelAtSentenceStart,
   hostNameFromLabel,
 } from "@/lib/host/host-name";
-import { getEpicSessionHostId } from "@/lib/registries/epic-session-registry";
 import {
-  getNegotiatedHostMethodVersion,
-  getNegotiatedHostMethods,
-  subscribeNegotiatedManifests,
-} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+  hostIsTooOldToConnect,
+  hostNeedsUpdateToStart,
+  hostRunsOlderTraycer,
+} from "@/lib/host/older-host";
+import { hostAppVersionFromDirectoryEntry } from "@/lib/host/version-skew-copy";
+import { queryClient } from "@/lib/query-client";
+import { getEpicSessionHostId } from "@/lib/registries/epic-session-registry";
+import { subscribeNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
 import { chatNoun } from "@/lib/display-title";
-
-/**
- * A call every host on the 2.0 line serves, as part of a complete handshake:
- * the record listing this app reads a task's chats with. A host far newer
- * than this app answers with the frozen status-only floor alone
- * (`status-only-floor.ts`), which does not have it; a host not connected yet
- * has no answer at all. Only calls are negotiated at a connection: a stream,
- * such as the status lane, is negotiated when it opens, so no stream name
- * can stand for a complete handshake.
- */
-const FULL_HANDSHAKE_METHOD = "epic.listChatRecords";
-
-/** Served by a host that labels its chats (`epic.retryChatMigration`). */
-const CHAT_LABELS_METHOD = "epic.retryChatMigration";
-
-/**
- * The record listing's first minor that states each chat's transfer
- * watermark. A host that serves it serves the record stream's `@1.12` too.
- */
-const WATERMARKED_LIST_MINOR = 13;
-
-/**
- * Whether `hostId`'s last complete handshake in this app run showed a Traycer
- * that does not label its chats, or does not state their transfer watermarks,
- * without which this app records none of them: an older one. `false` while
- * nothing is known of it, or when what is known is not a complete handshake.
- */
-export function hostRunsOlderTraycer(hostId: string): boolean {
-  if (hostId === POOL_HOST_ID) return false;
-  const methods = getNegotiatedHostMethods(hostId);
-  if (methods === null || !methods.has(FULL_HANDSHAKE_METHOD)) return false;
-  if (!methods.has(CHAT_LABELS_METHOD)) return true;
-  const list = getNegotiatedHostMethodVersion(hostId, FULL_HANDSHAKE_METHOD);
-  return (
-    list !== null && list.major === 1 && list.minor < WATERMARKED_LIST_MINOR
-  );
-}
 
 /** {@link hostRunsOlderTraycer}, as the host's handshakes change it. */
 export function useHostRunsOlderTraycer(hostId: string): boolean {
@@ -59,12 +34,25 @@ export function useHostRunsOlderTraycer(hostId: string): boolean {
   );
 }
 
-/** Which of `hostIds` run an older Traycer, as their handshakes change it. */
+function subscribeNeedsUpdate(listener: () => void): () => void {
+  const unsubscribeManifests = subscribeNegotiatedManifests(listener);
+  const unsubscribeRows = subscribeAnyHostRowChanged(listener);
+  return () => {
+    unsubscribeManifests();
+    unsubscribeRows();
+  };
+}
+
+/**
+ * Which of `hostIds` need an update before anything can be started there
+ * ({@link hostNeedsUpdateToStart}), as their handshakes and the computers list
+ * change it.
+ */
 export function useOlderTraycerHostIds(
   hostIds: ReadonlyArray<string>,
 ): ReadonlySet<string> {
-  const older = useSyncExternalStore(subscribeNegotiatedManifests, () =>
-    hostIds.filter((hostId) => hostRunsOlderTraycer(hostId)).join("\n"),
+  const older = useSyncExternalStore(subscribeNeedsUpdate, () =>
+    hostIds.filter((hostId) => hostNeedsUpdateToStart(hostId)).join("\n"),
   );
   return useMemo(
     () => new Set(older.length === 0 ? [] : older.split("\n")),
@@ -99,9 +87,96 @@ export function olderComputerCreateRefusal(
   if (!hostRunsOlderTraycer(hostId)) return null;
   if (epicId !== null && getEpicSessionHostId(epicId) === hostId)
     return OLDER_TASK_COMPUTER_NOTICE;
+  return createNoticeNaming(hostId);
+}
+
+function createNoticeNaming(hostId: string): string {
+  return olderComputerCreateNotice(computerNameAtSentenceStart(hostId));
+}
+
+function computerNameAtSentenceStart(hostId: string): string {
   const label = readHostDirectoryEntry(hostId)?.label ?? null;
-  return olderComputerCreateNotice(
-    hostLabelAtSentenceStart(hostNameFromLabel(label, hostId)),
+  return hostLabelAtSentenceStart(hostNameFromLabel(label, hostId));
+}
+
+/**
+ * The first host release that lists a team's chat as every member's, and the
+ * staging build that first did. Before them a host listed it as its starter's.
+ */
+const TEAM_CHATS_LISTED_VERSION = "2.0.1";
+const TEAM_CHATS_LISTED_STAGING_BUILD = "2.0.1-staging.713";
+
+/**
+ * Why the task's list lacks the team's chat `chatId` or its bot for good, or
+ * `null` when it may only be late: the computer that serves the task says the
+ * chat is not the person's and runs a Traycer from before a team's bot was
+ * every member's. A newer one can say so too, such as before it has read the
+ * person's teams, and an update would not change that.
+ */
+export function olderComputerHidesTeamChat(
+  taskId: string,
+  chatId: string,
+): string | null {
+  const hostId = getEpicSessionHostId(taskId);
+  if (hostId === null || !predatesSharedTeamChats(hostId)) return null;
+  const rows =
+    queryClient.getQueryData<CachedCloudChatList>(
+      cloudChatListQueryKey({
+        hostId,
+        viewerUserId: cloudChatViewerIdSnapshot(),
+        taskId,
+      }),
+    )?.chats ?? [];
+  const teamRow = (id: string) =>
+    rows.find(
+      ({ identity }) =>
+        identity.chatId === id && identity.ownerUserId.startsWith("env_"),
+    );
+  const chat = teamRow(chatId);
+  const bot = chat?.threadOf === undefined ? chat : teamRow(chat.threadOf);
+  if (chat?.isOwnedByViewer !== false && bot?.isOwnedByViewer !== false)
+    return null;
+  return `${computerNameAtSentenceStart(hostId)} runs an older Traycer. Update it in Settings → Hosts to start a thread on this bot.`;
+}
+
+function predatesSharedTeamChats(hostId: string): boolean {
+  const version = hostAppVersionFromDirectoryEntry(
+    readHostDirectoryEntry(hostId),
+  );
+  if (version === null) return false;
+  // A release candidate sorts below the staging builds of its own line, so
+  // only a staging build is placed among them.
+  return (
+    isHostVersionBelow(version, TEAM_CHATS_LISTED_VERSION) ||
+    (version.startsWith(`${TEAM_CHATS_LISTED_VERSION}-staging.`) &&
+      isStrictlyNewerHostVersion(TEAM_CHATS_LISTED_STAGING_BUILD, version))
+  );
+}
+
+/**
+ * What a surface that lets the person choose the computer says while the one
+ * chosen, `hostId`, needs an update ({@link hostNeedsUpdateToStart}), else
+ * `null`. It names the computer even when it is the task's own, since another
+ * one can be chosen.
+ */
+export function useNeedsUpdateToStartNotice(
+  hostId: string | null,
+): string | null {
+  return useSyncExternalStore(subscribeNeedsUpdate, () =>
+    hostId !== null && hostNeedsUpdateToStart(hostId)
+      ? createNoticeNaming(hostId)
+      : null,
+  );
+}
+
+/**
+ * What the model picker says in place of the models of a computer it can read
+ * none from ({@link hostIsTooOldToConnect}), else `null`. An older computer
+ * that is connected still answers for its models, so the picker keeps them.
+ */
+export function useTooOldToConnectNotice(hostId: string): string | null {
+  return useSyncExternalStore(subscribeNeedsUpdate, () =>
+    hostIsTooOldToConnect(hostId) ? createNoticeNaming(hostId) : null,
   );
 }
 

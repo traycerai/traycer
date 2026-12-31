@@ -83,8 +83,6 @@ export const legacySelectionTestWrites = [
   "src/components/layout/dialogs/__tests__/window-narration-discovery-wait.test.tsx",
   // Projects host changes into the mobile narrator.
   "src/components/layout/shell/__tests__/edge-swipe-window-narrator.test.tsx",
-  // Seeds the host used by mobile Home navigation.
-  "src/components/layout/shell/__tests__/mobile-nav-home.test.tsx",
   // Seeds the host used by the Tracy entry.
   "src/components/layout/tabs/__tests__/tracy-entry.test.tsx",
   // Injects host-scoped lease transitions for chat indicators.
@@ -111,8 +109,6 @@ export const legacySelectionTestWrites = [
   "src/hooks/bots/__tests__/bot-subscription-one-stream-per-host.test.tsx",
   // Seeds the window host for Tracy placement tests.
   "src/hooks/bots/__tests__/tracy-place-test-fixture.ts",
-  // Projects the suite's existing engine output and resets it.
-  "src/hooks/chats/__tests__/use-owner-sandbox-opens-live.test.tsx",
   // Seeds the host for workspace root mentions.
   "src/hooks/composer/__tests__/use-workspace-mention-roots.test.tsx",
   // Seeds the answering peer for host environment bindings.

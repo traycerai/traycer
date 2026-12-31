@@ -6,23 +6,16 @@ import type { Disposable } from "@traycer-clients/shared/platform/uri-callback";
 import { sha256Utf8Hex } from "@traycer/protocol/environment/canonical-sha256";
 import type { ReturnSchemeRegistration } from "./auth-sheet";
 import { privateConnectorStorage } from "./connector-return-store";
+import {
+  formatHistory,
+  HISTORY_MS,
+  isLive,
+  parseHistory,
+  trimOldest,
+} from "./delivery-history";
 
 // The OS accepts links from any sender. Bound both the pre-mount queue and
 // the duplicate history, retaining only a digest after each delivery.
-const MAX_RETURNS = 128;
-const HISTORY_MS = 24 * 60 * 60 * 1000;
-
-function isLive(expiry: number | undefined, now: number): boolean {
-  return expiry !== undefined && expiry > now;
-}
-
-function trimOldest<T>(entries: Map<string, T>): void {
-  while (entries.size > MAX_RETURNS) {
-    const oldest = entries.keys().next();
-    if (!oldest.done) entries.delete(oldest.value);
-  }
-}
-
 export class MobileConnectorReturns {
   private readonly arrivals = new Map<string, ConnectorReturnDelivery>();
   private readonly delivered = new Map<string, number>();
@@ -129,18 +122,15 @@ export class MobileConnectorReturns {
     }
   }
 
-  // Capacitor can report the same launch again after WebView replacement
-  // or activity recreation. Only whole-link digests and their deadlines
-  // survive a handoff. The attempt store has a separate sign-out lifetime.
+  // Only whole-link digests and their deadlines survive a handoff. The
+  // attempt store has a separate sign-out lifetime.
   private async loadHistory(): Promise<void> {
     if (this.history === null) return;
     try {
       const { history } = await this.history.readDeliveryHistory();
       if (!history) return;
-      for (const line of history.split("\n")) {
-        const match = /^([a-f0-9]{64}) ([0-9]{1,16})$/.exec(line);
-        if (match) this.delivered.set(match[1], Number(match[2]));
-      }
+      for (const [digest, expiry] of parseHistory(history))
+        this.delivered.set(digest, expiry);
       trimOldest(this.delivered);
       this.pruneHistory(false);
     } catch {
@@ -185,10 +175,7 @@ export class MobileConnectorReturns {
     this.writing = true;
     while (this.dirty) {
       this.dirty = false;
-      const history = Array.from(
-        this.delivered,
-        ([digest, expiry]) => `${digest} ${expiry}`,
-      ).join("\n");
+      const history = formatHistory(this.delivered);
       try {
         await this.history.writeDeliveryHistory({ history });
       } catch {

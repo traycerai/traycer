@@ -25,6 +25,7 @@ import {
   hostScopeOptionFixture,
 } from "@/components/settings/host-scope/host-scope-fixture";
 import type { HostScope } from "@/components/settings/host-scope/use-host-scope";
+import { runFixture } from "./worktree-cleanup-run-fixture";
 import { useWorktreeCleanupViewStore } from "@/stores/settings/worktree-cleanup-view-store";
 import { isConcealed } from "@/components/settings/host-scope/concealment-test-helpers";
 
@@ -34,29 +35,6 @@ import { isConcealed } from "@/components/settings/host-scope/concealment-test-h
  * wears failure styling. Each target row stands on its own — two rows for the
  * same path are two rows.
  */
-function runFixture(
-  overrides: Partial<WorktreeAutoCleanupRunSummary> & {
-    readonly runId: string;
-  },
-): WorktreeAutoCleanupRunSummary {
-  return {
-    policyRevision: 1,
-    inactivityDays: 30,
-    cutoffAt: 1_000,
-    startedAt: 2_000,
-    completedAt: 3_000,
-    status: "completed",
-    evaluatedCount: 12,
-    candidateCount: 3,
-    deletedCount: 3,
-    skippedCount: 0,
-    failedCount: 0,
-    interruptedCount: 0,
-    budgetExhausted: false,
-    ...overrides,
-  };
-}
-
 function targetFixture(
   overrides: Partial<WorktreeAutoCleanupTarget> & {
     readonly targetId: string;

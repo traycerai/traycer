@@ -1,12 +1,15 @@
 import { useCallback, useSyncExternalStore } from "react";
 import {
+  isPoolHostDirectoryEntry,
   POOL_HOST_ID,
   type HostDirectoryEntry,
 } from "@traycer-clients/shared/host-client/host-directory";
+import { readProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import {
-  isMachineHostDirectoryEntry,
-  readProcessHostRpcTierPlan,
-} from "@traycer-clients/shared/host-client/host-rpc-routing";
+  isRemoteHostDirectoryEntry,
+  type RemoteHostDirectoryEntry,
+} from "@traycer-clients/shared/host-client/remote-fetcher";
+import type { HostSandboxState } from "@traycer/protocol/host/host-status";
 import type { HostLeaseSnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import {
   hasReadyRemoteSession,
@@ -15,6 +18,7 @@ import {
 import { useHostBinding } from "@/lib/host";
 import type { HostDirectoryService } from "@/lib/host/host-directory-service";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
+import { useListedSandboxStatesStore } from "@/stores/sandboxes/listed-sandbox-states-store";
 
 export type ChatOwnerPoolState =
   | "legacy"
@@ -23,15 +27,37 @@ export type ChatOwnerPoolState =
   | "ready"
   | "holding";
 
-function ownerPoolState(args: {
+/** A host the server starts and stops, which therefore has a state there. */
+type StartedHostEntry = RemoteHostDirectoryEntry & {
+  readonly sandbox: NonNullable<RemoteHostDirectoryEntry["sandbox"]>;
+};
+
+export function isStartedHostEntry(
+  entry: HostDirectoryEntry | null,
+): entry is StartedHostEntry {
+  return (
+    entry !== null &&
+    isRemoteHostDirectoryEntry(entry) &&
+    entry.sandbox !== null
+  );
+}
+
+interface OwnerHostFacts {
   readonly entry: HostDirectoryEntry | null;
   readonly lease: HostLeaseSnapshot | null;
   readonly discovered: boolean;
   readonly poolOpen: boolean;
-}): ChatOwnerPoolState {
-  const { entry, lease, discovered, poolOpen } = args;
-  if (entry !== null && !isMachineHostDirectoryEntry(entry)) {
-    return "legacy";
+}
+
+function ownerPoolState(facts: OwnerHostFacts): ChatOwnerPoolState {
+  const { entry, lease, discovered, poolOpen } = facts;
+  if (entry !== null && isPoolHostDirectoryEntry(entry)) return "legacy";
+  if (isStartedHostEntry(entry)) {
+    const listed = useListedSandboxStatesStore.getState().byHostId;
+    return startedHostPoolState(facts, {
+      state: listed?.[entry.hostId] ?? entry.sandbox.state,
+      hasSession: hasReadyRemoteSession(entry.hostId),
+    });
   }
   // The directory and lease arrive independently. A retained lease does not
   // settle discovery, and a tile already reading the pool can hold its view.
@@ -40,6 +66,23 @@ function ownerPoolState(args: {
   if (lease?.status === "ready") return "ready";
   if (poolOpen && lease?.status === "connecting") return "connecting";
   return "holding";
+}
+
+/**
+ * A host the server starts and stops. With a session it serves its chats in
+ * every state. Without one only an awake one may still come: a dead lease can
+ * be left over from its sleep.
+ */
+function startedHostPoolState(
+  { lease, poolOpen }: OwnerHostFacts,
+  host: {
+    readonly state: HostSandboxState | null;
+    readonly hasSession: boolean;
+  },
+): ChatOwnerPoolState {
+  if (host.hasSession) return "ready";
+  if (host.state !== "awake" || lease?.status === "dead") return "offline";
+  return poolOpen ? "connecting" : "holding";
 }
 
 function eligibleOwnerHost(hostId: string | null): string | null {
@@ -54,7 +97,10 @@ function discoverySucceeded(directory: HostDirectoryService | null): boolean {
   );
 }
 
-/** The authority's lease can move a published machine chat without a witness update. */
+/**
+ * The owner's lease, and the state of a host the server starts and stops, can
+ * move a published chat without a witness update.
+ */
 export function useChatOwnerPoolState(
   hostId: string | null,
 ): ChatOwnerPoolState {
@@ -66,9 +112,12 @@ export function useChatOwnerPoolState(
       const stopListeningToAuthority =
         useSelectionAuthorityStore.subscribe(listener);
       const stopListeningToSessions = subscribeRemoteSessionReadiness(listener);
+      const stopListeningToSandboxes =
+        useListedSandboxStatesStore.subscribe(listener);
       const directorySubscription = directory?.onChange(listener);
       return () => {
         directorySubscription?.dispose();
+        stopListeningToSandboxes();
         stopListeningToSessions();
         stopListeningToAuthority();
       };

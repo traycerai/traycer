@@ -3,26 +3,30 @@ import type { CommentArtifactKind } from "@/lib/comments/artifact-comment-kind";
 import {
   useCallback,
   useContext,
-  useSyncExternalStore,
+  useEffect,
   useRef,
   useState,
-  type Ref,
   type ReactNode,
+  type Ref,
 } from "react";
+import { useStore } from "zustand";
 import {
-  CanvasCommentDraftContext,
-  EMPTY_CANVAS_THREAD_DRAFT,
-  submitCanvasCommentDraft,
-  type SharedCommentComposerDraft,
-  type CanvasCommentDraftStore,
-} from "./canvas-comment-drafts";
+  createThreadDraftStore,
+  ThreadDraftContext,
+  EMPTY_THREAD_DRAFT,
+  withoutEdit,
+  type CommentEditDraft,
+} from "./thread-drafts";
 import { MoreHorizontal, CheckCircle2, RotateCcw, Trash2 } from "lucide-react";
 import { type JsonContent } from "@traycer/protocol/common/registry";
 import type { CommentThreadWire } from "@traycer/protocol/host/epic/unary-schemas";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { cn } from "@/lib/utils";
 import { PersonAvatar } from "@/components/identity/person-avatar";
-import { usePersonIdentity } from "@/hooks/identity/use-person-identity";
+import {
+  useIsOutsideTask,
+  usePersonIdentity,
+} from "@/hooks/identity/use-person-identity";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -38,75 +42,75 @@ import {
   useDeleteCommentThreadForClient,
   useEditCommentForClient,
   useReplyToCommentThreadForClient,
-  type ReplyCommentVariables,
   useSetCommentThreadResolvedForClient,
 } from "@/hooks/comments/use-comment-thread-mutations";
+import { useCommentTargetStands } from "@/hooks/comments/use-comment-target-stands";
 import {
   CommentComposer,
   type CommentComposerHandle,
+  type CommentComposerProps,
 } from "./comment-composer";
 import { threadQuotedText } from "@/lib/comments/thread-quoted-text";
 import { CommentThreadSendToChat } from "./comment-thread-send-to-chat";
+import { ChangedCommentNotice } from "./changed-comment-notice";
 import { CommentContent } from "./comment-content-renderer";
+import { PendingCommentNotice } from "./pending-comment-notice";
+import { useOpenedNonce } from "@/stores/comments/comment-threads-store";
+import { usePendingComment } from "@/stores/comments/pending-comment-store";
+import {
+  discardPendingThreadChange,
+  pendingChangeOfComment,
+  retryPendingThreadChange,
+  sendPendingEdit,
+  sendPendingReply,
+  sendPendingResolve,
+  type SaveThreadChange,
+} from "@/lib/comments/pending-thread-changes";
+import {
+  CHANGED_WHILE_EDITING,
+  newerCommentText,
+  type WrittenEdit,
+} from "@/lib/comments/newer-comment-text";
+import {
+  pendingCommentText,
+  SAVE_COMMENT_FAILED,
+} from "@/lib/comments/pending-comment-text";
+import {
+  usePendingThreadChanges,
+  type PendingThreadChange,
+} from "@/stores/comments/pending-thread-change-store";
 import "@/lib/composer/tiptap-json-content";
 
-function sharedComposerDraft(
-  store: CanvasCommentDraftStore | null,
+function useThreadDraft(
   threadId: string,
-  commentId: string | null,
-): SharedCommentComposerDraft | undefined {
-  if (store === null) return undefined;
-  const draft = store.getState().threads[threadId] ?? EMPTY_CANVAS_THREAD_DRAFT;
-  const edit = draft.edit;
-  if (commentId !== null && edit?.commentId !== commentId) return undefined;
-  return {
-    content: commentId === null ? draft.reply : (edit?.content ?? null),
-    dirty: commentId === null ? draft.reply !== null : edit?.dirty === true,
-    pending: draft.pending,
-    onChange: (content, empty) => {
-      const current =
-        store.getState().threads[threadId] ?? EMPTY_CANVAS_THREAD_DRAFT;
-      if (current.pending) return;
-      if (commentId === null) {
-        const update = store.getState().update;
-        update(threadId, {
-          ...current,
-          reply: empty ? null : content,
-          replySubmission: undefined,
-        });
-      } else if (current.edit?.commentId === commentId)
-        store.getState().update(threadId, {
-          ...current,
-          edit: { commentId, content, dirty: true },
-        });
-    },
-  };
-}
-
-function useCommentDraft(
-  threadId: string,
-  replySaving: boolean,
-  editSaving: boolean,
+  changes: readonly PendingThreadChange[],
 ) {
-  const sharedStore = useContext(CanvasCommentDraftContext);
-  const shared = useSyncExternalStore(
-    (listener) => sharedStore?.subscribe(listener) ?? (() => undefined),
-    () =>
-      sharedStore?.getState().threads[threadId] ?? EMPTY_CANVAS_THREAD_DRAFT,
+  const [own] = useState(createThreadDraftStore);
+  const store = useContext(ThreadDraftContext) ?? own;
+  const draft = useStore(
+    store,
+    ({ threads }) => threads[threadId] ?? EMPTY_THREAD_DRAFT,
   );
-  const [localEditingComment, setEditingComment] = useState<{
-    readonly commentId: string;
-  } | null>(null);
-  const editingComment =
-    sharedStore === null ? localEditingComment : shared.edit;
-  return {
-    sharedStore,
-    shared,
-    editingComment,
-    setEditingComment,
-    replyPending: replySaving || shared.pending,
-    editPending: editSaving || shared.pending,
-  };
+  useEffect(() => {
+    const { threads, update } = store.getState();
+    const current = threads[threadId] ?? EMPTY_THREAD_DRAFT;
+    const edits = new Map(current.edits);
+    let isRestored = false;
+    for (const change of changes) {
+      if (change.kind !== "edit" || !change.returned) continue;
+      const { variables, listed } = change;
+      // The other card may have taken it, and typed on, before this runs. A box
+      // that is open but untouched takes it, as its Save would drop it.
+      const open = edits.get(variables.commentId);
+      if (open !== undefined && open.typed !== null) continue;
+      edits.set(variables.commentId, {
+        typed: { content: variables.content, over: listed.content },
+      });
+      isRestored = true;
+    }
+    if (isRestored) update(threadId, { ...current, edits });
+  }, [changes, store, threadId]);
+  return { store, draft };
 }
 
 export interface CommentThreadCardProps {
@@ -145,9 +149,12 @@ export interface CommentThreadCardProps {
  *   - comments stack (oldest first) with per-comment edit / delete kebab
  *   - inline reply composer at the bottom (only when expanded)
  *   - "Anchor missing" badge when the parent reports `hasAnchor=false`
+ *   - for a pending comment, the state of its save instead of the reply,
+ *     edit, resolve and delete controls: the server may not have it yet
  *
- * Mutation invalidation is handled by the mutation hooks themselves; this
- * component only kicks them off and reacts to `isPending` for spinners.
+ * A reply, an edit and a resolve show at the press and are saved from then on
+ * (`lib/comments/pending-thread-changes.ts`). The mutation hooks invalidate
+ * the list themselves.
  */
 export function CommentThreadCard(props: CommentThreadCardProps) {
   const {
@@ -171,92 +178,85 @@ export function CommentThreadCard(props: CommentThreadCardProps) {
   const deleteThreadMutation = useDeleteCommentThreadForClient(hostClient);
   const setResolvedMutation = useSetCommentThreadResolvedForClient(hostClient);
 
-  const {
-    sharedStore,
-    shared,
-    editingComment,
-    setEditingComment,
-    replyPending,
-    editPending,
-  } = useCommentDraft(
-    thread.threadId,
-    replyMutation.isPending,
-    editMutation.isPending,
-  );
+  // The card draws on without the index's answer; its writes wait for it.
+  const writesBlocked = !useCommentTargetStands({
+    epicId,
+    artifactType,
+    artifactId,
+  });
+
   const replyHandleRef = useRef<CommentComposerHandle | null>(null);
-  const editHandleRef = useRef<CommentComposerHandle | null>(null);
-  const replySubmissionRef = useRef<ReplyCommentVariables | null>(null);
+  const isPending = usePendingComment(epicId, thread.threadId) !== null;
+  const changes = usePendingThreadChanges(epicId, artifactId).filter(
+    ({ variables }) => variables.threadId === thread.threadId,
+  );
+  const { store: draftStore, draft } = useThreadDraft(thread.threadId, changes);
+  // Read as it is used: what was typed since the last render is in it too.
+  const draftNow = () =>
+    draftStore.getState().threads[thread.threadId] ?? EMPTY_THREAD_DRAFT;
+  const updateDraft = (changed: Partial<typeof draft>): void =>
+    draftStore
+      .getState()
+      .update(thread.threadId, { ...draftNow(), ...changed });
+  const openEdit = (commentId: string, typed: WrittenEdit | null): void =>
+    updateDraft({
+      edits: new Map(draftNow().edits).set(commentId, { typed }),
+    });
+  const closeEdit = (commentId: string): void =>
+    updateDraft({ edits: withoutEdit(draftNow().edits, commentId) });
+  const saveChange: SaveThreadChange = (change) => {
+    switch (change.kind) {
+      case "reply":
+        return replyMutation.mutateAsync(change.variables);
+      case "edit":
+        return editMutation.mutateAsync(change.variables);
+      case "resolve":
+        return setResolvedMutation.mutateAsync(change.variables);
+    }
+  };
+  /** The thread's comments without the replies that are still on their way. */
+  const listedComments = (): CommentThreadWire["comments"] =>
+    thread.comments.filter(
+      ({ commentId }) =>
+        !changes.some(({ kind, id }) => kind === "reply" && id === commentId),
+    );
+
+  const returnedReply = changes.find(
+    (change) => change.kind === "reply" && change.returned,
+  );
 
   const isAuthor =
     currentUserId !== null && currentUserId === thread.data.createdByUserId;
   const canManageThread = isAuthor || canModerate;
 
-  const handleReplySubmit = useCallback(
-    async (content: JsonContent) => {
-      const submittedComposer = replyHandleRef.current;
-      const saved = await submitCanvasCommentDraft(
-        sharedStore,
-        thread.threadId,
-        "reply",
-        async () => {
-          const current = sharedStore?.getState().threads[thread.threadId];
-          const submission = current?.replySubmission ??
-            replySubmissionRef.current ?? {
-              epicId,
-              artifactType,
-              artifactId,
-              threadId: thread.threadId,
-              content,
-            };
-          if (sharedStore !== null && current !== undefined) {
-            const update = sharedStore.getState().update;
-            update(thread.threadId, {
-              ...current,
-              replySubmission: submission,
-            });
-          } else replySubmissionRef.current = submission;
-          await replyMutation.mutateAsync(submission);
-          replySubmissionRef.current = null;
-        },
-      );
-      if (saved && replyHandleRef.current === submittedComposer) {
-        submittedComposer?.reset();
-        submittedComposer?.focus();
-      }
-    },
-    [
-      replyMutation,
-      epicId,
-      artifactType,
-      artifactId,
-      thread.threadId,
-      sharedStore,
-    ],
-  );
+  const handleReplySubmit = (content: JsonContent): Promise<void> => {
+    sendPendingReply(
+      { epicId, artifactType, artifactId, threadId: thread.threadId, content },
+      listedComments(),
+      saveChange,
+    );
+    updateDraft({ reply: null });
+    replyHandleRef.current?.focus();
+    return Promise.resolve();
+  };
 
-  const handleToggleResolved = useCallback(() => {
+  const handleToggleResolved = (): void => {
     const resolving = !thread.resolved;
-    setResolvedMutation.mutate({
-      epicId,
-      artifactType,
-      artifactId,
-      threadId: thread.threadId,
-      resolved: resolving,
-    });
+    sendPendingResolve(
+      {
+        epicId,
+        artifactType,
+        artifactId,
+        threadId: thread.threadId,
+        resolved: resolving,
+      },
+      saveChange,
+    );
     // A resolved thread keeps its pin only while it is the open one
     // (`frame-comment-pins.tsx`), and outside comment mode nothing else on the
     // page closes it, so resolving closes it.
     if (resolving && isExpanded) onExpandedChange(false);
-  }, [
-    setResolvedMutation,
-    epicId,
-    artifactType,
-    artifactId,
-    thread.threadId,
-    thread.resolved,
-    isExpanded,
-    onExpandedChange,
-  ]);
+  };
 
   const handleDeleteThread = useCallback(() => {
     deleteThreadMutation.mutate({
@@ -279,22 +279,31 @@ export function CommentThreadCard(props: CommentThreadCardProps) {
   const quotedText = threadQuotedText(artifactType, thread);
 
   // A pin click (or any other activation) expands the card from outside the
-  // sidebar's own scroll, so the list scrolls to the thread it just opened.
-  // Starts false so a card that MOUNTS expanded scrolls too - a pin tap that
+  // sidebar's own scroll, so the list scrolls to the thread it just opened,
+  // again for one that is open already, and not when another thread is opened.
+  // Starts closed so a card that MOUNTS expanded scrolls too - a pin tap that
   // opens a closed panel selects the thread before its card exists.
-  const wasExpanded = useRef(false);
-  const scrollOnExpand = useCallback(
+  const openedNonce = useOpenedNonce(epicId, thread.threadId);
+  const drawn = useRef<{
+    readonly isExpanded: boolean;
+    readonly openedNonce: number | null;
+  }>({ isExpanded: false, openedNonce: null });
+  const scrollOnOpening = useCallback(
     (node: HTMLElement | null): void => {
-      const appeared = isExpanded && !wasExpanded.current;
-      wasExpanded.current = isExpanded;
-      if (appeared) node?.scrollIntoView({ block: "nearest" });
+      const before = drawn.current;
+      drawn.current = { isExpanded, openedNonce };
+      if (!isExpanded) return;
+      const openedAgain =
+        openedNonce !== null && openedNonce !== before.openedNonce;
+      if (!before.isExpanded || openedAgain)
+        node?.scrollIntoView({ block: "nearest" });
     },
-    [isExpanded],
+    [isExpanded, openedNonce],
   );
 
   return (
     <article
-      ref={scrollOnExpand}
+      ref={scrollOnOpening}
       data-slot="comment-thread-card"
       data-resolved={thread.resolved ? "true" : undefined}
       data-expanded={isExpanded ? "true" : undefined}
@@ -337,24 +346,15 @@ export function CommentThreadCard(props: CommentThreadCardProps) {
               {quotedText}
             </span>
           ) : null}
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-ui-xs text-muted-foreground">
-            <span>
-              {thread.comments.length} comment
-              {thread.comments.length === 1 ? "" : "s"}
-            </span>
-            {thread.resolved ? (
-              <Badge variant="secondary" className="h-4" size="sm">
-                Resolved
-              </Badge>
-            ) : null}
-            {hasAnchor ? null : (
-              <Badge variant="outline" className="h-4" size="sm">
-                Anchor missing
-              </Badge>
-            )}
-          </div>
+          <CommentThreadMeta thread={thread} hasAnchor={hasAnchor} />
         </div>
       </button>
+
+      <PendingCommentNotice
+        epicId={epicId}
+        threadId={thread.threadId}
+        onReveal={onActivateAnchor}
+      />
 
       {isExpanded ? (
         <div
@@ -362,131 +362,173 @@ export function CommentThreadCard(props: CommentThreadCardProps) {
           className="flex flex-col gap-3 group-data-[resolved=true]:opacity-70"
         >
           <ul className="flex flex-col gap-3">
-            {thread.comments.map((comment) => (
-              <CommentEntry
-                key={comment.commentId}
-                comment={comment}
-                epicId={epicId}
-                hostClient={hostClient}
-                currentUserId={currentUserId}
-                isEditing={editingComment?.commentId === comment.commentId}
-                isPending={editPending}
-                editComposerRef={editHandleRef}
-                sharedDraft={sharedComposerDraft(
-                  sharedStore,
-                  thread.threadId,
-                  comment.commentId,
-                )}
-                onStartEdit={() => {
-                  if (sharedStore === null)
-                    setEditingComment({ commentId: comment.commentId });
-                  // Choosing Edit again while this comment's edit is already
-                  // open must not reseed it: that would discard the typing.
-                  else if (
-                    !shared.pending &&
-                    shared.edit?.commentId !== comment.commentId
-                  )
-                    sharedStore.getState().update(thread.threadId, {
-                      ...shared,
-                      edit: {
-                        commentId: comment.commentId,
-                        content: comment.content,
-                        dirty: false,
-                      },
-                    });
-                }}
-                onCancelEdit={() => {
-                  if (sharedStore === null) setEditingComment(null);
-                  else if (!shared.pending)
-                    sharedStore
-                      .getState()
-                      .update(thread.threadId, { ...shared, edit: null });
-                }}
-                onSubmitEdit={async (next) => {
-                  const submittedComposer = editHandleRef.current;
-                  const saved = await submitCanvasCommentDraft(
-                    sharedStore,
-                    thread.threadId,
-                    "edit",
-                    async () => {
-                      await editMutation.mutateAsync({
-                        epicId,
-                        artifactType,
-                        artifactId,
-                        threadId: thread.threadId,
-                        commentId: comment.commentId,
-                        content: next,
-                      });
-                    },
-                  );
-                  if (
-                    saved &&
-                    sharedStore === null &&
-                    editHandleRef.current === submittedComposer
-                  ) {
-                    setEditingComment((current) =>
-                      current === editingComment ? null : current,
-                    );
+            {thread.comments.map((comment) => {
+              const { commentId } = comment;
+              const change = pendingChangeOfComment(changes, commentId);
+              return (
+                <CommentEntry
+                  key={commentId}
+                  comment={comment}
+                  epicId={epicId}
+                  hostClient={hostClient}
+                  // A comment whose own save is still open takes no other change.
+                  currentUserId={
+                    isPending || change !== null ? null : currentUserId
                   }
-                }}
-                onDelete={() => {
-                  deleteCommentMutation.mutate({
-                    epicId,
-                    artifactType,
-                    artifactId,
-                    threadId: thread.threadId,
-                    commentId: comment.commentId,
-                  });
-                }}
-              />
-            ))}
+                  writesBlocked={writesBlocked}
+                  change={change}
+                  edit={draft.edits.get(commentId) ?? null}
+                  onStartEdit={() => openEdit(commentId, null)}
+                  onTypeEdit={(typed) => {
+                    if (draftNow().edits.has(commentId))
+                      openEdit(commentId, typed);
+                  }}
+                  onCancelEdit={() => {
+                    discardReturnedEdit(change);
+                    closeEdit(commentId);
+                  }}
+                  onSubmitEdit={(content) => {
+                    const typed =
+                      draftNow().edits.get(commentId)?.typed ?? null;
+                    discardReturnedEdit(change);
+                    // An untouched box has nothing to save.
+                    if (typed !== null)
+                      sendPendingEdit(
+                        {
+                          epicId,
+                          artifactType,
+                          artifactId,
+                          threadId: thread.threadId,
+                          commentId,
+                          content,
+                        },
+                        comment,
+                        saveChange,
+                      );
+                    closeEdit(commentId);
+                  }}
+                  onDelete={() => {
+                    deleteCommentMutation.mutate({
+                      epicId,
+                      artifactType,
+                      artifactId,
+                      threadId: thread.threadId,
+                      commentId,
+                    });
+                  }}
+                  onRetryChange={(failed) =>
+                    retryPendingThreadChange(
+                      failed,
+                      listedComments(),
+                      saveChange,
+                    )
+                  }
+                />
+              );
+            })}
           </ul>
 
-          <CommentComposer
-            ref={replyHandleRef}
-            epicId={epicId}
-            hostClient={hostClient}
-            initialContent={null}
-            sharedDraft={sharedComposerDraft(
-              sharedStore,
-              thread.threadId,
-              null,
-            )}
-            placeholder="Reply…"
-            focusOnMount={false}
-            submitLabel="Reply"
-            onContentChange={() => {
-              replySubmissionRef.current = null;
-            }}
-            isPending={replyPending}
-            onSubmit={handleReplySubmit}
-            onCancel={null}
-            leadingActions={null}
-            className={undefined}
-          />
+          {isPending ? null : (
+            <>
+              <CommentComposer
+                ref={replyHandleRef}
+                epicId={epicId}
+                hostClient={hostClient}
+                initialContent={null}
+                sharedDraft={{
+                  content: draft.reply,
+                  dirty: draft.reply !== null,
+                  pending: false,
+                  onChange: (content, empty) =>
+                    updateDraft({ reply: empty ? null : content }),
+                }}
+                placeholder="Reply…"
+                focusOnMount={false}
+                submitLabel="Reply"
+                isPending={false}
+                submitBlocked={writesBlocked}
+                returned={returnedReplyDraft(returnedReply)}
+                onSubmit={handleReplySubmit}
+                onCancel={null}
+                leadingActions={null}
+                className={undefined}
+              />
 
-          <CommentThreadFooter
-            share={
-              props.selecting ? null : (
-                <CommentThreadSendToChat
-                  epicId={epicId}
-                  artifactId={artifactId}
-                  artifactKind={artifactType}
-                  threads={[thread]}
-                  onQuoted={null}
-                />
-              )
-            }
-            canManage={canManageThread}
-            resolved={thread.resolved}
-            resolving={setResolvedMutation.isPending}
-            deleting={deleteThreadMutation.isPending}
-            onResolve={handleToggleResolved}
-            onDelete={handleDeleteThread}
-          />
+              <CommentThreadFooter
+                share={
+                  props.selecting ? null : (
+                    <CommentThreadSendToChat
+                      epicId={epicId}
+                      artifactId={artifactId}
+                      artifactKind={artifactType}
+                      threads={[thread]}
+                      onQuoted={null}
+                    />
+                  )
+                }
+                canManage={canManageThread}
+                resolved={thread.resolved}
+                resolveDisabled={threadResolveDisabled(writesBlocked, changes)}
+                deleteDisabled={writesBlocked || deleteThreadMutation.isPending}
+                onResolve={handleToggleResolved}
+                onDelete={handleDeleteThread}
+              />
+            </>
+          )}
         </div>
       ) : null}
     </article>
+  );
+}
+
+function returnedReplyDraft(
+  change: PendingThreadChange | undefined,
+): CommentComposerProps["returned"] {
+  return change?.kind === "reply"
+    ? {
+        content: change.variables.content,
+        onTaken: () => discardPendingThreadChange(change),
+      }
+    : null;
+}
+
+function threadResolveDisabled(
+  writesBlocked: boolean,
+  changes: readonly PendingThreadChange[],
+): boolean {
+  return (
+    writesBlocked ||
+    changes.some(
+      ({ kind, status }) => kind === "resolve" && status === "saving",
+    )
+  );
+}
+
+function CommentThreadMeta(props: {
+  readonly thread: CommentThreadWire;
+  readonly hasAnchor: boolean;
+}) {
+  const { comments, data, resolved } = props.thread;
+  return (
+    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-ui-xs text-muted-foreground">
+      <span>
+        {comments.length} comment
+        {comments.length === 1 ? "" : "s"}
+      </span>
+      {data.anchorKind === "artifact" && data.artboard !== undefined ? (
+        <span className="max-w-full truncate">{data.artboard}</span>
+      ) : null}
+      {resolved ? (
+        <Badge variant="secondary" className="h-4" size="sm">
+          Resolved
+        </Badge>
+      ) : null}
+      {props.hasAnchor ? null : (
+        <Badge variant="outline" className="h-4" size="sm">
+          Anchor missing
+        </Badge>
+      )}
+    </div>
   );
 }
 
@@ -494,8 +536,8 @@ interface ThreadActionsProps {
   readonly share: ReactNode;
   readonly canManage: boolean;
   readonly resolved: boolean;
-  readonly resolving: boolean;
-  readonly deleting: boolean;
+  readonly resolveDisabled: boolean;
+  readonly deleteDisabled: boolean;
   readonly onResolve: () => void;
   readonly onDelete: () => void;
 }
@@ -510,7 +552,7 @@ function CommentThreadFooter(props: ThreadActionsProps) {
             variant="outline"
             size="sm"
             onClick={props.onResolve}
-            disabled={props.resolving}
+            disabled={props.resolveDisabled}
           >
             {props.resolved ? (
               <>
@@ -528,7 +570,7 @@ function CommentThreadFooter(props: ThreadActionsProps) {
             variant="ghost"
             size="sm"
             onClick={props.onDelete}
-            disabled={props.deleting}
+            disabled={props.deleteDisabled}
             aria-label="Delete thread"
           >
             <Trash2 className="size-4" />
@@ -539,6 +581,11 @@ function CommentThreadFooter(props: ThreadActionsProps) {
   );
 }
 
+function discardReturnedEdit(change: PendingThreadChange | null): void {
+  if (change?.kind === "edit" && change.returned)
+    discardPendingThreadChange(change);
+}
+
 type CommentEntryData = CommentThreadWire["comments"][number];
 
 interface CommentEntryProps {
@@ -546,31 +593,149 @@ interface CommentEntryProps {
   readonly epicId: string;
   readonly hostClient: HostClient<HostRpcRegistry> | null;
   readonly currentUserId: string | null;
-  readonly isEditing: boolean;
-  readonly isPending: boolean;
-  readonly editComposerRef: Ref<CommentComposerHandle>;
-  readonly sharedDraft: SharedCommentComposerDraft | undefined;
+  /** Nothing about the comment can be saved for now. */
+  readonly writesBlocked: boolean;
+  /** The reply or edit of this comment that the thread list does not have yet. */
+  readonly change: PendingThreadChange | null;
+  /** The comment's open edit box, `null` while it is closed. */
+  readonly edit: CommentEditDraft | null;
   readonly onStartEdit: () => void;
+  readonly onTypeEdit: (typed: WrittenEdit) => void;
   readonly onCancelEdit: () => void;
-  readonly onSubmitEdit: (content: JsonContent) => Promise<void>;
+  readonly onSubmitEdit: (content: JsonContent) => void;
   readonly onDelete: () => void;
+  readonly onRetryChange: (change: PendingThreadChange) => void;
+}
+
+/** What a reply or an edit says of its save, and what can be done about it. */
+function ThreadChangeNotice(props: {
+  readonly change: PendingThreadChange;
+  readonly retryDisabled: boolean;
+  readonly onRetry: (change: PendingThreadChange) => void;
+}) {
+  const { change } = props;
+  if (change.status === "saved" || (change.kind === "edit" && change.returned))
+    return null;
+  if (change.status === "saving")
+    return (
+      <p role="status" className="text-ui-xs text-muted-foreground">
+        {pendingCommentText({ state: "saving" })}
+      </p>
+    );
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <p role="alert" className="text-ui-xs text-destructive">
+        {SAVE_COMMENT_FAILED}
+      </p>
+      <div className="flex items-center gap-1">
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={props.retryDisabled}
+          onClick={() => props.onRetry(change)}
+        >
+          Retry
+        </Button>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          onClick={() => discardPendingThreadChange(change)}
+        >
+          Discard
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+interface CommentEditBoxProps extends Pick<
+  CommentEntryProps,
+  | "comment"
+  | "epicId"
+  | "hostClient"
+  | "writesBlocked"
+  | "onTypeEdit"
+  | "onCancelEdit"
+  | "onSubmitEdit"
+> {
+  readonly typed: WrittenEdit | null;
+  readonly ref: Ref<CommentComposerHandle>;
+}
+
+/**
+ * The comment's edit box. Untouched, it shows the comment as it is by now. Text
+ * typed over a comment that was changed since stays, below the newer text.
+ */
+function CommentEditBox({
+  comment: { content },
+  epicId,
+  hostClient,
+  writesBlocked,
+  typed,
+  onTypeEdit,
+  onCancelEdit,
+  onSubmitEdit,
+  ref,
+}: CommentEditBoxProps) {
+  const newer = typed === null ? null : newerCommentText(typed, content);
+  return (
+    <>
+      {newer === null ? null : (
+        <ChangedCommentNotice
+          text={CHANGED_WHILE_EDITING}
+          content={newer}
+          actions={null}
+        />
+      )}
+      <CommentComposer
+        ref={ref}
+        epicId={epicId}
+        hostClient={hostClient}
+        initialContent={content}
+        sharedDraft={{
+          content: typed?.content ?? content,
+          dirty: typed !== null,
+          pending: false,
+          // Where the comment has what was typed so far, as after a save whose
+          // answer was lost, typing goes on over the comment as it is.
+          onChange: (next) =>
+            onTypeEdit({
+              content: next,
+              over: typed === null || newer === null ? content : typed.over,
+            }),
+        }}
+        placeholder="Edit comment…"
+        focusOnMount={false}
+        submitLabel="Save"
+        isPending={false}
+        submitBlocked={writesBlocked}
+        onSubmit={(next) => {
+          onSubmitEdit(next);
+          return Promise.resolve();
+        }}
+        onCancel={onCancelEdit}
+        leadingActions={null}
+        className={undefined}
+      />
+    </>
+  );
 }
 
 function CommentEntry(props: CommentEntryProps) {
   const fullscreenContainer = useContext(FrameFullscreenContext);
   const {
     comment,
-    epicId,
-    hostClient,
     currentUserId,
-    isEditing,
-    isPending,
-    editComposerRef,
+    writesBlocked,
+    edit,
+    change,
     onStartEdit,
-    onCancelEdit,
-    onSubmitEdit,
     onDelete,
   } = props;
+  const editBox = useRef<CommentComposerHandle | null>(null);
+  const editChosen = useRef(false);
 
   const isCommentAuthor =
     currentUserId !== null && currentUserId === comment.author.userId;
@@ -579,6 +744,7 @@ function CommentEntry(props: CommentEntryProps) {
     author?.displayName ??
     comment.author.fallbackHandle ??
     comment.author.userId;
+  const isOutsideTask = useIsOutsideTask(comment.author.userId);
 
   return (
     <li className="flex flex-col gap-1.5" data-slot="comment-entry">
@@ -590,6 +756,11 @@ function CommentEntry(props: CommentEntryProps) {
           size="sm"
         />
         <span className="truncate text-ui-sm font-medium">{authorLabel}</span>
+        {isOutsideTask ? (
+          <Badge variant="muted" size="xs">
+            Not in this task
+          </Badge>
+        ) : null}
         <time
           className="text-ui-xs text-muted-foreground"
           dateTime={new Date(comment.createdAt).toISOString()}
@@ -611,34 +782,60 @@ function CommentEntry(props: CommentEntryProps) {
                 <MoreHorizontal className="size-4" />
               </Button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" container={fullscreenContainer}>
-              <DropdownMenuItem onSelect={onStartEdit}>Edit</DropdownMenuItem>
+            <DropdownMenuContent
+              align="end"
+              container={fullscreenContainer}
+              // The closing menu gives the focus to its button, which would
+              // take it from an edit box that had it already.
+              onCloseAutoFocus={(event) => {
+                if (!editChosen.current) return;
+                editChosen.current = false;
+                event.preventDefault();
+                editBox.current?.focusEnd();
+              }}
+            >
+              <DropdownMenuItem
+                onSelect={() => {
+                  editChosen.current = true;
+                  // Chosen again, it must not take back what was typed.
+                  if (edit === null) onStartEdit();
+                }}
+              >
+                Edit
+              </DropdownMenuItem>
               <DropdownMenuSeparator />
-              <DropdownMenuItem variant="destructive" onSelect={onDelete}>
+              <DropdownMenuItem
+                variant="destructive"
+                disabled={writesBlocked}
+                onSelect={onDelete}
+              >
                 Delete
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
         ) : null}
       </header>
-      {isEditing ? (
-        <CommentComposer
-          ref={editComposerRef}
-          epicId={epicId}
-          hostClient={hostClient}
-          initialContent={comment.content}
-          sharedDraft={props.sharedDraft}
-          placeholder="Edit comment…"
-          focusOnMount={props.sharedDraft === undefined}
-          submitLabel="Save"
-          isPending={isPending}
-          onSubmit={onSubmitEdit}
-          onCancel={onCancelEdit}
-          leadingActions={null}
-          className={undefined}
+      {edit !== null ? (
+        <CommentEditBox
+          ref={editBox}
+          comment={comment}
+          epicId={props.epicId}
+          hostClient={props.hostClient}
+          writesBlocked={writesBlocked}
+          typed={edit.typed}
+          onTypeEdit={props.onTypeEdit}
+          onCancelEdit={props.onCancelEdit}
+          onSubmitEdit={props.onSubmitEdit}
         />
       ) : (
         <CommentContent content={comment.content} className={undefined} />
+      )}
+      {change === null ? null : (
+        <ThreadChangeNotice
+          change={change}
+          retryDisabled={writesBlocked}
+          onRetry={props.onRetryChange}
+        />
       )}
     </li>
   );

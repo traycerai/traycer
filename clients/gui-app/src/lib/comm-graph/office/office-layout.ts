@@ -57,6 +57,7 @@ import type {
   OfficeTilePos,
   OfficeTileRect,
 } from "@/lib/comm-graph/office/office-types";
+import { withOfficeLettering } from "@/lib/comm-graph/office/office-room-plates";
 
 /** Slot footprint: desk + plant space across, desk / chair / aisle down. */
 const SLOT_COLS = 5;
@@ -192,13 +193,9 @@ const AREA_SIGN_COL_OFFSET = 4;
 /**
  * THE ARCHIVE'S PLATE, in tiles: the one civic sign whose room cannot size it.
  *
- * The archive is a door in the outer wall, one tile wide (the count is the
- * whole room), and a one-tile plate can say nothing. Four is what its counter
- * needs at close-up (`Archive · 262` measures 96 px against 102), hung one tile
- * left of the door so the plate is centred over it - to within the half tile an
- * even span always is. FIVE WOULD REACH THE ENTRANCE: the building's own front
- * door stands two tiles to the archive's left, and a plate across it would read
- * as naming the way out.
+ * The archive is a door in the outer wall, one tile wide, and a one-tile plate
+ * can say nothing. Four holds every view's word for it. Where it hangs is each
+ * view's own: its `signTile` says, and why.
  */
 export const ARCHIVE_SIGN_WIDTH_TILES = 4;
 /** One corridor tile between two rooms, stacked or side by side. */
@@ -1036,8 +1033,37 @@ interface FloorBuild {
    * widened for it.
    */
   readonly rooms: ReadonlyArray<RoomPlacement>;
-  /** How many agents this storey holds; the civic rooms' ids and sizes need it. */
-  readonly agents: number;
+  readonly residents: number;
+}
+
+/** What a storey is never smaller than, however few people it is packed for. */
+interface StoreyShell {
+  readonly hostId: string | null;
+  /** The most people there have been on it, whom its rooms are sized for. */
+  readonly residents: number;
+  readonly rows: number;
+}
+
+/** What the Floor carries from one packing to the next: how big it has been. */
+interface FloorShell {
+  readonly kind: "floor";
+  readonly cols: number;
+  readonly storeys: ReadonlyArray<StoreyShell>;
+}
+
+const NO_SHELL: FloorShell = { kind: "floor", cols: 0, storeys: [] };
+
+function isFloorShell(value: unknown): value is FloorShell {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "kind" in value &&
+    value.kind === "floor"
+  );
+}
+
+function shellOf(before: OfficeLayout | null): FloorShell {
+  return isFloorShell(before?.frozen) ? before.frozen : NO_SHELL;
 }
 
 /**
@@ -1245,18 +1271,24 @@ function placeCabins(
 
 /**
  * Agents split into storeys, one per host, in host-id order with the
- * hostless group last.
+ * hostless group last. A storey that was there stays, with nobody on it or not.
  *
  * `null` is its OWN group rather than being folded into some arbitrary host:
  * a record that predates host binding is not evidence that it lived on the
  * alphabetically-first machine.
  */
-function groupByHost(agents: ReadonlyArray<OfficeAgentInput>): ReadonlyArray<{
+function groupByHost(
+  agents: ReadonlyArray<OfficeAgentInput>,
+  storeys: ReadonlyArray<StoreyShell>,
+): ReadonlyArray<{
   readonly hostId: string | null;
   readonly agents: ReadonlyArray<OfficeAgentInput>;
 }> {
   const byHost = new Map<string, OfficeAgentInput[]>();
   const hostless: OfficeAgentInput[] = [];
+  for (const { hostId } of storeys) {
+    if (hostId !== null) byHost.set(hostId, []);
+  }
   for (const agent of agents) {
     const hostId = agent.hostId;
     if (hostId === null) {
@@ -1276,15 +1308,25 @@ function groupByHost(agents: ReadonlyArray<OfficeAgentInput>): ReadonlyArray<{
     if (group === undefined) continue;
     groups.push({ hostId, agents: group });
   }
-  if (hostless.length > 0) groups.push({ hostId: null, agents: hostless });
+  const hadHostless = storeys.some(({ hostId }) => hostId === null);
+  if (hostless.length > 0 || hadHostless) {
+    groups.push({ hostId: null, agents: hostless });
+  }
   return groups;
 }
 
-/** Plans every storey in its own rows, then stacks them sharing a wall row. */
+/**
+ * Plans every storey in its own rows, then stacks them sharing a wall row. None
+ * has fewer rows or smaller rooms than it had in `shell`.
+ */
 function buildFloors(
   agents: ReadonlyArray<OfficeAgentInput>,
+  shell: FloorShell,
 ): ReadonlyArray<FloorBuild> {
-  const groups = groupByHost(agents);
+  const groups = groupByHost(agents, shell.storeys);
+  const shellByHost = new Map(
+    shell.storeys.map((storey) => [storey.hostId, storey]),
+  );
   const shapes =
     groups.length === 0
       ? [{ hostId: null, agents: [] as ReadonlyArray<OfficeAgentInput> }]
@@ -1296,6 +1338,8 @@ function buildFloors(
   const stairsRows = multiFloor ? STAIRS_TILES : 0;
   let originRow = 0;
   for (const group of shapes) {
+    const had = shellByHost.get(group.hostId);
+    const residents = Math.max(group.agents.length, had?.residents ?? 0);
     const forest = buildForest(group.agents);
     const cabins = placeCabins(
       cabinPlans(forest, group.agents),
@@ -1315,11 +1359,12 @@ function buildFloors(
     // is exactly where an empty floor reads as broken, so the storey is widened
     // AND deepened to fit its rooms whatever the cabins came to. Only the
     // EMPTY-epic room opts out - it has no floor to furnish.
-    const specs = cabins.length === 0 ? [] : roomSpecsFor(group.agents.length);
+    const specs = residents === 0 ? [] : roomSpecsFor(residents);
     const localRows =
-      cabins.length === 0
+      residents === 0
         ? EMPTY_ROOM_ROWS
         : Math.max(
+            had?.rows ?? 0,
             contentBottom + BUILDING_BOTTOM_MARGIN_TILES,
             // The cap, the wall face, the rooms, and the corridor row the
             // lowest room's door opens onto - plus the stairwell's rows, which
@@ -1344,7 +1389,7 @@ function buildFloors(
       stairsRows,
     );
     const localCols =
-      cabins.length === 0
+      residents === 0
         ? EMPTY_ROOM_COLS
         : Math.max(
             contentRight + BUILDING_RIGHT_MARGIN_TILES + packing.width,
@@ -1357,7 +1402,7 @@ function buildFloors(
       localRows,
       originRow,
       rooms: packing.placements,
-      agents: group.agents.length,
+      residents,
     });
     // The storey below reuses this one's bottom wall as its own cap, so the
     // two buildings read as one block rather than as a seam of dead rows.
@@ -1517,7 +1562,6 @@ interface PlacedDesk {
 /** A cabin, as packed. The decoration adds the tile a visitor stands on. */
 interface PlacedRoom {
   readonly rootAgentId: string;
-  readonly name: string;
   readonly bounds: OfficeTileRect;
   readonly doorTile: OfficeTilePos;
   readonly signTile: OfficeTilePos;
@@ -2691,7 +2735,6 @@ function placeBlock(request: PlaceBlockRequest, out: PlacedBlocks): void {
         };
         out.pods.push({
           leadAgentId: child.agent.id,
-          name: child.agent.name,
           depth: depth + 1,
           bounds: {
             col: inner.col,
@@ -2742,7 +2785,6 @@ function collectCabins(
       );
       rooms.push({
         rootAgentId: cabin.root.id,
-        name: cabin.root.name,
         pods: placed.pods,
         bounds: {
           col: cabin.col,
@@ -2940,14 +2982,10 @@ function addWallFittings(
  * `<host>/civic/<kind>`; `SEAT_ID_NONE` stands in for the host a floor does not
  * have.
  *
- * NO FLOOR ORDINAL, which this carried until read X. A floor's index is its
- * position in the partition's host-id ordering, so a lexically earlier host
- * renamed every later floor's civic rooms and seats, and the book dropped the
- * claims held in them. Measured on the Floor view: host-b's four rooms and six
- * seats all ten ids lost, its civic floor index going 0 -> 1, with or without a
- * previous layout to carry. A host owns one room of each kind - measured, no
- * `(hostId, kind)` collision in any view at 12, 309 or 1,000 - so the ordinal
- * was instability with nothing to show for it.
+ * NO FLOOR ORDINAL. A floor's index is its position in the partition's host-id
+ * ordering, so a host arriving lexically earlier would rename every later
+ * floor's civic rooms and seats, and the book would drop the claims held in
+ * them. A host owns one room of each kind, so the two together name it.
  */
 function civicRoomIdOf(hostId: string | null, kind: OfficeCivicKind): string {
   return [hostId ?? SEAT_ID_NONE, "civic", kind].join("/");
@@ -3014,11 +3052,6 @@ function buildCivicRecord(request: CivicRoomRequest): CivicBuild {
       name: spec.name,
       seatIds: seats.map((seat) => seat.seatId),
       floorIndex,
-      hostId,
-      // A STOREY HERE IS ONE HOST'S. Every floor this builder makes belongs to
-      // one building, so its rooms count that building's things and nothing
-      // else's.
-      hostScope: "host",
       // WALLED, because `buildCivicRoom` gives every room this builder serves a
       // shell - `buildRoomShell` on the same bounds, walls and door - before the
       // record is made. The shell is why the bounds are 10x9 and 17x7 here
@@ -3193,8 +3226,6 @@ function fitFloor(request: FloorFitRequest): PlacedFloor {
       name: "Front desk",
       seatIds: [],
       floorIndex,
-      hostId: build.hostId,
-      hostScope: "host",
       // OPEN: these bounds are the RECEPTION COUNTER, a piece of furniture
       // standing in the lobby. Its tiles are blocked because a counter is
       // solid, and a painter that read that as a wall would box in the one
@@ -3225,8 +3256,6 @@ function fitFloor(request: FloorFitRequest): PlacedFloor {
       name: "Archive",
       seatIds: [],
       floorIndex,
-      hostId: build.hostId,
-      hostScope: "host",
       // OPEN: one tile, and that tile is a DOOR in the building's own outer
       // wall. The wall is the building's, not this room's.
       enclosure: "open",
@@ -3621,14 +3650,13 @@ function visitTileOf(
  * plate says `CAFETERIA` over a lobby with nothing beside it to paint on. A
  * civic sign cannot: it is FITTED to its tiles (`officeCivicSignText`), so two
  * tiles is 22 px at office zoom and 51 at close-up, and `Infirmary` measures
- * 69. At the ward's own six tiles the word fits from zoom 0.73 and
- * `Infirmary · 3 of 7` (130 px) fits at close-up's 154. The width is what
- * decides whether the counter this layer exists to show can ever be read.
+ * 69. The ward's own span holds the word and, at close-up, how many beds are
+ * taken; two tiles would hold neither.
  *
  * The archive is the exception, and it is one because it is a DOOR rather than
  * a room: its bounds are the single tile the records door stands in, and a
  * one-tile plate can say nothing at all. {@link ARCHIVE_SIGN_WIDTH_TILES} is
- * what its counter needs, centred on the door by the record's own `signTile`.
+ * what its name needs, running rightwards from the record's own `signTile`.
  */
 function civicSignWidthTiles(room: OfficeCivicRoom): number {
   if (room.kind === "archive") return ARCHIVE_SIGN_WIDTH_TILES;
@@ -3637,44 +3665,13 @@ function civicSignWidthTiles(room: OfficeCivicRoom): number {
 }
 
 /**
- * Every piece of lettering the floor carries, in the order the prop pass emits
- * it today: each cabin's sign and its pods' plates, then the amenity signs.
- *
- * A cabin sign and a pod plate NAME somebody, so they carry an owner and the
- * renderer hides them until that agent exists at the cursor - which is what the
- * prop pass checks for itself today. An amenity is nobody's, so its sign has no
- * owner and is always drawn.
+ * The lettering that names a PLACE: the amenities and the civic rooms. It is
+ * nobody's, so it has no owner and is always drawn.
  */
 function floorSigns(
-  rooms: ReadonlyArray<PlacedRoom>,
   floors: ReadonlyArray<PlacedFloor>,
 ): ReadonlyArray<OfficeSign> {
   const signs: OfficeSign[] = [];
-  for (const room of rooms) {
-    const hostId = floors[floorIndexOfRow(floors, room.bounds.row)].hostId;
-    signs.push({
-      kind: "room",
-      tile: room.signTile,
-      widthTiles: ROOM_SIGN_WIDTH_TILES,
-      text: room.name,
-      ownerAgentId: room.rootAgentId,
-      hostId,
-      agentIds: [],
-      civicRoomId: null,
-    });
-    for (const pod of room.pods) {
-      signs.push({
-        kind: "pod",
-        tile: pod.plateTile,
-        widthTiles: POD_PLATE_WIDTH_TILES,
-        text: pod.name,
-        ownerAgentId: pod.leadAgentId,
-        hostId,
-        agentIds: [],
-        civicRoomId: null,
-      });
-    }
-  }
   for (const floor of floors) {
     for (const sign of floor.areaSigns) {
       signs.push({
@@ -3707,6 +3704,97 @@ function floorSigns(
   return signs;
 }
 
+/** Who leads whom among the agents of one storey, as the packing reads it. */
+interface OfficeFamilies {
+  /** Whose cabin each agent belongs in. */
+  readonly rootByAgentId: ReadonlyMap<string, string>;
+  /** Everybody with somebody under them. */
+  readonly leadIds: ReadonlySet<string>;
+}
+
+function officeFamilies(
+  agents: ReadonlyArray<OfficeAgentInput>,
+): OfficeFamilies {
+  const rootByAgentId = new Map<string, string>();
+  const leadIds = new Set<string>();
+  const collect = (block: BlockPlan, rootId: string): void => {
+    rootByAgentId.set(block.agent.id, rootId);
+    if (block.isPod) leadIds.add(block.agent.id);
+    for (const child of block.children) collect(child, rootId);
+  };
+  for (const group of groupByHost(agents, [])) {
+    const forest = buildForest(group.agents);
+    for (const { block, root } of cabinPlans(forest, group.agents)) {
+      collect(block, root.id);
+    }
+  }
+  return { rootByAgentId, leadIds };
+}
+
+/**
+ * The same floor with its cabins and pods named after whoever leads the people
+ * at their desks now. The walls and the outlines are furniture: they stay where
+ * the plan put them, also around a team that has gone.
+ *
+ * A cabin's sign names the family it was built for while any of it is there,
+ * and the first one at its desks otherwise. Every other family has its sign at
+ * its lead's own pod or desk, and a lead inside a family has the pod's plate.
+ */
+export function letterOfficeFloor(
+  layout: OfficeLayout,
+  agents: ReadonlyArray<OfficeAgentInput>,
+): OfficeLayout {
+  const { leadIds, rootByAgentId } = officeFamilies(agents);
+  const names = new Map(agents.map((agent) => [agent.id, agent.name]));
+  const nameOf = (agentId: string): string => names.get(agentId) ?? "";
+  const rootsByRoom = new Map<string | null, Set<string>>();
+  for (const { agentId, roomId } of layout.desks.values()) {
+    const rootId = rootByAgentId.get(agentId);
+    if (rootId === undefined) continue;
+    const roots = rootsByRoom.get(roomId);
+    if (roots === undefined) rootsByRoom.set(roomId, new Set([rootId]));
+    else roots.add(rootId);
+  }
+  const rooms: OfficeRoom[] = [];
+  const signs: OfficeSign[] = [];
+  for (const room of layout.rooms) {
+    const roots = rootsByRoom.get(room.rootAgentId) ?? new Set<string>();
+    // The lead it was built for has its first desk.
+    const title = [...roots].at(0);
+    rooms.push({ ...room, name: title === undefined ? "" : nameOf(title) });
+    const plateTiles = new Map(
+      room.pods.map((pod) => [pod.leadAgentId, pod.plateTile]),
+    );
+    const sign = (
+      kind: "room" | "pod",
+      agentId: string,
+      tile: OfficeTilePos,
+    ): void => {
+      signs.push({
+        kind,
+        tile,
+        widthTiles:
+          kind === "room" ? ROOM_SIGN_WIDTH_TILES : POD_PLATE_WIDTH_TILES,
+        text: nameOf(agentId),
+        ownerAgentId: agentId,
+        hostId: layout.desks.get(agentId)?.hostId ?? null,
+        agentIds: [],
+        civicRoomId: null,
+      });
+    };
+    for (const rootId of roots) {
+      const own = plateTiles.get(rootId) ?? layout.desks.get(rootId)?.deskTile;
+      const tile = rootId === title ? room.signTile : own;
+      if (tile !== undefined) sign("room", rootId, tile);
+    }
+    for (const [leadId, plateTile] of plateTiles) {
+      if (roots.has(leadId) || !leadIds.has(leadId)) continue;
+      sign("pod", leadId, plateTile);
+    }
+  }
+  return withOfficeLettering(layout, { rooms, signs });
+}
+
 interface DecorationRequest {
   readonly cols: number;
   readonly rows: number;
@@ -3715,15 +3803,15 @@ interface DecorationRequest {
   readonly placedFloors: ReadonlyArray<PlacedFloor>;
   readonly props: ReadonlyArray<OfficeProp>;
   readonly walkable: ReadonlyArray<ReadonlyArray<boolean>>;
+  readonly shell: FloorShell;
 }
 
 /**
  * The packed floor, given the vocabulary the contract puts on every layout.
  *
- * `frozen` is `null` and `shiftFromPrevious` is `null` because this plan is a
- * pure function of the agent set and carries nothing between runs, and `stable`
- * is `false` because it re-packs: a fifth child arriving moves the chairs
- * around it, and the scene has to walk whoever moved.
+ * `shiftFromPrevious` is `null` and `stable` is `false` because it re-packs: a
+ * fifth child arriving moves the chairs around it, and the scene has to walk
+ * whoever moved. All it carries to the next packing is how big it is.
  */
 function decorateFloorLayout(request: DecorationRequest): OfficeLayout {
   const { cols, rows, props, walkable } = request;
@@ -3742,6 +3830,7 @@ function decorateFloorLayout(request: DecorationRequest): OfficeLayout {
   }
   const rooms: ReadonlyArray<OfficeRoom> = request.placedRooms.map((room) => ({
     ...room,
+    name: "",
     visitTile: visitTileOf(room, desks, walkable),
   }));
   const floors: ReadonlyArray<OfficeFloor> = request.placedFloors.map(
@@ -3776,7 +3865,7 @@ function decorateFloorLayout(request: DecorationRequest): OfficeLayout {
     rows,
     desks,
     seats,
-    signs: floorSigns(request.placedRooms, request.placedFloors),
+    signs: floorSigns(request.placedFloors),
     rooms,
     floors,
     // The FIRST storey's entrance is the building's, so everything that only
@@ -3785,14 +3874,15 @@ function decorateFloorLayout(request: DecorationRequest): OfficeLayout {
     lobbyTile: floors[0].lobbyTile,
     props,
     walkable,
-    frozen: null,
+    frozen: request.shell,
     shiftFromPrevious: null,
     stable: false,
   };
 }
 
 /**
- * The packed floors' bounding grid: widest floor, and the bottom of the last.
+ * The packed floors' bounding grid: widest floor there has been, and the bottom
+ * of the last.
  *
  * ONE COPY, called by both readers. This was written out twice - once in
  * `officeFloorGrid` and once inside `layoutOffice` - and the duplication was a
@@ -3801,12 +3891,15 @@ function decorateFloorLayout(request: DecorationRequest): OfficeLayout {
  * plan does not produce, and nothing would fail until a view was chosen for a
  * size the floor never has.
  */
-function gridOfBuilds(builds: ReadonlyArray<FloorBuild>): {
+function gridOfBuilds(
+  builds: ReadonlyArray<FloorBuild>,
+  shell: FloorShell,
+): {
   readonly cols: number;
   readonly rows: number;
 } {
   const last = builds[builds.length - 1];
-  let cols = 0;
+  let { cols } = shell;
   for (const build of builds) cols = Math.max(cols, build.localCols);
   return { cols, rows: last.originRow + last.localRows };
 }
@@ -3821,18 +3914,25 @@ function gridOfBuilds(builds: ReadonlyArray<FloorBuild>): {
  * the fold with the plan rather than restating it, because a measure that
  * disagreed with the plan would pick a view the plan then contradicts.
  */
-export function officeFloorGrid(agents: ReadonlyArray<OfficeAgentInput>): {
+export function officeFloorGrid(
+  agents: ReadonlyArray<OfficeAgentInput>,
+  before: OfficeLayout | null,
+): {
   readonly cols: number;
   readonly rows: number;
 } {
-  return gridOfBuilds(buildFloors(agents));
+  const shell = shellOf(before);
+  return gridOfBuilds(buildFloors(agents, shell), shell);
 }
 
+/** `before` is the floor these people come to, which this one is as big as. */
 export function layoutOffice(
   agents: ReadonlyArray<OfficeAgentInput>,
+  before: OfficeLayout | null,
 ): OfficeLayout {
-  const builds = buildFloors(agents);
-  const { cols, rows } = gridOfBuilds(builds);
+  const shell = shellOf(before);
+  const builds = buildFloors(agents, shell);
+  const { cols, rows } = gridOfBuilds(builds, shell);
   const doorCol = Math.floor((cols - 1) / 2);
 
   const desks = new Map<string, PlacedDesk>();
@@ -3858,7 +3958,7 @@ export function layoutOffice(
     fitFloor({ context, build, doorCol, multiFloor, rooms, floorIndex }),
   );
 
-  return decorateFloorLayout({
+  const layout = decorateFloorLayout({
     cols,
     rows,
     placedDesks: desks,
@@ -3866,5 +3966,14 @@ export function layoutOffice(
     placedFloors: floors,
     props: context.props,
     walkable,
+    shell: {
+      kind: "floor",
+      cols,
+      // The room of an empty epic is nobody's storey.
+      storeys: builds.flatMap(({ hostId, localRows, residents }) =>
+        residents === 0 ? [] : [{ hostId, residents, rows: localRows }],
+      ),
+    },
   });
+  return letterOfficeFloor(layout, agents);
 }

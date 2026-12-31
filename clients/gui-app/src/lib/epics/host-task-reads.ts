@@ -14,6 +14,12 @@ export interface HostTaskRead {
   readonly row: ListTaskLight | null;
   /** Whether the host keeps it only on itself; `null` from an answer with no home marker. */
   readonly local: boolean | null;
+  /**
+   * Whether the answer carried the `@1.6` `ownerEnvironmentIdByTaskId` map.
+   * `false` means a pre-`@1.6` peer could not report explicit owners, so an
+   * omitted `ownerEnvironmentId` cannot be told apart from a legacy task.
+   */
+  readonly ownerAnswered: boolean;
 }
 
 /** One host's last answer, by task id. */
@@ -30,9 +36,9 @@ export function hostTaskReadOf(
 
 /**
  * The rows one answer found, each as a list row reads it: the frozen row
- * cannot carry activity (`@1.4`) or kind and look (`@1.5`), so they come in
- * sibling maps and are put back on it. A fact the host did not send is left
- * off.
+ * cannot carry activity (`@1.4`), kind and look (`@1.5`), or explicit owner
+ * environment (`@1.6`), so they come in sibling maps and are put back on it. A
+ * fact the host did not send is left off.
  */
 export function foundTaskContextRows(
   data: GetTaskContextsResponse,
@@ -41,9 +47,11 @@ export function foundTaskContextRows(
   for (const [taskId, resolution] of Object.entries(data.tasks)) {
     if (!isFoundTaskContext(resolution)) continue;
     const recentAt = data.recentAtByTaskId?.[taskId];
+    const ownerEnvironmentId = data.ownerEnvironmentIdByTaskId?.[taskId];
     rows.set(taskId, {
       ...resolution.task,
       ...(recentAt === undefined ? {} : { recentAt }),
+      ...(ownerEnvironmentId === undefined ? {} : { ownerEnvironmentId }),
       ...data.taskKindByTaskId?.[taskId],
     });
   }
@@ -78,10 +86,15 @@ export function hostTaskReadsOf(
   if (answer === undefined) return NO_HOST_TASK_READS;
   const rows = foundTaskContextRows(answer);
   const homes = taskContextHomeAnswers(answer.tasks, answer.localHomedTaskIds);
+  const ownerAnswered = answer.ownerEnvironmentIdByTaskId !== undefined;
   return Object.fromEntries(
     Object.keys(answer.tasks).map((taskId) => [
       taskId,
-      { row: rows.get(taskId) ?? null, local: homes?.get(taskId) ?? null },
+      {
+        row: rows.get(taskId) ?? null,
+        local: homes?.get(taskId) ?? null,
+        ownerAnswered,
+      },
     ]),
   );
 }
@@ -107,15 +120,20 @@ export function mergedTaskContexts(
   const tasks: GetTaskContextsResponse["tasks"] = {};
   const recentAt: Record<string, number> = {};
   const kinds: Record<string, TaskKindFacts> = {};
+  const ownerEnvironments: Record<string, string> = {};
   const localHomed: string[] = [];
   for (const answer of answers) {
     Object.assign(tasks, answer.tasks);
     Object.assign(recentAt, answer.recentAtByTaskId);
     Object.assign(kinds, answer.taskKindByTaskId);
+    Object.assign(ownerEnvironments, answer.ownerEnvironmentIdByTaskId);
     localHomed.push(...(answer.localHomedTaskIds ?? []));
   }
   const marked = answers.every(
     (answer) => answer.localHomedTaskIds !== undefined,
+  );
+  const ownerMarked = answers.every(
+    (answer) => answer.ownerEnvironmentIdByTaskId !== undefined,
   );
   return {
     tasks,
@@ -125,6 +143,7 @@ export function mergedTaskContexts(
     ...(answers.some((answer) => answer.taskKindByTaskId !== undefined)
       ? { taskKindByTaskId: kinds }
       : {}),
+    ...(ownerMarked ? { ownerEnvironmentIdByTaskId: ownerEnvironments } : {}),
     ...(marked ? { localHomedTaskIds: localHomed } : {}),
   };
 }

@@ -59,16 +59,14 @@ vi.mock("@/lib/host", async (importOriginal) => {
 });
 vi.mock("@/hooks/host/use-host-directory-list-query", () => ({
   useHostDirectoryList: () => ({
-    data: [
-      {
-        hostId: "tab-host-id",
-        label: "Tab host",
-        kind: "local",
-        websocketUrl: "ws://127.0.0.1:0/tab-host-id",
-        version: "0.0.0-mock",
-        transportDialability: "dialable",
-      },
-    ],
+    data: ["tab-host-id", "other-host-id"].map((hostId) => ({
+      hostId,
+      label: hostId,
+      kind: "local",
+      websocketUrl: `ws://127.0.0.1:0/${hostId}`,
+      version: "0.0.0-mock",
+      transportDialability: "dialable",
+    })),
   }),
 }));
 vi.mock("@/hooks/chats/use-clone-source-owner", () => ({
@@ -323,7 +321,6 @@ function forkTarget(
     sourceChatId: "source-chat",
     sourceChatTitle: "Source chat",
     assistantMessageId: "assistant-message-1",
-    interviewBlockId: null,
     parentId: null,
     settingsSeed: {
       ultracode: false,
@@ -339,9 +336,6 @@ function forkTarget(
       workspace: { folders: [], folderInfoByPath: {}, primaryPath: null },
       intent: null,
     },
-    seedIntentOverride: null,
-    carriedInterviews: "settled",
-    forkMode: "plain",
     initialHostId,
     onlyHostIds: null,
     stagedSandbox: null,

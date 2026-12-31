@@ -10,7 +10,6 @@ import {
   HostRpcError,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import type {
-  RequestOfMethod,
   RequiredHostMethodVersion,
   ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -18,6 +17,7 @@ import { RetryEpisodeOutcomeUnknownError } from "@traycer-clients/shared/host-tr
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { isHostRequestControlFlowError } from "@traycer-clients/shared/host-client/host-request-coordinator";
 import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
+import { isTargetAnswer } from "@traycer/protocol/host-transport/remote/rpc-types";
 import type {
   ListTasksFacets,
   ListTasksResponse,
@@ -30,6 +30,7 @@ import type {
 } from "@traycer/protocol/host/epic/unary-schemas";
 import { formatRepoIdentifier } from "@traycer/protocol/host/epic/unary-schemas";
 import { cloudListTasksRequestSchema } from "@traycer/protocol/host/organization/schemas";
+import { taskActivityAt } from "@/lib/history-composition/task-activity";
 import type { HostRpcRegistry } from "@/lib/host";
 import { useHostDirectoryList } from "@/hooks/host/use-host-directory-list-query";
 import { useHostMutation } from "@/hooks/host/use-host-query";
@@ -51,6 +52,8 @@ import {
   authorizesCloudCapability,
   useAuthStore,
 } from "@/stores/auth/auth-store";
+import { markSentToSandbox } from "@/stores/host/in-use-sandboxes";
+import { giveWhatsNewBotToTask } from "@/stores/onboarding/whats-new-progress-store";
 import { cloudEpicTasksQueryKeyMatchesScope } from "@/lib/cloud-epic-tasks-query/cache";
 import {
   hasOrganizationFilters,
@@ -58,6 +61,7 @@ import {
 } from "@/lib/cloud-epic-tasks-query/query";
 import { toast } from "sonner";
 import {
+  classifySendRefusal,
   toastFromHostError,
   toastHostRefusalWithGuidance,
   toastUnknownOutcomeAfterRefusedRetry,
@@ -77,6 +81,7 @@ import {
   type EpicCreateTerminalPreChatStep,
 } from "@/lib/epics/report-epic-create-refusal";
 import { hashOnlyImageHashes } from "@/lib/composer/image-atoms";
+import type { SendableEpicCreate } from "@/lib/composer/message-files";
 import {
   currentDraftBlobOwnerId,
   invalidateDraftBlobConfirmations,
@@ -107,11 +112,14 @@ interface CreateEpicMutationContext {
   readonly teamSlug: string | null;
 }
 
-type CreateEpicVariables = RequestOfMethod<HostRpcRegistry, "epic.create"> & {
+type CreateEpicVariables = SendableEpicCreate & {
   readonly deadline?: LandingSendDeadline;
   readonly deadlineOwnsOutcome?: true;
   readonly openingIntent?: true;
+  /** Checks on an earlier create of the same task, which may already exist. */
+  readonly openingRetry?: true;
   readonly repairSignal?: AbortSignal;
+  readonly restoreBindingSeed?: () => void;
   /** The action can outlive a render that changed the mutation's requester. */
   readonly issueCurrent?:
     | ((client: HostClient<HostRpcRegistry> | null) => boolean)
@@ -248,7 +256,7 @@ async function reuploadRefusedImages(input: {
  * epic and its folded chat live on the created-on host for life - so the
  * caller must name the machine rather than inherit whichever one the window
  * happens to be bound to. The landing composer resolves it from its surface
- * pin (`pin ?? effective`), re-validated at submit.
+ * pin (`pin ?? newBotHost`), re-validated at submit.
  *
  * The folded chat seed carries its own `hostId`, and a mismatch between it and
  * the client this hook would send on is refused here, in the same shape (and
@@ -303,7 +311,9 @@ export function useEpicCreateForClient(
         deadline: _deadline,
         deadlineOwnsOutcome: _deadlineOwnsOutcome,
         openingIntent: _openingIntent,
+        openingRetry: _openingRetry,
         repairSignal: _repairSignal,
+        restoreBindingSeed: _restoreBindingSeed,
         issueCurrent: _issueCurrent,
         ...request
       } = variables;
@@ -417,8 +427,10 @@ export function useEpicCreateForClient(
           mode: "chat",
           workspace_count: variables.workspaces.length,
         });
+        const hostId = client?.getActiveHostId() ?? null;
+        markSentToSandbox(hostId);
         return {
-          hostId: client?.getActiveHostId() ?? null,
+          hostId,
           userId: client?.getRequestContextUserId() ?? null,
           teamSlug: teamSlugFor(variables.owner ?? null),
         };
@@ -434,35 +446,32 @@ export function useEpicCreateForClient(
         ) {
           return;
         }
-        if (variables.chat) void refreshConnectorUsage(queryClient);
+        if (variables.chat) {
+          void refreshConnectorUsage(queryClient);
+          giveWhatsNewBotToTask(ctx.userId, {
+            epicId: variables.epic.id,
+            chatId: variables.chat.chatId,
+            hostId: variables.chat.hostId,
+          });
+        }
         Analytics.getInstance().track(AnalyticsEvent.TaskCreated, {
           mode: "chat",
         });
-        // ARM THE BACKSTOP BEFORE THE `ctx.hostId === null` RETURN BELOW, and
-        // per PAIR rather than per epic. A no-op unless this exact create
-        // registered a marker entry, and it reads that entry's own captured
-        // host - so a create whose `onMutate` captured no host (a pinned client
-        // whose directory row resolved between `onMutate` and the pre-flight)
-        // cannot leave a HELD entry with no timer to ever release it.
+        // A listing fetched before the create landed can leave the chip empty.
+        // Restore the picked folders before invalidation. A later cache write
+        // would mark the placeholder fresh and skip the first Git lookup.
+        variables.restoreBindingSeed?.();
         armEpicCreateSeedHoldTimer(
           variables.epic.id,
           variables.chat?.chatId ?? null,
         );
-        if (ctx.hostId === null) return;
-        // The new epic's workspace folders are seeded into the host's
-        // warm-slot create context by `epic.create`, but the just-mounted
-        // chat tile's `worktree.listBindingsForEpic` may have fetched before that
-        // seed landed (and the chat flow has no follow-up worktree RPC to
-        // refresh it). Refetch now that the epic exists so the workspace chip
-        // reflects the attached folders.
-        //
-        // Through the shared helper, which skips an epic a DEFERRED create is
-        // still holding on this host: on that path the host has no binding row
-        // to answer with until the queued drain's `git worktree add` lands, so
-        // this refetch would return `{ rows: [] }` and clobber the seed for the
-        // whole provisioning window. Every other epic's listing refetches here
-        // exactly as before.
-        invalidateBindingListingsExceptHeld(queryClient, ctx.hostId);
+        // Preflight verifies the chat's host even if its directory entry
+        // was still missing when onMutate captured the client.
+        const bindingHostId = variables.chat?.hostId ?? ctx.hostId;
+        if (bindingHostId === null) return;
+        // Deferred worktrees keep the seed until provisioning releases the
+        // hold. Until then the host would still return an empty listing.
+        invalidateBindingListingsExceptHeld(queryClient, bindingHostId);
         // Ingest the freshly-created TaskLight (returned by the cloud-side
         // create step) into the cached cloud-tasks history so the new epic
         // shows up in the history list immediately. The cloud query is
@@ -500,13 +509,7 @@ export function useEpicCreateForClient(
           );
           return;
         }
-        // The landing Send decides an unanswered create at its deadline.
-        if (
-          variables.deadlineOwnsOutcome === true &&
-          createLeftNoAnswer(error)
-        ) {
-          return;
-        }
+        if (callerReportsUnansweredCreate(error, variables)) return;
         // The landing Send owns the one attempt-scoped poll for a chat create.
         // A non-chat create and a definite failure retain their existing notice.
         if (
@@ -518,6 +521,23 @@ export function useEpicCreateForClient(
       },
     },
   });
+}
+
+/** Whether the caller itself says what became of a create nobody answered. */
+function callerReportsUnansweredCreate(
+  error: HostRpcError,
+  variables: CreateEpicVariables,
+): boolean {
+  // The landing Send decides at its deadline.
+  if (variables.deadlineOwnsOutcome === true && createLeftNoAnswer(error))
+    return true;
+  // Without the host's answer a Retry learned nothing about the task, and
+  // says so. A refusal the person can act on still gets its own notice.
+  return (
+    variables.openingRetry === true &&
+    !isTargetAnswer(error) &&
+    classifySendRefusal(error).kind !== "actionable"
+  );
 }
 
 /**
@@ -588,11 +608,13 @@ function mergeTaskIntoCloudTasksResponse(
 ): ListTasksResponse {
   const incomingProjection = taskProjection(task);
   if (incomingProjection === null) return response;
-  const existingTask = response.tasks.find(
+  const index = response.tasks.findIndex(
     (existing) => taskProjection(existing)?.id === incomingProjection.id,
   );
+  const existingTask = index < 0 ? undefined : response.tasks[index];
   const taskToMerge = taskWithPreferredEpicTitle(task, existingTask);
   const listTaskToMerge: ListTaskLight = {
+    ...existingTask,
     ...taskToMerge,
     pinned: existingTask?.pinned ?? false,
   };
@@ -601,22 +623,61 @@ function mergeTaskIntoCloudTasksResponse(
   if (!taskProjectionMatchesRequest(projection, request, userId)) {
     return response;
   }
-  const tasks = response.tasks
-    .filter((existing) => taskProjection(existing)?.id !== projection.id)
-    .concat(listTaskToMerge)
-    .sort((left, right) =>
-      compareTaskLights(
-        left,
-        right,
-        request.sort ?? "recent",
-        normalizedQuery(request),
-      ),
-    );
+  const tasks = mergeOrderedTasks(response.tasks, request, {
+    index,
+    task: listTaskToMerge,
+    projection,
+  });
   const facets =
     response.facets === undefined || existingTask !== undefined
       ? response.facets
       : mergeProjectionIntoFacets(response.facets, projection, userId);
   return { ...response, tasks, facets };
+}
+
+function mergeOrderedTasks(
+  rows: readonly ListTaskLight[],
+  request: ListCloudTasksRequest,
+  incoming: {
+    readonly index: number;
+    readonly task: ListTaskLight;
+    readonly projection: TaskProjection;
+  },
+): ListTaskLight[] {
+  const { index, task, projection } = incoming;
+  const sort = request.sort ?? "recent";
+  const query = normalizedQuery(request);
+  const tasks = [...rows];
+  const recent = sort === "recent" || (sort === "relevance" && query === null);
+  if (recent || sort === "last-viewed") {
+    // Last viewed and older Recent pages have only their server order.
+    // A create reply can also arrive after its row was already listed.
+    if (index >= 0) {
+      tasks[index] = task;
+    } else {
+      const byActivity =
+        recent && tasks.every((row) => row.recentAt !== undefined);
+      const activity = taskActivityAt(projection.updatedAt, task.recentAt);
+      const before = tasks.findIndex((row) => {
+        if (row.pinned) return false;
+        if (!byActivity) return true;
+        const other = taskProjection(row);
+        if (!other) return false;
+        const at = taskActivityAt(other.updatedAt, row.recentAt);
+        return activity > at || (activity === at && projection.id > other.id);
+      });
+      tasks.splice(
+        before < 0 ? tasks.length : before,
+        0,
+        byActivity ? { ...task, recentAt: activity } : task,
+      );
+    }
+  } else {
+    if (index >= 0) tasks.splice(index, 1);
+    tasks.push(task);
+    tasks.sort((left, right) => compareTaskLights(left, right, sort, query));
+  }
+  return tasks;
 }
 
 function taskProjectionMatchesRequest(

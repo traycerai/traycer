@@ -1,5 +1,7 @@
+import type { LandingReturn } from "@traycer-clients/shared/landing-send-operations";
 import type {
   LandingDraftProjectionEdit,
+  LandingMirrorSave,
   LandingRecoveryUpgrade,
 } from "@traycer-clients/shared/landing-draft-projection";
 import type {
@@ -14,6 +16,9 @@ import type {
 
 import type { Layer0UnavailableCause } from "@traycer/protocol/host/lifecycle/layer0-frame";
 import type { HostEnsureFailure } from "@traycer-clients/shared/platform/runner-host";
+
+// One current edit and seven earlier projections of the same retired draft.
+export const MAX_EARLIER_KEPT_EDITS = 7;
 
 export type JsonPrimitive = string | number | boolean | null;
 export type JsonValue =
@@ -86,6 +91,12 @@ export interface PerWindowStateUpdateAcknowledgement {
   readonly capabilities: PerWindowStateCapabilities;
   readonly revision: number;
   readonly landingRejected?: true;
+  readonly landingSiblingSaves?: readonly {
+    readonly draftId: string;
+    readonly successorId: string;
+    readonly sequence: number;
+    readonly editId: string;
+  }[];
 }
 
 /**
@@ -134,8 +145,26 @@ export interface PerWindowLandingDraft {
    * Present only while the draft has one.
    */
   readonly namedHostId?: string;
+  /**
+   * The host the renderer's order for a new bot placed the draft on while no
+   * computer served the app; present only while set.
+   */
+  readonly ruleHostId?: string;
+  /** The computer's folders, kept while the draft is on a sandbox. */
+  readonly keptWorkspace?: JsonValue;
   /** Host that owns or is adopting the mirrored row. */
   readonly mirrorHostId?: string;
+  /** Acknowledged host revision, scoped to this account, draft and store. */
+  readonly authoredDigest?: string;
+  readonly keptSource?: {
+    readonly draftId: string;
+    readonly digest: string;
+    readonly earlier?: string[];
+  };
+  readonly returnedMirror?: LandingReturn;
+  readonly mirrorBase?: LandingMirrorSave;
+  readonly mirrorOutstanding?: LandingMirrorSave;
+  readonly keepSubmittedContent?: true;
   /** Closed on this device only, never sent to a host; present only while set. */
   readonly closedOnThisDevice?: true;
   /** This window has edited content the owning host has not acknowledged. */
@@ -203,6 +232,8 @@ export interface PerWindowSnapshot {
    * and changes nothing else.
    */
   readonly landingDraftsRestored?: readonly string[];
+  /** The sole restored draft continues this editor. Only present on a live handoff. */
+  readonly landingSiblingSourceId?: string;
   readonly landingDraftsRestoredIfMissing?: boolean;
   /** Content the existing fallback must still have for a recovery upgrade. */
   readonly landingRecoveryUpgrades?: Readonly<
@@ -391,6 +422,7 @@ export type MenuCommandId =
   | "app.about"
   | "app.aboutDetails"
   | "app.reportIssue"
+  | "app.whatsNew"
   | "app.quit"
   | "host.restart"
   | "host.installUpdate"

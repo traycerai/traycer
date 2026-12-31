@@ -58,6 +58,11 @@ import {
 } from "@/components/layout/tabs/split-slot-chooser";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  setDesktopLandingAdmission,
+  clearDesktopLandingAdmission,
+} from "@/stores/tabs/desktop-landing-admission";
 import { useTabsStore } from "@/stores/tabs/store";
 import {
   registerTabStructuralLockPredicate,
@@ -288,6 +293,39 @@ describe("SplitSlotChooserContent grouped destinations", () => {
         }),
       ]),
     );
+  });
+
+  it("fills a waiting New Task split once its account binds", async () => {
+    const auth = useAuthStore.getState();
+    auth.setSignedIn(
+      { userId: "user-1", userName: "U", email: "u@example.com" },
+      { userId: "user-1", username: "U" },
+      [],
+    );
+    setDesktopLandingAdmission({ accountScoped: true, applied: null });
+    try {
+      seedSplitLayout(false);
+      await renderChooser({
+        splitId: "split-a",
+        side: "left",
+        slot: { kind: "empty" },
+        dropActive: false,
+        historyAvailable: true,
+      });
+      fireEvent.click(screen.getByRole("button", { name: "New Task" }));
+      expect(useLandingDraftStore.getState().drafts).toEqual([]);
+      act(() =>
+        setDesktopLandingAdmission({ accountScoped: true, applied: 1 }),
+      );
+      expect(useTabsStore.getState().items[0]).toMatchObject({
+        kind: "split",
+        left: { kind: "tab", ref: { kind: "draft" } },
+        right: { kind: "tab", ref: PARTNER },
+      });
+    } finally {
+      clearDesktopLandingAdmission();
+      useAuthStore.setState(auth, true);
+    }
   });
 
   it("creates a draft in the empty side from New Task", async () => {

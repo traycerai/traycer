@@ -19,6 +19,7 @@ import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import { TILE_KIND_PUBLISHED_CHAT } from "../tile-kinds";
 import type { PublishedChatTileRef } from "../types";
 import type { TileSchema } from "./index";
+import { parseChatMarkField, serializeChatMarkField } from "./chat-tile-mark";
 import { readTileInstanceId } from "./instance-id";
 
 export const PUBLISHED_CHAT_TILE_FALLBACK_NAME = "Untitled agent";
@@ -44,6 +45,7 @@ export function makePublishedChatTileRef(input: {
   readonly ownerUserId: string;
   readonly ownerHostId: string;
   readonly name: string;
+  readonly publicId?: string | null | undefined;
   /** The host serving the cloud read - this tab's own, never the owner's. */
   readonly hostId: string;
 }): PublishedChatTileRef {
@@ -57,6 +59,7 @@ export function makePublishedChatTileRef(input: {
     chatId: input.chatId,
     ownerUserId: input.ownerUserId,
     ownerHostId: input.ownerHostId,
+    ...(typeof input.publicId === "string" ? { publicId: input.publicId } : {}),
   };
 }
 
@@ -78,6 +81,7 @@ function parsePublishedChatTileRef(
   const taskId = readNonEmptyString(value.taskId);
   const chatId = readNonEmptyString(value.chatId);
   const ownerUserId = readNonEmptyString(value.ownerUserId);
+  const publicId = readNonEmptyString(value.publicId);
   if (taskId === null || chatId === null || ownerUserId === null) return null;
   return {
     id: publishedChatTileId({ taskId, ownerUserId, chatId }),
@@ -88,10 +92,12 @@ function parsePublishedChatTileRef(
     taskId,
     chatId,
     ownerUserId,
+    ...(publicId === null ? {} : { publicId }),
     // Unlike the triple, a missing owner only costs the composer's reason its
     // host name - the read still resolves - so it degrades instead of dropping
     // the tab a user had open.
     ownerHostId: readNonEmptyString(value.ownerHostId) ?? "",
+    ...parseChatMarkField(value.chatMark),
   };
 }
 
@@ -108,6 +114,8 @@ function serializePublishedChatTileRef(
     chatId: ref.chatId,
     ownerUserId: ref.ownerUserId,
     ownerHostId: ref.ownerHostId,
+    ...(typeof ref.publicId === "string" ? { publicId: ref.publicId } : {}),
+    ...serializeChatMarkField(ref),
   };
 }
 

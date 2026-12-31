@@ -260,8 +260,8 @@ export const SAMPLE_TODO: PinnedTodoSnapshot = {
 };
 
 /**
- * One queued prompt, so the canvas shows the queue where it always sits:
- * directly on the composer, in every preset (it is not a region, G1-G2).
+ * One queued prompt, so the canvas has the Message queue to point at in every
+ * preset.
  */
 export const SAMPLE_QUEUE: OpenChatQueueState = {
   status: "running",
@@ -492,9 +492,21 @@ export const SAMPLE_SIDEBAR_AGENTS: ReadonlyArray<{
  * every picture of it draw these.
  */
 export const SAMPLE_LIVE_AGENTS: ReadonlyArray<StripAgent> = [
-  sampleLiveAgent(SAMPLE_SIDEBAR_AGENTS[0], "waiting", "interview"),
-  sampleLiveAgent(SAMPLE_SIDEBAR_AGENTS[2], "failed", "failure"),
-  sampleLiveAgent(SAMPLE_SIDEBAR_AGENTS[1], "turn", "running"),
+  sampleLiveAgent(SAMPLE_SIDEBAR_AGENTS[0], "waiting", {
+    activity: "idle",
+    needsYou: "reply",
+    failed: false,
+  }),
+  sampleLiveAgent(SAMPLE_SIDEBAR_AGENTS[2], "failed", {
+    activity: "idle",
+    needsYou: null,
+    failed: true,
+  }),
+  sampleLiveAgent(SAMPLE_SIDEBAR_AGENTS[1], "turn", {
+    activity: "working",
+    needsYou: null,
+    failed: false,
+  }),
 ];
 
 /**
@@ -514,15 +526,16 @@ export const SAMPLE_NEEDS_YOU_ROW: NeedsYouRow = {
 function sampleLiveAgent(
   agent: (typeof SAMPLE_SIDEBAR_AGENTS)[number],
   status: StripAgentStatus,
-  kind: StripAgent["kind"],
+  marks: StripAgent["marks"],
 ): StripAgent {
   return {
     id: agent.id,
+    openId: agent.id,
     title: agent.title,
     // Sample rows are titled; the kind only names an untitled one.
     titleKind: "agent",
     status,
-    kind,
+    marks,
     since: SAMPLE_EPOCH - agent.idleMinutes * MINUTE_MS,
     unread: false,
   };
@@ -683,9 +696,13 @@ export const SAMPLE_RAIL_PRESENCE: Omit<
   LeftPanelAvailabilityContext,
   "visibilityOverrideById"
 > = {
+  assistantTask: false,
   commentsPanelRevealed: SAMPLE_COMMENT_THREADS.length > 0,
   // `SAMPLE_OPEN_ARTIFACT_ID` is always the open artifact.
   hasActiveCommentableArtifact: true,
+  hasOpenCommentThread: SAMPLE_COMMENT_THREADS.some(
+    (thread) => !thread.resolved,
+  ),
   hasPullRequests: SAMPLE_PULL_REQUESTS.length > 0,
   // The sample task holds no simulator, on a machine that runs none.
   localHostRunsSimulators: false,
@@ -806,6 +823,19 @@ export const SAMPLE_MINIMAP_ITEMS: ReadonlyArray<ChatTurnMinimapItem> =
     level: 1,
     label: turn.prompt,
   }));
+/** The Message queue's chip, which leads the others. */
+export const SAMPLE_QUEUE_CHIP = {
+  section: "queue",
+  glyph: "queue",
+  working: false,
+  text: `${SAMPLE_QUEUE.items.length}`,
+  lineDeltas: null,
+  awake: false,
+  label: "Sample: one queued message",
+  detail: "1 message",
+  pulseToken: null,
+} satisfies Omit<ChatDockCompactChipModel, "hotspotRef">;
+
 export const SAMPLE_DOCK = [
   {
     section: "filesChanged",

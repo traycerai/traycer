@@ -5,10 +5,12 @@ import {
   MINIMUM_HOST_VERSION,
   hostDirectoryEntryNeedsUpdate,
 } from "@traycer-clients/shared/host-client/minimum-host-version";
-import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import {
+  isPoolHostDirectoryEntry,
+  type HostDirectoryEntry,
+} from "@traycer-clients/shared/host-client/host-directory";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { reopenHostConnectionNow } from "@traycer-clients/shared/host-client/host-connection-registry";
-import { isMachineHostDirectoryEntry } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import type { HostLeaseSnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import {
   HOST_DOOR_STATE_POLICY,
@@ -21,6 +23,7 @@ import {
   hostRefusesEpicStore,
   subscribeHostOlderThanDataRefusal,
 } from "@/lib/chats/host-older-than-data-refusals";
+import { isStartedHostEntry } from "@/lib/chats/chat-owner-pool-state";
 import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
 import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
@@ -60,7 +63,9 @@ function ownerCanRetry(
 ): boolean {
   return (
     entry !== null &&
-    isMachineHostDirectoryEntry(entry) &&
+    !isPoolHostDirectoryEntry(entry) &&
+    // A host the server starts and stops is asked only while it is there.
+    (!isStartedHostEntry(entry) || lease?.status === "ready") &&
     !hostDirectoryEntryNeedsUpdate(entry, MINIMUM_HOST_VERSION) &&
     (lease?.status !== "dead" || lease.dead.reason === "offline") &&
     (door === null || HOST_DOOR_STATE_POLICY[door.kind].retry !== "none")

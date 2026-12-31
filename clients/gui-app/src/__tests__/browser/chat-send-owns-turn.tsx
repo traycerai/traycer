@@ -1,6 +1,6 @@
 import { useState, type ReactElement } from "react";
 import { createRoot } from "react-dom/client";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import {
   createMemoryHistory,
   createRootRoute,
@@ -23,6 +23,7 @@ import type {
   ChatRunSettings,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
+import { NO_WORKER_SKILL_CHANGES } from "@/components/chat/worker-skill-changes";
 import {
   ChatComposer,
   type ChatComposerSubmitInput,
@@ -77,6 +78,8 @@ import { useRenderedMessages } from "@/stores/chats/rendered-messages";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 /**
  * A SEND INTO A CHAT, end to end: the real chat session store, fed scripted
@@ -360,7 +363,7 @@ const driver: SendDriver = {
   open,
   send: (text, options) => {
     const sent = handle.store.getState().sendMessage({
-      content: promptContent(text, options.image),
+      content: sendable(promptContent(text, options.image)),
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
       attachments: [],
@@ -443,9 +446,7 @@ const driver: SendDriver = {
 };
 probeWindow.__send = driver;
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 
 /**
  * What the tile's `dispatchUserSend` does once the composer has built its
@@ -453,7 +454,7 @@ const queryClient = new QueryClient({
  */
 function submitFromComposer(input: ChatComposerSubmitInput): boolean {
   const sent = handle.store.getState().sendMessage({
-    content: input.content,
+    content: sendable(input.content),
     sender: { type: "user", userId: OWNER_ID },
     settings: input.settings,
     attachments: input.attachments,
@@ -584,6 +585,8 @@ export function Fixture(): ReactElement {
       <div className="flex min-h-0 flex-1 flex-col">
         <ChatSessionMessagesSurface
           oldHistory={null}
+          teamChat={false}
+          workerSkillChanges={NO_WORKER_SKILL_CHANGES}
           snapshotLoaded={state.snapshotLoaded}
           messageInput
           layoutHandleRef={null}
@@ -610,8 +613,8 @@ export function Fixture(): ReactElement {
           coldRewrittenMessageIds={EMPTY_SET}
           backgroundItems={state.backgroundItems}
           scrollRequest={scroll}
+          onEndRequestTaken={sampleNoop}
           onScrollRequestSettled={sampleNoop}
-          surfaceVisible
           systemOverlayActive={false}
           getMessageActions={() => null}
           nextStepActions={{ canSend: false, onSend: () => false }}
@@ -643,6 +646,7 @@ export function Fixture(): ReactElement {
               folded={chrome.folded}
               dockOrder={chrome.dockOrder}
               hotspots={chrome.hotspots}
+              queueRegion={chrome.queueRegion}
               backgroundItems={[]}
               runningManagedCommandCount={0}
               heldManagedCommandCount={0}
@@ -674,6 +678,7 @@ export function Fixture(): ReactElement {
               isActive
               sendDisabled={false}
               sendDisabledHint={null}
+              sendDisabledNotice="toast"
               mentionRoots={[]}
               runWorkingDirectory={null}
               fallbackToGlobalMentionRoots={false}
@@ -690,6 +695,7 @@ export function Fixture(): ReactElement {
               steerProtocolSupported={false}
               autoPermissionModeProtocolSupported={null}
               ultracodeProtocolSupported={false}
+              supplyFiles={() => null}
               getDraftBlobBridgeSupported={() => false}
               getActiveTurnForSteer={() => null}
               editingQueueItemId={null}

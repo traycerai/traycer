@@ -291,12 +291,12 @@ function LandingLikeHarness(props: {
   );
   return (
     <ActiveHostWorkspaceControls
+      folderless={false}
       sandboxStaging={null}
       disabled={false}
       stagingKey={stagingKey}
       workspaceSeed={null}
       seedIntent={null}
-      seedIntentOverride={null}
       layout="inline"
       hostScope={{ kind: "active" }}
     />

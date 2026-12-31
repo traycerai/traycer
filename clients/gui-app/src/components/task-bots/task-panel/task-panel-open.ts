@@ -1,39 +1,35 @@
+import type { TranscriptJumpPlacement } from "@/lib/chats/request-placed-transcript-jump";
 import { v4 as uuidv4 } from "uuid";
-import { appendBlocks } from "@/components/chat/quote/append-quote-to-draft";
+import { appendBlocksToChatDraft } from "@/components/chat/quote/append-quote-to-draft";
 import {
   sameChatIdentity,
   taskChatIdentity,
 } from "@/components/task-bots/chat-authority";
-import { chatRow, taskPanelChatList } from "@/components/task-bots/chat-rows";
 import {
-  classifiableChat,
-  openInSidePane,
-  settledTaskChatRole,
-} from "@/lib/bots-in-tasks";
+  chatRow,
+  taskChatRole,
+  taskPanelChatList,
+} from "@/components/task-bots/chat-rows";
+import { openInSidePane, type TaskChatRole } from "@/lib/bots-in-tasks";
 import {
-  openInBotsPane,
-  openInMobileTile,
+  openTaskChatInPane,
   taskChatDropTileRef,
-  taskChatTileRef,
 } from "@/lib/bots-in-tasks/open-task-pane";
 import type { ChatPowers } from "@/lib/bots-in-tasks/chat-powers";
 import { readChatPowers } from "@/lib/bots-in-tasks/use-chat-powers";
-import { taskChatCensus } from "@/lib/bots-in-tasks/task-chat-census";
 import type { MobileTileOpenTarget } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
 import {
   getEpicSessionHandleHostId,
   getOpenEpicRegistry,
 } from "@/lib/registries/epic-session-registry";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import {
-  isMobileViewport,
-  useIsMobileViewport,
-} from "@/hooks/ui/use-mobile-viewport";
+  useFocusedTabInTopLevelSplit,
+  usesModalTaskPanel,
+} from "@/stores/tabs/tab-split-mode";
 import { usePanelVisibilityOverrides } from "@/lib/layout/rail-view";
+import type { EpicCanvasSidebarNodeDragData } from "@/components/epic-canvas/dnd/dnd";
 import { displayTitle } from "@/lib/display-title";
-import {
-  readComposerDraftSnapshot,
-  useComposerDraftStore,
-} from "@/stores/composer/composer-draft-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   isOpenableEpicNodeKind,
@@ -78,33 +74,32 @@ export function openBotTab(
   bot: TaskChatRow,
   sessionHostId: string,
   mobileTarget: MobileTileOpenTarget | null,
-): void {
-  if (bot.pendingMove) return;
-  const node = taskChatTileRef({
-    taskId,
-    chatId: bot.id,
-    name: displayTitle(bot.title, "bot"),
-    ownerHostId: bot.hostId,
-    ownerUserId: bot.userId,
-    sessionHostId,
-  });
-  if (openInMobileTile(taskId, node, mobileTarget)) return;
-  openInBotsPane(taskId, node);
+): TranscriptJumpPlacement | null {
+  if (bot.pendingMove) return null;
+  return openTaskChatInPane(
+    {
+      taskId,
+      chatId: bot.id,
+      name: displayTitle(bot.title, "bot"),
+      ownerHostId: bot.hostId,
+      ownerUserId: bot.userId,
+      sessionHostId,
+    },
+    mobileTarget,
+    "bots",
+  );
 }
 
-/** A task panel bot or thread row's drag, as its payload names the chat. */
-interface DraggedTaskChat {
-  readonly epicId: string;
-  readonly viewTabId: string;
-  readonly nodeId: string;
-  readonly hostId: string;
-  readonly ownerUserId: string | null;
-}
+/** A chat's drag (`chatRow`), as its payload names the chat. */
+type DraggedTaskChat = Pick<
+  EpicCanvasSidebarNodeDragData,
+  "epicId" | "viewTabId" | "nodeId" | "hostId" | "ownerUserId" | "rowKind"
+>;
 
 /**
- * The tile a task panel bot or thread row's drag stands for, as its drag chip
- * draws it: see {@link droppedTaskChatTileRef}, without the check that the
- * chat still opens (a mention-only row's chip draws it too).
+ * The tile a chat's drag stands for, as its drag chip draws it: see
+ * {@link droppedTaskChatTileRef}, without the check that the chat still opens
+ * (a mention-only row's chip draws it too).
  *
  * `null` when the task is closed, the chat is gone, or another chat now holds
  * its id (`sameChatIdentity`, as a drop on a message box asks).
@@ -113,49 +108,58 @@ export function draggedTaskChatTileRef(
   dragged: DraggedTaskChat,
 ): EpicCanvasTileRef | null {
   const live = liveDraggedChat(dragged);
-  if (live === null) return null;
-  const list = taskPanelChatList(live.state, live.chat.id);
-  return dropTileRef(dragged, live, list === "threads" ? "thread" : "bot");
+  return live === null ? null : dropTileRef(dragged, live);
 }
 
 /**
- * The tile a drop of a task panel bot or thread row opens on the canvas or
- * the header strip, read at the drop: the one a click on the row opens
- * ({@link openBotTab}, `openThread`), its published copy when its computer
- * refuses the task's store, or its tab already open in the drag's view, as a
- * fresh instance (`taskChatDropTileRef`).
+ * The tile a drop of a chat opens on the canvas or the header strip, read at
+ * the drop: the one a click on it opens ({@link openTaskChat}, and for a task
+ * panel row {@link openBotTab} or `openThread`), its published copy when its
+ * computer refuses the task's store, or its tab already open in the drag's
+ * view, as a fresh instance (`taskChatDropTileRef`).
  *
  * `null`, and the layout is left alone, when the chat is not the dragged one
- * any more ({@link draggedTaskChatTileRef}) or no longer opens as its row did
- * at drag start: archived, set aside, being moved, or no longer a bot or
- * thread of the task, all of which can change while the pointer is down.
+ * any more ({@link draggedTaskChatTileRef}) or no longer opens as it did at
+ * drag start: being moved, or for a task panel row set aside, or no longer a
+ * bot or thread of the task, all of which can change while the pointer is
+ * down.
  */
 export function droppedTaskChatTileRef(
   dragged: DraggedTaskChat,
 ): EpicCanvasTileRef | null {
   const live = liveDraggedChat(dragged);
   if (live === null) return null;
-  const { handle, state, chat } = live;
+  const opens =
+    dragged.rowKind === null
+      ? taskChatRole(live.state, live.chat.id) !== null
+      : draggedRowOpens(live);
+  return opens ? dropTileRef(dragged, live) : null;
+}
+
+function draggedRowOpens({ handle, state, chat }: LiveDraggedChat): boolean {
   const list = taskPanelChatList(state, chat.id);
-  if (list !== "bots" && list !== "threads") return null;
-  if (!taskRowChatOpens(chat, readChatPowers(handle, chat.id, chat.hostId))) {
-    return null;
-  }
-  return dropTileRef(dragged, live, list === "threads" ? "thread" : "bot");
+  return (
+    (list === "bots" || list === "threads") &&
+    taskRowChatOpens(chat, readChatPowers(handle, chat.id, chat.hostId))
+  );
+}
+
+/** An artifact's chat has no bot, so it keeps the general "Untitled agent". */
+function chatTitleIn(role: TaskChatRole, title: string): string {
+  return displayTitle(title, role === "artifact-chat" ? "chat" : role);
 }
 
 /**
  * Whether a task panel row's chat opens, with the powers its row reads: not
- * archived, not still being converted by its host (`pendingMove`, which
- * cannot be opened until the host is done), and not set aside.
+ * still being converted by its host (`pendingMove`, which cannot be opened
+ * until the host is done), and not set aside. An archived chat opens: it is
+ * read as it is, and a message sent to it unarchives it.
  */
 export function taskRowChatOpens(
-  chat: { readonly archivedAt: number | null; readonly pendingMove: boolean },
+  chat: { readonly pendingMove: boolean },
   powers: ChatPowers,
 ): boolean {
-  return (
-    chat.archivedAt === null && !chat.pendingMove && powers !== "set-aside"
-  );
+  return !chat.pendingMove && powers !== "set-aside";
 }
 
 interface LiveDraggedChat {
@@ -183,13 +187,15 @@ function liveDraggedChat(dragged: DraggedTaskChat): LiveDraggedChat | null {
 function dropTileRef(
   dragged: DraggedTaskChat,
   live: LiveDraggedChat,
-  kind: "bot" | "thread",
 ): EpicCanvasTileRef {
+  // A bot its host is still moving has no role yet; its row drags all the
+  // same, to a message box only.
+  const role = taskChatRole(live.state, live.chat.id) ?? "bot";
   return taskChatDropTileRef({
     taskId: dragged.epicId,
     viewTabId: dragged.viewTabId,
     chatId: live.chat.id,
-    name: displayTitle(live.chat.title, kind),
+    name: chatTitleIn(role, live.chat.title),
     ownerHostId: live.chat.hostId,
     ownerUserId: live.chat.userId,
     sessionHostId: live.handle.hostId,
@@ -206,18 +212,9 @@ export function openBotWithDraft(
   sessionHostId: string,
   text: string,
 ): void {
-  const address = { epicId: taskId, chatId: bot.id };
-  const current = readComposerDraftSnapshot(address);
-  // A null selection puts the caret at the end of the new content.
-  useComposerDraftStore
-    .getState()
-    .replaceDraft(
-      address,
-      appendBlocks(current.content, [
-        { type: "paragraph", content: [{ type: "text", text }] },
-      ]),
-      null,
-    );
+  appendBlocksToChatDraft({ epicId: taskId, chatId: bot.id }, [
+    { type: "paragraph", content: [{ type: "text", text }] },
+  ]);
   openBotTab(taskId, bot, sessionHostId, null);
 }
 
@@ -241,8 +238,9 @@ export function showTaskPanel(
   if (threadFilter !== null) {
     useTaskPanelStore.getState().setThreadFilter(tabId, threadFilter);
   }
-  // A phone draws no column: the panel is a drawer over the task.
-  if (isMobileViewport()) {
+  // Mobile and side-by-side tasks draw no inline column: the panel is a modal
+  // drawer in front of the task.
+  if (usesModalTaskPanel(tabId)) {
     useLeftPanelStore
       .getState()
       .setActivePanelId(tabId, drawerPanelForTaskPanelView(view));
@@ -276,9 +274,11 @@ export function showTaskPanelThreads(taskId: string): void {
  */
 export function useTaskPanelViewReachable(view: TaskPanelView): boolean {
   const phone = useIsMobileViewport();
+  const inSideBySide = useFocusedTabInTopLevelSplit();
   const overrides = usePanelVisibilityOverrides();
   return (
     phone ||
+    inSideBySide ||
     railPanelForTaskPanelView(
       view,
       (panelId) => overrides[panelId] === false,
@@ -289,7 +289,7 @@ export function useTaskPanelViewReachable(view: TaskPanelView): boolean {
 /** Opens an artifact beside the chat, in the task's side pane. */
 export function openTaskArtifact(
   epicId: string,
-  artifact: ArtifactProjection,
+  artifact: Pick<ArtifactProjection, "id" | "kind" | "title">,
   sessionHostId: string,
 ): void {
   if (!isOpenableEpicNodeKind(artifact.kind)) return;
@@ -316,18 +316,18 @@ export function openAgentChat(
   sessionHostId: string,
   chat: TaskChatRow,
   mobileTarget: MobileTileOpenTarget | null,
-): void {
-  openChatTile(
-    taskId,
-    taskChatTileRef({
+): TranscriptJumpPlacement | null {
+  return openTaskChatInPane(
+    {
       taskId,
       chatId: chat.id,
       name: displayTitle(chat.title, "agent"),
       ownerHostId: chat.hostId,
       ownerUserId: chat.userId,
       sessionHostId,
-    }),
+    },
     mobileTarget,
+    "threads",
   );
 }
 
@@ -345,34 +345,30 @@ export function openTaskChat(
   taskId: string,
   chatId: string,
   mobileTarget: MobileTileOpenTarget | null,
-): boolean {
+): TranscriptJumpPlacement | null {
   const handle = getOpenEpicRegistry().peek(taskId);
-  if (handle === null) return false;
+  if (handle === null) return null;
   const state = handle.store.getState();
   const chat = chatRow(state.chats.byId, chatId);
-  if (chat === null) return false;
-  const role = settledTaskChatRole(
-    classifiableChat(chat),
-    taskChatCensus(state),
-  );
-  if (role === null) return false;
+  if (chat === null) return null;
+  const role = taskChatRole(state, chatId);
+  if (role === null) return null;
   if (role === "bot") {
     const bot = taskChatRowOf(chat, state.chatRecordStarters);
-    if (bot.pendingMove) return false;
-    openBotTab(taskId, bot, handle.hostId, null);
-    return true;
+    return openBotTab(taskId, bot, handle.hostId, mobileTarget);
   }
-  const node = taskChatTileRef({
-    taskId,
-    chatId,
-    // An artifact's chat has no bot, so it keeps the general "Untitled agent".
-    name: displayTitle(chat.title, role === "artifact-chat" ? "chat" : role),
-    ownerHostId: chat.hostId,
-    ownerUserId: chat.userId,
-    sessionHostId: handle.hostId,
-  });
-  openChatTile(taskId, node, mobileTarget);
-  return true;
+  return openTaskChatInPane(
+    {
+      taskId,
+      chatId,
+      name: chatTitleIn(role, chat.title),
+      ownerHostId: chat.hostId,
+      ownerUserId: chat.userId,
+      sessionHostId: handle.hostId,
+    },
+    mobileTarget,
+    "threads",
+  );
 }
 
 /**
@@ -393,23 +389,17 @@ export function openListedTaskChat(
 ): boolean {
   const handle = getOpenEpicRegistry().peek(taskId);
   if (handle === null) return false;
-  const node = taskChatTileRef({
-    taskId,
-    chatId: chat.chatId,
-    name: displayTitle(chat.name, "chat"),
-    ownerHostId: chat.ownerHostId,
-    ownerUserId: chat.ownerUserId,
-    sessionHostId: handle.hostId,
-  });
-  openChatTile(taskId, node, mobileTarget);
+  openTaskChatInPane(
+    {
+      taskId,
+      chatId: chat.chatId,
+      name: displayTitle(chat.name, "chat"),
+      ownerHostId: chat.ownerHostId,
+      ownerUserId: chat.ownerUserId,
+      sessionHostId: handle.hostId,
+    },
+    mobileTarget,
+    "threads",
+  );
   return true;
-}
-
-function openChatTile(
-  taskId: string,
-  node: EpicCanvasTileRef,
-  mobileTarget: MobileTileOpenTarget | null,
-): void {
-  if (openInMobileTile(taskId, node, mobileTarget)) return;
-  openInSidePane(taskId, node);
 }

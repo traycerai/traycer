@@ -11,6 +11,9 @@ import type {
   LandingPlacementTarget,
 } from "@/lib/composer/landing-placement";
 import type { DraftDocument } from "@traycer/protocol/host";
+// The first load of this module's graph can outlast a case's time limit on a
+// busy machine. Loaded here, it counts against no case.
+import "../new-conversation-modal";
 
 // Keep the query policy's symbol identity through the two renderer imports.
 vi.mock("@/lib/query/condition-poll-episode-coordinator", (importOriginal) =>
@@ -21,9 +24,7 @@ vi.mock("@/lib/composer/landing-placement", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/lib/composer/landing-placement")
   >()),
-  resolveLandingPlacement: (
-    target: LandingPlacementTarget,
-  ): LandingPlacement =>
+  resolveLandingPlacement: (target: LandingPlacementTarget): LandingPlacement =>
     target.resolvedHostId === null || target.client === null
       ? { kind: "refused", message: "no host" }
       : { kind: "ready", hostId: target.resolvedHostId, client: target.client },
@@ -80,7 +81,12 @@ it.each(["preferences", "host list with saved run settings"] as const)(
     if (source !== "preferences") {
       await sender.act(async () => {
         senderStore.getState().setNewChatOwnerHostId("epic-1", "host-a");
-        senderDrafts.newChatDraftRememberSynced(draftId, 1, patch.generation);
+        senderDrafts.newChatDraftRememberSynced(
+          draftId,
+          1,
+          patch.generation,
+          undefined,
+        );
         await main.flush();
       });
     }

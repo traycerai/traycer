@@ -56,7 +56,7 @@ interface TextFieldSelection {
   readonly selectionEnd: number;
 }
 
-interface TextFieldRead {
+export interface TextFieldRead {
   readonly kind: "textRead";
   readonly editSeq: number;
   readonly documentToken: string;
@@ -612,12 +612,49 @@ export class TextFieldMirror {
 
   /**
    * Whether taking `snapshot` in place of the mirror drops typing: what its
-   * refusal takes back (`refusalDropsTyping`), otherwise what was never sent.
+   * refusal takes back (`refusalDropsTyping`), otherwise what was never sent
+   * or goes with its document (`newDocumentDropsTyping`).
    */
   dropsTyping(snapshot: TextFieldSnapshot, lastSentSequence: number): boolean {
     return snapshot.refusedSeq === null
-      ? this.typedAfter(this.sentThrough(lastSentSequence))
+      ? this.typedAfter(this.sentThrough(lastSentSequence)) ||
+          this.newDocumentDropsTyping(snapshot)
       : this.refusalDropsTyping(snapshot.appliedSeq);
+  }
+
+  /**
+   * Whether `snapshot` is of another document while sent edits are still on
+   * their way. They name the one before, so the host refuses them when they
+   * get there, and by then nothing here knows of them.
+   */
+  private newDocumentDropsTyping(snapshot: TextFieldSnapshot): boolean {
+    return (
+      this.documentToken !== null &&
+      this.documentToken !== snapshot.documentToken &&
+      this.refusalDropsTyping(snapshot.appliedSeq)
+    );
+  }
+
+  /**
+   * Whether `snapshot` shows exactly what the pending work through `editSeq`
+   * was predicted to leave.
+   */
+  showsThrough(editSeq: number, snapshot: TextFieldSnapshot): boolean {
+    const count =
+      this.pending.findLastIndex((operation) => operation.editSeq <= editSeq) +
+      1;
+    return (
+      count !== 0 &&
+      !this.awaitingSnapshot &&
+      this.premiseHolds(count, snapshot)
+    );
+  }
+
+  /** The text pending operation `seq` inserts, if it is a plain insertion. */
+  insertedText(seq: number): string | null {
+    return this.plainInsertion(seq)
+      ? (this.predictions.get(seq)?.text ?? null)
+      : null;
   }
 
   /** The first caret read still waiting for the page, or `null`. */
@@ -1008,6 +1045,7 @@ export class TextFieldMirror {
       this.documentToken !== snapshot.documentToken ||
       this.targetToken !== snapshot.targetToken;
     const initial = windowValue(snapshot);
+    const leftBehind = this.newDocumentDropsTyping(snapshot);
     if (changed) {
       this.documentToken = snapshot.documentToken;
       this.targetToken = snapshot.targetToken;
@@ -1016,7 +1054,8 @@ export class TextFieldMirror {
     if (snapshot.refusedSeq !== null)
       return this.restartAfterRefusal(snapshot, initial);
     // Typing for another field is never replayed here; dropping it is told.
-    const lost = changed && this.retargetDropsTyping(lastSentSequence);
+    const lost =
+      leftBehind || (changed && this.retargetDropsTyping(lastSentSequence));
     if (this.awaitingSnapshot) {
       if (changed) this.pending = [];
       const reconciliation = this.rebuildTail(

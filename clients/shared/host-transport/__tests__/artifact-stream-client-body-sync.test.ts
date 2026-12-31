@@ -113,6 +113,8 @@ function attach(): {
       onDocAck: () => {},
       onAwareness: () => {},
       onUnavailable: () => {},
+      onSessionRecords: () => {},
+      onPlacedRefused: () => {},
       onBodySync: (frame) =>
         seen.push({
           artifactId: frame.artifactId,

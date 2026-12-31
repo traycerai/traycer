@@ -1,3 +1,6 @@
+import { landingReturnSchema } from "@traycer-clients/shared/landing-send-operations";
+import { MAX_EARLIER_KEPT_EDITS } from "./window-types";
+import { parseLandingMirrorSaves } from "@traycer-clients/shared/landing-draft-projection";
 /**
  * Pure parsers for the per-window state shapes in `window-types.ts`. They
  * live with the contracts (no electron imports) so the IPC boundary
@@ -120,6 +123,15 @@ export function parseLandingDraft(
     return null;
   }
   const obj = value as Record<string, unknown>;
+  const source = parseJsonRecord(obj.keptSource);
+  const earlier = Array.isArray(source?.earlier)
+    ? source.earlier
+        .slice(-MAX_EARLIER_KEPT_EDITS)
+        .filter(
+          (value): value is string =>
+            typeof value === "string" && /^[a-f0-9]{64}$/.test(value),
+        )
+    : [];
   if (typeof obj.id !== "string") {
     return null;
   }
@@ -144,6 +156,7 @@ export function parseLandingDraft(
     return null;
   }
   const returnedSandbox = parseJsonValue(obj.returnedSandbox) ?? null;
+  const keptWorkspace = parseJsonValue(obj.keptWorkspace) ?? null;
   const sandboxSetupFixFile = parseJsonValue(obj.sandboxSetupFixFile);
   const sandboxSetupOrigin = parseJsonValue(obj.sandboxSetupOrigin);
   const sandboxSetupStage = parseJsonValue(obj.sandboxSetupStage);
@@ -175,8 +188,32 @@ export function parseLandingDraft(
     ...(typeof obj.namedHostId === "string" && obj.namedHostId.length > 0
       ? { namedHostId: obj.namedHostId }
       : {}),
+    ...(typeof obj.ruleHostId === "string" && obj.ruleHostId.length > 0
+      ? { ruleHostId: obj.ruleHostId }
+      : {}),
+    ...(keptWorkspace === null ? {} : { keptWorkspace }),
     ...(typeof obj.mirrorHostId === "string" && obj.mirrorHostId.length > 0
       ? { mirrorHostId: obj.mirrorHostId }
+      : {}),
+    ...parseLandingMirrorSaves(obj),
+    ...(typeof obj.authoredDigest === "string" &&
+    /^[a-f0-9]{64}$/.test(obj.authoredDigest)
+      ? { authoredDigest: obj.authoredDigest }
+      : {}),
+    ...(source &&
+    typeof source.draftId === "string" &&
+    typeof source.digest === "string" &&
+    /^[a-f0-9]{64}$/.test(source.digest)
+      ? {
+          keptSource: {
+            draftId: source.draftId,
+            digest: source.digest,
+            ...(earlier.length ? { earlier } : {}),
+          },
+        }
+      : {}),
+    ...(obj.keepSubmittedContent === true
+      ? { keepSubmittedContent: true }
       : {}),
     ...(obj.closedOnThisDevice === true ? { closedOnThisDevice: true } : {}),
     ...(obj.localContentEdit === true ? { localContentEdit: true } : {}),
@@ -196,14 +233,32 @@ export function parseLandingDraft(
   };
 }
 
-export function parseLandingDrafts(
+export function parseLandingDrafts(value: unknown) {
+  return readLandingDrafts(value, "renderer");
+}
+export function parseSavedLandingDrafts(value: unknown) {
+  return readLandingDrafts(value, "disk");
+}
+function readLandingDrafts(
   value: unknown,
+  source: "disk" | "renderer",
 ): readonly PerWindowLandingDraft[] {
   if (!Array.isArray(value)) {
     return [];
   }
   return value.flatMap((entry) => {
     const parsed = parseLandingDraft(entry);
+    // The same parser also accepts renderer updates. Only main can mint proof.
+    if (
+      parsed &&
+      source === "disk" &&
+      entry &&
+      typeof entry === "object" &&
+      "returnedMirror" in entry
+    ) {
+      const marker = landingReturnSchema.safeParse(entry.returnedMirror);
+      if (marker.success) return [{ ...parsed, returnedMirror: marker.data }];
+    }
     return parsed === null ? [] : [parsed];
   });
 }

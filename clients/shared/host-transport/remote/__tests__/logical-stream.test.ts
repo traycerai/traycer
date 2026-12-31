@@ -3,6 +3,7 @@ import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol"
 import type {
   StreamCloseReason,
   StreamConnectionStatus,
+  StreamDialCapture,
   StreamFrameEnvelope,
 } from "../../i-stream-session";
 import { QosClass } from "@traycer/protocol/host-transport/mux";
@@ -48,6 +49,24 @@ function createStream(
 }
 
 describe("LogicalStream", () => {
+  // On this computer's host the question leaves inside the call that asks it,
+  // so whoever wants to know its connection comes after it.
+  it("tells which connection its question first left on, asked before or after it left", () => {
+    const stream = createStream([], []);
+    const first = { enqueuedAt: 1, grantedAt: 1, openedAt: 2 };
+    const later = { enqueuedAt: 5, grantedAt: 5, openedAt: 6 };
+    const before: StreamDialCapture = { dial: undefined };
+    const after: StreamDialCapture = { dial: undefined };
+
+    stream.captureFirstSubscribeDial(before);
+    stream.noteOpenRequestSent({ dialTiming: first });
+    stream.noteOpenRequestSent({ dialTiming: later });
+    stream.captureFirstSubscribeDial(after);
+
+    expect(before.dial).toBe(first);
+    expect(after.dial).toBe(first);
+  });
+
   // This transport has no subscribe ack, so the first inbound frame is what
   // opens the stream. The ORDER is the contract the local session already
   // keeps: `open` is reported before the frame is handed on. A consumer that

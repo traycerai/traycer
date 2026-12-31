@@ -26,6 +26,16 @@ import {
 } from "./use-landing-composer-actions.fixture";
 
 import {
+  deviceFile,
+  docOfDeviceFiles,
+  type DeviceFile,
+} from "@/lib/composer/__tests__/file-computer-fixtures";
+import {
+  installHostDirectoryRows,
+  sandboxHostEntry,
+} from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
+import { resetHostConnectionRegistryForTest } from "@traycer-clients/shared/host-client/host-connection-registry";
+import {
   clearLandedInitialChats,
   useInitialChatLanded,
 } from "@/lib/epics/landed-initial-chats";
@@ -48,8 +58,9 @@ import { epicDisplayTitle } from "@/lib/display-title";
 import { createEpicName } from "@/lib/epic-name";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { refuseViewStorage } from "@/stores/courier/__tests__/refuse-view-storage";
+import { persistKey, STORE_KEYS } from "@/lib/persist";
 import {
-  setNewBotsDetailedView,
+  setDefaultDetailedView,
   useCourierDetailedView,
 } from "@/stores/courier/courier-detailed-view-store";
 import {
@@ -72,6 +83,14 @@ import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
 import { useTabsStore } from "@/stores/tabs/store";
 import { useHostLocalTasksStore } from "@/stores/layout/host-local-tasks-store";
 import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
+import {
+  landingDraftAdmission,
+  landingDraftPresentation,
+} from "@/lib/drafts/landing-draft-retirement";
+import {
+  landingDraftRetirementPrefix,
+  readLandingRetirementAt,
+} from "@/lib/persist/legacy-landing-draft-retirements";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
 import { tabItemId, type SplitStripItem } from "@/stores/tabs/layout";
 import {
@@ -84,6 +103,8 @@ import {
   type WorktreeStagingKey,
 } from "@/stores/worktree/worktree-intent-staging-store";
 import { QueryClient } from "@tanstack/react-query";
+import { createAppQueryClient } from "@/lib/query-client";
+import { useWorktreeListBindingsForEpic } from "@/hooks/worktree/use-worktree-list-bindings-for-epic-query";
 import {
   act,
   cleanup,
@@ -106,6 +127,7 @@ import {
   clearEpicCreateSeedPending,
   EPIC_CREATE_SEED_HOLD_TIMEOUT_MS,
   readEpicCreateSeed,
+  releaseEpicCreateSeed,
 } from "@/lib/worktree/pending-epic-create-seeds";
 import * as cloudImageRecovery from "@/lib/drafts/cloud-draft-image-recovery";
 import { HostTransportFailureError } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -181,6 +203,314 @@ function foldedChatMarkedLanded(): boolean {
   return renderHook(() => useInitialChatLanded(TEST_HOST_ID, epicId, chatId))
     .result.current;
 }
+
+// First in the file: a desktop case below leaves its bridge installed.
+describe("useLandingComposerActions: the first message's files", () => {
+  setupLandingComposerActions();
+
+  afterEach(() => {
+    resetHostConnectionRegistryForTest();
+    imageStoreMocks.hasLandingImageBytes.mockReset();
+    imageStoreMocks.hasLandingImageBytes.mockReturnValue(false);
+  });
+
+  function editorWithFile(file: DeviceFile): ComposerPromptEditorHandle {
+    const content: JsonContent = {
+      type: "doc",
+      content: [
+        ...(jsonContentForPrompt(SUBMITTED_PROMPT).content ?? []),
+        ...(docOfDeviceFiles([file]).content ?? []),
+      ],
+    };
+    return {
+      ...editorHandleForPrompt(SUBMITTED_PROMPT),
+      getJSON: () => content,
+    };
+  }
+
+  function holdOnDevice(file: DeviceFile): void {
+    imageStoreMocks.hasLandingImageBytes.mockImplementation(
+      (hash) => hash === file.hash,
+    );
+    imageStoreMocks.getImageBytes.mockResolvedValue(file.bytes);
+  }
+
+  function methodsSent(): string[] {
+    return landingMocks.request.mock.calls.map(([method]) => method);
+  }
+
+  function submitDraftWithFile(file: DeviceFile, draftId: string) {
+    useLandingDraftStore.getState().createDraftWithId(draftId, null);
+    const queryClient = newLandingQueryClient();
+    const { result } = renderHook(
+      () => useLandingComposerActions(useTestPlacementTarget()),
+      { wrapper: queryClientWrapper(queryClient) },
+    );
+    // The press that opens the task, then its Send.
+    const submit = (): void => {
+      const runtime = draftRuntimeRegistry.getOrHydrate(draftId);
+      if (runtime === null) throw new Error("expected draft runtime");
+      const editor = editorWithFile(file);
+      act(() => {
+        result.current.beginTask({
+          runtime,
+          content: editor.getJSON(),
+          hostId: TEST_HOST_ID,
+          toolbar: defaultToolbar(),
+          slashCatalog: null,
+        });
+      });
+      act(() => {
+        result.current.submit({
+          draftId,
+          editor,
+          slashCatalog: null,
+          owner: null,
+          settled: null,
+          toolbar: defaultToolbar(),
+        });
+      });
+    };
+    submit();
+    return { submit, queryClient };
+  }
+
+  it("creates only once the computer has the file it lacked", async () => {
+    const file = await deviceFile("a.csv");
+    holdOnDevice(file);
+    const answer = deferred<{ missing: string[]; unread: string[] }>();
+    let stored = false;
+    landingMocks.request.mockImplementation((method) => {
+      if (method === "drafts.findFiles") {
+        return stored
+          ? Promise.resolve({ missing: [], unread: [] })
+          : answer.promise;
+      }
+      if (method === "drafts.putBlob") {
+        stored = true;
+        return Promise.resolve({ ok: true });
+      }
+      return Promise.resolve({ roomInfo: null });
+    });
+
+    const { queryClient } = submitDraftWithFile(file, "draft-files");
+    await waitFor(() => expect(methodsSent()).toContain("drafts.findFiles"));
+    expect(methodsSent()).not.toContain("epic.create");
+
+    answer.resolve({ missing: [file.hash], unread: [] });
+    await waitFor(() => expect(methodsSent()).toContain("epic.create"));
+
+    expect(
+      methodsSent().filter(
+        (method) => method === "drafts.putBlob" || method === "epic.create",
+      ),
+    ).toEqual(["drafts.putBlob", "epic.create"]);
+    const create = landingMocks.request.mock.calls.find(
+      ([method]) => method === "epic.create",
+    );
+    expect(JSON.stringify(create?.[1])).toContain(file.hash);
+    queryClient.clear();
+  });
+
+  it("says on the draft why nothing was created, and asks again on the next Send", async () => {
+    installHostDirectoryRows([
+      sandboxHostEntry(TEST_HOST_ID, { id: "team-1", name: "Team" }),
+    ]);
+    const file = await deviceFile("a.csv");
+    landingMocks.request.mockImplementation((method) =>
+      Promise.resolve(
+        method === "drafts.findFiles"
+          ? { missing: [file.hash], unread: [] }
+          : { roomInfo: null },
+      ),
+    );
+
+    const { submit, queryClient } = submitDraftWithFile(
+      file,
+      "draft-files-stopped",
+    );
+    const runtime = draftRuntimeRegistry.getOrHydrate("draft-files-stopped");
+    if (runtime === null) throw new Error("expected draft runtime");
+    await waitFor(() =>
+      expect(runtime.store.getState().isSubmitting).toBe(false),
+    );
+
+    // `failed` is what puts Retry beside the reason.
+    expect(runtime.pendingTask.view.getState()).toMatchObject({
+      failed: true,
+      deliveryError: "a.csv isn't available.",
+    });
+    const asked = ["drafts.findFiles", "drafts.readFile"];
+    expect(methodsSent()).toEqual(asked);
+
+    submit();
+    await waitFor(() => expect(methodsSent()).toEqual([...asked, ...asked]));
+    queryClient.clear();
+  });
+
+  it("uploads a setup's log before it asks about the files", async () => {
+    const file = await deviceFile("setup.log");
+    landingMocks.request.mockImplementation((method) =>
+      Promise.resolve(
+        method === "drafts.findFiles"
+          ? { missing: [], unread: [] }
+          : { roomInfo: null },
+      ),
+    );
+    const preparation = deferred<void>();
+    fixFileMocks.prepare.mockReturnValue(preparation.promise);
+    useLandingDraftStore
+      .getState()
+      .createDraftWithId("draft-fix-file-asked", null);
+    useLandingDraftStore.setState((state) => ({
+      drafts: state.drafts.map((draft) => ({
+        ...draft,
+        sandboxSetupFixFile: {
+          environmentId: "env-1",
+          versionId: "version-1",
+          buildId: "build-1",
+          nodeId: "node-1",
+        },
+      })),
+    }));
+    const queryClient = newLandingQueryClient();
+    const { result } = renderHook(
+      () => useLandingComposerActions(useTestPlacementTarget()),
+      { wrapper: queryClientWrapper(queryClient) },
+    );
+
+    act(() => {
+      result.current.submit({
+        draftId: "draft-fix-file-asked",
+        editor: editorWithFile(file),
+        slashCatalog: null,
+        owner: null,
+        settled: null,
+        toolbar: defaultToolbar(),
+      });
+    });
+    await waitFor(() => expect(fixFileMocks.prepare).toHaveBeenCalledTimes(1));
+    expect(methodsSent()).not.toContain("drafts.findFiles");
+
+    preparation.resolve();
+    await waitFor(() => expect(methodsSent()).toContain("epic.create"));
+
+    expect(
+      methodsSent().filter(
+        (method) => method === "drafts.findFiles" || method === "epic.create",
+      ),
+    ).toEqual(["drafts.findFiles", "epic.create"]);
+    queryClient.clear();
+  });
+
+  function createHook() {
+    const queryClient = newLandingQueryClient();
+    const { result } = renderHook(
+      () => useLandingComposerActions(useTestPlacementTarget()),
+      { wrapper: queryClientWrapper(queryClient) },
+    );
+    const submitFileDraft = (draftId: string, file: DeviceFile): void => {
+      useLandingDraftStore.getState().createDraftWithId(draftId, null);
+      const runtime = draftRuntimeRegistry.getOrHydrate(draftId);
+      if (runtime === null) throw new Error("expected draft runtime");
+      const editor = editorWithFile(file);
+      act(() => {
+        result.current.beginTask({
+          runtime,
+          content: editor.getJSON(),
+          hostId: TEST_HOST_ID,
+          toolbar: defaultToolbar(),
+          slashCatalog: null,
+        });
+      });
+      act(() => {
+        result.current.submit({
+          draftId,
+          editor,
+          slashCatalog: null,
+          owner: null,
+          settled: null,
+          toolbar: defaultToolbar(),
+        });
+      });
+    };
+    return { result, submitFileDraft, queryClient };
+  }
+
+  it.each(["accepted", "refused"] as const)(
+    "reports isPending while supplying files and clears it once the %s attempt settles",
+    async (outcome) => {
+      if (outcome === "refused") {
+        installHostDirectoryRows([
+          sandboxHostEntry(TEST_HOST_ID, { id: "team-1", name: "Team" }),
+        ]);
+      }
+      const file = await deviceFile(`pending-${outcome}.csv`);
+      const answer = deferred<{ missing: string[]; unread: string[] }>();
+      landingMocks.request.mockImplementation((method) =>
+        method === "drafts.findFiles"
+          ? answer.promise
+          : Promise.resolve({ roomInfo: null }),
+      );
+      const { result, submitFileDraft, queryClient } = createHook();
+
+      submitFileDraft(`draft-pending-${outcome}`, file);
+      await waitFor(() => expect(methodsSent()).toEqual(["drafts.findFiles"]));
+      expect(result.current.isPending).toBe(true);
+
+      answer.resolve({
+        missing: outcome === "refused" ? [file.hash] : [],
+        unread: [],
+      });
+      await waitFor(() => expect(result.current.isPending).toBe(false));
+      if (outcome === "refused") {
+        expect(methodsSent()).toEqual(["drafts.findFiles", "drafts.readFile"]);
+      } else {
+        expect(methodsSent()).toContain("epic.create");
+      }
+      queryClient.clear();
+    },
+  );
+
+  it("keeps isPending true when an older attempt settles after a newer one started", async () => {
+    installHostDirectoryRows([
+      sandboxHostEntry(TEST_HOST_ID, { id: "team-1", name: "Team" }),
+    ]);
+    const firstFile = await deviceFile("first.csv");
+    const secondFile = await deviceFile("second.csv");
+    const firstAnswer = deferred<{ missing: string[]; unread: string[] }>();
+    const secondAnswer = deferred<{ missing: string[]; unread: string[] }>();
+    let findCalls = 0;
+    landingMocks.request.mockImplementation((method) => {
+      if (method === "drafts.findFiles") {
+        findCalls += 1;
+        return findCalls === 1 ? firstAnswer.promise : secondAnswer.promise;
+      }
+      return Promise.resolve({ roomInfo: null });
+    });
+    const { result, submitFileDraft, queryClient } = createHook();
+
+    submitFileDraft("draft-older", firstFile);
+    await waitFor(() => expect(findCalls).toBe(1));
+    expect(result.current.isPending).toBe(true);
+
+    submitFileDraft("draft-newer", secondFile);
+    await waitFor(() => expect(findCalls).toBe(2));
+    expect(result.current.isPending).toBe(true);
+
+    firstAnswer.resolve({ missing: [firstFile.hash], unread: [] });
+    const olderRuntime = draftRuntimeRegistry.getOrHydrate("draft-older");
+    if (olderRuntime === null) throw new Error("expected older draft runtime");
+    await waitFor(() =>
+      expect(olderRuntime.store.getState().isSubmitting).toBe(false),
+    );
+    expect(result.current.isPending).toBe(true);
+
+    secondAnswer.resolve({ missing: [secondFile.hash], unread: [] });
+    await waitFor(() => expect(result.current.isPending).toBe(false));
+    queryClient.clear();
+  });
+});
 
 describe("useLandingComposerActions", () => {
   setupLandingComposerActions();
@@ -630,7 +960,7 @@ describe("useLandingComposerActions", () => {
   }
 
   it("puts the new task's first chat in Detailed view when new bots default to it", async () => {
-    setNewBotsDetailedView(true);
+    setDefaultDetailedView(true);
     const queryClient = newLandingQueryClient();
     const { result } = mountLanding(queryClient);
 
@@ -640,23 +970,26 @@ describe("useLandingComposerActions", () => {
     });
 
     expect(viewOfFoldedChat()).toBe(true);
+    expect(
+      localStorage.getItem(persistKey(STORE_KEYS.courierDetailedView)),
+    ).toBeNull();
 
-    setNewBotsDetailedView(false);
+    setDefaultDetailedView(false);
     queryClient.clear();
   });
 
-  it("gives the first chat the view shown when Send was pressed, though the default changes while the restored image's bytes are read", async () => {
+  it("follows the default changed while the restored image's bytes are read", async () => {
     setSingleWorkspace();
     imageStoreMocks.sessionImageBytes.mockReturnValue(null);
     const imageGate = deferred<Uint8Array | undefined>();
     imageStoreMocks.getImageBytes.mockReturnValue(imageGate.promise);
-    setNewBotsDetailedView(true);
+    setDefaultDetailedView(true);
     const queryClient = newLandingQueryClient();
     const { result } = mountLanding(queryClient);
 
     pressSend(result, editorHandleForHashImage("hash-restored", "restored"));
     expect(epicCreateSent()).toBe(false);
-    setNewBotsDetailedView(false);
+    setDefaultDetailedView(false);
     await act(async () => {
       imageGate.resolve(HELLO_BYTES);
       await imageGate.promise;
@@ -665,12 +998,15 @@ describe("useLandingComposerActions", () => {
       expect(epicCreateSent()).toBe(true);
     });
 
-    expect(viewOfFoldedChat()).toBe(true);
+    expect(viewOfFoldedChat()).toBe(false);
+    expect(
+      localStorage.getItem(persistKey(STORE_KEYS.courierDetailedView)),
+    ).toBeNull();
     queryClient.clear();
   });
 
   it("still sends the task when this device's storage refuses the view's records", async () => {
-    setNewBotsDetailedView(true);
+    setDefaultDetailedView(true);
     const allowWrites = refuseViewStorage();
     const queryClient = newLandingQueryClient();
     try {
@@ -687,7 +1023,7 @@ describe("useLandingComposerActions", () => {
     } finally {
       allowWrites();
     }
-    setNewBotsDetailedView(false);
+    setDefaultDetailedView(false);
     queryClient.clear();
   });
 
@@ -3326,11 +3662,7 @@ describe("useLandingComposerActions", () => {
           })
         : Promise.resolve({}),
     );
-    // `gcTime: Infinity` for the same reason as the accepted-create control
-    // below: under the shared `gcTime: 0` the observer-less seed is collected
-    // the moment it is written, so the rollback assertion at the end of this
-    // test would read `undefined` whether or not a rollback happened. It did
-    // exactly that on first run, and only the control caught it.
+    // Keep the unobserved seed alive so only rollback can remove it.
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false, gcTime: Infinity } },
     });
@@ -3410,68 +3742,106 @@ describe("useLandingComposerActions", () => {
     queryClient.clear();
   });
 
-  it("keeps the optimistic binding seed when the create is ACCEPTED", async () => {
-    // The positive control for the rollback above, and it is load-bearing:
-    // `toBeUndefined()` passes just as well if the seed is never written - if
-    // the staged folders did not reach `buildOptimisticWorkspaceBindingRows`,
-    // or the key is built differently than this test builds it. This row
-    // proves the key and the seed are real, so the other row's absence is a
-    // rollback rather than a miss.
-    setSingleWorkspace();
-    landingMocks.request.mockImplementation((method) =>
-      method === "epic.create"
-        ? Promise.resolve({ roomInfo: null })
-        : Promise.resolve({}),
-    );
-    // `gcTime: Infinity`, unlike every other case in this file. The seed is a
-    // `setQueryData` with no observer in this harness - no epic route is
-    // mounted to subscribe to it - and under the shared `gcTime: 0` such an
-    // entry is collected the instant it is written. Reading it back would then
-    // answer `undefined` whether or not the rollback ran, which is exactly how
-    // the refusal assertion below first passed while proving nothing.
-    const queryClient = new QueryClient({
-      defaultOptions: { queries: { retry: false, gcTime: Infinity } },
-    });
-    const { result } = renderHook(
-      () => useLandingComposerActions(useTestPlacementTarget()),
-      {
-        wrapper: queryClientWrapper(queryClient),
-      },
-    );
-
-    act(() => {
-      result.current.submit({
-        draftId: null,
-        editor: editorHandleForPrompt("accepted create"),
-        slashCatalog: null,
-        owner: null,
-        settled: null,
-        toolbar: defaultToolbar(),
+  it.each(["local", "early empty listing", "deferred worktree"])(
+    "keeps the folder visible and resolves Git on first open after create (%s)",
+    async (scenario) => {
+      setGlobalWorkspaceFolders({
+        folders: [WORKSPACE_PATH],
+        folderInfoByPath: {
+          [WORKSPACE_PATH]: {
+            path: WORKSPACE_PATH,
+            name: "local",
+            repoIdentifier: null,
+            hostId: TEST_HOST_ID,
+          },
+        },
       });
-    });
-    await waitFor(() => {
-      expect(
-        landingMocks.request.mock.calls.some(
-          (call) => call[0] === "epic.create",
-        ),
-      ).toBe(true);
-    });
-    await act(async () => {
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-
-    expect(
-      queryClient.getQueryData(
-        hostQueryKeys.method(TEST_HOST_ID, "worktree.listBindingsForEpic", {
-          epicId: createdEpicIdFromRequests(),
-        }),
-      ),
-    ).toEqual({
-      rows: [expect.objectContaining({ workspacePath: WORKSPACE_PATH })],
-    });
-    queryClient.clear();
-  });
+      const held = scenario === "deferred worktree";
+      if (held) {
+        recordNegotiatedHostManifest(TEST_HOST_ID, {
+          "epic.create": { major: 1, minor: 2 },
+        });
+        useWorktreeIntentStagingStore
+          .getState()
+          .setIntent(
+            { surface: "landing", hostId: TEST_HOST_ID, draftId: null },
+            worktreeIntentFor(WORKSPACE_PATH, "feature"),
+          );
+      }
+      const issued = deferred<void>();
+      const create = deferred<unknown>();
+      const listing = deferred<unknown>();
+      landingMocks.request.mockImplementation((method) => {
+        if (method === "epic.create") {
+          issued.resolve();
+          return create.promise;
+        }
+        if (method === "worktree.listBindingsForEpic") return listing.promise;
+        return Promise.resolve({});
+      });
+      const queryClient = createAppQueryClient();
+      onTestFinished(() => queryClient.clear());
+      const wrapper = queryClientWrapper(queryClient);
+      const { result } = renderHook(
+        () => useLandingComposerActions(useTestPlacementTarget()),
+        { wrapper },
+      );
+      await act(async () => {
+        result.current.submit({
+          draftId: null,
+          editor: editorHandleForPrompt(SUBMITTED_PROMPT),
+          slashCatalog: null,
+          owner: null,
+          settled: null,
+          toolbar: defaultToolbar(),
+        });
+        await issued.promise;
+      });
+      const { epicId, chatId } = foldedCreateIds();
+      const queryKey = hostQueryKeys.method(
+        TEST_HOST_ID,
+        "worktree.listBindingsForEpic",
+        { epicId },
+      );
+      const seed = queryClient.getQueryData(queryKey);
+      expect(seed).toMatchObject({
+        rows: [{ workspacePath: WORKSPACE_PATH, isGitResolvePending: true }],
+      });
+      if (scenario !== "local") {
+        await queryClient.fetchQuery({
+          queryKey,
+          staleTime: 0,
+          queryFn: () => ({ rows: [] }),
+        });
+      }
+      await act(async () => {
+        create.resolve({ roomInfo: null });
+        await create.promise;
+      });
+      expect(foldedChatMarkedLanded()).toBe(true);
+      const bindings = renderHook(
+        () => useWorktreeListBindingsForEpic({ epicId, enabled: true }),
+        { wrapper },
+      );
+      expect(bindings.result.current.data).toEqual(seed);
+      if (held) {
+        expect(bindings.result.current.isFetching).toBe(false);
+        act(() => releaseEpicCreateSeed(epicId, chatId));
+      }
+      const row = bindings.result.current.data?.rows[0];
+      if (!row) throw new Error("expected the picked folder");
+      const answer = {
+        rows: [{ ...row, isGitRepo: true, isGitResolvePending: false }],
+        folderlessCwd: null,
+      };
+      const read = queryClient.getQueryCache().find({ queryKey })?.promise;
+      await act(async () => {
+        listing.resolve(answer);
+        await read;
+      });
+      expect(queryClient.getQueryData(queryKey)).toEqual(answer);
+    },
+  );
 
   /**
    * `isPending`, the field `landing-composer.tsx`'s `isSubmitting` reads
@@ -3681,6 +4051,58 @@ describe("useLandingComposerActions", () => {
       // Its text is the one sent, but it is marked anew now: it stays.
       expect(hasDraft(draftId)).toBe(true);
       expect(introOf(draftId)).toEqual(remarked);
+      queryClient.clear();
+    });
+
+    it("keeps the draft available until the task takes its tab but a crash cannot restore it", async () => {
+      const draftId = markedDraft("phone-placing", TASK_INTRO, "Plan it");
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: 0 } },
+      });
+      const { result } = renderActions(queryClient);
+      const snapshot = new Map<string, string>();
+      const onCreated = vi.fn(() => {
+        for (const key of Object.keys(window.localStorage)) {
+          const stored = window.localStorage.getItem(key);
+          if (stored !== null) snapshot.set(key, stored);
+        }
+        return [
+          landingDraftAdmission(draftId),
+          landingDraftPresentation(draftId, undefined),
+        ];
+      });
+      await act(() =>
+        result.current.submit({
+          draftId,
+          onCreated,
+          editor: editorHandleForPrompt("Plan it"),
+          slashCatalog: null,
+          owner: null,
+          settled: null,
+          toolbar: defaultToolbar(),
+        }),
+      );
+      await waitFor(() => expect(hasDraft(draftId)).toBe(false));
+      expect(onCreated).toHaveReturnedWith(["retired", "allowed"]);
+      expect(landingDraftAdmission(draftId)).toBe("retired");
+      cleanup();
+      const receipt = [...snapshot.keys()].find(
+        (key) =>
+          key.startsWith(landingDraftRetirementPrefix) && key.endsWith(draftId),
+      );
+      if (!receipt) throw new Error("missing durable receipt during placement");
+      expect(
+        [...snapshot.entries()].some(
+          ([key, value]) =>
+            key.startsWith(browserLandingDraftKey()) && value.includes(draftId),
+        ),
+      ).toBe(true);
+      window.localStorage.clear();
+      for (const [key, value] of snapshot)
+        window.localStorage.setItem(key, value);
+      expect(readLandingRetirementAt(receipt)).toBeDefined();
+      await reloadDrafts();
+      expect(hasDraft(draftId)).toBe(false);
       queryClient.clear();
     });
 

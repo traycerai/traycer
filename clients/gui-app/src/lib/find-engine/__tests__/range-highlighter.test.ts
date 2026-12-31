@@ -1,10 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { RangeHighlighter } from "../range-highlighter";
+import { RangeHighlighter, THEME_HIGHLIGHT } from "../range-highlighter";
 
 class FakeHighlight {
-  readonly ranges: readonly Range[];
-  constructor(...ranges: readonly Range[]) {
+  readonly ranges: Range[];
+  constructor(...ranges: Range[]) {
     this.ranges = ranges;
+  }
+
+  add(range: Range): void {
+    this.ranges.push(range);
   }
 }
 
@@ -52,8 +56,8 @@ describe("RangeHighlighter", () => {
     document.body.append(hostA, hostB);
     const rangeA = rangeIn(rootA, "alpha");
     const rangeB = rangeIn(rootB, "bravo");
-    const first = new RangeHighlighter();
-    const second = new RangeHighlighter();
+    const first = new RangeHighlighter(THEME_HIGHLIGHT);
+    const second = new RangeHighlighter(THEME_HIGHLIGHT);
 
     first.paint(rootA, [rangeA], 0);
     second.paint(rootB, [rangeB], 0);
@@ -80,7 +84,7 @@ describe("RangeHighlighter", () => {
   it("clears its ranges without removing the root style until dispose", () => {
     const root = document.createElement("div");
     document.body.append(root);
-    const highlighter = new RangeHighlighter();
+    const highlighter = new RangeHighlighter(THEME_HIGHLIGHT);
     highlighter.paint(root, [rangeIn(root, "match")], 0);
     expect(registry.size).toBe(1);
     expect(document.head.querySelectorAll("style")).toHaveLength(1);
@@ -101,7 +105,7 @@ describe("paintRanges", () => {
     const rangeA = rangeIn(root, "alpha");
     const rangeB = rangeIn(root, "bravo");
     const rangeC = rangeIn(root, "charlie");
-    const highlighter = new RangeHighlighter();
+    const highlighter = new RangeHighlighter(THEME_HIGHLIGHT);
 
     highlighter.paintRanges(root, [rangeA, rangeB, rangeC], rangeB);
 
@@ -121,7 +125,7 @@ describe("paintRanges", () => {
     document.body.append(root);
     const rangeA = rangeIn(root, "alpha");
     const rangeB = rangeIn(root, "bravo");
-    const highlighter = new RangeHighlighter();
+    const highlighter = new RangeHighlighter(THEME_HIGHLIGHT);
     highlighter.paintRanges(root, [rangeA, rangeB], rangeA);
     expect(
       [...registry.keys()].some((name) =>
@@ -147,7 +151,7 @@ describe("paintRanges", () => {
     const root = document.createElement("div");
     document.body.append(root);
     const rangeA = rangeIn(root, "alpha");
-    const highlighter = new RangeHighlighter();
+    const highlighter = new RangeHighlighter(THEME_HIGHLIGHT);
     highlighter.paintRanges(root, [rangeA], rangeA);
     expect(registry.size).toBeGreaterThan(0);
 

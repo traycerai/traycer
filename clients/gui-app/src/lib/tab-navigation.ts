@@ -1,3 +1,8 @@
+import type { NestedFocusTarget } from "@/lib/epic-nested-focus-route";
+import type { TilePlacement } from "@/stores/epics/canvas/actions";
+import { TRANSCRIPT_JUMP_TTL_MS } from "@/stores/chats/chat-transcript-jump-store";
+import { deferDraftUntilBound } from "@/lib/drafts/defer-draft-until-bound";
+import { desktopSavedTabsPending } from "@/stores/tabs/desktop-landing-admission";
 import { noteNewDraftOpened } from "@/lib/drafts/new-draft-opened";
 import { v4 as uuidv4 } from "uuid";
 import {
@@ -22,11 +27,9 @@ import {
   existingEpicTabIntent,
   existingEpicTabIntentWithNestedFocus,
   historyTabIntent,
-  homeTabIntent,
   newMarkedDraftTabIntent,
   openEpicTabIntent,
   settingsTabIntent,
-  type EpicPostResolvePreparation,
   type EpicRouteFocus,
   type TabActivationIntent,
   type TabNavigationIntent,
@@ -35,7 +38,7 @@ import { parseNestedFocusTargetFromSearch } from "@/lib/epic-nested-focus-route"
 import {
   commitWithoutNavigation,
   MANUAL_TILE_OPEN,
-  openTileWithNavigation,
+  openTileReportingPlacement,
 } from "@/lib/canvas/tile-open/open-tile";
 import { hasRestoredTabs } from "@/lib/has-restored-tabs";
 import {
@@ -44,13 +47,12 @@ import {
 } from "@/stores/epics/canvas/store";
 import {
   isOpenLandingDraft,
+  replacedSiblingId,
   resumableLandingDraftId,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
 import { tabRouteOptions } from "@/stores/tabs/registry";
 import { useLandingPanelStore } from "@/stores/home/landing-panel-store";
-import { HOME_TAB_REF, isHomePath } from "@/stores/tabs/kinds/home";
-import { isHomeTabEnabled } from "@/stores/layout/layout-store";
 import {
   tabCommandCoordinator,
   type CoordinatedTabActivation,
@@ -65,7 +67,10 @@ import {
   type PersistedTabStripLayout,
 } from "@/stores/tabs/layout";
 import type { TabRef } from "@/stores/tabs/types";
-import { isRouteBookkeepingState } from "@/lib/tab-navigation/route-bookkeeping";
+import {
+  isRouteBookkeepingState,
+  ROUTE_BOOKKEEPING_KEY,
+} from "@/lib/tab-navigation/route-bookkeeping";
 import { normalizeEpicFocusSearch } from "@/routes/epic-route-search";
 import { tileIntent } from "@/lib/canvas/tile-open/intent";
 import { isMobileViewport } from "@/hooks/ui/use-mobile-viewport";
@@ -90,9 +95,9 @@ import {
   isStaleHistory,
   type HistoryStamp,
 } from "@/lib/history-search-admission";
-import { parseHistoryScope } from "@/lib/history-scope";
-import { armHistoryModalScope } from "@/lib/history-scope-handoff";
+import { revealSandboxesSetup } from "@/lib/settings-search/reveal-sandboxes-setup";
 import { useHostsPageStore } from "@/stores/settings/hosts-page-store";
+import { openRetiredLayout } from "@/stores/settings/appearance-page-store";
 import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
 
 export {
@@ -101,7 +106,6 @@ export {
   existingEpicTabIntent,
   existingEpicTabIntentWithNestedFocus,
   historyTabIntent,
-  homeTabIntent,
   newDraftTabIntent,
   openEpicFromListIntent,
   openExactEpicTabIntent,
@@ -111,8 +115,8 @@ export {
   promoteSettingsTabIntent,
   resourceEpicTabIntent,
   settingsTabIntent,
-  type EpicPostResolvePreparation,
   type EpicRouteFocus,
+  type EpicPostResolvePreparation,
   type TabActivationIntent,
   type TabNavigationIntent,
 } from "@/lib/tab-navigation/intents";
@@ -158,6 +162,64 @@ export type TabNavigationOptions = Pick<
   readonly onRejected?: (error: Error) => void;
 };
 
+let queuedRecordPlacement: {
+  readonly tabId: string;
+  readonly focusedAt: number | undefined;
+  readonly chatId: string | undefined;
+  readonly onPlacement: (placement: TilePlacement) => void;
+  readonly dispose: () => void;
+} | null = null;
+
+function cancelRecordPlacement(): void {
+  queuedRecordPlacement?.dispose();
+  queuedRecordPlacement = null;
+}
+
+export function reportRecordPlacement(
+  tabId: string,
+  focusedAt: number | undefined,
+  chatId: string | undefined,
+  placement: TilePlacement,
+): void {
+  const queued = queuedRecordPlacement;
+  if (
+    queued?.tabId !== tabId ||
+    queued.focusedAt !== focusedAt ||
+    queued.chatId !== chatId
+  )
+    return;
+  cancelRecordPlacement();
+  queued.onPlacement(placement);
+}
+
+function awaitRecordPlacement(
+  requested: TabActivationIntent,
+  resolved: TabNavigationIntent,
+): void {
+  if (
+    requested.kind !== "open-epic" ||
+    requested.preparation?.kind !== "await-record" ||
+    resolved.kind !== "epic"
+  )
+    return;
+
+  const { tabId } = resolved;
+  const stop = useEpicCanvasStore.subscribe(({ openTabOrder }) => {
+    if (!openTabOrder.includes(tabId)) cancelRecordPlacement();
+  });
+  const timer = setTimeout(cancelRecordPlacement, TRANSCRIPT_JUMP_TTL_MS);
+  queuedRecordPlacement = {
+    tabId,
+    focusedAt: resolved.focus.focusedAt,
+    chatId: resolved.focus.focusArtifactId,
+    onPlacement: requested.preparation.onPlacement,
+    dispose: () => {
+      stop();
+      clearTimeout(timer);
+    },
+  };
+}
+
 export interface TabNavigationDiagnostics {
   readonly pendingTokenCount: number;
   readonly repairCount: number;
@@ -201,6 +263,7 @@ interface PendingNavigation {
   readonly routeOptions: NavigateOptions;
   readonly historyOriginStamp: HistoryStamp | null;
   readonly activation: CoordinatedTabActivation | null;
+  readonly reportPlacement?: (() => void) | undefined;
   readonly preparedSwap: PreparedDraftSwap | null;
   readonly preparedPair: PreparedPairRestore | null;
   readonly correctionKind: CorrectionKind | null;
@@ -232,6 +295,7 @@ interface BackingNavigation {
   readonly intent: TabNavigationIntent | null;
   readonly ref: TabRef | null;
   readonly options: NavigateOptions;
+  readonly reportPlacement?: PendingNavigation["reportPlacement"];
 }
 
 interface CorrectionRequest {
@@ -332,24 +396,7 @@ function intentRef(intent: TabNavigationIntent): TabRef {
       return { kind: "settings", id: "settings" };
     case "sample-workspace":
       return { kind: "sample-workspace", id: "sample-workspace" };
-    case "home":
-      return HOME_TAB_REF;
   }
-}
-
-/**
- * Home's ref when Home is the active surface, `null` otherwise.
- *
- * Home holds `activeItemId === null`, which the item lookups below read as "no
- * active item" and answer with `null` - the same answer they give an empty
- * strip. Every seam that resolves the CURRENT surface (route backing, focus,
- * re-activation) therefore has to consult this first, or a repair issued while
- * Home is up would aim at `/` instead of at `/home`.
- */
-function homeRefOfLayout(layout: PersistedTabStripLayout): TabRef | null {
-  return layout.activeItemId === null && isHomeTabEnabled()
-    ? HOME_TAB_REF
-    : null;
 }
 
 function refsEqual(left: TabRef | null, right: TabRef): boolean {
@@ -368,8 +415,6 @@ function currentLayout(): PersistedTabStripLayout {
 }
 
 function backingRefOfLayout(layout: PersistedTabStripLayout): TabRef | null {
-  const home = homeRefOfLayout(layout);
-  if (home !== null) return home;
   const active = layout.items.find((item) => item.id === layout.activeItemId);
   if (active === undefined) return null;
   if (active.kind === "tab") return active.ref;
@@ -385,8 +430,6 @@ function backingRefOfLayout(layout: PersistedTabStripLayout): TabRef | null {
  * not a no-op.
  */
 function focusedRefOfLayout(layout: PersistedTabStripLayout): TabRef | null {
-  const home = homeRefOfLayout(layout);
-  if (home !== null) return home;
   const active = layout.items.find((item) => item.id === layout.activeItemId);
   if (active === undefined) return null;
   if (active.kind === "tab") return active.ref;
@@ -398,7 +441,6 @@ function activeItemContainsRef(
   layout: PersistedTabStripLayout,
   ref: TabRef,
 ): boolean {
-  if (ref.kind === "home") return homeRefOfLayout(layout) !== null;
   const active = layout.items.find((item) => item.id === layout.activeItemId);
   if (active === undefined) return false;
   if (active.kind === "tab") return refsEqual(active.ref, ref);
@@ -481,13 +523,6 @@ function routedTabTarget(pathname: string): RoutedTabTarget | null {
   if (isHistoryPath(pathname)) {
     return { ref: { kind: "history", id: "history" }, epicId: null };
   }
-  // Gated on the flag, so with Home off `/home` is an unroutable path that
-  // corrects back to whatever the strip is showing - the same treatment any
-  // other unknown route gets. The route guard redirects it first; this is the
-  // backstop for a location that reaches the resolver another way.
-  if (isHomePath(pathname) && isHomeTabEnabled()) {
-    return { ref: HOME_TAB_REF, epicId: null };
-  }
   return null;
 }
 
@@ -524,7 +559,6 @@ function intentForRef(
   }
   if (ref.kind === "history") return historyTabIntent();
   if (ref.kind === "sample-workspace") return { kind: "sample-workspace" };
-  if (ref.kind === "home") return homeTabIntent();
   return settingsTabIntent(settingsSectionFromPath(pathname));
 }
 
@@ -579,10 +613,8 @@ function refIsMaterialized(ref: TabRef): boolean {
   if (ref.kind === "draft") {
     return isOpenLandingDraftId(ref.id);
   }
-  // Home has no source record to materialize: the flag is the whole condition.
   if (ref.kind === "sample-workspace")
     return findStripItemForRef(currentLayout(), ref) !== null;
-  if (ref.kind === "home") return isHomeTabEnabled();
   return useTabsStore.getState().systemTabs[ref.kind] !== null;
 }
 
@@ -633,6 +665,7 @@ function applyEnvelope(
     state: (previous) => ({
       ...previous,
       ...(stamp ?? {}),
+      [ROUTE_BOOKKEEPING_KEY]: undefined,
       [HISTORY_ENVELOPE_KEY]: envelope,
     }),
   };
@@ -699,10 +732,10 @@ const SYSTEM_MODAL_FLAG = {
 } as const satisfies Record<SystemModalKind, SystemOverlayParamKey>;
 
 function onlySystemOverlayChanged(
-  previous: TabNavigationLocation,
+  previous: TabNavigationLocation | null,
   next: TabNavigationLocation,
 ): boolean {
-  if (previous.pathname !== next.pathname) return false;
+  if (previous?.pathname !== next.pathname) return false;
   const before = parseSystemTabOverlayView(previous.search);
   const after = parseSystemTabOverlayView(next.search);
   if (
@@ -741,7 +774,7 @@ function withSystemModal(
 
 /**
  * Sets what the modal replacing the Settings or History page at `location`
- * shows (Settings' section; History's search and scope), and returns which
+ * shows (Settings' section; History's search), and returns which
  * modal that is. Done before any navigation, so what the page itself keeps as
  * it unmounts (History's typed but unwritten query) lands after it.
  */
@@ -760,6 +793,25 @@ export function prepareSystemPageModal(
   return "settings";
 }
 
+/**
+ * Selects the tab a retired settings page became. Both the phone page and the
+ * wide-window modal start at its committed redirect. Internal activations
+ * spread the previous entry's state, so neither those nor a history step should
+ * replay its one-shot tab hint.
+ */
+function applyRetiredSectionHint(location: TabNavigationLocation): void {
+  const { pathname, state } = location;
+  if (!isRecord(state) || HISTORY_ENVELOPE_KEY in state) return;
+  if (pathname === "/settings/sandboxes" && state.retiredMachineSetup === true)
+    revealSandboxesSetup();
+  if (pathname !== "/settings/host") return;
+  const tab = state.retiredHostTab;
+  if (tab !== "diagnostics") return;
+  const hosts = useHostsPageStore.getState();
+  hosts.selectTab(tab);
+  if (isMobileViewport()) hosts.openMobileDetail();
+}
+
 /** The system modal `search` has open, if any. */
 function openSystemModal(
   search: Readonly<Record<string, unknown>> | undefined,
@@ -771,17 +823,20 @@ function openSystemModal(
 }
 
 /**
- * A `/epics` link's search and scope, carried into the History modal: the page
- * reads them from its URL, the modal from its store. A link with none keeps
- * the search the modal remembers.
+ * A `/epics` link's search, carried into the History modal: the page reads it
+ * from its URL, the modal from its store. A link with none, or with only the
+ * retired `historyScope`, keeps the search the modal remembers.
  */
 function seedHistoryModalFrom(
   search: Readonly<Record<string, unknown>> | undefined,
 ): void {
   const params = search ?? {};
-  if (Object.keys(params).some((key) => key.startsWith("history")))
+  if (
+    Object.keys(params).some(
+      (key) => key.startsWith("history") && key !== "historyScope",
+    )
+  )
     useHistorySearchStore.getState().update(parseHistorySearch(params));
-  armHistoryModalScope(parseHistoryScope(params));
 }
 
 /** The search a navigation with `search` lands on, from `prev`. */
@@ -844,6 +899,8 @@ export class TabNavigationController {
   private navigator: NavigateFn | null = null;
   private queuedActivation: QueuedActivation | null = null;
   private queuedExternal: QueuedExternal | null = null;
+  /** Set around a rewrite of the current entry's state, which is no visit. */
+  private rewritingEntry = false;
   private resolutionFailure: TabNavigationResolutionFailure | null = null;
   private readonly pending = new Map<string, PendingNavigation>();
   private readonly latestRouteByRef = new Map<string, RepairRoute>();
@@ -857,6 +914,11 @@ export class TabNavigationController {
     intent: TabActivationIntent,
     options: TabNavigationOptions | undefined,
   ): boolean {
+    if (
+      intent.kind === "new-draft" &&
+      deferDraftUntilBound(() => this.activate(navigate, intent, options))
+    )
+      return true;
     this.navigator = navigate;
     if (!this.hydrationReady) {
       const superseded = this.queuedActivation;
@@ -908,7 +970,8 @@ export class TabNavigationController {
     }
     const layoutBefore = currentLayout();
     const focusedRef = command.focusedRef;
-    const canonical = this.canonicalIntent(intent, focusedRef);
+    const prepared = this.prepareEpicTarget(intent, focusedRef);
+    const canonical = this.canonicalIntent(intent, focusedRef, prepared.target);
     if (canonical === null) {
       options?.onRejected?.(
         new Error("The tabs could not be paired. Try again."),
@@ -930,7 +993,7 @@ export class TabNavigationController {
       focusedRef,
       options?.search,
     );
-    this.supersedeAll();
+    this.supersedeAll(null);
     const envelope = this.createAuthorityEnvelope(
       destinationForRef(focusedRef),
       replace ? "focus-replace" : "activate-push",
@@ -948,6 +1011,7 @@ export class TabNavigationController {
       routeOptions,
       historyOriginStamp: originHistoryStamp(canonical, routeOptions),
       activation: null,
+      reportPlacement: prepared.report,
       preparedSwap: null,
       preparedPair: {
         splitId: command.splitId,
@@ -978,6 +1042,7 @@ export class TabNavigationController {
     this.clearResolutionFailureFor(location);
     const key = locationKey(location.state);
     this.lastObservedKey = key;
+    if (this.rewritingEntry) return;
 
     if (!this.hydrationReady) {
       this.establishExternalAuthority();
@@ -1004,9 +1069,7 @@ export class TabNavigationController {
     // Opening or closing a system modal over the page changes only its flag:
     // the page, its tab and the focused pane stay what they were, so the
     // commit is not a visit to resolve.
-    if (previous !== null && onlySystemOverlayChanged(previous, location)) {
-      return;
-    }
+    if (onlySystemOverlayChanged(previous, location)) return;
 
     // Bookkeeping commits carry no activation envelope, so they must be told
     // apart BEFORE the external split - and a bookkeeping replace of an entry
@@ -1071,6 +1134,46 @@ export class TabNavigationController {
       !this.queuedExternal.preserveStartupFocus &&
       sameQueuedLocation(this.queuedExternal, location)
     );
+  }
+
+  /** A sibling Send can rekey the selected tab without a navigation.
+   * Replace its history entry without activating a tab or stealing a pending visit. */
+  followKeptDraftRoutes(): () => void {
+    return useTabsStore.subscribe((next, previous) => {
+      if (
+        next.items === previous.items ||
+        !this.hydrationReady ||
+        this.pending.size > 0
+      )
+        return;
+      const from = backingRefOfLayout(previous);
+      const to = backingRefOfLayout(next);
+      if (from?.kind !== "draft" || to?.kind !== "draft" || from.id === to.id)
+        return;
+      const row = useLandingDraftStore
+        .getState()
+        .drafts.find((draft) => draft.id === to.id);
+      if (!row || replacedSiblingId(row) !== from.id) return;
+      const location = this.readCurrentLocation();
+      if (
+        !location ||
+        !this.navigator ||
+        readDraftIdFromPath(location.pathname) !== from.id
+      )
+        return;
+      const backing = this.backingNavigation();
+      if (!refsEqual(backing.ref, to)) return;
+      this.issueCorrection(this.navigator, {
+        navigation: {
+          ...backing,
+          options: { ...backing.options, search: true },
+        },
+        kind: "repair-replace",
+        attempt: 0,
+        correctionKey: locationIdentity(location),
+        historyOriginStamp: undefined,
+      });
+    });
   }
 
   synchronizeInitialLocation(): void {
@@ -1250,7 +1353,12 @@ export class TabNavigationController {
       return false;
     }
     if (activation === null) return false;
-    const intent = this.canonicalIntent(requestedIntent, activation.ref);
+    const prepared = this.prepareEpicTarget(requestedIntent, activation.ref);
+    const intent = this.canonicalIntent(
+      requestedIntent,
+      activation.ref,
+      prepared.target,
+    );
     if (intent === null) {
       tabCommandCoordinator.restoreTabActivation(activation);
       return false;
@@ -1264,7 +1372,9 @@ export class TabNavigationController {
       activation.ref,
       options?.search,
     );
-    this.supersedeAll();
+    this.supersedeAll(null);
+    awaitRecordPlacement(requestedIntent, intent);
+
     const envelope = this.createAuthorityEnvelope(
       destinationForRef(activation.ref),
       replace ? "focus-replace" : "activate-push",
@@ -1282,6 +1392,7 @@ export class TabNavigationController {
       routeOptions,
       historyOriginStamp: originHistoryStamp(intent, routeOptions),
       activation,
+      reportPlacement: prepared.report,
       preparedSwap: null,
       preparedPair: null,
       correctionKind: null,
@@ -1338,13 +1449,13 @@ export class TabNavigationController {
     ) {
       return systemActivationTarget(intent);
     }
-    if (intent.kind === "home") return { kind: "home" };
     return { kind: "ref", ref: intentRef(intent) };
   }
 
   private canonicalIntent(
     requested: TabActivationIntent,
     ref: TabRef,
+    nestedFocus: NestedFocusTarget | null,
   ): TabNavigationIntent | null {
     if (requested.kind === "complete-epic-migration") {
       return ref.kind === "epic" && ref.id === requested.tabId
@@ -1365,7 +1476,6 @@ export class TabNavigationController {
     }
     if (requested.kind === "open-epic") {
       if (ref.kind !== "epic") return null;
-      const nestedFocus = this.prepareEpicTarget(ref.id, requested.preparation);
       return existingEpicTabIntentWithNestedFocus({
         epicId: requested.epicId,
         tabId: ref.id,
@@ -1433,17 +1543,19 @@ export class TabNavigationController {
     return requestedSearch ?? rememberedHistorySearch;
   }
 
-  private prepareEpicTarget(
-    tabId: string,
-    preparation: EpicPostResolvePreparation | null,
-  ) {
-    if (preparation === null) return null;
-    const canvas = useEpicCanvasStore.getState();
+  private prepareEpicTarget(requested: TabActivationIntent, ref: TabRef) {
+    if (requested.kind !== "open-epic" || ref.kind !== "epic")
+      return { target: null, report: undefined };
+    const { preparation } = requested;
+    if (preparation === null || preparation.kind === "await-record")
+      return { target: null, report: undefined };
+    const tabId = ref.id;
+    const { onPlacement } = preparation;
     if (preparation.kind === "open-tile") {
       // `commitWithoutNavigation`: this target is folded into the tab
       // navigation envelope being built here, so the open must not issue a
       // route write of its own.
-      return openTileWithNavigation(
+      const { target, placement } = openTileReportingPlacement(
         {
           ...tileIntent(
             preparation.node,
@@ -1458,12 +1570,25 @@ export class TabNavigationController {
         // route write, so this claim reaches no commit of its own.
         { ...MANUAL_TILE_OPEN, provenance: "user" },
       );
+      return { target, report: onPlacement && (() => onPlacement(placement)) };
     }
-    return canvas.prepareSetActiveTileTabFocusTarget(
-      tabId,
-      preparation.paneId,
-      preparation.tileTabId,
-    );
+    const target = useEpicCanvasStore
+      .getState()
+      .prepareSetActiveTileTabFocusTarget(
+        tabId,
+        preparation.paneId,
+        preparation.tileTabId,
+      );
+    const instanceId = target?.tileInstanceId;
+    return {
+      target,
+      report:
+        onPlacement &&
+        instanceId !== undefined &&
+        instanceId === preparation.tileTabId
+          ? () => onPlacement({ kind: "focused-existing", instanceId })
+          : undefined,
+    };
   }
 
   private prepareDraftSwap(
@@ -1501,7 +1626,7 @@ export class TabNavigationController {
       tabId: swap.epicTabId,
       focus: requested.focus,
     });
-    this.supersedeAll();
+    this.supersedeAll(null);
     const ref: TabRef = { kind: "epic", id: swap.epicTabId };
     const envelope = this.createAuthorityEnvelope(
       destinationForRef(ref),
@@ -1573,7 +1698,7 @@ export class TabNavigationController {
   }
 
   private establishExternalAuthority(): void {
-    this.supersedeAll();
+    this.supersedeAll(null);
     this.nextAuthoritySerial();
   }
 
@@ -1640,6 +1765,7 @@ export class TabNavigationController {
     // are complete. The session+serial envelope classifies any later delivery,
     // so the full record can compact even if TanStack's promise settles later.
     this.pending.delete(pending.envelope.token);
+    pending.reportPlacement?.();
   }
 
   private rememberAcknowledgedRoute(
@@ -1677,6 +1803,7 @@ export class TabNavigationController {
   private cancelUserNavigation(token: string, navigate: NavigateFn): void {
     const pending = this.pending.get(token);
     if (pending === undefined) return;
+    cancelRecordPlacement();
     if (pending.correctionKind !== null) {
       this.handleCorrectionFailure(pending, navigate);
       return;
@@ -1702,7 +1829,16 @@ export class TabNavigationController {
     }
   }
 
-  private supersedeAll(): void {
+  private supersedeAll(retainedIntent: TabNavigationIntent | null): void {
+    const waiting = queuedRecordPlacement;
+    if (
+      waiting !== null &&
+      (retainedIntent?.kind !== "epic" ||
+        retainedIntent.tabId !== waiting.tabId ||
+        retainedIntent.focus.focusedAt !== waiting.focusedAt ||
+        retainedIntent.focus.focusArtifactId !== waiting.chatId)
+    )
+      cancelRecordPlacement();
     this.pending.forEach((pending, token) => {
       if (pending.correctionKey !== null) {
         this.correctionKeys.delete(pending.correctionKey);
@@ -1788,6 +1924,7 @@ export class TabNavigationController {
       intent,
       ref,
       options,
+      reportPlacement: pendingRoute?.reportPlacement,
     };
   }
 
@@ -1819,7 +1956,7 @@ export class TabNavigationController {
   ): void {
     const { navigation, kind, attempt, correctionKey } = request;
     if (this.correctionKeys.has(correctionKey)) return;
-    this.supersedeAll();
+    this.supersedeAll(kind === "repair-replace" ? navigation.intent : null);
     this.correctionKeys.add(correctionKey);
     const envelope = this.createAuthorityEnvelope(navigation.destination, kind);
     const routeOptions = {
@@ -1838,6 +1975,7 @@ export class TabNavigationController {
           ? request.historyOriginStamp
           : originHistoryStamp(navigation.intent, routeOptions),
       activation: null,
+      reportPlacement: navigation.reportPlacement,
       preparedSwap: null,
       preparedPair: null,
       correctionKind: kind,
@@ -1875,6 +2013,7 @@ export class TabNavigationController {
           intent: live.intent,
           ref: live.expectedRef,
           options: live.routeOptions,
+          reportPlacement: live.reportPlacement,
         },
         kind: live.correctionKind,
         attempt: 1,
@@ -1884,6 +2023,7 @@ export class TabNavigationController {
       });
       return;
     }
+    cancelRecordPlacement();
     const current = this.currentLocationOrLanding();
     this.resolutionFailure = {
       key: locationKey(current.state),
@@ -1923,21 +2063,9 @@ export class TabNavigationController {
       return;
     }
     const ref = routed.ref;
-    // Both the phone page and the wide-window modal start at this committed
-    // redirect. Internal activations spread the previous entry's state, so
-    // neither those nor a history step should replay its one-shot tab hint.
-    if (
-      !historyStep &&
-      location.pathname === "/settings/host" &&
-      isRecord(location.state) &&
-      !(HISTORY_ENVELOPE_KEY in location.state)
-    ) {
-      const tab = location.state.retiredHostTab;
-      if (tab === "diagnostics" || tab === "worktrees") {
-        const hosts = useHostsPageStore.getState();
-        hosts.selectTab(tab);
-        if (isMobileViewport()) hosts.openMobileDetail();
-      }
+    if (!historyStep) {
+      applyRetiredSectionHint(location);
+      this.takeLayoutHint(location, navigate);
     }
     if (preserveStartupFocus && activeEmptyFocusKeepsBackingRef(ref)) {
       const intent = intentForRef(ref, location.pathname, location.search);
@@ -1948,6 +2076,48 @@ export class TabNavigationController {
       return;
     }
     this.resolveExternalRoutedRef(location, routed, navigate);
+  }
+
+  /**
+   * {@link applyRetiredSectionHint} for the retired Layout page, whose hint is
+   * taken out of the entry as it is applied.
+   */
+  private takeLayoutHint(
+    location: TabNavigationLocation,
+    navigate: NavigateFn,
+  ): void {
+    const { pathname, state } = location;
+    if (pathname !== "/settings/appearance") return;
+    if (!isRecord(state) || HISTORY_ENVELOPE_KEY in state) return;
+    if (state.retiredLayout !== true) return;
+    openRetiredLayout();
+    // A Settings tab that still remembers the retired page would follow it
+    // again once another tab has the route.
+    useTabsStore.getState().rememberSystemTabPath("settings", pathname);
+    this.dropLayoutHint(state, navigate);
+  }
+
+  /**
+   * Rewrites the current entry without its Layout hint: a browser keeps an
+   * entry's state across a reload, which would follow the link again. The visit
+   * is still the one being resolved, with whatever focus a launch asked it to
+   * leave alone, so the rewrite is recorded but resolves nothing of its own.
+   */
+  private dropLayoutHint(
+    { retiredLayout: _taken, ...state }: Readonly<Record<string, unknown>>,
+    navigate: NavigateFn,
+  ): void {
+    this.rewritingEntry = true;
+    try {
+      void navigate({
+        to: "/settings/appearance",
+        state,
+        replace: true,
+        ignoreBlocker: true,
+      });
+    } finally {
+      this.rewritingEntry = false;
+    }
   }
 
   /** The per-kind arm of {@link resolveExternalLocation}. */
@@ -1973,29 +2143,7 @@ export class TabNavigationController {
           this.activateExternalTarget({ kind: "ref", ref });
         else this.issueLandingCorrection(location, navigate);
         return;
-      case "home":
-        this.resolveExternalHome(location, navigate);
     }
-  }
-
-  /**
-   * `/home` arrived from outside this controller (a deep link, a restored
-   * location, a back step). Activating is a no-op when Home already holds the
-   * selection, and `activateExternalTarget` swallows the coordinator's
-   * re-entrancy refusal the same way every other arm here does.
-   */
-  private resolveExternalHome(
-    location: TabNavigationLocation,
-    navigate: NavigateFn,
-  ): void {
-    const activation = this.activateExternalTarget({ kind: "home" });
-    if (activation === null) {
-      this.issueLandingCorrection(location, navigate);
-      return;
-    }
-    this.rememberRoute(HOME_TAB_REF, homeTabIntent(), location.search, {
-      state: location.state,
-    });
   }
 
   /**
@@ -2029,7 +2177,12 @@ export class TabNavigationController {
       // state it was carrying. The delegate below needs no authority of its
       // own: for the focused ref it is the #1474 fast path, which only
       // remembers the route.
-      if (this.pending.size === 0) this.establishExternalAuthority();
+      if (this.pending.size === 0) {
+        this.supersedeAll(
+          intentForRef(routed.ref, location.pathname, location.search),
+        );
+        this.nextAuthoritySerial();
+      }
       this.resolveExternalLocation(location, false, false, navigate);
       return;
     }
@@ -2208,10 +2361,7 @@ export class TabNavigationController {
       this.showSystemModal(navigate, "settings");
       return true;
     }
-    // A plain History open starts on all scopes, as `openHistory` does; a
-    // link carries its own scope through `prepareSystemPageModal`.
     noteSystemModalRequest();
-    armHistoryModalScope("all");
     this.showSystemModal(navigate, "history");
     return true;
   }
@@ -2305,57 +2455,16 @@ export class TabNavigationController {
    * The landing, reached because the user STEPPED here rather than because the
    * app arrived here.
    *
-   * Home on this shell is the landing DRAFT surface, so "show me Home" is an
-   * activation like any other, not the absence of one - a populated strip
-   * always has exactly one active item (`repairLayout` restores that invariant
-   * after every commit), and a step that activated nothing left the previous
-   * tab on screen while the route moved underneath it.
-   *
    * IDEMPOTENT, which is what makes it safe to run on every step. The existing
    * landing draft is named explicitly, so repeated steps back to `/` re-activate
-   * the one Home instead of stacking a new draft per press; only a session that
+   * that draft instead of stacking a new draft per press; only a session that
    * has never had one mints, through the same activation `/draft/new` runs.
    */
   private resolveSteppedLanding(
     location: TabNavigationLocation,
     navigate: NavigateFn,
   ): void {
-    // With the Home tab on, `/` IS Home, so a step back onto the landing selects
-    // Home rather than minting a draft - otherwise every back press to `/` would
-    // leave a new Start Page behind.
-    //
-    // The URL then has to follow, which the draft arm never needed: `/` and the
-    // landing draft surface are the same place, while `/` and `/home` are not.
-    // Leaving the two disagreeing would render Home under a `/` URL, and
-    // `isProjectionCoherent` - which requires `/home` whenever Home holds the
-    // selection - would refuse to schedule ANY desktop layout write until the
-    // next navigation that lands on something else. That is not an exotic
-    // state: the phone shell boots its WebView at `/` and keeps it as the first
-    // history entry, so the system back gesture from Home lands here every
-    // time. A `replace` correction, the same shape `resolveDraftEntry` issues,
-    // swaps that entry for `/home` and leaves the next back doing exactly what
-    // it did before (exiting).
-    if (isHomeTabEnabled()) {
-      if (this.activateExternalTarget({ kind: "home" }) === null) return;
-      const intent = homeTabIntent();
-      this.rememberRoute(HOME_TAB_REF, intent, location.search, {
-        state: location.state,
-      });
-      this.issueCorrection(navigate, {
-        navigation: {
-          destination: destinationForRef(HOME_TAB_REF),
-          intent,
-          ref: HOME_TAB_REF,
-          options: { ...tabRouteOptions(intent), replace: true },
-        },
-        kind: "external-replace",
-        attempt: 0,
-        correctionKey: locationIdentity(location),
-        historyOriginStamp: undefined,
-      });
-      return;
-    }
-    this.activateExternalTarget({
+    const activation = this.activateExternalTarget({
       kind: "draft",
       draftId: resumableLandingDraftId(),
       // Same as `/draft/new`: a minted draft reads its settings from the
@@ -2363,12 +2472,17 @@ export class TabNavigationController {
       settings: null,
       create: true,
     });
+    // Desktop can only persist a populated strip at its backing tab's URL.
+    if (activation !== null) this.issueLandingCorrection(location, navigate);
   }
 
   private resolveDraftEntry(
     location: TabNavigationLocation,
     navigate: NavigateFn,
   ): void {
+    // Keep /draft/new in place until the bridge can synchronize it with
+    // this account's tabs. Redirecting to / would send us straight back.
+    if (desktopSavedTabsPending()) return;
     // A modal opened over a held `/draft/new` stays open over whatever the
     // landing resolves to.
     const keepModal = openSystemModal(location.search);
@@ -2443,7 +2557,7 @@ export class TabNavigationController {
    *
    * `backingNavigation()` already degrades to `/` when the layout has no
    * backing ref or no intent for it, so a genuinely empty state still lands
-   * on Home.
+   * on the start page.
    */
   private issueLandingCorrection(
     location: TabNavigationLocation,

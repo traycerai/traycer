@@ -77,6 +77,7 @@ import {
   useAnchoredDraftStore,
   type AnchoredCommentDraft,
 } from "@/stores/comments/anchored-draft-store";
+import { useWhatsNewStore } from "@/stores/onboarding/whats-new-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
 import {
@@ -95,6 +96,7 @@ import {
   typeIntoEditor,
 } from "../../comments/__tests__/comment-submit-test-support";
 import { buildDirtyHandle } from "../bridges/__tests__/window-reload-test-support";
+import { STILL_COMMENT_SURFACE } from "@/components/comments/test-support/still-comment-surface";
 
 vi.mock("@/components/canvas-artifact/use-artboard-edit", async () =>
   (
@@ -426,11 +428,13 @@ function renderMenuWithAnchoredDraft(menu: FakeDesktopMenu): void {
             artifactId={COMMENT_ARTIFACT_ID}
             tileId={COMMENT_TILE_ID}
             hostClient={null}
+            isOnPage={(target) => target.closest("[data-page]") !== null}
             onCreated={() => undefined}
             onClosed={() => undefined}
             sendToChat={null}
+            surface={STILL_COMMENT_SURFACE}
           />
-          <button type="button">Outside comment</button>
+          <p data-page>The page commented on</p>
         </>
       </RunnerHostProvider>
     </QueryClientProvider>,
@@ -470,6 +474,16 @@ function renderMenuWithThemeEditor(
       </RunnerHostProvider>
     </QueryClientProvider>,
   );
+}
+
+// ThemeEditorHost loads the panel's module when a draft opens, and renders
+// nothing until then. Loading it cold can outlast findBy's default wait, so
+// await that load itself and look for the dialog afterwards.
+async function findThemeEditor(): Promise<HTMLElement> {
+  await act(async () => {
+    await import("@/components/settings/themes/theme-editor-panel");
+  });
+  return screen.findByRole("dialog", { name: "Theme editor" });
 }
 
 describe("<MenuCommandListener />", () => {
@@ -554,6 +568,27 @@ describe("<MenuCommandListener />", () => {
     // would have to re-add the capability to `IRunnerHost` first.
   });
 
+  it("opens the What's New tour over the app, and not before the app shows", () => {
+    const menu = createMenu();
+    render(
+      <QueryClientProvider client={makeQueryClient()}>
+        <RunnerHostProvider runnerHost={createRunnerHost(menu)}>
+          <MenuCommandListener />
+        </RunnerHostProvider>
+      </QueryClientProvider>,
+    );
+    const phase = () => useWhatsNewStore.getState().phase;
+
+    useWhatsNewStore.setState({ phase: "undecided" });
+    act(() => menu.emit("app.whatsNew"));
+    expect(phase()).toBe("undecided");
+
+    act(() => useWhatsNewStore.getState().close());
+    act(() => menu.emit("app.whatsNew"));
+    expect(phase()).toBe("over-app");
+    act(() => useWhatsNewStore.getState().close());
+  });
+
   it("opens the shared sign-out question when native sign-out fails", async () => {
     const signOutCalled = createDeferred<void>();
     authMock.signOut.mockImplementation(() => {
@@ -623,7 +658,8 @@ describe("<MenuCommandListener />", () => {
         draftStored: true,
       });
 
-      await user.click(screen.getByRole("button", { name: "Outside comment" }));
+      // The box asks about a press on the page again once the question is gone.
+      await user.click(screen.getByText("The page commented on"));
 
       expect(confirm).toHaveBeenCalledOnce();
       expect(composerEditorAt(0).getText()).toBe("Keep this comment draft");
@@ -642,7 +678,7 @@ describe("<MenuCommandListener />", () => {
     renderMenuWithThemeEditor(menu, vi.fn());
 
     fireEvent.click(screen.getByRole("button", { name: "Create theme" }));
-    const editor = await screen.findByRole("dialog", { name: "Theme editor" });
+    const editor = await findThemeEditor();
     fireEvent.change(within(editor).getByLabelText("Theme name"), {
       target: { value: "Draft preserved" },
     });
@@ -721,7 +757,7 @@ describe("<MenuCommandListener />", () => {
     renderMenuWithThemeEditor(menu, onOutsideClick);
 
     fireEvent.click(screen.getByRole("button", { name: "Create theme" }));
-    const editor = await screen.findByRole("dialog", { name: "Theme editor" });
+    const editor = await findThemeEditor();
     fireEvent.click(
       within(editor).getByRole("button", { name: "Pick from interface" }),
     );
@@ -985,7 +1021,7 @@ describe("<MenuCommandListener />", () => {
     expect(navigateMock).not.toHaveBeenCalled();
   });
 
-  it("uses the unsynced wait/discard guard for dirty Epic close commands", async () => {
+  it("closes a dirty Epic tab silently on the close command", () => {
     const tabId = openEpicFixture(EPIC_A);
     routerState.pathname = `/epics/e-a/${tabId}`;
     __getOpenEpicRegistryForTests().acquire(EPIC_A.id, () =>
@@ -1005,15 +1041,10 @@ describe("<MenuCommandListener />", () => {
       menu.emit("epic.closeTab");
     });
 
-    expect(
-      await screen.findByTestId("epic-tab-unsynced-dialog"),
-    ).not.toBeNull();
-    expect(useEpicCanvasStore.getState().openTabOrder).toEqual([tabId]);
-
-    fireEvent.click(screen.getByTestId("epic-tab-unsynced-discard"));
-
     expect(useEpicCanvasStore.getState().openTabOrder).toEqual([]);
     expect(navigateMock).toHaveBeenCalledWith({ to: "/" });
+    expect(screen.queryByTestId("epic-tab-unsynced-dialog")).toBeNull();
+    expect(toastMocks.warning).not.toHaveBeenCalled();
   });
 
   function makeHostManagementFixture(

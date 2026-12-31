@@ -1,3 +1,6 @@
+import type { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
+import type { MockMethodHandler } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import type { HostRpcRegistry } from "@/lib/host";
 import {
   createContext,
   useContext,
@@ -5,7 +8,6 @@ import {
   type ReactElement,
   type ReactNode,
 } from "react";
-import { QueryClient } from "@tanstack/react-query";
 import {
   createMemoryHistory,
   createRootRoute,
@@ -22,6 +24,7 @@ import {
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
 import { FixtureProviders } from "./chat-tree-fixture-providers";
 import {
   createFixtureMessengerFactory,
@@ -29,6 +32,7 @@ import {
   openFixtureSession,
 } from "./chat-tree-fixture-session";
 import "@/lib/theme-applier";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * What the bots view of a bot's chat needs around the transcript, which the
@@ -69,12 +73,20 @@ function makeMeta(epicId: string): EarlyMetaEpic {
 }
 
 export function BotsViewProviders(props: {
+  readonly runner?: MockRunnerHost;
+  readonly lookup?: MockMethodHandler<HostRpcRegistry, "chat.unreadReplies">;
   readonly epicId: string;
   readonly chatId: string;
   readonly hostId: string;
+  /** When the person last saw the chat and when it was last written; `null`
+   *  for a chat with nothing new. */
+  readonly reading: {
+    readonly lastSeenAt: number;
+    readonly updatedAt: number;
+  } | null;
   readonly children: ReactNode;
 }): ReactElement {
-  const { epicId, chatId, hostId, children } = props;
+  const { epicId, chatId, hostId, reading, children, runner, lookup } = props;
   const parts = useMemo(() => {
     const session = openFixtureSession({
       epicId,
@@ -92,7 +104,7 @@ export function BotsViewProviders(props: {
             userId: VIEWER_ID,
             chatKind: "bot",
             createdAt: 1,
-            updatedAt: 1,
+            updatedAt: reading?.updatedAt ?? 1,
           }),
         },
       },
@@ -105,21 +117,20 @@ export function BotsViewProviders(props: {
         email: "owner@example.com",
       },
     });
+    // Before the transcript mounts: what is new is read as it comes on screen.
+    if (reading !== null) {
+      useThreadReadStore.getState().markThreadSeen(chatId, reading.lastSeenAt);
+    }
     return {
       session,
-      queryClient: new QueryClient({
-        defaultOptions: {
-          queries: { retry: false },
-          mutations: { retry: false },
-        },
-      }),
-      runnerHost: createFixtureRunnerHost(),
+      queryClient: createPageQueryClient(),
+      runnerHost: runner ?? createFixtureRunnerHost(),
       messengerFactory: createFixtureMessengerFactory({
         requestIdPrefix: "bots-view-tail",
-        extra: {},
+        extra: lookup ? { "chat.unreadReplies": lookup } : {},
       }),
     };
-  }, [epicId, chatId, hostId]);
+  }, [epicId, chatId, hostId, reading, runner, lookup]);
   const { router, content } = useMemo(() => {
     const rootRoute = createRootRoute({
       component: BotsViewRoute,

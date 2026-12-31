@@ -1,7 +1,7 @@
 import { signInComposerViewer } from "./composer-viewer";
 import { useEffect, useState, type ReactElement } from "react";
 import { createRoot } from "react-dom/client";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import {
   createMemoryHistory,
   createRootRoute,
@@ -17,6 +17,7 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { Chat } from "@traycer/protocol/persistence/epic/schemas";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
+import { NO_WORKER_SKILL_CHANGES } from "@/components/chat/worker-skill-changes";
 import { ChatComposer } from "@/components/chat/composer/chat-composer";
 import { ComposerDropPane } from "@/components/chat/composer/composer-drop-pane";
 import { NO_PROVIDER_FALLBACK } from "@/components/chat/fallback/fallback-state";
@@ -36,7 +37,9 @@ import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-sto
 import { useMeasuredElementHeight } from "@/hooks/ui/use-measured-element-height";
 import { useSubagentDrillIn } from "@/components/chat/segments/subagent-open-as-chat";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
+import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
+import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { ChatSessionMessagesSurface } from "@/components/epic-canvas/renderers/chat-tile";
 import type { ChatRestoreContextValue } from "@/components/chat/chat-restore-context-core";
@@ -56,6 +59,7 @@ import { useRenderedMessages } from "@/stores/chats/rendered-messages";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * A CHAT PANE with a neighbour beside it. The pane is the production
@@ -217,9 +221,7 @@ function openSnapshot(): void {
   });
 }
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 
 const runnerHost = new MockRunnerHost({
   signInUrl: "http://127.0.0.1:9/sign-in",
@@ -333,55 +335,59 @@ export function Fixture(): ReactElement {
           className="relative flex min-h-0 flex-1 flex-col [container-type:size]"
         >
           <>
-            <CourierSkinContext value={skin}>
-              <ChatSessionMessagesSurface
-                oldHistory={null}
-                snapshotLoaded={state.snapshotLoaded}
-                messageInput
-                layoutHandleRef={null}
-                thinkingTokensSource={handle.store}
-                connectionStatus="open"
-                fatalClose={null}
-                preSnapshotRetries={null}
-                onRetry={sampleNoop}
-                preContent={null}
-                restoreContext={RESTORE}
-                node={{
-                  id: CHAT_ID,
-                  instanceId: "probe-instance",
-                  name: "Chat",
-                }}
-                taskTitle="Chat"
-                epicId={EPIC_ID}
-                viewTabId="view-tab"
-                tabHostId={HOST_ID}
-                workspaceRoots={[]}
-                messages={rendered}
-                activeTurnId={state.activeTurn?.turnId ?? null}
-                transcriptWindow={null}
-                onVisibleOrdinalRangeChange={sampleNoop}
-                onFindReadOrdinalChange={sampleNoop}
-                baselineEpoch={state.transcriptBaselineEpoch}
-                hydrationSequence={state.transcriptHydrationSequence}
-                coldRewrittenMessageIds={EMPTY_SET}
-                backgroundItems={state.backgroundItems}
-                scrollRequest={null}
-                onScrollRequestSettled={sampleNoop}
-                surfaceVisible={!hidden}
-                systemOverlayActive={false}
-                getMessageActions={() => null}
-                nextStepActions={{ canSend: false, onSend: () => false }}
-                planActions={{
-                  epicId: EPIC_ID,
-                  chatId: CHAT_ID,
-                  canSend: false,
-                  pending: false,
-                  onImplement: () => false,
-                }}
-                composerOverlayHeight={lowerSurfacesHeight}
-                subagentDrillIn={drillIn}
-              />
-            </CourierSkinContext>
+            <PaneVisibilityContext value={!hidden}>
+              <CourierSkinContext value={skin}>
+                <ChatSessionMessagesSurface
+                  oldHistory={null}
+                  teamChat={false}
+                  workerSkillChanges={NO_WORKER_SKILL_CHANGES}
+                  snapshotLoaded={state.snapshotLoaded}
+                  messageInput
+                  layoutHandleRef={null}
+                  thinkingTokensSource={handle.store}
+                  connectionStatus="open"
+                  fatalClose={null}
+                  preSnapshotRetries={null}
+                  onRetry={sampleNoop}
+                  preContent={null}
+                  restoreContext={RESTORE}
+                  node={{
+                    id: CHAT_ID,
+                    instanceId: "probe-instance",
+                    name: "Chat",
+                  }}
+                  taskTitle="Chat"
+                  epicId={EPIC_ID}
+                  viewTabId="view-tab"
+                  tabHostId={HOST_ID}
+                  workspaceRoots={[]}
+                  messages={rendered}
+                  activeTurnId={state.activeTurn?.turnId ?? null}
+                  transcriptWindow={null}
+                  onVisibleOrdinalRangeChange={sampleNoop}
+                  onFindReadOrdinalChange={sampleNoop}
+                  baselineEpoch={state.transcriptBaselineEpoch}
+                  hydrationSequence={state.transcriptHydrationSequence}
+                  coldRewrittenMessageIds={EMPTY_SET}
+                  backgroundItems={state.backgroundItems}
+                  scrollRequest={null}
+                  onEndRequestTaken={sampleNoop}
+                  onScrollRequestSettled={sampleNoop}
+                  systemOverlayActive={false}
+                  getMessageActions={() => null}
+                  nextStepActions={{ canSend: false, onSend: () => false }}
+                  planActions={{
+                    epicId: EPIC_ID,
+                    chatId: CHAT_ID,
+                    canSend: false,
+                    pending: false,
+                    onImplement: () => false,
+                  }}
+                  composerOverlayHeight={lowerSurfacesHeight}
+                  subagentDrillIn={drillIn}
+                />
+              </CourierSkinContext>
+            </PaneVisibilityContext>
             {state.snapshotLoaded ? (
               <div
                 ref={setLowerSurfacesElement}
@@ -394,6 +400,7 @@ export function Fixture(): ReactElement {
                     isActive
                     sendDisabled={false}
                     sendDisabledHint={null}
+                    sendDisabledNotice="toast"
                     mentionRoots={[]}
                     runWorkingDirectory={null}
                     fallbackToGlobalMentionRoots={false}
@@ -410,6 +417,7 @@ export function Fixture(): ReactElement {
                     steerProtocolSupported={false}
                     autoPermissionModeProtocolSupported={null}
                     ultracodeProtocolSupported={false}
+                    supplyFiles={() => null}
                     getDraftBlobBridgeSupported={() => false}
                     getActiveTurnForSteer={() => null}
                     editingQueueItemId={null}
@@ -460,6 +468,8 @@ const driver: PaneDropDriver = {
   },
   setSkin: (skin) => {
     if (setSkinState === null) throw new Error("the fixture is not mounted");
+    // Simulate a local pick, then deliver its list. A bare skin change is automatic.
+    setCourierDetailedView(CHAT_ID, !skin);
     setSkinState(skin);
   },
   neighbourDrops: () => neighbourDropCount,

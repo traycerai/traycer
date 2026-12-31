@@ -1,7 +1,6 @@
 import { tryReserveLandingImageResidency } from "@/lib/composer/landing-image-budget";
 import { scheduleLandingImageReconcile } from "@/lib/composer/landing-image-gc";
 import type { DraftDocument } from "@traycer/protocol/host";
-import type { DraftBlobClient } from "@/lib/drafts/draft-blob-transport";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { HostRpcRegistry } from "@/lib/host";
 import { getHostBindingSnapshot } from "@/lib/host/runtime";
@@ -15,7 +14,7 @@ import {
 import { blobHashesOfDocument } from "@/lib/drafts/draft-write-codec";
 import { readDraftBlobsForRecovery } from "@/lib/drafts/draft-blob-transport";
 import { startImageRestore } from "@/lib/composer/landing-image-store";
-import { DRAFT_LIST_OPTIONS } from "@/lib/drafts/draft-capability";
+import { draftPlace, type DraftPlace } from "@/lib/drafts/draft-place";
 import { landingDraftAdmission } from "@/lib/drafts/landing-draft-retirement";
 import { usePendingSandboxSendStore } from "@/stores/sandboxes/pending-sandbox-send-store";
 import type { ClosedHeaderTab } from "./history";
@@ -69,17 +68,19 @@ export async function prepareSavedDraft(
   // Unadopted drafts are retained locally and never LRU-evicted. No row means
   // there is no saved draft to reopen. Adopted mirrors may need a host read.
   if (item.hostId === null) return false;
-  const client = resolveNamedHostClient(getHostBindingSnapshot(), item.hostId);
-  if (client === null) throw new Error("The draft's host is unavailable.");
+  const place = draftPlace(
+    item.hostId,
+    resolveNamedHostClient(getHostBindingSnapshot(), item.hostId),
+  );
+  if (place === null) throw new Error("The draft's host is unavailable.");
   const params = { draftIds: [item.draftId] };
   const listed = await queryClient.fetchQuery({
     queryKey: hostQueryKeys.method<HostRpcRegistry, "drafts.list">(
-      item.hostId,
+      place.hostId,
       "drafts.list",
       params,
     ),
-    queryFn: () =>
-      client.requestAsVersion("drafts.list", params, DRAFT_LIST_OPTIONS),
+    queryFn: () => place.list(params.draftIds),
     staleTime: 0,
     retry: false,
   });
@@ -100,18 +101,21 @@ export async function prepareSavedDraft(
     throw new Error("The draft is not available from its host yet.");
   }
   if (document.kind !== "landing") return false;
-  return prepareHostDraft(document, item.hostId, client, canRestore);
+  return prepareHostDraft(document, place, canRestore);
 }
 
 async function prepareHostDraft(
   document: Extract<DraftDocument, { kind: "landing" }>,
-  hostId: string,
-  client: DraftBlobClient,
+  place: DraftPlace,
   stillCurrent: () => boolean,
 ): Promise<boolean> {
   const restore = startImageRestore();
   const hashes = blobHashesOfDocument(document);
-  const images = await readDraftBlobsForRecovery(hostId, client, hashes);
+  const images = await readDraftBlobsForRecovery(
+    place.hostId,
+    place.client,
+    hashes,
+  );
   if (!stillCurrent()) return false;
   if (
     useLandingDraftStore

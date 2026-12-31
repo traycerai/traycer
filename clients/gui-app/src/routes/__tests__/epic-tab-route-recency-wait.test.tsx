@@ -18,6 +18,7 @@ import { routeTree } from "@/routeTree.gen";
 import { RECENCY_HOME_ANSWER_WAIT_MS } from "@/routes/epic-tab-route-components";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useOnboardingStore } from "@/stores/onboarding/onboarding-store";
+import { useWhatsNewStore } from "@/stores/onboarding/whats-new-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { createEmptyCanvas } from "@/stores/epics/canvas/canvas-state";
@@ -107,6 +108,8 @@ vi.mock("@/lib/registries/epic-session-controller", () => ({
   getEpicSessionController: () => ({
     readTabSnapshot: () => sessionSnapshotStore.read(),
     subscribe: sessionSnapshotStore.subscribe,
+    // Called as the settings route's bot window loads.
+    syncOpenTabs: () => undefined,
   }),
 }));
 
@@ -229,6 +232,20 @@ vi.mock("@/components/layout/bridges/notification-emission-controller", () => ({
 vi.mock("@/components/layout/bridges/visible-screen-publisher", () => ({
   VisibleScreenPublisher: () => null,
 }));
+// Always mounted by RootComponent too, and it takes connector links from the
+// runner host this harness does not build.
+vi.mock("@/components/layout/bridges/connector-link-bridge", () => ({
+  ConnectorLinkBridge: () => null,
+}));
+// Always mounted by RootComponent too, and it asks the auth service about a
+// What's new tour that was opened by hand.
+vi.mock("@/hooks/whats-new/use-whats-new-by-hand", () => ({
+  useWhatsNewTold: () => false,
+  useWhatsNewByHand: () => true,
+}));
+vi.mock("@/components/connector-app-link-host", () => ({
+  ConnectorAppLinkHost: () => null,
+}));
 vi.mock("@/hooks/notifications/use-app-icon-badge", () => ({
   useAppIconBadge: () => undefined,
 }));
@@ -263,8 +280,8 @@ vi.mock("@/components/layout/bridges/host-lifecycle-analytics-bridge", () => ({
 vi.mock("@/providers/team-removal-tile-closer", () => ({
   TeamRemovalTileCloser: () => null,
 }));
-vi.mock("@/providers/claimed-computer-notifier", () => ({
-  ClaimedComputerNotifier: () => null,
+vi.mock("@/components/layout/voice/call-outcome-notice", () => ({
+  CallOutcomeNotice: () => null,
 }));
 // This harness has no QueryClientProvider, so the cover is stubbed.
 vi.mock("@/components/layout/dialogs/window-host-modal-host", () => ({
@@ -298,20 +315,6 @@ vi.mock(
     };
   },
 );
-
-vi.mock("@/hooks/migration/use-phase-migrate-to-epic-mutation", () => ({
-  usePhaseMigrateToEpic: () => ({
-    data: undefined,
-    error: null,
-    isError: false,
-    isPending: true,
-    mutate: () => undefined,
-  }),
-}));
-
-vi.mock("@/components/onboarding/onboarding-page", () => ({
-  OnboardingPage: () => <div data-testid="onboarding-page-stub" />,
-}));
 
 vi.mock("@/providers/epic-session-provider", () => ({
   EpicSessionProvider: (props: {
@@ -545,6 +548,7 @@ describe("EpicRouteTabSync recency bounded wait (7d521991d)", () => {
     routeMutationState.useRealMutation = false;
     routeMutationState.client = null;
     useOnboardingStore.setState({ completedAt: 1_700_000_000_000 });
+    useWhatsNewStore.setState({ phase: "closed" });
     seedOpenEpicTab();
     publishReadySession(SESSION_HOST_ID, null, SESSION_HOST_ID);
   });

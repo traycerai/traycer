@@ -197,7 +197,6 @@ const INTERVIEW: ChatLowerInterviewState = {
   unanswerableBusy: false,
   onAnswer: () => null,
   onSkip: () => null,
-  onFork: null,
   highlightedBlockId: null,
 };
 const APPROVALS: ChatLowerApprovalsState = {
@@ -228,6 +227,7 @@ const QUEUE: ChatLowerQueueState = {
 };
 const COMPOSER: ChatLowerComposerState = {
   sessionSettingsSeed: null,
+  supplyFiles: () => null,
   fallbackSettingsSeed: null,
   nodeId: "chat-1",
   isActive: true,

@@ -1,4 +1,5 @@
 import { use } from "react";
+import { useMobileStripForm } from "../mobile-strip-form-context";
 import { usePublishSheetJoin } from "../sheet-join-context";
 import { ColumnEdgeContext } from "@/components/layout/column-edge-context";
 import type { HeaderTab } from "@/stores/tabs/types";
@@ -38,7 +39,10 @@ export function useSideTabJoin(
   // The layout editor's session tab is its own solid amber object, never
   // joined: the join's fill would paint over it, and the top strip
   // leaves it unjoined for the same reason (`TabChromeBackground`).
-  const joins = edge !== null && active && tab?.kind !== "sample-workspace";
+  // Nor does a row of the open Duo's hidden strip, which slides over the sheet.
+  const overSheet = useMobileStripForm() === "hidden";
+  const joins =
+    edge !== null && !overSheet && active && tab?.kind !== "sample-workspace";
   const inList = useWhollyInTabStrip(node, joins);
   // What the surface paints along the strip's edge. A member that holds no
   // tab (an empty split side) keeps the canvas fill it always had: the slot

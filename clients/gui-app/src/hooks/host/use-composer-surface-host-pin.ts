@@ -3,12 +3,30 @@ import {
   useEffect,
   useMemo,
   useRef,
+  useState,
   useSyncExternalStore,
 } from "react";
 import {
-  useSurfaceHostPin,
+  useSurfaceHostPinByRule,
+  useSurfacePinFleet,
   type SurfaceHostPin,
+  type SurfacePinRule,
 } from "@/hooks/host/use-surface-host-pin";
+import { useMovingHost } from "@/stores/settings/move-activity";
+import { useNewTaskHost } from "@/hooks/host/use-new-bot-host";
+import type { NewBotHostPin } from "@/hooks/host/use-new-bot-host-pin";
+import {
+  composerHonorsPin,
+  stageHonorsPin,
+  readComposerHostIdSnapshot,
+  startPageStagedAhead,
+} from "@/lib/composer/composer-host-snapshot";
+import { useServedByCloud } from "@/lib/host/serving-decision";
+import {
+  useStagedSandbox,
+  useStagedSandboxStore,
+} from "@/stores/composer/staged-sandbox-store";
+import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { useWindowsBridge } from "@/providers/windows-bridge-context";
 import {
   browserTabId,
@@ -16,6 +34,7 @@ import {
 } from "@/lib/browser-tab-identity";
 import {
   composerSurfaceKey,
+  landingDraftOwnSurfaceKey,
   useSurfaceHostSelectionStore,
 } from "@/stores/host/surface-host-selection-store";
 
@@ -89,15 +108,100 @@ export function useComposerSurfaceHostKey(): string {
   return surfaceKey;
 }
 
+// Keep this draft on the computer it showed at the press through a fleet
+// reset. Another draft or an explicit choice still takes effect immediately.
+function useShownDraftHost(
+  draftId: string | null,
+  selection: string | null,
+  current: string | null,
+) {
+  const [last, setLast] = useState({
+    draftId,
+    hostId: current,
+    selection,
+  });
+  const moving = useMovingHost(last.hostId);
+  const hold =
+    moving !== null && last.draftId === draftId && last.selection === selection;
+  const resolvedHostId = hold ? last.hostId : current;
+  if (
+    !hold &&
+    (current !== last.hostId ||
+      draftId !== last.draftId ||
+      last.selection !== selection)
+  )
+    setLast({ draftId, hostId: current, selection });
+  return { resolvedHostId, hold };
+}
+
 /**
- * This window's composer host pin. `selection === null` follows the effective
- * host; `resolvedHostId` is what the chip renders and what every create the
- * composer performs must address (the composer is
- * placement, and its resolved host decides where a chat/epic lives for life).
+ * This window's composer host pin for `draftId`, or for a page with no draft
+ * yet (`null`). While nothing is picked, or a picked sandbox sleeps, the one
+ * order for a new bot answers (`newBotHost`). `resolvedHostId` is what the
+ * chip renders and what every create the composer performs must address (the
+ * composer is placement, and its resolved host decides where a chat/epic
+ * lives for life). A picked computer is never swapped for another
+ * ({@link composerHonorsPin}).
  *
  * A pick affects only this window's composer.
  */
-export function useComposerSurfaceHostPin(): SurfaceHostPin {
+export function useLandingDraftHostPin(draftId: string | null): NewBotHostPin {
+  const pick = useComposerSurfacePick();
+  const windowStage = useStagedSandbox(useComposerSurfaceHostKey());
+  const draftStage = useStagedSandboxStore((state) =>
+    draftId === null
+      ? null
+      : (state.bySurface[landingDraftOwnSurfaceKey(draftId)] ?? null),
+  );
+  const answer = useNewTaskHost(startPageStagedAhead(windowStage, draftStage));
+  const fleet = useSurfacePinFleet();
+  const servedByCloud = useServedByCloud();
+  const { honoredSelection } = pick;
+  const current = honoredSelection ?? answer.hostId;
+  const { resolvedHostId, hold } = useShownDraftHost(
+    draftId,
+    pick.selection,
+    current,
+  );
+  return {
+    ...pick,
+    resolvedHostId,
+    readResolvedHostId: () => readComposerHostIdSnapshot(draftId),
+    followingHostId: answer.hostId,
+    computerNeeded: resolvedHostId === null && servedByCloud,
+    resolvedFrom: hold || honoredSelection !== null ? "pin" : answer.tier,
+    answer,
+    nothingCanTake:
+      !hold &&
+      honoredSelection === null &&
+      answer.none &&
+      fleet.authorityAttached &&
+      fleet.membership?.complete === true,
+  };
+}
+
+/** {@link useLandingDraftHostPin} for the draft the window shows. */
+export function useComposerSurfaceHostPin(): NewBotHostPin {
+  return useLandingDraftHostPin(
+    useLandingDraftStore((state) => state.activeDraftId),
+  );
+}
+
+/**
+ * The host picked on the Start page, else the one that serves, for what must
+ * not move because a sandbox is awake.
+ */
+export function useComposerSurfacePick(): SurfaceHostPin {
   const surfaceKey = useComposerSurfaceHostKey();
-  return useSurfaceHostPin(surfaceKey);
+  const stage = useStagedSandbox(surfaceKey);
+  const honors = useCallback<SurfacePinRule>(
+    (pinnedHostId, fleet) => stageHonorsPin(stage, pinnedHostId, fleet),
+    [stage],
+  );
+  // A press can arrive between the store write and the next render.
+  const readHonors = useCallback<SurfacePinRule>(
+    (pinnedHostId, fleet) => composerHonorsPin(surfaceKey, pinnedHostId, fleet),
+    [surfaceKey],
+  );
+  return useSurfaceHostPinByRule(surfaceKey, honors, readHonors);
 }

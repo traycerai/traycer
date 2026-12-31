@@ -28,7 +28,7 @@ export type SettingsAvailability = (
  * What a search hit IS, which is also what clicking it can promise.
  *
  * - `section` — a whole settings page. Lands at the top of it.
- * - `group` — a titled card inside a page ("Fonts and text", "Running agents"),
+ * - `group` — a titled card inside a page ("Text and size", "Running agents"),
  *   or a named region of a bespoke page that has no card.
  * - `setting` — one row, the thing a user actually came to change.
  *
@@ -54,14 +54,14 @@ export interface SettingsSearchEntry {
    */
   readonly anchor: string | null;
   /**
-   * The layout region this result aims at, or `null` for an ordinary result
-   * that navigates to `section` and reveals `anchor`.
+   * The layout region whose row this result opens, or `null` for an ordinary
+   * result that reveals `anchor`.
    *
-   * A launch entry is not an anchor: it has no element to land on (its `anchor`
-   * is `null`, and the `use-settings-anchor-reveal` watcher is never armed for
-   * it), so the exact-target invariant does not apply to it.
+   * A region's row carries its own id rather than a `data-settings-anchor`, so
+   * its entry has no `anchor` and the exact-target invariant does not apply to
+   * it: `navigateToLayoutRegion` finds the row and opens it.
    */
-  readonly launch: RegionId | null;
+  readonly region: RegionId | null;
   readonly kind: SettingsSearchEntryKind;
   /**
    * Whether this entry's element exists in the given shell — the SAME
@@ -321,7 +321,7 @@ export function defineSettingsSection<
     {
       section,
       anchor: null,
-      launch: null,
+      region: null,
       kind: "section",
       availableWhen: page.availableWhen,
       label: page.label,
@@ -335,7 +335,7 @@ export function defineSettingsSection<
     entries.push({
       section,
       anchor: definition.search.anchor,
-      launch: null,
+      region: null,
       kind: definition.kind === "row" ? "setting" : "group",
       availableWhen: definition.availableWhen,
       label: definition.label,

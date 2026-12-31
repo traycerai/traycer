@@ -1,5 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, render, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { cleanup, render, waitFor } from "@testing-library/react";
 import {
   RouterProvider,
   createMemoryHistory,
@@ -15,25 +15,9 @@ import { PhaseMigrationControllerHost } from "@/components/epic-tabs/phase-migra
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
 import { useTabsStore } from "@/stores/tabs/store";
 
-interface MigrationOptions {
-  readonly onSuccess: (data: { readonly epicId: string }) => void;
-}
-
-const testState = vi.hoisted(() => ({
-  mutate: vi.fn(
-    (_variables: { readonly phaseId: string }, _options: MigrationOptions) =>
-      undefined,
-  ),
-}));
-
-vi.mock("@/hooks/migration/use-phase-migrate-to-epic-mutation", () => ({
-  usePhaseMigrateToEpic: () => ({ mutate: testState.mutate }),
-}));
-
 function resetState(): void {
   phaseMigrationController.resetForTesting();
   __resetTabNavigationControllerForTesting();
-  testState.mutate.mockReset();
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useTabsStore.setState({
     version: 2,
@@ -110,11 +94,6 @@ function renderHost() {
   return router;
 }
 
-function resolveMigration(epicId: string): void {
-  const options = testState.mutate.mock.calls[0]?.[1];
-  act(() => options.onSuccess({ epicId }));
-}
-
 describe("PhaseMigrationControllerHost settlement routing", () => {
   beforeEach(resetState);
   afterEach(() => {
@@ -122,49 +101,73 @@ describe("PhaseMigrationControllerHost settlement routing", () => {
     resetState();
   });
 
-  it("does not start a second mutation when the controller host is recreated", async () => {
+  it("keeps the original task ID when the controller host is recreated", async () => {
     seedMigration("left");
     renderHost();
 
-    await waitFor(() => expect(testState.mutate).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(useEpicCanvasStore.getState().tabsById["phase-tab"]).toMatchObject(
+        {
+          epicId: "phase-1",
+          surfaceMode: { kind: "epic" },
+        },
+      ),
+    );
     cleanup();
     renderHost();
 
-    await act(async () => {
-      await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
-    });
-    expect(testState.mutate).toHaveBeenCalledTimes(1);
+    await waitFor(() =>
+      expect(useEpicCanvasStore.getState().tabsById["phase-tab"]).toMatchObject(
+        {
+          epicId: "phase-1",
+          surfaceMode: { kind: "epic" },
+        },
+      ),
+    );
   });
 
   it("converts in place without navigating when the partner owns focus", async () => {
     seedMigration("right");
     const router = renderHost();
 
-    await waitFor(() => expect(testState.mutate).toHaveBeenCalledTimes(1));
-    resolveMigration("epic-created");
-
-    expect(useEpicCanvasStore.getState().tabsById["phase-tab"]?.epicId).toBe(
-      "epic-created",
+    await waitFor(() =>
+      expect(useEpicCanvasStore.getState().tabsById["phase-tab"]).toMatchObject(
+        {
+          epicId: "phase-1",
+          surfaceMode: { kind: "epic" },
+        },
+      ),
     );
+
     expect(useTabsStore.getState().items[0]).toMatchObject({
       focusedSide: "right",
       leftRatio: 0.42,
     });
     expect(router.state.location.pathname).toBe("/epics/phase-1/phase-tab");
+    expect(router.state.location.search).toHaveProperty(
+      "migrationSource",
+      "phase",
+    );
   });
 
   it("replaces the route only when the exact migration ref still owns focus", async () => {
     seedMigration("left");
     const router = renderHost();
 
-    await waitFor(() => expect(testState.mutate).toHaveBeenCalledTimes(1));
-    resolveMigration("epic-created");
+    await waitFor(() =>
+      expect(useEpicCanvasStore.getState().tabsById["phase-tab"]).toMatchObject(
+        {
+          epicId: "phase-1",
+          surfaceMode: { kind: "epic" },
+        },
+      ),
+    );
 
     await waitFor(() => {
-      expect(router.state.location.pathname).toBe(
-        "/epics/epic-created/phase-tab",
+      expect(router.state.location.pathname).toBe("/epics/phase-1/phase-tab");
+      expect(router.state.location.search).not.toHaveProperty(
+        "migrationSource",
       );
     });
-    expect(router.state.location.search).not.toHaveProperty("migrationSource");
   });
 });

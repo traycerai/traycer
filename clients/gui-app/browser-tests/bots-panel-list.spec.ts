@@ -22,6 +22,7 @@ declare global {
       readonly failed: (chatIds: ReadonlyArray<string>) => void;
       readonly reveal: (chatId: string) => void;
       readonly openedChatIds: () => ReadonlyArray<string>;
+      readonly layout: () => string;
     };
   }
 }
@@ -104,7 +105,7 @@ async function expectNoWorkerRow(page: Page): Promise<void> {
   // A failed worker marks its bot's row, never a row of its own.
   await expect(
     page
-      .getByTestId("side-tab-failed-chip")
+      .getByTestId("bot-failed-ping")
       .and(page.locator(':not([data-testid="task-panel-bot-row"] *)')),
   ).toHaveCount(0);
   await expect(page.getByText("Without a bot")).toHaveCount(0);
@@ -135,10 +136,8 @@ for (const form of [
           .getByTestId("thread-mark"),
       ).toBeVisible();
       await expectNoWorkerRow(page);
-      // The failed worker's bot marks one Failed label (the chip, or its icon
-      // where the marks fold); the other bot has none.
-      const label =
-        '[data-testid="side-tab-failed-chip"], [data-testid="bot-failed-glyph"]';
+      // The failed worker's bot marks one Failed ping; the other bot has none.
+      const label = '[data-testid="bot-failed-ping"]';
       await expect(
         rowOf(page, DOCS_BOT).getByTestId("bot-state-marks").locator(label),
       ).toHaveCount(1);
@@ -153,7 +152,7 @@ for (const form of [
       });
     });
 
-    test("opens a filter menu of one item, Show archived, inside the screen", async ({
+    test("opens a filter menu whose ticks are the waiting status and Show archived, inside the screen", async ({
       page,
     }, testInfo) => {
       await open(page, form.query);
@@ -161,16 +160,10 @@ for (const form of [
 
       const menu = page.getByRole("menu");
       await expect(menu).toBeVisible();
-      await expect(page.getByRole("menuitemcheckbox")).toHaveCount(1);
-      await expect(
-        page.getByRole("menuitemcheckbox", { name: "Show archived" }),
-      ).toBeVisible();
-      await expect(
-        page.getByRole("menuitemcheckbox", { name: "Show workers" }),
-      ).toHaveCount(0);
-      await expect(
-        page.getByRole("menuitemcheckbox", { name: "Working only" }),
-      ).toHaveCount(0);
+      await expect(page.getByRole("menuitemcheckbox")).toHaveText([
+        "Failed · 1",
+        "Show archived",
+      ]);
       const box = await boxOf(menu);
       expect(box.x).toBeGreaterThanOrEqual(0);
       expect(box.x + box.width).toBeLessThanOrEqual(form.width + 0.5);
@@ -267,9 +260,12 @@ for (const form of [
       expect(archivedBox.y + archivedBox.height).toBeLessThanOrEqual(
         scroller.y + scroller.height + 0.5,
       );
-      await expect(
-        archivedRow.getByRole("button", { name: "Restore" }),
-      ).toBeVisible();
+      const more = page.getByTestId(`epic-sidebar-more-${TRIAGE_BOT}`);
+      await archivedRow.hover();
+      await expect(more).toHaveCSS("opacity", "1");
+      await more.click();
+      await expect(page.getByRole("menuitem")).toHaveText(["Unarchive"]);
+      await page.keyboard.press("Escape");
       await park(page);
       await page.screenshot({
         path: testInfo.outputPath("c-show-archived-on.png"),

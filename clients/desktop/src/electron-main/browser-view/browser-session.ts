@@ -8,6 +8,7 @@ import {
   app,
   session,
   webContents as electronWebContents,
+  webFrameMain,
   type Certificate,
   type SelectWebauthnAccountDetails,
   type Session,
@@ -41,6 +42,8 @@ import {
   BROWSER_COOKIE_DELTA_WINDOW_MS,
 } from "./storage/browser-cookie-change-observer";
 import { SiteRemovalMarks } from "./storage/site-removal-marks";
+import { isSiteJustUsed } from "./storage/site-use";
+import { removePageBadge } from "../../ipc-contracts/page-badge";
 
 /**
  * The one durable jar every account on this computer shared before each
@@ -133,7 +136,7 @@ interface BrowserViewPolicySession {
   on(event: "will-download", listener: BrowserDownloadListener): void;
   on(event: "select-webauthn-account", listener: BrowserPasskeyListener): void;
   registerPreloadScript(script: {
-    readonly type: "frame";
+    readonly type: "frame" | "service-worker";
     readonly filePath: string;
   }): string;
   readonly webRequest: {
@@ -145,6 +148,18 @@ interface BrowserViewPolicySession {
 interface BrowserViewTrackedWebContents {
   readonly id: number;
   once(event: "destroyed", listener: () => void): void;
+  on(
+    event: "did-frame-navigate",
+    listener: (
+      event: unknown,
+      url: string,
+      httpResponseCode: number,
+      httpStatusText: string,
+      isMainFrame: boolean,
+      frameProcessId: number,
+      frameRoutingId: number,
+    ) => void,
+  ): void;
 }
 
 /**
@@ -169,6 +184,7 @@ export interface BrowserSessionCertificateErrorChange {
   readonly fingerprint: string;
   readonly subject: string;
   readonly issuer: string;
+  readonly certificatePem: string;
 }
 
 interface BrowserSessionPendingCertificateError extends BrowserSessionCertificateErrorChange {
@@ -255,6 +271,7 @@ const browserCookieDeltaListeners = new Set<
     delta: BrowserPrimaryProfileDelta,
     userId: string,
     sessionCookieRemovals: readonly BrowserPrimaryProfileRemovedCookieKey[],
+    justUsed: boolean,
   ) => void
 >();
 /**
@@ -380,11 +397,12 @@ function observePrimaryProfileCookieChanges(
   }
   const observer = new BrowserCookieChangeObserver({
     cookies: browserSession.cookies,
-    emit: (delta, sessionCookieRemovals) => {
+    emit: (delta, sessionCookieRemovals, justUsed) => {
       browserCookieDeltaListeners.forEach((listener) =>
-        listener(delta, userId, sessionCookieRemovals),
+        listener(delta, userId, sessionCookieRemovals, justUsed),
       );
     },
+    isJustUsed: (site) => isSiteJustUsed(partition, site),
     now: () => Date.now(),
     removalGraceClock: () => performance.now(),
     coalesceWindowMs: BROWSER_COOKIE_DELTA_WINDOW_MS,
@@ -443,7 +461,8 @@ export function browserPrimarySiteRemovedSince(
 
 /**
  * Every coalesced cookie delta from the durable `primary` jar, with the
- * account whose jar it is and which of its removals ended a session cookie.
+ * account whose jar it is, which of its removals ended a session cookie, and
+ * whether the person had just used the site.
  * The jar-plane streams send each one as `primaryProfileDelta` to that
  * account's homes only.
  */
@@ -452,6 +471,7 @@ export function onBrowserPrimaryProfileDelta(
     delta: BrowserPrimaryProfileDelta,
     userId: string,
     sessionCookieRemovals: readonly BrowserPrimaryProfileRemovedCookieKey[],
+    justUsed: boolean,
   ) => void,
 ): () => void {
   browserCookieDeltaListeners.add(listener);
@@ -603,11 +623,18 @@ function installBrowserViewSessionPolicy(
   if (installedPolicySessions.has(target)) return;
   installedPolicySessions.add(target);
 
-  // `dist/main/index.js` → `dist/preload/guest-prompt.js`.
+  // `dist/main/index.js` → `dist/preload/`.
+  const preloads = join(__dirname, "..", "preload");
   target.registerPreloadScript({
     type: "frame",
-    filePath: join(__dirname, "..", "preload", "guest-prompt.js"),
+    filePath: join(preloads, "guest-prompt.js"),
   });
+  for (const type of ["frame", "service-worker"] as const) {
+    target.registerPreloadScript({
+      type,
+      filePath: join(preloads, "guest-badge.js"),
+    });
+  }
 
   target.setPermissionRequestHandler(
     (_webContents, permission, callback, _details) => {
@@ -715,10 +742,25 @@ function isBrowserPermissionAllowed(permission: string): boolean {
   return BROWSER_ALLOWED_PERMISSIONS.has(permission);
 }
 
+/** The guest's preloads run in its main frame only. */
+function removeEmbeddedPageBadge(processId: number, routingId: number): void {
+  webFrameMain
+    .fromId(processId, routingId)
+    ?.executeJavaScript(`(${removePageBadge.toString()})()`)
+    // The page is already gone, and its badge calls with it.
+    .catch(() => undefined);
+}
+
 export function registerBrowserViewWebContents(
   webContents: BrowserViewTrackedWebContents,
 ): void {
   browserWebContentsIds.add(webContents.id);
+  webContents.on(
+    "did-frame-navigate",
+    (_event, _url, _code, _status, isMainFrame, processId, routingId) => {
+      if (!isMainFrame) removeEmbeddedPageBadge(processId, routingId);
+    },
+  );
   webContents.once("destroyed", () => {
     browserWebContentsIds.delete(webContents.id);
     for (const [id, pending] of pendingCertificateErrorsById) {
@@ -809,6 +851,7 @@ export function handleBrowserViewCertificateError(
     fingerprint: input.fingerprint,
     subject: input.certificate.subject.commonName,
     issuer: input.certificate.issuer.commonName,
+    certificatePem: input.certificate.data,
     certificate: input.certificate,
   };
   pendingCertificateErrorsById.set(pending.certificateErrorId, pending);
@@ -847,6 +890,7 @@ function emitBrowserCertificateError(
     fingerprint: pending.fingerprint,
     subject: pending.subject,
     issuer: pending.issuer,
+    certificatePem: pending.certificatePem,
   };
   browserCertificateListeners.forEach((listener) => listener(change));
 }

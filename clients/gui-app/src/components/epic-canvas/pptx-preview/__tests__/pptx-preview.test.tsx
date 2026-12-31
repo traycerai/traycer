@@ -22,6 +22,7 @@ import {
   cleanup,
   fireEvent,
   render,
+  renderHook,
   screen,
   type RenderResult,
   waitFor,
@@ -38,16 +39,29 @@ import { epicCreateCommentThreadV12 } from "@traycer/protocol/host/epic/contract
 import type { HostRpcRegistry } from "@/lib/host";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { createKeyedLostAnswerHost } from "@/lib/host/test-support/keyed-lost-answer-host";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  EMPTY_ANCHOR_POSITION_MAP,
+  useArtifactAnchorPositions,
+} from "@/stores/comments/anchor-positions-store";
+import { toast } from "sonner";
+import { openCommentThread } from "@/lib/comments/open-comment-thread";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
+import {
+  activateTile,
+  leaveEveryTile,
+} from "@/stores/tile-find/test-support/activate-tile";
 import {
   composerEditorAt,
   typeIntoEditor,
 } from "@/components/comments/__tests__/comment-submit-test-support";
 import { strToU8, zipSync } from "fflate";
+import { expectSearchControlsToWorkTheAppBar } from "@/components/epic-canvas/document-preview/__tests__/document-find-controls";
+import { TileFindScope } from "@/components/epic-canvas/tile-find/tile-find-scope";
 import type { DocumentViewerProps } from "@/components/epic-canvas/document-preview/lazy-document-viewer";
 import type { OpenLink } from "@/lib/links/open-link";
 
@@ -75,7 +89,15 @@ vi.mock("@/lib/links/open-link", () => ({
 import PptxPreview from "../pptx-preview";
 import { FileCommentContext } from "../../document-preview/file-comment-context";
 import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
-import { revealCommentThreadAnchor } from "@/lib/comments/comment-editor-registry";
+import {
+  clearCommentEditorRegistryForTests,
+  requestCommentThreadAnchorReveal,
+} from "@/lib/comments/comment-editor-registry";
+import {
+  putTileInFront,
+  registerShownSurface,
+  showTiles,
+} from "@/lib/comments/__tests__/comment-tile-test-support";
 
 const comments = vi.hoisted(() => ({
   client: null as HostClient<HostRpcRegistry> | null,
@@ -252,7 +274,17 @@ async function renderDeck(
   overrides: Partial<DocumentViewerProps>,
 ): Promise<RenderResult> {
   stubFetchWith(buildPptx(deck));
-  const view = render(<PptxPreview {...baseProps(overrides)} />);
+  const view = render(
+    <TileFindScope
+      node={{ id: "deck", instanceId: "pptx-tile", type: "file" }}
+      viewTabId="view-1"
+      tileId="pane-1"
+      epicId="epic-1"
+      isActive
+    >
+      <PptxPreview {...baseProps(overrides)} />
+    </TileFindScope>,
+  );
   await screen.findByText(`/ ${deck.slides.length}`);
   return view;
 }
@@ -265,9 +297,13 @@ beforeEach(() => {
   vi.stubGlobal(
     "Highlight",
     class {
-      readonly ranges: readonly Range[];
-      constructor(...ranges: readonly Range[]) {
+      readonly ranges: Range[];
+      constructor(...ranges: Range[]) {
         this.ranges = ranges;
+      }
+
+      add(range: Range): void {
+        this.ranges.push(range);
       }
     },
   );
@@ -292,10 +328,37 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  clearCommentEditorRegistryForTests();
   useAnchoredDraftStore.getState().clearDrafts();
   vi.unstubAllGlobals();
   vi.useRealTimers();
 });
+
+/** One tile's deck with its comments on: its pin, and the pinned shape's scroll. */
+async function openDeckIn(session: OpenEpicStoreHandle, tileId: string) {
+  const view = within(
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <EpicSessionContext value={session}>
+          <FileCommentContext value={{ ...comments.scope, tileId }}>
+            <PptxPreview {...baseProps({})} />
+          </FileCommentContext>
+        </EpicSessionContext>
+      </QueryClientProvider>,
+    ).container,
+  );
+  fireEvent.click(
+    await view.findByRole("button", { name: "Comments, 1 open" }),
+  );
+  const pin = view
+    .getByTestId("pptx-preview-host")
+    .shadowRoot?.querySelector<HTMLElement>(".pptx-el > button");
+  const node = pin?.parentElement;
+  if (!pin || !node) throw new Error("Expected a comment pin");
+  const scroll = vi.fn();
+  node.scrollIntoView = scroll;
+  return { tileId, pin, scroll };
+}
 
 describe("<PptxPreview />", () => {
   it("renders every slide inside the shadow root and labels the toolbar for slides", async () => {
@@ -353,25 +416,31 @@ describe("<PptxPreview />", () => {
     );
   });
 
+  it("opens and closes the app's bar from Find and from its own search controls", async () => {
+    await renderDeck(DECK, {});
+
+    vi.useFakeTimers();
+    expectSearchControlsToWorkTheAppBar("Search slides");
+  });
+
   it("finds text across runs and counts matches across slides", async () => {
     await renderDeck(DECK, {});
     fireEvent.click(screen.getByRole("button", { name: "Search slides" }));
-    const input = screen.getByLabelText<HTMLInputElement>("Find in document");
-
-    vi.useFakeTimers();
-    fireEvent.change(input, { target: { value: "needle" } });
-    act(() => {
-      vi.advanceTimersByTime(250);
+    fireEvent.change(screen.getByRole("textbox", { name: "Find in tile" }), {
+      target: { value: "needle" },
     });
 
     // "ne" + "edle ..." on slide 2 spans two runs; slide 3 has it in one.
-    expect(screen.getByText("1 / 2")).toBeTruthy();
+    expect(screen.getByText("1 of 2")).toBeTruthy();
   });
 
   it("posts on linked text, restores keyboard focus on Escape, and opens a pinned thread", async () => {
     stubFetchWith(buildPptx(DECK));
     const scope = comments.scope;
-    const createThread = vi.fn(() => ({ threadId: "posted" }));
+    const createThread = vi.fn(() => ({
+      threadId: "posted",
+      commentId: "comment-1",
+    }));
     const host = createKeyedLostAnswerHost("pool", () => ({
       "epic.createCommentThread": createThread,
       "epic.listCollaborators": () => ({
@@ -412,6 +481,7 @@ describe("<PptxPreview />", () => {
         [],
       );
     comments.client = host.requester;
+    putTileInFront(scope.viewTabId, scope.tileId);
     render(
       <QueryClientProvider client={queryClient}>
         <EpicSessionContext value={session}>
@@ -473,9 +543,333 @@ describe("<PptxPreview />", () => {
     );
     scroll.mockClear();
     act(() => {
-      revealCommentThreadAnchor(scope.epicId, scope.artifactId, "saved");
+      requestCommentThreadAnchorReveal(
+        { ...scope, tileInstanceId: scope.tileId },
+        "saved",
+      );
     });
     expect(scroll).toHaveBeenCalled();
+  });
+
+  // The slides are behind a shadow boundary, so a press on one reaches the
+  // window as a press on the viewer's host element.
+  it.each([
+    {
+      on: "a slide",
+      target: () => shadowRootOf().querySelectorAll("section.pptx-slide")[1],
+      asked: 1,
+    },
+    {
+      on: "the viewer's toolbar",
+      target: () => screen.getByText(`/ ${DECK.slides.length}`),
+      asked: 0,
+    },
+  ])(
+    "asks $asked times at a press on $on, with words in the comment box",
+    async ({ target, asked }) => {
+      stubFetchWith(buildPptx(DECK));
+      const previousThreads = useCommentThreadsStore.getState();
+      const session = openStoreForTest({
+        epicId: comments.scope.epicId,
+        userId: "viewer",
+        factories: silentLaneFactories(),
+        writeCommand: null,
+      });
+      const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+      onTestFinished(() => {
+        cleanup();
+        session.dispose();
+        confirm.mockRestore();
+        useCommentThreadsStore.setState(previousThreads);
+      });
+      render(
+        <QueryClientProvider client={new QueryClient()}>
+          <EpicSessionContext value={session}>
+            <FileCommentContext value={comments.scope}>
+              <PptxPreview {...baseProps({})} />
+            </FileCommentContext>
+          </EpicSessionContext>
+        </QueryClientProvider>,
+      );
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Comments, 1 open" }),
+      );
+      const shape = shadowRootOf()
+        .querySelector("a[href]")
+        ?.closest<HTMLElement>(".pptx-el");
+      if (!shape) throw new Error("Expected linked shape");
+      fireEvent.keyDown(shape, { key: "Enter" });
+      typeIntoEditor(composerEditorAt(0), "Please review the report");
+
+      fireEvent.pointerDown(target());
+
+      expect(confirm).toHaveBeenCalledTimes(asked);
+      expect(composerEditorAt(0).getText()).toBe("Please review the report");
+    },
+  );
+
+  it.each([
+    { what: "an open thread with no place on the deck", sha: "b", opens: true },
+    { what: "only threads placed on it", sha: "a", opens: false },
+  ])(
+    "opens the Comments panel when Comments is pressed with $what: $opens",
+    async ({ sha, opens }) => {
+      stubFetchWith(buildPptx(DECK));
+      const threads = comments.threads;
+      const previousPanels = useLeftPanelStore.getState();
+      const session = openStoreForTest({
+        epicId: comments.scope.epicId,
+        userId: "viewer",
+        factories: silentLaneFactories(),
+        writeCommand: null,
+      });
+      onTestFinished(() => {
+        cleanup();
+        session.dispose();
+        comments.threads = threads;
+        useLeftPanelStore.setState(previousPanels);
+      });
+      comments.threads = threads.map((thread) => ({
+        ...thread,
+        data: { ...thread.data, elementId: sha.repeat(64) + ":2" },
+      }));
+      render(
+        <QueryClientProvider client={new QueryClient()}>
+          <EpicSessionContext value={session}>
+            <FileCommentContext value={comments.scope}>
+              <PptxPreview {...baseProps({})} />
+            </FileCommentContext>
+          </EpicSessionContext>
+        </QueryClientProvider>,
+      );
+
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Comments, 1 open" }),
+      );
+
+      expect(
+        useLeftPanelStore.getState().commentsActiveByTabId[
+          comments.scope.viewTabId
+        ] ?? false,
+      ).toBe(opens);
+    },
+  );
+
+  it.each(["tile", "tile-second"])(
+    "scrolls only the pane a pin was pressed in, of two that show the deck: %s",
+    async (pressed) => {
+      stubFetchWith(buildPptx(DECK));
+      const previousThreads = useCommentThreadsStore.getState();
+      const previousPanels = useLeftPanelStore.getState();
+      // A pin press brings the task's comments panel forward.
+      const session = openStoreForTest({
+        epicId: comments.scope.epicId,
+        userId: "viewer",
+        factories: silentLaneFactories(),
+        writeCommand: null,
+      });
+      onTestFinished(() => {
+        cleanup();
+        session.dispose();
+        useCommentThreadsStore.setState(previousThreads);
+        useLeftPanelStore.setState(previousPanels);
+        leaveEveryTile();
+      });
+      const panes = await Promise.all(
+        ["tile", "tile-second"].map((tileId) => openDeckIn(session, tileId)),
+      );
+      // The first stays in front, as on a phone that shows two tiles.
+      showTiles(comments.scope.viewTabId, ["tile", "tile-second"], "tile");
+      act(() => activateTile(pressed, comments.scope.artifactId));
+
+      for (const { tileId, pin } of panes)
+        if (tileId === pressed) fireEvent.click(pin);
+
+      expect(panes.map(({ scroll }) => scroll.mock.calls.length > 0)).toEqual(
+        panes.map(({ tileId }) => tileId === pressed),
+      );
+    },
+  );
+
+  it.each([
+    { holds: "another artifact", artifactInA: "another-artifact" },
+    { holds: "the same artifact", artifactInA: "deck" },
+  ])(
+    "shows a pressed pin's place in its own tile, with $holds in the tile in front",
+    async ({ artifactInA }) => {
+      stubFetchWith(buildPptx(DECK));
+      const previousThreads = useCommentThreadsStore.getState();
+      const previousPanels = useLeftPanelStore.getState();
+      const session = openStoreForTest({
+        epicId: comments.scope.epicId,
+        userId: "viewer",
+        factories: silentLaneFactories(),
+        writeCommand: null,
+      });
+      onTestFinished(() => {
+        cleanup();
+        session.dispose();
+        useCommentThreadsStore.setState(previousThreads);
+        useLeftPanelStore.setState(previousPanels);
+      });
+      showTiles(comments.scope.viewTabId, ["A", "B"], "A");
+      const inA = vi.fn(() => true);
+      registerShownSurface(
+        {
+          epicId: comments.scope.epicId,
+          artifactId: artifactInA,
+          tileInstanceId: "A",
+        },
+        inA,
+      );
+      const { pin, scroll } = await openDeckIn(session, "B");
+
+      fireEvent.click(pin);
+
+      expect(scroll).toHaveBeenCalled();
+      expect(inA).not.toHaveBeenCalled();
+    },
+  );
+
+  it("moves nothing and raises no toast for a deleted thread, and still brings the next opened thread into view", async () => {
+    stubFetchWith(buildPptx(DECK));
+    const previousThreads = useCommentThreadsStore.getState();
+    const previousPanels = useLeftPanelStore.getState();
+    const session = openStoreForTest({
+      epicId: comments.scope.epicId,
+      userId: "viewer",
+      factories: silentLaneFactories(),
+      writeCommand: null,
+    });
+    onTestFinished(() => {
+      cleanup();
+      session.dispose();
+      useCommentThreadsStore.setState(previousThreads);
+      useLeftPanelStore.setState(previousPanels);
+    });
+    putTileInFront(comments.scope.viewTabId, "tile");
+    const { scroll } = await openDeckIn(session, "tile");
+    const toasts = toast.getHistory().length;
+    const open = (threadId: string): void => {
+      act(() =>
+        openCommentThread(
+          { ...comments.scope, tileInstanceId: "tile", usesModal: false },
+          threadId,
+        ),
+      );
+    };
+
+    open("deleted-thread");
+
+    expect(scroll).not.toHaveBeenCalled();
+    expect(toast.getHistory()).toHaveLength(toasts);
+
+    open("saved");
+
+    expect(scroll).toHaveBeenCalledOnce();
+  });
+
+  it("leaves a thread's place to the named pane while its deck loads", async () => {
+    const previousThreads = useCommentThreadsStore.getState();
+    const session = openStoreForTest({
+      epicId: comments.scope.epicId,
+      userId: "viewer",
+      factories: silentLaneFactories(),
+      writeCommand: null,
+    });
+    const scroll = vi
+      .spyOn(HTMLElement.prototype, "scrollIntoView")
+      .mockImplementation(() => undefined);
+    onTestFinished(() => {
+      cleanup();
+      session.dispose();
+      scroll.mockRestore();
+      useCommentThreadsStore.setState(previousThreads);
+    });
+    const deckIn = (tileId: string) =>
+      render(
+        <QueryClientProvider client={new QueryClient()}>
+          <EpicSessionContext value={session}>
+            <FileCommentContext value={{ ...comments.scope, tileId }}>
+              <PptxPreview {...baseProps({})} />
+            </FileCommentContext>
+          </EpicSessionContext>
+        </QueryClientProvider>,
+      ).container;
+    putTileInFront(comments.scope.viewTabId, "tile");
+    stubFetchWith(buildPptx(DECK));
+    const behind = deckIn("tile-second");
+    await within(behind).findByRole("button", { name: "Comments, 1 open" });
+    const front = Promise.withResolvers<{ blob: () => Promise<Blob> }>();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => front.promise),
+    );
+    const inFront = deckIn("tile");
+
+    act(() => {
+      useCommentThreadsStore
+        .getState()
+        .setActiveThread(comments.scope.epicId, "saved");
+      requestCommentThreadAnchorReveal(
+        { ...comments.scope, tileInstanceId: "tile" },
+        "saved",
+      );
+    });
+    expect(scroll).not.toHaveBeenCalled();
+    front.resolve({
+      blob: () => Promise.resolve(new Blob([buildPptx(DECK).slice()])),
+    });
+
+    await waitFor(() => expect(scroll).toHaveBeenCalled());
+    expect(
+      scroll.mock.contexts.map((node) => {
+        const root = node instanceof Node ? node.getRootNode() : null;
+        return root instanceof ShadowRoot && inFront.contains(root.host);
+      }),
+    ).toEqual([true]);
+  });
+
+  it("says nothing of where threads are until the deck is drawn", async () => {
+    const session = openStoreForTest({
+      epicId: comments.scope.epicId,
+      userId: "viewer",
+      factories: silentLaneFactories(),
+      writeCommand: null,
+    });
+    onTestFinished(() => {
+      cleanup();
+      session.dispose();
+    });
+    const file = Promise.withResolvers<{ blob: () => Promise<Blob> }>();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => file.promise),
+    );
+    const positions = renderHook(() =>
+      useArtifactAnchorPositions(
+        comments.scope.epicId,
+        comments.scope.artifactId,
+      ),
+    );
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <EpicSessionContext value={session}>
+          <FileCommentContext value={comments.scope}>
+            <PptxPreview {...baseProps({})} />
+          </FileCommentContext>
+        </EpicSessionContext>
+      </QueryClientProvider>,
+    );
+    expect(positions.result.current).toBe(EMPTY_ANCHOR_POSITION_MAP);
+
+    file.resolve({
+      blob: () => Promise.resolve(new Blob([buildPptx(DECK).slice()])),
+    });
+
+    await waitFor(() =>
+      expect([...positions.result.current.positions.keys()]).toEqual(["saved"]),
+    );
   });
 
   it("opens an external hyperlink through the markdown link policy", async () => {

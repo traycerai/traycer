@@ -1,3 +1,7 @@
+import { use } from "react";
+import { Button } from "@/components/ui/button";
+import { AttentionContext } from "./task-attention";
+import type { AttentionItem } from "./task-attention";
 import {
   useCallback,
   useEffect,
@@ -12,6 +16,8 @@ import {
   defaultRangeExtractor,
   measureElement,
   observeElementOffset,
+  observeElementRect,
+  type Rect,
   useVirtualizer,
   type Range,
   type VirtualItem,
@@ -46,6 +52,28 @@ export interface PanelVirtualRow {
 export interface PanelMountedRow {
   readonly key: string;
   readonly node: ReactNode;
+}
+
+// A kept tab has no layout box while hidden. Publishing that zero size
+// unmounts its rows until the frame after the next resize notification.
+// Remember only a viewport already measured for this particular scroller.
+function observePanelRect(
+  instance: Virtualizer<HTMLElement, HTMLDivElement>,
+  report: (rect: Rect) => void,
+) {
+  const element = instance.scrollElement;
+  if (element === null) return;
+  let measured = false;
+  return observeElementRect(instance, (rect) => {
+    if (instance.scrollElement !== element) return;
+    if (measured && rect.height === 0 && rect.width === 0) {
+      // A queued zero can arrive after the tab is already back.
+      if (element.getClientRects().length === 0 || element.clientHeight > 0)
+        return;
+    }
+    measured = rect.height > 0;
+    report(rect);
+  });
 }
 
 function measureRow(
@@ -387,8 +415,16 @@ export function TaskPanelVirtualList(props: {
       instance: Virtualizer<HTMLElement, HTMLDivElement>,
       callback: (offset: number, isScrolling: boolean) => void,
     ) => {
-      let previousScrollOffset = instance.scrollElement?.scrollTop ?? null;
+      const element = instance.scrollElement;
+      let previousScrollOffset = element?.scrollTop ?? 0;
+      let lastReportedOffset = previousScrollOffset;
       return observeElementOffset(instance, (offset, isScrolling) => {
+        // The last report, including an idle read, is the position to keep
+        // when the hidden scroller no longer has a box.
+        if (offset === 0 && element?.getClientRects().length === 0) {
+          callback(lastReportedOffset, isScrolling);
+          return;
+        }
         // The idle callback can read a compensated offset before its scroll
         // event. Only compare scroll events so that event isn't lost as a replay.
         if (isScrolling && offset !== previousScrollOffset) {
@@ -400,6 +436,7 @@ export function TaskPanelVirtualList(props: {
               ? { offset, height: element.clientHeight }
               : null;
         }
+        lastReportedOffset = offset;
         callback(offset, isScrolling);
       });
     },
@@ -417,6 +454,7 @@ export function TaskPanelVirtualList(props: {
     rangeExtractor,
     measureElement: measurePanelRow,
     observeElementOffset: observePanelOffset,
+    observeElementRect: observePanelRect,
     useAnimationFrameWithResizeObserver: true,
   });
   useLayoutEffect(() => {
@@ -783,6 +821,7 @@ export function TaskPanelVirtualList(props: {
     virtualizer,
   ]);
 
+  const edges = useAttentionEdges(rows, props.testId, virtualizer, margin);
   const mounted = items.map((item) => ({
     key: rows[item.index].key,
     node: (
@@ -821,9 +860,11 @@ export function TaskPanelVirtualList(props: {
         >
           <span data-panel-font-probe="" className="block h-[1rem] w-0" />
         </span>
+        {edges.top}
         {props.arrange === null
           ? mounted.map((row) => row.node)
           : props.arrange(mounted)}
+        {edges.bottom}
       </div>
     </VirtualRowPinContext.Provider>
   );
@@ -906,4 +947,87 @@ function VirtualPanelItem(props: {
       </OverlayAnchorHoldContext.Provider>
     </div>
   );
+}
+
+function AttentionEdge({
+  items,
+  top,
+}: {
+  items: readonly AttentionItem[];
+  top: number | null;
+}) {
+  const { open } = use(AttentionContext);
+  const item = items[0];
+  const label = items.every((entry) => entry.tone === "unread")
+    ? "unread"
+    : "need attention";
+  return (
+    <div
+      className="pointer-events-none sticky z-10 flex h-0 justify-center"
+      style={top === null ? { top: "100%" } : { top }}
+    >
+      <div
+        className={
+          top === null
+            ? "pointer-events-auto -translate-y-full h-fit"
+            : "pointer-events-auto h-fit"
+        }
+      >
+        {/* `outline` is see-through in dark, and on hover in light. */}
+        <span className="opaque-background inline-flex rounded-sm text-foreground shadow-sm">
+          <Button variant="outline" size="xs" onClick={() => open(item)}>
+            {top === null ? "↓" : "↑"} {items.length} {label}
+          </Button>
+        </span>
+      </div>
+    </div>
+  );
+}
+
+function useAttentionEdges(
+  rows: readonly PanelVirtualRow[],
+  testId: string,
+  virtualizer: Virtualizer<HTMLElement, HTMLDivElement>,
+  margin: number,
+) {
+  "use no memo";
+  const attention = use(AttentionContext);
+  const indexed = useMemo(
+    () =>
+      testId !== "task-panel-bots" || attention.chats.size === 0
+        ? []
+        : rows.flatMap((row, index) => {
+            const item =
+              row.nodeId === null ? undefined : attention.chats.get(row.nodeId);
+            return item ? [{ index, item }] : [];
+          }),
+    [attention.chats, testId, rows],
+  );
+  const { above, below } = offscreenAttention(indexed, virtualizer, margin);
+  return {
+    top: above.length > 0 && (
+      <AttentionEdge items={above.reverse()} top={margin} />
+    ),
+    bottom: below.length > 0 && <AttentionEdge items={below} top={null} />,
+  };
+}
+
+function offscreenAttention(
+  indexed: readonly { index: number; item: AttentionItem }[],
+  virtualizer: Virtualizer<HTMLElement, HTMLDivElement>,
+  margin: number,
+) {
+  const above: AttentionItem[] = [];
+  const below: AttentionItem[] = [];
+  if ((virtualizer.scrollRect?.height ?? 0) > 0 && indexed.length > 0) {
+    const offset = virtualizer.scrollOffset ?? 0;
+    const height = virtualizer.scrollRect?.height ?? 0;
+    for (const { index, item } of indexed) {
+      const measurement = virtualizer.measurementsCache.at(index);
+      if (!measurement) continue;
+      if (measurement.end <= offset + margin) above.push(item);
+      else if (measurement.start >= offset + height) below.push(item);
+    }
+  }
+  return { above, below };
 }

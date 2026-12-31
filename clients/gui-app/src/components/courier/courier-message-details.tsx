@@ -1,10 +1,16 @@
 import { useRef, type ReactNode } from "react";
 import { Info } from "lucide-react";
 import { AssistantMetaRow } from "@/components/chat/assistant-meta-row";
+import { useHoldDetailedRow } from "@/components/chat/chat-scroll-to-block";
 import {
   CourierFocusMenuRow,
   CourierFocusSlotPortal,
 } from "@/components/courier/courier-focus-menu";
+import {
+  useCourierActionPopup,
+  useCourierDotsMenu,
+} from "@/components/courier/use-courier-action-room";
+import { useDotsSubmenu } from "@/components/courier/use-dots-submenu";
 import { useCourierFocusMenu } from "@/components/courier/use-courier-focus-menu";
 import {
   actionTabIndex,
@@ -13,6 +19,12 @@ import {
   useCourierTouchLine,
 } from "@/components/courier/use-courier-touch-line";
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenuItem,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
+} from "@/components/ui/dropdown-menu";
 import {
   Popover,
   PopoverContent,
@@ -27,6 +39,7 @@ import {
 import { cn } from "@/lib/utils";
 
 const LABEL = "Message details";
+const OPEN_LABEL = "Open in Detailed view";
 
 /** Room kept between the card and the screen's edge, inside the device insets. */
 const EDGE_GUTTER_PX = 8;
@@ -36,8 +49,8 @@ export const COURIER_CHAT_TILE_SELECTOR = '[data-testid="chat-tile"]';
 const VIEW_SWITCH = '[data-testid="courier-detailed-view-toggle"]';
 
 /**
- * What a bubble's details card says, all of it already on the row: nothing is
- * read or fetched when it opens.
+ * What a bubble's details card says, all of it already on the row: nothing it
+ * says is read or fetched when it opens.
  */
 export interface CourierMessageDetails {
   /** When the bubble's message was sent. */
@@ -58,13 +71,16 @@ export interface CourierMessageDetails {
   readonly turn: ReactNode;
   /** Shows this bubble in the Detailed view, or `null` where it cannot. */
   readonly openInDetailedView: (() => void) | null;
+  /** The transcript row `openInDetailedView` lands on. */
+  readonly detailedRowId: string | null;
 }
 
 /**
  * The "i" on a bubble's line in a bot's conversation: a card with what the
  * Detailed view would say about the message, on the same surface as that
  * view's turn card so the two read alike. Text in it can be selected and
- * copied; Escape closes it and returns focus to the button.
+ * copied; Escape closes it and returns focus to the button. Behind the three
+ * dots the card is a submenu, and its way into the Detailed view a row of it.
  */
 export function CourierMessageDetailsButton(props: {
   readonly details: CourierMessageDetails;
@@ -89,11 +105,15 @@ export function CourierMessageDetailsButton(props: {
   // In the focus overlay it is a row of the menu, and the overlay stays
   // while the card is open; closing the card closes the overlay too.
   const focusMenu = useCourierFocusMenu();
+  const dotsMenu = useCourierDotsMenu();
+  const [visible, setVisible] = useCourierActionPopup(size);
+  const { rowRef, submenuRef, boundary } = useDotsSubmenu();
   const open = props.details.openInDetailedView;
   // The switch unmounts this button, so focus would fall to the page. It goes
   // to the tile's view eye, under the composer: it names the view the person
   // is now in and is the way back. Where the tile draws none, focus is left
   // alone. The focus overlay is drawn outside the tile: its message is in it.
+  // So is the menu behind the three dots, whose line knows its tile.
   const openInDetailedView =
     open === null
       ? null
@@ -101,16 +121,43 @@ export function CourierMessageDetailsButton(props: {
           const tile =
             (focusMenu?.bubble ?? buttonRef.current)?.closest(
               COURIER_CHAT_TILE_SELECTOR,
-            ) ?? null;
+            ) ?? tooltipBoundary;
           open();
           requestAnimationFrame(() => {
             tile?.querySelector<HTMLElement>(VIEW_SWITCH)?.focus();
           });
         };
+  if (dotsMenu !== null) {
+    return (
+      <DropdownMenuSub>
+        <DropdownMenuSubTrigger ref={rowRef}>
+          <Info className="size-3.5" aria-hidden />
+          {LABEL}
+        </DropdownMenuSubTrigger>
+        <DropdownMenuSubContent
+          ref={submenuRef}
+          collisionBoundary={boundary}
+          layout="panel"
+          appearance="tooltip"
+          className="w-[min(90vw,18rem)]"
+          collisionPadding={collisionPadding}
+          aria-label={LABEL}
+          data-testid="courier-message-details"
+        >
+          <CourierMessageDetailsCard
+            details={props.details}
+            openInDetailedView={openInDetailedView}
+          />
+        </DropdownMenuSubContent>
+      </DropdownMenuSub>
+    );
+  }
   const card = (
     <Popover
-      onOpenChange={(open) => {
-        if (!open) focusMenu?.done();
+      open={visible}
+      onOpenChange={(next) => {
+        setVisible(next);
+        if (!next) focusMenu?.done();
       }}
     >
       {/* The popover's trigger outside the tooltip's, so the button carries
@@ -189,6 +236,7 @@ function CourierMessageDetailsCard(props: {
 }): ReactNode {
   const { sentAt, steered, sentByStartedAgent, turn } = props.details;
   const { openInDetailedView } = props;
+  useHoldDetailedRow(props.details.detailedRowId);
   const timed = hasRenderableMessageTime(sentAt);
   const message = timed || steered || sentByStartedAgent;
   return (
@@ -236,14 +284,33 @@ function CourierMessageDetailsCard(props: {
         )}
       </div>
       {openInDetailedView === null ? null : (
-        <button
-          type="button"
-          onClick={openInDetailedView}
-          className="mt-0.5 -mx-1 rounded-sm px-1 py-0.5 text-left font-medium underline-offset-2 hover:underline focus-visible:ring-1 focus-visible:ring-background/60 focus-visible:outline-none"
-        >
-          Open in Detailed view
-        </button>
+        <OpenInDetailedView open={openInDetailedView} />
       )}
     </div>
+  );
+}
+
+/** The card's way into the Detailed view; a menu row behind the three dots. */
+function OpenInDetailedView(props: { readonly open: () => void }): ReactNode {
+  const dotsMenu = useCourierDotsMenu();
+  if (dotsMenu !== null) {
+    return (
+      <DropdownMenuItem
+        onSelect={() => {
+          dotsMenu(props.open);
+        }}
+      >
+        {OPEN_LABEL}
+      </DropdownMenuItem>
+    );
+  }
+  return (
+    <button
+      type="button"
+      onClick={props.open}
+      className="mt-0.5 -mx-1 rounded-sm px-1 py-0.5 text-left font-medium underline-offset-2 hover:underline focus-visible:ring-1 focus-visible:ring-background/60 focus-visible:outline-none"
+    >
+      {OPEN_LABEL}
+    </button>
   );
 }

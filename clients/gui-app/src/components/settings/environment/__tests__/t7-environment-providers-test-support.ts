@@ -5,7 +5,6 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, vi } from "vitest";
 import type { EnvironmentConfigurationItem } from "@traycer/protocol/host/environment/configuration-contracts";
 import type { EnvironmentProfileRecords } from "@traycer-clients/shared/host-client/profile-record-actions";
-import type { HostPageTarget } from "@/stores/settings/hosts-page-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import type { ConfigurationSource } from "@/components/settings/environment/configuration-source";
 import { cloudProviderKeyKeys } from "@/lib/query-keys/cloud-provider-key-keys";
@@ -23,19 +22,6 @@ import {
   type TeamPageHarness,
 } from "./team-configuration-test-support";
 import { handlers, railButton } from "./team-providers-test-support";
-
-const openHostCalls = vi.hoisted((): { calls: HostPageTarget[] } => ({
-  calls: [],
-}));
-
-vi.mock("@/stores/settings/hosts-page-store", async (importOriginal) => ({
-  ...(await importOriginal<
-    typeof import("@/stores/settings/hosts-page-store")
-  >()),
-  openHostPage: (target: HostPageTarget) => {
-    openHostCalls.calls.push(target);
-  },
-}));
 
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
@@ -67,7 +53,6 @@ vi.mock("@/lib/links/open-link", () => ({
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
-  openHostCalls.calls.length = 0;
   resetTeamPageHarness();
   resetNegotiatedManifests();
   useSettingsEnvironmentPickStore.setState({ pick: null });
@@ -99,6 +84,7 @@ function seedLegacyProfileRecords(
   harness.queryClient.setQueryDefaults(queryKey, { staleTime: Infinity });
   harness.queryClient.setQueryData<EnvironmentProfileRecords>(queryKey, {
     profileSyncEnabled: false,
+    environmentRevision: null,
     providers: [],
     removedProfiles: [],
     providerKeys: [],
@@ -134,8 +120,6 @@ export function enabledOn(
     revision,
   });
 }
-
-export const openedHosts = openHostCalls.calls;
 
 export async function selectProvider(name: string): Promise<void> {
   const button = await waitFor(() => railButton(name));

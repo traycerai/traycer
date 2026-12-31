@@ -4,7 +4,10 @@ import type { SuggestionProps } from "@tiptap/suggestion";
 import { listNavigationKey } from "@/lib/keybindings/list-navigation-key";
 import { isDismissedMentionQuery } from "@/lib/composer/mentions/mention-dismissal";
 import { githubMentionSectionForStep } from "@/lib/composer/mentions/providers";
-import { activePickerItemDisabledReason } from "./composer-picker-store";
+import {
+  activePickerItemDisabledReason,
+  getComposerMenuElement,
+} from "./composer-picker-store";
 import type {
   ComposerPickerItem,
   ComposerPickerKind,
@@ -27,10 +30,9 @@ export interface ComposerSuggestionRenderArgs {
    * fires `onUpdate` on this same renderer - whose store session is already
    * dead - so the new menu can never open. Dispatching the plugin's
    * `{ exit: true }` meta records the dismissed range instead, and a fresh
-   * `@` elsewhere starts a fresh `onStart`. Null for the slash pickers,
-   * which have no query-content dismissal rules.
+   * `@` elsewhere starts a fresh `onStart`.
    */
-  readonly suggestionPluginKey: PluginKey | null;
+  readonly suggestionPluginKey: PluginKey;
 }
 
 let nextSessionId = 0;
@@ -50,8 +52,9 @@ interface SuggestionRender<TItem extends ComposerPickerItem> {
  * whether focus actually moved lets the caller fall through to the browser
  * default when it did not.
  */
-function focusMentionStepChrome(): boolean {
-  const chrome = document.querySelector("[data-mention-step-chrome]");
+function focusMentionStepChrome(pickerStore: ComposerPickerStore): boolean {
+  const root = getComposerMenuElement(pickerStore) ?? document;
+  const chrome = root.querySelector("[data-mention-step-chrome]");
   if (chrome === null) return false;
   const control = chrome.querySelector<HTMLButtonElement>(
     "button:not(:disabled)",
@@ -107,10 +110,11 @@ export function composerPickerKeyDown(
     // Shift+Tab, but jsdom cannot be trusted for ProseMirror key
     // handling - the behaviour is implemented for the event actually
     // arriving and tested by invoking the handler directly.)
-    if (event.shiftKey) return focusMentionStepChrome();
-    if (state.items.length === 0) return false;
+    if (event.shiftKey) return focusMentionStepChrome(pickerStore);
+    if (state.items.length === 0) return state.pickPending();
     if (activePickerItemDisabledReason(state) !== null) return true;
-    return state.commitActiveItem();
+    state.commitActiveItem();
+    return true;
   }
   if (event.key === "Escape") {
     // Tiptap itself dispatches the plugin exit for Escape, synchronously
@@ -169,8 +173,6 @@ export function createComposerSuggestionRender<
     // Deferred: dismissals fire inside the plugin's own update cycle, and
     // dispatching a transaction synchronously would re-enter it.
     const exitPluginSession = (editor: Editor): void => {
-      const pluginKey = args.suggestionPluginKey;
-      if (pluginKey === null) return;
       exitEpoch += 1;
       const epoch = exitEpoch;
       queueMicrotask(() => {
@@ -180,7 +182,9 @@ export function createComposerSuggestionRender<
         // state this exit was never aimed at.
         if (epoch !== exitEpoch) return;
         const { view } = editor;
-        view.dispatch(view.state.tr.setMeta(pluginKey, { exit: true }));
+        view.dispatch(
+          view.state.tr.setMeta(args.suggestionPluginKey, { exit: true }),
+        );
       });
     };
 
@@ -252,10 +256,10 @@ export function createComposerSuggestionRender<
           if (latestProps === null) return;
           latestProps.command(item as TItem);
         },
-        // Dismissal handle for pickers with post-open close rules (the
-        // mention hook's zero-match rule): closes the store now and the
-        // plugin session with it, so the dismissal cannot leak into the
-        // next `@` occurrence.
+        // Dismissal handle for closes that do not come through the editor
+        // (the mention hook's zero-match rule, a phone's Back): closes the
+        // store now and the plugin session with it, so the dismissal cannot
+        // leak into the next occurrence.
         dismiss: () => {
           if (latestProps === null) return;
           dismissOccurrence(latestProps.editor);
@@ -264,19 +268,39 @@ export function createComposerSuggestionRender<
         // hand focus back to the composer (the filter popover's close) reaches
         // it through the store, exactly like `commit` and `dismiss`.
         //
-        // `resumeText` is the character that closed the popover. It is
-        // inserted in the SAME chain as the focus so the caret is already back
-        // in the composer when it lands - the key event itself went to the
-        // radio group and can never reach the editor on its own.
+        // `resumeText` carries any characters typed while the filter popover
+        // was closing. The key events went to the radio group and never reached
+        // the editor, so we focus ProseMirror synchronously (`commands.focus()`
+        // defers to a frame on Chromium) and insert them right after.
         focusEditor: (resumeText) => {
-          if (latestProps === null) return;
-          if (resumeText === null) {
-            latestProps.editor.commands.focus();
-            return;
+          if (latestProps === null || latestProps.editor.isDestroyed) return;
+          latestProps.editor.view.focus();
+          if (resumeText !== null) {
+            latestProps.editor.commands.insertContent(resumeText);
           }
-          latestProps.editor.chain().focus().insertContent(resumeText).run();
         },
         clientRect: props.clientRect ?? null,
+        caretRect: () => {
+          if (latestProps === null || latestProps.editor.isDestroyed) {
+            return null;
+          }
+          try {
+            const { top, bottom, left, right } =
+              latestProps.editor.view.coordsAtPos(
+                latestProps.editor.state.selection.head,
+              );
+            if (right - left <= 0 && bottom - top <= 0) return null;
+            return new DOMRect(
+              left,
+              top,
+              Math.max(1, right - left),
+              Math.max(1, bottom - top),
+            );
+          } catch {
+            return null;
+          }
+        },
+        anchorElement: props.editor.view.dom,
       });
     };
 

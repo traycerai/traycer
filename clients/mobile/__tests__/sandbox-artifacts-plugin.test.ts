@@ -27,6 +27,11 @@ import {
 
 type ListenerEvent = "request" | "cancel";
 
+/** A span's identity, forwarded to the native handler beside its bytes. */
+const REPRESENTATION = "a".repeat(64);
+/** Not a repeated character, so a forwarded value cannot be mistaken for a default. */
+const DISTINCT_REPRESENTATION = "0123456789abcdef".repeat(4);
+
 class Deferred<T> {
   readonly promise: Promise<T>;
   resolve: (value: T) => void = () => undefined;
@@ -564,6 +569,7 @@ describe("MobileSandboxArtifacts.unregister", () => {
       offset: 0,
       totalBytes: 1,
       mediaType: "text/plain",
+      representationId: REPRESENTATION,
     });
     expect(plugin.respond).toHaveBeenCalledWith(
       expect.objectContaining({ requestId: "req-b", kind: "bytes" }),
@@ -612,6 +618,7 @@ describe("MobileSandboxArtifacts.respond", () => {
       offset: 0,
       totalBytes: 5,
       mediaType: "text/plain",
+      representationId: DISTINCT_REPRESENTATION,
     });
 
     expect(plugin.respond).toHaveBeenCalledTimes(1);
@@ -623,6 +630,7 @@ describe("MobileSandboxArtifacts.respond", () => {
       offset: 0,
       totalBytes: 5,
       mediaType: "text/plain",
+      representationId: DISTINCT_REPRESENTATION,
     });
     if (sent.kind !== "bytes") throw new Error("expected a bytes reply");
     expect(new TextDecoder().decode(decodeBase64Bytes(sent.base64))).toBe(
@@ -651,6 +659,7 @@ describe("MobileSandboxArtifacts.respond", () => {
       offset: 0,
       totalBytes: bytes.byteLength,
       mediaType: "application/octet-stream",
+      representationId: REPRESENTATION,
     });
 
     const [sent] = plugin.respond.mock.calls[0];
@@ -703,6 +712,7 @@ describe("MobileSandboxArtifacts.respond", () => {
       offset: 0,
       totalBytes: bytes.byteLength,
       mediaType: "application/octet-stream",
+      representationId: REPRESENTATION,
     });
 
     expect(plugin.respond).toHaveBeenCalledWith({
@@ -712,6 +722,45 @@ describe("MobileSandboxArtifacts.respond", () => {
       reason: "Invalid artifact span",
     });
   });
+
+  it.each([
+    ["empty", ""],
+    ["short", "a".repeat(63)],
+    ["long", "a".repeat(65)],
+    ["uppercase", "A".repeat(64)],
+    ["not hex", "g".repeat(64)],
+  ])(
+    "answers 503 instead of sending bytes whose representation identity is %s",
+    async (_label, representationId) => {
+      const { plugin, bridge } = await registeredBridge("mount1", "ios");
+      bridge.onRequest(() => undefined);
+      plugin.emitRequest({
+        requestId: "req-1",
+        mountId: "mount1",
+        path: "a.txt",
+        offset: 0,
+        length: 5,
+      });
+
+      await bridge.respond({
+        requestId: "req-1",
+        kind: "bytes",
+        bytes: new TextEncoder().encode("hello"),
+        offset: 0,
+        totalBytes: 5,
+        mediaType: "text/plain",
+        representationId,
+      });
+
+      expect(plugin.respond).toHaveBeenCalledTimes(1);
+      expect(plugin.respond).toHaveBeenCalledWith({
+        requestId: "req-1",
+        kind: "unavailable",
+        status: 503,
+        reason: "Invalid artifact span",
+      });
+    },
+  );
 
   it("allows a bytes reply exactly at the 4 MiB boundary", async () => {
     const { plugin, bridge } = await registeredBridge("mount1", "ios");
@@ -732,6 +781,7 @@ describe("MobileSandboxArtifacts.respond", () => {
       offset: 0,
       totalBytes: bytes.byteLength,
       mediaType: "application/octet-stream",
+      representationId: REPRESENTATION,
     });
 
     expect(plugin.respond).toHaveBeenCalledTimes(1);
@@ -765,6 +815,7 @@ describe("MobileSandboxArtifacts, late and cancelled responses", () => {
       offset: 0,
       totalBytes: 1,
       mediaType: "text/plain",
+      representationId: REPRESENTATION,
     });
 
     expect(plugin.respond).not.toHaveBeenCalled();
@@ -788,6 +839,7 @@ describe("MobileSandboxArtifacts, late and cancelled responses", () => {
       offset: 0,
       totalBytes: 1,
       mediaType: "text/plain",
+      representationId: REPRESENTATION,
     });
     plugin.respond.mockClear();
 
@@ -798,6 +850,7 @@ describe("MobileSandboxArtifacts, late and cancelled responses", () => {
       offset: 0,
       totalBytes: 1,
       mediaType: "text/plain",
+      representationId: REPRESENTATION,
     });
     expect(plugin.respond).not.toHaveBeenCalled();
   });
@@ -827,6 +880,7 @@ describe("MobileSandboxArtifacts, late and cancelled responses", () => {
       offset: 0,
       totalBytes: 1,
       mediaType: "text/plain",
+      representationId: REPRESENTATION,
     });
     expect(plugin.respond).toHaveBeenCalledWith(
       expect.objectContaining({ requestId: "req-after", kind: "bytes" }),
@@ -852,6 +906,7 @@ describe("MobileSandboxArtifacts, late and cancelled responses", () => {
       offset: 0,
       totalBytes: 1,
       mediaType: "text/plain",
+      representationId: REPRESENTATION,
     });
 
     expect(() => plugin.emitCancel({ requestId: "req-done" })).not.toThrow();

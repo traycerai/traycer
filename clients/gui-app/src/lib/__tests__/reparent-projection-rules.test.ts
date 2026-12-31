@@ -1,27 +1,11 @@
 /**
- * Direct unit coverage for `@/lib/reparent-projection-rules` - the projected
- * `TreeSlice` evaluator that is now the SOLE authority for every reparent
- * decision in the app (DnD preview, DnD commit, and the store's write-path
- * validation). It has none of its own until this file: it has only ever been
- * reached indirectly through the store or the DnD commit helper.
+ * Unit coverage for `@/lib/reparent-projection-rules`, the one authority for
+ * every reparent decision in the app (DnD preview, DnD commit, and the store's
+ * write-path validation).
  *
- * These fixtures build a `TreeSlice` by hand - no Y.Doc, no store, no
- * `createOpenEpicStore`. `evaluateProjectedReparent` and
- * `projectedReparentRejectionError` only ever read `tree.nodeById`, so a
- * `TreeSlice` can be constructed directly without going through the
- * projector. This also means these fixtures don't (and structurally
- * cannot) distinguish a doc-backed node from a registry-backed one - which
- * is exactly the point: the projected tree treats every node uniformly
- * regardless of where it came from, and that uniformity is why it can judge
- * a drop for every node the doc-based evaluator (`@/lib/reparent-rules`)
- * could not see.
- *
- * The matrix in section 1 was ported case-for-case from the doc evaluator's
- * own suite (`epic-y-mutations-reparent.test.ts`), which was written first and
- * ran green alongside this file before that evaluator was deleted - so the two
- * agreed on every cell at the moment the authority moved. That suite is gone
- * with the code it covered; this is now the only matrix, and `git log` for the
- * deleted file is where the parallel-proof history lives.
+ * These fixtures build a `TreeSlice` by hand - no store and no projector.
+ * `evaluateProjectedReparent` and `projectedReparentRejectionError` only ever
+ * read `tree.nodeById`.
  */
 import { describe, expect, it } from "vitest";
 import {

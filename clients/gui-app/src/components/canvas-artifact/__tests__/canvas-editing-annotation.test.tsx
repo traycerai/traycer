@@ -13,6 +13,7 @@ import {
   describe,
   expect,
   it,
+  onTestFinished,
   vi,
   type Mock,
 } from "vitest";
@@ -29,11 +30,15 @@ import {
 } from "@/stores/epics/new-conversation-modal-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
-import type { CanvasBox } from "@/lib/sandbox/canvas-bridge";
+import type { CanvasBox, CanvasElement } from "@/lib/sandbox/canvas-bridge";
 import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { CanvasEditingOverlay } from "../canvas-editing-overlay";
+import { CanvasFrameRegistry } from "../canvas-frame-registry";
+import { CanvasSelectionOverlay } from "../canvas-selection-overlay";
+import { LiveBoardRevisions } from "../live-board-revisions";
 import {
+  subscribeToCanvasPicks,
   useCanvasSelectionStore,
   type CanvasSelection,
 } from "../canvas-selection-store";
@@ -41,6 +46,7 @@ import {
   BOARD_PATH,
   disposeBridges,
   pendingSaves,
+  canvasCommentView,
   canvasElement,
   quotedSelection,
   realBridge,
@@ -134,6 +140,8 @@ const readSpan: ArtifactReadSpan = (_hash, offset, length, signal) => {
 
 /** The stage the action bar portals into: the pane the frame sits in. */
 let stage: HTMLElement | null = null;
+/** What the mounted overlay reads its board and the canvas view from. */
+let registry = new CanvasFrameRegistry();
 
 /** The main part of the button, which names the one bot the task holds. */
 const SEND_TO_CHAT_ONE = { name: /^Send to\s*Chat one$/ };
@@ -145,6 +153,17 @@ const CHAT_ONE: ChatProjection = chatProjection("chat-1", {
   title: "Chat one",
   hostId: SCOPE.hostId,
 });
+
+/** A canvas view on `page`, for a canvas that places the board on its first. */
+function viewOfPage(page: string) {
+  return {
+    ...canvasCommentView(false, () => undefined, []),
+    page,
+    placedBoards: new Map([
+      [BOARD_PATH, { page: "first", frame: { x: 0, y: 0, w: 1, h: 1 } }],
+    ]),
+  };
+}
 
 function mountOverlay() {
   return mountOverlayOver([CHAT_ONE]);
@@ -168,7 +187,7 @@ function mountOverlayOver(chats: ReadonlyArray<ChatProjection>) {
       useCanvasSelectionStore.getState().selection?.element ?? null,
     ),
   );
-  const registry = registryServing(bridge, SHA);
+  registry = registryServing(bridge, SHA);
   // The overlay measures the frame it sits over, and the action bar portals
   // into the pane around it, so the frame must live in one.
   stage = document.createElement("div");
@@ -213,6 +232,7 @@ function mountOverlayOver(chats: ReadonlyArray<ChatProjection>) {
           tileId="canvas-tile-1"
           boardPath={BOARD_PATH}
           registry={registry}
+          revisions={new LiveBoardRevisions(registry)}
           pointerInPage={false}
           onPick={() => undefined}
           onRetire={() => undefined}
@@ -412,6 +432,94 @@ describe("a selected range's action bar", () => {
   });
 });
 
+describe("a change that only the registry tells", () => {
+  const sendTo = (): HTMLElement | null =>
+    screen.queryByRole("button", SEND_TO_CHAT_ONE);
+
+  it("takes the action bar away while comment mode is on", async () => {
+    mountOverlay();
+    select(LITERAL);
+    await screen.findByRole("button", SEND_TO_CHAT_ONE);
+    const setCommenting = (commenting: boolean): void =>
+      act(() =>
+        registry.setView({
+          tool: commenting ? "comment" : "select",
+          play: false,
+          playedBoard: null,
+          commenting,
+          setCommenting: () => undefined,
+          outlinesSelection: true,
+          order: [BOARD_PATH],
+          drawn: { pages: [""], boards: [] },
+          sourceForBoard: () => null,
+          revealBoard: () => true,
+          notePages: new Map(),
+          placedBoards: new Map(),
+          placedOn: () => ({ notes: new Map(), boards: new Map() }),
+          revealCanvasPin: () => true,
+          page: null,
+          clearNodeSelection: () => undefined,
+        }),
+      );
+
+    setCommenting(true);
+    expect(sendTo()).toBeNull();
+
+    setCommenting(false);
+    expect(sendTo()).not.toBeNull();
+  });
+
+  it("takes the action bar away while the board's text is retyped", async () => {
+    const bridge = mountOverlay();
+    select(LITERAL);
+    await screen.findByRole("button", SEND_TO_CHAT_ONE);
+
+    act(() =>
+      registry.update(BOARD_PATH, {
+        retype: {
+          id: "retype-1",
+          generation: useCanvasSelectionStore.getState().generation,
+          sha256: SHA,
+          bridge,
+          element: LITERAL.element,
+        },
+      }),
+    );
+    expect(sendTo()).toBeNull();
+
+    act(() => registry.update(BOARD_PATH, { retype: null }));
+    expect(sendTo()).not.toBeNull();
+  });
+
+  it("outlines the selection once the board's frame is there", () => {
+    registry = new CanvasFrameRegistry();
+    select(LITERAL);
+    // On its own: under the editing overlay, that one's draws would hide it.
+    render(
+      <CanvasSelectionOverlay
+        scope={SCOPE}
+        boardPath={BOARD_PATH}
+        registry={registry}
+        hideAction
+        pointerInPage={false}
+        onPick={() => undefined}
+        onRetire={() => undefined}
+        onEscape={() => undefined}
+        onSelectParent={null}
+      />,
+    );
+    const outline = (): Element | null =>
+      document.querySelector("[data-canvas-selection-outline]");
+    expect(outline()).toBeNull();
+
+    const frame = document.createElement("iframe");
+    Object.defineProperty(frame, "clientWidth", { value: 640 });
+    Object.defineProperty(frame, "clientHeight", { value: 360 });
+    act(() => registry.update(BOARD_PATH, { frame }));
+    expect(outline()).not.toBeNull();
+  });
+});
+
 describe("attaching a selected range to a chat", () => {
   async function chooseChatOneFromList(): Promise<void> {
     await userEvent.click(screen.getByRole("button", CHOOSE_WHO));
@@ -424,6 +532,15 @@ describe("attaching a selected range to a chat", () => {
     await waitFor(() => {
       expect(outside.reveal).toHaveBeenCalledWith("chat-1");
       expect(screen.queryByRole("menuitem", { name: "Chat one" })).toBeNull();
+    });
+  }
+  /** Puts each card in its chat's draft, where the app looks for one unsent. */
+  function attachIntoDrafts(): void {
+    outside.attach.mockImplementation((input) => {
+      useComposerDraftStore
+        .getState()
+        .addBrowserAnnotation(input.address, input.record);
+      return Promise.resolve(input.record);
     });
   }
   function attachedRecord(): CanvasAnnotationRecord {
@@ -475,12 +592,7 @@ describe("attaching a selected range to a chat", () => {
     // The attached card lives in the chat's composer draft; the bar remembers
     // it so a second send moves the card instead of adding another. Working in
     // the draft box (a press outside the bar) must not make the bar forget.
-    outside.attach.mockImplementation((input) => {
-      useComposerDraftStore
-        .getState()
-        .addBrowserAnnotation(input.address, input.record);
-      return Promise.resolve(input.record);
-    });
+    attachIntoDrafts();
     mountOverlay();
     select(LITERAL);
     await screen.findByRole("button", SEND_TO_CHAT_ONE);
@@ -520,6 +632,24 @@ describe("attaching a selected range to a chat", () => {
       useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat("chat-1"))]
         ?.browserAnnotations,
     ).toHaveLength(1);
+  });
+
+  // The bar is only hidden meanwhile: it alone knows where the card went.
+  it("still knows where it sent the card once the board has gone off show and come back", async () => {
+    attachIntoDrafts();
+    mountOverlay();
+    select(LITERAL);
+    await screen.findByRole("button", SEND_TO_CHAT_ONE);
+    await addToChat();
+
+    act(() => registry.setView(viewOfPage("second")));
+    act(() => registry.setView(viewOfPage("first")));
+    await chooseChatOneFromList();
+
+    await waitFor(() => {
+      expect(outside.reveal).toHaveBeenCalledTimes(2);
+    });
+    expect(outside.attach).toHaveBeenCalledOnce();
   });
 
   it("screenshots the window only once the list is gone and the selection chrome is hidden", async () => {
@@ -595,11 +725,69 @@ describe("attaching a selected range to a chat", () => {
     await waitFor(() => {
       expect(outside.reveal).toHaveBeenCalledWith("chat-1");
     });
-    expect(outside.capture.current.captureRegion).toHaveBeenCalledOnce();
+    expect(
+      outside.capture.current.captureRegion,
+    ).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ edges: "inside" }),
+    );
     expect(outside.attach.mock.calls[0][0]).toMatchObject({
       address: epic1Chat("chat-1"),
       crop: png,
     });
+  });
+
+  it("sends the card without a picture when the element leaves the pane before the photograph", async () => {
+    const captureRegion = vi.fn(() => Promise.resolve(new ArrayBuffer(1)));
+    outside.capture.current = { captureRegion };
+    // The closing list holds the photograph back after the press.
+    const exitAnimation = holdListExitAnimation();
+    mountOverlay();
+    select(LITERAL);
+    await screen.findByRole("button", SEND_TO_CHAT_ONE);
+    await chooseChatOneFromList();
+    const fading = await screen.findByRole("menu");
+
+    const frame = stage?.querySelector("iframe");
+    if (!frame) throw new Error("no board is mounted");
+    frame.getBoundingClientRect = () => new DOMRect(-2000, 0, 640, 360);
+    exitAnimation.finish(fading);
+
+    await waitFor(() => {
+      expect(outside.reveal).toHaveBeenCalledWith("chat-1");
+    });
+    expect(captureRegion).not.toHaveBeenCalled();
+    expect(outside.attach.mock.calls[0][0]).toMatchObject({ crop: null });
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(useCanvasSelectionStore.getState().capturing).toBe(false);
+  });
+
+  it("sends the card without a picture when the window holds no whole pixel of it", async () => {
+    outside.capture.current = {
+      captureRegion: vi.fn(() => Promise.resolve(new ArrayBuffer(0))),
+    };
+    mountOverlay();
+    select(LITERAL);
+    await userEvent.click(await screen.findByRole("button", SEND_TO_CHAT_ONE));
+
+    await waitFor(() => {
+      expect(outside.reveal).toHaveBeenCalledWith("chat-1");
+    });
+    expect(outside.attach.mock.calls[0][0]).toMatchObject({ crop: null });
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("says the picture could not be taken, and sends no card, when the capture fails", async () => {
+    outside.capture.current = {
+      captureRegion: vi.fn(() => Promise.resolve(null)),
+    };
+    mountOverlay();
+    select(LITERAL);
+    await userEvent.click(await screen.findByRole("button", SEND_TO_CHAT_ONE));
+
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "The selected region could not be captured. Try again.",
+    );
+    expect(outside.attach).not.toHaveBeenCalled();
   });
 
   it("does not wait on animation frames the window will never paint while hidden", async () => {
@@ -691,13 +879,15 @@ describe("the selection bar and its keyboard", () => {
     ).toBeNull();
   });
 
-  it("selects the literal ancestor on Shift+Enter and ignores a plain Enter", async () => {
+  it("selects the literal ancestor on Shift+Enter, as a person's pick, and ignores a plain Enter", async () => {
     const bridge = mountOverlay();
     const literalAncestor = vi
       .spyOn(bridge, "literalAncestor")
       .mockResolvedValue(SECTION);
     select(LITERAL);
     await screen.findByRole("button", SEND_TO_CHAT_ONE);
+    const picked = vi.fn();
+    onTestFinished(subscribeToCanvasPicks(picked));
 
     fireEvent.keyDown(shield(), { key: "Enter" });
     expect(literalAncestor).not.toHaveBeenCalled();
@@ -709,7 +899,32 @@ describe("the selection bar and its keyboard", () => {
       );
     });
     expect(literalAncestor).toHaveBeenCalledOnce();
+    expect(picked).toHaveBeenCalledOnce();
     expect(useCanvasSelectionStore.getState().selection?.textRange).toBeNull();
+  });
+
+  it("selects nothing where Shift+Enter is answered after the board has gone off show", async () => {
+    const bridge = mountOverlay();
+    let answer: (element: CanvasElement) => void = () => undefined;
+    vi.spyOn(bridge, "literalAncestor").mockReturnValue(
+      new Promise((resolve) => {
+        answer = resolve;
+      }),
+    );
+    select(LITERAL);
+    await screen.findByRole("button", SEND_TO_CHAT_ONE);
+    fireEvent.keyDown(shield(), { key: "Enter", shiftKey: true });
+    // As with the canvas turned to another of its pages.
+    act(() => registry.setView(viewOfPage("second")));
+
+    await act(() => {
+      answer(SECTION);
+      return Promise.resolve();
+    });
+
+    expect(useCanvasSelectionStore.getState().selection?.element.tid).toBe(
+      LITERAL.element.tid,
+    );
   });
 
   it("clears the selection when the ancestor is the page body", async () => {

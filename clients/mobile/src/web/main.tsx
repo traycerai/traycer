@@ -1,3 +1,4 @@
+import { listVolume } from "@traycer/protocol/common/list-volume";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "@capacitor/app";
@@ -18,16 +19,20 @@ import {
   NativeSettings,
 } from "capacitor-native-settings";
 import {
+  APP_FONT_WAIT_LIMIT_MS,
   DESKTOP_RETENTION_PROFILE,
   MOBILE_RETENTION_PROFILE,
   TraycerApp,
   hostRpcRegistry,
   initializeWindowLineage,
+  setArtifactSharingDogfoodEnvironment,
   setCanvasPageOpener,
   setMobileApp,
   setMobileAppPlatform,
   setPhoneLayoutOnly,
+  setPhoneStagingBuild,
   setRetentionProfile,
+  waitForAppFonts,
 } from "@traycer-clients/gui-app";
 import {
   type RemoteHostFetcher,
@@ -50,6 +55,8 @@ import {
 import { installNativeHttpToken } from "./native-http-token";
 import { installManualRedirectFetch } from "../manual-redirect-fetch";
 import { AuthSession, MobileAuthSheet } from "../auth-sheet";
+import { MobileAppLinks } from "../app-links";
+import { MobileConnectorLinks } from "../connector-links";
 import { MobileConnectorReturns } from "../connector-returns";
 import { readPackagedIapKey } from "../iap-key";
 import { MobileRunnerHost } from "../mobile-runner-host";
@@ -59,6 +66,9 @@ import { MobileDeviceDescriber } from "../device-describer";
 import { MobileFileSave, supportsDirectDownload } from "../file-save";
 import { MobileLinkCodeScanner } from "../link-code-scanner";
 import { MobileLinkLoginDeepLinks } from "../link-login-deep-links";
+import { MobileWebhookLinks } from "../webhook-links";
+import { MobileHaptics, TouchFeedback } from "../haptics";
+import { CoveredAreasNative, startCoveredAreas } from "../covered-areas";
 import { MobileStatusBarTap } from "../status-bar-tap";
 import { MobileSystemBack } from "../system-back";
 import { startSystemGestureInsets } from "../system-gesture-insets";
@@ -259,6 +269,8 @@ function bootstrap(): void {
   // inherit phone-only affordances like "Scan from desktop", which on the
   // desktop side of that loop is a nonsense offer.
   setMobileApp(Capacitor.isNativePlatform());
+  setArtifactSharingDogfoodEnvironment(config.environment);
+  setPhoneStagingBuild(config.environment === "staging");
   // MEMORY, not product: the installed app runs under iOS's 2 GB WebContent
   // ceiling, so it keeps fewer hidden tabs mounted and fewer epic / chat /
   // terminal sessions warm than the desktop does. Gated on the same native
@@ -293,6 +305,7 @@ function bootstrap(): void {
     });
   }
   installNativeCompositionEnd(nativePlatform, TextComposition);
+  if (nativePlatform === "ios") startCoveredAreas(CoveredAreasNative);
   installNativeClipboardTextRead(
     Capacitor.isPluginAvailable("ClipboardText") ? ClipboardText : null,
   );
@@ -330,11 +343,34 @@ function bootstrap(): void {
   const connectorReturns = Capacitor.isNativePlatform()
     ? new MobileConnectorReturns(config)
     : null;
-  linkLoginDeepLinks?.start(connectorReturns);
+  const webhookLinks = Capacitor.isNativePlatform()
+    ? new MobileWebhookLinks(config.returnScheme)
+    : null;
+  const appLinks = Capacitor.isNativePlatform()
+    ? new MobileAppLinks(config.returnScheme, (link) =>
+        pushRegistration?.emitClick(link),
+      )
+    : null;
+  const connectorLinks = Capacitor.isNativePlatform()
+    ? new MobileConnectorLinks(config.returnScheme)
+    : null;
+  linkLoginDeepLinks?.start(
+    // A place with a listener of its own is asked before any connector's page.
+    [webhookLinks, appLinks, connectorReturns, connectorLinks].filter(
+      (taker) => taker !== null,
+    ),
+  );
   // The probe gates connector returns only. Sign-in and mounting the GUI
   // must still work if the native bridge never answers.
   void connectorReturns?.checkRegistration(AuthSession);
-  void mount({ pushRegistration, linkLoginDeepLinks, connectorReturns });
+  void mount({
+    pushRegistration,
+    linkLoginDeepLinks,
+    connectorReturns,
+    webhookLinks,
+    appLinks,
+    connectorLinks,
+  });
 }
 
 /**
@@ -350,7 +386,10 @@ function bootstrap(): void {
 async function mount(input: {
   readonly pushRegistration: MobilePushRegistration | null;
   readonly linkLoginDeepLinks: MobileLinkLoginDeepLinks | null;
+  readonly webhookLinks: MobileWebhookLinks | null;
   readonly connectorReturns: MobileConnectorReturns | null;
+  readonly appLinks: MobileAppLinks | null;
+  readonly connectorLinks: MobileConnectorLinks | null;
 }): Promise<void> {
   const { pushRegistration, linkLoginDeepLinks } = input;
   // The stylesheet that matches `setPhoneLayoutOnly` above: the installed
@@ -373,6 +412,14 @@ async function mount(input: {
     ? config.returnScheme
     : null;
   const nativePlatform = Capacitor.getPlatform();
+  if (Capacitor.isNativePlatform()) {
+    listVolume.start(
+      "phone",
+      config.sentryRelease.replace(/^traycer-mobile@/u, ""),
+      () => document.visibilityState === "visible",
+      (interval) => console.info("[list volume]", JSON.stringify(interval)),
+    );
+  }
   const host: MobileRunnerHost = new MobileRunnerHost({
     signInUrl: config.signInUrl,
     authnBaseUrl: config.authnBaseUrl,
@@ -419,7 +466,10 @@ async function mount(input: {
       ? new MobileDeviceDescriber()
       : null,
     linkLoginDeepLinks,
+    webhookLinks: input.webhookLinks,
     connectorReturns: input.connectorReturns,
+    connectorAppLinks: input.appLinks,
+    connectorLinks: input.connectorLinks,
     // Native-only, like the two above: the share sheet is the OS surface a
     // phone user saves through, and neither plugin has a web implementation
     // worth preferring over the browser save APIs gui-app already falls back
@@ -471,6 +521,10 @@ async function mount(input: {
     // "scroll to top", and no other shell has a status bar to tap.
     statusBarTap:
       Capacitor.getPlatform() === "ios" ? new MobileStatusBarTap(window) : null,
+    // Both shells give the tick; the dev web entry is a browser tab with none.
+    haptics: Capacitor.isNativePlatform()
+      ? new MobileHaptics(TouchFeedback)
+      : null,
   });
   // After the host exists: registration follows the token store (sign-in,
   // app start while signed in, sign-out) and the host's resume edge (a
@@ -488,6 +542,8 @@ async function mount(input: {
           memory: devHostRegistryMemory,
         });
   await stylesheet;
+  // After the stylesheet: it is what declares the font's faces.
+  await waitForAppFonts(document.fonts, APP_FONT_WAIT_LIMIT_MS);
   const container = document.getElementById("root");
   if (container === null) {
     throw new Error("#root element not found in index.html");

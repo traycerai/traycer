@@ -6,7 +6,7 @@ import { randomUUID } from "node:crypto";
 import { access, mkdir, readFile, rm, stat } from "node:fs/promises";
 import type { Stats } from "node:fs";
 import { arch as osArch, platform as osPlatform } from "node:os";
-import { dirname, isAbsolute, join } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { encodeInstallGeneration } from "@traycer-clients/shared/host-version/install-generation";
 import {
   type HostInstallArch,
@@ -31,9 +31,26 @@ import { CLI_ERROR_CODES, CliError, cliError } from "../runner/errors";
 import { createCliLogger, errorFromUnknown, type ILogger } from "../logger";
 import { createOwnedTempDir } from "../store/owned-temp";
 import { hostHomeDir, hostInstallDir, ensureHostHomeDir } from "../store/paths";
-import { extractHostSource, resolveHostExecutable } from "./extract";
+import {
+  describeDiskFull,
+  hostPackageRoomBytes,
+  isDiskFullError,
+  requireDiskRoom,
+} from "../store/disk-room";
+import {
+  damagedProgramError,
+  extractHostSource,
+  isCompressedArchive,
+  resolveHostExecutable,
+} from "./extract";
 import { preserveLegacyProviders } from "./legacy-providers";
 import { createExtractHeartbeat } from "./extract-heartbeat";
+import {
+  flushDirectory,
+  flushFile,
+  flushRename,
+  flushTree,
+} from "./flush-tree";
 import { hashFileSha256 } from "./sha256";
 import { refuseOlderHostWhileDataMoved } from "./moved-data-root-guard";
 import type { HostStartAdoptionPublisher } from "../host/host-start-adoption";
@@ -334,6 +351,7 @@ export interface StagedHostInstallSource {
   readonly archiveIsTemporary: boolean;
   // Absolute path, INSIDE `stagingDir`, to the resolved host executable.
   readonly executablePath: string;
+  readonly executableSha256: string;
   readonly version: string;
   readonly runtimeVersion: string | null;
   // A signed bundle and a download have the same record provenance.
@@ -427,15 +445,16 @@ export async function stageHostInstallSource(
 
   try {
     await opts.verifyMutationCapability();
-    const { executablePath, runtimeVersion } = await stageVerifiedSource({
-      environment: opts.environment,
-      archivePath: staging.archivePath,
-      targetDir: staging.stagingDir,
-      version: staging.version,
-      extractMessage: `extracting host archive into ${staging.stagingDir}`,
-      onProgress: opts.onProgress,
-      beforeExtract: opts.beforeExtract,
-    });
+    const { executablePath, executableSha256, runtimeVersion } =
+      await stageVerifiedSource({
+        environment: opts.environment,
+        archivePath: staging.archivePath,
+        targetDir: staging.stagingDir,
+        version: staging.version,
+        extractMessage: `extracting host archive into ${staging.stagingDir}`,
+        onProgress: opts.onProgress,
+        beforeExtract: opts.beforeExtract,
+      });
     if (plan.kind === "bundled" && runtimeVersion !== plan.descriptor.version) {
       throw cliError({
         code: CLI_ERROR_CODES.HOST_VERIFY_FAILED,
@@ -459,6 +478,7 @@ export async function stageHostInstallSource(
       archivePath: staging.archivePath,
       archiveIsTemporary: staging.archiveIsTemporary,
       executablePath,
+      executableSha256,
       version: staging.version,
       runtimeVersion,
       acquiredFromLocalSource: plan.kind !== "registry",
@@ -475,12 +495,14 @@ export async function stageHostInstallSource(
             : null,
     };
   } catch (err) {
+    const diskFull = isDiskFullError(err);
     // The owner-tokened temp (and its archive, if separate) is
     // exclusively ours until committed - a thrown extract/resolve must
     // not leak it. Mirrors `discardStagedHostInstallSource`'s cleanup
     // for the "staged but never committed" case. The archive itself is
     // NOT consumed: extraction is exactly what failed, so a retry needs
-    // these same verified bytes.
+    // these same verified bytes. Only a full disk gives it up, because the
+    // archive takes up room the retry needs first.
     await cleanupStagingArtifacts(
       {
         environment: opts.environment,
@@ -488,12 +510,21 @@ export async function stageHostInstallSource(
         archiveIsTemporary: staging.archiveIsTemporary,
         stagingDir: staging.stagingDir,
         swapped: false,
-        archiveConsumed: false,
+        archiveConsumed: diskFull,
         verifyMutationCapability: opts.verifyMutationCapability,
       },
       logger,
     );
-    throw err;
+    // After the cleanup, so that the refusal names what a new try lacks and
+    // not also what the failed one had taken up.
+    throw await describeDiskFull(
+      err,
+      hostHomeDir(opts.environment),
+      hostPackageRoomBytes(
+        staging.sizeBytes,
+        staging.archiveIsTemporary ? 0 : staging.sizeBytes,
+      ),
+    );
   }
 }
 
@@ -528,6 +559,9 @@ export interface StageVerifiedSourceOptions {
 export interface StageVerifiedSourceResult {
   // Absolute path, INSIDE `targetDir`, to the resolved host executable.
   readonly executablePath: string;
+  // The archive's own checksum of it, which the file on the disk was found to
+  // have. Only a source that is no archive leaves the file to speak for itself.
+  readonly executableSha256: string;
   // The archive's own build stamp - the same value the running host will
   // publish in pid.json. The sidecar sits beside the executable (the build
   // emits it into the runtime dir root), so the read is anchored there
@@ -548,6 +582,10 @@ export async function stageVerifiedSource(
   opts: StageVerifiedSourceOptions,
 ): Promise<StageVerifiedSourceResult> {
   await opts.beforeExtract();
+  if (isCompressedArchive(opts.archivePath)) {
+    const { size } = await stat(opts.archivePath);
+    await requireDiskRoom(opts.targetDir, hostPackageRoomBytes(size, size));
+  }
   opts.onProgress({
     stage: "extract",
     message: opts.extractMessage,
@@ -556,7 +594,7 @@ export async function stageVerifiedSource(
     totalBytes: null,
     workUnits: null,
   });
-  await extractHostSource({
+  const archivedSha256 = await extractHostSource({
     source: opts.archivePath,
     targetDir: opts.targetDir,
     onEntry: createExtractHeartbeat({
@@ -570,10 +608,17 @@ export async function stageVerifiedSource(
     opts.targetDir,
     osPlatform(),
   );
+  const executableSha256 = await hashFileSha256(executablePath, null);
+  if (
+    archivedSha256 !== null &&
+    archivedSha256.get(resolve(executablePath)) !== executableSha256
+  ) {
+    throw damagedProgramError(executablePath);
+  }
   const runtimeVersion = await readExtractedRuntimeVersion(
     dirname(executablePath),
   );
-  return { executablePath, runtimeVersion };
+  return { executablePath, executableSha256, runtimeVersion };
 }
 
 // Best-effort cleanup for a staged source the caller decided not to
@@ -637,14 +682,12 @@ export interface CommitHostInstallSourceResult {
 // Phase 2: assumes the caller already holds `cli-lock` (matches
 // `commitInstallFromSource`'s existing contract - see `applyHost` for the
 // same "core assumes caller holds lock" pattern). Reconciles BEFORE the
-// commit (mirrors `applyHost`'s own pre-reconcile call) - `atomicSwap`'s
-// entry sweep unconditionally invalidates any `install.old-*` trash before
-// it renames the new tree in, and if `install/` itself is ALSO missing
-// (a prior crash left neither a canonical install nor a yet-reconciled
-// aside), that sweep would destroy the only recovery copy before the new
-// rename even runs. Reconcile's step 1 (target-missing recovery) restores
-// a missing `install/` from the newest valid `.old-*` FIRST, so the entry
-// sweep only ever clears genuine litter. Then commits the pre-staged
+// commit (mirrors `applyHost`'s own pre-reconcile call): if `install/` is
+// missing (a prior crash left neither a canonical install nor a
+// yet-reconciled aside), a swap over the gap would have nothing to roll back
+// to when its own rename fails. Reconcile's step 1 (target-missing recovery)
+// restores a missing `install/` from the newest valid `.old-*` FIRST, so
+// `atomicSwap` moves it aside and can put it back. Then commits the pre-staged
 // source tree and re-runs stage reconcile so an explicit install over a
 // now-superseded `staged/` entry sweeps it (Tech Plan: "Install/ensure
 // re-run reconcile after a successful commit").
@@ -667,6 +710,7 @@ export async function commitHostInstallSource(
       environment: opts.environment,
       sourceDir: opts.staged.stagingDir,
       executablePath: opts.staged.executablePath,
+      executableSha256: opts.staged.executableSha256,
       version: opts.staged.version,
       runtimeVersion: opts.staged.runtimeVersion,
       acquiredFromLocalSource: opts.staged.acquiredFromLocalSource,
@@ -820,6 +864,9 @@ export interface CommitInstallFromSourceOptions {
   readonly sourceDir: string;
   // Absolute path, INSIDE `sourceDir`, to the resolved host executable.
   readonly executablePath: string;
+  // The checksum it was staged with, or null for a stage whose record is older
+  // than the field.
+  readonly executableSha256: string | null;
   readonly version: string;
   readonly runtimeVersion: string | null;
   readonly acquiredFromLocalSource: boolean;
@@ -1084,7 +1131,8 @@ export async function commitInstallFromSource(
   // signed archive from which the source tree was extracted.  The record is
   // written inside that same source tree before the atomic swap, binding the
   // digest and bytes to one promoted generation.
-  const executableSha256 = await hashFileSha256(opts.executablePath, null);
+  const executableSha256 =
+    opts.executableSha256 ?? (await hashFileSha256(opts.executablePath, null));
   const record: HostInstallRecord = {
     installId: randomUUID(),
     version: opts.version,
@@ -1100,8 +1148,14 @@ export async function commitInstallFromSource(
     executablePath: finalExecutablePath,
     executableSha256,
   };
+  // The bytes first, then the record that vouches for them, both on the disk
+  // before the first rename: a machine that goes down later finds one whole
+  // install or the other. The host is still up while this runs.
+  await flushTree(opts.sourceDir);
   await verifyMutationCapability();
   await writeHostInstallRecordAt(opts.sourceDir, record);
+  await flushFile(join(opts.sourceDir, "install.json"));
+  await flushDirectory(opts.sourceDir);
   logger.info("Host install record materialized in source tree", {
     environment: opts.environment,
     version: record.version,
@@ -1281,23 +1335,37 @@ export async function commitInstallFromSource(
   return { record, previous };
 }
 
-// Sweep `<target>.old-*` siblings left behind by atomicSwap if the CLI
-// crashed between a successful rename-aside and the fire-and-forget
-// invalidation. Called from `atomicSwap` on entry (so a repeated
-// install/update keeps the floor clean), from the uninstaller (for both
-// `install/` and, with `staged.json`, `staged/`), and from
-// `stage-reconcile.ts`. Layered invalidation (rename-to-`.dead-*` sibling
-// -> sidecar-unlink -> recursive removal -> accept-and-log residual)
-// shared with `stage-reconcile.ts`'s identical `staged.old-*` handling via
-// `aside-dirs.ts` - see that module's doc comment for the failure-mode
-// rationale (a single "unlink sidecar, then best-effort rm" pass could
-// leave a fully intact, restorable aside behind if both steps failed on
-// the same directory). `sidecarFilename` must match `target`'s own record
-// file (`install.json` for `install/`, `staged.json` for `staged/`) -
+// Sweep `<target>.old-*` siblings left behind by atomicSwap if the CLI crashed
+// between a successful rename-aside and the fire-and-forget invalidation.
+// Called from the uninstaller (for both `install/` and, with `staged.json`,
+// `staged/`) and from `stage-reconcile.ts`. Layered invalidation
+// (rename-to-`.dead-*` sibling -> sidecar-unlink -> recursive removal ->
+// accept-and-log residual) shared with `stage-reconcile.ts`'s identical
+// `staged.old-*` handling via `aside-dirs.ts` - see that module's doc comment
+// for the failure-mode rationale (a single "unlink sidecar, then best-effort
+// rm" pass could leave a fully intact, restorable aside behind if both steps
+// failed on the same directory). `sidecarFilename` must match `target`'s own
+// record file (`install.json` for `install/`, `staged.json` for `staged/`) -
 // layer 2's unlink targets it by name, so the wrong name silently skips
-// straight to layer 3 instead of actually invalidating the record. Best
-// effort - a failed sweep never aborts the surrounding operation.
+// straight to layer 3 instead of actually invalidating the record. Best effort
+// - a failed sweep never aborts the surrounding operation.
 export async function sweepOldTrash(
+  target: string,
+  sidecarFilename: string,
+  logger: ILogger,
+  verifyMutationCapability: () => Promise<void>,
+): Promise<void> {
+  await invalidateOldAsides(
+    target,
+    sidecarFilename,
+    logger,
+    verifyMutationCapability,
+  );
+  await verifyMutationCapability();
+  await sweepDeadAsideDirs(target, verifyMutationCapability);
+}
+
+async function invalidateOldAsides(
   target: string,
   sidecarFilename: string,
   logger: ILogger,
@@ -1314,8 +1382,6 @@ export async function sweepOldTrash(
       verifyMutationCapability,
     );
   }
-  await verifyMutationCapability();
-  await sweepDeadAsideDirs(target, verifyMutationCapability);
 }
 
 interface StageResult {
@@ -1725,17 +1791,13 @@ async function atomicSwap(opts: AtomicSwapOptions): Promise<void> {
   const trash = `${target}.old-${Date.now()}`;
   await mkdir(hostHomeDir(opts.environment), { recursive: true });
 
-  // Best-effort sweep of any stale `<target>.old-*` siblings before we
-  // create another one. Doesn't block the swap on sweep success - if
-  // the sweep fails we log via the surrounding flow's progress and
-  // continue.
+  // Best-effort, and only what was given up already. An `<target>.old-*`
+  // that is still here may be the only whole install there is (the reconcile
+  // leaves them all where a read was refused), so those go once the new
+  // install is in place.
   if (!opts.freshWindowsSlot) {
-    await sweepOldTrash(
-      target,
-      "install.json",
-      logger,
-      opts.verifyMutationCapability,
-    );
+    await opts.verifyMutationCapability();
+    await sweepDeadAsideDirs(target, opts.verifyMutationCapability);
   }
 
   const swapRenamePlan = {
@@ -1767,6 +1829,7 @@ async function atomicSwap(opts: AtomicSwapOptions): Promise<void> {
     // design.
     try {
       await renameWithRetryPlan(target, trash, swapRenamePlan);
+      await flushRename(dirname(target));
     } catch (cause) {
       if (isLostMutationAuthority(cause)) throw cause;
       // Nothing has moved: the previous install is intact, only the update
@@ -1798,6 +1861,7 @@ async function atomicSwap(opts: AtomicSwapOptions): Promise<void> {
   }
   try {
     await renameWithRetryPlan(opts.stagingDir, target, swapRenamePlan);
+    await flushRename(dirname(target));
   } catch (cause) {
     if (
       opts.freshWindowsSlot &&
@@ -1882,6 +1946,9 @@ async function atomicSwap(opts: AtomicSwapOptions): Promise<void> {
       logger,
       opts.verifyMutationCapability,
     );
+  }
+  if (!opts.freshWindowsSlot) {
+    // `trash`, and any earlier install the entry left alone.
     // Layered invalidation (rename-to-`.dead-*` -> sidecar-unlink ->
     // recursive-rm -> accept-and-log), not a plain `rm`: mirrors
     // `download-stage.ts`'s `replaceStagedDir`, which creates and discards
@@ -1892,9 +1959,8 @@ async function atomicSwap(opts: AtomicSwapOptions): Promise<void> {
     // failed deletion here must not be more recoverable than one caught by
     // the next sweep.
     await opts.verifyMutationCapability();
-    await invalidateAsideDir(
+    await invalidateOldAsides(
       target,
-      trash,
       "install.json",
       logger,
       opts.verifyMutationCapability,

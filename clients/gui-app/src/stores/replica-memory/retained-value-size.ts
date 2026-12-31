@@ -34,6 +34,21 @@ function estimatedStringBytes(value: string): number {
   return estimatedStringBytesFromWidth(value.length, v8StringWidth(value));
 }
 
+/** A plain object with `entries` own properties, without what they hold. */
+export function estimatedObjectShellBytes(entries: number): number {
+  return 40 + entries * 16;
+}
+
+/** An array of `length` elements, without what they hold. */
+export function estimatedArrayShellBytes(length: number): number {
+  return 32 + length * 8;
+}
+
+/** A `Map` of `size` entries, without its keys and values. */
+export function estimatedMapShellBytes(size: number): number {
+  return 48 + size * 32;
+}
+
 function estimatedValueBytes(value: unknown, seen: WeakSet<object>): number {
   if (typeof value === "string") return estimatedStringBytes(value);
   if (typeof value !== "object" || value === null) return 0;
@@ -46,7 +61,7 @@ function estimatedValueBytes(value: unknown, seen: WeakSet<object>): number {
     return bytes;
   }
   if (value instanceof Map) {
-    let bytes = 48 + value.size * 32;
+    let bytes = estimatedMapShellBytes(value.size);
     for (const [key, entry] of value) {
       bytes += estimatedValueBytes(key, seen);
       bytes += estimatedValueBytes(entry, seen);
@@ -54,18 +69,23 @@ function estimatedValueBytes(value: unknown, seen: WeakSet<object>): number {
     return bytes;
   }
   if (Array.isArray(value)) {
-    let bytes = 32 + value.length * 8;
+    let bytes = estimatedArrayShellBytes(value.length);
     for (const entry of value) bytes += estimatedValueBytes(entry, seen);
     return bytes;
   }
   const entries = Object.entries(value);
-  let bytes = 40 + entries.length * 16;
+  let bytes = estimatedObjectShellBytes(entries.length);
   for (const [, entry] of entries) {
     // Property names are shared by objects with the same V8 shape. Charging
     // a new heap string for every key on every row overstates many-row heaps.
     bytes += estimatedValueBytes(entry, seen);
   }
   return bytes;
+}
+
+/** `estimatedHeapBytes` of {@link retainedValueSize}, without serializing. */
+export function estimatedHeapBytes(value: unknown): number {
+  return estimatedValueBytes(value, new WeakSet());
 }
 
 export function retainedValueSize(value: unknown): RetainedValueSize {
@@ -76,6 +96,6 @@ export function retainedValueSize(value: unknown): RetainedValueSize {
   });
   return {
     rawBytes: textEncoder.encode(json).byteLength,
-    estimatedHeapBytes: estimatedValueBytes(value, new WeakSet()),
+    estimatedHeapBytes: estimatedHeapBytes(value),
   };
 }

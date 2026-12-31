@@ -7,8 +7,18 @@ import {
   type TouchEvent,
 } from "react";
 
-/** Radix `ContextMenuTrigger`'s touch and pen long-press delay. */
-const LONG_PRESS_MS = 700;
+/**
+ * Radix `ContextMenuTrigger`'s touch and pen long-press delay. A task panel
+ * row lifts for a drag at the same moment (`EpicCanvasTouchSensor`).
+ */
+export const LONG_PRESS_MS = 700;
+
+/**
+ * Sent once from the row, bubbling, as a touch's hold opens its menu
+ * (`oneFingerOnly`). A gesture already following that finger lets go of it: the
+ * finger is the menu's until it lifts.
+ */
+export const ROW_MENU_HOLD_EVENT = "traycer:row-menu-hold";
 
 /** A gesture that asks for a row's menu: what made it, where, on which row. */
 export interface RowMenuPress {
@@ -88,6 +98,10 @@ export function useRowMenuPress(args: {
       opened &&
       oneFingerOnly &&
       (press.pointerType === "touch" || press.pointerType === "pen");
+    if (!spentRef.current) return;
+    press.row.dispatchEvent(
+      new CustomEvent(ROW_MENU_HOLD_EVENT, { bubbles: true }),
+    );
   };
   // The menu's own taps reach here through React's tree and are not the hold's.
   const fromSpentHold = (event: SyntheticEvent<HTMLElement>): boolean =>
@@ -145,10 +159,17 @@ export function useRowMenuPress(args: {
     },
     onPointerMove: (event) => {
       handlePointerEnd(event);
-      if (spentRef.current) event.stopPropagation();
+      // A mouse crossing the row is not the finger that opened the menu.
+      if (spentRef.current && event.pointerType !== "mouse") {
+        event.stopPropagation();
+      }
     },
     onPointerUp: handlePointerEnd,
-    onPointerCancel: handlePointerEnd,
+    // A cancelled touch sends no more moves and no click.
+    onPointerCancel: (event) => {
+      handlePointerEnd(event);
+      if (event.isPrimary) spentRef.current = false;
+    },
     // Cancels the mouse events and the click a browser makes of the touch. A
     // second finger lifting first leaves the hold spent: the one that opened
     // the menu may still be down.

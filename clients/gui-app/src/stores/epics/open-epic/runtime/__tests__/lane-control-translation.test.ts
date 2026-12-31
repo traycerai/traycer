@@ -136,6 +136,7 @@ describe("cloud sync status", () => {
       artifactSync: undefined,
       liveUpdatesDelayed: undefined,
       outboundSyncBlocked: undefined,
+      refusedChanges: undefined,
     };
     expect(
       legacyControlEventOf({

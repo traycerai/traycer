@@ -219,6 +219,54 @@ describe("UserMessageAttachmentGallery", () => {
     expect(await screen.findByText("Image unavailable")).not.toBeNull();
   });
 
+  it("says that an image is loading in both the thumbnail and dialog", async () => {
+    vi.mocked(useChatAttachmentBlobSrc).mockReturnValue({
+      status: "loading",
+      src: null,
+    });
+    renderGallery(
+      <UserMessageAttachmentGallery
+        align="end"
+        browserAnnotations={undefined}
+        attachments={threeImageAttachments().slice(0, 1)}
+      />,
+    );
+
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Open Image#1: hash-a.png (loading image…)",
+      }),
+    );
+
+    expect(await screen.findByText("Loading image…")).not.toBeNull();
+    expect(screen.queryByText("Image unavailable")).toBeNull();
+  });
+
+  it("says that the image's computer is offline in both the thumbnail and dialog", async () => {
+    const message = `"Ada's Mac" is offline. This image loads when it's back online.`;
+    vi.mocked(useChatAttachmentBlobSrc).mockReturnValue({
+      status: "computer-offline",
+      src: null,
+      message,
+    });
+    renderGallery(
+      <UserMessageAttachmentGallery
+        align="end"
+        browserAnnotations={undefined}
+        attachments={threeImageAttachments().slice(0, 1)}
+      />,
+    );
+
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: `Open Image#1: hash-a.png (${message})`,
+      }),
+    );
+
+    expect(await screen.findByText(message)).not.toBeNull();
+    expect(screen.queryByText("Image unavailable")).toBeNull();
+  });
+
   describe("an opening image whose chat read has not answered", () => {
     function renderOpeningGallery(previewUrl: string): void {
       renderGallery(

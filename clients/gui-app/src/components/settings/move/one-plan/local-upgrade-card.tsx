@@ -22,13 +22,20 @@ const PREVIEW_HOST_LIMIT = 3;
 /**
  * The "Move to Personal… / Keep <host> local" card of the prototype's upgrade
  * board. Renders null once dismissed.
+ *
+ * The content is its own component because its reads ask every computer for
+ * its status, even one that just failed. A card that isn't shown asks none.
  */
 export function LocalUpgradeCard(props: LocalUpgradeCardProps): ReactNode {
+  return useLocalUpgradeCardShown(props.hostId) ? (
+    <LocalUpgradeCardContent {...props} />
+  ) : null;
+}
+
+function LocalUpgradeCardContent(props: LocalUpgradeCardProps): ReactNode {
   const { hostId, hostName } = props;
-  const shown = useLocalUpgradeCardShown(hostId);
-  const personal = useHostsRunningPersonal(shown);
+  const personal = useHostsRunningPersonal(true);
   const keepLocal = useOnePlanMoveStore((state) => state.keepLocal);
-  if (!shown) return null;
 
   const hostsKnown = personal.state === "ready" && !personal.thisComputerUnread;
   const inPersonal = hostsKnown ? personal.hosts : [];

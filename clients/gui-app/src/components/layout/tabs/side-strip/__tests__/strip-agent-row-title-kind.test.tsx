@@ -11,10 +11,11 @@ function agentOf(
 ): StripAgent {
   return {
     id: "a1",
+    openId: "a1",
     title,
     titleKind,
     status: "turn",
-    kind: "running",
+    marks: { activity: "working", needsYou: null, failed: false },
     since: 0,
     unread: false,
   };
@@ -34,7 +35,7 @@ function rowText(agent: StripAgent): {
   );
   const row = screen.getByTestId("strip-agent-a1");
   return {
-    name: row.children[1]?.textContent,
+    name: row.querySelector("span.truncate")?.textContent,
     label: row.getAttribute("aria-label"),
   };
 }

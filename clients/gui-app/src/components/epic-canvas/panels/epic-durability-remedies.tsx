@@ -2,7 +2,7 @@ import { Download } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
-import { useEpicExportArtifacts } from "@/hooks/epic/use-epic-export-artifacts-mutation";
+import { useEpicRecoveryExportArtifacts } from "@/hooks/epic/use-epic-export-artifacts-mutation";
 import {
   useEpicArtifactRecords,
   useEpicDurabilityPauseReason,
@@ -10,7 +10,7 @@ import {
   useEpicSnapshotMeta,
 } from "@/lib/epic-selectors";
 import { isMarkdownArtifactKind } from "@/lib/artifacts/node-display";
-import type { EpicDurabilityPauseReasonV15 } from "@traycer/protocol/host/epic/subscribe";
+import { exportIsTheRemedy } from "@/lib/epic-export-remedy";
 import { viewStatus } from "./epic-durability-plane";
 
 /**
@@ -84,7 +84,7 @@ interface PausedExport {
 }
 
 function usePausedExport(): PausedExport {
-  const exportArtifacts = useEpicExportArtifacts();
+  const exportArtifacts = useEpicRecoveryExportArtifacts();
   const records = useEpicArtifactRecords();
   const meta = useEpicSnapshotMeta();
   // Recovery document archives require Markdown bodies.
@@ -139,29 +139,5 @@ function ExportArtifactsAction(props: {
       Export artifacts
       {props.pending ? <RemedyActionSpinner /> : null}
     </Button>
-  );
-}
-
-/**
- * The pause reasons whose remedy is getting the bytes out.
- *
- * `access-revoked` is the original: the cloud will not take another byte, so
- * the local copy is all there is. `orphaned-local-edits-after-cloud-delete` is
- * the same shape from the other direction and is the ACTIONABLE half of
- * `s5-orphaned-epic-recovery` - the cloud object is gone, this host refused to
- * destroy the never-uploaded edits, and the epic is reachable again precisely
- * so the person can take them somewhere. Reaching a preserved epic and finding
- * nothing to do with it would be the dark archive with a nicer label.
- *
- * The other two paused reasons are deliberately absent: the two
- * delete-bookkeeping reasons are transient states of an epic that is not going
- * anywhere.
- */
-function exportIsTheRemedy(
-  pauseReason: EpicDurabilityPauseReasonV15 | null,
-): boolean {
-  return (
-    pauseReason === "access-revoked" ||
-    pauseReason === "orphaned-local-edits-after-cloud-delete"
   );
 }

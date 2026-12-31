@@ -1,5 +1,6 @@
 import {
   useCallback,
+  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -18,13 +19,19 @@ import {
 } from "@/components/ui/hover-card";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { isFramelessDesktop } from "@/components/layout/header/title-bar-drag";
+import { useMobileDrawerTaskPainted } from "@/components/layout/shell/mobile-drawer-history-state";
+import { SidebarTaskHistory } from "@/components/layout/shell/sidebar-task-history";
 import { useMotionEnabled } from "@/lib/animation/use-motion-enabled";
 import { registerDynamicActionHandler } from "@/lib/keybindings/dispatch";
 import type { EdgeSide } from "@/lib/layout/layout-arrangement";
 import { useStatusBarVisible } from "@/lib/layout-overrides";
 import { cn } from "@/lib/utils";
 import { useWindowsBridgeHydrated } from "@/providers/windows-bridge-context";
-import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
+import { useMobileNavStore } from "@/stores/layout/mobile-nav-store";
+import {
+  useSideStripWidthPx,
+  useSideTabStripStore,
+} from "@/stores/layout/side-tab-strip-store";
 import { useTitleBarDraggingSuppressed } from "@/stores/layout/title-bar-drag-store";
 import { useTabsStore } from "@/stores/tabs/store";
 import { fixedSystemTabItemId } from "@/stores/tabs/fixed-system-tabs";
@@ -33,7 +40,10 @@ import {
   NO_FIXED_SYSTEM_ITEMS,
 } from "./fixed-system-items";
 import {
+  MobileSidebarRoomContext,
   useMobileStripForm,
+  type MobileStripForm,
+  useSetMobileSidebarDocked,
   useSideStripCollapseOffered,
   useSideStripDrawnCollapsed,
 } from "../mobile-strip-form-context";
@@ -42,6 +52,7 @@ import {
   type TabStripController,
 } from "../tab-strip-controller";
 import { TabStripIndicatorScope } from "../tab-strip-indicator-scope";
+import { PhoneStripResizeHandle } from "./phone-strip-resize-handle";
 import { SideStripFoot } from "./side-strip-foot";
 import { SideStripResizeHandle } from "./side-strip-resize-handle";
 import { SideStripRowList } from "./side-strip-row-list";
@@ -55,10 +66,8 @@ import { StripNeedsYouScope } from "./strip-needs-you-scope";
 import { StripSectionsScope } from "./strip-sections-scope";
 import type { SideTabRowVariant } from "./side-tab-row";
 import {
-  SIDE_STRIP_DEFAULT_WIDTH_PX,
   SIDE_STRIP_MAX_WIDTH_CLASS,
   SIDE_STRIP_RAIL_WIDTH_PX,
-  SIDE_STRIP_TITLE_ROW_MIN_WIDTH_CLASS,
   SIDE_STRIP_TOP_LABEL_DELAY_MS,
 } from "./side-strip-tokens";
 
@@ -71,17 +80,17 @@ const NO_DRAG_REGION_CLASS = "[-webkit-app-region:no-drag]";
  * column, the header's trailing actions in the foot, and a resize handle on
  * the content-facing edge.
  *
- * It never returns `null`: with no tabs, no Home and the landing route
+ * It never returns `null`: on the landing route with no tabs,
  * only the row list is empty, and before the windows bridge hydrates the rows
  * are placeholders while the top block and the foot are live.
  *
  * `ownsTitleBar` is true only on macOS with the strip at the left, where the
  * top block's first row is the window's title bar.
  *
- * In the phone shell the form decides what draws. The expanded strip is always
- * its default width and has no handle, because the width rule budgets exactly
- * that. Below the width the expanded strip needs there is no collapse toggle or
- * chord, so a stored choice that cannot draw is never flipped.
+ * In the phone shell the strip is open or hidden, never a rail, and its toggle
+ * puts it away. Its width is the width rule's answer: beside the content, the
+ * person's own width as far as the room allows, with a handle to change it; slid
+ * over the content, the drawer's whole width.
  * The foot clears the home indicator when no status bar sits under the strip.
  */
 export function SideTabStrip(props: {
@@ -93,15 +102,20 @@ export function SideTabStrip(props: {
   const hydrated = useWindowsBridgeHydrated();
   const persistedStripCount = useTabsStore((state) => state.stripOrder.length);
   const mobileForm = useMobileStripForm();
-  // The desktop list's rail and sections leave out the fixed Settings and
-  // History rows' items; the phone's open-tab rows keep every tab.
-  const fixedSystemItems = useFixedSystemItemIds(mobileForm === null);
+  // The desktop list's rail and sections leave out the items drawn as fixed
+  // rows; the phone shell draws no such rows.
+  const fixedSystemItems = useFixedSystemItemIds(
+    mobileForm === null,
+    controller.tracyItemIds,
+  );
   const collapsed = useSideStripDrawnCollapsed();
-  const storedWidthPx = useSideTabStripStore((state) => state.widthPx);
-  const widthPx =
-    mobileForm === null ? storedWidthPx : SIDE_STRIP_DEFAULT_WIDTH_PX;
+  const desktopWidthPx = useSideStripWidthPx(ownsTitleBar);
+  const mobileRoom = useContext(MobileSidebarRoomContext);
+  const expandedWidth =
+    mobileRoom === null ? desktopWidthPx : mobileRoom.widthPx;
+  const width = mobileForm === "hidden" ? "100%" : expandedWidth;
   const collapseOffered = useSideStripCollapseOffered();
-  const statusBarShown = useStatusBarVisible();
+  const clearsHomeIndicator = useStripClearsHomeIndicator();
   const variant: SideTabRowVariant = collapsed ? "collapsed" : "expanded";
   const stripRef = useRef<HTMLElement | null>(null);
   const widthEasing = useCollapseWidthEasing(stripRef);
@@ -117,6 +131,8 @@ export function SideTabStrip(props: {
     });
   }, [collapseOffered, stopWidthEasing]);
   const dragClass = useStripDragClass();
+  const hideSidebar = useHideMobileSidebar();
+  const onToggleCollapsed = collapseOffered ? widthEasing.toggle : null;
   const surfaceRef = useLayoutSurface("topBar");
   const bindStrip = useCallback(
     (node: HTMLElement | null) => {
@@ -127,36 +143,36 @@ export function SideTabStrip(props: {
   );
   return (
     <ColumnEdgeContext.Provider value={edge}>
-      {/* One clock for every row's and tile's card, the home row's included.
+      {/* One clock for every row's and tile's card.
           The first waits for the pointer to rest, so one passing over the
           list on its way elsewhere opens none; the next one along replaces it. */}
       <HoverCardGroup openDelayMs={HOVER_CARD_OPEN_DELAY_MS}>
         <nav
           ref={bindStrip}
-          aria-label={mobileForm === null ? "Tasks" : "Tabs"}
+          aria-label="Tasks"
           data-testid="side-tab-strip"
           data-edge={edge}
           data-collapsed={collapsed}
           onTransitionEnd={widthEasing.settle}
           onTransitionCancel={widthEasing.settle}
           className={cn(
-            "relative flex h-full min-h-0 shrink-0 flex-col bg-canvas text-canvas-foreground md:bg-transparent",
-            collapsed ? undefined : SIDE_STRIP_MAX_WIDTH_CLASS,
-            // The rail never gets narrower than the traffic lights need,
-            // and the expanded strip never narrower than the lights plus the title
-            // row's controls.
+            "group/strip relative flex h-full min-h-0 shrink-0 flex-col bg-canvas text-canvas-foreground md:bg-transparent",
+            // In the phone shell the width rule or the drawer has already fitted it.
+            collapsed || mobileForm !== null
+              ? undefined
+              : SIDE_STRIP_MAX_WIDTH_CLASS,
+            // The rail never gets narrower than the traffic lights need.
             ownsTitleBar &&
-              (collapsed
-                ? "wco:min-w-[var(--window-leading-inset)]"
-                : SIDE_STRIP_TITLE_ROW_MIN_WIDTH_CLASS),
+              collapsed &&
+              "wco:min-w-[var(--window-leading-inset)]",
             // The collapse button and a handle drag's snap-point crossing ease
             // the width once; everything else changes it instantly (L-165).
             widthEasing.easing &&
               "transition-[width] duration-(--panel-motion-duration) ease-spring",
             dragClass,
-            mobileForm !== null && !statusBarShown && "pb-safe-bottom",
+            clearsHomeIndicator && "pb-safe-bottom",
           )}
-          style={{ width: collapsed ? SIDE_STRIP_RAIL_WIDTH_PX : widthPx }}
+          style={{ width: collapsed ? SIDE_STRIP_RAIL_WIDTH_PX : width }}
         >
           <StripNeedsYouScope controller={controller}>
             {/* The pointer crosses these controls on its way to the list, so
@@ -171,31 +187,19 @@ export function SideTabStrip(props: {
                 variant={variant}
                 ownsTitleBar={ownsTitleBar}
                 dragClass={dragClass}
-                homeTabDrawn={controller.homeTabDrawn}
-                homeIsActive={controller.homeIsActive}
-                onHomeTab={controller.onHomeTab}
+                tracy={controller.tracy}
                 onNewTab={controller.onNewTab}
                 tabs={controller.tabs}
                 onCloseTab={controller.onClose}
-                onToggleCollapsed={collapseOffered ? widthEasing.toggle : null}
-                taskCount={controller.tabs.length}
-                openTabRows={mobileForm !== null}
+                onToggleCollapsed={hideSidebar ?? onToggleCollapsed}
+                taskHistory={mobileForm !== null}
               />
             </TooltipProvider>
             <TabStripIndicatorScope indicators={controller.indicators}>
               <FixedSystemItemsContext value={fixedSystemItems}>
                 <StripSectionsScope controller={controller}>
                   {mobileForm !== null && hydrated ? (
-                    // The phone shell switches and starts tasks from its rows,
-                    // so it keeps the open tabs, collapsed or not. Its rows
-                    // read their tasks' failures as the desktop list's do.
-                    <StripChatIndicatorScope tabs={controller.tabs}>
-                      <SideStripRowList
-                        controller={controller}
-                        edge={edge}
-                        variant={variant}
-                      />
-                    </StripChatIndicatorScope>
+                    <StripTaskHistory form={mobileForm} />
                   ) : (
                     <TaskListBody
                       controller={controller}
@@ -214,7 +218,10 @@ export function SideTabStrip(props: {
           <div
             aria-hidden
             data-testid="side-strip-drag-spacer"
-            className={cn("min-h-0 flex-1", dragClass)}
+            className={cn(
+              "min-h-0 flex-1 [[data-task-list-stacked]~&]:flex-none",
+              dragClass,
+            )}
           />
           <SideStripFoot variant={variant} />
           {/* The joined tab's run onto its task's sheet, anchored to the joined
@@ -224,15 +231,79 @@ export function SideTabStrip(props: {
           {mobileForm === null ? (
             <SideStripResizeHandle
               edge={edge}
+              widthPx={desktopWidthPx}
               stripRef={stripRef}
               easeWidth={widthEasing.ease}
               stopWidthEasing={widthEasing.stop}
             />
           ) : null}
+          <DockedPhoneStripHandle edge={edge} stripRef={stripRef} />
           {controller.dialogs}
         </nav>
       </HoverCardGroup>
     </ColumnEdgeContext.Provider>
+  );
+}
+
+/** The phone shell's width handle, only on the sidebar beside the content. */
+function DockedPhoneStripHandle(props: {
+  readonly edge: EdgeSide;
+  readonly stripRef: RefObject<HTMLElement | null>;
+}): ReactNode {
+  const form = useMobileStripForm();
+  const room = useContext(MobileSidebarRoomContext);
+  if (form !== "expanded" || room === null) return null;
+  return (
+    <PhoneStripResizeHandle
+      edge={props.edge}
+      stripRef={props.stripRef}
+      room={room}
+    />
+  );
+}
+
+/** The phone shell's strip over nothing; hidden, the drawer that holds it clears it. */
+function useStripClearsHomeIndicator(): boolean {
+  const mobileForm = useMobileStripForm();
+  const statusBarShown = useStatusBarVisible();
+  return mobileForm !== null && mobileForm !== "hidden" && !statusBarShown;
+}
+
+/**
+ * Puts the phone shell's sidebar away: from beside the content, or, slid over
+ * it, off screen. `null` outside the phone shell.
+ */
+function useHideMobileSidebar(): (() => void) | null {
+  const form = useMobileStripForm();
+  const setDocked = useSetMobileSidebarDocked();
+  const setOver = useMobileNavStore((state) => state.setOpen);
+  if (form === null) return null;
+  return form === "expanded" ? () => setDocked(false) : () => setOver(false);
+}
+
+/**
+ * The phone shell's rows: the task history in place of the open tabs. Its
+ * query waits for the first task to paint, unless the sidebar is on screen
+ * before that, and once mounted the list stays.
+ */
+function StripTaskHistory(props: {
+  readonly form: MobileStripForm;
+}): ReactNode {
+  const over = useMobileNavStore((state) => state.open);
+  const setOver = useMobileNavStore((state) => state.setOpen);
+  const painted = useMobileDrawerTaskPainted();
+  const shown = props.form === "expanded" || over;
+  const [mounted, setMounted] = useState(shown || painted);
+  if ((shown || painted) && !mounted) setMounted(true);
+  if (!mounted) return null;
+  return (
+    <SidebarTaskHistory
+      onNavigate={() => {
+        setOver(false);
+      }}
+      shown={shown}
+      surface="strip"
+    />
   );
 }
 
@@ -268,9 +339,13 @@ function TaskListBody(props: {
 
 /**
  * The ids of the strip items the desktop list draws as fixed rows
- * (`FixedSystemItemsContext`); none when `desktop` is false.
+ * (`FixedSystemItemsContext`), Tracy's among them; none when `desktop` is
+ * false.
  */
-function useFixedSystemItemIds(desktop: boolean): ReadonlySet<string> {
+function useFixedSystemItemIds(
+  desktop: boolean,
+  tracyItemIds: ReadonlySet<string>,
+): ReadonlySet<string> {
   const fixedSettings = useTabsStore((state) =>
     fixedSystemTabItemId(state, "settings"),
   );
@@ -278,12 +353,13 @@ function useFixedSystemItemIds(desktop: boolean): ReadonlySet<string> {
     fixedSystemTabItemId(state, "history"),
   );
   return useMemo(() => {
-    if (!desktop || (fixedSettings === null && fixedHistory === null))
-      return NO_FIXED_SYSTEM_ITEMS;
-    return new Set(
-      [fixedSettings, fixedHistory].filter((id): id is string => id !== null),
-    );
-  }, [desktop, fixedHistory, fixedSettings]);
+    if (!desktop) return NO_FIXED_SYSTEM_ITEMS;
+    if (fixedSettings === null && fixedHistory === null) return tracyItemIds;
+    return new Set([
+      ...tracyItemIds,
+      ...[fixedSettings, fixedHistory].filter((id) => id !== null),
+    ]);
+  }, [desktop, fixedHistory, fixedSettings, tracyItemIds]);
 }
 
 /**
@@ -300,8 +376,8 @@ function useStripDragClass(): string | undefined {
  * Whether the width is easing between the rail and the expanded strip (L-165).
  * Two things start it, and only while motion is enabled: the collapse button,
  * and a handle drag's frame that crosses the snap point, a discrete jump
- * between 192 and 60 rather than pointer tracking. The end of that width
- * transition clears it, and so does `stop`, synchronously, so the keyboard's
+ * between the minimum and the rail rather than pointer tracking. The end of
+ * that width transition clears it, and so does `stop`, synchronously, so the keyboard's
  * collapse, a drag's start, its release and Escape all land instantly. The
  * width a drag writes while the ease runs retargets it. A nudge and a window
  * resize never turn it on.

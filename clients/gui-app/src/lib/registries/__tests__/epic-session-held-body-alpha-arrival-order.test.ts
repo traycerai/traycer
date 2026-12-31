@@ -26,13 +26,14 @@ it.each(["after ACK", "during parked prepare"] as const)(
     const rig = await openReleaseRig({
       name: `alpha-arrival-${timing === "after ACK" ? "acked" : "prepare"}`,
       paragraphs: ["Alpha", "Bravo", "Closing"],
-      minors: { pool: 5, computer: 5 },
+      minors: { pool: 7, computer: 7 },
       staysOnComputer: false,
     });
     await rig.type(edits.append(2, "confirmed"));
     await rig.poolAnswers(72, undefined);
     rig.typeWithoutSending(edits.append(0, "local"));
     await rig.poolLeaves();
+    rig.serversRecordWhatArrived("answered");
 
     const gate: { release: (() => void) | null; observed: boolean } = {
       release: null,
@@ -95,10 +96,7 @@ it.each(["after ACK", "during parked prepare"] as const)(
     );
     gate.release?.();
 
-    const expected =
-      timing === "after ACK"
-        ? ["Alpha peer local", "Bravo peer", "Closing confirmed"]
-        : ["Alpha peer", "Alpha local", "Bravo peer", "Closing confirmed"];
+    const expected = ["Alpha peer local", "Bravo peer", "Closing confirmed"];
     await rig.reaches({ text: expected, order: "exact" });
     expect(rig.snapshot().computerWrites).toBe(1);
   },

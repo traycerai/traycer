@@ -194,6 +194,7 @@ describe("TabItemIcon for a chat tab", () => {
       unreadFailure: false,
       unreadDone: false,
       unreadCount: 0,
+      unreadWorthReading: false,
     };
 
     __setAgentActivityStateForTests(
@@ -246,6 +247,27 @@ describe("TabItemIcon for a chat tab", () => {
     });
     expect(failed.querySelector('[data-testid="thread-mark"]')).not.toBeNull();
   });
+
+  it.each([
+    ["done", { unreadDone: true }],
+    ["failed", { unreadFailure: true }],
+  ])(
+    "draws the chat glyph, not a status glyph, for a %s chat whose row has not loaded",
+    (_name, state) => {
+      const icon = renderIconWithIndicator(chatTile("not-loaded"), {
+        pendingFork: false,
+        pendingApproval: false,
+        pendingInterview: false,
+        unreadFailure: false,
+        unreadDone: false,
+        unreadCount: 1,
+        unreadWorthReading: false,
+        ...state,
+      });
+      expect(icon.querySelector(".lucide-message-square")).not.toBeNull();
+      expect(icon.querySelector('[role="status"]')).toBeNull();
+    },
+  );
 
   it("draws no mascot for a tab of the same chat id on another host than the record's", () => {
     const icon = renderIcon(chatTileOn("bot-x", "host-b"));

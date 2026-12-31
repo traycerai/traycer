@@ -545,7 +545,7 @@ describe("createArtifactLaneAdapter - unavailable mapping", () => {
     expect(events[1].terminal).toBe(true);
   });
 
-  it("staleAuthorityEpoch emits doc-unavailable AND requestReplacement('authority-epoch-changed')", () => {
+  it("staleAuthorityEpoch emits a terminal doc-unavailable and leaves the replacement to its consumer", () => {
     const { factory, latest } = createFakeStreamClientFactory();
     const adapter = createArtifactLaneAdapter(
       createSources(factory, undefined, undefined),
@@ -557,10 +557,14 @@ describe("createArtifactLaneAdapter - unavailable mapping", () => {
       unavailableFrame({ code: "staleAuthorityEpoch", terminal: true }),
     );
 
-    expect(
-      emittedEvents(log).some((event) => event.kind === "doc-unavailable"),
-    ).toBe(true);
-    expect(replacementReasons(log)).toEqual(["authority-epoch-changed"]);
+    expect(emittedEvents(log)).toContainEqual(
+      expect.objectContaining({
+        kind: "doc-unavailable",
+        code: "stale-authority-epoch",
+        terminal: true,
+      }),
+    );
+    expect(replacementReasons(log)).toEqual([]);
   });
 
   it("bodyMoved emits a terminal body-moved doc-unavailable and no requestReplacement", () => {
@@ -669,6 +673,7 @@ describe("createArtifactLaneAdapter - send routing", () => {
       kind: "apply-update",
       docGuid: "guid-x",
       update: new Uint8Array([9, 8, 7]),
+      placed: null,
     };
     expect(adapter.send(applyUpdate)).toEqual({ kind: "sent" });
     expect(latest().client.applyUpdateCalls).toEqual([
@@ -882,6 +887,8 @@ describe("ArtifactStreamClient (real, over a stub IStreamSession)", () => {
         awarenessCalls += 1;
       },
       onUnavailable: () => {},
+      onSessionRecords: () => {},
+      onPlacedRefused: () => {},
       onBodySync: () => {},
       onConnectionStatus: () => {},
     };

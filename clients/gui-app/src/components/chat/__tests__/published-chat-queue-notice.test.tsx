@@ -11,6 +11,7 @@
  * itself is not rendered here: its session wiring needs a host runtime this
  * suite does not stand up, so the wiring is mirrored one-for-one.
  */
+import { PLAIN_FIND_RENDERING } from "@/components/chat/__tests__/chat-find-rendering-fixture";
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
@@ -100,7 +101,12 @@ function publishedHandle(): PublishedChatSessionHandle {
     title: "Published chat",
     createdAt: 1,
     updatedAt: 2,
-    conversion: { messages: [], events: [], unreadableCount: 0 },
+    conversion: {
+      messages: [],
+      events: [],
+      unreadableCount: 0,
+      settings: null,
+    },
   });
 }
 
@@ -186,10 +192,9 @@ function findUnitsFor(
     segments,
   };
   return buildChatFindRows([model], TILE_INSTANCE_ID, new Set(), {
-    hideReasoning: false,
+    ...PLAIN_FIND_RENDERING,
     queuePauseReasonProtocolSupported:
       handle.store.getState().queuePauseReasonProtocolSupported,
-    splitLongTurns: true,
   }).flatMap((row) => row.units);
 }
 

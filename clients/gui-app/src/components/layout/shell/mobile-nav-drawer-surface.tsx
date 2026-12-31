@@ -21,6 +21,7 @@ import {
   NAV_DRAWER_TAP_SLOP_PX,
   resolvesToOpen,
 } from "@/components/layout/shell/nav-drawer-motion";
+import { registerNavDrawerOpenDrag } from "@/components/layout/shell/nav-drawer-open-drag";
 import { useNavDrawerClosePull } from "@/components/layout/shell/use-nav-drawer-close-pull";
 import { useModalSurfaceContainment } from "@/components/layout/shell/use-modal-surface-containment";
 import { usePanelAnimationDuration } from "@/hooks/use-panel-animation-duration";
@@ -31,6 +32,12 @@ interface MobileNavDrawerSurfaceProps {
   readonly onOpenChange: (next: boolean) => void;
   /** The panel's share of the screen's width, as a `w-*` class. */
   readonly widthClassName: string;
+  /** The panel's ground, the inset under its content included, as a `bg-*` class. */
+  readonly groundClassName: string;
+  /** The panel's accessible name. */
+  readonly label: string;
+  /** Whether an edge swipe carries the panel out, or only asks for it to open. */
+  readonly followsOpenDrag: boolean;
   readonly children: ReactNode;
 }
 
@@ -65,7 +72,7 @@ interface MobileNavDrawerSurfaceProps {
 export function MobileNavDrawerSurface(
   props: MobileNavDrawerSurfaceProps,
 ): ReactNode {
-  const { open, onOpenChange, children } = props;
+  const { open, onOpenChange, followsOpenDrag, children } = props;
   const dragControls = useDragControls();
   // 0 is fully closed, `travel` fully open. The wrapper carries the -100% that
   // parks the panel off screen, so this value never has to be seeded from a
@@ -114,8 +121,8 @@ export function MobileNavDrawerSurface(
     animationDurationRef.current = animationDuration;
   });
 
-  // The toaster lives under the app root, outside this portal, so the document
-  // carries the fact `index.css` hides toasts on.
+  // Settling mounts and removes nothing, so the document carries the fact: the
+  // phone shell recolours the system bars on it (`mobile/src/window-background.ts`).
   useEffect(() => {
     if (!settledOpen) return undefined;
     const root = document.documentElement;
@@ -359,6 +366,37 @@ export function MobileNavDrawerSurface(
       target instanceof Node && (panelRef.current?.contains(target) ?? false),
   });
 
+  // The edge swipe's recognizer starts from the screen's edge rather than on the
+  // panel, so it reports travel here instead of handing over its pointer.
+  useEffect(() => {
+    if (!followsOpenDrag) return undefined;
+    let mounted = true;
+    const unregister = registerNavDrawerOpenDrag({
+      begin: beginPointerGesture,
+      move: (travelPx) => {
+        x.set(Math.min(Math.max(travelPx, 0), travelRef.current));
+      },
+      end: (release) => {
+        // A turn can unmount the drawer under the finger, which closed it.
+        if (!mounted) return;
+        gestureRef.current = false;
+        settle(
+          resolvesToOpen({
+            positionPx: x.get(),
+            widthPx: travelRef.current,
+            velocityPxPerS: release.velocityPxPerS,
+            openAtGestureStart: false,
+            cancelled: release.cancelled,
+          }),
+        );
+      },
+    });
+    return () => {
+      mounted = false;
+      unregister();
+    };
+  }, [beginPointerGesture, followsOpenDrag, settle, x]);
+
   const dismiss = useCallback((): void => {
     onOpenChangeRef.current(false);
   }, []);
@@ -423,7 +461,12 @@ export function MobileNavDrawerSurface(
           armPointerRelease(
             { id: event.pointerId, x: event.clientX, y: event.clientY },
             {
-              onTap: dismiss,
+              // Settled rather than only requested: a second quick tap stops
+              // the slide the first one started, and the request it would
+              // repeat is already made, so nothing else would finish it.
+              onTap: () => {
+                settle(false);
+              },
               // A flick that the engine never adopted still travelled, and a
               // rightward one asked for the drawer to STAY - dismissing it
               // would be the opposite of what the hand did.
@@ -459,7 +502,7 @@ export function MobileNavDrawerSurface(
           ref={panelRef}
           role="dialog"
           aria-modal={settledOpen}
-          aria-label="Menu"
+          aria-label={props.label}
           aria-hidden={!settledOpen}
           inert={inert}
           tabIndex={-1}
@@ -491,7 +534,10 @@ export function MobileNavDrawerSurface(
           // hands vertical scrolling to the browser and keeps the horizontal
           // axis for the drawer; the second stops a long sideways pull over a
           // task title from turning into a text selection.
-          className="pointer-events-auto flex h-full w-full touch-pan-y flex-col border-r bg-popover bg-clip-padding pb-safe-bottom text-popover-foreground shadow-lg outline-none select-none"
+          className={cn(
+            "pointer-events-auto flex h-full w-full touch-pan-y flex-col border-r bg-clip-padding pb-safe-bottom text-popover-foreground shadow-lg outline-none select-none",
+            props.groundClassName,
+          )}
           data-testid="mobile-nav-drawer"
           // What the first-task guide's overlay list reads
           // (`onboarding/guide-overlays.ts`): a settled-open drawer owns the

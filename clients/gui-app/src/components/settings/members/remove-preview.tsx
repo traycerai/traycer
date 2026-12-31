@@ -5,6 +5,7 @@ import {
   RETRY_LABEL,
   SHARED_SIGN_INS_LABEL,
   removeCannotRecall,
+  removeComputersLabel,
   removeConfirmLabel,
   removePreviewFailed,
   removePreviewLead,
@@ -17,6 +18,7 @@ import {
   PreviewTable,
   type PreviewTableRow,
 } from "@/components/settings/members/preview-table";
+import { RemovalComputers } from "@/components/settings/members/removal-computers";
 import type {
   PreviewState,
   RemovePreviewModel,
@@ -33,10 +35,12 @@ import {
 } from "@/components/ui/dialog";
 
 function removePreviewRows(
+  environmentId: string,
   memberName: string,
   teamName: string,
   preview: RemovePreviewModel,
 ): readonly PreviewTableRow[] {
+  const computers = preview.computers;
   return [
     {
       label: removeWorkNowLabel(memberName),
@@ -46,9 +50,27 @@ function removePreviewRows(
       label: SHARED_SIGN_INS_LABEL,
       value: removeSharedSignInConsequence(teamName, preview.sandboxesToRekey),
     },
+    ...(computers === null
+      ? []
+      : [
+          {
+            label: removeComputersLabel(memberName),
+            value: (
+              <RemovalComputers
+                environmentId={environmentId}
+                teamName={teamName}
+                computers={computers}
+              />
+            ),
+          },
+        ]),
     {
       label: CANNOT_RECALL_LABEL,
-      value: removeCannotRecall(memberName, teamName),
+      value: removeCannotRecall(
+        memberName,
+        teamName,
+        computers === null ? [] : computers.secretNames,
+      ),
     },
   ];
 }
@@ -62,6 +84,7 @@ function removePreviewRows(
  * was not read.
  */
 export function RemovePreviewDialog(props: {
+  readonly environmentId: string;
   readonly open: boolean;
   readonly memberName: string;
   readonly memberEmail: string | null;
@@ -120,6 +143,7 @@ export function RemovePreviewDialog(props: {
           <PreviewTable
             testId="members-remove-preview-table"
             rows={removePreviewRows(
+              props.environmentId,
               props.memberName,
               props.teamName,
               preview.preview,

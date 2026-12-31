@@ -1,4 +1,4 @@
-import type { SkillActivitySince } from "@/lib/skill-store/skill-activity";
+import type { SkillLogView } from "@/lib/skill-store/skill-store-answers";
 import type { SkillPlacesSearch } from "@/lib/skill-store/skills-pick";
 
 /**
@@ -6,7 +6,7 @@ import type { SkillPlacesSearch } from "@/lib/skill-store/skills-pick";
  * and environment, and for its writes.
  */
 export const skillStoreQueryKeys = {
-  /** Every read a write can change: the list, Deleted and each skill's history. */
+  /** Every read a write can change: the list, Deleted, the repositories and each skill's history. */
   changing: (userId: string | null, environmentId: string | null) =>
     ["skillStore", userId, environmentId, "changing"] as const,
   list: (userId: string | null, environmentId: string | null) =>
@@ -16,40 +16,28 @@ export const skillStoreQueryKeys = {
       ...skillStoreQueryKeys.changing(userId, environmentId),
       "deleted",
     ] as const,
+  repositories: (userId: string | null, environmentId: string | null) =>
+    [
+      ...skillStoreQueryKeys.changing(userId, environmentId),
+      "repositories",
+    ] as const,
   history: (userId: string | null, environmentId: string, skillId: string) =>
     [
       ...skillStoreQueryKeys.changing(userId, environmentId),
       "history",
       skillId,
     ] as const,
-  /** What changed after the person's seen moment, or over one of Activity's periods. */
-  activity: (
-    userId: string | null,
-    environmentId: string,
-    since: SkillActivitySince,
-  ) =>
+  /** What happened in the environment's skills, for History, or what of it the person's bell tells. */
+  log: (userId: string | null, environmentId: string, view: SkillLogView) =>
     [
       ...skillStoreQueryKeys.changing(userId, environmentId),
-      "activity",
-      since.kind === "seen" ? "seen" : since.hours,
+      "log",
+      view,
     ] as const,
   /**
-   * The list read that confirms one Review press (`reviewId`, the intent's
-   * id). Outside `changing`, so no write's refresh drops it.
+   * A version's text changes only while it waits, when a request about where
+   * the skill applies is given its source's new text.
    */
-  reviewConfirmation: (
-    userId: string | null,
-    environmentId: string,
-    reviewId: number,
-  ) =>
-    [
-      "skillStore",
-      userId,
-      environmentId,
-      "reviewConfirmation",
-      reviewId,
-    ] as const,
-  /** A version never changes once made. */
   version: (
     userId: string | null,
     environmentId: string,
@@ -74,6 +62,9 @@ export const skillStoreQueryKeys = {
       search.environmentId,
       search.taskId,
     ] as const,
+  /** What the workers of a bot, or of its thread, changed, for its chat. */
+  workerChanges: (userId: string | null, taskId: string, chatId: string) =>
+    ["skillStore", userId, "workerChanges", taskId, chatId] as const,
   /**
    * The bell's configurations for one sign-in: the raw directory of Personal
    * and the person's teams, each team set its own read.
@@ -115,8 +106,8 @@ export function isSkillListOf(
   );
 }
 
-/** Whether `queryKey` is one of the person's activity reads, in any environment. */
-export function isSkillActivityOf(
+/** Whether `queryKey` is one of the person's reads of what happened, in any environment. */
+export function isSkillLogOf(
   userId: string | null,
   queryKey: readonly unknown[],
 ): boolean {
@@ -124,7 +115,7 @@ export function isSkillActivityOf(
     queryKey[0] === "skillStore" &&
     queryKey[1] === userId &&
     queryKey[3] === "changing" &&
-    queryKey[4] === "activity"
+    queryKey[4] === "log"
   );
 }
 
@@ -136,20 +127,22 @@ export const skillStoreMutationKeys = {
     [...skillStoreMutationKeys.anyWrite(), skillId] as const,
   write: (skillId: string, action: string) =>
     [...skillStoreMutationKeys.onSkill(skillId), action] as const,
-  /** Prefix matching any in-flight bulk Accept/Decline across environments. */
-  anyBulkSettle: () => ["skillStore.bulkSettle"] as const,
-  /** Bulk Accept or Decline across selected waiting skills in one environment. */
-  bulkSettle: (environmentId: string) =>
-    [...skillStoreMutationKeys.anyBulkSettle(), environmentId] as const,
+  /** Prefix matching any write on several skills at once that is on its way, across environments. */
+  anyBulkWrite: () => ["skillStore.bulkWrite"] as const,
+  /** One press on the skills ticked in one environment. */
+  bulkWrite: (environmentId: string) =>
+    [...skillStoreMutationKeys.anyBulkWrite(), environmentId] as const,
   /** Every move of this person's seen moment, in any environment, whichever control sent it. */
   seenBy: (userId: string | null) => ["skillStore.seen", userId] as const,
   /** A move of this person's seen moment by one control, which shows its own as on their way, across a close and reopen. */
   seen: (userId: string | null, from: string) =>
     [...skillStoreMutationKeys.seenBy(userId), from] as const,
-  /** A change of how new skills start, by this person in this environment: the menu holds its choices while one is on its way, across a close and reopen. */
-  newSkills: (userId: string | null, environmentId: string) =>
-    ["skillStore.newSkills", userId, environmentId] as const,
-  /** A bot's settings finding its row for Settings ▸ Skills. */
-  browseBot: (taskId: string, chatId: string) =>
-    ["skillStore.browseBot", taskId, chatId] as const,
+  /** A change of one of the environment's settings for its skills, by this person. */
+  settings: (userId: string | null, environmentId: string) =>
+    ["skillStore.settings", userId, environmentId] as const,
+  /** A check or a stop of one repository, whichever control sent it. */
+  repository: (userId: string | null, sourceId: string) =>
+    ["skillStore.repository", userId, sourceId] as const,
+  /** Finding a bot's row for Settings ▸ Skills, from its settings or its menu. */
+  openBotSkills: () => ["skillStore.openBotSkills"] as const,
 };

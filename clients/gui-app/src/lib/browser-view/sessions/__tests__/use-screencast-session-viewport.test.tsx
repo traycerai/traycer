@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
+import { toast } from "sonner";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   BrowserScreencastClientFrame,
@@ -18,6 +19,12 @@ import type {
 import { useScreencastSession } from "@/lib/browser-view/sessions/use-screencast-session";
 import { __setBrowserDocumentHiddenForTests } from "@/lib/dom/document-visibility";
 import { epicScope } from "@/lib/browser-view/sessions/__tests__/browser-session-test-kit";
+
+const openingPhone = vi.hoisted(() => ({ active: false }));
+vi.mock("@/components/epic-canvas/renderers/browser-sessions-context", () => ({
+  useMaybeBrowserSessionsContext: () =>
+    openingPhone.active ? { viewports: { "tab-1": { touch: true } } } : null,
+}));
 
 // `use-screencast-session.ts`'s `hostIsMac` derivation reads these two hooks
 // directly; the real `useHostDirectoryEntry` reaches `useHostDirectory()`,
@@ -199,6 +206,14 @@ function Harness(props: {
           data-testid="ime-input"
           {...session.imeHandlers}
         />
+        {(["cut", "copy"] as const).map((action) => (
+          <button
+            key={action}
+            type="button"
+            data-testid={action}
+            onClick={() => session.chooseTouchMenuAction(action)}
+          />
+        ))}
       </div>
     </div>
   );
@@ -219,6 +234,103 @@ describe("useScreencastSession viewport bridge", () => {
     cleanup();
     vi.useRealTimers();
   });
+
+  it.each(["async", "construction", "continued"] as const)(
+    "focused opening arm sends a fresh JPEG contact in order (%s)",
+    (phase) => {
+      openingPhone.active = true;
+      const initialMedia = window.matchMedia.bind(window);
+      const media = vi
+        .spyOn(window, "matchMedia")
+        .mockImplementation((query) => ({
+          ...initialMedia(query),
+          matches: query === "(pointer: coarse)",
+        }));
+      try {
+        const harness = createScreencastClientHarness("focused", {
+          major: 2,
+          minor: 9,
+        });
+        const initial =
+          phase === "construction"
+            ? createScreencastClientHarness("before", { major: 2, minor: 9 })
+            : harness;
+        const view = render(<Harness client={initial.client} />);
+        const video = view.container.querySelector("video");
+        if (!video) throw Error("no viewport");
+        video.tabIndex = -1;
+        act(() => video.focus());
+        expect(document.activeElement).toBe(video);
+        // A client already open at subscription synchronously reports its
+        // status during construction, before the stream ref is published.
+        act(() => harness.setStatus("open"));
+        if (phase === "construction")
+          view.rerender(<Harness client={harness.client} />);
+        const sent = harness.sentClientFrames;
+        const arms = sent.filter((f) => f.kind === "arm");
+        expect(arms).toHaveLength(1);
+        const epoch = arms[0]?.armEpoch;
+        if (typeof epoch !== "number") throw Error("no opening epoch");
+        if (phase === "continued") {
+          act(() => harness.setContinuityStatus("reconnecting", "held"));
+          act(() => harness.setContinuityStatus("open", "continued"));
+        }
+        act(() => {
+          harness.emitServerFrame({
+            kind: "started",
+            hasBinaryPayload: false,
+            frameWidth: 1272,
+            frameHeight: 800,
+            deviceScaleFactor: 1,
+          });
+          harness.emitJpegFrame(7);
+        });
+        const surface = view.getByAltText("surface");
+        surface.getBoundingClientRect = () => new DOMRect(0, 0, 1272, 800);
+        fireEvent.load(surface);
+        const overlay = view.getByTestId("overlay");
+        const point = {
+          pointerId: 9,
+          pointerType: "touch",
+          isPrimary: true,
+          clientX: 200,
+          clientY: 300,
+          button: 0,
+        };
+        const pointers = () => sent.filter((f) => f.kind === "pointer");
+        const down = {
+          type: "touchStart",
+          armEpoch: epoch,
+          seq: 0,
+          castSequence: 7,
+        };
+        const up = {
+          type: "touchEnd",
+          armEpoch: epoch,
+          seq: 1,
+          castSequence: 7,
+        };
+        fireEvent.pointerDown(overlay, { ...point, buttons: 1 });
+        expect(pointers()).toMatchObject(phase === "continued" ? [] : [down]);
+        fireEvent.pointerUp(overlay, { ...point, buttons: 0 });
+        expect(pointers()).toMatchObject(
+          phase === "continued" ? [] : [down, up],
+        );
+        act(() =>
+          harness.emitServerFrame({
+            kind: "armed",
+            hasBinaryPayload: false,
+            armEpoch: epoch,
+          }),
+        );
+        expect(pointers()).toMatchObject([down, up]);
+        expect(sent.filter((f) => f.kind === "arm")).toEqual(arms);
+      } finally {
+        media.mockRestore();
+        openingPhone.active = false;
+      }
+    },
+  );
 
   it("states the measured viewport as soon as the stream opens", () => {
     vi.useFakeTimers();
@@ -1059,6 +1171,26 @@ describe("useScreencastSession input the browser abandons", () => {
     );
   const POINT = { clientX: 200, clientY: 300, button: 0 } as const;
 
+  function paintJpeg(
+    harness: ScreencastClientHarness,
+    overlay: HTMLElement,
+  ): void {
+    act(() => {
+      harness.emitServerFrame({
+        kind: "started",
+        hasBinaryPayload: false,
+        frameWidth: 1272,
+        frameHeight: 800,
+        deviceScaleFactor: 1,
+      });
+      harness.emitJpegFrame(7);
+    });
+    const surface = overlay.parentElement?.querySelector("img");
+    if (!surface) throw new Error("expected the cast surface");
+    surface.getBoundingClientRect = () => new DOMRect(0, 0, 1272, 800);
+    fireEvent.load(surface);
+  }
+
   it.each([
     ["once the document hid under the first", true, false, ["down", "up"]],
     [
@@ -1071,6 +1203,7 @@ describe("useScreencastSession input the browser abandons", () => {
   ] as const)("takes a later finger %s", (_why, hides, isPrimary, taken) => {
     const { harness, overlay, grant } = openTile();
     grant();
+    paintJpeg(harness, overlay);
     const finger = { ...POINT, pointerType: "touch" };
     act(() => {
       fireEvent.pointerDown(overlay, {
@@ -1084,6 +1217,42 @@ describe("useScreencastSession input the browser abandons", () => {
       fireEvent.pointerUp(overlay, later);
     });
 
+    expect(pointers(harness)).toEqual(taken);
+    expect(
+      harness.sentClientFrames.filter((frame) => frame.kind === "pointer"),
+    ).toMatchObject(taken.map((type) => ({ type, castSequence: 7 })));
+  });
+
+  it.each([
+    ["after abandonment with a late lift", "up", ["down", "up"]],
+    ["after abandonment with a late cancel", "cancel", ["down", "up"]],
+    ["beside a still-held opening contact", null, []],
+  ] as const)("handles a non-primary finger %s", (_why, tail, taken) => {
+    const { harness, overlay, grant } = openTile();
+    grant();
+    const first = {
+      ...POINT,
+      pointerType: "touch",
+      pointerId: 2,
+      isPrimary: true,
+    };
+    fireEvent.pointerDown(overlay, first);
+    if (tail !== null) {
+      act(() => __setBrowserDocumentHiddenForTests(true));
+      act(() => __setBrowserDocumentHiddenForTests(false));
+    }
+    paintJpeg(harness, overlay);
+    expect(pointers(harness)).toEqual([]);
+
+    const later = { ...first, pointerId: 3, isPrimary: false };
+    act(() => {
+      fireEvent.pointerDown(overlay, later);
+      if (tail === "up") fireEvent.pointerUp(overlay, first);
+      if (tail === "cancel") fireEvent.pointerCancel(overlay, first);
+    });
+    expect(pointers(harness)).toEqual([]);
+    fireEvent.pointerUp(overlay, later);
+    if (tail === null) fireEvent.pointerUp(overlay, first);
     expect(pointers(harness)).toEqual(taken);
   });
 
@@ -1217,4 +1386,115 @@ describe("useScreencastSession input the browser abandons", () => {
     });
     expect(pointers(harness)).toEqual(["down", "up"]);
   });
+});
+
+describe("useScreencastSession cut after a takeover", () => {
+  const originalClipboard = Object.getOwnPropertyDescriptor(
+    navigator,
+    "clipboard",
+  );
+
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    if (originalClipboard === undefined)
+      Reflect.deleteProperty(navigator, "clipboard");
+    else Object.defineProperty(navigator, "clipboard", originalClipboard);
+  });
+
+  it.each([
+    { ending: "a failed frame", kind: "failed" },
+    { ending: "a complete frame", kind: "complete" },
+    { ending: "closing the tile", kind: "closed" },
+  ] as const)(
+    "$ending ends the wait and tells the person once",
+    async ({ kind }) => {
+      vi.stubGlobal(
+        "ClipboardItem",
+        class {
+          readonly items: Record<string, Promise<Blob>>;
+          constructor(items: Record<string, Promise<Blob>>) {
+            this.items = items;
+          }
+        },
+      );
+      const writes: Promise<Blob>[] = [];
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: {
+          write: async (
+            items: { readonly items: Record<string, Promise<Blob>> }[],
+          ) => {
+            const text = items[0].items["text/plain"];
+            writes.push(text);
+            await text;
+          },
+        },
+      });
+      let toasted: () => void = () => undefined;
+      const nextTold = (): Promise<void> =>
+        new Promise<void>((resolve) => {
+          toasted = resolve;
+        });
+      const error = vi.spyOn(toast, "error").mockImplementation(() => {
+        toasted();
+        return "toast";
+      });
+      const harness = createScreencastClientHarness("cut-after-takeover", {
+        major: 2,
+        minor: 9,
+      });
+      const view = render(<Harness client={harness.client} />);
+      act(() => {
+        harness.setStatus("open");
+      });
+      act(() => {
+        fireEvent.focus(view.getByTestId("ime-input"));
+      });
+      act(() => {
+        harness.emitServerFrame({
+          kind: "armed",
+          hasBinaryPayload: false,
+          armEpoch: 1,
+        });
+      });
+      act(() => {
+        fireEvent.click(view.getByTestId("cut"));
+        fireEvent.click(view.getByTestId("copy"));
+      });
+      expect(
+        harness.sentClientFrames.filter((f) => f.kind === "touchMenuAction"),
+      ).toHaveLength(2);
+
+      // The copy fails with the takeover; the cut goes on waiting.
+      const copyFailed = nextTold();
+      act(() => {
+        harness.emitServerFrame({
+          kind: "revoked",
+          hasBinaryPayload: false,
+          armEpoch: 1,
+          cause: "stolen",
+        });
+      });
+      await copyFailed;
+      await expect(writes[1]).rejects.toThrow();
+      expect(error).toHaveBeenCalledExactlyOnceWith("Could not copy text");
+
+      const cutFailed = nextTold();
+      act(() => {
+        if (kind === "closed") view.unmount();
+        else
+          harness.emitServerFrame(
+            kind === "failed"
+              ? { kind, hasBinaryPayload: false, reason: "the capture stopped" }
+              : { kind, hasBinaryPayload: false },
+          );
+      });
+      await cutFailed;
+
+      await expect(writes[0]).rejects.toThrow();
+      expect(error).toHaveBeenCalledTimes(2);
+    },
+  );
 });

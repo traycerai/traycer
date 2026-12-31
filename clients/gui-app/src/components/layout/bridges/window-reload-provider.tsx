@@ -8,6 +8,7 @@ import {
 import { isMobileApp } from "@/lib/mobile-app";
 import { protectUnsyncedBrowserUnload } from "@/lib/windows/browser-unload-protection";
 import { resolveDesktopMenuBridge } from "@/lib/windows/desktop-capabilities";
+import { readWindowUnsyncedEdits } from "@/lib/windows/window-unsynced-edits";
 import { useRunnerHost } from "@/providers/use-runner-host";
 import { WindowReloadContext } from "./window-reload-context";
 
@@ -72,17 +73,16 @@ export function WindowReloadProvider({
             .respondToWindowReload?.(reloadRequestId, decision)
             .catch(reportReloadFailure);
         };
-        const registry = getOpenEpicRegistry();
-        if (registry.getUnsyncedEdits().length === 0) {
+        if (readWindowUnsyncedEdits().length === 0) {
           respond("confirm");
           return;
         }
         void boundedFlushHeldBodyJournal(
-          registry,
+          getOpenEpicRegistry(),
           RELOAD_JOURNAL_FLUSH_TIMEOUT_MS,
         ).then(() => {
           if (presentedRequestId !== reloadRequestId) return;
-          if (registry.getUnsyncedEdits().length === 0) {
+          if (readWindowUnsyncedEdits().length === 0) {
             respond("confirm");
             return;
           }

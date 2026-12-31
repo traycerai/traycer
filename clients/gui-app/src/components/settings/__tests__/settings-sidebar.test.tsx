@@ -20,6 +20,7 @@ import { useOnboardingStore } from "@/stores/onboarding/onboarding-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { PERSONAL_PICK } from "@/lib/settings-environment-pages";
+import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
 import {
   createMemoryHistory,
   createRootRoute,
@@ -90,6 +91,7 @@ vi.mock("@/components/settings/host-scope/use-host-scope", async () => {
 // client. "No host has answered" is the honest empty answer; the picker's own
 // rows are covered by environment-picker.test.tsx.
 vi.mock("@/hooks/environment/use-registered-host-environment-statuses", () => ({
+  useRegisteredHostEnvironmentAnswers: () => new Map(),
   useRegisteredHostEnvironmentStatuses: () => ({
     statuses: new Map(),
     failedHostIds: new Set(),
@@ -128,8 +130,29 @@ vi.mock(
     }),
   }),
 );
+const teamList = vi.hoisted(() => ({
+  role: "admin" as "admin" | "editor" | "viewer" | null,
+  success: true,
+}));
 vi.mock("@/hooks/environment/use-environment-list-query", () => ({
-  useEnvironmentListQuery: () => ({ data: undefined }),
+  useEnvironmentListQuery: () => ({
+    isEnabled: true,
+    isSuccess: teamList.success,
+    data: {
+      environments: [
+        {
+          environmentId: "env-team",
+          ownerKind: "organization",
+          effectiveRole: teamList.role,
+        },
+        {
+          environmentId: "env-other",
+          ownerKind: "organization",
+          effectiveRole: "admin",
+        },
+      ],
+    },
+  }),
 }));
 vi.mock("@/components/settings/move-sheet", () => ({
   MoveSheet: () => null,
@@ -145,13 +168,6 @@ vi.mock("@/components/settings/environment/team-pick-label", () => ({
 // which this suite does not mount.
 vi.mock("@/components/settings/skill-store/skills-sidebar-count", () => ({
   SkillsSidebarCount: () => null,
-}));
-// The Guide group leaves the rail once every Getting started step is done;
-// the real answer reads several `useQuery`s and this suite mounts no query
-// client. Not done by default, as for a new account.
-const guideComplete = vi.hoisted(() => ({ current: false }));
-vi.mock("@/components/onboarding/getting-started-checklist", () => ({
-  useGettingStartedGuideIsComplete: () => guideComplete.current,
 }));
 
 vi.mock("@/components/settings/host-scope/add-host-dialog", () => ({
@@ -234,7 +250,10 @@ vi.mock("@/lib/links/open-link", () => ({
 function buildRouter(initialPath: string) {
   const rootRoute = createRootRoute({
     component: () => (
-      <SettingsSidebar mode={{ kind: "route" }} variant="rail" />
+      <SettingsSidebar
+        mode={{ kind: "route", activeSection: "general" }}
+        variant="rail"
+      />
     ),
   });
   const settingsRoute = createRoute({
@@ -282,7 +301,6 @@ describe("<SettingsSidebar /> leader hints", () => {
     vi.useRealTimers();
     scopeOverrides.current = { client: null };
     setMobileApp(false);
-    guideComplete.current = false;
   });
 
   // Chord capture is keyboard-only, so the installed mobile app does not offer
@@ -476,21 +494,6 @@ describe("<SettingsSidebar /> leader hints", () => {
     ).toBe("1");
   });
 
-  it("drops the Guide group once every Getting started step is done", async () => {
-    guideComplete.current = true;
-    const router = buildRouter("/settings/general");
-    render(
-      <KeybindingProvider router={router}>
-        <RouterProvider router={router} />
-      </KeybindingProvider>,
-    );
-
-    await screen.findByTestId("settings-sidebar-item-general");
-    expect(
-      screen.queryByTestId("settings-sidebar-item-getting-started"),
-    ).toBeNull();
-  });
-
   it("delays sub-leader digit badges in settings navigation", async () => {
     const router = buildRouter("/settings/general");
     render(
@@ -559,6 +562,10 @@ describe("<SettingsSidebar /> leader hints", () => {
 // the user-observable anchor is where back() lands - rather than through the
 // Link's props.
 describe("<SettingsSidebar /> section navigation history", () => {
+  afterEach(() => {
+    cleanup();
+  });
+
   function buildVariantRouter(
     initialEntries: Array<string>,
     variant: SettingsSidebarVariant,
@@ -566,7 +573,10 @@ describe("<SettingsSidebar /> section navigation history", () => {
     const rootRoute = createRootRoute({
       component: () => (
         <>
-          <SettingsSidebar mode={{ kind: "route" }} variant={variant} />
+          <SettingsSidebar
+            mode={{ kind: "route", activeSection: "general" }}
+            variant={variant}
+          />
           <Outlet />
         </>
       ),
@@ -630,14 +640,8 @@ describe("<SettingsSidebar /> section navigation history", () => {
       </KeybindingProvider>,
     );
 
-    // Clicked through a fresh query on every poll: the rail re-renders its
-    // rows as it settles (an exiting copy can coexist with the live one for
-    // a frame), so a node captured once can be detached by the time the
-    // click lands. Clicking the LAST currently-rendered instance until the
-    // navigation commits keeps the test on the real Link.
+    fireEvent.click(await screen.findByTestId("settings-sidebar-item-general"));
     await waitFor(() => {
-      const links = screen.getAllByTestId("settings-sidebar-item-general");
-      fireEvent.click(links[links.length - 1]);
       expect(router.state.location.pathname).toBe("/settings/general");
     });
 
@@ -649,11 +653,6 @@ describe("<SettingsSidebar /> section navigation history", () => {
 });
 
 describe("<SettingsSidebar /> search", () => {
-  // The navigation-history cases above leave their trees mounted.
-  beforeEach(() => {
-    cleanup();
-  });
-
   afterEach(() => {
     cleanup();
     useSettingsSearchStore.setState({ query: "" });
@@ -763,10 +762,12 @@ const EXPECTED_SECTION_GROUPS: ReadonlyArray<
   ["delete-account", "account"],
   ["environments", "personal"],
   ["host", "personal"],
+  ["worktrees", "personal"],
   ["providers", "personal"],
   ["mcp-servers", "personal"],
   ["skills", "personal"],
   ["permissions", "personal"],
+  ["message-review", "personal"],
   ["agents", "personal"],
   ["fallback", "personal"],
   ["shell", "personal"],
@@ -777,7 +778,6 @@ const EXPECTED_SECTION_GROUPS: ReadonlyArray<
   ["members", "personal"],
   ["agent-definitions", "personal"],
   ["machine-setup", "personal"],
-  ["worktrees", "personal"],
   ["diagnostics", "personal"],
   // Dev-only proof pages: offered whenever `import.meta.env.DEV` holds, which
   // is every vitest run, and withheld from production builds.
@@ -924,7 +924,7 @@ describe("<SettingsSidebar /> scope groups", () => {
       // of the Environment group (`environment-picker-trigger`), not as a
       // `settings-sidebar-item-*` row; Machine setup, Agent definitions,
       // Browser agent access and Notifications are retired from navigation;
-      // Members is a team's page, and the default pick is Personal.
+      // Members and Message review are team pages. The default pick is Personal.
       const omittedIds = new Set<string>([
         "delete-account",
         "environments",
@@ -933,8 +933,9 @@ describe("<SettingsSidebar /> scope groups", () => {
         "browser-agent-access",
         "notifications",
         "members",
-        "worktrees",
+        "message-review",
         "diagnostics",
+        "layout",
       ]);
       const expected = new Map<string, Array<string>>();
       for (const [id, group] of EXPECTED_SECTION_GROUPS) {
@@ -967,11 +968,10 @@ describe("<SettingsSidebar /> scope groups", () => {
     expect(screen.getByTestId("settings-sidebar-item-alerts")).toBeTruthy();
   });
 
-  it("replaces the retired host switcher and Worktrees/Diagnostics items with Hosts at the top of Environment", async () => {
+  it("lists Hosts then Worktrees at the top of Environment, with no host switcher or Diagnostics item", async () => {
     await renderRail();
 
     expect(screen.queryByTestId("settings-host-switcher")).toBeNull();
-    expect(screen.queryByTestId("settings-sidebar-item-worktrees")).toBeNull();
     expect(
       screen.queryByTestId("settings-sidebar-item-diagnostics"),
     ).toBeNull();
@@ -982,8 +982,10 @@ describe("<SettingsSidebar /> scope groups", () => {
         Node.DOCUMENT_POSITION_FOLLOWING) !==
       0;
     const hostItem = screen.getByTestId("settings-sidebar-item-host");
+    const worktreesItem = screen.getByTestId("settings-sidebar-item-worktrees");
     const providersItem = screen.getByTestId("settings-sidebar-item-providers");
-    expect(follows(hostItem, providersItem)).toBe(true);
+    expect(follows(hostItem, worktreesItem)).toBe(true);
+    expect(follows(worktreesItem, providersItem)).toBe(true);
   });
 });
 
@@ -996,12 +998,15 @@ describe("<SettingsSidebar /> Environment pick", () => {
   });
 
   afterEach(() => {
+    teamList.role = "admin";
+    teamList.success = true;
     cleanup();
     useSettingsEnvironmentPickStore.setState({
       pick: null,
       defaultPick: PERSONAL_PICK,
     });
     scopeOverrides.current = { client: null };
+    globalScopeOverrides.current = { client: null };
   });
 
   async function renderRail(): Promise<void> {
@@ -1022,8 +1027,47 @@ describe("<SettingsSidebar /> Environment pick", () => {
     return rowsBetween("Environment", null);
   }
 
+  it("labels the local Hosts sidebar row from its host platform", async () => {
+    for (const [platform, label] of [
+      ["darwin-arm64", "This Mac"],
+      ["win32-x64", "This computer"],
+      ["linux-x64", "This computer"],
+      [null, "This computer"],
+    ] as const) {
+      cleanup();
+      const local = hostScopeOptionFixture({
+        hostId: "target-local",
+        name: "Target computer",
+        platform,
+        isLocalMachine: true,
+      });
+      const viewer = hostScopeOptionFixture({
+        hostId: "viewer-mac",
+        name: "Viewer Mac",
+        platform: "darwin-arm64",
+        isLocalMachine: false,
+      });
+      globalScopeOverrides.current = { hosts: [local, viewer] };
+      useSettingsEnvironmentPickStore.setState({
+        pick: {
+          kind: "local",
+          hostId: local.hostId,
+          hostName: local.name,
+        },
+        defaultPick: PERSONAL_PICK,
+      });
+
+      await renderRail();
+
+      expect(
+        screen.getByTestId("settings-hosts-sidebar-meta").textContent,
+      ).toBe(label);
+    }
+  });
+
   const PERSONAL_ROWS = [
     "Hosts",
+    "Worktrees",
     "Providers",
     "Connectors",
     "Skills",
@@ -1038,14 +1082,13 @@ describe("<SettingsSidebar /> Environment pick", () => {
 
   const LOCAL_ROWS = [
     "Host",
+    "Worktrees",
     "Providers",
-    "Connectors",
     "Skills",
     "Permissions",
     "Agents",
     "Model routing",
     "Variables & shells",
-    "Secrets",
   ];
 
   it("lists Personal's Environment rows exactly, with no retired page and no Members", async () => {
@@ -1058,7 +1101,7 @@ describe("<SettingsSidebar /> Environment pick", () => {
     expect(present("credits")).toBe(true);
   });
 
-  it("keeps Connectors and Skills visible under a Local pick, and hides Sandboxes, Storage and Members", async () => {
+  it("keeps Skills visible under a Local pick, and hides Connectors, Secrets, Sandboxes, Storage and Members", async () => {
     useSettingsEnvironmentPickStore.setState({
       pick: { kind: "local", hostId: "host-old", hostName: "Old laptop" },
     });
@@ -1068,13 +1111,47 @@ describe("<SettingsSidebar /> Environment pick", () => {
     expect(environmentRows()).toEqual(LOCAL_ROWS);
   });
 
-  it("shows Members when a team is picked", async () => {
+  it.each([
+    ["editor", true],
+    ["viewer", true],
+    [null, true],
+    ["admin", false],
+  ] as const)(
+    "hides Message review with role %s and list success %s while keeping Members",
+    async (role, success) => {
+      teamList.role = role;
+      teamList.success = success;
+      useSettingsEnvironmentPickStore.setState({
+        pick: { kind: "team", environmentId: "env-team" },
+      });
+      await renderRail();
+      expect(present("members")).toBe(true);
+      expect(present("message-review")).toBe(false);
+      fireEvent.change(screen.getByRole("combobox"), {
+        target: { value: "Message review" },
+      });
+      expect(
+        screen.queryByRole("option", { name: /Message review/ }),
+      ).toBeNull();
+    },
+  );
+
+  it("shows Message review and Members to the selected team's admin", async () => {
     useSettingsEnvironmentPickStore.setState({
       pick: { kind: "team", environmentId: "env-team" },
     });
 
     await renderRail();
 
-    expect(environmentRows()).toEqual([...PERSONAL_ROWS, "Members"]);
+    expect(environmentRows()).toEqual([
+      ...PERSONAL_ROWS.slice(0, 6),
+      "Message review",
+      ...PERSONAL_ROWS.slice(6),
+      "Members",
+    ]);
+    fireEvent.change(screen.getByRole("combobox"), {
+      target: { value: "Message review" },
+    });
+    expect(screen.getByRole("option", { name: /Message review/ })).toBeTruthy();
   });
 });

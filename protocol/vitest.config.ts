@@ -26,11 +26,14 @@ const MAX_TEST_WORKERS = IS_CI
 // platform imports, or need a fresh module graph. Every other
 // file shares a worker. Vite concatenates `include` arrays when a project
 // extends this file, so the root sets no include and each project lists its own.
+const STORE_FUZZ_FILE =
+  "**/src/config/__tests__/adversarial-store-fuzz.test.ts";
 const FRESH_MODULE_FILES = [
-  "**/src/config/__tests__/adversarial-store-fuzz.test.ts",
   "**/src/config/__tests__/adversarial-hostile-config.test.ts",
   "**/src/config/__tests__/adversarial-detect-shells.test.ts",
   "**/src/config/__tests__/apply-env-overrides.test.ts",
+  // The retry tests must install their rename mock before credentials-fs loads.
+  "**/src/config/__tests__/credentials-fs-retry.test.ts",
   "**/src/config/__tests__/credentials-lock.test.ts",
   "**/src/config/__tests__/data-root.test.ts",
   "**/src/config/__tests__/data-root-consumers.test.ts",
@@ -76,6 +79,7 @@ if (freshIsolateFiles.length !== 21 || lockClockFiles.length !== 3) {
 const projectExclude = [...configDefaults.exclude];
 
 export default defineConfig({
+  root: import.meta.dirname,
   plugins: [vitestRunTemp()],
   resolve: {
     alias: [
@@ -106,6 +110,10 @@ export default defineConfig({
         import.meta.dirname,
         "../scripts/test-poll-lasts-its-test.ts",
       ),
+      path.resolve(
+        __dirname,
+        "./src/config/__tests__/skip-disk-flush.setup.ts",
+      ),
     ],
     // Vitest 5 flipped clearMocks to true; keep the v4 behavior (mock call history persists across tests).
     clearMocks: false,
@@ -122,6 +130,18 @@ export default defineConfig({
     // walk that takes about a second alone.
     testTimeout: 20_000,
     projects: [
+      // Measure the six store sequences once the other projects have finished.
+      // Their process and filesystem tests compete for the same runner.
+      {
+        extends: true,
+        test: {
+          name: "store-fuzz",
+          isolate: true,
+          sequence: { setupFiles: "list", groupOrder: 1 },
+          include: [STORE_FUZZ_FILE],
+          exclude: projectExclude,
+        },
+      },
       {
         extends: true,
         test: {
@@ -129,7 +149,7 @@ export default defineConfig({
           isolate: false,
           maxWorkers: MAX_TEST_WORKERS,
           include: ["**/__tests__/**/*.test.ts"],
-          exclude: [...projectExclude, ...FRESH_MODULE_FILES],
+          exclude: [...projectExclude, ...FRESH_MODULE_FILES, STORE_FUZZ_FILE],
         },
       },
       {

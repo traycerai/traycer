@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import {
   advanceSweepTime,
   holdClocksStill,
@@ -7,6 +7,7 @@ import {
   resetToShippedLayout,
   sameSignature,
   shippedLayoutSnapshot,
+  stopSweep,
   SWEEP_CONFIGURED_PROVIDERS,
   type SweepMount,
   type SweepWindow,
@@ -30,7 +31,7 @@ import {
 import type { FineTuneRowFacts } from "@/components/layout-editor/inspector/rows/fine-tune-row";
 import { LAYOUT_REGIONS } from "@/components/layout-editor/regions/layout-regions";
 import type { AnyGrammarRow } from "@/components/layout-editor/regions/region-facts";
-import { LAYOUT } from "@/components/settings/panels/layout-settings.definitions";
+import { LAYOUT_MEMBERS } from "@/components/settings/panels/layout-settings.definitions";
 import {
   asBarRegionId,
   DEFAULT_ARRANGEMENT,
@@ -74,7 +75,7 @@ import { useSettingsStore } from "@/stores/settings/settings-store";
  *   setting the store refused cannot pass as "changed the app".
  * - The plan is built from the registries the page draws from and held to the
  *   real page: a census of the controls a person can operate on the mounted
- *   Settings > Layout panel must be exactly the controls the plan stands for.
+ *   Layout tab of Settings must be exactly the controls the plan stands for.
  * - Silence is allowed only as typed data with a reason, and checked both ways.
  */
 
@@ -87,8 +88,8 @@ const AVAILABILITY: SettingsAvailabilityContext = {
   phoneLayout: false,
   soundtrackOffered: false,
   soundtrackRecordingOffered: false,
-  soundtrackSetPiecesOffered: false,
   soundtrackOn: false,
+  tracyOn: true,
 };
 
 const WINDOWS: ReadonlyArray<SweepWindow> = ["sample", "epic"];
@@ -124,6 +125,12 @@ const EXPECTED_SILENT: ReadonlyArray<SilentExemption> = [
       entry.source === "provider-display" &&
       !CONFIGURED_PREFIXES.some((prefix) => entry.id.startsWith(prefix)),
     why: "the watched host has signed in Codex and Claude Code only, so every other provider draws no reading to hide",
+  },
+  {
+    id: "message-buttons-position",
+    matches: (entry) =>
+      entry.id.startsWith("region-style:messageButtons:position:"),
+    why: "The sample transcript has no Focused view hover actions and the task window mounts a placeholder chat body.",
   },
   {
     id: "model-reasoning-control",
@@ -162,11 +169,6 @@ const EXPECTED_SILENT: ReadonlyArray<SilentExemption> = [
       ].includes(entry.id),
     why: "Mobile simulators draws where a machine can run one or the task holds one, and neither window has either, so the shipped Browsers stack already draws as Browsers alone; removing it or unstacking either member changes nothing on screen",
   },
-  {
-    id: "side-tab-view-tabs-only",
-    matches: (entry) => entry.id === "surface-row:sideStripView:layered",
-    why: "the expanded task list draws neither view; only the collapsed rail and the phone layout's strip draw the Activity view's sections, and both windows here are the expanded list at a desktop width",
-  },
 ];
 
 // ── The sweep ───────────────────────────────────────────────────────────────
@@ -175,6 +177,8 @@ interface EntryResult {
   readonly entry: SweepEntry;
   /** The write changed the stored layout. */
   readonly stored: boolean;
+  /** The plan's actual write, for comparison with the mounted control. */
+  readonly mirroredLayout: string | null;
   /** The app column rendered differently afterwards. */
   readonly changed: boolean;
   /** Nothing moved between the baseline and a second look at it, before the write. */
@@ -282,10 +286,12 @@ async function sweepWindow(windowKind: SweepWindow): Promise<WindowRun> {
     await mount.apply(() => {
       entry.write.run();
     });
-    const stored = JSON.stringify(getLayoutSnapshot()) !== storedBefore;
+    const storedAfter = JSON.stringify(getLayoutSnapshot());
     results.push({
       entry,
-      stored,
+      stored: storedAfter !== storedBefore,
+      mirroredLayout:
+        windowKind === "sample" && entry.mirrors !== null ? storedAfter : null,
       changed: !sameSignature(mount.signature(), before),
       baselineHeld,
     });
@@ -318,13 +324,18 @@ beforeAll(async () => {
   releaseClocks = holdClocksStill();
   priorVoiceInputEnabled = useSettingsStore.getState().voiceInputEnabled;
   useSettingsStore.getState().setVoiceInputEnabled(true);
+  useSettingsStore.getState().setTracyEnabled(true);
   for (const windowKind of WINDOWS) {
     runs.set(windowKind, await sweepWindow(windowKind));
   }
 }, 120_000);
 
-afterAll(() => {
+afterEach(stopSweep);
+
+afterAll(async () => {
+  await stopSweep();
   releaseClocks?.();
+  useSettingsStore.getState().setTracyEnabled(false);
   if (priorVoiceInputEnabled !== null) {
     useSettingsStore.getState().setVoiceInputEnabled(priorVoiceInputEnabled);
   }
@@ -498,10 +509,10 @@ function heading(why: string): Heading {
   return { kind: "heading", why };
 }
 
-type LayoutDefinitionKey = keyof typeof LAYOUT.definitions;
+type LayoutDefinitionKey = keyof typeof LAYOUT_MEMBERS;
 
 /**
- * Every row and card of the Layout page's own definitions: swept, a heading
+ * Every row and card of the Layout tab's own definitions: swept, a heading
  * (a card's name, whose rows are the settings and are swept as themselves), or
  * not swept with the reason. A `Record`, so a definition added to the page is a
  * compile error here until someone decides which of the three it is; the
@@ -518,14 +529,17 @@ const DEFINITION_SWEEP: Record<
   presets: SWEPT,
   topBar: heading("the Task tabs card; its rows are swept as themselves"),
   tabStripPlacement: SWEPT,
-  sideStripView: SWEPT,
+  sideTabView: SWEPT,
   taskTabLayout: SWEPT,
   sidebar: heading("the Sidebar card; its rows are swept as themselves"),
   sidebarSide: SWEPT,
   sidebarStartCollapsed: SWEPT,
+  taskTitleActions: SWEPT,
   resourceReadings: SWEPT,
   chat: heading("the Chat card; its rows are swept as themselves"),
   readingWidth: SWEPT,
+  agent: heading("the Agent card; its row is swept as itself"),
+  highlightUnread: SWEPT,
   composer: heading("the Composer card; its rows are swept as themselves"),
   toolbarStyle: SWEPT,
   statusBar: heading(
@@ -571,8 +585,10 @@ const ARRANGEMENT_SWEEP: Record<keyof LayoutArrangement, Sweep | NotSwept> = {
   tabStripPlacement: SWEPT,
   sidebarSide: SWEPT,
   sidebarStartCollapsed: SWEPT,
-  sideStripView: SWEPT,
+  taskTitleActions: SWEPT,
+  sideTabView: SWEPT,
   taskTabLayout: SWEPT,
+  highlightUnread: SWEPT,
   readingWidth: SWEPT,
   wideReadingWidthPx: SWEPT,
 };
@@ -608,6 +624,10 @@ const NO_DISPLAY_CONTROL: ReadonlyArray<{
   readonly why: string;
 }> = [
   {
+    region: "messageButtons",
+    why: "Only the position changes. The actions cannot be hidden or resized.",
+  },
+  {
     region: "model",
     why: "the model picker always draws (it also owns the picker shortcut): it has a Style and a Reasoning control and no Shown or size (G6)",
   },
@@ -623,12 +643,6 @@ const NOT_SWEPT_REGION_CONTROLS: ReadonlyArray<{
     why: "Bots always stays shown, so its Hidden is disabled and no write reaches it; its other options are what it already is",
   },
 ];
-
-/** Controls on the real page the plan has no entry for, each with the reason. */
-const NOT_SWEPT_PAGE_CONTROLS: ReadonlyArray<{
-  readonly matches: (key: string) => boolean;
-  readonly why: string;
-}> = [];
 
 function coveredIdentities(
   plan: ReadonlyArray<SweepEntry>,
@@ -686,8 +700,8 @@ function registryIdentities(): ReadonlyArray<string> {
 const NON_REGION_COVERS: ReadonlyArray<string> = ["rail:divider", "rail:stack"];
 
 function definitionKeys(): ReadonlyArray<LayoutDefinitionKey> {
-  return Object.keys(LAYOUT.definitions).filter(
-    (key): key is LayoutDefinitionKey => key in LAYOUT.definitions,
+  return Object.keys(LAYOUT_MEMBERS).filter(
+    (key): key is LayoutDefinitionKey => key in LAYOUT_MEMBERS,
   );
 }
 
@@ -742,7 +756,7 @@ const RAIL_VERBS =
 const EYE_VERBS = /^(Hide|Show) (?!all providers|other providers)/;
 
 /**
- * Every control a person can operate on the mounted Settings > Layout page,
+ * Every control a person can operate on the mounted Layout tab of Appearance,
  * named as the plan names them: the driver's own inventory - each unchecked
  * option of each radio group, each switch, each checkbox, and the first movable
  * row of each ordered list moved down one and the second moved up one - plus
@@ -973,7 +987,8 @@ describe("the plan is held to the registries and to the real page", () => {
     }
   }, CENSUS_TIMEOUT_MS);
 
-  afterAll(() => {
+  afterAll(async () => {
+    await stopSweep();
     panel?.unmount();
   });
 
@@ -986,7 +1001,7 @@ describe("the plan is held to the registries and to the real page", () => {
     for (const key of definitionKeys()) {
       const answer = DEFINITION_SWEEP[key];
       const isCovered = covered.has(`definition:${key}`);
-      const kind = LAYOUT.definitions[key].kind;
+      const kind = LAYOUT_MEMBERS[key].kind;
       if (answer.kind === "swept" && !isCovered)
         wrong.push(`${key}: swept, but no entry covers it`);
       if (answer.kind !== "swept" && isCovered)
@@ -1071,8 +1086,6 @@ describe("the plan is held to the registries and to the real page", () => {
       for (const [key, control] of page) {
         if (!control.live || stoodFor.has(key)) continue;
         if (state !== "" && startingValues.has(key)) continue;
-        if (NOT_SWEPT_PAGE_CONTROLS.some((entry) => entry.matches(key)))
-          continue;
         unswept.push(key);
       }
     }
@@ -1084,10 +1097,12 @@ describe("the plan is held to the registries and to the real page", () => {
     async () => {
       const opened = panel;
       if (opened === null) throw new Error("the settings panel did not mount");
-      const mirrored = plan().filter((entry) => entry.mirrors !== null);
+      const mirrored = runOf("sample").results.filter(
+        ({ entry }) => entry.mirrors !== null,
+      );
       expect(mirrored.length).toBeGreaterThan(0);
       const differ: string[] = [];
-      for (const entry of mirrored) {
+      for (const { entry, mirroredLayout } of mirrored) {
         const page = await pageAfter(opened, entry.given);
         const target = elementFor(opened, entry, page);
         if (target === null) {
@@ -1096,19 +1111,7 @@ describe("the plan is held to the registries and to the real page", () => {
         }
         await operatePageControl(opened, target.key, target.node);
         const viaPage = JSON.stringify(getLayoutSnapshot());
-        await opened.apply(() => {
-          resetToShippedLayout();
-        });
-        for (const step of entry.given) {
-          await opened.apply(() => {
-            step.run();
-          });
-        }
-        await opened.apply(() => {
-          entry.write.run();
-        });
-        const viaPlan = JSON.stringify(getLayoutSnapshot());
-        if (viaPage !== viaPlan) {
+        if (viaPage !== mirroredLayout) {
           differ.push(`${entry.id} (re-states ${entry.mirrors ?? ""})`);
         }
       }

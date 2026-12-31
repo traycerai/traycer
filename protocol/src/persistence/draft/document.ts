@@ -23,6 +23,7 @@ import {
   type DraftHeadRecord,
   type DraftHeadReaderRecord,
   type DraftHostLocal,
+  type DraftInterviewAnswer,
   type DraftInterviewPortable,
   type DraftStashPortable,
   type DraftWorkspaceSnapshot,
@@ -138,12 +139,24 @@ function encodeComposerPortable(
 function encodeInterviewPortable(portable: DraftInterviewPortable): JsonObject {
   return {
     pageIndex: portable.pageIndex,
-    answers: portable.answers.map((answer) => ({
-      selected: [...answer.selected],
-      otherText: answer.otherText,
-      otherSelected: answer.otherSelected,
-    })),
+    answers: portable.answers.map(encodeInterviewAnswer),
   };
+}
+
+function encodeInterviewAnswer(answer: DraftInterviewAnswer): JsonObject {
+  const encoded: JsonObject = {
+    selected: [...answer.selected],
+    otherText: answer.otherText,
+    otherSelected: answer.otherSelected,
+  };
+  // Omitted when absent, so a head published without them keeps its bytes.
+  if (answer.questionIdentity !== undefined) {
+    encoded.questionIdentity = answer.questionIdentity;
+  }
+  if (answer.selectedOptionIndices !== undefined) {
+    encoded.selectedOptionIndices = [...answer.selectedOptionIndices];
+  }
+  return encoded;
 }
 
 function encodeStashPortable(portable: DraftStashPortable): JsonObject {
@@ -209,9 +222,12 @@ function encodeHostLocal(hostLocal: DraftHostLocal): JsonObject {
         ? null
         : encodeWorkspace(hostLocal.workspace),
   };
-  // Omitted when absent, so every head published without it keeps its bytes.
+  // Omitted when absent, so every head published without them keeps its bytes.
   if (hostLocal.handsBackPoolEdits === true) {
     encoded.handsBackPoolEdits = true;
+  }
+  if (hostLocal.supersedes !== undefined) {
+    encoded.supersedes = hostLocal.supersedes;
   }
   return encoded;
 }

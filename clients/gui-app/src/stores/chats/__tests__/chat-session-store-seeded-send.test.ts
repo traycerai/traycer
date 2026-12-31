@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
   ChatQueueDeliveryPolicy,
@@ -23,6 +23,17 @@ import {
   type WorktreeStagingKey,
 } from "@/stores/worktree/worktree-intent-staging-store";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
+
+/** Main's side of a desktop draft a send holds. */
+const settle = vi.hoisted(() => vi.fn(() => false));
+
+vi.mock("@/lib/persist/landing-sends-port", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/lib/persist/landing-sends-port")
+  >()),
+  settleDesktopChatDraftSend: settle,
+}));
 
 const EPIC_ID = "epic-seeded-send";
 const CHAT_ID = "chat-seeded-send";
@@ -195,7 +206,7 @@ function sendTestMessage(
   },
 ): SentChatMessageAction | null {
   return store.getState().sendMessage({
-    content,
+    content: sendable(content),
     sender,
     settings: delivery.settings,
     attachments: buildAttachmentsFromJSONContent(content),
@@ -336,7 +347,7 @@ describe("sendSeededUserMessage carrying the intent", () => {
     harness.handle.store.getState().sendSeededUserMessage({
       messageId: "seeded-msg",
       clientActionId: "seeded-action",
-      content: CONTENT,
+      content: sendable(CONTENT),
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
       worktreeIntent: INTENT,
@@ -364,7 +375,7 @@ describe("sendSeededUserMessage carrying the intent", () => {
     harness.handle.store.getState().sendSeededUserMessage({
       messageId: "seeded-msg",
       clientActionId: "seeded-action",
-      content: CONTENT,
+      content: sendable(CONTENT),
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
       worktreeIntent: INTENT,
@@ -410,7 +421,7 @@ describe("sendSeededUserMessage against a slot the user moved", () => {
     harness.handle.store.getState().sendSeededUserMessage({
       messageId: "seeded-msg",
       clientActionId: "seeded-action",
-      content: CONTENT,
+      content: sendable(CONTENT),
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
       worktreeIntent: INTENT,
@@ -554,5 +565,42 @@ describe("sendSeededUserMessage against a slot the user moved", () => {
 
     ackSeeded(harness, "rejected");
     expect(stagedIntent()).toEqual(INTENT);
+  });
+});
+
+describe("returnSeededUserMessage", () => {
+  it("hands the message back with the reason, sends nothing and settles Main's copy as not delivered", () => {
+    settle.mockClear();
+    const harness = createHarness();
+    emitOwnerSnapshot(harness.callbacks());
+
+    harness.handle.store.getState().returnSeededUserMessage({
+      browserAnnotations: [],
+      draftDeliveries: [],
+      accountContext: undefined,
+      messageId: "message-stopped",
+      clientActionId: "action-stopped",
+      content: CONTENT,
+      sender: { type: "user", userId: OWNER_ID },
+      settings: SETTINGS,
+      reason: "a.csv isn't available.",
+    });
+
+    const state = harness.handle.store.getState();
+    expect(state.failedSendRestoration).toMatchObject({
+      messageId: "message-stopped",
+      clientActionId: "action-stopped",
+      content: CONTENT,
+    });
+    expect(state.failedSendRestoration?.reason).toContain(
+      "a.csv isn't available.",
+    );
+    expect(state.hashOnlyRecoveries).toEqual({});
+    expect(harness.sent).toEqual([]);
+    expect(settle).toHaveBeenCalledWith(
+      expect.anything(),
+      "message-stopped",
+      false,
+    );
   });
 });

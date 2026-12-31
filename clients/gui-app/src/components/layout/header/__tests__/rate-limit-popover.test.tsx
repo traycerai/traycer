@@ -1,6 +1,8 @@
 import type { ProviderRateLimits as ProviderRateLimitSnapshot } from "@traycer/protocol/host";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 import { useTabsStore } from "@/stores/tabs/store";
+import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
+import type { OpenSettingsModalOpts } from "@/stores/tabs/system-overlay-types";
 import { PERSONAL_PICK } from "@/lib/settings-environment-pages";
 import {
   afterEach,
@@ -49,7 +51,6 @@ import type { HostScopeOption } from "@/components/settings/host-scope/host-scop
 import type { HostScope } from "@/components/settings/host-scope/use-host-scope";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
-import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
 
 import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
 import type {
@@ -1166,13 +1167,11 @@ beforeEach(() => {
   });
   useRateLimitPopoverStore.persist.clearStorage();
   useLayoutStore.setState(useLayoutStore.getInitialState(), true);
-  useProvidersFocusStore.getState().clearFocusHarnessId();
-  useProvidersFocusStore.getState().clearFocusTab();
   // Both are written by the popover's Settings jumps - the reveal request the
-  // rail gear arms for Layout's Status bar group, and the viewed host the
+  // rail gear arms for Appearance's Usage and resources group, and the viewed host the
   // per-provider links carry across. Neither is reset by the render, so a
   // leftover from the previous case would let an assertion pass on it.
-  useSettingsSearchStore.getState().clearReveal();
+  useSettingsSearchStore.setState({ pendingReveal: null });
   useSettingsHostScopeStore.getState().reset();
   mocks.settingsHost = null;
   mocks.settingsOverlayActive = false;
@@ -1335,13 +1334,6 @@ describe("<RateLimitPopover /> zero-provider state", () => {
     fireEvent.click(
       screen.getByRole("button", { name: "Open provider settings" }),
     );
-    expect(mocks.openSettings).toHaveBeenCalledWith({
-      section: "providers",
-      resetToGeneral: false,
-      tab: null,
-      draft: null,
-      hostId: null,
-    });
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 });
@@ -3322,17 +3314,13 @@ describe("<RateLimitPopover /> per-provider states", () => {
     );
 
     expect(events).toEqual(["close", "settings"]);
-    expect(mocks.openSettings).toHaveBeenCalledWith({
-      section: "providers",
-      resetToGeneral: false,
-      tab: null,
-      draft: null,
-      hostId: null,
-    });
-    expect(useProvidersFocusStore.getState()).toMatchObject({
-      focusHarnessId: "opencode",
-      focusTab: "modelProviders",
-    });
+    expect(mocks.openSettings).toHaveBeenCalledWith(
+      expect.objectContaining({
+        section: "providers",
+        hostId: "host-a",
+        provider: { harnessId: "opencode", tab: "modelProviders" },
+      }),
+    );
   });
 
   it("offers a confirmed Codex reset on the detail panel but keeps Overview read-only", () => {
@@ -4146,32 +4134,57 @@ describe("<RateLimitPopover /> Refresh all", () => {
 });
 
 describe("<RateLimitPopover /> rail settings", () => {
-  it("opens Layout on the status-bar group and closes the popover from the rail gear", () => {
+  function publishOpener(openSettings: (opts: OpenSettingsModalOpts) => void) {
+    setSystemTabModalApi({
+      active: null,
+      openSettings,
+      openHistory: () => undefined,
+      close: () => undefined,
+      setSection: () => undefined,
+      isOverlayActive: () => false,
+    });
+  }
+
+  function pressGear(): void {
     mocks.configured = [
       { providerId: "codex", lane: "ephemeralProcess", profiles: undefined },
     ];
     mocks.results = { codex: readyResult(codexReady()) };
     renderPopover();
-
     fireEvent.click(
       screen.getByRole("button", { name: "Status bar settings" }),
     );
+  }
 
-    expect(mocks.openSettings).toHaveBeenCalledWith({
-      section: "layout",
-      resetToGeneral: false,
-      tab: null,
-      draft: null,
-      hostId: null,
-    });
+  afterEach(() => {
+    setSystemTabModalApi(null);
+  });
+
+  it("opens Appearance on Usage and resources and closes the popover from the rail gear", () => {
+    const openSettings = vi.fn<(opts: OpenSettingsModalOpts) => void>();
+    publishOpener(openSettings);
+
+    pressGear();
+
+    expect(openSettings).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ section: "appearance" }),
+    );
     // The anchor cannot ride on `openSettings`, which carries a section and
-    // nothing finer - it travels in the reveal store the Layout panel's
-    // watcher polls, exactly as a settings search result's does.
+    // nothing finer - it travels in the reveal store the Settings
+    // surface's watcher polls, exactly as a settings search result's does.
     expect(useSettingsSearchStore.getState().pendingReveal).toMatchObject({
-      section: "layout",
+      section: "appearance",
       anchor: "layout-surface-status-bar",
     });
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks for no landing once opening Settings from the rail gear is refused", () => {
+    publishOpener((opts) => opts.onRejected?.());
+
+    pressGear();
+
+    expect(useSettingsSearchStore.getState().pendingReveal).toBeNull();
   });
 
   it("leaves the Providers deep-link intent untouched from the rail gear", () => {
@@ -4185,10 +4198,9 @@ describe("<RateLimitPopover /> rail settings", () => {
       screen.getByRole("button", { name: "Status bar settings" }),
     );
 
-    expect(useProvidersFocusStore.getState()).toMatchObject({
-      focusHarnessId: null,
-      focusTab: null,
-    });
+    expect(mocks.openSettings).not.toHaveBeenCalledWith(
+      expect.objectContaining({ section: "providers" }),
+    );
   });
 });
 
@@ -4228,19 +4240,13 @@ describe("<RateLimitPopover /> manage provider links", () => {
     // Closing first matters for the same reason it does for the OpenCode
     // link: the popover must be gone before Settings takes the surface.
     expect(events).toEqual(["close", "settings"]);
-    expect(mocks.openSettings).toHaveBeenCalledWith({
-      section: "providers",
-      resetToGeneral: false,
-      tab: null,
-      draft: null,
-      hostId: null,
-    });
-    expect(useProvidersFocusStore.getState()).toMatchObject({
-      focusHarnessId: "codex",
-      // No tab named: Providers resolves this provider's own first tab.
-      focusTab: null,
-    });
-    expect(useSettingsHostScopeStore.getState().pendingHostId).toBe("host-a");
+    expect(mocks.openSettings).toHaveBeenCalledWith(
+      expect.objectContaining({
+        section: "providers",
+        hostId: "host-a",
+        provider: { harnessId: "codex" },
+      }),
+    );
   });
 
   it("deep-links an ambient provider from its own header", () => {
@@ -4254,26 +4260,14 @@ describe("<RateLimitPopover /> manage provider links", () => {
       screen.getByRole("button", { name: "Manage provider: Kilo Code" }),
     );
 
-    expect(useProvidersFocusStore.getState()).toMatchObject({
-      focusHarnessId: "kilocode",
-      focusTab: null,
-    });
-    expect(onClose).toHaveBeenCalledTimes(1);
-  });
-
-  it("clears a previous deep link's tab so the provider opens on its own first tab", () => {
-    useProvidersFocusStore.getState().setFocusTab("modelProviders");
-    mocks.configured = [
-      { providerId: "kilocode", lane: "httpFetch", profiles: undefined },
-    ];
-    mocks.results = { kilocode: kilocodeReady() };
-    renderPopover();
-
-    fireEvent.click(
-      screen.getByRole("button", { name: "Manage provider: Kilo Code" }),
+    expect(mocks.openSettings).toHaveBeenCalledWith(
+      expect.objectContaining({
+        section: "providers",
+        hostId: "host-a",
+        provider: { harnessId: "kilocode" },
+      }),
     );
-
-    expect(useProvidersFocusStore.getState().focusTab).toBeNull();
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 
   it("names one link per provider in Overview and orders it after the title", () => {

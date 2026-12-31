@@ -12,11 +12,11 @@ import {
   stubElementRectWidth,
   stubElementSizeProp,
 } from "@/__tests__/stub-element-size";
-import { NewBotsDetailedViewToggle } from "@/components/courier/courier-detailed-view-toggle";
+import { DefaultViewToggle } from "@/components/courier/courier-detailed-view-toggle";
 import { ViewEyeSlot } from "@/components/courier/view-eye-slot";
 import {
-  setNewBotsDetailedView,
-  useNewBotsDetailedView,
+  setDefaultDetailedView,
+  useDefaultDetailedView,
 } from "@/stores/courier/courier-detailed-view-store";
 import { useThemeLibraryStore } from "@/stores/settings/theme-library-store";
 
@@ -30,7 +30,7 @@ import { useThemeLibraryStore } from "@/stores/settings/theme-library-store";
  */
 
 beforeEach(() => {
-  setNewBotsDetailedView(false);
+  setDefaultDetailedView(false);
 });
 
 afterEach(() => {
@@ -40,7 +40,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   vi.useRealTimers();
-  setNewBotsDetailedView(false);
+  setDefaultDetailedView(false);
   useThemeLibraryStore.setState({ panelAnimations: true });
 });
 
@@ -50,13 +50,13 @@ function tap(element: HTMLElement): void {
 }
 
 function Default(): string {
-  return useNewBotsDetailedView() ? "detailed" : "focused";
+  return useDefaultDetailedView() ? "detailed" : "focused";
 }
 
 function mount(): HTMLElement {
   render(
     <>
-      <NewBotsDetailedViewToggle />
+      <DefaultViewToggle />
       <span data-testid="default">
         <Default />
       </span>
@@ -84,7 +84,7 @@ function mountInSlot(slotWidth: number): {
   vi.stubGlobal("ResizeObserver", DeliverableResizeObserver);
   render(
     <ViewEyeSlot>
-      <NewBotsDetailedViewToggle />
+      <DefaultViewToggle />
     </ViewEyeSlot>,
   );
   const button = eye();

@@ -1,3 +1,13 @@
+import {
+  BASE_COUNT,
+  BASE_TOTAL_BYTES,
+} from "@traycer/protocol/common/list-check";
+import { ListCheckReader } from "@traycer/protocol/common/list-check-reader";
+import { listVolume } from "@traycer/protocol/common/list-volume";
+import {
+  ListReadActivity,
+  type ListRead,
+} from "@traycer/protocol/common/list-read";
 /**
  * Desktop composition of the selection authority's engine ports (P1.1).
  *
@@ -18,6 +28,8 @@ import {
   isWithinRelayFuseGrace,
   relayFleetRoute,
   type HostListFetchResult,
+  type HostRegistryCheck,
+  type HostRegistryResult,
 } from "@traycer-clients/shared/host-client/remote-fetcher";
 import {
   applyHostKeyPinsGuarded,
@@ -169,7 +181,9 @@ export interface DesktopHostFleetSourceOptions {
   readonly listRegisteredHosts: (
     authnBaseUrl: string,
     bearerToken: string,
-  ) => Promise<HostListFetchResult>;
+    read: ListRead,
+    check: HostRegistryCheck | void,
+  ) => Promise<HostRegistryResult>;
   /**
    * Hands the FULL registry rows to whoever needs them for display, once per
    * adopted read: the rows this port serves after it, every scope merged (see
@@ -201,6 +215,7 @@ export interface DesktopHostFleetSourceOptions {
    */
   readonly now: () => number;
   readonly log: AuthorityLog;
+  readonly reportListActivity?: (counts: Record<string, number>) => void;
 }
 
 export type VerificationFleetReadResult =
@@ -243,8 +258,8 @@ const VERIFICATION_READ_CLAIM_WINDOW_MS = 2_000;
  *  - Rows are held and ordered PER SCOPE ({@link RegistryScope}). The local
  *    host's push speaks for the personal rows alone and replaces only those;
  *    the user-bearer read is the one reader of the team rows, and speaks for
- *    every row it returns. A push therefore never drops or freezes a team row,
- *    and a read is declined only for the scopes a newer read already covers.
+ *    every row it returns. A push can displace a team row only by
+ *    listing that same computer as personal.
  *
  * The 60 s cadence that drives {@link DesktopHostFleetSource.refresh} lives in
  * `ipc/registered-hosts-broadcast.ts` rather than here, and that split is the
@@ -256,6 +271,14 @@ const VERIFICATION_READ_CLAIM_WINDOW_MS = 2_000;
  * `refresh()` like every other caller.
  */
 export class DesktopHostFleetSource implements HostFleetSource {
+  private readonly checks = new ListCheckReader({
+    bytes: BASE_TOTAL_BYTES,
+    count: BASE_COUNT,
+  });
+  private credentialGeneration = 0;
+  private readonly activity = new ListReadActivity((counts) =>
+    this.options.reportListActivity?.(counts),
+  );
   private readonly options: DesktopHostFleetSourceOptions;
   private currentSnapshot: HostFleetSnapshot;
   private revisionCounter = 0;
@@ -411,6 +434,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
       registryComplete: false,
     };
     this.identitySubscription = options.identity.onChanged(() => {
+      this.checks.clear();
       // Publish the empty fleet for the INCOMING generation immediately: the
       // outgoing account's membership must not be re-published under the new
       // identity, and the engine's own transition has already swapped to
@@ -431,6 +455,8 @@ export class DesktopHostFleetSource implements HostFleetSource {
       void this.refreshLocalIdentity();
     };
     this.onCredentialChange = () => {
+      this.credentialGeneration++;
+      this.checks.clear();
       const snapshot = this.options.authSession.get();
       this.completedVerificationRead = null;
       if (
@@ -506,6 +532,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
       this.pendingVerificationRead !== null &&
       this.pendingVerificationRead.session === session
     ) {
+      this.activity.count("desktop-verify:cold-start", "join", 1);
       this.pendingVerificationRead.joined = true;
       return this.pendingVerificationRead.promise;
     }
@@ -533,6 +560,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
     ) {
       return null;
     }
+    this.activity.count("desktop-verify:cold-start", "cache", 1);
     return Promise.resolve(completed.result);
   }
 
@@ -617,10 +645,10 @@ export class DesktopHostFleetSource implements HostFleetSource {
    * happened, for the one caller that acts on it (the renderer's directory,
    * through the `refreshFleet` invoke); a throw is `unavailable`.
    */
-  async refresh(): Promise<FleetRefreshOutcome> {
+  async refresh(trigger: ListRead | void): Promise<FleetRefreshOutcome> {
     if (this.disposed) return { kind: "superseded" };
     try {
-      return await this.refreshWith(null, null);
+      return await this.refreshWith(null, null, trigger);
     } catch (error: unknown) {
       // WARN, not debug: this is now the single place a thrown refresh is
       // reported anywhere in the process, so it must not be the quiet level.
@@ -644,10 +672,8 @@ export class DesktopHostFleetSource implements HostFleetSource {
    * `refreshSeq` ordering against a poll that may be in flight, the same
    * signed-out and unverified branches, the same publish-then-adopt order.
    *
-   * What it does NOT share is reach. The host reads with its device
-   * credential, which authn scopes to the owner's personal hosts, so a push
-   * replaces the PERSONAL rows only and leaves the team rows to the bearer
-   * read, which keeps running beside it (`registered-hosts-broadcast.ts`).
+   * The subscription forwards only personal inventory. A push replaces the
+   * personal rows and leaves team rows to the account poll.
    *
    * TOTAL, like {@link refresh}: its caller is a stream callback with nobody
    * to reject to.
@@ -680,6 +706,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
   private async refreshWith(
     pushed: PushedRegistryRead | null,
     verificationSink: ((outcome: VerificationFleetReadResult) => void) | null,
+    trigger: ListRead | void,
   ): Promise<FleetRefreshOutcome> {
     if (pushed === null) {
       this.completedVerificationRead = null;
@@ -810,11 +837,48 @@ export class DesktopHostFleetSource implements HostFleetSource {
         isAuthorized() ? null : seq,
       );
     }
-    let result: HostListFetchResult;
+    const read =
+      trigger ??
+      (verificationSink
+        ? "desktop-verify:cold-start"
+        : "desktop-fleet:reconcile");
+    // A pending newer read does not supersede this one. Recovery is owed
+    // while either scope can still accept the original observation.
+    const current = () =>
+      !this.disposed &&
+      isAuthorized() &&
+      generation === this.options.identity.current().generation &&
+      REGISTRY_SCOPES.some((scope) => {
+        const mark = this.watermarks[scope];
+        return (
+          seq >= mark.seq &&
+          readAtMs >= readTimeFence(mark, { generation, bearer: true }, true)
+        );
+      });
+    let result: HostRegistryResult;
     try {
       result = await this.options.listRegisteredHosts(
         this.options.authnBaseUrl,
         bearerToken,
+        read,
+        identity.identityKey === null
+          ? undefined
+          : {
+              reader: this.checks,
+              // Local identity I/O may reverse the order of HTTP dispatch.
+              order: seq,
+              authority: [
+                "bearer",
+                identity.identityKey,
+                generation,
+                this.credentialGeneration,
+              ],
+              current,
+              fallback: (reason) => {
+                this.activity.count(read, `fallback-${reason}`, 1);
+                listVolume.note("hosts", "fallbacks");
+              },
+            },
       );
     } catch (error: unknown) {
       // The cloud read failing must not cost the LOCAL host: its identity was
@@ -831,6 +895,15 @@ export class DesktopHostFleetSource implements HostFleetSource {
         this.reissueIfInitialDiscoveryPending(generation);
       }
       throw error;
+    }
+    if (result.discarded) {
+      if (!isAuthorized()) this.reissueIfInitialDiscoveryPending(generation);
+      this.activity.count(read, "discard", 1);
+      return this.fleetOutcome(
+        generation,
+        REGISTRY_SCOPES,
+        isAuthorized() ? null : seq,
+      );
     }
     if (result.kind !== "ok") {
       this.options.log.debug("[selection-fleet] registry fetch failed", {
@@ -851,19 +924,33 @@ export class DesktopHostFleetSource implements HostFleetSource {
       }
       return { kind: "unavailable" };
     }
-    await this.publishAndAdopt(
-      identity,
-      generation,
-      seq,
-      identitySeq,
-      localHostId,
-      scopeRows(result.response, REGISTRY_SCOPES),
-      readAtMs,
-      true,
-      isAuthorized,
-      authSnapshot,
-      verificationSink,
-    );
+    try {
+      const adopted = await this.publishAndAdopt(
+        identity,
+        generation,
+        seq,
+        identitySeq,
+        localHostId,
+        scopeRows(result.response, REGISTRY_SCOPES),
+        readAtMs,
+        true,
+        isAuthorized,
+        authSnapshot,
+        verificationSink,
+      );
+      if (!adopted) this.activity.count(read, "discard", 1);
+      else {
+        // A push can win one scope during pinning or publication. Only the
+        // two watermarks from this very read authorize a combined base.
+        if (
+          REGISTRY_SCOPES.every((scope) => this.watermarks[scope].seq === seq)
+        )
+          result.candidate?.commit();
+        listVolume.note("hosts", "accepted");
+      }
+    } finally {
+      result.candidate?.discard();
+    }
     return this.fleetOutcome(
       generation,
       REGISTRY_SCOPES,
@@ -893,15 +980,15 @@ export class DesktopHostFleetSource implements HostFleetSource {
     isAuthorized: () => boolean,
     authSnapshot: VerifiedDesktopAuthSessionSnapshot | null,
     verificationSink: ((outcome: VerificationFleetReadResult) => void) | null,
-  ): Promise<void> {
+  ): Promise<boolean> {
     if (
       this.disposed ||
       generation !== this.options.identity.current().generation
     )
-      return;
+      return false;
     if (!isAuthorized()) {
       if (bearer) this.reissueIfInitialDiscoveryPending(generation);
-      return;
+      return false;
     }
     const isCurrent = (): boolean =>
       !this.disposed &&
@@ -925,7 +1012,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
       }),
     };
     if (admitted.personal === null && admitted.team === null) {
-      return;
+      return false;
     }
     const personal =
       admitted.personal === null
@@ -936,7 +1023,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
     if (!isCurrent()) {
       if (bearer && !isAuthorized())
         this.reissueIfInitialDiscoveryPending(generation);
-      return;
+      return false;
     }
     const team =
       admitted.team === null
@@ -947,19 +1034,19 @@ export class DesktopHostFleetSource implements HostFleetSource {
     if (!isCurrent()) {
       if (bearer && !isAuthorized())
         this.reissueIfInitialDiscoveryPending(generation);
-      return;
+      return false;
     }
     if (isScopeCurrent("personal")) personal?.notify();
     if (!isCurrent()) {
       if (bearer && !isAuthorized())
         this.reissueIfInitialDiscoveryPending(generation);
-      return;
+      return false;
     }
     if (isScopeCurrent("team")) team?.notify();
     if (!isCurrent()) {
       if (bearer && !isAuthorized())
         this.reissueIfInitialDiscoveryPending(generation);
-      return;
+      return false;
     }
     const stillCurrent = isCurrent();
     admitted = {
@@ -981,7 +1068,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
       ),
     };
     if (admitted.personal === null && admitted.team === null) {
-      return;
+      return false;
     }
     if (stillCurrent) {
       admitted = {
@@ -995,7 +1082,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
         }),
       };
       if (admitted.personal === null && admitted.team === null) {
-        return;
+        return false;
       }
     }
     const heldKeys = new Map<HostListItem, string | null>();
@@ -1010,10 +1097,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
         team: admitted.team === null ? null : admittedRows(admitted.team),
       };
       const publishedHosts = stillCurrent
-        ? [
-            ...(admitted.personal ?? this.rows.personal),
-            ...(admitted.team ?? this.rows.team),
-          ]
+        ? this.mergedHosts(admitted)
         : [...(personal?.hosts ?? []), ...(team?.hosts ?? [])];
       this.registryPublishRevision += 1;
       const fleetRevision = this.registryPublishRevision;
@@ -1025,7 +1109,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
       if (!isCurrent()) {
         if (bearer && !isAuthorized())
           this.reissueIfInitialDiscoveryPending(generation);
-        return;
+        return false;
       }
       this.pruneUntrustedRows(heldKeys);
       admitted = {
@@ -1033,7 +1117,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
           admitted.personal === null ? null : admittedRows(admitted.personal),
         team: admitted.team === null ? null : admittedRows(admitted.team),
       };
-      this.applyFetched(
+      const adopted = this.applyFetched(
         generation,
         seq,
         identitySeq,
@@ -1054,10 +1138,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
           result: {
             kind: "ok",
             response: registeredHostList({
-              hosts: [
-                ...(admitted.personal ?? this.rows.personal),
-                ...(admitted.team ?? this.rows.team),
-              ],
+              hosts: this.mergedHosts(admitted),
               // Never describe a row from a superseded scope as blocked.
               offered: [
                 ...(admitted.personal === null ? [] : (scoped.personal ?? [])),
@@ -1073,6 +1154,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
           adoptedInFleetRevision: adoptedInFleet ? fleetRevision : null,
         });
       }
+      return adopted;
     } finally {
       stopObserving();
     }
@@ -1141,6 +1223,8 @@ export class DesktopHostFleetSource implements HostFleetSource {
   }
 
   dispose(): void {
+    this.checks.clear();
+    this.activity.close();
     this.disposed = true;
     const displaced = this.pendingVerificationRead;
     this.pendingVerificationRead = null;
@@ -1292,8 +1376,8 @@ export class DesktopHostFleetSource implements HostFleetSource {
     observed: ScopedRows | null,
     bearer: boolean,
     heldKeys: Map<HostListItem, string | null> | null,
-  ): void {
-    if (this.disposed) return;
+  ): boolean {
+    if (this.disposed) return false;
     if (generation !== this.options.identity.current().generation) {
       // A late completion for a RETIRED identity. It is still published -
       // stamped with the generation it was fetched under, which is exactly
@@ -1309,7 +1393,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
           this.options.now(),
         ),
       );
-      return;
+      return false;
     }
     // Same-identity ordering (see `refreshSeq`), per scope: a scope whose
     // newer completion was adopted while this one awaited is declined, so an
@@ -1323,7 +1407,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
       this.options.log.debug("[selection-fleet] dropped a superseded refresh", {
         seq,
       });
-      return;
+      return false;
     }
     this.completedVerificationRead = null;
     // A device push is only a personal-scope observation, even when it is
@@ -1377,6 +1461,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
       });
     }
     this.publishAt(generation, heldKeys);
+    return true;
   }
 
   /**
@@ -1414,6 +1499,15 @@ export class DesktopHostFleetSource implements HostFleetSource {
       : { kind: "unavailable" };
   }
 
+  // A personal push can overlap a team poll for the same computer. Keep
+  // both observations so the team row reappears when the push omits it.
+  private mergedHosts(admitted: ScopedRows | null): HostListItem[] {
+    const personal = admitted?.personal ?? this.rows.personal;
+    const team = admitted?.team ?? this.rows.team;
+    const ids = new Set(personal.map((row) => row.hostId));
+    return [...personal, ...team.filter((row) => !ids.has(row.hostId))];
+  }
+
   /** Publishes under the generation that is current right now. */
   private publish(): void {
     this.publishAt(this.options.identity.current().generation, null);
@@ -1427,10 +1521,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
     this.publishSnapshot(
       generation,
       this.localHostId,
-      projectFleetRows(
-        [...this.rows.personal, ...this.rows.team],
-        this.options.now(),
-      ),
+      projectFleetRows(this.mergedHosts(null), this.options.now()),
     );
   }
 
@@ -1493,12 +1584,9 @@ function projectFleetRows(
  * Which reader may speak for a registry row, read off the row's own
  * `owner.kind` (both readers ask with `include=owner`).
  *
- * The local host reads `GET /api/v3/hosts` with its DEVICE credential, which
- * authn scopes to the owner's personal hosts: its push never carries a team's
- * host. Only a person's bearer is also answered with the hosts of that
- * person's teams. So the push speaks for `personal` alone, and the bearer read
- * is the one reader of `team`. A row with no `owner` is personal - every team
- * row carries one, a `team` arm being the only way a row says a team owns it.
+ * The local subscription forwards personal inventory only. The bearer
+ * read covers all teams the person belongs to, so it alone can replace
+ * the team rows. A row with no `owner` counts as personal.
  */
 type RegistryScope = "personal" | "team";
 
@@ -1649,15 +1737,9 @@ function composeFleetEntries(
 }
 
 export interface DesktopLocalHostOutageSignalOptions {
-  /**
-   * Subscribes to the canonical two-lane status broadcast main already
-   * computes (`onHostControllerStatusBroadcast`), returning an unsubscribe.
-   * Reusing that tick source is deliberate: a second poll loop against
-   * `getStatus()` would re-create the main-thread starvation the broadcast's
-   * serialization exists to prevent.
-   */
+  /** Subscribe to mutation changes without polling the controller. */
   readonly subscribe: (
-    listener: (status: HostControllerStatus) => void,
+    listener: (status: Pick<HostControllerStatus, "mutation">) => void,
   ) => () => void;
   readonly readStatus: () => Promise<HostControllerStatus>;
   readonly log: AuthorityLog;
@@ -1675,33 +1757,32 @@ export interface DesktopLocalHostOutageSignalOptions {
  * never reports completion cannot pin a host in `restarting-expected`.
  */
 export class DesktopLocalHostOutageSignal implements LocalHostOutageSignal {
+  mutationKind:
+    | NonNullable<HostControllerStatus["mutation"]>["kind"]
+    | undefined;
+  mutationStarted: string | undefined;
+  lastClear: number | undefined;
+  afterClear: (() => void) | undefined;
+
   private busy = false;
-  /**
-   * Whether a live broadcast tick has landed. The initial `readStatus()` is a
-   * READ racing a SUBSCRIPTION: a mutation that starts while that read is in
-   * flight arrives on the broadcast first, and letting the older read answer
-   * afterwards would clear the exemption for an outage that is genuinely
-   * under way - a false negative at exactly the wrong moment (P1.3 would fail
-   * over off a host the shell itself is restarting).
-   */
-  private observedBroadcast = false;
+  // A mutation update supersedes the initial read even if it reports idle.
+  private observedUpdate = false;
   private readonly listeners = new Set<(inExpectedOutage: boolean) => void>();
   private readonly unsubscribe: () => void;
 
   constructor(options: DesktopLocalHostOutageSignalOptions) {
     this.unsubscribe = options.subscribe((status) => {
-      this.observedBroadcast = true;
-      this.apply(status.mutation !== null);
+      this.observedUpdate = true;
+      this.apply(status.mutation);
     });
     void options
       .readStatus()
       .then((status) => {
-        if (this.observedBroadcast) return;
-        this.apply(status.mutation !== null);
+        if (this.observedUpdate) return;
+        this.apply(status.mutation);
       })
       .catch((error: unknown) => {
-        // A failed read is not evidence of an outage; stay false and let the
-        // next broadcast tick correct it.
+        // A failed read leaves the subscription in charge.
         options.log.debug("[selection-outage] initial status read failed", {
           error: String(error),
         });
@@ -1728,12 +1809,20 @@ export class DesktopLocalHostOutageSignal implements LocalHostOutageSignal {
     this.listeners.clear();
   }
 
-  private apply(busy: boolean): void {
+  private apply(mutation: HostControllerStatus["mutation"]): void {
+    const busy = mutation !== null;
+    if (mutation) {
+      this.mutationKind = mutation.kind;
+      this.mutationStarted = mutation.startedAt;
+    }
     if (busy === this.busy) return;
     this.busy = busy;
+    if (!busy) this.lastClear = Date.now();
     for (const listener of Array.from(this.listeners)) {
       listener(busy);
     }
+    // The engine has now recomputed, even when no lease batch was emitted.
+    if (!busy) this.afterClear?.();
   }
 }
 

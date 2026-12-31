@@ -17,7 +17,14 @@ import {
 import { advertisedMajors } from "@traycer/protocol/framework/compat-helpers";
 import type { ManifestRegistry } from "@traycer/protocol/framework/capability-manifest";
 import { releasedMethodNames } from "@traycer/protocol/host/__tests__/__fixtures__/released-method-names";
-import { hostRpcRegistry } from "@traycer/protocol/host/registry";
+import {
+  hostRpcRegistry,
+  hostStreamRpcRegistry,
+} from "@traycer/protocol/host/registry";
+import {
+  manifestMethodEntrySchema,
+  schemaVersionSchema,
+} from "@traycer/protocol/framework/ws-protocol";
 
 const FLOOR_METHOD_V10 = defineRpcContract({
   method: "floor.method",
@@ -434,6 +441,30 @@ describe("floor-aware RPC registry validation", () => {
 });
 
 describe("served-majors restriction", () => {
+  it("caps installed paging minors when the client serves only released pairs", () => {
+    const served = {
+      "epic.state.subscribe": { latestMinorByMajor: { 1: 9, 2: 0 } },
+      "epic.status.subscribe": { latestMinorByMajor: { 1: 6 } },
+    };
+    const client = buildConnectionManifest(hostStreamRpcRegistry, served);
+    const host = buildConnectionManifest(
+      hostStreamRpcRegistry,
+      SERVES_EVERY_INSTALLED_MAJOR,
+    );
+    expect(host["epic.state.subscribe"]).toMatchObject({ major: 2, minor: 1 });
+    expect(host["epic.status.subscribe"]).toEqual({ major: 1, minor: 7 });
+    const selected = selectConnectionManifestForPeer(
+      hostStreamRpcRegistry,
+      client,
+      host,
+    );
+    expect(selected["epic.state.subscribe"]).toMatchObject({
+      major: 2,
+      minor: 0,
+    });
+    expect(selected["epic.status.subscribe"]).toEqual({ major: 1, minor: 6 });
+  });
+
   it("narrows supportedMajors to what this peer serves", () => {
     const served: ServedMajorsByMethod = { echo: [1] };
 
@@ -570,6 +601,109 @@ describe("supportedMajors on the wire", () => {
       ),
     ).toEqual({
       echo: { major: 1, minor: 1, supportedMajors: [1, 2] },
+    });
+  });
+});
+
+describe("the epic.state.subscribe second line in a manifest", () => {
+  const STATE = "epic.state.subscribe";
+  const V1_LATEST = hostStreamRpcRegistry[STATE][1].latestMinor;
+  const V2_LATEST = hostStreamRpcRegistry[STATE][2].latestMinor;
+  const dualOffer = buildConnectionManifest(
+    hostStreamRpcRegistry,
+    SERVES_EVERY_INSTALLED_MAJOR,
+  );
+
+  it("names exactly the other line's maximum for the dual-major entry", () => {
+    expect(dualOffer[STATE]).toEqual({
+      major: 2,
+      minor: V2_LATEST,
+      supportedMajors: [1, 2],
+      nonCanonicalVersions: [{ major: 1, minor: V1_LATEST }],
+    });
+  });
+
+  it("omits it for a single-major offer, a single-major method and an unrelated multi-major method", () => {
+    const capped = buildConnectionManifest(hostStreamRpcRegistry, {
+      [STATE]: [1],
+    });
+    expect(capped[STATE]).toEqual({ major: 1, minor: V1_LATEST });
+    for (const [method, entry] of Object.entries(dualOffer)) {
+      if (method === STATE) continue;
+      expect(entry, method).not.toHaveProperty("nonCanonicalVersions");
+    }
+    expect(
+      buildConnectionManifest(
+        MULTI_MAJOR_MANIFEST_REGISTRY,
+        SERVES_EVERY_INSTALLED_MAJOR,
+      ).echo,
+    ).toEqual({ major: 2, minor: 0, supportedMajors: [1, 2] });
+  });
+
+  it("round-trips through the entry schema and is stripped by a reader without the field", () => {
+    const entry = dualOffer[STATE];
+    expect(manifestMethodEntrySchema.parse(entry)).toEqual(entry);
+
+    const oldReader = schemaVersionSchema.extend({
+      supportedMajors: z.array(z.number().int().nonnegative()).optional(),
+    });
+    expect(oldReader.parse(JSON.parse(JSON.stringify(entry)))).toEqual({
+      major: 2,
+      minor: V2_LATEST,
+      supportedMajors: [1, 2],
+    });
+  });
+
+  it("reads malformed lower-line evidence as absent while the canonical line stays strictly parsed", () => {
+    const malformed = {
+      major: 2,
+      minor: 0,
+      supportedMajors: [1, 2],
+      nonCanonicalVersions: [{ major: 1, minor: -1 }],
+    };
+    expect(manifestMethodEntrySchema.parse(malformed)).toEqual({
+      major: 2,
+      minor: 0,
+      supportedMajors: [1, 2],
+    });
+    expect(
+      manifestMethodEntrySchema.safeParse({ ...malformed, minor: -1 }).success,
+    ).toBe(false);
+  });
+
+  it("preserves a non-latest lower minor when the peer shares the canonical major", () => {
+    const capped = {
+      [STATE]: {
+        ...dualOffer[STATE],
+        nonCanonicalVersions: [{ major: 1, minor: 2 }],
+      },
+    };
+    expect(
+      selectConnectionManifestForPeer(hostStreamRpcRegistry, capped, dualOffer)[
+        STATE
+      ],
+    ).toEqual(capped[STATE]);
+  });
+
+  it("recenters on the shared lower line at the offered non-latest minor, not the installed latest", () => {
+    const capped = {
+      [STATE]: {
+        ...dualOffer[STATE],
+        nonCanonicalVersions: [{ major: 1, minor: 2 }],
+      },
+    };
+    const lowerOnly = buildConnectionManifest(hostStreamRpcRegistry, {
+      [STATE]: [1],
+    });
+    expect(
+      selectConnectionManifestForPeer(hostStreamRpcRegistry, capped, lowerOnly)[
+        STATE
+      ],
+    ).toEqual({
+      major: 1,
+      minor: 2,
+      supportedMajors: [1, 2],
+      nonCanonicalVersions: [{ major: 2, minor: V2_LATEST }],
     });
   });
 });

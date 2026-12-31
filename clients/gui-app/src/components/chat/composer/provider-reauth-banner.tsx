@@ -4,6 +4,11 @@ import { AlertTriangle, ExternalLink } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useId, useMemo, useRef, useState } from "react";
 import {
+  canonicalEnvOverrideKey,
+  chooseEnvOverrideRow,
+} from "@traycer/protocol/host/environment/env-override-key";
+import { harnessIdOfProvider } from "@traycer/protocol/host/environment/item-identity";
+import {
   PROVIDER_DISPLAY_NAMES,
   type ProviderCliState,
   type ProviderLoginCapability,
@@ -67,7 +72,6 @@ import {
 } from "@/components/providers/provider-signin-availability";
 import { useProviderTerminalLogin } from "@/hooks/providers/use-provider-terminal-login";
 import { providerTerminalGuidance } from "@/lib/providers/provider-setup-guidance";
-import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
 import {
   ProviderLoginRefusalAction,
   ProviderLoginRefusalMessage,
@@ -78,12 +82,19 @@ import { chatNoun } from "@/lib/display-title";
 
 import { useEnvironmentStatusRead } from "@/hooks/environment/use-environment-reads";
 import { useHostOwnEnvironment } from "@/hooks/environment/use-host-own-environment";
-import { useEnvironmentCloudQuery } from "@/hooks/environment/use-environment-cloud";
+import {
+  useEnvironmentItemsQuery,
+  type ItemsPage,
+} from "@/hooks/environment/use-environment-items-query";
 import { useSecretsOperationMutation } from "@/hooks/environment/use-environment-secrets-calls";
-import { invalidateConfigurationReads } from "@/hooks/environment/environment-host-list-key";
+import {
+  ITEM_READS,
+  refreshReadsAfterItemWrite,
+} from "@/hooks/environment/revision-rereads";
+import type { EnvironmentCloudResponse } from "@/lib/environment/environment-cloud-calls";
+import { noteItemSaved } from "@/lib/environment/revision-reads";
 import { environmentMutationKeys } from "@/lib/query-keys/environment-mutation-keys";
 import { toastFromHostError } from "@/lib/host-error-toast";
-import type { EnvironmentConfigurationItemWriteResponse } from "@traycer/protocol/host/environment/configuration-contracts";
 import {
   configurationWriteIssue,
   type ConfigurationWriteIssue,
@@ -194,24 +205,17 @@ function ProfileUnavailableBanner({
       : `"${profileLabel ?? providerLabel}" is signed out.`;
   const { openSettings } = useSystemTabModalActions();
   const openProviderSettings = (): void => {
-    if (profileId !== null) {
-      useProvidersFocusStore.getState().setProfileFocus({
-        harnessId: providerIdToGuiHarnessId(providerId),
-        hostId,
-        profileId,
-        startSignIn: reason === "profile_unauthenticated",
-      });
-    } else {
-      useProvidersFocusStore
-        .getState()
-        .setFocusHarnessId(providerIdToGuiHarnessId(providerId));
-    }
     openSettings({
       section: "providers",
       resetToGeneral: false,
       tab: null,
       draft: null,
-      hostId: null,
+      hostId,
+      provider: {
+        harnessId: providerIdToGuiHarnessId(providerId),
+        profileId,
+        startSignIn: profileId !== null && reason === "profile_unauthenticated",
+      },
     });
   };
   return (
@@ -941,7 +945,7 @@ function OAuthWaitingDetails(props: {
             key={codePaste.attemptId}
             codePaste={codePaste}
             disabled={false}
-            visibleLabel={false}
+            intro={null}
           />
         </div>
       ) : null}
@@ -1078,6 +1082,11 @@ function PastedKeyCustody(props: {
 
 const SAVE_FAILED = "Couldn't save these settings.";
 
+const REAUTH_ITEMS: ItemsPage = {
+  name: "provider-reauth",
+  kinds: ["env_override"],
+};
+
 /** The pasted token's put: the token itself is read at dispatch, never kept. */
 interface TokenPut {
   readonly environmentId: string;
@@ -1109,18 +1118,16 @@ function useEnvironmentTokenSave(enabled: boolean): {
     enabled,
   );
   const environmentId = own.environmentId;
-  const items = useEnvironmentCloudQuery({
-    method: "environment.configuration.items",
-    params: { environmentId: environmentId ?? "" },
-    cacheKeyIdentity: ["provider-reauth"],
-    mapResponse: (response) => response.items,
+  const items = useEnvironmentItemsQuery({
+    page: REAUTH_ITEMS,
+    environmentId: environmentId ?? "",
     enabled: environmentId !== null,
-    poll: false,
+    mapItems: (rows) => rows,
   });
   const submitted = useSubmittedSecretInput<string>(SAVE_FAILED);
   const queryClient = useQueryClient();
   const put = useSecretsOperationMutation<
-    EnvironmentConfigurationItemWriteResponse,
+    EnvironmentCloudResponse<"environment.configuration.items.put">,
     TokenPut
   >({
     mutationKey: environmentMutationKeys.configurationItemsPut(),
@@ -1135,11 +1142,20 @@ function useEnvironmentTokenSave(enabled: boolean): {
         revision: request.revision,
         from: null,
       }),
-    onSettled: (_result, _error, request) => {
+    onSettled: (result, _error, request) => {
       submitted.clear();
-      invalidateConfigurationReads(queryClient, request.environmentId, [
-        "environment.configuration.items",
-      ]);
+      if (result !== undefined)
+        noteItemSaved(
+          queryClient,
+          { environmentId: request.environmentId, kind: "env_override" },
+          result.movedTo,
+        );
+      void refreshReadsAfterItemWrite(
+        queryClient,
+        request.environmentId,
+        result?.outcome === "saved",
+        ITEM_READS,
+      );
     },
     onError: (error) => toastFromHostError(error, SAVE_FAILED),
   });
@@ -1160,13 +1176,26 @@ function useEnvironmentTokenSave(enabled: boolean): {
       setIssue({ kind: "refused", line: SAVE_FAILED });
       return true;
     }
-    const row = items.data?.find(
+    if (items.isError || items.data === undefined) {
+      if (items.isError) void items.refetch();
+      setIssue({ kind: "refused", line: SAVE_FAILED });
+      return true;
+    }
+    const canonicalKey = canonicalEnvOverrideKey(key);
+    const matchingRows = items.data.filter(
       (item) =>
-        item.kind === "env_override" && item.key === key && isAllOs(item.os),
+        item.kind === "env_override" &&
+        canonicalEnvOverrideKey(item.key) === canonicalKey &&
+        isAllOs(item.os),
     );
+    const row = chooseEnvOverrideRow(matchingRows, null);
     submitted.set(value);
     put.mutate(
-      { environmentId, key, revision: row?.revision ?? null },
+      {
+        environmentId,
+        key: row?.key ?? canonicalKey,
+        revision: row?.revision ?? null,
+      },
       {
         onSuccess: (result) => {
           setIssue(configurationWriteIssue(result));
@@ -1214,6 +1243,7 @@ function TokenReauthForm({
   const setEnvOverride = useProvidersSetEnvOverride(
     submittedOverride.read,
     submittedOverride.clear,
+    true,
   );
   const sentApiKey = useRef<string | null>(null);
   const setApiKey = useProvidersSetApiKey(
@@ -1289,7 +1319,13 @@ function TokenReauthForm({
       return;
     }
     setTokenError(null);
-    if (environmentSave.save(`${providerId}:${activeVar}`, trimmed, afterWrite))
+    if (
+      environmentSave.save(
+        `${harnessIdOfProvider(providerId)}:${activeVar}`,
+        trimmed,
+        afterWrite,
+      )
+    )
       return;
     if (apiKeySupported) {
       sentApiKey.current = trimmed;

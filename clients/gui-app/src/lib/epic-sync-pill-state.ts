@@ -6,7 +6,10 @@ import type {
   EpicLocalProtection,
 } from "@traycer/protocol/host/epic/subscribe";
 import type { StreamConnectionStatus } from "@traycer-clients/shared/host-transport/i-stream-session";
-import type { CommandRecord } from "@traycer-clients/shared/replica-runtime";
+import {
+  commandOutcomeUnknown,
+  type CommandRecord,
+} from "@traycer-clients/shared/replica-runtime";
 import { isUnconfirmedWriteExpiry } from "@/stores/epics/open-epic/runtime/epic-write-command";
 
 /**
@@ -27,6 +30,8 @@ export type EpicSyncPillState =
   | "synced"
   /** Work has not yet been acknowledged by the host. */
   | "syncing"
+  /** Nothing is waiting to be saved, and the task is loading again. */
+  | "reloading"
   /** The host reports pending work without asserting its durability stage. */
   | "hostPending"
   /** Cloud is down while renderer-only work still awaits host acknowledgement. */
@@ -102,12 +107,15 @@ export type EpicHostDirtyState = "unknown" | "clean" | "dirty";
  * pinned the old pill to "Saving changes" for the rest of the session.
  */
 export interface EpicWriteCommandSummary {
-  /** Issued, unanswered, and still being delivered normally. */
+  /**
+   * Issued, unanswered, and still being delivered. A retry whose earlier
+   * attempt may have run counts here and in {@link unknownOutcomeCount}.
+   */
   readonly pendingCount: number;
   /**
-   * Delivered into ambiguity: the request may have reached an unnegotiated
-   * host. Never auto-retried, so this is NOT "saving" - the write may simply
-   * never have been applied.
+   * Delivered into ambiguity: an attempt may have run at the host, and none
+   * has been answered. This is NOT "saving" - the write may simply never have
+   * been applied.
    */
   readonly unknownOutcomeCount: number;
   /** Terminal without a confirming or contrary authoritative observation. */
@@ -141,10 +149,8 @@ export function summarizeEpicWriteCommands<TIntent>(
   let rejectedCount = 0;
   let supersededCount = 0;
   for (const command of commands) {
-    if (command.delivery === "unknown-outcome") {
-      unknownOutcomeCount += 1;
-      continue;
-    }
+    if (commandOutcomeUnknown(command)) unknownOutcomeCount += 1;
+    if (command.delivery === "unknown-outcome") continue;
     switch (command.state) {
       case "pending":
         pendingCount += 1;
@@ -328,6 +334,16 @@ export interface EpicSyncPillInputs {
    * `connected` so a refused batch is never masked behind "All changes synced".
    */
   readonly outboundSyncBlocked?: boolean;
+  /**
+   * Whether changes of the reader were refused after they had been accepted
+   * and are not dismissed yet. Drops the green `synced` claim in the same way.
+   */
+  readonly hasRefusedChanges?: boolean;
+  /**
+   * Whether the task shows its last known records while it loads again. The
+   * other legs can all be calm then, also when the new records never come.
+   */
+  readonly reloading?: boolean;
 }
 
 /**
@@ -357,6 +373,9 @@ export interface EpicSyncPillInputs {
  *    bytes are durable.
  * 5. Link up + cloud down: with nothing outstanding the pill falls back to
  *    reporting the link.
+ *
+ * A task that is loading again is never at rest: `synced` and `storedLocally`
+ * read `reloading` until its records are current.
  */
 export function deriveEpicSyncPillState(
   inputs: EpicSyncPillInputs,
@@ -375,9 +394,10 @@ export function deriveEpicSyncPillState(
     return "syncing";
   }
   if (!canReadCloudSync(inputs)) return "connected";
-  return inputs.cloudSyncStatus === "connected"
-    ? cloudUpState(inputs)
-    : cloudDownState(inputs);
+  if (inputs.cloudSyncStatus !== "connected") return cloudDownState(inputs);
+  const state = cloudUpState(inputs);
+  const atRest = state === "synced" || state === "storedLocally";
+  return atRest && inputs.reloading === true ? "reloading" : state;
 }
 
 function canReadCloudSync(inputs: EpicSyncPillInputs): boolean {
@@ -421,7 +441,8 @@ function cloudUpState(inputs: EpicSyncPillInputs): EpicSyncPillState {
     // `storedLocally`) stay, because the alert is reported beside the pill
     // rather than allowed to mask a durability risk.
     return deriveEpicWriteCommandAlert(inputs.writeCommands) === null &&
-      inputs.outboundSyncBlocked !== true
+      inputs.outboundSyncBlocked !== true &&
+      inputs.hasRefusedChanges !== true
       ? "synced"
       : "connected";
   }

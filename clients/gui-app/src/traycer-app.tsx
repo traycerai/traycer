@@ -1,15 +1,19 @@
 import { WindowReloadProvider } from "@/components/layout/bridges/window-reload-provider";
+import { CallController } from "@/components/layout/voice/call-controller";
 import { PendingSandboxSendsDriver } from "@/components/sandboxes/pending-sandbox-sends";
 import { ThemeEditorHost } from "@/components/settings/themes/theme-editor-host";
 import { ChatUsageDialog } from "@/components/chat/chat-usage-dialog";
+import { RoleChangeNotices } from "@/components/chat-role-change/role-change-notices";
 import { PersistentBrowserGuestHost } from "@/components/epic-canvas/browser-guest/persistent-browser-guest-host";
 import { AppUpdateToastController } from "@/components/layout/bridges/app-update-toast-controller";
+import { MoveInvitationToastController } from "@/components/onboarding/first-task-guide";
 import { LoginImportAnnouncementController } from "@/components/layout/bridges/login-import-announcement-controller";
 import { SessionImportAnnouncementController } from "@/components/layout/bridges/session-import-announcement-controller";
 import { ShareOnXController } from "@/components/share-on-x/share-on-x-controller";
 import { DesktopZoomController } from "@/components/layout/bridges/desktop-zoom-controller";
 import { HostControllerStatusListener } from "@/components/layout/bridges/host-controller-status-listener";
 import { LinkLoginDeepLinkBridge } from "@/components/layout/bridges/link-login-deep-link-bridge";
+import { WebhookLinkBridge } from "@/components/layout/bridges/webhook-link-bridge";
 import { RunnerHostBridges } from "@/components/layout/bridges/runner-host-bridges";
 import { WorktreeDeleteProgressToastBridge } from "@/components/layout/bridges/worktree-delete-progress-toast-bridge";
 import { SessionImportProgressToastBridge } from "@/components/layout/bridges/session-import-progress-toast-bridge";
@@ -36,6 +40,7 @@ import { readDesktopWindowId } from "@/lib/windows/desktop-window-id";
 import { EpicSessionLifecycleBridge } from "@/providers/auth-lifecycle-bridge";
 import { HeldLandingSendsDriver } from "@/providers/held-landing-sends-driver";
 import { AuthSessionExpiredToastBridge } from "@/providers/auth-session-expired-toast-bridge";
+import { VoiceAvailabilityLifecycleBridge } from "@/providers/voice-availability-lifecycle-bridge";
 import { TeamHostInstallTokenLifecycleBridge } from "@/providers/team-host-install-token-lifecycle-bridge";
 import { HostTrustAlertBridge } from "@/providers/host-trust-alert-bridge";
 import { MobileStripFormScope } from "@/components/layout/tabs/mobile-strip-form-scope";
@@ -53,6 +58,7 @@ import { LandingTerminalTombstoneRecoveryBridge } from "@/providers/landing-term
 import { EpicTabExistenceReconciler } from "@/providers/epic-tab-existence-reconciler";
 import { PoolSessionMount } from "@/providers/pool-session-mount";
 import { ChatServingWitnessProvider } from "@/providers/chat-serving-witness-provider";
+import { CloudDraftChangesMount } from "@/providers/cloud-draft-changes-mount";
 import { EnvironmentArmScopeMount } from "@/providers/environment-arm-scope-mount";
 import { UnifiedConnectorConnectMount } from "@/components/settings/environment/unified-connector-connect-mount";
 import { EpicSessionControllerBridge } from "@/providers/epic-session-controller-bridge";
@@ -75,6 +81,7 @@ import { RateLimitPollProvider } from "@/providers/rate-limit-poll-provider";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { SupportContextRegistryBridge } from "@/providers/support-context-registry-bridge";
 import { SupportEnvironmentBridge } from "@/providers/support-environment-bridge";
+import { SupportRotationsRead } from "@/providers/support-rotations-read";
 import { ThemeProvider } from "@/providers/theme-provider";
 import { WindowsBridgeAuthSessionBridge } from "@/providers/windows-bridge-auth-session";
 import { WindowsBridgeProvider } from "@/providers/windows-bridge-provider";
@@ -82,17 +89,14 @@ import { AppTelemetryBridge } from "@/providers/app-telemetry-bridge";
 import { withStartupNavigationIntent } from "@/lib/host/startup-navigation-intent";
 import { createAppRouter, type AppRouter } from "@/router";
 import { useStartPageShown } from "@/hooks/host/use-start-page-shown";
-import {
-  SelectedRestoredChatDraftContext,
-  useClaimedRestoredChatDraft,
-  useSelectedRestoredChatDraft,
-} from "@/lib/composer/restored-chat-draft";
-import { epicPathname } from "@/lib/routes";
-import { useOnboardingStore } from "@/stores/onboarding/onboarding-store";
+import { useStartupDraftProtection } from "@/lib/composer/startup-draft";
 // Side-effect import: installs the WCO → `.wco` class bridge at module
 // load (mirrors `theme-applier.ts`). The class drives the `wco:`
 // Tailwind variant so titlebar insets toggle on fullscreen.
 import "@/lib/window-controls-overlay";
+import { installCaretRest } from "@/lib/dom/caret-rest";
+import { readNewTaskHost } from "@/lib/composer/new-bot-account-facts";
+import { installNewTaskHostReader } from "@/lib/composer/new-task-host-reader";
 import { installOpenSelection } from "@/lib/perf/open-selection";
 import { startMainThreadBlockProbe } from "@/lib/perf/main-thread-block-probe";
 import { markStartupFirstPaint } from "@/lib/perf/startup-marks";
@@ -102,8 +106,10 @@ import { appLogger, describeLogError } from "@/lib/logger";
 // by a busy main thread are visible directly. Gated to dev / opt-in.
 startMainThreadBlockProbe();
 markStartupFirstPaint();
+installNewTaskHostReader(readNewTaskHost);
 import { QueryClientProvider } from "@tanstack/react-query";
-import { RouterProvider, useRouterState } from "@tanstack/react-router";
+import { LaunchCoverExit } from "@/lib/launch/launch-cover";
+import { LaunchRouter } from "@/components/host/launch-router";
 import type { RemoteHostFetcher } from "@traycer-clients/shared/host-client/remote-fetcher";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import { LazyMotion, domMax } from "motion/react";
@@ -190,6 +196,7 @@ export interface TraycerAppProps {
  */
 export function TraycerApp(props: TraycerAppProps): ReactNode {
   useEffect(installOpenSelection, []);
+  useEffect(installCaretRest, []);
   const desktopWindowId = readDesktopWindowId(props.runnerHost);
   const router = useMemo(
     () => createAppRouter(props.initialRoute ?? null, desktopWindowId),
@@ -229,22 +236,16 @@ export function TraycerApp(props: TraycerAppProps): ReactNode {
         withStartupNavigationIntent(previous, "desktop-menu"),
     });
   }, [router]);
-  // THE FIRST of a launch's three boot surfaces - see
-  // `HostRuntimeBootFallback` for why it is the same card as the other two and
-  // why it reserves the header's slot.
+  // THE FIRST of a launch's boot surfaces - see `HostRuntimeBootFallback` for
+  // why it draws what the gate's covers draw and reserves the header's slot.
   const hostRuntimeFallback = useMemo(
-    () => (
-      <HostRuntimeBootFallback
-        onConfigureShell={configureShell}
-        onOpenSettings={openSettings}
-        onMenuOpenSettings={openSettingsFromMenu}
-      />
-    ),
-    [configureShell, openSettings, openSettingsFromMenu],
+    () => <HostRuntimeBootFallback onMenuOpenSettings={openSettingsFromMenu} />,
+    [openSettingsFromMenu],
   );
 
   return (
     <RunnerHostProvider runnerHost={props.runnerHost}>
+      <LaunchCoverExit />
       <PersistentBrowserGuestHost />
       <LazyMotion features={domMax}>
         <WindowsBridgeProvider>
@@ -277,6 +278,9 @@ export function TraycerApp(props: TraycerAppProps): ReactNode {
                         that clears a refusal is heard while the error screen
                         is up, for as long as the runtime lives. */}
                       <DoorClearStatusRead />
+                      {/* As far up, so a report opened on the error screen
+                        still reads what it sends. */}
+                      <SupportRotationsRead />
                       <HostCompatibilityProvider>
                         <AppHostReadinessController
                           router={router}
@@ -285,9 +289,13 @@ export function TraycerApp(props: TraycerAppProps): ReactNode {
                         >
                           <RootErrorBoundary
                             router={router}
+                            hasLocalHost={props.runnerHost.hasLocalHost}
                             crashTelemetry={props.runnerHost.crashTelemetry}
                           >
-                            <TraycerAuthenticatedRuntime router={router} />
+                            <TraycerAuthenticatedRuntime
+                              router={router}
+                              launchSurface={hostRuntimeFallback}
+                            />
                           </RootErrorBoundary>
                         </AppHostReadinessController>
                       </HostCompatibilityProvider>
@@ -320,41 +328,21 @@ function AppHostReadinessController(props: {
   readonly children: ReactNode;
 }): ReactNode {
   const startPageShown = useStartPageShown(props.router);
-  const restoredDraft = useSelectedRestoredChatDraft();
-  const pathname = useRouterState({
-    router: props.router,
-    select: (state) => state.location.pathname,
-  });
-  const onboardingDone = useOnboardingStore(
-    (state) => state.completedAt !== null,
-  );
-  const matchesRestoredRoute =
-    onboardingDone &&
-    restoredDraft !== null &&
-    pathname ===
-      epicPathname({
-        epicId: restoredDraft.tile.epicId,
-        tabId: restoredDraft.tile.viewTabId,
-      });
-  const claimedRestore = useClaimedRestoredChatDraft(
-    matchesRestoredRoute ? restoredDraft : null,
-  );
+  useStartupDraftProtection(props.router);
   return (
-    <SelectedRestoredChatDraftContext value={claimedRestore}>
-      <HostReadinessControllerProvider
-        onConfigureShell={props.onConfigureShell}
-        onOpenSettings={props.onOpenSettings}
-        startPageShown={startPageShown}
-        restoredChatShown={claimedRestore !== null}
-      >
-        {props.children}
-      </HostReadinessControllerProvider>
-    </SelectedRestoredChatDraftContext>
+    <HostReadinessControllerProvider
+      onConfigureShell={props.onConfigureShell}
+      onOpenSettings={props.onOpenSettings}
+      startPageShown={startPageShown}
+    >
+      {props.children}
+    </HostReadinessControllerProvider>
   );
 }
 
 interface TraycerAuthenticatedRuntimeProps {
   readonly router: AppRouter;
+  readonly launchSurface: ReactNode;
 }
 
 function TraycerAuthenticatedRuntime(props: TraycerAuthenticatedRuntimeProps) {
@@ -367,6 +355,7 @@ function TraycerAuthenticatedRuntime(props: TraycerAuthenticatedRuntimeProps) {
         <SupportEnvironmentBridge />
         <WindowsBridgeAuthSessionBridge>
           <AuthSessionExpiredToastBridge />
+          <VoiceAvailabilityLifecycleBridge />
           <TeamHostInstallTokenLifecycleBridge />
           <HostTrustAlertBridge />
           <HostCredentialProvisionProvider>
@@ -379,11 +368,13 @@ function TraycerAuthenticatedRuntime(props: TraycerAuthenticatedRuntimeProps) {
                   <EpicTabExistenceReconciler />
                   <PoolSessionMount />
                   <PendingSandboxSendsDriver />
+                  <CallController />
                   <ViewReplicaLifecycleMount />
                   <HistoryLocalContributionMount />
                   <HostStreamProvider>
                     <ProfileUsageRetirementsMount />
                     <PoolDraftsIngestMount />
+                    <CloudDraftChangesMount />
                     <HostScopeReady scope="default-host">
                       <WorktreeChangedStreamMount />
                       <ProvidersChangedDefaultHostMount />
@@ -394,14 +385,14 @@ function TraycerAuthenticatedRuntime(props: TraycerAuthenticatedRuntimeProps) {
                               any host, a remote one included, rings that host's
                               own doorbell. */}
                     <CloudRecoveryDoorbellMount />
-                    <OpeningIntentStreams />
+                    <OpeningIntentStreams navigate={props.router.navigate} />
                     {/* Outside the default-host gate too: a list read from
                               another computer listens on that computer's
                               own provider changes. */}
                     <ProvidersChangedStreamMount />
-                    {/* Above the shell split on purpose: the onboarding tour
+                    {/* Above the shell split on purpose: the setup
                               renders through `StandaloneShell`, not `AppShell`, so a
-                              mount inside the app shell left the tour's Import button
+                              mount inside the app shell left the setup's Import button
                               with no run handle to call. This is the lowest node both
                               shells share that still has the host stream. */}
                     <SessionImportRunController />
@@ -409,12 +400,15 @@ function TraycerAuthenticatedRuntime(props: TraycerAuthenticatedRuntimeProps) {
                     <UnifiedConnectorConnectMount />
                     <AppLocalNotificationsPersistLifecycleBridge>
                       <ReadingPositionPersistLifecycleBridge>
-                        <AccountPreferencesGate>
+                        <AccountPreferencesGate fallback={props.launchSurface}>
                           <NotificationsSessionProvider
                             navigate={props.router.navigate}
                           >
                             <ChatServingWitnessProvider>
-                              <TraycerAppRuntimeSurface router={props.router} />
+                              <TraycerAppRuntimeSurface
+                                router={props.router}
+                                launchSurface={props.launchSurface}
+                              />
                             </ChatServingWitnessProvider>
                           </NotificationsSessionProvider>
                         </AccountPreferencesGate>
@@ -433,6 +427,7 @@ function TraycerAuthenticatedRuntime(props: TraycerAuthenticatedRuntimeProps) {
 
 interface TraycerAppRuntimeSurfaceProps {
   readonly router: AppRouter;
+  readonly launchSurface: ReactNode;
 }
 
 function TraycerAppRuntimeSurface(props: TraycerAppRuntimeSurfaceProps) {
@@ -444,16 +439,18 @@ function TraycerAppRuntimeSurface(props: TraycerAppRuntimeSurfaceProps) {
     <>
       <RunnerHostBridges />
       <AppUpdateToastController />
+      <MoveInvitationToastController />
       <LoginImportAnnouncementController />
       <SessionImportAnnouncementController />
       <ShareOnXController />
       <LinkLoginDeepLinkBridge />
+      <WebhookLinkBridge />
       <WorktreeDeleteProgressToastBridge />
       <SessionImportProgressToastBridge />
       <HarnessCatalogPrefetcher />
       <RateLimitPollProvider />
       <HistoryPruneProvider router={props.router} />
-      <RouterProvider router={props.router} />
+      <LaunchRouter router={props.router} launchSurface={props.launchSurface} />
       {/*
         Ticket 12's chat cost line: mounted ONCE app-wide (not per-tab) since
         the tab strip's "Usage" context-menu item can target any open chat's
@@ -462,6 +459,7 @@ function TraycerAppRuntimeSurface(props: TraycerAppRuntimeSurfaceProps) {
         rather than beside `ReportIssueDialogHost` (which sits outside it).
       */}
       <ChatUsageDialog />
+      <RoleChangeNotices />
     </>
   );
 }

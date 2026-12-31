@@ -19,7 +19,7 @@ import {
   updateDesktopTabsActiveRoute,
 } from "@/stores/tabs/desktop-tabs-persistence";
 
-import { readHistoryEntryKey } from "@/components/layout/shell/screen-snapshot-cache";
+import { readHistoryEntryKey } from "@/lib/history-navigation/history-entry-key";
 import { usePendingLandingDraftRoute } from "@/lib/drafts/use-pending-landing-draft-route";
 import {
   parseSystemTabOverlayView,
@@ -51,10 +51,10 @@ export interface TabNavigationHistoryEvent {
  * earlier. It mounts in `RootComponent`, inside `RouterProvider`, so it does
  * not exist during the first boot surface (`HostRuntimeBootFallback` renders
  * as `HostRuntimeProvider`'s fallback, above the router). A navigation made
- * there - the boot card's `Open settings` escape hatch is the only one a user
- * can make - is therefore never observed, and the restored-route replay below
+ * there - the desktop's "Settings…" command is the only one a user can make -
+ * is therefore never observed, and the restored-route replay below
  * used to overwrite it: measured, an explicit `/settings/host` replaced by
- * `/epics/<id>/<tab>` on every warm launch, so the escape hatch appeared to do
+ * `/epics/<id>/<tab>` on every warm launch, so the command appeared to do
  * nothing.
  *
  * The fix is NOT earlier mounting. That navigation DECLARES itself in history
@@ -159,7 +159,9 @@ export function TabNavigationRouteBridge(): null {
       );
     };
     const unsubscribe = router.history.subscribe(observe);
+    const stopFollowing = tabNavigationController.followKeptDraftRoutes();
     return () => {
+      stopFollowing();
       unsubscribe();
       tabNavigationController.setLocationReader(null);
       tabNavigationController.setNavigator(null);
@@ -233,7 +235,7 @@ export function TabNavigationRouteBridge(): null {
       if (routersWithoutAuthAdmission.has(router)) return;
       const deferredLandingBootstrap =
         desktopLandingRoutePending() &&
-        ["/draft/new", "/home"].includes(router.state.location.pathname) &&
+        router.state.location.pathname === "/draft/new" &&
         !desktopStartupNavigationObserved() &&
         !isStartupNavigationIntent(router.state.location.state);
       // Subscribe before synchronizing so no committed entry can fall into the
@@ -260,7 +262,7 @@ export function TabNavigationRouteBridge(): null {
 /**
  * Pre-synchronization history events the bridge deliberately keeps out of the
  * controller: the persisted history's same-key bind rewrite (`resolveAccount`),
- * and automatic `/draft/new` or `/home` replaces while the landing route waits.
+ * and automatic `/draft/new` replaces while the landing route waits.
  */
 function ignoresPreSyncHistoryEvent(
   input: TabNavigationHistoryEvent,
@@ -272,7 +274,7 @@ function ignoresPreSyncHistoryEvent(
   return (
     desktopLandingRoutePending() &&
     input.action.type === "REPLACE" &&
-    ["/draft/new", "/home"].includes(input.location.pathname)
+    input.location.pathname === "/draft/new"
   );
 }
 
@@ -285,7 +287,7 @@ function countsAsStartupNavigation(
   if (rewroteInPlace) return false;
   return (
     input.action.type !== "REPLACE" ||
-    !["/", "/home", "/draft/new"].includes(input.location.pathname)
+    !["/", "/draft/new"].includes(input.location.pathname)
   );
 }
 

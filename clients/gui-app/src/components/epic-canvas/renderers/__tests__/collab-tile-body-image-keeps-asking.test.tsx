@@ -1,5 +1,5 @@
 /**
- * A ticket image that reads "Image is unavailable" on its own computer never
+ * A ticket image that reads "Image unavailable" on its own computer never
  * recovers until a reload. This suite mounts the REAL tile - the real store
  * pipeline, `CollabTileBody`, the real Tiptap editor and the image node view
  * down to `useAttachmentBlobSrc` - and fakes only the host client at its edge:
@@ -55,9 +55,9 @@ import type { ArtifactAttachmentReadClient } from "@/lib/attachments/artifact-at
 import { imageBlobCache } from "@/lib/attachments/image-blob-cache";
 import {
   resetArtifactAttachmentHostSupport,
+  IMAGE_UNAVAILABLE_GRACE_MS,
   resetEpicImageFetcherIdentity,
 } from "@/lib/attachments/use-attachment-blob-src";
-import { IMAGE_UNAVAILABLE_GRACE_MS } from "@/lib/attachments/use-image-blob-url";
 import {
   FOUND_ANSWER,
   MISSING_ANSWER,
@@ -88,7 +88,7 @@ vi.mock("@/lib/epic-selectors", async (importOriginal) => {
     // Only selectors that would need unrelated store content stay overridden:
     // a full state-lane snapshot for `snapshotLoaded`, and comment-room
     // durability, which this suite never seeds and never asserts on.
-    useEpicSnapshotLoaded: () => true,
+    useEpicShown: () => true,
     useEpicCommentsHaveNoUsableRoom: () => false,
   };
 });
@@ -518,12 +518,12 @@ function imageState():
   | "undecodable"
   | "shown"
   | "no image node" {
-  if (screen.queryByText("Waiting for image sync") !== null) return "waiting";
-  if (screen.queryByText("Image is unavailable") !== null) return "unavailable";
+  if (document.querySelector("img[alt='pasted']") !== null) return "shown";
+  if (screen.queryByText("Loading image…") !== null) return "waiting";
+  if (screen.queryByText("Image unavailable") !== null) return "unavailable";
   if (screen.queryByText("Couldn't display this image.") !== null) {
     return "undecodable";
   }
-  if (document.querySelector("img[alt='pasted']") !== null) return "shown";
   return "no image node";
 }
 
@@ -847,17 +847,17 @@ describe("a ticket image on its own computer, through the real tile", () => {
     expect(imageState()).toBe("shown");
   });
 
-  it("guard: a security-epoch reset rebinds the body, and the image asks at once", async () => {
+  it("guard: a changed role keeps the body bound, and the image still arrives", async () => {
     const host = createHost(false);
     const { rig } = await openTile(host);
     await advance(3 * 60_000);
     expect(imageState()).toBe("unavailable");
-    host.land();
 
     await rig.statusReports(EPOCH, 2);
-    await rig.seedDoc(NODE.id, "guid-1");
-    await rig.bodyStreamOpened(NODE.id);
-    await advance(1_000);
+    expect(rig.adaptersOpened(NODE.id)).toBe(1);
+    expect(imageState()).toBe("unavailable");
+    host.land();
+    await advance(61_000);
 
     expect(imageState()).toBe("shown");
   });

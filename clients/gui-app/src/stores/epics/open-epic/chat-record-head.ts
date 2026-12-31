@@ -61,6 +61,23 @@ export function chatRecordKey(
   return `${ownerUserId}${KEY_SEPARATOR}${originHostId}${KEY_SEPARATOR}${chatId}`;
 }
 
+export interface ParsedChatRecordKey {
+  readonly ownerUserId: string;
+  readonly hostId: string;
+  readonly chatId: string;
+}
+
+/** Reverses {@link chatRecordKey}, returning `null` for malformed keys. */
+export function parseChatRecordKey(key: string): ParsedChatRecordKey | null {
+  const parts = key.split(KEY_SEPARATOR);
+  if (parts.length !== 3) return null;
+  const [ownerUserId, hostId, chatId] = parts;
+  if (ownerUserId.length === 0 || hostId.length === 0 || chatId.length === 0) {
+    return null;
+  }
+  return { ownerUserId, hostId, chatId };
+}
+
 /**
  * The rank a transfer watermark orders copies of one chat identity by.
  * `"unstated"` (a replica stored before watermarks) ranks below every stated

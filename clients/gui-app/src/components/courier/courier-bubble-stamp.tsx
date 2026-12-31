@@ -5,22 +5,33 @@ import {
   type ReactNode,
 } from "react";
 import type { CourierBubbleTime } from "@/components/courier/courier-thread-marks";
-import { courierWidestClockLabel } from "@/components/courier/courier-time-label";
+import {
+  courierClockLabel,
+  courierWidestClockLabel,
+  useCourierBubbleTimeLabel,
+} from "@/components/courier/courier-time-label";
 import { CourierWaitingBar } from "@/components/courier/courier-waiting-bar";
 import { useTimestampsShown } from "@/components/chat/use-timestamp-drawn";
-import { hasRenderableMessageTime } from "@/lib/relative-time";
+import {
+  formatFullTimestamp,
+  hasRenderableMessageTime,
+} from "@/lib/relative-time";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { cn } from "@/lib/utils";
 import "./courier-bubble-stamp.css";
 
 /**
- * The least room the person's bubble keeps for its time, in the time's own
- * em: wider than the widest clock the app's typeface writes in this app's
- * locales, so the room does not change when that typeface replaces a
- * fallback one, whose clock is a different width. A label wider than this
- * (another locale's) widens the room to itself.
+ * The room the person's bubble keeps for a time no longer than "59 minutes
+ * ago", in the time's own em: wider than that label in both this app's
+ * typeface and the fallback font (9.07em in the fallback), so the room does not
+ * change when the app's typeface replaces the fallback nor as a recent message
+ * ages from "Just now" through "59 minutes ago". A longer label, as most with a
+ * day and a clock are, has the room of its own width, so the width can still
+ * change at the hour mark and at midnight. A bubble narrower than the room caps
+ * it, and the time breaks between words.
  */
-const PERSON_STAMP_MIN = "5.75em";
+const PERSON_STAMP_WIDTH = "9.2em";
+const WIDEST_RELATIVE_LABEL = "59 minutes ago";
 
 /**
  * A bubble's content with its time in the bubble's bottom-right corner, in
@@ -35,11 +46,12 @@ const PERSON_STAMP_MIN = "5.75em";
  * The bot's and the person's bubbles draw it the same way, each with its own
  * time from the first paint. The person's corner never reads a status: a
  * message on its way shows its time too, so nothing in the corner changes as
- * the message is sent, stored and taken. Its bubble keeps the room of the
- * widest clock this device writes, and at least `PERSON_STAMP_MIN`, on the
- * last line of text and on the time's own line alike, so neither a time that
- * moves to the host's stored one, a new minute, nor the app's typeface
- * replacing a fallback one changes the room. The Layout setting that hides message times
+ * the message is sent, stored and taken. Its bubble keeps
+ * `PERSON_STAMP_WIDTH` (covering "59 minutes ago" in both typefaces), and for a
+ * longer day-and-clock time the room of that day with the widest clock this
+ * device writes, on the last line of text and on the time's own line alike — so the
+ * width stays fixed across the font swap and within each range, while it can
+ * still change at the hour mark and at midnight. The Layout setting that hides message times
  * hides the corner, which then keeps no room. The content is drawn fainter
  * until the host has the message (`faded`).
  * The time is a `<time>` naming the full instant, after the text in reading
@@ -48,10 +60,11 @@ const PERSON_STAMP_MIN = "5.75em";
  * One exception to a corner without a status: a person's message the host
  * holds and the bot has not taken shows a small travelling bar in place of
  * its time (`waiting`), whatever holds it, and its time once the bot has it.
- * The bar fits the room the time keeps, so with times shown nothing moves as
- * it comes and goes. With times hidden the corner shows only while the bar
- * does, in the room of the word "Waiting". Where a step can be taken for the
- * message, the bar is a button that opens it.
+ * While the bar is shown with times on, the bubble keeps the relative room
+ * (`WIDEST_RELATIVE_LABEL`) whatever `createdAt` the queued row carries, so
+ * nothing moves between sending, waiting and taken. With times hidden the
+ * corner shows only while the bar does, in the room of the word "Waiting".
+ * Where a step can be taken for the message, the bar is a button that opens it.
  */
 export function CourierStampedBubble(props: {
   readonly side: "bot" | "person";
@@ -66,8 +79,11 @@ export function CourierStampedBubble(props: {
     props.time !== null && timesShown && hasRenderableMessageTime(props.time.at)
       ? props.time
       : null;
+  const liveLabel = useCourierBubbleTimeLabel(time === null ? null : time.at);
   const stamped = time !== null || props.waiting !== null;
-  const room = stamped ? roomLabel(props.side, time) : null;
+  const room = stamped
+    ? roomLabel(props.side, time, liveLabel, props.waiting)
+    : null;
   const frameRef = useRef<HTMLDivElement | null>(null);
   const bodyRef = useRef<HTMLDivElement | null>(null);
   // Whether the copy is drawn on the last line decides where the time goes,
@@ -100,8 +116,11 @@ export function CourierStampedBubble(props: {
           ? undefined
           : ({
               "--courier-stamp": JSON.stringify(room),
-              "--courier-stamp-min":
-                props.side === "person" ? PERSON_STAMP_MIN : "0",
+              "--courier-stamp-width":
+                props.side === "person" &&
+                room.length <= WIDEST_RELATIVE_LABEL.length
+                  ? PERSON_STAMP_WIDTH
+                  : "auto",
             } as CSSProperties)
       }
     >
@@ -113,7 +132,12 @@ export function CourierStampedBubble(props: {
         {props.children}
       </div>
       {stamped ? (
-        <BubbleStamp side={props.side} time={time} waiting={props.waiting} />
+        <BubbleStamp
+          side={props.side}
+          time={time}
+          label={liveLabel}
+          waiting={props.waiting}
+        />
       ) : null}
     </div>
   );
@@ -138,40 +162,81 @@ export interface CourierWaitingStep {
 
 const WAITING_LABEL = "Waiting";
 /**
- * The label the last line of text keeps room for: on the person's side the
- * widest clock this device writes, so the room holds whichever time the
- * message reads, the device's at send or the host's once stored, and the
- * waiting bar in its place; on the bot's, whose times do not change, its own.
- * With times hidden only the waiting bar draws a corner, in the room of the
- * word it stands for.
+ * The label the last line of text keeps room for: on the person's side
+ * `WIDEST_RELATIVE_LABEL` while `waiting` draws the bar in place of a time
+ * (whatever `createdAt` the queued row carries) and for any relative time, or
+ * the day with the widest clock this device writes once a day-and-clock time
+ * is drawn; on the bot's, whose times do not change, its own. With times
+ * hidden only the waiting bar draws a corner, in the room of the word it
+ * stands for.
  */
 function roomLabel(
   side: "bot" | "person",
   time: CourierBubbleTime | null,
+  liveLabel: string | null,
+  waiting: CourierBubbleWaiting | null,
 ): string {
-  return time === null ? WAITING_LABEL : clockRoom(side, time);
+  if (time === null || liveLabel === null) return WAITING_LABEL;
+  if (side === "person" && waiting !== null) return WIDEST_RELATIVE_LABEL;
+  return clockRoom(side, time.at, liveLabel);
 }
 
-function clockRoom(side: "bot" | "person", time: CourierBubbleTime): string {
-  return side === "person" ? courierWidestClockLabel() : time.label;
+function clockRoom(side: "bot" | "person", at: number, label: string): string {
+  if (side === "bot") return label;
+  const clock = courierClockLabel(at);
+  if (label.endsWith(` at ${clock}`)) {
+    return `${label.slice(0, -clock.length)}${courierWidestClockLabel()}`;
+  }
+  return WIDEST_RELATIVE_LABEL;
 }
+
+/** How far down `courier-bubble-stamp.css` writes the copy. */
+const COPY_DEPTH = 9;
 
 /**
  * Whether the content's last line ends on the copy: some element on its chain
- * of last children carries it, which only the copy marks with empty
- * alternative text.
+ * of last children is one `courier-bubble-stamp.css` writes it on. Told from
+ * the elements, as asking for a computed `::after` would have the engine work
+ * out the styles of a page still being built, once for each bubble.
  */
 function endsOnCopy(body: HTMLElement): boolean {
-  for (
-    let element = body.lastElementChild;
-    element !== null;
-    element = element.lastElementChild
-  ) {
-    if (getComputedStyle(element, "::after").content.endsWith(' / ""')) {
-      return true;
-    }
+  let element = body.lastElementChild;
+  for (let depth = 1; depth <= COPY_DEPTH && element !== null; depth += 1) {
+    if (takesCopy(element)) return true;
+    element = element.lastElementChild;
   }
   return false;
+}
+
+/**
+ * The stylesheet's endings, for an element that is its parent's last: change
+ * the two together. `browser-tests/courier-bubble-stamp-ending.spec.ts` holds
+ * them to each other.
+ */
+function takesCopy(element: Element): boolean {
+  if (element.hasAttribute("data-courier-stamp-text")) return true;
+  switch (element.localName) {
+    case "h1":
+    case "h2":
+    case "h3":
+    case "h4":
+    case "h5":
+    case "h6":
+      return true;
+    case "p":
+      return element.parentElement?.localName !== "blockquote";
+    case "li":
+      return !endsOnOneOf(element, ["p", "ul", "ol", "blockquote"]);
+    case "blockquote":
+      return !endsOnOneOf(element, ["ul", "ol", "blockquote"]);
+    default:
+      return false;
+  }
+}
+
+function endsOnOneOf(element: Element, names: readonly string[]): boolean {
+  const last = element.lastElementChild;
+  return last !== null && names.includes(last.localName);
 }
 
 /**
@@ -187,9 +252,10 @@ const STAMP_TONE = {
 function BubbleStamp(props: {
   readonly side: "bot" | "person";
   readonly time: CourierBubbleTime | null;
+  readonly label: string | null;
   readonly waiting: CourierBubbleWaiting | null;
 }): ReactNode {
-  const { time, waiting } = props;
+  const { time, label, waiting } = props;
   return (
     <span
       data-testid="courier-bubble-stamp"
@@ -198,10 +264,41 @@ function BubbleStamp(props: {
     >
       <span>
         {waiting !== null ? <WaitingWord waiting={waiting} /> : null}
-        {waiting === null && time !== null ? (
-          <time dateTime={new Date(time.at).toISOString()}>{time.label}</time>
+        {waiting === null && time !== null && label !== null ? (
+          <TooltipWrapper
+            label={formatFullTimestamp(time.at)}
+            side="top"
+            sideOffset={6}
+            align="end"
+          >
+            <time dateTime={new Date(time.at).toISOString()}>{label}</time>
+          </TooltipWrapper>
         ) : null}
       </span>
+    </span>
+  );
+}
+
+/**
+ * The time beside a bot reply in a conversation or under a bot card. Its own
+ * leaf so only stamps whose relative label changes re-render on the 60s tick.
+ */
+export function CourierCardRunTime(props: {
+  readonly time: Pick<CourierBubbleTime, "at">;
+  readonly className: string;
+}): ReactNode {
+  const label = useCourierBubbleTimeLabel(props.time.at);
+  if (label === null || !hasRenderableMessageTime(props.time.at)) return null;
+  return (
+    <span className={props.className}>
+      <TooltipWrapper
+        label={formatFullTimestamp(props.time.at)}
+        side="top"
+        sideOffset={6}
+        align="start"
+      >
+        <time dateTime={new Date(props.time.at).toISOString()}>{label}</time>
+      </TooltipWrapper>
     </span>
   );
 }

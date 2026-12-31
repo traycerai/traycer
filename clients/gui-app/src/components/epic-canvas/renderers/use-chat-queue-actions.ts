@@ -1,8 +1,4 @@
-import {
-  chatDraftKey,
-  type ChatDraftAddress,
-} from "@/lib/drafts/chat-draft-address";
-import { occupyComposerDraft } from "@/lib/persist/draft-take-source";
+import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import {
   useCallback,
   useEffect,
@@ -37,7 +33,13 @@ import {
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import type { ChatActions } from "@/hooks/chats/use-chat-actions";
 import {
+  endDraftAside,
+  setDraftAside,
+  takeRequestsFromQueue,
+} from "@/lib/factory-dashboard/drafted-requests";
+import {
   EMPTY_COMPOSER_DRAFT,
+  recordComposerAuthoredEdit,
   selectComposerDraft,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
@@ -434,6 +436,8 @@ export interface ChatQueueActionsInput {
    * dispatch by the tile's `refusingPersonWrites`.)
    */
   readonly personWriteRefusal: () => string | null;
+  /** Why the chat's sandbox or its agent, still installing, can't run yet. */
+  readonly sendWaitsRefusal: () => string | null;
 }
 
 export interface ChatQueueActionsResult {
@@ -499,6 +503,7 @@ export function useChatQueueActions(
     persistChatRunSettings,
     onEditedRowLeftQueue,
     personWriteRefusal,
+    sendWaitsRefusal,
   } = input;
   // The draft row is this chat's in this task.
   const draftAddress = useMemo(
@@ -618,6 +623,7 @@ export function useChatQueueActions(
   useEffect(
     () => () => {
       releaseComposerContentImageRoots(savedDraftHolderId);
+      endDraftAside(savedDraftHolderId);
     },
     [savedDraftHolderId],
   );
@@ -637,6 +643,7 @@ export function useChatQueueActions(
       const snapshot = queuedEditRestoreDraftRef.current;
       queuedEditRestoreDraftRef.current = null;
       releaseComposerContentImageRoots(savedDraftHolderId);
+      endDraftAside(savedDraftHolderId);
       return snapshot;
     }, [savedDraftHolderId]);
 
@@ -657,6 +664,9 @@ export function useChatQueueActions(
       // Nothing to transfer custody TO - the draft is being discarded - so the
       // clear and the release are simply ordered, not paired.
       clearDraftContent(draftAddress);
+      // The queued text stands announced in the desktop's main process, whose
+      // next record would put it back over a clear it was not told of.
+      recordComposerAuthoredEdit(draftAddress);
       dropQueuedEditSnapshot();
       return;
     }
@@ -728,15 +738,15 @@ export function useChatQueueActions(
         // Held from capture until restored or discarded. The row this content
         // came from is about to be overwritten by the queued prompt.
         holdComposerContentImageRoots(savedDraftHolderId, snapshot.content);
+        setDraftAside(savedDraftHolderId, {
+          address: draftAddress,
+          content: snapshot.content,
+        });
       } else {
         // Switching rows keeps the draft saved under the first edit.
         queuedEditRestoreDraftRef.current = { ...current, loaded };
       }
       inheritQueuedItemImageCustody(item.message.content);
-      occupyComposerDraft({
-        kind: "chat-composer",
-        key: chatDraftKey(draftAddress),
-      });
       replaceDraftContent(draftAddress, loaded.content, null);
       dispatchUi({
         type: "beginQueueEdit",
@@ -840,8 +850,16 @@ export function useChatQueueActions(
         restoreQueuedEditDraft();
         dispatchUi({ type: "endQueueEdit" });
       }
+      if (item.kind === "prompt")
+        takeRequestsFromQueue(draftAddress.epicId, item.message.content, null);
     },
-    [chatActions, dispatchUi, editingQueueItemId, restoreQueuedEditDraft],
+    [
+      chatActions,
+      dispatchUi,
+      draftAddress,
+      editingQueueItemId,
+      restoreQueuedEditDraft,
+    ],
   );
 
   const abortSteerQueuedItem = useCallback(
@@ -872,6 +890,13 @@ export function useChatQueueActions(
 
   const steerQueuedItemNow = useCallback(
     (item: OpenChatQueuedItem): void => {
+      // It can end the running turn to run the picked agent, so it waits for
+      // that agent, and for the chat's sandbox, as Send does.
+      const waits = sendWaitsRefusal();
+      if (waits !== null) {
+        toast(waits);
+        return;
+      }
       // Read the live turn at call time instead of closing over `state.activeTurn`
       // (the store assigns a fresh object every snapshot, so depending on it would
       // re-create this callback every streamed token → lowerQueue → composerModel
@@ -940,7 +965,13 @@ export function useChatQueueActions(
         agentSwitch: decision.agentSwitch,
       });
     },
-    [chatActions, nextStepSettings, handle.store, tileInstanceId],
+    [
+      sendWaitsRefusal,
+      chatActions,
+      nextStepSettings,
+      handle.store,
+      tileInstanceId,
+    ],
   );
 
   // With asking turned off, the host's refusal of a Send now is confirmed
@@ -1009,7 +1040,7 @@ export function useChatQueueActions(
       ) {
         return;
       }
-      const refusal = personWriteRefusal();
+      const refusal = personWriteRefusal() ?? sendWaitsRefusal();
       if (refusal !== null) {
         toast(refusal);
         return;
@@ -1037,7 +1068,13 @@ export function useChatQueueActions(
         });
       }
     },
-    [chatActions, handle.store, personWriteRefusal, waitingInitiatorId],
+    [
+      chatActions,
+      handle.store,
+      personWriteRefusal,
+      sendWaitsRefusal,
+      waitingInitiatorId,
+    ],
   );
   const explainWaitingSend = useCallback(
     (queueItemId: string): void => {
@@ -1122,9 +1159,10 @@ export function useChatQueueActions(
 
   const confirmSteerRestart = useCallback((): void => {
     if (steerRestartPrompt === null) return;
-    // Labelled an agent's chat while the dialog was open: nothing is sent,
-    // the question stays, and the person is told why.
-    const refusal = personWriteRefusal();
+    // Labelled an agent's chat, its agent being installed again or its sandbox
+    // going to sleep while the dialog was open: nothing is sent, the question
+    // stays, and the person is told why.
+    const refusal = personWriteRefusal() ?? sendWaitsRefusal();
     if (refusal !== null) {
       toast(refusal);
       return;
@@ -1147,6 +1185,7 @@ export function useChatQueueActions(
     if (actionId === null) return;
     settleSteerRestart({ clientActionId: actionId, intent: "steer" });
   }, [
+    sendWaitsRefusal,
     chatActions,
     handle.store,
     personWriteRefusal,

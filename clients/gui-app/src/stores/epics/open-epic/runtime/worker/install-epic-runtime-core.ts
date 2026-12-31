@@ -30,6 +30,7 @@ import {
   type EpicRuntimeCorePortSource,
 } from "./epic-runtime-core-ports";
 import type { EpicRuntimeWorkerHost } from "./epic-runtime-worker-host";
+import type { RuntimeWorkerBootstrap } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import type { EpicReplicaRuntime } from "../epic-replica-runtime";
 
 /**
@@ -40,9 +41,13 @@ import type { EpicReplicaRuntime } from "../epic-replica-runtime";
  */
 export function buildProxiedRuntimeFactories(
   host: EpicRuntimeWorkerHost,
+  facts: RuntimeWorkerBootstrap,
 ): EpicRuntimeStreamFactories {
   return buildProxiedStreamFactories({
     streams: host.streams.client,
+    taskSelectedState: facts.taskStateSelectionSupported
+      ? () => host.streams.hasStatusSelectionProof()
+      : undefined,
     support: (method) => {
       const manifest = host.streams.manifest();
       if (manifest === null) return "unknown";
@@ -114,13 +119,11 @@ export function epicRuntimeCorePortSourceOf(
   runtime: EpicReplicaRuntime,
 ): EpicRuntimeCorePortSource {
   return {
-    hasAttachmentBytes: (hash) => runtime.hasAttachmentBytes(hash),
-    readAttachmentBytes: (hash, signal) =>
-      runtime.readAttachmentBytes(hash, signal),
     acquireBodyLease: (artifactId) =>
       runtime.acquireArtifactBodyLease(artifactId),
     bodyDocKey: (artifactId) => runtime.getArtifactBodyDocKey(artifactId),
     encodeColdState: (docKey) => runtime.encodeArtifactBodyColdState(docKey),
+    bodyPublishedSeq: (docKey) => runtime.artifactBodyPublishedSeq(docKey),
     bodyAttachment: (docKey) => runtime.getArtifactBodyAttachment(docKey),
     noteOfferedAttachment: (docKey, attachment) =>
       runtime.noteOfferedArtifactBodyAttachment(docKey, attachment),
@@ -129,6 +132,8 @@ export function epicRuntimeCorePortSourceOf(
     readOwedSources: (docKey) => runtime.readArtifactBodyOwedSources(docKey),
     readBodyTakeoverSeed: (input) =>
       runtime.readArtifactBodyTakeoverSeed(input),
+    readBodySessionRecords: (input) =>
+      runtime.readArtifactBodySessionRecords(input),
     acceptBodyCarry: (input, currentTarget) =>
       runtime.acceptArtifactBodyCarry(input, currentTarget),
     cancelBodyCarryAvailability: (docKey) =>
@@ -142,8 +147,6 @@ export function epicRuntimeCorePortSourceOf(
         sourceDocGuid,
         targetDocGuid,
       ),
-    encodeForwardOnly: (docKey) =>
-      runtime.encodeArtifactBodyForwardOnly(docKey),
     observeBodyDoc: (docKey, onUpdate) =>
       runtime.observeArtifactBodyDoc(docKey, onUpdate),
     applyBodyAwareness: (docKey, frame, localClientId, docGuid) => {
@@ -182,11 +185,14 @@ export function epicRuntimeCorePortSourceOf(
       runtime.applyChatRecords(records, issuedAtSeq),
     applyChatRecordTouches: (patches) =>
       runtime.applyChatRecordTouches(patches),
-    applyChatRecordDelta: (delta) => runtime.applyChatRecordDelta(delta),
+    applyChatRecordDeltas: (deltas) => runtime.applyChatRecordDeltas(deltas),
     applyConfirmedChatMutation: (mutation) =>
       runtime.applyConfirmedChatMutation(mutation),
+    applyUnlistedChatRows: (change) => runtime.applyUnlistedChatRows(change),
     markChatRecordListAuthoritative: () =>
       runtime.markChatRecordListAuthoritative(),
+    noteChatRecordListCycle: (statusCycle) =>
+      runtime.noteChatRecordListCycle(statusCycle),
     markChatRecordListNotAuthoritative: () =>
       runtime.markChatRecordListNotAuthoritative(),
     beginPendingChatCreation: (pending) =>
@@ -207,10 +213,12 @@ export function epicRuntimeCorePortSourceOf(
     discardUnsyncedEdits: () => runtime.discardUnsyncedEdits(),
     requestFreshSnapshot: (hostChanged) =>
       runtime.requestFreshSnapshot(hostChanged),
+    refreshArtifactMembership: () => runtime.refreshArtifactMembership(),
     retryMigration: () => runtime.retryMigration(),
     retryChatMigration: () => runtime.retryChatMigration(),
     retryWriteCommand: (commandId) => runtime.retryWriteCommand(commandId),
     discardWriteCommand: (commandId) => runtime.discardWriteCommand(commandId),
+    observeLanePins: (evidence) => runtime.observeLanePins(evidence),
     detachTransport: () => {
       runtime.detachTransport();
     },
@@ -238,11 +246,14 @@ export function epicRuntimeCorePortSourceOf(
  */
 export function installEpicRuntimeCore(
   host: EpicRuntimeWorkerHost,
-  buildFactories: (host: EpicRuntimeWorkerHost) => EpicRuntimeStreamFactories,
+  buildFactories: (
+    host: EpicRuntimeWorkerHost,
+    facts: RuntimeWorkerBootstrap,
+  ) => EpicRuntimeStreamFactories,
 ): () => EpicReplicaRuntime | null {
   let composed: EpicReplicaRuntime | null = null;
   host.onBootstrap((facts) => {
-    const factories = buildFactories(host);
+    const factories = buildFactories(host, facts);
 
     const runtime = createEpicRuntimeComposition({
       epicId: facts.epicId,
@@ -250,6 +261,7 @@ export function installEpicRuntimeCore(
       factories,
       onBodyCutCoverage: (coverage) => host.publishBodyCutCoverage?.(coverage),
       onBodyOffered: (offered) => host.publishBodyOffered?.(offered),
+      onPlacedRefused: (refused) => host.publishPlacedRefused?.(refused),
       delivery: createBatchingDelivery((patch) => {
         host.publishProjection(patch);
       }),
@@ -277,16 +289,22 @@ export function installEpicRuntimeCore(
         // decides lives one layer up. A claim about what happens NEXT cannot be
         // verified from inside the module that makes it.
         currentHostId: () => facts.hostId,
-        async send(commandId, intent) {
+        async send(commandId, intent, attempt, fieldValues) {
           const outcome = await host.main.call("main/write-command", {
             commandId,
             intent,
+            attempt,
+            fieldValues,
           });
           // Re-thrown as the classifier's own union, never as a reconstructed
           // `Error`: an `Error` does not survive structured clone, so main
           // classifies and this side's `classifyFailure` unwraps.
           if (!outcome.ok) {
-            throw new RelayedWriteCommandFailureError(outcome.failure);
+            throw new RelayedWriteCommandFailureError(
+              outcome.failure,
+              outcome.mayHaveRun === true,
+              outcome.attemptDidNotRun === true,
+            );
           }
           const { ok: _ok, ...receipt } = outcome;
           return receipt;

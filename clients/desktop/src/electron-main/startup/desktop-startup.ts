@@ -1,3 +1,4 @@
+import { listVolume } from "@traycer/protocol/common/list-volume";
 import { bindDesktopAccountRetirement } from "../desktop-state/desktop-account-retirement";
 import { observeHostPqKeySignals } from "@traycer-clients/shared/host-client/host-key-pin";
 import { loggableError } from "@traycer-clients/shared/platform/desktop-state-fault";
@@ -10,13 +11,12 @@ import { SandboxArtifactServer } from "../app/sandbox-artifact-server";
 import { createHostTokenSource } from "@traycer-clients/shared/auth/host-token-source";
 import { createHostTokenFilePersistence } from "@traycer-clients/shared/auth/host-token-file";
 import { mintHostTokenViaHttp } from "@traycer-clients/shared/host-transport/remote/grant-client";
-import { app, dialog, nativeImage, safeStorage } from "electron";
+import { app, BrowserWindow, dialog, safeStorage } from "electron";
 import { cliCredentialsPath } from "@traycer/protocol/config/paths";
 import { DesktopConnectorAttemptStore } from "../auth/connector-attempt-store";
 import { registerConnectorAttemptIpc } from "../ipc/connector-attempt-ipc";
 import type { Event as ElectronEvent } from "electron";
 import { randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { describeLogError, initLogger, log } from "../app/logger";
@@ -36,12 +36,18 @@ import {
   inspectDefaultDataRoot,
   type DefaultDataRootFinding,
 } from "@traycer/protocol/config/data-root-default-check";
-import { configureNativeAboutPanel } from "../app/about";
+import { configureAppIdentity } from "../app/app-identity";
 import {
   findJumplistCommandInArgv,
   registerJumplistCommandHandling,
 } from "../app/jumplist-commands";
+import { ConnectorAppLinkInbox } from "../ipc/connector-app-link-ipc";
+import { ConnectorLinkInbox } from "../ipc/connector-link-ipc";
 import { ConnectorReturnInbox } from "../ipc/connector-return-ipc";
+import { WebhookLinkInbox } from "../ipc/webhook-link-ipc";
+import { webhookLinkPressStorage } from "../app/webhook-link-presses";
+import type { WindowLink } from "@traycer-clients/shared/platform/app-link";
+import { WebhookLinkPresses } from "@traycer-clients/shared/platform/webhook-link";
 import { registerDeepLinkHandling } from "../auth/deep-link";
 import { createMainWindow, loadMainWindow } from "../windows/window-factory";
 import {
@@ -148,6 +154,7 @@ import { bootstrapHostWithInstallState } from "./host-install-state";
 import {
   checkForUpdatesAfterResume,
   checkForUpdatesNow,
+  disarmQuitInstall,
   installAutoUpdater,
   isInstallingUpdate,
 } from "../app/updater";
@@ -403,12 +410,18 @@ export async function runDesktopStartup(): Promise<void> {
 
 interface BootState {
   readonly connectorReturns: ConnectorReturnInbox;
+  readonly connectorAppLinks: ConnectorAppLinkInbox;
+  readonly connectorLinks: ConnectorLinkInbox;
+  readonly webhookLinks: WebhookLinkInbox;
   readonly sandboxArtifacts: SandboxArtifactServer;
   readonly config: DesktopConfig;
   // Set when a browser-return deep link arrives before the bridge is installed;
   // drained once the window phase exposes a renderer. Coalesced - the signal is
   // a payload-free nudge, so repeated cold-start arrivals collapse.
   pendingAuthReturnSignal: boolean;
+  /** The newest link that arrived before `openAppLink` was set. */
+  pendingAppLink: WindowLink | null;
+  openAppLink: ((link: WindowLink) => void) | null;
   bridge: RunnerIpcBridge | null;
 }
 
@@ -493,7 +506,12 @@ async function runTestStartupPhases(
     ),
     config: testHooks.config,
     connectorReturns: new ConnectorReturnInbox(),
+    connectorAppLinks: new ConnectorAppLinkInbox(),
+    connectorLinks: new ConnectorLinkInbox(),
+    webhookLinks: new WebhookLinkInbox(),
     pendingAuthReturnSignal: false,
+    pendingAppLink: null,
+    openAppLink: null,
     bridge: null,
   };
   testHooks.runPreReady();
@@ -517,7 +535,12 @@ async function runProductionStartupPhases(): Promise<DeferredStartupPlan> {
     ),
     config,
     connectorReturns: new ConnectorReturnInbox(),
+    connectorAppLinks: new ConnectorAppLinkInbox(),
+    connectorLinks: new ConnectorLinkInbox(),
+    webhookLinks: new WebhookLinkInbox(),
     pendingAuthReturnSignal: false,
+    pendingAppLink: null,
+    openAppLink: null,
     bridge: null,
   };
 
@@ -684,6 +707,14 @@ export function runPreReady(state: BootState): void {
   registerDeepLinkHandling(
     () => deliverAuthReturnSignal(state),
     (delivery) => state.connectorReturns.receive(delivery),
+    (link) => state.connectorLinks.receive(link),
+    (link) => {
+      if (link.kind !== "chatLink" && link.kind !== "connectorLink")
+        state.connectorAppLinks.receive(link);
+      else if (state.openAppLink === null) state.pendingAppLink = link;
+      else state.openAppLink(link);
+    },
+    (link, live) => state.webhookLinks.receive(link, live),
   );
 }
 
@@ -694,15 +725,22 @@ async function runOnReady(state: BootState): Promise<void> {
   // host-management / ensure handlers) is installed in the window phase.
   // Synchronous and ordering-sensitive, so done first.
   setActiveEnvironment(state.config.environment);
+  app.once(
+    "will-quit",
+    listVolume.start(
+      "desktop",
+      app.getVersion(),
+      () => BrowserWindow.getFocusedWindow() !== null,
+      (interval) => log.info("[list volume]", interval),
+    ),
+  );
 
   await Promise.all([
     timed("on-ready", "app-protocol", () => installAppProtocolHandler()),
     timed("on-ready", "sandbox-protocol", () =>
       installSandboxProtocolHandler(state.sandboxArtifacts),
     ),
-    timed("on-ready", "app-identity", () =>
-      configureAppIdentity(state.config.iconPath),
-    ),
+    timed("on-ready", "app-identity", () => configureAppIdentity(state.config)),
     timed("on-ready", "app-user-model-id", () => configureAppUserModelId()),
     timed("on-ready", "v8-code-cache", () => configureV8CodeCache()),
     timed("on-ready", "user-agent", () => configureUserAgent()),
@@ -1035,7 +1073,6 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
         devWindowTitle,
         preloadPath: config.preloadPath,
         windowId: request.windowId,
-        initialRoute: request.initialRoute,
         zoomFactor,
         placement,
       });
@@ -1326,6 +1363,11 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
     support,
     zoomController: createdZoomController,
     quitState: shellQuitState,
+    reopenForHostUpdate: () => {
+      if (app.isPackaged && !isRelaunchIntendedQuit()) {
+        shellQuitState.requestHostUpdateReopen(() => app.quit());
+      }
+    },
   });
   bridge.install();
   bridge.warmBearerKeys();
@@ -1420,7 +1462,21 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
     }),
   );
   installScreenMonitor((reason, topology) => {
+    bridge.refreshBrowserDisplayScale();
     bridge.fanOut(RunnerHostEvent.displayTopologyChange, { reason, topology });
+  });
+  bridge.disposeFns.push(
+    createdZoomController.onChange(() => {
+      bridge.refreshBrowserDisplayScale();
+    }),
+  );
+  // A window dragged to a display of another scale changes no display.
+  const refreshMovedWindowScale = (): void => {
+    bridge.refreshBrowserDisplayScale();
+  };
+  windowRegistry.on("moved", refreshMovedWindowScale);
+  bridge.disposeFns.push(() => {
+    windowRegistry.off("moved", refreshMovedWindowScale);
   });
   // Every window gets the stream; AppKit already routed the wheel ticks to
   // the window under the pointer, and the renderer only claims a sequence
@@ -1986,22 +2042,42 @@ function wireAppLifecycle(
   services: LifecycleServices,
   authorizeWindowTeardown: () => void,
 ): void {
-  state.connectorReturns.install(
-    services.bridge,
-    services.windowRegistry,
-    () => {
-      if (services.quitState.isQuitting()) return;
-      if (services.windowRegistry.records().length === 0) {
-        openWindowWithoutLiveWindow(services);
-      } else {
-        // Dead renderers still occupy their saved window IDs.
-        void services.windowRegistry.create({
-          initialRoute: null,
-          beforeLoad: null,
-        });
-      }
-    },
+  const reopenWindow = (): void => {
+    if (services.quitState.isQuitting()) return;
+    if (services.windowRegistry.records().length === 0) {
+      openWindowWithoutLiveWindow(services);
+    } else {
+      // Dead renderers still occupy their saved window IDs.
+      void services.windowRegistry.create({
+        initialRoute: null,
+        beforeLoad: null,
+      });
+    }
+  };
+  const { bridge, windowRegistry } = services;
+  for (const inbox of [
+    state.connectorReturns,
+    state.connectorAppLinks,
+    state.connectorLinks,
+  ])
+    inbox.install(bridge, windowRegistry, reopenWindow);
+  state.webhookLinks.install(
+    bridge,
+    windowRegistry,
+    reopenWindow,
+    new WebhookLinkPresses(webhookLinkPressStorage()),
   );
+  const openAppLink = (link: WindowLink): void => {
+    bridge.deliverAppLink(link);
+    if (windowRegistry.windowIdsByRecency().length === 0) {
+      reopenWindow();
+    }
+  };
+  state.openAppLink = openAppLink;
+  if (state.pendingAppLink !== null) {
+    openAppLink(state.pendingAppLink);
+    state.pendingAppLink = null;
+  }
 
   app.on("window-all-closed", () => {
     // macOS: keep the app alive so the dock / tray stays responsive.
@@ -2096,10 +2172,12 @@ function wireAppLifecycle(
   );
 
   const teardownShellObservers = (): void => {
+    if (services.bridge.isDisposed()) return;
     authorizeWindowTeardown();
     log.info("[desktop] before-quit - disposing bridge and tray");
     services.menu.dispose();
-    services.bridge.dispose();
+    const stopAnswering = services.bridge.disposeForQuit();
+    app.on("will-quit", stopAnswering);
     services.tray?.dispose();
   };
 
@@ -2247,6 +2325,23 @@ function wireAppLifecycle(
     // non-last windows a Cmd+Q closes. Idempotent across the multi-pass quit.
     services.quitState.markQuitting();
     if (quitGate.isAuthorized()) {
+      // Relaunch only after the ordinary quit guards approved this attempt.
+      // Electron waits for exit. Explorer gives the next desktop a live parent.
+      if (
+        services.quitState.consumeHostUpdateReopen() &&
+        !isRelaunchIntendedQuit()
+      ) {
+        // A downloaded Windows installer also listens for quit. Give the
+        // Explorer relaunch sole ownership only once quit is authorized.
+        disarmQuitInstall();
+        app.relaunch({
+          execPath: join(
+            process.env.SystemRoot ?? "C:\\Windows",
+            "explorer.exe",
+          ),
+          args: [process.execPath],
+        });
+      }
       teardownShellObservers();
       return;
     }
@@ -2430,29 +2525,4 @@ export function createMruWindowProxy<TWindow extends RegistryManagedWindow>(
       registry.focusMru();
     },
   };
-}
-
-async function configureAppIdentity(iconPath: string): Promise<void> {
-  configureNativeAboutPanel(app.getName(), iconPath);
-  if (process.platform !== "darwin") {
-    return;
-  }
-  let buffer: Buffer;
-  try {
-    buffer = await readFile(iconPath);
-  } catch (err) {
-    log.warn("[desktop] app icon missing or unreadable", {
-      error: loggableError(err),
-    });
-    return;
-  }
-  const image = nativeImage.createFromBuffer(buffer);
-  if (image.isEmpty()) {
-    log.warn("[desktop] app icon decoded empty");
-    return;
-  }
-  app.dock?.setIcon(image);
-  log.debug("[desktop] configured app identity", {
-    appName: app.getName(),
-  });
 }

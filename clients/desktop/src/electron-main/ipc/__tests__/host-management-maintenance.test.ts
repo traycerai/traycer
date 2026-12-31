@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
+  HostStartStatus,
   InstallVersionOk,
   MutationKind,
   MutationLaneStatus,
@@ -30,8 +31,10 @@ import {
 } from "../host-management-ipc";
 
 const testUserData = vi.hoisted(() => ({ current: "/tmp" }));
+const openExternal = vi.hoisted(() => vi.fn());
 
 vi.mock("electron", () => ({
+  shell: { openExternal },
   app: {
     getPath: vi.fn(() => testUserData.current),
     isPackaged: false,
@@ -102,29 +105,19 @@ describe("laneBusyRestartMessage", () => {
   });
 });
 
-const ORIGINAL_HOME = process.env.HOME;
-const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
+let restoreHome: (() => void) | undefined;
 let workHome: string;
 
 function beginSandbox(): void {
   workHome = mkdtempSync(join(tmpdir(), "traycer-maintenance-ipc-"));
-  sandboxHome(workHome);
+  restoreHome = sandboxHome(workHome);
   testUserData.current = join(workHome, "userData");
   mkdirSync(testUserData.current, { recursive: true });
   vi.resetModules();
 }
 
 function endSandbox(): void {
-  if (ORIGINAL_HOME === undefined) {
-    delete process.env.HOME;
-  } else {
-    process.env.HOME = ORIGINAL_HOME;
-  }
-  if (ORIGINAL_USERPROFILE === undefined) {
-    delete process.env.USERPROFILE;
-  } else {
-    process.env.USERPROFILE = ORIGINAL_USERPROFILE;
-  }
+  restoreHome?.();
   rmSync(workHome, { recursive: true, force: true });
   vi.restoreAllMocks();
   vi.doUnmock("../../cli/traycer-cli");
@@ -183,6 +176,7 @@ interface HandlerBridge {
     };
     readonly hostController: {
       lifecycleAdmissionBlock: LifecycleAdmissionBlock | null;
+      getHostStartStatus?: () => Promise<HostStartStatus | null>;
       getStatus: () => Promise<{ readonly updateReady: boolean }>;
       installVersion: (
         version: string,
@@ -492,6 +486,73 @@ describe("maintenance identity + doctorRepairIfIdle IPC", () => {
     }
     return handler;
   }
+
+  it("opens the fixed Login Items pane only on fresh approval evidence", async () => {
+    const bridge = makeBridge();
+    const open = await registerHandler(
+      bridge,
+      RunnerHostInvoke.traycerHostOpenLoginItems,
+    );
+    const status: HostStartStatus = {
+      state: "stopped",
+      installGeneration: "install-generation-a",
+      reason: "enabled-without-job",
+      installedVersion: "1.7.0",
+      details: null,
+      fallbackDisabled: true,
+    };
+    bridge.options.hostController.getHostStartStatus = async () => status;
+    await expect(open(null, null)).rejects.toThrow();
+    expect(openExternal).not.toHaveBeenCalled();
+    bridge.options.hostController.getHostStartStatus = async () => ({
+      ...status,
+      reason: "requires-approval",
+      fallbackDisabled: false,
+    });
+    await open(null, "https://example.com");
+    expect(openExternal).toHaveBeenCalledWith(
+      "x-apple.systempreferences:com.apple.LoginItems-Settings.extension",
+    );
+  });
+
+  it("guards stopped-host consent with identity and atomic lane admission", async () => {
+    writeEnrollment(LIVE_HOST_ID);
+    const bridge = makeBridge();
+    const respawn = vi.spyOn(bridge.options.hostController, "respawn");
+    const start = await registerHandler(
+      bridge,
+      RunnerHostInvoke.traycerHostStartStopped,
+    );
+    const input = {
+      expectedHostId: LIVE_HOST_ID,
+      expectedInstallGeneration: "install-generation-a",
+      enableFallback: true,
+    };
+    await expect(
+      start(null, { ...input, enableFallback: "true" }),
+    ).rejects.toThrow();
+    await expect(
+      start(null, { expectedHostId: LIVE_HOST_ID, enableFallback: true }),
+    ).rejects.toThrow();
+    expect(respawn).not.toHaveBeenCalled();
+    await expect(
+      start(null, { ...input, expectedHostId: OTHER_HOST_ID }),
+    ).resolves.toMatchObject({ kind: "declined" });
+    expect(respawn).not.toHaveBeenCalled();
+    await expect(start(null, input)).resolves.toEqual({ kind: "restarted" });
+    expect(respawn).toHaveBeenCalledWith(
+      expect.objectContaining({ targetHostId: LIVE_HOST_ID }),
+      {
+        kind: "enable-fallback",
+        expectedInstallGeneration: "install-generation-a",
+      },
+    );
+    occupyLaneOnIdentityFileAccess(bridge);
+    await expect(
+      start(null, { ...input, enableFallback: false }),
+    ).resolves.toMatchObject({ kind: "declined" });
+    expect(respawn).toHaveBeenCalledTimes(1);
+  });
 
   it("refuses a mismatched host on every maintenance write, without doing the work", async () => {
     writeEnrollment(LIVE_HOST_ID);

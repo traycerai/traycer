@@ -12,6 +12,8 @@ export type AnchoredDraftAnchor =
       readonly x: number;
       readonly y: number;
       readonly label: string;
+      /** The drawn item the comment is on, if any. */
+      readonly noteId?: string;
     }
   | {
       readonly kind: "element";
@@ -40,13 +42,26 @@ export interface AnchoredCommentDraft extends AnchoredDraftOwner {
   readonly artifactType: "html" | "canvas" | "file";
   readonly anchor: AnchoredDraftAnchor;
   readonly quotedText: string;
+  /**
+   * What was pressed, as the surface the comment is on measures it: in its
+   * page's frame, on the canvas, or for a document in the window.
+   */
   readonly rect: CanvasBox;
   /** Frozen source identity for the first-comment id insertion. */
   readonly selection: CanvasSelection | null;
   readonly retargeted: boolean;
   readonly generatedText?: boolean;
   readonly submitting?: boolean;
-  readonly submission?: CreateCommentThreadVariables;
+  /** Each wording sent that may be saved, with no proof that it is not. */
+  readonly submissions?: readonly CreateCommentThreadVariables[];
+  /** The id written into the page for this comment, not yet its anchor. */
+  readonly insertedId?: string;
+  /**
+   * Set once its element can no longer be told on its own page, wherever the
+   * reader is: the next one picked there takes the text. By whom: what its page
+   * said that page can take back, and a save that was refused stands.
+   */
+  readonly elementLost?: "page" | "save";
   readonly content?: JsonContent;
 }
 
@@ -71,26 +86,74 @@ interface AnchoredDraftState {
   readonly clearDraft: (epicId: string, draftId: string) => void;
   readonly clearDrafts: () => void;
 }
-const openDraftDiscards = new Map<
-  string,
-  { readonly draftId: string; readonly discard: () => boolean }
->();
+/** What the box showing a task's open draft does when asked from outside it. */
+interface OpenDraftBox {
+  readonly draftId: string;
+  /** Closes the box, asking before it drops typed text. False if it stays. */
+  readonly discard: () => boolean;
+  /** Takes the keyboard, with the caret where it was. */
+  readonly focus: () => void;
+}
+const openDraftBoxes = new Map<string, OpenDraftBox>();
+
+/** Lets a box answer for the task's open draft. Returns the release. */
+export function registerOpenDraftBox(
+  epicId: string,
+  box: OpenDraftBox,
+): () => void {
+  openDraftBoxes.set(epicId, box);
+  return () => {
+    if (openDraftBoxes.get(epicId) === box) openDraftBoxes.delete(epicId);
+  };
+}
 
 /**
- * Lets the box showing a task's open draft answer for it when another view
- * starts a comment, with the box's own discard. Returns the release.
+ * Gives the keyboard back to the open draft's box, for a press that leaves the
+ * box open: a press on a canvas takes the keyboard to the canvas.
  */
-export function registerOpenDraftDiscard(
-  epicId: string,
-  draftId: string,
-  discard: () => boolean,
-): () => void {
-  const entry = { draftId, discard };
-  openDraftDiscards.set(epicId, entry);
-  return () => {
-    if (openDraftDiscards.get(epicId) === entry)
-      openDraftDiscards.delete(epicId);
-  };
+export function focusOpenDraft(epicId: string): void {
+  const current = useAnchoredDraftStore.getState().byEpicId[epicId];
+  const box = openDraftBoxes.get(epicId);
+  if (box !== undefined && box.draftId === current?.draftId) box.focus();
+}
+
+/**
+ * What to ask before a draft ends, or `null` with nothing to lose. A draft with
+ * a save whose answer never came never ends without the person being asked, not
+ * even with its box empty. That guards a discard: a comment saved, or its words
+ * sent to a bot, completes the draft. With their yes its keys go too, and a
+ * comment typed afterwards is a new one.
+ */
+function questionBeforeEnd({
+  submitting,
+  submissions,
+  content,
+}: AnchoredCommentDraft): string | null {
+  if (submitting === true)
+    return "This comment is still being sent. Close anyway? It may be lost.";
+  if (submissions !== undefined)
+    return "This comment may not have been saved. Discard it anyway?";
+  return content === undefined
+    ? null
+    : "Discard this comment draft? Unsaved text will be lost.";
+}
+
+/**
+ * The tile that holds the task's draft, if that has something to lose. It lasts
+ * as long as the tile is open, on screen or not, and goes with it.
+ */
+export function tileWithDraftToLose(epicId: string): string | null {
+  const draft = useAnchoredDraftStore.getState().byEpicId[epicId];
+  return draft === undefined || questionBeforeEnd(draft) === null
+    ? null
+    : draft.tileId;
+}
+
+/** Whether the task's draft may end: asks the person if it has something to lose. */
+export function mayEndDraft(epicId: string): boolean {
+  const draft = useAnchoredDraftStore.getState().byEpicId[epicId];
+  const question = draft === undefined ? null : questionBeforeEnd(draft);
+  return question === null || window.confirm(question);
 }
 
 /**
@@ -100,7 +163,7 @@ export function registerOpenDraftDiscard(
  * box's own discard refuses only while a request is in flight, not between the
  * steps of a submission. An opener that keeps the open draft (the same element
  * picked again) goes ahead. Any other goes first through the open draft's own
- * discard, which asks before dropping typed text. Neither a pick inside a page
+ * discard, which asks if it has something to lose. Neither a pick inside a page
  * nor a draft out of sight (a card lowered under it, a pane in the background)
  * meets the box's question on a press outside it, so without this the draft
  * would be replaced without a word. While its box is unmounted, the draft
@@ -114,18 +177,31 @@ export function yieldOpenDraft(
   if (current === undefined) return true;
   if (current.submitting === true) return false;
   if (keepsOpenDraft) return true;
-  const entry = openDraftDiscards.get(epicId);
-  if (entry?.draftId === current.draftId) return entry.discard();
-  return (
-    current.content === undefined ||
-    window.confirm("Discard this comment draft? Unsaved text will be lost.")
-  );
+  const box = openDraftBoxes.get(epicId);
+  if (box?.draftId === current.draftId) return box.discard();
+  return mayEndDraft(epicId);
+}
+
+const draftTurns = new Map<string, symbol>();
+
+/**
+ * Takes the task's turn to open a draft, for an opener that waits for its page
+ * between the press and the box. The answer tells whether the turn still
+ * holds: it ends as soon as anything else in the task, in whichever view, asks
+ * for a draft or opens one, so a late answer never replaces a newer box.
+ */
+export function takeDraftTurn(epicId: string): () => boolean {
+  const turn = Symbol("draft turn");
+  draftTurns.set(epicId, turn);
+  return () => draftTurns.get(epicId) === turn;
 }
 
 export const useAnchoredDraftStore = create<AnchoredDraftState>((set) => ({
   byEpicId: {},
-  setDraft: (epicId, draft) =>
-    set((state) => ({ byEpicId: { ...state.byEpicId, [epicId]: draft } })),
+  setDraft: (epicId, draft) => {
+    takeDraftTurn(epicId);
+    set((state) => ({ byEpicId: { ...state.byEpicId, [epicId]: draft } }));
+  },
   updateDraft: (epicId, draftId, patch) =>
     set((state) => {
       const current = state.byEpicId[epicId];
@@ -138,7 +214,8 @@ export const useAnchoredDraftStore = create<AnchoredDraftState>((set) => ({
       };
     }),
   clearDrafts: () => {
-    openDraftDiscards.clear();
+    openDraftBoxes.clear();
+    draftTurns.clear();
     set({ byEpicId: {} });
   },
   clearDraft: (epicId, draftId) =>

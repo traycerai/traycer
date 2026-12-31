@@ -10,6 +10,7 @@ import { explainedMenuItemProps } from "@/components/layout-editor/explained-men
 import { ExplainedMenuItemLabel } from "@/components/layout-editor/explained-menu-item-label";
 import {
   getLeftPanelDefinition,
+  isLeftPanelAvailable,
   isLeftPanelVisible,
   LEFT_PANEL_DEFINITIONS,
   type LeftPanelAvailabilityContext,
@@ -35,7 +36,7 @@ import { useLayoutSnapshot } from "@/stores/layout/layout-store";
 import { useArrangementValue } from "@/lib/layout-overrides";
 
 /**
- * Rail context menu: every panel we have, in the rail's order, each with a
+ * Rail context menu: every panel the task has, in the rail's order, each with a
  * checkmark for whether it is in the rail right now. Unchecking hides a panel; checking one reveals it -
  * including the presence-gated `pull-requests` / `comments`, where an explicit
  * check keeps the icon there even before the thing that would reveal it exists.
@@ -73,8 +74,11 @@ export function RailContextMenuContent(props: {
   const values = effectiveLayoutValues(snapshot.basePreset, snapshot.overrides);
   const presetValues = effectiveLayoutValues(snapshot.basePreset, {});
   const reasonIdBase = useId();
-  const entries = railOrdered(LEFT_PANEL_DEFINITIONS, rail).map(
-    (definition) => {
+  const entries = railOrdered(LEFT_PANEL_DEFINITIONS, rail)
+    .filter((definition) =>
+      isLeftPanelAvailable(definition.id, context.assistantTask),
+    )
+    .map((definition) => {
       const visible = isLeftPanelVisible(definition, context);
       const autoVisible = definition.isAutoVisible(context);
       const presetShown =
@@ -102,8 +106,7 @@ export function RailContextMenuContent(props: {
           !locked && visible && !autoVisible ? definition.forcedOnHint : null,
         reasonId: `${reasonIdBase}-${definition.id}`,
       };
-    },
-  );
+    });
   const pointedEntry =
     entries.find((entry) => entry.definition.id === contextPanelId) ?? null;
   const pointedStack =

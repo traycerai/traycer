@@ -6,7 +6,7 @@
  * `<EpicSessionContext.Provider>` directly rather than the full
  * `<EpicSessionProvider>` - the same shape `use-chat-archive-support.test.ts`
  * uses. A GUI chat's host reaches `state.chats.byId[id].hostId` either
- * through its record row (`applyChatRecords` / `applyChatRecordDelta`) or,
+ * through its record row (`applyChatRecords` / `applyChatRecordDeltas`) or,
  * for a chat that predates `Chat.hostId`, through the doc snapshot itself
  * (`chat-records-union.test.ts`'s `docChatEntry` shape).
  */
@@ -184,28 +184,32 @@ describe("useEpicNodeHostIds", () => {
     expect([...result.current]).toEqual(["host-a"]);
 
     act(() => {
-      handle.store.getState().applyChatRecordDelta({
-        kind: "upsert",
-        epicId: "epic-node-host-ids-test",
-        record: chatRecord({
-          chatId: "c2",
-          originHostId: "host-b",
-          revision: 1,
-        }),
-      });
+      handle.store.getState().applyChatRecordDeltas([
+        {
+          kind: "upsert",
+          epicId: "epic-node-host-ids-test",
+          record: chatRecord({
+            chatId: "c2",
+            originHostId: "host-b",
+            revision: 1,
+          }),
+        },
+      ]);
     });
     expect([...result.current].sort()).toEqual(["host-a", "host-b"]);
 
     act(() => {
-      handle.store.getState().applyChatRecordDelta({
-        kind: "remove",
-        epicId: "epic-node-host-ids-test",
-        chatId: "c1",
-        ownerUserId: "user-a",
-        originHostId: "host-a",
-        ownerEpoch: 0,
-        reason: "deleted",
-      });
+      handle.store.getState().applyChatRecordDeltas([
+        {
+          kind: "remove",
+          epicId: "epic-node-host-ids-test",
+          chatId: "c1",
+          ownerUserId: "user-a",
+          originHostId: "host-a",
+          ownerEpoch: 0,
+          reason: "deleted",
+        },
+      ]);
     });
     expect([...result.current]).toEqual(["host-b"]);
   });
@@ -235,16 +239,18 @@ describe("useEpicNodeHostIds", () => {
     // object: a consumer keying a memo or an effect on this value must not
     // re-run for churn that never touched which hosts exist.
     act(() => {
-      handle.store.getState().applyChatRecordDelta({
-        kind: "upsert",
-        epicId: "epic-node-host-ids-test",
-        record: chatRecord({
-          chatId: "c1",
-          originHostId: "host-a",
-          title: "After",
-          revision: 2,
-        }),
-      });
+      handle.store.getState().applyChatRecordDeltas([
+        {
+          kind: "upsert",
+          epicId: "epic-node-host-ids-test",
+          record: chatRecord({
+            chatId: "c1",
+            originHostId: "host-a",
+            title: "After",
+            revision: 2,
+          }),
+        },
+      ]);
     });
 
     expect(result.current).toBe(before);

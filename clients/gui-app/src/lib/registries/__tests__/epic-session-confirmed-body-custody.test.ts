@@ -23,6 +23,7 @@ import {
   prepareHeldBodyReleaseWorld,
 } from "@/lib/registries/test-support/epic-session-held-body-release-rig";
 import { proveAcknowledgedArchive } from "@/stores/epics/open-epic/runtime/artifact-seed-coverage";
+import { NO_SESSION_RECORDS } from "@/stores/epics/open-epic/runtime/session-records";
 import { snapshotContainsBodyUpdate } from "@/stores/epics/open-epic/runtime/body-update-coverage";
 import { encodeDocStateVectorBase64 } from "@/stores/epics/open-epic/runtime/dirty-watermark";
 import type { AcknowledgedBodyCarry } from "@/stores/epics/open-epic/runtime/worker/named-body-obligations";
@@ -104,7 +105,7 @@ it("proves the archived update's item clocks and delete set after later divergen
       update: Y.encodeStateAsUpdate(destination),
       receipt: undefined,
     },
-    false,
+    NO_SESSION_RECORDS,
   );
   assertTestFixture(proof, "expected an archive proof");
   const covered = Y.decodeSnapshot(Y.encodeSnapshot(Y.snapshot(destination)));
@@ -199,7 +200,7 @@ it.each(["exact", "duplicate", "missing"] as const)(
         update: Y.encodeStateAsUpdate(seed),
         receipt: undefined,
       },
-      false,
+      NO_SESSION_RECORDS,
     );
     expect(archiveProof).toBeNull();
   },

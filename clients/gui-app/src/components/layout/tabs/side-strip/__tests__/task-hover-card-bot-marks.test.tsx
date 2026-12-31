@@ -24,7 +24,14 @@ import {
   onlyDrawn,
 } from "@/components/task-bots/task-panel/__tests__/bot-marks-queries";
 import { TaskHoverCard } from "../task-hover-card";
-import { chatProjection, coolAllEpics, warmEpic } from "./warm-epic-fixture";
+import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
+import {
+  chatProjection,
+  coolAllEpics,
+  rowAhead,
+  warmEpic,
+  warmEpicAhead,
+} from "./warm-epic-fixture";
 
 /**
  * Each bot on a task's hover card says what it is doing, then Needs you and
@@ -140,7 +147,6 @@ function reportActivity(
             {
               working: new Set([...turn, ...background]),
               turn: new Set(turn),
-              doing: new Map<string, string>(),
             },
           ],
         ]),
@@ -215,6 +221,22 @@ function nameOf(row: HTMLElement): string {
 }
 
 describe("a bot's marks on the hover card of an open task", () => {
+  it("draws bots that came ahead of the task's list as that will leave them", () => {
+    const { listed } = warmEpicAhead(
+      OPEN_TASK,
+      ["bot-1", "bot-2"].map((chatId) =>
+        rowAhead(chatId, { ownerUserId: OWNER, originHostId: SESSION_HOST }),
+      ),
+    );
+    failChats(["bot-2"]);
+    renderCard(OPEN_TASK);
+    const drawnAhead = document.body.innerHTML;
+    expect(cardRows().map(nameOf)).toEqual(["The bot-1", "The bot-2"]);
+
+    listed();
+    expect(document.body.innerHTML).toBe(drawnAhead);
+  });
+
   it("says Working with Needs you and Failed beside it, with no count", () => {
     warmBots(1);
     reportActivity(["bot-1"], []);
@@ -227,10 +249,13 @@ describe("a bot's marks on the hover card of an open task", () => {
     expect(within(row).getByTestId("bot-needs-you-label").textContent).toBe(
       "Needs you: approve an action",
     );
-    expect(onlyDrawn(row, "side-tab-failed-chip")).toBeTruthy();
-    expect(within(row).getByTestId("bot-state-marks").textContent).not.toMatch(
-      /\d/,
-    );
+    const ping = onlyDrawn(row, "bot-failed-ping");
+    expect(ping.querySelector(".sr-only")?.textContent).toBe("Failed");
+    // The ping's one is the only number: no count of bots, threads or workers.
+    expect(ping.getAttribute("data-ping-count")).toBe("1");
+    for (const testId of ["bot-activity-word", "bot-needs-you-label"]) {
+      expect(onlyDrawn(row, testId).textContent).not.toMatch(/\d/);
+    }
   });
 
   it("says Waiting for a bot that works only in the background, with Failed beside it", () => {
@@ -242,7 +267,7 @@ describe("a bot's marks on the hover card of an open task", () => {
     const [row] = cardRows();
     expect(onlyDrawn(row, "bot-activity-word").textContent).toBe("Waiting");
     expect(drawn(row, ".working-dots")).toHaveLength(0);
-    expect(onlyDrawn(row, "side-tab-failed-chip")).toBeTruthy();
+    expect(onlyDrawn(row, "bot-failed-ping")).toBeTruthy();
     expect(within(row).queryByTestId("bot-needs-you-label")).toBeNull();
   });
 
@@ -290,14 +315,14 @@ describe("a worker's failure on the hover card", () => {
       renderCard(OPEN_TASK);
 
       const [row] = cardRows();
-      expect(drawnByTestId(row, "side-tab-failed-chip")).toHaveLength(1);
+      expect(drawnByTestId(row, "bot-failed-ping")).toHaveLength(1);
 
       act(() => {
         useAppLocalNotificationsStore
           .getState()
           .markAsRead(`failed-${workerId}`, 20);
       });
-      expect(drawnByTestId(row, "side-tab-failed-chip")).toHaveLength(0);
+      expect(drawnByTestId(row, "bot-failed-ping")).toHaveLength(0);
     },
   );
 
@@ -306,9 +331,7 @@ describe("a worker's failure on the hover card", () => {
     failChats(["w-thread"]);
     renderCard(OPEN_TASK);
 
-    expect(drawnByTestId(cardRows()[0], "side-tab-failed-chip")).toHaveLength(
-      0,
-    );
+    expect(drawnByTestId(cardRows()[0], "bot-failed-ping")).toHaveLength(0);
   });
 
   it("says no Failed for an archived worker's failure", () => {
@@ -316,9 +339,7 @@ describe("a worker's failure on the hover card", () => {
     failChats(["w-gone"]);
     renderCard(OPEN_TASK);
 
-    expect(drawnByTestId(cardRows()[0], "side-tab-failed-chip")).toHaveLength(
-      0,
-    );
+    expect(drawnByTestId(cardRows()[0], "bot-failed-ping")).toHaveLength(0);
   });
 });
 
@@ -410,5 +431,62 @@ describe("the hover card of a task that is not open", () => {
     expect(onlyDrawn(row, "bot-activity-word").textContent).toMatch(/^Idle/);
     expect(within(row).queryByTestId("bot-needs-you-label")).toBeNull();
     expect(drawn(row, ".working-dots")).toHaveLength(0);
+  });
+});
+
+describe("the hover card of an open task whose bot list has not answered", () => {
+  function openStore() {
+    const handle = getOpenEpicRegistry().peek(OPEN_TASK);
+    if (handle === null) throw new Error("the task is not open");
+    return handle.store;
+  }
+
+  beforeEach(() => {
+    recordNegotiatedHostManifest(SESSION_HOST, {
+      "epic.listChatRecords": { major: 1, minor: 0 },
+    });
+  });
+
+  it("shows the loading rows, and says there are no bots only once the list answers", () => {
+    warmBots(0);
+    renderCard(OPEN_TASK);
+
+    expect(screen.queryByText("No bots in this task yet.")).toBeNull();
+    expect(screen.queryByTestId("task-hover-card-loading")).not.toBeNull();
+
+    act(() => {
+      openStore().setState({ chatRecordListAuthoritative: true });
+    });
+
+    expect(screen.queryByTestId("task-hover-card-loading")).toBeNull();
+    expect(screen.queryByText("No bots in this task yet.")).not.toBeNull();
+  });
+
+  it("reads as unavailable when the list failed", () => {
+    warmBots(0);
+    renderCard(OPEN_TASK);
+
+    act(() => {
+      openStore().setState({ chatRecordListFailed: true });
+    });
+
+    expect(screen.queryByTestId("task-hover-card-loading")).toBeNull();
+    expect(screen.queryByText("No bots in this task yet.")).toBeNull();
+    expect(screen.queryByText("Unavailable right now")).not.toBeNull();
+  });
+
+  it("keeps saying there are no bots for a computer too old to give the list", () => {
+    recordNegotiatedHostManifest(SESSION_HOST, {
+      "epic.createChat": { major: 1, minor: 6 },
+    });
+    warmBots(0);
+    renderCard(OPEN_TASK);
+
+    act(() => {
+      openStore().setState({ chatRecordListFailed: true });
+    });
+
+    expect(screen.queryByTestId("task-hover-card-loading")).toBeNull();
+    expect(screen.queryByText("No bots in this task yet.")).not.toBeNull();
   });
 });

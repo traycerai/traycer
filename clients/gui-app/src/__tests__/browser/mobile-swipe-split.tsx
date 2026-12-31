@@ -6,7 +6,9 @@ import {
   RouterContextProvider,
 } from "@tanstack/react-router";
 import { MobileEpicTileView } from "@/components/epic-canvas/mobile/mobile-epic-tile-view";
-import { useMobileHistorySwipes } from "@/components/layout/shell/use-mobile-history-swipes";
+import { systemBack } from "./system-back";
+import { useSystemBack } from "@/components/layout/shell/use-system-back";
+import { useMobileEdgeSwipes } from "@/components/layout/shell/use-mobile-edge-swipes";
 import {
   setMobileApp,
   setMobileAppPlatform,
@@ -18,9 +20,8 @@ import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import { useTabsStore } from "@/stores/tabs/store";
 import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
 import { useMobileSwitcherStore } from "@/stores/epics/mobile-switcher-store";
-import { useSettingsStore } from "@/stores/settings/settings-store";
 import { LazyMotion, domMax } from "motion/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   hostRpcRegistry,
@@ -33,11 +34,13 @@ import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-ru
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import type { LocalHostSnapshot } from "@traycer-clients/shared/platform/runner-host";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { ResolvedThemeContext } from "@/providers/use-resolved-theme";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import "../../../../mobile/src/web/index.native.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /** Production split view with mocked host transport for browser touch checks. */
 const EPIC_ID = "fixture-epic";
@@ -84,6 +87,8 @@ const runnerHost = new MockRunnerHost({
   traycerCli: undefined,
 });
 
+Object.assign(runnerHost, { systemBack });
+
 const epicHandle = openStoreForTest({
   epicId: EPIC_ID,
   userId: null,
@@ -91,9 +96,7 @@ const epicHandle = openStoreForTest({
   writeCommand: null,
 });
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 
 declare global {
   interface Window {
@@ -120,7 +123,6 @@ setMobileApp(true);
 setMobileAppPlatform("ios");
 setPhoneLayoutOnly(true);
 useSideTabStripStore.getState().setCollapsed(true);
-useSettingsStore.setState({ mobileSwipeHistory: false });
 useTabsStore.setState({
   items: [{ kind: "tab", id: "split-item", ref }],
   activeItemId: "split-item",
@@ -159,11 +161,11 @@ const router = createRouter({
   history,
 });
 export function SwipeSplit() {
-  const transition = useMobileHistorySwipes();
+  useSystemBack();
+  useMobileEdgeSwipes();
   return (
     <div className="h-safe-dvh">
       <MobileEpicTileView epicId={EPIC_ID} tabId={TAB_ID} />
-      {transition}
     </div>
   );
 }
@@ -188,7 +190,12 @@ createRoot(container).render(
             <TooltipProvider>
               <ResolvedThemeContext.Provider value={RESOLVED_THEME}>
                 <EpicSessionContext.Provider value={epicHandle}>
-                  <SwipeSplit />
+                  {/* The epic shell's: the drawer's Artifacts tab needs it. */}
+                  <SnapshotLoadingProvider
+                    value={{ snapshotLoaded: true, snapshotFetchError: null }}
+                  >
+                    <SwipeSplit />
+                  </SnapshotLoadingProvider>
                 </EpicSessionContext.Provider>
               </ResolvedThemeContext.Provider>
             </TooltipProvider>

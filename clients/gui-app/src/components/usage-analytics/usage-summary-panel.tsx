@@ -1,5 +1,5 @@
-import { isMobileApp } from "@/lib/mobile-app";
-import { useMemo, useRef, useState, type ReactNode } from "react";
+import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import {
@@ -7,14 +7,15 @@ import {
   type HostRpcError,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
-import { Button } from "@/components/ui/button";
-import {
-  SandboxResourcesSummary,
-  SandboxUsageSummary,
-} from "@/components/usage-analytics/sandbox-usage-summary";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { SandboxUsageSummary } from "@/components/usage-analytics/sandbox-usage-summary";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
-import { useSandboxUsageSummary } from "@/hooks/usage-analytics/use-sandbox-usage-summary-query";
+import {
+  LATER_PAGE_UNAVAILABLE_MESSAGE,
+  SANDBOX_USAGE_PAGE_ROWS,
+  useSandboxUsagePages,
+} from "@/hooks/usage-analytics/use-sandbox-usage-summary-query";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import type { HostRpcRegistry } from "@/lib/host";
 import { useUsageImageExport } from "@/hooks/usage-analytics/use-usage-image-export";
@@ -83,6 +84,11 @@ import {
   USAGE_NO_ENVIRONMENT_OWNER,
   usageOwnerValue,
 } from "@/lib/usage-analytics/usage-owner-scope";
+import {
+  clearUsagePageRequest,
+  useUsagePageRequestStore,
+  type UsageSandboxesNavigationRequest,
+} from "@/stores/usage-analytics/usage-page-request-store";
 
 export interface UsageSummaryPanelProps {
   readonly client: HostClient<HostRpcRegistry> | null;
@@ -131,15 +137,115 @@ type UsageSummaryQueryResult = UseQueryResult<
 
 const DEFAULT_WINDOW_DAYS: UsageSummaryWindowDays = 30;
 
+type UsagePane = "models" | "sandboxes";
+
+interface OwnerSandboxSelection {
+  readonly ownerKey: string;
+  readonly sandboxId: string | null;
+}
+
+function ownerSelectionFrom(
+  request: UsageSandboxesNavigationRequest | null,
+): OwnerSandboxSelection | null {
+  return request === null
+    ? null
+    : {
+        ownerKey: usageOwnerValue(request.owner),
+        sandboxId: request.sandboxId,
+      };
+}
+
+function useUsageNavigationState(
+  ownerControl: UsageOwnerControl,
+  plane: "local-only" | null,
+) {
+  const navRequest = useUsagePageRequestStore((s) => s.request);
+  const [appliedNav, setAppliedNav] =
+    useState<UsageSandboxesNavigationRequest | null>(navRequest);
+  const [windowDays, setWindowDays] = useState<UsageSummaryWindowDays>(
+    navRequest?.windowDays ?? DEFAULT_WINDOW_DAYS,
+  );
+  const [pickedOwner, setPickedOwner] = useState<UsageOwnerScope | null>(
+    navRequest?.owner ?? null,
+  );
+  const [selectedSandbox, setSelectedSandbox] =
+    useState<OwnerSandboxSelection | null>(() =>
+      ownerSelectionFrom(navRequest),
+    );
+  const [pickedPane, setPickedPane] = useState<UsagePane>(
+    navRequest !== null ? "sandboxes" : "models",
+  );
+  if (navRequest !== null && navRequest !== appliedNav) {
+    setAppliedNav(navRequest);
+    setWindowDays(navRequest.windowDays);
+    setPickedOwner(navRequest.owner);
+    setPickedPane("sandboxes");
+    setSelectedSandbox(ownerSelectionFrom(navRequest));
+  }
+  useEffect(() => {
+    if (navRequest !== null && navRequest === appliedNav) {
+      clearUsagePageRequest();
+    }
+  }, [navRequest, appliedNav]);
+  const resolvedOwner =
+    ownerControl.kind === "fixed"
+      ? ownerControl.owner
+      : resolveUsageOwner({
+          picked: pickedOwner,
+          defaultOwner: ownerControl.defaultOwner,
+          options: ownerControl.options,
+        });
+  const sandboxOwner = plane === null ? resolvedOwner : null;
+  const sandboxOwnerKey =
+    sandboxOwner === null ? null : usageOwnerValue(sandboxOwner);
+  const selectedSandboxId =
+    sandboxOwnerKey !== null &&
+    selectedSandbox !== null &&
+    selectedSandbox.ownerKey === sandboxOwnerKey
+      ? selectedSandbox.sandboxId
+      : null;
+  const onSelectSandboxId = (sandboxId: string | null): void => {
+    if (sandboxOwnerKey === null) return;
+    setSelectedSandbox({ ownerKey: sandboxOwnerKey, sandboxId });
+  };
+  return {
+    windowDays,
+    setWindowDays,
+    setPickedOwner,
+    resolvedOwner,
+    ownerReady: resolvedOwner !== null,
+    owner: resolvedOwner ?? USAGE_NO_ENVIRONMENT_OWNER,
+    sandboxOwner,
+    pane: sandboxOwner === null ? ("models" as const) : pickedPane,
+    setPane: setPickedPane,
+    selectedSandboxId,
+    onSelectSandboxId,
+  };
+}
+
 /**
- * The Usage page's full body: window picker, cost/token toggle, per-day
- * chart, harness/model breakdown. Placement-agnostic (takes a client
+ * The Usage page's full body: the owner and window pickers over two panes,
+ * Models (what the agents' tokens cost) and Sandboxes (what the account's
+ * sandboxes were charged). Model cost is an estimate and a sandbox charge is
+ * billed, so nothing here adds the two. Placement-agnostic (takes a client
  * directly) so wherever this ends up mounted, the surface itself doesn't
  * change.
  */
 export function UsageSummaryPanel(props: UsageSummaryPanelProps): ReactNode {
-  const [windowDays, setWindowDays] =
-    useState<UsageSummaryWindowDays>(DEFAULT_WINDOW_DAYS);
+  const { ownerControl, plane } = props;
+  const {
+    windowDays,
+    setWindowDays,
+    setPickedOwner,
+    resolvedOwner,
+    ownerReady,
+    owner,
+    sandboxOwner,
+    pane,
+    setPane,
+    selectedSandboxId,
+    onSelectSandboxId,
+  } = useUsageNavigationState(ownerControl, plane);
   const [metric, setMetric] = useState<UsageMetric>("cost");
   const [breakdownGroupBy, setBreakdownGroupBy] =
     useState<UsageBreakdownGroupBy>("model");
@@ -150,23 +256,6 @@ export function UsageSummaryPanel(props: UsageSummaryPanelProps): ReactNode {
   // 2026-08-10). Kept in this component rather than in the request memo so
   // switching hosts is a normal query-key change, not a remount.
   const [hostId, setHostId] = useState<string | null>(null);
-  // The person's "Usage for" pick; `null` follows the control's default.
-  const [pickedOwner, setPickedOwner] = useState<UsageOwnerScope | null>(null);
-  const { ownerControl } = props;
-  const resolvedOwner =
-    ownerControl.kind === "fixed"
-      ? ownerControl.owner
-      : resolveUsageOwner({
-          picked: pickedOwner,
-          defaultOwner: ownerControl.defaultOwner,
-          options: ownerControl.options,
-        });
-  const ownerReady = resolvedOwner !== null;
-  // Until the default resolves the reads are disabled; this stand-in only
-  // gives them a request to hold, and is never sent.
-  const owner = resolvedOwner ?? USAGE_NO_ENVIRONMENT_OWNER;
-
-  const plane = props.plane;
   const request = useMemo(
     () =>
       buildUsageSummaryRequest({
@@ -209,7 +298,7 @@ export function UsageSummaryPanel(props: UsageSummaryPanelProps): ReactNode {
     ownerReady,
     false,
   );
-  const activityQuery = useUsageSummaryForClient(
+  const yearQuery = useUsageSummaryForClient(
     props.client,
     activityRequest,
     ownerReady,
@@ -231,14 +320,17 @@ export function UsageSummaryPanel(props: UsageSummaryPanelProps): ReactNode {
       }),
     [hostId, plane, owner],
   );
-  const activityFallbackQuery = useUsageSummaryForClient(
+  const showQuarter =
+    yearQuery.data === undefined && isWindowTooWideError(yearQuery.error);
+  const quarterQuery = useUsageSummaryForClient(
     props.client,
     activityFallbackRequest,
-    ownerReady && isWindowTooWideError(activityQuery.error),
+    ownerReady && showQuarter,
     false,
   );
+  // A disabled quarter can still hold the primary window's cached 90 days.
+  const activityQuery = showQuarter ? quarterQuery : yearQuery;
   const days = useMemo(() => daysForResponse(query.data), [query.data]);
-  const dateRangeLabel = formatDateRangeLabel(days);
 
   // The local plane only ever holds this machine's own executions, so there
   // is nothing to filter BETWEEN there - the control states the scope
@@ -276,13 +368,9 @@ export function UsageSummaryPanel(props: UsageSummaryPanelProps): ReactNode {
         [
           ...(query.data?.summary.hostBuckets ?? []),
           ...(activityQuery.data?.summary.hostBuckets ?? []),
-          // The fallback calendar is a real read too: an old host that
-          // rejected the year can still surface a host (active e.g. 60 days
-          // ago) that neither the directory nor the 30-day window knows.
-          ...(activityFallbackQuery.data?.summary.hostBuckets ?? []),
         ].map((bucket) => bucket.hostId),
       ),
-    [query.data, activityQuery.data, activityFallbackQuery.data],
+    [query.data, activityQuery.data],
   );
   // Host ids learned from the last UNFILTERED response.
   //
@@ -326,8 +414,7 @@ export function UsageSummaryPanel(props: UsageSummaryPanelProps): ReactNode {
   // can still answer from a cached stand-in key, but the body shows only its
   // loading placeholder, so there is no region to capture.
   const exportReady =
-    ownerReady &&
-    usageExportLanesSettled(query, activityQuery, activityFallbackQuery);
+    ownerReady && usageExportLanesSettled(query, activityQuery);
   const { pendingAction, copyImage, shareImage, downloadImage } =
     useUsageImageExport({
       getExportNode: () =>
@@ -335,20 +422,40 @@ export function UsageSummaryPanel(props: UsageSummaryPanelProps): ReactNode {
           USAGE_EXPORT_REGION_SELECTOR,
         ) ?? null,
       fileName: `traycer-usage-${String(windowDays)}d.png`,
+      subject: "usage",
       heading: "Usage",
-      // The metric belongs in the subheading because its toggle sits OUTSIDE
-      // the capture region: the chart and the activity calendar both obey it,
-      // so a tokens-mode capture is a page of magnitudes with nothing naming
-      // what they measure - a reader would take them for dollars. The date
-      // range alone describes only half the scope of what the image shows.
-      // The owner picker sits outside the capture region too.
+      // The metric belongs in the subheading: the chart and the activity
+      // calendar both obey it, and only the chart has the toggle beside it,
+      // so without it a tokens-mode calendar is a page of magnitudes a reader
+      // would take for dollars. The date range alone describes only half the
+      // scope of what the image shows. The owner picker sits outside the
+      // capture region.
       subheading: usageExportSubheading(
         usageExportOwnerName(ownerControl, resolvedOwner),
-        `${dateRangeLabel} · ${USAGE_METRIC_LABELS[metric]}`,
+        `${formatDateRangeLabel(days)} · ${USAGE_METRIC_LABELS[metric]}`,
       ),
       errorSource: "Usage settings",
       analyticsSource: "settings",
     });
+  const models = (
+    <UsageSummaryPanelBody
+      ownerReady={ownerReady}
+      query={query}
+      activityQuery={activityQuery}
+      metric={metric}
+      onMetricChange={setMetric}
+      days={days}
+      breakdownGroupBy={breakdownGroupBy}
+      onBreakdownGroupByChange={setBreakdownGroupBy}
+      chartGroupBy={chartGroupBy}
+      onChartGroupByChange={setChartGroupBy}
+      hostNames={props.hostNames}
+      currentHostId={props.currentHostId}
+      hostScopeName={
+        hostId === null ? null : resolveUsageHostName(hostId, props.hostNames)
+      }
+    />
+  );
   return (
     <div ref={panelRef} className="flex w-full max-w-4xl flex-col gap-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -365,98 +472,187 @@ export function UsageSummaryPanel(props: UsageSummaryPanelProps): ReactNode {
             onChange={setWindowDays}
             triggerClassName={undefined}
           />
-          <UsageHostFilter
-            options={hostOptions}
-            hostId={hostId}
-            onChange={setHostId}
-            pinnedToHostName={pinnedToHostName}
-          />
-          <span
-            className="text-ui-xs text-muted-foreground"
-            data-testid="usage-date-range-label"
-          >
-            {dateRangeLabel}
-          </span>
-        </div>
-        <div className="flex items-center gap-1.5">
-          <UsageMetricToggle metric={metric} onChange={setMetric} />
-          <UsageExportImageActions
-            exportReady={exportReady}
-            pendingAction={pendingAction}
-            copyImage={copyImage}
-            shareImage={shareImage}
-            downloadImage={downloadImage}
-            testIdPrefix="usage"
-            variant="icon"
-            buttonClassName={undefined}
+          {/* Charges are the account's, never one computer's, so the pick
+              waits here for Models. */}
+          {pane === "models" ? (
+            <UsageHostFilter
+              options={hostOptions}
+              hostId={hostId}
+              onChange={setHostId}
+              pinnedToHostName={pinnedToHostName}
+            />
+          ) : null}
+          <UsageDateRange
+            client={props.client}
+            sandboxOwner={sandboxOwner}
+            windowDays={windowDays}
+            pane={pane}
+            modelDays={days}
           />
         </div>
+        {pane === "models" ? (
+          <div className="flex items-center gap-1.5">
+            <UsageExportImageActions
+              exportReady={exportReady}
+              pendingAction={pendingAction}
+              copyImage={copyImage}
+              shareImage={shareImage}
+              downloadImage={downloadImage}
+              testIdPrefix="usage"
+              variant="icon"
+              buttonClassName={undefined}
+            />
+          </div>
+        ) : null}
       </div>
-      <AccountSandboxUsage
+      <UsagePanes
         client={props.client}
-        owner={resolvedOwner}
+        sandboxOwner={sandboxOwner}
         windowDays={windowDays}
-        hostId={hostId}
-        plane={plane}
-        model={query.isError ? null : (query.data ?? null)}
-      />
-      <UsageSummaryPanelBody
-        ownerReady={ownerReady}
-        query={query}
-        activityQuery={activityQuery}
-        activityFallbackQuery={activityFallbackQuery}
-        metric={metric}
-        days={days}
-        breakdownGroupBy={breakdownGroupBy}
-        onBreakdownGroupByChange={setBreakdownGroupBy}
-        chartGroupBy={chartGroupBy}
-        onChartGroupByChange={setChartGroupBy}
-        hostNames={props.hostNames}
-        currentHostId={props.currentHostId}
-        hostScopeName={
-          hostId === null ? null : resolveUsageHostName(hostId, props.hostNames)
-        }
+        pane={pane}
+        onPaneChange={setPane}
+        selectedSandboxId={selectedSandboxId}
+        onSelectSandboxId={onSelectSandboxId}
+        models={models}
       />
     </div>
   );
 }
 
-interface AccountSandboxUsageProps {
+/** The days the open pane covers, as its own read reports them. */
+function UsageDateRange(props: {
   readonly client: HostClient<HostRpcRegistry> | null;
-  readonly owner: UsageOwnerScope | null;
+  readonly sandboxOwner: UsageOwnerScope | null;
   readonly windowDays: number;
-  readonly hostId: string | null;
-  readonly plane: "local-only" | null;
-  readonly model: UsageSummaryResponse | null;
+  readonly pane: UsagePane;
+  readonly modelDays: readonly string[];
+}): ReactNode {
+  if (props.pane === "models" || props.sandboxOwner === null)
+    return <UsageDateRangeLabel days={props.modelDays} />;
+  return (
+    <SandboxDateRange
+      client={props.client}
+      owner={props.sandboxOwner}
+      windowDays={props.windowDays}
+      modelDays={props.modelDays}
+    />
+  );
 }
 
-function useAccountSandboxReport(props: AccountSandboxUsageProps) {
-  const enabled =
-    props.owner !== null && props.hostId === null && props.plane === null;
-  const targetHostId = props.client?.getActiveHostId() ?? null;
+function SandboxDateRange(props: {
+  readonly client: HostClient<HostRpcRegistry> | null;
+  readonly owner: UsageOwnerScope;
+  readonly windowDays: number;
+  readonly modelDays: readonly string[];
+}): ReactNode {
+  const { query, timezone } = useAccountSandboxReport(props);
+  // Both reads take the same period, so the model read's days stand in until
+  // the charges answer.
+  const days =
+    query.data === undefined
+      ? props.modelDays
+      : lastNCalendarDays(
+          props.windowDays,
+          timezone,
+          query.data.window.toAtMs - 1,
+        );
+  return <UsageDateRangeLabel days={days} />;
+}
+
+function UsageDateRangeLabel(props: {
+  readonly days: readonly string[];
+}): ReactNode {
+  return (
+    <span
+      className="text-ui-xs text-muted-foreground"
+      data-testid="usage-date-range-label"
+    >
+      {formatDateRangeLabel(props.days)}
+    </span>
+  );
+}
+
+function UsagePanes(props: {
+  readonly client: HostClient<HostRpcRegistry> | null;
+  /** `null` draws the Models pane with no tabs. */
+  readonly sandboxOwner: UsageOwnerScope | null;
+  readonly windowDays: number;
+  readonly pane: UsagePane;
+  readonly onPaneChange: (pane: UsagePane) => void;
+  readonly selectedSandboxId: string | null;
+  readonly onSelectSandboxId: (sandboxId: string | null) => void;
+  readonly models: ReactNode;
+}): ReactNode {
+  if (props.sandboxOwner === null) return props.models;
+  return (
+    <Tabs
+      value={props.pane}
+      onValueChange={(value) => {
+        if (value === "models" || value === "sandboxes")
+          props.onPaneChange(value);
+      }}
+      className="gap-5"
+    >
+      <TabsList
+        variant="line"
+        size="wrap"
+        className="w-full"
+        aria-label="Usage"
+      >
+        <TabsTrigger value="models">Models</TabsTrigger>
+        <TabsTrigger value="sandboxes">Sandboxes</TabsTrigger>
+      </TabsList>
+      <TabsContent value="models">{props.models}</TabsContent>
+      <TabsContent value="sandboxes" className="flex flex-col gap-5">
+        <AccountSandboxUsage
+          client={props.client}
+          owner={props.sandboxOwner}
+          windowDays={props.windowDays}
+          selectedSandboxId={props.selectedSandboxId}
+          onSelectSandboxId={props.onSelectSandboxId}
+        />
+      </TabsContent>
+    </Tabs>
+  );
+}
+
+interface AccountSandboxUsageProps {
+  readonly client: HostClient<HostRpcRegistry> | null;
+  readonly owner: UsageOwnerScope;
+  readonly windowDays: number;
+  readonly selectedSandboxId: string | null;
+  readonly onSelectSandboxId: (sandboxId: string | null) => void;
+}
+
+function useAccountSandboxReport(props: {
+  readonly client: HostClient<HostRpcRegistry> | null;
+  readonly owner: UsageOwnerScope;
+  readonly windowDays: number;
+}) {
+  const targetHostId = useRequesterHostId(props.client);
   const pool = targetHostId === POOL_HOST_ID;
   const support = useHostMethodSupport(
     targetHostId,
     "host.usage.sandboxSummary",
   );
-  const query = useSandboxUsageSummary({
+  const pages = useSandboxUsagePages({
     client: props.client,
-    epicId: null,
-    owner: props.owner,
+    scope: { epicId: null, owner: props.owner },
     windowDays: props.windowDays,
-    enabled: enabled && (!pool || support === true),
+    sortBy: "charge",
+    pageRows: SANDBOX_USAGE_PAGE_ROWS,
+    enabled: !pool || support === true,
     membershipKey: null,
   });
   return {
-    resourceOwner: enabled ? props.owner : null,
     targetHostId,
-    query,
-    loading: query.isLoading || (enabled && pool && support === null),
+    ...pages,
+    loading: pages.query.isLoading || (pool && support === null),
   };
 }
 
 function AccountSandboxUsage(props: AccountSandboxUsageProps): ReactNode {
-  const { resourceOwner, targetHostId, query, loading } =
+  const { targetHostId, query, timezone, todayDate, unread, paging, loading } =
     useAccountSandboxReport(props);
   const viewerId = useCloudChatViewerId();
   const ownerScope = JSON.stringify(props.owner);
@@ -467,7 +663,7 @@ function AccountSandboxUsage(props: AccountSandboxUsageProps): ReactNode {
       targetHostId,
       ownerScope,
       windowDays: props.windowDays,
-      timezone: query.timezone,
+      timezone,
     }),
     [
       props.client,
@@ -475,60 +671,52 @@ function AccountSandboxUsage(props: AccountSandboxUsageProps): ReactNode {
       targetHostId,
       ownerScope,
       props.windowDays,
-      query.timezone,
+      timezone,
     ],
   );
   const [pending, setPending] = useState<typeof scope | null>(null);
   const retrying = query.isFetching && pending === scope;
-  const error = query.error;
+  // A later page that failed is retried by its own "Show more".
+  const error = unread ? query.error : null;
   const transportError = error !== null && isTransientHostRpcFailure(error);
-  const retryable = sandboxUsageRetryable(error, transportError);
-  return (
-    <>
-      <SandboxUsageSummary
-        scope="account"
-        summary={!query.isError ? (query.data ?? null) : null}
-        loading={loading}
-        model={props.model}
-        onSelect={null}
-      />
-      {resourceOwner !== null && !isMobileApp() ? (
-        <SandboxResourcesSummary
-          key={ownerScope}
-          client={props.client}
-          owner={resourceOwner}
-          windowDays={props.windowDays}
-          timezone={query.timezone}
-        />
-      ) : null}
-      {query.isEnabled && (retryable || retrying) ? (
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          aria-label="Retry sandbox usage"
-          disabled={query.isFetching}
-          aria-busy={query.isFetching}
-          onClick={() => {
+  const coverageUnavailable = !unread && query.data?.coverage === "unavailable";
+  const retryable =
+    sandboxUsageRetryable(error, transportError) || coverageUnavailable;
+  const summaryLoading = loading && !retrying;
+  const summaryRefreshing = query.isFetching && !paging.loadingMore;
+  const unavailableRetry =
+    query.isEnabled && (retryable || retrying)
+      ? {
+          retrying: query.isFetching,
+          onRetry: () => {
             if (transportError && targetHostId !== null)
               redialHostForRetry(targetHostId);
             setPending(scope);
             void query.refetch({ cancelRefetch: false }).finally(() => {
               setPending((current) => (current === scope ? null : current));
             });
-          }}
-        >
-          {query.isFetching ? (
-            <AgentSpinningDots
-              className={undefined}
-              testId={undefined}
-              variant={undefined}
-            />
-          ) : null}
-          Retry
-        </Button>
-      ) : null}
-    </>
+          },
+        }
+      : null;
+  return (
+    <SandboxUsageSummary
+      // One owner's selection is not another's.
+      key={ownerScope}
+      scope="account"
+      summary={query.isEnabled && !unread ? (query.data ?? null) : null}
+      loading={summaryLoading}
+      paging={paging}
+      client={props.client}
+      owner={props.owner}
+      windowDays={props.windowDays}
+      timezone={timezone}
+      todayDate={todayDate}
+      selectedSandboxId={props.selectedSandboxId}
+      onSelectSandboxId={props.onSelectSandboxId}
+      summaryRefreshing={summaryRefreshing}
+      onRefreshSummary={() => query.refetch({ cancelRefetch: true })}
+      unavailableRetry={unavailableRetry}
+    />
   );
 }
 
@@ -539,7 +727,8 @@ function sandboxUsageRetryable(
   return (
     transportError ||
     (error?.code === "RPC_ERROR" &&
-      error.message === "Sandbox usage is unavailable")
+      (error.message === "Sandbox usage is unavailable" ||
+        error.message === LATER_PAGE_UNAVAILABLE_MESSAGE))
   );
 }
 
@@ -611,16 +800,15 @@ function UsageSummaryPanelBody(props: {
   readonly ownerReady: boolean;
   readonly query: UsageSummaryQueryResult;
   /**
-   * The fixed-year activity read. The WHOLE result, not just its data: the
+   * The selected activity read. The WHOLE result, not just its data: the
    * page-level Retry refetches the primary window query only, so handing
    * this one's `data` alone would drop a failed activity read on the floor
    * - the section would silently vanish with no explanation and no way
    * back. It stays SECONDARY (its own inline error, never the page's).
    */
   readonly activityQuery: UsageSummaryQueryResult;
-  /** The narrower read that runs only once {@link activityQuery} has failed. */
-  readonly activityFallbackQuery: UsageSummaryQueryResult;
   readonly metric: UsageMetric;
+  readonly onMetricChange: (metric: UsageMetric) => void;
   readonly days: readonly string[];
   readonly breakdownGroupBy: UsageBreakdownGroupBy;
   readonly onBreakdownGroupByChange: (groupBy: UsageBreakdownGroupBy) => void;
@@ -636,8 +824,8 @@ function UsageSummaryPanelBody(props: {
     ownerReady,
     query,
     activityQuery,
-    activityFallbackQuery,
     metric,
+    onMetricChange,
     days,
     breakdownGroupBy,
     onBreakdownGroupByChange,
@@ -725,7 +913,6 @@ function UsageSummaryPanelBody(props: {
         data-testid="usage-export-region"
       >
         <div className="flex flex-col gap-3">
-          <span className="text-ui-xs text-muted-foreground">Models</span>
           <UsageCostFigure
             totals={summary.totals}
             coverage={coverage}
@@ -757,7 +944,8 @@ function UsageSummaryPanelBody(props: {
           )}
         </div>
         <div className="flex flex-col gap-2">
-          <div className="flex justify-end">
+          <div className="flex flex-wrap justify-end gap-2">
+            <UsageMetricToggle metric={metric} onChange={onMetricChange} />
             <UsageChartGroupByToggle
               groupBy={chartGroupBy}
               onChange={onChartGroupByChange}
@@ -778,7 +966,6 @@ function UsageSummaryPanelBody(props: {
         </div>
         <UsageActivitySection
           query={activityQuery}
-          fallbackQuery={activityFallbackQuery}
           metric={metric}
           currentHostId={currentHostId}
         />
@@ -816,17 +1003,12 @@ function UsageSummaryPanelBody(props: {
  */
 function UsageActivitySection(props: {
   readonly query: UsageSummaryQueryResult;
-  readonly fallbackQuery: UsageSummaryQueryResult;
   readonly metric: UsageMetric;
   /** The host the panel's client reads through, which Retry asks to redial. */
   readonly currentHostId: string | null;
 }): ReactNode {
-  const { query, fallbackQuery, metric, currentHostId } = props;
-  // A host too old for the year window answers the narrower read instead -
-  // a shorter calendar, not an error. The fallback query is only ever
-  // ENABLED for that classified rejection (see `isWindowTooWideError`), so
-  // its data can't paper over an unrelated year-read failure.
-  const data = query.data ?? fallbackQuery.data;
+  const { query, metric, currentHostId } = props;
+  const { data, error } = query;
   if (data !== undefined) {
     return (
       <div className="flex flex-col gap-2" data-testid="usage-activity-section">
@@ -846,17 +1028,15 @@ function UsageActivitySection(props: {
       </div>
     );
   }
-  const displayedError = usageActivityDisplayedError(query, fallbackQuery);
-  if (displayedError !== null) {
+  if (error !== null) {
     return (
       <div className="flex flex-col gap-2" data-testid="usage-activity-section">
         <h3 className="text-ui-sm font-medium text-foreground">Activity</h3>
         <UsageErrorCard
-          error={displayedError}
+          error={error}
           onRetry={() => {
             if (currentHostId !== null) redialHostForRetry(currentHostId);
             void query.refetch();
-            void fallbackQuery.refetch();
           }}
         />
       </div>
@@ -865,60 +1045,13 @@ function UsageActivitySection(props: {
   return null;
 }
 
-/**
- * The error the activity section puts on screen, or `null` when it has none
- * to show yet.
- *
- * The year read failed for a reason the fallback does not exist for, or the
- * fallback itself failed too - either way the section owes the reader an
- * explanation and a way back, never a silent gap. A classified
- * too-wide-window rejection with the fallback still in flight is NOT that
- * state: the narrower read is the answer to it, so the section waits.
- *
- * Once that narrower read has failed too, the FALLBACK's error is the one
- * shown. The too-wide rejection is by then a resolved fact about the host's
- * age, not a problem the reader can act on - it says the year window was
- * refused, while what actually broke is whatever stopped the quarter.
- */
-function usageActivityDisplayedError(
-  query: UsageSummaryQueryResult,
-  fallbackQuery: UsageSummaryQueryResult,
-): HostRpcError | null {
-  const error = query.error;
-  if (error === null) return null;
-  if (isWindowTooWideError(error)) return fallbackQuery.error;
-  return error;
-}
-
-/**
- * Whether the activity lane has reached a state it actually RENDERS - the
- * calendar from either read, or the error card above. Anything else is the
- * section's loading branch, which draws nothing.
- *
- * Shared with the export gate rather than restated there: a second notion of
- * "settled" would drift from the branching in {@link UsageActivitySection},
- * and the failure that drift produces is invisible - an image that captured
- * the gap where the calendar was about to appear.
- */
-function usageActivityLaneSettled(
-  query: UsageSummaryQueryResult,
-  fallbackQuery: UsageSummaryQueryResult,
-): boolean {
-  return (
-    (query.data ?? fallbackQuery.data) !== undefined ||
-    usageActivityDisplayedError(query, fallbackQuery) !== null
-  );
-}
-
-/** The primary read answered and the activity lane is at rest. */
 function usageExportLanesSettled(
   query: UsageSummaryQueryResult,
-  activityQuery: UsageSummaryQueryResult,
-  activityFallbackQuery: UsageSummaryQueryResult,
+  activity: UsageSummaryQueryResult,
 ): boolean {
   return (
     query.data !== undefined &&
-    usageActivityLaneSettled(activityQuery, activityFallbackQuery)
+    (activity.data !== undefined || activity.error !== null)
   );
 }
 

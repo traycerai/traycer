@@ -10,9 +10,13 @@ import { keylessDirectoryPq } from "@traycer-clients/shared/test-fixtures/remote
  */
 import { createElement, type ReactNode } from "react";
 import { cleanup, renderHook, waitFor } from "@testing-library/react";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { createAppQueryClient } from "@/lib/query-client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import type { CompatibleChatRecordSummary } from "@traycer/protocol/host/epic/chat-records";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import { poolEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
 import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import {
   installHostConnectionRegistrySource,
@@ -49,6 +53,8 @@ const CHAT_ID = "chat-created";
 const harness = vi.hoisted(() => ({
   armChats: [] as CloudChatSummary[],
   ownerReachability: "reachable" as "reachable" | "unreachable",
+  /** The host list of a build with a pool; `null` in a build without one. */
+  poolBuildHosts: null as ReadonlyArray<HostDirectoryEntry> | null,
 }));
 
 vi.mock("@tanstack/react-router", () => ({
@@ -81,11 +87,14 @@ vi.mock("@/stores/epics/canvas/store", async (importOriginal) => {
     await importOriginal<typeof import("@/stores/epics/canvas/store")>();
   const canvasStore = {
     renameTab: () => undefined,
-    applyNestedRouteFocus: () => undefined,
+    applyNestedRouteFocus: () => true,
     closeCanvasTab: () => undefined,
     retireSeededOpenerPane: () => undefined,
     closedTilePayloadsByTabId: {},
+    selfDeletedArtifactIds: new Set<string>(),
+    unmarkArtifactSelfDeleted: vi.fn(),
     pendingCreateArtifactIds: new Set<string>(),
+    canvasByTabId: {},
   };
   const emptyCanvas = {
     root: null,
@@ -125,7 +134,38 @@ vi.mock("@/lib/epic-auto-open", () => ({
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
   useHostClient: () => null,
+  useHostBinding: () =>
+    harness.poolBuildHosts === null
+      ? null
+      : {
+          directory: {
+            findById: (hostId: string) =>
+              harness.poolBuildHosts?.find((host) => host.hostId === hostId) ??
+              null,
+            onChange: () => ({ dispose: () => undefined }),
+            hasConcludedDiscovery: () => true,
+            awaitsFirstListing: () => false,
+            hasFailedDiscovery: () => false,
+          },
+        },
 }));
+
+vi.mock(
+  "@traycer-clients/shared/host-client/host-rpc-routing",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@traycer-clients/shared/host-client/host-rpc-routing")
+      >();
+    return {
+      ...actual,
+      readProcessHostRpcTierPlan: () =>
+        harness.poolBuildHosts === null
+          ? actual.NO_POOL_HOST_RPC_TIER_PLAN
+          : actual.createHostRpcTierPlan(poolEntry),
+    };
+  },
+);
 
 vi.mock("@/hooks/agent/use-host-reachability", () => ({
   useHostReachability: () => ({ status: harness.ownerReachability }),
@@ -147,6 +187,7 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", () => ({
     error: null,
   }),
   useCloudChatHasCloudAuthorization: () => true,
+  useCloudChatViewerId: () => "",
   isCloudChatListSettled: () => true,
   cloudChatListAuthorizesRecordSweep: () => true,
 }));
@@ -247,11 +288,16 @@ function beginStandIn(handle: OpenedStoreForTest): void {
 }
 
 function mountRouteSync(handle: OpenedStoreForTest) {
+  const queryClient = createAppQueryClient();
   const wrapper = (props: { readonly children: ReactNode }): ReactNode =>
     createElement(
-      EpicSessionContext.Provider,
-      { value: handle },
-      props.children,
+      QueryClientProvider,
+      { client: queryClient },
+      createElement(
+        EpicSessionContext.Provider,
+        { value: handle },
+        props.children,
+      ),
     );
   return renderHook(
     (intent: EpicRouteFocusIntent) => {
@@ -325,6 +371,7 @@ let handle: OpenedStoreForTest;
 beforeEach(() => {
   harness.armChats = [];
   harness.ownerReachability = "reachable";
+  harness.poolBuildHosts = null;
   signedInAs(CREATOR);
   handle = newSession();
 });
@@ -365,6 +412,7 @@ describe("route sync and the environment arm's copy of a just-created chat", () 
         ownerTeamId: "team-1",
       },
     };
+    harness.poolBuildHosts = [sandbox];
     installHostConnectionRegistrySource({
       directory: {
         findById: (hostId) => (hostId === TEAM_HOST ? sandbox : null),
@@ -391,6 +439,7 @@ describe("route sync and the environment arm's copy of a just-created chat", () 
       evicted: false,
       pendingMove: false,
       ownerEpoch: 0,
+      head: { headSha256: "a".repeat(64), throughRecordSeq: 1, publishedAt: 2 },
     };
     handle.store.getState().applyChatRecords([environmentRow], null);
 

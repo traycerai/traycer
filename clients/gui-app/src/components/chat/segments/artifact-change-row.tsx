@@ -17,6 +17,7 @@ import { useIsLooseFileArtifact } from "@/lib/epic-selectors";
 import { cn } from "@/lib/utils";
 import type { ArtifactChangeRow as ArtifactChangeRowModel } from "@/stores/composer/chat-store";
 import { OpenFullDiffControl } from "./open-full-diff-control";
+import { OpenableArtifactTitle } from "./openable-artifact-title";
 import { SegmentRow } from "./segment-row";
 import { SnapshotHashInlineDiff } from "./snapshot-hash-inline-diff";
 import {
@@ -236,30 +237,7 @@ function ArtifactRowTitle(props: {
         ·
       </span>
       {display.canOpen ? (
-        // role=button span (not a nested <button>) because SegmentRow already
-        // wraps the header in a CollapsibleTrigger button.
-        <StartTruncatedText
-          role="button"
-          tabIndex={0}
-          onClick={(event) => {
-            event.stopPropagation();
-            display.openArtifact();
-          }}
-          onKeyDown={(event) => {
-            if (event.key !== "Enter" && event.key !== " ") return;
-            event.preventDefault();
-            event.stopPropagation();
-            display.openArtifact();
-          }}
-          className={cn(
-            "min-w-0 flex-1 text-ui-sm text-foreground/85",
-            "hover:text-foreground hover:underline underline-offset-2",
-            "focus-visible:underline focus-visible:outline-none",
-            "cursor-pointer",
-          )}
-        >
-          {display.title}
-        </StartTruncatedText>
+        <OpenableArtifactTitle display={display} className="text-ui-sm" />
       ) : (
         <StartTruncatedText
           className={cn(

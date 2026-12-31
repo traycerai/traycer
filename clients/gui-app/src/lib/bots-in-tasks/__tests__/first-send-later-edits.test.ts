@@ -4,6 +4,8 @@
  * belong to. Over the rig in `first-send-test-support.ts`.
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { File as NodeFile } from "node:buffer";
+import { IDBObjectStore as FakeIDBObjectStore } from "fake-indexeddb";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatDraft } from "@/stores/task-bots/chat-draft-store";
 import {
@@ -14,6 +16,7 @@ import {
   type Rig,
   THREAD_TARGET,
   USER,
+  SETTINGS,
   created,
   doc,
   held,
@@ -26,7 +29,258 @@ import {
 
 beforeEach(startFirstSendTest);
 
+async function prepareSentDraftQueue(draft: ChatDraft, text: string) {
+  // Load these from the same fresh module graph as `sendOf`: that is the
+  // renderer window whose durable handoff this first send is moving.
+  const handoffs = await import("@/stores/epics/initial-chat-handoff-store");
+  const scope = {
+    hostId: HOST,
+    userId: USER,
+    epicId: EPIC,
+    sentDraftId: draft.id,
+  };
+  handoffs.openSentDraft({
+    ...scope,
+    draftId: draft.id,
+    chatId: draft.chatId,
+    content: draft.content,
+    browserAnnotations: [],
+    settings: SETTINGS,
+    worktreeIntent: null,
+    messageId: draft.messageId,
+    clientActionId: draft.clientActionId,
+    createdAt: 1,
+  });
+  const key = handoffs.initialChatHandoffKey(scope);
+  const preview = handoffs.useInitialChatHandoffStore
+    .getState()
+    .sentDrafts.get(draft.id);
+  if (!preview) throw new Error("Missing opening");
+  expect(
+    handoffs.saveSentDraftQueue({
+      ...preview,
+      ...scope,
+      key,
+      status: "sending",
+      followUps: [
+        {
+          text,
+          content: doc(text),
+          messageId: "second",
+          clientActionId: "second-action",
+        },
+      ],
+    }),
+  ).toBe(true);
+  return { handoffs, scope, key };
+}
+
 describe("an edit made while the first Send is out", () => {
+  it("keeps the sent picture only for the confirmed thread, even after another edit", async () => {
+    const r = await rig();
+    const { chatPictureScope, withSentPictures, clearSentPictures } =
+      await import("@/lib/attachments/sent-chat-pictures");
+    const { sha256Hex } = await import("@/lib/composer/landing-image-store");
+    const { bytesToBase64 } = await import("@/lib/composer/image-base64");
+    const bytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 1]);
+    const hash = await sha256Hex(bytes);
+    const draft = await r.store.createChatDraft(
+      {
+        ...THREAD_TARGET,
+        thread: { botChatId: BOT, anchorMessageId: "m-1", anchorAt: 3 },
+      },
+      null,
+    );
+    await r.store.editChatDraft(draft, {
+      content: {
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [
+              {
+                type: "imageAttachment",
+                attrs: {
+                  id: "one",
+                  fileName: "one.png",
+                  mimeType: "image/png",
+                  b64content: bytesToBase64(bytes),
+                },
+              },
+            ],
+          },
+        ],
+      },
+    });
+    const { dispatch, started, answer } = held();
+    const sending = sendOf(r, await stored(r, draft), dispatch);
+    await started;
+    const read = (chatId: string) =>
+      withSentPictures({
+        scopeKey: chatPictureScope({ hostId: HOST, epicId: EPIC, chatId }),
+        fetch: () => Promise.reject(new Error("still missing")),
+      }).fetch(hash, new AbortController().signal);
+    await expect(read(draft.chatId)).rejects.toThrow("still missing");
+    await r.store.editChatDraft(await stored(r, draft), {
+      content: doc("the next message"),
+    });
+    answer({ chatId: "existing-thread", resolution: "appended" });
+    await sending;
+    await expect(read(draft.chatId)).rejects.toThrow("still missing");
+    await expect(read("existing-thread")).resolves.toEqual({
+      bytes,
+      mediaType: "image/png",
+    });
+    clearSentPictures();
+  });
+
+  it("keeps the queued text on its stable sent draft when an anchored thread redirects", async () => {
+    const r = await rig();
+    const anchor = await r.store.createChatDraft(
+      {
+        ...THREAD_TARGET,
+        thread: { botChatId: BOT, anchorMessageId: "m-1", anchorAt: 3 },
+      },
+      null,
+    );
+    await r.store.editChatDraft(anchor, { content: doc("thread words") });
+    const draft = await stored(r, anchor);
+    const { dispatch, started, answer } = held();
+    const sending = sendOf(r, draft, dispatch);
+    await started;
+    const submittedRevision = (await stored(r, draft)).submission?.revision;
+    const { handoffs, scope, key } = await prepareSentDraftQueue(
+      draft,
+      "follow the redirected thread",
+    );
+
+    answer({ chatId: "redirected-thread", resolution: "appended" });
+    await sending;
+
+    const after = await stored(r, draft);
+    expect(after.id).toBe(draft.id);
+    expect(after.destination).toBe("redirected-thread");
+    expect(after.submission?.request.chatId).toBe(draft.chatId);
+    expect(after.submission?.revision).toBe(submittedRevision);
+    expect(
+      handoffs.selectSentDraftQueue(
+        handoffs.useInitialChatHandoffStore.getState(),
+        scope,
+        "redirected-thread",
+      ),
+    ).toMatchObject({
+      key,
+      sentDraftId: draft.id,
+      chatId: "redirected-thread",
+      followUps: [{ text: "follow the redirected thread" }],
+    });
+  });
+
+  it("returns queued words and a later edit if readiness is lost before the first RPC", async () => {
+    const r = await rig();
+    const draft = await typed(r, THREAD_TARGET, "opening");
+    const box = await import("@/lib/bots-in-tasks/sent-draft-box");
+    box.takeSentText(draft, draft.content);
+    const pause = Promise.withResolvers<void>();
+    const claimed = Promise.withResolvers<void>();
+    const sending = r.send.sendChatDraft(draft, {
+      settings: null,
+      showsAnotherPick: false,
+      threadIsAway: false,
+      workspaceMode: null,
+      flushLocalDraft: null,
+      readPendingEdit: (latest, destination) =>
+        box.laterEdit(draft, latest, destination),
+      onFlushError: null,
+      dispatch: async () => {
+        claimed.resolve();
+        await pause.promise;
+        throw new r.send.FirstSendValidationError(
+          "Check the model before sending.",
+        );
+      },
+    });
+    await claimed.promise;
+    const { handoffs, scope } = await prepareSentDraftQueue(draft, "queued");
+    box.writeLaterText(draft.id, doc("editing"));
+    pause.resolve();
+    await sending;
+    const saved = await stored(r, draft);
+    expect(saved.submission).toBeNull();
+    expect(saved.issue).toBeNull();
+    expect(saved.content.content).toEqual([
+      ...(doc("opening").content ?? []),
+      ...(doc("queued").content ?? []),
+      ...(doc("editing").content ?? []),
+    ]);
+    expect(
+      handoffs.selectSentDraftQueue(
+        handoffs.useInitialChatHandoffStore.getState(),
+        scope,
+        draft.chatId,
+      ),
+    ).toBeNull();
+    box.forgetSentText(draft.id);
+  });
+
+  it("keeps a real follow-up queue through refused creation, reload and Retry", async () => {
+    const r = await rig();
+    const draft = await typed(r, THREAD_TARGET, "thread words");
+    const { dispatch, started, answer } = held();
+    const sending = sendOf(r, draft, dispatch);
+    await started;
+    const { handoffs, scope, key } = await prepareSentDraftQueue(
+      draft,
+      "keep this behind the first message",
+    );
+
+    answer({
+      chatId: draft.chatId,
+      refusal: {
+        kind: "local-store-unavailable",
+        message: "The store is closed.",
+        remedy: "Reopen it.",
+      },
+    });
+    await sending;
+    const beforeRetry = handoffs.selectSentDraftQueue(
+      handoffs.useInitialChatHandoffStore.getState(),
+      scope,
+      draft.chatId,
+    );
+    expect(beforeRetry).toMatchObject({
+      key,
+      sentDraftId: draft.id,
+      status: "sending",
+      followUps: [{ text: "keep this behind the first message" }],
+    });
+
+    await handoffs.useInitialChatHandoffStore.persist.rehydrate();
+    const afterReload = handoffs.selectSentDraftQueue(
+      handoffs.useInitialChatHandoffStore.getState(),
+      scope,
+      draft.chatId,
+    );
+    expect(afterReload).toEqual(beforeRetry);
+
+    const retry = held();
+    const retrying = sendOf(r, await stored(r, draft), retry.dispatch);
+    await retry.started;
+    retry.answer({ chatId: draft.chatId, resolution: "created" });
+    await retrying;
+    expect(
+      handoffs.selectSentDraftQueue(
+        handoffs.useInitialChatHandoffStore.getState(),
+        scope,
+        draft.chatId,
+      ),
+    ).toMatchObject({
+      key,
+      sentDraftId: draft.id,
+      followUps: [{ text: "keep this behind the first message" }],
+    });
+  });
+
   it("is kept unsent, and the sent message stays the one that was frozen", async () => {
     const r = await rig();
     const draft = await typed(r, THREAD_TARGET, "sent words");
@@ -76,6 +330,8 @@ describe("an edit made while the first Send is out", () => {
 
     const sending = r.send.sendChatDraft(draft, {
       settings: null,
+      showsAnotherPick: false,
+      threadIsAway: false,
       workspaceMode: null,
       flushLocalDraft: async () => {
         flushing.resolve();
@@ -108,6 +364,8 @@ describe("an edit made while the first Send is out", () => {
     const markSavedMidFlush = vi.fn();
     await r.send.sendChatDraft(draftMidFlush, {
       settings: null,
+      showsAnotherPick: false,
+      threadIsAway: false,
       workspaceMode: null,
       flushLocalDraft: () => Promise.resolve(),
       readPendingEdit: () => ({
@@ -133,6 +391,8 @@ describe("an edit made while the first Send is out", () => {
     const onFlushErrorWithEdit = vi.fn();
     await r.send.sendChatDraft(draftRejectedWithEdit, {
       settings: null,
+      showsAnotherPick: false,
+      threadIsAway: false,
       workspaceMode: null,
       flushLocalDraft: () => Promise.reject(new Error("save failed")),
       readPendingEdit: () => ({
@@ -162,6 +422,8 @@ describe("an edit made while the first Send is out", () => {
     const onFlushErrorEmpty = vi.fn();
     await r.send.sendChatDraft(draftRejectedEmpty, {
       settings: null,
+      showsAnotherPick: false,
+      threadIsAway: false,
       workspaceMode: null,
       flushLocalDraft: () => Promise.reject(new Error("save failed")),
       readPendingEdit: () => null,
@@ -217,6 +479,11 @@ describe("a later edit once the sent chat is here", () => {
 
 describe("recovering a later edit after the sent chat's row arrives", () => {
   const DOCUMENT_BYTES = new Uint8Array([1, 2, 3, 4]);
+
+  beforeEach(() => {
+    // The draft store's copy of jsdom's own File loses its bytes.
+    vi.stubGlobal("File", NodeFile);
+  });
 
   /** A local file whose hash is the real digest of its bytes. */
   async function file(
@@ -316,10 +583,8 @@ describe("recovering a later edit after the sent chat's row arrives", () => {
     const r = await rig();
     const draft = await sentThenEdited(r, {}, doc("sent words, then more"));
     await rowArrives(draft, USER);
-    const upload = vi.fn(() => Promise.resolve());
 
     await r.send.recoverChatDraft(await stored(r, draft), {
-      uploadFiles: upload,
       flushLocalDraft: null,
       readPendingEdit: null,
     });
@@ -334,40 +599,41 @@ describe("recovering a later edit after the sent chat's row arrives", () => {
     ).toEqual(doc("sent words, then more"));
   });
 
-  it("uploads only the files the edit still references, and waits for the upload before it moves the edit", async () => {
+  it("keeps on this device the files the edit still names, held while the edit moves", async () => {
     const r = await rig();
     const kept = await file("notes.txt", DOCUMENT_BYTES);
     const removed = await file("removed.txt", new Uint8Array([5, 5, 5]));
     const edited = withAttachment("sent words, then more", kept);
     const draft = await sentThenEdited(r, { files: [kept, removed] }, edited);
     await rowArrives(draft, USER);
-    const upload = Promise.withResolvers<void>();
-    const asked = Promise.withResolvers<ChatDraft["files"]>();
-    const uploader = vi.fn((files: ChatDraft["files"]) => {
-      asked.resolve(files);
-      return upload.promise;
-    });
-    const { readComposerDraftSnapshot } =
-      await import("@/stores/composer/composer-draft-store");
-    const address = { epicId: EPIC, chatId: draft.chatId };
+    const images = await import("@/lib/composer/landing-image-store");
+    const { markLandingDraftsReady } =
+      await import("@/lib/composer/landing-image-gc");
+    const { keptBySweep } =
+      await import("@/lib/composer/__tests__/draft-file-sweep");
+    markLandingDraftsReady();
+    const sweptWhileMoving: boolean[] = [];
 
-    const recovering = r.send.recoverChatDraft(await stored(r, draft), {
-      uploadFiles: uploader,
-      flushLocalDraft: null,
+    await r.send.recoverChatDraft(await stored(r, draft), {
+      flushLocalDraft: async () => {
+        sweptWhileMoving.push(await keptBySweep(kept.hash));
+      },
       readPendingEdit: null,
     });
-    expect((await asked.promise).map((f) => f.fileName)).toEqual(["notes.txt"]);
-    expect(readComposerDraftSnapshot(address).content).not.toEqual(edited);
-    expect((await stored(r, draft)).issue).toMatchObject({ code: "unsent" });
 
-    upload.resolve();
-    await recovering;
-
-    expect(readComposerDraftSnapshot(address).content).toEqual(edited);
+    expect(sweptWhileMoving).toEqual([true]);
+    const onDevice = await images.getImageBytes(kept.hash);
+    expect(Array.from(onDevice ?? [])).toEqual(Array.from(DOCUMENT_BYTES));
+    expect(await images.getImageBytes(removed.hash)).toBeUndefined();
+    const { readComposerDraftSnapshot } =
+      await import("@/stores/composer/composer-draft-store");
+    expect(
+      readComposerDraftSnapshot({ epicId: EPIC, chatId: draft.chatId }).content,
+    ).toEqual(edited);
     expect((await stored(r, draft)).issue).toBeNull();
   });
 
-  it("resolves, moves nothing and leaves the edit unsent when the upload fails", async () => {
+  it("leaves the text where it was when the device refuses a file, and moves it on the next transfer", async () => {
     const r = await rig();
     const attached = await file("notes.txt", DOCUMENT_BYTES);
     const edited = withAttachment("sent words, then more", attached);
@@ -375,20 +641,23 @@ describe("recovering a later edit after the sent chat's row arrives", () => {
     await rowArrives(draft, USER);
     const { readComposerDraftSnapshot } =
       await import("@/stores/composer/composer-draft-store");
-
-    await r.send.recoverChatDraft(await stored(r, draft), {
-      uploadFiles: () => Promise.reject(new Error("upload failed")),
-      flushLocalDraft: null,
-      readPendingEdit: null,
+    const address = { epicId: EPIC, chatId: draft.chatId };
+    // The file's write is the transfer's first one.
+    vi.spyOn(FakeIDBObjectStore.prototype, "put").mockImplementationOnce(() => {
+      throw new DOMException("no room", "QuotaExceededError");
     });
 
+    await r.send.recoverChatDraft(await stored(r, draft), null);
+
     const after = await stored(r, draft);
-    expect(after.destination).toBe(draft.chatId);
     expect(after.issue).toMatchObject({ code: "unsent" });
     expect(after.content).toEqual(edited);
-    expect(
-      readComposerDraftSnapshot({ epicId: EPIC, chatId: draft.chatId }).content,
-    ).not.toEqual(edited);
+    expect(readComposerDraftSnapshot(address).content).not.toEqual(edited);
+
+    await r.send.recoverChatDraft(after, null);
+
+    expect(readComposerDraftSnapshot(address).content).toEqual(edited);
+    expect((await stored(r, draft)).issue).toBeNull();
   });
 
   it("restores a crop's bytes under its hash when it moves the edit", async () => {
@@ -437,7 +706,6 @@ describe("recovering a later edit after the sent chat's row arrives", () => {
     await rowArrives(draft, USER);
 
     await r.send.recoverChatDraft(await stored(r, draft), {
-      uploadFiles: () => Promise.resolve(),
       flushLocalDraft: null,
       readPendingEdit: null,
     });
@@ -461,15 +729,12 @@ describe("recovering a later edit after the sent chat's row arrives", () => {
     const r = await rig();
     const draft = await sentThenEdited(r, {}, doc("sent words, then more"));
     await rowArrives(draft, USER);
-    const upload = vi.fn(() => Promise.resolve());
     await r.send.recoverChatDraft(await stored(r, draft), {
-      uploadFiles: upload,
       flushLocalDraft: null,
       readPendingEdit: null,
     });
 
     await r.send.recoverChatDraft(await stored(r, draft), {
-      uploadFiles: upload,
       flushLocalDraft: null,
       readPendingEdit: null,
     });
@@ -483,10 +748,8 @@ describe("recovering a later edit after the sent chat's row arrives", () => {
     const r = await rig();
     const draft = await sentThenEdited(r, {}, doc("sent words, then more"));
     await rowArrives(draft, "someone-else");
-    const upload = vi.fn(() => Promise.resolve());
 
     await r.send.recoverChatDraft(await stored(r, draft), {
-      uploadFiles: upload,
       flushLocalDraft: null,
       readPendingEdit: null,
     });
@@ -494,7 +757,6 @@ describe("recovering a later edit after the sent chat's row arrives", () => {
     const after = await stored(r, draft);
     expect(after.content).toEqual(doc("sent words, then more"));
     expect(after.issue).not.toBeNull();
-    expect(upload).not.toHaveBeenCalled();
   });
 });
 

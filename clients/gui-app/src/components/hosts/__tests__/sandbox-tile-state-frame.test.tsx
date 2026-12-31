@@ -21,7 +21,7 @@ import {
   QueryClientProvider,
   useMutation,
 } from "@tanstack/react-query";
-import type { ReactNode } from "react";
+import { useLayoutEffect, useRef, type ReactNode } from "react";
 import type { HostSandboxState } from "@traycer/protocol/host/host-status";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import type {
@@ -65,6 +65,13 @@ import {
 import { isDoorCoverDrawn } from "@/stores/host/drawn-door-cover-store";
 
 import { sandboxReplyProbe } from "@/hooks/sandboxes/__tests__/sandbox-list-reply";
+import {
+  clearBrowserGuestTilePlacement,
+  markBrowserGuestTile,
+  setBrowserGuestTilePlacement,
+  startPersistentBrowserGuestHost,
+} from "@/lib/browser-view/guest/persistent-browser-guest-host";
+import { FakeBrowserViewBridge } from "@/lib/browser-view/__tests__/fake-browser-view-bridge";
 
 const HOST_ID = "host-sbx-1";
 
@@ -182,6 +189,12 @@ import { useSandboxWakeForOpenedTile } from "@/hooks/sandboxes/use-sandbox-wake-
 import { sandboxFrozenClock } from "@/lib/sandboxes/sandbox-row-lines";
 import { useSandboxCosts } from "@/hooks/sandboxes/use-sandbox-costs-query";
 import { hostSandboxStateWord } from "@traycer/protocol/host/host-status";
+import {
+  clearSandboxPageRequest,
+  useSandboxPageRequestStore,
+} from "@/stores/sandboxes/sandbox-page-request-store";
+import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
+import { systemTabModalApiFixture } from "@/stores/tabs/__tests__/system-tab-modal-api-fixture";
 
 function registryItem(kind: "personal" | "sandbox"): HostListItem {
   return {
@@ -229,25 +242,38 @@ function setSandboxEntry(
   };
 }
 
-/** A tab-open wake in flight for the host, as `useSandboxWakeForOpenedTile` runs it. */
-function WakeInFlight(): ReactNode {
-  const wake = useMutation({
-    mutationKey: sandboxMutationKeys.wake(HOST_ID),
+/** A mutation pending under `mutationKey`, started by its button. */
+function InFlight(props: {
+  readonly mutationKey: readonly string[];
+  readonly testId: string;
+}): ReactNode {
+  const run = useMutation({
+    mutationKey: props.mutationKey,
     mutationFn: () => new Promise<void>(() => undefined),
   });
   return (
     <button
       type="button"
-      data-testid="start-wake"
-      data-pending={wake.isPending ? "true" : "false"}
-      onClick={() => wake.mutate()}
+      data-testid={props.testId}
+      data-pending={run.isPending ? "true" : "false"}
+      onClick={() => run.mutate()}
     >
-      wake
+      {props.testId}
     </button>
   );
 }
 
-function renderFrame(withWake: boolean) {
+/** A tab-open wake in flight for the host, as `useSandboxWakeForOpenedTile` runs it. */
+function wakeInFlight(): ReactNode {
+  return (
+    <InFlight
+      mutationKey={sandboxMutationKeys.wake(HOST_ID)}
+      testId="start-wake"
+    />
+  );
+}
+
+function renderFrame(inFlight: ReactNode) {
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false } },
   });
@@ -255,8 +281,8 @@ function renderFrame(withWake: boolean) {
   // identical element would let React skip the render that reads them again.
   const tree = (): ReactNode => (
     <QueryClientProvider client={queryClient}>
-      {withWake ? <WakeInFlight /> : null}
-      <SandboxTileStateFrame chat={null}>
+      {inFlight}
+      <SandboxTileStateFrame staysOpen={false}>
         <textarea data-testid="tile-body" />
       </SandboxTileStateFrame>
     </QueryClientProvider>
@@ -275,8 +301,8 @@ function renderClosedFrame(withWake: boolean) {
   });
   const tree = (): ReactNode => (
     <QueryClientProvider client={queryClient}>
-      {withWake ? <WakeInFlight /> : null}
-      <SandboxTileStateFrame chat={null}>
+      {withWake ? wakeInFlight() : null}
+      <SandboxTileStateFrame staysOpen={false}>
         <p data-testid="tile-closed-message">
           This sandbox is permanently closed.
         </p>
@@ -297,7 +323,7 @@ function renderChatFrame() {
   });
   return render(
     <QueryClientProvider client={queryClient}>
-      <SandboxTileStateFrame chat={{ epicId: "epic-1", chatId: "chat-1" }}>
+      <SandboxTileStateFrame staysOpen>
         <textarea data-testid="tile-body" />
       </SandboxTileStateFrame>
     </QueryClientProvider>,
@@ -373,9 +399,12 @@ beforeEach(() => {
   mocks.useRealCosts = false;
   mocks.costs = null;
   mocks.entryReads.mockClear();
+  clearSandboxPageRequest();
+  setSystemTabModalApi(systemTabModalApiFixture(() => undefined));
 });
 afterEach(() => {
   cleanup();
+  setSystemTabModalApi(null);
   resetHostDirectoryRows();
 });
 
@@ -419,12 +448,10 @@ describe("<SandboxTileStateFrame />", () => {
         state: "suspended",
       });
       const probe = sandboxReplyProbe(mocks.binding.auth.listSandboxes, [row]);
-      const chat =
-        kind === "runtime chat" ? { epicId: "epic-1", chatId: "chat-1" } : null;
       render(
         <QueryClientProvider client={new QueryClient()}>
           {probe.measure(
-            <SandboxTileStateFrame chat={chat}>
+            <SandboxTileStateFrame staysOpen={kind === "runtime chat"}>
               <textarea data-testid="tile-body" />
             </SandboxTileStateFrame>,
           )}
@@ -455,7 +482,7 @@ describe("<SandboxTileStateFrame />", () => {
       shortfallMc: 210,
       creditSource: "personal",
     });
-    renderFrame(false);
+    renderFrame(null);
     fireEvent.click(screen.getByTestId("sandbox-tile-overlay-wake"));
 
     const alert = await screen.findByRole("alert");
@@ -495,22 +522,26 @@ describe("<SandboxTileStateFrame />", () => {
       if (ownerKnown)
         installHostDirectoryRows([sandboxHostEntry(HOST_ID, null)]);
       mocks.binding?.auth.runSandboxVerb.mockResolvedValue(failure);
-      renderFrame(false);
+      renderFrame(null);
       fireEvent.click(screen.getByTestId("sandbox-tile-overlay-wake"));
       const alert = await screen.findByRole("alert");
       expect(alert.textContent).toContain("Couldn't resume build-box");
       expect(
         within(alert).getByRole("button", { name: "Retry" }),
       ).toBeDefined();
-      expect(
-        within(alert).getByRole("button", { name: "Details" }),
-      ).toBeDefined();
+      const details = within(alert).getByRole("button", { name: "Details" });
       if (label === "credits") {
         expect(alert.textContent).toContain("$0.21");
         expect(
           within(alert).getByRole("button", { name: "Add credits ↗" }),
         ).toBeDefined();
       }
+      fireEvent.click(details);
+      expect(useSandboxPageRequestStore.getState().request).toEqual({
+        sandboxId: "sbx_1",
+        created: null,
+        returnTo: null,
+      });
       expect(toastFromAuthError).not.toHaveBeenCalled();
     },
   );
@@ -518,7 +549,7 @@ describe("<SandboxTileStateFrame />", () => {
   it("returns the tile untouched, reading no directory, when there is no host runtime above it", () => {
     setSandboxEntry("suspended", false);
     mocks.binding = null;
-    const { container } = renderFrame(false);
+    const { container } = renderFrame(null);
 
     expect(screen.getByTestId("tile-body")).toBeDefined();
     expect(container.querySelector("[data-sandbox-tile-state]")).toBeNull();
@@ -532,7 +563,7 @@ describe("<SandboxTileStateFrame />", () => {
       registryItem("personal"),
       "wss://relay.example.test",
     );
-    const { container } = renderFrame(false);
+    const { container } = renderFrame(null);
     expect(
       container
         .querySelector("[data-sandbox-tile-state]")
@@ -545,7 +576,7 @@ describe("<SandboxTileStateFrame />", () => {
 
   it("frames the tile live, with no overlay, while the directory has not answered for its host", () => {
     mocks.entry = null;
-    const { container } = renderFrame(false);
+    const { container } = renderFrame(null);
     expect(
       container
         .querySelector("[data-sandbox-tile-state]")
@@ -570,7 +601,7 @@ describe("<SandboxTileStateFrame />", () => {
 
     it("keeps the same body node when the entry goes from unanswered to a personal host", () => {
       mocks.entry = null;
-      const { rerenderFrame } = renderFrame(false);
+      const { rerenderFrame } = renderFrame(null);
       const body = screen.getByTestId("tile-body");
 
       answerWith("personal");
@@ -582,7 +613,7 @@ describe("<SandboxTileStateFrame />", () => {
 
     it("keeps the same body node when the entry goes from unanswered to an awake sandbox", () => {
       mocks.entry = null;
-      const { rerenderFrame } = renderFrame(false);
+      const { rerenderFrame } = renderFrame(null);
       const body = screen.getByTestId("tile-body");
 
       answerWith("awake");
@@ -595,7 +626,7 @@ describe("<SandboxTileStateFrame />", () => {
 
     it("keeps the same body node, now inert under the overlay, when the entry goes from unanswered to a suspended sandbox", () => {
       mocks.entry = null;
-      const { rerenderFrame } = renderFrame(false);
+      const { rerenderFrame } = renderFrame(null);
       const body = screen.getByTestId("tile-body");
       expect(screen.queryByTestId("sandbox-tile-overlay")).toBeNull();
 
@@ -610,7 +641,7 @@ describe("<SandboxTileStateFrame />", () => {
 
   it("wraps an awake sandbox's tile live: no overlay and the body is not inert", () => {
     setSandboxEntry("awake", false);
-    const { container } = renderFrame(false);
+    const { container } = renderFrame(null);
     expect(
       container
         .querySelector("[data-sandbox-tile-state]")
@@ -628,7 +659,7 @@ describe("<SandboxTileStateFrame />", () => {
       "destroyed",
     ] as const) {
       setSandboxEntry(state, false);
-      renderFrame(false);
+      renderFrame(null);
       expect(screen.queryByTestId("sandbox-tile-overlay")).toBeNull();
       expect(bodyWrapper().hasAttribute("inert")).toBe(false);
       cleanup();
@@ -637,7 +668,7 @@ describe("<SandboxTileStateFrame />", () => {
 
   it("overlays a released sandbox with Not running and Start", () => {
     setSandboxEntry("released", false);
-    renderFrame(false);
+    renderFrame(null);
 
     const overlay = screen.getByTestId("sandbox-tile-overlay");
     expect(overlay.getAttribute("data-kind")).toBe("asleep");
@@ -649,7 +680,7 @@ describe("<SandboxTileStateFrame />", () => {
 
   it("overlays a suspended sandbox with its copy and Resume, and makes the body inert", () => {
     setSandboxEntry("suspended", false);
-    renderFrame(false);
+    renderFrame(null);
 
     const overlay = screen.getByTestId("sandbox-tile-overlay");
     expect(overlay.getAttribute("data-kind")).toBe("asleep");
@@ -664,7 +695,7 @@ describe("<SandboxTileStateFrame />", () => {
 
   it("overlays a stopped sandbox with Stopped and Start", () => {
     setSandboxEntry("stopped", false);
-    renderFrame(false);
+    renderFrame(null);
     expect(screen.getByTestId("sandbox-tile-overlay").textContent).toContain(
       "Stopped",
     );
@@ -680,7 +711,7 @@ describe("<SandboxTileStateFrame />", () => {
       ["starting", "Starting"],
     ] as const) {
       setSandboxEntry(state, false);
-      renderFrame(false);
+      renderFrame(null);
       const overlay = screen.getByTestId("sandbox-tile-overlay");
       expect(overlay.getAttribute("data-kind")).toBe("moving");
       expect(overlay.textContent).toContain(word);
@@ -741,7 +772,7 @@ describe("<SandboxTileStateFrame />", () => {
         }),
       ],
     };
-    renderFrame(false);
+    renderFrame(null);
     const overlay = screen.getByTestId("sandbox-tile-overlay");
     expect(overlay.getAttribute("data-kind")).toBe("frozen");
     expect(overlayParagraph(overlay, 0).textContent).toBe(
@@ -757,7 +788,7 @@ describe("<SandboxTileStateFrame />", () => {
   it("frames a frozen row without a destroy date when the server sent no frozenAt", () => {
     setSandboxEntry("stopped", true);
     frozenOnThePersonsOwnSandbox();
-    renderFrame(false);
+    renderFrame(null);
     const overlay = screen.getByTestId("sandbox-tile-overlay");
     expect(overlay.textContent).toBe(
       `${hostSandboxStateWord("stopped")} · ${sandboxFrozenLine(null)}`,
@@ -793,7 +824,7 @@ describe("<SandboxTileStateFrame />", () => {
           sandboxCostFixture({ keptFilesMillicredits: 1_221 }),
         ],
       };
-      renderFrame(false);
+      renderFrame(null);
 
       expect(
         Array.from(
@@ -820,7 +851,7 @@ describe("<SandboxTileStateFrame />", () => {
         sandboxCostFixture({ state: "stopped" }),
       ],
     };
-    renderFrame(false);
+    renderFrame(null);
 
     expect(screen.getByTestId("sandbox-tile-overlay").textContent).toBe(
       `${hostSandboxStateWord("stopped")} · ${sandboxFrozenLine(null)}`,
@@ -830,7 +861,7 @@ describe("<SandboxTileStateFrame />", () => {
   it("refetches the cost list when a sandbox freezes under its asleep overlay, and names the kept files", async () => {
     const auth = costsThatThenFreeze(sandboxCostFixture({ frozen: false }));
     setSandboxEntry("suspended", false);
-    const { queryClient, rerenderFrame } = renderFrame(false);
+    const { queryClient, rerenderFrame } = renderFrame(null);
     await waitFor(() =>
       expect(
         queryClient.getQueryData(sandboxQueryKeys.costs(auth, "u1")),
@@ -854,7 +885,7 @@ describe("<SandboxTileStateFrame />", () => {
       sandboxCostFixture({ state: "awake", frozen: false }),
     );
     setSandboxEntry("awake", false);
-    const { queryClient, rerenderFrame } = renderFrame(false);
+    const { queryClient, rerenderFrame } = renderFrame(null);
     // The app's own freshness window, so mounting the overlay refetches nothing.
     queryClient.setDefaultOptions({ queries: { staleTime: 60_000 } });
     // The list was read once, by a surface that has since closed.
@@ -881,7 +912,7 @@ describe("<SandboxTileStateFrame />", () => {
 
   it("puts the body out of the tab order and Resume in it: Tab can reach Resume, not the terminal", () => {
     setSandboxEntry("suspended", false);
-    renderFrame(false);
+    renderFrame(null);
 
     const body = screen.getByTestId("tile-body");
     expect(body.closest("[inert]")).not.toBeNull();
@@ -894,7 +925,7 @@ describe("<SandboxTileStateFrame />", () => {
 
   it("wakes the sandbox through the control plane when Resume is pressed", async () => {
     setSandboxEntry("suspended", false);
-    renderFrame(false);
+    renderFrame(null);
     fireEvent.click(screen.getByTestId("sandbox-tile-overlay-wake"));
     await waitFor(() => {
       expect(mocks.binding?.auth.runSandboxVerb).toHaveBeenCalledWith(
@@ -927,14 +958,12 @@ describe("<SandboxTileStateFrame />", () => {
     binding.auth.supportsCapacityWait.mockReturnValue(true);
     binding.auth.listSandboxes.mockResolvedValue({ kind: "ok", response });
 
-    const first = renderFrame(false);
-    await screen.findByText("Waiting for room in this region");
+    const first = renderFrame(null);
+    await screen.findByText("Waiting for room");
     first.unmount();
-    renderFrame(false);
+    renderFrame(null);
 
-    expect(
-      await screen.findByText("Waiting for room in this region"),
-    ).toBeTruthy();
+    expect(await screen.findByText("Waiting for room")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
 
     await waitFor(() =>
@@ -973,7 +1002,7 @@ describe("<SandboxTileStateFrame />", () => {
           finishResume = resolve;
         }),
     );
-    const { rerenderFrame } = renderFrame(false);
+    const { rerenderFrame } = renderFrame(null);
     await waitFor(() =>
       expect(mocks.binding?.auth.listSandboxes).toHaveBeenCalledTimes(1),
     );
@@ -1020,7 +1049,7 @@ describe("<SandboxTileStateFrame />", () => {
   it("offers no button while the control plane's row for this host has not answered", () => {
     setSandboxEntry("suspended", false);
     mocks.list = null;
-    renderFrame(false);
+    renderFrame(null);
     expect(screen.getByTestId("sandbox-tile-overlay").textContent).toContain(
       "Suspended",
     );
@@ -1029,7 +1058,7 @@ describe("<SandboxTileStateFrame />", () => {
 
   it("swaps Resume for Resuming (and Start for Starting) while the tab-open wake is in flight", async () => {
     setSandboxEntry("suspended", false);
-    renderFrame(true);
+    renderFrame(wakeInFlight());
     expect(screen.getByTestId("sandbox-tile-overlay-wake")).toBeDefined();
 
     fireEvent.click(screen.getByTestId("start-wake"));
@@ -1046,7 +1075,7 @@ describe("<SandboxTileStateFrame />", () => {
     cleanup();
 
     setSandboxEntry("stopped", false);
-    renderFrame(true);
+    renderFrame(wakeInFlight());
     fireEvent.click(screen.getByTestId("start-wake"));
     await waitFor(() => {
       expect(screen.getByTestId("sandbox-tile-overlay").textContent).toContain(
@@ -1088,7 +1117,7 @@ describe("<SandboxTileStateFrame />", () => {
 
   it("does not swap a frozen overlay for a wake in flight", async () => {
     setSandboxEntry("suspended", true);
-    renderFrame(true);
+    renderFrame(wakeInFlight());
     fireEvent.click(screen.getByTestId("start-wake"));
     await waitFor(() => {
       expect(
@@ -1102,7 +1131,7 @@ describe("<SandboxTileStateFrame />", () => {
 
   it("toggles inert without remounting the body when the sandbox wakes", () => {
     setSandboxEntry("suspended", false);
-    const { rerenderFrame } = renderFrame(false);
+    const { rerenderFrame } = renderFrame(null);
     const body = screen.getByTestId("tile-body");
     expect(bodyWrapper().hasAttribute("inert")).toBe(true);
 
@@ -1129,7 +1158,7 @@ describe("<SandboxTileStateFrame />", () => {
       render(
         <QueryClientProvider client={client}>
           {probe.measure(
-            <SandboxTileStateFrame chat={null}>
+            <SandboxTileStateFrame staysOpen={false}>
               <textarea data-testid="tile-body" />
             </SandboxTileStateFrame>,
           )}
@@ -1157,7 +1186,7 @@ describe("<SandboxTileStateFrame />", () => {
       setSandboxEntry("suspended", false);
       mocks.list = undefined;
       mocks.listError = true;
-      renderFrame(false);
+      renderFrame(null);
 
       expect(screen.getByTestId("sandbox-tile-overlay").textContent).toContain(
         "Couldn't load this sandbox.",
@@ -1176,7 +1205,7 @@ describe("<SandboxTileStateFrame />", () => {
       mocks.list = undefined;
       mocks.listError = true;
       mocks.listFetching = true;
-      renderFrame(false);
+      renderFrame(null);
 
       expect(
         screen
@@ -1187,7 +1216,7 @@ describe("<SandboxTileStateFrame />", () => {
 
     it("offers Resume and no retry when the list lists the row", () => {
       setSandboxEntry("suspended", false);
-      renderFrame(false);
+      renderFrame(null);
 
       expect(screen.getByTestId("sandbox-tile-overlay-wake")).toBeDefined();
       expect(
@@ -1201,7 +1230,7 @@ describe("<SandboxTileStateFrame />", () => {
     it("offers no retry while the first read is still pending, or when a later refetch failed over a good list", () => {
       setSandboxEntry("suspended", false);
       mocks.list = undefined;
-      renderFrame(false);
+      renderFrame(null);
       expect(
         screen.queryByTestId("sandbox-tile-overlay-retry-list"),
       ).toBeNull();
@@ -1210,7 +1239,7 @@ describe("<SandboxTileStateFrame />", () => {
       // A later failure keeps the last good rows: Resume stays available.
       setSandboxEntry("suspended", false);
       mocks.listError = true;
-      renderFrame(false);
+      renderFrame(null);
       expect(
         screen.queryByTestId("sandbox-tile-overlay-retry-list"),
       ).toBeNull();
@@ -1220,10 +1249,10 @@ describe("<SandboxTileStateFrame />", () => {
 });
 
 describe("<SandboxTileStateFrame /> on a computer that refuses this account", () => {
-  function setWindowHost(hostId: string): void {
+  function setWindowHost(hostId: string, targetHostId: string): void {
     useSelectionAuthorityStore.getState().applyKernelSnapshot({
       attached: true,
-      targetHostId: hostId,
+      targetHostId,
       effectiveHostId: hostId,
       servingPeer: { kind: "computer", hostId },
       noPeerPresentation: null,
@@ -1243,7 +1272,7 @@ describe("<SandboxTileStateFrame /> on a computer that refuses this account", ()
       registryItem("personal"),
       "wss://relay.example.test",
     );
-    setWindowHost("window-host");
+    setWindowHost("window-host", "window-host");
   });
   afterEach(() => {
     useSelectionAuthorityStore.getState().reset();
@@ -1257,7 +1286,7 @@ describe("<SandboxTileStateFrame /> on a computer that refuses this account", ()
       kind: "keys-unavailable",
       detail: null,
     });
-    renderFrame(false);
+    renderFrame(null);
     const body = screen.getByTestId("tile-body");
 
     const cover = screen.getByTestId("tile-door-cover");
@@ -1288,7 +1317,7 @@ describe("<SandboxTileStateFrame /> on a computer that refuses this account", ()
 
   it("offers Switch account, and nothing else, on message 8", () => {
     noteHostDoorState({ hostId: HOST_ID, kind: "not-a-member", detail: null });
-    renderFrame(false);
+    renderFrame(null);
 
     expect(tileButtons()).toEqual(["Switch account"]);
   });
@@ -1299,7 +1328,7 @@ describe("<SandboxTileStateFrame /> on a computer that refuses this account", ()
       kind: "membership-removed",
       detail: null,
     });
-    renderFrame(false);
+    renderFrame(null);
 
     expect(
       within(screen.getByTestId("tile-door-cover")).getByText(
@@ -1307,6 +1336,20 @@ describe("<SandboxTileStateFrame /> on a computer that refuses this account", ()
       ),
     ).toBeTruthy();
     expect(tileButtons()).toEqual([]);
+  });
+
+  it("covers a tile of a computer the window only tries while its own is away, when nobody is signed in there", () => {
+    act(() => setWindowHost(HOST_ID, "window-host"));
+    noteHostDoorState({
+      hostId: HOST_ID,
+      kind: "nobody-signed-in",
+      detail: null,
+    });
+    renderFrame(null);
+
+    expect(screen.getByTestId("tile-door-cover").dataset.kind).toBe(
+      "nobody-signed-in",
+    );
   });
 
   it("covers the tile with two lines and no button when the computer's remote door says nobody is signed in there", () => {
@@ -1322,7 +1365,7 @@ describe("<SandboxTileStateFrame /> on a computer that refuses this account", ()
     expect(useHostDoorStateStore.getState().byHost.get(HOST_ID)?.kind).toBe(
       "nobody-signed-in",
     );
-    renderFrame(false);
+    renderFrame(null);
 
     const cover = screen.getByTestId("tile-door-cover");
     expect(
@@ -1340,9 +1383,9 @@ describe("<SandboxTileStateFrame /> on a computer that refuses this account", ()
   });
 
   it("leaves the tile to the window's own cover when its computer is the window's", () => {
-    setWindowHost(HOST_ID);
+    setWindowHost(HOST_ID, HOST_ID);
     noteHostDoorState({ hostId: HOST_ID, kind: "not-a-member", detail: null });
-    renderFrame(false);
+    renderFrame(null);
 
     expect(screen.queryByTestId("tile-door-cover")).toBeNull();
     expect(bodyWrapper().hasAttribute("inert")).toBe(false);
@@ -1351,7 +1394,7 @@ describe("<SandboxTileStateFrame /> on a computer that refuses this account", ()
   it("keeps B's credential refusal quiet while B's tile cover is drawn", async () => {
     signInForUnaryTest();
     noteHostDoorState({ hostId: HOST_ID, kind: "not-admitted", detail: null });
-    renderFrame(false);
+    renderFrame(null);
     expect(screen.getByTestId("tile-door-cover")).toBeTruthy();
     expect(isDoorCoverDrawn(HOST_ID)).toBe(true);
 
@@ -1433,7 +1476,7 @@ describe("<SandboxTileStateFrame /> on a row that advertises capacity waiting", 
     render(
       <QueryClientProvider client={queryClient}>
         <OpenedTileWake />
-        <SandboxTileStateFrame chat={null}>
+        <SandboxTileStateFrame staysOpen={false}>
           <textarea data-testid="tile-body" />
         </SandboxTileStateFrame>
       </QueryClientProvider>,
@@ -1470,5 +1513,192 @@ describe("<SandboxTileStateFrame /> on a row that advertises capacity waiting", 
     );
 
     queryClient.clear();
+  });
+});
+
+describe("<SandboxTileStateFrame /> while the host lists catch up with a wake", () => {
+  /** The directory says `state`; the sandbox's own row says `rowState`. */
+  function setRowAheadOfDirectory(
+    state: HostSandboxState,
+    frozen: boolean,
+    rowState: HostSandboxState,
+    rowFrozen: boolean,
+  ): void {
+    setSandboxEntry(state, frozen);
+    mocks.list = {
+      sandboxes: [
+        sandboxSummaryFixture({
+          id: "sbx_1",
+          hostId: HOST_ID,
+          state: rowState,
+          frozen: rowFrozen,
+        }),
+      ],
+    };
+  }
+
+  async function renderCatchingUp(hostId: string): Promise<void> {
+    renderFrame(
+      <InFlight
+        mutationKey={sandboxMutationKeys.wakeCatchUp(hostId)}
+        testId="start-catch-up"
+      />,
+    );
+    fireEvent.click(screen.getByTestId("start-catch-up"));
+    await waitFor(() =>
+      expect(
+        screen.getByTestId("start-catch-up").getAttribute("data-pending"),
+      ).toBe("true"),
+    );
+  }
+
+  function overlayKind(): string | null {
+    return screen.getByTestId("sandbox-tile-overlay").getAttribute("data-kind");
+  }
+
+  it.each(["resuming", "suspended"] as const)(
+    "draws no cover over an awake row while the directory still says %s",
+    async (state) => {
+      setRowAheadOfDirectory(state, false, "awake", false);
+      await renderCatchingUp(HOST_ID);
+
+      await waitFor(() =>
+        expect(screen.queryByTestId("sandbox-tile-overlay")).toBeNull(),
+      );
+      expect(bodyWrapper().hasAttribute("inert")).toBe(false);
+    },
+  );
+
+  it("keeps the cover over an awake row when no wake is being caught up", () => {
+    setRowAheadOfDirectory("resuming", false, "awake", false);
+    renderFrame(null);
+
+    expect(overlayKind()).toBe("moving");
+    expect(bodyWrapper().hasAttribute("inert")).toBe(true);
+  });
+
+  it("keeps the frozen cover during a catch-up", async () => {
+    setRowAheadOfDirectory("suspended", true, "awake", true);
+    await renderCatchingUp(HOST_ID);
+
+    expect(overlayKind()).toBe("frozen");
+  });
+
+  it("shows the frozen cover during a catch-up when only the sandbox's own row says frozen", async () => {
+    setRowAheadOfDirectory("resuming", false, "awake", true);
+    await renderCatchingUp(HOST_ID);
+
+    expect(overlayKind()).toBe("frozen");
+  });
+
+  it("keeps the cover during a catch-up when the sandbox's own row is not awake", async () => {
+    setRowAheadOfDirectory("suspended", false, "suspended", false);
+    await renderCatchingUp(HOST_ID);
+
+    expect(overlayKind()).toBe("asleep");
+  });
+
+  it("keeps the cover while only another computer's wake is being caught up", async () => {
+    setRowAheadOfDirectory("resuming", false, "awake", false);
+    await renderCatchingUp("host-sbx-2");
+
+    expect(overlayKind()).toBe("moving");
+  });
+});
+
+describe("<SandboxTileStateFrame /> over a page drawn natively", () => {
+  const REGISTRATION = "reg-native";
+  let stopHost = (): void => {};
+
+  /** A browser tile whose page the guest host draws outside it, over the app. */
+  function NativePageTile(props: { readonly paneId: string }): ReactNode {
+    const { paneId } = props;
+    const surfaceRef = useRef<HTMLDivElement>(null);
+    useLayoutEffect(() => {
+      const surface = surfaceRef.current;
+      if (surface === null) return;
+      const owner = Symbol("native-page-tile");
+      markBrowserGuestTile(surface, REGISTRATION);
+      setBrowserGuestTilePlacement(owner, {
+        registrationId: REGISTRATION,
+        instanceId: "tile-1",
+        viewTabId: "view-1",
+        viewTabKind: "draft",
+        paneId,
+        presented: true,
+        viewport: null,
+      });
+      return () => clearBrowserGuestTilePlacement(owner, REGISTRATION);
+    }, [paneId]);
+    return <div ref={surfaceRef} data-testid="tile-body" />;
+  }
+
+  function renderNativePageFrame() {
+    const queryClient = new QueryClient();
+    const tree = (paneId: string): ReactNode => (
+      <QueryClientProvider client={queryClient}>
+        <SandboxTileStateFrame staysOpen={false}>
+          <NativePageTile paneId={paneId} />
+        </SandboxTileStateFrame>
+      </QueryClientProvider>
+    );
+    const view = render(tree("pane-1"));
+    return {
+      rerenderFrame: () => view.rerender(tree("pane-1")),
+      moveToPane: (paneId: string) => view.rerender(tree(paneId)),
+    };
+  }
+
+  function page(): HTMLElement {
+    const wrapper = document.querySelector(
+      `[data-browser-guest-registration="${REGISTRATION}"]`,
+    );
+    if (!(wrapper instanceof HTMLElement)) throw new Error("no page");
+    return wrapper;
+  }
+
+  beforeEach(() => {
+    const bridge = new FakeBrowserViewBridge({});
+    stopHost = startPersistentBrowserGuestHost(bridge, {
+      pointerDown: () => {},
+      focus: () => {},
+    });
+    bridge.emitGuestMountRequested({
+      registrationId: REGISTRATION,
+      partition: "persist:native",
+    });
+  });
+  afterEach(() => {
+    cleanup();
+    stopHost();
+  });
+
+  it("takes the page off screen while the sandbox sleeps, so the cover shows and takes the pointer, and draws it again when it wakes", () => {
+    setSandboxEntry("awake", false);
+    const { rerenderFrame } = renderNativePageFrame();
+    expect(page().getAttribute("data-browser-guest-state")).toBe("presented");
+
+    setSandboxEntry("suspended", false);
+    rerenderFrame();
+    expect(
+      screen.getByTestId("sandbox-tile-overlay").getAttribute("data-kind"),
+    ).toBe("asleep");
+    expect(page().getAttribute("data-browser-guest-state")).toBe("retained");
+    expect(page().style.pointerEvents).toBe("none");
+    expect(page().inert).toBe(true);
+
+    setSandboxEntry("awake", false);
+    rerenderFrame();
+    expect(page().getAttribute("data-browser-guest-state")).toBe("presented");
+    expect(page().style.pointerEvents).toBe("auto");
+  });
+
+  it("keeps the page of a tile that opens on a sleeping sandbox off screen, and when the tile moves to another pane", () => {
+    setSandboxEntry("suspended", false);
+    const { moveToPane } = renderNativePageFrame();
+    expect(page().getAttribute("data-browser-guest-state")).toBe("retained");
+
+    moveToPane("pane-2");
+    expect(page().getAttribute("data-browser-guest-state")).toBe("retained");
   });
 });

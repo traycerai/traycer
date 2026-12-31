@@ -5,17 +5,20 @@ import {
 import { describe, expect, it } from "vitest";
 import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/system-sender";
 import { personReactionContent } from "@traycer/protocol/host/courier/person-reaction";
-import {
-  botGreetingMessageId,
-  COURIER_PERSON_RECIPIENT,
-} from "@traycer/protocol/host/courier/constants";
+import { botGreetingMessageId } from "@traycer/protocol/host/courier/constants";
 import type { ExternalReplyStamp } from "@traycer/protocol/persistence/epic/content-blocks";
 import { makeMessage } from "@/components/chat/__tests__/chat-message-fixtures";
+import { WEBHOOK_STAMP } from "@/components/chat/__tests__/webhook-chat-fixtures";
 import {
   courierLiftedSendCard,
   courierSegmentTime,
   projectCourierTranscript,
 } from "@/components/courier/courier-transcript-projection";
+import {
+  sendToPerson,
+  subagent,
+} from "@/components/courier/__tests__/courier-send-fixtures";
+import { setupRow } from "@/components/courier/__tests__/courier-setup-row-fixture";
 import {
   choiceField,
   questionInput,
@@ -25,77 +28,8 @@ import type {
   ApprovalSegment,
   ChatMessage,
   MessageSegment,
-  SubagentChildSegment,
-  SubagentSegment,
   ToolSegment,
 } from "@/stores/composer/chat-store";
-
-function sendToPerson(input: {
-  readonly id: string;
-  readonly message: string;
-  readonly status: ToolSegment["status"];
-  readonly parentId: string | null;
-}): ToolSegment {
-  return {
-    id: input.id,
-    kind: "tool",
-    toolName: "mcp__traycer_a2a__traycer_send_message",
-    inputSummary: null,
-    inputDetail: null,
-    taskTodoItems: null,
-    error: null,
-    agentMessageSend: {
-      receiverAgentId: COURIER_PERSON_RECIPIENT,
-      message: input.message,
-      responseId: `${input.id}-response`,
-      expectReply: false,
-    },
-    managedCommand: null,
-    agentMessageReceipt: null,
-    agentMessageDelivery: null,
-    botSendReceipt: null,
-    status: input.status,
-    isStreaming: false,
-    endState: null,
-    stopped: false,
-    progress: null,
-    backgroundOutput: null,
-    backgroundTask: false,
-    imageResults: [],
-    artifact: null,
-    mcpApp: null,
-    feedbackDraft: null,
-    startedAt: 1,
-    durationMs: null,
-    parentId: input.parentId,
-  };
-}
-
-function subagent(
-  id: string,
-  parentId: string | null,
-  children: ReadonlyArray<SubagentChildSegment>,
-): SubagentSegment {
-  return {
-    id,
-    kind: "subagent",
-    toolImageResults: [],
-    name: id,
-    agentType: null,
-    task: `${id} task`,
-    progressUpdates: [],
-    result: null,
-    isStreaming: false,
-    endState: null,
-    stopped: false,
-    startedAt: null,
-    durationMs: null,
-    spawnToolCallId: null,
-    parentId,
-    workflowMeta: null,
-    children,
-  };
-}
 
 const MAIN_TEXT: MessageSegment = {
   id: "plan",
@@ -130,6 +64,29 @@ function drawn(messages: ReadonlyArray<ChatMessage>): ReadonlyArray<string> {
         ),
   );
 }
+
+describe("projectCourierTranscript: words nobody outside got", () => {
+  it("draws them once the message they answer has ended, on the same turn row", () => {
+    const [question, turn] = exchange([
+      { ...MAIN_TEXT, answersEvent: { messageId: "message-0" } },
+    ]);
+    const outside = (ended: boolean): ChatMessage => ({
+      ...question,
+      externalMessage: {
+        sender: { displayName: "Priya Shah", provider: "slack" },
+        replyable: true,
+        late: false,
+        ...(ended ? { ended: true as const } : {}),
+      },
+    });
+
+    expect(drawn([outside(false), turn])).toEqual(["person: what changed?"]);
+    expect(drawn([outside(true), turn])).toEqual([
+      "person: what changed?",
+      "plan: Let me check.",
+    ]);
+  });
+});
 
 describe("projectCourierTranscript: what an exchange draws", () => {
   it("draws a subagent's sends to the person, at any depth and in order, under each send's own id", () => {
@@ -439,6 +396,46 @@ describe("projectCourierTranscript: the agent's own prose", () => {
     expect(courierSegmentTime(segments[0])).toBe(1);
   });
 
+  it.each([true, false])(
+    "keeps a browser shortcut in its original place without a reply time (mixed %s)",
+    (mixed) => {
+      const card: MessageSegment = {
+        id: "card",
+        kind: "text",
+        markdown: "Browser · Primary",
+        isStreaming: false,
+        sentAt: 42,
+        browserSession: {
+          hostId: "studio",
+          sessionId: "trail",
+          profile: "primary",
+          tabId: "map",
+        },
+      };
+      const rows = projected(
+        exchange(
+          mixed
+            ? [
+                {
+                  id: "draft",
+                  kind: "text",
+                  markdown: "private",
+                  isStreaming: false,
+                },
+                card,
+                sendWithExternalReply("queued"),
+              ]
+            : [card],
+        ),
+      );
+      expect(rows).toHaveLength(2);
+      const parts = rows[1].segments;
+      expect(parts).toHaveLength(mixed ? 2 : 1);
+      expect(parts[0]).toEqual(card);
+      expect(courierSegmentTime(parts[0])).toBeNull();
+    },
+  );
+
   it("keeps stamped recovery text at its own time and still drops unstamped prose", () => {
     const stamped: MessageSegment = {
       id: "recovery-text",
@@ -741,5 +738,57 @@ describe("projectCourierTranscript: a person's reaction", () => {
         (row) => row.content,
       ),
     ).toEqual(["thanks"]);
+  });
+});
+
+describe("projectCourierTranscript: the worktree setup line", () => {
+  it.each([
+    ["a failed setup", ["failed"]],
+    [
+      "one repository failed and one still setting up",
+      ["failed", "setting-up"],
+    ],
+    ["a retry running after a failure", ["retrying"]],
+  ] as const)("keeps the live line whole for %s", (_name, states) => {
+    const row = setupRow(true, states);
+
+    const result = projectCourierTranscript({
+      exchangePeers: NO_EXCHANGE_PEERS,
+      messages: [row],
+      judgingApprovalIds: new Set(),
+    });
+
+    expect(result).toHaveLength(1);
+    expect(result[0]).toBe(row);
+  });
+
+  it.each([
+    ["a live setup script that never failed", true, "setting-up"],
+    ["a live finished setup", true, "ready"],
+    ["a live cancelled setup", true, "cancelled"],
+    ["a closed window's failure", false, "failed"],
+    ["a closed window's retry", false, "retrying"],
+  ] as const)("drops %s", (_name, isActive, state) => {
+    expect(drawn([setupRow(isActive, [state])])).toEqual([]);
+  });
+});
+
+describe("projectCourierTranscript: a webhook's card", () => {
+  it("stands on its own in the bot's conversation, from a subagent too", () => {
+    const card: ToolSegment = {
+      ...sendToPerson({
+        id: "webhook-card",
+        message: "",
+        status: "completed",
+        parentId: "scout",
+      }),
+      agentMessageSend: null,
+      webhook: WEBHOOK_STAMP,
+    };
+
+    expect(drawn(exchange([subagent("scout", null, [card])]))).toEqual([
+      "person: what changed?",
+      "webhook-card: tool",
+    ]);
   });
 });

@@ -51,6 +51,9 @@ vi.mock("@/stores/chats/range-record-cache", async (importOriginal) => {
         remember: (
           ...[range, line, window]: Parameters<typeof cache.remember>
         ) => cache.remember(range, line, counted(window)),
+        rememberAccepted: (
+          ...[range, line, window]: Parameters<typeof cache.rememberAccepted>
+        ) => cache.rememberAccepted(range, line, counted(window)),
       };
     },
   };

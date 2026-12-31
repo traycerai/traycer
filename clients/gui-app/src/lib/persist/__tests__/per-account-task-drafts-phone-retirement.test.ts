@@ -84,13 +84,24 @@ describe("per-account task drafts (phone / localStorage path)", () => {
       }
       expect(fenceWritten).toBe(true);
       expect(draftWriteRefused).toBe(true);
+      const issuedReceipt =
+        composer.getState().pendingSubmittedDraftDeletes[submittedId];
+      expect(issuedReceipt).toBeDefined();
+      if (issuedReceipt === undefined)
+        throw new Error("expected issued delete receipt");
+      expect(issuedReceipt.receiptId).toMatch(/\S/);
+      expect(issuedReceipt).toEqual({
+        hostId: "host-1",
+        retract: false,
+        receiptId: issuedReceipt.receiptId,
+      });
 
       const afterRestart = await loadPhoneModules();
       signInVerified(afterRestart.useAuthStore, ACCT_A, EMAIL_A);
       expect(
         afterRestart.composerMod.useComposerDraftStore.getState()
           .pendingSubmittedDraftDeletes[submittedId],
-      ).toEqual({ hostId: "host-1", retract: false });
+      ).toEqual(issuedReceipt);
       expect(
         afterRestart.composerMod.readStoredComposerDraftContent(ADDRESS),
       ).toEqual(typed("submitted text"));
@@ -276,7 +287,7 @@ describe("per-account task drafts (phone / localStorage path)", () => {
       expect(
         afterRestart.composerMod.useComposerDraftStore.getState()
           .pendingSubmittedDraftDeletes[submittedId],
-      ).toEqual({ hostId: "host-1", retract: false });
+      ).toEqual(issuedReceipt);
 
       afterRestart.composerMod.useComposerDraftStore
         .getState()

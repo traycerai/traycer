@@ -117,7 +117,7 @@ function isRateLimitProviderAvailableForUsage(
   return state.enabled && !state.availabilityPending;
 }
 
-function hasUsableCredential(status: ProviderAuthStatus): boolean {
+export function hasUsableCredential(status: ProviderAuthStatus): boolean {
   return status === "authenticated" || status === "configured";
 }
 

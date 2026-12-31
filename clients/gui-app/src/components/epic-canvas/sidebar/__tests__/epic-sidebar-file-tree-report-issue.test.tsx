@@ -11,7 +11,10 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { useFileTreeStore } from "@/stores/file-tree/file-tree-store";
-import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
+import {
+  mountTestSelectionAuthority,
+  mountTestSelectionAuthorityDuringLocalReturn,
+} from "@/lib/host/test-support/selection-authority-fixture";
 import {
   HostRpcError,
   HostTransportFailureError,
@@ -59,8 +62,8 @@ vi.mock("@/components/epic-canvas/add-node-options", () => ({
   ARTIFACT_PANEL_EXCLUDED_TYPES: [],
 }));
 
-vi.mock("@/components/epic-canvas/sidebar/epic-sidebar-filter-menu", () => ({
-  ArtifactFilterMenu: () => null,
+vi.mock("@/components/epic-canvas/sidebar/epic-sidebar-sort-menu", () => ({
+  ArtifactSortMenu: () => null,
 }));
 
 vi.mock("@/components/epic-canvas/sidebar/epic-terminal-sidebar", () => ({
@@ -252,6 +255,7 @@ vi.mock("@/providers/use-open-epic-handle", async (importOriginal) => ({
 vi.mock("@/stores/epics/canvas/store", () => ({
   findOpenArtifactInTab: () => null,
   useActiveEpicArtifactId: () => null,
+  useActiveEpicArtifactRef: () => null,
   useEpicCanvasStore: (selector: (state: unknown) => unknown) =>
     selector({
       closeCanvasTab: vi.fn(),
@@ -282,14 +286,14 @@ vi.mock("@/lib/layout/rail-view", () => ({
   useLayoutRail: () => [{ kind: "panel", id: "railFileTree" }],
   usePanelVisibilityOverrides: () => ({}),
 }));
-vi.mock("@/stores/epics/left-panel-store", () => ({
+vi.mock("@/stores/epics/left-panel-store", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/stores/epics/left-panel-store")>()),
   DEFAULT_LEFT_PANEL_ID: "bots",
-  isArtifactFilterActive: () => false,
   isChatFilterActive: () => false,
   useAcknowledgedRootCreatePending: () => null,
   useActiveLeftPanelId: () => "file-tree",
-  useArtifactFilter: () => ({ statuses: [], kinds: [], read: "all" }),
   useArtifactSort: () => ({ field: "updated", direction: "desc" }),
+  useArtifactTypeFilter: () => [],
   useChatFilter: () => ({ origin: "all", ownership: "all" }),
   useChatSort: () => ({ field: "updated", direction: "desc" }),
   useCommentsPanelRevealed: () => false,
@@ -297,6 +301,7 @@ vi.mock("@/stores/epics/left-panel-store", () => ({
     selector({
       clearAcknowledgedRootCreatePending: vi.fn(),
       clearLocalRootCreatePending: vi.fn(),
+      panelSectionCollapsedByPanelId: {},
       setAcknowledgedRootCreatePending: vi.fn(),
       setActivePanelId: vi.fn(),
       setLocalRootCreatePending: vi.fn(),
@@ -305,10 +310,12 @@ vi.mock("@/stores/epics/left-panel-store", () => ({
 }));
 
 vi.mock("@/lib/epic-selectors", () => ({
+  useEpicCommentRoomAvailability: () => ({ kind: "available" }),
   useAncestorIds: () => new Set<string>(),
   useChildIds: () => [],
   useEpicActiveAgentIds: () => new Set<string>(),
   useEpicArtifact: () => null,
+  useChatById: () => null,
   useEpicArtifactRecords: () => [],
   useEpicArtifactStatus: () => null,
   useEpicFileArtifactViewer: () => null,
@@ -323,6 +330,7 @@ vi.mock("@/lib/epic-selectors", () => ({
 
 function fakeEpicStoreState() {
   return {
+    commentThreads: { byArtifactId: {} },
     snapshotLoaded: true,
     artifacts: { allIds: [], byId: {} },
     // No chat records in this suite's fixture. The task-default boundary
@@ -337,27 +345,6 @@ vi.mock("@/hooks/use-epic-store", () => ({
     selector(fakeEpicStoreState()),
   useMaybeEpicStore: (selector: (state: unknown) => unknown) =>
     selector(fakeEpicStoreState()),
-}));
-
-vi.mock("@/stores/epics/artifact-read-state-store", () => ({
-  isArtifactUnread: () => false,
-  useArtifactReadStateStore: Object.assign(
-    (selector: (state: unknown) => unknown) =>
-      selector({
-        lastSeenByArtifact: {},
-        markRead: vi.fn(),
-        seedAtByEpic: {},
-        seedEpicArtifacts: vi.fn(),
-      }),
-    {
-      getState: () => ({
-        lastSeenByArtifact: {},
-        markRead: vi.fn(),
-        seedAtByEpic: {},
-        seedEpicArtifacts: vi.fn(),
-      }),
-    },
-  ),
 }));
 
 vi.mock("@/stores/settings/settings-store", async (importOriginal) => {
@@ -396,13 +383,14 @@ const fileTreeBindingsState = vi.hoisted(() => ({
     readonly disabledReason: string | null;
   }>,
   error: null as HostRpcError | null,
+  pending: false,
   refetch: vi.fn<() => Promise<unknown>>(),
 }));
 
 function fileTreeBindingsResult() {
   return {
     data:
-      fileTreeBindingsState.error === null
+      !fileTreeBindingsState.pending && fileTreeBindingsState.error === null
         ? { rows: fileTreeBindingsState.rows }
         : undefined,
     error: fileTreeBindingsState.error,
@@ -576,6 +564,7 @@ describe("epic sidebar file-tree workspace picker persistence", () => {
       { runningDir: "/work/repo", disabledReason: null },
     ];
     fileTreeBindingsState.error = null;
+    fileTreeBindingsState.pending = false;
     fileTreeBindingsState.refetch.mockReset();
     fileTreeBindingsState.refetch.mockResolvedValue(undefined);
     // The selected workspace is STORE state, not fixture state, so without
@@ -688,7 +677,21 @@ describe("epic sidebar file-tree workspace picker persistence", () => {
     ).toBeDefined();
   });
 
-  it("offers a retry, because nothing else re-reads the bindings", () => {
+  it("keeps Files loading while the first bindings answer is pending", () => {
+    fileTreeBindingsState.pending = true;
+
+    renderPanel();
+
+    expect(screen.getByTestId("file-tree-panel-skeleton")).toBeDefined();
+
+    expect(
+      screen.getByTestId("mock-workspace-picker-with-opener"),
+    ).toBeDefined();
+    expect(screen.queryByText("No folder linked.")).toBeNull();
+  });
+
+  it("retries on the ready pinned computer while cloud still serves", () => {
+    mountTestSelectionAuthorityDuringLocalReturn("host-1");
     fileTreeBindingsState.rows = [];
     fileTreeBindingsState.error = new HostTransportFailureError({
       code: "RPC_ERROR",
@@ -705,7 +708,7 @@ describe("epic sidebar file-tree workspace picker persistence", () => {
 
     // Host-scoped queries disable retry, polling and focus/reconnect refetch,
     // so without this button the panel sits there until the tab is reloaded.
-    expect(fileTreeBindingsState.refetch).toHaveBeenCalled();
+    expect(fileTreeBindingsState.refetch).toHaveBeenCalledTimes(1);
   });
 
   it("shows the host's own reason when it ANSWERED with a refusal", () => {

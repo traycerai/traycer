@@ -1,8 +1,8 @@
+import { renderWithQueryClient as render } from "@/components/composer/__tests__/composer-query-wrapper";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   cleanup,
   fireEvent,
-  render,
   screen,
   type RenderResult,
 } from "@testing-library/react";
@@ -372,6 +372,29 @@ describe("<HostSwitcher /> composer destination", () => {
     },
   );
 
+  it("lists an agent-created sandbox after every other host when browsing", () => {
+    const agent = sandboxHost("aaa-agent", "awake", {
+      summary: sandboxSummaryFixture({
+        id: "sandbox-aaa-agent",
+        hostId: "aaa-agent",
+        burst: true,
+      }),
+    });
+    const own = sandboxHost("zzz-box", "awake", {});
+    open({ hosts: [agent, own, LAPTOP], composer: composerMode({}) });
+    fireEvent.click(screen.getByRole("button", { name: /Browse all hosts/ }));
+
+    expect(
+      screen
+        .getAllByTestId(/^settings-host-switcher-option-/)
+        .map((element) => element.getAttribute("data-testid")),
+    ).toEqual(
+      ["laptop", "zzz-box", "aaa-agent"].map(
+        (hostId) => `settings-host-switcher-option-${hostId}`,
+      ),
+    );
+  });
+
   it("keeps the task's permitted host available once in the same searchable list", () => {
     open({
       hosts: [LAPTOP, AWAKE],
@@ -384,6 +407,25 @@ describe("<HostSwitcher /> composer destination", () => {
     ).toHaveLength(1);
     fireEvent.click(row(AWAKE.hostId));
     expect(calls).toEqual(["pick:sbx-awake", "select:sbx-awake"]);
+  });
+});
+
+describe("<HostSwitcher /> task owner", () => {
+  it("lists no host the task may not use, in the task or elsewhere, but keeps the one in use", () => {
+    open({
+      hosts: [LAPTOP, AWAKE, SUSPENDED],
+      selected: AWAKE,
+      composer: composerMode({
+        inThisTask: [AWAKE, SUSPENDED],
+        offersHost: (host) => host.hostId === LAPTOP.hostId,
+      }),
+    });
+
+    expect(row(LAPTOP.hostId)).toBeTruthy();
+    expect(row(AWAKE.hostId)).toBeTruthy();
+    expect(
+      screen.queryByTestId(`settings-host-switcher-option-${SUSPENDED.hostId}`),
+    ).toBeNull();
   });
 });
 
@@ -402,6 +444,14 @@ describe("<HostSwitcher /> New sandbox action", () => {
     ).toBeNull();
     expect(screen.getByTestId("host-switcher-manage-sandboxes")).toBeDefined();
     expect(onPickNew).not.toHaveBeenCalled();
+  });
+
+  it("keeps Personal as the initially selected new sandbox", () => {
+    open({ hosts: [LAPTOP], composer: composerMode({}) });
+
+    expect(
+      screen.getByLabelText("Sandbox configuration").textContent,
+    ).toContain("Personal");
   });
 
   it("stages the chosen New configuration and checks only its row", () => {
@@ -493,7 +543,7 @@ describe("<HostSwitcher /> New sandbox action", () => {
 });
 
 describe("hostSwitcherChoices in a composer", () => {
-  it("offers a team sandbox a teammate started, and never a burst sandbox", () => {
+  it("offers a team sandbox a teammate started, and a burst sandbox last", () => {
     const teammate = sandboxHost("sbx-teammate", "awake", {
       summary: sandboxSummaryFixture({
         id: "sandbox-sbx-teammate",
@@ -512,7 +562,7 @@ describe("hostSwitcherChoices in a composer", () => {
 
     const { byId } = hostSwitcherChoices(
       {
-        hosts: [LAPTOP, teammate, burst],
+        hosts: [burst, LAPTOP, teammate],
         composer: composerMode({}),
         action: null,
         intent: "pin",
@@ -523,6 +573,6 @@ describe("hostSwitcherChoices in a composer", () => {
       null,
     );
 
-    expect([...byId.keys()]).toEqual(["laptop", "sbx-teammate"]);
+    expect([...byId.keys()]).toEqual(["laptop", "sbx-teammate", "sbx-burst"]);
   });
 });

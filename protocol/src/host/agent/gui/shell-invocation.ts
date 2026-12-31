@@ -43,7 +43,11 @@ const DOUBLE_QUOTE_ESCAPABLE = new Set(["$", "`", '"', "\\", "\n"]);
 
 /** The last path segment, as POSIX `basename` reads it. */
 function basename(token: string): string {
-  const trimmed = token.replace(/\/+$/, "");
+  // Not `/\/+$/`: it restarts at every slash of a run that does not end the
+  // token, so its time grows with the square of the run's length.
+  let end = token.length;
+  while (token[end - 1] === "/") end -= 1;
+  const trimmed = token.slice(0, end);
   return trimmed.slice(trimmed.lastIndexOf("/") + 1);
 }
 

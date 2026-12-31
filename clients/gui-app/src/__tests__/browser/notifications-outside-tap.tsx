@@ -1,9 +1,7 @@
 import type { ReactNode } from "react";
-import { QueryClient } from "@tanstack/react-query";
 import { CanvasMovingLayer } from "@/components/canvas-artifact/canvas-moving-layer";
 import { ColumnEdgeContext } from "@/components/layout/column-edge-context";
-import { MobileStripFormContext } from "@/components/layout/tabs/mobile-strip-form-context";
-import { SideStripNavRows } from "@/components/layout/tabs/side-strip/side-strip-nav-rows";
+import { StripNotifications } from "@/components/layout/tabs/side-strip/side-strip-nav-rows";
 import { setCanvasPageOpener, type CanvasPage } from "@/lib/canvas-page";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { FixtureProviders } from "./chat-tree-fixture-providers";
@@ -14,12 +12,12 @@ import {
 } from "./chat-tree-fixture-session";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * THE NOTIFICATION CENTER BESIDE WHAT IT LIES OVER, in real Chrome.
  *
- * The phone shell's rail (the real strip nav rows in the strip's `rail` form)
- * opens the notification center as a drawer over the stage beside it. The
+ * The strip's own bell opens the notification center over the stage beside it. The
  * stage holds what `?behind=` names:
  *
  * - `chat`: ordinary app content, the control.
@@ -40,9 +38,7 @@ useAuthStore.getState().setSignedIn(
   [],
 );
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 const runnerHost = createFixtureRunnerHost();
 const messengerFactory = createFixtureMessengerFactory({
   requestIdPrefix: "notifications-outside-tap",
@@ -106,13 +102,11 @@ export function Page(): ReactNode {
       messengerFactory={messengerFactory}
     >
       <div className="flex h-safe-dvh bg-background text-foreground">
-        <MobileStripFormContext.Provider value="rail">
-          <ColumnEdgeContext.Provider value="left">
-            <nav className="relative flex h-full w-15 shrink-0 flex-col gap-1 p-2">
-              <SideStripNavRows variant="collapsed" />
-            </nav>
-          </ColumnEdgeContext.Provider>
-        </MobileStripFormContext.Provider>
+        <ColumnEdgeContext.Provider value="left">
+          <nav className="relative flex h-full w-60 shrink-0 flex-col gap-1 p-2">
+            <StripNotifications />
+          </nav>
+        </ColumnEdgeContext.Provider>
         <main className="min-w-0 flex-1">
           <Stage />
         </main>

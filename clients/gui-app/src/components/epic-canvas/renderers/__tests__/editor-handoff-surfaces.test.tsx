@@ -161,6 +161,7 @@ it("refreshes the real toolbar formatting controls when the successor presents m
         commentAction={null}
         sendToAction={null}
         suppressBubbleMenu={false}
+        dock={null}
       />
     </>,
   );

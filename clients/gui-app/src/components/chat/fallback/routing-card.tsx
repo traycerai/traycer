@@ -1,3 +1,4 @@
+import { AMBIENT_PROFILE_ID_SENTINEL } from "@traycer/protocol/host/agent/shared";
 import { useCallback, useRef, useState, type ReactNode } from "react";
 import {
   AlertTriangle,
@@ -15,7 +16,6 @@ import type { FallbackActionOutcome } from "@traycer/protocol/host/chat-fallback
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
-import { carryViewedHostIntoSettingsScope } from "@/components/settings/host-scope/carry-viewed-host-into-settings";
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import type { HostRpcRegistry } from "@/lib/host";
 import {
@@ -26,7 +26,6 @@ import {
   useSampledNow,
 } from "@/lib/relative-time";
 import { cn } from "@/lib/utils";
-import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
 import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
 import {
   CHOOSE_ANOTHER_MODEL_LABEL,
@@ -46,7 +45,7 @@ import {
   fallbackTupleIdentity,
   pendingFallbackHarnessSubjects,
   pendingFallbackOffersSignIn,
-  useFallbackModelLabels,
+  useFallbackModelCatalogues,
   useFallbackProfileLabels,
   type FallbackIdentityResolvers,
   type FallbackTupleIdentity,
@@ -199,12 +198,17 @@ function CountdownRoutingCard({
   // Every tuple this card can name - the failed one, the committed target and
   // the PLANNED one, which is the only destination there is during the window
   // the user can act in.
-  const modelLabelFor = useFallbackModelLabels(
+  const models = useFallbackModelCatalogues(
     client,
     pendingFallbackHarnessSubjects(pending),
     true,
   );
-  const resolvers: FallbackIdentityResolvers = { labelFor, modelLabelFor };
+  const modelLabelFor = models.labelFor;
+  const resolvers: FallbackIdentityResolvers = {
+    labelFor,
+    modelLabelFor,
+    effortLabelFor: models.effortLabelFor,
+  };
   const plan = routingCountdownPlan(pending);
   // Which countdown this is: the host's plan id changes exactly when the
   // planned step does, and `"none"` is its own window.
@@ -688,27 +692,18 @@ function useSignInInstead(input: {
       // is the point: this keeps a future change to that gate from quietly
       // restoring a cancel that opens nothing.
       if (failed.providerId === null) return;
-      // The chat's OWN host on both branches: the ambient branch writes only a
-      // harness id, and Settings would otherwise open sign-in on whichever
-      // host it last showed.
-      carryViewedHostIntoSettingsScope(hostId);
-      const focus = useProvidersFocusStore.getState();
-      if (profileId !== null) {
-        focus.setProfileFocus({
-          harnessId: failed.harnessId,
-          hostId,
-          profileId,
-          startSignIn: true,
-        });
-      } else {
-        focus.setFocusHarnessId(failed.harnessId);
-      }
       openSettings({
         section: "providers",
         resetToGeneral: false,
         tab: null,
         draft: null,
-        hostId: null,
+        hostId,
+        provider: {
+          harnessId: failed.harnessId,
+          profileId: profileId ?? AMBIENT_PROFILE_ID_SENTINEL,
+          startSignIn: true,
+          tab: "usage",
+        },
       });
     };
     setSignInSent(true);
@@ -759,11 +754,12 @@ function WaitingRoutingCard({
 }) {
   const labelFor = useFallbackProfileLabels(client, true);
   // One tuple: a wait parks on the account that failed and resumes there.
-  const modelLabelFor = useFallbackModelLabels(
+  const models = useFallbackModelCatalogues(
     client,
     [pending.failedTuple.harnessId],
     true,
   );
+  const modelLabelFor = models.labelFor;
   // Nothing to do with the outcome: "Stop waiting" has no follow-on
   // navigation, and the shared toast already reports a refusal.
   const cancel = useFallbackCancel(
@@ -778,7 +774,11 @@ function WaitingRoutingCard({
     labelFor,
     modelLabelFor,
   );
-  const tuple = routeTupleOf(pending.failedTuple, { labelFor, modelLabelFor });
+  const tuple = routeTupleOf(pending.failedTuple, {
+    labelFor,
+    modelLabelFor,
+    effortLabelFor: models.effortLabelFor,
+  });
   const onStopWaiting = useCallback(() => {
     cancel.mutate({
       epicId,
@@ -909,11 +909,12 @@ function ReturnRoutingCard({
   readonly canAct: boolean;
 }) {
   const labelFor = useFallbackProfileLabels(client, true);
-  const modelLabelFor = useFallbackModelLabels(
+  const models = useFallbackModelCatalogues(
     client,
     [offer.preferredTuple.harnessId, offer.fallbackTuple.harnessId],
     true,
   );
+  const modelLabelFor = models.labelFor;
   const returnToPreferred = useFallbackReturnToPreferred(
     client,
     epicId,
@@ -929,7 +930,11 @@ function ReturnRoutingCard({
     labelFor,
     modelLabelFor,
   );
-  const resolvers: FallbackIdentityResolvers = { labelFor, modelLabelFor };
+  const resolvers: FallbackIdentityResolvers = {
+    labelFor,
+    modelLabelFor,
+    effortLabelFor: models.effortLabelFor,
+  };
   const from = routeTupleOf(offer.fallbackTuple, resolvers);
   const to = routeTupleOf(offer.preferredTuple, resolvers);
   const answer = useCallback(

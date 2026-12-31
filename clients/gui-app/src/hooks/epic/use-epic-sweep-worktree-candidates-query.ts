@@ -1,4 +1,5 @@
 import { useMemo } from "react";
+import { toast } from "sonner";
 import {
   queryOptions,
   useQuery,
@@ -15,11 +16,17 @@ import type { WorktreeHostEntryV14 } from "@traycer/protocol/host/index";
 import type { WorktreeListAllForHostResponseV14 } from "@traycer/protocol/host/worktree-schemas";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@/lib/host";
+import { SWEEP_UNCHECKED_COPY } from "@/lib/epics/sweep-consequences";
 import { hostQueryKeys } from "@/lib/query-keys";
 import { isPerPathEnrichmentQueryKey } from "@/lib/query-keys/worktree-enrichment-keys";
 import { hostClientUnavailableError } from "@/hooks/host/use-host-query";
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
-import { toastFromHostError } from "@/lib/host-error-toast";
+import {
+  isSilentHostError,
+  isUnknownOutcomeTransportFailure,
+  toastFromHostError,
+} from "@/lib/host-error-toast";
+import { overMenu } from "@/lib/toast/over-menu";
 import { withHostQueryErrorBoundary } from "@/lib/query/host-query-error-boundary";
 import { oldestResolvedAt } from "@/lib/worktree/oldest-resolved-at";
 import { sweepEligibleTier } from "@/lib/worktree/sweep-candidates";
@@ -36,7 +43,8 @@ type PathHolderInventory =
 
 interface SweepCandidatesPayload {
   readonly listing: WorktreeListAllForHostResponseV14;
-  readonly holdersByPath: ReadonlyMap<string, PathHolderInventory>;
+  /** `null` for a snapshot seeded from other queries, which read no holders. */
+  readonly holdersByPath: ReadonlyMap<string, PathHolderInventory> | null;
 }
 
 /**
@@ -91,7 +99,7 @@ export interface EpicSweepWorktreeCandidatesResult {
    */
   readonly refresh: () => Promise<ReadonlyArray<EpicSweepWorktreeRow>>;
   /**
-   * The proof a Remove click runs before anything destructive. Same fetch as
+   * The proof a sweep runs before anything destructive. Same fetch as
    * `refresh`, but through the query CACHE rather than this hook's observer,
    * so it joins a refresh already in flight and keeps running after the
    * dialog unmounts - the flow never holds the user in a modal for it.
@@ -108,8 +116,8 @@ const EMPTY_ROWS: ReadonlyArray<EpicSweepWorktreeRow> = [];
  * was clean+Landed when last probed but was edited from an external terminal
  * since would still read "proven safe" from cache — and `worktree.deleteBatchByPath`
  * force-removes a dirty tree (its busy-check only covers Traycer-registered
- * owners). The dialog therefore re-proves before offering: a cheap un-probed
- * walk finds the Task's paths, then ONE selection-mode `listAllForHost` with
+ * owners). Every sweep is therefore re-proved: a cheap un-probed walk finds the
+ * Task's paths, then ONE selection-mode `listAllForHost` with
  * `activityPaths` = those paths and `forceRefresh: true` re-derives the disk
  * facts (uncommitted count, branch) and merge proofs — bounded by the Task's
  * worktree count, never the fleet.
@@ -133,12 +141,12 @@ const EMPTY_ROWS: ReadonlyArray<EpicSweepWorktreeRow> = [];
  * unchecked until the user refreshes or reopens the dialog. Staleness here
  * only ever under-claims, never false-greens.
  *
- * Cached enrichment rows are presentation-only while that proof is in flight:
- * they let the dialog paint immediately on first open and retain its previous
- * snapshot on re-open, but the caller must keep selection and Sweep disabled
- * until `isPending` and `isError` are both false. Pass `null` (or an empty
- * selection) while the dialog is closed to disable the query. The host-side
- * busy-check on `worktree.deleteBatchByPath` remains the authoritative backstop.
+ * Cached rows are shown, and can be chosen, while that proof is in flight.
+ * They never authorize a removal: a sweep runs `prove` before it removes
+ * anything and compares the result with what the person agreed to. Pass `null`
+ * (or an empty selection) while the dialog is closed to disable the query. The
+ * host-side busy-check on `worktree.deleteBatchByPath` remains the authoritative
+ * backstop.
  *
  * Sweep-candidate rows against a caller-resolved client. The proof (and the
  * sweep it authorises, whose host id is frozen from it) is per HOST: the
@@ -160,7 +168,12 @@ export function useEpicSweepWorktreeCandidatesForClient(
   );
   const { data, isFetching, isError, refetch } = useQuery(
     queryOptions<SweepCandidatesPayload, HostRpcError>({
-      ...sweepCandidatesQueryOptions(client, readiness.hostId, selectedEpicIds),
+      ...sweepCandidatesQueryOptions(
+        queryClient,
+        client,
+        readiness.hostId,
+        selectedEpicIds,
+      ),
       enabled:
         selectedEpicIds !== null &&
         selectedEpicIds.length > 0 &&
@@ -175,7 +188,7 @@ export function useEpicSweepWorktreeCandidatesForClient(
           selectedEpicIds,
         );
         if (listing === undefined) return undefined;
-        return { listing, holdersByPath: new Map() };
+        return { listing, holdersByPath: null };
       },
       initialDataUpdatedAt: 0,
     }),
@@ -184,14 +197,16 @@ export function useEpicSweepWorktreeCandidatesForClient(
   const refresh = async (): Promise<ReadonlyArray<EpicSweepWorktreeRow>> => {
     const result = await refetch();
     if (result.error !== null) {
-      toastFromHostError(result.error, "Couldn't refresh worktree details.");
+      overMenu(() =>
+        toastFromHostError(result.error, "Couldn't refresh worktree details."),
+      );
       throw result.error;
     }
     if (selectedEpicIds === null || result.data === undefined) return [];
     return classifyOwnedSweepRows(
       selectedEpicIds,
       result.data.listing.worktrees,
-      result.data.holdersByPath,
+      result.data.holdersByPath ?? new Map(),
     );
   };
   const prove = (): Promise<ReadonlyArray<EpicSweepWorktreeRow>> =>
@@ -249,6 +264,7 @@ export function useEpicSweepWorktreeCandidatesForClient(
  * already in flight instead of racing it.
  */
 function sweepCandidatesQueryOptions(
+  queryClient: QueryClient,
   client: HostClient<HostRpcRegistry> | null,
   hostId: string | null,
   selectedEpicIds: ReadonlyArray<string> | null,
@@ -256,25 +272,48 @@ function sweepCandidatesQueryOptions(
   // The key names the HOST (`hostId`) rather than the client object: a client
   // is the requester for exactly one host, so the identity is already in the
   // key, and the object itself is not a cache identity.
+  const queryKey = hostQueryKeys.sweepWorktreeCandidates(
+    hostId,
+    selectedEpicIds === null ? "" : selectedEpicIds.join(","),
+  );
+  const lacksUsableRows = (): boolean =>
+    (queryClient.getQueryData<SweepCandidatesPayload>(queryKey)
+      ?.holdersByPath ?? null) === null;
   const queryFn = (): Promise<SweepCandidatesPayload> =>
     withHostQueryErrorBoundary("worktree.listAllForHost", () =>
-      fetchSweepCandidatesPayload(client, selectedEpicIds),
+      fetchSweepCandidatesPayload({
+        client,
+        selectedEpicIds,
+        // Written mid-fetch, so the query stays `isFetching` until the proof.
+        publishSnapshot: lacksUsableRows()
+          ? (snapshot) => {
+              // A newer fetch may have landed its proof while this one read.
+              if (lacksUsableRows()) {
+                queryClient.setQueryData(queryKey, snapshot);
+              }
+            }
+          : null,
+      }),
     );
   return queryOptions<SweepCandidatesPayload, HostRpcError>({
-    queryKey: hostQueryKeys.sweepWorktreeCandidates(
-      hostId,
-      selectedEpicIds === null ? "" : selectedEpicIds.join(","),
-    ),
+    queryKey,
     queryFn,
     staleTime: 0,
     retry: false,
   });
 }
 
-async function fetchSweepCandidatesPayload(
-  client: HostClient<HostRpcRegistry> | null,
-  selectedEpicIds: ReadonlyArray<string> | null,
-): Promise<SweepCandidatesPayload> {
+/**
+ * The forced proof re-reads disk and asks GitHub again, which can take many
+ * seconds. When there are no usable rows yet, `publishSnapshot` first receives
+ * the same rows from the host's cache, so they can be chosen while it runs.
+ */
+async function fetchSweepCandidatesPayload(input: {
+  readonly client: HostClient<HostRpcRegistry> | null;
+  readonly selectedEpicIds: ReadonlyArray<string> | null;
+  readonly publishSnapshot: ((snapshot: SweepCandidatesPayload) => void) | null;
+}): Promise<SweepCandidatesPayload> {
+  const { client, selectedEpicIds, publishSnapshot } = input;
   if (client === null) {
     throw hostClientUnavailableError("worktree.listAllForHost");
   }
@@ -300,12 +339,23 @@ async function fetchSweepCandidatesPayload(
       holdersByPath: new Map(),
     };
   }
+  if (publishSnapshot !== null) {
+    publishSnapshot(await readOwnedWorktrees(client, ownedPaths, false));
+  }
+  return readOwnedWorktrees(client, ownedPaths, true);
+}
+
+async function readOwnedWorktrees(
+  client: HostClient<HostRpcRegistry>,
+  ownedPaths: string[],
+  forceRefresh: boolean,
+): Promise<SweepCandidatesPayload> {
   const listing = await client.request("worktree.listAllForHost", {
     includeActivity: true,
     activityPaths: ownedPaths,
     cursor: null,
     limit: null,
-    forceRefresh: true,
+    forceRefresh,
   });
   const holdersByPath = await loadHoldersForInUseRows(
     client,
@@ -315,15 +365,14 @@ async function fetchSweepCandidatesPayload(
 }
 
 /**
- * The forced proof a Remove click runs, against the query CACHE.
+ * The forced proof a sweep runs, against the query CACHE.
  *
  * `fetchQuery` at `staleTime: 0` always fetches, and de-duplicates onto a
  * fetch already in flight for the same key - so a click during a refresh
  * waits for that refresh rather than starting a second walk. It also runs
  * with no observer at all, which is what lets the dialog be closed, or the
- * surface it sits on be left, while the proof is still answering. Failures
- * are toasted here (the caller's chain has no component to toast from) and
- * rethrown so the chain stops.
+ * surface it sits on be left, while the proof is still answering. A failure is
+ * toasted here and rethrown, so the sweep stops.
  */
 async function proveSweepCandidates(input: {
   readonly queryClient: QueryClient;
@@ -332,24 +381,41 @@ async function proveSweepCandidates(input: {
   readonly selectedEpicIds: ReadonlyArray<string> | null;
 }): Promise<ReadonlyArray<EpicSweepWorktreeRow>> {
   const { selectedEpicIds } = input;
-  if (selectedEpicIds === null || input.client === null) {
-    throw hostClientUnavailableError("worktree.listAllForHost");
-  }
   try {
+    if (selectedEpicIds === null || input.client === null) {
+      throw hostClientUnavailableError("worktree.listAllForHost");
+    }
     const payload = await input.queryClient.fetchQuery(
-      sweepCandidatesQueryOptions(input.client, input.hostId, selectedEpicIds),
+      sweepCandidatesQueryOptions(
+        input.queryClient,
+        input.client,
+        input.hostId,
+        selectedEpicIds,
+      ),
     );
     return classifyOwnedSweepRows(
       selectedEpicIds,
       payload.listing.worktrees,
-      payload.holdersByPath,
+      payload.holdersByPath ?? new Map(),
     );
   } catch (error) {
-    if (error instanceof HostRpcError) {
-      toastFromHostError(error, "Couldn't check worktree details.");
-    }
+    overMenu(() => toastSweepUnchecked(error));
     throw error;
   }
+}
+
+function toastSweepUnchecked(error: unknown): void {
+  // A dropped or cancelled read has its own shared notice, or none, but
+  // neither says that this sweep ended without removing anything.
+  if (
+    error instanceof HostRpcError &&
+    !isSilentHostError(error) &&
+    !isUnknownOutcomeTransportFailure(error)
+  ) {
+    toastFromHostError(error, SWEEP_UNCHECKED_COPY);
+    return;
+  }
+  toast.error(SWEEP_UNCHECKED_COPY);
 }
 
 function classifyOwnedSweepRows(

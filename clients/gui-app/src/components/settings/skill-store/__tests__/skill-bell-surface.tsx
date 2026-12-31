@@ -26,35 +26,28 @@ import { skillStoreQueryKeys } from "@/lib/query-keys";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { useHostNotificationsStore } from "@/stores/notifications/host-notifications-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
-import { useSkillsPickStore } from "@/stores/settings/skills-pick-store";
 import { BellReader } from "./bell-reader";
-import {
-  PERSONAL_OWNER,
-  TEAM_OWNER,
-  TEAM_PICK,
-  skillOn,
-} from "./skill-list-world";
+import { PERSONAL_OWNER, TEAM_OWNER, skillOn } from "./skill-list-world";
 import {
   ENVIRONMENT_ID,
   PERSONAL_ENVIRONMENT_ID,
   SIGNED_IN_USER,
   SkillStoreShell,
   WHOLE_ENVIRONMENT,
-  activityChange,
-  activitySkill,
   byBot,
+  logEntry,
   signInAsPerson,
   waitingChange,
   type ListedSkill,
+  type LogEntry,
   type ShellCall,
   type WaitingChange,
 } from "./skill-store-test-support";
+import { skillLine, textEdit } from "./history-test-support";
 
 /**
  * The bell, its panel and the Skills page as one window has them, over a
- * team and Personal where changes wait for the person's decision: what the
- * bell's cases mount, and the cases of both states of the waiting rows'
- * switch (`WAITING_ROWS_IN_RECENT`).
+ * team and Personal where changes wait for the person's decision.
  */
 
 /**
@@ -120,6 +113,39 @@ export function environmentOf(call: ShellCall): string {
   return typeof caller.environmentId === "string" ? caller.environmentId : "";
 }
 
+/**
+ * Answers `log` as the store does: `entries` of the environment asked for,
+ * newest first, and for the bell only those after the seen moment, which is
+ * `opening`'s or the latest one written. Called before the page is mounted,
+ * which binds the shell.
+ */
+export function answerLog(
+  shell: SkillStoreShell,
+  readAt: number,
+  entries: (environmentId: string) => readonly LogEntry[],
+  opening: ReadonlyMap<string, number>,
+): void {
+  const answer = shell.request;
+  shell.request = async (route, body) => {
+    const result = await answer(route, body);
+    if (route !== "log" || result.kind !== "answered") return result;
+    const fields = Object.fromEntries(Object.entries(body));
+    const environmentId = environmentOf({ route, body: fields });
+    const moments = [
+      opening.get(environmentId),
+      ...seenUpTo(shell, environmentId),
+    ].filter((moment): moment is number => typeof moment === "number");
+    const seen = moments.length === 0 ? null : Math.max(...moments);
+    const sent = entries(environmentId).filter(
+      (entry) => fields.view !== "unseen" || seen === null || entry.at > seen,
+    );
+    return {
+      ...result,
+      text: JSON.stringify({ readAt, seenUpTo: seen, entries: sent }),
+    };
+  };
+}
+
 export function clock(): {
   readonly readAt: number;
   readonly at: (minutes: number) => number;
@@ -180,7 +206,6 @@ export function mountBell(
   useSettingsEnvironmentPickStore.setState({
     pick: { kind: "team", environmentId: ENVIRONMENT_ID },
   });
-  useSkillsPickStore.setState({ pick: TEAM_PICK });
   const rootRoute = createRootRoute({ component: BellSurface });
   const indexRoute = createRoute({
     getParentRoute: () => rootRoute,
@@ -317,25 +342,21 @@ export function waitingWorld(): WaitingWorld {
   ]);
   const openingSeen = new Map<string, number>();
   const counted = new Map<string, CountedChange[]>();
-  shell.activityAnswer = (environmentId, since) => {
-    const moments = [
-      openingSeen.get(environmentId),
-      ...seenUpTo(shell, environmentId),
-    ].filter((moment): moment is number => typeof moment === "number");
-    const seen = moments.length === 0 ? null : Math.max(...moments);
-    const skills =
-      since.kind === "seen"
-        ? (counted.get(environmentId) ?? [])
-            .filter((change) => seen === null || change.at > seen)
-            .map((change) =>
-              activitySkill({
-                skillId: change.skillId,
-                changes: [activityChange({ at: change.at })],
-              }),
-            )
-        : [];
-    return { readAt, seenUpTo: seen, skills };
-  };
+  answerLog(
+    shell,
+    readAt,
+    (environmentId) =>
+      (counted.get(environmentId) ?? [])
+        .toSorted((a, b) => b.at - a.at)
+        .map((change) =>
+          logEntry({
+            at: change.at,
+            by: byBot("Integration head"),
+            lines: [skillLine(change.skillId, textEdit("before", "after"))],
+          }),
+        ),
+    openingSeen,
+  );
   return { shell, at, openingSeen, counted };
 }
 

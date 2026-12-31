@@ -5,6 +5,7 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
   within,
 } from "@testing-library/react";
 import {
@@ -544,7 +545,7 @@ function SidebarReader(): ReactNode {
   useEffect(() => {
     sidebarReader.rerender = () => setTurn((turn) => turn + 1);
   }, []);
-  useEnvironmentHostLists([PERSONAL_ENVIRONMENT_ID], true);
+  useEnvironmentHostLists([PERSONAL_ENVIRONMENT_ID], true, "left-out");
   return null;
 }
 
@@ -605,7 +606,7 @@ describe("Update N hosts on the Hosts page", () => {
   });
 
   it.each([false, true])(
-    "reveals the suspended search result on clear, explicit selection %s",
+    "keeps the selected computer when clearing a suspended result, clicked %s",
     async (click) => {
       onTestFinished(installListLayout());
       // The harness's second registered host is the last guest in this fleet.
@@ -630,10 +631,10 @@ describe("Update N hosts on the Hosts page", () => {
         screen
           .getByTestId("hosts-segment-sandboxes")
           .getAttribute("aria-selected"),
-      ).toBe("true");
+      ).toBe(String(click));
       expect(
         screen
-          .getByTestId(`hosts-list-row-${LAPTOP_ID}`)
+          .getByTestId(`hosts-list-row-${click ? LAPTOP_ID : STUDIO_ID}`)
           .getAttribute("aria-current"),
       ).toBe("true");
     },
@@ -676,25 +677,62 @@ describe("Update N hosts on the Hosts page", () => {
     fireEvent.change(search, { target: { value: "" } });
   });
 
-  it("keeps the cleared host in Differs but leaves it out of the batch", async () => {
+  it("keeps both settings links inherited when only a retired skill row remains", async () => {
     onTestFinished(installListLayout());
-    const { harness } = serveHosts([STUDIO, ...SANDBOXES], NEXT);
-    const differing = new Set([STUDIO_ID, AWAKE, RESTING]);
+    const { harness } = serveHosts([STUDIO], NEXT);
     harness.cloudResponses.set(
       `GET /api/v3/environments/${PERSONAL_ENVIRONMENT_ID}/host-overrides/summary`,
       () =>
         authnAnswer(200, {
-          hosts: [...differing].map((hostId) => ({
+          hosts: [
+            {
+              hostId: STUDIO_ID,
+              overrideRevision: "1",
+              entries: [
+                { kind: "host_skill", key: "retired", effectiveEnvOs: null },
+              ],
+            },
+          ],
+        }),
+    );
+    await renderSection("host");
+    for (const tab of ["providers", "variables"]) {
+      await waitFor(() =>
+        expect(
+          screen.getByTestId("host-settings-link-" + tab).textContent,
+        ).toContain("From Personal"),
+      );
+    }
+  });
+  it("drops a host from the filtered list and batch when its last own setting clears", async () => {
+    onTestFinished(installListLayout());
+    const { harness } = serveHosts([STUDIO, ...SANDBOXES], NEXT);
+    let studioOwnsCli = true;
+    harness.cloudResponses.set(
+      `GET /api/v3/environments/${PERSONAL_ENVIRONMENT_ID}/host-overrides/summary`,
+      () =>
+        authnAnswer(200, {
+          hosts: [STUDIO_ID, AWAKE, RESTING].map((hostId) => ({
             hostId,
             overrideRevision: "1",
-            entries: [{ kind: "cli_path", key: "codex", effectiveEnvOs: null }],
+            entries:
+              hostId === STUDIO_ID && !studioOwnsCli
+                ? [
+                    {
+                      kind: "host_mcp_server",
+                      key: "codex:node_repl",
+                      effectiveEnvOs: null,
+                      origin: "provider_config",
+                    },
+                  ]
+                : [{ kind: "cli_path", key: "codex", effectiveEnvOs: null }],
           })),
         }),
     );
     await renderSection("host");
-    fireEvent.click(screen.getByTestId("hosts-differs-toggle"));
+    act(() => useHostsPageStore.getState().setOwnOnly(true));
     expect(batchButton()?.textContent).toContain("Update 3 hosts");
-    differing.delete(STUDIO_ID);
+    studioOwnsCli = false;
     await act(() =>
       harness.queryClient.refetchQueries({
         queryKey: hostOverrideQueryKeys.summary(
@@ -703,9 +741,7 @@ describe("Update N hosts on the Hosts page", () => {
         ),
       }),
     );
-    expect(
-      screen.getByTestId(`hosts-list-row-${STUDIO_ID}`).textContent,
-    ).toContain("Matches Personal");
+    expect(screen.queryByTestId(`hosts-list-row-${STUDIO_ID}`)).toBeNull();
     expect(batchButton()?.textContent).toContain("Update 2 hosts");
     expect(targetRows(openBatchDialog())).toEqual([
       `awake-boxTraycer ${BEHIND} · Awake`,
@@ -988,77 +1024,71 @@ describe("Update N hosts on the Hosts page", () => {
     expect(hostIdsOf(harness, "host.update.install")).toEqual([STUDIO_ID]);
   });
 
-  it.each(["viewer demotion", "editable team change"] as const)(
-    "dismisses unsubmitted offers and preserves pending installs on %s",
-    async (change) => {
-      const { harness, server, policyWrites } = serveComputerFleet();
-      const source = poolSource("admin");
-      if (source.kind !== "pool")
-        throw new Error("expected a team configuration");
-      useSettingsEnvironmentPickStore.setState({
-        pick: { kind: "team", environmentId: source.environmentId },
-      });
-      const other = { ...source, environmentId: "env-b", roomId: "room-b" };
-      for (const team of [source, other]) {
-        harness.cloudResponses.set(
-          `GET /api/v3/environments/${team.environmentId}/hosts`,
-          () => server.answer(),
-        );
-      }
-      const { HostsPage } =
-        await import("@/components/settings/hosts/hosts-page");
-      expectNullBoundReads("host");
-      const tree = (configuration: ConfigurationSource) =>
-        sweepTree(
-          <ConfigurationSourceContext.Provider value={configuration}>
-            <HostsPage />
-          </ConfigurationSourceContext.Provider>,
-        );
-      const view = render(tree(source));
-      await settle();
-      const replacement =
-        change === "viewer demotion" ? poolSource("viewer") : other;
-      openBatchDialog();
-      view.rerender(tree(replacement));
-      expect(screen.queryByTestId("hosts-batch-update-dialog")).toBeNull();
-      view.rerender(tree(source));
-      await settle();
-
-      const sent = Promise.withResolvers<void>();
-      const install = Promise.withResolvers<InstallAnswer>();
-      const releaseInstall = () =>
-        install.resolve({ outcome: "accepted", attemptId: null });
-      onTestFinished(releaseInstall);
-      answerUpdateInstall(() => {
-        sent.resolve();
-        return install.promise;
-      });
-      const dialog = openBatchDialog();
-      const settled = policyMutationSettled(
-        harness.queryClient,
-        "updateHostVersionPolicyBatch",
+  it("dismisses unsubmitted offers and preserves pending installs when the team changes", async () => {
+    const { harness, server, policyWrites } = serveComputerFleet();
+    const source = poolSource("admin");
+    if (source.kind !== "pool")
+      throw new Error("expected a team configuration");
+    useSettingsEnvironmentPickStore.setState({
+      pick: { kind: "team", environmentId: source.environmentId },
+    });
+    const other = { ...source, environmentId: "env-b", roomId: "room-b" };
+    for (const team of [source, other]) {
+      harness.cloudResponses.set(
+        `GET /api/v3/environments/${team.environmentId}/hosts`,
+        () => server.answer(),
       );
-      fireEvent.click(within(dialog).getByTestId("hosts-batch-update-confirm"));
-      try {
-        await sent.promise;
-        view.rerender(tree(replacement));
-        expect(screen.getByTestId("hosts-batch-update-pending")).toBeTruthy();
-      } finally {
-        releaseInstall();
-      }
-      const receipt = unwrapBatchReceipt(await act(() => settled));
-      expect(policyWrites).toEqual([]);
-      expect(
-        receipt.results.find((item) => item.hostId === STUDIO_ID)?.state,
-      ).toEqual({ kind: "updating" });
-      if (change === "editable team change") {
-        expect(
-          screen.getByTestId("hosts-add-host-button").hasAttribute("disabled"),
-        ).toBe(false);
-        expect(screen.queryByTestId("hosts-batch-update-summary")).toBeNull();
-      }
-    },
-  );
+    }
+    const { HostsPage } =
+      await import("@/components/settings/hosts/hosts-page");
+    expectNullBoundReads("host");
+    const tree = (configuration: ConfigurationSource) =>
+      sweepTree(
+        <ConfigurationSourceContext.Provider value={configuration}>
+          <HostsPage />
+        </ConfigurationSourceContext.Provider>,
+      );
+    const view = render(tree(source));
+    await settle();
+    const replacement = other;
+    openBatchDialog();
+    view.rerender(tree(replacement));
+    expect(screen.queryByTestId("hosts-batch-update-dialog")).toBeNull();
+    view.rerender(tree(source));
+    await settle();
+
+    const sent = Promise.withResolvers<void>();
+    const install = Promise.withResolvers<InstallAnswer>();
+    const releaseInstall = () =>
+      install.resolve({ outcome: "accepted", attemptId: null });
+    onTestFinished(releaseInstall);
+    answerUpdateInstall(() => {
+      sent.resolve();
+      return install.promise;
+    });
+    const dialog = openBatchDialog();
+    const settled = policyMutationSettled(
+      harness.queryClient,
+      "updateHostVersionPolicyBatch",
+    );
+    fireEvent.click(within(dialog).getByTestId("hosts-batch-update-confirm"));
+    try {
+      await sent.promise;
+      view.rerender(tree(replacement));
+      expect(screen.getByTestId("hosts-batch-update-pending")).toBeTruthy();
+    } finally {
+      releaseInstall();
+    }
+    const receipt = unwrapBatchReceipt(await act(() => settled));
+    expect(policyWrites).toEqual([]);
+    expect(
+      receipt.results.find((item) => item.hostId === STUDIO_ID)?.state,
+    ).toEqual({ kind: "updating" });
+    expect(
+      screen.getByTestId("hosts-add-host-button").hasAttribute("disabled"),
+    ).toBe(false);
+    expect(screen.queryByTestId("hosts-batch-update-summary")).toBeNull();
+  });
 
   it("installs once and writes the versions shown at open after the offers refresh", async () => {
     const venue = serveComputerFleet();
@@ -1096,6 +1126,42 @@ describe("Update N hosts on the Hosts page", () => {
     expect(screen.getByTestId("hosts-batch-update-summary").textContent).toBe(
       "2 updating",
     );
+  });
+
+  it("writes the concrete latest release to a 1.5.4 personal computer", async () => {
+    const venue = serveHosts(
+      [
+        STUDIO,
+        {
+          ...STUDIO,
+          hostId: "legacy-computer",
+          hostName: "Legacy",
+          appVersion: "1.5.4",
+        },
+      ],
+      "2.0.1",
+    );
+    const { harness } = venue;
+    await renderSection("host");
+    const dialog = openBatchDialog();
+    expect(targetRows(dialog)).toContain("LegacyTraycer 1.5.4");
+    expect(
+      within(dialog).getByRole("heading", {
+        name: "Update 2 hosts to Traycer 2.0.1",
+      }),
+    ).toBeTruthy();
+
+    const settled = policyMutationSettled(
+      harness.queryClient,
+      "updateHostVersionPolicyBatch",
+    );
+    answerUpdateInstall(() =>
+      Promise.resolve({ outcome: "accepted", attemptId: null }),
+    );
+    fireEvent.click(within(dialog).getByTestId("hosts-batch-update-confirm"));
+    await act(() => settled);
+
+    expect(venue.policyWrites).toContain("legacy-computer:2.0.1");
   });
 });
 
@@ -1495,5 +1561,76 @@ describe("A removed sandbox on the Hosts page", () => {
     expect(screen.getByTestId("hosts-segment-sandboxes").textContent).toBe(
       "Sandboxes1",
     );
+  });
+});
+
+describe("Update N hosts for a team viewer", () => {
+  it("opens the dialog and sends the updates, leaving out a team sandbox the sandbox list does not carry", async () => {
+    const awake = SANDBOXES.filter((host) => host.hostId === AWAKE);
+    const resting = SANDBOXES.filter((host) => host.hostId === RESTING);
+    const unlisted: InventoryHost = {
+      ...spare("sandbox-unlisted", "unlisted-box"),
+      sandboxState: "suspended",
+    };
+    const { harness, server, teamRouteWrites, policyWrites } = serveHosts(
+      [STUDIO, ...awake, ...resting, unlisted],
+      LATEST,
+    );
+    const source = poolSource("viewer");
+    if (source.kind !== "pool")
+      throw new Error("expected a team configuration");
+    useSettingsEnvironmentPickStore.setState({
+      pick: { kind: "team", environmentId: source.environmentId },
+    });
+    harness.cloudResponses.set(
+      `GET /api/v3/environments/${source.environmentId}/hosts`,
+      () => server.answer(),
+    );
+    harness.auth.listSandboxes = () =>
+      Promise.resolve({
+        kind: "ok",
+        response: { sandboxes: sandboxRows([...awake, ...resting]) },
+      });
+    vi.spyOn(harness.auth, "updateSandboxVersionPolicy").mockImplementation(
+      (sandboxId, input) => {
+        teamRouteWrites.push(sandboxId);
+        return Promise.resolve({
+          kind: "ok",
+          result: {
+            hostId: sandboxId.replace(/^sbx-/, ""),
+            updatePolicy: "manual",
+            desiredVersion: input.desiredVersion ?? null,
+          },
+        });
+      },
+    );
+    const { HostsPage } =
+      await import("@/components/settings/hosts/hosts-page");
+    expectNullBoundReads("host");
+    render(
+      sweepTree(
+        <ConfigurationSourceContext.Provider value={source}>
+          <HostsPage />
+        </ConfigurationSourceContext.Provider>,
+      ),
+    );
+    await settle();
+
+    expect(batchButton()?.textContent).toContain("Update 2 hosts");
+    expect(batchButton()?.hasAttribute("disabled")).toBe(false);
+    const dialog = openBatchDialog();
+    expect(targetRows(dialog)).toHaveLength(2);
+    expect(dialog.textContent).not.toContain("unlisted-box");
+    const settled = policyMutationSettled(
+      harness.queryClient,
+      "updateHostVersionPolicyBatch",
+    );
+    fireEvent.click(within(dialog).getByTestId("hosts-batch-update-confirm"));
+    await act(() => settled);
+    expect([...teamRouteWrites].sort()).toEqual([
+      `sbx-${AWAKE}`,
+      `sbx-${RESTING}`,
+    ]);
+    expect(policyWrites).toEqual([]);
   });
 });

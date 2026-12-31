@@ -79,7 +79,7 @@ jobs:
           - platform: win32-x64
             runner: windows-latest
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
@@ -122,9 +122,9 @@ jobs:
           test "$NODE_ORIGIN" = "$EXPECTED_ORIGIN"
           test "$BUN_ORIGIN" = "$EXPECTED_ORIGIN"
           test "$(node -p 'process.platform + "-" + process.arch')" = "$EXPECTED_PLATFORM"
-          test "$(node --version)" = v24.20.0
+          test "$(node --version)" = v24.24.0
           test "$(bun --version)" = 1.4.4
-          test "$(bunx --no-install node --version)" = v24.20.0
+          test "$(bunx --no-install node --version)" = v24.24.0
           buf --version
       - name: Restore GitHub access after the origin proof
         if: always() && matrix.origin == 'mirror'
@@ -143,7 +143,7 @@ jobs:
     # The proof builds the fixture, then runs two in-job and eleven armed rows.
     timeout-minutes: 165
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
@@ -157,7 +157,7 @@ jobs:
               $checkedOut -cne $env:EXPECTED_RESTORATION_HEAD -or $env:GITHUB_SHA -cne $checkedOut) {
             throw 'The Windows restoration proof checkout did not match the requested commit.'
           }
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: 127bd7455858c1784eaf3062dd3bd9285163535e
           path: restoration-legacy-source
@@ -281,10 +281,9 @@ jobs:
     runs-on: ubuntu-24.04
     # The GUI suite runs two fork workers, and files share a worker
     # (`isolate: false`): `clients/gui-app/__tests__/test-file-reset.ts` resets
-    # what one file leaves for the next. Twenty deterministic Vitest shards run
-    # as parallel matrix jobs; the twelve-shard bodies measured 2m20–4m20 on
-    # the 8-core runner, so the narrower units hold wall-clock on the smaller
-    # runner. Shards are free here, so more of them costs only queue slots.
+    # what one file leaves for the next. Thirty-six Vitest shards and one React
+    # Compiler leg run in parallel; shards are free here, so more of them costs
+    # only queue slots.
     strategy:
       # Run every project even if one fails, so a single red project doesn't
       # mask the others.
@@ -296,9 +295,8 @@ jobs:
         include:
           - project: "@traycer/protocol"
             name: "test (@traycer/protocol)"
-            # Naming a reporter replaces vitest's defaults on CI, so the two it
-            # would have chosen stay named. The report is what the budget step
-            # below reads, and the target's `outputs` restore it on a cache hit.
+            # Keep Vitest's two default CI reporters when adding the JUnit
+            # reporter. The budget step below reads this run's JUnit file.
             test_args: "-- --reporter=default --reporter=github-actions --reporter=junit --outputFile.junit=test-results/junit.xml"
             cache_key: "@traycer/protocol"
           - project: "@traycer/html-source"
@@ -312,84 +310,152 @@ jobs:
           # for that reason and are retired here in favour of one scheme.
           - project: traycer-clients-gui-app
             name: "test (traycer-clients-gui-app)"
-            test_args: "-- --shard=1/20"
-            cache_key: "traycer-clients-gui-app-1-of-20"
+            test_args: "-- --shard=1/36"
+            cache_key: "traycer-clients-gui-app-1-of-36"
           - project: traycer-clients-gui-app
-            name: "test (traycer-clients-gui-app shard 2 of 20)"
-            test_args: "-- --shard=2/20"
-            cache_key: "traycer-clients-gui-app-2-of-20"
+            name: "test (traycer-clients-gui-app shard 2 of 36)"
+            test_args: "-- --shard=2/36"
+            cache_key: "traycer-clients-gui-app-2-of-36"
           - project: traycer-clients-gui-app
-            name: "test (traycer-clients-gui-app shard 3 of 20)"
-            test_args: "-- --shard=3/20"
-            cache_key: "traycer-clients-gui-app-3-of-20"
+            name: "test (traycer-clients-gui-app shard 3 of 36)"
+            test_args: "-- --shard=3/36"
+            cache_key: "traycer-clients-gui-app-3-of-36"
           - project: traycer-clients-gui-app
-            name: "test (traycer-clients-gui-app shard 4 of 20)"
-            test_args: "-- --shard=4/20"
-            cache_key: "traycer-clients-gui-app-4-of-20"
+            name: "test (traycer-clients-gui-app shard 4 of 36)"
+            test_args: "-- --shard=4/36"
+            cache_key: "traycer-clients-gui-app-4-of-36"
           - project: traycer-clients-gui-app
-            name: "test (traycer-clients-gui-app shard 5 of 20)"
-            test_args: "-- --shard=5/20"
-            cache_key: "traycer-clients-gui-app-5-of-20"
+            name: "test (traycer-clients-gui-app shard 5 of 36)"
+            test_args: "-- --shard=5/36"
+            cache_key: "traycer-clients-gui-app-5-of-36"
           - project: traycer-clients-gui-app
-            name: "test (traycer-clients-gui-app shard 6 of 20)"
-            test_args: "-- --shard=6/20"
-            cache_key: "traycer-clients-gui-app-6-of-20"
+            name: "test (traycer-clients-gui-app shard 6 of 36)"
+            test_args: "-- --shard=6/36"
+            cache_key: "traycer-clients-gui-app-6-of-36"
           - project: traycer-clients-gui-app
-            name: "test (traycer-clients-gui-app shard 7 of 20)"
-            test_args: "-- --shard=7/20"
-            cache_key: "traycer-clients-gui-app-7-of-20"
+            name: "test (traycer-clients-gui-app shard 7 of 36)"
+            test_args: "-- --shard=7/36"
+            cache_key: "traycer-clients-gui-app-7-of-36"
           - project: traycer-clients-gui-app
-            name: "test (traycer-clients-gui-app shard 8 of 20)"
-            test_args: "-- --shard=8/20"
-            cache_key: "traycer-clients-gui-app-8-of-20"
+            name: "test (traycer-clients-gui-app shard 8 of 36)"
+            test_args: "-- --shard=8/36"
+            cache_key: "traycer-clients-gui-app-8-of-36"
           - project: traycer-clients-gui-app
-            name: "test (traycer-clients-gui-app shard 9 of 20)"
-            test_args: "-- --shard=9/20"
-            cache_key: "traycer-clients-gui-app-9-of-20"
+            name: "test (traycer-clients-gui-app shard 9 of 36)"
+            test_args: "-- --shard=9/36"
+            cache_key: "traycer-clients-gui-app-9-of-36"
           - project: traycer-clients-gui-app
-            name: "test (traycer-clients-gui-app shard 10 of 20)"
-            test_args: "-- --shard=10/20"
-            cache_key: "traycer-clients-gui-app-10-of-20"
+            name: "test (traycer-clients-gui-app shard 10 of 36)"
+            test_args: "-- --shard=10/36"
+            cache_key: "traycer-clients-gui-app-10-of-36"
           - project: traycer-clients-gui-app
-            name: "test (traycer-clients-gui-app shard 11 of 20)"
-            test_args: "-- --shard=11/20"
-            cache_key: "traycer-clients-gui-app-11-of-20"
+            name: "test (traycer-clients-gui-app shard 11 of 36)"
+            test_args: "-- --shard=11/36"
+            cache_key: "traycer-clients-gui-app-11-of-36"
           - project: traycer-clients-gui-app
-            name: "test (traycer-clients-gui-app shard 12 of 20)"
-            test_args: "-- --shard=12/20"
-            cache_key: "traycer-clients-gui-app-12-of-20"
+            name: "test (traycer-clients-gui-app shard 12 of 36)"
+            test_args: "-- --shard=12/36"
+            cache_key: "traycer-clients-gui-app-12-of-36"
           - project: traycer-clients-gui-app
-            name: "test (traycer-clients-gui-app shard 13 of 20)"
-            test_args: "-- --shard=13/20"
-            cache_key: "traycer-clients-gui-app-13-of-20"
+            name: "test (traycer-clients-gui-app shard 13 of 36)"
+            test_args: "-- --shard=13/36"
+            cache_key: "traycer-clients-gui-app-13-of-36"
           - project: traycer-clients-gui-app
-            name: "test (traycer-clients-gui-app shard 14 of 20)"
-            test_args: "-- --shard=14/20"
-            cache_key: "traycer-clients-gui-app-14-of-20"
+            name: "test (traycer-clients-gui-app shard 14 of 36)"
+            test_args: "-- --shard=14/36"
+            cache_key: "traycer-clients-gui-app-14-of-36"
           - project: traycer-clients-gui-app
-            name: "test (traycer-clients-gui-app shard 15 of 20)"
-            test_args: "-- --shard=15/20"
-            cache_key: "traycer-clients-gui-app-15-of-20"
+            name: "test (traycer-clients-gui-app shard 15 of 36)"
+            test_args: "-- --shard=15/36"
+            cache_key: "traycer-clients-gui-app-15-of-36"
           - project: traycer-clients-gui-app
-            name: "test (traycer-clients-gui-app shard 16 of 20)"
-            test_args: "-- --shard=16/20"
-            cache_key: "traycer-clients-gui-app-16-of-20"
+            name: "test (traycer-clients-gui-app shard 16 of 36)"
+            test_args: "-- --shard=16/36"
+            cache_key: "traycer-clients-gui-app-16-of-36"
           - project: traycer-clients-gui-app
-            name: "test (traycer-clients-gui-app shard 17 of 20)"
-            test_args: "-- --shard=17/20"
-            cache_key: "traycer-clients-gui-app-17-of-20"
+            name: "test (traycer-clients-gui-app shard 17 of 36)"
+            test_args: "-- --shard=17/36"
+            cache_key: "traycer-clients-gui-app-17-of-36"
           - project: traycer-clients-gui-app
-            name: "test (traycer-clients-gui-app shard 18 of 20)"
-            test_args: "-- --shard=18/20"
-            cache_key: "traycer-clients-gui-app-18-of-20"
+            name: "test (traycer-clients-gui-app shard 18 of 36)"
+            test_args: "-- --shard=18/36"
+            cache_key: "traycer-clients-gui-app-18-of-36"
           - project: traycer-clients-gui-app
-            name: "test (traycer-clients-gui-app shard 19 of 20)"
-            test_args: "-- --shard=19/20"
-            cache_key: "traycer-clients-gui-app-19-of-20"
+            name: "test (traycer-clients-gui-app shard 19 of 36)"
+            test_args: "-- --shard=19/36"
+            cache_key: "traycer-clients-gui-app-19-of-36"
           - project: traycer-clients-gui-app
-            name: "test (traycer-clients-gui-app shard 20 of 20)"
-            test_args: "-- --shard=20/20"
-            cache_key: "traycer-clients-gui-app-20-of-20"
+            name: "test (traycer-clients-gui-app shard 20 of 36)"
+            test_args: "-- --shard=20/36"
+            cache_key: "traycer-clients-gui-app-20-of-36"
+          - project: traycer-clients-gui-app
+            name: "test (traycer-clients-gui-app shard 21 of 36)"
+            test_args: "-- --shard=21/36"
+            cache_key: "traycer-clients-gui-app-21-of-36"
+          - project: traycer-clients-gui-app
+            name: "test (traycer-clients-gui-app shard 22 of 36)"
+            test_args: "-- --shard=22/36"
+            cache_key: "traycer-clients-gui-app-22-of-36"
+          - project: traycer-clients-gui-app
+            name: "test (traycer-clients-gui-app shard 23 of 36)"
+            test_args: "-- --shard=23/36"
+            cache_key: "traycer-clients-gui-app-23-of-36"
+          - project: traycer-clients-gui-app
+            name: "test (traycer-clients-gui-app shard 24 of 36)"
+            test_args: "-- --shard=24/36"
+            cache_key: "traycer-clients-gui-app-24-of-36"
+          - project: traycer-clients-gui-app
+            name: "test (traycer-clients-gui-app shard 25 of 36)"
+            test_args: "-- --shard=25/36"
+            cache_key: "traycer-clients-gui-app-25-of-36"
+          - project: traycer-clients-gui-app
+            name: "test (traycer-clients-gui-app shard 26 of 36)"
+            test_args: "-- --shard=26/36"
+            cache_key: "traycer-clients-gui-app-26-of-36"
+          - project: traycer-clients-gui-app
+            name: "test (traycer-clients-gui-app shard 27 of 36)"
+            test_args: "-- --shard=27/36"
+            cache_key: "traycer-clients-gui-app-27-of-36"
+          - project: traycer-clients-gui-app
+            name: "test (traycer-clients-gui-app shard 28 of 36)"
+            test_args: "-- --shard=28/36"
+            cache_key: "traycer-clients-gui-app-28-of-36"
+          - project: traycer-clients-gui-app
+            name: "test (traycer-clients-gui-app shard 29 of 36)"
+            test_args: "-- --shard=29/36"
+            cache_key: "traycer-clients-gui-app-29-of-36"
+          - project: traycer-clients-gui-app
+            name: "test (traycer-clients-gui-app shard 30 of 36)"
+            test_args: "-- --shard=30/36"
+            cache_key: "traycer-clients-gui-app-30-of-36"
+          - project: traycer-clients-gui-app
+            name: "test (traycer-clients-gui-app shard 31 of 36)"
+            test_args: "-- --shard=31/36"
+            cache_key: "traycer-clients-gui-app-31-of-36"
+          - project: traycer-clients-gui-app
+            name: "test (traycer-clients-gui-app shard 32 of 36)"
+            test_args: "-- --shard=32/36"
+            cache_key: "traycer-clients-gui-app-32-of-36"
+          - project: traycer-clients-gui-app
+            name: "test (traycer-clients-gui-app shard 33 of 36)"
+            test_args: "-- --shard=33/36"
+            cache_key: "traycer-clients-gui-app-33-of-36"
+          - project: traycer-clients-gui-app
+            name: "test (traycer-clients-gui-app shard 34 of 36)"
+            test_args: "-- --shard=34/36"
+            cache_key: "traycer-clients-gui-app-34-of-36"
+          - project: traycer-clients-gui-app
+            name: "test (traycer-clients-gui-app shard 35 of 36)"
+            test_args: "-- --shard=35/36"
+            cache_key: "traycer-clients-gui-app-35-of-36"
+          - project: traycer-clients-gui-app
+            name: "test (traycer-clients-gui-app shard 36 of 36)"
+            test_args: "-- --shard=36/36"
+            cache_key: "traycer-clients-gui-app-36-of-36"
+          - project: traycer-clients-gui-app
+            name: "test (traycer-clients-gui-app react-compiler)"
+            test_args: "-- --react-compiler"
+            cache_key: "traycer-clients-gui-app-react-compiler"
           - project: "@traycer-clients/desktop"
             name: "test (@traycer-clients/desktop)"
             test_args: ""
@@ -404,8 +470,12 @@ jobs:
             cache_key: "@traycer-clients/shared"
           - project: "@traycer-clients/traycer-cli"
             name: "test (@traycer-clients/traycer-cli)"
-            test_args: ""
-            cache_key: "@traycer-clients/traycer-cli"
+            test_args: "-- --shard=1/2"
+            cache_key: "@traycer-clients/traycer-cli-1-of-2"
+          - project: "@traycer-clients/traycer-cli"
+            name: "test (@traycer-clients/traycer-cli shard 2 of 2)"
+            test_args: "-- --shard=2/2"
+            cache_key: "@traycer-clients/traycer-cli-2-of-2"
           # Repo-root `scripts/`, which owns the packaging tests - including
           # the verification of the official Node tarball the SEA build
           # downloads and extracts. Without this row the project's `test`
@@ -415,7 +485,7 @@ jobs:
             test_args: ""
             cache_key: "scripts"
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Fetch the host-v1.1.5 tag the schema oracle regenerates from
         if: matrix.project == '@traycer/protocol'
         run: git fetch --depth=1 origin tag host-v1.1.5
@@ -447,14 +517,6 @@ jobs:
           tools: node
           cold: ${{ inputs.cold }}
           mirror-base-url: ${{ inputs.mirror_base_url || vars.CI_TOOLS_MIRROR_BASE_URL }}
-      - name: Cache bun global install cache
-        if: ${{ !inputs.cold }}
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: ~/.bun/install/cache
-          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
-          restore-keys: |
-            bun-${{ runner.os }}-
       - id: ci_acquisition_1
         run: |
           bun install --frozen-lockfile
@@ -518,15 +580,21 @@ jobs:
       - name: Fail a green run whose test fork died
         if: matrix.project == 'traycer-clients-gui-app'
         shell: python3 {0}
+        env:
+          EXPECTED_JUNIT_REPORTS: ${{ matrix.test_args == '-- --react-compiler' && '4' || '1' }}
         run: |
           import glob
+          import os
           import sys
           import xml.etree.ElementTree as ET
 
-          # Shard 1 also runs the react-compiler files, each in its own vitest
-          # process with its own report beside the main one
-          # (`clients/gui-app/scripts/run-tests.ts`).
-          paths = sorted(set(["test-junit.xml"] + glob.glob("test-junit-*.xml")))
+          # Shards write `test-junit.xml`; the react-compiler leg writes four
+          # `test-junit-<name>.xml` reports, one per compiled file.
+          expected = int(os.environ["EXPECTED_JUNIT_REPORTS"])
+          paths = sorted(glob.glob("test-junit*.xml"))
+          if len(paths) != expected:
+              print(f"::error::Expected {expected} JUnit report(s) matching test-junit*.xml, found {len(paths)}, so this green run proves nothing.")
+              sys.exit(1)
           deaths = []
           for path in paths:
               try:
@@ -546,23 +614,19 @@ jobs:
           if deaths:
               print("::error::A test fork died, so its test file did not finish. vitest exited 0 because gui-app ignores unhandled errors.")
               sys.exit(1)
-      # The same 10 s budget on the gui-app files, read from the shard's main
-      # report and checked against `clients/gui-app/test-budget-allowlist.json`.
-      # Shard 1's react-compiler runs (`test-junit-*.xml`) are single files under
-      # their own config, which a second run alone would not reproduce.
+      # The same 10 s budget on the gui-app shards, checked against
+      # `clients/gui-app/test-budget-allowlist.json`.
       - name: Test file budget (gui-app)
-        if: matrix.project == 'traycer-clients-gui-app'
+        if: matrix.project == 'traycer-clients-gui-app' && matrix.test_args != '-- --react-compiler'
         run: bun protocol/scripts/test-budget.ts --project clients/gui-app test-junit.xml
-      # `always()`, so a red shard can be compared with a green one. vitest
-      # writes the file when the run ends: a fork's death still leaves a report,
-      # a killed vitest parent leaves an empty file. A replay from the Nx cache
-      # leaves none, so a missing file is not an upload failure. Kept for the
-      # repository's retention, the same seven days as the job log.
       - name: Restore GitHub access after acquisition proof
         if: always() && inputs.blackhole_github
         shell: bash
         run: node scripts/ci-cold.cjs restore
 
+      # Upload reports from failed shards too so they can be compared with
+      # passing ones. Vitest can still write a report after a fork dies, but
+      # the job can fail before Vitest starts or finishes writing the file.
       - name: Upload the JUnit report
         if: always() && matrix.project == 'traycer-clients-gui-app'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -698,9 +762,10 @@ jobs:
       run: ${{ steps.filter.outputs.run }}
       identity: ${{ steps.filter.outputs.identity }}
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
       # Compared with the last push this workflow PASSED on, as
       # `macos-packaging-changes` does, so a red merge is not forgotten by the
@@ -759,7 +824,7 @@ jobs:
             /^clients\/gui-app\/src\/components\/home\/host-workspace-selector\/worktree-intent-merge\.ts$/ ||
             /^clients\/desktop\/src\// ||
             /^(protocol|clients\/desktop)\/vitest.*\.ts$/ ||
-            /^scripts\/(vitest-run-temp|test-worker-environment|test-poll-lasts-its-test)\.ts$/ { credentials = 1 }
+            /^scripts\/(vitest-run-temp|test-home|test-worker-environment|test-poll-lasts-its-test)\.ts$/ { credentials = 1 }
             /^clients\/desktop\/src\/electron-main\/browser-view\/storage\/browser-(desktop-identity|saved-logins)\.ts$/ ||
             /^clients\/desktop\/src\/electron-main\/app\/(durable-file-write|json-file-store|logger)\.ts$/ ||
             /^protocol\/src\/(crypto\/ml-dsa65|host\/browser\/contracts)\.ts$/ ||
@@ -810,7 +875,7 @@ jobs:
     # Keep the previous default allowance for cold and blackhole dispatches.
     timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 360 || 15 }}
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Authenticate the private tools mirror for the outage check
@@ -841,14 +906,25 @@ jobs:
           tools: node
           cold: ${{ inputs.cold }}
           mirror-base-url: ${{ inputs.mirror_base_url || vars.CI_TOOLS_MIRROR_BASE_URL }}
-      # The standard runner starts immediately. A larger runner queued for
-      # more than three minutes, while cache restore on this runner took 3m27
-      # plus a 32s install versus 3m51 for the uncached install below.
+      # The standard runner starts immediately, while a larger runner queued
+      # for more than three minutes and a node_modules cache restore took 3m27.
+      # Install only the root, CLI, shared and protocol workspaces by default;
+      # add clients/desktop when a desktop credential or identity check runs,
+      # and unpack Electron only for the Windows Electron identity check.
       - id: ci_acquisition_1
         shell: bash
+        env:
+          NEED_DESKTOP: ${{ needs.windows-credentials-changes.result != 'success' || needs.windows-credentials-changes.outputs.run != 'false' || needs.windows-credentials-changes.outputs.identity != 'false' }}
+          NEED_ELECTRON: ${{ needs.windows-credentials-changes.result != 'success' || needs.windows-credentials-changes.outputs.identity != 'false' }}
         run: |
-          bun install --frozen-lockfile
-          bun run --cwd clients/desktop install-electron
+          if [ "$NEED_DESKTOP" = true ]; then
+            bun install --frozen-lockfile --ignore-scripts --filter ./ --filter @traycer-clients/traycer-cli --filter @traycer-clients/shared --filter @traycer/protocol --filter @traycer-clients/desktop
+          else
+            bun install --frozen-lockfile --ignore-scripts --filter ./ --filter @traycer-clients/traycer-cli --filter @traycer-clients/shared --filter @traycer/protocol
+          fi
+          if [ "$NEED_ELECTRON" = true ]; then
+            bun run --cwd clients/desktop install-electron
+          fi
           echo "executed=true" >> "$GITHUB_OUTPUT"
       - name: Build the CLI SEA
         run: bun run --filter @traycer-clients/traycer-cli build:sea
@@ -951,9 +1027,10 @@ jobs:
     outputs:
       run: ${{ steps.filter.outputs.run }}
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
       # A push run is compared with the last push this workflow PASSED on, not
       # with the push before it. A team PR is not tested before it merges, so a
@@ -1023,34 +1100,39 @@ jobs:
           esac
           relevant=$(git diff -z --name-only --no-renames "$range" | tr '\0' '\n' | awk '
             /^protocol\/.*\/__tests__\// { next }
+            /^scripts\/test-home\.ts$/ ||
             /^clients\/desktop\// || /^clients\/scripts\// ||
             /^clients\/shared\// ||
             /^clients\/gui-app\/src\/components\/home\/host-workspace-selector\/worktree-intent-merge\.ts$/ ||
             /^clients\/gui-app\/src\/lib\/(bounded-record|context-usage-rows|json-values-equal|order-merge|provider-ordering|rate-limit-providers|theme-presets)\.ts$/ ||
+            /^clients\/gui-app\/src\/components\/chat\/composer\/draft-with-box-below\.ts$/ ||
+            /^clients\/gui-app\/src\/lib\/(composer\/composer-blocks|drafts\/join-composer-edits|editor\/join-typed-text)\.ts$/ ||
             /^clients\/gui-app\/src\/lib\/(editor\/prosemirror-json|notifications\/notification-(category|severity)|providers\/provider-ambient-auth|workspace\/workspace-file-list-tree|worktree\/(removed-worktree-refs|resolve-primary-path))\.ts$/ ||
             /^clients\/gui-app\/src\/lib\/layout\/(arrangement-persist|layout-arrangement|layout-presets|layout-values(-persist)?|rail)\.ts$/ ||
             /^clients\/gui-app\/src\/lib\/persist\/(apply-(account-|device-)?preference-operation|device-preference-lists|layout-record-versions|persist-options|preference-migrations)\.ts$/ ||
             /^clients\/gui-app\/src\/lib\/themes\/(builtin-palettes|theme-definition|theme-library(-operations)?)\.ts$/ ||
             /^clients\/gui-app\/src\/stores\/(composer\/composer-(harness-memory|run-settings)|epics\/(git-panel|left-panel|pr-panel)|layout\/layout|onboarding\/onboarding|workspace\/workspace-folders|worktree\/worktree-intent-(memory|staging))-persisted\.ts$/ ||
-            /^clients\/gui-app\/src\/stores\/(file-tree\/file-tree-expansion|onboarding\/setup-guides|settings\/(feature-announcements|share-on-x-nudge)-record|workspace\/workspace-folders-operations)\.ts$/ ||
+            /^clients\/gui-app\/src\/stores\/(file-tree\/file-tree-expansion|host\/surface-host-key|onboarding\/setup-guides|settings\/(feature-announcements|share-on-x-nudge)-record|workspace\/workspace-folders-operations)\.ts$/ ||
             /^protocol\/src\/(auth|config|framework)\// ||
             /^protocol\/src\/common\/_internal\/schemas\.ts$/ ||
-            /^protocol\/src\/common\/(opencode-line|registry|schemas|workspace-association)\.ts$/ ||
-            /^protocol\/src\/environment\/(connector-bindings|connector-catalogue|connector-provider-labels|connector-trigger-descriptors)\.ts$/ ||
+            /^protocol\/src\/common\/(list-check|list-check-reader|list-read|list-volume|opencode-line|registry|schemas|workspace-association)\.ts$/ ||
+            /^protocol\/src\/environment\/(canonical-sha256|connector-bindings|connector-bot-settings|connector-catalogue|connector-installs|connector-provider-labels|connector-trigger-descriptors|connector-webhooks)\.ts$/ ||
             /^protocol\/src\/persistence\/chat-sync\/(json|version)\.ts$/ ||
-            /^protocol\/src\/persistence\/chat-transcript\/(event-metadata|interview-answerability|locate-row|provider-auth-failure|row-context|row-skeleton|setup-interruption)\.ts$/ ||
+            /^protocol\/src\/persistence\/chat-transcript\/(compact-index-suffix|event-metadata|interview-answerability|locate-row|provider-auth-failure|row-context|row-skeleton|setup-interruption)\.ts$/ ||
             /^protocol\/src\/persistence\/chat-transcript\/skeleton-resume\.ts$/ ||
             /^protocol\/src\/persistence\/epic\/(artifacts|chat-events|chat|checkpoint-manifests|connector-proposal|content-blocks|foundation|images)\.ts$/ ||
-            /^protocol\/src\/persistence\/epic\/(markdown-revision|messages|open-harness-records|role-claims|schemas|senders|tui-agents)\.ts$/ ||
-            /^protocol\/src\/host\/agent\/gui\/(agent-runtime|chat-subscribe-access-publication|chat-subscribe-connector-minors|chat-subscribe-held-records|codex-goal|message-delivery|open-harness-pre-mcp-app|open-harness-wire|subscribe-windowed|subscribe|unary-schemas)\.ts$/ ||
+            /^protocol\/src\/persistence\/epic\/(markdown-revision|markdown-revision-json|markdown-revision-limits|messages|open-harness-records|outside-conversation|role-claims|schemas|senders|tui-agents)\.ts$/ ||
+            /^protocol\/src\/host\/agent\/gui\/(agent-runtime|chat-subscribe-access-publication|chat-subscribe-connector-minors|chat-subscribe-held-records|codex-goal|message-delivery|open-harness-pre-mcp-app|open-harness-wire|subscribe-records|subscribe-windowed|subscribe|unary-schemas)\.ts$/ ||
             /^protocol\/src\/host\/agent\/shared\.ts$/ ||
             /^protocol\/src\/host\/auto-mode\/contracts\.ts$/ ||
             /^protocol\/src\/host\/bot\/(colors|schemas)\.ts$/ ||
             /^protocol\/src\/host\/courier\/person-reaction\.ts$/ ||
+            /^protocol\/src\/host\/epic\/(chat-(appearance|description|records)|cloud-chat|record-list-revision)\.ts$/ ||
             /^protocol\/src\/host\/managed-command\/unary-schemas\.ts$/ ||
+            /^protocol\/src\/host\/notifications\/notification-category\.ts$/ ||
             /^protocol\/src\/host\/rate-limit\/(contracts|index|schemas|semantics)\.ts$/ ||
-            /^protocol\/src\/host\/(agent-session-state|frozen-line-projection|host-status|last-known-connectivity|loopback-tunnel|port-forward|provider-(credential-home-schemas|ids|native-schemas|profile-inheritance|schemas)|released-executable-write-grant|sandbox-(control|handoff|secrets|setup)|slack-app|tunnel-stream|worktree-schemas)\.ts$/ ||
-            /^protocol\/src\/host-transport\/(chunking|mux|remote\/(logical-stream|noise-channel|rpc-types|tunnel-client|tunnel-stream))\.ts$/ ||
+            /^protocol\/src\/host\/(agent-session-state|frozen-line-projection|host-status|last-known-connectivity|loopback-tunnel|page-egress|port-forward|provider-(credential-home-schemas|ids|native-schemas|profile-inheritance|schemas)|released-executable-write-grant|sandbox-(control|handoff|secrets|setup)|slack-app|tunnel-stream|worktree-schemas)\.ts$/ ||
+            /^protocol\/src\/host-transport\/(chunking|mux|stream-session|remote\/(config|logical-stream|noise-channel|rpc-types|tunnel-client|tunnel-stream))\.ts$/ ||
             /^protocol\/src\/crypto\/(noise\/(bytes|cipher-state|constants|errors|handshake-state|index|primitives|replay-window|session|symmetric-state)|pq\/index)\.ts$/ ||
             /^protocol\/src\/host\/(browser\/|lifecycle|resource-scope|version-order)/ ||
             /^protocol\/utils\/text\// ||
@@ -1076,9 +1158,10 @@ jobs:
   # launchctl-adjacent test forces `process.platform` OFF darwin internally, so
   # nothing in this job can touch the runner's real launchd/BTM state.
   #
-  # The Electron zips the pack downloads are the one cache here: 235 MB restores
-  # in 2 s. Bun's package cache is not: its 885 MB took 138 s to restore, and
-  # the install it replaces takes under 30 s uncached.
+  # Restores two small caches: the Electron zips the pack downloads (235 MB, 2 s)
+  # and the compiled renderer modules `pre-commit.yml`'s `build` lane saved on
+  # `main`. Bun's package cache is left out: its 885 MB took 138 s to restore,
+  # and the install it replaces takes under 30 s uncached.
   #
   # It runs when `macos-packaging-changes` says the change touches what it
   # covers. It is not a required check, so a skipped run holds no pull
@@ -1103,7 +1186,7 @@ jobs:
       && needs.macos-packaging-changes.outputs.run == 'true'
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Authenticate the private tools mirror for the outage check
@@ -1145,10 +1228,19 @@ jobs:
         run: echo "version=$(node -p "require('electron/package.json').version")" >> "$GITHUB_OUTPUT"
       - name: Cache the Electron downloads
         if: ${{ !inputs.cold }}
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/Library/Caches/electron
           key: electron-${{ runner.os }}-${{ steps.electron.outputs.version }}
+      - name: Restore the compiled renderer modules
+        if: ${{ !inputs.cold }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .nx/react-compiler-cache
+          key: Linux-nx-build-${{ hashFiles('bun.lock') }}-${{ github.sha }}
+          restore-keys: |
+            Linux-nx-build-${{ hashFiles('bun.lock') }}-
+            Linux-nx-build-
       # Every file the suite marks darwin-only, and the files that reach a
       # production branch macOS takes and Linux does not without forcing
       # `process.platform`: the shortcut, window and preload branches, and the
@@ -1172,8 +1264,10 @@ jobs:
         working-directory: clients/shared
         run: bunx vitest run __tests__/exec-sync-stderr.test.ts
       - name: Real electron-builder packaging test
-        run: bun run test:packaging
         working-directory: clients/desktop
+        env:
+          TRAYCER_REACT_COMPILER_CACHE_DIR: ${{ !inputs.cold && format('{0}/.nx/react-compiler-cache', github.workspace) || '' }}
+        run: bun run test:packaging
       - name: Assert cold census tool steps executed
         if: inputs.cold
         shell: bash

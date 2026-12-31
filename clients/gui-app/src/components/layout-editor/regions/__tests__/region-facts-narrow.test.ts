@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { layoutFindResults } from "../region-filter-match";
 import { LAYOUT_REGIONS } from "@/components/layout-editor/regions/layout-regions";
 import {
   regionFacts,
@@ -53,13 +54,27 @@ function contextFor(shell: Shell): LayoutFormContext {
       featureSettings: null,
       soundtrackOffered: false,
       soundtrackRecordingOffered: false,
-      soundtrackSetPiecesOffered: false,
       soundtrackOn: false,
+      tracyOn: false,
       ...shell,
     },
     facts: { voiceInputEnabled: true },
   };
 }
+
+it("offers the footer setting only where the phone layout is drawn", () => {
+  const hasFooter = (shell: Shell) => {
+    const context = contextFor(shell);
+    return layoutFindResults(
+      "footer",
+      DEFAULT_LAYOUT_SNAPSHOT,
+      context.facts,
+      context.shell,
+    ).some((row) => row.key === "mobileFooter");
+  };
+  expect(hasFooter(DESKTOP)).toBe(false);
+  expect(hasFooter(INSTALLED_APP)).toBe(true);
+});
 
 /** A region's detail row of one kind, by `key` where it has several. */
 function dependencyOf(
@@ -110,6 +125,14 @@ describe("a reading's Location row", () => {
   });
 });
 
+it("keeps message button placement live in a narrow browser and explains when it applies", () => {
+  const buttons = regionFacts("messageButtons");
+  expect(buttons.availability(contextFor(DESKTOP))).toEqual(LIVE);
+  expect(buttons.availability(contextFor(NARROW_BROWSER))).toEqual(
+    liveWithNote("Applies with a mouse or trackpad."),
+  );
+});
+
 describe("the minimap", () => {
   it("keeps its own row plain on the desktop layout", () => {
     expect(regionFacts("minimap").shellGate(contextFor(DESKTOP).shell)).toBe(
@@ -150,7 +173,7 @@ describe("the composer toolbar's lists on the phone layout", () => {
     expect(orderGroupHeaded("toolbarRight", false)).toBe(true);
   });
 
-  it("are the phone's own fixed members: Attach image, then the label-less Model chip and the microphone", () => {
+  it("are the phone's own fixed members: Attach image, then the label-less Model chip, the microphone and Call", () => {
     const context = contextFor(NARROW_BROWSER);
     expect(toolbarMembers("toolbarLeft", true, context)).toEqual([
       "attachImage",
@@ -158,6 +181,7 @@ describe("the composer toolbar's lists on the phone layout", () => {
     expect(toolbarMembers("toolbarRight", true, context)).toEqual([
       "model",
       "mic",
+      "call",
     ]);
   });
 
@@ -174,7 +198,7 @@ describe("the composer toolbar's lists on the phone layout", () => {
   it("leave the microphone out of the installed app, which refuses dictation", () => {
     expect(
       toolbarMembers("toolbarRight", true, contextFor(INSTALLED_APP)),
-    ).toEqual(["model"]);
+    ).toEqual(["model", "call"]);
   });
 });
 

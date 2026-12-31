@@ -1,3 +1,4 @@
+import { EpicSurfaceActiveContext } from "@/components/epic-tabs/epic-surface-route-context";
 import { useSyncExternalStore } from "react";
 import { EpicShell } from "@/components/epic-canvas/epic-shell";
 import {
@@ -26,7 +27,9 @@ export function SessionSurface({ rig }: { readonly rig: SurfaceRig }) {
               rig.controller.openOnOriginalHost(rig.epicId),
           }}
         >
-          <EpicShell epicId={rig.epicId} tabId={rig.tabId} active={false} />
+          <EpicSurfaceActiveContext value={false}>
+            <EpicShell epicId={rig.epicId} tabId={rig.tabId} />
+          </EpicSurfaceActiveContext>
         </EpicSessionPresentationContext.Provider>
       </EpicSessionHostClientContext.Provider>
     </EpicSessionContext.Provider>

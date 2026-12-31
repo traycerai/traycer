@@ -13,7 +13,7 @@ import {
   CloudModelProvidersSection,
   type CloudModelProvidersMode,
 } from "@/components/settings/environment/cloud-model-providers-section";
-import { TeamPackItem } from "@/components/settings/environment/team-provider-items";
+import { TeamPackRows } from "@/components/settings/environment/team-provider-items";
 import { useConfigurationProviderItemsQuery } from "@/hooks/environment/team/use-provider-items-query";
 import { environmentCloudQuery } from "@/hooks/environment/use-environment-cloud";
 import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
@@ -445,6 +445,10 @@ describe("Team provider action failures and result privacy", () => {
     const dialog = await screen.findByRole("dialog", {
       name: "Add a profile",
     });
+    // Only a picked color is saved after sign-in.
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Use color #8b5cf6" }),
+    );
     await userEvent.click(
       within(dialog).getByRole("button", { name: "Sign in" }),
     );
@@ -679,8 +683,7 @@ describe("Cloud provider writes", () => {
     const query = useConfigurationProviderItemsQuery();
     if (query.data === undefined) return null;
     return (
-      <TeamPackItem
-        providerName="Claude Code"
+      <TeamPackRows
         packId="claude"
         item={
           query.data.find(
@@ -753,7 +756,7 @@ describe("Cloud provider writes", () => {
       });
       render(<PackEditor />, { wrapper: harness.Wrapper });
       const managed = within(
-        await screen.findByTestId("environment-cli-managed"),
+        await screen.findByTestId("environment-cli-version-row"),
       );
       await userEvent.click(
         managed.getByRole("button", { name: "claude CLI version" }),
@@ -810,8 +813,7 @@ describe("Cloud provider writes", () => {
       },
     });
     const row = (present: boolean) => (
-      <TeamPackItem
-        providerName="Claude Code"
+      <TeamPackRows
         packId="claude"
         item={present ? pack("1.2.0", 3) : null}
         host={null}

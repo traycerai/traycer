@@ -1,5 +1,5 @@
 import {
-  type HostNotificationCloudEntryV212,
+  type HostNotificationCloudEntryV217,
   type HostNotificationOutcome,
 } from "@traycer/protocol/host/notifications/host-notifications";
 import { NOTIFICATION_EVENT_TYPES } from "@traycer/protocol/notifications/notification-entry";
@@ -9,17 +9,21 @@ import {
   parseHostNotificationChatSender,
   parseHostOperationCommonPayload,
   parseKnownHostNotificationPayloadForKind,
+  type HostNotificationBotServicePayload,
   type HostNotificationChatSender,
+  type HostNotificationConnectorRequestEndedPayload,
   type HostOperationCommonPayload,
   type HostNotificationKnownPayload,
   type HostNotificationRotationProducer,
   type HostNotificationStoppedReason,
 } from "@traycer/protocol/host/notifications/payloads";
+import { connectorProviderLabel } from "@traycer/protocol/environment/connector-provider-labels";
 import { withIndefiniteArticle } from "@traycer/protocol/host/notifications/indefinite-article";
 import {
   sandboxSettingsFailureLine,
   sandboxSettingsStepsLine,
 } from "@traycer/protocol/host/sandbox-settings";
+import { GITHUB_ACCOUNT_COPY } from "@traycer/protocol/environment/connector-installs";
 import type { AgentFailureReason } from "@traycer/protocol/persistence/epic/content-blocks";
 import type { FallbackRungKind } from "@traycer/protocol/host/fallback-policy";
 import { providerSignedOutMessage } from "@traycer/protocol/host/provider-display";
@@ -43,7 +47,7 @@ export interface HostNotificationPresentation {
  * generic copy instead of throwing or exposing untrusted raw error text.
  */
 export function formatHostNotificationPresentation(
-  entry: HostNotificationCloudEntryV212,
+  entry: HostNotificationCloudEntryV217,
 ): HostNotificationPresentation {
   const known = parseKnownHostNotificationPayloadForKind(
     entry.kind,
@@ -65,7 +69,7 @@ export function formatHostNotificationPresentation(
  * kind. Use the same result for display and navigation, including null for
  * unknown or malformed payloads. */
 export function formatKnownHostNotificationPresentation(
-  entry: HostNotificationCloudEntryV212,
+  entry: HostNotificationCloudEntryV217,
   known: HostNotificationKnownPayload | null,
   sender: HostNotificationChatSender | null,
   common: HostOperationCommonPayload | null,
@@ -133,6 +137,19 @@ export function formatKnownHostNotificationPresentation(
         title,
         body: `${agentContext} • ${agentRequestStatus(entry.resolvedAt, known)}`,
       };
+    case "bot.service": {
+      const ended =
+        known?.kind === "bot_service" ? botAccessEndedCopy(known) : null;
+      if (ended !== null) {
+        return entry.resolvedAt === null
+          ? { title: `${ended.bot}${ended.needs}`, body: ended.body }
+          : { title: ended.bot, body: ended.back };
+      }
+      return {
+        title,
+        body: `${agentContext} • ${botServiceStatus(entry.resolvedAt, known)}`,
+      };
+    }
     case "host.operation.finished":
       return hostOperationFinishedPresentation(entry.outcome, common, known);
     // Host-composed title, agent-authored reason as the context. The reason is
@@ -214,7 +231,7 @@ export function formatKnownHostNotificationPresentation(
                 },
                 undefined,
               )
-            : "You were invited to a task",
+            : "You were invited to collaborate",
       };
     case "collab.role.changed":
       return {
@@ -331,6 +348,147 @@ export function formatKnownHostNotificationPresentation(
           "your team",
         ),
         body: "Open the review queue to approve or reject them",
+      };
+    case "task.move.requested":
+      return {
+        title: "A team wants to move a task to you",
+        body: "Accept within 7 days, or it stays with the team",
+      };
+    case "task.move.ended":
+      return taskMoveEndedPresentation(known);
+    // A row that carries its task's title is shown under that instead.
+    case "setup.image.failed": {
+      const saved =
+        known?.kind === "setup_image_failed" && known.versionNumber !== null
+          ? `Setup v${String(known.versionNumber)}`
+          : "Your setup";
+      return {
+        title: "Sandbox setup",
+        body: `${saved} is saved, but its image did not build. Nothing has changed on any sandbox.`,
+      };
+    }
+    case "setup.proposal.sent":
+      return setupProposalSentPresentation(known);
+    case "bot.told":
+      return known?.kind === "bot_told"
+        ? { title: known.title, body: known.message }
+        : { title: "Your bot has an answer", body: "Open the chat to read it" };
+    case "connector.approved":
+      return known?.kind === "connector_approved"
+        ? { title: known.title, body: known.message }
+        : {
+            title: "A connector was approved",
+            body: "Connect it under Connectors in Settings",
+          };
+    case "connector.request.ended":
+      return known?.kind === "connector_request_ended"
+        ? connectorRequestEndedPresentation(known)
+        : { title: "Connectors", body: "Settings" };
+    case "team.computer.claimed":
+      return known?.kind === "team_computer_claimed"
+        ? {
+            title: `${known.claimantName} claimed ${known.computerName ?? "a computer"}`,
+            body: `It no longer belongs to ${known.teamName}.`,
+          }
+        : {
+            title: "A computer was claimed",
+            body: "It no longer belongs to the team.",
+          };
+  }
+}
+
+/** How many repositories a row names before it counts the rest. */
+const NAMED_REPOSITORIES_MAX = 3;
+
+const repositoryList = new Intl.ListFormat("en-GB", {
+  style: "long",
+  type: "conjunction",
+});
+
+function setupProposalSentPresentation(
+  known: HostNotificationKnownPayload | null,
+): HostNotificationPresentation {
+  const sent = known?.kind === "setup_proposal_sent" ? known : null;
+  const repositories = sent?.repositories ?? [];
+  const named = repositories.slice(0, NAMED_REPOSITORIES_MAX);
+  const more = repositories.length - named.length;
+  const list = repositoryList.format(
+    more > 0 ? [...named, `${String(more)} more`] : named,
+  );
+  return {
+    title: `${sent?.actorName ?? "Someone"} sent you a setup to save`,
+    body: list === "" ? "Open it to review and save" : `For ${list}`,
+  };
+}
+
+export function connectorRequestEndedPresentation(
+  ended: HostNotificationConnectorRequestEndedPayload,
+): HostNotificationPresentation {
+  return {
+    title: connectorRequestEndedTitle(ended),
+    body: GITHUB_ACCOUNT_COPY.notifyPlace(ended.teamName ?? "Personal"),
+  };
+}
+
+function connectorRequestEndedTitle(
+  ended: HostNotificationConnectorRequestEndedPayload,
+): string {
+  switch (ended.outcome) {
+    case "connected":
+      return GITHUB_ACCOUNT_COPY.notifyConnected(ended.accountName);
+    case "approved":
+      return GITHUB_ACCOUNT_COPY.notifyApproved(ended.accountName);
+    case "declined":
+      return GITHUB_ACCOUNT_COPY.notifyDeclined(ended.accountName);
+  }
+}
+
+function taskMoveEndedPresentation(
+  known: HostNotificationKnownPayload | null,
+): HostNotificationPresentation {
+  if (known?.kind !== "task_move_ended") {
+    return {
+      title: "Task move ended",
+      body: "Open the task to see where it is",
+    };
+  }
+  switch (known.endReason) {
+    case "moved":
+      if (known.readerLostAccess) {
+        return {
+          title: "Task moved",
+          body:
+            known.to === "team"
+              ? "It moved to another team"
+              : "It moved to another person",
+        };
+      }
+      return {
+        title: "Task moved",
+        body:
+          known.to === "team"
+            ? "It now belongs to the team. People outside the team no longer have access"
+            : "It's now a personal task. The team no longer has access",
+      };
+    case "cancelled":
+      return {
+        title: "Task move cancelled",
+        body: "The task stayed where it was",
+      };
+    case "declined":
+      return {
+        title: "Task move declined",
+        body: "The task stays with the team",
+      };
+    case "expired":
+      return {
+        title: "Task move request expired",
+        body: "No one answered within 7 days. The task stays with the team",
+      };
+    case "auto-cancelled":
+      return {
+        title: "Task move cancelled",
+        body: "It could not finish, so the task stayed where it was",
       };
   }
 }
@@ -520,7 +678,7 @@ function sandboxNoticePresentation(
 
 /**
  * The environments rows. The server no longer writes these kinds and readers
- * drop them, except `team.role.changed` — the center's one named exception,
+ * drop them, except `team.role.changed` — a named exception of the center's,
  * which is written and shown, so the copy composed for it below is read.
  */
 function environmentNotificationPresentation(
@@ -886,6 +1044,7 @@ export function hostOperationKnownCopy(
     case "interview":
     case "feedback_draft":
     case "agent_request":
+    case "bot_service":
     case "workspace_operation_failed":
     // The browser park row's copy is composed above from the entry itself, not
     // from the payload arm: `reason` is the body's context, never a title.
@@ -917,6 +1076,14 @@ export function hostOperationKnownCopy(
     case "collab_thread_deleted":
     case "a2a_review_decided":
     case "a2a_review_pending":
+    case "task_move_requested":
+    case "task_move_ended":
+    case "setup_image_failed":
+    case "setup_proposal_sent":
+    case "bot_told":
+    case "connector_approved":
+    case "connector_request_ended":
+    case "team_computer_claimed":
       return null;
     // The host no longer writes the worktree operations; readers drop them.
     case "worktree_deletion": {
@@ -994,6 +1161,54 @@ function agentRequestStatus(
   );
 }
 
+/**
+ * The words of a row whose service ended its access, for the feed and a phone's
+ * push alike: `bot` with `needs` is the title. Null for any other cause.
+ */
+export function botAccessEndedCopy({
+  cause,
+  chatTitle,
+  otherBots,
+  service,
+}: HostNotificationBotServicePayload): {
+  readonly bot: string;
+  readonly needs: string;
+  readonly body: string;
+  readonly back: string;
+} | null {
+  if (cause !== "access_ended") return null;
+  const label = connectorProviderLabel(service);
+  return {
+    bot: chatNameOf(chatTitle, null) ?? "Your bot",
+    needs:
+      otherBots === undefined
+        ? " needs you"
+        : ` and ${otherBots} more need you`,
+    body: `${label} access ended`,
+    back: `${label} connected`,
+  };
+}
+
+function botServiceStatus(
+  resolvedAt: number | null,
+  known: HostNotificationKnownPayload | null,
+): string {
+  if (known?.kind === "bot_service" && known.cause === "post_failed")
+    return `A message to ${connectorProviderLabel(known.service)} failed`;
+  if (resolvedAt !== null) return "Answering again";
+  if (known?.kind !== "bot_service") return "Needs you";
+  if (known.cause === "credits") return "Out of credits";
+  return botAccountStoppedText(known.account);
+}
+
+/**
+ * A bot's `sign_in` stop as a stored row words it: the row does not say
+ * whether the account is signed out, switched off or removed.
+ */
+export function botAccountStoppedText(account: string | null): string {
+  return `${nonEmptyTitle(account) ?? "Its AI account"} can’t be used right now`;
+}
+
 function knownPresentationContext(
   known: HostNotificationKnownPayload | null,
   sender: HostNotificationChatSender | null,
@@ -1031,6 +1246,7 @@ function knownTaskTitle(payload: HostNotificationKnownPayload): string | null {
     case "interview":
     case "feedback_draft":
     case "agent_request":
+    case "bot_service":
     case "workspace_operation_failed":
       return payload.taskTitle;
     case "worktree_deletion":
@@ -1068,6 +1284,14 @@ function knownTaskTitle(payload: HostNotificationKnownPayload): string | null {
     case "collab_thread_deleted":
     case "a2a_review_decided":
     case "a2a_review_pending":
+    case "task_move_requested":
+    case "task_move_ended":
+    case "setup_image_failed":
+    case "setup_proposal_sent":
+    case "bot_told":
+    case "connector_approved":
+    case "connector_request_ended":
+    case "team_computer_claimed":
       return null;
   }
 }
@@ -1082,6 +1306,7 @@ function knownAgentName(payload: HostNotificationKnownPayload): string | null {
     case "interview":
     case "feedback_draft":
     case "agent_request":
+    case "bot_service":
     case "workspace_operation_failed":
     case "worktree_deletion":
     case "worktree_auto_cleanup":
@@ -1117,6 +1342,14 @@ function knownAgentName(payload: HostNotificationKnownPayload): string | null {
     case "collab_thread_deleted":
     case "a2a_review_decided":
     case "a2a_review_pending":
+    case "task_move_requested":
+    case "task_move_ended":
+    case "setup_image_failed":
+    case "setup_proposal_sent":
+    case "bot_told":
+    case "connector_approved":
+    case "connector_request_ended":
+    case "team_computer_claimed":
       return null;
   }
 }
@@ -1127,6 +1360,7 @@ function knownChatTitle(payload: HostNotificationKnownPayload): string | null {
     case "interview":
     case "feedback_draft":
     case "agent_request":
+    case "bot_service":
     case "workspace_operation_failed":
       return payload.chatTitle;
     case "chat":
@@ -1166,6 +1400,14 @@ function knownChatTitle(payload: HostNotificationKnownPayload): string | null {
     case "collab_thread_deleted":
     case "a2a_review_decided":
     case "a2a_review_pending":
+    case "task_move_requested":
+    case "task_move_ended":
+    case "setup_image_failed":
+    case "setup_proposal_sent":
+    case "bot_told":
+    case "connector_approved":
+    case "connector_request_ended":
+    case "team_computer_claimed":
       return null;
   }
 }
@@ -1185,6 +1427,7 @@ function knownStoppedReason(
     case "interview":
     case "feedback_draft":
     case "agent_request":
+    case "bot_service":
     case "workspace_operation_failed":
     case "worktree_deletion":
     case "worktree_auto_cleanup":
@@ -1220,6 +1463,14 @@ function knownStoppedReason(
     case "collab_thread_deleted":
     case "a2a_review_decided":
     case "a2a_review_pending":
+    case "task_move_requested":
+    case "task_move_ended":
+    case "setup_image_failed":
+    case "setup_proposal_sent":
+    case "bot_told":
+    case "connector_approved":
+    case "connector_request_ended":
+    case "team_computer_claimed":
       return null;
   }
 }
@@ -1238,6 +1489,7 @@ function knownProviderId(
     case "interview":
     case "feedback_draft":
     case "agent_request":
+    case "bot_service":
     case "workspace_operation_failed":
     case "worktree_deletion":
     case "worktree_auto_cleanup":
@@ -1273,6 +1525,14 @@ function knownProviderId(
     case "collab_thread_deleted":
     case "a2a_review_decided":
     case "a2a_review_pending":
+    case "task_move_requested":
+    case "task_move_ended":
+    case "setup_image_failed":
+    case "setup_proposal_sent":
+    case "bot_told":
+    case "connector_approved":
+    case "connector_request_ended":
+    case "team_computer_claimed":
       return null;
   }
 }
@@ -1310,6 +1570,7 @@ function knownUnverified(payload: HostNotificationKnownPayload): boolean {
     case "interview":
     case "feedback_draft":
     case "agent_request":
+    case "bot_service":
     case "workspace_operation_failed":
     case "worktree_deletion":
     case "worktree_auto_cleanup":
@@ -1345,6 +1606,14 @@ function knownUnverified(payload: HostNotificationKnownPayload): boolean {
     case "collab_thread_deleted":
     case "a2a_review_decided":
     case "a2a_review_pending":
+    case "task_move_requested":
+    case "task_move_ended":
+    case "setup_image_failed":
+    case "setup_proposal_sent":
+    case "bot_told":
+    case "connector_approved":
+    case "connector_request_ended":
+    case "team_computer_claimed":
       return false;
   }
 }
@@ -1365,6 +1634,7 @@ function knownAgentStoppedPending(
     case "interview":
     case "feedback_draft":
     case "agent_request":
+    case "bot_service":
     case "workspace_operation_failed":
     case "worktree_deletion":
     case "worktree_auto_cleanup":
@@ -1400,6 +1670,14 @@ function knownAgentStoppedPending(
     case "collab_thread_deleted":
     case "a2a_review_decided":
     case "a2a_review_pending":
+    case "task_move_requested":
+    case "task_move_ended":
+    case "setup_image_failed":
+    case "setup_proposal_sent":
+    case "bot_told":
+    case "connector_approved":
+    case "connector_request_ended":
+    case "team_computer_claimed":
       return "none";
   }
 }
@@ -1617,13 +1895,14 @@ function chatContext(
  * - a worker: its name, or "Worker".
  *
  * `chatName` is the chat's own name as the row reads it; `title` is the row's
- * title (its task). A name that is missing, a host's placeholder for an
- * untitled chat, or the same as `title` counts as no name.
+ * title (its task), or `null` to keep a name that repeats it. A name that is
+ * missing, a host's placeholder for an untitled chat, or the same as `title`
+ * counts as no name.
  */
 export function hostNotificationSenderContext(
   sender: HostNotificationChatSender,
   chatName: string | null,
-  title: string,
+  title: string | null,
 ): string {
   const own = chatNameOf(chatName, title);
   switch (sender.chatKind) {

@@ -51,8 +51,16 @@ const STATE_RANK: Record<PrLightItem["state"], number> = {
   closed: 2,
 };
 
-function repoGroupKey(repoIdentifier: PrRepoIdentifier): string {
-  return `${repoIdentifier.owner}/${repoIdentifier.repo}`;
+/** Case-insensitive group identity matching GitHub's repository naming. */
+export function repoGroupKey(repoIdentifier: PrRepoIdentifier): string {
+  return `${repoIdentifier.owner.toLowerCase()}/${repoIdentifier.repo.toLowerCase()}`;
+}
+
+function hasUppercase(repoIdentifier: PrRepoIdentifier): boolean {
+  return (
+    repoIdentifier.owner !== repoIdentifier.owner.toLowerCase() ||
+    repoIdentifier.repo !== repoIdentifier.repo.toLowerCase()
+  );
 }
 
 /** Descending by `updatedAt`; items with a `null` timestamp sort last. */
@@ -159,7 +167,13 @@ export function groupPrItemsByRepo(
   const identifierByKey = new Map<string, PrRepoIdentifier>();
   for (const item of items) {
     const key = repoGroupKey(item.repoIdentifier);
-    identifierByKey.set(key, item.repoIdentifier);
+    const existing = identifierByKey.get(key);
+    if (
+      existing === undefined ||
+      (!hasUppercase(existing) && hasUppercase(item.repoIdentifier))
+    ) {
+      identifierByKey.set(key, item.repoIdentifier);
+    }
     const bucket = byKey.get(key);
     if (bucket === undefined) {
       byKey.set(key, [item]);
@@ -444,9 +458,7 @@ export function prStackRailEntries(
       .reverse()
       .map((item): PrStackRailEntry => ({ kind: "layer", item }));
   }
-  const byPosition = new Map(
-    block.layers.map((item) => [nativeStackPosition(item), item]),
-  );
+  const byPosition = Map.groupBy(block.layers, nativeStackPosition);
   const absent = new Set(block.absentPositions);
   const entries: PrStackRailEntry[] = [];
   let run = 0;
@@ -459,8 +471,9 @@ export function prStackRailEntries(
       entries.push({ kind: "absent", count: run, topPosition: position + run });
       run = 0;
     }
-    const item = byPosition.get(position);
-    if (item !== undefined) entries.push({ kind: "layer", item });
+    for (const item of byPosition.get(position) ?? []) {
+      entries.push({ kind: "layer", item });
+    }
   }
   if (run > 0) entries.push({ kind: "absent", count: run, topPosition: run });
   return entries;

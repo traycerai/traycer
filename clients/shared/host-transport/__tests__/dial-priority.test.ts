@@ -34,6 +34,7 @@ describe("dialPriorityForMethod", () => {
     "epic.chatBackupStatus",
     "browser.sessions",
     "epic.listCollaborators",
+    "epic.getArtifactShare",
     "epic.listCommentThreads",
     "epic.listTaskHosts",
     "worktree.listBindingsForEpic",

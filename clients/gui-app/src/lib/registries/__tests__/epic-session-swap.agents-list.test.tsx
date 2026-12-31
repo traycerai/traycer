@@ -221,7 +221,7 @@ describe("the agents list across an in-place session swap", () => {
     });
   });
 
-  it("keeps every chat in every frame through the swap, until the successor's own list answers", async () => {
+  it("keeps every chat in every frame through the swap and through a first list that names only one of them", async () => {
     const outgoing = await mountedWithChats(COMPUTER, ["chat-1", "chat-2"]);
     const frames = watchSidebar();
     expect(frames.at(-1)).toEqual(["chat-1", "chat-2"]);
@@ -235,39 +235,51 @@ describe("the agents list across an in-place session swap", () => {
       expect(chatIds(successor)).toEqual(["chat-1", "chat-2"]);
     });
 
+    act(() => {
+      successor.store
+        .getState()
+        .applyChatRecords([chatListRow("chat-1", "Served", 2)], null);
+    });
+    await waitFor(() => {
+      expect(successor.store.getState().chats.byId["chat-1"].title).toBe(
+        "Served",
+      );
+    });
+
     const swapFrames = frames.slice(before);
     expect(swapFrames.length).toBeGreaterThan(0);
     expect(
       swapFrames.filter((frame) => frame.join() !== "chat-1,chat-2"),
     ).toEqual([]);
+  });
 
-    // The successor's own answer decides the list: chat-2 is not served there.
+  it("keeps the chats over an empty list from another computer, and lets their own computer's list decide once it serves the task again", async () => {
+    const outgoing = await mountedWithChats(COMPUTER, ["chat-1", "chat-2"]);
+    const successor = openLoadedEpicSessionAtHost(EPIC_ID, POOL);
     act(() => {
-      successor.store
+      replaceMountedEpicSession(outgoing, successor);
+      successor.store.getState().applyChatRecords([], null);
+      successor.store.getState().markChatRecordListAuthoritative();
+    });
+    await waitFor(() => {
+      expect(successor.store.getState().chatRecordListAuthoritative).toBe(true);
+    });
+    expect(chatIds(successor)).toEqual(["chat-1", "chat-2"]);
+
+    const returned = openLoadedEpicSessionAtHost(EPIC_ID, LISTED_HOST);
+    act(() => {
+      replaceMountedEpicSession(successor, returned);
+    });
+    await waitFor(() => {
+      expect(chatIds(returned)).toEqual(["chat-1", "chat-2"]);
+    });
+    act(() => {
+      returned.store
         .getState()
         .applyChatRecords([chatListRow("chat-1", "Chat chat-1", 1)], null);
     });
     await waitFor(() => {
-      expect(chatIds(successor)).toEqual(["chat-1"]);
-    });
-  });
-
-  it("empties the list when the successor's first answer is an empty one", async () => {
-    const outgoing = await mountedWithChats(COMPUTER, ["chat-1"]);
-    const successor = openLoadedEpicSessionAtHost(EPIC_ID, POOL);
-    act(() => {
-      replaceMountedEpicSession(outgoing, successor);
-    });
-    // The carried row is held before the answer.
-    await waitFor(() => {
-      expect(chatIds(successor)).toEqual(["chat-1"]);
-    });
-
-    act(() => {
-      successor.store.getState().applyChatRecords([], null);
-    });
-    await waitFor(() => {
-      expect(chatIds(successor)).toEqual([]);
+      expect(chatIds(returned)).toEqual(["chat-1"]);
     });
   });
 
@@ -300,15 +312,17 @@ describe("the agents list across an in-place session swap", () => {
           .chats.allIds.filter((id) => id === "chat-new"),
       ).toEqual(["chat-new"]);
 
-      // The successor's first answer omits the chat it never created: a row
-      // held only for display goes with it, a creation still awaiting its
-      // record does not.
+      // The successor's first answer omits the chat it never created.
       act(() => {
         successor.store.getState().applyChatRecords([], null);
+        successor.store.getState().markChatRecordListAuthoritative();
       });
       await waitFor(() => {
-        expect(chatIds(successor)).toEqual(["chat-new"]);
+        expect(successor.store.getState().chatRecordListAuthoritative).toBe(
+          true,
+        );
       });
+      expect(chatIds(successor)).toEqual([...carried, "chat-new"].sort());
       expect(
         successor.store
           .getState()
@@ -321,7 +335,7 @@ describe("the agents list across an in-place session swap", () => {
         clearPendingChatCreation(EPIC_ID, "chat-new");
       });
       await waitFor(() => {
-        expect(chatIds(successor)).toEqual([]);
+        expect(chatIds(successor)).toEqual(carried);
       });
     },
   );

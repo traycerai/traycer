@@ -392,7 +392,7 @@ describe("the typed secret value stays out of every cache when nothing is saved"
     fireEvent.click(await screen.findByTestId("secret-save"));
 
     const note = await screen.findByTestId("secret-save-note");
-    expect(note.textContent).toBe("Connect to manage secrets.");
+    expect(note.textContent).toBe("Couldn't confirm this change. Try again.");
     const createRequest = findAuthnWrite(
       "POST",
       "/" + PERSONAL_ENVIRONMENT + "/secrets",

@@ -113,8 +113,9 @@ export function buildCloudChatTranscript(
       if (message.known !== null && isPersonReactionSyncRecord(message.known))
         return [];
       const display = buildMessage(message, index, completedTurnIds);
-      // An all-hidden retry record contributes no archival content. Its key
-      // still comes from the original index, so later records keep their IDs.
+      // A record whose every block is hidden contributes no archival content.
+      // Its key still comes from the original index, so later records keep
+      // their IDs.
       if (
         message.known?.role === "assistant" &&
         message.blocks.length > 0 &&
@@ -198,6 +199,9 @@ function buildMessage(
     timestamp: message.timestamp,
     body: null,
     blocks: message.blocks.flatMap((block, blockIndex) => {
+      // The agent emptied its list: there is nothing to show.
+      if (block.known?.type === "todo" && block.known.items.length === 0)
+        return [];
       const retry =
         block.known?.type === "error"
           ? codexRetryVisibility(

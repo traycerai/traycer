@@ -70,7 +70,6 @@ function resetStores(): void {
   useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
   useStagedSandboxStore.setState({ bySurface: {} });
   useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
-  useLayoutStore.getState().setRegionValues("homeTab", { shown: "hidden" });
   resetLandingDraftRetirementsForTests();
   useTabRecoveryHistory.setState({ entries: [], ready: true });
   __resetTabSyncCoordinatorForTesting();
@@ -146,75 +145,6 @@ afterEach(() => {
 });
 
 describe("tab recovery through the command coordinator", () => {
-  it("preserves Home selection and history when a background draft source appears", () => {
-    useLayoutStore.getState().setRegionValues("homeTab", { shown: "shown" });
-    const taskId = useEpicCanvasStore
-      .getState()
-      .openEpicTab("epic-home-background", "Home background");
-    const taskRef: TabRef = { kind: "epic", id: taskId };
-    seedStrip([taskRef], taskRef);
-    useTabsStore.setState({ activeItemId: null, activationHistory: [taskRef] });
-
-    const draftId = useLandingDraftStore.getState().createDraft(null);
-    const draftRef: TabRef = { kind: "draft", id: draftId };
-    tabCommandCoordinator.reconcileFromSourceStores();
-
-    expect(stripRefs().map(tabRefKey)).toEqual([
-      tabRefKey(taskRef),
-      tabRefKey(draftRef),
-    ]);
-    expect(useTabsStore.getState().activeItemId).toBeNull();
-    expect(useTabsStore.getState().activationHistory).toEqual([taskRef]);
-  });
-
-  it("does not restore a retired closed draft while Home is selected", () => {
-    useLayoutStore.getState().setRegionValues("homeTab", { shown: "shown" });
-    const taskId = useEpicCanvasStore
-      .getState()
-      .openEpicTab("epic-retired-closed", "Retained task");
-    const taskRef: TabRef = { kind: "epic", id: taskId };
-    seedStrip([taskRef], taskRef);
-    useTabsStore.setState({ activeItemId: null, activationHistory: [taskRef] });
-
-    const draftId = "retired-closed-recovery";
-    useLandingDraftStore.getState().createDraftWithId(draftId, null);
-    useLandingDraftStore.getState().setDraftContent(
-      draftId,
-      {
-        type: "doc",
-        content: [
-          {
-            type: "paragraph",
-            content: [{ type: "text", text: "retained work" }],
-          },
-        ],
-      },
-      null,
-    );
-    useLandingDraftStore.getState().closeDraft(draftId);
-    const recoveryItem: Extract<ClosedHeaderTab, { kind: "draft" }> = {
-      kind: "draft",
-      draftId,
-      hostId: null,
-      index: 1,
-    };
-    const layoutBefore = readTabStripLayout();
-    const historyBefore = useTabsStore.getState().activationHistory;
-    const rowBefore = useLandingDraftStore
-      .getState()
-      .drafts.find((draft) => draft.id === draftId);
-    expect(rowBefore?.closed).toBe(true);
-
-    // Retire before the other window's storage event removes this retained row.
-    retireLandingDraft(draftId, null);
-    tabCommandCoordinator.restoreClosedHeaderTabs([recoveryItem], null);
-
-    expect(readTabStripLayout()).toEqual(layoutBefore);
-    expect(useTabsStore.getState().activationHistory).toEqual(historyBefore);
-    expect(useLandingDraftStore.getState().drafts).toEqual([rowBefore]);
-    expect(useLandingDraftStore.getState().activeDraftId).toBeNull();
-  });
-
   it("rejects activation of a retired direct draft id without changing selection", () => {
     const taskId = useEpicCanvasStore
       .getState()

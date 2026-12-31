@@ -1,5 +1,4 @@
 import type { ReactNode } from "react";
-import { QueryClient } from "@tanstack/react-query";
 import { credentialsIdentityFromAuthenticatedUser } from "@traycer-clients/shared/auth/auth-validation";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
@@ -22,8 +21,6 @@ import { CourierReplyBar } from "@/components/courier/courier-reply-bar";
 import { CourierChatScopeContext } from "@/components/courier/courier-chat-scope";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
-import { HomeFocusTaskGroups } from "@/components/home-focus/home-focus-task-groups";
-import type { HomeFocusRowActions } from "@/components/home-focus/home-focus-rows";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { SideTabHoverCardBody } from "@/components/layout/tabs/side-strip/side-tab-hover-card";
 import { StripAgentGroup } from "@/components/layout/tabs/side-strip/strip-agent-group";
@@ -35,8 +32,6 @@ import type {
 import { ArchiveBotDialog } from "@/components/task-bots/archive-bot-dialog";
 import { UsageChatBreakdown } from "@/components/usage-analytics/usage-chat-breakdown";
 import type { AgentRow } from "@/hooks/agent/use-agent-stop-controls";
-import type { FocusAgentRow } from "@/lib/home-focus/focus-model";
-import type { FocusTaskGroup } from "@/lib/home-focus/focus-task-groups";
 import {
   EpicSessionContext,
   EpicSessionHostClientContext,
@@ -60,6 +55,8 @@ import {
 } from "./chat-tree-fixture-session";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
+import { NO_DRAWN_FAILURES } from "@/components/layout/tabs/side-strip/task-failures";
 
 /**
  * THE MARKS ON LISTS, THE DOCK, REPLY QUOTES AND DIALOGS, in real Chrome.
@@ -72,8 +69,6 @@ import "@/index.css";
  *   row and the layout editor's sample task (no epic);
  * - `n22-search-results`: chat and message rows of a search, of an open task
  *   and of a task not open here (`closed`);
- * - `n24-home-focus`: Home's task group of an open task, a chat with no stated
- *   surface (`unknown`) and a task not open here (`closed`);
  * - `d3-queued-chip`: the "received from" chip of a queued agent message, from
  *   chats of the task and from one it does not hold (`elsewhere`);
  * - `n32-active-dock`: the dock's active-agent rows;
@@ -300,9 +295,7 @@ function chatUsageSummary(): UsageSummaryResponse {
 /** The task's tab on the canvas, which the dock and the strip rows act in. */
 const VIEW_TAB = useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Task");
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 const localHost = {
   hostId: HOST_ID,
   websocketUrl: "ws://127.0.0.1:9/rpc",
@@ -395,10 +388,11 @@ function Item(props: {
 function stripAgent(id: string, title: string): StripAgent {
   return {
     id,
+    openId: id,
     title,
     titleKind: "agent",
     status: "turn",
-    kind: "running",
+    marks: { activity: "working", needsYou: null, failed: false },
     since: 0,
     unread: false,
   };
@@ -409,19 +403,24 @@ function plainRow(agent: StripAgent): StripGroupRow {
 }
 
 function stripGroup(
-  epicId: string | null,
+  epicId: string,
   rows: ReadonlyArray<StripGroupRow>,
 ): StripTaskGroup {
   return {
     tabId: VIEW_TAB,
     epicId,
     active: true,
-    ghost: false,
     rows,
     more: 0,
     showAll: () => undefined,
     disclosure: null,
     undrawnNeedsYou: null,
+    says: {
+      needsYou: 0,
+      needsYouSaid: false,
+      failed: NO_DRAWN_FAILURES,
+      working: false,
+    },
   };
 }
 
@@ -445,7 +444,6 @@ const PROMPT_NOTIFICATION: MergedNotificationRow = {
   },
   hostKind: "approval.requested",
   appLocalKind: null,
-  globalEntry: null,
   severity: "needs_action",
   outcome: null,
   resolvedAt: null,
@@ -476,26 +474,21 @@ function StripRows(): ReactNode {
               {
                 agent: {
                   id: PROMPT_FEED_ID,
+                  openId: PROMPT_FEED_ID,
                   title: "Needs approval",
                   titleKind: "agent",
                   status: "waiting",
-                  kind: "approval",
+                  marks: {
+                    activity: "idle",
+                    needsYou: "approval",
+                    failed: false,
+                  },
                   since: 0,
                   unread: false,
                 },
                 notification: PROMPT_NOTIFICATION,
                 prompt: null,
               },
-            ])}
-            caption={null}
-          />
-        </div>
-      </Item>
-      <Item name="sample">
-        <div className="w-full max-w-80">
-          <StripAgentGroup
-            group={stripGroup(null, [
-              plainRow(stripAgent(BOT_ID, "Sample agent")),
             ])}
             caption={null}
           />
@@ -535,6 +528,7 @@ function SearchResults(): ReactNode {
           title: SEARCH_TITLES[chat.key],
           lifecycleState: "active",
           updatedAt: 1,
+          mark: null,
           titleHighlights: [],
           messageMatchCount: 0,
         })),
@@ -545,6 +539,7 @@ function SearchResults(): ReactNode {
           title: HIT_TITLES[chat.key],
           lifecycleState: "active",
           updatedAt: 1,
+          mark: null,
           matchCount: 1,
           best: {
             messageId: `${chat.key}-hit`,
@@ -561,94 +556,14 @@ function SearchResults(): ReactNode {
       }}
       loadingMore={false}
       loadMoreError={null}
+      indexing={false}
       messagesSearched
       onOpen={() => undefined}
       onShowMoreChats={() => undefined}
       onShowMoreMessages={() => undefined}
       renderExpansion={() => null}
-      taskTitles={new Map()}
+      tasks={new Map()}
     />
-  );
-}
-
-function focusAgent(
-  agentId: string,
-  title: string,
-  surface: FocusAgentRow["surface"],
-): FocusAgentRow {
-  return {
-    agentId,
-    title,
-    surface,
-    tier: "turn",
-    parentId: null,
-    hostId: HOST_ID,
-    hostUnattributed: false,
-    stoppable: true,
-  };
-}
-
-function focusGroup(
-  epicId: string,
-  agents: ReadonlyArray<FocusAgentRow>,
-): FocusTaskGroup {
-  return {
-    epicId,
-    taskTitle: "Release",
-    task: {
-      epicId,
-      taskTitle: "Release",
-      mountedHere: true,
-      agents,
-      needsYou: false,
-      stoppable: true,
-    },
-    prompts: [],
-    agents,
-    jobs: [],
-    browsers: [],
-    backgroundVisible: false,
-  };
-}
-
-const HOME_ACTIONS: HomeFocusRowActions = {
-  openPrompt: () => undefined,
-  openAgent: () => undefined,
-  openTask: () => undefined,
-  openBackground: () => undefined,
-  openBrowser: () => undefined,
-  stopAgent: () => undefined,
-  stopManagedCommand: () => undefined,
-  stopping: new Set(),
-};
-
-function HomeFocus(): ReactNode {
-  return (
-    <ul className="m-0 flex w-full list-none flex-col p-0 @container">
-      <HomeFocusTaskGroups
-        entries={[
-          {
-            key: "open",
-            group: focusGroup(EPIC_ID, [
-              focusAgent(BOT_ID, BOT_TITLE, "chat"),
-              focusAgent(THREAD_ID, THREAD_TITLE, "chat"),
-              focusAgent(WORKER_ID, WORKER_TITLE, "chat"),
-              focusAgent("unknown-agent", "Unknown surface", null),
-            ]),
-            stopAllHostLabel: null,
-          },
-          {
-            key: "closed",
-            group: focusGroup(CLOSED_EPIC_ID, [
-              focusAgent(BOT_ID, "Closed task bot", "chat"),
-            ]),
-            stopAllHostLabel: null,
-          },
-        ]}
-        actions={HOME_ACTIONS}
-        disclosure={{ isExpanded: () => true, toggle: () => undefined }}
-      />
-    </ul>
   );
 }
 
@@ -786,6 +701,7 @@ function QuoteStrips(): ReactNode {
     <CourierChatScopeContext value={COURIER_SCOPE}>
       <Item name="block">
         <CourierQuoteStrip
+          findUnitId={null}
           side="person"
           author={BOT_TITLE}
           text="the bot's line"
@@ -794,6 +710,7 @@ function QuoteStrips(): ReactNode {
       </Item>
       <Item name="sent-text">
         <CourierQuoteStrip
+          findUnitId={null}
           side="person"
           author={BOT_TITLE}
           text="the bot's sent line"
@@ -807,6 +724,7 @@ function QuoteStrips(): ReactNode {
       </Item>
       <Item name="message">
         <CourierQuoteStrip
+          findUnitId={null}
           side="person"
           author="Viewer"
           text="a person's line"
@@ -815,6 +733,7 @@ function QuoteStrips(): ReactNode {
       </Item>
       <Item name="null-target">
         <CourierQuoteStrip
+          findUnitId={null}
           side="person"
           author="Viewer"
           text="a line with no target"
@@ -823,6 +742,7 @@ function QuoteStrips(): ReactNode {
       </Item>
       <Item name="bot-side">
         <CourierQuoteStrip
+          findUnitId={null}
           side="bot"
           author={BOT_TITLE}
           text="the bot's own bubble quote"
@@ -852,9 +772,6 @@ function InlineGallery(): ReactNode {
         </Surface>
         <Surface name="n22-search-results">
           <SearchResults />
-        </Surface>
-        <Surface name="n24-home-focus">
-          <HomeFocus />
         </Surface>
         <Surface name="d3-queued-chip">
           {QUEUE_SENDERS.map((sender) => (
@@ -916,6 +833,7 @@ function ArchiveBotModal(): ReactNode {
             epicId={EPIC_ID}
             bot={bot}
             hostId={HOST_ID}
+            unasked={null}
             onOpenChange={() => undefined}
             onArchived={() => undefined}
             returnFocusTo={null}

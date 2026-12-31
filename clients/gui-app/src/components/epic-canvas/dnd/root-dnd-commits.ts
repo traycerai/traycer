@@ -1,3 +1,14 @@
+import {
+  boundSidebarRow,
+  readDraggedSidebarArtifact,
+  sidebarProjectionBindingHolds,
+  withBoundSourcePin,
+  type SidebarDragBinding,
+} from "./sidebar-index-drag";
+import {
+  readSidebarIndexMove,
+  type SidebarIndexMove,
+} from "./sidebar-index-reparent";
 /**
  * Drop resolution + commit logic for the single root DndContext. Every
  * function here is called from the root provider's drag handlers and reads
@@ -15,8 +26,8 @@ import {
   ARTIFACT_TAB_DND_TYPE,
   BROWSER_TILE_DND_TYPE,
   CHAT_ARTIFACT_DND_TYPE,
+  DIFF_TILE_DND_TYPE,
   EPIC_CANVAS_DND_SOURCE_TYPES,
-  GIT_DIFF_TILE_DND_TYPE,
   LEFT_PANEL_RAIL_ITEM_DND_TYPE,
   railDragCarry,
   MANAGED_COMMAND_OUTPUT_DND_TYPE,
@@ -38,16 +49,26 @@ import {
   type RectLike,
 } from "@/components/epic-canvas/dnd/dnd";
 import { computeTabDropIndex } from "@/components/epic-canvas/dnd/tab-strip-drop-preview";
-import type { ExplicitTilePlacement } from "@/lib/canvas/tile-open/intent";
+import { notePersonTileOpening } from "@/lib/browser-view/tiles/person-tile-opening";
+import { adoptIntentHtmlVersion } from "@/lib/canvas/tile-open/execute-tile-open";
+import { knownChatPublicId } from "@/lib/chats/held-chat-public-id";
+import type {
+  ExplicitTilePlacement,
+  TileOpenIntent,
+} from "@/lib/canvas/tile-open/intent";
 import {
   MANUAL_TILE_OPEN,
+  openTileReportingPlacement,
   openTileWithNavigation,
 } from "@/lib/canvas/tile-open/open-tile";
 import { requestSimulatorConnect } from "@/lib/simulator-view/simulator-connect-requests";
 import { findOpenTileInTab } from "@/stores/epics/canvas/canvas-selectors";
+import { requestPlacedTranscriptJump } from "@/lib/chats/request-placed-transcript-jump";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { setWorkspaceFileRevealTarget } from "@/stores/epics/canvas/workspace-file-reveal-store";
 import { findPaneById } from "@/stores/epics/canvas/tile-tree";
 import {
+  isOpenableEpicNodeKind,
   makeOpenableNodeRef,
   type EpicCanvasTileRef,
 } from "@/stores/epics/canvas/types";
@@ -68,19 +89,30 @@ import {
   type LayoutArrangement,
 } from "@/lib/layout/layout-arrangement";
 import { applyRail, currentLayoutArrangement } from "@/lib/layout/rail-view";
-import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
+import {
+  getEpicSessionHandleHostId,
+  getOpenEpicRegistry,
+} from "@/lib/registries/epic-session-registry";
 import { canReparentProjected } from "@/lib/reparent-projection-rules";
 import { appLogger } from "@/lib/logger";
 import { noticeWriteEndedWithReplacedSession } from "@/lib/registries/notice-write-ended-with-replaced-session";
-import { EpicSessionEndedError } from "@/stores/epics/open-epic/store";
-import { epicNodeRefForNodeId } from "@/lib/epic-selectors";
+import {
+  EpicSessionEndedError,
+  type OpenEpicStoreHandle,
+} from "@/stores/epics/open-epic/store";
+import {
+  epicNodeRefForIndexArtifact,
+  epicNodeRefForNodeId,
+} from "@/lib/epic-selectors";
 import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
 import {
   draggedTaskChatTileRef,
   droppedTaskChatTileRef,
 } from "@/components/task-bots/task-panel/task-panel-open";
+import { readAssistantTaskId } from "@/hooks/epic/use-is-assistant-task";
 import { copyEpicSidebarTabState } from "@/lib/epics/copy-epic-sidebar-tab-state";
 import { useEpicSidebarExpansionStore } from "@/stores/epics/epic-sidebar-expansion-store";
+import { readEpicTabInTopLevelSplit } from "@/stores/tabs/tab-split-mode";
 import type { NavigateNestedFocus } from "@/lib/epic-nested-focus-navigation";
 
 export interface ResolvedEpicCanvasDrop {
@@ -120,7 +152,7 @@ export function canDropOnHeaderStrip(
       | typeof TERMINAL_TILE_DND_TYPE
       | typeof BROWSER_TILE_DND_TYPE
       | typeof SIMULATOR_TILE_DND_TYPE
-      | typeof GIT_DIFF_TILE_DND_TYPE
+      | typeof DIFF_TILE_DND_TYPE
       | typeof WORKSPACE_FILE_DND_TYPE
       | typeof CHAT_ARTIFACT_DND_TYPE
       | typeof ACTIVE_AGENT_DND_TYPE
@@ -132,7 +164,41 @@ export function canDropOnHeaderStrip(
   // sidebar nodes / workspace files: collision already offers them the header
   // slot (via EPIC_CANVAS_DND_SOURCE_TYPES -> CANVAS_TARGET_KINDS), so omitting
   // either would leave the header strip a silent dead zone.
-  return source !== null && EPIC_CANVAS_DND_SOURCE_TYPES.includes(source.kind);
+  // The assistant's task has one tab, so nothing of it tears off into a second.
+  return (
+    source !== null &&
+    source.kind !== LEFT_PANEL_RAIL_ITEM_DND_TYPE &&
+    EPIC_CANVAS_DND_SOURCE_TYPES.includes(source.kind) &&
+    source.epicId !== readAssistantTaskId()
+  );
+}
+
+/** The tile ref a sidebar artifact row's drag stands for. */
+function sidebarArtifactTileRef(
+  source: EpicCanvasSidebarNodeDragData,
+): EpicCanvasTileRef | null {
+  // An artifact row of a drag bound to the index lane: its bound row, as
+  // its own tab draws it now.
+  const dragged = readDraggedSidebarArtifact(source);
+  if (dragged !== "projection") {
+    return dragged === null || !isOpenableEpicNodeKind(dragged.kind)
+      ? null
+      : epicNodeRefForIndexArtifact(dragged, source.hostId);
+  }
+  const handle = getOpenEpicRegistry().peek(source.epicId);
+  if (handle === null) return null;
+  // The payload's host, never the app-wide one. The sidebar producers stamp
+  // the chat owner (or the Epic session host for artifacts and legacy chats)
+  // into `source.hostId`, and the ref minted here is bound for life: this
+  // root provider mounts at the app shell, so during an A->B re-point the
+  // app-wide client already answers B while the dragged row still belongs
+  // to the A-backed Epic.
+  return epicNodeRefForNodeId(
+    handle.store.getState(),
+    source.nodeId,
+    source.hostId,
+    getEpicSessionHandleHostId(handle),
+  );
 }
 
 /**
@@ -156,34 +222,36 @@ export function sourceToTileRef(
     return draggedTaskChatTileRef(source);
   }
   if (source.kind === SIDEBAR_NODE_DND_TYPE) {
-    const handle = getOpenEpicRegistry().peek(source.epicId);
-    if (handle === null) return null;
-    // The payload's host, never the app-wide one. The sidebar producers stamp
-    // the chat owner (or the Epic session host for artifacts and legacy chats)
-    // into `source.hostId`, and the ref minted here is bound for life: this
-    // root provider mounts at the app shell, so during an A->B re-point the
-    // app-wide client already answers B while the dragged row still belongs
-    // to the A-backed Epic.
-    return epicNodeRefForNodeId(
-      handle.store.getState(),
-      source.nodeId,
-      source.hostId,
-    );
+    return sidebarArtifactTileRef(source);
   }
   if (source.kind === TERMINAL_TILE_DND_TYPE) return source.tile;
-  if (source.kind === BROWSER_TILE_DND_TYPE) return source.tile;
   if (source.kind === SIMULATOR_TILE_DND_TYPE) return source.tile;
-  if (source.kind === GIT_DIFF_TILE_DND_TYPE) return source.tile;
+  // A control carries one ref for as long as it is mounted, and its next drop
+  // may open in another header tab, so a browser's, a diff's and a file's
+  // instance id is fresh per call (constraint C2).
+  if (source.kind === BROWSER_TILE_DND_TYPE) {
+    return { ...source.tile, instanceId: uuidv4() };
+  }
+  if (source.kind === DIFF_TILE_DND_TYPE) {
+    return { ...source.tile, instanceId: uuidv4() };
+  }
+  if (source.kind === WORKSPACE_FILE_DND_TYPE) {
+    return { ...source.ref, instanceId: uuidv4() };
+  }
   // The ref was minted at the menu row; the drop dedupes on its content id
   // (the command id), so an already-open output window moves rather than
   // doubling.
   if (source.kind === MANAGED_COMMAND_OUTPUT_DND_TYPE) return source.tile;
-  if (source.kind === WORKSPACE_FILE_DND_TYPE) return source.ref;
   if (source.kind === CHAT_ARTIFACT_DND_TYPE) {
     // Mint a FRESH instanceId per call (constraint C2): the payload carries
-    // artifact identity only, so two drags of the same card never reuse an
-    // instanceId and collide in `tilesByInstanceId`.
-    return makeOpenableNodeRef({ ...source.artifact, instanceId: uuidv4() });
+    // none, so two drags of the same card never reuse an instanceId and collide
+    // in `tilesByInstanceId`.
+    const ref = makeOpenableNodeRef({
+      ...source.artifact,
+      instanceId: uuidv4(),
+    });
+    const { shownHtmlVersion } = source.artifact;
+    return shownHtmlVersion ? { ...ref, htmlVersion: shownHtmlVersion } : ref;
   }
   if (source.kind === ACTIVE_AGENT_DND_TYPE) {
     // The payload preserves the agent's bound host; never substitute the app's
@@ -328,6 +396,16 @@ export function resolveCanvasDropPreview(
       index: getArtifactTabDropIndexFromPoint(target, targetRect, point.x) ?? 0,
     };
   }
+  if (
+    target.kind === "artifact-tab-group-body" &&
+    readEpicTabInTopLevelSplit(target.viewTabId)
+  ) {
+    return {
+      kind: "artifact-tab-group-body",
+      groupId: target.groupId,
+      position: "center",
+    };
+  }
   return getEpicCanvasDropPreview(
     target,
     targetRect,
@@ -457,7 +535,8 @@ function commitArtifactTabDrop(
   }
   if (
     preview.kind === "artifact-tab-group-body" &&
-    preview.position === "center"
+    (preview.position === "center" ||
+      readEpicTabInTopLevelSplit(source.viewTabId))
   ) {
     navigateNested(
       source.epicId,
@@ -511,10 +590,13 @@ function placeResolvedCanvasTile(
     readonly tile: EpicCanvasTileRef;
     readonly target: EpicCanvasDropTargetData;
     readonly preview: NonNullable<EpicCanvasDropPreview>;
+    /** The open-tile move's {@link TileOpenIntent.adoptHtmlVersion}. */
+    readonly adoptHtmlVersion: boolean;
+    readonly source: EpicCanvasDragSourceData;
   },
   navigateNested: NavigateNestedFocus,
 ): boolean {
-  const { epicId, tile, target, preview } = resolved;
+  const { epicId, tile, target, preview, adoptHtmlVersion, source } = resolved;
   // A Bots list's own drop is its own (`TaskBotOrderDropTargetData.drop`).
   if (
     preview.kind === "left-panel-rail" ||
@@ -542,41 +624,72 @@ function placeResolvedCanvasTile(
     const existing = findOpenTileInTab(viewTabId, tile);
     if (existing !== null) {
       const canvasStore = useEpicCanvasStore.getState();
-      navigateNested(
+      adoptIntentHtmlVersion(
+        { node: tile, store: canvasStore, adoptHtmlVersion },
+        viewTabId,
+        existing.instanceId,
+      );
+      notePersonTileOpening(existing.instanceId);
+      const moved = navigateNested(
         epicId,
         viewTabId,
-        () =>
-          placement.kind === "tab"
-            ? canvasStore.prepareMoveActiveTabOnTabStripFocusTarget(viewTabId, {
-                sourcePaneId: existing.paneId,
-                tabId: existing.instanceId,
-                targetPaneId: placement.paneId,
-                targetIndex: placement.index ?? 0,
-              })
-            : canvasStore.prepareSplitPaneWithTabFocusTarget(viewTabId, {
-                sourcePaneId: existing.paneId,
-                tabId: existing.instanceId,
-                targetPaneId: placement.paneId,
-                position: placement.edge,
-              }),
+        () => {
+          if (placement.kind === "split") {
+            return canvasStore.prepareSplitPaneWithTabFocusTarget(viewTabId, {
+              sourcePaneId: existing.paneId,
+              tabId: existing.instanceId,
+              targetPaneId: placement.paneId,
+              position: placement.edge,
+            });
+          }
+          canvasStore.prepareMoveActiveTabOnTabStripFocusTarget(viewTabId, {
+            sourcePaneId: existing.paneId,
+            tabId: existing.instanceId,
+            targetPaneId: placement.paneId,
+            targetIndex: placement.index ?? 0,
+          });
+          // The move names no target unless the tile was in front already, and
+          // it often is not: a press inside a chat fronts the chat. The moved
+          // tile comes to the front either way, as one the drop opened would.
+          return canvasStore.prepareSetActiveTileTabFocusTarget(
+            viewTabId,
+            placement.paneId,
+            existing.instanceId,
+          );
+        },
         "user",
       );
+      if (moved?.tileInstanceId !== undefined)
+        goToDroppedPlace(source, tile, viewTabId, moved.tileInstanceId);
       return true;
     }
-    openTileWithNavigation(
-      {
-        node: tile,
-        target: { tabId: viewTabId },
-        gesture: "explicit",
-        modifiers: null,
-        placement,
-        dedupe: true,
-        source: "direct_ui",
-      },
-      navigateNested,
-      // A drag is the person's hand.
-      { ...MANUAL_TILE_OPEN, provenance: "user" },
-    );
+    const intent: TileOpenIntent = {
+      node: tile,
+      target: { tabId: viewTabId },
+      gesture: "explicit",
+      modifiers: null,
+      placement,
+      dedupe: true,
+      source: "direct_ui",
+    };
+    if (
+      (source.kind === WORKSPACE_FILE_DND_TYPE &&
+        source.reveal !== undefined) ||
+      (source.kind === SIDEBAR_NODE_DND_TYPE && source.jump !== undefined)
+    ) {
+      const { placement: reported } = openTileReportingPlacement(
+        intent,
+        navigateNested,
+        { ...MANUAL_TILE_OPEN, provenance: "user" },
+      );
+      if ("instanceId" in reported)
+        goToDroppedPlace(source, tile, viewTabId, reported.instanceId);
+    } else {
+      openTileWithNavigation(intent, navigateNested, {
+        ...MANUAL_TILE_OPEN,
+        provenance: "user",
+      });
+    }
     return true;
   };
   if (
@@ -648,6 +761,10 @@ export function commitResolvedCanvasDrop(
         tile,
         target: drop.target,
         preview: drop.preview,
+        source: drop.source,
+        adoptHtmlVersion:
+          drop.source.kind === CHAT_ARTIFACT_DND_TYPE &&
+          drop.source.artifact.shownHtmlVersion !== undefined,
       },
       navigateNested,
     );
@@ -694,9 +811,41 @@ export function commitHeaderStripDrop(
   // observes a transient appended-at-the-end order.
   const tabId = canvasStore.openTileInNewTab(source.epicId, tile, insertIndex);
   if (tabId === null) return null;
+  notePersonTileOpening(tile.instanceId);
   copyEpicSidebarTabState(source.viewTabId, tabId);
   requestConnectForDroppedSimulator(source);
+  goToDroppedPlace(source, tile, tabId, tile.instanceId);
   return { epicId: source.epicId, tabId };
+}
+
+/** Carries the drop's anchor to the occurrence it actually placed. */
+function goToDroppedPlace(
+  source: EpicCanvasDragSourceData,
+  tile: EpicCanvasTileRef,
+  viewTabId: string,
+  instanceId: string,
+): void {
+  if (source.kind === WORKSPACE_FILE_DND_TYPE && source.reveal) {
+    const { line, col } = source.reveal;
+    setWorkspaceFileRevealTarget(viewTabId, tile.id, line, col);
+  }
+  if (source.kind === SIDEBAR_NODE_DND_TYPE && source.jump) {
+    requestPlacedTranscriptJump(
+      {
+        instanceId,
+        identity: {
+          chatId: source.nodeId,
+          publicId: knownChatPublicId({
+            taskId: source.epicId,
+            chatId: source.nodeId,
+            ownerHostId: source.hostId,
+            ownerUserId: source.ownerUserId,
+          }),
+        },
+      },
+      source.jump,
+    );
+  }
 }
 
 /**
@@ -720,44 +869,80 @@ export interface SidebarReparentDropInput {
   readonly panelId: RootCreatePanelId;
   /** The canvas tab the drop happened in - scopes the new-parent expand. */
   readonly viewTabId: string;
+  /** What the drag was bound to when it began (`sidebarDragBinding`). */
+  readonly binding: SidebarDragBinding;
+}
+
+/**
+ * Whether a released sidebar drop still holds (Decision D: this re-check
+ * closes the drag-over->drag-end TOCTOU), read from what the drag was bound
+ * to when it began: for the index, its bound row (`boundSidebarRow`, which
+ * also pins the move to the handle `handle` must be) and the tab's sidebar
+ * drawing the bound session; else the projected tree. A drag bound to the
+ * index never reads the projection here, which holds no artifact rows; the
+ * write queue then admits the move on that session's own pins and listed
+ * rows. Only an artifact moves: a chat is never nested under another, nor
+ * moved to the top level, by a drag (the preview offers no such drop either).
+ */
+function sidebarReparentDrop(
+  handle: OpenEpicStoreHandle,
+  input: SidebarReparentDropInput,
+): SidebarIndexMove | "projection" | null {
+  const { binding } = input;
+  if (binding.kind === "refused") return null;
+  if (binding.kind === "index") {
+    const drag = {
+      epicId: input.epicId,
+      viewTabId: input.viewTabId,
+      nodeId: input.sourceNodeId,
+    };
+    if (boundSidebarRow(binding, drag) === null) return null;
+    return readSidebarIndexMove({
+      session: binding.session,
+      tabId: input.viewTabId,
+      panelId: input.panelId,
+      sourceId: input.sourceNodeId,
+      nextParent: input.newParentId,
+    });
+  }
+  if (
+    !sidebarProjectionBindingHolds(binding, {
+      epicId: input.epicId,
+      viewTabId: input.viewTabId,
+      nodeId: input.sourceNodeId,
+    })
+  )
+    return null;
+  const evaluation = canReparentProjected(
+    handle.store.getState().tree,
+    input.sourceNodeId,
+    input.newParentId,
+  );
+  return evaluation.ok &&
+    evaluation.node.family === "artifact" &&
+    (input.newParentId !== null ||
+      evaluation.node.family === PANEL_NODE_FAMILY[input.panelId])
+    ? "projection"
+    : null;
 }
 
 /**
  * Imperative reparent commit for a `sidebar-node` released on a reparent
  * target. Resolves the live epic session via the registry (`peek`, never
- * `acquire`), RE-RUNS `canReparentProjected` against the projected tree
- * (Decision D: this closes the drag-over->drag-end TOCTOU), then enqueues the
- * artifact's `reparent-artifact` write command.
+ * `acquire`), re-checks the drop (`sidebarReparentDrop`), then enqueues
+ * the artifact's `reparent-artifact` write command.
  *
- * Only an artifact moves: a chat is never nested under another, nor moved to
- * the top level, by a drag (the preview offers no such drop either). Silent
- * no-op when the session is gone, the node is not an artifact, or the re-check
- * fails - matching the "invalid drop = silent cancel" rule. `handleDragEnd`
- * ends the drag in a `finally`, so no escape from this function can strand the
- * session.
+ * Silent no-op when the session is gone or the re-check fails - matching the
+ * "invalid drop = silent cancel" rule. `handleDragEnd` ends the drag in a
+ * `finally`, so no escape from this function can strand the session.
  */
 export function commitSidebarReparentDrop(
   input: SidebarReparentDropInput,
 ): void {
   const handle = getOpenEpicRegistry().peek(input.epicId);
   if (handle === null) return;
-  const state = handle.store.getState();
-  const evaluation = canReparentProjected(
-    state.tree,
-    input.sourceNodeId,
-    input.newParentId,
-  );
-  if (!evaluation.ok || evaluation.node.family !== "artifact") return;
-  // A root (un-nest) drop is family-agnostic at the tree level, so the
-  // evaluation alone permits it. Mirror the preview's panel-family gate here
-  // too so a cross-panel empty-space drop is a silent no-op (matching the
-  // no-highlight preview), not an un-nest into the wrong panel.
-  if (
-    input.newParentId === null &&
-    evaluation.node.family !== PANEL_NODE_FAMILY[input.panelId]
-  ) {
-    return;
-  }
+  const drop = sidebarReparentDrop(handle, input);
+  if (drop === null) return;
   // Artifacts, whose pointer lives in the doc, move through the write-command
   // queue. A rejection is logged, never toasted: an invalid drop is a silent
   // cancel by this file's own rule, and two reads of one tree disagreeing is
@@ -771,11 +956,29 @@ export function commitSidebarReparentDrop(
   // rejects on a worker-handler or bridge-response fault, and a bare `void`
   // turned every one of those into an unhandled rejection that also lost the
   // only record that this drop recorded no command at all.
-  const submission = handle.store.getState().submitWriteCommand({
-    kind: "reparent-artifact",
-    artifactId: input.sourceNodeId,
-    parentId: input.newParentId,
-  });
+  const { binding } = input;
+  const drawnMove =
+    drop !== "projection" && binding.kind === "index"
+      ? {
+          source: {
+            identity: binding.identity,
+            value: drop.source.artifact.parentId,
+          },
+          sourcePath: drop.sourcePath,
+          destination: drop.destination,
+        }
+      : undefined;
+  const submit = (): "busy" | Promise<string | null> =>
+    handle.store.getState().submitWriteCommand({
+      kind: "reparent-artifact",
+      artifactId: input.sourceNodeId,
+      parentId: input.newParentId,
+      ...(drawnMove === undefined ? {} : { drawnMove }),
+    });
+  const submission =
+    binding.kind === "index"
+      ? withBoundSourcePin(binding, input.sourceNodeId, submit)
+      : submit();
   if (submission === "busy") return;
   void submission.then(
     (commandId) => {

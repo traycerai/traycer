@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   markdownToPlainText,
   markdownToPlainTextBlocks,
+  markdownToProseBlocks,
 } from "@/lib/markdown/markdown-to-plain-text";
 
 describe("markdownToPlainText", () => {
@@ -43,6 +44,19 @@ describe("markdownToPlainText", () => {
 
   it("flattens a list into separated items", () => {
     expect(markdownToPlainText("- one\n- two")).toBe("one · two");
+  });
+
+  it.each([
+    ["42. That is it.", "42. That is it."],
+    ["42.", "42."],
+    ["  007. **Bond**", "007. Bond"],
+    [
+      "8) **Eight** legs.\n\nSpiders have them.",
+      "8) Eight legs. · Spiders have them.",
+    ],
+    ["1. one\n2. two", "one · two"],
+  ])("keeps the number of %j only without a second item", (markdown, plain) => {
+    expect(markdownToPlainText(markdown)).toBe(plain);
   });
 
   it("keeps image alt text and drops the source", () => {
@@ -148,5 +162,25 @@ describe("markdownToPlainTextBlocks", () => {
     expect(
       markdownToPlainTextBlocks("API · deploy failed\n\nNext step"),
     ).toEqual(["API · deploy failed", "Next step"]);
+  });
+});
+
+describe("markdownToProseBlocks", () => {
+  it("stands in for every code block and table, in a list or a quote too, leaving the preview's reading alone", () => {
+    const markdown =
+      "- step\n\n      make build\n\n> | a |\n> | - |\n> | 1 |\n\n```ts\nx\n```";
+
+    expect(markdownToProseBlocks(markdown, "(seen)")).toEqual([
+      "step",
+      "(seen)",
+      "(seen)",
+      "(seen)",
+    ]);
+    expect(markdownToPlainTextBlocks(markdown)).toEqual([
+      "step",
+      "Code",
+      "a 1",
+      "Code",
+    ]);
   });
 });

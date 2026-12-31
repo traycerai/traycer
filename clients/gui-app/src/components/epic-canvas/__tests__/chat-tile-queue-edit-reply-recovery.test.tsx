@@ -28,6 +28,10 @@ import {
   resetQueueEditRowTile,
   typeAtEnd,
 } from "./chat-tile-queue-edit-row-test-support";
+import { NO_FILES } from "@/lib/composer/message-files";
+import { drawQueueAsRows } from "./queue-rows-test-support";
+
+beforeEach(drawQueueAsRows);
 
 beforeEach(resetQueueEditRowTile);
 afterEach(cleanUpQueueEditTileTest);
@@ -176,6 +180,7 @@ describe("chat-tile: recovering an edited queued reply", () => {
     act(() => {
       submitted.outcome = submitMessage({
         content: ownEdit,
+        files: NO_FILES,
         contentText: "original words and more",
         attachments: [],
         settings: QUEUED_SETTINGS,

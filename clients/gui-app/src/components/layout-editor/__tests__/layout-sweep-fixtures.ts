@@ -16,7 +16,11 @@ import {
   type OpenedStoreForTest,
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import type { ChatProjection, TreeNode } from "@/stores/epics/open-epic/types";
-import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
+import {
+  __getOpenEpicRegistryForTests,
+  handleHostIds,
+} from "@/lib/registries/epic-session-registry";
+import { recordNegotiatedHostMethods } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { __setAgentActivityStateForTests } from "@/stores/agent-activity-store";
 import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
 import {
@@ -152,7 +156,19 @@ export const harnessMessengerFactory: MessengerFactory<HostRpcRegistry> = ({
       }),
       "host.notifications.indicatorState":
         (): HostNotificationsIndicatorStateResponse => ({
-          epics: {},
+          // One task whose only unread message is skippable, so its name
+          // changes with "Highlight unread messages".
+          epics: {
+            "sweep-alpha": {
+              unreadFailure: false,
+              pendingFork: false,
+              pendingApproval: false,
+              pendingInterview: false,
+              unreadDone: true,
+              unreadCount: 1,
+              unreadWorthReading: false,
+            },
+          },
           chats: {},
           complete: true,
         }),
@@ -371,7 +387,11 @@ export function openEpicSession(): OpenedStoreForTest {
     if (node.parentId === null) rootIds.push(node.id);
     else (childrenByParent[node.parentId] ??= []).push(node.id);
   }
-  handle.store.setState({ tree: { rootIds, childrenByParent, nodeById } });
+  handle.store.setState({
+    // The title row's buttons wait for the task to have loaded.
+    snapshotLoaded: true,
+    tree: { rootIds, childrenByParent, nodeById },
+  });
   const chats: Record<string, ChatProjection> = {};
   for (const node of EPIC_SURFACE_AGENTS) {
     chats[node.id] = {
@@ -391,6 +411,11 @@ export function openEpicSession(): OpenedStoreForTest {
     };
   }
   handle.store.setState({ chats: { allIds: Object.keys(chats), byId: chats } });
+  // A task's computer with task metrics, so its menu offers Dashboard.
+  handleHostIds.set(handle, EPIC_SURFACE_CHAT.hostId);
+  recordNegotiatedHostMethods(EPIC_SURFACE_CHAT.hostId, [
+    "host.factory.metrics",
+  ]);
   __getOpenEpicRegistryForTests().acquire(EPIC_SURFACE_ID, () => handle);
   const working = EPIC_SURFACE_AGENTS.map((node) => node.id);
   __setAgentActivityStateForTests(
@@ -454,12 +479,36 @@ export interface SweepMount {
   readonly unmount: () => void;
 }
 
+let active: { done: Promise<void>; stopped: boolean } | null = null;
+
+/**
+ * Vitest can leave a timed-out hook or test running. All async work in the
+ * sweep yields inside one of these acts. Stop at that boundary so the abandoned
+ * loop cannot start another write after teardown restores the real clocks.
+ */
+export async function sweepAct(work: () => Promise<void>): Promise<void> {
+  const current = { done: Promise.resolve(act(work)), stopped: false };
+  active = current;
+  try {
+    await current.done;
+    if (current.stopped) throw new Error("the sweep was stopped");
+  } finally {
+    active = null;
+  }
+}
+
+export async function stopSweep(): Promise<void> {
+  if (active === null) return;
+  active.stopped = true;
+  await active.done;
+}
+
 /**
  * Advances the sweep's fake clock inside `act`, so timers, animation frames
  * and the promises they release run, then puts `Date` back where it was held.
  */
 export async function advanceSweepTime(ms: number): Promise<void> {
-  await act(async () => {
+  await sweepAct(async () => {
     await vi.advanceTimersByTimeAsync(ms);
   });
   if (frozenNowMs !== null) vi.setSystemTime(frozenNowMs);
@@ -599,7 +648,11 @@ export function seedResourceStreams(windowKind: SweepWindow | "panel"): void {
             restricted: null,
           });
         });
-        return { close: () => undefined, setDemand: () => undefined };
+        return {
+          close: () => undefined,
+          setDemand: () => undefined,
+          refreshNames: () => undefined,
+        };
       },
     }),
   );
@@ -641,7 +694,11 @@ export function seedResourceStreams(windowKind: SweepWindow | "panel"): void {
               restricted: null,
             });
           });
-          return { close: () => undefined, setDemand: () => undefined };
+          return {
+            close: () => undefined,
+            setDemand: () => undefined,
+            refreshNames: () => undefined,
+          };
         },
       }),
     );

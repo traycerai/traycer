@@ -1,3 +1,5 @@
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { moveComputer } from "@/components/epic-canvas/__tests__/computer-move-fixture";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, renderHook } from "@testing-library/react";
 import type { AgentActivityCloudSyncStatus } from "@traycer/protocol/host/agent/activity";
@@ -38,7 +40,7 @@ const hostRouting = vi.hoisted((): HostRouting => ({
 
 /**
  * Deliberately HOOK-SHAPED, and the `useState` is the whole point rather than
- * incidental detail. The real `useNotificationsServingHostId` consumes three
+ * incidental detail. The real `useActivityServingHostId` consumes several
  * hooks; a mock that consumes none is invisible to React's hook counter, so a
  * conditional call site would reorder nothing and the transition test below
  * would pass against the very defect it exists to catch. Consuming one real
@@ -48,7 +50,7 @@ const hostRouting = vi.hoisted((): HostRouting => ({
 vi.mock("@/hooks/host/use-notifications-serving-host-entry", async () => {
   const { useState } = await import("react");
   return {
-    useNotificationsServingHostId: (): string | null => {
+    useActivityServingHostId: (): string | null => {
       useState(0);
       return hostRouting.servingHostId;
     },
@@ -122,6 +124,30 @@ describe("useAgentActivityPresenceDegraded", () => {
     expect(result.current).toBe("stream-down");
   });
 
+  it("keeps an unrelated computer's stream warning through a task move", () => {
+    const { contextMetadata } = useAuthStore.getState();
+    useAuthStore.setState({
+      contextMetadata: { userId: "viewer", username: "Viewer" },
+    });
+    try {
+      const { result, unmount } = renderHook(() =>
+        useAgentActivityPresenceDegraded(),
+      );
+      act(() => {
+        vi.advanceTimersByTime(GRACE_MS);
+      });
+      moveComputer("other", "viewer", "team");
+      expect(result.current).toBe("stream-down");
+      const finish = moveComputer(HOST_ID, "viewer", "team");
+      expect(result.current).toBeNull();
+      finish();
+      expect(result.current).toBe("stream-down");
+      unmount();
+    } finally {
+      useAuthStore.setState({ contextMetadata });
+    }
+  });
+
   it("flips back to null immediately once the stream reports 'open'", () => {
     const { result } = renderHook(() => useAgentActivityPresenceDegraded());
 
@@ -137,7 +163,7 @@ describe("useAgentActivityPresenceDegraded", () => {
   });
 
   it("survives the local host arriving mid-mount, which a short-circuited serving-host read cannot", () => {
-    // The regression: `localHostId ?? useNotificationsServingHostId()` drops
+    // The regression: `localHostId ?? useActivityServingHostId()` drops
     // the second hook the instant the first answers, so the hook order changes
     // between these two renders and React throws "Rendered fewer hooks than
     // expected". A booting local host publishing its id IS that edge, and it

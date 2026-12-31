@@ -20,12 +20,14 @@ import type { HostScope } from "@/components/settings/host-scope/use-host-scope"
  *     `useTabHostClient()` and its host `useTabHostId()`. It has no `HostScope`
  *     to hand this hook, so it structurally cannot use it.
  *
- * TWELVE surfaces re-provide `HostRuntimeContext` in total. The count is one
- * formula — TEN through this hook, plus the two exceptions above — stated
+ * THIRTEEN surfaces re-provide `HostRuntimeContext` in total. The count is one
+ * formula — ELEVEN through this hook, plus the two exceptions above — stated
  * once here so a surface added later moves both halves of it rather than
- * leaving a headline and a list disagreeing about how many there are. The ten:
+ * leaving a headline and a list disagreeing about how many there are. The
+ * eleven:
  *
  *   `rate-limit-icon`, `shell`, `diagnostics`, `providers`, `host`,
+ *   `worktrees` (its own page, whose header picks the host),
  *   `environment-host-binding` (around the Browser agent access page, which
  *   reads the ambient binding: a Local row's pick reaches
  *   them through it; Settings pages, no composer beneath),
@@ -33,21 +35,20 @@ import type { HostScope } from "@/components/settings/host-scope/use-host-scope"
  *   `layout` (around its WHOLE Status bar group: the live preview at the top of
  *   it and the per-provider toggles below describe one machine, and resolving
  *   the watch pick twice is how they would come to describe two), the
- *   onboarding TOUR, and the session-import DIALOG.
+ *   first-launch SETUP, and the session-import DIALOG.
  *
  * Anything reading `useHostClient()` / `useAddressableHostId()` beneath any of
- * the eleven gets that surface's host.
+ * them gets that surface's host.
  *
- * The tour (`onboarding-page.tsx`) is the first of them outside a
- * Settings-shaped surface: its two host-dependent acts read one machine -
- * the session scan lists what is on it, the agent guide is stored on it - so
- * a person with several hosts can run the tour once and still import into,
- * and write a guide for, whichever machine they name. It re-provides BOTH
+ * The first-launch setup (`first-run.tsx`) is the first of them outside a
+ * Settings-shaped surface: its two steps read one machine - the agents and
+ * the sessions that are on it - so a person with several hosts can set up
+ * whichever machine they name. It re-provides BOTH
  * contexts for that reason, and it is safe for the positional reason below:
- * the tour has no composer, and so no path to the microphone.
+ * the setup has no composer, and so no path to the microphone.
  *
  * The session-import DIALOG (`session-import-dialog.tsx`) joined for the same
- * reason as the tour's import act: it carries its own host picker,
+ * reason as the setup's import step: it carries its own host picker,
  * and the scan it shows and the run it starts belong to the machine that
  * picker names. It also re-provides BOTH contexts, and contains no composer.
  *
@@ -77,7 +78,7 @@ import type { HostScope } from "@/components/settings/host-scope/use-host-scope"
  * sidebar's file tree, the git diff PANEL and the git diff TILE (two surfaces,
  * not one - a pinned panel body and a canvas tile), the HOST OVERVIEW
  * (`host-settings-panel.tsx`, whose `StreamRuntimeContext.Provider` carries
- * `useScopedStreamBinding`), the onboarding TOUR, `app-status-bar` and the
+ * `useScopedStreamBinding`), the first-launch SETUP, `app-status-bar` and the
  * session-import DIALOG are the other seven. The Overview joined the list for its Data & migration
  * group: both rows move ONE machine's local data over a stream, so the stream
  * has to be the named host's. The tour joined it for the same reason one act

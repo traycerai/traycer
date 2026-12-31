@@ -29,8 +29,8 @@ function contextWith(values: LayoutFormContext["values"]): LayoutFormContext {
       phoneLayout: false,
       soundtrackOffered: false,
       soundtrackRecordingOffered: false,
-      soundtrackSetPiecesOffered: false,
       soundtrackOn: false,
+      tracyOn: false,
     },
     facts: { voiceInputEnabled: true },
   };

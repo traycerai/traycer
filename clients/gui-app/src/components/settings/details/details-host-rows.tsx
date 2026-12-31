@@ -8,6 +8,7 @@ import {
   detailsRecoveryLabel,
   detailsTime,
 } from "@/components/settings/details/details-copy";
+import { WAITING_FOR_CONNECTION } from "@/lib/connection-copy";
 import { ownValue } from "@/lib/own-value";
 
 const STATE_LABELS: Readonly<Record<string, string>> = {
@@ -25,7 +26,7 @@ const STATE_LABELS: Readonly<Record<string, string>> = {
   failed: "Not applied",
   not_applied: "Not applied",
   not_used: "Not used",
-  offline: "Waiting for a connection",
+  offline: WAITING_FOR_CONNECTION,
   unconfirmed: "Hasn't confirmed",
   revoked: "Access revoked",
 };

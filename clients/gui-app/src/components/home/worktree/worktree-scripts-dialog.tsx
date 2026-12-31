@@ -12,6 +12,7 @@ import type {
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@/lib/host";
 import { useHostQuery } from "@/hooks/host/use-host-query";
+import { rowsByRequestedPath } from "@/lib/worktree/worktree-path-match";
 import { useWorktreeHostListingForClient } from "@/hooks/worktree/use-worktree-host-listing";
 import { useWorktreeSetRepoScriptsFor } from "@/hooks/worktree/use-worktree-set-repo-scripts-mutation";
 import { ScriptsReviewDialog } from "@/components/workspaces/scripts-review-dialog";
@@ -158,10 +159,9 @@ function WorktreeScriptsDialogBody(props: {
   );
   const worktreeOwnScripts = useMemo<RepoScriptsSeed | null>(() => {
     if (resolved.kind !== "existing-worktree") return null;
-    const match = hostWorktrees.worktrees.find(
-      (entry) => entry.worktreePath === resolved.worktreePath,
-    );
-    return match?.scripts ?? null;
+    const { worktreePath } = resolved;
+    const rows = rowsByRequestedPath([worktreePath], hostWorktrees.worktrees);
+    return rows.get(worktreePath)?.[0]?.scripts ?? null;
   }, [hostWorktrees.worktrees, resolved]);
 
   // A new/checkout worktree forks from a SOURCE ref, so it inherits that ref's
@@ -242,36 +242,35 @@ function WorktreeScriptsDialogBody(props: {
   });
   const descriptor = describeTarget({ resolved, workspacePath });
 
-  const handleSave = (scripts: WorktreeEntryScripts): Promise<unknown> => {
+  const handleSave = async (scripts: WorktreeEntryScripts): Promise<void> => {
     if (
       resolved.kind === "new-branch-worktree" ||
       resolved.kind === "checkout-branch-worktree"
     ) {
       stageScripts(context.stagingKey, workspacePath, scripts);
-      return Promise.resolve();
+      return;
     }
     const targetPath =
       resolved.kind === "existing-worktree"
         ? resolved.worktreePath
         : workspacePath;
-    // `mutateAsync` rejects on a host/write failure, so the dialog won't show a
-    // false "Saved" (the mutation's onError still surfaces the toast).
-    return saveMutation.mutateAsync({
+    const result = await saveMutation.mutateAsync({
       epicId: context.epicId,
       workspacePath: targetPath,
       setup: scripts.setup,
       teardown: scripts.teardown,
     });
+    // A vanished checkout can resolve without writing. Only a completed
+    // write may advance the shared dialog to its saved state.
+    if (!result.updated) throw new Error("Repository scripts were not updated");
   };
 
-  // Re-seed when the async source for this target resolves (cold cache only;
-  // the picker usually warms these queries before the footer is clicked).
   const seedKey = resolveSeedKey({
     resolved,
     workspacePath,
     sourceRef,
     worktreeScriptsResolved: hostWorktrees.isSuccess,
-    branchScriptsResolved: branchReadSettled,
+    branchScriptsResolved: !seedPending,
   });
 
   return (
@@ -617,10 +616,8 @@ function sourceRefForStagedEntry(
 }
 
 /**
- * React `key` for the seeded form, bumped when the async seed source for this
- * target resolves so the form re-seeds on a cold cache. A staged edit still
- * wins in `resolveScriptSeed`, so a remount is a no-op re-seed to the same
- * value.
+ * Remount when a cold seed arrives. A staged override is already editable,
+ * so the branch read must leave those edits in place.
  */
 function resolveSeedKey(input: {
   readonly resolved: ResolvedScriptsTarget;

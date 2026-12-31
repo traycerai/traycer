@@ -52,10 +52,13 @@ export interface LoginImportJarCoordination {
   ) => Promise<void>;
   /**
    * `BrowserSessionsRegistry.capturePrimaryProfileOnEveryHost`: the jar
-   * pushed to every host, made by the import inside its barrier. Answers the
-   * hosts that acked; never rejects.
+   * pushed to every host with the registrable domains the import wrote, made
+   * by the import inside its barrier. Answers the hosts that acked; never
+   * rejects.
    */
-  readonly pushJarToHosts: () => Promise<number>;
+  readonly pushJarToHosts: (
+    importedSites: readonly string[],
+  ) => Promise<number>;
 }
 
 /**

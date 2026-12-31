@@ -8,6 +8,8 @@ import {
 } from "@traycer-clients/shared/platform/desktop-state-fault";
 import type { RemovedAccountCredentials } from "@traycer/protocol/config/credentials-mutation";
 import { SandboxArtifactServer } from "../app/sandbox-artifact-server";
+import type { WindowLink } from "@traycer-clients/shared/platform/app-link";
+import type { ChatLink } from "@traycer-clients/shared/platform/chat-link";
 import type { HostActivationDeferTarget } from "@traycer-clients/shared/platform/runner-host";
 import type { RestartTargetHost } from "@traycer-clients/shared/host-lock/restart-target";
 import {
@@ -27,7 +29,7 @@ import {
 } from "electron";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { canRecordSoundtrack, config } from "../../config";
+import { config, soundtrackAllowed } from "../../config";
 import { describeLogError, log } from "../app/logger";
 import { resolveIapKeyFilePath } from "../auth/iap-proxy-token";
 import type { DesktopTrayController } from "../tray/tray";
@@ -122,7 +124,10 @@ import {
   type BeginMarkedDraftMove,
   registerMarkedDraftMoves,
 } from "./marked-draft-moves";
-import { registerWindowsIpc } from "./windows-ipc";
+import {
+  registerWindowsIpc,
+  shouldPreserveClosedWindowSnapshot,
+} from "./windows-ipc";
 import { registerOwnershipIpc } from "./ownership-ipc";
 import { registerEpicVisibilityIpc } from "./epic-visibility-ipc";
 import {
@@ -196,6 +201,7 @@ import {
   aggregateUnsyncedSnapshots,
   registerLifecycleIpc,
 } from "./lifecycle-ipc";
+import type { HostStartStatus } from "../../ipc-contracts/host-management-types";
 import type {
   ActivateInstalledOk,
   ApplyStagedOutcome,
@@ -246,6 +252,7 @@ export interface IpcWindowRecord {
   readonly windowId: string;
   readonly webContentsId: number;
   readonly window: IpcManagedWindow;
+  readonly initialRoute: string | null;
 }
 
 type IpcWindowRegistryChangeListener = () => void;
@@ -651,6 +658,7 @@ export interface IpcHostController {
    */
   readonly lifecycleAdmissionBlock: LifecycleAdmissionBlock | null;
   getStatus(): Promise<HostControllerStatus>;
+  getHostStartStatus?(): Promise<HostStartStatus | null>;
   /** `getStatus`, plus the instant the clock alone would change it. */
   readTimedStatus(): Promise<TimedHostControllerStatus>;
   /** Every file whose change can change `getStatus`'s answer. */
@@ -666,6 +674,11 @@ export interface IpcHostController {
     versionPolicy: ConvergeReadyVersionPolicy,
   ): Promise<GuardedMutationOutcome<ConvergeReadyOk>>;
   stageLatest(): Promise<void>;
+  /**
+   * Keeps trying the update this app's start could not finish, while the host
+   * it found is too old for this app and has work in progress.
+   */
+  followLaunchUpdate?(outcome: GuardedMutationOutcome<unknown>): void;
   applyStaged(
     trigger: ApplyStagedTrigger,
     force: boolean,
@@ -770,6 +783,7 @@ export interface RunnerIpcRegistryOptions {
   readonly support?: IpcSupportService;
   readonly zoomController: IpcZoomController | undefined;
   readonly quitState?: IpcShellQuitState;
+  readonly reopenForHostUpdate?: () => void;
 }
 
 export type RunnerIpcBridgeOptions =
@@ -890,6 +904,10 @@ export class RunnerIpcBridge {
   // exists; drained to the MRU window once one registers. Coalesced to a single
   // flag - the signal is a payload-free nudge, so repeated arrivals collapse.
   pendingAuthReturnSignal = false;
+  /** The newest link still waiting for a window that can hear it. */
+  private pendingAppLink: WindowLink | null = null;
+  /** Windows whose GUI has subscribed to notification presses. */
+  private readonly notificationClickWindowIds = new Set<string>();
   readonly appLifecycleReadyWindowIds = new Set<string>();
   readonly windowCloseAttempts = new Map<string, Promise<void>>();
   readonly unsyncedEditsSnapshots = new Map<string, UnsyncedEditsSnapshot>();
@@ -1159,9 +1177,11 @@ export class RunnerIpcBridge {
     // Power IPC (renderer-driven sleep prevention) registers a `disposeFn`
     // that releases the OS power-save blocker on teardown.
     registerPowerIpc(this);
-    // The key that crosses IAP on a staging build also reads the track set.
+    const allowSoundtrack = soundtrackAllowed(config.environment);
     registerSoundtrackIpc(this, {
-      keyFilePath: resolveIapKeyFilePath(process.resourcesPath),
+      keyFilePath: allowSoundtrack
+        ? resolveIapKeyFilePath(process.resourcesPath)
+        : null,
       audience: config.iapAudience,
       set: "team",
       manifestVersion: 2,
@@ -1171,7 +1191,7 @@ export class RunnerIpcBridge {
     });
     this.finishRecordings = registerSoundtrackRecordingIpc(
       this,
-      canRecordSoundtrack
+      allowSoundtrack
         ? new SessionRecordings({
             folder: () => join(app.getPath("userData"), "soundtrack-sessions"),
             now: () => new Date(),
@@ -1288,6 +1308,57 @@ export class RunnerIpcBridge {
   }
 
   /**
+   * Opens a link once the GUI of its window can hear it. An "Open in Traycer"
+   * link goes to the window a press on that chat's notification would go to,
+   * any other to the window used last.
+   */
+  deliverAppLink(link: WindowLink): void {
+    this.pendingAppLink = link;
+    this.flushPendingAppLink();
+  }
+
+  /** Whether the window's GUI hears a press: one sent before is lost. */
+  setNotificationClickListening(windowId: string, listening: boolean): void {
+    if (!listening) {
+      this.notificationClickWindowIds.delete(windowId);
+      return;
+    }
+    this.notificationClickWindowIds.add(windowId);
+    this.flushPendingAppLink();
+  }
+
+  private flushPendingAppLink(): void {
+    const link = this.pendingAppLink;
+    if (link === null) return;
+    // A crashed window stays registered, with its tabs and its report.
+    const live = this.windowRegistry.windowIdsByRecency?.() ?? [];
+    const windowId =
+      (link.kind === "chatLink" ? this.windowForChat(link, live) : undefined) ??
+      live.at(0);
+    if (
+      windowId === undefined ||
+      !this.notificationClickWindowIds.has(windowId)
+    ) {
+      return;
+    }
+    this.pendingAppLink = null;
+    this.focusAndDeliver(windowId, RunnerHostEvent.notificationClick, link);
+  }
+
+  private windowForChat(
+    link: ChatLink,
+    live: readonly string[],
+  ): string | undefined {
+    const withChat = this.resolveNotificationOpenWindowId(
+      parseNotificationClickTarget(link),
+    );
+    const owner = this.ownership.getOwnerForEpic(link.epicId);
+    return (
+      live.find((id) => id === withChat) ?? live.find((id) => id === owner)
+    );
+  }
+
+  /**
    * Structured feeds wait for main's delivery decision, including when the
    * sender is focused. Legacy callers already drew their own toast.
    */
@@ -1324,6 +1395,10 @@ export class RunnerIpcBridge {
    */
   deliverTrayEpicSelected(epicId: string): void {
     this.deliverToOwnedOrMru(epicId, RunnerHostEvent.trayEpicSelected, epicId);
+  }
+
+  refreshBrowserDisplayScale(): void {
+    this.browserViewManager?.refreshDisplayScale();
   }
 
   /** The menu's reload of a page shown as a browser tab; false for any other. */
@@ -1441,13 +1516,20 @@ export class RunnerIpcBridge {
       readonly reviewOnly: boolean;
     },
   ): Promise<readonly WindowUnsyncedSnapshot[]> {
-    const targets = this.windowRegistry
-      .records()
-      .filter(
-        (record) =>
-          (windowId === null || record.windowId === windowId) &&
-          this.appLifecycleReadyWindowIds.has(record.windowId),
-      );
+    const windows = this.windowRegistry.records();
+    // A mid-session close retires the window ID that owns the file journal.
+    const saveFileEdits =
+      windowId !== null &&
+      !options.reviewOnly &&
+      !shouldPreserveClosedWindowSnapshot({
+        quitting: this.quitState.isQuitting(),
+        remainingWindowCount: windows.length - 1,
+      });
+    const targets = windows.filter(
+      (record) =>
+        (windowId === null || record.windowId === windowId) &&
+        this.appLifecycleReadyWindowIds.has(record.windowId),
+    );
     const reviewedSyncableByWindow = new Map<
       string,
       Map<string, UnsyncedEditsSnapshotEntry>
@@ -1476,11 +1558,10 @@ export class RunnerIpcBridge {
     try {
       await Promise.all(
         targets.map(async (record) => {
-          const answered = await this.requestWindowSnapshot(
-            record,
-            timeoutMs,
-            options,
-          );
+          const answered = await this.requestWindowSnapshot(record, timeoutMs, {
+            reviewOnly: options.reviewOnly,
+            saveFileEdits,
+          });
           if (answered !== null) {
             const reviewed = new Map<string, UnsyncedEditsSnapshotEntry>();
             for (const entry of answered) {
@@ -1636,6 +1717,7 @@ export class RunnerIpcBridge {
    */
   markRendererUnavailable(windowId: string): void {
     this.sandboxArtifacts.dropWindow(windowId);
+    this.notificationClickWindowIds.delete(windowId);
     this.appLifecycleReadyWindowIds.delete(windowId);
     const removed = this.unsyncedEditsSnapshots.delete(windowId);
     // The reset renderer's preload realm is gone with its subscribers; a
@@ -1738,6 +1820,26 @@ export class RunnerIpcBridge {
   /** The quit transaction's progress, to every window. */
   publishHostQuitState(event: HostQuitStateEvent): void {
     this.fanOut(RunnerHostEvent.hostQuitState, event);
+  }
+
+  /**
+   * Electron closes the windows after before-quit. Their preloads can still
+   * call sendSync (notably connectorReturnOwners on pagehide). Without a
+   * reply the renderer stalls in unload until Chromium forces the close.
+   * Retire the real handlers now, including writes to already-flushed state,
+   * and answer only with the bridge's unavailable value until will-quit.
+   */
+  disposeForQuit(): () => void {
+    const channels = new Set(this.syncListeners.map(({ channel }) => channel));
+    this.dispose();
+    const unavailable = (event: IpcMainEvent): void => {
+      event.returnValue = null;
+    };
+    for (const channel of channels) ipcMain.on(channel, unavailable);
+    return () => {
+      for (const channel of channels)
+        ipcMain.removeListener(channel, unavailable);
+    };
   }
 
   dispose(): void {
@@ -1906,6 +2008,7 @@ export class RunnerIpcBridge {
     timeoutMs: number,
     options: {
       readonly reviewOnly: boolean;
+      readonly saveFileEdits: boolean;
     },
   ): Promise<UnsyncedEditsSnapshot | null> {
     const requestId = randomUUID();
@@ -1946,6 +2049,7 @@ export class RunnerIpcBridge {
           {
             requestId,
             ...(options.reviewOnly ? { reviewOnly: true } : {}),
+            ...(options.saveFileEdits ? { saveFileEdits: true } : {}),
           },
         )
       ) {
@@ -2158,6 +2262,11 @@ export class RunnerIpcBridge {
         this.appLifecycleReadyWindowIds.delete(windowId);
       }
     }
+    for (const windowId of this.notificationClickWindowIds) {
+      if (!liveWindowIds.has(windowId)) {
+        this.notificationClickWindowIds.delete(windowId);
+      }
+    }
     for (const windowId of this.hostQuitListeningWindowIds) {
       if (!liveWindowIds.has(windowId)) {
         this.hostQuitListeningWindowIds.delete(windowId);
@@ -2214,6 +2323,7 @@ class SingleWindowRegistry implements IpcWindowRegistry {
       windowId: "primary",
       webContentsId: 0,
       window,
+      initialRoute: null,
     };
   }
 

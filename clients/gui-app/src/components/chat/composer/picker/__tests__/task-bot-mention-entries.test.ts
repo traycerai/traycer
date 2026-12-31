@@ -5,13 +5,15 @@ import { mentionAttrsFromAttachment } from "@/lib/composer/tiptap-json-content";
 import { jsonContentToMarkdown } from "@traycer/protocol/common/json-content-serializer";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { EMPTY_CHAT_MIGRATION_SLICE } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
-import { EMPTY_PROJECTED_SLICES } from "@/stores/epics/open-epic/types";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
+import type { CloudChatSummaryV14 } from "@traycer/protocol/host/epic/cloud-chat-kind";
+import type { TeammateTaskBot } from "@/components/task-bots/task-panel/teammate-task-chats";
 import {
   chatMentionableInBox,
   NO_TASK_BOT_MENTION_ENTRIES,
   taskBotMentionEntries,
   taskChatMentionEntry,
+  type CloudOnlyTaskChats,
 } from "../task-bot-mention-entries";
 
 const EPIC_ID = "epic-1";
@@ -31,8 +33,6 @@ function stateOf(chats: ReadonlyArray<ChatProjection>) {
       byId: Object.fromEntries(chats.map((row) => [row.id, row])),
       allIds: chats.map((row) => row.id),
     },
-    artifacts: EMPTY_PROJECTED_SLICES.artifacts,
-    deletedArtifacts: EMPTY_PROJECTED_SLICES.deletedArtifacts,
     chatMigration: EMPTY_CHAT_MIGRATION_SLICE,
   };
 }
@@ -46,6 +46,7 @@ function entriesFor(
     epicId: EPIC_ID,
     epicTitle: EPIC_TITLE,
     currentChatId,
+    cloudOnly: { bots: [], threads: new Map() },
   });
 }
 
@@ -99,10 +100,12 @@ const ARCHIVED_BOT = chat("bot-z", "Zeta", {
 });
 const AGENT_OF_ALPHA = chat("agent-a", "Alpha helper", {
   parentId: "bot-a",
+  parentKind: "chat",
   createdAt: 5,
 });
 const NESTED_AGENT = chat("agent-a2", "Nested helper", {
   parentId: "agent-a",
+  parentKind: "chat",
   createdAt: 6,
 });
 const THREAD_OF_BETA = chat("thread-b", "Beta thread", {
@@ -113,6 +116,7 @@ const THREAD_OF_BETA = chat("thread-b", "Beta thread", {
 });
 const AGENT_OF_THREAD = chat("agent-t", "Thread helper", {
   parentId: "thread-b",
+  parentKind: "chat",
   createdAt: 8,
 });
 const ALL = [
@@ -402,14 +406,26 @@ describe("taskBotMentionEntries unlisted chats and workers", () => {
       chatKind: "bot",
       archivedAt: 5,
     });
-    const untitledWorker = chat("agent-u", "", { parentId: "bot-a" });
+    const untitledWorker = chat("agent-u", "", {
+      parentId: "bot-a",
+      parentKind: "chat",
+    });
+    // Its parent's kind is omitted, yet its parent is a chat of the task, so it is a worker.
+    const untitledUnconfirmed = chat("agent-v", "", { parentId: "bot-a" });
     const { unlisted } = entriesFor(
-      [ALPHA, unwritten, archivedUntitledBot, untitledWorker],
+      [
+        ALPHA,
+        unwritten,
+        archivedUntitledBot,
+        untitledWorker,
+        untitledUnconfirmed,
+      ],
       null,
     );
     expect(unlisted.map((entry) => entry.label)).toEqual([
       "New thread",
       "New bot",
+      "Untitled worker",
       "Untitled worker",
     ]);
   });
@@ -431,7 +447,10 @@ describe("taskBotMentionEntries unlisted chats and workers", () => {
   });
 
   it("keeps an archived parent searchable and out of Workers", () => {
-    const ownWorker = chat("agent-z", "Zeta helper", { parentId: "bot-z" });
+    const ownWorker = chat("agent-z", "Zeta helper", {
+      parentId: "bot-z",
+      parentKind: "chat",
+    });
     const chats = [ARCHIVED_BOT, ownWorker, AGENT_OF_ALPHA, ALPHA];
     expect(unlistedIds(chats, null)).toEqual(["bot-z", "agent-z", "agent-a"]);
     expect(unlistedIds(chats, "agent-z")).toEqual(["bot-z", "agent-a"]);
@@ -451,6 +470,7 @@ describe("taskBotMentionEntries unlisted chats and workers", () => {
       epicId: EPIC_ID,
       epicTitle: EPIC_TITLE,
       currentChatId: null,
+      cloudOnly: { bots: [], threads: new Map() },
     });
     expect(unlisted.map((entry) => entry.chatId)).toEqual(["agent-a"]);
   });
@@ -471,6 +491,7 @@ describe("taskBotMentionEntries entry shape", () => {
         parentId: null,
         updatedAt: 90,
         archived: false,
+        cloudRole: null,
       },
     ]);
   });
@@ -478,6 +499,7 @@ describe("taskBotMentionEntries entry shape", () => {
   it("carries the parent id and marks an archived chat", () => {
     const archivedWorker = chat("agent-x", "X", {
       parentId: "bot-a",
+      parentKind: "chat",
       updatedAt: 4,
       archivedAt: 8,
     });
@@ -599,5 +621,156 @@ describe("chatMentionableInBox", () => {
     ] as const) {
       expect(chatMentionableInBox(chatId, currentChatId)).toBe(true);
     }
+  });
+});
+
+describe("chats only the cloud list has", () => {
+  const TEAM = "env_team";
+
+  function cloudChat(
+    chatId: string,
+    title: string,
+    ownerUserId: string,
+  ): CloudChatSummaryV14 {
+    return {
+      identity: { taskId: EPIC_ID, chatId, ownerUserId },
+      ownerHostId: "team-host",
+      createdAt: 5,
+      visibility: "task",
+      title,
+      isTitleEditedByUser: false,
+      parentChatId: null,
+      isArchived: false,
+      runSettingsSummary: null,
+      metadataUpdatedAt: 6,
+      headSha256: null,
+      publishedAt: null,
+      throughRecordSeq: null,
+      isOwnedByViewer: false,
+    };
+  }
+
+  function cloudBot(
+    chat: CloudChatSummaryV14,
+    threads: ReadonlyArray<CloudChatSummaryV14>,
+  ): TeammateTaskBot {
+    return { key: chat.identity.chatId, chat, unlabelled: false, threads };
+  }
+
+  function entriesWith(
+    chats: ReadonlyArray<ChatProjection>,
+    cloudOnly: CloudOnlyTaskChats,
+    currentChatId: string | null,
+  ) {
+    return taskBotMentionEntries({
+      state: stateOf(chats),
+      epicId: EPIC_ID,
+      epicTitle: EPIC_TITLE,
+      currentChatId,
+      cloudOnly,
+    });
+  }
+
+  it("offers a team's bot and its thread, as a mention of that chat, where the task records none", () => {
+    const { bots, threads } = entriesWith(
+      [],
+      {
+        bots: [
+          cloudBot(cloudChat("team-bot", "Deploy", TEAM), [
+            {
+              ...cloudChat("team-thread", "Rollback", TEAM),
+              chatKind: "thread",
+              threadOf: "team-bot",
+              parentChatId: "origin-thread",
+            },
+          ]),
+        ],
+        threads: new Map(),
+      },
+      null,
+    );
+
+    expect(bots).toMatchObject([
+      {
+        label: "Deploy",
+        token: `chat:${EPIC_ID}/team-bot`,
+        chatId: "team-bot",
+        cloudRole: "bot",
+      },
+    ]);
+    expect(threads).toMatchObject([
+      {
+        label: "Rollback",
+        description: "Deploy",
+        chatId: "team-thread",
+        parentId: "team-bot",
+        cloudRole: "thread",
+      },
+    ]);
+  });
+
+  it("lists a team's threads of a recorded bot after that bot's own, before the next bot's", () => {
+    const { threads } = entriesWith(
+      [
+        ALPHA,
+        BETA,
+        { ...THREAD_OF_BETA, id: "thread-a", threadOf: "bot-a" },
+        THREAD_OF_BETA,
+      ],
+      {
+        bots: [],
+        threads: new Map([
+          ["bot-a", [cloudChat("team-thread", "Rollback", TEAM)]],
+        ]),
+      },
+      null,
+    );
+
+    expect(threads.map((entry) => entry.chatId)).toEqual([
+      "thread-a",
+      "team-thread",
+      "thread-b",
+    ]);
+  });
+
+  it("offers a recorded thread of a team's bot the task does not record, unless it is archived", () => {
+    const recorded = { ...THREAD_OF_BETA, threadOf: "team-bot" };
+    const cloudOnly = {
+      bots: [
+        cloudBot(cloudChat("team-bot", "Deploy", TEAM), [
+          cloudChat(recorded.id, "Rollback", TEAM),
+        ]),
+      ],
+      threads: new Map(),
+    };
+
+    const live = entriesWith([recorded], cloudOnly, null);
+    expect(live.threads).toMatchObject([
+      { chatId: recorded.id, description: "Deploy" },
+    ]);
+    expect(live.unlisted).toEqual([]);
+    expect(
+      entriesWith([{ ...recorded, archivedAt: 500 }], cloudOnly, null).threads,
+    ).toEqual([]);
+  });
+
+  it("offers neither the box's own chat, nor a recorded chat again, nor a chat on a teammate's own computer", () => {
+    const { bots, threads } = entriesWith(
+      [ALPHA],
+      {
+        bots: [
+          cloudBot(cloudChat("team-bot", "Deploy", TEAM), []),
+          cloudBot(cloudChat("bot-a", "Copy", TEAM), []),
+          cloudBot(cloudChat("personal", "Personal", "teammate"), [
+            cloudChat("personal-thread", "Theirs", "teammate"),
+          ]),
+        ],
+        threads: new Map(),
+      },
+      "team-bot",
+    );
+
+    expect(bots.map((entry) => entry.label)).toEqual(["Alpha"]);
+    expect(threads).toEqual([]);
   });
 });

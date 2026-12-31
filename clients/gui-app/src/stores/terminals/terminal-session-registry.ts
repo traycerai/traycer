@@ -2,7 +2,6 @@ import {
   createSessionRegistry,
   type SessionRegistry,
 } from "@traycer-clients/shared/replica-runtime";
-import { isSandboxHostId } from "@/lib/sandboxes/sandbox-host-directory";
 import { createRendererRuntimeEnvironment } from "@/stores/epics/open-epic/runtime/runtime-environment";
 import {
   DESKTOP_RETENTION_PROFILE,
@@ -131,10 +130,7 @@ export class TerminalSessionRegistry {
         maxActiveDeferMs: null,
         // Ordered by release, which is what `releaseSequence` recorded.
         refreshOrderOnRelease: true,
-        // On a sandbox nothing is kept: its stream goes with the last lease
-        // (`isSandboxHostId`).
-        retainWhenIdle: ({ handle, hostId }) =>
-          !isSandboxHostId(hostId) && shouldLingerLeaseFree(handle),
+        retainWhenIdle: ({ handle }) => shouldLingerLeaseFree(handle),
         // A lingering terminal is warm on a clock, whatever runs in it: the
         // PTY lives host-side.
         hasActiveWork: () => false,

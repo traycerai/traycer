@@ -1,5 +1,6 @@
 import { StrictMode, type ReactNode } from "react";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -38,6 +39,13 @@ import {
 
 const queryClient = new QueryClient();
 
+// The list asks which computer a new task starts on; the real hook needs the
+// runner host and readiness providers.
+vi.mock("@/hooks/host/use-new-bot-host", async () =>
+  (
+    await import("@/hooks/host/__tests__/new-task-host-seams")
+  ).newBotHostModule(),
+);
 vi.mock("@/hooks/epics/use-cloud-epic-tasks-query", () => ({
   useCloudEpicTasksQuery: () => ({
     tasks: world.tasks,
@@ -65,6 +73,12 @@ vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
   useHostClient: () => ({ getActiveHostId: () => null }),
 }));
+// The task hover card reads its host's client through this module. The real
+// `@/lib/host` index imports it too, so whether it sees the mock above depends
+// on which module loads `@/lib/host` first; mocking it directly does not.
+vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
+  useHostClientForHostId: () => null,
+}));
 vi.mock("@/stores/tabs/use-header-tabs", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("@/stores/tabs/use-header-tabs")>();
@@ -72,6 +86,10 @@ vi.mock("@/stores/tabs/use-header-tabs", async (importOriginal) => {
 });
 vi.mock("../use-task-list-environments", () => ({
   useTaskListEnvironments: () => world.environments,
+  useTaskListEnvironmentsRead: () => ({
+    environments: world.environments,
+    answered: true,
+  }),
 }));
 vi.mock("../host-local-tasks-probe", () => ({
   HostLocalTasksProbes: () => null,
@@ -127,26 +145,56 @@ afterEach(() => {
   useTabVisualOrderStore.setState({ keys: null });
 });
 
-describe("the flat list", () => {
-  it("draws every task in one run under no heading, which is never folded", async () => {
-    openTabs(
-      [epicTab("a"), epicTab("t1"), epicTab("s")],
-      [mine("a"), inTeam("t1"), sharedWithMe("s")],
-      "a",
-    );
-    useSideTabStripStore.setState({ foldedSectionKeys: ["all"] });
-    await renderList();
+describe("grouped by Task / Factory", () => {
+  it.each([
+    { title: "Tasks", key: "tasks", listed: mine("a") },
+    { title: "Factories", key: "factories", listed: mineFactory("a") },
+  ])(
+    "draws a lone $title section under its own heading, which folds it",
+    async ({ title, key, listed }) => {
+      openTabs([epicTab("a")], [listed], "a");
+      await renderList();
 
-    expect(sectionKeys()).toEqual(["all"]);
-    expect(screen.queryByRole("button", { name: /, \d+ open$/ })).toBeNull();
-    expect(rowsOf("all").map(([, id]) => id)).toEqual([
-      "tab-epic-a",
-      "tab-epic-t1",
-      "tab-epic-s",
-    ]);
+      expect(screen.getByTestId("task-list-header").textContent).toBe("Tabs1");
+      const toggle = screen.getByRole("button", { name: `${title}, 1` });
+      expect(rowsOf(key)).toEqual([[key, "tab-epic-a"]]);
+
+      fireEvent.click(toggle);
+      expect(rowsOf(key)).toEqual([]);
+    },
+  );
+
+  it("keeps a focused row's node as the second kind comes and goes", async () => {
+    openTabs([epicTab("t1")], [mine("t1")], "t1");
+    const { rerender } = render(<Mount />);
+    await screen.findByRole("tablist", { name: "Open tabs" });
+    const row = screen.getByTestId("tab-epic-t1");
+    act(() => row.focus());
+
+    act(() => {
+      openTabs(
+        [epicTab("t1"), epicTab("f1")],
+        [mine("t1"), mineFactory("f1")],
+        "t1",
+      );
+    });
+    rerender(<Mount />);
+
+    expect(toggleOf("Factories")).toBeTruthy();
+    expect(toggleOf("Tasks")).toBeTruthy();
+    expect(screen.getByTestId("tab-epic-t1")).toBe(row);
+    expect(document.activeElement).toBe(row);
+
+    act(() => {
+      openTabs([epicTab("t1")], [mine("t1")], "t1");
+    });
+    rerender(<Mount />);
+
+    expect(screen.getByTestId("tab-epic-t1")).toBe(row);
+    expect(document.activeElement).toBe(row);
   });
 
-  it("keeps factories in strip order among tasks in a single lane", async () => {
+  it("stacks Factories and Tasks with a split resize handle and allows collapsing one or all sections", async () => {
     openTabs(
       [epicTab("t1"), epicTab("f1"), epicTab("t2"), epicTab("f2")],
       [mine("t1"), mineFactory("f1"), mine("t2"), mineFactory("f2")],
@@ -154,14 +202,50 @@ describe("the flat list", () => {
     );
     await renderList();
 
-    expect(rowsOf("all")).toEqual([
-      ["all", "tab-epic-t1"],
-      ["all", "tab-epic-f1"],
-      ["all", "tab-epic-t2"],
-      ["all", "tab-epic-f2"],
+    // Both open -> both collapsible with a vertical split resize handle between them.
+    expect(sectionKeys()).toEqual(["factories", "tasks"]);
+    expect(screen.getAllByTestId("split-resize-handle")).toHaveLength(1);
+    expect(toggleOf("Factories").getAttribute("aria-expanded")).toBe("true");
+    expect(toggleOf("Tasks").getAttribute("aria-expanded")).toBe("true");
+
+    // Collapsing Tasks hides its rows while keeping Factories collapsible too.
+    fireEvent.click(toggleOf("Tasks"));
+    expect(rowsOf("tasks")).toEqual([]);
+    expect(rowsOf("factories").map(([, id]) => id)).toEqual([
+      "tab-epic-f1",
+      "tab-epic-f2",
+    ]);
+    expect(toggleOf("Factories").getAttribute("aria-expanded")).toBe("true");
+    expect(toggleOf("Tasks").getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryAllByTestId("split-resize-handle")).toHaveLength(0);
+
+    // Collapsing Factories too collapses all sections cleanly to their headers.
+    fireEvent.click(toggleOf("Factories"));
+    expect(rowsOf("factories")).toEqual([]);
+    expect(rowsOf("tasks")).toEqual([]);
+    expect(toggleOf("Factories").getAttribute("aria-expanded")).toBe("false");
+    expect(toggleOf("Tasks").getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("keeps factories and tasks in their own lanes", async () => {
+    openTabs(
+      [epicTab("t1"), epicTab("f1"), epicTab("t2"), epicTab("f2")],
+      [mine("t1"), mineFactory("f1"), mine("t2"), mineFactory("f2")],
+      "t1",
+    );
+    await renderList();
+
+    expect(rowsOf("tasks")).toEqual([
+      ["tasks", "tab-epic-t1"],
+      ["tasks", "tab-epic-t2"],
+    ]);
+    expect(rowsOf("factories")).toEqual([
+      ["factories", "tab-epic-f1"],
+      ["factories", "tab-epic-f2"],
     ]);
     const lanes = document.querySelectorAll("[data-strip-section]");
     expect(Array.from(lanes).map((lane) => lane.className)).toEqual([
+      TASK_LIST_SECTION_ROWS_CLASS,
       TASK_LIST_SECTION_ROWS_CLASS,
     ]);
   });
@@ -217,7 +301,7 @@ describe("grouped by ownership", () => {
 describe("the order the tab shortcuts follow", () => {
   // Strip order is m1, t1, s1, m2, f1: each grouping draws it differently.
   it.each([
-    { grouping: "none", drawn: ["m1", "t1", "s1", "m2", "f1"] },
+    { grouping: "kind", drawn: ["f1", "m1", "t1", "s1", "m2"] },
     { grouping: "environment", drawn: ["m1", "m2", "f1", "t1", "s1"] },
     { grouping: "ownership", drawn: ["m1", "t1", "m2", "f1", "s1"] },
   ] as const)(
@@ -252,7 +336,7 @@ describe("the order the tab shortcuts follow", () => {
 
 describe("the new-task draft", () => {
   it.each([
-    { grouping: "none", keys: ["all"] },
+    { grouping: "kind", keys: ["tasks"] },
     { grouping: "environment", keys: ["personal", "shared", "draft"] },
     { grouping: "ownership", keys: ["mine", "others"] },
   ] as const)(
@@ -318,9 +402,7 @@ describe("a split pair of a draft and a task", () => {
     expect(sectionKeys()).toEqual(["personal", TEAM.environmentId]);
     expect(screen.getByTestId("task-list-count").textContent).toBe("2");
     expect(
-      within(screen.getByRole("button", { name: "acme, 1 open" })).getByText(
-        "1",
-      ),
+      within(screen.getByRole("button", { name: "acme, 1" })).getByText("1"),
     ).toBeTruthy();
   });
 });
@@ -341,7 +423,7 @@ describe("a heading's count", () => {
       await renderList();
 
       expect(
-        screen.getByRole("button", { name: `${heading}, 1 open` }),
+        screen.getByRole("button", { name: `${heading}, 1` }),
       ).toBeTruthy();
       expect(screen.getByTestId("task-list-count").textContent).toBe("2");
     },
@@ -363,8 +445,8 @@ describe("folding a heading", () => {
   ] as const;
 
   it.each(FOLDABLE)(
-    "remembers it by section key and draws only the open task's row, which the heading's count still includes, when grouped by $grouping",
-    async ({ grouping, first }) => {
+    "remembers it by section key, collapses the panel completely while keeping its count, and keeps the remaining open panel collapsible when grouped by $grouping",
+    async ({ grouping, first, second }) => {
       groupBy(grouping);
       openTabs(
         [epicTab("a"), epicTab("b"), epicTab("c"), epicTab("s")],
@@ -380,15 +462,16 @@ describe("folding a heading", () => {
       ]);
       expect(toggleOf(first.name).getAttribute("aria-expanded")).toBe("false");
       expect(within(toggleOf(first.name)).getByText("3")).toBeTruthy();
-      expect(rowsOf(first.key).map(([, id]) => id)).toEqual(["tab-epic-b"]);
+      expect(rowsOf(first.key)).toEqual([]);
+      expect(toggleOf(second.name).getAttribute("aria-expanded")).toBe("true");
       expect(useTabVisualOrderStore.getState().keys).toEqual(
-        ["b", "s"].map((id) => tabRefKey({ kind: "epic", id })),
+        ["s"].map((id) => tabRefKey({ kind: "epic", id })),
       );
     },
   );
 
   it.each(FOLDABLE)(
-    "folds each heading on its own, and draws a folded heading holding no open task as its header alone, when grouped by $grouping",
+    "folds each heading on its own, and draws a folded heading as its header alone, when grouped by $grouping",
     async ({ grouping, first, second }) => {
       groupBy(grouping);
       openTabs(
@@ -417,7 +500,7 @@ describe("folding a heading", () => {
     );
     useSideTabStripStore.setState({ foldedSectionKeys: ["personal"] });
     await renderList();
-    expect(rowsOf("personal").map(([, id]) => id)).toEqual(["tab-epic-a"]);
+    expect(rowsOf("personal")).toEqual([]);
 
     fireEvent.click(toggleOf("Personal"));
 

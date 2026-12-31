@@ -123,7 +123,6 @@ export const DESKTOP_STATE_ROUTES: readonly DesktopStateRoute[] = [
     null,
   ),
   device("traycer-gui-app:share-on-x-nudge", "share-on-x-nudge", null),
-  device("traycer-gui-app:artifact-read-state", "artifact-read-state", null),
   device(
     "traycer-gui-app:team-host-disclosure-seen",
     "team-host-disclosure-seen",
@@ -134,7 +133,12 @@ export const DESKTOP_STATE_ROUTES: readonly DesktopStateRoute[] = [
     "team-continue-caution-seen",
     { kind: "seen", cap: SEEN_CAP },
   ),
-  device("traycer-gui-app:claim-notices-told", "claim-notices-told", {
+  device(
+    "traycer-gui-app:bot-rules-list-hidden",
+    "bot-rules-list-hidden",
+    null,
+  ),
+  device("traycer-gui-app:task-moves-told", "task-moves-told", {
     kind: "seen",
     cap: SEEN_CAP,
   }),
@@ -182,7 +186,6 @@ export const DESKTOP_STATE_ROUTES: readonly DesktopStateRoute[] = [
     "github-mention-filters",
     null,
   ),
-  account("traycer-gui-app:settings-skills-pick", "settings-skills-pick", null),
   // Pending worktree picks. Written only by staging operations.
   account(
     "traycer-gui-app:worktree-intent-staging",

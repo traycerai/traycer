@@ -1,3 +1,5 @@
+import { useChatRowMove } from "@/hooks/chats/use-chat-row-move";
+import { BotStateMarks } from "./bot-state-marks";
 import { use, type ReactNode } from "react";
 import { Lock } from "lucide-react";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
@@ -14,6 +16,7 @@ import {
 import {
   useTeammateChatLine,
   type CloudChatPane,
+  type TeammateChatWords,
 } from "./use-open-cloud-task-chat";
 import { useInFrontOnCanvas } from "./use-task-bots";
 import { useTeammateBotOrderDrag } from "./use-task-panel-chat-drag";
@@ -23,7 +26,7 @@ import {
 } from "./task-bots-order-target";
 
 /**
- * A teammate's bot in the Bots list: read-only, marked as theirs. Nothing on
+ * A teammate's bot in the Bots list, marked as theirs or as the team's. Nothing on
  * it acts on the bot: no settings, no new thread, and no state, since nothing
  * here knows whether it needs anyone or works. One their computer has not
  * labelled yet says so, and what makes it a bot. While the list takes
@@ -44,7 +47,9 @@ export function TeammateBotRow(props: {
   const title = displayTitle(chat.title ?? "", "bot");
   const inFront = useInFrontOnCanvas([chat.identity.chatId]);
   const inDrawer = useTaskPanelDrawerClose() !== null;
-  const words = useNotUpdatedWords(props.epicId, chat, unlabelled);
+  const move = useChatRowMove(props.epicId, chat.identity.chatId);
+  const notUpdated = useNotUpdatedWords(props.epicId, chat, unlabelled);
+  const words = move ? null : notUpdated;
   const drag = useTeammateBotOrderDrag({
     epicId: props.epicId,
     viewTabId: props.tabId,
@@ -56,6 +61,21 @@ export function TeammateBotRow(props: {
     reorders: use(BotOrderListContext).reorders,
   });
   useBotOrderCancelClaim(drag?.isDragging === true, true);
+  let subtitle: ReactNode;
+  if (move) {
+    subtitle = (
+      <BotStateMarks
+        state={move.state}
+        activity={move.activity}
+        pausedService={null}
+        className={undefined}
+      />
+    );
+  } else if (words) {
+    subtitle = <NotUpdatedLine words={words} inDrawer={inDrawer} />;
+  } else {
+    subtitle = <TeammateChatLine epicId={props.epicId} chat={chat} />;
+  }
   return (
     <PanelRow
       notice={words === null || inDrawer ? null : words.notice}
@@ -64,17 +84,16 @@ export function TeammateBotRow(props: {
       testId="task-panel-teammate-bot-row"
       nodeId={null}
       lead={
-        <BotMascot chatId={chat.identity.chatId} appearance={null} size="sm" />
+        <BotMascot
+          chatId={chat.identity.chatId}
+          appearance={null}
+          taskId={props.epicId}
+          size="sm"
+        />
       }
       title={title}
       bold={false}
-      subtitle={
-        words === null ? (
-          <TeammateChatLine epicId={props.epicId} chat={chat} />
-        ) : (
-          <NotUpdatedLine words={words} inDrawer={inDrawer} />
-        )
-      }
+      subtitle={subtitle}
       right={null}
       active={inFront}
       onClick={() => {
@@ -89,7 +108,7 @@ export function TeammateChatLine(props: {
   readonly epicId: string;
   readonly chat: CloudChatSummaryV13;
 }): ReactNode {
-  return <TeammateLine line={useTeammateChatLine(props.epicId, props.chat)} />;
+  return <TeammateLine {...useTeammateChatLine(props.epicId, props.chat)} />;
 }
 
 /**
@@ -130,10 +149,12 @@ function notUpdatedNotice(
   return null;
 }
 
-export function TeammateLine(props: { readonly line: string }): ReactNode {
+export function TeammateLine(props: TeammateChatWords): ReactNode {
   return (
     <span className="flex min-w-0 items-start gap-1.5">
-      <Lock className="mt-0.5 size-3 shrink-0" aria-hidden />
+      {props.locked ? (
+        <Lock className="mt-0.5 size-3 shrink-0" aria-hidden />
+      ) : null}
       <span className="min-w-0">{props.line}</span>
     </span>
   );

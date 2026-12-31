@@ -1,13 +1,19 @@
 import { fileURLToPath } from "node:url";
 
-export const NATIVE_FILE_CLIPBOARD_FORMATS = [
+const NATIVE_FILE_CLIPBOARD_FORMATS = [
   "code/file-list",
   "public.file-url",
   "NSFilenamesPboardType",
+  "text/uri-list",
 ] as const;
 
-export interface NativeClipboardBufferReader {
-  readBuffer(format: string): Buffer;
+interface NativeClipboardReader {
+  read(): Promise<
+    readonly {
+      readonly types: readonly string[];
+      getType(type: string): Promise<Blob | Electron.ClipboardBookmark>;
+    }[]
+  >;
 }
 
 interface BinaryPlistContext {
@@ -34,28 +40,45 @@ const MAX_BINARY_PLIST_DEPTH = 64;
  * paste events, so this remains an explicit user-paste fallback in the
  * renderer rather than a general clipboard inspection API.
  */
-export function readNativeClipboardFilePaths(
-  clipboard: NativeClipboardBufferReader,
-): readonly string[] {
-  return uniquePaths(
-    NATIVE_FILE_CLIPBOARD_FORMATS.flatMap((format) => {
+export async function readNativeClipboardFilePaths(
+  clipboard: NativeClipboardReader,
+): Promise<readonly string[]> {
+  const items = await clipboard.read().catch(() => []);
+  const paths: string[] = [];
+  for (const format of NATIVE_FILE_CLIPBOARD_FORMATS) {
+    const type =
+      format === "text/uri-list"
+        ? format
+        : `electron application/osclipboard;format="${format}"`;
+    for (const item of items) {
+      if (!item.types.includes(type)) continue;
       try {
-        return parseNativeClipboardFilePaths(
-          format,
-          clipboard.readBuffer(format),
-        );
+        const payload = await item.getType(type);
+        if ("arrayBuffer" in payload) {
+          paths.push(
+            ...parseNativeClipboardFilePaths(
+              format,
+              new Uint8Array(await payload.arrayBuffer()),
+            ),
+          );
+        }
       } catch {
-        return [];
+        // Clipboard ownership can change between enumerating and reading a flavor.
       }
-    }),
-  );
+    }
+  }
+  return uniquePaths(paths);
 }
 
 export function parseNativeClipboardFilePaths(
   format: string,
   bytes: Uint8Array,
 ): readonly string[] {
-  if (format === "code/file-list" || format === "public.file-url") {
+  if (
+    format === "code/file-list" ||
+    format === "public.file-url" ||
+    format === "text/uri-list"
+  ) {
     return parseFileUriList(Buffer.from(bytes).toString("utf8"));
   }
   if (format === "NSFilenamesPboardType") {

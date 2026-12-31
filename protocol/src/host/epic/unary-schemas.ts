@@ -6,6 +6,7 @@ import {
   chatRunSettingsStrictSchema,
 } from "@traycer/protocol/persistence/epic/foundation";
 import { browserAnnotationRecordSchema } from "@traycer/protocol/persistence/epic/messages";
+import { artifactManifestPathSchema } from "@traycer/protocol/persistence/epic/artifacts";
 /**
  * Host ↔ client wire shapes for the `epic.*` RPC surface.
  *
@@ -975,11 +976,18 @@ export const userCollaboratorSchema = lazySchema(() =>
 );
 export type UserCollaborator = z.infer<typeof userCollaboratorSchema>;
 
-export const teamCollaboratorSchema = lazySchema(() =>
+const teamCollaboratorSchemaPre12 = lazySchema(() =>
   z.object({
     teamId: z.string(),
     teamName: z.string(),
     teamMembers: z.array(userCollaboratorSchema),
+  }),
+);
+export const teamCollaboratorSchema = lazySchema(() =>
+  teamCollaboratorSchemaPre12.extend({
+    // An environment host gets no member lookup. Older peers omit the
+    // distinction between a missing lookup and a completed empty list.
+    teamMembersAvailable: z.boolean().optional(),
   }),
 );
 export type TeamCollaborator = z.infer<typeof teamCollaboratorSchema>;
@@ -993,7 +1001,7 @@ export type TeamCollaborator = z.infer<typeof teamCollaboratorSchema>;
  * Owner row from a plain team share - a client never infers it from names
  * or roles.
  */
-export const collaboratorEntrySchema = lazySchema(() =>
+const collaboratorEntrySchemaPre12 = lazySchema(() =>
   z.object({
     role: LatestPermissionRoleSchema,
     accessType: accessTypeSchema,
@@ -1001,6 +1009,11 @@ export const collaboratorEntrySchema = lazySchema(() =>
     grantedAt: z.number(),
     grantedBy: z.string(),
     user: userCollaboratorSchema.nullable().optional(),
+    team: teamCollaboratorSchemaPre12.nullable().optional(),
+  }),
+);
+export const collaboratorEntrySchema = lazySchema(() =>
+  collaboratorEntrySchemaPre12.extend({
     team: teamCollaboratorSchema.nullable().optional(),
   }),
 );
@@ -1019,7 +1032,7 @@ export const collaboratorEntrySchemaPre11 = lazySchema(() =>
     grantedAt: z.number(),
     grantedBy: z.string(),
     user: userCollaboratorSchema.nullable().optional(),
-    team: teamCollaboratorSchema.nullable().optional(),
+    team: teamCollaboratorSchemaPre12.nullable().optional(),
   }),
 );
 export type CollaboratorEntryPre11 = z.infer<
@@ -1034,6 +1047,13 @@ export const listEpicCollaboratorsRequestSchema = lazySchema(() =>
 export type ListEpicCollaboratorsRequest = z.infer<
   typeof listEpicCollaboratorsRequestSchema
 >;
+
+export const listEpicCollaboratorsResponseSchemaPre12 = lazySchema(() =>
+  z.object({
+    collaborators: z.array(collaboratorEntrySchemaPre12),
+    collaboratorsAvailable: z.boolean(),
+  }),
+);
 
 export const listEpicCollaboratorsResponseSchema = lazySchema(() =>
   z.object({
@@ -1225,9 +1245,16 @@ export type ListTasksRequestPre110 = z.infer<
   typeof listTasksRequestSchemaPre110
 >;
 
-export const listTasksRequestSchema = lazySchema(() =>
+export const listTasksRequestSchemaPre113 = lazySchema(() =>
   listTasksRequestSchemaPre110.extend({
     sort: listTasksSortSchema.optional(),
+  }),
+);
+
+/** A background refresh can keep the counts already shown for this page. */
+export const listTasksRequestSchema = lazySchema(() =>
+  listTasksRequestSchemaPre113.extend({
+    omitFacets: z.literal("all").optional(),
   }),
 );
 export type ListTasksRequest = z.infer<typeof listTasksRequestSchema>;
@@ -1454,9 +1481,14 @@ export type ListTasksResponsePre18 = z.infer<
 >;
 
 // The `epic.listTasks@1.11` response: the `@1.7` page with the live row.
-export const listTasksResponseSchema = lazySchema(() =>
+export const listTasksResponseSchemaPre112 = lazySchema(() =>
   listTasksResponseSchemaPre18.extend({
     tasks: z.array(listTaskLightSchema),
+  }),
+);
+export const listTasksResponseSchema = lazySchema(() =>
+  listTasksResponseSchemaPre112.extend({
+    syncPendingTaskIds: z.array(z.string()).optional(),
   }),
 );
 export type ListTasksResponse = z.infer<typeof listTasksResponseSchema>;
@@ -1643,7 +1675,8 @@ export function isConfirmedAbsentTaskContext(
   return result?.status === "confirmed-absent";
 }
 
-export const getTaskContextsResponseSchema = lazySchema(() =>
+/** Frozen `@1.5` response schema for `epic.getTaskContexts` (pre-`ownerEnvironmentIdByTaskId`). */
+export const getTaskContextsResponseSchemaPre16 = lazySchema(() =>
   z.object({
     tasks: z.record(z.string(), taskContextResolutionSchema),
     /**
@@ -1667,6 +1700,31 @@ export const getTaskContextsResponseSchema = lazySchema(() =>
      * them. No entry - a row that named no kind - leaves the kind unknown.
      */
     taskKindByTaskId: z.record(z.string(), taskKindFactsSchema).optional(),
+  }),
+);
+
+/** Frozen `@1.6` response schema for `epic.getTaskContexts` (pre-`syncPendingTaskIds`). */
+export const getTaskContextsResponseSchemaPre17 = lazySchema(() =>
+  z.object({
+    tasks: z.record(z.string(), taskContextResolutionSchema),
+    localHomedTaskIds: z.array(z.string()).optional(),
+    recentAtByTaskId: z.record(z.string(), z.number()).optional(),
+    taskKindByTaskId: z.record(z.string(), taskKindFactsSchema).optional(),
+    /**
+     * Authoritative server-resolved owner environment ID per found cloud task,
+     * as `POST /api/tasks/context` returns it (`ownerEnvironmentId` — explicit
+     * owner environment or the caller's personal environment for direct-owned
+     * tasks). Present as a record (including `{}`) on `@1.6` peers so clients
+     * distinguish "no resolved owner environment" (legacy grant placement) from
+     * an older peer that did not send ownership facts at all (`undefined`).
+     */
+    ownerEnvironmentIdByTaskId: z.record(z.string(), z.string()).optional(),
+  }),
+);
+
+export const getTaskContextsResponseSchema = lazySchema(() =>
+  getTaskContextsResponseSchemaPre17.extend({
+    syncPendingTaskIds: z.array(z.string()).optional(),
   }),
 );
 export type GetTaskContextsResponse = z.infer<
@@ -1946,42 +2004,6 @@ export const teamShareGrantSchema = lazySchema(() =>
 );
 export type TeamShareGrant = z.infer<typeof teamShareGrantSchema>;
 
-// ─── Unified artifact light (RPC registry only) ──────────────────────────────
-// Specs, tickets, stories, and reviews share mostly the same catalog
-// fields, differing only in two optional columns (`assignee` and `status`).
-// The `epic.*` RPC surface uses a single `kind` discriminator rather than
-// four per-kind top-level schemas.
-
-export const epicArtifactLightSchema = lazySchema(() =>
-  z.object({
-    kind: EpicArtifactKindSchemaPreHtml,
-    id: z.string(),
-    epicId: z.string(),
-    title: z.string(),
-    createdAt: z.number(),
-    updatedAt: z.number(),
-    createdBy: z.string(),
-    assignee: z.string().optional(),
-    status: z.optional(TicketStatusSchemaPreCancelled),
-  }),
-);
-export type EpicArtifactLight = z.infer<typeof epicArtifactLightSchema>;
-
-export const epicArtifactLightDeltaSchema = lazySchema(() =>
-  z.object({
-    kind: EpicArtifactKindSchemaPreHtml,
-    id: z.string(),
-    epicId: z.string(),
-    title: z.string().optional(),
-    updatedAt: z.number().optional(),
-    assignee: z.string().optional(),
-    status: z.optional(TicketStatusSchemaPreCancelled),
-  }),
-);
-export type EpicArtifactLightDelta = z.infer<
-  typeof epicArtifactLightDeltaSchema
->;
-
 // ─── Artifact CRUD (epic.createArtifact / deleteArtifact / updateArtifactStatus / renameArtifact) ──
 
 export const createArtifactRequestSchemaPreHtml = lazySchema(() =>
@@ -2000,6 +2022,18 @@ export const createArtifactRequestSchema = lazySchema(() =>
 );
 export type CreateArtifactRequest = z.infer<typeof createArtifactRequestSchema>;
 
+/**
+ * The final Records sequence of the batch this call sent that changed the
+ * list, whether this call or an earlier attempt at the same batch wrote it.
+ * A page whose published revision reaches it contains that change or a newer
+ * one for the same field. A deletion covers the artifact and its descendants.
+ * Null covers a repeat of a completed write, a delete that finds nothing,
+ * other writes that changed nothing, queued writes, and writes on a computer.
+ */
+const artifactWriteCommittedSequenceSchema = lazySchema(() =>
+  z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).nullable(),
+);
+
 export const createArtifactResponseSchema = lazySchema(() =>
   z.object({
     artifactId: z.string(),
@@ -2008,6 +2042,12 @@ export const createArtifactResponseSchema = lazySchema(() =>
 export type CreateArtifactResponse = z.infer<
   typeof createArtifactResponseSchema
 >;
+
+export const createArtifactResponseSchemaV12 = lazySchema(() =>
+  createArtifactResponseSchema.extend({
+    committedSeq: artifactWriteCommittedSequenceSchema,
+  }),
+);
 
 export const deleteArtifactRequestSchema = lazySchema(() =>
   z.object({
@@ -2023,6 +2063,12 @@ export const deleteArtifactResponseSchema = lazySchema(() =>
 export type DeleteArtifactResponse = z.infer<
   typeof deleteArtifactResponseSchema
 >;
+
+export const deleteArtifactResponseSchemaV11 = lazySchema(() =>
+  deleteArtifactResponseSchema.extend({
+    committedSeq: artifactWriteCommittedSequenceSchema,
+  }),
+);
 
 // `updateArtifactStatus` is only valid for ticket and story artifacts - specs
 // and reviews have no status field.
@@ -2051,6 +2097,12 @@ export type UpdateArtifactStatusResponse = z.infer<
   typeof updateArtifactStatusResponseSchema
 >;
 
+export const updateArtifactStatusResponseSchemaV11 = lazySchema(() =>
+  updateArtifactStatusResponseSchema.extend({
+    committedSeq: artifactWriteCommittedSequenceSchema,
+  }),
+);
+
 export const renameArtifactRequestSchema = lazySchema(() =>
   z.object({
     epicId: z.string(),
@@ -2066,6 +2118,12 @@ export const renameArtifactResponseSchema = lazySchema(() =>
 export type RenameArtifactResponse = z.infer<
   typeof renameArtifactResponseSchema
 >;
+
+export const renameArtifactResponseSchemaV11 = lazySchema(() =>
+  renameArtifactResponseSchema.extend({
+    committedSeq: artifactWriteCommittedSequenceSchema,
+  }),
+);
 
 export const reparentArtifactRequestSchema = lazySchema(() =>
   z.object({
@@ -2087,25 +2145,23 @@ export type ReparentArtifactResponse = z.infer<
   typeof reparentArtifactResponseSchema
 >;
 
+export const reparentArtifactResponseSchemaV11 = lazySchema(() =>
+  reparentArtifactResponseSchema.extend({
+    committedSeq: artifactWriteCommittedSequenceSchema,
+  }),
+);
+
 // ─── Chat CRUD (epic.createChat / renameChat / deleteChat) ───────────────────
 
 export const createChatForkSourceSchema = lazySchema(() =>
   z.object({
     sourceChatId: z.string(),
     assistantMessageId: z.string(),
-    // Optional content-block boundary within the selected assistant message.
-    // Q&A actions pass the interview block id so a completed assistant turn can
-    // be forked at the question checkpoint instead of at the end of the row.
-    // Message-level forks leave this null/absent and retain the whole message.
+    // Legacy wire fields retained on frozen released `epic.createChat` schemas
+    // (`released-baseline-surface.json`). Newly constructed assistant-message
+    // forks send `null` and `"settled"`, and current hosts settle any pending
+    // interview blocks at the fork boundary unconditionally.
     interviewBlockId: z.string().nullish(),
-    // Disposition for interview (AskUserQuestion) blocks still pending at the
-    // fork boundary when forking mid-Q&A:
-    //  - "pending" - re-open each carried question in the fork as an answerable
-    //    detached pending (A/B fork: answer differently and proceed in parallel).
-    //  - "settled" - close each carried question as reference-only so the fork's
-    //    composer is immediately free (Cross Question fork: interrogate the
-    //    assistant instead of answering).
-    // null/absent defaults to "pending".
     carriedInterviews: z.enum(["pending", "settled"]).nullish(),
   }),
 );
@@ -2474,6 +2530,45 @@ export const deleteChatResponseSchema = lazySchema(() =>
   }),
 );
 export type DeleteChatResponse = z.infer<typeof deleteChatResponseSchema>;
+
+/**
+ * Deletes a chat and every chat under it, at any depth: a bot with its threads
+ * and all their workers, a thread or a worker with the workers under it. A
+ * thread belongs to its bot, not to the thread it was started from.
+ *
+ * The host refuses, and writes nothing, while a chat of the group that it runs
+ * itself is working (the message starts with `AGENT_BUSY:`), and when the
+ * group holds another bot or a chat of another person.
+ */
+export const deleteChatGroupRequestSchema = lazySchema(() =>
+  z.object({
+    epicId: z.string(),
+    chatId: z.string(),
+  }),
+);
+export type DeleteChatGroupRequest = z.infer<
+  typeof deleteChatGroupRequestSchema
+>;
+
+/**
+ * The answer is about the NAMED chat, with the meaning each field has in
+ * `epic.deleteChat@1.2`: on `requested` its cloud row is deleted, and the host
+ * that owns it removes its own copy later. When this request deleted the chat,
+ * the rest of the group is durably owed before the answer, and the answering
+ * host removes it afterwards, across its restarts. For a chat that was already
+ * deleted, the answer says nothing about the chats under it.
+ */
+export const deleteChatGroupResponseSchema = lazySchema(() =>
+  z.object({
+    deleted: z.boolean(),
+    publicationChatId: z.string().nullable(),
+    outcome: agentRecordWriteOutcomeSchema,
+    ownerHostId: agentRecordWriteOwnerHostIdSchema,
+  }),
+);
+export type DeleteChatGroupResponse = z.infer<
+  typeof deleteChatGroupResponseSchema
+>;
 
 // Optional (non-floor) capability: durable host-backed archive toggle. Sets or
 // clears `archivedAt` on a single chat OR terminal-agent record, resolved by
@@ -2917,6 +3012,122 @@ export type RevokeEpicCollaboratorResponse = z.infer<
   typeof revokeEpicCollaboratorResponseSchema
 >;
 
+// ─── Artifact sharing (epic.getArtifactShare / updateArtifactShare) ──────────
+// One artifact, read-only, for people outside its task. The answer's `audience`
+// says who a link opens for:
+// - `personal`: whoever the task's owner lets in, by a public link and by
+//   invited email addresses;
+// - `team`: signed-in members who can already read the task. Nothing to change;
+// - `none`: `reason` says why there is nothing to offer. An update that answers
+//   it changed nothing.
+
+export const getArtifactShareRequestSchema = lazySchema(() =>
+  z.object({
+    epicId: z.string().min(1),
+    artifactId: z.string().min(1),
+  }),
+);
+export type GetArtifactShareRequest = z.infer<
+  typeof getArtifactShareRequestSchema
+>;
+
+export const updateArtifactShareRequestSchema = lazySchema(() =>
+  z.object({
+    epicId: z.string().min(1),
+    artifactId: z.string().min(1),
+    /**
+     * `rotate` replaces a link that is on, so the old one stops working, and
+     * leaves one that is off as it is. Null changes nothing.
+     */
+    publicLink: z.enum(["on", "off", "rotate"]).nullable(),
+    /** Null changes nothing. */
+    commentingEnabled: z.boolean().nullable(),
+    /**
+     * Each address not yet invited is sent an email, unless it had one about
+     * this artifact in the last 24 hours or the caller has reached the daily
+     * limit. It is invited either way.
+     */
+    addInvites: z.array(z.string()),
+    /** Applied before `addInvites`. */
+    removeInvites: z.array(z.string()),
+  }),
+);
+export type UpdateArtifactShareRequest = z.infer<
+  typeof updateArtifactShareRequestSchema
+>;
+
+const personalArtifactShareSchema = lazySchema(() =>
+  z.object({
+    audience: z.literal("personal"),
+    /** False where the cloud cannot make public links at all. */
+    publicLinkAvailable: z.boolean(),
+    /** Null while the public link is off, or not available. */
+    publicUrl: z.string().nullable(),
+    /**
+     * Where an invited person reads it, once signed in. It carries no token.
+     * Absent when the cloud does not say.
+     */
+    url: z.string().optional(),
+    commentingEnabled: z.boolean(),
+    invites: z.array(
+      z.object({
+        /** As it was typed. */
+        email: z.string(),
+        invitedAt: z.number().int().nonnegative(),
+      }),
+    ),
+  }),
+);
+export type PersonalArtifactShare = z.infer<typeof personalArtifactShareSchema>;
+
+const artifactShareUnavailableReasonSchema = lazySchema(() =>
+  z.enum([
+    /** The caller can open the personal task and does not own it. */
+    "not-owner",
+    /** The task has no such artifact, or it was deleted. */
+    "artifact-missing",
+    /** This kind of artifact cannot be shared. */
+    "kind-unsupported",
+  ]),
+);
+
+export const getArtifactShareResponseSchema = lazySchema(() =>
+  z.discriminatedUnion("audience", [
+    personalArtifactShareSchema,
+    z.object({ audience: z.literal("team"), url: z.string() }),
+    z.object({
+      audience: z.literal("none"),
+      reason: artifactShareUnavailableReasonSchema,
+    }),
+  ]),
+);
+export type GetArtifactShareResponse = z.infer<
+  typeof getArtifactShareResponseSchema
+>;
+
+export const updateArtifactShareResponseSchema = lazySchema(() =>
+  z.discriminatedUnion("audience", [
+    personalArtifactShareSchema.extend({
+      /**
+       * How many addresses this change invited without an email because the
+       * caller has reached the daily limit. Absent when the cloud does not say.
+       */
+      invitesNotEmailed: z.number().int().nonnegative().optional(),
+    }),
+    z.object({
+      audience: z.literal("none"),
+      reason: z.enum([
+        ...artifactShareUnavailableReasonSchema.options,
+        /** A team task's link has no settings. */
+        "team-task",
+      ]),
+    }),
+  ]),
+);
+export type UpdateArtifactShareResponse = z.infer<
+  typeof updateArtifactShareResponseSchema
+>;
+
 export const createCommentThreadRequestSchemaPreHtml = lazySchema(() =>
   z.object({
     epicId: z.string(),
@@ -2957,39 +3168,88 @@ export const commentAnchorSchemaPreCanvasPoint = lazySchema(() =>
       }),
   ]),
 );
+const elementAnchorSchema = lazySchema(() =>
+  z.object({
+    kind: z.literal("element"),
+    artboard: z.string(),
+    elementId: z.string(),
+    label: z.string(),
+  }),
+);
+const textAnchorSchema = lazySchema(() =>
+  z
+    .object({
+      kind: z.literal("text"),
+      artboard: z.string(),
+      elementId: z.string(),
+      startOffset: z.number().int().nonnegative(),
+      endOffset: z.number().int().nonnegative(),
+      label: z.string(),
+    })
+    .refine((anchor) => anchor.endOffset >= anchor.startOffset, {
+      message: "Text anchor end must not precede its start",
+      path: ["endOffset"],
+    }),
+);
+const canvasPointAnchorSchemaPreNoteId = lazySchema(() =>
+  z.object({
+    kind: z.literal("canvas-point"),
+    page: z.string(),
+    x: z.number().finite(),
+    y: z.number().finite(),
+    label: z.string(),
+  }),
+);
+/**
+ * `noteId` is the drawn item the comment is on: its key under `notes` in the
+ * canvas's layout. `x` and `y` stay the spot that was clicked, which is all a
+ * reader without the item, or without this field, has to go by.
+ */
+const canvasPointAnchorSchemaPreBoardSpot = lazySchema(() =>
+  canvasPointAnchorSchemaPreNoteId.extend({ noteId: z.string().optional() }),
+);
+/**
+ * A spot on a board: its key under `boards` in the canvas's layout, and the
+ * offset from its top left corner, so that the spot moves with the board. `x`
+ * and `y` stay the spot that was clicked, for a reader without these fields.
+ */
+const boardSpotShape = {
+  board: z.string().optional(),
+  boardX: z.number().finite().optional(),
+  boardY: z.number().finite().optional(),
+};
 /**
  * 1.3 adds `canvas-point`: a spot pinned on a canvas page outside every
  * board, in canvas-space coordinates. 1.2 keeps its frozen anchor union.
  */
-export const commentAnchorSchema = lazySchema(() =>
+const commentAnchorSchemaPreNoteId = lazySchema(() =>
   z.discriminatedUnion("kind", [
     z.object({ kind: z.literal("artifact") }),
+    canvasPointAnchorSchemaPreNoteId,
+    elementAnchorSchema,
+    textAnchorSchema,
+  ]),
+);
+/** The words on each side of a quote, "" at an end of the page. */
+const besideQuoteShape = {
+  before: z.string().optional(),
+  after: z.string().optional(),
+};
+/**
+ * The anchor a thread stores, with the drawn item or board a point is on. A comment on
+ * no element can name the HTML page it is about as `artboard`. With the words
+ * beside its quote it is marked there, for as long as the page has them once.
+ */
+export const commentAnchorSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
     z.object({
-      kind: z.literal("canvas-point"),
-      page: z.string(),
-      x: z.number().finite(),
-      y: z.number().finite(),
-      label: z.string(),
+      kind: z.literal("artifact"),
+      artboard: z.string().optional(),
+      ...besideQuoteShape,
     }),
-    z.object({
-      kind: z.literal("element"),
-      artboard: z.string(),
-      elementId: z.string(),
-      label: z.string(),
-    }),
-    z
-      .object({
-        kind: z.literal("text"),
-        artboard: z.string(),
-        elementId: z.string(),
-        startOffset: z.number().int().nonnegative(),
-        endOffset: z.number().int().nonnegative(),
-        label: z.string(),
-      })
-      .refine((anchor) => anchor.endOffset >= anchor.startOffset, {
-        message: "Text anchor end must not precede its start",
-        path: ["endOffset"],
-      }),
+    canvasPointAnchorSchemaPreBoardSpot.extend(boardSpotShape),
+    elementAnchorSchema,
+    textAnchorSchema,
   ]),
 );
 export type CommentAnchor = z.infer<typeof commentAnchorSchema>;
@@ -3001,18 +3261,180 @@ export const createCommentThreadRequestSchemaPreCanvasPoint = lazySchema(() =>
   }),
 );
 /** 1.3 adds the canvas-point anchor; 1.2 keeps its frozen union. */
-export const createCommentThreadRequestSchema = lazySchema(() =>
+export const createCommentThreadRequestSchemaPreIds = lazySchema(() =>
   createCommentThreadRequestSchemaPreAnchor.extend({
-    anchor: commentAnchorSchema.optional(),
+    anchor: commentAnchorSchemaPreNoteId.optional(),
   }),
+);
+
+const commentClientIdSchema = lazySchema(() => z.uuid());
+
+/**
+ * Writes `anchor.elementId` as the `data-tid` of the element at this position,
+ * in the same call as the comment. The position is read against the board
+ * bytes that hash to `servedSha256`.
+ */
+export const commentAnchorInsertSchema = lazySchema(() =>
+  z.object({
+    boardPath: artifactManifestPathSchema,
+    servedSha256: z.string().regex(/^[0-9a-f]{64}$/),
+    startTagOffset: z.number().int().nonnegative(),
+    tagName: z.string().min(1),
+  }),
+);
+export type CommentAnchorInsert = z.infer<typeof commentAnchorInsertSchema>;
+
+/** An id that is already in the board may have any form; one to be written is a UUID. */
+function insertedElementIdIsUuid(anchor: {
+  readonly elementId: string;
+  readonly insert?: CommentAnchorInsert | undefined;
+}): boolean {
+  return (
+    anchor.insert === undefined ||
+    commentClientIdSchema.safeParse(anchor.elementId).success
+  );
+}
+const INSERTED_ELEMENT_ID_ISSUE = {
+  message: "An element id to insert must be a UUID",
+  path: ["elementId"],
+};
+
+/** The comment points at `artboard`, so its id is written there and nowhere else. */
+function insertIsOnAnchorBoard(anchor: {
+  readonly artboard: string;
+  readonly insert?: CommentAnchorInsert | undefined;
+}): boolean {
+  return (
+    anchor.insert === undefined || anchor.insert.boardPath === anchor.artboard
+  );
+}
+const INSERT_BOARD_ISSUE = {
+  message: "An element id must be inserted in the board the anchor names",
+  path: ["insert", "boardPath"],
+};
+
+const insertableElementAnchorSchema = lazySchema(() =>
+  z
+    .object({
+      kind: z.literal("element"),
+      artboard: z.string(),
+      elementId: z.string(),
+      label: z.string(),
+      insert: commentAnchorInsertSchema.optional(),
+    })
+    .refine(insertedElementIdIsUuid, INSERTED_ELEMENT_ID_ISSUE)
+    .refine(insertIsOnAnchorBoard, INSERT_BOARD_ISSUE),
+);
+const insertableTextAnchorSchema = lazySchema(() =>
+  z
+    .object({
+      kind: z.literal("text"),
+      artboard: z.string(),
+      elementId: z.string(),
+      startOffset: z.number().int().nonnegative(),
+      endOffset: z.number().int().nonnegative(),
+      label: z.string(),
+      insert: commentAnchorInsertSchema.optional(),
+    })
+    .refine((anchor) => anchor.endOffset >= anchor.startOffset, {
+      message: "Text anchor end must not precede its start",
+      path: ["endOffset"],
+    })
+    .refine(insertedElementIdIsUuid, INSERTED_ELEMENT_ID_ISSUE)
+    .refine(insertIsOnAnchorBoard, INSERT_BOARD_ISSUE),
+);
+/** The anchor a 1.4 create sends; 1.5 adds the drawn item a point is on. */
+const createCommentThreadAnchorSchemaPreNoteId = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    z.object({ kind: z.literal("artifact") }),
+    canvasPointAnchorSchemaPreNoteId,
+    insertableElementAnchorSchema,
+    insertableTextAnchorSchema,
+  ]),
+);
+/**
+ * The anchor a create sends: {@link commentAnchorSchema} plus `insert`, and
+ * without the places that only a comment from the shared page has.
+ * `insert` is an instruction for the call, never part of the stored anchor.
+ */
+export const createCommentThreadAnchorSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    z.object({ kind: z.literal("artifact") }),
+    canvasPointAnchorSchemaPreBoardSpot,
+    insertableElementAnchorSchema,
+    insertableTextAnchorSchema,
+  ]),
+);
+export type CreateCommentThreadAnchor = z.infer<
+  typeof createCommentThreadAnchorSchema
+>;
+
+function insertHasIds(request: {
+  readonly anchor?: CreateCommentThreadAnchor | undefined;
+  readonly ids?: object | undefined;
+}): boolean {
+  const { anchor, ids } = request;
+  return (
+    ids !== undefined ||
+    anchor === undefined ||
+    !("insert" in anchor) ||
+    anchor.insert === undefined
+  );
+}
+
+const createCommentIdsSchema = lazySchema(() =>
+  z.object({
+    threadId: commentClientIdSchema,
+    commentId: commentClientIdSchema,
+  }),
+);
+const INSERT_IDS_ISSUE = {
+  message: "Inserting an element id needs the caller's ids",
+  path: ["ids"],
+};
+/**
+ * 1.4 lets the caller choose the thread and comment ids, which make a repeated
+ * create of the same comment write nothing, and insert the element's id.
+ * `insert` is refused without `ids`: a create that writes the page must be one
+ * its repeat can be matched to.
+ */
+export const createCommentThreadRequestSchemaPreNoteId = lazySchema(() =>
+  createCommentThreadRequestSchemaPreAnchor
+    .extend({
+      anchor: createCommentThreadAnchorSchemaPreNoteId.optional(),
+      ids: createCommentIdsSchema.optional(),
+    })
+    .refine(insertHasIds, INSERT_IDS_ISSUE),
+);
+/** 1.5 adds the drawn item a canvas-point anchor is on; 1.4 stays frozen. */
+export const createCommentThreadRequestSchema = lazySchema(() =>
+  createCommentThreadRequestSchemaPreAnchor
+    .extend({
+      anchor: createCommentThreadAnchorSchema.optional(),
+      ids: createCommentIdsSchema.optional(),
+    })
+    .refine(insertHasIds, INSERT_IDS_ISSUE),
 );
 export type CreateCommentThreadRequest = z.infer<
   typeof createCommentThreadRequestSchema
 >;
 
-export const createCommentThreadResponseSchema = lazySchema(() =>
+export const createCommentThreadResponseSchemaPreIds = lazySchema(() =>
   z.object({
     threadId: z.string(),
+  }),
+);
+/**
+ * 1.4 names the comment. `board` is present when this call inserted the
+ * element's id, with the hash of the board it wrote.
+ */
+export const createCommentThreadResponseSchema = lazySchema(() =>
+  createCommentThreadResponseSchemaPreIds.extend({
+    /** Empty when the peer is below 1.4 and did not report it. */
+    commentId: z.string(),
+    board: z
+      .object({ sha256After: z.string().regex(/^[0-9a-f]{64}$/) })
+      .optional(),
   }),
 );
 export type CreateCommentThreadResponse = z.infer<
@@ -3188,7 +3610,7 @@ export const commentThreadDataSchemaPreCanvasPoint = lazySchema(() =>
   }),
 );
 /** 1.3 adds the canvas-point anchor kind; 1.2 keeps its frozen enum. */
-export const commentThreadDataSchema = lazySchema(() =>
+const commentThreadDataSchemaPreNoteId = lazySchema(() =>
   commentThreadDataSchemaPreCanvasPoint.extend({
     anchorKind: z
       .enum(["artifact", "canvas-point", "element", "text"])
@@ -3198,6 +3620,18 @@ export const commentThreadDataSchema = lazySchema(() =>
     x: z.number().finite().optional(),
     y: z.number().finite().optional(),
   }),
+);
+/** 1.4 adds the drawn item a canvas-point anchor is on; 1.3 stays frozen. */
+const commentThreadDataSchemaPreBesideQuote = lazySchema(() =>
+  commentThreadDataSchemaPreNoteId.extend({ noteId: z.string().optional() }),
+);
+/** 1.5 adds the words beside the quote of an artifact anchor; 1.4 stays frozen. */
+const commentThreadDataSchemaPreBoardSpot = lazySchema(() =>
+  commentThreadDataSchemaPreBesideQuote.extend(besideQuoteShape),
+);
+/** 1.6 adds the board a canvas-point anchor is on; 1.5 stays frozen. */
+export const commentThreadDataSchema = lazySchema(() =>
+  commentThreadDataSchemaPreBoardSpot.extend(boardSpotShape),
 );
 
 export const commentThreadWireSchemaPreAnchor = lazySchema(() =>
@@ -3212,6 +3646,21 @@ export const commentThreadWireSchemaPreAnchor = lazySchema(() =>
 export const commentThreadWireSchemaPreCanvasPoint = lazySchema(() =>
   commentThreadWireSchemaPreAnchor.extend({
     data: commentThreadDataSchemaPreCanvasPoint,
+  }),
+);
+export const commentThreadWireSchemaPreNoteId = lazySchema(() =>
+  commentThreadWireSchemaPreAnchor.extend({
+    data: commentThreadDataSchemaPreNoteId,
+  }),
+);
+export const commentThreadWireSchemaPreBesideQuote = lazySchema(() =>
+  commentThreadWireSchemaPreAnchor.extend({
+    data: commentThreadDataSchemaPreBesideQuote,
+  }),
+);
+export const commentThreadWireSchemaPreBoardSpot = lazySchema(() =>
+  commentThreadWireSchemaPreAnchor.extend({
+    data: commentThreadDataSchemaPreBoardSpot,
   }),
 );
 export const commentThreadWireSchema = lazySchema(() =>
@@ -3247,6 +3696,24 @@ export const listCommentThreadsResponseSchemaPreCanvasPoint = lazySchema(() =>
   }),
 );
 /** 1.3 adds the canvas-point anchor kind; 1.2 keeps its frozen enum. */
+export const listCommentThreadsResponseSchemaPreNoteId = lazySchema(() =>
+  listCommentThreadsResponseSchemaPreAnchor.extend({
+    threads: z.array(commentThreadWireSchemaPreNoteId),
+  }),
+);
+/** 1.4 adds the drawn item a canvas-point anchor is on; 1.3 stays frozen. */
+export const listCommentThreadsResponseSchemaPreBesideQuote = lazySchema(() =>
+  listCommentThreadsResponseSchemaPreAnchor.extend({
+    threads: z.array(commentThreadWireSchemaPreBesideQuote),
+  }),
+);
+/** 1.5 adds the words beside the quote of an artifact anchor; 1.4 stays frozen. */
+export const listCommentThreadsResponseSchemaPreBoardSpot = lazySchema(() =>
+  listCommentThreadsResponseSchemaPreAnchor.extend({
+    threads: z.array(commentThreadWireSchemaPreBoardSpot),
+  }),
+);
+/** 1.6 adds the board a canvas-point anchor is on; 1.5 stays frozen. */
 export const listCommentThreadsResponseSchema = lazySchema(() =>
   listCommentThreadsResponseSchemaPreAnchor.extend({
     threads: z.array(commentThreadWireSchema),
@@ -3480,7 +3947,7 @@ export type SearchArtifactsResponse = z.infer<
   typeof searchArtifactsResponseSchema
 >;
 
-// ─── epic.continueSubagent@1.0 ───────────────────────────────────────────────
+// ─── epic.continueSubagent@1.0 / @1.1 ────────────────────────────────────────
 //
 // Carries a native subagent's conversation on as a chat of its own. The GUI
 // names the subagent by the CARD it is looking at - the parent chat and the
@@ -3507,8 +3974,9 @@ export type ContinueSubagentRequest = z.infer<
 /**
  * Why a subagent could not be continued. Closed, so the GUI can word each:
  *
- * - `unsupported_harness`  - this version continues Codex and Claude
- *                            subagents only;
+ * - `unsupported_harness`  - this version does not continue subagents of that
+ *                            harness (1.0 continues Codex and Claude; 1.1 adds
+ *                            Antigravity);
  * - `block_not_subagent`   - the block is not a subagent card the host holds;
  * - `still_running`        - the subagent has not finished; its conversation
  *                            is still being written;

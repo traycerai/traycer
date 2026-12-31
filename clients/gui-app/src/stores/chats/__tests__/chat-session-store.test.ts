@@ -100,6 +100,11 @@ import {
 import { NO_TRANSPORT_EVIDENCE } from "@traycer-clients/shared/host-selection/transport-evidence";
 import { TEST_CLIENT_IDENTITY } from "@traycer-clients/shared/test-fixtures/client-identity";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
+import {
+  readUnsentMessage,
+  useUnsentMessageStore,
+} from "@/stores/chats/unsent-message-store";
 
 /**
  * The plain text send these suites exercise: content in, no browser context,
@@ -115,7 +120,7 @@ function sendTestMessage(
   },
 ): SentChatMessageAction | null {
   return store.getState().sendMessage({
-    content,
+    content: sendable(content),
     sender,
     settings: delivery.settings,
     attachments: buildAttachmentsFromJSONContent(content),
@@ -332,6 +337,12 @@ interface ProtocolChainHarness {
 }
 
 class ProtocolMockStreamSession implements IStreamSession {
+  readChatVisibility: (() => boolean) | undefined;
+
+  setChatVisibilityReader(read: (() => boolean) | undefined): void {
+    this.readChatVisibility = read;
+  }
+
   private statusChangeHandler: StatusChangeHandler | null = null;
 
   onServerFrame(_handler: ServerFrameHandler): void {
@@ -589,6 +600,36 @@ function worktreeIntentFor(branchName: string): WorktreeIntent {
 }
 
 /**
+ * The host refuses every send so far but the last, which it accepts. The first
+ * refusal holds the restoration slot, so an accepted send that a later
+ * connection's snapshot does not show is stated instead.
+ */
+function acceptLastSend(harness: Harness): void {
+  const { pendingActions } = harness.handle.store.getState();
+  const sends = harness.sent.flatMap((frame) =>
+    frame.kind === "send" && Object.hasOwn(pendingActions, frame.clientActionId)
+      ? [frame]
+      : [],
+  );
+  sends.forEach((frame, index) => {
+    const accepted = index === sends.length - 1;
+    harness.callbacks().onActionAck({
+      kind: "actionAck",
+      hasBinaryPayload: false,
+      epicId: EPIC_ID,
+      chatId: CHAT_ID,
+      clientActionId: frame.clientActionId,
+      action: "send",
+      status: accepted ? "accepted" : "rejected",
+      reason: accepted ? null : "Refused.",
+      code: null,
+      backgroundStopTaskIds: [],
+      token: null,
+    });
+  });
+}
+
+/**
  * Drive a send that loses the restoration race while carrying `intent`, and
  * return the statement it earned.
  */
@@ -620,6 +661,7 @@ function statedNoticeWithIntent(intent: WorktreeIntent): ChatErrorNotice {
   );
   const second = harness.sent[1];
   if (second.kind !== "send") throw new Error("Expected a send frame");
+  acceptLastSend(harness);
   callbacks.onConnectionStatus("reconnecting", null, null, null);
   emitSnapshot(callbacks, "owner");
   return noticeFor(harness, second.clientActionId);
@@ -1097,6 +1139,7 @@ describe("createChatSessionStore", () => {
     // into every case after it.
     useAccountContextStore.setState({ accountContext: { type: "PERSONAL" } });
     useInterviewDraftStore.setState({ draftsByAddress: {} });
+    useUnsentMessageStore.setState(useUnsentMessageStore.getInitialState());
     __resetAppLocalNotificationsStoreForTests();
     window.localStorage.clear();
   });
@@ -3132,7 +3175,7 @@ describe("createChatSessionStore", () => {
 
     const result = harness.handle.store.getState().editUserMessage({
       targetMessageId: "msg-original",
-      content: CONTENT,
+      content: sendable(CONTENT),
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
       revertFileChanges: false,
@@ -3213,7 +3256,7 @@ describe("createChatSessionStore", () => {
 
     const result = harness.handle.store.getState().editUserMessage({
       targetMessageId: "msg-original",
-      content: CONTENT,
+      content: sendable(CONTENT),
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
       revertFileChanges: false,
@@ -3304,7 +3347,7 @@ describe("createChatSessionStore", () => {
     expect(
       harness.handle.store.getState().editUserMessage({
         targetMessageId: "msg-original",
-        content: CONTENT,
+        content: sendable(CONTENT),
         sender: { type: "user", userId: OWNER_ID },
         settings: SETTINGS,
         revertFileChanges: false,
@@ -3429,7 +3472,7 @@ describe("createChatSessionStore", () => {
     expect(
       harness.handle.store.getState().editUserMessage({
         targetMessageId: "msg-original",
-        content: CONTENT,
+        content: sendable(CONTENT),
         sender: { type: "user", userId: OWNER_ID },
         settings: SETTINGS,
         revertFileChanges: false,
@@ -3545,6 +3588,7 @@ describe("createChatSessionStore", () => {
     );
 
     // A second send finds the slot empty and is refused locally.
+    acceptLastSend(harness);
     callbacks.onConnectionStatus("reconnecting", null, null, null);
     expect(
       sendTestMessage(
@@ -4036,6 +4080,7 @@ describe("createChatSessionStore", () => {
     if (frame.kind !== "send") throw new Error("Expected a send frame");
 
     // The snapshot pass restores it and hands the binding back.
+    acceptLastSend(harness);
     callbacks.onConnectionStatus("reconnecting", null, null, null);
     emitSnapshot(callbacks, "owner");
     expect(
@@ -4219,6 +4264,7 @@ describe("createChatSessionStore", () => {
       .setIntent(key, { entries: [standingPick] });
 
     // A reconnect restoration arrives carrying a worktree intent...
+    acceptLastSend(harness);
     callbacks.onConnectionStatus("reconnecting", null, null, null);
     emitSnapshot(callbacks, "owner");
     expect(
@@ -4946,6 +4992,7 @@ describe("createChatSessionStore", () => {
     harness.handle.store
       .getState()
       .setCurrentComposerSettings({ ...SETTINGS, model: "gpt-5.6" });
+    acceptLastSend(harness);
     callbacks.onConnectionStatus("reconnecting", null, null, null);
     emitSnapshot(callbacks, "owner");
     harness.handle.store
@@ -5017,6 +5064,7 @@ describe("createChatSessionStore", () => {
     harness.handle.store
       .getState()
       .setCurrentComposerSettings({ ...SETTINGS, model: "gpt-5.6" });
+    acceptLastSend(harness);
     callbacks.onConnectionStatus("reconnecting", null, null, null);
     emitSnapshot(callbacks, "owner");
 
@@ -5236,7 +5284,7 @@ describe("createChatSessionStore", () => {
     expect(
       harness.handle.store.getState().editUserMessage({
         targetMessageId: "msg-original",
-        content: SECOND_CONTENT,
+        content: sendable(SECOND_CONTENT),
         sender: { type: "user", userId: OWNER_ID },
         settings: SETTINGS,
         revertFileChanges: false,
@@ -5416,40 +5464,6 @@ describe("createChatSessionStore", () => {
     ).toBe(false);
   });
 
-  it("restores an unconfirmed send when a reconnect snapshot omits it", () => {
-    const harness = createHarness();
-    const callbacks = harness.callbacks();
-    emitSnapshot(callbacks, "owner");
-
-    const sendLifetime = captureAccountWriteLifetime();
-    sendTestMessage(
-      harness.handle.store,
-      CONTENT,
-      { type: "user", userId: OWNER_ID },
-      { settings: SETTINGS, deliveryPolicy: "auto" },
-    );
-    const frame = harness.sent[0];
-    if (frame.kind !== "send") throw new Error("Expected send frame");
-
-    callbacks.onConnectionStatus("reconnecting", null, null, null);
-    emitSnapshot(callbacks, "owner");
-
-    expect(harness.handle.store.getState().pendingActions).toEqual({});
-    expect(harness.handle.store.getState().pendingUserMessages).toEqual([]);
-    expect(harness.handle.store.getState().failedSendRestoration).toEqual({
-      clientActionId: frame.clientActionId,
-      messageId: frame.messageId,
-      content: CONTENT,
-      browserAnnotations: [],
-      lifetime: sendLifetime,
-      reason: "Message was not confirmed after reconnect.",
-      displacedReason: "Message was not confirmed after reconnect.",
-      worktreeIntent: null,
-      reasonIsRemovedProfile: false,
-      stated: false,
-    });
-  });
-
   // The restoration slot is a single slot, first-writer-wins. A send that
   // loses it is DEAD - its ack died with the connection and this snapshot is
   // authoritative - so it is settled here and now rather than left pending.
@@ -5480,6 +5494,7 @@ describe("createChatSessionStore", () => {
       throw new Error("Expected two send frames");
     }
 
+    acceptLastSend(harness);
     callbacks.onConnectionStatus("reconnecting", null, null, null);
     emitSnapshot(callbacks, "owner");
 
@@ -5498,11 +5513,11 @@ describe("createChatSessionStore", () => {
       content: CONTENT,
       browserAnnotations: [],
       lifetime: sendLifetime,
-      reason: "Message was not confirmed after reconnect.",
-      displacedReason: "Message was not confirmed after reconnect.",
+      reason: "Refused.",
+      displacedReason: "Refused.",
       worktreeIntent: null,
       reasonIsRemovedProfile: false,
-      stated: false,
+      stated: true,
     });
     // The displaced send is stated, and the statement carries its text - the
     // row is gone, so nothing else holds it.
@@ -5550,6 +5565,7 @@ describe("createChatSessionStore", () => {
     const second = harness.sent[1];
     if (second.kind !== "send") throw new Error("Expected a send frame");
 
+    acceptLastSend(harness);
     callbacks.onConnectionStatus("reconnecting", null, null, null);
     emitSnapshot(callbacks, "owner");
     expect(
@@ -5688,7 +5704,7 @@ describe("createChatSessionStore", () => {
       .setIntent(key, worktreeIntentFor("feat/edit"));
     harness.handle.store.getState().editUserMessage({
       targetMessageId: "msg-original",
-      content: CONTENT,
+      content: sendable(CONTENT),
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
       revertFileChanges: false,
@@ -5702,6 +5718,7 @@ describe("createChatSessionStore", () => {
       { settings: SETTINGS, deliveryPolicy: "auto" },
     );
 
+    acceptLastSend(harness);
     callbacks.onConnectionStatus("reconnecting", null, null, null);
     emitSnapshotFrame({
       callbacks,
@@ -5751,7 +5768,7 @@ describe("createChatSessionStore", () => {
     useWorktreeIntentStagingStore.getState().setIntent(key, editIntent);
     harness.handle.store.getState().editUserMessage({
       targetMessageId: "msg-original",
-      content: CONTENT,
+      content: sendable(CONTENT),
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
       revertFileChanges: false,
@@ -5768,6 +5785,7 @@ describe("createChatSessionStore", () => {
 
     // Both die. The sweep restores the edit first, then the reconcile hands
     // the send's prompt back.
+    acceptLastSend(harness);
     callbacks.onConnectionStatus("reconnecting", null, null, null);
     emitSnapshotFrame({
       callbacks,
@@ -5818,7 +5836,7 @@ describe("createChatSessionStore", () => {
       .setIntent(key, worktreeIntentFor("feat/edit"));
     harness.handle.store.getState().editUserMessage({
       targetMessageId: "msg-original",
-      content: CONTENT,
+      content: sendable(CONTENT),
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
       revertFileChanges: false,
@@ -5932,6 +5950,7 @@ describe("createChatSessionStore", () => {
 
     // Both die; send 1's prompt wins the restoration slot, so its binding is
     // what the arbiter tries to stage - and that worktree is gone.
+    acceptLastSend(harness);
     callbacks.onConnectionStatus("reconnecting", null, null, null);
     emitSnapshot(callbacks, "owner");
 
@@ -5973,7 +5992,7 @@ describe("createChatSessionStore", () => {
       .setIntent(key, worktreeIntentFor("feat/edit"));
     harness.handle.store.getState().editUserMessage({
       targetMessageId: "msg-original",
-      content: CONTENT,
+      content: sendable(CONTENT),
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
       revertFileChanges: false,
@@ -6510,7 +6529,7 @@ describe("createChatSessionStore", () => {
     harness.handle.store.getState().sendSeededUserMessage({
       messageId: "seeded-1",
       clientActionId: "seeded-action-1",
-      content: SECOND_CONTENT,
+      content: sendable(SECOND_CONTENT),
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
       worktreeIntent: null,
@@ -6518,6 +6537,7 @@ describe("createChatSessionStore", () => {
 
     // Billing moves; the seeded send's own context must be what is reported.
     useAccountContextStore.setState({ accountContext: { type: "PERSONAL" } });
+    acceptLastSend(harness);
     callbacks.onConnectionStatus("reconnecting", null, null, null);
     emitSnapshotFrame({
       callbacks,
@@ -6554,6 +6574,7 @@ describe("createChatSessionStore", () => {
     const second = harness.sent[1];
     if (second.kind !== "send") throw new Error("Expected a send frame");
 
+    acceptLastSend(harness);
     callbacks.onConnectionStatus("reconnecting", null, null, null);
     emitSnapshot(callbacks, "owner");
 
@@ -6569,6 +6590,7 @@ describe("createChatSessionStore", () => {
     const second = harness.sent[1];
     if (second.kind !== "send") throw new Error("Expected a send frame");
 
+    acceptLastSend(harness);
     callbacks.onConnectionStatus("reconnecting", null, null, null);
     emitSnapshot(callbacks, "owner");
 
@@ -6603,6 +6625,7 @@ describe("createChatSessionStore", () => {
     useAccountContextStore.setState({
       accountContext: { type: "TEAM", teamId: "team-9" },
     });
+    acceptLastSend(harness);
     callbacks.onConnectionStatus("reconnecting", null, null, null);
     emitSnapshotFrame({
       callbacks,
@@ -6692,6 +6715,7 @@ describe("createChatSessionStore", () => {
     const second = harness.sent[1];
     if (second.kind !== "send") throw new Error("Expected a send frame");
 
+    acceptLastSend(harness);
     callbacks.onConnectionStatus("reconnecting", null, null, null);
     emitSnapshotFrame({
       callbacks,
@@ -6773,6 +6797,7 @@ describe("createChatSessionStore", () => {
     if (second.kind !== "send") throw new Error("Expected a send frame");
 
     // The chat's settings change while both sends are in flight.
+    acceptLastSend(harness);
     callbacks.onConnectionStatus("reconnecting", null, null, null);
     emitSnapshotFrame({
       callbacks,
@@ -6879,6 +6904,7 @@ describe("createChatSessionStore", () => {
     const second = harness.sent[1];
     if (second.kind !== "send") throw new Error("Expected a send frame");
 
+    acceptLastSend(harness);
     callbacks.onConnectionStatus("reconnecting", null, null, null);
     emitSnapshot(callbacks, "owner");
 
@@ -6937,6 +6963,7 @@ describe("createChatSessionStore", () => {
     const second = harness.sent[1];
     if (second.kind !== "send") throw new Error("Expected a send frame");
 
+    acceptLastSend(harness);
     callbacks.onConnectionStatus("reconnecting", null, null, null);
     emitSnapshot(callbacks, "owner");
 
@@ -6957,6 +6984,7 @@ describe("createChatSessionStore", () => {
     const second = harness.sent[1];
     if (second.kind !== "send") throw new Error("Expected a send frame");
 
+    acceptLastSend(harness);
     callbacks.onConnectionStatus("reconnecting", null, null, null);
     emitSnapshot(callbacks, "owner");
 
@@ -7001,6 +7029,7 @@ describe("createChatSessionStore", () => {
     const second = harness.sent[1];
     if (second.kind !== "send") throw new Error("Expected a send frame");
 
+    acceptLastSend(harness);
     callbacks.onConnectionStatus("reconnecting", null, null, null);
     emitSnapshot(callbacks, "owner");
 
@@ -7020,6 +7049,7 @@ describe("createChatSessionStore", () => {
     const second = harness.sent[1];
     if (second.kind !== "send") throw new Error("Expected a send frame");
 
+    acceptLastSend(harness);
     callbacks.onConnectionStatus("reconnecting", null, null, null);
     emitSnapshot(callbacks, "owner");
 
@@ -7038,6 +7068,7 @@ describe("createChatSessionStore", () => {
     const second = harness.sent[1];
     if (second.kind !== "send") throw new Error("Expected a send frame");
 
+    acceptLastSend(harness);
     callbacks.onConnectionStatus("reconnecting", null, null, null);
     emitSnapshot(callbacks, "owner");
 
@@ -7300,6 +7331,7 @@ describe("createChatSessionStore", () => {
     const second = harness.sent[1];
     if (second.kind !== "send") throw new Error("Expected a send frame");
 
+    acceptLastSend(harness);
     callbacks.onConnectionStatus("reconnecting", null, null, null);
     emitSnapshot(callbacks, "owner");
 
@@ -7341,6 +7373,7 @@ describe("createChatSessionStore", () => {
     const second = harness.sent[1];
     if (second.kind !== "send") throw new Error("Expected a send frame");
 
+    acceptLastSend(harness);
     callbacks.onConnectionStatus("reconnecting", null, null, null);
     emitSnapshot(callbacks, "owner");
 
@@ -8121,7 +8154,7 @@ describe("createChatSessionStore", () => {
     harness.handle.store.getState().sendSeededUserMessage({
       clientActionId: "retry-steered",
       messageId: "message-steered",
-      content: CONTENT,
+      content: sendable(CONTENT),
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
       worktreeIntent: null,
@@ -8238,11 +8271,10 @@ describe("createChatSessionStore", () => {
     expect(harness.handle.store.getState().queue.status).toBe("idle");
   });
 
-  // Identity is the message id alone: a queued prompt with the same content under
-  // a different id is another send, never this one's confirmation (the retired
-  // content-equality fallback). A local send the reconnect snapshot does not
-  // name is recovered to the composer, not silently erased.
-  it("recovers an active-turn pending send to the composer when the reconnect snapshot names a different message id with the same content", () => {
+  // A reminted queued id does not confirm the lost typed send, even when its
+  // content matches. Keep the original as unsent and leave only the host's id
+  // in the queue; never dispatch the original a second time.
+  it("keeps a lost active-turn send unsent when reconnect names a different message id with the same content", () => {
     const harness = createHarness();
     const callbacks = harness.callbacks();
     emitSnapshot(callbacks, "owner");
@@ -8300,18 +8332,21 @@ describe("createChatSessionStore", () => {
     });
 
     const state = harness.handle.store.getState();
+    expect(harness.sent).toEqual([frame]);
     expect(state.pendingActions).toEqual({});
     expect(state.pendingUserMessages).toEqual([]);
-    expect(state.failedSendRestoration?.messageId).toBe(frame.messageId);
-    expect(state.failedSendRestoration?.clientActionId).toBe(
-      frame.clientActionId,
-    );
-    expect(state.failedSendRestoration?.content).toEqual(CONTENT);
+    expect(state.acceptedActions[frame.clientActionId]).toBeUndefined();
+    expect(state.failedSendRestoration).toBeNull();
     expect(
       state.queue.items.map((item) =>
         item.kind === "prompt" ? item.messageId : null,
       ),
     ).toEqual(["reminted-message"]);
+    expect(readUnsentMessage(frame.messageId)).toMatchObject({
+      messageId: frame.messageId,
+      content: CONTENT,
+      reason: null,
+    });
   });
 
   it("keeps active-turn sends out of optimistic transcript rows", () => {
@@ -8587,7 +8622,7 @@ describe("createChatSessionStore", () => {
 
     const sent = harness.handle.store.getState().editUserMessage({
       targetMessageId: "message-1",
-      content: CONTENT,
+      content: sendable(CONTENT),
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
       revertFileChanges: false,
@@ -8658,7 +8693,7 @@ describe("createChatSessionStore", () => {
 
     harness.handle.store.getState().editUserMessage({
       targetMessageId: "message-1",
-      content: CONTENT,
+      content: sendable(CONTENT),
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
       revertFileChanges: false,
@@ -8713,7 +8748,7 @@ describe("createChatSessionStore", () => {
 
     harness.handle.store.getState().editUserMessage({
       targetMessageId: "message-1",
-      content: CONTENT,
+      content: sendable(CONTENT),
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
       revertFileChanges: false,
@@ -8796,7 +8831,7 @@ describe("createChatSessionStore", () => {
 
     const result = harness.handle.store.getState().editUserMessage({
       targetMessageId: "message-1",
-      content: CONTENT,
+      content: sendable(CONTENT),
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
       revertFileChanges: false,
@@ -10784,6 +10819,228 @@ describe("createChatSessionStore", () => {
       expect.objectContaining({ type: "text", blockId: "active-text" }),
     ]);
   });
+
+  // A background workflow can start its next agent after its own turn, when no
+  // turn runs or while a later one does.
+  describe("a subagent that starts under a settled row's block", () => {
+    const settledRow: Message = {
+      role: "assistant",
+      messageId: "assistant-settled",
+      sender: {
+        type: "agent",
+        harnessId: "antigravity",
+        agentId: "antigravity",
+        displayName: "Antigravity",
+        reply: { expectsReply: false },
+        inReplyTo: null,
+      },
+      blocks: [
+        {
+          type: "tool_call",
+          blockId: "workflow-call",
+          parentBlockId: null,
+          toolName: "run_workflow",
+          inputSummary: null,
+          inputDetail: null,
+          taskTodoItems: null,
+          error: null,
+          agentMessageSend: null,
+          managedCommand: null,
+          sandbox: null,
+          agentMessageReceipt: null,
+          agentMessageDelivery: null,
+          botSendReceipt: null,
+          artifact: null,
+          mcpApp: null,
+          feedbackDraft: null,
+          request: null,
+          progress: null,
+          backgroundOutput: null,
+          backgroundTask: true,
+          stopped: false,
+          status: "streaming",
+          timestamp: 2,
+          startedAt: 2,
+          endedAt: null,
+          imageResults: [],
+        },
+      ],
+      startedAt: 2,
+      timestamp: 2,
+      turnId: "turn-settled",
+      usage: null,
+      reasoningEffort: null,
+      serviceTier: null,
+      envCredentialVar: null,
+      imageResolutions: [],
+    };
+
+    interface SettledChat {
+      readonly harness: Harness;
+      readonly emit: (event: RuntimeEvent) => void;
+    }
+
+    function openSettledChat(): SettledChat {
+      const harness = createHarness();
+      const callbacks = harness.callbacks();
+      emitSnapshotFrame({
+        callbacks,
+        access: "owner",
+        messages: [settledRow],
+        queue: { status: "idle", items: [] },
+        pendingFileEditApprovals: [],
+      });
+      return {
+        harness,
+        emit: (event) =>
+          callbacks.onBlockDelta({
+            kind: "blockDelta",
+            hasBinaryPayload: false,
+            epicId: EPIC_ID,
+            chatId: CHAT_ID,
+            event,
+          }),
+      };
+    }
+
+    function openSettledChatWithRunningTurn(): SettledChat {
+      const chat = openSettledChat();
+      chat.harness.callbacks().onTurnStateChanged({
+        kind: "turnStateChanged",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        runStatus: "running",
+        activeTurn: runningActiveTurn(),
+      });
+      chat.emit({
+        type: "text.delta",
+        blockId: "active-text",
+        timestamp: 20,
+        delta: "Active turn",
+      });
+      return chat;
+    }
+
+    it.each([
+      { name: "no turn runs", open: openSettledChat },
+      { name: "a later turn runs", open: openSettledChatWithRunningTurn },
+    ])("shows its card in that row while $name", ({ open }) => {
+      const { harness, emit } = open();
+      const running = harness.handle.store.getState().liveAssistantMessage;
+      const card = (): unknown => {
+        const [row] = harness.handle.store.getState().messages;
+        return row.role === "assistant" ? row.blocks.slice(1) : null;
+      };
+
+      emit({
+        type: "subagent.started",
+        blockId: "late-agent",
+        parentBlockId: "workflow-call",
+        timestamp: 30,
+        name: "Agent Two",
+      });
+      expect(card()).toEqual([
+        expect.objectContaining({
+          type: "subagent",
+          blockId: "late-agent",
+          parentBlockId: "workflow-call",
+          status: "streaming",
+        }),
+      ]);
+
+      emit({
+        type: "subagent.completed",
+        blockId: "late-agent",
+        parentBlockId: "workflow-call",
+        timestamp: 40,
+        outcome: "completed",
+        result: "b-ok",
+      });
+      expect(card()).toEqual([
+        expect.objectContaining({
+          blockId: "late-agent",
+          status: "completed",
+          result: "b-ok",
+        }),
+      ]);
+      expect(harness.handle.store.getState().liveAssistantMessage).toBe(
+        running,
+      );
+    });
+
+    it.each([
+      { name: "names no parent", parent: {} },
+      {
+        name: "names a parent no row holds",
+        parent: { parentBlockId: "unknown-call" },
+      },
+    ])("changes nothing with no turn when it $name", ({ parent }) => {
+      const { harness, emit } = openSettledChat();
+      const before = harness.handle.store.getState();
+
+      emit({
+        type: "subagent.started",
+        blockId: "late-agent",
+        timestamp: 30,
+        name: "Agent Two",
+        ...parent,
+      });
+
+      const after = harness.handle.store.getState();
+      expect(after.messages).toBe(before.messages);
+      expect(after.liveAssistantMessage).toBe(before.liveAssistantMessage);
+    });
+
+    it.each([
+      { name: "it names no parent", parent: {} },
+      {
+        name: "no row holds its parent",
+        parent: { parentBlockId: "unknown-call" },
+      },
+      {
+        name: "that turn holds its parent",
+        parent: { parentBlockId: "active-text" },
+      },
+    ])("opens its card in the running turn when $name", ({ parent }) => {
+      const { harness, emit } = openSettledChatWithRunningTurn();
+      const { messages } = harness.handle.store.getState();
+
+      emit({
+        type: "subagent.started",
+        blockId: "late-agent",
+        timestamp: 30,
+        name: "Agent Two",
+        ...parent,
+      });
+
+      const after = harness.handle.store.getState();
+      expect(after.messages).toBe(messages);
+      expect(after.liveAssistantMessage?.blocks).toEqual([
+        expect.objectContaining({ blockId: "active-text" }),
+        expect.objectContaining({ type: "subagent", blockId: "late-agent" }),
+      ]);
+    });
+
+    it("keeps a card the running turn already holds when its start repeats with that parent", () => {
+      const { harness, emit } = openSettledChatWithRunningTurn();
+      const { messages } = harness.handle.store.getState();
+      const started = {
+        type: "subagent.started",
+        blockId: "late-agent",
+        timestamp: 30,
+        name: "Agent Two",
+      } as const;
+
+      emit(started);
+      emit({ ...started, parentBlockId: "workflow-call" });
+
+      const after = harness.handle.store.getState();
+      expect(after.messages).toBe(messages);
+      expect(after.liveAssistantMessage?.blocks).toHaveLength(2);
+    });
+  });
+
   // The live turn's OWN cards, which the detached drop must never eat.
   //
   // "No message owns this block" is the detached test, and it is satisfied by
@@ -13006,6 +13263,27 @@ describe("blockDelta coalescing", () => {
 });
 
 describe("surface visibility rollup", () => {
+  it("reports only known visible surfaces to the live chat stream", () => {
+    const { handle, session } = createProtocolChainHarness({
+      major: 1,
+      minor: 12,
+    });
+    try {
+      const read = session.readChatVisibility;
+      if (!read) throw new Error("missing chat visibility reader");
+      expect(read()).toBe(false);
+      handle.setSurfaceVisibility("a", false);
+      handle.setSurfaceVisibility("b", true);
+      expect(read()).toBe(true);
+      handle.clearSurfaceVisibility("b");
+      expect(read()).toBe(false);
+      handle.clearSurfaceVisibility("a");
+      expect(read()).toBe(false);
+    } finally {
+      handle.dispose();
+    }
+  });
+
   it("rolls per-surface reports up to visible-if-any, defaulting to visible", () => {
     const reported: boolean[] = [];
     const coordinator: StreamFlushCoordinator = {
@@ -13253,42 +13531,35 @@ describe("in-flight block finalization on stop / steer", () => {
 });
 
 describe("approval decisions", () => {
-  function decidedApprovalIds(harness: Harness): string[] {
-    return harness.sent.flatMap((frame) =>
-      frame.kind === "approvalDecision" ? [frame.approvalId] : [],
-    );
-  }
+  it.each(["approvalDecision", "fileEditApprovalDecision"] as const)(
+    "%s sends one decision per approval until the host refuses it",
+    (kind) => {
+      const harness = createHarness();
+      emitSnapshot(harness.callbacks(), "owner");
+      const store = harness.handle.store;
+      const decide = (approvalId: string, approved: boolean): string | null =>
+        store.getState()[kind](approvalId, { approved });
 
-  it("sends one decision per approval until the host refuses it", () => {
-    const harness = createHarness();
-    emitSnapshot(harness.callbacks(), "owner");
-    const store = harness.handle.store;
+      const allowed = decide("approval-1", true);
+      expect(allowed).not.toBeNull();
+      // A second click, or Deny while Allow once is on its way, sends nothing.
+      expect(decide("approval-1", false)).toBe(allowed);
+      // Accepted, the approval still takes no second decision.
+      acceptLastAction(harness);
+      expect(decide("approval-1", true)).toBe(allowed);
 
-    const allowed = store
-      .getState()
-      .approvalDecision("approval-1", { approved: true });
-    expect(allowed).not.toBeNull();
-    // A second click, or Deny while Allow once is on its way, sends nothing.
-    expect(
-      store.getState().approvalDecision("approval-1", { approved: false }),
-    ).toBe(allowed);
-    // Accepted, the approval still takes no second decision.
-    acceptLastAction(harness);
-    expect(
-      store.getState().approvalDecision("approval-1", { approved: true }),
-    ).toBe(allowed);
+      // Another approval is decided on its own, and once refused, again.
+      decide("approval-2", true);
+      rejectLastAction(harness, "The approval request is no longer pending.");
+      decide("approval-2", false);
 
-    // Another approval is decided on its own, and once refused, again.
-    store.getState().approvalDecision("approval-2", { approved: true });
-    rejectLastAction(harness, "The approval request is no longer pending.");
-    store.getState().approvalDecision("approval-2", { approved: false });
-
-    expect(decidedApprovalIds(harness)).toEqual([
-      "approval-1",
-      "approval-2",
-      "approval-2",
-    ]);
-  });
+      expect(
+        harness.sent.flatMap((frame) =>
+          frame.kind === kind ? [frame.approvalId] : [],
+        ),
+      ).toEqual(["approval-1", "approval-2", "approval-2"]);
+    },
+  );
 });
 
 // Non-message pendings (stop / approvalDecision / restoreCheckpoint /
@@ -13351,7 +13622,7 @@ describe("non-message pendings across a missed-ack reconnect", () => {
     expect(
       store.getState().editUserMessage({
         targetMessageId: "msg-1",
-        content: { type: "doc", content: [] },
+        content: sendable({ type: "doc", content: [] }),
         sender: { type: "user", userId: OWNER_ID },
         settings: SETTINGS,
         revertFileChanges: false,
@@ -14549,6 +14820,82 @@ describe("preSnapshotRetries", () => {
       null,
     );
     expect(harness.handle.store.getState().preSnapshotRetries).toBeNull();
+    harness.handle.dispose();
+  });
+
+  /** Two failed attempts the host said `CHAT_OPEN_FAILED` of. */
+  function refuseTwice(callbacks: ChatStreamCallbacks): void {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      callbacks.onConnectionStatus(
+        "reconnecting",
+        null,
+        {
+          code: "CHAT_OPEN_FAILED",
+          reason: "CHAT_OPEN_FAILED: host refused to open this chat",
+          incompatibleMethods: null,
+          upgradeGuidance: null,
+          retryable: true,
+        },
+        null,
+      );
+    }
+  }
+
+  it("drops the code and reason of the refusals before a close for good, and keeps their count", () => {
+    const harness = createHarness();
+    const callbacks = harness.callbacks();
+    refuseTwice(callbacks);
+    const refused = preSnapshotRetries(harness);
+    expect(refused.code).toBe("CHAT_OPEN_FAILED");
+
+    callbacks.onConnectionStatus(
+      "closed",
+      {
+        kind: "fatalError",
+        signInVerdict: null,
+        details: {
+          code: "CHAT_STORE_UNUSABLE",
+          reason: "CHAT_STORE_UNUSABLE: nope",
+          incompatibleMethods: null,
+          upgradeGuidance: null,
+        },
+      },
+      null,
+      null,
+    );
+
+    expect(preSnapshotRetries(harness)).toEqual({
+      count: 2,
+      firstAt: refused.firstAt,
+      firstElapsedAt: refused.firstElapsedAt,
+      code: null,
+      reason: null,
+    });
+    harness.handle.dispose();
+  });
+
+  it.each([
+    {
+      what: "a caller's close",
+      happens: (callbacks: ChatStreamCallbacks) =>
+        callbacks.onConnectionStatus("closed", { kind: "caller" }, null, null),
+    },
+    {
+      what: "a plain reconnect",
+      happens: (callbacks: ChatStreamCallbacks) =>
+        callbacks.onConnectionStatus("reconnecting", null, null, null),
+    },
+  ])("keeps the code and reason over $what", ({ happens }) => {
+    const harness = createHarness();
+    const callbacks = harness.callbacks();
+    refuseTwice(callbacks);
+
+    happens(callbacks);
+
+    expect(preSnapshotRetries(harness)).toMatchObject({
+      code: "CHAT_OPEN_FAILED",
+      reason: "CHAT_OPEN_FAILED: host refused to open this chat",
+    });
     harness.handle.dispose();
   });
 

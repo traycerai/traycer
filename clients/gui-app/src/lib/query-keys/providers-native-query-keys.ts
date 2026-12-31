@@ -35,19 +35,20 @@ export const CLASSIC_PROVIDERS_LIST_PARAMS: ProvidersListWireParams = {
   native: null,
 };
 
+type McpListScopeParams = Omit<NativeListScopeParams, "account"> & {
+  readonly account?: NativeListScopeParams["account"] | "environment";
+};
+
 export function nativeMcpListParams(
-  args: NativeListScopeParams,
+  args: McpListScopeParams,
 ): ProvidersListWireParams {
+  const { account, providerId, scope, workspaceRoot } = args;
+  const base = { kind: "mcp" as const, providerId, scope, workspaceRoot };
   return {
-    native: withOptionalAccount(
-      {
-        kind: "mcp" as const,
-        providerId: args.providerId,
-        scope: args.scope,
-        workspaceRoot: args.workspaceRoot,
-      },
-      args.account,
-    ),
+    native:
+      account === "environment"
+        ? { ...base, account: null }
+        : withOptionalAccount(base, account),
   };
 }
 
@@ -105,23 +106,32 @@ export function nativePluginIconParams(
 }
 
 export function nativeMcpDiscoverParams(
-  args: NativeListScopeParams & {
+  args: McpListScopeParams & {
     readonly serverName: string;
     readonly forceRefresh: boolean;
   },
 ): ProvidersListWireParams {
+  const {
+    account,
+    providerId,
+    scope,
+    workspaceRoot,
+    serverName,
+    forceRefresh,
+  } = args;
+  const base = {
+    kind: "mcpDiscover" as const,
+    providerId,
+    scope,
+    workspaceRoot,
+    serverName,
+    forceRefresh,
+  };
   return {
-    native: withOptionalAccount(
-      {
-        kind: "mcpDiscover" as const,
-        providerId: args.providerId,
-        scope: args.scope,
-        workspaceRoot: args.workspaceRoot,
-        serverName: args.serverName,
-        forceRefresh: args.forceRefresh,
-      },
-      args.account,
-    ),
+    native:
+      account === "environment"
+        ? { ...base, account: null }
+        : withOptionalAccount(base, account),
   };
 }
 
@@ -149,7 +159,7 @@ export const providersNativeQueryKeys = {
     { native: { providerId } },
   ],
 
-  mcpList: (hostId: string | null, params: NativeListScopeParams): QueryKey => [
+  mcpList: (hostId: string | null, params: McpListScopeParams): QueryKey => [
     ...hostQueryKeys.method<HostRpcRegistry, "providers.list">(
       hostId,
       "providers.list",
@@ -222,20 +232,6 @@ export const providersNativeQueryKeys = {
     return key.includes("pluginIcon");
   },
 
-  skillsList: (
-    hostId: string | null,
-    params: NativeListScopeParams,
-  ): QueryKey => [
-    ...hostQueryKeys.method<HostRpcRegistry, "providers.list">(
-      hostId,
-      "providers.list",
-      nativeSkillsListParams(params),
-    ),
-    "providers",
-    "native",
-    "skills",
-  ],
-
   /** Invalidate every mcp list entry for a host (all scopes/providers). */
   mcpKindScope: (hostId: string | null): QueryKey => [
     ...hostQueryKeys.methodScope(hostId, "providers.list"),
@@ -261,15 +257,5 @@ export function isNativePluginsListQueryKey(
     queryKey.includes("providers") &&
     queryKey.includes("native") &&
     queryKey.includes("plugins")
-  );
-}
-
-export function isNativeSkillsListQueryKey(
-  queryKey: readonly unknown[],
-): boolean {
-  return (
-    queryKey.includes("providers") &&
-    queryKey.includes("native") &&
-    queryKey.includes("skills")
   );
 }

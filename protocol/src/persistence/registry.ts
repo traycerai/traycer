@@ -1,14 +1,18 @@
+import { z } from "zod";
+import { commonRecordRegistry } from "@traycer/protocol/common/registry";
+import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import {
   defineRecordContract,
   defineRecordDowngradePath,
   defineRecordUpgradePath,
   defineVersionedRecordRegistry,
+  getRecordSchema,
   type RecordValue,
   type VersionedRecordRegistry,
 } from "@traycer/protocol/framework/index";
 import {
-  chatHeadRecordV1270,
-  chatShardRecordV1270,
+  chatHeadRecordV1280,
+  chatShardRecordV1280,
 } from "@traycer/protocol/persistence/chat-sync-registry";
 import { draftHeadRecordSchema } from "@traycer/protocol/persistence/_internal/draft-schemas";
 import { draftHeadDocumentPayloadSchemaV11 } from "@traycer/protocol/persistence/draft/document";
@@ -16,13 +20,20 @@ import {
   DRAFT_HEAD_SCHEMA_VERSION,
   DRAFT_HEAD_SCHEMA_VERSION_V11,
 } from "@traycer/protocol/persistence/draft/version";
+import type {
+  EpicArtifact,
+  MarkdownArtifactHead,
+} from "@traycer/protocol/persistence/epic/artifacts";
+import {
+  MARKDOWN_REVISION_HEAD_PATH,
+  MARKDOWN_REVISION_HEAD_SCALARS_FIELD,
+} from "@traycer/protocol/persistence/epic/markdown-revision";
 import {
   epicSchema,
   epicSchemaPreCancelled,
   epicSchemaPreHtml,
   epicSchemaPreReasonix,
 } from "@traycer/protocol/persistence/_internal/epic-schemas";
-import { roomMetadataSchema } from "@traycer/protocol/persistence/_internal/room-metadata-schemas";
 
 /**
  * Traycer 3.0 persistence record protocol.
@@ -172,6 +183,59 @@ const epicUpgradeV400ToV500 = defineRecordUpgradePath<
   upgradeRecord: (record) => epicRecordV500.schema.parse(record),
 });
 
+/**
+ * Epic 4.0 and older require an assignee on a ticket and on a story, and 4.0
+ * also in the scalars of a markdown head that names one of the two. Each gets
+ * an empty one.
+ */
+function artifactsForOlderLines(
+  artifacts: Readonly<Record<string, EpicArtifact>>,
+): Record<string, object> {
+  return Object.fromEntries(
+    Object.entries(artifacts).map(([id, artifact]) => [
+      id,
+      artifactForOlderLines(artifact),
+    ]),
+  );
+}
+
+function artifactForOlderLines(artifact: EpicArtifact): object {
+  switch (artifact.kind) {
+    case "ticket":
+    case "story":
+      return {
+        ...artifact,
+        ...(artifact.head && { head: headForOlderLines(artifact.head) }),
+        assignee: "",
+      };
+    case "spec":
+    case "review":
+      return {
+        ...artifact,
+        ...(artifact.head && { head: headForOlderLines(artifact.head) }),
+      };
+    case "html":
+    case "canvas":
+    case "file":
+      return artifact;
+  }
+}
+
+function headForOlderLines(head: MarkdownArtifactHead): object {
+  const file = head.files[MARKDOWN_REVISION_HEAD_PATH];
+  const scalars = file[MARKDOWN_REVISION_HEAD_SCALARS_FIELD];
+  if (!("status" in scalars)) return head;
+  return {
+    ...head,
+    files: {
+      [MARKDOWN_REVISION_HEAD_PATH]: {
+        ...file,
+        [MARKDOWN_REVISION_HEAD_SCALARS_FIELD]: { ...scalars, assignee: "" },
+      },
+    },
+  };
+}
+
 const epicDowngradeV500ToV400 = defineRecordDowngradePath<
   typeof epicRecordV500,
   typeof epicRecordV400
@@ -179,14 +243,17 @@ const epicDowngradeV500ToV400 = defineRecordDowngradePath<
   from: epicRecordV500.schemaVersion,
   to: epicRecordV400.schemaVersion,
   downgradeRecord: (record) => {
-    const parsed = epicRecordV400.schema.safeParse(record);
+    const parsed = epicRecordV400.schema.safeParse({
+      ...record,
+      artifacts: artifactsForOlderLines(record.artifacts),
+    });
     if (parsed.success) return { ok: true as const, value: parsed.data };
     return {
       ok: false as const,
       error: {
         code: "DOWNGRADE_UNSUPPORTED" as const,
         message:
-          "Epic contains a ticket status the 4.0 record contract cannot represent",
+          "Epic contains a ticket status or revision metadata the 4.0 record contract cannot represent",
       },
     };
   },
@@ -199,7 +266,10 @@ const epicDowngradeV500ToV300 = defineRecordDowngradePath<
   from: epicRecordV500.schemaVersion,
   to: epicRecordV300.schemaVersion,
   downgradeRecord: (record) => {
-    const parsed = epicRecordV300.schema.safeParse(record);
+    const parsed = epicRecordV300.schema.safeParse({
+      ...record,
+      artifacts: artifactsForOlderLines(record.artifacts),
+    });
     if (parsed.success) return { ok: true as const, value: parsed.data };
     return {
       ok: false as const,
@@ -219,7 +289,10 @@ const epicDowngradeV500ToV200 = defineRecordDowngradePath<
   from: epicRecordV500.schemaVersion,
   to: epicRecordV200.schemaVersion,
   downgradeRecord: (record) => {
-    const parsed = epicRecordV200.schema.safeParse(record);
+    const parsed = epicRecordV200.schema.safeParse({
+      ...record,
+      artifacts: artifactsForOlderLines(record.artifacts),
+    });
     if (parsed.success) return { ok: true as const, value: parsed.data };
     return {
       ok: false as const,
@@ -232,16 +305,35 @@ const epicDowngradeV500ToV200 = defineRecordDowngradePath<
   },
 });
 
+const permissionRoleSchema = getRecordSchema(
+  commonRecordRegistry,
+  "permission-role",
+  "latest",
+);
+
 export const roomMetadataRecordV100 = defineRecordContract({
   name: "room-metadata",
   schemaVersion: { major: 1, minor: 0 } as const,
-  schema: roomMetadataSchema,
+  schema: lazySchema(() =>
+    z.object({
+      schemaVersion: z.string(),
+      sealed: z.boolean(),
+      deleted: z.boolean(),
+      deletedByTraycerUserId: z.string().nullable(),
+      deletedByDisplayName: z.string().nullable(),
+      collaboratorRoles: z.record(z.string(), permissionRoleSchema),
+      teamRoles: z.record(z.string(), permissionRoleSchema),
+      createdBy: z.string(),
+      // Earlier records predate the list of artifact rooms.
+      artifactRoomIds: z.array(z.string()).default([]),
+    }),
+  ),
 });
 
 // The chat-sync contracts are owned by `chat-sync-registry.ts`, which registers
 // them on their own for consumers that encode nothing else; re-exported here so
 // this registry keeps offering every contract it registers.
-export { chatHeadRecordV1270, chatShardRecordV1270 };
+export { chatHeadRecordV1280, chatShardRecordV1280 };
 
 export const draftHeadRecordV100 = defineRecordContract({
   name: "draft-head",
@@ -264,19 +356,19 @@ export const draftComposerHeadRecordV110 = defineRecordContract({
 const CHAT_SYNC_RECORD_DEFINITION = {
   "chat-head": {
     1: {
-      latestMinor: 27,
+      latestMinor: 28,
       versions: {
-        27: { contract: chatHeadRecordV1270, upgradeFromPreviousVersion: null },
+        28: { contract: chatHeadRecordV1280, upgradeFromPreviousVersion: null },
       },
       downgradePathsFromLatest: {},
     },
   },
   "chat-shard": {
     1: {
-      latestMinor: 27,
+      latestMinor: 28,
       versions: {
-        27: {
-          contract: chatShardRecordV1270,
+        28: {
+          contract: chatShardRecordV1280,
           upgradeFromPreviousVersion: null,
         },
       },

@@ -1,5 +1,5 @@
 import {
-  guardHostDispatch,
+  carryHostDispatch,
   hostDispatchIsCurrent,
 } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import type {
@@ -1117,7 +1117,7 @@ export class HostClient<
                 mayHaveDispatched: false,
               }),
             );
-          guardHostDispatch(abortSignal, () => hostDispatchIsCurrent(lifetime));
+          carryHostDispatch(abortSignal, lifetime);
         }
 
         const requestOptions = {

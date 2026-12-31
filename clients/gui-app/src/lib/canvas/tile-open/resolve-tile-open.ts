@@ -11,9 +11,17 @@ import {
   type TileIdentity,
 } from "@/stores/epics/canvas/actions";
 import { TILE_KIND_BLANK } from "@/stores/epics/canvas/tile-kinds";
-import { collectPanes, findPaneById } from "@/stores/epics/canvas/tile-tree";
+import {
+  collectPanes,
+  findFixedPane,
+  findPaneById,
+  removePaneFromTree,
+} from "@/stores/epics/canvas/tile-tree";
 import type { TilePane } from "@/stores/epics/canvas/tile-tree";
-import type { EpicCanvasState } from "@/stores/epics/canvas/types";
+import {
+  isBrowserSessionTileRef,
+  type EpicCanvasState,
+} from "@/stores/epics/canvas/types";
 import {
   tilePlacementForCategory,
   type BrowserTilePlacement,
@@ -130,6 +138,15 @@ function emptyPaneId(canvas: EpicCanvasState): string | null {
     firstId ??= pane.id;
   }
   return firstId;
+}
+
+/** The canvas a new tile is placed on: all but its fixed pane. */
+function withoutFixedPane(canvas: EpicCanvasState): EpicCanvasState {
+  const { root, sizesByGroupId } = canvas;
+  const fixed = findFixedPane(root);
+  if (root === null || fixed === null) return canvas;
+  const rest = removePaneFromTree({ root, sizesByGroupId }, fixed.id);
+  return { ...canvas, root: rest?.root ?? null };
 }
 
 /** The pane an unanchored open lands in: the active one, else the first. */
@@ -366,11 +383,10 @@ interface TileOpenProbe {
 }
 
 /**
- * Whether an open by address finds a tile at its address tagged with another
- * owner than the one its answer verified: it then lands on nothing and opens
+ * Whether an open by address finds a different chat at the same storage address: it then lands on nothing and opens
  * nothing beside it ({@link openTileHit}, {@link resolveTileOpen}).
  */
-function addressHeldByOtherOwner(
+export function addressHeldByOtherChat(
   open: TileOpenProbe,
   canvas: EpicCanvasState,
 ): boolean {
@@ -424,7 +440,8 @@ export function resolveTileOpen(input: {
       : input.resolveTargetTabForEpic(intent.target.epicId);
 
   const modifiers = intent.modifiers ?? NO_MODIFIERS;
-  const beside = anchoredBeside(intent.placement, canvas);
+  const placeable = withoutFixedPane(canvas);
+  const beside = anchoredBeside(intent.placement, placeable);
   const category: TilePlacementCategory =
     intent.placement?.kind === "beside"
       ? intent.placement.category
@@ -436,7 +453,7 @@ export function resolveTileOpen(input: {
 
   // 3. Dedupe. An open by address whose address another owner's tile holds
   // places nothing.
-  if (addressHeldByOtherOwner(intent, canvas)) return { kind: "noop" };
+  if (addressHeldByOtherChat(intent, canvas)) return { kind: "noop" };
   const hit = resolveDedupeHit({
     intent,
     canvas,
@@ -492,20 +509,21 @@ export function resolveTileOpen(input: {
     return {
       kind: "open-in-pane",
       tabId,
-      paneId: affinityPaneId(canvas, category) ?? anchorPaneId(canvas),
+      paneId: affinityPaneId(placeable, category) ?? anchorPaneId(placeable),
       mode,
       index: null,
     };
   }
 
   return resolveConfiguredPlan({
-    canvas,
+    canvas: placeable,
     settings,
     category,
     modifiers,
     tabId,
     mode,
     singleTileViewport,
-    landsOnCanvas: intent.landsOnCanvas === true,
+    landsOnCanvas:
+      intent.landsOnCanvas === true || !isBrowserSessionTileRef(intent.node),
   });
 }

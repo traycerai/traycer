@@ -26,6 +26,14 @@ export interface RootSearchCandidate {
    * tier: see `RECENT_PICK_SCORE_BOOST`.
    */
   readonly pickedAt: number | null;
+  /**
+   * The row's place in an answer whose source already matched and ordered it
+   * for this query (the serving computer's artifact title search), or `null`
+   * for a row this ranking matches itself. Such a row counts as matched even
+   * where the fuzzy pass cannot see the match (a title in another Unicode
+   * normalization), and such rows keep the source's order among themselves.
+   */
+  readonly serverRank: number | null;
 }
 
 /**
@@ -223,15 +231,97 @@ export function rankRootSearchEntries(
     (document) => tierTextFor(document.candidate, trimmedQuery),
   );
   const matchedIndices = new Set(matches.map((match) => match.refIndex));
+  const words = trimmedQuery.toLowerCase().split(/\s+/);
+  // The fuzzy pass can miss a bot whose name holds the query's words far apart
+  // or in another order. Its name still matches, so it is ranked and counted.
+  const isMatch = (candidate: RootSearchCandidate, index: number): boolean =>
+    matchedIndices.has(index) ||
+    candidate.serverRank !== null ||
+    isBotNamed(candidate, words);
+  const matched = botsAbovePaths(
+    keepServerOrder([
+      ...matches.map((match) => match.item.candidate),
+      ...candidates.filter(
+        (candidate, index) =>
+          !matchedIndices.has(index) && isMatch(candidate, index),
+      ),
+    ]),
+    words,
+  );
   const unmatched = candidates.filter(
-    (_candidate, index) => !matchedIndices.has(index),
+    (candidate, index) => !isMatch(candidate, index),
   );
   return {
     candidates,
     entries: [
-      ...matches.map((match) => match.item.candidate.entry),
+      ...matched.map((candidate) => candidate.entry),
       ...unmatched.map((candidate) => candidate.entry),
     ],
-    matchedCount: matches.length,
+    matchedCount: matched.length,
   };
+}
+
+function isBotNamed(
+  { providerId, entry }: RootSearchCandidate,
+  words: ReadonlyArray<string>,
+): boolean {
+  return providerId === "bots" && labelHoldsWords(entry.label, words);
+}
+
+/** Whether `label` contains every one of `words` (lower case), in any order. */
+export function labelHoldsWords(
+  label: string,
+  words: ReadonlyArray<string>,
+): boolean {
+  const lowerLabel = label.toLowerCase();
+  return words.every((word) => lowerLabel.includes(word));
+}
+
+/**
+ * `matched` with every bot whose name contains each word of the query moved
+ * above the first file or folder, keeping all other order. Paths arrive after
+ * the bots and can match by the hundred, so a bot ranked among them would move
+ * under the highlight or out of view. A bot matched only fuzzily stays where it
+ * ranked, so a typed file name still finds its file first.
+ */
+function botsAbovePaths(
+  matched: ReadonlyArray<RootSearchCandidate>,
+  words: ReadonlyArray<string>,
+): ReadonlyArray<RootSearchCandidate> {
+  const firstPath = matched.findIndex(
+    ({ providerId }) => providerId === "files" || providerId === "folders",
+  );
+  if (firstPath === -1) return matched;
+  const below = matched.slice(firstPath);
+  return [
+    ...matched.slice(0, firstPath),
+    ...below.filter((candidate) => isBotNamed(candidate, words)),
+    ...below.filter((candidate) => !isBotNamed(candidate, words)),
+  ];
+}
+
+/**
+ * `matched` with its server-ranked rows reordered by `serverRank` inside the
+ * slots they hold, so the ranking decides where those rows sit among the
+ * others and the source decides their order among themselves.
+ */
+function keepServerOrder(
+  matched: ReadonlyArray<RootSearchCandidate>,
+): ReadonlyArray<RootSearchCandidate> {
+  const serverOrder = matched
+    .flatMap((candidate) =>
+      candidate.serverRank === null
+        ? []
+        : [{ candidate, rank: candidate.serverRank }],
+    )
+    .toSorted((left, right) => left.rank - right.rank)
+    .map(({ candidate }) => candidate);
+  if (serverOrder.length === 0) return matched;
+  let next = 0;
+  return matched.map((candidate) => {
+    if (candidate.serverRank === null) return candidate;
+    const placed = serverOrder[next];
+    next += 1;
+    return placed;
+  });
 }

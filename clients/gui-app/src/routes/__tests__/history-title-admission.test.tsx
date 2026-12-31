@@ -91,6 +91,7 @@ const indicators: SurfaceNotificationIndicators = {
       ...EMPTY_NOTIFICATION_INDICATOR_STATE,
       pendingFork: false,
       unreadCount: 0,
+      unreadWorthReading: false,
     },
   },
   chats: {},
@@ -517,13 +518,14 @@ describe("same-renderer task title admission across History and the tab strip", 
     await started.promise;
     expect(readRegisteredTaskTitleBusy(TASK_ID)).toBe(true);
     const row = await screen.findByTestId("epics-list-row");
-    const renameButton = within(row).getByRole("button", {
-      name: `Rename ${TASK_ID}`,
-    });
-    if (!(renameButton instanceof HTMLButtonElement)) {
-      throw new Error("Expected a phone History rename button");
-    }
-    expect(renameButton.disabled).toBe(true);
+    fireEvent.click(
+      within(row).getByRole("button", { name: `Actions for ${TASK_ID}` }),
+    );
+    expect(
+      screen
+        .getByRole("menuitem", { name: "Rename" })
+        .getAttribute("aria-disabled"),
+    ).toBe("true");
     const attachedWrites: EpicWriteCommandIntent[] = [];
     const attached = registerEditableEpicSession({
       epicId: TASK_ID,

@@ -1,7 +1,9 @@
 import { useEffect, type ReactNode } from "react";
+import { createStore } from "zustand";
 import { registerNewTaskTarget } from "@/components/task-bots/new-conversation-actions";
 import type { TaskPinnedState } from "@/hooks/epic/use-epic-task-pinned-states-query";
 import type { StripTabItemInput } from "@/components/layout/tabs/use-strip-tab-item";
+import { INERT_ARTIFACT_RECORDS } from "@/stores/epics/open-epic/test-support/root-state-port-fixture";
 import {
   SheetJoinBridge,
   SheetJoinScope,
@@ -15,7 +17,6 @@ import {
   TabChrome,
   HeaderTabPreview,
 } from "@/components/layout/tabs/header-tab-visual";
-import { TabStripHomeItemView } from "@/components/layout/tabs/tab-strip-home-item";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { paneTabRefs } from "@/stores/epics/canvas/actions";
 import { createEmptyCanvas } from "@/stores/epics/canvas/canvas-state";
@@ -141,10 +142,6 @@ interface TestSetPinnedVariables {
   readonly pinned: boolean;
 }
 
-interface TestSetPinnedOptions {
-  readonly onSuccess: () => void;
-}
-
 interface TestToastOptions {
   readonly action: {
     readonly label: string;
@@ -156,12 +153,7 @@ const pinTestState = vi.hoisted(
   (): {
     pinnedByEpicId: Map<string, TaskPinnedState>;
     pendingEpicIds: Set<string>;
-    mutate: Mock<
-      (
-        variables: TestSetPinnedVariables,
-        options: TestSetPinnedOptions | undefined,
-      ) => void
-    >;
+    mutate: Mock<(variables: TestSetPinnedVariables) => void>;
     retryUnansweredTaskPinReading: Mock<(epicId: string) => void>;
   } => ({
     pinnedByEpicId: new Map(),
@@ -231,9 +223,17 @@ vi.mock("@/hooks/epic/use-epic-set-pinned-mutation", async (importOriginal) => {
     await importOriginal<
       typeof import("@/hooks/epic/use-epic-set-pinned-mutation")
     >();
+  // One object for every render, as the real mutation keeps its functions.
+  const setPinned = {
+    mutate: pinTestState.mutate,
+    mutateAsync: (variables: TestSetPinnedVariables) => {
+      pinTestState.mutate(variables);
+      return Promise.resolve();
+    },
+  };
   return {
     epicPinDispatchAdmitted: actual.epicPinDispatchAdmitted,
-    useEpicSetPinned: () => ({ mutate: pinTestState.mutate }),
+    useEpicSetPinned: () => setPinned,
     usePendingSetPinnedEpicIds: () => pinTestState.pendingEpicIds,
   };
 });
@@ -597,6 +597,7 @@ function buildHeaderEpicHandle(
       byId: liveChatsById,
       allIds: liveAgentIds,
     },
+    chatRecordListAnswerSequence: createStore<number>(() => 0),
     permissionRole,
     snapshotMeta: null,
     isDirty: false,
@@ -633,6 +634,7 @@ function buildHeaderEpicHandle(
     wakeTransport: () => undefined,
     isClean: () => true,
     hotArtifactRoomIdsForTests: () => [],
+    ...INERT_ARTIFACT_RECORDS,
   };
 }
 
@@ -1059,12 +1061,6 @@ describe("<TabStrip />", () => {
     pinTestState.pinnedByEpicId.clear();
     pinTestState.pendingEpicIds.clear();
     pinTestState.mutate.mockReset();
-    pinTestState.mutate.mockImplementation(
-      (
-        _variables: TestSetPinnedVariables,
-        options: TestSetPinnedOptions | undefined,
-      ) => options?.onSuccess(),
-    );
     pinTestState.retryUnansweredTaskPinReading.mockReset();
     toastTestState.messages.length = 0;
     toastTestState.actionLabel = null;
@@ -1798,17 +1794,6 @@ describe("<TabStrip />", () => {
       if (bridge === null) throw new Error("expected the top join bridge");
       expect(bridge.hasAttribute("data-join-active")).toBe(true);
       expect(bridge.style.getPropertyValue("--join-outline")).toBe("#12ab34");
-    });
-
-    it("joins the active Home tab, on the canvas pane: Home paints no ground of its own", () => {
-      render(
-        <TooltipProvider>
-          <TabStripHomeItemView isActive onActivate={() => undefined} />
-        </TooltipProvider>,
-      );
-      const box = screen.getByTestId("tab-chrome-box");
-      expect(box.getAttribute("data-sheet-joined")).toBe("top");
-      expect(box.getAttribute("data-join-pane")).toBe("canvas");
     });
 
     // The active overlay DOES join during a real drag - `HeaderTabDragOverlay`
@@ -2758,8 +2743,9 @@ describe("<TabStrip />", () => {
       // the following client exactly as it did before the host rode along.
       hostId: null,
     });
-    expect(typeof firstCall[1]?.onSuccess).toBe("function");
-    expect(toastTestState.messages).toEqual(["Pinned “Alpha”"]);
+    await waitFor(() =>
+      expect(toastTestState.messages).toEqual(["Pinned “Alpha”"]),
+    );
     expect(toastTestState.actionLabel).toBe("Undo");
     expect(toastTestState.undo).not.toBeNull();
 
@@ -2965,6 +2951,7 @@ describe("<TabStrip />", () => {
         hostId: null,
       });
 
+      await waitFor(() => expect(toastTestState.undo).not.toBeNull());
       toastTestState.undo?.();
 
       expect(pinTestState.mutate).toHaveBeenNthCalledWith(2, {
@@ -3014,6 +3001,7 @@ describe("<TabStrip />", () => {
       });
 
       // Drop the reading, then Undo: the host must come from the closure.
+      await waitFor(() => expect(toastTestState.undo).not.toBeNull());
       pinTestState.pinnedByEpicId.delete(EPIC_A.id);
       toastTestState.undo?.();
 
@@ -3135,7 +3123,7 @@ describe("<TabStrip />", () => {
       );
 
       expect(pinTestState.mutate).toHaveBeenCalledTimes(1);
-      expect(toastTestState.undo).not.toBeNull();
+      await waitFor(() => expect(toastTestState.undo).not.toBeNull());
 
       // The toast outlives the click: the host the client is bound to rolls
       // back to the pre-local-home line before Undo is pressed.

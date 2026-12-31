@@ -45,19 +45,24 @@ export type EdgeSide = "left" | "right";
 /**
  * Where the header task tabs draw: horizontal at the top, or a vertical strip
  * at either edge. A new install starts with the strip at the left edge and
- * the task panel docked beside it, between the strip and the canvas.
+ * the task panel at the right, with the canvas between them.
  */
 export type TabStripPlacement = "top" | EdgeSide;
 
 /**
- * What the vertical strip shows: `layered` keeps it to tabs, `activity`
- * also lists the active task's live agents under its row. A new install
- * starts in `activity`.
+ * What a task's row lists in the expanded side tab list: `tabs` the row alone,
+ * `bots` also the task's live bots and threads under it.
  */
-export type SideStripView = "layered" | "activity";
+export type SideTabView = "tabs" | "bots";
 
 /** How the task tabs fit when there are more than the strip holds. */
 export type TaskTabLayout = "scroll" | "shrink";
+
+/**
+ * Which unread messages make a task, a bot and the bot's tab stand out: every
+ * one, or only those the bot did not mark as skippable.
+ */
+export type HighlightUnread = "all" | "worth-reading";
 
 /**
  * The measure the transcript, the composer and an artifact's body share:
@@ -188,6 +193,19 @@ export type StatusBarShownProfiles = Readonly<
   Record<string, StatusBarHostShownProfiles>
 >;
 
+/**
+ * The task menu's actions that can also show as buttons beside the task's
+ * title, in the menu's order, which is the order the buttons draw in.
+ */
+export const TASK_TITLE_ACTION_IDS = [
+  "dashboard",
+  "botsDepth",
+  "workerOffice",
+  "cleanUpWorktrees",
+] as const;
+
+export type TaskTitleActionId = (typeof TASK_TITLE_ACTION_IDS)[number];
+
 export interface LayoutArrangement {
   readonly dock: ReadonlyArray<DockRegionId>;
   readonly toolbarLeft: ReadonlyArray<ToolbarRegionId>;
@@ -243,7 +261,7 @@ export interface LayoutArrangement {
   readonly tabStripPlacement: TabStripPlacement;
   /**
    * Which side of the epic canvas the per-epic sidebar draws on, independent
-   * of the tab strip's own placement. Shipped on the left. Every record names
+   * of the tab strip's own placement. Shipped on the right. Every record names
    * it, so a side a stored record holds is kept whatever the default says.
    */
   readonly sidebarSide: EdgeSide;
@@ -257,13 +275,20 @@ export interface LayoutArrangement {
    */
   readonly sidebarStartCollapsed: boolean;
   /**
-   * What the vertical strip shows; ignored while the tabs are at the top.
-   * Shipped as `activity`; an install from before that default was
-   * `layered` keeps `layered` (`layout-store.ts`).
+   * The menu actions shown as buttons beside the task's title, always in the
+   * menu's order. Arrangement rather than a value, so a preset leaves it alone.
    */
-  readonly sideStripView: SideStripView;
+  readonly taskTitleActions: ReadonlyArray<TaskTitleActionId>;
+  /** What a task's row lists in the side tab list; ignored while the tabs are at the top. */
+  readonly sideTabView: SideTabView;
   /** Tab overflow: scroll the tabs, or shrink them to fit. */
   readonly taskTabLayout: TaskTabLayout;
+  /**
+   * Which unread messages stand out. Arrangement rather than a value: it says
+   * which messages matter to the person, not how much a region says, so a
+   * preset leaves it alone.
+   */
+  readonly highlightUnread: HighlightUnread;
   /**
    * How wide chat and artifacts read. Arrangement rather than a value: a
    * preset is density, how much a region says, and this is how much of the
@@ -294,13 +319,13 @@ export const USAGE_PROVIDER_IDS: ReadonlyArray<RateLimitProviderId> =
  * the joined frame is Todo, then the three rows that were reorderable before
  * L-142 made all of them so. A default is what a user who never opens the
  * editor sees, so it has to be today's frame rather than the order the rows
- * happened to be added in. The Message queue is not in it: it is not a dock
- * member, and always sits below every row, directly on the composer (G1-G2).
+ * happened to be added in. The Message queue is not in it: its place is fixed,
+ * ahead of the dock's other chips or, as a full row, directly on the composer.
  *
  * `mergeOrder` reads this as the canonical sequence. Todo has no canonical
  * predecessor, so a dock order written before it existed rehydrates with it
- * at the FRONT, and a stored `queue` from before G1-G2 is an id this build
- * does not know and is dropped. Sandboxes CLOSES the list, so a dock order
+ * at the FRONT, and a stored `queue` is an id this order does not hold and is
+ * dropped. Sandboxes CLOSES the list, so a dock order
  * written before it existed rehydrates with it directly after Background,
  * wherever Background was put. A Codex chat's Goal follows Todo, so it
  * rehydrates directly after Todo, wherever Todo was put.
@@ -325,6 +350,7 @@ export const TOOLBAR_REGION_IDS: ReadonlyArray<ToolbarRegionId> = [
   "access",
   "model",
   "mic",
+  "call",
 ];
 
 export const DEFAULT_TOOLBAR_LEFT: ReadonlyArray<ToolbarRegionId> = [
@@ -336,6 +362,7 @@ export const DEFAULT_TOOLBAR_LEFT: ReadonlyArray<ToolbarRegionId> = [
 export const DEFAULT_TOOLBAR_RIGHT: ReadonlyArray<ToolbarRegionId> = [
   "model",
   "mic",
+  "call",
 ];
 
 /**
@@ -394,10 +421,12 @@ export const DEFAULT_ARRANGEMENT: LayoutArrangement = {
   mobileFooter: false,
   dividerSeq: DEFAULT_RAIL_DIVIDER_SEQ,
   tabStripPlacement: "left",
-  sidebarSide: "left",
+  sidebarSide: "right",
   sidebarStartCollapsed: false,
-  sideStripView: "activity",
+  taskTitleActions: [],
+  sideTabView: "tabs",
   taskTabLayout: "scroll",
+  highlightUnread: "all",
   readingWidth: "comfortable",
   wideReadingWidthPx: WIDE_READING_WIDTH_MIN_PX,
 };
@@ -645,18 +674,6 @@ export function sideTabStripEdge(
   placement: TabStripPlacement,
 ): EdgeSide | null {
   return placement === "top" ? null : placement;
-}
-
-/**
- * Whether the strip lists the active task's live agents under its row (D9):
- * only the expanded vertical strip in the Activity view has room for them.
- */
-export function liveAgentsInStrip(
-  placement: TabStripPlacement,
-  stripCollapsed: boolean,
-  view: SideStripView,
-): boolean {
-  return placement !== "top" && !stripCollapsed && view === "activity";
 }
 
 /**

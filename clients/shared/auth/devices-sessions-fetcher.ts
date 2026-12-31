@@ -3,6 +3,7 @@ import {
   mintHostCredentialResponseSchema,
   revokeAllSessionsResponseSchema,
   revokeUserSessionResponseSchema,
+  sandboxSessionRefusalSchema,
   stepUpChallengeResponseSchema,
   verifyStepUpResponseSchema,
   type ListUserSessionsResponse,
@@ -13,7 +14,7 @@ import {
   type StepUpChallengeResponse,
   type VerifyStepUpResponse,
 } from "@traycer/protocol/auth/devices-sessions";
-import type { z } from "zod";
+import { z } from "zod";
 import { composeRequestAbort, untilAborted } from "./request-abort";
 
 const DEVICES_SESSIONS_FETCH_TIMEOUT_MS = 10_000;
@@ -26,6 +27,8 @@ export type ListUserSessionsFetchResult =
 
 export type RevokeUserSessionFetchResult =
   | { readonly kind: "ok"; readonly response: RevokeUserSessionResponse }
+  /** The session is a sandbox's: stopping the one on this host ends it. */
+  | { readonly kind: "sandbox"; readonly hostId: string }
   | { readonly kind: "step-up-required" }
   | { readonly kind: "not-found" }
   | { readonly kind: "unauthorized" }
@@ -34,6 +37,23 @@ export type RevokeUserSessionFetchResult =
 export type RevokeAllSessionsFetchResult =
   | { readonly kind: "ok"; readonly response: RevokeAllSessionsResponse }
   | { readonly kind: "step-up-required" }
+  | { readonly kind: "unauthorized" }
+  | { readonly kind: "network-error" };
+
+/** The releases with a What's new tour. */
+export type WhatsNewRelease = "2.0";
+
+const whatsNewClaimSchema = z.object({
+  /** This sign-in is the one of the account's that shows the tour. */
+  show: z.boolean(),
+  /** `computer`: one of the account's computers ran the version before. */
+  earlierUse: z.enum(["none", "account", "computer"]),
+});
+
+export type WhatsNewClaim = z.infer<typeof whatsNewClaimSchema>;
+
+export type WhatsNewClaimFetchResult =
+  | { readonly kind: "ok"; readonly response: WhatsNewClaim }
   | { readonly kind: "unauthorized" }
   | { readonly kind: "network-error" };
 
@@ -245,7 +265,7 @@ export async function listUserSessionsViaHttp(
 ): Promise<ListUserSessionsFetchResult> {
   const response = await fetchAuthn(
     authnBaseUrl,
-    "api/v3/user/sessions",
+    "api/v3/user/sessions?include=sandbox",
     bearerToken,
     {
       method: "GET",
@@ -288,6 +308,12 @@ export async function revokeUserSessionViaHttp(
   if (response.status === 404) {
     return { kind: "not-found" };
   }
+  if (response.status === 409) {
+    const refusal = await parseOk(response, sandboxSessionRefusalSchema);
+    return refusal === null
+      ? { kind: "network-error" }
+      : { kind: "sandbox", hostId: refusal.hostId };
+  }
   return finalizeResult(response, revokeUserSessionResponseSchema);
 }
 
@@ -315,6 +341,32 @@ export async function revokeAllSessionsViaHttp(
     return { kind: "unauthorized" };
   }
   return finalizeResult(response, revokeAllSessionsResponseSchema);
+}
+
+/**
+ * Asks whether this sign-in may show the release's What's new tour. The first
+ * of an account's devices to ask gets it, and keeps getting it when it asks
+ * again. A server without the route answers `network-error`.
+ */
+export async function claimWhatsNewViaHttp(
+  authnBaseUrl: string,
+  bearerToken: string,
+  release: WhatsNewRelease,
+): Promise<WhatsNewClaimFetchResult> {
+  const response = await fetchAuthn(
+    authnBaseUrl,
+    "api/v3/user/whats-new",
+    bearerToken,
+    { method: "POST", body: JSON.stringify({ release }) },
+    null,
+  );
+  if (response === null) {
+    return { kind: "network-error" };
+  }
+  if (response.status === 401 || response.status === 403) {
+    return { kind: "unauthorized" };
+  }
+  return finalizeResult(response, whatsNewClaimSchema);
 }
 
 /**

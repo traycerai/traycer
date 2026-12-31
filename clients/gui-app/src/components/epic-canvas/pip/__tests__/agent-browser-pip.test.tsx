@@ -1,5 +1,8 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ReactNode } from "react";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
 import { AgentBrowserPip } from "@/components/epic-canvas/pip/agent-browser-pip";
 import {
   completePipConversion,
@@ -81,10 +84,11 @@ describe("<AgentBrowserPip /> for a tab on another host", () => {
   afterEach(() => {
     cleanup();
     pipStore.setState({ snapshotByEpicId: {} });
+    useEpicCanvasStore.setState({ pipGeometryByEpicId: {} });
     openTile.mockReset();
   });
 
-  it("draws a local icon, requests no site image, and still restores the tab", () => {
+  function floatRemoteTab(): void {
     convertBrowserTabToPip({
       epicId: "epic-1",
       hostId: "host-remote",
@@ -97,10 +101,28 @@ describe("<AgentBrowserPip /> for a tab on another host", () => {
     const pending = getPipSnapshot("epic-1").pendingTarget;
     if (pending === null) throw new Error("expected a pending PiP target");
     completePipConversion("epic-1", pending.selectionId);
+  }
 
-    render(
-      <AgentBrowserPip epicId="epic-1" viewTabId="view-tab-1" surfaceVisible />,
+  it("goes with its task and comes back with it", () => {
+    floatRemoteTab();
+    const pip = <AgentBrowserPip epicId="epic-1" viewTabId="view-tab-1" />;
+    const pane = (shown: boolean): ReactNode => (
+      <PaneVisibilityContext value={shown}>{pip}</PaneVisibilityContext>
     );
+    const { rerender } = render(pane(true));
+    expect(screen.queryByTestId("agent-browser-pip")).not.toBeNull();
+
+    rerender(pane(false));
+    expect(screen.queryByTestId("agent-browser-pip")).toBeNull();
+
+    rerender(pane(true));
+    expect(screen.queryByTestId("agent-browser-pip")).not.toBeNull();
+  });
+
+  it("draws a local icon, requests no site image, and still restores the tab", () => {
+    floatRemoteTab();
+
+    render(<AgentBrowserPip epicId="epic-1" viewTabId="view-tab-1" />);
 
     const pip = screen.getByTestId("agent-browser-pip");
     expect(screen.getByText("Remote page")).toBeTruthy();
@@ -120,4 +142,48 @@ describe("<AgentBrowserPip /> for a tab on another host", () => {
       "user",
     );
   });
+
+  it.each(["header", "resize"])(
+    "restores on the first preview press after dragging the %s handle",
+    (handle) => {
+      floatRemoteTab();
+      render(<AgentBrowserPip epicId="epic-1" viewTabId="view-tab-1" />);
+
+      const header = screen.getByRole("toolbar", {
+        name: "Browser picture in picture",
+      });
+      const target =
+        handle === "header"
+          ? header
+          : screen.getByRole("button", { name: "Resize picture in picture" });
+      fireEvent.pointerDown(target, {
+        button: 0,
+        pointerId: 1,
+        clientX: 10,
+        clientY: 10,
+      });
+      fireEvent.pointerMove(target, {
+        pointerId: 1,
+        clientX: 30,
+        clientY: 10,
+      });
+      fireEvent.pointerUp(target, {
+        pointerId: 1,
+        clientX: 30,
+        clientY: 10,
+      });
+
+      expect(
+        useEpicCanvasStore.getState().pipGeometryByEpicId["epic-1"],
+      ).toBeDefined();
+      expect(openTile).not.toHaveBeenCalled();
+      const preview = screen
+        .getAllByRole("button", { name: "Restore browser tile" })
+        .find((button) => !header.contains(button));
+      if (preview === undefined) throw new Error("Missing preview button");
+      fireEvent.click(preview);
+
+      expect(openTile).toHaveBeenCalledTimes(1);
+    },
+  );
 });

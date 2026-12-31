@@ -11,7 +11,7 @@ test("keyboard opens selected Usage, switches sandboxes and keeps the action men
       else await route.continue();
     } else await route.abort();
   });
-  await page.goto(fixture("sandbox-usage-flow"));
+  await page.goto(`${fixture("sandbox-usage-flow")}?charged=1`);
   const card = page.getByTestId("card-alpha");
   const selection = card.getByRole("button", { name: "View usage for Alpha" });
   const menu = card.getByRole("button", { name: "Actions for Alpha" });
@@ -53,10 +53,9 @@ test("keyboard opens selected Usage, switches sandboxes and keeps the action men
   await expect(
     dialog.getByRole("heading", { name: "Beta", exact: true }),
   ).toBeVisible();
-  const overview = dialog.getByRole("button", { name: "Overview" });
-  await overview.click();
-  await expect(dialog.getByText("Sandbox usage unavailable.")).toBeVisible();
-  await expect(overview).toBeFocused();
+  await expect(dialog.getByText("Total awake time")).toContainText("15h");
+  await dialog.getByRole("button", { name: "All usage" }).click();
+  await expect(dialog.locator('button[data-sandbox-id="beta"]')).toBeFocused();
   await expect(
     dialog.getByRole("heading", { name: "Beta", exact: true }),
   ).toHaveCount(0);

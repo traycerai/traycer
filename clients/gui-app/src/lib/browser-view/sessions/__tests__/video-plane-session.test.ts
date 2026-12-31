@@ -407,6 +407,74 @@ describe("video plane session", () => {
     ]);
   });
 
+  it.each([
+    "initial attachment",
+    "answered offer",
+    "same-id replacement",
+  ] as const)(
+    "waits for a fresh compatible frame after an incompatible held decode on %s",
+    async (attachment) => {
+      const plane = setup();
+      const negotiationId = 3;
+      let source = plane.stream;
+      let priorLiveReports = 0;
+
+      if (attachment === "same-id replacement") {
+        await goLive(plane, negotiationId);
+        priorLiveReports = 1;
+        plane.session.setSignalingHeld(true);
+        plane.session.handleServerFrame(
+          offerFrame(negotiationId, "restart-sdp"),
+        );
+        await settle();
+        source = fakeStream("replacement-track");
+        plane.peers[0]?.handlers.onStream(source);
+      } else if (attachment === "answered offer") {
+        plane.session.handleServerFrame(offerFrame(negotiationId, "offer-sdp"));
+        await plane.waitForAnswer(negotiationId);
+        plane.peers[0]?.handlers.onStream(source);
+        plane.session.setSignalingHeld(true);
+      } else {
+        plane.session.setSignalingHeld(true);
+        plane.session.handleServerFrame(offerFrame(negotiationId, "offer-sdp"));
+        await settle();
+        plane.peers[0]?.handlers.onStream(source);
+      }
+
+      expect(plane.session.noteVideoFrame(source, null)).toBe(true);
+      expect(plane.states).toHaveLength(priorLiveReports);
+      expect(plane.session.noteIncompatibleFrame(source)).toBe(true);
+      if (source !== plane.stream) {
+        expect(plane.session.noteIncompatibleFrame(plane.stream)).toBe(false);
+      }
+
+      const priorAnswers = plane.answers.length;
+      plane.session.setSignalingHeld(false);
+      await settle();
+      expect(plane.answers).toHaveLength(
+        attachment === "answered offer" ? priorAnswers : priorAnswers + 1,
+      );
+      expect(plane.states).toHaveLength(priorLiveReports);
+      expect(plane.views.at(-1)).toEqual({ media: source, active: false });
+
+      expect(plane.session.noteVideoFrame(source, null)).toBe(true);
+      plane.session.noteVideoFrame(source, null);
+      expect(plane.states).toHaveLength(priorLiveReports + 1);
+      expect(plane.states.at(-1)).toEqual({
+        negotiationId,
+        state: "live",
+        reason: null,
+        detail: null,
+      });
+      expect(plane.views.at(-1)).toEqual({ media: source, active: true });
+
+      vi.advanceTimersByTime(60_000);
+      await settle();
+      expect(plane.states).toHaveLength(priorLiveReports + 1);
+      expect(plane.views.at(-1)).toEqual({ media: source, active: true });
+    },
+  );
+
   it("delegates duplicate and stale rounds to the registry", async () => {
     // The session forwards every offer verbatim; the round rules live in the
     // registry. Mutation: adding a same-id or monotonic guard HERE - the
@@ -487,6 +555,88 @@ describe("video plane session", () => {
       detail: null,
     });
     expect(plane.views.at(-1)).toEqual({ media: null, active: false });
+  });
+
+  it("keeps pre-live incompatible frames from resetting the first-frame deadline", async () => {
+    const plane = setup();
+    plane.session.handleServerFrame(offerFrame(1, "offer-sdp"));
+    await settle();
+    plane.peers[0]?.handlers.onStream(plane.stream);
+    openInputChannels(plane);
+    vi.advanceTimersByTime(10_000);
+
+    plane.session.noteIncompatibleFrame(plane.stream);
+    vi.advanceTimersByTime(4_999);
+    expect(plane.states).toEqual([]);
+
+    vi.advanceTimersByTime(1);
+    expect(plane.states).toEqual([
+      {
+        negotiationId: 1,
+        state: "failed",
+        reason: "no-first-frame",
+        detail: null,
+      },
+    ]);
+  });
+
+  it("fails an incompatible live source as frames-stopped at its original bound", async () => {
+    const plane = setup();
+    await goLive(plane, 1);
+
+    plane.session.noteIncompatibleFrame(plane.stream);
+    expect(plane.views.at(-1)).toEqual({ media: plane.stream, active: false });
+    vi.advanceTimersByTime(10_000);
+    plane.session.noteIncompatibleFrame(plane.stream);
+    vi.advanceTimersByTime(5_000);
+
+    expect(plane.states).toEqual([
+      { negotiationId: 1, state: "live", reason: null, detail: null },
+      {
+        negotiationId: 1,
+        state: "failed",
+        reason: "frames-stopped",
+        detail: null,
+      },
+    ]);
+    expect(plane.views.at(-1)).toEqual({ media: null, active: false });
+  });
+
+  it("restores on one good frame and clears the fallback while idle", async () => {
+    const plane = setup();
+    await goLive(plane, 1);
+
+    plane.session.noteIncompatibleFrame(plane.stream);
+    expect(plane.views.at(-1)).toEqual({ media: plane.stream, active: false });
+    expect(plane.session.noteVideoFrame(plane.stream, null)).toBe(true);
+    expect(plane.views.at(-1)).toEqual({ media: plane.stream, active: true });
+    vi.advanceTimersByTime(60_000);
+    await settle();
+
+    expect(plane.states).toEqual([
+      { negotiationId: 1, state: "live", reason: null, detail: null },
+    ]);
+    expect(plane.views.at(-1)).toEqual({ media: plane.stream, active: true });
+  });
+
+  it("ignores incompatible frames from a replaced stream", async () => {
+    const plane = setup();
+    await goLive(plane, 3);
+
+    plane.session.handleServerFrame(offerFrame(3, "restart-sdp"));
+    await settle();
+    const replacement = fakeStream("replacement-track");
+    plane.peers[0]?.handlers.onStream(replacement);
+    expect(plane.session.noteVideoFrame(replacement, null)).toBe(true);
+    plane.session.noteIncompatibleFrame(plane.stream);
+
+    expect(plane.views.at(-1)).toEqual({ media: replacement, active: true });
+    vi.advanceTimersByTime(15_000);
+    expect(plane.states).toEqual([
+      { negotiationId: 3, state: "live", reason: null, detail: null },
+      { negotiationId: 3, state: "live", reason: null, detail: null },
+    ]);
+    expect(plane.views.at(-1)).toEqual({ media: replacement, active: true });
   });
 
   it("clears published stats when JPEG retires a round with a stats read in flight", async () => {

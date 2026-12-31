@@ -1,4 +1,5 @@
 import {
+  act,
   cleanup,
   render,
   screen,
@@ -6,54 +7,42 @@ import {
   type RenderResult,
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type {
-  HostSandboxResourcesRequest,
-  HostSandboxResourcesResponse,
-} from "@traycer/protocol/host/usage-analytics/schemas";
+import type { HostSandboxResourcesResponse } from "@traycer/protocol/host/usage-analytics/schemas";
 import type { LineSeriesOption } from "echarts/charts";
+import type { EChartsType } from "echarts/core";
 import type { UsageChartOption } from "@/lib/usage-analytics/usage-chart-option";
+import type { EChartsContainerProps } from "@/components/usage-analytics/echarts-container";
 import { ResourceCharts } from "@/components/usage-analytics/resource-charts";
-import { SandboxResourcesSummary } from "@/components/usage-analytics/sandbox-usage-summary";
 
 const calls = vi.hoisted(() => ({
   options: [] as UsageChartOption[],
-  requests: [] as {
-    scope: HostSandboxResourcesRequest["scope"];
-    window: { kind: string; days: number };
-    timezone: string;
-    enabled: boolean;
-  }[],
+  /** Each chart's latest props, by its accessible name. */
+  charts: new Map<
+    string,
+    {
+      option: UsageChartOption;
+      onGridRect: EChartsContainerProps["onGridRect"];
+    }
+  >(),
 }));
 vi.mock("@/components/usage-analytics/echarts-container", () => ({
   EChartsContainer: (props: {
     option: UsageChartOption;
     ariaLabel: string;
+    onGridRect: EChartsContainerProps["onGridRect"];
   }) => {
     calls.options.push(props.option);
+    calls.charts.set(props.ariaLabel, {
+      option: props.option,
+      onGridRect: props.onGridRect,
+    });
     return <div role="img" aria-label={props.ariaLabel} />;
   },
 }));
-vi.mock("@/hooks/sandboxes/use-sandbox-resources-query", () => ({
-  useSandboxResourcesQuery: (input: {
-    scope: HostSandboxResourcesRequest["scope"];
-    window: { kind: string; days: number };
-    timezone: string;
-    enabled: boolean;
-  }) => {
-    calls.requests.push(input);
-    return {
-      data: undefined,
-      isPending: true,
-      isError: false,
-      refetch: vi.fn(),
-    };
-  },
-}));
-
 afterEach(() => {
   cleanup();
   calls.options = [];
-  calls.requests = [];
+  calls.charts.clear();
 });
 
 const series = {
@@ -138,6 +127,94 @@ function chartSeries(option: UsageChartOption): readonly LineSeriesOption[] {
   return option.series;
 }
 
+function chartNamed(label: string) {
+  const chart = calls.charts.get(label);
+  if (chart === undefined) throw new Error(`Expected a chart named ${label}`);
+  return chart;
+}
+
+function reportPlotWidth(label: string, width: number) {
+  const report = chartNamed(label).onGridRect;
+  if (report === undefined) throw new Error("Expected a plot size listener");
+  act(() => report({ x: 0, y: 0, width, height: 100 }));
+}
+
+/** Hourly buckets, asleep in each half-open `[start, end)` run. */
+function asleepIn(
+  length: number,
+  runs: ReadonlyArray<readonly [number, number]>,
+): HostSandboxResourcesResponse {
+  return {
+    ...response,
+    at: Array.from({ length }, (_, index) => index * 3_600_000),
+    asleep: Array.from({ length }, (_, index) =>
+      runs.some(([start, end]) => index >= start && index < end),
+    ),
+    running: Array<number | null>(length).fill(0),
+    cpuUsed: emptySeries(length),
+    cpuGiven: emptySeries(length),
+    memoryUsed: emptySeries(length),
+    memoryGiven: emptySeries(length),
+    diskUsed: emptySeries(length),
+    diskGiven: emptySeries(length),
+    keptAsleep: emptySeries(length),
+    diskRead: emptySeries(length),
+    diskWrite: emptySeries(length),
+  };
+}
+
+/** The shading's mark data, as the chart was last handed it. */
+function asleepMarks(label: string): unknown {
+  return chartSeries(chartNamed(label).option)[0].markArea?.data;
+}
+
+function mark(start: number, name: string, end: number) {
+  return [{ xAxis: start, name }, { xAxis: end }];
+}
+
+/** What ECharts draws for an option's asleep runs. */
+async function drawnAsleep(option: UsageChartOption) {
+  const { chart, svg } = await svgFor(option, 420, 160);
+  chart.dispose();
+  return {
+    shaded: svg.querySelectorAll('polygon[fill="var(--accent)"]').length,
+    words: Array.from(svg.querySelectorAll("text")).filter(
+      (text) => text.textContent === "Asleep",
+    ).length,
+  };
+}
+
+/** The symbol elements ECharts draws, including ones scaled away to nothing. */
+async function drawnSymbols(option: UsageChartOption) {
+  const { chart, svg } = await svgFor(option, 420, 160);
+  chart.dispose();
+  return Array.from(svg.querySelectorAll("path[ecmeta_data_index]"), (path) => {
+    // A symbol is a circle of radius 1, scaled to its size.
+    const scale = /^matrix\(([^,]+),/.exec(
+      path.getAttribute("transform") ?? "",
+    );
+    if (scale === null) throw new Error("Expected a scaled symbol");
+    return {
+      series: Number(path.getAttribute("ecmeta_series_index")),
+      index: Number(path.getAttribute("ecmeta_data_index")),
+      px: Number(scale[1]) * 2,
+      fill: path.getAttribute("fill"),
+      stroke: path.getAttribute("stroke"),
+    };
+  });
+}
+
+function readings(values: Array<number | null>) {
+  return {
+    avg: values,
+    peak: values,
+    sandboxes: values.map((value) => (value === null ? null : 1)),
+  };
+}
+
+/** Given draws no symbols, so only its dashed line shows it. */
+const GIVEN_LINE = 'path[stroke="var(--muted-foreground)"][stroke-dasharray]';
+
 async function svgFor(option: UsageChartOption, width: number, height: number) {
   const [echarts, charts, components, renderers] = await Promise.all([
     vi.importActual<typeof import("echarts/core")>("echarts/core"),
@@ -167,22 +244,6 @@ async function svgFor(option: UsageChartOption, width: number, height: number) {
 }
 
 describe("resource charts", () => {
-  it("uses the running count rather than the capped picker roster for totals", () => {
-    const measured = { ...series, sandboxes: [201, null, 1] };
-    render(
-      <ResourceCharts
-        data={{ ...response, cpuUsed: measured, running: [250, 0, 1] }}
-        loading={false}
-        unavailable={false}
-        retry={() => {}}
-        totals
-        layout="totals"
-      />,
-    );
-    expect(tooltipAt(calls.options[0], 0)).toContain("201 of 250 sandboxes");
-    expect(tooltipAt(calls.options[0], 3)).toBe("");
-    expect(tooltipAt(calls.options[0], -1)).toBe("");
-  });
   it("shows the retained disk size when a sandbox is asleep", () => {
     const keptAsleep = 750 * 1024;
     render(
@@ -200,7 +261,6 @@ describe("resource charts", () => {
         loading={false}
         unavailable={false}
         retry={() => {}}
-        totals={false}
         layout="detail"
       />,
     );
@@ -210,105 +270,6 @@ describe("resource charts", () => {
     expect(diskTip).not.toContain("Given");
   });
 
-  it("shows zero of running for Given-only points and no coverage for kept-only points", () => {
-    const view = render(
-      <ResourceCharts
-        data={{
-          ...response,
-          cpuUsed: empty,
-          cpuGiven: series,
-          running: [3, 0, 1],
-        }}
-        loading={false}
-        unavailable={false}
-        retry={() => {}}
-        totals
-        layout="totals"
-      />,
-    );
-    expect(tooltipAt(calls.options[0], 0)).toContain(
-      "Given 1 vCPU · 0 of 3 sandboxes",
-    );
-    calls.options = [];
-    view.rerender(
-      <ResourceCharts
-        data={{
-          ...response,
-          asleep: [false, false, false],
-          cpuUsed: empty,
-          cpuGiven: empty,
-          diskUsed: empty,
-          diskGiven: empty,
-          keptAsleep: series,
-          running: [3, 0, 1],
-        }}
-        loading={false}
-        unavailable={false}
-        retry={() => {}}
-        totals
-        layout="totals"
-      />,
-    );
-    const disk = calls.options.find(
-      (option) =>
-        Array.isArray(option.series) &&
-        option.series.some((entry) => entry.name === "Kept asleep"),
-    );
-    if (disk === undefined) throw new Error("Expected disk chart");
-    expect(tooltipAt(disk, 0)).not.toContain("sandboxes");
-  });
-  it("omits coverage for no running sandboxes and for a single sandbox", () => {
-    const view = render(
-      <ResourceCharts
-        data={{
-          ...response,
-          cpuUsed: empty,
-          cpuGiven: empty,
-          running: [null, 0, 0],
-        }}
-        loading={false}
-        unavailable={false}
-        retry={() => {}}
-        totals
-        layout="totals"
-      />,
-    );
-    expect(tooltipAt(calls.options[0], 0)).not.toContain("sandboxes");
-    expect(tooltipAt(calls.options[0], 1)).not.toContain("sandboxes");
-    calls.options = [];
-    view.rerender(
-      <ResourceCharts
-        data={response}
-        loading={false}
-        unavailable={false}
-        retry={() => {}}
-        totals={false}
-        layout="detail"
-      />,
-    );
-    expect(tooltipAt(calls.options[0], 0)).not.toContain("sandboxes");
-  });
-  it("uses the read series count for a write-only activity point", () => {
-    const read = { ...empty, sandboxes: [1, null, 1] };
-    render(
-      <ResourceCharts
-        data={{
-          ...response,
-          diskActivityMeasured: true,
-          diskRead: read,
-          diskWrite: series,
-          running: [2, 0, 1],
-        }}
-        loading={false}
-        unavailable={false}
-        retry={() => {}}
-        totals
-        layout="totals"
-      />,
-    );
-    expect(tooltipAt(calls.options[3], 0)).toContain("1 of 2 sandboxes");
-  });
-
   it("breaks nulls, marks asleep, and leaves an empty frame beside the other charts", () => {
     render(
       <ResourceCharts
@@ -316,7 +277,6 @@ describe("resource charts", () => {
         loading={false}
         unavailable={false}
         retry={() => {}}
-        totals={false}
         layout="detail"
       />,
     );
@@ -334,7 +294,7 @@ describe("resource charts", () => {
         [2.5, 3],
       ],
       connectNulls: false,
-      markArea: { data: [[{ xAxis: 1, name: "Asleep" }, { xAxis: 2 }]] },
+      markArea: { data: [[{ xAxis: 1, name: "" }, { xAxis: 2 }]] },
     });
   });
   it("formats tooltip values and the served grain", () => {
@@ -344,8 +304,7 @@ describe("resource charts", () => {
         loading={false}
         unavailable={false}
         retry={() => {}}
-        totals
-        layout="totals"
+        layout="wide"
       />,
     );
     const tooltip = calls.options[0].tooltip;
@@ -367,10 +326,10 @@ describe("resource charts", () => {
       $vars: [],
     };
     const hourly = tooltip.formatter([point], "", () => {});
-    expect(hourly).toContain(
-      "Used 1 · Peak 2 · Given 1 vCPU · 1 of 1 sandboxes",
-    );
+    expect(hourly).toContain("Used 1 · Peak 2 · Given 1 vCPU");
     expect(hourly).toMatch(/\d{2}:\d{2}/);
+    expect(tooltipAt(calls.options[0], 3)).toBe("");
+    expect(tooltipAt(calls.options[0], -1)).toBe("");
     calls.options = [];
     view.rerender(
       <ResourceCharts
@@ -378,8 +337,7 @@ describe("resource charts", () => {
         loading={false}
         unavailable={false}
         retry={() => {}}
-        totals
-        layout="totals"
+        layout="wide"
       />,
     );
     expect(screen.getAllByText("Daily")).toHaveLength(3);
@@ -412,8 +370,7 @@ describe("resource charts", () => {
           loading={false}
           unavailable={false}
           retry={() => {}}
-          totals
-          layout="totals"
+          layout="wide"
         />,
       );
       const [echarts, charts, components, renderers] = await Promise.all([
@@ -449,7 +406,6 @@ describe("resource charts", () => {
         chart.dispatchAction({ type: "showTip", x, y: 60 });
         const tooltip = container.lastElementChild;
         expect(tooltip?.textContent).toContain(expected);
-        expect(tooltip?.textContent).toContain("1 of 3 sandboxes");
         chart.dispose();
         container.remove();
       }
@@ -462,7 +418,6 @@ describe("resource charts", () => {
         loading={false}
         unavailable={false}
         retry={() => {}}
-        totals={false}
         layout="detail"
       />,
     );
@@ -517,7 +472,6 @@ describe("resource charts", () => {
         loading={false}
         unavailable={false}
         retry={() => {}}
-        totals={false}
         layout="detail"
       />,
     );
@@ -539,39 +493,6 @@ describe("resource charts", () => {
       0,
     );
     expect(last[2] - last[0]).toBeGreaterThan(0);
-    cleanup();
-    calls.options = [];
-    const isolated = {
-      avg: [null, 1, null],
-      peak: [null, 1, null],
-      sandboxes: [null, 1, null],
-    };
-    render(
-      <ResourceCharts
-        data={{
-          ...response,
-          asleep: [false, false, false],
-          running: [0, 1, 0],
-          cpuUsed: isolated,
-          cpuGiven: empty,
-        }}
-        loading={false}
-        unavailable={false}
-        retry={() => {}}
-        totals={false}
-        layout="detail"
-      />,
-    );
-    chart.setOption(calls.options[0], { notMerge: true });
-    const isolatedSvg = new DOMParser().parseFromString(
-      chart.renderToSVGString(),
-      "image/svg+xml",
-    );
-    expect(
-      isolatedSvg.querySelectorAll(
-        'path[ecmeta_series_index="0"][ecmeta_data_index="1"]',
-      ),
-    ).toHaveLength(1);
     chart.dispose();
   });
   it("draws Given, Kept asleep and asleep when Used is absent, and shows text for an empty frame", () => {
@@ -588,7 +509,6 @@ describe("resource charts", () => {
         loading={false}
         unavailable={false}
         retry={() => {}}
-        totals={false}
         layout="detail"
       />,
     );
@@ -604,7 +524,6 @@ describe("resource charts", () => {
         loading={false}
         unavailable={false}
         retry={() => {}}
-        totals={false}
         layout="detail"
       />,
     );
@@ -626,7 +545,6 @@ describe("resource charts", () => {
         loading={false}
         unavailable={false}
         retry={() => {}}
-        totals={false}
         layout="detail"
       />,
     );
@@ -681,7 +599,6 @@ describe("resource charts", () => {
         loading={false}
         unavailable={false}
         retry={() => {}}
-        totals={false}
         layout="detail"
       />,
     );
@@ -729,7 +646,7 @@ describe("resource charts", () => {
     const data = {
       ...response,
       cpuUsed: empty,
-      cpuGiven: series,
+      cpuGiven: readings([1, 2, 3]),
       diskUsed: empty,
       diskGiven: empty,
       keptAsleep: series,
@@ -740,7 +657,6 @@ describe("resource charts", () => {
         loading={false}
         unavailable={false}
         retry={() => {}}
-        totals={false}
         layout="detail"
       />,
     );
@@ -751,7 +667,7 @@ describe("resource charts", () => {
     expect(calls.options).toHaveLength(3);
     expect(chartSeries(calls.options[0])[3]).toMatchObject({ name: "Given" });
     expect(chartSeries(calls.options[0])[0]).toMatchObject({
-      markArea: { data: [[{ xAxis: 1, name: "Asleep" }, { xAxis: 2 }]] },
+      markArea: { data: [[{ xAxis: 1, name: "" }, { xAxis: 2 }]] },
     });
     expect(chartSeries(calls.options[2])[4]).toMatchObject({
       name: "Kept asleep",
@@ -760,9 +676,7 @@ describe("resource charts", () => {
     expect(
       cpu.svg.querySelector('polygon[fill="var(--accent)"]'),
     ).not.toBeNull();
-    expect(
-      cpu.svg.querySelector('path[ecmeta_series_index="3"]'),
-    ).not.toBeNull();
+    expect(cpu.svg.querySelector(GIVEN_LINE)).not.toBeNull();
     cpu.chart.dispose();
     const disk = await svgFor(calls.options[2], 420, 160);
     expect(disk.svg.querySelector('polygon[fill="#10b981"]')).not.toBeNull();
@@ -775,8 +689,7 @@ describe("resource charts", () => {
         loading={false}
         unavailable={false}
         retry={() => {}}
-        totals
-        layout="totals"
+        layout="wide"
       />,
     );
     expect(screen.getAllByText("No resource data yet")).toHaveLength(3);
@@ -786,24 +699,22 @@ describe("resource charts", () => {
     expect(calls.options).toHaveLength(3);
     expect(chartSeries(calls.options[0])[3]).toMatchObject({ name: "Given" });
     expect(chartSeries(calls.options[0])[0]).toMatchObject({
-      markArea: { data: [[{ xAxis: 1, name: "Asleep" }, { xAxis: 2 }]] },
+      markArea: { data: [[{ xAxis: 1, name: "" }, { xAxis: 2 }]] },
     });
     expect(chartSeries(calls.options[2])[4]).toMatchObject({
       name: "Kept asleep",
     });
-    const totalsCpu = await svgFor(calls.options[0], 420, 160);
+    const wideCpu = await svgFor(calls.options[0], 420, 160);
     expect(
-      totalsCpu.svg.querySelector('polygon[fill="var(--accent)"]'),
+      wideCpu.svg.querySelector('polygon[fill="var(--accent)"]'),
     ).not.toBeNull();
+    expect(wideCpu.svg.querySelector(GIVEN_LINE)).not.toBeNull();
+    wideCpu.chart.dispose();
+    const wideDisk = await svgFor(calls.options[2], 420, 160);
     expect(
-      totalsCpu.svg.querySelector('path[ecmeta_series_index="3"]'),
+      wideDisk.svg.querySelector('polygon[fill="#10b981"]'),
     ).not.toBeNull();
-    totalsCpu.chart.dispose();
-    const totalsDisk = await svgFor(calls.options[2], 420, 160);
-    expect(
-      totalsDisk.svg.querySelector('polygon[fill="#10b981"]'),
-    ).not.toBeNull();
-    totalsDisk.chart.dispose();
+    wideDisk.chart.dispose();
   });
   it("keeps every all-null awake frame text-only", () => {
     render(
@@ -822,7 +733,6 @@ describe("resource charts", () => {
         loading={false}
         unavailable={false}
         retry={() => {}}
-        totals={false}
         layout="detail"
       />,
     );
@@ -837,7 +747,7 @@ describe("resource charts", () => {
           ...response,
           asleep: [true, true, true],
           cpuUsed: empty,
-          cpuGiven: series,
+          cpuGiven: readings([1, 2, 3]),
           diskUsed: empty,
           diskGiven: empty,
           keptAsleep: series,
@@ -845,7 +755,6 @@ describe("resource charts", () => {
         loading={false}
         unavailable={false}
         retry={() => {}}
-        totals={false}
         layout="detail"
       />,
     );
@@ -855,9 +764,7 @@ describe("resource charts", () => {
     expect(
       cpu.svg.querySelector('polygon[fill="var(--accent)"]'),
     ).not.toBeNull();
-    expect(
-      cpu.svg.querySelector('path[ecmeta_series_index="3"]'),
-    ).not.toBeNull();
+    expect(cpu.svg.querySelector(GIVEN_LINE)).not.toBeNull();
     cpu.chart.dispose();
     const disk = await svgFor(calls.options[2], 420, 160);
     expect(disk.svg.querySelector('polygon[fill="#10b981"]')).not.toBeNull();
@@ -884,14 +791,13 @@ describe("resource charts", () => {
         loading={false}
         unavailable={false}
         retry={() => {}}
-        totals={false}
         layout="detail"
       />,
     );
     expect(screen.getAllByText("No resource data yet")).toHaveLength(3);
     expect(calls.options).toHaveLength(3);
     expect(chartSeries(calls.options[0])[0]).toMatchObject({
-      markArea: { data: [[{ xAxis: 0, name: "Asleep" }, { xAxis: 22 }]] },
+      markArea: { data: [[{ xAxis: 0, name: "" }, { xAxis: 22 }]] },
     });
   });
   it("draws a Used reading and suppresses missing-data text when any point has data", async () => {
@@ -911,7 +817,6 @@ describe("resource charts", () => {
         loading={false}
         unavailable={false}
         retry={() => {}}
-        totals={false}
         layout="detail"
       />,
     );
@@ -950,7 +855,6 @@ describe("resource charts", () => {
         loading={false}
         unavailable={false}
         retry={() => {}}
-        totals={false}
         layout="detail"
       />,
     );
@@ -1000,7 +904,6 @@ describe("resource charts", () => {
         loading={false}
         unavailable={false}
         retry={() => {}}
-        totals={false}
         layout="detail"
       />,
     );
@@ -1021,7 +924,6 @@ describe("resource charts", () => {
         loading={false}
         unavailable={false}
         retry={() => {}}
-        totals={false}
         layout="detail"
       />,
     );
@@ -1058,7 +960,7 @@ describe("resource charts", () => {
     chart.dispose();
     container.remove();
   });
-  it("shows a Given-only timestamp and totals coverage without Used or Peak", () => {
+  it("shows a Given-only timestamp without Used or Peak", () => {
     const data = {
       ...response,
       cpuUsed: empty,
@@ -1071,15 +973,14 @@ describe("resource charts", () => {
         loading={false}
         unavailable={false}
         retry={() => {}}
-        totals
-        layout="totals"
+        layout="wide"
       />,
     );
-    const totalsTip = tooltipAt(calls.options[0], 0);
-    expect(totalsTip).toMatch(/\d{2}:\d{2}/);
-    expect(totalsTip).toContain("Given 1 vCPU · 0 of 1 sandboxes");
-    expect(totalsTip).not.toContain("Used");
-    expect(totalsTip).not.toContain("Peak");
+    const givenTip = tooltipAt(calls.options[0], 0);
+    expect(givenTip).toMatch(/\d{2}:\d{2}/);
+    expect(givenTip).toContain("Given 1 vCPU");
+    expect(givenTip).not.toContain("Used");
+    expect(givenTip).not.toContain("Peak");
     expect(chartSeries(calls.options[0])[3]).toMatchObject({
       data: [
         [0.5, 1],
@@ -1087,20 +988,6 @@ describe("resource charts", () => {
         [2.5, 3],
       ],
     });
-    calls.options = [];
-    render(
-      <ResourceCharts
-        data={data}
-        loading={false}
-        unavailable={false}
-        retry={() => {}}
-        totals={false}
-        layout="detail"
-      />,
-    );
-    const sandboxTip = tooltipAt(calls.options[0], 0);
-    expect(sandboxTip).toContain("Given 1 vCPU");
-    expect(sandboxTip).not.toContain("sandboxes");
   });
   it("renders a long Kept run as one band and splits a run at a null", async () => {
     const keptValues = Array<number | null>(120).fill(1024);
@@ -1128,7 +1015,6 @@ describe("resource charts", () => {
         loading={false}
         unavailable={false}
         retry={() => {}}
-        totals={false}
         layout="detail"
       />,
     );
@@ -1172,7 +1058,6 @@ describe("resource charts", () => {
         loading={false}
         unavailable={false}
         retry={() => {}}
-        totals={false}
         layout="detail"
       />,
     );
@@ -1237,7 +1122,6 @@ describe("resource charts", () => {
             loading={false}
             unavailable={false}
             retry={() => {}}
-            totals={false}
             layout="detail"
           />,
         );
@@ -1249,7 +1133,6 @@ describe("resource charts", () => {
             loading={false}
             unavailable={false}
             retry={() => {}}
-            totals={false}
             layout="detail"
           />,
         );
@@ -1287,7 +1170,6 @@ describe("resource charts", () => {
         loading={false}
         unavailable={false}
         retry={() => {}}
-        totals={false}
         layout="detail"
       />,
     );
@@ -1362,7 +1244,6 @@ describe("resource charts", () => {
         loading={false}
         unavailable={false}
         retry={() => {}}
-        totals={false}
         layout="detail"
       />,
     );
@@ -1426,7 +1307,6 @@ describe("resource charts", () => {
         loading={false}
         unavailable
         retry={() => {}}
-        totals={false}
         layout="detail"
       />,
     );
@@ -1441,7 +1321,6 @@ describe("resource charts", () => {
         loading
         unavailable={false}
         retry={() => {}}
-        totals={false}
         layout="detail"
       />,
     );
@@ -1452,27 +1331,416 @@ describe("resource charts", () => {
         loading={false}
         unavailable
         retry={() => {}}
-        totals={false}
         layout="detail"
       />,
     );
     expect(screen.getAllByText("Unavailable")).toHaveLength(4);
     expect(screen.getAllByText("Retry")).toHaveLength(4);
   });
-  it("uses the caller's sandbox payer when the panel owner is none", () => {
+  function xAxisDateLabels(chart: EChartsType): Array<{
+    readonly text: string;
+    readonly left: number;
+    readonly right: number;
+  }> {
+    const labels: Array<{
+      readonly text: string;
+      readonly left: number;
+      readonly right: number;
+    }> = [];
+    for (const element of chart.getZr().storage.getDisplayList()) {
+      if (
+        (element.type !== "tspan" && element.type !== "text") ||
+        element.ignore ||
+        element.invisible
+      )
+        continue;
+      const text: unknown = element.style["text"];
+      if (typeof text !== "string" || text.length === 0) continue;
+      const rect = element.getBoundingRect().clone();
+      element.updateTransform();
+      rect.applyTransform(element.transform);
+      if (rect.y <= 100 || /^\d+(?:,\d+)*(?:\.\d+)?$/.test(text)) continue;
+      labels.push({
+        text,
+        left: rect.x,
+        right: rect.x + rect.width,
+      });
+    }
+    return labels;
+  }
+
+  it("keeps x-axis date labels inside the chart bounds on narrow hourly windows", async () => {
+    const start = Date.parse("2026-12-15T17:00:00Z");
+    const cases: ReadonlyArray<{
+      readonly length: number;
+      readonly width: number;
+      readonly peakValue: number;
+    }> = [
+      { length: 162, width: 185, peakValue: 5 },
+      { length: 168, width: 180, peakValue: 5 },
+      { length: 168, width: 190, peakValue: 5 },
+    ];
+    for (const scenario of cases) {
+      cleanup();
+      calls.options = [];
+      const at = Array.from(
+        { length: scenario.length },
+        (_, index) => start + index * 3_600_000,
+      );
+      const used = emptySeries(scenario.length);
+      used.avg[0] = scenario.peakValue;
+      used.peak[0] = scenario.peakValue;
+      used.sandboxes[0] = 1;
+      render(
+        <ResourceCharts
+          data={{
+            ...response,
+            grain: "hour",
+            at,
+            asleep: Array<boolean>(scenario.length).fill(false),
+            running: Array<number>(scenario.length).fill(1),
+            cpuUsed: used,
+            cpuGiven: emptySeries(scenario.length),
+            memoryUsed: emptySeries(scenario.length),
+            memoryGiven: emptySeries(scenario.length),
+            diskUsed: emptySeries(scenario.length),
+            diskGiven: emptySeries(scenario.length),
+            keptAsleep: emptySeries(scenario.length),
+          }}
+          loading={false}
+          unavailable={false}
+          retry={() => {}}
+          layout="detail"
+        />,
+      );
+      const rendered = await svgFor(calls.options[0], scenario.width, 132);
+      try {
+        const labels = xAxisDateLabels(rendered.chart);
+        expect(labels.length).toBeGreaterThan(0);
+        for (const label of labels) {
+          expect(label.left).toBeGreaterThanOrEqual(0);
+          expect(label.right).toBeLessThanOrEqual(scenario.width);
+        }
+      } finally {
+        rendered.chart.dispose();
+      }
+    }
+  });
+
+  it("shows one x-axis date label for a single-bucket window", async () => {
+    const start = Date.parse("2026-12-15T17:00:00Z");
     render(
-      <SandboxResourcesSummary
-        client={null}
-        owner={{ kind: "none" }}
-        windowDays={7}
-        timezone="UTC"
+      <ResourceCharts
+        data={{
+          ...response,
+          grain: "hour",
+          at: [start],
+          asleep: [false],
+          running: [1],
+          cpuUsed: { avg: [1], peak: [1], sandboxes: [1] },
+          cpuGiven: emptySeries(1),
+          memoryUsed: emptySeries(1),
+          memoryGiven: emptySeries(1),
+          diskUsed: emptySeries(1),
+          diskGiven: emptySeries(1),
+          keptAsleep: emptySeries(1),
+        }}
+        loading={false}
+        unavailable={false}
+        retry={() => {}}
+        layout="detail"
       />,
     );
-    expect(calls.requests[0]).toMatchObject({
-      scope: { kind: "owner", owner: { kind: "mine" } },
-      window: { kind: "calendar", days: 7 },
-      timezone: "UTC",
-      enabled: true,
-    });
+    const single = await svgFor(calls.options[0], 240, 132);
+    try {
+      const labels = xAxisDateLabels(single.chart);
+      expect(labels).toHaveLength(1);
+      expect(labels[0].left).toBeGreaterThanOrEqual(0);
+      expect(labels[0].right).toBeLessThanOrEqual(240);
+    } finally {
+      single.chart.dispose();
+    }
+  });
+
+  it("shows first, middle and last date labels on daily windows without clipping", async () => {
+    const start = Date.parse("2026-09-24T00:00:00Z");
+    const cases: ReadonlyArray<{
+      readonly length: number;
+      readonly width: number;
+    }> = [
+      { length: 7, width: 185 },
+      { length: 30, width: 330 },
+      { length: 90, width: 330 },
+      { length: 90, width: 490 },
+    ];
+    for (const scenario of cases) {
+      cleanup();
+      calls.options = [];
+      const at = Array.from(
+        { length: scenario.length },
+        (_, index) => start + index * 86_400_000,
+      );
+      const used = emptySeries(scenario.length);
+      used.avg[0] = 5;
+      used.peak[0] = 5;
+      used.sandboxes[0] = 1;
+      render(
+        <ResourceCharts
+          data={{
+            ...response,
+            grain: "day",
+            at,
+            asleep: Array<boolean>(scenario.length).fill(false),
+            running: Array<number>(scenario.length).fill(1),
+            cpuUsed: used,
+            cpuGiven: emptySeries(scenario.length),
+            memoryUsed: emptySeries(scenario.length),
+            memoryGiven: emptySeries(scenario.length),
+            diskUsed: emptySeries(scenario.length),
+            diskGiven: emptySeries(scenario.length),
+            keptAsleep: emptySeries(scenario.length),
+          }}
+          loading={false}
+          unavailable={false}
+          retry={() => {}}
+          layout="detail"
+        />,
+      );
+      const rendered = await svgFor(calls.options[0], scenario.width, 132);
+      try {
+        const labels = xAxisDateLabels(rendered.chart);
+        const day = new Intl.DateTimeFormat("en-GB", {
+          day: "numeric",
+          month: "short",
+        });
+        expect(labels.map((label) => label.text)).toEqual(
+          [0, Math.ceil(scenario.length / 2), scenario.length - 1].map(
+            (index) => day.format(at[index]),
+          ),
+        );
+        for (const label of labels) {
+          expect(label.left).toBeGreaterThanOrEqual(0);
+          expect(label.right).toBeLessThanOrEqual(scenario.width);
+        }
+      } finally {
+        rendered.chart.dispose();
+      }
+    }
+  });
+
+  it("shades every asleep run and names only the widest", () => {
+    render(
+      <ResourceCharts
+        data={{
+          ...asleepIn(20, [
+            [1, 2],
+            [4, 6],
+            [8, 11],
+            [13, 16],
+            [18, 19],
+          ]),
+          diskActivityMeasured: true,
+        }}
+        loading={false}
+        unavailable={false}
+        retry={() => {}}
+        layout="detail"
+      />,
+    );
+    for (const title of ["CPU", "Memory", "Disk", "Disk activity"]) {
+      const label = `${title} over time`;
+      reportPlotWidth(label, 400);
+      expect(asleepMarks(label), title).toEqual([
+        mark(1, "", 2),
+        mark(4, "", 6),
+        mark(8, "Asleep", 11),
+        mark(13, "", 16),
+        mark(18, "", 19),
+      ]);
+    }
+  });
+
+  it("names the widest asleep run only while it is drawn 36 px wide", async () => {
+    render(
+      <ResourceCharts
+        data={asleepIn(20, [
+          [1, 2],
+          [8, 11],
+          [18, 19],
+        ])}
+        loading={false}
+        unavailable={false}
+        retry={() => {}}
+        layout="detail"
+      />,
+    );
+    // Three buckets of twenty: 240 px of plot draws the run 36 px wide.
+    for (const [width, word] of [
+      [239, ""],
+      [240, "Asleep"],
+      [239, ""],
+    ] as const) {
+      reportPlotWidth("CPU over time", width);
+      expect(asleepMarks("CPU over time"), `${width} px`).toEqual([
+        mark(1, "", 2),
+        mark(8, word, 11),
+        mark(18, "", 19),
+      ]);
+      expect(
+        await drawnAsleep(chartNamed("CPU over time").option),
+        `${width} px`,
+      ).toEqual({ shaded: 3, words: word === "" ? 0 : 1 });
+    }
+  });
+
+  it("dots a Used, Read or Write reading only when both neighbours are missing", async () => {
+    const used = readings([1, null, 2, 3, 4, null, 5, null, 6]);
+    const write = readings([7, 8, null, 2, null, null, null, 3, 3]);
+    render(
+      <ResourceCharts
+        data={{
+          ...asleepIn(9, []),
+          cpuUsed: used,
+          diskRead: used,
+          diskWrite: write,
+          diskActivityMeasured: true,
+        }}
+        loading={false}
+        unavailable={false}
+        retry={() => {}}
+        layout="detail"
+      />,
+    );
+    const dots = async (label: string) =>
+      (await drawnSymbols(chartNamed(label).option)).filter(
+        (symbol) => symbol.px > 0,
+      );
+    const blue = { px: 3, fill: "#3b82f6", stroke: null };
+    const usedDots = [0, 6, 8].map((index) => ({ series: 0, index, ...blue }));
+    expect(await dots("CPU over time")).toEqual(usedDots);
+    expect(await dots("Disk activity over time")).toEqual([
+      ...usedDots,
+      { series: 1, index: 3, px: 3, fill: "#f59e0b", stroke: null },
+    ]);
+  });
+
+  it("draws no symbol for Given, Peak base, Peak or Kept asleep", async () => {
+    const lone = readings([1, null, 2, null, 3]);
+    render(
+      <ResourceCharts
+        data={{
+          ...asleepIn(5, []),
+          cpuUsed: lone,
+          cpuGiven: lone,
+          diskUsed: lone,
+          diskGiven: lone,
+          keptAsleep: lone,
+        }}
+        loading={false}
+        unavailable={false}
+        retry={() => {}}
+        layout="detail"
+      />,
+    );
+    const symbolSeries = async (label: string) => {
+      const option = chartNamed(label).option;
+      const names = chartSeries(option).map((entry) => entry.name);
+      const symbols = await drawnSymbols(option);
+      return [...new Set(symbols.map((symbol) => names[symbol.series]))];
+    };
+    expect(
+      chartSeries(chartNamed("Disk over time").option).map(
+        (entry) => entry.name,
+      ),
+    ).toEqual(["Used", "Peak base", "Peak", "Given", "Kept asleep"]);
+    expect(await symbolSeries("CPU over time")).toEqual(["Used"]);
+    expect(await symbolSeries("Disk over time")).toEqual(["Used"]);
+  });
+
+  it.each([
+    {
+      window: "a week of hours",
+      grain: "hour" as const,
+      from: [18, 12],
+      step: 3_600_000,
+      length: 168,
+      ends: ["18 Dec", "25 Dec"],
+      first: "18 Dec 12:00",
+      last: "25 Dec 11:00",
+    },
+    {
+      window: "23 hours across midnight",
+      grain: "hour" as const,
+      from: [18, 22],
+      step: 3_600_000,
+      length: 24,
+      ends: ["22:00", "21:00"],
+      first: "18 Dec 22:00",
+      last: "19 Dec 21:00",
+    },
+    {
+      window: "exactly 24 hours",
+      grain: "hour" as const,
+      from: [18, 22],
+      step: 3_600_000,
+      length: 25,
+      ends: ["18 Dec", "19 Dec"],
+      first: "18 Dec 22:00",
+      last: "19 Dec 22:00",
+    },
+    {
+      window: "90 minutes",
+      grain: "minute" as const,
+      from: [18, 22],
+      step: 60_000,
+      length: 90,
+      ends: ["22:00", "23:29"],
+      first: "18 Dec 22:00",
+      last: "18 Dec 23:29",
+    },
+    {
+      window: "one bucket",
+      grain: "hour" as const,
+      from: [18, 22],
+      step: 3_600_000,
+      length: 1,
+      ends: ["18 Dec 22:00"],
+      first: "18 Dec 22:00",
+      last: "18 Dec 22:00",
+    },
+  ])("labels the ends of $window in a 149 px chart", async (scenario) => {
+    const [day, hour] = scenario.from;
+    // Local time, so the labels read the same in every time zone.
+    const start = new Date(2026, 11, day, hour).getTime();
+    render(
+      <ResourceCharts
+        data={{
+          ...asleepIn(scenario.length, []),
+          grain: scenario.grain,
+          at: Array.from(
+            { length: scenario.length },
+            (_, index) => start + index * scenario.step,
+          ),
+          cpuUsed: readings(Array<number>(scenario.length).fill(1)),
+        }}
+        loading={false}
+        unavailable={false}
+        retry={() => {}}
+        layout="wide"
+      />,
+    );
+    const option = chartNamed("CPU over time").option;
+    const { chart } = await svgFor(option, 149, 132);
+    const labels = xAxisDateLabels(chart);
+    chart.dispose();
+    expect(labels.map((label) => label.text)).toEqual(scenario.ends);
+    for (const label of labels) {
+      expect(label.left).toBeGreaterThanOrEqual(0);
+      expect(label.right).toBeLessThanOrEqual(149);
+    }
+    expect(tooltipAt(option, 0).split(" · ")[0]).toBe(scenario.first);
+    expect(tooltipAt(option, scenario.length - 1).split(" · ")[0]).toBe(
+      scenario.last,
+    );
   });
 });

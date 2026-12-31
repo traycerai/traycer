@@ -63,6 +63,7 @@ function taskBotItems(
       shortcut: null,
       actionId: null,
       botMark: {
+        taskId,
         chatId,
         appearance: chat.appearance ?? null,
       },

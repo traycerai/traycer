@@ -32,6 +32,7 @@ describe("TabLeadingIcon status", () => {
         activityStatus="idle"
         indicatorState={idleState()}
         tabId="tab-status"
+        presentation="glyph"
       />,
     );
     const status = document.querySelector('[data-slot="tab-status-icon"]');
@@ -45,6 +46,7 @@ describe("TabLeadingIcon status", () => {
         activityStatus="idle"
         indicatorState={idleState()}
         tabId="tab-status"
+        presentation="glyph"
       />,
     );
     expect(document.querySelector('[data-slot="tab-status-icon"]')).toBe(
@@ -61,6 +63,7 @@ describe("TabLeadingIcon status", () => {
         activityStatus="turn"
         indicatorState={idleState()}
         tabId="tab-4"
+        presentation="glyph"
       />,
     );
     expect(screen.getByTestId("header-tab-activity-tab-4")).toBeTruthy();
@@ -155,6 +158,7 @@ function renderRunningTab(): void {
       activityStatus="turn"
       indicatorState={idleState()}
       tabId="tab-running"
+      presentation="glyph"
     />,
   );
 }

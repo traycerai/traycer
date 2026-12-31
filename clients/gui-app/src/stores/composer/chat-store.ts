@@ -1,5 +1,7 @@
+import { type BlockAddress } from "@/stores/chats/segment-block-ids";
 import { v4 as uuidv4 } from "uuid";
 import { create } from "zustand";
+import type { WebhookStamp } from "@traycer/protocol/environment/connector-webhooks";
 import type { AutoJudgeNoticeMarker } from "@traycer/protocol/persistence/chat-transcript/row-order";
 import type { ExternalReplyStamp } from "@traycer/protocol/persistence/epic/content-blocks";
 import type {
@@ -70,6 +72,11 @@ import type {
   TriggerProposalStamp,
   DeferredTriggerProposalStamp,
 } from "@traycer/protocol/persistence/epic/connector-proposal";
+import type {
+  AnswersEvent,
+  ConnectorLine,
+  ConnectorPostStamp,
+} from "@traycer/protocol/persistence/epic/outside-conversation";
 import type { ParsedTaskTodo } from "@traycer/protocol/host/agent/gui/task-todo-tools";
 
 export type {
@@ -127,6 +134,7 @@ export interface AssistantMarkdownImageTarget {
 }
 
 export interface AssistantMarkdownImageContext {
+  readonly sourceBlockId?: string;
   readonly epicId: string;
   readonly chatId: string;
   readonly resolutions: ReadonlyArray<AssistantMarkdownImageResolution>;
@@ -136,7 +144,7 @@ export interface AssistantMarkdownImageContext {
   >;
 }
 
-export interface FileChangeSegment {
+export interface FileChangeSegment extends SegmentSource {
   id: string;
   kind: "file_change";
   filePath: string;
@@ -169,8 +177,27 @@ export interface FileEditRequest {
   readonly paths: ReadonlyArray<string>;
 }
 
-export interface ToolSegment {
+/** The worker that made a skill change shown in the chat of the bot or thread it works for. */
+export interface SkillChangeWorker {
+  readonly chatId: string;
+  readonly name: string;
+  /** Its chat is gone, so there is none to open. */
+  readonly deleted: boolean;
+}
+
+/** The record supplying this block, absent for legacy and synthetic content. */
+export interface SegmentSource {
+  /** The original block first, then any blocks folded into its drawing. */
+  blockAddresses?: readonly BlockAddress[];
+  sourceMessageId?: string;
+}
+
+export interface ToolSegment extends SegmentSource {
+  /** Carried into the Markdown bubble of a reply to the person. */
+  assistantImageContext?: AssistantMarkdownImageContext;
   id: string;
+  /** Only for locally addressing the card when two records reuse a tool id. */
+  imageCardId?: string;
   kind: "tool";
   toolName: string;
   // Precomputed display data (the raw harness input is no longer persisted): the
@@ -247,8 +274,19 @@ export interface ToolSegment {
   readonly connectorProposal?: ConnectorProposalStamp;
   readonly triggerProposal?: TriggerProposalStamp;
   readonly deferredTriggerProposal?: DeferredTriggerProposalStamp;
+  // A webhook the bot added, showed or asked for. Absent for every other call.
+  readonly webhook?: WebhookStamp;
+  // A message the call posted into a service: drawn as the message, with what
+  // became of it under it.
+  readonly connectorPost?: ConnectorPostStamp;
+  readonly reading?: "must_read" | "skippable";
+  // The one quiet line the call leaves in the conversation.
+  readonly connectorLine?: ConnectorLine;
+  // The outside message this call answers, which it folds with.
+  readonly answersEvent?: AnswersEvent;
   // The question or secret request this call raised for a person
-  // (`chat.subscribe@1.54`); its `input` or its `secret` is never null here.
+  // (`chat.subscribe@1.54`), or its request to hear more in a place: one of
+  // `input`, `secret` and `listening` is always there.
   // Absent for every other call and from an older host.
   readonly request?: ChatRequestStamp;
   // A sandbox the agent created, on the block the host writes for it beside
@@ -259,6 +297,14 @@ export interface ToolSegment {
   // (`chat.subscribe@1.61`). Routes the block to the skill card. Absent for
   // every call the agent made.
   readonly skillChange?: ToolCallSkillChange;
+  // Whose change that is, when one of the chat's workers made it: a segment the
+  // app lays into the turn it was made in, which no block of the chat holds.
+  // Absent for the agent's own.
+  readonly skillChangeBy?: SkillChangeWorker;
+  // Set with `skillChangeBy`: whether that change decided what waited on the
+  // skill. `skillChange` reads as any live change's, even when it left the
+  // skill as it was.
+  readonly skillChangeSettles?: boolean;
   // The person's message a send to them answers, as the host read it from the
   // conversation when it accepted the send (`chat.subscribe@1.52`). Absent for
   // every other call and from an older host.
@@ -387,7 +433,7 @@ export interface CommandSegment {
   parentId: string | null;
 }
 
-export interface SubagentSegment {
+export interface SubagentSegment extends SegmentSource {
   id: string;
   kind: "subagent";
   // A tool owning child blocks is re-cast as this card. Keep that tool's own
@@ -444,6 +490,9 @@ export interface ApprovalSegment {
   // as the permission card where it sits. Absent for every other prompt and
   // from an older host.
   readonly request?: ChatRequestStamp;
+  // How the change this prompt asked about ended (`chat.subscribe@1.74`).
+  // Absent until it has, for every other prompt and from an older host.
+  readonly connectorLine?: ConnectorLine;
 }
 
 export interface PlanSegmentModel {
@@ -484,7 +533,7 @@ export interface ArtifactSegmentChange {
  * title is available. `kind` is the segment
  * discriminant, so the artifact's own kind is named `artifactKind`.
  */
-export interface ArtifactOperationSegment {
+export interface ArtifactOperationSegment extends SegmentSource {
   id: string;
   kind: "artifact_operation";
   operation: ArtifactOperationAction;
@@ -518,12 +567,19 @@ export interface ArtifactChangeRow {
  */
 export type ArtifactChangeEntry = ArtifactFolderGrouping<ArtifactChangeRow>;
 
-export type MessageSegment =
+export type MessageSegment = SegmentContent & SegmentSource;
+
+type SegmentContent =
   | {
       id: string;
       kind: "text";
       markdown: string;
       externalReply?: ExternalReplyStamp;
+      /** Set on a message the bot posted into a service, drawn from its call. */
+      connectorPost?: ConnectorPostStamp;
+      reading?: "must_read" | "skippable";
+      /** The outside message it is about, which it folds with. */
+      answersEvent?: AnswersEvent;
       /**
        * The messages the person can send back with one click, on a bot's
        * message to the person the Focused view draws from its send. Absent
@@ -690,7 +746,7 @@ export type MessageSegment =
       isGenesisPin: boolean;
     };
 
-export interface InterviewSegment {
+export interface InterviewSegment extends SegmentSource {
   id: string;
   kind: "interview";
   /** Block status: "streaming" while pending, otherwise resolved/errored. */
@@ -704,13 +760,14 @@ export interface InterviewSegment {
   error: string | null;
   delivery: InterviewDeliveryProjection | null;
   /**
-   * True when this question was carried into a Cross Question fork without
-   * being answered (the host settles the copied block with a
-   * `forkedWithoutAnswer` marker). Rendered as inline reference — expanded,
-   * with carried-from-the-original copy — instead of a misleading
-   * "Answered 0 of N" summary.
+   * True when this question was carried into a fork without being answered
+   * (the host settles the copied block with a `forkedWithoutAnswer` marker).
+   * Rendered as inline reference — expanded, with carried-from-the-original
+   * copy — instead of a misleading "Answered 0 of N" summary.
    */
   forkedWithoutAnswer: boolean;
+  /** The outside message it is asked for, which it folds with. */
+  answersEvent?: AnswersEvent;
 }
 
 /**
@@ -826,11 +883,13 @@ export interface ChatMessageStoppedInfo {
    * boundary, not a response. A split turn's stamped row is sometimes a
    * content-less boundary marker synthesized after a trailing steer bubble -
    * its own `segments` are empty even though an earlier row in the same turn
-   * has real content. `false` drives "Stopped before responding"; `true`
+   * has real content. `false` drives a short Stop note; `true`
    * drives the full "Stopped · Nm Xs" footer even on a row with no segments
    * of its own.
    */
   readonly turnHadOutput: boolean;
+  /** A previous, interrupted part of the same answer already said something. */
+  readonly earlierReply?: true;
   /**
    * Every assistant segment in the turn, in order and BY REFERENCE. A
    * content-less boundary row's own segments can never supply copyable text,
@@ -863,6 +922,14 @@ export interface FoldedBackgroundEvent {
   readonly ending: BackgroundEventEnding;
 }
 
+/** One message Traycer sent the agent, in a row that draws a run of them. */
+export interface TraycerNotice {
+  /** The id of the notice's own row. */
+  readonly id: string;
+  readonly text: string;
+  readonly sentAt: number;
+}
+
 /**
  * The `statusLabel` of a person's message the host has and no turn has taken
  * yet: in the host's queue, waiting for a safe point in a running turn or for
@@ -875,6 +942,11 @@ export interface ChatMessage {
   readonly workingVerbSeed?: string;
   id: string;
   role: ChatMessageRole;
+  /**
+   * The row's words as plain text. Empty on another agent's message whose
+   * text the focused view was not sent: `structuredContent` says so
+   * (`isTextLeftOut`).
+   */
   content: string;
   segments: ReadonlyArray<MessageSegment>;
   /**
@@ -898,11 +970,41 @@ export interface ChatMessage {
    * Absent on every other row.
    */
   slackMessage?: SlackUserMessage;
+  outsideInputs?: {
+    readonly unloadedStarter?: string;
+    readonly origins: ReadonlyMap<string, string> | undefined;
+    readonly byRow: ReadonlyMap<
+      string,
+      { outsideOnly: boolean; target?: string }
+    >;
+  };
+  joiningOutside?: boolean;
+  excludedOutside?: true;
+  /** Drawn from the projected queue, including a waiting service message. */
+  queuedPrompt?: true;
+  /** A service message waiting for this bot's paused queue to resume. */
+  heldOutside?: true;
   /** Attributed vendor sender, present only on an external message. */
   externalMessage?: Pick<
     ExternalUserMessage,
-    "sender" | "replyable" | "late" | "occurredAt"
+    | "sender"
+    | "replyable"
+    | "late"
+    | "deliveryId"
+    | "occurredAt"
+    | "fromCreator"
+    | "place"
+    | "note"
+    | "event"
+    | "ended"
+    | "webhook"
   >;
+  /**
+   * The key of the turn that took in this webhook request, once that turn has
+   * ended by itself. Absent while the turn runs or is not loaded, when it was
+   * stopped, interrupted or failed, and on every other row.
+   */
+  finishedInTurn?: string;
   /**
    * The announcement this assistant row is, on a bot channel (Tracy Bots):
    * its kind and the one thing it points at. Absent on every other row.
@@ -945,7 +1047,8 @@ export interface ChatMessage {
   /**
    * The member who wrote this user row, in a bot conversation: what the
    * row's picture is hashed from when it has none, as everywhere else the
-   * member is drawn. Absent on every other row.
+   * member is drawn. For a message from outside, a key of its writer's own
+   * (`outside:`), never a member's id. Absent on every other row.
    */
   senderUserId?: string;
   structuredContent: JsonContent | null;
@@ -992,6 +1095,13 @@ export interface ChatMessage {
    * nothing in, and on the folded rows themselves, which leave the list.
    */
   foldedBackgroundEvents?: ReadonlyArray<FoldedBackgroundEvent>;
+  /**
+   * The notices this row draws, its own last: one, or a run of them with
+   * nothing between (`foldTraycerNoticeRows`). Absent on every other row.
+   */
+  traycerNotices?: ReadonlyArray<TraycerNotice>;
+  /** Drawn with a small gap under it, beside a notice from Traycer. */
+  closeToNext?: boolean;
   /**
    * The host turn this assistant row belongs to. Absent on user rows, on
    * synthesized event rows, and on records persisted before `turnId` existed.
@@ -1095,6 +1205,8 @@ export interface ChatMessage {
    * Absent on a single-record turn and on every other row.
    */
   turnMessageIds?: ReadonlyArray<string>;
+  /** One shared row order per split reply, including nested steers and hidden slices. */
+  splitTurnRowIds?: ReadonlyArray<string>;
   /**
    * Which record holds each of the turn's sends to the person, by tool block
    * id, on a turn folded from several records: a person's reaction names the
@@ -1102,6 +1214,14 @@ export interface ChatMessage {
    * turn, where every send is in `persistentMessageId`, and on every other row.
    */
   sendRecordIds?: ReadonlyMap<string, string>;
+  imageRecordIds?: ReadonlyMap<readonly ImageGenerationResult[], string>;
+  /**
+   * The bot's reactions of the row's whole turn, in the order they were
+   * saved, on every assistant row of a turn that made one inside a card, whose
+   * place in `segments` is the card's. Absent where the order of `segments` is
+   * the saved one.
+   */
+  savedReactions?: ReadonlyArray<ToolCallPersonReaction>;
   senderLabel: string | null;
   assistantMeta: AssistantTurnMeta | null;
   statusLabel: string | null;

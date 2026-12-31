@@ -6,6 +6,8 @@ const boot = vi.hoisted(() => ({
   request: vi.fn(),
   onRender: null as (() => void) | null,
   hostOptions: [] as unknown[],
+  setSharingEnvironment: vi.fn(),
+  setStagingBuild: vi.fn(),
 }));
 const sentrySdk = vi.hoisted(() => {
   const workerIntegration = { name: "WebWorker" };
@@ -70,31 +72,39 @@ async function mockGuiAppWithRealWindowLineage(): Promise<{
     typeof import("@/lib/host/window-lineage")
   >("@/lib/host/window-lineage");
   vi.doMock("@traycer-clients/gui-app", () => ({
+    APP_FONT_WAIT_LIMIT_MS: 0,
+    waitForAppFonts: () => Promise.resolve(),
     DESKTOP_RETENTION_PROFILE: {},
     MOBILE_RETENTION_PROFILE: {},
     TraycerApp: () => null,
     hostRpcRegistry: {},
     initializeWindowLineage: lineage.initializeWindowLineage,
+    setArtifactSharingDogfoodEnvironment: boot.setSharingEnvironment,
     setCanvasPageOpener: vi.fn(),
     setMobileApp: vi.fn(),
     setMobileAppPlatform: vi.fn(),
     setNativeCompositionEnd: vi.fn(),
     setPhoneLayoutOnly: vi.fn(),
+    setPhoneStagingBuild: boot.setStagingBuild,
     setRetentionProfile: vi.fn(),
   }));
   return lineage;
 }
 
 vi.mock("@traycer-clients/gui-app", () => ({
+  APP_FONT_WAIT_LIMIT_MS: 0,
+  waitForAppFonts: () => Promise.resolve(),
   DESKTOP_RETENTION_PROFILE: {},
   MOBILE_RETENTION_PROFILE: {},
   TraycerApp: () => null,
   hostRpcRegistry: {},
+  setArtifactSharingDogfoodEnvironment: vi.fn(),
   setCanvasPageOpener: vi.fn(),
   setMobileApp: vi.fn(),
   setMobileAppPlatform: vi.fn(),
   setNativeCompositionEnd: vi.fn(),
   setPhoneLayoutOnly: vi.fn(),
+  setPhoneStagingBuild: vi.fn(),
   setRetentionProfile: vi.fn(),
 }));
 vi.mock("@traycer-clients/shared/host-client/remote-fetcher", () => ({
@@ -148,6 +158,10 @@ vi.mock("../src/link-login-deep-links", () => ({
     start(): void {}
   },
 }));
+vi.mock("../src/covered-areas", () => ({
+  CoveredAreasNative: {},
+  startCoveredAreas: vi.fn(),
+}));
 vi.mock("../src/status-bar-tap", () => ({ MobileStatusBarTap: class {} }));
 vi.mock("../src/system-back", () => ({ MobileSystemBack: class {} }));
 vi.mock("../src/system-gesture-insets", () => ({
@@ -182,6 +196,8 @@ afterEach(() => {
   boot.onRender = null;
   boot.request.mockReset();
   boot.hostOptions = [];
+  boot.setSharingEnvironment.mockReset();
+  boot.setStagingBuild.mockReset();
   window.sessionStorage.removeItem(WINDOW_LINEAGE_KEY);
   window.name = "";
   document.head.replaceChildren();
@@ -235,6 +251,21 @@ describe("mobile entry fetch installation", () => {
       expect(sentrySdk.addIntegration).toHaveBeenCalledWith(
         sentrySdk.workerIntegration,
       );
+      const { listVolume } =
+        await import("@traycer/protocol/common/list-volume");
+      const visibility = vi.spyOn(document, "visibilityState", "get");
+      try {
+        visibility.mockReturnValue("visible");
+        expect(listVolume.header("phone-fleet:timer", true)).toContain(
+          ";active;",
+        );
+        visibility.mockReturnValue("hidden");
+        expect(listVolume.header("phone-fleet:timer", true)).toContain(
+          ";idle;",
+        );
+      } finally {
+        visibility.mockRestore();
+      }
       const installedFetch = window.fetch;
       expect(installedFetch).not.toBe(nativePlatformFetch);
       const response = await installedFetch("https://authn.example.invalid/", {
@@ -298,6 +329,11 @@ describe("mobile entry fetch installation", () => {
       expect(sentrySdk.addIntegration.mock.calls.length).toBe(integrationCalls);
       expect(window.fetch).toBe(webPlatformFetch);
       await webRender.rendered;
+      expect(boot.setStagingBuild.mock.calls).toEqual([
+        [false],
+        [false],
+        [false],
+      ]);
     } finally {
       globalThis.fetch = originalFetch;
       window.fetch = originalFetch;
@@ -327,6 +363,10 @@ describe("a staging entry's runner host", () => {
     await import("../src/web/main");
     await rendered.rendered;
 
+    expect(boot.setSharingEnvironment).toHaveBeenCalledExactlyOnceWith(
+      "staging",
+    );
+    expect(boot.setStagingBuild).toHaveBeenCalledExactlyOnceWith(true);
     expect(boot.hostOptions).toHaveLength(1);
     const options = boot.hostOptions[0];
     if (typeof options !== "object" || options === null) {

@@ -201,11 +201,25 @@ export function captureMarkedStageProof(
   return { state, raw, proved: current, boundary, presence, release };
 }
 
+/** Each part of a driver's authority, named as a refused proof's log line names it. */
+type DriverAuthorityChecks = Readonly<
+  Record<
+    | "operation"
+    | "reservation"
+    | "bridge"
+    | "account"
+    | "admission"
+    | "clearRevision",
+    boolean
+  >
+>;
+
 interface DriverAuthority {
   readonly accountId: string;
   readonly revision: number;
   readonly writeId: number;
   readonly port: PendingLandingReturnPort;
+  readonly checks: () => DriverAuthorityChecks;
   readonly current: () => boolean;
 }
 
@@ -243,19 +257,21 @@ function captureDriverAuthority(
     });
     return null;
   }
-  const current = (): boolean => {
+  const checks = (): DriverAuthorityChecks => {
     const now = desktopWriteAdmission();
-    return (
-      operationCurrent() &&
-      reservation() &&
-      bridgeCurrent() &&
-      accountCurrent() &&
-      now?.accountId === accountId &&
-      (now.writeAdmissionId ?? now.admissionId) === writeId &&
-      currentDesktopClearRevision() === revision
-    );
+    return {
+      operation: operationCurrent(),
+      reservation: reservation(),
+      bridge: bridgeCurrent(),
+      account: accountCurrent(),
+      admission:
+        now?.accountId === accountId &&
+        (now.writeAdmissionId ?? now.admissionId) === writeId,
+      clearRevision: currentDesktopClearRevision() === revision,
+    };
   };
-  return { accountId, revision, writeId, port, current };
+  const current = (): boolean => Object.values(checks()).every(Boolean);
+  return { accountId, revision, writeId, port, checks, current };
 }
 
 function validWriteId(writeId: number | undefined): writeId is number {
@@ -351,7 +367,8 @@ function captureMarkedPendingDriverProof(
       logLandingSendStop("driver-proof-null", {
         pendingId: send.id,
         check: "selection",
-        authority: authority(),
+        ...captured.checks(),
+        selected: selected(),
       });
       return null;
     }

@@ -26,10 +26,11 @@ function ComposerContentRendererBase(
   const imageAtoms = useMemo(() => collectImageAtoms(content), [content]);
   const context = useMemo(
     () => ({
+      draft: variant === "draft",
       imageLabelsById: buildImageAttachmentDisplayLabels(imageAtoms),
       profile,
     }),
-    [imageAtoms, profile],
+    [imageAtoms, profile, variant],
   );
 
   const children = topNodes.map((node, i) => {
@@ -49,6 +50,20 @@ function ComposerContentRendererBase(
     });
   });
 
+  // The live editor keeps a writable paragraph after a final block.
+  const last = topNodes.at(-1)?.type;
+  if (
+    variant === "draft" &&
+    last !== undefined &&
+    last !== "paragraph" &&
+    last !== "skillReview"
+  ) {
+    children.push(
+      <p key="trailing">
+        <br />
+      </p>,
+    );
+  }
   return profile.renderRoot({ children, className, testId });
 }
 

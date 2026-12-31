@@ -27,6 +27,11 @@ export function projectRoutedStore(name: string, project: () => void): void {
   }
 }
 
+/** Whether what `name`'s store holds now is only shown, not written to main. */
+export function isProjectingRoutedStore(name: string): boolean {
+  return projecting.has(name);
+}
+
 type Mutators = [StoreMutatorIdentifier, unknown][];
 
 /** Re-read a persisted store's record through zustand's own rehydrate. */

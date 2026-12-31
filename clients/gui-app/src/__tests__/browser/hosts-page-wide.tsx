@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { LazyMotion, domAnimation } from "motion/react";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
@@ -36,6 +36,7 @@ import { useSettingsStore } from "@/stores/settings/settings-store";
 import { FIXTURE_LOCAL_HOST } from "./listed-tasks-seed";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * The Settings tab's Hosts page as wide as a window makes it: the side strip
@@ -52,9 +53,9 @@ const params = new URLSearchParams(window.location.search);
 const PAGE = params.get("page") === "general" ? "general" : "hosts";
 const DENSITY = params.get("density") === "compact" ? "compact" : "relaxed";
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const duplicateNames = params.get("duplicates") === "1";
+
+const queryClient = createPageQueryClient();
 
 const runnerHost = new MockRunnerHost({
   signInUrl: "http://127.0.0.1:9/sign-in",
@@ -77,33 +78,36 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
 function computer(input: {
   readonly hostId: string;
   readonly name: string;
-  readonly isThisMac: boolean;
+  readonly isLocal: boolean;
   readonly isStillLocal: boolean;
   readonly online: boolean;
 }): HostListRowItem {
+  const computerLabel = duplicateNames ? "This computer" : "This Mac";
+  const localLabel = input.isLocal ? computerLabel : null;
+  const update = duplicateNames && input.isLocal;
   return {
     hostId: input.hostId,
     name: input.name,
     shortId: input.hostId.slice(0, 4),
-    isDuplicateName: false,
+    isDuplicateName: duplicateNames && !input.isStillLocal,
     displayLabel: input.name,
     kind: "computer",
     isStillLocal: input.isStillLocal,
-    isThisMac: input.isThisMac,
-    platformLabel: "macOS",
+    localLabel,
+    platformLabel: duplicateNames ? "Linux" : "macOS",
     dotTone: input.online ? "online" : "offline",
     isOnline: input.online,
-    statusWord: null,
+    statusWord: duplicateNames ? localLabel : null,
     sandboxState: null,
     sandboxBucket: null,
     isAutomationSandbox: false,
     sandboxSummary: null,
     currentVersion: "2.0.0",
     desiredVersion: null,
-    latestAvailableVersion: null,
+    latestAvailableVersion: update ? "2.1.0" : null,
     updatesExternallyManaged: false,
     policyRoute: { kind: "registry" },
-    canUpdate: false,
+    canUpdate: update,
     isQueuedForUpdate: false,
     versionFacts: null,
     hasDifferences: false,
@@ -113,15 +117,15 @@ function computer(input: {
 const ENV_HOSTS: readonly HostListRowItem[] = [
   computer({
     hostId: "mac-1111",
-    name: "Studio-MacBook-Pro.local",
-    isThisMac: true,
+    name: duplicateNames ? "Dev" : "Studio-MacBook-Pro.local",
+    isLocal: true,
     isStillLocal: false,
     online: true,
   }),
   computer({
     hostId: "box-2222",
-    name: "build-box",
-    isThisMac: false,
+    name: duplicateNames ? "Dev" : "build-box",
+    isLocal: false,
     isStillLocal: false,
     online: true,
   }),
@@ -131,7 +135,7 @@ const STILL_LOCAL_HOSTS: readonly HostListRowItem[] = [
   computer({
     hostId: "old-3333",
     name: "old-laptop",
-    isThisMac: false,
+    isLocal: false,
     isStillLocal: true,
     online: false,
   }),
@@ -142,11 +146,7 @@ const PRESENTATION = buildHostsListPresentation({
   envHosts: ENV_HOSTS,
   stillLocalHosts: STILL_LOCAL_HOSTS,
   query: "",
-  differs: false,
-  hostFilter: null,
-  hostFilterLabel: null,
-  stickHostId: null,
-  summaryByHostId: new Map(),
+  ownOnly: false,
   listSegment: "computers",
   suspendedExpanded: false,
   offlineShown: 0,
@@ -171,13 +171,8 @@ const BODIES: HostOverviewTabBodies = {
     "Keeps running after you quit Traycer, so agents on this computer carry on.",
     "Version 2.0.0, installed from the Traycer release channel.",
   ]),
+  running: textBody("running", ["Running"]),
   updates: textBody("updates", ["Updates"]),
-  providers: textBody("providers", ["Providers"]),
-  variables: textBody("variables", ["Variables & shell"]),
-  worktrees: textBody("worktrees", [
-    "Cleanup · On · 1d    Agent worktrees · Allow    Missing folders · Recover",
-    "No worktrees match these filters.",
-  ]),
   ports: textBody("ports", ["Ports"]),
   simulators: textBody("simulators", ["Simulators"]),
   data: textBody("data", ["Data"]),
@@ -186,7 +181,7 @@ const BODIES: HostOverviewTabBodies = {
 
 export function DetailPane(): ReactNode {
   const isMobile = useIsMobileViewport();
-  const [tab, setTab] = useState<HostOverviewTab>("worktrees");
+  const [tab, setTab] = useState<HostOverviewTab>("ports");
   return (
     <div
       data-testid="fixture-host-detail"
@@ -205,6 +200,7 @@ export function DetailPane(): ReactNode {
         onSelectTab={setTab}
         isMobile={isMobile}
         badges={NO_HOST_OVERVIEW_TAB_BADGES}
+        notices={null}
         bodies={BODIES}
       />
     </div>
@@ -243,18 +239,17 @@ export function HostsContent(): ReactNode {
           presentation={PRESENTATION}
           selectedHostId="mac-1111"
           query=""
-          differs={false}
+          ownOnly={false}
           listSegment="computers"
-          canEdit
           reveal={null}
           onQueryChange={() => undefined}
-          onToggleDiffers={() => undefined}
-          onClearHostFilter={() => undefined}
+          onOwnOnlyChange={() => undefined}
           onSelectListSegment={() => undefined}
           onSelectHost={() => setMobileDetailOpen(true)}
           onExpandSuspended={() => undefined}
           onShowMoreOffline={() => undefined}
           onShowLocalOffline={() => undefined}
+          onFoldGroup={() => undefined}
           onOpenRemoveOffline={() => undefined}
         />
       }

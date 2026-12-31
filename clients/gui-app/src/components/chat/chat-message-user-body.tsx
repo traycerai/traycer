@@ -5,7 +5,6 @@ import {
   ChevronUp,
   Copy,
   ImagePlus,
-  Info,
   MoreHorizontal,
   Pencil,
   SendHorizontal,
@@ -15,6 +14,7 @@ import {
 import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/system-sender";
 import { peerSenderTitle } from "@traycer/protocol/agent/agent-sender-reservation";
 import { useSampledNow } from "@/lib/relative-time";
+import { ConnectionNote } from "@/components/chat/connection-note";
 import { CourierQuoteStrip } from "@/components/courier/courier-quote-strip";
 import { ReplyQuoteEditCard } from "@/components/courier/courier-reply-edit";
 import { useReplyQuoteEdit } from "@/components/courier/use-reply-quote-edit";
@@ -30,8 +30,20 @@ import {
 } from "@/components/courier/courier-reply-quote";
 import {
   useChatQuoteJump,
+  useReplyQuoteSettlement,
   useReplyQuotePersonAuthor,
 } from "@/components/chat/chat-quote-jump";
+import {
+  NO_QUOTED_ANSWERER,
+  quotedAnswererOf,
+  useQuotedAnswerPeople,
+  userMessageDisplayContent,
+  type QuotedAnswerer,
+} from "@/components/chat/drawn-reply-quote";
+import {
+  useInDetailedView,
+  useReplyQuoteBot,
+} from "@/components/courier/detailed-bot-context";
 import {
   use,
   useCallback,
@@ -43,8 +55,11 @@ import {
   type ChangeEvent,
   type ReactNode,
 } from "react";
+import type { WebhookRequestDrawing } from "@traycer/protocol/environment/connector-webhooks";
+import { connectorHeaderLabel } from "@traycer/protocol/environment/connector-provider-labels";
 import type { KeyboardEvent } from "react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import type { ExternalMessageNote } from "@traycer/protocol/persistence/epic/outside-conversation";
 import {
   ComposerPromptEditor,
   type ComposerPromptEditorHandle,
@@ -54,8 +69,14 @@ import { REFUSING_DROP_ZONE_PROPS } from "@/components/chat/composer/composer-dr
 import { ComposerContentRenderer } from "@/components/chat/composer/content-renderer";
 import { createComposerPickerStore } from "@/components/chat/composer/picker/composer-picker-store";
 import { useComposerPickerItems } from "@/components/chat/composer/picker/use-composer-picker-items";
+import { useChatAgentSkillsScope } from "@/hooks/harnesses/use-agent-skills-query";
 import { NO_LOCAL_SLASH_COMMANDS } from "@/hooks/composer/use-slash-commands";
 import { Button } from "@/components/ui/button";
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/components/ui/popover";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -65,29 +86,24 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
-import {
-  TabHostContext,
-  useTabHostId,
-} from "@/components/epic-canvas/hooks/use-tab-host-id";
-import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
+import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
-import { useOpenA2AMessagePeer } from "@/hooks/agent/use-open-a2a-message-peer";
-import {
-  composerClipboardPlainText,
-  copyComposerContentToClipboard,
-} from "@/lib/composer/composer-clipboard";
-import { bytesToBase64 } from "@/lib/composer/image-base64";
-import {
-  containsImageAtoms,
-  hashOnlyImageHashes,
-  inlineHashOnlyImageBytes,
-  omitImageAtomsByHash,
-} from "@/lib/composer/image-atoms";
+import { composerClipboardPlainText } from "@/lib/composer/composer-clipboard";
 import { useA2AMessagePeer } from "@/hooks/agent/use-a2a-message-peer";
-import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
+import type { ChatNameJump } from "@/components/epic-canvas/dnd/dnd";
 import { cn } from "@/lib/utils";
+import { toast } from "sonner";
+import { ChatSendButton } from "@/components/chat/chat-send-button";
+import { useChatSendOffReason } from "@/components/chat/chat-send-off-reason-context";
 import { useCourierSkin } from "@/components/courier/courier-skin-context";
-import { useCourierOtherPerson } from "@/components/courier/courier-other-person";
+import {
+  CourierOtherPersonContext,
+  useCourierOtherPerson,
+} from "@/components/courier/courier-other-person";
+import {
+  CourierPersonAvatar,
+  FACE_COLUMN,
+} from "@/components/courier/courier-row-author";
 import {
   BubbleActionButton,
   CourierBubbleActions,
@@ -100,7 +116,10 @@ import {
   useCourierPointerBubbles,
   useCourierTouchLine,
 } from "@/components/courier/use-courier-touch-line";
-import { COURIER_PERSON_BUBBLE_WIDTH } from "@/components/courier/courier-cards";
+import {
+  COURIER_DOTS_INSET,
+  COURIER_PERSON_BUBBLE_WIDTH,
+} from "@/components/courier/courier-cards";
 import {
   CourierStampedBubble,
   type CourierBubbleWaiting,
@@ -111,17 +130,55 @@ import {
   useCourierChatScope,
   type CourierChatScope,
 } from "@/components/courier/courier-chat-scope";
+import { courierIncidentsOf } from "@/components/courier/courier-incidents";
+import { CourierQuietLine } from "@/components/courier/courier-quiet-line";
 import { CourierThreadChip } from "@/components/courier/courier-thread-chips";
 import { CourierPersonMessageReaction } from "@/components/courier/courier-reaction-marks";
-import { SlackMark } from "@/components/icons/slack-mark";
-import { externalSenderName } from "@/components/chat/external-sender-label";
+import { ActivityTabContentContext } from "@/components/courier/outside-activity-context";
+import { useOutsideConversation } from "@/components/courier/outside-conversation-context";
+import { ConversationWords } from "@/components/chat/conversation-words";
+import { externalBatchContent } from "@/components/chat/external-batch-content";
+import { externalMessageLinks } from "@/components/chat/external-message-links";
+import {
+  hasOpenCard,
+  missedIncidentsOf,
+  type MissedIncidents,
+} from "@/components/chat/missed-incidents";
+import { MissedIncidentsCard } from "@/components/chat/missed-incidents-view";
+import {
+  ExternalEventCard,
+  IncidentsCard,
+  TriedEventCard,
+} from "@/components/chat/external-event-card";
+import {
+  drawnExternalEvent,
+  drawnTriedEvent,
+  externalBatchLine,
+  externalHead,
+  externalNoteSentence,
+  externalSenderName,
+  isOutsidePerson,
+  isConnectionNote,
+  isExternalNoteLine,
+  omittedSlackFileNames,
+  slackSenderName,
+  type ExternalEvent,
+  userMessageShownSentAt,
+} from "@/components/chat/external-sender-label";
+import { NumberedPlace } from "@/components/chat/numbered-place";
+import { outsideBotName, useOutsideBot } from "@/components/chat/outside-bot";
+import { ConnectorMarkImage } from "@/components/settings/environment/connector-mark";
 import { ExternalProviderMark } from "@/components/task-bots/external-provider-mark";
 import { collapseToSingleLine } from "@/lib/text/format-single-line";
 import { deriveA2AReceivedCollapsibleKey } from "@/components/chat/chat-collapsible-key";
 import { moveChatTimelineScroller } from "@/components/chat/chat-timeline-follow-latch";
 import {
   chatFindA2AReceivedBodyUnitId,
+  chatFindAnnotationsUnitId,
   chatFindMessageContentUnitId,
+  chatFindMessageSenderUnitId,
+  chatFindOmittedFilesUnitId,
+  chatFindReplyQuoteUnitId,
 } from "@/components/chat/chat-find";
 import type {
   ChatMessage as ChatMessageModel,
@@ -132,8 +189,10 @@ import {
   useSetA2AReceivedOpen,
 } from "@/stores/chats/a2a-open-store-context";
 import {
+  useCardFind,
   useChatCollapsibleTileInstanceId,
   useChatFindForcedOpen,
+  useOpenedByFind,
   useSetChatFindForcedOpen,
 } from "@/stores/chats/chat-find-force-store-context";
 import type {
@@ -148,7 +207,20 @@ import {
   type UserRowStatus,
 } from "./user-row-status-label";
 import { useSentMessageSelection } from "./sent-message-selection";
-import { useWaitingSend, type WaitingSendOffer } from "./waiting-send-context";
+import {
+  useSentImageBytesResolver,
+  useUserMessageCopy,
+} from "./use-user-message-copy";
+import {
+  type HeldSend,
+  type LocalSend,
+  type ReconnectingSend,
+  type UnsentSend,
+  useHeldSend,
+  useUnsentSend,
+  useWaitingSend,
+  type WaitingSendOffer,
+} from "./waiting-send-context";
 import {
   createSentImageBytes,
   SentImageBytesContext,
@@ -167,16 +239,21 @@ import { usePaneFocused } from "@/components/epic-tabs/pane-visibility-context";
 import { LivePulse } from "@/components/ui/live-pulse";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { A2APeerPicture } from "./segments/a2a-peer-picture";
-import { AgentHeaderLink } from "./segments/agent-header-link";
+import { A2APeerLink } from "./segments/a2a-peer-link";
 import { AgentMessageBody } from "./segments/agent-message-body";
 import {
   ReplyExpectedIcon,
   ReplyExpectedNote,
 } from "./segments/reply-expected";
 import { SegmentCard } from "./segments/segment-card";
-import { InterviewMarkdown } from "./segments/interview-visuals";
-import { OutcomeLine } from "./segments/request-shell";
+import { TraycerNotices } from "./segments/traycer-notices";
+import { WebhookRequest } from "./segments/webhook/webhook-request";
+import {
+  webhookRequestCopyText,
+  webhookRequestParts,
+} from "./segments/webhook/webhook-request-parts";
 import { outcomeLook } from "./segments/request-look";
+import { denialNote } from "./segments/request-card-text";
 import {
   requestIdOfAnswerMessage,
   useRecordedRequest,
@@ -190,7 +267,6 @@ import { AccentDot } from "@/components/providers/accent-dot";
 import { HarnessIcon } from "@/components/home/pickers/harness-icon";
 import type { ProviderId } from "@/components/home/data/landing-options";
 import type { ReplyQuoteTarget } from "@/components/epic-canvas/renderers/chat-tile-jump-logic";
-import { reportableErrorToast } from "@/lib/reportable-error-toast";
 import { useCourierCopiedToast } from "@/components/courier/use-copy-text-entry";
 import {
   composerAttachmentsHoldSend,
@@ -200,14 +276,11 @@ import { useTypedPathsReach } from "@/hooks/composer/use-typed-paths-reach";
 import { containsPendingFileAttachment } from "@/lib/composer/file-attachments";
 import { useComposerPendingImageIngest } from "@/hooks/composer/use-composer-pending-image-ingest";
 import { useWorkspaceMentionRoots } from "@/hooks/composer/use-workspace-mention-roots";
-import { useEpicAttachmentBytesPresence } from "@/lib/attachments/use-attachment-blob-src";
+import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import {
   hasLandingImageBytes,
   landingImageWithheld,
 } from "@/lib/composer/landing-image-store";
-import { useChatAttachmentByteReader } from "@/lib/attachments/use-chat-image-fetcher";
-import { draftImageByteTargetForHost } from "@/lib/drafts/draft-image-byte-target";
-import { resolveDraftImageBytes } from "@/lib/drafts/resolve-draft-image-bytes";
 import { useRunnerHost } from "@/providers/use-runner-host";
 import { usePersonIdentityResolver } from "@/hooks/identity/use-person-identity";
 
@@ -221,32 +294,9 @@ function visibleUserSteerBadge(
   return message.steerBadge;
 }
 
-function userMessageDisplayContent(
-  message: ChatMessageModel,
-): JsonContent | null {
-  if (message.structuredContent === null) return null;
-  const hashes = new Set(
-    (message.browserAnnotations ?? []).flatMap((annotation) =>
-      annotation.imageHash === null ? [] : [annotation.imageHash],
-    ),
-  );
-  return omitImageAtomsByHash(message.structuredContent, hashes);
-}
-
 // Keep long prompts compact: ~3-4 lines (leading-7 ≈ 28px/line) stay visible
 // before the bubble clamps and fades, with "Show more" revealing the rest.
 const DISPLAY_MAX_HEIGHT_PX = 120;
-
-const COPIED_RESET_MS = 1600;
-
-const handleCopyError = (): void => {
-  reportableErrorToast("Couldn't copy to clipboard.", undefined, {
-    title: "Could not copy to clipboard",
-    message: null,
-    code: null,
-    source: "Clipboard",
-  });
-};
 
 interface UserBodyProps {
   message: ChatMessageModel;
@@ -281,7 +331,7 @@ export function UserMessageBody({
 
   if (message.externalMessage !== undefined) {
     return (
-      <ExternalMessageDisplayView
+      <ExternalMessageView
         message={message}
         external={message.externalMessage}
       />
@@ -293,6 +343,15 @@ export function UserMessageBody({
       <CourierUserMessageEditor editing={editing} />
     ) : (
       <InlineUserMessageEditor editing={editing} />
+    );
+  }
+
+  const tried = drawnTriedEvent(message);
+  if (tried !== null) {
+    return (
+      <EventCardColumn>
+        <TriedEventCard messageId={message.id} tried={tried} />
+      </EventCardColumn>
     );
   }
 
@@ -317,10 +376,7 @@ export function UserMessageBody({
   if (message.agentSenderInfo?.agentId === TRAYCER_SYSTEM_SENDER_AGENT_ID) {
     const answeredRequestId = requestIdOfAnswerMessage(message.id);
     return answeredRequestId === null ? (
-      <TraycerNoticeLine
-        messageText={message.content}
-        sentAt={message.sentAt ?? message.createdAt}
-      />
+      <TraycerNotices message={message} />
     ) : (
       <RequestAnswerBubble
         messageId={message.id}
@@ -350,23 +406,197 @@ export function UserMessageBody({
     );
   }
 
-  return <UserMessageDisplayView message={message} actions={actions} />;
+  return (
+    <UserMessageDisplayView message={message} actions={actions} batch={false} />
+  );
 }
 
-function ExternalMessageDisplayView(props: {
+interface ExternalMessageProps {
   readonly message: ChatMessageModel;
   readonly external: NonNullable<ChatMessageModel["externalMessage"]>;
+}
+
+/** An outside message: an event's card, one of many, the line of several, or its text. */
+function ExternalMessageView(props: ExternalMessageProps): ReactNode {
+  const { message, external } = props;
+  const courierSkin = useCourierSkin();
+  const otherPerson = useCourierOtherPerson();
+  const incidents = courierIncidentsOf(message);
+  if (incidents !== null) {
+    return (
+      <EventCardColumn>
+        <IncidentsCard
+          messageId={message.id}
+          provider={external.sender.provider}
+          incidents={incidents}
+        />
+      </EventCardColumn>
+    );
+  }
+  const event = drawnExternalEvent(message);
+  if (event !== null) {
+    return (
+      <ExternalEventDisplayView
+        message={message}
+        sender={external.sender}
+        event={event}
+      />
+    );
+  }
+  const missed = missedIncidentsOf(message);
+  if (missed !== null) {
+    return (
+      <MissedIncidentsView
+        message={message}
+        provider={external.sender.provider}
+        missed={missed}
+      />
+    );
+  }
+  const line = externalBatchLine(message);
+  if (line === null) {
+    return (
+      // The Detailed view moves only what a person wrote to the start.
+      <CourierOtherPersonContext value={courierSkin || otherPerson}>
+        <ExternalMessageDisplayView {...props} />
+      </CourierOtherPersonContext>
+    );
+  }
+  return (
+    <CourierOtherPersonContext value>
+      <ExternalBatchDisplayView
+        messageId={message.id}
+        provider={external.sender.provider}
+        line={line}
+      >
+        <UserMessageDisplayView message={message} actions={null} batch />
+      </ExternalBatchDisplayView>
+    </CourierOtherPersonContext>
+  );
+}
+
+/** Incidents nobody was told of in time: a card of the open ones over the line of the rest. */
+function MissedIncidentsView(props: {
+  readonly message: ChatMessageModel;
+  readonly provider: string;
+  readonly missed: MissedIncidents;
 }): ReactNode {
+  const { provider, missed } = props;
+  const messageId = props.message.id;
+  return (
+    <CourierOtherPersonContext value>
+      <div className="flex w-full min-w-0 flex-col gap-1.5">
+        {hasOpenCard(missed) ? (
+          <MissedIncidentsCard
+            messageId={messageId}
+            provider={provider}
+            kind="open"
+            incidents={missed.open}
+            more={missed.openMore}
+          />
+        ) : null}
+        {missed.resolvedLine === null ? null : (
+          <ExternalBatchDisplayView
+            messageId={messageId}
+            provider={provider}
+            line={missed.resolvedLine}
+          >
+            <MissedIncidentsCard
+              messageId={messageId}
+              provider={provider}
+              kind="resolved"
+              incidents={missed.resolved}
+              more={missed.resolvedMore}
+            />
+          </ExternalBatchDisplayView>
+        )}
+      </div>
+    </CourierOtherPersonContext>
+  );
+}
+
+/** A card nobody in this chat wrote, where the others' messages stand. */
+function EventCardColumn(props: { readonly children: ReactNode }): ReactNode {
+  return (
+    <CourierOtherPersonContext value>
+      <div className="w-full max-w-160 min-w-0 self-start">
+        {props.children}
+      </div>
+    </CourierOtherPersonContext>
+  );
+}
+
+/** Several events told in one message: one quiet line that opens to them. */
+function ExternalBatchDisplayView(props: {
+  readonly messageId: string;
+  readonly provider: string;
+  readonly line: string;
+  readonly children: ReactNode;
+}): ReactNode {
+  const { messageId, provider, line } = props;
+  const [open, setOpen] = useOpenedByFind(
+    useCardFind(messageId),
+    useState(false),
+  );
+  return (
+    <div className="flex w-full min-w-0 flex-col gap-1.5">
+      <CourierQuietLine
+        provider={provider}
+        text={line}
+        findUnitId={chatFindMessageSenderUnitId(messageId)}
+        onOpen={() => setOpen(!open)}
+        expanded={open}
+      />
+      {open ? props.children : null}
+    </div>
+  );
+}
+
+function ExternalMessageDisplayView(props: ExternalMessageProps): ReactNode {
   const { message, external } = props;
   // A bot's conversation draws the time inside the bubble instead.
   const courierSkin = useCourierSkin();
-  return (
+  if (external.webhook !== undefined) {
+    return (
+      <WebhookMessageDisplayView message={message} request={external.webhook} />
+    );
+  }
+  const { note } = external;
+  if (note !== undefined && isConnectionNote(message))
+    return (
+      <ConnectionNote messageId={message.id} external={external} note={note} />
+    );
+  const senderUnitId = chatFindMessageSenderUnitId(message.id);
+  const line = isExternalNoteLine(message);
+  const row = (
     <div className="flex min-w-0 w-full flex-col gap-1.5">
-      <div className="flex min-w-0 items-center gap-1.5 text-ui-sm">
+      <div
+        className={cn(
+          "flex min-w-0 gap-1.5 text-ui-sm text-muted-foreground",
+          // A note wraps, with the mark on its first line.
+          note === undefined ? "items-center" : "items-start *:first:mt-0.5",
+        )}
+      >
         <ExternalProviderMark provider={external.sender.provider} />
-        <span className="min-w-0 flex-1 truncate font-medium text-foreground">
-          {externalSenderName(external.sender)}
-        </span>
+        {note === undefined ? (
+          <span
+            data-chat-find-unit={senderUnitId}
+            className={cn("flex min-w-0", !courierSkin && "flex-1")}
+          >
+            <ExternalMessageHead external={external} />
+          </span>
+        ) : (
+          <span
+            data-chat-find-unit={senderUnitId}
+            className={cn("min-w-0 wrap-anywhere", !courierSkin && "flex-1")}
+          >
+            <ExternalNoteWords
+              external={external}
+              note={note}
+              content={message.content}
+            />
+          </span>
+        )}
         {courierSkin ? null : (
           <ChatMessageTimestamp
             timestamp={userMessageShownSentAt(message)}
@@ -375,8 +605,276 @@ function ExternalMessageDisplayView(props: {
           />
         )}
       </div>
-      <UserMessageDisplayView message={message} actions={null} />
+      {line ? null : (
+        <UserMessageDisplayView
+          message={message}
+          actions={null}
+          batch={false}
+        />
+      )}
     </div>
+  );
+  // The focused timeline supplies its own face at the start of each run.
+  const hasRowAuthor = courierSkin && !use(ActivityTabContentContext);
+  if (hasRowAuthor || line || !isOutsidePerson(external.sender)) return row;
+  return <OutsideWriter message={message}>{row}</OutsideWriter>;
+}
+
+/** In Detailed and the activity tab, a person's message starts beside their picture. */
+function OutsideWriter(props: {
+  readonly message: ChatMessageModel;
+  readonly children: ReactNode;
+}): ReactNode {
+  return (
+    <div className="flex w-full min-w-0 gap-2" data-outside-writer="">
+      <div className={FACE_COLUMN}>
+        <CourierPersonAvatar
+          message={props.message}
+          memberId={null}
+          named={false}
+        />
+      </div>
+      <CourierOtherPersonContext value>
+        {props.children}
+      </CourierOtherPersonContext>
+    </div>
+  );
+}
+
+/** Who wrote a message, and where. Cut short, it keeps the place's number. */
+function ExternalMessageHead(props: {
+  readonly external: NonNullable<ChatMessageModel["externalMessage"]>;
+}): ReactNode {
+  const { sender } = props.external;
+  const { place, isReference, number } = externalHead(props.external);
+  const writer = (
+    <ExternalWriter name={externalSenderName(sender)} detail={sender.detail} />
+  );
+  if (isReference)
+    return (
+      <span className="min-w-0 truncate">
+        <span className="inline-flex max-w-full align-bottom">
+          <span className="min-w-0 truncate">{writer}</span>
+          <span className="shrink-0 whitespace-pre">{place}</span>
+        </span>
+      </span>
+    );
+  if (number === null)
+    return (
+      <span className="min-w-0 truncate">
+        <ConversationWords lead={writer} text={place} tail={null} />
+      </span>
+    );
+  return (
+    <NumberedPlace number={number}>
+      {writer}
+      {place}
+    </NumberedPlace>
+  );
+}
+
+function ExternalWriter(props: {
+  readonly name: string;
+  readonly detail: string | undefined;
+}): ReactNode {
+  const detail = connectorHeaderLabel(props.detail ?? "");
+  if (detail === "")
+    return <span className="font-medium text-foreground">{props.name}</span>;
+  return (
+    <Popover>
+      <PopoverTrigger asChild>
+        <Button
+          type="button"
+          variant="name-link"
+          size="inline"
+          className="max-w-full"
+          data-find-include="true"
+        >
+          <span className="truncate font-medium text-foreground">
+            {props.name}
+          </span>
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent side="top" align="start" aria-label={props.name}>
+        <p className="wrap-anywhere">{detail}</p>
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+function ExternalNoteWords(props: {
+  readonly external: NonNullable<ChatMessageModel["externalMessage"]>;
+  readonly note: ExternalMessageNote;
+  readonly content: string;
+}): ReactNode {
+  const bot = useOutsideBot();
+  const { who, words } = externalNoteSentence(
+    props.external,
+    props.note,
+    outsideBotName(bot),
+    props.content,
+  );
+  return (
+    <>
+      {who === null ? null : (
+        <>
+          <ExternalWriter
+            name={who}
+            detail={props.external.sender.detail}
+          />{" "}
+        </>
+      )}
+      {words}
+    </>
+  );
+}
+
+/**
+ * An event's card where its message stands. It offers what the message's own
+ * bubble does: Copy, and in a bot's conversation Reply and a thread, with the
+ * event's whole text.
+ */
+function ExternalEventDisplayView(props: {
+  readonly message: ChatMessageModel;
+  readonly sender: NonNullable<ChatMessageModel["externalMessage"]>["sender"];
+  readonly event: ExternalEvent;
+}): ReactNode {
+  const { message, sender, event } = props;
+  const [card, setCard] = useState<HTMLDivElement | null>(null);
+  const courierSkin = useCourierSkin();
+  const touch = useCourierTouchLine();
+  const scoped = useCourierChatScope() !== null;
+  const copyText = useMemo(() => userMessageCopyText(message), [message]);
+  const courierLine: Omit<UserMessageCourierInput, "place"> = {
+    messageId: message.id,
+    at: message.sentAt ?? message.createdAt,
+    unstored: false,
+    steered: message.steerBadge?.status === "steered",
+    copyText,
+    structuredContent: message.structuredContent,
+    onEdit: null,
+    details: true,
+    author: userMessageReplyAuthor(message),
+    shownSentAt: userMessageShownSentAt(message),
+    bubble: card,
+  };
+  return (
+    // Nobody in this chat wrote it, so it stands where the others' messages do.
+    <CourierOtherPersonContext value>
+      <div
+        className={userMessageColumnClass(courierSkin, true)}
+        data-user-message-display=""
+        data-courier-bubble-group=""
+      >
+        <div
+          ref={setCard}
+          data-courier-bubble-box=""
+          tabIndex={userBubbleTabIndex({
+            courierSkin,
+            scoped,
+            unstored: false,
+            copyText,
+            touch,
+          })}
+          className="relative w-full max-w-160 min-w-0 outline-none"
+        >
+          <ExternalEventCard
+            messageId={message.id}
+            sender={sender}
+            event={event}
+            sentAt={courierLine.shownSentAt}
+          />
+          <UserMessageCornerActions
+            confirmingDelete={false}
+            actions={null}
+            copyText={copyText}
+            structuredContent={message.structuredContent}
+          />
+          <UserMessageCourierLine place="edge" {...courierLine} />
+        </div>
+        <CourierPersonMessageReaction messageId={message.id} />
+        <UserMessageCourierLine place="below" {...courierLine} />
+      </div>
+    </CourierOtherPersonContext>
+  );
+}
+
+/**
+ * A request a webhook received, in a box of its own at the start of the row.
+ * It draws the request alone: the text the agent gets also holds what the
+ * webhook is for. In a bot's conversation it has a message's actions on its
+ * edge and its thread below it.
+ */
+function WebhookMessageDisplayView(props: {
+  readonly message: ChatMessageModel;
+  readonly request: WebhookRequestDrawing;
+}): ReactNode {
+  const { message, request } = props;
+  const [box, setBox] = useState<HTMLDivElement | null>(null);
+  const courierSkin = useCourierSkin();
+  const scoped = useCourierChatScope() !== null;
+  const touch = useCourierTouchLine();
+  const parts = useMemo(() => webhookRequestParts(request), [request]);
+  const inConversation = useOutsideConversation();
+  const shownSentAt = userMessageShownSentAt(message);
+  const line: Omit<UserMessageCourierInput, "place"> = {
+    messageId: message.id,
+    at: message.sentAt ?? message.createdAt,
+    unstored: false,
+    steered: message.steerBadge?.status === "steered",
+    copyText: webhookRequestCopyText(parts),
+    structuredContent: null,
+    onEdit: null,
+    details: true,
+    author: parts.name,
+    shownSentAt,
+    bubble: box,
+  };
+  return (
+    // It stands at the row's start in every chat, and so do its actions.
+    <CourierOtherPersonContext value>
+      <div
+        className={userMessageColumnClass(courierSkin, true)}
+        data-user-message-display=""
+        data-courier-bubble-group=""
+      >
+        <UserMessageSteerBadgeRow badge={visibleUserSteerBadge(message)} />
+        <div
+          ref={setBox}
+          data-courier-bubble-box=""
+          tabIndex={
+            courierSkin && scoped ? courierBubbleTabIndex(touch) : undefined
+          }
+          className={cn(
+            "relative w-full min-w-0 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+            !inConversation &&
+              "max-w-lg rounded-xl border border-input bg-foreground/3 px-3.5 py-3",
+          )}
+        >
+          <WebhookRequest
+            parts={parts}
+            time={
+              <ChatMessageTimestamp
+                timestamp={shownSentAt}
+                separated={false}
+                instanceId={message.id}
+              />
+            }
+            senderFindUnitId={chatFindMessageSenderUnitId(message.id)}
+            contentFindUnitId={chatFindMessageContentUnitId(message.id)}
+          />
+          <UserMessageCornerActions
+            confirmingDelete={false}
+            actions={null}
+            copyText={line.copyText}
+            structuredContent={null}
+          />
+          <UserMessageCourierLine place="edge" {...line} />
+        </div>
+        <CourierPersonMessageReaction messageId={message.id} />
+        <UserMessageCourierLine place="below" {...line} />
+      </div>
+    </CourierOtherPersonContext>
   );
 }
 
@@ -404,6 +902,7 @@ function RequestAnswerBubble(props: {
   const columnClass = cn(
     "flex w-full min-w-0 flex-col",
     otherPerson ? "items-start" : "items-end",
+    courierSkin && COURIER_DOTS_INSET,
   );
   const words = (
     <RequestAnswerContent messageId={props.messageId} recorded={recorded} />
@@ -431,7 +930,9 @@ function RequestAnswerBubble(props: {
       data-user-message-display=""
       data-request-answer=""
     >
-      <div className={userBubbleFrameClass(courierSkin, false)}>{words}</div>
+      <div className={userBubbleFrameClass(courierSkin, false, undefined)}>
+        {words}
+      </div>
     </div>
   );
 }
@@ -470,7 +971,13 @@ function RequestAnswerContent(props: {
               <ArrowUp className="size-3 shrink-0" aria-hidden />
               {`${ANSWER_KIND_LABEL[recorded.kind]} from ${requestDayWord(recorded.askedAt, now)}`}
             </button>
-            <RequestAnswerWords recorded={recorded} />
+            <div
+              data-chat-find-unit={chatFindMessageContentUnitId(
+                props.messageId,
+              )}
+            >
+              <RequestAnswerWords recorded={recorded} />
+            </div>
           </>
         )}
       </UserMessageStamp>
@@ -492,7 +999,6 @@ function ActionableRequestAnswer(props: {
   readonly children: ReactNode;
 }): ReactNode {
   const [bubble, setBubble] = useState<HTMLDivElement | null>(null);
-  const [column, setColumn] = useState<HTMLDivElement | null>(null);
   // Read once for the frame and its focus: off a touch screen the frame keeps
   // a pointer's width, as `useCourierPointerBubbles` has a person's own
   // bubble do in a bot's conversation.
@@ -509,11 +1015,9 @@ function ActionableRequestAnswer(props: {
     details: false,
     shownSentAt: props.sentAt,
     bubble,
-    column,
   };
   return (
     <div
-      ref={setColumn}
       className={cn(props.columnClass, "group/courier-bubble")}
       data-user-message-display=""
       data-request-answer=""
@@ -523,7 +1027,7 @@ function ActionableRequestAnswer(props: {
         ref={setBubble}
         data-courier-bubble-box=""
         tabIndex={courierBubbleTabIndex(touch)}
-        className={userBubbleFrameClass(true, !touch)}
+        className={userBubbleFrameClass(true, !touch, undefined)}
       >
         {props.children}
         {otherPerson ? (
@@ -629,6 +1133,7 @@ function RequestAnswerWords(props: {
   const { recorded } = props;
   const { settlement } = recorded;
   const verdict = outcomeLook(settlement.outcome).verdict;
+  const note = denialNote(settlement);
   switch (recorded.kind) {
     case "question": {
       if (settlement.outcome !== "answered") {
@@ -656,60 +1161,27 @@ function RequestAnswerWords(props: {
     case "permission":
       return (
         <div className="flex min-w-0 flex-col gap-1">
-          <p className="m-0">{verdict}</p>
+          <p data-find-skip="" className="m-0">
+            {verdict}
+          </p>
           <p className="m-0">
             <AnswerChip>{recorded.subject}</AnswerChip>
           </p>
-          {settlement.outcome === "denied" && settlement.note !== null ? (
-            <p className="m-0 whitespace-pre-wrap">{settlement.note}</p>
-          ) : null}
+          {note === null ? null : (
+            <p className="m-0 whitespace-pre-wrap">{note}</p>
+          )}
         </div>
       );
     case "secret":
       return (
         <p className="m-0">
-          {settlement.outcome === "provided" ? "Saved" : "Skipped"}{" "}
+          <span data-find-skip="">
+            {settlement.outcome === "provided" ? "Saved" : "Skipped"}{" "}
+          </span>
           <AnswerChip>{recorded.name}</AnswerChip>
         </p>
       );
   }
-}
-
-/**
- * Any other message Traycer sent the agent (a call held for the person, a
- * delivery it could not make). Its words are written for the agent, so the
- * line only says the agent was told, and opens to what it was told.
- */
-function TraycerNoticeLine(props: {
-  readonly messageText: string;
-  readonly sentAt: number;
-}): ReactNode {
-  return (
-    <div className="w-full min-w-0">
-      <OutcomeLine
-        initiallyOpen={false}
-        findUnitId={null}
-        icon={Info}
-        tone="muted"
-        verdict="Told the agent"
-        subject={null}
-        mono={false}
-        at={props.sentAt}
-        details={<ToldText messageText={props.messageText} />}
-        notice={null}
-      />
-    </div>
-  );
-}
-
-/** What Traycer told the agent, under an opened line. */
-function ToldText(props: { readonly messageText: string }): ReactNode {
-  return (
-    <InterviewMarkdown
-      markdown={props.messageText}
-      className="text-ui-xs text-muted-foreground"
-    />
-  );
 }
 
 /**
@@ -751,7 +1223,6 @@ function AgentMessageDisplayView({
     [collapsibleKey, messageId, setFindForcedOpen, setOpen],
   );
 
-  const openPeer = useOpenA2AMessagePeer();
   const sender = useA2AMessagePeer(agentSenderInfo.agentId, {
     direction: "received",
     messageId,
@@ -768,22 +1239,13 @@ function AgentMessageDisplayView({
   const expectReply =
     agentMessage?.reply.expectsReply ?? agentSenderInfo.expectReply;
 
-  const requestJump = useChatTranscriptJumpStore((s) => s.requestJump);
-  const openSenderTab = useCallback(() => {
-    if (sender === null) return;
-    openPeer(sender, senderName);
-    // Mirror of the sent card's receiver link: park a jump for the sender's
-    // tile, which picks it up whether it is already mounted or is being
-    // opened by the call above. This row's own id IS the receipt the sender's
-    // harness stamped on its send block, so the landing is the exact "Sent
-    // message" card. A sender reported as a terminal has no transcript, and a send
-    // persisted before receipts existed just leaves the tile open at rest.
-    if (sender.surface !== "gui") return;
-    requestJump(sender.hostId, sender.agentId, {
-      kind: "receipt",
-      messageId,
-    });
-  }, [messageId, sender, openPeer, requestJump, senderName]);
+  // Mirror of the sent card's receiver link. This row's own id IS the receipt
+  // the sender's harness stamped on its send block, so the landing is the
+  // exact "Sent message" card. A sender reported as a terminal has no
+  // transcript, and a send persisted before receipts existed just leaves the
+  // tile open at rest.
+  const senderJump: ChatNameJump | null =
+    sender?.surface === "gui" ? { kind: "receipt", messageId } : null;
 
   // Same shape as the sent card's header (`A2ASendToolSegment`): the sender
   // name is the only element allowed to shrink, so the direction words are
@@ -800,11 +1262,7 @@ function AgentMessageDisplayView({
       <span className="flex min-w-0 flex-1 items-center gap-1.5 text-ui-sm">
         <span className="shrink-0 text-muted-foreground">from</span>
         <A2APeerPicture peer={sender} glyphClassName="text-primary" />
-        <AgentHeaderLink
-          name={senderName}
-          // A bot's session belongs to no task, so it has nothing to open.
-          onOpen={sender !== null && sender.bot === null ? openSenderTab : null}
-        />
+        <A2APeerLink peer={sender} name={senderName} jump={senderJump} />
         {expectReply ? <ReplyExpectedIcon /> : null}
       </span>
       <ReceivedHeaderStamp
@@ -871,15 +1329,20 @@ function SlackMessageDisplayView({
   slackMessage: NonNullable<ChatMessageModel["slackMessage"]>;
   sentAt: number;
 }): ReactNode {
-  const displayName = slackMessage.author.displayName?.trim() ?? "";
-  const name = displayName.length > 0 ? displayName : "Slack user";
   return (
     <div className="flex w-full flex-col gap-1.5 rounded-lg border border-border/40 px-4 py-3">
       <div className="flex min-w-0 items-center gap-1.5 text-ui-sm">
-        <SlackMark className="size-3.5 shrink-0 text-muted-foreground" />
+        <ConnectorMarkImage
+          id="slack"
+          className="size-3.5 shrink-0"
+          fallback={null}
+        />
         <span className="sr-only">Slack message from</span>
-        <span className="min-w-0 flex-1 truncate font-medium text-foreground">
-          {name}
+        <span
+          data-chat-find-unit={chatFindMessageSenderUnitId(messageId)}
+          className="min-w-0 flex-1 truncate font-medium text-foreground"
+        >
+          {slackSenderName(slackMessage)}
         </span>
         <ChatMessageTimestamp
           timestamp={sentAt}
@@ -898,7 +1361,9 @@ function SlackMessageDisplayView({
       {slackMessage.omitted.length > 0 ? (
         <p className="m-0 text-ui-sm text-muted-foreground">
           Not carried:{" "}
-          {slackMessage.omitted.map((file) => file.fileName).join(", ")}
+          <span data-chat-find-unit={chatFindOmittedFilesUnitId(messageId)}>
+            {omittedSlackFileNames(slackMessage)}
+          </span>
         </p>
       ) : null}
     </div>
@@ -953,6 +1418,7 @@ function UserMessageReplyQuote(props: {
   const answerer = useQuotedAnswerer(quotedId);
   if (quote === null) return null;
   const strip: ReplyQuoteStripInput = {
+    findUnitId: chatFindReplyQuoteUnitId(message.id),
     quote,
     target,
     repliedByViewer: message.senderUserId === undefined,
@@ -969,6 +1435,7 @@ function UserMessageReplyQuote(props: {
 }
 
 interface ReplyQuoteStripInput {
+  readonly findUnitId: string;
   readonly quote: CourierReplyQuote;
   readonly target: ReplyQuoteTarget | null;
   /** Whether the viewer sent the reply. */
@@ -994,6 +1461,7 @@ function ReplyQuoteStrip(props: {
       )}
       text={courierReplyQuoteFirstBlock(quote)}
       target={target}
+      findUnitId={props.strip.findUnitId}
     />
   );
 }
@@ -1012,20 +1480,15 @@ function MemberReplyQuoteStrip(props: {
 
 /**
  * Who answered the request a reply's quote leads to, as the answer's row
- * shows it to this reader (the conversation's marks): the reader
- * (`author: null`), a member by id, or someone the row names no one for
- * (`author: ""`). `none` for a quote of any other message, or of an answer
- * the rows do not hold, whose quote keeps the author it was sent with.
+ * shows it to this reader: the conversation's marks, or, in the Detailed view,
+ * which has none, the same reading of the rows.
  */
-type QuotedAnswerer =
-  | { readonly kind: "none" }
-  | { readonly kind: "author"; readonly author: string | null }
-  | { readonly kind: "member"; readonly memberId: string };
-
-const NO_QUOTED_ANSWERER: QuotedAnswerer = { kind: "none" };
-
 function useQuotedAnswerer(messageId: string | null): QuotedAnswerer {
   const marks = useCourierThreadMarks();
+  const detailed = useInDetailedView();
+  const people = useQuotedAnswerPeople();
+  const settlement = useReplyQuoteSettlement(useChatQuoteJump(), messageId);
+  if (detailed) return quotedAnswererOf(settlement, people);
   if (
     messageId === null ||
     marks === null ||
@@ -1044,32 +1507,29 @@ function useQuotedAnswerer(messageId: string | null): QuotedAnswerer {
 }
 
 /**
- * In a bot's conversation, the quote a reply leads with, drawn as its own
- * strip, a way to the message it answers, while the body below it is what the
- * person wrote. Copying the message still copies both, as it was sent.
- * Anywhere else, the Detailed view included, a quote is the message's own
- * content, drawn whole.
+ * In either view of a bot's chat or thread, the quote a reply leads with,
+ * drawn as its own strip, a way to the message it answers, while the body
+ * below it is what the person wrote. Copying the message still copies both, as
+ * it was sent. In any other chat a quote is the message's own content, drawn
+ * whole.
  */
 function useCourierReplyQuote(
   displayContent: JsonContent | null,
 ): CourierReplyQuote | null {
-  const inConversation = useChatQuoteJump() !== null;
-  const botName = useCourierChatScope()?.botName ?? null;
+  const inBotChat = useChatQuoteJump() !== null;
+  const botName = useReplyQuoteBot()?.botName ?? null;
   return useMemo(
-    () =>
-      inConversation ? courierReplyQuoteOf(displayContent, botName) : null,
-    [botName, displayContent, inConversation],
+    () => (inBotChat ? courierReplyQuoteOf(displayContent, botName) : null),
+    [botName, displayContent, inBotChat],
   );
 }
 
-/**
- * The send time the row shows. An external message shows the vendor's
- * `occurredAt`; `at` stays the admission-ordered anchor.
- */
-function userMessageShownSentAt(message: ChatMessageModel): number {
-  return (
-    message.externalMessage?.occurredAt ?? message.sentAt ?? message.createdAt
-  );
+/** The message as displayed, so each image is named by the label its chip shows. */
+function userMessageCopyText(message: ChatMessageModel): string {
+  const content = userMessageDisplayContent(message);
+  return content === null
+    ? message.content
+    : composerClipboardPlainText(content);
 }
 
 function userMessageReplyAuthor(message: ChatMessageModel): string {
@@ -1095,18 +1555,30 @@ function userBubbleTabIndex(input: {
   return courierBubbleTabIndex(input.touch);
 }
 
+/**
+ * `batch`: the text tells of several events, so it stands at its full height,
+ * as `externalBatchContent` draws it.
+ */
 function UserMessageDisplayView({
   message,
   actions,
+  batch,
 }: {
   message: ChatMessageModel;
   actions: ChatMessageUserActions | null;
+  batch: boolean;
 }): ReactNode {
   const contentRef = useRef<HTMLDivElement | null>(null);
   const [bubble, setBubble] = useState<HTMLDivElement | null>(null);
-  const [column, setColumn] = useState<HTMLDivElement | null>(null);
-  const [isOverflowing, setIsOverflowing] = useState(false);
-  const [expanded, setExpanded] = useState(false);
+  // Null until measured, and capped until then: the transcript measures a row
+  // in the commit that mounts it, and one first drawn at its full height moves
+  // the reader by that height.
+  const [isOverflowing, setIsOverflowing] = useState<boolean | null>(null);
+  const findUnitId = chatFindMessageContentUnitId(message.id);
+  const [expanded, setExpanded] = useOpenedByFind(
+    useCardFind(findUnitId),
+    useState(false),
+  );
   const courierSkin = useCourierSkin();
   const pointerBubbles = useCourierPointerBubbles();
   const touch = useCourierTouchLine();
@@ -1120,28 +1592,41 @@ function UserMessageDisplayView({
   // On its way to the model until the bot takes it: drawn with the thin bar
   // on the bubble's edge, fainter until the host has it, and "Waiting" in
   // place of its time from then until the bot takes it.
-  const status = userRowStatus(message, actions);
+  const held = useHeldSend(message.id);
+  const unsent = useUnsentSend(message.id);
+  const status = bubbleStatus(message, actions, held, unsent);
+  // A replacement can cross the clamp in the same row. Waiting for
+  // ResizeObserver would paint the new text with the old disclosure.
   useLayoutEffect(() => {
     const el = contentRef.current;
     if (el === null) return;
     const check = (): void => {
-      const next = el.scrollHeight > DISPLAY_MAX_HEIGHT_PX;
+      const next = !batch && el.scrollHeight > DISPLAY_MAX_HEIGHT_PX;
       setIsOverflowing((prev) => (prev === next ? prev : next));
     };
     const observer = new ResizeObserver(check);
     observer.observe(el);
     check();
-    return () => observer.disconnect();
-  }, [timesShown]);
+    // A font swap can make the text fit exactly at the cap. The box
+    // then stays the same height, so ResizeObserver sees no change.
+    const doc = el.ownerDocument;
+    const fonts = "fonts" in doc ? doc.fonts : null;
+    if (fonts?.status === "loading") {
+      fonts.addEventListener("loadingdone", check, { once: true });
+    }
+    return () => {
+      observer.disconnect();
+      fonts?.removeEventListener("loadingdone", check);
+    };
+  }, [timesShown, batch, message.content, message.structuredContent]);
 
-  const toggleExpanded = useCallback(() => {
-    setExpanded((prev) => !prev);
-  }, []);
-
-  const displayContent = useMemo(
-    () => userMessageDisplayContent(message),
-    [message],
-  );
+  const displayContent = useMemo(() => {
+    const content = userMessageDisplayContent(message);
+    if (batch) return externalBatchContent(content);
+    return message.externalMessage && content
+      ? externalMessageLinks(content)
+      : content;
+  }, [message, batch]);
   const replyQuote = useCourierReplyQuote(displayContent);
   const body = (
     <UserMessageDisplayBody
@@ -1155,17 +1640,9 @@ function UserMessageDisplayView({
   // Only clamp while collapsed; expanding drops both the height cap and the
   // bottom fade so the full prompt is readable in place. The overflow probe
   // keeps measuring the (now uncapped) content, so the toggle stays visible.
-  const clamped = isOverflowing && !expanded;
-  const findUnitId = chatFindMessageContentUnitId(message.id);
-  // From the content as displayed, so each image is named by the label its
-  // chip shows.
-  const copyText = useMemo(
-    () =>
-      displayContent === null
-        ? message.content
-        : composerClipboardPlainText(displayContent),
-    [displayContent, message.content],
-  );
+  const clamped = isOverflowing === true && !expanded;
+  const capped = isOverflowing !== false && !expanded;
+  const copyText = useMemo(() => userMessageCopyText(message), [message]);
   const resolveImageBytes = useSentImageBytesResolver();
   const [imageBytes] = useState(createSentImageBytes);
   useSentMessageSelection(contentRef, resolveImageBytes, imageBytes);
@@ -1186,12 +1663,10 @@ function UserMessageDisplayView({
     author: userMessageReplyAuthor(message),
     shownSentAt: userMessageShownSentAt(message),
     bubble,
-    column,
   };
 
   return (
     <div
-      ref={setColumn}
       className={userMessageColumnClass(courierSkin, otherPerson)}
       data-user-message-display=""
       data-courier-bubble-group=""
@@ -1212,7 +1687,7 @@ function UserMessageDisplayView({
           copyText,
           touch,
         })}
-        className={userBubbleFrameClass(courierSkin, pointerBubbles)}
+        className={userBubbleFrameClass(courierSkin, pointerBubbles, unsent)}
       >
         <UserMessageBubble onItsWay={status !== null}>
           <UserMessageStamp
@@ -1227,6 +1702,7 @@ function UserMessageDisplayView({
               align="start"
             />
             <BrowserReferenceChips
+              findUnitId={chatFindAnnotationsUnitId(message.id)}
               annotations={message.browserAnnotations ?? []}
             />
             <UserMessageReplyQuote quote={replyQuote} message={message} />
@@ -1236,7 +1712,7 @@ function UserMessageDisplayView({
               // Plain text is the person's own lines, which end the bubble's
               // last line of text where a time in its corner can share it.
               data-courier-stamp-text={displayContent === null ? "" : undefined}
-              style={clamped ? { maxHeight: DISPLAY_MAX_HEIGHT_PX } : undefined}
+              style={capped ? { maxHeight: DISPLAY_MAX_HEIGHT_PX } : undefined}
               // A key reaching a control under the fade shows all of it, so
               // the focus is never hidden, nor the text scrolled inside it.
               onFocus={
@@ -1260,8 +1736,11 @@ function UserMessageDisplayView({
                 {body}
               </SentImageBytesContext.Provider>
             </div>
-            {isOverflowing ? (
-              <ShowMoreToggle expanded={expanded} onToggle={toggleExpanded} />
+            {isOverflowing === true ? (
+              <ShowMoreToggle
+                expanded={expanded}
+                onToggle={() => setExpanded(!expanded)}
+              />
             ) : null}
           </UserMessageStamp>
         </UserMessageBubble>
@@ -1280,9 +1759,146 @@ function UserMessageDisplayView({
         />
         <UserMessageCourierLine place="edge" {...courierLine} />
       </div>
+      <HeldSendActions held={held} />
       <CourierPersonMessageReaction messageId={message.id} />
       <UserMessageCourierLine place="below" {...courierLine} />
       <UserMessageTombstonedProfileSlot sessionAnchor={message.sessionAnchor} />
+    </div>
+  );
+}
+
+function bubbleStatus(
+  message: ChatMessageModel,
+  actions: ChatMessageUserActions | null,
+  held: HeldSend | undefined,
+  unsent: LocalSend | undefined,
+): UserRowStatus | null {
+  return held || unsent ? null : userRowStatus(message, actions);
+}
+
+function HeldSendActions({
+  held,
+}: {
+  readonly held: HeldSend | undefined;
+}): ReactNode {
+  if (!held) return null;
+  return (
+    <div className="flex items-center gap-1 text-xs text-muted-foreground">
+      <span aria-hidden>Held</span>
+      {held.cancel ? (
+        <Button
+          type="button"
+          variant="muted"
+          size="xs"
+          aria-label="Cancel held message"
+          onClick={held.cancel}
+        >
+          Cancel
+        </Button>
+      ) : null}
+    </div>
+  );
+}
+
+function RetryUnsentMessage({
+  unsent,
+}: {
+  readonly unsent: UnsentSend;
+}): ReactNode {
+  return (
+    <Button
+      type="button"
+      variant="muted"
+      size="xs"
+      aria-label={unsent.deliveryUnknown ? undefined : "Retry unsent message"}
+      disabled={unsent.retry === null || unsent.retrying}
+      onClick={unsent.retry ?? undefined}
+    >
+      {unsent.retrying ? (
+        <AgentSpinningDots
+          className={undefined}
+          testId="unsent-retry-spinner"
+          variant={undefined}
+        />
+      ) : null}
+      {unsent.deliveryUnknown ? "Send again" : "Retry"}
+    </Button>
+  );
+}
+
+function EditReconnectingMessage({
+  send,
+}: {
+  readonly send: ReconnectingSend;
+}): ReactNode {
+  const [editFailed, setEditFailed] = useState(false);
+  return (
+    <>
+      {editFailed ? (
+        <span
+          role="alert"
+          className="min-w-0 text-destructive [overflow-wrap:anywhere]"
+        >
+          Couldn’t open it to edit. Try again.
+        </span>
+      ) : null}
+      <Button
+        type="button"
+        variant="muted"
+        size="xs"
+        onClick={() => {
+          void Promise.resolve(send.edit()).then((ok) => setEditFailed(!ok));
+        }}
+      >
+        Edit
+      </Button>
+    </>
+  );
+}
+
+export function UnsentSendActions({
+  unsent,
+}: {
+  readonly unsent: LocalSend | undefined;
+}): ReactNode {
+  if (!unsent) return null;
+  const waiting = "waiting" in unsent;
+  const failed = !waiting && !unsent.deliveryUnknown;
+  return (
+    <div className="flex max-w-full flex-wrap items-center justify-end gap-1 text-xs">
+      {failed ? (
+        <span
+          aria-hidden={unsent.reason === null}
+          className="min-w-0 text-destructive [overflow-wrap:anywhere]"
+        >
+          {unsent.reason === null ? "Not sent" : `Not sent: ${unsent.reason}`}
+        </span>
+      ) : null}
+      {waiting ? (
+        <EditReconnectingMessage send={unsent} />
+      ) : (
+        <RetryUnsentMessage unsent={unsent} />
+      )}
+      {!waiting ? (
+        <Button
+          type="button"
+          variant="muted"
+          size="xs"
+          aria-label={failed ? "Edit unsent message" : undefined}
+          onClick={unsent.edit}
+        >
+          Edit
+        </Button>
+      ) : null}
+      <Button
+        type="button"
+        variant="muted"
+        size="xs"
+        aria-label={failed ? "Delete unsent message" : undefined}
+        onClick={unsent.remove}
+      >
+        {failed ? "Delete" : "Remove"}
+      </Button>
     </div>
   );
 }
@@ -1332,11 +1948,14 @@ function userMessageColumnClass(
   return cn(
     "group/user-message flex min-w-0 w-full flex-col",
     otherPerson ? "items-start" : "items-end",
-    courierSkin && "group/courier-bubble",
+    courierSkin && cn("group/courier-bubble", COURIER_DOTS_INSET),
   );
 }
 
-/** A reply's quote in the person's bubble in a bot's conversation. */
+/**
+ * A quote in the person's bubble in a bot's conversation, cut after its second
+ * block (`COURIER_QUOTE_BLOCKS_SHOWN`, which find reads).
+ */
 const USER_BUBBLE_QUOTE =
   "[&_blockquote]:-mx-2 [&_blockquote]:-mt-1 [&_blockquote]:mb-2 [&_blockquote]:flex [&_blockquote]:flex-col [&_blockquote]:gap-px [&_blockquote]:rounded-md [&_blockquote]:border-l-0 [&_blockquote]:bg-background [&_blockquote]:px-2.5 [&_blockquote]:py-1.5 [&_blockquote]:text-ui-sm [&_blockquote>*]:truncate [&_blockquote>*:nth-child(n+3)]:hidden";
 
@@ -1348,12 +1967,19 @@ const USER_BUBBLE_QUOTE =
 function userBubbleFrameClass(
   courierSkin: boolean,
   pointerBubbles: boolean,
+  unsent: LocalSend | undefined,
 ): string {
-  if (!courierSkin) return "relative min-w-0 max-w-full";
   return cn(
-    "relative min-w-0 outline-none",
-    pointerBubbles ? COURIER_PERSON_BUBBLE_WIDTH : "max-w-[86%]",
-    USER_BUBBLE_QUOTE,
+    "relative min-w-0",
+    unsent && "waiting" in unsent && "opacity-70",
+    courierSkin
+      ? [
+          "outline-none",
+          pointerBubbles ? COURIER_PERSON_BUBBLE_WIDTH : "max-w-[86%]",
+          "@max-xs/thread:max-w-full",
+          USER_BUBBLE_QUOTE,
+        ]
+      : "max-w-full",
   );
 }
 
@@ -1384,6 +2010,15 @@ function UserMessageCornerActions(props: UserMessageActionsInput): ReactNode {
       />
     </>
   );
+}
+
+/**
+ * How far down the corner actions stand: astride the bubble's bottom edge, or
+ * in an open conversation, where the answer follows right under the message, on
+ * the line of its time.
+ */
+function useUserMessageCornerPlace(): string {
+  return useOutsideConversation() ? "top-2" : "top-full";
 }
 
 /** The name and tooltip of "Waiting", by the step a tap on it opens. */
@@ -1463,10 +2098,8 @@ interface UserMessageCourierInput {
   readonly author: string;
   /** The send time Message details names; differs from `at` only for an external message. */
   readonly shownSentAt: number;
-  /** The bubble's frame, beside which its actions stand. */
+  /** The bubble's frame anchors its actions. */
   readonly bubble: HTMLElement | null;
-  /** The column the bubble stands in, where the room beside it is measured. */
-  readonly column: HTMLElement | null;
 }
 
 /** Who a reply to a person's message names, as the viewer sees it. */
@@ -1527,7 +2160,7 @@ function CourierUserMessageActionsLine(props: {
   readonly align: "start" | "end";
 }): ReactNode {
   const { input } = props;
-  const { copied, onCopy } = useUserMessageCopy(
+  const { copying, copied, onCopy } = useUserMessageCopy(
     input.copyText,
     input.structuredContent,
     useCourierCopiedToast(),
@@ -1535,14 +2168,13 @@ function CourierUserMessageActionsLine(props: {
   // With no text to copy, More would hold nothing: the bubble draws none.
   const more: ReadonlyArray<CourierBubbleMoreEntry> =
     input.copyText.trim().length > 0
-      ? [{ kind: "copy-text", copied, onCopy }]
+      ? [{ kind: "copy-text", copying, copied, onCopy }]
       : [];
   return (
     <CourierBubbleLine
       align={props.align}
       actions={userMessageCourierLineActions(props.scope, input, more)}
       bubble={input.bubble}
-      column={input.column}
     />
   );
 }
@@ -1564,6 +2196,7 @@ function userMessageCourierLineActions(
         messageId: props.messageId,
         at: props.at,
         text: props.copyText,
+        from: "person",
       }}
       rowId={null}
       quoted={{ kind: "message", messageId: props.messageId }}
@@ -1582,6 +2215,7 @@ function userMessageCourierLineActions(
               sentByStartedAgent: false,
               turn: null,
               openInDetailedView: null,
+              detailedRowId: null,
             }}
           />
         ) : null
@@ -1624,10 +2258,12 @@ function UserMessageActionOverlay({
   readonly copyText: string;
   readonly structuredContent: JsonContent | null;
 }): ReactNode {
+  const place = useUserMessageCornerPlace();
   return (
     <div
       className={cn(
-        "absolute right-3 top-full z-10 flex -translate-y-1/2 items-center gap-0.5 rounded-md border border-border/60 bg-background p-0.5 shadow-sm transition-opacity",
+        "absolute right-3 z-10 flex -translate-y-1/2 items-center gap-0.5 rounded-md border border-border/60 bg-background p-0.5 shadow-sm transition-opacity",
+        place,
         // The group-focus-within reveal is fine-pointer-only: on coarse
         // pointers the touch "…" menu (UserMessageTouchMenu) replaces this
         // chip, and Radix returning focus to that trigger on menu close would
@@ -1750,8 +2386,6 @@ function ShowMoreToggle({
   return (
     // The time in a bot's conversation takes its own line after it, and the
     // room the text keeps for the time stays whether it is drawn or not.
-    // The capsule of a bubble's actions never stands over it
-    // (`data-courier-capsule-stop`).
     <div
       data-courier-stamp-skip=""
       data-courier-capsule-stop=""
@@ -1845,7 +2479,10 @@ function CourierUserMessageEditor({
   const phone = useIsMobileViewport();
   return (
     <div
-      className="flex w-full min-w-0 flex-col items-end gap-1.5"
+      className={cn(
+        "flex w-full min-w-0 flex-col items-end gap-1.5",
+        COURIER_DOTS_INSET,
+      )}
       data-courier-user-message-editor=""
     >
       <div className={cn("w-full min-w-0", !phone && "max-w-[86%]")}>
@@ -1879,8 +2516,15 @@ function InlineUserMessageEditor(props: {
     editing.isActive,
   );
   const focusedRef = useRef(focused);
+  const focusFrameRef = useRef<number | null>(null);
   useLayoutEffect(() => {
     focusedRef.current = focused;
+    // A pane can leave and return between frames. The old edit's mount
+    // retry would then take the caret back or move it past a fresh click.
+    if (!focused && focusFrameRef.current !== null) {
+      cancelAnimationFrame(focusFrameRef.current);
+      focusFrameRef.current = null;
+    }
   }, [focused]);
   useEffect(() => {
     if (focused) return;
@@ -1894,27 +2538,18 @@ function InlineUserMessageEditor(props: {
     editing.fallbackToGlobalMentionRoots,
     tabHostId,
   );
-  const epicImagePresence = useEpicAttachmentBytesPresence();
-  // Local partition OR epic replica. The epic map answers for a SENT image
-  // only, so on its own it strips a pasted hash-only node whose bytes are
-  // sitting in this very window's image store - reading "the epic does not
-  // hold it" as "these bytes do not exist". It is partial availability, never
-  // provenance.
-  //
-  // Before the snapshot loads nothing is filtered, except a hash a draft
+  const taskLoaded = useMaybeEpicStore((state) => state.snapshotLoaded, false);
+  // A pasted hash-only node stays when its bytes are in this window's image
+  // store. Before the task loads nothing is filtered, except a hash a draft
   // image collection may be deleting.
-  const hasPastedImageBytes = useMemo(
-    () =>
-      epicImagePresence === null
-        ? (hash: string) =>
-            hasLandingImageBytes(hash) || !landingImageWithheld(hash)
-        : (hash: string) =>
-            hasLandingImageBytes(hash) || epicImagePresence(hash),
-    [epicImagePresence],
+  const hasPastedImageBytes = useCallback(
+    (hash: string) =>
+      hasLandingImageBytes(hash) ||
+      (!taskLoaded && !landingImageWithheld(hash)),
+    [taskLoaded],
   );
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const focusFrameRef = useRef<number | null>(null);
   const visibilityFrameRef = useRef<number | null>(null);
   const runnerHost = useRunnerHost();
   const pathsReachTarget = useTypedPathsReach(tabHostId);
@@ -1960,17 +2595,24 @@ function InlineUserMessageEditor(props: {
     mentionRoots: resolvedMentionRoots,
     currentEpicId: editing.currentEpicId,
     currentChatId: editing.currentChatId,
+    agentSkills: useChatAgentSkillsScope(
+      editing.currentEpicId,
+      editing.currentChatId,
+    ),
     isActive: focused,
     // An edited message is re-sent to THIS chat; there is no fork to offer.
     localSlashCommands: NO_LOCAL_SLASH_COMMANDS,
   });
 
+  const sendOffReason = useChatSendOffReason();
   const submit = useCallback(() => {
-    if (!editing.canSubmit || editing.pending || attachmentPending) {
+    if (editing.pending || attachmentPending) return;
+    if (sendOffReason !== null) {
+      toast(sendOffReason);
       return;
     }
-    editing.onSubmit();
-  }, [attachmentPending, editing]);
+    if (editing.canSubmit) editing.onSubmit();
+  }, [attachmentPending, editing, sendOffReason]);
 
   const cancel = useCallback(() => {
     if (editing.pending) return;
@@ -2031,13 +2673,15 @@ function InlineUserMessageEditor(props: {
     // ComposerMenu is now caret-anchored (portal'd to body, positioned by
     // floating-ui), so it picks the best direction at open-time on its own.
     // No headroom-reserving scroll needed.
-    const scrollSnapshot = captureScrollSnapshot(containerRef.current);
     let attempt = 0;
     const focusWhenReady = (): void => {
       if (!focusedRef.current) {
         focusFrameRef.current = null;
         return;
       }
+      // Loading older messages can move the list between frames. Undo
+      // only the movement caused by this focus attempt.
+      const scrollSnapshot = captureScrollSnapshot(containerRef.current);
       editorRef.current?.focusAtEnd("hold-view");
       restoreScrollSnapshot(scrollSnapshot);
       attempt += 1;
@@ -2175,13 +2819,17 @@ function InlineUserMessageEditor(props: {
         >
           Cancel
         </MessageActionButton>
-        <MessageActionButton
+        <ChatSendButton
+          type="button"
           label="Send edit"
-          variant="default"
-          size="default"
-          tooltip
+          aria-label="Send edit"
           disabled={!editing.canSubmit || editing.pending || attachmentPending}
-          className={undefined}
+          offReason={
+            editing.pending || attachmentPending ? null : sendOffReason
+          }
+          onMouseDown={(event) => {
+            event.preventDefault();
+          }}
           onClick={submit}
         >
           {attachmentPending ? (
@@ -2192,7 +2840,7 @@ function InlineUserMessageEditor(props: {
             />
           ) : null}
           Send
-        </MessageActionButton>
+        </ChatSendButton>
       </div>
     ),
     [
@@ -2202,6 +2850,7 @@ function InlineUserMessageEditor(props: {
       handleImageChange,
       openImagePicker,
       attachmentPending,
+      sendOffReason,
       submit,
     ],
   );
@@ -2308,12 +2957,15 @@ function MessageActionButton(props: {
   readonly tooltip: boolean;
   readonly disabled: boolean;
   readonly className: string | undefined;
+  /** It works while the chat's host still asks for access (`HeldPresses`). */
+  readonly beforeAccess?: boolean;
   readonly onClick: () => void;
   readonly children: ReactNode;
 }) {
   const button = (
     <Button
       type="button"
+      data-before-access={props.beforeAccess === true ? "" : undefined}
       variant={props.variant}
       size={props.size}
       disabled={props.disabled}
@@ -2343,122 +2995,6 @@ function MessageActionButton(props: {
 }
 
 /**
- * Rewrite each hash-only `imageAttachment` node to carry inline `b64content`
- * (resolved from the epic's attachments store) so the copied clipboard payload
- * is self-contained. A hash whose bytes are unresolvable (a dangling ref) is
- * left hash-only — the destination composer's paste validation strips it.
- */
-async function inlineCopiedImageBytes(
-  content: JsonContent,
-  resolveBytes: (hash: string) => Promise<Uint8Array | null>,
-): Promise<JsonContent> {
-  const hashes = hashOnlyImageHashes(content);
-  if (hashes.length === 0) return content;
-  const base64ByHash = new Map<string, string>();
-  await Promise.all(
-    hashes.map(async (hash) => {
-      const bytes = await resolveBytes(hash);
-      if (bytes !== null) base64ByHash.set(hash, bytesToBase64(bytes));
-    }),
-  );
-  return inlineHashOnlyImageBytes(content, base64ByHash);
-}
-
-/**
- * Resolves a sent message's image hash to its bytes, for a copy that has to
- * carry them: the message's Copy button, and a selection copied out of the
- * message. Chat-plane read with the reader's own bound: the bytes are not
- * answerable synchronously, so a timeout keeps a missing hash from hanging the
- * clipboard write, and a hash that does not resolve stays hash-only, which
- * downstream paste validation drops.
- */
-function useSentImageBytesResolver(): (
-  hash: string,
-) => Promise<Uint8Array | null> {
-  const readChatAttachmentBytes = useChatAttachmentByteReader();
-  // The tab's host, read through the context directly rather than
-  // `useTabHostId()`: a copy is not a tile-only affordance, and the right
-  // answer outside one is "no host to ask", not a thrown render.
-  const tabHostId = use(TabHostContext);
-  // Chat plane first, draft custody behind it. The chat reader answers for a
-  // SENT image; a hash the message carries that a composer is still holding -
-  // one copied out of a draft, or re-copied before its send settled - is in
-  // neither the chat plane nor the epic doc, and a bare hash pasted elsewhere
-  // resolves nowhere. Purely additive: this leg only runs where the chat
-  // reader already answered `null`.
-  return useCallback(
-    async (hash: string): Promise<Uint8Array | null> => {
-      const fromChat = await readChatAttachmentBytes(hash);
-      if (fromChat !== null) return fromChat;
-      return resolveDraftImageBytes(
-        hash,
-        draftImageByteTargetForHost(tabHostId),
-      );
-    },
-    [readChatAttachmentBytes, tabHostId],
-  );
-}
-
-/**
- * Copy behavior shared by the hover chip's copy button and the coarse-pointer
- * "…" menu's Copy item, so both entry points write the identical clipboard
- * payload (rich composer content with re-inlined image bytes when the message
- * is structured, plain text otherwise).
- */
-function useUserMessageCopy(
-  text: string,
-  structuredContent: JsonContent | null,
-  onCopied: (() => void) | null,
-): { readonly copied: boolean; readonly onCopy: () => void } {
-  const { copied, copy, copyWith } = useClipboardCopy({
-    resetMs: COPIED_RESET_MS,
-    onSuccess: onCopied,
-    onError: handleCopyError,
-  });
-  const resolveAttachmentBytes = useSentImageBytesResolver();
-  const onCopy = useCallback(() => {
-    if (structuredContent === null) {
-      copy(text);
-      return;
-    }
-    // Re-inline each hash-only image node's bytes as `b64content` before writing
-    // to the clipboard, so a paste onto the start page (or into another epic's
-    // chat) carries real bytes instead of a bare hash that resolves nowhere.
-    copyWith(async () => {
-      const content = await inlineCopiedImageBytes(
-        structuredContent,
-        resolveAttachmentBytes,
-      );
-      const result = await copyComposerContentToClipboard({
-        content,
-        plainText: text,
-      });
-      // Plain text names each image but cannot carry it, so a rich-write
-      // failure that silently degrades to plain text would drop every image
-      // while still resolving "copied". Surface that instead of a clean-looking
-      // success.
-      if (!result.richContentWritten && containsImageAtoms(content)) {
-        reportableErrorToast(
-          "Images weren't copied",
-          {
-            description:
-              "The text was copied, but this device couldn't place the images on the clipboard.",
-          },
-          {
-            title: "Images were not copied",
-            message: null,
-            code: null,
-            source: "Message",
-          },
-        );
-      }
-    });
-  }, [copy, copyWith, resolveAttachmentBytes, structuredContent, text]);
-
-  return { copied, onCopy };
-}
-
-/**
  * Copy-to-clipboard button for the user message action chip. Sits alongside
  * edit/delete but stays available even while a turn is streaming (when those
  * two are gated off), so a user can always grab their own prompt text.
@@ -2472,7 +3008,11 @@ function MessageCopyButton({
   structuredContent: JsonContent | null;
   size: MessageActionIconSize;
 }): ReactNode {
-  const { copied, onCopy } = useUserMessageCopy(text, structuredContent, null);
+  const { copying, copied, onCopy } = useUserMessageCopy(
+    text,
+    structuredContent,
+    null,
+  );
 
   return (
     <MessageActionButton
@@ -2480,16 +3020,33 @@ function MessageCopyButton({
       variant="ghost"
       size={size}
       tooltip={false}
-      disabled={false}
+      disabled={copying}
+      beforeAccess
       className={undefined}
       onClick={onCopy}
     >
-      {copied ? (
-        <Check className="size-3.5" aria-hidden />
-      ) : (
-        <Copy className="size-3.5" aria-hidden />
-      )}
+      <MessageCopyGlyph copying={copying} copied={copied} />
     </MessageActionButton>
+  );
+}
+
+function MessageCopyGlyph(props: {
+  readonly copying: boolean;
+  readonly copied: boolean;
+}): ReactNode {
+  if (props.copying) {
+    return (
+      <AgentSpinningDots
+        className="size-3.5"
+        testId={undefined}
+        variant={undefined}
+      />
+    );
+  }
+  return props.copied ? (
+    <Check className="size-3.5" aria-hidden />
+  ) : (
+    <Copy className="size-3.5" aria-hidden />
   );
 }
 
@@ -2524,6 +3081,7 @@ function UserMessageTouchMenu({
   readonly structuredContent: JsonContent | null;
 }): ReactNode {
   const { onCopy } = useUserMessageCopy(copyText, structuredContent, null);
+  const place = useUserMessageCornerPlace();
   const canModify = actions !== null && actions.enabled;
   const onEdit = canModify ? actions.onEdit : null;
   const onDeleteRequest = canModify ? actions.onDeleteRequest : null;
@@ -2542,7 +3100,12 @@ function UserMessageTouchMenu({
     // short or multi-line bubbles, and it reads as attached to the bubble
     // edge rather than floating beneath it. The confirming-delete chip takes
     // this same corner region while this trigger is unmounted.
-    <div className="absolute right-1 top-full z-10 hidden -translate-y-1/2 pointer-coarse:flex">
+    <div
+      className={cn(
+        "absolute right-1 z-10 hidden -translate-y-1/2 pointer-coarse:flex",
+        place,
+      )}
+    >
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <Button

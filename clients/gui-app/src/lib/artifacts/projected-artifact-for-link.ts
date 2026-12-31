@@ -10,6 +10,9 @@ import type {
 } from "@/stores/epics/open-epic/types";
 
 /**
+ * Match an artifact link against the legacy task's retained projection.
+ * A null result means there was no matching record in that projection.
+ *
  * Offline, the deepest projected folder owns the link. Only HTML and canvas
  * bundles can answer for arbitrary descendants. An ambiguous path cannot
  * identify a tile, even when an enclosing bundle would otherwise match.

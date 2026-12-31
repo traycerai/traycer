@@ -102,34 +102,15 @@ describe("ComposerSendButton mid-turn", () => {
     expect(screen.queryByRole("button", { name: "Queue" })).toBeNull();
   });
 
-  it("draws Stop as a live one, and inert, while nothing here can stop the turn", () => {
-    const live = renderButton({
-      activeTurnStatus: "running",
-      canSubmit: false,
-      attachmentPending: false,
-      onSubmit: vi.fn(),
-      onStopTurn: vi.fn(),
-    });
-    const liveStop = screen.getByTestId("chat-stop-button");
-    const liveClasses = liveStop.className;
-    live.unmount();
-    const onSubmit = vi.fn();
-
+  it("does not offer Stop without an action", () => {
     renderButton({
       activeTurnStatus: "running",
       canSubmit: false,
       attachmentPending: false,
-      onSubmit,
+      onSubmit: vi.fn(),
       onStopTurn: null,
     });
-
-    const stop = screen.getByTestId("chat-stop-button");
-    expect(stop.hasAttribute("disabled")).toBe(false);
-    expect(stop.className).toBe(liveClasses);
-    expect(stop.closest("[inert]")).not.toBeNull();
-    fireEvent.click(stop);
-    expect(onSubmit).not.toHaveBeenCalled();
-    expect(screen.getByTestId("chat-stop-button")).toBe(stop);
+    expect(screen.queryByTestId("chat-stop-button")).toBeNull();
   });
 
   it("disables Stop while the turn is stopping, though a handler is there", () => {
@@ -245,11 +226,11 @@ describe("ComposerSendButton mid-turn", () => {
     expect(onStopTurn).toHaveBeenCalledTimes(1);
   });
 
-  it("phone shows a single disabled Stopping button while the turn is stopping", () => {
+  it("phone shows a disabled Stopping button with no draft to send", () => {
     viewport.mobile = true;
     renderButton({
       activeTurnStatus: "stopping",
-      canSubmit: true,
+      canSubmit: false,
       attachmentPending: false,
       onSubmit: vi.fn(),
       onStopTurn: null,

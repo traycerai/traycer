@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useContext, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import type {
   BrowserReopenTabHereRefusalReason,
@@ -20,6 +20,7 @@ import {
   DialogTrigger,
 } from "@/components/ui/dialog";
 import { openNativelyElsewhereSentence } from "./browser-native-elsewhere";
+import { BrowserTileRebuildContext } from "./browser-tile-rebuild";
 
 export interface BrowserNativeElsewhereSurfaceProps {
   readonly sessionId: string;
@@ -65,6 +66,7 @@ export function BrowserContinueHereButton(props: {
 }) {
   const { sessionId, tabId, targetWindowId, reopenTabHere, onFailure } = props;
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const { end: endRebuild } = useContext(BrowserTileRebuildContext);
   const actionLabel = isMobileApp() ? "Continue on phone" : "Continue here";
   const reopen = useMutation({
     mutationKey: browserMutationKeys.reopenTabHere(sessionId, tabId),
@@ -81,6 +83,7 @@ export function BrowserContinueHereButton(props: {
   const confirm = (): void => {
     setConfirmOpen(false);
     onFailure(null);
+    endRebuild();
     reopen.mutate();
   };
 

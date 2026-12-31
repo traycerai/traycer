@@ -1,4 +1,5 @@
 import type { AnalyticsShareLineId } from "@/lib/analytics";
+import { countWord } from "@/lib/count-word";
 
 export interface ShareOnXLine {
   readonly id: AnalyticsShareLineId;
@@ -50,19 +51,6 @@ const COMPACT_NUMBER = new Intl.NumberFormat("en-US", {
   notation: "compact",
   maximumFractionDigits: 1,
 });
-
-const COUNT_WORDS = [
-  "Zero",
-  "One",
-  "Two",
-  "Three",
-  "Four",
-  "Five",
-  "Six",
-  "Seven",
-  "Eight",
-  "Nine",
-];
 
 function agentList(names: ReadonlyArray<string>): string {
   if (names.length <= MAX_NAMED) return AGENT_LIST.format(names);
@@ -121,7 +109,7 @@ const PERSONAL_LINES: ReadonlyArray<ShareOnXLineSource> = [
     id: "line_06",
     write: ({ setUpAgents }) =>
       setUpAgents.length >= 3
-        ? `${COUNT_WORDS.at(setUpAgents.length) ?? String(setUpAgents.length)} coding agents signed in, one workspace. @traycerai`
+        ? `${countWord(setUpAgents.length)} coding agents signed in, one workspace. @traycerai`
         : "Bring your own coding agents and subscriptions to @traycerai.",
   },
 ];

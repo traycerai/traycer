@@ -113,6 +113,19 @@ re-read canonical state and start no side effect.
 | `supersede` | Holder, different target, record **parked**. Terminalizes, then decide again.                          |
 | `refuse`    | Anything it does not own, with the reason attached.                                                    |
 
+The executor can replace an automatic `waiting-for-work` park with a strictly
+newer one. `replace-automatic-park` checks the original identity and install,
+derives supersede, create and park in memory, and publishes only the fresh
+automatic park. No force, downgrade or store-loss consent carries over.
+
+The downloader snapshots under both locks and releases both during the
+private transfer. At promotion it reacquires them in the same order and
+rechecks the park, hold, install, stage and floor. Before changing the record
+it moves all restorable stage copies and then the old stage into `staged.dead-*`,
+syncing the parent after each step. Only a durable new park permits the
+candidate rename. A crash can leave the stage absent, so bound continue
+fetches the recorded target again. It never sees another target's bytes.
+
 Two orderings inside that table are load-bearing:
 
 - **An identity-bound request (`expected !== null`) is resolved first, before
@@ -123,7 +136,7 @@ Two orderings inside that table are load-bearing:
   request replaying as a brand-new update days later. Absent → `stale-expectation`;
   matching but terminal → `attempt-already-terminal`.
 - **Request authorization is a tuple.** Besides `attemptId + generation +
-sequence`, `AttemptClaimRequest` carries `targetVersion` and an explicit
+  sequence`, `AttemptClaimRequest` carries `targetVersion` and an explicit
   action: `start`, `resume-apply`, `activate`, `force`, or `defer`. A matching
   identity for a different target fails; `resume-apply`/`force` can only resume
   `waiting-for-work`, `activate` only `waiting-to-activate`, and `defer` is not
@@ -176,8 +189,9 @@ each of those as a distinct arm; `decideAttemptClaim` maps all of them to
 `indeterminate`. Repair is a deliberate, separate action.
 
 The same rule governs interruption. `interrupted` requires **all** of: a valid
-record, `execution === "active"`, a stale `updatedAt`, and _positive_ proof that
-no holder exists. A probe failure, an unparseable lock file (which a holder still
+record, `execution === "active"`, a stale `updatedAt` or a `bootId` that names
+another boot of the machine, and _positive_ proof that no holder exists. Where
+either boot is unknown the age decides alone. A probe failure, an unparseable lock file (which a holder still
 inside `open()`→`writeFile()` also produces), a future-dated stamp, or a park of
 any age all resolve to something else.
 
@@ -187,7 +201,7 @@ automatic host start takes) is admitted over a pre-placement `downloading` /
 `preparing` record that `deriveAttemptLiveness` calls `interrupted` - the
 updater died after its pre-swap stop and before `applying`, leaving the host
 down. The holder half is the contention itself (the relaunch won the lock), the
-staleness half is `RECOMMENDED_ATTEMPT_STALENESS_MS`. The start runs the
+other half is `RECOMMENDED_ATTEMPT_STALENESS_MS` or another boot. The start runs the
 installed bytes and leaves the record for `host update` to recover;
 `CONTENDER_INVENTORY.md` has the full row.
 

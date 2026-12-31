@@ -8,6 +8,7 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { SetupWorkspaceState } from "@traycer/protocol/persistence/chat-transcript/setup-card-windows";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   mountWriteGateFleet,
@@ -18,7 +19,6 @@ import {
   SetupCardSegment,
   type SetupCardViewModel,
   type SetupCardWorkspace,
-  type SetupWorkspaceState,
 } from "@/components/chat/segments/setup-card-segment";
 
 // Shapes the typed `createMutate` mock needs so per-call `onSuccess` handling
@@ -127,6 +127,7 @@ function workspace(
   return {
     workspacePath: "/repo",
     label: "repo",
+    failureUnsettled: overrides.state === "failed",
     setupExitCode: null,
     terminalSessionId: "term-1",
     worktreePath: "/worktrees/repo/feature",

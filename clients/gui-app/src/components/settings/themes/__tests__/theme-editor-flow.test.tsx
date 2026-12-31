@@ -1,4 +1,5 @@
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -49,7 +50,7 @@ function importedTheme(
   id: string,
   name: string,
   appearance: "light" | "dark",
-  collection: { id: string; name: string },
+  collection: ThemeDefinition["collection"],
 ): ThemeDefinition {
   return {
     version: 1,
@@ -67,6 +68,16 @@ function importedTheme(
   };
 }
 
+// ThemeEditorHost loads the panel's module when a draft opens, and renders
+// nothing until then. Loading it cold can outlast findBy's default wait, so
+// await that load itself and look for the dialog afterwards.
+async function findThemeEditor(): Promise<HTMLElement> {
+  await act(async () => {
+    await import("@/components/settings/themes/theme-editor-panel");
+  });
+  return screen.findByRole("dialog", { name: "Theme editor" });
+}
+
 describe("theme editor flow", () => {
   beforeEach(resetThemeStores);
   afterEach(() => {
@@ -78,7 +89,7 @@ describe("theme editor flow", () => {
     renderThemes();
 
     fireEvent.click(screen.getByRole("button", { name: "Create theme" }));
-    const editor = await screen.findByRole("dialog", { name: "Theme editor" });
+    const editor = await findThemeEditor();
     fireEvent.change(within(editor).getByPlaceholderText("e.g. Aurora"), {
       target: { value: "Aurora" },
     });
@@ -106,9 +117,7 @@ describe("theme editor flow", () => {
 
     const savedIds = saved.themes.map((theme) => theme.id);
     fireEvent.click(screen.getByRole("button", { name: "Create theme" }));
-    const secondEditor = await screen.findByRole("dialog", {
-      name: "Theme editor",
-    });
+    const secondEditor = await findThemeEditor();
     fireEvent.click(
       within(secondEditor).getByRole("button", { name: "Cancel" }),
     );
@@ -131,7 +140,7 @@ describe("theme editor flow", () => {
     renderThemes();
 
     fireEvent.click(screen.getByRole("button", { name: "Create theme" }));
-    const editor = await screen.findByRole("dialog", { name: "Theme editor" });
+    const editor = await findThemeEditor();
     const background = within(editor).getByLabelText("Background color value");
 
     fireEvent.change(background, { target: { value: "not-a-color" } });
@@ -151,7 +160,7 @@ describe("theme editor flow", () => {
     renderThemes();
 
     fireEvent.click(screen.getByRole("button", { name: "Create theme" }));
-    const editor = await screen.findByRole("dialog", { name: "Theme editor" });
+    const editor = await findThemeEditor();
 
     expect(
       within(editor).getByRole("button", { name: "Basic colors" }),
@@ -210,6 +219,25 @@ describe("theme editor flow", () => {
     });
   });
 
+  it("keeps an unrelated standalone theme whose id ends in the new appearance", async () => {
+    const light = importedTheme("sample", "Sample", "light", undefined);
+    const other = importedTheme("sample-dark", "Other", "dark", undefined);
+    const library = useThemeLibraryStore.getState();
+    await library.saveThemes([light, other]);
+    library.setDraft(light);
+    renderThemes();
+    const editor = within(await findThemeEditor());
+    fireEvent.click(editor.getByRole("button", { name: "Dark" }));
+    fireEvent.click(editor.getByRole("button", { name: "Save theme" }));
+
+    await waitFor(() =>
+      expect(useThemeLibraryStore.getState().draft).toBeNull(),
+    );
+    const { themes } = useThemeLibraryStore.getState();
+    expect(themes.find((theme) => theme.id === other.id)).toEqual(other);
+    expect(new Set(themes.map((theme) => theme.id)).size).toBe(3);
+  });
+
   it("preserves an imported pack while creating a separate appearance pair", async () => {
     const user = userEvent.setup();
     const collection = { id: "vsix:fixture.pack", name: "Fixture pack" };
@@ -248,7 +276,7 @@ describe("theme editor flow", () => {
       within(manager).getByRole("button", { name: "Manage Pack Dark" }),
     );
     await user.click(screen.getByRole("menuitem", { name: "Edit theme" }));
-    const editor = await screen.findByRole("dialog", { name: "Theme editor" });
+    const editor = await findThemeEditor();
     expect(screen.queryByRole("dialog", { name: "Manage themes" })).toBeNull();
     expect(document.activeElement).toBe(
       within(editor).getByLabelText("Theme name"),

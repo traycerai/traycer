@@ -471,6 +471,75 @@ describe("pool drafts hooks", () => {
     ).toBeUndefined();
   });
 
+  it("reports both cloud draft deletions when their shared observer settles", async () => {
+    withPool(true);
+    const { poolRequest, answers } = installSurface(null);
+    const newChat = newChatPoolDraft("pool-new-chat-overlap");
+    answers["drafts.list"] = {
+      drafts: [chatDraft(), newChat],
+      scopeId: "scp_test",
+    };
+    const rowsHook = renderHook(
+      () =>
+        useDraftInventory({ surface: "landing", activeDraftId: null }, "all"),
+      { wrapper },
+    );
+    await waitFor(() => expect(rowsHook.result.current).toHaveLength(2));
+    const [firstRow, secondRow] = rowsHook.result.current;
+
+    const first = Promise.withResolvers<{ deleted: boolean }>();
+    const second = Promise.withResolvers<{ deleted: boolean }>();
+    const pendingDeletes = [first.promise, second.promise];
+    poolRequest.mockImplementation((method) =>
+      method === "drafts.delete"
+        ? (pendingDeletes.shift() ?? Promise.resolve({ deleted: false }))
+        : Promise.resolve(answers[method] ?? {}),
+    );
+    const track = vi
+      .spyOn(Analytics.getInstance(), "track")
+      .mockImplementation(() => true);
+    const actions = renderHook(
+      () => useDraftInventoryActions(null, "avatar_menu"),
+      { wrapper },
+    );
+    act(() => {
+      actions.result.current.deleteRow(firstRow, "pointer");
+      actions.result.current.deleteRow(secondRow, "pointer");
+    });
+    await waitFor(() =>
+      expect(
+        poolRequest.mock.calls.filter(([method]) => method === "drafts.delete"),
+      ).toHaveLength(2),
+    );
+    answers["drafts.list"] = { drafts: [], scopeId: "scp_test" };
+    await act(async () => {
+      second.resolve({ deleted: true });
+      first.resolve({ deleted: true });
+      await Promise.all([first.promise, second.promise]);
+    });
+
+    await waitFor(() => {
+      expect(
+        track.mock.calls.filter(
+          ([event]) => event === AnalyticsEvent.DraftDeleted,
+        ),
+      ).toHaveLength(2);
+    });
+    expect(toast).toHaveBeenCalledTimes(2);
+    expect(track.mock.calls).toEqual(
+      expect.arrayContaining([
+        [
+          AnalyticsEvent.DraftDeleted,
+          expect.objectContaining({ draft_kind: "chat" }),
+        ],
+        [
+          AnalyticsEvent.DraftDeleted,
+          expect.objectContaining({ draft_kind: "new_agent" }),
+        ],
+      ]),
+    );
+  });
+
   it("keeps a dirty new-chat mirror older than the pool row after delete", async () => {
     withPool(true);
     const { poolRequest, answers } = installSurface(null);
@@ -650,10 +719,13 @@ describe("pool drafts hooks", () => {
     ).not.toBe(cloudDraft.draftId);
   });
 
-  it("clears the targeted clean chat mirror when another dirty chat holds its id", async () => {
+  it.each([
+    "target-chat",
+    "0b6f0c1e-7d52-4c3a-9a11-2f5d8e4b7c90-phase-conversation",
+  ])("clears only the clean mirror at %s on pool delete", async (chatId) => {
     withPool(true);
     const { poolRequest, answers } = installSurface(null);
-    const address = { epicId: "epic-1", chatId: "target-chat" };
+    const address = { epicId: "epic-1", chatId };
     const firstHolderAddress = { epicId: "epic-1", chatId: "first-holder" };
     const cloudDraft = composerDocument("shared-chat-draft", 1, address);
     if (cloudDraft.kind !== "chat-composer")
@@ -923,4 +995,26 @@ describe("pool drafts hooks", () => {
       expect(scopeNow()).toBeNull();
     });
   });
+});
+
+it("moves the draft list observer when the account changes on the same requester", () => {
+  withPool(true);
+  const { requestUser } = installSurface("host-other");
+  // Keep the list disabled to exercise its key without fetching any drafts.
+  renderHook(() => usePoolDrafts(false), { wrapper });
+  function observedViewers() {
+    return queryClient
+      .getQueryCache()
+      .getAll()
+      .filter((query) => query.getObserversCount() > 0)
+      .map((query) => query.queryKey.at(-1));
+  }
+  expect(observedViewers()).toEqual(["viewer"]);
+  act(() => {
+    requestUser.mockReturnValue("next");
+    useAuthStore.setState({
+      contextMetadata: { userId: "next", username: "next" },
+    });
+  });
+  expect(observedViewers()).toEqual(["next"]);
 });

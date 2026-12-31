@@ -1,5 +1,5 @@
 import { useEffect, useRef, type ReactNode } from "react";
-import { QueryClient, queryOptions, useQuery } from "@tanstack/react-query";
+import { queryOptions, useQuery } from "@tanstack/react-query";
 import { ReactFlowProvider, type NodeProps } from "@xyflow/react";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import type { PrOwnerRef } from "@traycer/protocol/host/pr-schemas";
@@ -38,7 +38,11 @@ import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/wa
 import { SidebarProvider } from "@/components/ui/sidebar";
 import { useHostBinding } from "@/lib/host";
 import type { CommandContext, CommandItem } from "@/lib/commands/types";
-import type { CommGraphAgentNode } from "@/lib/comm-graph/comm-graph-model";
+import {
+  commGraphForeignEndAmong,
+  type CommGraphAgentNode,
+} from "@/lib/comm-graph/comm-graph-model";
+import { heldFeedOf } from "@/lib/comm-graph/__tests__/held-feed-fixture";
 import { authQueryKeys } from "@/lib/query-keys";
 import {
   EpicSessionContext,
@@ -60,6 +64,7 @@ import {
 } from "./chat-tree-fixture-session";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * THE MARKS ON THE GRAPH, PR OWNERS, BROWSER DRIVERS AND THE PALETTE, in real
@@ -221,6 +226,8 @@ function nodeData(agentId: string, name: string): CommGraphLocalAgentNodeData {
     agentId,
     kind: "chat",
     name,
+    hostId: HOST_ID,
+    cardKind: null,
     archived: false,
     hostStatus: "live",
     activityTier: null,
@@ -233,7 +240,7 @@ function nodeData(agentId: string, name: string): CommGraphLocalAgentNodeData {
 
 const STUB_DATA: CommGraphPeerTaskNodeData = {
   variant: "peer-task",
-  agentId: "gp-foreign-agent",
+  nodeId: "gp-foreign-agent",
   peerEpicId: "gp-peer-epic-123456789",
   name: "Task gp-peer-e",
   searchMatched: false,
@@ -246,7 +253,7 @@ function GraphNode(props: {
 }): ReactNode {
   const { data } = props;
   const flowProps: NodeProps<CommGraphAgentFlowNode> = {
-    id: data.agentId,
+    id: data.variant === "agent" ? data.agentId : data.nodeId,
     data,
     type: COMM_GRAPH_AGENT_NODE_TYPE,
     dragging: false,
@@ -287,22 +294,22 @@ function DetailPanel(props: { readonly agent: CommGraphAgentNode }): ReactNode {
   const never = (): boolean => false;
   const nothing = (): void => undefined;
   return (
-    <div className="flex h-24 w-full overflow-hidden rounded-md border border-border">
+    <div className="flex h-40 w-full overflow-hidden rounded-md border border-border">
       <CommGraphAgentDetailPanel
         agent={props.agent}
         epicId={EPIC_ID}
         agentNames={new Map()}
+        foreignEndOf={commGraphForeignEndAmong(new Set())}
+        held={heldFeedOf({})}
         events={[]}
         initialHistoryCaughtUp
-        canOpenAgentForEvent={never}
         canJump={never}
         onJump={nothing}
         canJumpToSender={never}
         onJumpToSender={nothing}
         canJumpToCreated={never}
         onJumpToCreated={nothing}
-        onOpenAgentId={nothing}
-        onOpenAgent={nothing}
+        openerOf={() => null}
         onClose={nothing}
       />
     </div>
@@ -649,7 +656,7 @@ function botItem(
     actionId: null,
     run: () => undefined,
     subpage: null,
-    botMark: { chatId, appearance },
+    botMark: { taskId: EPIC_ID, chatId, appearance },
   };
 }
 
@@ -681,9 +688,7 @@ function PaletteOpener(): ReactNode {
   return <CommandPaletteShell ctx={PALETTE_CTX} RootList={BotsRootList} />;
 }
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 const runnerHost = new MockRunnerHost({
   signInUrl: "http://127.0.0.1:9/sign-in",
   authnBaseUrl: "http://127.0.0.1:9",

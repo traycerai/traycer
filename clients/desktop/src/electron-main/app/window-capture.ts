@@ -3,6 +3,8 @@ import type { WindowCaptureRect } from "../../ipc-contracts/window-capture-types
 
 function isCaptureRect(value: unknown): value is WindowCaptureRect {
   if (typeof value !== "object" || value === null) return false;
+  const edges: unknown = Reflect.get(value, "edges");
+  if (edges !== "cover" && edges !== "inside") return false;
   return ["x", "y", "width", "height"].every((key) => {
     const coordinate: unknown = Reflect.get(value, key);
     return typeof coordinate === "number" && Number.isFinite(coordinate);
@@ -25,17 +27,20 @@ export async function captureWindowRegion(
     return null;
   const zoom = event.sender.getZoomFactor();
   const [contentWidth, contentHeight] = window.getContentSize();
-  const x = Math.max(0, Math.floor(input.x * zoom));
-  const y = Math.max(0, Math.floor(input.y * zoom));
+  const covers = input.edges === "cover";
+  const roundStart = covers ? Math.floor : Math.ceil;
+  const roundEnd = covers ? Math.ceil : Math.floor;
+  const x = Math.max(0, roundStart(input.x * zoom));
+  const y = Math.max(0, roundStart(input.y * zoom));
   const right = Math.min(
     contentWidth,
-    Math.ceil((input.x + input.width) * zoom),
+    roundEnd((input.x + input.width) * zoom),
   );
   const bottom = Math.min(
     contentHeight,
-    Math.ceil((input.y + input.height) * zoom),
+    roundEnd((input.y + input.height) * zoom),
   );
-  if (right <= x || bottom <= y) return null;
+  if (right <= x || bottom <= y) return covers ? null : new ArrayBuffer(0);
   const image = await event.sender.capturePage({
     x,
     y,

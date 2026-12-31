@@ -13,9 +13,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ShadowDocumentFindEngine } from "../shadow-document-find";
 
 class FakeHighlight {
-  readonly ranges: readonly Range[];
-  constructor(...ranges: readonly Range[]) {
+  readonly ranges: Range[];
+  constructor(...ranges: Range[]) {
     this.ranges = ranges;
+  }
+
+  add(range: Range): void {
+    this.ranges.push(range);
   }
 }
 
@@ -43,7 +47,7 @@ describe("shadow-document-find", () => {
       root.innerHTML = "<p><span>Hel</span><span>lo world</span></p>";
       const engine = new ShadowDocumentFindEngine(root);
 
-      expect(engine.search("hello world")).toBe(1);
+      expect(engine.search("hello world", false)).toBe(1);
       expect(engine.result()).toEqual({ current: 1, total: 1 });
     });
 
@@ -52,7 +56,7 @@ describe("shadow-document-find", () => {
       root.innerHTML = "<p>Hello World</p>";
       const engine = new ShadowDocumentFindEngine(root);
 
-      expect(engine.search("HELLO world")).toBe(1);
+      expect(engine.search("HELLO world", false)).toBe(1);
     });
 
     it("never matches across a paragraph boundary", () => {
@@ -62,9 +66,9 @@ describe("shadow-document-find", () => {
 
       // The flattened text is "hello\nworld" - a phrase spanning the
       // boundary is absent even though the two words look adjacent.
-      expect(engine.search("lo wo")).toBe(0);
-      expect(engine.search("hello")).toBe(1);
-      expect(engine.search("world")).toBe(1);
+      expect(engine.search("lo wo", false)).toBe(0);
+      expect(engine.search("hello", false)).toBe(1);
+      expect(engine.search("world", false)).toBe(1);
     });
 
     it("separates table cells the same way it separates paragraphs", () => {
@@ -72,8 +76,8 @@ describe("shadow-document-find", () => {
       root.innerHTML = "<table><tr><td>alpha</td><td>beta</td></tr></table>";
       const engine = new ShadowDocumentFindEngine(root);
 
-      expect(engine.search("alphabeta")).toBe(0);
-      expect(engine.search("alpha")).toBe(1);
+      expect(engine.search("alphabeta", false)).toBe(0);
+      expect(engine.search("alpha", false)).toBe(1);
     });
 
     it("inserts a boundary between non-block text and a following paragraph", () => {
@@ -81,9 +85,9 @@ describe("shadow-document-find", () => {
       root.innerHTML = "<div>Chart</div><p>Revenue</p>";
       const engine = new ShadowDocumentFindEngine(root);
 
-      expect(engine.search("ChartRevenue")).toBe(0);
-      expect(engine.search("Chart")).toBe(1);
-      expect(engine.search("Revenue")).toBe(1);
+      expect(engine.search("ChartRevenue", false)).toBe(0);
+      expect(engine.search("Chart", false)).toBe(1);
+      expect(engine.search("Revenue", false)).toBe(1);
     });
 
     it("returns 0 and paints nothing for an empty query", () => {
@@ -91,7 +95,7 @@ describe("shadow-document-find", () => {
       root.innerHTML = "<p>hello world</p>";
       const engine = new ShadowDocumentFindEngine(root);
 
-      expect(engine.search("")).toBe(0);
+      expect(engine.search("", false)).toBe(0);
       expect(engine.result()).toBeNull();
       expect(registry.size).toBe(0);
     });
@@ -101,7 +105,7 @@ describe("shadow-document-find", () => {
       root.innerHTML = "<p>cat and cat</p><p>cat again</p>";
       const engine = new ShadowDocumentFindEngine(root);
 
-      expect(engine.search("cat")).toBe(3);
+      expect(engine.search("cat", false)).toBe(3);
       expect(engine.result()).toEqual({ current: 1, total: 3 });
     });
 
@@ -110,7 +114,7 @@ describe("shadow-document-find", () => {
       root.innerHTML = "<p>İstanbul report</p>";
       const engine = new ShadowDocumentFindEngine(root);
 
-      expect(engine.search("report")).toBe(1);
+      expect(engine.search("report", false)).toBe(1);
 
       const active = [...registry.values()].find(
         (highlight) => highlight.ranges.length === 1,
@@ -138,8 +142,8 @@ describe("shadow-document-find", () => {
 
     const engineA = new ShadowDocumentFindEngine(rootA);
     const engineB = new ShadowDocumentFindEngine(rootB);
-    expect(engineA.search("hello report")).toBe(1);
-    expect(engineB.search("goodbye world")).toBe(1);
+    expect(engineA.search("hello report", false)).toBe(1);
+    expect(engineB.search("goodbye world", false)).toBe(1);
     const bHighlights = [...registry.values()].filter((highlight) =>
       highlight.ranges.every(
         (range) => range.startContainer.getRootNode() === shadowB,
@@ -173,7 +177,7 @@ describe("shadow-document-find", () => {
       root.innerHTML = "<p>hello world</p>";
       const engine = new ShadowDocumentFindEngine(root);
 
-      engine.search("hello");
+      engine.search("hello", false);
 
       expect(registry.size).toBe(1);
       const [highlight] = [...registry.values()];
@@ -185,7 +189,7 @@ describe("shadow-document-find", () => {
       root.innerHTML = "<p>cat and cat and cat</p>";
       const engine = new ShadowDocumentFindEngine(root);
 
-      engine.search("cat");
+      engine.search("cat", false);
 
       expect(registry.size).toBe(2);
       const totalRanges = [...registry.values()].reduce(
@@ -200,7 +204,7 @@ describe("shadow-document-find", () => {
       root.innerHTML = "<p>hello world</p>";
       const engine = new ShadowDocumentFindEngine(root);
 
-      engine.search("hello");
+      engine.search("hello", false);
       expect(registry.size).toBeGreaterThan(0);
 
       engine.dispose();
@@ -214,7 +218,7 @@ describe("shadow-document-find", () => {
       const root = document.createElement("div");
       root.innerHTML = "<p>cat and cat and cat</p>";
       const engine = new ShadowDocumentFindEngine(root);
-      engine.search("cat");
+      engine.search("cat", false);
 
       expect(engine.result()).toEqual({ current: 1, total: 3 });
       engine.next();
@@ -229,7 +233,7 @@ describe("shadow-document-find", () => {
       const root = document.createElement("div");
       root.innerHTML = "<p>cat and cat and cat</p>";
       const engine = new ShadowDocumentFindEngine(root);
-      engine.search("cat");
+      engine.search("cat", false);
 
       engine.previous();
       expect(engine.result()).toEqual({ current: 3, total: 3 });
@@ -239,7 +243,7 @@ describe("shadow-document-find", () => {
       const root = document.createElement("div");
       root.innerHTML = "<p>hello world</p>";
       const engine = new ShadowDocumentFindEngine(root);
-      engine.search("nothing to find here");
+      engine.search("nothing to find here", false);
 
       engine.next();
       engine.previous();
@@ -252,7 +256,7 @@ describe("shadow-document-find", () => {
       const root = document.createElement("div");
       root.innerHTML = "<p>alpha bravo charlie</p>";
       const engine = new ShadowDocumentFindEngine(root);
-      engine.search("bravo");
+      engine.search("bravo", false);
 
       const scrollSpy = vi
         .spyOn(Element.prototype, "scrollIntoView")
@@ -271,7 +275,7 @@ describe("shadow-document-find", () => {
       const root = document.createElement("div");
       root.innerHTML = "<p>alpha bravo charlie</p>";
       const engine = new ShadowDocumentFindEngine(root);
-      engine.search("nothing to find");
+      engine.search("nothing to find", false);
 
       const scrollSpy = vi
         .spyOn(Element.prototype, "scrollIntoView")

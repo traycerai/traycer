@@ -1,3 +1,11 @@
+import { turnOrderHash } from "@traycer/protocol/host/agent/gui/subscribe-records";
+import { ChatStreamClient } from "../chat-stream-client";
+import {
+  IDS,
+  noopCallbacks,
+  snapshotEnvelope,
+} from "./chat-stream-client-test-support";
+import { openChatWindowedSnapshotSchema } from "@traycer/protocol/host/agent/gui/subscribe";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { hostStreamRpcRegistry } from "@traycer/protocol/host/registry";
@@ -57,6 +65,8 @@ import type {
   StreamConnectionStatus,
   StreamFrameEnvelope,
 } from "../i-stream-session";
+import { processReleasedHosts } from "../released-sign-on";
+import type { StreamEarlyExit as EarlyExit } from "../stream-early-exit";
 import { WsStreamClient } from "../ws-stream-client";
 import { resetStreamMethodSupportMemo } from "../stream-method-support-registry";
 import {
@@ -332,6 +342,7 @@ function makeRotatableClient(
  * to repoint `endpoint()` mid-connection.
  */
 function makeClientWithEvidence(options: {
+  readonly onEarlyExit?: (fields: EarlyExit) => void;
   readonly factory: IStreamWebSocketFactory;
   readonly authToken: string | null;
   readonly evidence: TransportEvidenceReporter;
@@ -347,6 +358,7 @@ function makeClientWithEvidence(options: {
     clientIdentity: TEST_CLIENT_IDENTITY,
     registry: hostStreamRpcRegistry,
     hostId,
+    ...(options.onEarlyExit ? { onEarlyExit: options.onEarlyExit } : {}),
     endpoint: options.endpoint,
     bearer: () => ctx?.credentials ?? null,
     userId: AUTHENTICATED_USER_FIXTURE_ID,
@@ -1976,6 +1988,51 @@ describe("WsStreamClient", () => {
     session.close();
   });
 
+  it("closes on a missing retired method after openAck while retaining split lanes", async () => {
+    const { factory, sockets } = makeFactory();
+    const client = makeClient({
+      factory,
+      authToken: "t",
+      pingIntervalMs: 25_000,
+      pongTimeoutMs: 50_000,
+      initialBackoffMs: 10,
+      maxBackoffMs: 1_000,
+    });
+    const session = client.subscribe("epic.subscribe", { epicId: "epic-1" });
+    const stub = await nthSocket(sockets, 0);
+    stub.fireOpen();
+    stub.fireText(
+      streamOpenAck(
+        {
+          "epic.state.subscribe": { major: 1, minor: 0 },
+          "epic.status.subscribe": { major: 1, minor: 0 },
+          "artifact.subscribe": { major: 1, minor: 2 },
+        },
+        undefined,
+      ),
+    );
+
+    expect(client.getMethodSupport("epic.state.subscribe")).toBe("supported");
+    expect(client.getMethodSupport("epic.status.subscribe")).toBe("supported");
+    expect(client.getMethodSupport("artifact.subscribe")).toBe("supported");
+    expect(stub.textSent).toHaveLength(2);
+    const terminal = parseText(stub.textSent[1]);
+    expect(terminal).toMatchObject({
+      kind: "fatalError",
+      details: {
+        code: "INCOMPATIBLE",
+        reason: "Update Traycer to open this task.",
+        incompatibleMethods: null,
+        upgradeGuidance: {
+          clientShouldUpgrade: true,
+          hostShouldUpgrade: false,
+        },
+      },
+    });
+    expect(client.getMethodSupport("epic.subscribe")).toBe("unsupported");
+    session.close();
+  });
+
   it("remembers a missing stream method as unsupported for newer-client older-host pairs", async () => {
     const { factory, sockets } = makeFactory();
     const client = makeClient({
@@ -2513,6 +2570,119 @@ describe("WsStreamClient", () => {
 
     session.close();
     vi.useRealTimers();
+  });
+
+  it.each([
+    "explicit rejection",
+    "missing base",
+    "wrong keep",
+    "tampered check",
+    "tampered snapshot",
+    "invalid index",
+  ] as const)("opens one fresh chat subscription after %s", async (fault) => {
+    vi.useFakeTimers();
+    const { factory, sockets } = makeFactory();
+    const client = makeClient({
+      factory,
+      authToken: "token-abc",
+      pingIntervalMs: 25000,
+      pongTimeoutMs: 50000,
+      initialBackoffMs: 10,
+      maxBackoffMs: 1000,
+    });
+    const onRecordFrame = vi.fn();
+    const chat = new ChatStreamClient({
+      wsStreamClient: client,
+      ...IDS,
+      expected: null,
+      expectationChecked: false,
+      onExpectationChecked: () => undefined,
+      callbacks: noopCallbacks({ onRecordFrame }),
+    });
+    const frame = snapshotEnvelope([], []);
+    const snapshot = openChatWindowedSnapshotSchema.parse(frame.snapshot);
+    const group = {
+      turnId: "t/a",
+      order: [{ kind: "message", id: "x", tag: "v" }] as const,
+      terminal: false,
+      state: "present",
+      placement: { epoch: 1, indexRevision: 1, rows: [] },
+    };
+    function snapshotAt(i: number) {
+      return {
+        ...frame,
+        snapshot: {
+          ...snapshot,
+          chatRole: { kind: "bot" },
+          accessVerdict: { kind: "allowed" },
+          publication: { kind: "published" },
+          recordIndexRevision: i + 1,
+          liveTurnIds: [],
+          turns: i === 0 && fault !== "missing base" ? [group] : [],
+          tail: { ...snapshot.tail, recordTags: { messages: {}, events: {} } },
+        },
+      };
+    }
+    function baseline(i: number) {
+      const socket = sockets[i].socket;
+      completeHandshake(socket);
+      expect(
+        socket.textSent.map(parseText).filter((m) => m.kind === "subscribe"),
+      ).toMatchObject([{ method: "chat.subscribe" }]);
+      socket.fireText(snapshotAt(i));
+      expect(onRecordFrame).toHaveBeenNthCalledWith(
+        i + 1,
+        expect.objectContaining({
+          kind: "snapshot",
+          snapshot: expect.objectContaining({ recordIndexRevision: i + 1 }),
+        }),
+      );
+    }
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      baseline(0);
+      if (fault === "explicit rejection") chat.rejectRecordStream();
+      else {
+        const order = {
+          keep: fault === "wrong keep" ? 2 : 1,
+          set: fault === "invalid index" ? [{ at: 1, tag: "new" }] : [],
+          add: [],
+          check: fault.startsWith("tampered")
+            ? "bad"
+            : turnOrderHash(group.order),
+        };
+        const bad = {
+          ...IDS,
+          hasBinaryPayload: false,
+          kind: "turn",
+          turns: [{ ...group, order }],
+          answer: null,
+          bodies: {
+            messages: [],
+            events: [],
+            recordTags: { messages: {}, events: {} },
+          },
+        };
+        const invalid =
+          fault === "tampered snapshot"
+            ? {
+                ...frame,
+                snapshot: { ...snapshotAt(0).snapshot, turns: bad.turns },
+              }
+            : bad;
+        sockets[0].socket.fireText(invalid);
+        sockets[0].socket.fireText(invalid);
+      }
+      await vi.advanceTimersByTimeAsync(20);
+      expect(sockets).toHaveLength(2);
+      baseline(1);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(sockets).toHaveLength(2);
+      expect(onRecordFrame).toHaveBeenCalledTimes(2);
+    } finally {
+      chat.close();
+      client.close("record recovery complete");
+    }
   });
 
   it("re-reads dynamic subscribe params after a physical reconnect", async () => {
@@ -3396,6 +3566,64 @@ describe("WsStreamClient", () => {
 
       sockets[1].socket.fireText(RETRYABLE_STORE_FATAL);
       expect(warnSpy).toHaveBeenCalledTimes(2);
+
+      session.close();
+      warnSpy.mockRestore();
+      vi.useRealTimers();
+    });
+
+    it("logs a refusal by code and reason length, never the host's text, and again only for another code", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: false });
+      const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const hostile = "/Users/ann/secret plan\nforged line";
+      const refusal = (code: string) => ({
+        kind: "fatalError",
+        details: { ...RETRYABLE_STORE_FATAL.details, code, reason: hostile },
+      });
+      const line = (code: string) =>
+        `[stream] host closed the stream as retryable; reconnecting (method=epic.subscribe, code=${code}, reasonChars=${hostile.length})`;
+
+      const { factory, sockets } = makeFactory();
+      const client = new WsStreamClient({
+        clientIdentity: TEST_CLIENT_IDENTITY,
+        registry: hostStreamRpcRegistry,
+        endpoint: () => mockLocalHostEntry,
+        hostId: mockLocalHostEntry.hostId,
+        bearer: () => makeRequestContext("t")?.credentials ?? null,
+        userId: AUTHENTICATED_USER_FIXTURE_ID,
+        auth: null,
+        clock: null,
+        hostCredentialMint: null,
+        onHostCredentialState: null,
+        evidence: NO_TRANSPORT_EVIDENCE,
+        webSocketFactory: factory,
+        dialTimeoutMs: 10_000,
+        openAckTimeoutMs: 10_000,
+        pingIntervalMs: 60_000,
+        pongTimeoutMs: 120_000,
+        initialBackoffMs: 5,
+        maxBackoffMs: 10,
+      });
+
+      const session = client.subscribe("epic.subscribe", { epicId: "epic-42" });
+      completeHandshake(sockets[0].socket);
+      sockets[0].socket.fireText(refusal("CHAT_STORE_TOO_NEW"));
+      expect(warnSpy.mock.calls).toEqual([[line("CHAT_STORE_TOO_NEW")]]);
+
+      await vi.advanceTimersByTimeAsync(5);
+      expect(sockets).toHaveLength(2);
+      completeHandshake(sockets[1].socket);
+      sockets[1].socket.fireText(refusal("CHAT_STORE_TOO_NEW"));
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(10);
+      expect(sockets).toHaveLength(3);
+      completeHandshake(sockets[2].socket);
+      sockets[2].socket.fireText(refusal(hostile));
+      expect(warnSpy.mock.calls).toEqual([
+        [line("CHAT_STORE_TOO_NEW")],
+        [line("OTHER")],
+      ]);
 
       session.close();
       warnSpy.mockRestore();
@@ -7882,5 +8110,289 @@ describe("WsStreamClient stream-method-support-registry seed", () => {
 
     expect(client.getMethodSupport(SEED_METHOD)).toBe("unknown");
     session.close();
+  });
+});
+
+describe("legacy early-exit diagnostics", () => {
+  function diagnosticClient() {
+    const { factory, sockets } = makeFactory();
+    const dialed = Promise.withResolvers<void>();
+    const reports: EarlyExit[] = [];
+    const firstReport = Promise.withResolvers<EarlyExit>();
+    const secondReport = Promise.withResolvers<EarlyExit>();
+    let endpoint: HostDirectoryEntry = mockLocalHostEntry;
+    const client = makeClientWithEvidence({
+      factory: {
+        create(url, priority) {
+          const socket = factory.create(url, priority);
+          dialed.resolve();
+          return socket;
+        },
+      },
+      authToken: "diagnostic-test-token",
+      evidence: NO_TRANSPORT_EVIDENCE,
+      endpoint: () => endpoint,
+      onEarlyExit: (fields) => {
+        reports.push(fields);
+        if (reports.length === 1) firstReport.resolve(fields);
+        if (reports.length === 2) secondReport.resolve(fields);
+      },
+    });
+    return {
+      sockets,
+      reports,
+      dialed: dialed.promise,
+      firstReport: firstReport.promise,
+      secondReport: secondReport.promise,
+      client,
+      moveEndpoint: (next: HostDirectoryEntry) => {
+        endpoint = next;
+      },
+    };
+  }
+
+  function replacementSignal(): void {
+    processReleasedHosts.observeInstance(
+      mockLocalHostEntry.hostId,
+      "diagnostic-old",
+    );
+    processReleasedHosts.observeInstance(
+      mockLocalHostEntry.hostId,
+      "diagnostic-new",
+    );
+  }
+
+  function expected(fields: Partial<EarlyExit>): EarlyExit {
+    return {
+      attempt: 1,
+      lane: "legacy",
+      method: "epic.subscribe",
+      endpointSame: true,
+      instanceChangedAtOpen: false,
+      instanceChangedAtAck: false,
+      ack: "none",
+      closeClass: "earlier-host-instance",
+      rung: 1,
+      delayMs: 10,
+      ...fields,
+    };
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers({ shouldAdvanceTime: false });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("does not summarize a PID change before dial after the session delivers data and closes", async () => {
+    const { sockets, reports, client, dialed } = diagnosticClient();
+    replacementSignal();
+    const session = client.subscribe("epic.subscribe", {
+      epicId: "diagnostic",
+    });
+    const received: StreamFrameEnvelope[] = [];
+    const delivered = Promise.withResolvers<void>();
+    session.onServerFrame((envelope) => {
+      received.push(envelope);
+      delivered.resolve();
+    });
+    await dialed;
+    completeHandshake(sockets[0].socket);
+    sockets[0].socket.fireText({
+      kind: "permissionChanged",
+      epicId: "diagnostic",
+      permissionRole: "editor",
+      hasBinaryPayload: false,
+    });
+    session.close();
+    await delivered.promise;
+    expect(received).toHaveLength(1);
+    expect(received[0].kind).toBe("permissionChanged");
+    expect(reports).toEqual([]);
+    client.close("test complete");
+  });
+
+  it("marks an instance change between OPEN and ACK as ACK discarded", async () => {
+    const { sockets, reports, client, dialed, firstReport } =
+      diagnosticClient();
+    const session = client.subscribe("epic.subscribe", {
+      epicId: "diagnostic",
+    });
+    await dialed;
+    const first = sockets[0].socket;
+    first.fireOpen();
+    const openFrame = JSON.parse(first.textSent[0]) as {
+      manifest: Record<string, { major: number; minor: number }>;
+    };
+    replacementSignal();
+    first.fireText({ kind: "openAck", manifest: openFrame.manifest });
+    await firstReport;
+    expect(reports).toHaveLength(1);
+    expect(reports[0]).toEqual(
+      expected({
+        instanceChangedAtOpen: false,
+        instanceChangedAtAck: true,
+        ack: "discarded",
+      }),
+    );
+    session.close();
+    client.close("test complete");
+  });
+
+  it("accepts ACK before a PID change, then reports the next stale frame and delivers no stale data", async () => {
+    const { sockets, reports, client, dialed, firstReport } =
+      diagnosticClient();
+    const session = client.subscribe("epic.subscribe", {
+      epicId: "diagnostic",
+    });
+    const received: StreamFrameEnvelope[] = [];
+    session.onServerFrame((envelope) => received.push(envelope));
+    await dialed;
+    const first = sockets[0].socket;
+    completeHandshake(first);
+    replacementSignal();
+    first.fireText({
+      kind: "permissionChanged",
+      epicId: "diagnostic",
+      permissionRole: "editor",
+      hasBinaryPayload: false,
+    });
+    await firstReport;
+    expect(first.closed).not.toBeNull();
+    expect(reports).toHaveLength(1);
+    expect(reports[0]).toEqual(
+      expected({
+        instanceChangedAtOpen: false,
+        instanceChangedAtAck: false,
+        ack: "accepted",
+      }),
+    );
+    expect(received).toHaveLength(0);
+    session.close();
+    client.close("test complete");
+  });
+
+  it("classifies a raw close and reports the scheduled delay exactly once", async () => {
+    const { sockets, reports, client, dialed, firstReport, secondReport } =
+      diagnosticClient();
+    const session = client.subscribe("epic.subscribe", {
+      epicId: "diagnostic",
+    });
+    await dialed;
+    sockets[0].socket.fireClose(1006, "closed", false);
+    await firstReport;
+    await vi.advanceTimersByTimeAsync(10);
+    expect(reports).toHaveLength(1);
+    expect(reports[0]).toEqual(
+      expected({ endpointSame: true, closeClass: "peer-close" }),
+    );
+    session.close();
+    await secondReport;
+    expect(reports[1]).toEqual(
+      expected({
+        attempt: 2,
+        endpointSame: true,
+        closeClass: "caller",
+        rung: 0,
+        delayMs: 0,
+      }),
+    );
+    client.close("test complete");
+  });
+
+  it("reports the live outer wait after a status listener forces a nested reconnect", async () => {
+    const { sockets, client, dialed, firstReport } = diagnosticClient();
+    const session = client.subscribe("epic.subscribe", { epicId: "nested" });
+    await dialed;
+    let forced = false;
+    session.onStatusChange((status) => {
+      if (status === "reconnecting" && !forced) {
+        forced = true;
+        client.reconnectAll("wake-resume", {
+          probeFirst: false,
+          wakeProbe: null,
+        });
+      }
+    });
+    sockets[0].socket.fireClose(1006, "lost", false);
+    const log = await firstReport;
+    await vi.advanceTimersByTimeAsync(19);
+    expect(log).toEqual(
+      expected({ closeClass: "peer-close", rung: 2, delayMs: 20 }),
+    );
+    expect(sockets).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(sockets).toHaveLength(2);
+    client.close("test complete");
+  });
+
+  it("compares the dial address with the live endpoint when a later socket closes before ACK", async () => {
+    const {
+      sockets,
+      reports,
+      client,
+      moveEndpoint,
+      dialed,
+      firstReport,
+      secondReport,
+    } = diagnosticClient();
+    const session = client.subscribe("epic.subscribe", {
+      epicId: "diagnostic-move",
+    });
+    await dialed;
+    sockets[0].socket.fireClose(1006, "first close", false);
+    await firstReport;
+    await vi.advanceTimersByTimeAsync(10);
+    const second = sockets[1].socket;
+    second.fireOpen();
+    moveEndpoint({
+      ...mockLocalHostEntry,
+      websocketUrl: "ws://127.0.0.1:59998/rpc",
+    });
+    second.fireClose(1006, "before ACK", false);
+    await secondReport;
+    expect(reports.at(-1)?.attempt).toBe(2);
+    expect(reports.at(-1)?.endpointSame).toBe(false);
+    session.close();
+    client.close("test complete");
+  });
+
+  it("reports stale OPEN with changed-at-open and no ACK, once despite late events", async () => {
+    const { sockets, reports, client, dialed, firstReport } =
+      diagnosticClient();
+    const session = client.subscribe("epic.subscribe", {
+      epicId: "diagnostic",
+    });
+    await dialed;
+    replacementSignal();
+    sockets[0].socket.fireOpen();
+    await firstReport;
+    sockets[0].socket.fireText({ kind: "openAck", manifest: {} });
+    sockets[0].socket.fireClose(1006, "late", false);
+    expect(reports).toHaveLength(1);
+    expect(reports[0]).toEqual(
+      expected({ instanceChangedAtOpen: true, ack: "none" }),
+    );
+    session.close();
+    client.close("test complete");
+  });
+
+  it("classifies caller disposal without exposing caller text and emits once", async () => {
+    const { sockets, reports, client, dialed, firstReport } =
+      diagnosticClient();
+    const session = client.subscribe("epic.subscribe", {
+      epicId: "diagnostic",
+    });
+    await dialed;
+    session.close();
+    await firstReport;
+    sockets[0].socket.fireClose(1000, "late caller close", true);
+    expect(reports).toHaveLength(1);
+    expect(reports[0]).toEqual(
+      expected({ closeClass: "caller", rung: 0, delayMs: 0 }),
+    );
+    expect(JSON.stringify(reports[0])).not.toContain("diagnostic-test-token");
+    client.close("test complete");
   });
 });

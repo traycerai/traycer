@@ -33,16 +33,14 @@ import {
   readCourierReply,
 } from "@/stores/courier/courier-reply-store";
 import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
-import {
-  chatTranscriptJumpKey,
-  useChatTranscriptJumpStore,
-} from "@/stores/chats/chat-transcript-jump-store";
+import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 import {
   choiceField,
   fileEditPermissionRequest,
   inputRequest,
   OWNER_ACCESS,
   openRequestSession,
+  permissionRequest,
   questionInput,
   REQUEST_IDS,
   seatRequests,
@@ -90,6 +88,7 @@ const SCOPE = {
   hostId: "host-a",
   servingHostId: "host-a",
   computerOutOfReach: false,
+  imageWaitsFor: null,
   hostVersion: null,
   client: null,
 };
@@ -113,7 +112,7 @@ const NO_PICK = inputRequest(
 let session: RequestSession;
 
 function resetStores(): void {
-  useChatTranscriptJumpStore.setState({ requestsByChatId: {} });
+  useChatTranscriptJumpStore.setState({ requestsByTileId: {} });
   useChatDockOpenStore.setState({
     openByChat: new Map(),
     queueCollapsedByHostChat: new Map(),
@@ -181,7 +180,14 @@ function withProviders(node: ReactNode, tileInstanceId: string | null) {
       value={{ resolvedTheme: "light", themePreset: DEFAULT_THEME_PRESET }}
     >
       <TooltipProvider>
-        <ChatAttachmentScopeContext.Provider value={SCOPE}>
+        <ChatAttachmentScopeContext.Provider
+          value={{
+            ...SCOPE,
+            ...(tileInstanceId === null
+              ? {}
+              : { transcriptJump: { tileInstanceId, publicId: null } }),
+          }}
+        >
           <TileMinimapContext.Provider value={tileInstanceId}>
             {node}
           </TileMinimapContext.Provider>
@@ -198,9 +204,9 @@ function renderLine(tileInstanceId: string | null, mounted: boolean) {
 }
 
 function jumpRequest() {
-  return useChatTranscriptJumpStore.getState().requestsByChatId[
-    chatTranscriptJumpKey("host-a", REQUEST_IDS.chatId)
-  ];
+  return Object.values(
+    useChatTranscriptJumpStore.getState().requestsByTileId,
+  )[0];
 }
 
 describe("OpenRequestsReader", () => {
@@ -235,29 +241,31 @@ describe("OpenRequestsReader", () => {
     renderLine("tile-1", true);
 
     fireEvent.click(screen.getByTestId("chat-dock-requests-chip"));
-    const list = screen.getByTestId("open-requests-list");
 
-    fireEvent.click(within(list).getByRole("button", { name: "Next request" }));
+    fireEvent.click(screen.getByRole("button", { name: "Next request" }));
     expect(jumpRequest()).toMatchObject({
       target: { kind: "block", blockId: WITH_PICK.blockId },
       tileInstanceId: "tile-1",
     });
 
-    fireEvent.click(within(list).getByRole("button", { name: "Next request" }));
+    fireEvent.click(screen.getByRole("button", { name: "Next request" }));
     expect(jumpRequest()).toMatchObject({
       target: { kind: "block", blockId: NO_PICK.blockId },
       tileInstanceId: "tile-1",
     });
 
-    fireEvent.click(
-      within(list).getByRole("button", { name: "Previous request" }),
-    );
+    fireEvent.click(screen.getByRole("button", { name: "Previous request" }));
     expect(jumpRequest()).toMatchObject({
       target: { kind: "block", blockId: WITH_PICK.blockId },
       tileInstanceId: "tile-1",
     });
 
-    fireEvent.click(within(list).getByRole("button", { name: /Account/ }));
+    fireEvent.click(screen.getByTestId("chat-dock-requests-chip"));
+    fireEvent.click(
+      within(screen.getByTestId("open-requests-list")).getByRole("button", {
+        name: /Account/,
+      }),
+    );
     expect(jumpRequest()).toMatchObject({
       target: { kind: "block", blockId: NO_PICK.blockId },
       tileInstanceId: "tile-1",
@@ -335,6 +343,68 @@ describe("OpenRequestsReader", () => {
         "Edit src/a.ts",
       ),
     ).toBeDefined();
+  });
+
+  it("lists a question about a change in a service by that question", () => {
+    const base = permissionRequest("change", {});
+    seatRequests(session, OWNER_ACCESS, [
+      {
+        ...base,
+        payload: {
+          ...base.payload,
+          change: {
+            provider: "sentry",
+            question: "Resolve this issue in Sentry?",
+            subject: "CHECKOUT-42 · checkout-web",
+            url: null,
+            always: null,
+          },
+        },
+      },
+    ]);
+    renderLine(null, true);
+
+    fireEvent.click(screen.getByTestId("chat-dock-requests-chip"));
+
+    expect(
+      within(screen.getByTestId("open-requests-list")).getByRole("button", {
+        name: /Resolve this issue in Sentry\?/,
+      }),
+    ).toBeDefined();
+  });
+
+  it("titles a post's request by its question, without the text it sends", () => {
+    const base = permissionRequest("post", {});
+    seatRequests(session, OWNER_ACCESS, [
+      {
+        ...base,
+        payload: {
+          ...base.payload,
+          approval: {
+            kind: "tool",
+            card: {
+              approvalId: "approval-post",
+              toolName: "mcp__traycer_a2a__traycer_post",
+              description: "Post in #run-4?\n\nDeployed.",
+              input: null,
+              requestedAt: 1,
+              kind: "tool",
+              planId: null,
+              actions: [],
+              reason: null,
+              reviewing: null,
+            },
+          },
+        },
+      },
+    ]);
+    renderLine(null, true);
+
+    fireEvent.click(screen.getByTestId("chat-dock-requests-chip"));
+
+    const list = screen.getByTestId("open-requests-list");
+    expect(within(list).getByText("Post in #run-4?")).toBeDefined();
+    expect(within(list).queryByText(/Deployed\./)).toBeNull();
   });
 
   it("on a phone, tapping an own request row closes the list and jumps to its card", () => {
@@ -443,24 +513,26 @@ describe("OpenRequestsReader", () => {
       seatRequests(session, OWNER_ACCESS, [OTHER_WITH_PICK, NO_PICK]);
     });
 
+    fireEvent.click(screen.getByTestId("chat-dock-requests-chip"));
+    const liveList = screen.getByTestId("open-requests-list");
+
     expect(
-      within(list)
+      within(liveList)
         .getByRole("button", { name: /Region/ })
         .getAttribute("aria-current"),
     ).toBe("true");
     expect(
-      within(list)
+      within(liveList)
         .getByRole("button", { name: /Account/ })
         .getAttribute("aria-current"),
     ).toBeNull();
 
-    fireEvent.click(within(list).getByRole("button", { name: "Next request" }));
+    fireEvent.click(screen.getByRole("button", { name: "Next request" }));
 
+    expect(screen.queryByTestId("open-requests-list")).toBeNull();
     expect(
-      within(list)
-        .getByRole("button", { name: /Account/ })
-        .getAttribute("aria-current"),
-    ).toBe("true");
+      screen.getByTestId("chat-dock-requests-chip").getAttribute("aria-label"),
+    ).toContain("2 of 2");
     expect(jumpRequest()).toMatchObject({
       target: { kind: "block", blockId: NO_PICK.blockId },
       tileInstanceId: "tile-1",

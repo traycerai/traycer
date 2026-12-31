@@ -4,7 +4,7 @@ import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-re
 // `./ticket-tile.tsx` - the two implementations only differ in
 // `artifactType` ("story" vs. "ticket"), the test-id, and the props
 // interface name. Holding off because the canvas tiles thread per-artifact
-// hooks (`useEpicArtifact`, `useEpicConnectionStatus`,
+// hooks (`useLiveArtifactStatus`, `useEpicConnectionStatus`,
 // `useEpicUpdateArtifactStatus`) that the shared component would need to
 // re-derive cleanly without growing the tile-level prop surface.
 import { CollabTileBody } from "./collab-tile-body";
@@ -23,10 +23,10 @@ import {
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useEpicUpdateArtifactStatus } from "@/hooks/epic/use-epic-node-mutations";
 import {
-  useEpicArtifact,
   useEpicConnectionStatus,
   useEpicPermissionRole,
 } from "@/lib/epic-selectors";
+import { useLiveArtifactStatus } from "@/hooks/epic/use-live-artifact-status";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import type { EpicNodeRef } from "@/stores/epics/canvas/types";
 import { isEditableRole } from "@/lib/epic-permissions";
@@ -61,17 +61,14 @@ function StatusPill(props: {
   const readOnly =
     presentation?.kind === "establishing" || presentation?.kind === "failed";
   const { epicId } = useOpenEpicHandle();
-  const liveArtifact = useEpicArtifact(artifactId);
+  const liveStatus = useLiveArtifactStatus(artifactId);
   const role = useEpicPermissionRole();
   const canEdit = isEditableRole(role);
   const connectionStatus = useEpicConnectionStatus();
   const isDisconnected = connectionStatus === "closed";
   const updateStatus = useEpicUpdateArtifactStatus(artifactId);
 
-  const currentStatus =
-    (liveArtifact !== null && "kind" in liveArtifact
-      ? liveArtifact.status
-      : null) ?? 0;
+  const currentStatus = liveStatus ?? 0;
   const current =
     [...STATUS_OPTIONS, CANCELLED_STATUS].find(
       (o) => o.value === currentStatus,

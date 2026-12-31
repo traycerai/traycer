@@ -1,4 +1,7 @@
-import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import {
+  POOL_HOST_ID,
+  type HostDirectoryEntry,
+} from "@traycer-clients/shared/host-client/host-directory";
 import type {
   HostListItem,
   HostRegistryKind,
@@ -16,13 +19,23 @@ import {
 } from "@traycer-clients/shared/host-client/sandbox-control";
 import type { ServiceStatusSnapshot } from "@traycer-clients/shared/platform/runner-host";
 import type { HostLeaseSnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
-import { dialableHostEndpointFor } from "@/lib/host/transport-key";
+import {
+  MINIMUM_HOST_VERSION,
+  hostVersionNeedsUpdate,
+} from "@traycer-clients/shared/host-client/minimum-host-version";
+import {
+  dialableHostEndpointFor,
+  dialableEndpoint,
+  hostEndpointDecision,
+} from "@/lib/host/transport-key";
 import {
   hostNameFromLabel,
   UNNAMED_HOST_LABEL,
 } from "@/hooks/agent/use-host-reachability";
 import {
   deriveHostHealth,
+  hostRowHealth,
+  offlineHostHealth,
   type HostHealth,
 } from "@/components/settings/host-scope/host-health";
 
@@ -45,6 +58,7 @@ import {
  * exists in only one list renders honestly instead of being dropped or faked.
  */
 export interface HostScopeOption {
+  readonly movingFrom?: string | null;
   readonly hostId: string;
   /** Best available human name. Never a bare id unless nothing else exists. */
   readonly name: string;
@@ -101,8 +115,8 @@ export interface HostScopeOption {
  * What a sandbox row knows about its sandbox. `state` and `frozen` come with
  * the host list; `summary` is the control plane's row (`GET /api/sandboxes`),
  * which alone says whether the sandbox is `burst`, and is `null` until that
- * list has answered. A picker reads `null` as "might be burst" and leaves the
- * row out (see `hostOptionPickerGroup`).
+ * list has answered. A picker reads `null` as "might be the Automations host"
+ * and leaves the row out (see `hostOptionPickerGroup`).
  */
 export interface HostScopeSandbox {
   readonly state: HostSandboxState | null;
@@ -203,12 +217,13 @@ export function buildHostScopeOptions(
     const item = items.get(hostId) ?? null;
     const lease = leases.get(hostId) ?? null;
     const isLocalMachine = hostId === input.localHostId;
-    return {
+    const route = hostEndpointDecision(entry, input.hasLiveSession(hostId));
+    const host: HostScopeOption = {
       hostId,
       name: resolveHostName(hostId, entry, item),
       isLocalMachine,
       isActive: hostId === input.activeHostId,
-      connectable: isAdministrableRoute(entry, input.hasLiveSession(hostId)),
+      connectable: dialableEndpoint(route) !== null,
       ...localLaneFacts(isLocalMachine, input),
       registered: item !== null,
       platform: item?.platform ?? (isLocalMachine ? input.localPlatform : null),
@@ -232,6 +247,7 @@ export function buildHostScopeOptions(
         input.sandboxListFailed,
       ),
     };
+    return withComputerVersion(host, input.nowMs, route === "update-required");
   });
   const listed = new Set(hostIds);
   const unenrolled = (input.sandboxes ?? [])
@@ -240,6 +256,39 @@ export function buildHostScopeOptions(
     )
     .map((summary) => unenrolledSandboxOption(summary, input));
   return [...options, ...unenrolled].sort(compareHostOptions);
+}
+
+// A below-floor version stops the transport before any handshake. A picker
+// needs that verdict even when Settings never waits on a read. A registry
+// report alone can explain the row, but does not authorize an update.
+function withComputerVersion(
+  host: HostScopeOption,
+  nowMs: number,
+  directoryNeedsUpdate: boolean,
+): HostScopeOption {
+  const { entry, item, health } = host;
+  // The local controller can still be replacing the previous host.
+  // Let its setup state and the lease speak for this computer.
+  if (host.isLocalMachine || entry?.kind === "local" || host.sandbox !== null)
+    return host;
+  const tooOld =
+    entry === null
+      ? hostVersionNeedsUpdate(item?.status.appVersion, MINIMUM_HOST_VERSION)
+      : directoryNeedsUpdate;
+  if (!tooOld) return host;
+  const remote =
+    entry !== null && isRemoteHostDirectoryEntry(entry)
+      ? entry.remoteStatus
+      : null;
+  const offline =
+    (item?.status ?? remote)?.connectivity === "offline" &&
+    (health.state === "unknown" || health.state === "update-required");
+  return {
+    ...host,
+    health: offline
+      ? offlineHostHealth(item, nowMs)
+      : hostRowHealth({ demotion: "needs-update", health, item, nowMs }),
+  };
 }
 
 /**
@@ -551,6 +600,19 @@ function compareHostOptions(a: HostScopeOption, b: HostScopeOption): number {
   return a.name.localeCompare(b.name);
 }
 
+interface HostListStatus {
+  readonly listsResolved: boolean;
+  readonly listsFailed: boolean;
+}
+
+/** A directory snapshot can name this computer before the registry names the others. */
+function missingHostState(
+  lists: HostListStatus,
+): "connecting" | "unknown" | "vanished" {
+  if (!lists.listsResolved) return "connecting";
+  return lists.listsFailed ? "unknown" : "vanished";
+}
+
 export interface ScopeResolution {
   readonly host: HostScopeOption | null;
   /** The id that was picked but is no longer listed. Only ever a real verdict. */
@@ -597,20 +659,16 @@ export function resolveScopedHost(input: {
   if (input.scopedHostId !== null) {
     const picked = findHostOption(input.hosts, input.scopedHostId);
     if (picked !== null) return { host: picked, vanishedHostId: null };
-    // Keying on `hosts.length` got this wrong in both directions: a
-    // registry-only host was declared vanished the instant the directory
-    // resolved first, and deregistering your ONLY host emptied the union so the
-    // verdict could never fire at all.
-    if (!input.listsResolved) return { host: null, vanishedHostId: null };
-    // Withholding the verdict here resolves to the list-error notice instead,
-    // which offers a retry and claims nothing about the host.
-    if (input.listsFailed) return { host: null, vanishedHostId: null };
-    return { host: null, vanishedHostId: input.scopedHostId };
+    return {
+      host: null,
+      vanishedHostId:
+        missingHostState(input) === "vanished" ? input.scopedHostId : null,
+    };
   }
   const active = findHostOption(input.hosts, input.activeHostId);
   if (active !== null) return { host: active, vanishedHostId: null };
   const activeMayArrive =
-    input.activeHostId !== null && (!input.listsResolved || input.listsFailed);
+    input.activeHostId !== null && missingHostState(input) !== "vanished";
   if (activeMayArrive || !input.defaultsToFirstHost) {
     return { host: null, vanishedHostId: null };
   }
@@ -736,6 +794,28 @@ export function formatHostVersion(version: string | null): string | null {
   return "Preview build";
 }
 
+/** Use the same evidence as Settings for a pin absent from the merged list. */
+export function unlistedHostOption(
+  hostId: string,
+  name: string,
+  lists: HostListStatus & { readonly isLoading: boolean },
+): HostScopeOption {
+  const state = missingHostState(lists);
+  if (state === "connecting" && lists.isLoading) {
+    const row = connectingHostOption(hostId, null);
+    // The directory can supply a name early, but falls back to the host id.
+    return name === "Unavailable" ||
+      hostNameFromLabel(name, hostId) === UNNAMED_HOST_LABEL
+      ? row
+      : { ...row, name };
+  }
+  const row = unavailableHostOption(hostId, name);
+  if (state === "vanished") return row;
+  // A disabled registry (unverified sign-in) leaves the lists unresolved
+  // indefinitely. Like a failed read, it says nothing about connectivity.
+  return { ...row, health: { ...row.health, state: "unknown", label: "" } };
+}
+
 /**
  * The stand-in row for a host a surface is PINNED to but the merged list has
  * never heard of — an agent's own host, in a window that has since lost
@@ -777,6 +857,12 @@ export function unavailableHostOption(
     kind: null,
     sandbox: null,
   };
+}
+
+/** What a composer shows as its host while no computer can take its work. */
+export function noComputerOption(): HostScopeOption {
+  const none = unavailableHostOption(POOL_HOST_ID, "No computer");
+  return { ...none, health: { ...none.health, state: "unknown", label: "" } };
 }
 
 /** Keep a selected host visible while its fleet or directory row is pending. */

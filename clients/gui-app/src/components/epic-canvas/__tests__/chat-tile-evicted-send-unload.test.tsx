@@ -1,5 +1,13 @@
 import "./chat-tile-evicted-send-stubs";
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+} from "vitest";
 import {
   act,
   cleanup,
@@ -11,7 +19,9 @@ import { toast } from "sonner";
 import { settleLegendList } from "@/components/chat/__tests__/legend-list-test-environment";
 import type { SentChatMessage } from "@/components/share-on-x/sent-messages";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
+import type { DraftsFindFilesResponse } from "@traycer/protocol/host/drafts/schemas";
 import {
+  findFilesTestState,
   HOST_ID,
   TEAM_ENVIRONMENT_OWNER_ID,
 } from "./chat-tile-evicted-send-mock-state";
@@ -43,6 +53,7 @@ import {
   streams,
   teardownEvictedSendFixture,
   textInContent,
+  textOnlyDraftOf,
 } from "./chat-tile-evicted-send-support";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 
@@ -152,6 +163,76 @@ describe("a message sent to a chat the pool serves because its host dropped the 
         expect(hydrates).toHaveLength(1);
         expect(reported).toEqual([]);
       }
+    },
+  );
+
+  it.each(["unmount", "pagehide"] as const)(
+    "does not send a message with a file that %s gave back while its computer was asked for the file",
+    async (lifecycle) => {
+      const asked = Promise.withResolvers<void>();
+      const found = Promise.withResolvers<DraftsFindFilesResponse>();
+      findFilesTestState.answer = () => {
+        asked.resolve();
+        return found.promise;
+      };
+      onTestFinished(() => {
+        findFilesTestState.answer = null;
+      });
+      const draft = {
+        ...textOnlyDraftOf(FIRST_TEXT),
+        content: [
+          ...(textOnlyDraftOf(FIRST_TEXT).content ?? []),
+          {
+            type: "paragraph",
+            content: [
+              {
+                type: "fileAttachment",
+                attrs: {
+                  id: "file-1",
+                  hash: "b".repeat(64),
+                  fileName: "report.pdf",
+                  mediaType: "application/pdf",
+                  size: 4,
+                  uploadState: null,
+                },
+              },
+            ],
+          },
+        ],
+      };
+      await mountOnThePool(POOL_VIEWER_ACCESS, TEAM_CREATOR_CHAT_SOURCE);
+      act(() => {
+        useComposerDraftStore
+          .getState()
+          .replaceDraft(CHAT_ADDRESS, draft, null);
+      });
+      clickSend();
+      await waitFor(() => expect(pendingRows()).toHaveLength(1));
+      await answerHydrate(0);
+      await waitFor(() => expect(streams).toHaveLength(2));
+      openStream(
+        streams[1],
+        ADMITTED_SAVED_CREATOR_ACCESS,
+        undefined,
+        TEAM_ENVIRONMENT_OWNER_ID,
+      );
+      await act(() => asked.promise);
+
+      if (lifecycle === "unmount") cleanup();
+      else
+        act(() => {
+          window.dispatchEvent(new Event("pagehide"));
+        });
+      await act(async () => {
+        found.resolve({ missing: [], unread: [] });
+        await settleLegendList();
+      });
+
+      expect(streams.flatMap(sendFramesOf)).toEqual([]);
+      expect(
+        useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)]
+          ?.content,
+      ).toEqual(draft);
     },
   );
 });

@@ -1,7 +1,29 @@
+import { moveComputer } from "./computer-move-fixture";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  EpicSurfaceActiveContext,
+  EpicSurfaceArrivingContext,
+} from "@/components/epic-tabs/epic-surface-route-context";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import * as hostRouting from "@traycer-clients/shared/host-client/host-rpc-routing";
+import { poolEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
+import {
+  ESTABLISHING_DEADLINE_MS,
+  HOST_STARTING_BUDGET_MS,
+} from "@/lib/host/bounded-load-budgets";
 import { EpicShell } from "@/components/epic-canvas/epic-shell";
+import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import {
   DEFAULT_ARRANGEMENT,
   type EdgeSide,
@@ -23,7 +45,6 @@ import {
   __setEpicRuntimeWorkerFactoryForTests,
   getEpicRuntimeWorkerFactoryOverride,
 } from "@/lib/registries/epic-runtime-worker-factory-slot";
-import { SelectedRestoredChatDraftContext } from "@/lib/composer/restored-chat-draft";
 import { StableTileSurfaceHost } from "@/components/epic-canvas/surface-host/stable-tile-surface-host";
 import { TileSurfaceSlot } from "@/components/epic-canvas/surface-host/tile-surface-slot";
 import { resetTileSurfaceEnvironmentRegistryForTesting } from "@/components/epic-canvas/surface-host/tile-surface-environment-registry";
@@ -32,6 +53,14 @@ import { resetTileSurfaceGeometryCoordinatorForTesting } from "@/components/epic
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useTabsStore } from "@/stores/tabs/store";
 import { pane } from "@/stores/epics/canvas/__tests__/canvas-test-fixtures";
+import {
+  MESSAGE_CONTENT,
+  PICKED_SETTINGS,
+} from "@/lib/sandboxes/__tests__/pending-send-fixtures";
+import {
+  clearOpeningSends,
+  recordOpeningSend,
+} from "@/stores/sandboxes/opening-send-store";
 import { createInProcessEpicRuntimeWorker } from "@/stores/epics/open-epic/test-support/in-process-epic-runtime-worker";
 import {
   answeringWorkspaceContext,
@@ -85,11 +114,18 @@ const authService = {
   revalidateCurrentContext: vi.fn(() => Promise.resolve({ kind: "valid" })),
 };
 
+interface OpeningDirectory {
+  readonly findById: (hostId: string) => object;
+  readonly onChange: () => { readonly dispose: () => void };
+}
+/** Set only by a test whose task opens on a computer the directory names. */
+let hostDirectory: OpeningDirectory | null = null;
+
 vi.mock("@/lib/host", () => ({
   useHostClient: () => hostClient,
   // The SPINE, a separate export.
   useHostRuntimeClient: () => hostClient,
-  useHostBinding: () => ({ hostClient }),
+  useHostBinding: () => ({ hostClient, directory: hostDirectory }),
   useAuthService: () => authService,
 }));
 
@@ -135,7 +171,7 @@ vi.mock("@/components/epic-canvas/panels/epic-connection-toasts", () => ({
 }));
 
 // The live canvas is a stub that still publishes each seeded tile's real
-// slot; `RestoredCanvasGeometry` (the pre-handle canvas) stays real.
+// slot. The loading canvas stays real.
 vi.mock(
   "@/components/epic-canvas/canvas/tile-canvas",
   async (importOriginal) => ({
@@ -178,6 +214,15 @@ vi.mock("@/providers/resources-stream-mount", () => ({
     <div data-testid="resources-fallback" data-epic-id={props.epicId} />
   ),
 }));
+
+// A marker for what cancels a dashboard request taken out of its draft: the
+// suite asks only when the shell holds it.
+vi.mock(
+  "@/components/factory-dashboard/changes/dashboard-drafted-requests",
+  () => ({
+    DashboardDraftedRequests: () => <div data-testid="drafted-requests" />,
+  }),
+);
 
 const EPIC_ID = "epic-shell";
 const TAB_ID = "epic-shell-tab";
@@ -256,14 +301,20 @@ function revokeAccess(controlled: LaneSessionDriver): void {
 }
 
 function renderShell(queryClient: QueryClient) {
-  return render(
+  return render(shell(queryClient));
+}
+
+function shell(queryClient: QueryClient) {
+  return (
     <QueryClientProvider client={queryClient}>
       <TooltipProvider>
         <TestEpicSessionTab epicId={EPIC_ID} tabId={TAB_ID}>
-          <EpicShell epicId={EPIC_ID} tabId={TAB_ID} active />
+          <EpicSurfaceActiveContext value>
+            <EpicShell epicId={EPIC_ID} tabId={TAB_ID} />
+          </EpicSurfaceActiveContext>
         </TestEpicSessionTab>
       </TooltipProvider>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
 }
 
@@ -280,19 +331,24 @@ function renderShell(queryClient: QueryClient) {
  */
 function renderShellWithPresentation(
   queryClient: QueryClient,
-  presentation: EpicSessionPresentation,
+  initial: EpicSessionPresentation,
 ) {
-  return render(
+  const shell = (presentation: EpicSessionPresentation) => (
     <QueryClientProvider client={queryClient}>
       <TooltipProvider>
         <TestEpicSessionTab epicId={EPIC_ID} tabId={TAB_ID}>
           <EpicSessionPresentationContext.Provider value={presentation}>
-            <EpicShell epicId={EPIC_ID} tabId={TAB_ID} active />
+            <EpicSurfaceActiveContext value>
+              <EpicShell epicId={EPIC_ID} tabId={TAB_ID} />
+            </EpicSurfaceActiveContext>
           </EpicSessionPresentationContext.Provider>
         </TestEpicSessionTab>
       </TooltipProvider>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
+  const view = render(shell(initial));
+  return (presentation: EpicSessionPresentation) =>
+    view.rerender(shell(presentation));
 }
 
 function buildPresentation(state: {
@@ -351,6 +407,7 @@ describe("<EpicShell />", () => {
 
   afterEach(() => {
     cleanup();
+    hostDirectory = null;
     __getOpenEpicRegistryForTests().disposeAll();
     // RESTORED, not nulled - see `previousWorkerFactory`.
     __setEpicRuntimeWorkerFactoryForTests(previousWorkerFactory);
@@ -379,8 +436,110 @@ describe("<EpicShell />", () => {
     },
   );
 
+  it("watches the drafts' dashboard requests of an open task that is not in front", async () => {
+    installControlledFactory();
+    const queryClient = new QueryClient();
+    render(
+      <QueryClientProvider client={queryClient}>
+        <TooltipProvider>
+          <TestEpicSessionTab epicId={EPIC_ID} tabId={TAB_ID}>
+            <EpicSurfaceActiveContext value={false}>
+              <EpicShell epicId={EPIC_ID} tabId={TAB_ID} />
+            </EpicSurfaceActiveContext>
+          </TestEpicSessionTab>
+        </TooltipProvider>
+      </QueryClientProvider>,
+    );
+    await waitForSessionReady();
+
+    expect(screen.getByTestId("drafted-requests")).toBeDefined();
+    queryClient.clear();
+  });
+
+  describe("restoring a task before a server is selected", () => {
+    beforeEach(() => {
+      vi.spyOn(hostRouting, "readProcessHostRpcTierPlan").mockReturnValue(
+        hostRouting.createHostRpcTierPlan(poolEntry),
+      );
+    });
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+      vi.useRealTimers();
+    });
+
+    function restoreTask() {
+      const authority = mountTestSelectionAuthority({
+        hosts: [],
+        discovery: "pending",
+        pool: "offline",
+      });
+      const lanes = installControlledFactory();
+      renderShell(
+        new QueryClient({ defaultOptions: { queries: { gcTime: 0 } } }),
+      );
+      return { authority, lanes };
+    }
+
+    it("shows a quiet loading line through discovery and opens on Traycer cloud without Retry", async () => {
+      const { authority, lanes } = restoreTask();
+      expect(screen.queryByTestId("epic-repoint-failure")).toBeNull();
+      expect(screen.getByText("Loading task…")).toBeTruthy();
+      act(() => {
+        authority.publishFleet([], null);
+      });
+      expect(authority.snapshot().noPeerPresentation).toBe("connecting");
+      expect(screen.getByText("Loading task…")).toBeTruthy();
+      expect(screen.queryByTestId("brand-entrance-mark-shimmer")).toBeNull();
+      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+
+      act(() => {
+        authority.openPool();
+      });
+      await serveEpic(lanes, "Restored task");
+      await waitForSessionReady();
+      expect(__getOpenEpicRegistryForTests().peek(EPIC_ID)?.hostId).toBe(
+        POOL_HOST_ID,
+      );
+      expect(screen.queryByText("Loading task…")).toBeNull();
+      expect(screen.getByTestId("tile-canvas-stub")).toBeTruthy();
+    });
+
+    it("offers Retry when the authority reports offline", () => {
+      const { authority } = restoreTask();
+      act(() => {
+        authority.publishFleet([], null);
+      });
+      expect(screen.queryByTestId("epic-repoint-failure")).toBeNull();
+      act(() => {
+        authority.advance(HOST_STARTING_BUDGET_MS);
+      });
+      expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+      expect(screen.queryByText("Loading task…")).toBeNull();
+    });
+
+    it("keeps one deadline across discovery and connecting, then accepts Retry", () => {
+      vi.useFakeTimers();
+      const { authority } = restoreTask();
+      act(() => {
+        vi.advanceTimersByTime(ESTABLISHING_DEADLINE_MS - 1);
+        authority.publishFleet([], null);
+      });
+      expect(screen.getByText("Loading task…")).toBeTruthy();
+      act(() => {
+        vi.advanceTimersByTime(1);
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+      expect(screen.getByText("Loading task…")).toBeTruthy();
+    });
+  });
+
   it("renders the stable shell frame while the session is not ready", () => {
-    render(<EpicShell epicId={EPIC_ID} tabId={TAB_ID} active />);
+    render(
+      <EpicSurfaceActiveContext value>
+        <EpicShell epicId={EPIC_ID} tabId={TAB_ID} />
+      </EpicSurfaceActiveContext>,
+    );
 
     const shell = screen.getByTestId("epic-shell");
     const canvas = screen.getByTestId("tile-canvas-loading");
@@ -393,8 +552,129 @@ describe("<EpicShell />", () => {
     expect(screen.queryByTestId("chat-stream-prewarm")).toBeNull();
   });
 
+  it.each([
+    ["draws its canvas for the opening this window holds", true],
+    ["stays on the loading view for an opening it has no record of", false],
+  ])("before the session is ready, %s", (_name, recorded) => {
+    useEpicCanvasStore.setState({
+      canvasByTabId: {
+        [TAB_ID]: {
+          root: pane("opening-pane", ["opening-tile"]),
+          activePaneId: "opening-pane",
+          tilesByInstanceId: {
+            "opening-tile": {
+              type: "chat-opening",
+              id: "opening-chat",
+              instanceId: "opening-tile",
+              name: "New chat",
+              hostId: UNKNOWN_HOST_PLACEHOLDER,
+            },
+          },
+          sizesByGroupId: {},
+        },
+      },
+    });
+    if (recorded)
+      recordOpeningSend({
+        sendId: "send-opening",
+        epicId: EPIC_ID,
+        instanceId: "opening-tile",
+        content: MESSAGE_CONTENT,
+        settings: PICKED_SETTINGS,
+        createdAt: 1_000,
+        typed: null,
+        selection: null,
+      });
+    try {
+      render(
+        <EpicSurfaceActiveContext value>
+          <EpicShell epicId={EPIC_ID} tabId={TAB_ID} />
+        </EpicSurfaceActiveContext>,
+      );
+
+      expect(screen.queryByTestId("tile-canvas-stub") !== null).toBe(recorded);
+      expect(screen.queryByTestId("tile-canvas-loading") !== null).toBe(
+        !recorded,
+      );
+    } finally {
+      clearOpeningSends();
+      useEpicCanvasStore.setState({ canvasByTabId: {} });
+    }
+  });
+
+  function openingLocalTask(): EpicSessionPresentation {
+    hostDirectory = {
+      findById: (hostId) => ({ hostId, kind: "local" }),
+      onChange: () => ({ dispose: () => undefined }),
+    };
+    return {
+      ...buildPresentation({
+        kind: "establishing",
+        targetHostId: "host-test",
+        originalHostId: null,
+      }),
+      desktopOwnershipClaimed: true,
+    };
+  }
+
+  it("stops prewarming an opening task on this computer when it loses focus", () => {
+    const opening = openingLocalTask();
+    const shell = <EpicShell epicId={EPIC_ID} tabId={TAB_ID} />;
+    const surface = (active: boolean) => (
+      <EpicSessionPresentationContext.Provider value={opening}>
+        <EpicSurfaceActiveContext value={active}>
+          {shell}
+        </EpicSurfaceActiveContext>
+      </EpicSessionPresentationContext.Provider>
+    );
+    const { rerender } = render(surface(false));
+    expect(screen.queryByTestId("chat-stream-prewarm")).toBeNull();
+
+    rerender(surface(true));
+    expect(screen.queryByTestId("chat-stream-prewarm")).not.toBeNull();
+
+    rerender(surface(false));
+    expect(screen.queryByTestId("chat-stream-prewarm")).toBeNull();
+  });
+
+  it("prewarms the selected chat before the snapshot when the route matches late", async () => {
+    const controlled = installControlledFactory();
+    const client = new QueryClient();
+    const opening = openingLocalTask();
+    const surface = (arriving: boolean) => (
+      <QueryClientProvider client={client}>
+        <TooltipProvider>
+          <TestEpicSessionTab epicId={EPIC_ID} tabId={TAB_ID}>
+            <EpicSessionPresentationContext value={opening}>
+              <EpicSurfaceActiveContext value={!arriving}>
+                <EpicSurfaceArrivingContext value={arriving}>
+                  <EpicShell epicId={EPIC_ID} tabId={TAB_ID} />
+                </EpicSurfaceArrivingContext>
+              </EpicSurfaceActiveContext>
+            </EpicSessionPresentationContext>
+          </TestEpicSessionTab>
+        </TooltipProvider>
+      </QueryClientProvider>
+    );
+    const { rerender } = render(surface(true));
+    expect(screen.getByTestId("epic-shell").dataset.sessionReady).toBe("false");
+    const lease = screen.getByTestId("chat-stream-prewarm");
+    expect(lease.dataset.snapshotLoaded).toBe("false");
+
+    await waitForSessionReady();
+    await serveEpic(controlled, "Live Epic");
+    await waitFor(() => expect(lease.dataset.snapshotLoaded).toBe("true"));
+    rerender(surface(false));
+    expect(screen.getByTestId("chat-stream-prewarm")).toBe(lease);
+    client.clear();
+  });
+
   it("starts the canvas at the top of its column, with no row above it", () => {
-    render(<EpicShell epicId={EPIC_ID} tabId={TAB_ID} active />);
+    render(
+      <EpicSurfaceActiveContext value>
+        <EpicShell epicId={EPIC_ID} tabId={TAB_ID} />
+      </EpicSurfaceActiveContext>,
+    );
 
     expect(screen.queryByTestId("epic-shell-status-row")).toBeNull();
     const frame = canvasFrame();
@@ -420,7 +700,11 @@ describe("<EpicShell />", () => {
   });
 
   it("is canvas-only: the sidebar is hoisted out of the keep-alive pane", () => {
-    render(<EpicShell epicId={EPIC_ID} tabId={TAB_ID} active />);
+    render(
+      <EpicSurfaceActiveContext value>
+        <EpicShell epicId={EPIC_ID} tabId={TAB_ID} />
+      </EpicSurfaceActiveContext>,
+    );
 
     expect(screen.queryByTestId("epic-sidebar")).toBeNull();
     expect(screen.queryByTestId("epic-sidebar-rail")).toBeNull();
@@ -585,6 +869,260 @@ describe("<EpicShell />", () => {
     // current session (see the doc comment at `EpicShell`'s `EpicSessionGate`
     // call site), so the gate stays resolved through both and the body below
     // still has a session to render.
+
+    it("shows one refusal when a move is followed by the task handoff deadline", async () => {
+      const previous = useAuthStore.getState().contextMetadata;
+      useAuthStore.setState({
+        contextMetadata: { userId: "owner-1", username: "Owner" },
+      });
+      const client = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      try {
+        const driver = installControlledFactory();
+        const repoint = renderShellWithPresentation(
+          client,
+          buildPresentation({
+            kind: "ready",
+            targetHostId: "host-test",
+            originalHostId: null,
+          }),
+        );
+        await serveEpic(driver, "Task on Atlas");
+        await waitForSessionReady();
+        const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+        if (!handle) throw new Error("Task did not open");
+        const finish = moveComputer("host-test", "owner-1", "team");
+        act(() =>
+          handle.store.setState({ hostTransportStatus: "reconnecting" }),
+        );
+        finish();
+        expect(screen.getByText("Moving to Orchard…")).toBeTruthy();
+        act(() =>
+          handle.store.setState({
+            snapshotFetchError: {
+              code: "FORBIDDEN",
+              message: "old task id",
+              upgradeGuidance: null,
+            },
+            hostTransportStatus: "closed",
+            snapshotLoaded: false,
+          }),
+        );
+        const refusal = screen.getByText(
+          "You no longer have access to this task.",
+        );
+        repoint(
+          buildPresentation({
+            kind: "failed",
+            targetHostId: null,
+            originalHostId: "host-test",
+          }),
+        );
+        expect(screen.queryByTestId("epic-repoint-failure")).toBeNull();
+        expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+        expect(
+          screen.getByText("You no longer have access to this task."),
+        ).toBe(refusal);
+        const back = moveComputer("host-test", "owner-1", "personal");
+        back();
+        expect(
+          screen.queryByText("You no longer have access to this task."),
+        ).toBeNull();
+        act(() => {
+          driver.serve(laneTask({ title: "Returned task" }));
+        });
+        expect(screen.queryByTestId("epic-repoint-failure")).toBeNull();
+        expect(screen.queryByText("Moving to Personal…")).toBeNull();
+        expect(
+          screen.getByTestId("tile-canvas-stub").closest("[inert]"),
+        ).toBeNull();
+      } finally {
+        cleanup();
+        useAuthStore.setState({ contextMetadata: previous });
+        client.clear();
+      }
+    });
+
+    it.each(["failed", "ready"] as const)(
+      "offers read-only Retry after a minute without a new task answer (%s)",
+      async (kind) => {
+        const previous = useAuthStore.getState().contextMetadata;
+        useAuthStore.setState({
+          contextMetadata: { userId: "owner-1", username: "Owner" },
+        });
+        const client = new QueryClient({
+          defaultOptions: { queries: { retry: false } },
+        });
+        try {
+          const driver = installControlledFactory();
+          const presentation = buildPresentation({
+            kind,
+            targetHostId: "host-test",
+            originalHostId: null,
+          });
+          renderShellWithPresentation(client, presentation);
+          await serveEpic(driver, "Task on Atlas");
+          await waitForSessionReady();
+          const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+          if (!handle) throw new Error("Task did not open");
+          vi.useFakeTimers();
+          act(() =>
+            handle.store.setState({
+              hostTransportStatus: "closed",
+              snapshotLoaded: false,
+              snapshotFetchError:
+                kind === "failed"
+                  ? {
+                      code: "FORBIDDEN",
+                      message: "Old refusal",
+                      upgradeGuidance: null,
+                    }
+                  : null,
+            }),
+          );
+          const back = moveComputer("host-test", "owner-1", "personal");
+          act(() => {
+            vi.advanceTimersByTime(2000);
+          });
+          back();
+          act(() => {
+            vi.advanceTimersByTime(57999);
+          });
+          expect(screen.getByText("Moving to Personal…")).toBeTruthy();
+          expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+          act(() => {
+            vi.advanceTimersByTime(1);
+          });
+          expect(screen.queryByText("Moving to Personal…")).toBeNull();
+          expect(
+            screen.queryByText("You no longer have access to this task."),
+          ).toBeNull();
+          expect(screen.getByTestId("epic-repoint-failure")).toBeTruthy();
+          expect(
+            screen.getByTestId("tile-canvas-stub").closest("[inert]"),
+          ).not.toBeNull();
+          fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+          expect(presentation.retry).toHaveBeenCalledOnce();
+          act(() => {
+            driver.serve(laneTask({ title: "Returned task" }));
+          });
+          expect(screen.queryByTestId("epic-repoint-failure")).toBeNull();
+          expect(
+            screen.getByTestId("tile-canvas-stub").closest("[inert]"),
+          ).toBeNull();
+        } finally {
+          cleanup();
+          vi.useRealTimers();
+          useAuthStore.setState({ contextMetadata: previous });
+          client.clear();
+        }
+      },
+    );
+
+    it("does not replay the previous task refusal while the returning computer reconnects", async () => {
+      const previous = useAuthStore.getState().contextMetadata;
+      useAuthStore.setState({
+        contextMetadata: { userId: "owner-1", username: "Owner" },
+      });
+      const client = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      try {
+        const driver = installControlledFactory();
+        renderShellWithPresentation(
+          client,
+          buildPresentation({
+            kind: "ready",
+            targetHostId: "host-test",
+            originalHostId: null,
+          }),
+        );
+        await serveEpic(driver, "Task on Atlas");
+        await waitForSessionReady();
+        const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+        if (!handle) throw new Error("Task did not open");
+        act(() =>
+          handle.store.setState({
+            snapshotFetchError: {
+              code: "FORBIDDEN",
+              message: "Old refusal",
+              upgradeGuidance: null,
+            },
+            hostTransportStatus: "closed",
+            snapshotLoaded: false,
+          }),
+        );
+        const finish = moveComputer("host-test", "owner-1", "personal");
+        finish();
+        expect(screen.getByText("Moving to Personal…")).toBeTruthy();
+        expect(screen.queryByText("Old refusal")).toBeNull();
+        act(() =>
+          handle.store.setState({
+            snapshotFetchError: null,
+            hostTransportStatus: "reconnecting",
+          }),
+        );
+        expect(screen.getByText("Moving to Personal…")).toBeTruthy();
+        act(() => {
+          driver.serve(laneTask({ title: "Returned task" }));
+        });
+        expect(screen.queryByText("Moving to Personal…")).toBeNull();
+        expect(
+          screen.getByTestId("tile-canvas-stub").closest("[inert]"),
+        ).toBeNull();
+      } finally {
+        cleanup();
+        useAuthStore.setState({ contextMetadata: previous });
+        client.clear();
+      }
+    });
+
+    it("holds a loaded task across the missing-host failure while its computer moves", async () => {
+      const previous = useAuthStore.getState().contextMetadata;
+      useAuthStore.setState({
+        contextMetadata: { userId: "owner-1", username: "Owner" },
+      });
+      const client = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      try {
+        const driver = installControlledFactory();
+        const repoint = renderShellWithPresentation(
+          client,
+          buildPresentation({
+            kind: "ready",
+            targetHostId: "host-test",
+            originalHostId: null,
+          }),
+        );
+        await serveEpic(driver, "Task on Atlas");
+        await waitForSessionReady();
+        const canvas = screen.getByTestId("tile-canvas-stub");
+        const finish = moveComputer("host-test", "owner-1", "team");
+        repoint(
+          buildPresentation({
+            kind: "failed",
+            targetHostId: null,
+            originalHostId: "host-test",
+          }),
+        );
+        expect(screen.queryByTestId("epic-repoint-failure")).toBeNull();
+        expect(screen.getByText("Moving to Orchard…")).toBeTruthy();
+        expect(screen.getByTestId("tile-canvas-stub")).toBe(canvas);
+        expect(canvas.closest("[inert]")).not.toBeNull();
+        finish();
+        // The pre-move open snapshot is still on screen. Only a new answer
+        // from this task can end the hold after placement.
+        expect(screen.getByText("Moving to Orchard…")).toBeTruthy();
+        expect(screen.queryByTestId("epic-repoint-failure")).toBeNull();
+        expect(screen.getByTestId("tile-canvas-stub")).toBe(canvas);
+      } finally {
+        cleanup();
+        useAuthStore.setState({ contextMetadata: previous });
+        client.clear();
+      }
+    });
 
     it("positive control: a `ready` presentation renders the canvas with no failure card - proves the harness reaches the gate's resolved arm and can render a canvas at all", async () => {
       installControlledFactory();
@@ -772,37 +1310,84 @@ describe("<EpicShell />", () => {
       queryClient: QueryClient,
       withSession: boolean,
     ) {
-      const shell = <EpicShell epicId={EPIC_ID} tabId={TAB_ID} active />;
+      const shell = (
+        <EpicSurfaceActiveContext value>
+          <EpicShell epicId={EPIC_ID} tabId={TAB_ID} />
+        </EpicSurfaceActiveContext>
+      );
       return (
         <QueryClientProvider client={queryClient}>
           <TooltipProvider>
             <EpicSessionPresentationContext.Provider
               value={{ ...presentation, desktopOwnershipClaimed: true }}
             >
-              <SelectedRestoredChatDraftContext value={RESTORED}>
-                <StableTileSurfaceHost
-                  renderRecordBody={() => <div data-testid="live-body" />}
-                />
-                {withSession ? (
-                  <TestEpicSessionTab epicId={EPIC_ID} tabId={TAB_ID}>
-                    {shell}
-                  </TestEpicSessionTab>
-                ) : (
-                  shell
-                )}
-              </SelectedRestoredChatDraftContext>
+              <StableTileSurfaceHost
+                renderRecordBody={() => <div data-testid="live-body" />}
+              />
+              {withSession ? (
+                <TestEpicSessionTab epicId={EPIC_ID} tabId={TAB_ID}>
+                  {shell}
+                </TestEpicSessionTab>
+              ) : (
+                shell
+              )}
             </EpicSessionPresentationContext.Provider>
           </TooltipProvider>
         </QueryClientProvider>
       );
     }
 
+    it.each(["silence", "new failure"] as const)(
+      "restores Retry without a session after a move (%s)",
+      (outcome) => {
+        const previous = useAuthStore.getState().contextMetadata;
+        useAuthStore.setState({
+          contextMetadata: { userId: "owner-1", username: "Owner" },
+        });
+        const client = new QueryClient();
+        const failed = () =>
+          buildPresentation({
+            kind: "failed",
+            targetHostId: "host-b",
+            originalHostId: null,
+          });
+        const initial = failed();
+        vi.useFakeTimers();
+        try {
+          const view = render(renderRestored(initial, client, false));
+          expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+          const finish = moveComputer("host-b", "owner-1", "personal");
+          finish();
+          act(() => {
+            vi.advanceTimersByTime(59_999);
+          });
+          expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+          const current = outcome === "silence" ? initial : failed();
+          if (outcome === "silence") {
+            act(() => {
+              vi.advanceTimersByTime(1);
+            });
+          } else {
+            view.rerender(renderRestored(current, client, false));
+          }
+          fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+          expect(current.retry).toHaveBeenCalledOnce();
+          expect(screen.queryByTestId("live-body")).toBeNull();
+        } finally {
+          cleanup();
+          vi.useRealTimers();
+          useAuthStore.setState({ contextMetadata: previous });
+          client.clear();
+        }
+      },
+    );
+
     it.each([
       { kind: "establishing" as const, targetHostId: null, card: false },
       { kind: "failed" as const, targetHostId: null, card: true },
       { kind: "failed" as const, targetHostId: "host-b", card: true },
     ])(
-      "keeps one dock and editor from the saved geometry through the live handle ($kind, target $targetHostId)",
+      "waits for the session before placing the restored chat ($kind, target $targetHostId)",
       async ({ kind, targetHostId, card }) => {
         const queryClient = new QueryClient();
         const presentation = buildPresentation({
@@ -812,27 +1397,20 @@ describe("<EpicShell />", () => {
         });
         const view = render(renderRestored(presentation, queryClient, false));
 
-        const editor = await screen.findByLabelText("Restored draft");
-        const dock = editor.closest("[data-restored-chat-composer]");
-        expect(
-          screen
-            .getByTestId("stable-tile-surface-record-restored-tile")
-            .contains(dock),
-        ).toBe(true);
-        expect(screen.getByTestId("tile-canvas-loading")).toBeTruthy();
+        expect(screen.queryByLabelText("Restored draft")).toBeNull();
+        expect(screen.queryByText("Loading task…")).toBeNull();
+        if (kind === "establishing") {
+          expect(screen.getByText("Loading conversation…")).toBeTruthy();
+          expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+        }
         expect(screen.queryByTestId("live-body")).toBeNull();
         expect(screen.queryByTestId("epic-repoint-failure") !== null).toBe(
           card,
         );
-        const parent = editor.parentElement;
 
         view.rerender(renderRestored(presentation, queryClient, true));
 
         expect(await screen.findByTestId("live-body")).toBeTruthy();
-        expect(screen.getByLabelText("Restored draft")).toBe(editor);
-        expect(editor.parentElement).toBe(parent);
-        expect(editor.closest("[data-restored-chat-composer]")).toBe(dock);
-        expect(editor.isConnected).toBe(true);
 
         queryClient.clear();
       },
@@ -842,7 +1420,11 @@ describe("<EpicShell />", () => {
   describe("the canvas frame's border (flush surface)", () => {
     it("draws a 1px canvas-border frame around the canvas, on every side while the tabs run across the top", () => {
       placeArrangement({ tabStripPlacement: "top", sidebarSide: "right" });
-      render(<EpicShell epicId={EPIC_ID} tabId={TAB_ID} active />);
+      render(
+        <EpicSurfaceActiveContext value>
+          <EpicShell epicId={EPIC_ID} tabId={TAB_ID} />
+        </EpicSurfaceActiveContext>,
+      );
 
       const frame = canvasFrame();
       expect(frame.className).toContain("border");
@@ -853,7 +1435,11 @@ describe("<EpicShell />", () => {
     });
 
     it("suppresses its bottom border while the app status bar is shown below it, so the two never double up", () => {
-      render(<EpicShell epicId={EPIC_ID} tabId={TAB_ID} active />);
+      render(
+        <EpicSurfaceActiveContext value>
+          <EpicShell epicId={EPIC_ID} tabId={TAB_ID} />
+        </EpicSurfaceActiveContext>,
+      );
 
       // DEFAULT_ARRANGEMENT hosts both readings on the status bar, so it is
       // shown by default - the canvas frame's own border-b would otherwise
@@ -869,7 +1455,11 @@ describe("<EpicShell />", () => {
           resourceHost: "header",
         },
       });
-      render(<EpicShell epicId={EPIC_ID} tabId={TAB_ID} active />);
+      render(
+        <EpicSurfaceActiveContext value>
+          <EpicShell epicId={EPIC_ID} tabId={TAB_ID} />
+        </EpicSurfaceActiveContext>,
+      );
 
       expect(canvasFrame().className).not.toContain("md:border-b-0");
     });
@@ -883,7 +1473,11 @@ describe("<EpicShell />", () => {
       useLayoutStore.getState().setRegionValues("resourceMonitor", {
         shown: "hidden",
       });
-      render(<EpicShell epicId={EPIC_ID} tabId={TAB_ID} active />);
+      render(
+        <EpicSurfaceActiveContext value>
+          <EpicShell epicId={EPIC_ID} tabId={TAB_ID} />
+        </EpicSurfaceActiveContext>,
+      );
 
       expect(canvasFrame().className).not.toContain("md:border-b-0");
     });
@@ -910,7 +1504,11 @@ describe("<EpicShell />", () => {
       "suppresses only the seam-side border where the canvas meets the side strip: strip=$tabStripPlacement, sidebar=$sidebarSide",
       ({ tabStripPlacement, sidebarSide, suppressed }) => {
         placeArrangement({ tabStripPlacement, sidebarSide });
-        render(<EpicShell epicId={EPIC_ID} tabId={TAB_ID} active />);
+        render(
+          <EpicSurfaceActiveContext value>
+            <EpicShell epicId={EPIC_ID} tabId={TAB_ID} />
+          </EpicSurfaceActiveContext>,
+        );
 
         const frame = canvasFrame();
         for (const seamClass of ["md:border-s-0", "md:border-e-0"]) {
@@ -941,7 +1539,9 @@ describe("<EpicShell />", () => {
         <RunnerHostContext value={runnerHost}>
           <TooltipProvider>
             <TestEpicSessionTab epicId={EPIC_ID} tabId={TAB_ID}>
-              <EpicShell epicId={EPIC_ID} tabId={TAB_ID} active />
+              <EpicSurfaceActiveContext value>
+                <EpicShell epicId={EPIC_ID} tabId={TAB_ID} />
+              </EpicSurfaceActiveContext>
             </TestEpicSessionTab>
           </TooltipProvider>
         </RunnerHostContext>

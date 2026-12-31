@@ -1,16 +1,26 @@
 import { act } from "@testing-library/react";
-import { useState } from "react";
-import { parseHtmlSource } from "@traycer/html-source";
+import { useLayoutEffect, useState } from "react";
+import type { SandboxFrameProps } from "@/components/sandbox/sandbox-frame";
 import type { EpicEditArtboardResponse } from "@traycer/protocol/host/epic/artboard-edit";
+import type { CanvasElementCapture } from "@traycer/protocol/persistence/epic/messages";
+import { markMayHaveReachedHost } from "@traycer/protocol/host-transport/remote/rpc-types";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { hostWriteFailureOutcome } from "@/lib/host/host-write-outcome";
 import { SandboxBridgeHost } from "@/lib/sandbox/bridge-host";
 import type { SandboxServedPages } from "@/lib/sandbox/bridge-host";
-import type { CanvasElement } from "@/lib/sandbox/canvas-bridge";
-import { CanvasFrameRegistry } from "../canvas-frame-registry";
-import type { CanvasBoardDocument } from "../canvas-board-document";
+import type {
+  CanvasBox,
+  CanvasElement,
+  CanvasElementBox,
+} from "@/lib/sandbox/canvas-bridge";
+import {
+  CanvasFrameRegistry,
+  type CanvasCommentView,
+} from "../canvas-frame-registry";
 import type { CanvasSelection } from "../canvas-selection-store";
 import type { CanvasEditVariables } from "../use-artboard-edit";
 
-export const ARTIFACT_ID = "canvas-1";
+const ARTIFACT_ID = "canvas-1";
 export const BOARD_PATH = "boards/home.html";
 
 export interface PendingSave {
@@ -25,6 +35,17 @@ export interface PendingSave {
  */
 export const pendingSaves: PendingSave[] = [];
 
+/** For a `SandboxFrame` stand-in: its source is the page on screen. */
+export function useReportedSource({
+  source,
+  onSource,
+}: SandboxFrameProps): void {
+  useLayoutEffect(() => {
+    onSource?.(source);
+    return () => onSource?.(null);
+  }, [source, onSource]);
+}
+
 /** The module a test installs with `vi.mock("../use-artboard-edit", ...)`. */
 export function artboardEditModule() {
   return {
@@ -34,6 +55,9 @@ export function artboardEditModule() {
       const [inFlight, setInFlight] = useState(0);
       return {
         computerNeeded: false,
+        mayBeSaved: (error: unknown) =>
+          error instanceof HostRpcError &&
+          hostWriteFailureOutcome(error, "host-1") === "unknown",
         isPending: inFlight > 0,
         mutateAsync: (variables: CanvasEditVariables) => {
           setInFlight((count) => count + 1);
@@ -86,6 +110,22 @@ export async function failSave(index: number): Promise<void> {
   });
 }
 
+/** The save left, and its answer never came. */
+export async function loseAnswer(index: number): Promise<void> {
+  const error = new HostRpcError({
+    code: "RPC_ERROR",
+    message: "no answer",
+    requestId: "request-1",
+    method: "epic.editArtboard",
+    fatalDetails: null,
+  });
+  markMayHaveReachedHost(error);
+  await act(async () => {
+    pendingSaves[index].fail(error);
+    await Promise.resolve();
+  });
+}
+
 export function canvasElement(
   overrides: Partial<CanvasElement>,
 ): CanvasElement {
@@ -97,7 +137,6 @@ export function canvasElement(
     elementId: null,
     classNames: [],
     textPreview: "Hello",
-    inlineStyle: "",
     ariaRole: null,
     accessibleName: null,
     box: { x: 40, y: 100, width: 200, height: 24 },
@@ -105,6 +144,67 @@ export function canvasElement(
     generated: false,
     ...overrides,
   };
+}
+
+/** An element as a comment attached to a message keeps it. */
+export function attachedElement(
+  overrides: Partial<CanvasElementCapture>,
+): CanvasElementCapture {
+  return {
+    selector: "p",
+    tagName: "p",
+    elementId: null,
+    classNames: [],
+    textPreview: "Hello",
+    ariaRole: null,
+    accessibleName: null,
+    boundingBox: {
+      x: 40,
+      y: 100,
+      width: 200,
+      height: 24,
+      top: 100,
+      right: 240,
+      bottom: 124,
+      left: 40,
+    },
+    computedStyles: [],
+    sourceRange: null,
+    tid: null,
+    textRange: null,
+    ...overrides,
+  };
+}
+
+/** A canvas view as the editor reports it: comment mode is the armed tool. */
+export function canvasCommentView(
+  commenting: boolean,
+  setCommenting: (enabled: boolean) => void,
+  order: readonly string[],
+): CanvasCommentView {
+  return {
+    tool: commenting ? "comment" : "select",
+    play: false,
+    playedBoard: null,
+    commenting,
+    setCommenting,
+    outlinesSelection: true,
+    order,
+    drawn: { pages: [""], boards: [] },
+    sourceForBoard: () => null,
+    revealBoard: () => true,
+    notePages: new Map(),
+    placedBoards: new Map(),
+    placedOn: () => ({ notes: new Map(), boards: new Map() }),
+    revealCanvasPin: () => true,
+    page: null,
+    clearNodeSelection: () => undefined,
+  };
+}
+
+/** What a page answers of an element it has at `box`, with it all there to see. */
+export function placeInView(box: CanvasBox): CanvasElementBox {
+  return { ...box, isCutOff: false };
 }
 
 export function textSelection(
@@ -150,22 +250,12 @@ export function quotedSelection(
   };
 }
 
-/** The same selection with part of its text range replaced. */
-export function withTextRange(
-  selection: CanvasSelection,
-  patch: Partial<NonNullable<CanvasSelection["textRange"]>>,
-): CanvasSelection {
-  if (selection.textRange === null) throw new Error("range expected");
-  return { ...selection, textRange: { ...selection.textRange, ...patch } };
-}
-
-export function boardDocument(text: string): CanvasBoardDocument {
-  return { sha256: "sha-served", text, parsed: parseHtmlSource(text) };
-}
-
 const bridges: SandboxBridgeHost[] = [];
 
-function createRealBridge(pages: SandboxServedPages | null): SandboxBridgeHost {
+function createRealBridge(
+  pages: SandboxServedPages | null,
+  post: (message: unknown) => void,
+): SandboxBridgeHost {
   const host = new SandboxBridgeHost({
     document: {
       kind: "served",
@@ -182,7 +272,7 @@ function createRealBridge(pages: SandboxServedPages | null): SandboxBridgeHost {
       platform: "desktop",
     },
     hostVersion: "9.9.9",
-    post: () => undefined,
+    post,
     events: {
       onStatus: () => undefined,
       onSize: () => undefined,
@@ -200,14 +290,24 @@ function createRealBridge(pages: SandboxServedPages | null): SandboxBridgeHost {
 
 /** A real single-document bridge for tests that replace one method with `vi.spyOn`. */
 export function realBridge(): SandboxBridgeHost {
-  return createRealBridge(null);
+  return createRealBridge(null, () => undefined);
+}
+
+/** A real single-document bridge that keeps what it posts to its page. */
+export function recordingBridge(): {
+  readonly bridge: SandboxBridgeHost;
+  readonly posted: readonly unknown[];
+} {
+  const posted: unknown[] = [];
+  const bridge = createRealBridge(null, (message) => posted.push(message));
+  return { bridge, posted };
 }
 
 /** A real multi-page bridge for tests that exercise served-document changes. */
 export function realBridgeWithPages(
   pages: SandboxServedPages,
 ): SandboxBridgeHost {
-  return createRealBridge(pages);
+  return createRealBridge(pages, () => undefined);
 }
 
 export function disposeBridges(): void {

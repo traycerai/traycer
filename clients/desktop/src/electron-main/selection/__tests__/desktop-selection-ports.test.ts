@@ -1,3 +1,8 @@
+import {
+  resolveLandingPlacement,
+  type LandingPlacementTarget,
+} from "@/lib/composer/landing-placement";
+import { isSurfacePinDeposed } from "@traycer-clients/shared/host-selection/surface-pin-deposed";
 import { EventEmitter } from "node:events";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -27,10 +32,22 @@ import {
   unavailableLocalHostEnsurePort,
 } from "@traycer-clients/shared/host-selection/in-process-selection-authority";
 import { createFakeAuthorityClock } from "@traycer-clients/shared/host-selection/__tests__/selection-authority-harness";
-import type { HostListFetchResult } from "@traycer-clients/shared/host-client/remote-fetcher";
+import {
+  fetchRegisteredHostsUnpinned,
+  fetchRegisteredHostsUnpinnedWithSignal,
+  type HostListFetchResult,
+} from "@traycer-clients/shared/host-client/remote-fetcher";
+import {
+  LIST_CHECK_HEADER,
+  LIST_CHECK_ROUTES,
+  canonicalJsonStringify,
+  listAnswerDigest,
+  listRowTag,
+} from "@traycer/protocol/common/list-check";
 import type {
   HostConnectivity,
   HostListItem,
+  HostOwnerPrincipal,
   HostSandboxState,
 } from "@traycer/protocol/host/host-status";
 import type {
@@ -78,6 +95,7 @@ import {
   createDesktopLocalHostEnsurePort,
   DesktopAuthorityIdentitySource,
   DesktopHostFleetSource,
+  type DesktopHostFleetSourceOptions,
   DesktopLocalHostOutageSignal,
 } from "../desktop-selection-ports";
 import { startLocalHostInventorySubscription } from "../local-host-inventory-subscription";
@@ -481,6 +499,7 @@ function buildFleetSource(overrides: {
     authnBaseUrl: string,
     bearerToken: string,
   ) => Promise<HostListFetchResult>;
+  reportListActivity?: (counts: Record<string, number>) => void;
 }): DesktopHostFleetSource {
   // A recording fake, not a no-op: `publishRegistryResponse` is a required
   // option (P4.1/F22), and callers that don't care what lands here still need
@@ -503,6 +522,7 @@ function buildFleetSource(overrides: {
     },
     now: () => currentNow,
     log: silentLog,
+    reportListActivity: overrides.reportListActivity,
   });
 }
 
@@ -521,10 +541,7 @@ function buildFleetSourceWithPublisher(overrides: {
   identity: AuthorityIdentitySource;
   authSession: DesktopAuthSession;
   host: FakeHostLifecycle;
-  listRegisteredHosts: (
-    authnBaseUrl: string,
-    bearerToken: string,
-  ) => Promise<HostListFetchResult>;
+  listRegisteredHosts: DesktopHostFleetSourceOptions["listRegisteredHosts"];
 }): {
   readonly fleet: DesktopHostFleetSource;
   readonly published: RegisteredHostsPush[];
@@ -552,6 +569,427 @@ function buildFleetSourceWithPublisher(overrides: {
     },
   };
 }
+
+describe("conditional desktop registry reads", () => {
+  const query = { include: "sandboxState,owner,pqKey" };
+
+  function proof(hosts: HostListItem[]) {
+    return canonicalJsonStringify({
+      ...query,
+      check: {
+        rev: 1,
+        base: listAnswerDigest("hosts", query, { hosts }),
+        map: hosts.map((host) => listRowTag("hosts", query, host)).join(""),
+      },
+    });
+  }
+
+  function registry(checked: boolean) {
+    const authSession = new DesktopAuthSession();
+    setVerifiedSession(authSession, signedInSnapshot("user-a", "token-1"));
+    localHostIdentityTestDoubles.readLastKnownLocalHostId.mockResolvedValue(
+      null,
+    );
+    const source = buildFleetSourceWithPublisher({
+      identity: new FakeIdentitySource("user-a", 0),
+      authSession,
+      host: new FakeHostLifecycle(),
+      listRegisteredHosts: checked
+        ? fetchRegisteredHostsUnpinned
+        : (url, token, read) =>
+            fetchRegisteredHostsUnpinnedWithSignal(url, token, null, read),
+    });
+    const requests: Request[] = [];
+    const replies: Array<(request: Request) => Promise<Response>> = [];
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      const request = new Request(url, init);
+      requests.push(request);
+      const next = replies.shift();
+      if (!next) throw new Error("Unexpected registry request");
+      return next(request);
+    });
+    function queue(
+      hosts: HostListItem[],
+      change:
+        | {
+            base: HostListItem[];
+            order: (HostListItem | number)[] | null;
+          }
+        | null
+        | Response,
+    ) {
+      const sent = deferred<void>();
+      const release = deferred<void>();
+      replies.push(async (request) => {
+        sent.resolve();
+        await release.promise;
+        if (change instanceof Response) return change;
+        if (change === null || request.method === "GET")
+          return Response.json(
+            { hosts },
+            { headers: checked ? { [LIST_CHECK_HEADER]: "hosts/1" } : {} },
+          );
+        return Response.json({
+          rev: 1,
+          base: listAnswerDigest("hosts", query, { hosts: change.base }),
+          digest: listAnswerDigest("hosts", query, { hosts }),
+          ...(change.order === null
+            ? { kind: "unchanged" }
+            : { kind: "patch", order: change.order }),
+        });
+      });
+      return { sent: sent.promise, release: release.resolve };
+    }
+    return { ...source, authSession, requests, queue };
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    clearHostKeyPinStore();
+  });
+
+  it.each(["local identity", "unsupported 404"])(
+    "reports published when a newer refresh wins while waiting for %s",
+    async (waitingFor) => {
+      const { fleet, published, requests, queue } = registry(true);
+      const failed = vi.fn();
+      fleet.onReadFailed(failed);
+      const base = [buildHostListItem("one"), buildHostListItem("two")];
+      const after = [base[1]];
+      try {
+        queue(base, null).release();
+        await fleet.refresh();
+        const disk = deferred<string | null>();
+        const pending =
+          waitingFor === "unsupported 404"
+            ? queue(base, Response.json({}, { status: 404 }))
+            : null;
+        if (!pending) {
+          localHostIdentityTestDoubles.readLastKnownLocalHostId.mockReturnValueOnce(
+            disk.promise,
+          );
+        }
+        const older = fleet.refresh("desktop-fleet:timer");
+        if (pending) await pending.sent;
+        const newerReply = queue(after, { base, order: [1] });
+        const newer = fleet.refresh("desktop-fleet:mutation");
+        await newerReply.sent;
+        newerReply.release();
+        await expect(newer).resolves.toEqual({ kind: "published" });
+        if (pending) pending.release();
+        else disk.resolve(null);
+        await expect(older).resolves.toEqual({ kind: "published" });
+        expect(failed).not.toHaveBeenCalled();
+        expect(published.map((p) => p.response.hosts)).toEqual([base, after]);
+        expect(requests.map((r) => r.method)).toEqual(
+          pending ? ["GET", "POST", "POST"] : ["GET", "POST"],
+        );
+        queue(after, { base: after, order: null }).release();
+        await fleet.refresh();
+        expect(await requests.at(-1)?.text()).toEqual(proof(after));
+      } finally {
+        fleet.dispose();
+      }
+    },
+  );
+
+  it.each(["valid", "malformed"])(
+    "orders a %s check by refresh start even when local identity finishes out of order",
+    async (answer) => {
+      const { fleet, published, requests, queue } = registry(true);
+      const base = [buildHostListItem("one"), buildHostListItem("two")];
+      const before = [base[0]];
+      const after = [base[1]];
+      try {
+        queue(base, null).release();
+        await fleet.refresh();
+        const disk = deferred<string | null>();
+        localHostIdentityTestDoubles.readLastKnownLocalHostId.mockReturnValueOnce(
+          disk.promise,
+        );
+        const older = fleet.refresh("desktop-fleet:timer");
+        const newerReply = queue(after, {
+          base,
+          order: [answer === "valid" ? 1 : 2],
+        });
+        const newer = fleet.refresh("desktop-fleet:mutation");
+        await newerReply.sent;
+        queue(before, { base, order: [0] }).release();
+        disk.resolve(null);
+        await older;
+        if (answer === "malformed") queue(after, null).release();
+        newerReply.release();
+        await newer;
+        expect(published.map((p) => p.response.hosts)).toEqual([
+          base,
+          before,
+          after,
+        ]);
+        queue(after, { base: after, order: null }).release();
+        await fleet.refresh();
+        expect(await requests.at(-1)?.text()).toEqual(proof(after));
+      } finally {
+        fleet.dispose();
+      }
+    },
+  );
+
+  it.each([
+    ["cold", '{"hosts":[]}', "published"],
+    ["cold", "<html>proxy</html>", "unavailable"],
+    ["cold", '{"hosts":null}', "unavailable"],
+    ["recovery", "<html>proxy</html>", "unavailable"],
+    ["recovery", '{"hosts":null}', "unavailable"],
+  ])(
+    "matches direct reads when a superseded %s GET returns %s",
+    async (start, body, expected) => {
+      const seed = [buildHostListItem("seed")];
+      const after = [buildHostListItem("newer")];
+      async function run(checked: boolean) {
+        const { fleet, published, requests, queue } = registry(checked);
+        try {
+          if (start === "recovery") {
+            queue(seed, null).release();
+            await fleet.refresh();
+            if (checked)
+              queue(seed, Response.json({}, { status: 404 })).release();
+          }
+          const older = queue([], new Response(body));
+          const poll = fleet.refresh("desktop-fleet:timer");
+          await older.sent;
+          expect(requests.map((r) => r.method)).toEqual(
+            start === "cold"
+              ? ["GET"]
+              : checked
+                ? ["GET", "POST", "GET"]
+                : ["GET", "GET"],
+          );
+          queue(after, null).release();
+          const newer = await fleet.refresh("desktop-fleet:mutation");
+          older.release();
+          const previous = await poll;
+          const settled = fleet.snapshot();
+          queue(after, { base: after, order: null }).release();
+          await fleet.refresh();
+          if (checked)
+            expect(await requests.at(-1)?.text()).toEqual(proof(after));
+          return { previous, newer, settled, published };
+        } finally {
+          fleet.dispose();
+        }
+      }
+      const ordinary = await run(false);
+      expect(ordinary.previous).toEqual({ kind: expected });
+      expect(ordinary.newer).toEqual({ kind: "published" });
+      expect(ordinary.settled.registryHostIds).toEqual(["newer"]);
+      expect(await run(true)).toStrictEqual(ordinary);
+    },
+  );
+
+  it.each(["older", "newer"])(
+    "matches full reads when the %s answer lands first across deregistration and loss of a team seat",
+    async (first) => {
+      const removed = buildHostListItem("removed");
+      const kept = buildHostListItem("kept");
+      const team = buildTeamHostListItem("team");
+      const renamed = { ...kept, displayName: "Renamed" };
+      const base = [removed, kept, team];
+      const before = [renamed, removed, team];
+      const after = [kept];
+      async function run(checked: boolean) {
+        const { fleet, published, queue, requests } = registry(checked);
+        try {
+          queue(base, null).release();
+          await fleet.refresh();
+          const older = queue(before, { base, order: [renamed, 0, 2] });
+          const poll = fleet.refresh("desktop-fleet:timer");
+          await older.sent;
+          const newer = queue(after, { base, order: [1] });
+          const mutation = fleet.refresh("desktop-fleet:mutation");
+          await newer.sent;
+          const olderFirst = first === "older";
+          (olderFirst ? older : newer).release();
+          await (olderFirst ? poll : mutation);
+          const during = fleet.snapshot();
+          (olderFirst ? newer : older).release();
+          const outcomes = await Promise.all([poll, mutation]);
+          const settled = fleet.snapshot();
+          queue(after, { base: after, order: null }).release();
+          await fleet.refresh("desktop-fleet:timer");
+          expect(requests.map((r) => r.method)).toEqual(
+            checked
+              ? ["GET", "POST", "POST", "POST"]
+              : ["GET", "GET", "GET", "GET"],
+          );
+          if (checked) {
+            for (const request of requests.slice(1)) {
+              expect(new URL(request.url).pathname).toBe(
+                LIST_CHECK_ROUTES.hosts,
+              );
+              expect(new URL(request.url).search).toBe("");
+              expect(request.redirect).toBe("manual");
+              expect(request.headers.get("authorization")).toBe(
+                "Bearer token-1",
+              );
+            }
+            expect(
+              await Promise.all(requests.slice(1).map((r) => r.text())),
+            ).toEqual([proof(base), proof(base), proof(after)]);
+          }
+          return { during, settled, published, outcomes };
+        } finally {
+          fleet.dispose();
+        }
+      }
+      const ordinary = await run(false);
+      expect(ordinary.during.registryComplete).toBe(first === "newer");
+      expect(ordinary.settled.registryHostIds).toEqual(["kept"]);
+      expect(ordinary.published.map((push) => push.response.hosts)).toEqual(
+        first === "older" ? [base, before, after, after] : [base, after, after],
+      );
+      expect(await run(true)).toStrictEqual(ordinary);
+    },
+  );
+
+  it.each(["still owed", "superseded", "rotated"])(
+    "recovers a malformed patch only while the original read is still current (%s)",
+    async (state) => {
+      const { fleet, published, authSession, requests, queue } = registry(true);
+      const base = [buildHostListItem("a"), buildHostListItem("b")];
+      const next = [base[0]];
+      const repaired = [buildHostListItem("c")];
+      try {
+        queue(base, null).release();
+        await fleet.refresh();
+        const invalidFirst = state !== "still owed";
+        const first = queue(next, { base, order: [invalidFirst ? 2 : 0] });
+        const earlier = fleet.refresh("desktop-fleet:timer");
+        await first.sent;
+        if (state === "rotated") {
+          setVerifiedSession(
+            authSession,
+            signedInSnapshot("user-a", "token-2"),
+          );
+          first.release();
+          await earlier;
+          expect(published.map((p) => p.response.hosts)).toEqual([base]);
+          expect(requests).toHaveLength(2);
+          queue(repaired, null).release();
+          await fleet.refresh();
+          expect(requests[2].headers.get("authorization")).toBe(
+            "Bearer token-2",
+          );
+          expect(requests.map((r) => r.method)).toEqual(["GET", "POST", "GET"]);
+          return;
+        }
+        const second = queue(next, { base, order: [invalidFirst ? 0 : 2] });
+        const later = fleet.refresh("desktop-fleet:timer");
+        await second.sent;
+        (invalidFirst ? second : first).release();
+        await (invalidFirst ? later : earlier);
+        if (!invalidFirst) queue(repaired, null).release();
+        (invalidFirst ? first : second).release();
+        await Promise.all([earlier, later]);
+        expect(published.map((p) => p.response.hosts)).toEqual(
+          invalidFirst ? [base, next] : [base, next, repaired],
+        );
+        expect(requests.map((r) => r.method)).toEqual(
+          invalidFirst
+            ? ["GET", "POST", "POST"]
+            : ["GET", "POST", "POST", "GET"],
+        );
+        if (!invalidFirst) {
+          expect(
+            requests[3].headers.get("x-traycer-list-read")?.split(";")[0],
+          ).toMatch(/^desktop-fleet:(retry|mismatch)$/);
+        }
+      } finally {
+        fleet.dispose();
+      }
+    },
+  );
+
+  it("never seeds a combined base from a bearer read that won only the team scope", async () => {
+    const { fleet, published, queue, requests, setNow } = registry(true);
+    try {
+      const personal = buildHostListItem("personal");
+      const local = buildHostListItem("pushed");
+      const team = buildTeamHostListItem("team");
+      const partial = queue([personal, team], null);
+      const poll = fleet.refresh();
+      await partial.sent;
+      await fleet.acceptPushedRows({
+        response: { hosts: [local] },
+        readAtMs: 2000,
+        openedAtGeneration: 0,
+      });
+      partial.release();
+      await poll;
+      expect(published.at(-1)?.response.hosts).toStrictEqual([local, team]);
+      expect(fleet.snapshot().registryComplete).toBe(false);
+      setNow(3000);
+      const complete = [personal, team];
+      queue(complete, null).release();
+      await fleet.refresh();
+      queue(complete, { base: complete, order: null }).release();
+      await fleet.refresh();
+      expect(requests.map((r) => r.method)).toEqual(["GET", "GET", "POST"]);
+      expect(await requests[2].text()).toBe(proof(complete));
+      expect(fleet.snapshot().registryHostIds).toEqual(["personal", "team"]);
+    } finally {
+      fleet.dispose();
+    }
+  });
+
+  it("rechecks pins on identical answers and keeps raw key presence separate from admitted rows", async () => {
+    const { fleet, published, queue, requests } = registry(true);
+    const omitted = {
+      ...buildHostListItem("unreported"),
+      publicKey: staticKeyHex("unreported"),
+    };
+    const keyed = {
+      ...buildHostListItem("keyed"),
+      publicKey: staticKeyHex("keyed"),
+      pqPublicKey: pqKeyWire("keyed"),
+    };
+    const base = [omitted, keyed];
+    const edited = [
+      { ...omitted, pqPublicKey: null },
+      {
+        ...keyed,
+        status: { ...keyed.status, lastSeenAt: "2026-01-02T00:00:00.000Z" },
+      },
+    ];
+    try {
+      queue(base, null).release();
+      await fleet.refresh();
+      expect(published[0].response.hosts[0]).not.toHaveProperty("pqPublicKey");
+      queue(edited, { base, order: edited }).release();
+      await fleet.refresh();
+      expect(published[1].response.hosts).toStrictEqual(edited);
+      applyHostPqKeySignal({
+        kind: "conflict",
+        hostId: keyed.hostId,
+        publicKey: keyed.publicKey,
+      });
+      queue(edited, { base: edited, order: null }).release();
+      await fleet.refresh();
+      expect(published[2].response.hosts).toStrictEqual([edited[0]]);
+      queue(edited, { base: edited, order: null }).release();
+      await fleet.refresh();
+      expect(requests.map((r) => r.method)).toEqual([
+        "GET",
+        "POST",
+        "POST",
+        "POST",
+      ]);
+      expect(await requests[3].text()).toBe(proof(edited));
+      expect(published[3].response.hosts).toStrictEqual([edited[0]]);
+    } finally {
+      fleet.dispose();
+    }
+  });
+});
 
 describe("DesktopHostFleetSource", () => {
   /**
@@ -1255,11 +1693,13 @@ describe("DesktopHostFleetSource", () => {
     host.identityEnrollmentFile = enrollmentFile;
 
     const registry = recordingRegistryFetch();
+    const activity: Array<Record<string, number>> = [];
     const fleet = buildFleetSource({
       identity,
       authSession,
       host,
       listRegisteredHosts: registry.fetch,
+      reportListActivity: (counts) => activity.push(counts),
     });
 
     // Two overlapping refreshes under ONE identity - the 60s poll racing a
@@ -1279,6 +1719,9 @@ describe("DesktopHostFleetSource", () => {
       response: { hosts: [buildHostListItem("deregistered-host")] },
     });
     await first;
+    fleet.dispose();
+
+    expect(activity).toContainEqual({ "desktop-fleet:reconcile:discard": 1 });
 
     // Completion order must not become fleet order: the older rows are
     // declined, and the deregistered host stays out of the authority. The
@@ -2758,6 +3201,7 @@ describe("DesktopHostFleetSource acceptPushedRows", () => {
       store: {
         read: async () => rowKey,
         pin: async (_hostId, publicKey) => publicKey,
+        readAllPq: () => Promise.reject(new Error("no shared reading")),
         readPq: () => {
           pqReadStarted.resolve();
           return pqRead.promise;
@@ -2844,6 +3288,7 @@ describe("DesktopHostFleetSource fences a read on its credential", () => {
       store: {
         read: async () => rowKey,
         pin: async (_hostId, publicKey) => publicKey,
+        readAllPq: () => Promise.reject(new Error("no shared reading")),
         readPq: () => {
           pqReadStarted.resolve();
           return pqRead.promise;
@@ -3038,6 +3483,7 @@ describe("DesktopHostFleetSource rechecks one scope after admitting the other", 
         store: {
           read: async (hostId) => staticKeyHex(hostId),
           pin: async (_hostId, publicKey) => publicKey,
+          readAllPq: () => Promise.reject(new Error("no shared reading")),
           readPq: (hostId) => {
             if (!holdTeamRead || hostId !== "team-host") {
               return Promise.resolve(null);
@@ -3252,7 +3698,7 @@ describe("a push never establishes that a host left the account", () => {
     const host = new FakeHostLifecycle();
     host.identityEnrollmentFile = await writeEnrollment(dir, "local-host");
     const moving = buildHostListItem("moving-host");
-    const other = buildHostListItem("other-host");
+    const other = buildHostListItem("local-host");
     let rows: HostListItem[] = [moving, other];
     const identity = new FakeIdentitySource("user-a", 0);
     const { fleet, setNow } = buildFleetSourceWithPublisher({
@@ -3405,6 +3851,7 @@ describe("a bearer read overtaken by a newer push", () => {
       store: {
         read: async (hostId) => staticKeyHex(hostId),
         pin: async (_hostId, publicKey) => publicKey,
+        readAllPq: () => Promise.reject(new Error("no shared reading")),
         readPq: (hostId) => {
           if (!holdKeyedRead || hostId !== "keyed-host") {
             return Promise.resolve(null);
@@ -3511,6 +3958,7 @@ describe("a registry read that completes while a push is turned away or admitted
       store: {
         read: async (hostId) => staticKeyHex(hostId),
         pin: async (_hostId, publicKey) => publicKey,
+        readAllPq: () => Promise.reject(new Error("no shared reading")),
         readPq: (hostId) => {
           if (hostId !== "keyed-host") return Promise.resolve(null);
           pinReadStarted.resolve();
@@ -3644,7 +4092,8 @@ describe("DesktopHostFleetSource merges the registry by scope", () => {
     const identity = new FakeIdentitySource("user-a", 0);
     const host = new FakeHostLifecycle();
     host.identityEnrollmentFile = enrollmentFile;
-    let registry: readonly HostListItem[] = initialRegistry;
+    let registry: readonly HostListItem[] | Promise<readonly HostListItem[]> =
+      initialRegistry;
     let bearerReads = 0;
     const { fleet, published, setNow } = buildFleetSourceWithPublisher({
       identity,
@@ -3652,13 +4101,14 @@ describe("DesktopHostFleetSource merges the registry by scope", () => {
       host,
       listRegisteredHosts: async () => {
         bearerReads += 1;
-        return { kind: "ok", response: { hosts: [...registry] } };
+        return { kind: "ok", response: { hosts: [...(await registry)] } };
       },
     });
     setNow(1_000);
     await fleet.refresh();
 
     const coverage: boolean[] = [];
+    let adoption: Promise<void> | undefined;
     const streamClient = new FakeStreamClient(true);
     const subscription = startLocalHostInventorySubscription({
       localHost: () => ({
@@ -3674,7 +4124,7 @@ describe("DesktopHostFleetSource merges the registry by scope", () => {
       onAuthChanged: () => () => undefined,
       openStreamClient: () => streamClient,
       onRows: (read) => {
-        void fleet.acceptPushedRows(read);
+        adoption = fleet.acceptPushedRows(read);
       },
       onLegacySnapshot: () => undefined,
       onPushActiveChanged: (active) => {
@@ -3693,15 +4143,17 @@ describe("DesktopHostFleetSource merges the registry by scope", () => {
 
     return {
       fleet,
+      identity,
       published,
+      setNow,
       coverage,
       bearerReads: () => bearerReads,
-      setRegistry: (next: readonly HostListItem[]) => {
+      setRegistry: (next: typeof registry) => {
         registry = next;
       },
       /** One healthy snapshot from the local host, read at `fetchedAtMs`. */
       push: async (hosts: readonly HostListItem[], fetchedAtMs: number) => {
-        const before = published.length;
+        adoption = undefined;
         session.emit(
           {
             kind: "snapshot",
@@ -3712,9 +4164,7 @@ describe("DesktopHostFleetSource merges the registry by scope", () => {
           },
           null,
         );
-        await vi.waitFor(() => {
-          expect(published.length).toBeGreaterThan(before);
-        });
+        await adoption;
       },
       /** One 60 s tick of the cadence, its bearer read stamped at `nowMs`. */
       tick: async (nowMs: number) => {
@@ -3730,6 +4180,188 @@ describe("DesktopHostFleetSource merges the registry by scope", () => {
       },
     };
   }
+
+  it("keeps a live personal pin ready when the local team computer pushes its own inventory", async () => {
+    const personal = buildHostListItem("personal-host");
+    const team = buildTeamHostListItem("local-host");
+    const wired = await wiredWithCadence([personal, team]);
+    const engine = new SelectionAuthorityEngineImpl({
+      fleet: wired.fleet,
+      identity: wired.identity,
+      localHostEnsure: unavailableLocalHostEnsurePort,
+      localOutage: inertLocalHostOutageSignal,
+      clock: createFakeAuthorityClock(1_000),
+      newIncarnationId: createIncrementingIncarnationIds(),
+      log: silentLog,
+      poolConfigured: true,
+    });
+    try {
+      const attached = engine.attach("window", {
+        attachSeq: engine.allocateAttachSeq("window"),
+        callerContractVersion: SELECTION_AUTHORITY_CONTRACT_VERSION,
+        liveSessions: [
+          {
+            hostId: personal.hostId,
+            sessionId: "live",
+            transportKind: "remote-relay",
+          },
+        ],
+      });
+      if (!attached.ok) throw new Error("attach failed");
+      const client = {
+        getActiveHostId: () => personal.hostId,
+      } as LandingPlacementTarget["client"];
+      const placement = () => {
+        const { leases } = engine.snapshot();
+        const result = resolveLandingPlacement({
+          resolvedHostId: personal.hostId,
+          client,
+          hostLabel: "Personal",
+          isPinned: true,
+          namedHostDead: isSurfacePinDeposed(personal.hostId, {
+            authorityAttached: true,
+            leases,
+          }),
+        });
+        return {
+          hosts: hostIdsOf(wired.fleet),
+          lease: leases.find((entry) => entry.hostId === personal.hostId)
+            ?.status,
+          send: result.kind === "ready" ? result.kind : result.message,
+        };
+      };
+      const before = placement();
+      expect(before.send).toBe("ready");
+      await wired.push([team], 2_000);
+      expect(placement()).toEqual(before);
+      expect(wired.coverage).not.toContain(true);
+    } finally {
+      engine.dispose();
+      wired.dispose();
+    }
+  });
+
+  it("lists a computer once as it moves from team to personal and back", async () => {
+    const personal = buildHostListItem("local-host");
+    const team = buildTeamHostListItem(personal.hostId);
+    const wired = await wiredWithCadence([team]);
+    const check = (row: HostListItem) => {
+      expect(wired.published.at(-1)?.response.hosts).toEqual([row]);
+      expect(wired.fleet.snapshot().hosts).toMatchObject([
+        { hostId: row.hostId, teamOwned: row === team },
+      ]);
+    };
+    try {
+      await wired.push([personal], 2_000);
+      check(personal);
+      // An older poll can still update the team while the push owns personal.
+      wired.setNow(1_500);
+      await wired.fleet.refresh();
+      check(personal);
+      wired.setNow(3_000);
+      await wired.fleet.refresh();
+      check(team);
+      await wired.push([personal], 2_500);
+      check(team);
+    } finally {
+      wired.dispose();
+    }
+  });
+
+  it("reveals the polled team row when a replayed personal row goes away", async () => {
+    const local = buildHostListItem("local-host");
+    const personal = buildHostListItem("moving-host");
+    const team = buildTeamHostListItem(personal.hostId);
+    const wired = await wiredWithCadence([local, personal]);
+    try {
+      const answer = deferred<readonly HostListItem[]>();
+      wired.setRegistry(answer.promise);
+      wired.setNow(3_000);
+      const poll = wired.fleet.refresh();
+      await wired.push([local, personal], 2_000);
+      answer.resolve([local, team]);
+      await poll;
+      expect(wired.published.at(-1)?.response.hosts).toEqual([local, personal]);
+      expect(hostIdsOf(wired.fleet)).toEqual(["local-host", "moving-host"]);
+
+      await wired.push([local], 4_000);
+      expect(wired.published.at(-1)?.response.hosts).toEqual([local, team]);
+      expect(wired.fleet.snapshot().hosts).toMatchObject([
+        { hostId: local.hostId },
+        { hostId: team.hostId, teamOwned: true },
+      ]);
+    } finally {
+      wired.dispose();
+    }
+  });
+
+  it("uses the current owner of the same local computer on each push", async () => {
+    const local = buildHostListItem("local-host");
+    const other = buildHostListItem("other-host");
+    const wired = await wiredWithCadence([local]);
+    try {
+      await wired.push([local, other], 2_000);
+      expect(hostIdsOf(wired.fleet)).toEqual(["local-host", "other-host"]);
+      await wired.push([buildTeamHostListItem(local.hostId)], 3_000);
+      expect(hostIdsOf(wired.fleet)).toEqual(["local-host", "other-host"]);
+      await wired.push([local], 4_000);
+      expect(hostIdsOf(wired.fleet)).toEqual(["local-host"]);
+      expect(wired.coverage).toEqual([true, false, true]);
+    } finally {
+      wired.dispose();
+    }
+  });
+
+  it("ignores a push without the sender but accepts a personal computer listing only itself", async () => {
+    const local = buildHostListItem("local-host");
+    const other = buildHostListItem("other-host");
+    const wired = await wiredWithCadence([local, other]);
+    try {
+      await wired.push([], 2_000);
+      expect(hostIdsOf(wired.fleet)).toEqual(["local-host", "other-host"]);
+      await wired.push([local], 3_000);
+      expect(hostIdsOf(wired.fleet)).toEqual(["local-host"]);
+    } finally {
+      wired.dispose();
+    }
+  });
+
+  it("the next account poll reports a personal computer offline and removes a computer that left the team", async () => {
+    const local = buildTeamHostListItem("local-host");
+    const teammate = buildTeamHostListItem("team-host");
+    const personal = buildHostListItem("personal-host");
+    const wired = await wiredWithCadence([local, teammate, personal]);
+    try {
+      await wired.push([local, teammate], 2_000);
+      expect(hostIdsOf(wired.fleet)).toEqual([
+        "local-host",
+        "personal-host",
+        "team-host",
+      ]);
+      wired.setRegistry([
+        local,
+        {
+          ...personal,
+          status: { ...personal.status, connectivity: "offline" },
+        },
+      ]);
+      await wired.tick(3_000);
+      await vi.waitFor(() => {
+        expect(hostIdsOf(wired.fleet)).toEqual(["local-host", "personal-host"]);
+        expect(
+          lastPublishedRow(wired.published, personal.hostId)?.status
+            .connectivity,
+        ).toBe("offline");
+      });
+      wired.setRegistry([local]);
+      await wired.tick(4_000);
+      await vi.waitFor(() => {
+        expect(hostIdsOf(wired.fleet)).toEqual(["local-host"]);
+      });
+    } finally {
+      wired.dispose();
+    }
+  });
 
   it("while the push covers the registry, the 60 s tick still runs the user-bearer read", async () => {
     const wired = await wiredWithCadence([
@@ -4666,65 +5298,109 @@ describe("DesktopHostFleetSource fast pool settlement", () => {
     identity.dispose();
   });
 
-  it("reports a changed personal key on the joined sign-in read without publishing it to the fleet", async () => {
-    const authSession = new DesktopAuthSession();
-    authSession.set(signedInSnapshot("user-a", "token-1"));
-    const identity = new DesktopAuthorityIdentitySource(authSession);
-    const registry = recordingRegistryFetch();
-    const { fleet, published } = buildFleetSourceWithPublisher({
-      identity,
-      authSession,
-      host: new FakeHostLifecycle(),
-      listRegisteredHosts: registry.fetch,
-    });
-    installHostKeyPinStore({
-      store: {
-        read: async () => staticKeyHex("original"),
-        pin: async (_hostId, key) => key,
-        readPq: async () => null,
-        pinPq: async (_hostId, _publicKey, key) => key,
-        describeLocation: () => "test host-key pins",
-      },
-      onMismatch: () => undefined,
-      onPinWriteFailed: () => undefined,
-    });
-    try {
-      setVerifiedSession(authSession, signedInSnapshot("user-a", "token-1"));
-      const session = authSession.get();
-      if (!session.verified) throw new Error("expected verified");
-      await registry.started(0);
-      const joined = fleet.joinPendingVerificationRead(session);
-      const remote = {
-        ...buildHostListItem("replaced"),
-        publicKey: staticKeyHex("new"),
-        owner: { kind: "user" as const, id: "user-a" },
-      };
-      registry.calls[0]?.resolve({ kind: "ok", response: { hosts: [remote] } });
-      await expect(joined).resolves.toEqual({
-        kind: "result",
-        result: {
-          kind: "ok",
-          response: {
-            hosts: [],
-            blockedHosts: [
-              {
-                hostId: "replaced",
-                displayName: null,
-                staging: false,
-                canVerify: true,
-              },
-            ],
-          },
-        },
-        adoptedInFleetRevision: 1,
+  it.each<{
+    readonly name: string;
+    readonly kind: HostListItem["kind"];
+    readonly owner: HostOwnerPrincipal | null;
+    readonly canVerify: boolean;
+  }>([
+    {
+      name: "the person's own personal host",
+      kind: "personal",
+      owner: { kind: "user", id: "user-a" },
+      canVerify: true,
+    },
+    {
+      name: "the person's own sandbox host",
+      kind: "sandbox",
+      owner: { kind: "user", id: "user-a" },
+      canVerify: true,
+    },
+    {
+      name: "a team's sandbox",
+      kind: "sandbox",
+      owner: { kind: "team", id: "team-1", name: "Platform" },
+      canVerify: false,
+    },
+    {
+      name: "another person's sandbox",
+      kind: "sandbox",
+      owner: { kind: "user", id: "user-b" },
+      canVerify: false,
+    },
+    {
+      name: "a sandbox with no owner",
+      kind: "sandbox",
+      owner: null,
+      canVerify: false,
+    },
+  ])(
+    "reports a changed key of $name on the joined sign-in read without publishing it to the fleet",
+    async ({ kind, owner, canVerify }) => {
+      const authSession = new DesktopAuthSession();
+      authSession.set(signedInSnapshot("user-a", "token-1"));
+      const identity = new DesktopAuthorityIdentitySource(authSession);
+      const registry = recordingRegistryFetch();
+      const { fleet, published } = buildFleetSourceWithPublisher({
+        identity,
+        authSession,
+        host: new FakeHostLifecycle(),
+        listRegisteredHosts: registry.fetch,
       });
-      expect(published.at(-1)?.response).toEqual({ hosts: [] });
-    } finally {
-      fleet.dispose();
-      identity.dispose();
-      clearHostKeyPinStore();
-    }
-  });
+      installHostKeyPinStore({
+        store: {
+          read: async () => staticKeyHex("original"),
+          pin: async (_hostId, key) => key,
+          readAllPq: () => Promise.reject(new Error("no shared reading")),
+          readPq: async () => null,
+          pinPq: async (_hostId, _publicKey, key) => key,
+          describeLocation: () => "test host-key pins",
+        },
+        onMismatch: () => undefined,
+        onPinWriteFailed: () => undefined,
+      });
+      try {
+        setVerifiedSession(authSession, signedInSnapshot("user-a", "token-1"));
+        const session = authSession.get();
+        if (!session.verified) throw new Error("expected verified");
+        await registry.started(0);
+        const joined = fleet.joinPendingVerificationRead(session);
+        const remote = {
+          ...buildHostListItem("replaced"),
+          kind,
+          publicKey: staticKeyHex("new"),
+          ...(owner === null ? {} : { owner }),
+        };
+        registry.calls[0]?.resolve({
+          kind: "ok",
+          response: { hosts: [remote] },
+        });
+        await expect(joined).resolves.toEqual({
+          kind: "result",
+          result: {
+            kind: "ok",
+            response: {
+              hosts: [],
+              blockedHosts: [
+                {
+                  hostId: "replaced",
+                  displayName: null,
+                  staging: false,
+                  canVerify,
+                },
+              ],
+            },
+          },
+          adoptedInFleetRevision: 1,
+        });
+        expect(published.at(-1)?.response).toEqual({ hosts: [] });
+      } finally {
+        fleet.dispose();
+        identity.dispose();
+        clearHostKeyPinStore();
+      }
+    },
+  );
 
   it("lets one post-verification claim adopt a just-completed verification read within the claim window, then requires a fresh fetch", async () => {
     const authSession = new DesktopAuthSession();

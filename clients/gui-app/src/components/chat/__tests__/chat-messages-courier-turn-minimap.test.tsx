@@ -24,6 +24,7 @@ import {
   scene,
   settle,
   userRow,
+  type Mounted,
 } from "./chat-messages-old-history-helpers";
 
 /**
@@ -211,6 +212,78 @@ describe("the turn rail in a bot's bubble view", () => {
     } finally {
       spy.mockRestore();
     }
+  });
+});
+
+/**
+ * A long chat opens on its newest rows, and its index then arrives in pieces
+ * from the oldest row, each listing older turns above the ones shown. Read in
+ * the commit each piece draws, before the next frame's refresh.
+ */
+describe("the turn rail while the chat's index arrives", () => {
+  const ROWS = 60;
+  const LOADED_FROM = 45;
+  const ids = Array.from({ length: ROWS }, (_, i) => `message-${String(i)}`);
+  const asks = (ordinal: number): boolean => ordinal % 5 === 0;
+  const loaded = ids
+    .slice(LOADED_FROM)
+    .map((_, offset) => LOADED_FROM + offset)
+    .map((ordinal) =>
+      asks(ordinal)
+        ? userRow(ordinal, `Question ${String(ordinal)}`, 1_000 + ordinal)
+        : bubbleRow(ordinal, "Answer", 1_000 + ordinal, false),
+    );
+
+  function windowIndexedTo(end: number): TranscriptWindow {
+    return windowOf({
+      rowCount: ROWS,
+      spans: [span(LOADED_FROM, ids.slice(LOADED_FROM))],
+      skeleton: ids.slice(0, end).map((rowId, ordinal) => ({
+        ...skeletonEntry(rowId),
+        role: asks(ordinal) ? ("user" as const) : ("assistant" as const),
+        createdAt: 1_000 + ordinal,
+      })),
+      skeletonComplete: end === ROWS,
+      invalidated: false,
+    });
+  }
+
+  function markedTurn(): string | null {
+    return (
+      document
+        .querySelector(
+          '[data-testid="chat-turn-minimap-tick"][data-active="true"]',
+        )
+        ?.getAttribute("data-message-id") ?? null
+    );
+  }
+
+  async function markedAsTheIndexArrives(
+    view: Mounted,
+  ): Promise<ReadonlyArray<string | null>> {
+    const marked: Array<string | null> = [];
+    for (const end of [20, 40, ROWS]) {
+      act(() => {
+        view.update({ transcriptWindow: windowIndexedTo(end) });
+      });
+      marked.push(markedTurn());
+      await settle();
+      marked.push(markedTurn());
+    }
+    return marked;
+  }
+
+  it("keeps the marker on the last turn at the end of the chat", async () => {
+    const view = mount({
+      ...scene(null, loaded),
+      transcriptWindow: windowIndexedTo(0),
+    });
+    await settle();
+    expect(markedTurn()).toBe("message-55");
+
+    expect(await markedAsTheIndexArrives(view)).toEqual(
+      Array.from({ length: 6 }, () => "message-55"),
+    );
   });
 });
 

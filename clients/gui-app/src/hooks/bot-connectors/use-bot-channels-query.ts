@@ -13,59 +13,68 @@ import {
   useBotConnectorViewer,
   type BotConnectorViewer,
 } from "@/hooks/bot-connectors/bot-connector-settings-read";
+import { useReadOnReturn } from "@/hooks/bot-connectors/use-read-on-return";
+import { mergeServices } from "@/hooks/bot-connectors/service-unread";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { botConnectorQueryKeys } from "@/lib/query-keys";
 
-/** How often the read is sent again while a pressed Telegram Connect waits. */
-const TELEGRAM_CLAIM_POLL_MS = 3_000;
-
-/** Telegram is offered but this bot has no Telegram bot yet. */
-function awaitsTelegram(
-  channels: ReadonlyArray<BotChannel> | undefined,
-): boolean {
-  return (channels ?? []).some(
-    (channel) =>
-      channel.provider === "telegram" && channel.state === "not_connected",
-  );
+/** What the server answers of a bot's channels, as every reader holds it. */
+export interface BotChannelsRead {
+  readonly failed?: readonly string[] | undefined;
+  readonly channels: ReadonlyArray<BotChannel>;
+  /** The server takes this person's changes, as far as it has said. */
+  readonly mayChange: boolean;
 }
 
 function botChannelsQueryOptions(
   viewer: BotConnectorViewer,
   bot: ConnectorBotKey,
-  telegramPressed: boolean,
 ) {
-  const { userId } = viewer;
-  return queryOptions<ReadonlyArray<BotChannel>>({
+  return queryOptions<BotChannelsRead>({
     queryKey: botConnectorQueryKeys.channels(viewer, bot),
-    meta: signInReadMeta(userId, null),
-    queryFn: async () =>
-      (await sendBotConnectorRead(viewer, { op: "channels.list", bot }))
-        .channels,
+    meta: signInReadMeta(viewer.userId, null),
+    queryFn: async ({ client, queryKey }) => {
+      const answer = await sendBotConnectorRead(viewer, {
+        op: "channels.list",
+        bot,
+      });
+      const previous = client.getQueryData<BotChannelsRead>(queryKey);
+      return {
+        failed: answer.failed,
+        channels: mergeServices(answer, answer.channels, previous?.channels),
+        mayChange: answer.mayChange ?? true,
+      };
+    },
     enabled: viewer.ready,
     retry: retryBotConnectorRead,
-    // Telegram's Connect is confirmed in Telegram, outside this window: the
-    // read is sent again when the window comes back and, after a Connect
-    // pressed here, every few seconds until Telegram reads connected.
-    refetchOnWindowFocus: (query) =>
-      awaitsTelegram(query.state.data) ? "always" : false,
-    refetchInterval: (query) =>
-      telegramPressed && awaitsTelegram(query.state.data)
-        ? TELEGRAM_CLAIM_POLL_MS
-        : false,
+    // Someone else may connect or remove a service meanwhile.
+    staleTime: 0,
   });
 }
 
 /**
+ * Whether the server takes this person's changes to the bot's channels. It
+ * reads nothing itself: `useBotChannelsQuery` does, and until that answers,
+ * or where the server doesn't say, this is true.
+ */
+export function useMayChangeBotChannels(bot: ConnectorBotKey): boolean {
+  const { data } = useQuery({
+    ...botChannelsQueryOptions(useBotConnectorViewer(), bot),
+    enabled: false,
+    select: ({ mayChange }) => mayChange,
+  });
+  return data ?? true;
+}
+
+/**
  * `GET /api/connector-bindings/channels`: the chat platforms the server
- * offers this bot, at most one entry each. An empty list means none is
- * offered; the server answers an outage as one, never as a guessed state.
+ * offers this bot and the ones it could not answer for.
  */
 export function useBotChannelsQuery(
   bot: ConnectorBotKey,
-  /** A Telegram Connect was pressed in this window for this bot. */
-  telegramPressed: boolean,
-): UseQueryResult<ReadonlyArray<BotChannel>> {
-  return useQuery(
-    botChannelsQueryOptions(useBotConnectorViewer(), bot, telegramPressed),
-  );
+): UseQueryResult<BotChannelsRead> {
+  const viewer = useBotConnectorViewer();
+  const query = useQuery(botChannelsQueryOptions(viewer, bot));
+  useReadOnReturn(query.refetch, viewer.ready);
+  return query;
 }

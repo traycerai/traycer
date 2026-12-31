@@ -14,6 +14,11 @@ export interface ChatRestoreContextValue {
   readonly restore: ChatRestoreSlot | null;
   readonly restoreActionPending: boolean;
   /**
+   * The rows on screen are behind the chat, so a later turn that changed the
+   * same files may not be among them.
+   */
+  readonly laterChangesUnknown?: boolean;
+  /**
    * Why the person may not restore a checkpoint or revert files here: the
    * sentence the chat gives a refused write, while it takes none (an agent's
    * chat, or one read-only for now). Absent or `null`: not refused for that.

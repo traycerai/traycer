@@ -114,6 +114,11 @@ WebView 119. Raise it there and nowhere else.
   page's copy, and gates push-token registration. Requires an authn deployment
   that accepts `"mobile"` — a production app release must trail the production
   authn deploy (release checklist carries the probe).
+- A refresh saves its one-time rotation code (`src/rotation-code.ts`) before
+  the request leaves, so a retry after a lost reply replays the committed pair
+  instead of signing the person out. Failing storage never holds a refresh
+  back: the code is sent from memory, and one that cannot be read is read again
+  for about a second only.
 - Push tokens bind to the login session (`/api/v3/user/push-tokens`); sign-out
   unregisters via `.../remove` — plain sign-out is local-only and revokes
   nothing server-side.
@@ -358,6 +363,9 @@ Gradle files embed install-layout hashes that go stale.
 - Import shared contracts; never redefine them. Unsupported capabilities are
   explicit no-ops/nulls on `IRunnerHost`.
 - Platform differences live in the native projects, launcher scripts, or
-  `pushRegistrationTarget` — never as branches inside the shared GUI.
+  `pushRegistrationTarget`; the shared GUI branches on
+  `getMobileAppPlatform()` only where it must match the phone's own native
+  controls or behaviour (the browser tile's touch selection and menus, the
+  row swipe tray).
 - Root type-safety rules apply. Tests under `__tests__/`, native plugins mocked
   at the package boundary.

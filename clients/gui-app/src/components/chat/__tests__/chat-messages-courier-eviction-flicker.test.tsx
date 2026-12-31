@@ -1,4 +1,4 @@
-import { act, cleanup, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import { makeMessageAt } from "@/components/chat/__tests__/chat-message-fixtures";
@@ -9,6 +9,8 @@ import {
   mount,
   proseRow,
   scene,
+  sceneIdentity,
+  scrollAwayFromEnd,
   settle,
   userRow,
 } from "@/components/chat/__tests__/chat-messages-old-history-helpers";
@@ -17,7 +19,16 @@ import {
   span,
   windowOf,
 } from "@/stores/chats/__tests__/transcript-list-rows-fixtures";
-import type { OrdinalRange } from "@/stores/chats/transcript-window";
+import { messageSchema } from "@traycer/protocol/persistence/epic/schemas";
+import { assistantMessage } from "@/stores/chats/__tests__/windowed-session-fixtures";
+import { evictChatWindowForAccountant } from "@/stores/replica-memory/chat-window-budget";
+import {
+  isOrdinalSeated,
+  planTranscriptHydration,
+  type OrdinalRange,
+  type TranscriptWindow,
+} from "@/stores/chats/transcript-window";
+import { saveChatTabState } from "@/stores/chats/chat-tab-state-cache";
 import type {
   ArtifactOperationSegment,
   ChatMessage,
@@ -71,6 +82,100 @@ function docTurn(
 }
 
 describe("bot view eviction stability", () => {
+  it.each(["in", "outside"] as const)(
+    "keeps an unread saved fallback %s the tail until it proves empty",
+    async (where) => {
+      const prompt = userRow(0, "Start", DAY);
+      const hidden = proseRow(1, "Checking", DAY + 1, false);
+      const tail = proseRow(2, "Waiting", DAY + 2, false);
+      const rows = [prompt, hidden, tail];
+      const index = {
+        rowCount: rows.length,
+        skeleton: rows.map((row) => skeletonForRow(row, 64, row.id)),
+        skeletonComplete: true,
+        invalidated: false,
+      };
+      const first = span(0, [prompt.id]);
+      const last = span(2, [tail.id]);
+      // A missing last span puts both assistant rows in the eager tail.
+      const cold = windowOf({
+        ...index,
+        spans: where === "in" ? [first] : [first, last],
+      });
+      saveChatTabState({
+        identity: sceneIdentity(null),
+        mode: "free-scrolling",
+        anchorMessageId: prompt.id,
+        anchorIndex: 0,
+        offset: 0,
+        readerAnchorFallbacks: [{ key: hidden.id, offset: 32 }],
+      });
+      const reports: Array<OrdinalRange | null> = [];
+      const mounted = mount({
+        ...scene(null, where === "in" ? [prompt] : [prompt, tail]),
+        transcriptWindow: cold,
+        onVisibleOrdinalRangeChange: (range) => reports.push(range),
+      });
+      const placeholders = () =>
+        screen
+          .queryAllByTestId("chat-transcript-placeholder-row")
+          .map((node) => node.dataset.ordinal);
+      await settle();
+      expect(placeholders()).toEqual(["1"]);
+
+      const demand = (window: TranscriptWindow) =>
+        planTranscriptHydration(window, reports.at(-1) ?? null, []);
+      expect(demand(cold)).toEqual({
+        fromOrdinal: 1,
+        toOrdinal: where === "in" ? 3 : 2,
+      });
+
+      const body = messageSchema.parse(
+        assistantMessage(hidden.id, hidden.createdAt),
+      );
+      const loaded = windowOf({
+        ...index,
+        spans: [first, { ...span(1, [hidden.id]), messages: [body] }, last],
+      });
+      act(() => {
+        mounted.update({ messages: rows, transcriptWindow: loaded });
+      });
+      await settle();
+      expect(placeholders()).toEqual([]);
+      const visible = reports.at(-1) ?? null;
+      expect(visible).toEqual({ fromOrdinal: 0, toOrdinal: 1 });
+
+      // The shared pool needs all the bytes this window can give up.
+      const { window: evicted } = evictChatWindowForAccountant(
+        loaded,
+        0,
+        visible,
+        [],
+      );
+      expect(isOrdinalSeated(evicted, 1)).toBe(false);
+      act(() => {
+        mounted.update({ messages: [prompt, tail], transcriptWindow: evicted });
+      });
+      await settle();
+      expect(placeholders()).toEqual([]);
+      expect(demand(evicted)).toBeNull();
+
+      const changed = {
+        ...evicted,
+        skeleton: index.skeleton.map((entry, at) =>
+          at === 1 ? { ...entry, bodyDigest: "updated" } : entry,
+        ),
+        skeletonRevision: evicted.skeletonRevision + 1,
+      };
+      act(() => {
+        mounted.update({ transcriptWindow: changed });
+      });
+      await settle();
+      expect(placeholders()).toEqual(["1"]);
+      expect(demand(changed)).toEqual({ fromOrdinal: 1, toOrdinal: 2 });
+    },
+  );
+
   it("does not resurrect evicted hidden trailing assistant turns as placeholders, and reloads once their digest changes", async () => {
     const prompt = userRow(0, "When will the 5 land?", DAY + 10_000);
     const reply = bubbleRow(
@@ -183,6 +288,175 @@ describe("bot view eviction stability", () => {
       ),
     );
     expect(placeholders.map((node) => node.dataset.ordinal)).toEqual(["3"]);
+  });
+
+  it("keeps evicted hidden turns undrawn while the index is rebuilt in a new epoch, and reloads the one the rebuild changed", async () => {
+    const prompt = userRow(0, "When will the 5 land?", DAY + 10_000);
+    const hiddenA = proseRow(1, "Internal pass A", DAY + 20_000, false);
+    const hiddenB = proseRow(2, "Internal pass B", DAY + 30_000, false);
+    const reply = bubbleRow(3, "All eight passed.", DAY + 40_000, false);
+    const rows = [prompt, hiddenA, hiddenB, reply];
+    const skeleton = rows.map((row) => skeletonForRow(row, 512, `d-${row.id}`));
+    const settled = {
+      rowCount: rows.length,
+      skeleton,
+      skeletonComplete: true,
+      invalidated: false,
+    };
+    const drawnSpans = [span(0, [prompt.id]), span(3, [reply.id])];
+    const mounted = mount({
+      ...scene(null, rows),
+      transcriptWindow: windowOf({
+        ...settled,
+        spans: [
+          span(0, [prompt.id]),
+          span(1, [hiddenA.id, hiddenB.id]),
+          span(3, [reply.id]),
+        ],
+      }),
+    });
+    await settle();
+    const greyOrdinals = async (window: TranscriptWindow) => {
+      act(() => {
+        mounted.update({ messages: [prompt, reply], transcriptWindow: window });
+      });
+      await settle();
+      return Array.from(
+        document.querySelectorAll<HTMLElement>(
+          '[data-testid="chat-transcript-placeholder-row"]',
+        ),
+        (node) => node.dataset.ordinal,
+      );
+    };
+    const evicted = windowOf({ ...settled, spans: drawnSpans });
+    expect(await greyOrdinals(evicted)).toEqual([]);
+
+    const voided: TranscriptWindow = {
+      ...windowOf({
+        rowCount: rows.length,
+        spans: [],
+        staleSpans: drawnSpans,
+        skeleton: [],
+        carriedSkeleton: skeleton,
+        skeletonComplete: false,
+        invalidated: true,
+      }),
+      epoch: evicted.epoch + 1,
+    };
+    expect(await greyOrdinals(voided)).toEqual([]);
+
+    const rebuilt: TranscriptWindow = { ...evicted, epoch: voided.epoch };
+    expect(await greyOrdinals(rebuilt)).toEqual([]);
+
+    const changed: TranscriptWindow = {
+      ...rebuilt,
+      epoch: rebuilt.epoch + 1,
+      skeleton: skeleton.map((entry, ordinal) =>
+        ordinal === 2 ? { ...entry, bodyDigest: "d-changed" } : entry,
+      ),
+    };
+    expect(await greyOrdinals(changed)).toEqual(["2"]);
+  });
+
+  it("draws nothing for a hidden last row the voided index no longer names", async () => {
+    const prompt = userRow(0, "When will the 5 land?", DAY + 10_000);
+    const reply = bubbleRow(1, "All eight passed.", DAY + 20_000, false);
+    const hidden = proseRow(2, "Internal pass", DAY + 30_000, false);
+    const rows = [prompt, reply, hidden];
+    const named = [prompt, reply].map((row) =>
+      skeletonForRow(row, 512, `d-${row.id}`),
+    );
+    const spans = [span(0, [prompt.id, reply.id]), span(2, [hidden.id])];
+    const mounted = mount({
+      ...scene(null, rows),
+      transcriptWindow: windowOf({
+        rowCount: rows.length,
+        spans,
+        skeleton: named,
+        skeletonComplete: false,
+        invalidated: false,
+      }),
+    });
+    await settle();
+    act(() => {
+      mounted.update({
+        messages: [prompt, reply],
+        transcriptWindow: windowOf({
+          rowCount: rows.length,
+          spans: [],
+          staleSpans: [spans[0]],
+          skeleton: [],
+          carriedSkeleton: named,
+          skeletonComplete: false,
+          invalidated: true,
+        }),
+      });
+    });
+    await settle();
+    expect(
+      document.querySelector('[data-testid="chat-transcript-placeholder-row"]'),
+    ).toBeNull();
+    expect(screen.getByText("All eight passed.")).toBeTruthy();
+  });
+
+  it("leaves the space above the last drawn message blank while older rows load, and paints them once the reader scrolls up", async () => {
+    const reply = bubbleRow(30, "All eight passed.", DAY + 20_000, false);
+    const loadingRows = () =>
+      Array.from(
+        document.querySelectorAll(
+          '[data-testid="chat-transcript-placeholder-row"]',
+        ),
+        (row) =>
+          row.firstElementChild?.classList.contains("invisible") === true
+            ? "blank"
+            : "grey",
+      );
+    mount({
+      ...scene(null, [reply]),
+      transcriptWindow: windowOf({
+        rowCount: 31,
+        spans: [span(30, [reply.id])],
+        skeleton: [],
+        skeletonComplete: false,
+        invalidated: false,
+      }),
+    });
+    await settle();
+    expect(screen.getByText("All eight passed.")).toBeTruthy();
+    expect(new Set(loadingRows())).toEqual(new Set(["blank"]));
+
+    fireEvent.wheel(screen.getByTestId("chat-messages-scroll"), {
+      deltaY: -80,
+    });
+    await scrollAwayFromEnd();
+    await settle();
+    expect(screen.getByTestId("chat-messages-scroll").dataset.scrollMode).toBe(
+      "free-scrolling",
+    );
+    expect(new Set(loadingRows())).toEqual(new Set(["grey"]));
+  });
+
+  it("paints loading rows at the end of the detailed view", async () => {
+    const reply = bubbleRow(30, "All eight passed.", DAY + 20_000, false);
+    mount({
+      ...scene(null, [reply]),
+      courierSkin: false,
+      transcriptWindow: windowOf({
+        rowCount: 31,
+        spans: [span(30, [reply.id])],
+        skeleton: [],
+        skeletonComplete: false,
+        invalidated: false,
+      }),
+    });
+    await settle();
+    const rows = document.querySelectorAll(
+      '[data-testid="chat-transcript-placeholder-row"]',
+    );
+    expect(rows.length).toBeGreaterThan(0);
+    rows.forEach((row) =>
+      expect(row.firstElementChild?.classList).not.toContain("invisible"),
+    );
   });
 
   it("extends the reported visible range across contiguous hydrated trailing rows collapsed into the last drawn row", async () => {

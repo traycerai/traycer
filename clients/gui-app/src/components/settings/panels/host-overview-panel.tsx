@@ -1,3 +1,4 @@
+import { MoveBackdrop } from "@/components/settings/move/move-backdrop";
 import { TEAM_MEMBERSHIP_REQUIRED_MESSAGE } from "@traycer-clients/shared/host-transport/local-open-auth";
 import { DOOR_STATE_TITLES } from "@/lib/host/door-state-titles";
 import {
@@ -10,21 +11,31 @@ import { useServedByCloud } from "@/lib/host/serving-decision";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import { useIsMutatingOf } from "@/hooks/use-mutation-state-of";
 import { HostRestartSessions } from "@/components/host/host-restart-sessions";
+import { HostUpdateWaitingSessions } from "@/components/host/host-update-waiting-sessions";
 import {
   SandboxHeaderActions,
-  SandboxHeaderCost,
   SandboxHeaderNotices,
 } from "@/components/hosts/sandbox-card";
 import {
+  NO_SANDBOX_CONTROLS,
+  type SandboxHeaderControls,
+} from "@/components/hosts/sandbox-header-controls";
+import {
+  useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useRef,
   useState,
   type ReactNode,
+  use,
 } from "react";
 import { useMutation } from "@tanstack/react-query";
+import { Stethoscope } from "lucide-react";
 import { toast } from "sonner";
+import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import type { HostDoctorIssue } from "@traycer/protocol/host/maintenance/index";
+import { handleHostRestartFailure } from "@/stores/host/host-start-failure";
 import { RestartHostConfirmDialog } from "@/components/host/restart-host-confirm-dialog";
 import { HostBusyForceDeferDialog } from "@/components/host/host-busy-force-defer-dialog";
 import {
@@ -37,16 +48,7 @@ import {
   HostTag,
 } from "@/components/settings/host-scope/host-identity-card";
 import { hostOptionTeamOwner } from "@/components/settings/host-scope/host-option-model";
-import { HostLifecycleModeLine } from "@/components/settings/host-scope/host-lifecycle-mode-line";
-import {
-  MINIMUM_HOST_VERSION,
-  hostDirectoryEntryNeedsUpdate,
-} from "@traycer-clients/shared/host-client/minimum-host-version";
-import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
-import { hostAppVersionFromDirectoryEntry } from "@/lib/host/version-skew-copy";
-import { olderHostUpdateVariant } from "@/lib/host/window-narration";
-import { HostUpdateRequiredAction } from "@/components/settings/host-scope/host-update-required-action";
-import { useHostLease } from "@/hooks/host/use-host-lease";
+import { HostUpdateRequiredSlot } from "@/components/settings/host-scope/host-update-required-slot";
 import { useLocalHostForegroundRun } from "@/hooks/host/use-local-host-foreground-run";
 import { useLocalHostForegroundUpdateLine } from "@/hooks/host/use-local-host-foreground-update-line";
 import { useHostRegistryUpdateMutation } from "@/components/settings/host-scope/use-host-registry-update-mutation";
@@ -54,14 +56,24 @@ import {
   hostPolicyWritable,
   useHostPolicyWriteRoute,
 } from "@/hooks/auth/use-host-policy-write-route";
-import type { HostOverviewTab } from "@/components/settings/panels/host-overview.definitions";
+import { type HostOverviewTab } from "@/components/settings/panels/host-overview.definitions";
 import {
   HostOverviewHeaderActions,
   HostOverviewNameAction,
 } from "@/components/settings/panels/host-overview-status-card";
 import {
+  HostRemoval,
+  HostRemovalMenuItem,
+} from "@/components/settings/host-scope/host-removal";
+import { hostRemovalKind } from "@/components/settings/host-scope/host-removal-kind";
+import { HostRunningTab } from "@/components/settings/hosts/tabs/host-running-tab";
+import { hostRunningState } from "@/components/settings/hosts/tabs/host-running-state";
+import { HostOverviewDiagnosticsTab } from "@/components/settings/hosts/tabs/host-overview-diagnostics-tab";
+import { HostCopyDiagnosticsItem } from "@/components/settings/panels/host-copy-diagnostics-item";
+import { hostRunningCount } from "@/lib/host/host-running-sessions";
+import {
+  HostOverviewTabCount,
   HostOverviewTabs,
-  HostOverviewTabSections,
 } from "@/components/settings/panels/host-overview-tabs";
 import {
   NO_HOST_OVERVIEW_TAB_BADGES,
@@ -70,7 +82,9 @@ import {
 import { HostOverviewUpdateAction } from "@/components/settings/panels/host-overview-updates";
 import { PreviousAccountRemoval } from "@/components/host/previous-account";
 import { useHostPreviousAccount } from "@/hooks/host/use-host-previous-account";
+import { sandboxWakeIdentity } from "@/hooks/sandboxes/use-sandbox-session-report";
 import { HostOverviewUpdateRow } from "@/components/settings/panels/host-overview-update-row";
+import { HostUpdateStatusSlotContext } from "@/components/host/host-update-status-slot-context";
 import { HostOverviewNotices } from "@/components/settings/panels/host-overview-notices";
 import {
   describeHostOfflineNotice,
@@ -89,23 +103,18 @@ import { useOverviewInventoryBinding } from "@/components/settings/panels/use-ov
 import { LocalPackageManagerUpgradeDot } from "@/components/settings/panels/host-settings-package-manager-upgrade-hint";
 import {
   useCanEditConfiguration,
-  useCanEditConfigurationNow,
+  useLiveFlag,
   useConfigurationEnvironmentId,
   useConfigurationSource,
 } from "@/components/settings/environment/configuration-source";
 import { useConfigurationName } from "@/components/settings/environment/team-pick-label";
-import { useHostsListNavigation } from "@/components/settings/hosts/hosts-list-navigation";
+import { HostsListNavigationContext } from "@/components/settings/hosts/hosts-list-navigation";
 import { useHostOverviewPageContext } from "@/components/settings/hosts/host-overview-page-context";
 import {
   HostOverviewMainTab,
   HostOverviewUpdatesTab,
   type HostVersionFallback,
 } from "@/components/settings/hosts/tabs/host-overview-main-tab";
-import { HostProvidersTab } from "@/components/settings/hosts/tabs/host-providers-tab";
-import { HostVariablesTab } from "@/components/settings/hosts/tabs/host-variables-tab";
-import { HostDiagnosticsTab } from "@/components/settings/panels/diagnostics-settings-panel";
-import { HostWorktreesTab } from "@/components/settings/panels/worktrees-settings-panel";
-import { useHostsPageStore } from "@/stores/settings/hosts-page-store";
 import { useHostOverviewUpdates } from "@/components/settings/panels/host-overview-updates-state";
 import { useDesktopAppUpdates } from "@/hooks/runner/use-desktop-app-updates";
 import { useOverviewOsService } from "@/components/settings/panels/host-overview-os-service";
@@ -183,7 +192,10 @@ import { toastFromRunnerError } from "@/lib/runner-error-toast";
 import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 import type { HostRestartRequestResult } from "@traycer-clients/shared/platform/runner-host";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
-import { isHostScopeUsable } from "@/components/settings/host-scope/host-scope-status";
+import {
+  hostListedOffline,
+  isHostScopeUsable,
+} from "@/components/settings/host-scope/host-scope-status";
 import type { HostScope } from "@/components/settings/host-scope/use-host-scope";
 import {
   isUnenrolledSandboxOption,
@@ -275,21 +287,31 @@ export function HostOverviewPanel(props: {
 }): ReactNode {
   const { scope } = props;
   const isMobile = useIsMobileViewport();
-  const embedded = useHostsListNavigation() !== null && !isMobile;
+  const embedded = use(HostsListNavigationContext) && !isMobile;
   const servedByCloud = useServedByCloud();
-  const canEdit = useCanEditConfiguration();
-  const canEditNow = useCanEditConfigurationNow();
   const configSource = useConfigurationSource();
   const configEnvironmentId = useConfigurationEnvironmentId();
   const configName = useConfigurationName();
   const pageCtx = useHostOverviewPageContext();
-  const providerId = useHostsPageStore((state) => state.providerId);
-  const segment = useHostsPageStore((state) => state.segment);
-  const focusKey = useHostsPageStore((state) => state.focusKey);
-  const selectProvider = useHostsPageStore((state) => state.selectProvider);
   const host = scope.host;
+  const sandbox = host?.sandbox ?? null;
+  const mayChangeConfiguration = useCanEditConfiguration();
+  // Whoever may use a sandbox may stop and destroy it, so restarting and
+  // renaming it ask no role either.
+  const canEdit = sandbox !== null || mayChangeConfiguration;
+  const canEditNow = useLiveFlag(canEdit);
+  // Another host the account lists as offline is not asked for its held plan: the
+  // read needs only an address, which an offline host keeps, so it would dial it.
+  // This app failing to reach a host is not enough: one that holds a plan refuses
+  // ordinary sessions, and its owner needs the notice to remove it.
+  const accountListsOffline =
+    host !== null &&
+    hostListedOffline(host) &&
+    host.item?.status.connectivity === "offline";
   // Only the owner or a team Admin or Editor can read a held plan.
-  const previousAccount = useHostPreviousAccount(scope.hostId);
+  const previousAccount = useHostPreviousAccount(
+    accountListsOffline ? null : scope.hostId,
+  );
   const localDoor = useHostDoorState(
     host?.isLocalMachine || host?.entry?.kind === "local" ? host.hostId : null,
   );
@@ -358,6 +380,8 @@ export function HostOverviewPanel(props: {
     !props.shownFromRow;
 
   const [doctorOpen, setDoctorOpen] = useState(false);
+  const [updateStatusSlot, setUpdateStatusSlot] =
+    useState<HTMLDivElement | null>(null);
   // A sheet opened before the page turned into a computer's account-row view
   // closes, with any repair it had open: its logs and fixes reach the host.
   // Adjust-during-render, like the restart confirm's closes below.
@@ -463,10 +487,13 @@ export function HostOverviewPanel(props: {
     setRestartConfirm(restartViaForceFallback ? "bridge" : "cooperative");
   };
 
+  const sandboxSummary = host?.sandbox?.summary ?? null;
   const statusQuery = useHostOverviewStatusQuery({
     client,
     enabled: usable,
     hostId: scope.hostId,
+    cacheKeyIdentity:
+      sandboxSummary === null ? undefined : sandboxWakeIdentity(sandboxSummary),
   });
   useRefreshOverviewStatusOnSessionActivity({
     hostId: scope.hostId,
@@ -506,10 +533,9 @@ export function HostOverviewPanel(props: {
   // ONE verdict for every update control on this host: for a team's sandbox
   // it is the server's (the rule its stop and destroy use), so the switch,
   // Update now, Install and Apply now are enabled together or not at all.
-  const rawPolicyWritable = hostPolicyWritable(
+  const policyWritable = hostPolicyWritable(
     useHostPolicyWriteRoute(scope.hostId),
   );
-  const policyWritable = canEdit && rawPolicyWritable;
 
   // The status read's HEALTH, carried beside its value to every consumer
   // that DISPATCHES on it: the drain count (`liveBusySessionCount`), the
@@ -615,7 +641,14 @@ export function HostOverviewPanel(props: {
     onError: (error) => {
       setForceRestartOffer(null);
       closeRestartConfirm();
-      toastFromRunnerError(error, "Couldn't restart host");
+      return handleHostRestartFailure(
+        management,
+        {
+          hostId: forceRestartLocalHostId,
+          lastVersion: host?.version ?? null,
+        },
+        error,
+      );
     },
   });
   // CACHE-derived, not observer-derived, for the page-wide gate. The panel's
@@ -1083,7 +1116,7 @@ export function HostOverviewPanel(props: {
   }, [scope.hostId, dispatchedAt, dispatchSeen]);
 
   // The update story lives at PAGE level because it renders in two places: the
-  // update in flight in the notices strip above the tab bar, on every tab, and
+  // update in flight in the notices strip under the tab bar, on every tab, and
   // the answer and the decisions behind it on Updates. One instance of each
   // hook, so the two cannot disagree about what the last check returned or
   // which write is in flight.
@@ -1420,10 +1453,15 @@ export function HostOverviewPanel(props: {
   // otherwise (the header item's pending state has no dialog to read).
   const restartDialogRoute =
     restartConfirm ?? (restartViaForceFallback ? "bridge" : "cooperative");
+  const startOwner = useId();
+  const startingHere =
+    useIsMutatingOf({ mutationKey: runnerMutationKeys.hostStart(startOwner) }) >
+    0;
   const restartDialogOwnDispatch =
-    restartDialogRoute === "bridge"
+    startingHere ||
+    (restartDialogRoute === "bridge"
       ? forceRestart.isPending
-      : restart.isPending;
+      : restart.isPending);
   // The restart confirmation has the same stale-open window the OS-service
   // confirms do (`host-overview-os-service-section.tsx`): opened while idle,
   // it stays answerable while an automatic install or another lifecycle write
@@ -1561,9 +1599,27 @@ export function HostOverviewPanel(props: {
     }
     wasEditingRef.current = rename.isEditing;
   }, [rename.isEditing]);
+  // The host the confirm was opened for, so it never points at another one.
+  const [removalHostId, setRemovalHostId] = useState<string | null>(null);
+  const setRemovalOpen = useCallback(
+    (open: boolean) => setRemovalHostId(open ? scope.hostId : null),
+    [scope.hostId],
+  );
+  const localManagement = useRunnerHostOrNull()?.hostManagement ?? null;
   if (host === null) return null;
 
   const registryItem = host.item;
+  const removalKind = hostRemovalKind(host, localManagement !== null);
+  const removeItem =
+    removalKind === null ? null : (
+      <HostRemovalMenuItem
+        kind={removalKind}
+        hostName={displayName}
+        canEdit={mayChangeConfiguration}
+        foregroundRun={localForegroundRun}
+        onSelect={() => setRemovalOpen(true)}
+      />
+    );
 
   // ATTEMPT-DERIVED CARD CONTROLS. When the view carries an attempt AND
   // this host advertises the matching bound method, the card's control comes
@@ -1597,6 +1653,7 @@ export function HostOverviewPanel(props: {
   // withheld rather than simply lose its controls.
   const legacyDebtRestart =
     !statusLive ||
+    !canEdit ||
     !policyWritable ||
     capabilityRestartDegrade !== null ||
     anyPending ||
@@ -1695,6 +1752,7 @@ export function HostOverviewPanel(props: {
   // offered only when no stage waits; see the card's `onForceRestart`.
   const parkForceRestart =
     statusLive &&
+    canEdit &&
     policyWritable &&
     capabilityRestartDegrade === null &&
     !anyPending &&
@@ -1765,15 +1823,10 @@ export function HostOverviewPanel(props: {
     !(parkForceControl !== null && offersForceRestart(operationView)) &&
     updates.cliFloorForVersion(operationView.targetVersion) !== null;
 
-  // The header cluster, withheld entirely when there is no route rather than
-  // rendered and disabled. Every one of its verbs needs a live host to answer,
-  // so on an unreachable host they would be dead controls under a card that
-  // already says the host cannot be reached — and "disabled" would wrongly
-  // imply a capability verdict rather than a connectivity one. What survives
-  // an outage is the account-backed half below: the update policy, which
-  // needs no route at all. The ONE exception is this computer's own down
-  // host, whose doctor (and, after a removal, Reinstall) run over the CLI
-  // bridge and need no route by construction.
+  // The header is one cluster for every host. The verbs that need a live host
+  // to answer are left out while it can't be reached rather than disabled:
+  // "disabled" would read as a capability verdict, and the notice under the
+  // header already says why.
   const updateAction = HostOverviewUpdateAction(
     {
       summary: updates.summary,
@@ -1787,37 +1840,62 @@ export function HostOverviewPanel(props: {
     pageCtx?.versionFacts?.autoUpdate ??
       registryItem?.updatePolicy !== "manual",
   );
-  const renderHeaderActions = (
-    primaryAction: ReactNode,
-    menuItems: ReactNode,
-  ): ReactNode => (
+  const copyHostId = (): void => hostIdCopy.copy(host.hostId);
+  // A sandbox brings its own, with its ledger and support reference.
+  const copyDiagnostics = (
+    <HostCopyDiagnosticsItem
+      facts={{
+        name: displayName,
+        hostId: host.hostId,
+        state: host.health.label,
+        detail: host.health.detail,
+        platform: host.platform,
+        version: view.hostVersion ?? host.version,
+        install:
+          managedInstallation(installationQuery.data)?.installRecord ?? null,
+        backgroundService: usable ? service.description : null,
+      }}
+    />
+  );
+  const renderHeaderActions = (controls: SandboxHeaderControls): ReactNode => (
     <HostOverviewHeaderActions
       hostName={displayName}
       primaryAction={
         <>
-          {primaryAction}
-          {updateAction}
+          {controls.primary}
+          {usable ? updateAction : null}
         </>
       }
-      menuItems={menuItems}
-      restartDegrade={restartDegrade}
-      doctorDegrade={doctorDegrade}
-      restartPending={restartDialogOwnDispatch}
-      anyPending={anyPending}
-      // Only offered when there is an override to clear. A host running
-      // under its own default name has nothing to reset, and the write
-      // would be the no-op `submitRename` already guards.
-      onResetName={
-        !canEdit || (identity?.customName ?? null) === null
+      verbs={controls.verbs}
+      maintenance={
+        !usable
           ? null
-          : () => submitRename(null)
+          : {
+              canEdit,
+              restartDegrade,
+              doctorDegrade,
+              restartPending: restartDialogOwnDispatch,
+              anyPending,
+              // Only offered when there is an override to clear. A host running
+              // under its own default name has nothing to reset, and the write
+              // would be the no-op `submitRename` already guards.
+              onResetName:
+                !canEdit || (identity?.customName ?? null) === null
+                  ? null
+                  : () => submitRename(null),
+              resetNameDegrade: renameDegrade,
+              onRestart: () => openRestartConfirm(),
+              onOpenDoctor: () => setDoctorOpen(true),
+            }
       }
-      resetNameDegrade={renameDegrade}
-      onRestart={() => openRestartConfirm()}
-      onOpenDoctor={() => setDoctorOpen(true)}
-      onCopyHostId={() => hostIdCopy.copy(host.hostId)}
+      copyDiagnostics={controls.copyDiagnostics ?? copyDiagnostics}
+      removeItem={controls.destroy ?? removeItem}
+      onCopyHostId={copyHostId}
     />
   );
+  const sandboxDestroyed = isUnenrolledSandboxOption(host)
+    ? scope.returnToActive
+    : null;
   let headerActions: ReactNode = null;
   if (localDown) {
     headerActions = (
@@ -1826,22 +1904,22 @@ export function HostOverviewPanel(props: {
         settingUp={host.settingUp}
         canEdit={canEdit}
         canEditNow={canEditNow}
+        copyDiagnostics={copyDiagnostics}
+        removeItem={removeItem}
+        onCopyHostId={copyHostId}
         onOpenDoctor={() => setDoctorOpen(true)}
       />
     );
   } else if (host.sandbox !== null) {
     headerActions = (
       <SandboxHeaderActions
-        hostName={displayName}
         sandbox={host.sandbox}
-        onDestroyed={
-          isUnenrolledSandboxOption(host) ? scope.returnToActive : null
-        }
-        renderActions={usable ? renderHeaderActions : null}
+        onDestroyed={sandboxDestroyed}
+        renderActions={renderHeaderActions}
       />
     );
-  } else if (usable) {
-    headerActions = renderHeaderActions(null, null);
+  } else {
+    headerActions = renderHeaderActions(NO_SANDBOX_CONTROLS);
   }
 
   // THE NOTICES STRIP, top to bottom: the offline notice, the update card, the
@@ -1896,7 +1974,10 @@ export function HostOverviewPanel(props: {
   // A placed local computer can still answer while refusing this account.
   const membershipRefused = localDoor?.kind === "not-a-member";
   let offlineNotice = null;
-  if (previousAccount === null && (offline || membershipRefused)) {
+  if (
+    previousAccount === null &&
+    ((host.movingFrom === undefined && offline) || membershipRefused)
+  ) {
     if (membershipRefused) {
       offlineNotice = {
         message: TEAM_MEMBERSHIP_REQUIRED_MESSAGE,
@@ -1912,7 +1993,7 @@ export function HostOverviewPanel(props: {
       localDoor?.kind === "token-unavailable"
     ) {
       offlineNotice = DOOR_STATE_TITLES[localDoor.kind];
-    } else {
+    } else if (host.health.state !== "update-required") {
       offlineNotice = describeHostOfflineNotice({
         hostName: displayName,
         view: operationView,
@@ -1939,7 +2020,11 @@ export function HostOverviewPanel(props: {
       // Also while a restart hides the offline line: it may be the only way
       // back for a host Settings shows from its account row.
       offlineRetry={
-        usable || previousAccount !== null ? null : scope.retryEntryStatus
+        usable ||
+        previousAccount !== null ||
+        host.health.state === "update-required"
+          ? null
+          : scope.retryEntryStatus
       }
       offlineRetryPending={offlineRetryPending}
       computerNeeded={computerNeeded}
@@ -2033,6 +2118,23 @@ export function HostOverviewPanel(props: {
               foregroundHeldFinish,
             }
       }
+      // On every tab, since Update now is in the header. Withdrawn while the
+      // host can't be reached: trying again needs it.
+      updateFailure={
+        !usable || updates.summary.attemptFailureDescription === null
+          ? null
+          : {
+              message: updates.summary.attemptFailureDescription,
+              onRetry:
+                updates.degrade !== null ||
+                localForegroundUpdateLine !== null ||
+                inFlightKind !== null ||
+                !policyWritable ||
+                anyPending
+                  ? null
+                  : updates.summary.onRetryAttempt,
+            }
+      }
       // ONE WAIT ON SCREEN. The account's wait shows only while the host has
       // not reported one of its own: once the view is `waiting-for-work`
       // (retained phase included), the update card above says it, with Force
@@ -2070,6 +2172,14 @@ export function HostOverviewPanel(props: {
   // restarting, now that Updates is a dedicated tab without Installation.
   const connecting =
     scope.status === "connecting" || host.health.state === "restarting";
+  const running = hostRunningState({
+    usable,
+    connecting,
+    sandbox: host.sandbox,
+    status: statusQuery.data,
+    statusFailed: statusQuery.isError,
+    statusLive,
+  });
   let versionFallback: HostVersionFallback = null;
   if (versionConnecting) {
     versionFallback = { kind: "connecting", hostName: displayName };
@@ -2096,25 +2206,23 @@ export function HostOverviewPanel(props: {
       scope={scope}
       hostId={host.hostId}
       hostName={displayName}
-      hostHealthState={host.health.state}
       usable={usable}
       connecting={connecting}
       shownFromRow={props.shownFromRow}
       hasPageContext={pageCtx !== null}
       duplicateNameCount={pageCtx?.duplicateNameCount ?? 1}
-      canEdit={canEdit}
+      canEdit={mayChangeConfiguration}
       environmentId={effectiveEnvironmentId}
       environmentName={effectiveEnvironmentName}
       isTeamEnvironment={isTeamEnvironment}
       isLocalSettingsHost={isLocalSettingsHost}
+      onOpenOwnSettings={pageCtx?.onOpenStillLocalSettings ?? null}
       retryInventory={retryInventory}
       sandbox={host.sandbox}
-      inventoryBinding={inventoryBinding}
-      about={
-        registryItem === null
-          ? null
-          : { item: registryItem, nowMs: scope.nowMs }
-      }
+      overrides={pageCtx?.overrides ?? null}
+      running={running}
+      onOpenRunning={() => props.onSelectTab("running")}
+      createdAt={registryItem?.createdAt ?? null}
       installInfoDegrade={installInfoDegrade}
       record={
         managedInstallation(installationQuery.data)?.installRecord ?? null
@@ -2124,6 +2232,17 @@ export function HostOverviewPanel(props: {
       service={usable ? { ...service, busy: anyPending || !canEdit } : null}
     />
   );
+  const runningTab = (
+    <HostRunningTab
+      hostId={host.hostId}
+      hostName={displayName}
+      state={running}
+    />
+  );
+  const runningCount =
+    running.kind === "reported" ? hostRunningCount(running.sessions) : 0;
+  // The header says a host is at work only where the Running tab can't.
+  const workInHeader = running.kind !== "reported";
   const updatesTab = (
     <HostOverviewUpdatesTab
       answerCard={
@@ -2162,31 +2281,6 @@ export function HostOverviewPanel(props: {
       showPackageManagerHint={props.hasLocalBridge}
     />
   );
-  const providersTab = isLocalSettingsHost ? null : (
-    <HostProvidersTab
-      environmentId={effectiveEnvironmentId}
-      hostId={host.hostId}
-      canEdit={canEdit}
-      providerId={providerId}
-      segment={segment}
-      focusKey={focusKey}
-      layout="menu"
-      onSelect={selectProvider}
-    />
-  );
-  const variablesTab = isLocalSettingsHost ? null : (
-    <HostVariablesTab
-      environmentId={effectiveEnvironmentId}
-      hostId={host.hostId}
-      canEdit={canEdit}
-      focusKey={focusKey}
-    />
-  );
-  const worktreesTab = (
-    <HostOverviewTabSections>
-      <HostWorktreesTab scope={scope} />
-    </HostOverviewTabSections>
-  );
   const portsTab = (
     <HostOverviewPortsTab
       ports={portForwards}
@@ -2214,30 +2308,18 @@ export function HostOverviewPanel(props: {
     />
   );
   const diagnosticsTab = (
-    <HostOverviewTabSections>
-      <HostDiagnosticsTab scope={scope} />
-    </HostOverviewTabSections>
+    <HostOverviewDiagnosticsTab
+      scope={scope}
+      hostName={displayName}
+      hostHealthState={host.health.state}
+      environmentName={effectiveEnvironmentName}
+      sandbox={host.sandbox}
+      binding={inventoryBinding}
+    />
   );
-  const stillLocalHeaderExtra =
-    pageCtx?.isStillLocalViewedFromPersonal === true ? (
-      <>
-        <HostTag label="Local" tone="muted" />
-        {pageCtx.onOpenStillLocalSettings === null ? null : (
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            data-testid="host-identity-open-local-settings"
-            onClick={pageCtx.onOpenStillLocalSettings}
-          >
-            {`Open ${displayName}'s settings`}
-          </Button>
-        )}
-      </>
-    ) : null;
 
   return (
-    <>
+    <MoveBackdrop>
       <HostIdentityCard
         host={
           previousAccount === null
@@ -2254,13 +2336,18 @@ export function HostOverviewPanel(props: {
         }
         displayName={displayName}
         duplicateShortId={pageCtx?.duplicateShortId ?? null}
-        nameExtra={stillLocalHeaderExtra}
+        nameExtra={
+          pageCtx?.isStillLocalViewedFromPersonal === true ? (
+            <HostTag label="Local" tone="muted" />
+          ) : null
+        }
         version={view.hostVersion ?? host.version}
         // What the HOST says about its own work, which is the fact that decides
-        // whether Restart is safe to press. `null` until it answers.
-        busy={view.busy}
-        busySessionCount={view.busySessionCount}
-        busyBreakdown={view.busyBreakdown}
+        // whether Restart is safe to press. `null` until it answers, and where
+        // the Running tab says it in full.
+        busy={workInHeader ? view.busy : false}
+        busySessionCount={workInHeader ? view.busySessionCount : null}
+        busyBreakdown={workInHeader ? view.busyBreakdown : null}
         nameAction={
           !usable ? null : (
             <HostOverviewNameAction
@@ -2309,20 +2396,22 @@ export function HostOverviewPanel(props: {
           )
         }
         actions={headerActions}
-        costLine={
-          host.sandbox === null ? null : (
-            <SandboxHeaderCost sandbox={host.sandbox} />
-          )
+        healthAction={
+          <HostUpdateStatusSlotContext value={updateStatusSlot}>
+            <HostUpdateRequiredSlot host={host} />
+          </HostUpdateStatusSlotContext>
         }
-        healthAction={<HostUpdateRequiredSlot host={host} />}
-        lifecycleLine={host.isLocalMachine ? <HostLifecycleModeLine /> : null}
         embedded={embedded}
       >
-        {notices}
-        {host.sandbox === null ? null : (
-          <SandboxHeaderNotices
-            sandbox={host.sandbox}
-            teamName={hostOptionTeamOwner(host)?.teamName ?? null}
+        {removalKind === null ? null : (
+          <HostRemoval
+            kind={removalKind}
+            host={host}
+            hostName={displayName}
+            canEdit={mayChangeConfiguration}
+            open={removalHostId === host.hostId}
+            onOpenChange={setRemovalOpen}
+            onRemoved={scope.returnToActive}
           />
         )}
         {/* The tab bar and the one body showing, pinned under the header. */}
@@ -2332,6 +2421,14 @@ export function HostOverviewPanel(props: {
           isMobile={isMobile}
           badges={{
             ...NO_HOST_OVERVIEW_TAB_BADGES,
+            running:
+              runningCount === 0 ? null : (
+                <HostOverviewTabCount
+                  count={runningCount}
+                  counted="open"
+                  testId="host-overview-running-count"
+                />
+              ),
             updates: props.hasLocalBridge ? (
               <LocalPackageManagerUpgradeDot />
             ) : null,
@@ -2346,12 +2443,26 @@ export function HostOverviewPanel(props: {
               />
             ) : null,
           }}
+          notices={
+            <>
+              <div
+                ref={setUpdateStatusSlot}
+                className="flex shrink-0 flex-col gap-2 px-5 pt-3 empty:hidden"
+              />
+              {notices}
+              {host.sandbox === null ? null : (
+                <SandboxHeaderNotices
+                  sandbox={host.sandbox}
+                  teamName={hostOptionTeamOwner(host)?.teamName ?? null}
+                  onDestroyed={sandboxDestroyed}
+                />
+              )}
+            </>
+          }
           bodies={{
             overview: overviewTab,
+            running: runningTab,
             updates: updatesTab,
-            providers: providersTab,
-            variables: variablesTab,
-            worktrees: worktreesTab,
             ports: portsTab,
             simulators: simulatorsTab,
             data: dataTab,
@@ -2364,6 +2475,15 @@ export function HostOverviewPanel(props: {
           showing: each is armed by a control on one tab (or the header) and
           must outlive a switch to another. */}
       <RestartHostConfirmDialog
+        {...(forceRestartLocalHostId !== null
+          ? {
+              local: {
+                ownerId: startOwner,
+                lastVersion: view.hostVersion ?? host.version,
+                canStart: canEditNow,
+              },
+            }
+          : {})}
         hostId={
           restartConfirm === "bridge" ? forceRestartLocalHostId : scope.hostId
         }
@@ -2549,7 +2669,15 @@ export function HostOverviewPanel(props: {
           );
         }}
         onDefer={() => setForceUpdateOffer(null)}
-      />
+      >
+        {forceUpdateOffer === null || scope.hostId === null ? null : (
+          <HostUpdateWaitingSessions
+            hostId={scope.hostId}
+            sessions={running.kind === "reported" ? running.sessions : null}
+            onNavigate={() => setForceUpdateOffer(null)}
+          />
+        )}
+      </HostBusyForceDeferDialog>
       {/* The BOUND dispatch's confirmation — the same busy/force/defer dialog
           the two above use, because the decision is the same shape a third
           time: live work stands between the person and the update, and they
@@ -2589,7 +2717,15 @@ export function HostOverviewPanel(props: {
           if (boundOffer !== null) dispatchBoundOffer(boundOffer, true);
         }}
         onDefer={() => setBoundOffer(null)}
-      />
+      >
+        {boundOffer === null || scope.hostId === null ? null : (
+          <HostUpdateWaitingSessions
+            hostId={scope.hostId}
+            sessions={running.kind === "reported" ? running.sessions : null}
+            onNavigate={() => setBoundOffer(null)}
+          />
+        )}
+      </HostBusyForceDeferDialog>
       <DoctorSheet
         open={doctorOpen}
         onOpenChange={setDoctorOpen}
@@ -2650,7 +2786,7 @@ export function HostOverviewPanel(props: {
               }
         }
       />
-    </>
+    </MoveBackdrop>
   );
 }
 
@@ -2899,36 +3035,6 @@ function describeBlockingWork(blockingSessionCount: number | null): string {
   return `${String(blockingSessionCount)} sessions`;
 }
 
-/** An incompatible host can be updated without its RPC connection. */
-export function HostUpdateRequiredSlot(props: {
-  readonly host: HostScopeOption;
-}): ReactNode {
-  const lease = useHostLease(props.host.hostId);
-  const entry = useHostDirectoryEntry(props.host.hostId);
-  let detail =
-    lease?.dead?.reason === "incompatible" ? lease.dead.detail : null;
-  if (
-    entry !== null &&
-    hostDirectoryEntryNeedsUpdate(entry, MINIMUM_HOST_VERSION)
-  ) {
-    detail = olderHostUpdateVariant(
-      props.host.hostId,
-      true,
-      hostAppVersionFromDirectoryEntry(entry),
-    ).detail;
-  } else if (props.host.health.state !== "update-required") {
-    return null;
-  }
-  if (detail === null) return null;
-  return (
-    <HostUpdateRequiredAction
-      hostId={props.host.hostId}
-      detail={detail}
-      testId="host-scope-update-host"
-    />
-  );
-}
-
 /**
  * The header cluster for this computer's host when it is affirmatively DOWN.
  *
@@ -2962,6 +3068,13 @@ function LocalHostDownActions(props: {
   readonly settingUp: boolean;
   readonly canEdit: boolean;
   readonly canEditNow: () => boolean;
+  readonly copyDiagnostics: ReactNode;
+  /**
+   * Also once Traycer is removed: the removal may have left its background
+   * service registered, and only the notice of the visit that ran it knows.
+   */
+  readonly removeItem: ReactNode;
+  readonly onCopyHostId: () => void;
   readonly onOpenDoctor: () => void;
 }): ReactNode {
   const management = useRunnerHostOrNull()?.hostManagement ?? null;
@@ -2988,49 +3101,56 @@ function LocalHostDownActions(props: {
   const removalRepairable = removed || reinstall.isError || reinstall.isPending;
   const busy = props.settingUp || reinstall.isPending;
   return (
-    <div className="flex shrink-0 items-center gap-1.5">
-      {removalRepairable ? (
-        <Button
-          type="button"
-          variant="default"
-          size="sm"
-          disabled={busy || !props.canEdit}
-          data-testid="host-overview-reinstall-local"
-          onClick={() => {
-            if (!props.canEditNow()) return;
-            reinstall.mutate(undefined, {
-              onSuccess: () => {
-                toast.success(`Reinstalling Traycer on ${props.hostName}…`);
-              },
-              onError: (error) =>
-                toastFromRunnerError(
-                  error,
-                  `Couldn't reinstall Traycer on ${props.hostName}.`,
-                ),
-            });
-          }}
+    <HostOverviewHeaderActions
+      hostName={props.hostName}
+      primaryAction={
+        removalRepairable ? (
+          <Button
+            type="button"
+            variant="default"
+            size="sm"
+            disabled={busy || !props.canEdit}
+            data-testid="host-overview-reinstall-local"
+            onClick={() => {
+              if (!props.canEditNow()) return;
+              reinstall.mutate(undefined, {
+                onSuccess: () => {
+                  toast.success(`Reinstalling Traycer on ${props.hostName}…`);
+                },
+                onError: (error) =>
+                  toastFromRunnerError(
+                    error,
+                    `Couldn't reinstall Traycer on ${props.hostName}.`,
+                  ),
+              });
+            }}
+          >
+            {reinstall.isPending ? (
+              <AgentSpinningDots
+                className="mr-2 size-3"
+                testId={undefined}
+                variant={undefined}
+              />
+            ) : null}
+            Reinstall Traycer
+          </Button>
+        ) : null
+      }
+      verbs={
+        <DropdownMenuItem
+          disabled={busy}
+          data-testid="host-overview-recovery-doctor"
+          onSelect={props.onOpenDoctor}
         >
-          {reinstall.isPending ? (
-            <AgentSpinningDots
-              className="mr-2 size-3"
-              testId={undefined}
-              variant={undefined}
-            />
-          ) : null}
-          Reinstall Traycer
-        </Button>
-      ) : null}
-      <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        disabled={busy}
-        data-testid="host-overview-recovery-doctor"
-        onClick={props.onOpenDoctor}
-      >
-        Run doctor
-      </Button>
-    </div>
+          <Stethoscope className="size-3.5" aria-hidden />
+          Run doctor
+        </DropdownMenuItem>
+      }
+      maintenance={null}
+      copyDiagnostics={props.copyDiagnostics}
+      removeItem={props.removeItem}
+      onCopyHostId={props.onCopyHostId}
+    />
   );
 }
 

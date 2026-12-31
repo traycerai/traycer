@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 
 export interface PreviewTableRow {
   readonly label: string;
-  readonly value: string;
+  readonly value: ReactNode;
 }
 
 export function PreviewTable(props: {

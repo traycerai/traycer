@@ -944,10 +944,11 @@ describe("pairCourierReactions: the bot's calls inside a subagent's card", () =>
     id: string,
     startedAt: number,
     emoji: PersonReactionEmoji | null,
+    messageId: string,
   ): ToolSegment {
     return toolSegment(id, {
       startedAt,
-      personReaction: { messageId: "person-1", emoji },
+      personReaction: { messageId, emoji },
     });
   }
 
@@ -957,11 +958,14 @@ describe("pairCourierReactions: the bot's calls inside a subagent's card", () =>
 
   it("draws the bot's mark for a stamped call nested in the card, and a later nested clear removes it", () => {
     const reacted = pairCourierReactions([
-      row(card(stamp("nested-react", 10, "👍"))),
+      row(card(stamp("nested-react", 10, "👍", "person-1"))),
     ]);
     const cleared = pairCourierReactions([
       row(
-        card(stamp("nested-react", 10, "👍"), stamp("nested-clear", 20, null)),
+        card(
+          stamp("nested-react", 10, "👍", "person-1"),
+          stamp("nested-clear", 20, null, "person-1"),
+        ),
       ),
     ]);
 
@@ -969,16 +973,49 @@ describe("pairCourierReactions: the bot's calls inside a subagent's card", () =>
     expect(cleared).toBe(NO_COURIER_REACTIONS);
   });
 
-  it("lets the call that started later win, whether it is nested or top-level", () => {
-    const nestedLater = pairCourierReactions([
-      row(card(stamp("nested", 20, "👍")), stamp("top", 10, "✅")),
-    ]);
-    const topLater = pairCourierReactions([
-      row(card(stamp("nested", 10, "👍")), stamp("top", 20, "✅")),
+  it("uses saved order for a reaction, clear and reaction even when the clock goes backwards", () => {
+    const reactions = pairCourierReactions([
+      row(
+        stamp("first", 10, "👍", "person-1"),
+        stamp("clear", 30, null, "person-1"),
+        stamp("last", 20, "👍", "person-1"),
+      ),
     ]);
 
-    expect(nestedLater.botReactionByMessageId.get("person-1")).toBe("👍");
-    expect(topLater.botReactionByMessageId.get("person-1")).toBe("✅");
+    expect(reactions.botReactionByMessageId.get("person-1")).toBe("👍");
+  });
+
+  it("keeps a clear that is saved after the reaction even when its clock is earlier", () => {
+    const reactions = pairCourierReactions([
+      row(
+        stamp("react", 20, "👍", "person-1"),
+        stamp("clear", 10, null, "person-1"),
+      ),
+    ]);
+
+    expect(reactions).toBe(NO_COURIER_REACTIONS);
+  });
+
+  it("keeps interleaved turns' reactions on their own messages", () => {
+    const reactions = pairCourierReactions([
+      row(stamp("first-turn-first", 10, "👍", "person-1")),
+      row(stamp("second-turn-first", 20, "✅", "person-2")),
+      row(stamp("first-turn-again", 30, "😄", "person-1")),
+      row(stamp("second-turn-again", 40, "❤️", "person-2")),
+    ]);
+
+    expect(reactions.botReactionByMessageId).toEqual(
+      new Map([
+        ["person-1", "😄"],
+        ["person-2", "❤️"],
+      ]),
+    );
+  });
+
+  it("returns the empty result when a clear has nothing to clear", () => {
+    expect(
+      pairCourierReactions([row(stamp("clear", 1, null, "person-1"))]),
+    ).toBe(NO_COURIER_REACTIONS);
   });
 });
 

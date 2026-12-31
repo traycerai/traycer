@@ -427,6 +427,20 @@ describe("hostDirectoryEntryEquals — each field is load-bearing", () => {
     expect(hostDirectoryEntryEquals(keyed, { ...keyed })).toBe(true);
   });
 
+  it("holds for one remote public key written as hex and as base64", () => {
+    const hostId = freshHostId();
+    const hex = remoteEntry(hostId, {
+      publicKey: staticKeyHex(hostId),
+      pqPublicKey: pqKeyWire("registry-k"),
+    });
+    const base64: RemoteHostDirectoryEntry = {
+      ...hex,
+      publicKey: Buffer.from(staticKeyHex(hostId), "hex").toString("base64"),
+    };
+    expect(hostDirectoryEntryEquals(hex, base64)).toBe(true);
+    expect(hostDirectoryEntryEquals(base64, hex)).toBe(true);
+  });
+
   it("a local entry's absent publicKey never breaks equality with itself", () => {
     const hostId = freshHostId();
     const a = localEntry(hostId, {});

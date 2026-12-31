@@ -16,10 +16,7 @@ import {
   chatProjection,
   coolAllEpics,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
-import {
-  chatTranscriptJumpKey,
-  useChatTranscriptJumpStore,
-} from "@/stores/chats/chat-transcript-jump-store";
+import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 import {
   clearCourierReply,
   setCourierReply,
@@ -52,14 +49,18 @@ function renderStrip(session: OpenEpicStoreHandle, text: string): void {
         session={session}
         botName="Release helper"
         jump={(target) => {
-          useChatTranscriptJumpStore
-            .getState()
-            .requestTileJump(HOST_ID, BOT_CHAT_ID, TILE_ID, target);
+          useChatTranscriptJumpStore.getState().requestJump({
+            tileInstanceId: TILE_ID,
+            chatId: BOT_CHAT_ID,
+            publicId: null,
+            target: target,
+          });
         }}
         messages={[{ ...makeMessage(0, "user"), id: MESSAGE_ID }]}
         transcriptWindow={null}
       >
         <CourierQuoteStrip
+          findUnitId={null}
           side="bot"
           author="You"
           text={text}
@@ -78,7 +79,7 @@ afterEach(() => {
   cleanup();
   coolAllEpics();
   clearCourierReply({ hostId: HOST_ID, chatId: BOT_CHAT_ID });
-  useChatTranscriptJumpStore.setState({ requestsByChatId: {} });
+  useChatTranscriptJumpStore.setState({ requestsByTileId: {} });
 });
 
 describe("a mention in a reply's quote", () => {
@@ -95,9 +96,7 @@ describe("a mention in a reply's quote", () => {
 
     await userEvent.click(screen.getByRole("button"));
     expect(
-      useChatTranscriptJumpStore.getState().requestsByChatId[
-        chatTranscriptJumpKey(HOST_ID, BOT_CHAT_ID)
-      ],
+      useChatTranscriptJumpStore.getState().requestsByTileId[TILE_ID],
     ).toMatchObject({
       target: { kind: "message", messageId: MESSAGE_ID },
       tileInstanceId: TILE_ID,
@@ -152,6 +151,7 @@ describe("a mention in a reply's quote", () => {
   it("reads as @agent where no open task holds the chat", () => {
     render(
       <CourierQuoteStrip
+        findUnitId={null}
         side="person"
         author={null}
         text={TEXT}

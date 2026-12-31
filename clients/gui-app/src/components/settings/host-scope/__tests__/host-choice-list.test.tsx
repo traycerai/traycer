@@ -899,6 +899,25 @@ describe("HostChoiceList", () => {
     expect(onChoose).toHaveBeenCalledWith("other");
   });
 
+  it.each([
+    ["ArrowDown", "c"],
+    ["ArrowUp", "a"],
+  ])("starts %s from the checked row in place", (key, expected) => {
+    const { onChoose } = renderList(
+      ["a", "b", "c", "d", "e"].map((id) =>
+        choice({ hostId: id, name: `Host ${id}` }),
+      ),
+      "b",
+      null,
+      null,
+    );
+    expect(displayedHostIds()).toEqual(["a", "b", "c", "d"]);
+    const input = screen.getByRole("combobox", { name: "Search hosts" });
+    fireEvent.keyDown(input, { key });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(onChoose).toHaveBeenCalledWith(expected);
+  });
+
   it("invalidates a keyboard gesture when its ID, eligibility, or wake terms change and accepts a fresh gesture", () => {
     const initial = choice({
       hostId: "sandbox",
@@ -1181,6 +1200,29 @@ describe("HostChoiceList", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "Open hosts" }));
     expect(displayedHostIds()).toEqual(["c", "d", "e", "b"]);
+  });
+
+  it("moves no other row when the open list's selection changes to a host outside it", () => {
+    const picker = (selectedId: string) => (
+      <HostChoiceList
+        choices={["a", "b", "c", "d", "e"].map((id) =>
+          choice({ hostId: id, name: `Host ${id}` }),
+        )}
+        selectedId={selectedId}
+        recentIds={[]}
+        heading="Choose a host"
+        alwaysShowSearch
+        onChoose={vi.fn()}
+        onDismiss={vi.fn()}
+        renderRow={null}
+        footer={null}
+        refreshControl={null}
+      />
+    );
+    const view = render(picker("c"));
+    expect(displayedHostIds()).toEqual(["a", "b", "c", "d"]);
+    view.rerender(picker("e"));
+    expect(displayedHostIds()).toEqual(["a", "b", "c", "e"]);
   });
 
   it("Escape returns from search before dismissing, and the real Popover stays open on the first Escape", () => {

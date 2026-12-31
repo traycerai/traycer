@@ -1,7 +1,13 @@
 import type { ProviderId } from "@/components/home/data/landing-options";
+import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import { buildChatRunSettings } from "@/lib/composer/chat-run-settings";
 import { CHAT_SETTINGS_OVERRIDE_MASK_KEYS } from "@traycer/protocol/host/epic/unary-schemas";
-import type { ComposerToolbarStore } from "@/stores/composer/composer-toolbar-store";
+import {
+  showsAnotherPick,
+  pickMemoryHost,
+  type ComposerToolbarState,
+  type ComposerToolbarStore,
+} from "@/stores/composer/composer-toolbar-store";
 import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
 
 /**
@@ -51,7 +57,11 @@ export function commitSelection(
     !state.catalog.defaultsSignedOutAccount ||
     store.getState().accountChosen
   ) {
-    memory.recordProfileSelection(hostId, harnessId, committedProfileId);
+    memory.recordProfileSelection(
+      pickMemoryHost(state),
+      harnessId,
+      committedProfileId,
+    );
   }
   const resolved =
     modelSlug === null
@@ -72,18 +82,13 @@ export function commitSelection(
   if (!state.onExplicitPick) return;
   // A model pick also restores the pair's effort and tier. Compare the
   // committed tuple, not the clicked row or a later catalog refresh.
-  const before = buildChatRunSettings(state);
+  const before = settingsBeforePick(state);
   const record = () => {
     const committed = store.getState();
     const after = buildChatRunSettings(committed);
     if (after.harnessId !== harnessId) return;
-    const changed = Object.fromEntries(
-      CHAT_SETTINGS_OVERRIDE_MASK_KEYS.filter(
-        (key) => before[key] !== after[key],
-      ).map((key) => [key, after[key]]),
-    );
     committed.onExplicitPick?.({
-      ...changed,
+      ...changedSettings(before, after),
       ...(modelSlug === null ? { harnessId } : { model: modelSlug }),
     });
   };
@@ -112,6 +117,25 @@ export function commitSelection(
 }
 
 /**
+ * The settings a pick is made over: the person's own, not those of an agent
+ * or model shown in place of theirs. A pick on that one changes to it.
+ */
+function settingsBeforePick(state: ComposerToolbarState): ChatRunSettings {
+  return buildChatRunSettings(showsAnotherPick(state) ? state.values : state);
+}
+
+function changedSettings(
+  before: ChatRunSettings,
+  after: ChatRunSettings,
+): Partial<ChatRunSettings> {
+  return Object.fromEntries(
+    CHAT_SETTINGS_OVERRIDE_MASK_KEYS.filter(
+      (key) => before[key] !== after[key],
+    ).map((key) => [key, after[key]]),
+  );
+}
+
+/**
  * Commits a profile-only change for the currently selected harness. Unlike
  * `commitSelection`, this path deliberately does not consult the destination
  * provider's model/effort memory: switching credentials must not discard
@@ -127,10 +151,17 @@ export function commitProfileSelection(
   profileId: string | null,
 ): void {
   const state = store.getState();
+  const before = settingsBeforePick(state);
   applyProfileSelection(store, profileId);
-  state.onExplicitPick?.({ profileId });
+  const after = buildChatRunSettings(store.getState());
+  state.onExplicitPick?.({
+    // An account picked on an agent or model shown in place of the person's
+    // own picks that one too.
+    ...(showsAnotherPick(state) && changedSettings(before, after)),
+    profileId,
+  });
   store.getState().recordAccountPick();
-  if (state.catalog.hostId !== null) {
+  if (pickMemoryHost(state) !== null) {
     useComposerHarnessMemoryStore
       .getState()
       .recordExplicitProfilePick(state.selection.harnessId, profileId);
@@ -148,7 +179,7 @@ function applyProfileSelection(
   useComposerHarnessMemoryStore
     .getState()
     .recordProfileSelection(
-      state.catalog.hostId,
+      pickMemoryHost(state),
       selection.harnessId,
       profileId,
     );

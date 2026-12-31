@@ -1,14 +1,12 @@
+import { deferDraftUntilBound } from "@/lib/drafts/defer-draft-until-bound";
 import { useNavigate } from "@tanstack/react-router";
 import type { SandboxSetupOs } from "@/components/sandbox-setup/sandbox-setup-account";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { useSandboxCatalogue } from "@/hooks/sandboxes/use-sandbox-catalogue-query";
 import { useSandboxDefaults } from "@/hooks/sandboxes/use-sandbox-defaults";
 import { allocateLandingDraftId } from "@/lib/persist/landing-sends-port";
-import type { SandboxSetupFixFile } from "@/lib/sandboxes/sandbox-setup-fix-file";
-import {
-  FILE_ATTACHMENT_NODE_TYPE,
-  type ComposerFileAttachmentAttrs,
-} from "@/lib/composer/file-attachments";
+import type { SandboxSetupFixLog } from "@/lib/sandboxes/sandbox-setup-fix-file";
+import { promptWithFileContent } from "@/lib/composer/file-attachments";
 import { openLandingDraft } from "@/lib/drafts/open-landing-draft";
 import {
   configurationStageShape,
@@ -30,9 +28,12 @@ type OfferOrigin = Omit<SandboxSetupDraftOrigin, "environmentId">;
 export function useOpenSandboxSetupDraft(
   environmentId: string | null,
   beforeOpen: (() => void) | null,
+  shown: boolean,
 ) {
   const navigate = useNavigate();
-  const environments = useEnvironmentListQuery(environmentId !== null);
+  const environments = useEnvironmentListQuery(
+    shown ? "while-open" : environmentId !== null,
+  );
   const catalogue = useSandboxCatalogue(environmentId !== null).data;
   const defaults = useSandboxDefaults(
     environmentId === null ? [] : [environmentId],
@@ -47,10 +48,7 @@ export function useOpenSandboxSetupDraft(
     | ((
         message: string,
         origin: OfferOrigin | null,
-        attachment: {
-          readonly source: SandboxSetupFixFile;
-          readonly attrs: ComposerFileAttachmentAttrs;
-        } | null,
+        attachment: SandboxSetupFixLog | null,
       ) => void)
     | null => {
     if (
@@ -91,29 +89,12 @@ export function useOpenSandboxSetupDraft(
       wakeString: wakeString(provider.suspendFidelity),
     };
 
-    return (message, origin, attachment) => {
+    return function open(message, origin, attachment) {
+      if (deferDraftUntilBound(() => open(message, origin, attachment))) return;
       const draftId = allocateLandingDraftId();
       const installed = useLandingDraftStore.getState().installLandingDraft({
         id: draftId,
-        content: {
-          type: "doc",
-          content: [
-            { type: "paragraph", content: [{ type: "text", text: message }] },
-            ...(attachment === null
-              ? []
-              : [
-                  {
-                    type: "paragraph",
-                    content: [
-                      {
-                        type: FILE_ATTACHMENT_NODE_TYPE,
-                        attrs: { ...attachment.attrs },
-                      },
-                    ],
-                  },
-                ]),
-          ],
-        },
+        content: promptWithFileContent(message, attachment?.attrs ?? null),
         selection: null,
         lastTouchedAt: Date.now(),
         settings: null,

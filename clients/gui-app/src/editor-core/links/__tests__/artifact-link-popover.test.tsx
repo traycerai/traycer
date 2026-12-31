@@ -21,6 +21,7 @@ import * as floatingUi from "@floating-ui/dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { useLayoutEffect, useState } from "react";
+import { ThreadAnchor } from "@/editor-core/extensions/thread-anchor";
 import { artifactDocumentBundle } from "@/editor-core";
 import { artifactLinkExtension } from "@/editor-core/artifact-document-bundle";
 import { registerDynamicActionHandler } from "@/lib/keybindings/dispatch";
@@ -59,6 +60,7 @@ function makeEditor(content: Content): Editor {
       extensions: [
         StarterKit.configure({ link: false }),
         artifactLinkExtension,
+        ThreadAnchor,
       ],
       content,
     }),
@@ -141,6 +143,7 @@ function ToolbarPopoverHarness(props: { readonly editor: Editor }) {
         commentAction={null}
         sendToAction={null}
         suppressBubbleMenu={linkOpen}
+        dock={null}
       />
       <ArtifactLinkPopover
         editor={props.editor}
@@ -339,6 +342,49 @@ describe("ArtifactLinkPopover", () => {
     );
     expect(screen.queryByRole("dialog", { name: "Edit link" })).toBeNull();
   });
+
+  it.each([
+    { original: "Ex", rest: "ample", next: "Renamed", start: 0, end: 0 },
+    { original: "Ex", rest: "ample", next: "Examples", start: 0, end: 2 },
+    { original: "Ex", rest: "ample", next: "An Example", start: 3, end: 5 },
+    { original: "a", rest: "a", next: "aaa", start: 0, end: 1 },
+    { original: "Ex", rest: "ample", next: "Exe", start: 0, end: 2 },
+    { original: "Ex😀", rest: "!", next: "Ex😄!", start: 0, end: 2 },
+    { original: "Ex😀", rest: "!", next: "Ex🈀!", start: 0, end: 2 },
+  ])(
+    "preserves partial marks on unchanged characters when renaming to $next",
+    async ({ original, rest, next, start, end }) => {
+      const editor = makeEditor(
+        `<p><a href="https://example.com"><strong><span data-thread-id="thread-1"><em><span data-thread-id="partial">${original}</span></em>${rest}</span></strong></a></p>`,
+      );
+      expect(
+        editor.state.doc
+          .nodeAt(1)
+          ?.marks.filter((m) => m.type.name === "threadAnchor"),
+      ).toHaveLength(2);
+      const partial = editor.state.doc.nodeAt(1)?.marks;
+      expect(partial?.some((mark) => mark.type.name === "italic")).toBe(true);
+      const marks = editor.state.doc.nodeAt(1 + original.length)?.marks;
+      expect(marks?.map((mark) => mark.type.name)).toEqual(
+        expect.arrayContaining(["link", "bold", "threadAnchor"]),
+      );
+      setCaretAndRender(editor, true);
+      await screen.findByRole("dialog", { name: "Link preview" });
+      fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+      const displayText = await screen.findByRole("textbox", {
+        name: "Link display text",
+      });
+      fireEvent.change(displayText, { target: { value: next } });
+      fireEvent.submit(screen.getByRole("form", { name: "Edit link" }));
+
+      expect(editor.getText()).toBe(next);
+      for (let i = 0; i < next.length; i += 1) {
+        expect(editor.state.doc.nodeAt(1 + i)?.marks).toEqual(
+          i >= start && i < end ? partial : marks,
+        );
+      }
+    },
+  );
 
   it("does not overwrite a peer prefix when saving dirty link display text", async () => {
     const { first, doc } = makeCollaborativeEditors(
@@ -1050,6 +1096,33 @@ describe("ArtifactLinkPopover", () => {
     expect(updates).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps title editing focused across an unrelated mapped document change", async () => {
+    const editor = makeEditor("<p>Create me</p>");
+    editor.commands.setTextSelection({ from: 1, to: 7 });
+    renderPopover(editor, true);
+    fireEvent.keyDown(editor.view.dom, { key: "k", ctrlKey: true });
+
+    const url = await screen.findByRole<HTMLInputElement>("textbox", {
+      name: "Link URL",
+    });
+    const title = screen.getByRole<HTMLInputElement>("textbox", {
+      name: "Link display text",
+    });
+    fireEvent.change(url, { target: { value: "https://example.com" } });
+    title.focus();
+    fireEvent.change(title, { target: { value: "A useful title" } });
+
+    act(() => {
+      editor.view.dispatch(
+        editor.state.tr.insertText("!", editor.state.doc.content.size - 1),
+      );
+    });
+
+    expect(document.activeElement).toBe(title);
+    expect(title.value).toBe("A useful title");
+    expect(url.value).toBe("https://example.com");
+  });
+
   it("closes after a boundary insert follows an accepted interior edit", async () => {
     const { first, second } = makeCollaborativeEditors(
       "[Example](https://example.com)",
@@ -1310,6 +1383,7 @@ describe("ArtifactLinkPopover", () => {
           commentAction={null}
           sendToAction={null}
           suppressBubbleMenu={false}
+          dock={null}
         />
       </>,
     );
@@ -1356,6 +1430,7 @@ describe("ArtifactLinkPopover", () => {
           commentAction={null}
           sendToAction={null}
           suppressBubbleMenu={false}
+          dock={null}
         />
       </>,
     );

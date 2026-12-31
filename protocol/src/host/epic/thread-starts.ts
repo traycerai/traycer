@@ -20,6 +20,19 @@ export const threadStartSchema = lazySchema(() =>
 );
 export type ThreadStart = z.infer<typeof threadStartSchema>;
 
+/** The longest start message a reply carries; a longer one is cut. */
+export const THREAD_START_MESSAGE_MAX_CHARS = 64_000;
+
+/** The message a thread started from, as its bot's chat shows it. */
+export const threadStartMessageSchema = lazySchema(() =>
+  z.object({
+    /** Whether the bot wrote it, in markdown, or a person, in plain text. */
+    from: z.enum(["bot", "person"]),
+    text: z.string().min(1).max(THREAD_START_MESSAGE_MAX_CHARS),
+  }),
+);
+export type ThreadStartMessage = z.infer<typeof threadStartMessageSchema>;
+
 /**
  * One thread a reader asks about. Chat ids are minted per owner, so the
  * owner the reader expects is part of the key; a thread the host holds under
@@ -87,11 +100,21 @@ export type ReadThreadStartsRequest = z.infer<
  * read, is answered `unknown`, the same as one it cannot check: the answer
  * carries nothing about a thread but its start.
  */
-export const threadStartsReadResultSchema = lazySchema(() =>
+export const threadStartsReadResultSchemaV10 = lazySchema(() =>
   z.object({
     chatId: z.string().min(1),
     ownerUserId: z.string().min(1),
     start: threadStartSchema,
+  }),
+);
+/**
+ * `epic.readThreadStarts@1.1` adds `message`: the starting message itself, on
+ * a `present` start only, to a caller who may also read the bot's chat.
+ * Absent when it has no text of its own, or the host is older.
+ */
+export const threadStartsReadResultSchema = lazySchema(() =>
+  threadStartsReadResultSchemaV10.extend({
+    message: threadStartMessageSchema.optional(),
   }),
 );
 export type ThreadStartsReadResult = z.infer<
@@ -103,6 +126,14 @@ export type ThreadStartsReadResult = z.infer<
  * request may ask about: a reply naming a pair twice is refused, so a caller
  * never meets two answers for one thread.
  */
+export const readThreadStartsResponseSchemaV10 = lazySchema(() =>
+  z.object({
+    threads: z
+      .array(threadStartsReadResultSchemaV10)
+      .max(THREAD_STARTS_READ_MAX_THREADS)
+      .superRefine(refineDistinctThreads),
+  }),
+);
 export const readThreadStartsResponseSchema = lazySchema(() =>
   z.object({
     threads: z

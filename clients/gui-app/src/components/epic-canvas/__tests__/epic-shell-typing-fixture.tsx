@@ -593,17 +593,17 @@ export async function exerciseMountedMove(
     throw new Error("Expected the resumed pool session");
   assertPoolTaskLanes(resumed, "Expected the resumed pool lanes");
   const previousEditor = editor();
-  if (loss === "viewer") {
-    const viewer = epicStatusSubscribeServerFrameSchemaV11.parse({
+  if (loss === "viewer" || loss === "access-removed") {
+    const changed = epicStatusSubscribeServerFrameSchemaV11.parse({
       kind: "permissionChanged",
       hasBinaryPayload: false,
       authorityEpoch: `${name}-pool-3`,
       securityEpoch: 2,
-      permissionRole: "viewer",
+      permissionRole: loss === "viewer" ? "viewer" : null,
     });
-    if (viewer.kind !== "permissionChanged")
+    if (changed.kind !== "permissionChanged")
       throw new Error("Expected permission transition");
-    act(() => resumed.status.onTransition(viewer, true));
+    act(() => resumed.status.onTransition(changed, true));
   } else {
     const deleted = epicStateSubscribeServerFrameSchemaV11.parse({
       kind: "delta",
@@ -629,6 +629,11 @@ export async function exerciseMountedMove(
     act(() => resumed.state.onDelta(deleted));
   }
   await rig.flush();
+  if (loss === "viewer") {
+    expect(previousEditor.isConnected).toBe(true);
+    expect(previousEditor.getAttribute("contenteditable")).toBe("true");
+    return;
+  }
   await waitFor(() =>
     expect(
       !previousEditor.isConnected ||

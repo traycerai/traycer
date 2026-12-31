@@ -14,6 +14,7 @@ import type { OpenContentBlock } from "@traycer/protocol/host/agent/gui/open-har
 type TextBlock = Extract<OpenContentBlock, { readonly type: "text" }>;
 
 export const CHAT_PRIVATE_STRING_SET_NAMES = [
+  "openingWires",
   "watchedMessageDeliveryIds",
   "handledMessageDeliveryIds",
   "deliveredNoticeClientActionIds",
@@ -118,12 +119,14 @@ export const CHAT_STATE_FIELD_ACCOUNTING = {
   poolCopyRefusal: true,
   poolStreamHandshake: true,
   snapshotLoaded: "boolean included in the fixed store charge",
+  transcriptReadsSettled: "boolean included in the fixed store charge",
   poolSnapshotSubscriptionId: "short key included in the fixed store charge",
   poolChatIdentityMismatch: "boolean included in the fixed store charge",
   preSnapshotRetries: true,
   preSnapshotReloadStartedAt: "timestamp included in the fixed store charge",
   transcriptBaselineEpoch: "counter included in the fixed store charge",
   connectionEpoch: "counter included in the fixed store charge",
+  pendingResume: "one request callback included in the fixed store charge",
   transcriptHydrationSequence: "counter included in the fixed store charge",
   transcriptRowContext:
     "derived span context; span contextBytes and per-record transcript overhead cover it",
@@ -142,9 +145,16 @@ export const CHAT_STATE_FIELD_ACCOUNTING = {
   unplacedSendIds: true,
   sendHostFrameRevision: "scalar included in the fixed store charge",
   lastSendSnapshotRevision: "scalar included in the fixed store charge",
+  queueBaselineEpoch: "scalar included in the fixed store charge",
+  cancelledQueueItemIds: true,
+  setupFacts: true,
+  approvalTimes: true,
+  resolvedApprovalIds: true,
   turnObservedAt: "timestamp included in the fixed store charge",
   queueTurnContinuity: "boolean included in the fixed store charge",
   messageDelivery: true,
+  restoringWithdrawnMessageId: "short key included in the fixed store charge",
+  restoringWithdrawnOrigin: true,
   unacknowledgedDeliveryRestore: true,
   runStatus: "small scalar included in the fixed store charge",
   activeTurn: true,
@@ -166,17 +176,23 @@ export const CHAT_STATE_FIELD_ACCOUNTING = {
   managedCommandsOpenOnly: "small scalar included in the fixed store charge",
   historyFactProtocolSupported:
     "small scalar included in the fixed store charge",
+  spokenSendProtocolSupported:
+    "small scalar included in the fixed store charge",
   turnInProgress: "boolean included in the fixed store charge",
   pendingApprovals: "charged by chatWholeSetSliceBytes",
   pendingFileEditApprovals: "charged by chatWholeSetSliceBytes",
   pendingInterviews: "charged by chatWholeSetSliceBytes",
   pendingRequests: "charged by chatWholeSetSliceBytes",
+  settledRequests: true,
   accumulatedFileChanges: true,
   transcriptWindow: "charged by the transcript window budget",
   transcriptDerived: true,
+  openingTranscript: true,
+  openingTaskChats: true,
+  openingTakenBack: "word included in the fixed store charge",
   accumulatedFileChangeCount: "counter included in the fixed store charge",
   coldRewrittenMessageIds: true,
-  jumpTargetOrdinal: "ordinal included in the fixed store charge",
+  heldJumpOrdinals: "ordinals included in the session state charge",
   findReadOrdinal: "ordinal included in the fixed store charge",
   heldReadOrdinals:
     "one ordinal per surface showing a held row, included in the fixed store charge",
@@ -203,6 +219,7 @@ export const CHAT_STATE_FIELD_ACCOUNTING = {
     "epoch number or null, included in the fixed store charge",
   subscriberMayAct: "boolean or null included in the fixed store charge",
   history: true,
+  historyIsDue: "boolean included in the fixed store charge",
   retryingHistoryFromRevision:
     "small scalar included in the fixed store charge",
   codexGoal: true,
@@ -216,7 +233,9 @@ export const CHAT_STATE_FIELD_ACCOUNTING = {
   settledRestoreCompletions: true,
   pendingActions: true,
   acceptedActions: true,
+  lastAcceptedStopId: "short key included in the fixed store charge",
   pendingUserMessages: true,
+  drainingUserMessages: true,
   errorNotices: true,
   evictedSendRefusal: true,
   deliveredNoticeActionIds: true,
@@ -233,6 +252,7 @@ export const CHAT_STATE_FIELD_ACCOUNTING = {
   currentComposerSettings: true,
   liveAssistantMessage: true,
   liveTurnUsage: true,
+  liveProviderUsage: true,
   worktreeBinding: true,
   missingWorktreePaths: true,
   opencodeLineHeld: true,
@@ -258,6 +278,8 @@ export interface ChatOwnedStateAccount {
   ): boolean;
   /** Window-owned image witness tables can outlive the transcript rows they saw. */
   updateImageWitnessSize(size: RetainedValueSize): boolean;
+  /** Transport assembly and decode peak, released before window ownership. */
+  updateTurnTransferSize(size: RetainedValueSize): boolean;
   /** Range records kept for later asks that the window does not hold. */
   updateRangeRecordCacheSize(size: RetainedValueSize): boolean;
   /** Unconfirmed cold-write repair maps kept until settlement, pruning or cap exhaustion. */
@@ -291,6 +313,10 @@ export function createChatOwnedStateAccount(): ChatOwnedStateAccount {
     estimatedHeapBytes: 0,
   };
   let imageWitnessSize: RetainedValueSize = {
+    rawBytes: 0,
+    estimatedHeapBytes: 0,
+  };
+  let turnTransferSize: RetainedValueSize = {
     rawBytes: 0,
     estimatedHeapBytes: 0,
   };
@@ -405,6 +431,15 @@ export function createChatOwnedStateAccount(): ChatOwnedStateAccount {
         return false;
       }
       imageWitnessSize = size;
+      return true;
+    },
+    updateTurnTransferSize(size): boolean {
+      if (
+        turnTransferSize.rawBytes === size.rawBytes &&
+        turnTransferSize.estimatedHeapBytes === size.estimatedHeapBytes
+      )
+        return false;
+      turnTransferSize = size;
       return true;
     },
     updateRangeRecordCacheSize(size): boolean {
@@ -524,6 +559,7 @@ export function createChatOwnedStateAccount(): ChatOwnedStateAccount {
         summaryAssemblySize.rawBytes +
         privateSetRawBytes +
         imageWitnessSize.rawBytes +
+        turnTransferSize.rawBytes +
         rangeRecordCacheSize.rawBytes +
         unconfirmedColdWriteSize.rawBytes,
       estimatedHeapBytes:
@@ -531,6 +567,7 @@ export function createChatOwnedStateAccount(): ChatOwnedStateAccount {
         summaryAssemblySize.estimatedHeapBytes +
         privateSetEstimatedHeapBytes +
         imageWitnessSize.estimatedHeapBytes +
+        turnTransferSize.estimatedHeapBytes +
         rangeRecordCacheSize.estimatedHeapBytes +
         unconfirmedColdWriteSize.estimatedHeapBytes,
     }),

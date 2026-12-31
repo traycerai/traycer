@@ -151,7 +151,7 @@ function ExpandedViewportToolbar({
   const closeLabel = "Close size controls";
   return (
     <div
-      className="@container/viewport shrink-0 border-b border-border bg-canvas"
+      className="@container/viewport shrink-0 border-b border-border bg-canvas pointer-coarse:touch-chrome"
       data-viewport-controls={controller.controlsId}
     >
       <div className="flex min-w-0 items-center gap-1.5 px-2 py-1.5 text-ui-xs">

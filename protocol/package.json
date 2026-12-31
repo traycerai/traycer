@@ -26,6 +26,7 @@
     "./host-transport/mux": "./src/host-transport/mux.ts",
     "./host-transport/resume-ledger": "./src/host-transport/resume-ledger.ts",
     "./host-transport/chunking": "./src/host-transport/chunking.ts",
+    "./host-transport/bulk-send-window": "./src/host-transport/bulk-send-window.ts",
     "./host-transport/backoff": "./src/host-transport/backoff.ts",
     "./host-transport/dial-priority": "./src/host-transport/dial-priority.ts",
     "./host-transport/dispatch-lifetime": "./src/host-transport/dispatch-lifetime.ts",
@@ -120,6 +121,10 @@
       "./host-transport/chunking": {
         "types": "./dist/src/host-transport/chunking.d.ts",
         "import": "./dist/src/host-transport/chunking.js"
+      },
+      "./host-transport/bulk-send-window": {
+        "types": "./dist/src/host-transport/bulk-send-window.d.ts",
+        "import": "./dist/src/host-transport/bulk-send-window.js"
       },
       "./host-transport/backoff": {
         "types": "./dist/src/host-transport/backoff.d.ts",
@@ -223,11 +228,13 @@
     "lint:files": "eslint --cache --cache-strategy content --fix --max-warnings 0 --no-warn-ignored"
   },
   "dependencies": {
-    "@noble/curves": "^2.4.0",
-    "@noble/post-quantum": "0.7.1",
+    "@noble/curves": "^2.5.2",
+    "@noble/post-quantum": "0.8.2",
     "async-mutex": "^0.5.0",
     "fflate": "^0.8.3",
-    "tldts": "7.4.10",
+    "markdown-it": "15.3.0",
+    "marked": "catalog:",
+    "tldts": "7.6.10",
     "uuid": "catalog:",
     "y-utility": "^0.1.4",
     "yjs": "^13.6.32",
@@ -244,6 +251,7 @@
   "nx": {
     "targets": {
       "test": {
+        "cache": false,
         "outputs": [
           "{projectRoot}/test-results/junit.xml"
         ],

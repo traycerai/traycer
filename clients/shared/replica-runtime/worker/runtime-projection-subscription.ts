@@ -13,6 +13,10 @@
  * assertion can distinguish from a legitimate update. So the guard lives here,
  * once, rather than in each consumer.
  *
+ * Large lists are the one thing that crosses as a change. The composition root
+ * puts them back together in `accept`, so behind it every slice is whole again.
+ * That runs after the check above, and a list whose start never arrived throws.
+ *
  * The slice's TYPE is the store's, not this module's. It arrives as `unknown`
  * and the composition root supplies the narrowing - the same shape as a call
  * response parser, and for the same reason: a boundary that hard-codes the

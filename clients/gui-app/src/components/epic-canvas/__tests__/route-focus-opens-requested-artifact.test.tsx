@@ -1,5 +1,21 @@
-import { useSyncExternalStore } from "react";
-import { act, renderHook, waitFor } from "@testing-library/react";
+import {
+  HOST_ID,
+  recordsStore,
+  openEpicHandleState,
+  snapshotLoadedState,
+  chatListState,
+  continuedChat,
+  record,
+  type TestRecord,
+} from "./route-focus-record-fixture";
+import {
+  TRANSCRIPT_JUMP_TTL_MS,
+  useChatTranscriptJumpStore,
+} from "@/stores/chats/chat-transcript-jump-store";
+import type { ReactNode } from "react";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { createAppQueryClient } from "@/lib/query-client";
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import {
   afterEach,
   beforeEach,
@@ -9,9 +25,9 @@ import {
   vi,
   onTestFinished,
 } from "vitest";
-import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import {
   createMemoryHistory,
+  type NavigateOptions,
   type RouterHistory,
   type UseNavigateResult,
 } from "@tanstack/react-router";
@@ -55,7 +71,12 @@ import {
   type NotificationPayload,
   routeNotificationForHost,
 } from "@/lib/notifications/payload";
-import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
+import {
+  __resetTabNavigationControllerForTesting,
+  activateTabIntent,
+  existingEpicTabIntent,
+  tabNavigationController,
+} from "@/lib/tab-navigation";
 import {
   __resetTabSyncCoordinatorForTesting,
   installTabSyncCoordinator,
@@ -65,6 +86,10 @@ import {
   readOptionalFocusRequest,
 } from "@/lib/optional-focus-requests";
 import { useTabsStore } from "@/stores/tabs/store";
+import { clearCommentEditorRegistryForTests } from "@/lib/comments/comment-editor-registry";
+import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
+import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
+import { useMobileTaskPanelStore } from "@/stores/layout/mobile-task-panel-store";
 import {
   emptyTabStripLayout,
   flattenLayoutRefs,
@@ -80,52 +105,8 @@ import {
  * state rather than on a captured navigation intent.
  */
 
-interface TestRecord {
-  readonly id: string;
-  readonly parentId: string | null;
-  readonly name: string;
-  /** The real record field's type, so an unopenable kind fails to compile. */
-  readonly type: EpicNodeKind;
-  readonly hostId: string;
-}
-
-const HOST_ID = "host-1";
 const EPIC_ID = "route-focus-epic";
 const TAB_ID = "route-focus-tab";
-
-// `useEpicArtifactRecords` (`@/lib/epic-selectors`) is a controllable
-// external store so a case can mount with NO records and push one in later,
-// under `act`, and have the hook re-render on it - the same pattern
-// `epic-tab-route-recency-wait.test.tsx` uses for its home reading.
-const recordsStore = vi.hoisted(() => {
-  let records: ReadonlyArray<TestRecord> = [];
-  const listeners = new Set<() => void>();
-  return {
-    get: () => records,
-    set(next: ReadonlyArray<TestRecord>): void {
-      records = next;
-      for (const listener of listeners) listener();
-    },
-    subscribe: (listener: () => void): (() => void) => {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
-    },
-  };
-});
-
-const openEpicHandleState = vi.hoisted(() => ({
-  setLastFocusedArtifactId: vi.fn(),
-  setLastFocusedThreadId: vi.fn(),
-  chats: { byId: {}, allIds: [] },
-  chatMigration: {
-    generation: null,
-    seq: null,
-    result: null,
-    lastFinished: null,
-  },
-  artifacts: { byId: {}, allIds: [] },
-  deletedArtifacts: { byId: {}, allIds: [] },
-}));
 
 // Controllable so the supersession cases can cover both nested-history
 // modes: `null` is OFF (the default), a truthy stand-in is ON. The controller's own shape is never read by this
@@ -134,15 +115,6 @@ const persistentHistoryState = vi.hoisted(() => ({
   controller: null as PersistentHistoryController | null,
 }));
 
-// Controllable so a case can start cold (no snapshot yet) and flip loaded
-// mid-test, matching `useEpicArtifactRecords`'s own controllable-store
-// pattern above.
-const snapshotLoadedState = vi.hoisted(() => ({ loaded: true }));
-
-// Whether the epic's chat record list has answered; a case starts it unanswered
-// and answers it together with the record it pushes.
-const chatListState = vi.hoisted(() => ({ authoritative: true }));
-
 /**
  * The part of a navigate call this suite reads: the search REDUCER the route
  * writes its focus params through. Declared so the mock carries a real call
@@ -150,11 +122,23 @@ const chatListState = vi.hoisted(() => ({ authoritative: true }));
  * and indexing it to inspect the emitted search is then a type error rather
  * than an assertion.
  */
-interface NavigateCallOptions {
+interface NavigateCallOptions extends Pick<
+  NavigateOptions,
+  "state" | "replace"
+> {
   readonly search?:
     | ((prev: Record<string, unknown>) => Record<string, unknown>)
     | Record<string, unknown>;
 }
+
+const viewport = vi.hoisted(() => ({ twoTilesFit: false }));
+
+vi.mock("@/hooks/ui/use-mobile-layout-form", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/ui/use-mobile-layout-form")
+  >()),
+  readMobileTwoTilesFit: () => viewport.twoTilesFit,
+}));
 
 const navigateMock = vi.hoisted(() =>
   vi.fn(
@@ -185,78 +169,6 @@ vi.mock("@tanstack/react-router", async (importOriginal) => {
 vi.mock("@/lib/persistent-history", () => ({
   getHistoryController: () => persistentHistoryState.controller,
 }));
-
-vi.mock("@/providers/use-open-epic-handle", async () => {
-  const { createStore } = await import("zustand/vanilla");
-  const handle = { store: createStore(() => openEpicHandleState) };
-  return { useOpenEpicHandle: () => handle };
-});
-
-vi.mock("@/components/epic-canvas/hooks/use-canvas-host-id", () => ({
-  useCanvasHostId: () => HOST_ID,
-}));
-
-vi.mock("@/hooks/epic/use-epic-session-host-client", () => ({
-  useEpicSessionHostClient: () => null,
-}));
-
-vi.mock("@/lib/host", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/host")>();
-  return { ...actual, useHostClient: () => null };
-});
-
-// A SETTLED, successful, empty cloud chat list - none of these cases open a
-// chat tile, so the reap/sweep effect's cloud-known exemption never needs to
-// admit anything; it only needs to authorize the sweep (see the longer
-// comment in `use-epic-route-synchronization.test.tsx` for why `isSuccess`
-// must be explicit rather than left to answer `undefined`).
-//
-// Only the two HOOKS are stubbed. `cloudChatListAuthorizesRecordSweep` is the
-// real pure function, reading the flags below: stubbing it to `true` would
-// assert nothing about whether this stub actually authorizes the sweep, and
-// would hide the day its required flags change.
-vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => {
-  const actual =
-    await importOriginal<
-      typeof import("@/hooks/chats/use-cloud-chat-queries")
-    >();
-  return {
-    ...actual,
-    useCloudChatList: () => ({
-      data: { chats: [] as ReadonlyArray<CloudChatSummary> },
-      isEnabled: true,
-      isSuccess: true,
-      isError: false,
-      isPending: false,
-      isFetching: false,
-      error: null,
-    }),
-    useCloudChatHasCloudAuthorization: () => true,
-  };
-});
-
-vi.mock("@/lib/epic-selectors", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/epic-selectors")>()),
-  epicNodeRecency: () => ({}),
-  useEpicArtifactRecords: (): ReadonlyArray<TestRecord> =>
-    useSyncExternalStore(recordsStore.subscribe, recordsStore.get),
-  useEpicChatRecordListAuthoritative: () => chatListState.authoritative,
-  useEpicChatRecordListFailed: () => false,
-  useEpicLastFocusedArtifactId: () => null,
-  useEpicSnapshotLoaded: () => snapshotLoadedState.loaded,
-}));
-
-function record(
-  over: Partial<TestRecord> & { readonly id: string },
-): TestRecord {
-  return {
-    parentId: null,
-    name: over.id,
-    type: "spec",
-    hostId: HOST_ID,
-    ...over,
-  };
-}
 
 function activeArtifactId(tabId: string): string | null {
   return makeSelectActiveEpicArtifactId(tabId)(useEpicCanvasStore.getState());
@@ -400,10 +312,22 @@ function baseIntent(over: Partial<EpicRouteFocusIntent>): EpicRouteFocusIntent {
   };
 }
 
+/** The route-sync hook asks through Query, which the app always provides: a client of this mount's own. */
+function queryClientWrapper(): (props: {
+  readonly children: ReactNode;
+}) => ReactNode {
+  const queryClient = createAppQueryClient();
+  return (props) => (
+    <QueryClientProvider client={queryClient}>
+      {props.children}
+    </QueryClientProvider>
+  );
+}
+
 function mountHook(intent: EpicRouteFocusIntent) {
   return renderHook(
     (props: EpicRouteFocusIntent) => useEpicRouteSynchronization(props),
-    { initialProps: intent },
+    { initialProps: intent, wrapper: queryClientWrapper() },
   );
 }
 
@@ -522,6 +446,7 @@ describe("route focus opens the requested artifact", () => {
       .openEpicTabWithId(TAB_ID, EPIC_ID, "Route focus");
     seedActiveHeaderTab(TAB_ID);
     recordsStore.set([]);
+    continuedChat.set(null);
     navigateMock.mockClear();
     openEpicHandleState.setLastFocusedArtifactId.mockClear();
     openEpicHandleState.setLastFocusedThreadId.mockClear();
@@ -635,6 +560,149 @@ describe("route focus opens the requested artifact", () => {
         });
       } finally {
         vi.useRealTimers();
+      }
+    },
+  );
+
+  it.each([false, true])(
+    "a cold notification only files a jump when its placement is still awaited (expired: %s)",
+    async (expired) => {
+      vi.useFakeTimers();
+      onTestFinished(() => {
+        useChatTranscriptJumpStore.setState({ requestsByTileId: {} });
+        vi.useRealTimers();
+      });
+      snapshotLoadedState.loaded = false;
+      recordsStore.set([]);
+      const chatId = "cold-notification-anchor";
+      const search = routeNotification(
+        {
+          kind: "chat",
+          epicId: EPIC_ID,
+          chatId,
+          messageId: "the-notified-row",
+        },
+        8_200,
+      );
+      mountHook(routeFocusIntentFromSearch(search));
+      expect(useChatTranscriptJumpStore.getState().requestsByTileId).toEqual(
+        {},
+      );
+
+      await act(async () => {
+        if (expired) await vi.advanceTimersByTimeAsync(TRANSCRIPT_JUMP_TTL_MS);
+        snapshotLoadedState.loaded = true;
+        recordsStore.set([
+          record({ id: chatId, type: "chat", name: "Cold chat" }),
+        ]);
+      });
+
+      const placed = openTiles(TAB_ID).find((tile) => tile.id === chatId);
+      expect(placed?.instanceId).toBeDefined();
+      const jump =
+        useChatTranscriptJumpStore.getState().requestsByTileId[
+          placed?.instanceId ?? ""
+        ];
+      if (expired) expect(jump).toBeUndefined();
+      else
+        expect(jump?.target).toEqual({
+          kind: "message",
+          messageId: "the-notified-row",
+        });
+    },
+  );
+
+  it.each(["repair", "retry", "expires", "superseded"] as const)(
+    "keeps a cold notification's jump only while its repaired focus is awaited (%s)",
+    async (outcome) => {
+      vi.useFakeTimers();
+      onTestFinished(() => {
+        useChatTranscriptJumpStore.setState({ requestsByTileId: {} });
+        vi.useRealTimers();
+      });
+      snapshotLoadedState.loaded = false;
+      const canvas = useEpicCanvasStore.getState();
+      const otherTab = canvas.openEpicTab("other-epic", "Other");
+      const navigate = navigateMock as UseNavigateResult<string>;
+      const activateOther = () =>
+        activateTabIntent(
+          navigate,
+          existingEpicTabIntent({
+            epicId: "other-epic",
+            tabId: otherTab,
+            focus: undefined,
+          }),
+          undefined,
+        );
+      const commit = (index: number, pathname: string) => {
+        const [options] = navigateMock.mock.calls[index];
+        const { state } = options;
+        if (typeof state !== "function")
+          throw new Error("expected an activation");
+        const search = applyNavigateSearch(options.search, {}) ?? {};
+        tabNavigationController.observeLocation(
+          {
+            pathname,
+            state: state({
+              key: undefined,
+              __TSR_key: `entry-${index}`,
+              __TSR_index: index,
+            }),
+            search,
+          },
+          options.replace ? "REPLACE" : "PUSH",
+          navigate,
+        );
+        return search;
+      };
+
+      activateOther();
+      const chatId = "cold-repaired-chat";
+      routeNotification(
+        { kind: "chat", epicId: EPIC_ID, chatId, messageId: "notified-row" },
+        8_200,
+      );
+      const halfWait = TRANSCRIPT_JUMP_TTL_MS / 2;
+      await vi.advanceTimersByTimeAsync(halfWait);
+      if (outcome === "retry")
+        navigateMock.mockRejectedValueOnce(new Error("first repair failed"));
+      commit(0, `/epics/other-epic/${otherTab}`);
+      if (outcome === "retry") await Promise.resolve();
+      const repairIndex = navigateMock.mock.calls.length - 1;
+      expect(repairIndex).toBe(outcome === "retry" ? 3 : 2);
+      const focus = commit(repairIndex, `/epics/${EPIC_ID}/${TAB_ID}`);
+      const view = mountHook(routeFocusIntentFromSearch(focus));
+      const jumps = useChatTranscriptJumpStore;
+      expect(jumps.getState().requestsByTileId).toEqual({});
+
+      await act(async () => {
+        if (outcome === "expires") await vi.advanceTimersByTimeAsync(halfWait);
+        if (outcome === "superseded") {
+          activateOther();
+          commit(
+            navigateMock.mock.calls.length - 1,
+            `/epics/other-epic/${otherTab}`,
+          );
+        }
+        snapshotLoadedState.loaded = true;
+        recordsStore.set([
+          record({ id: chatId, type: "chat", name: "Cold chat" }),
+        ]);
+      });
+      const placed = openTiles(TAB_ID).find((tile) => tile.id === chatId);
+      if (placed === undefined)
+        throw new Error("expected the cold chat to open");
+      const requests = jumps.getState().requestsByTileId;
+      if (outcome === "expires" || outcome === "superseded") {
+        expect(requests).toEqual({});
+      } else {
+        expect(Object.keys(requests)).toEqual([placed.instanceId]);
+        expect(requests[placed.instanceId]?.target).toEqual({
+          kind: "message",
+          messageId: "notified-row",
+        });
+        view.rerender(routeFocusIntentFromSearch(focus));
+        expect(jumps.getState().requestsByTileId).toBe(requests);
       }
     },
   );
@@ -1045,6 +1113,34 @@ describe("route focus opens the requested artifact", () => {
     expect(openArtifactIds(TAB_ID)).not.toContain(PENDING_ID);
   });
 
+  it("keeps the tile chosen while a chat's second id was being looked up", async () => {
+    const CHOSEN_ID = "artifact-chosen-during-lookup";
+    recordsStore.set([
+      record({ id: CHOSEN_ID, type: "spec", name: "Chosen" }),
+      record({ id: "chat-first-id", type: "chat", name: "Continued" }),
+    ]);
+
+    mountHook(
+      baseIntent({ focusArtifactId: "chat-second-id", focusedAt: 1000 }),
+    );
+    act(() => {
+      navigateNestedFocus(
+        makeNestedFocusRouter(fakeNavigate(), true),
+        { epicId: EPIC_ID, tabId: TAB_ID },
+        prepareOpenArtifact(CHOSEN_ID, "inst-chosen-during-lookup"),
+        "user",
+      );
+    });
+    act(() => {
+      continuedChat.set("chat-first-id");
+    });
+
+    await waitFor(() => {
+      expect(activeArtifactId(TAB_ID)).toBe(CHOSEN_ID);
+    });
+    expect(openArtifactIds(TAB_ID)).not.toContain("chat-first-id");
+  });
+
   it("canonicalizes the route to where the person actually is once a pending request is retired (nested history ON)", async () => {
     persistentHistoryState.controller = {} as PersistentHistoryController;
     const PENDING_ID = "artifact-pending-case5";
@@ -1161,6 +1257,7 @@ describe("route focus opens the requested artifact", () => {
           focusedAt: 1300,
         }),
         reactStrictMode: true,
+        wrapper: queryClientWrapper(),
       },
     );
 
@@ -1197,6 +1294,7 @@ describe("route focus opens the requested artifact", () => {
           focusedAt: 1400,
         }),
         reactStrictMode: true,
+        wrapper: queryClientWrapper(),
       },
     );
 
@@ -1679,6 +1777,102 @@ describe("route focus opens the requested artifact", () => {
     expect(openArtifactIds(TAB_ID)).toContain(PENDING_ID);
   });
 
+  // The observer stamps a return before the router commits where it lands, so
+  // a route still showing request B reads the stamp for request A. A return to
+  // A must not undo B's retirement: B's record is ready and only the nested
+  // target the person chose keeps it from placing, so reading A's return as
+  // B's would open B over the tile the person chose.
+  it("keeps a retired request retired through a Back to another request the route has not rendered yet, and rendering that request then opens nothing over the chosen tile (nested history ON)", async () => {
+    persistentHistoryState.controller = {} as PersistentHistoryController;
+    const A_ID = "artifact-return-a";
+    const B_ID = "artifact-return-b";
+    const CHOSEN_ID = "artifact-return-chosen";
+    const A_AT = 3100;
+    const B_AT = 3200;
+    recordsStore.set([
+      record({ id: A_ID, type: "spec", name: "A" }),
+      record({ id: CHOSEN_ID, type: "spec", name: "Chosen" }),
+    ]);
+    const hook = mountHook(
+      baseIntent({ focusArtifactId: A_ID, focusedAt: A_AT }),
+    );
+    await waitFor(() => {
+      expect(activeArtifactId(TAB_ID)).toBe(A_ID);
+    });
+
+    // B arrives without a record, and the person then chooses a tile through
+    // the real boundary: B is retired and the route names that tile.
+    hook.rerender(baseIntent({ focusArtifactId: B_ID, focusedAt: B_AT }));
+    const { navigate, committed } = makeCommittingNavigate({
+      focusArtifactId: B_ID,
+      focusedAt: B_AT,
+    });
+    const router = makeNestedFocusRouter(navigate, true);
+    navigateNestedFocus(
+      router,
+      { epicId: EPIC_ID, tabId: TAB_ID },
+      prepareOpenArtifact(CHOSEN_ID, "inst-return-chosen"),
+      "user",
+    );
+    const { focusPaneId, focusTileInstanceId } = committedNestedFocus(
+      committed.search,
+    );
+    hook.rerender(
+      baseIntent({
+        focusArtifactId: B_ID,
+        focusedAt: B_AT,
+        focusPaneId,
+        focusTileInstanceId,
+      }),
+    );
+    expect(activeArtifactId(TAB_ID)).toBe(CHOSEN_ID);
+
+    // B's record is ready, and the nested target keeps it from placing.
+    act(() => {
+      recordsStore.set([
+        record({ id: A_ID, type: "spec", name: "A" }),
+        record({ id: CHOSEN_ID, type: "spec", name: "Chosen" }),
+        record({ id: B_ID, type: "spec", name: "B" }),
+      ]);
+    });
+    expect(activeArtifactId(TAB_ID)).toBe(CHOSEN_ID);
+    expect(openArtifactIds(TAB_ID)).not.toContain(B_ID);
+
+    const entry = (id: string, at: number): string =>
+      `/epics/${EPIC_ID}/${TAB_ID}?focusArtifactId=${id}&focusedAt=${at}`;
+    const history = createMemoryHistory({
+      initialEntries: [
+        entry(A_ID, A_AT),
+        entry(B_ID, B_AT),
+        `${entry(B_ID, B_AT)}&focusPaneId=${focusPaneId}&focusTileInstanceId=${focusTileInstanceId}`,
+      ],
+      initialIndex: 2,
+    });
+    const unsubscribe = observeNestedFocusTraversals(history);
+
+    // Back to A's entry, which the route has not rendered yet.
+    act(() => {
+      history.go(-2);
+    });
+    unsubscribe();
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(activeArtifactId(TAB_ID)).toBe(CHOSEN_ID);
+    expect(openArtifactIds(TAB_ID)).not.toContain(B_ID);
+
+    // A was answered and its key spent before B arrived, and the route does
+    // not honour an answered request's URL again on a Back.
+    hook.rerender(baseIntent({ focusArtifactId: A_ID, focusedAt: A_AT }));
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(activeArtifactId(TAB_ID)).toBe(CHOSEN_ID);
+    expect(openArtifactIds(TAB_ID)).not.toContain(B_ID);
+  });
+
   // Drives the REAL close hook, which serves a close button and a lifecycle
   // effect alike. A shell exiting by itself commits a close through the same
   // boundary a person's click does, and must not read as them turning away.
@@ -2014,5 +2208,268 @@ describe("route focus opens the requested artifact", () => {
         expect(openArtifactIds(TAB_ID)).toContain(CHAT_ID);
       });
     });
+  });
+});
+
+describe("a link to a thread of the artifact in a phone's second tile", () => {
+  const FRONT_ID = "artifact-front";
+  const SECOND_ID = "artifact-second";
+  const THIRD_ID = "artifact-third";
+  const originalWidth = window.innerWidth;
+  const link = baseIntent({
+    focusArtifactId: SECOND_ID,
+    focusThreadId: "thread-1",
+    focusedAt: 2500,
+  });
+
+  function tile(artifactId: string): EpicCanvasTileRef {
+    return makeOpenableNodeRef({
+      id: artifactId,
+      instanceId: `inst-${artifactId}`,
+      type: "spec",
+      name: artifactId,
+      hostId: HOST_ID,
+    });
+  }
+
+  function showSecondTile(): void {
+    useEpicCanvasStore.getState().setMobileSecondaryTile(TAB_ID, {
+      instanceId: `inst-${SECOND_ID}`,
+      transient: false,
+    });
+  }
+
+  const activeThread = () =>
+    useCommentThreadsStore.getState().activeByEpicId[EPIC_ID] ?? null;
+
+  function choose(artifactId: string): void {
+    act(() => {
+      navigateNestedFocus(
+        makeNestedFocusRouter(fakeNavigate(), false),
+        { epicId: EPIC_ID, tabId: TAB_ID },
+        prepareOpenArtifact(artifactId, `inst-${artifactId}`),
+        "user",
+      );
+    });
+  }
+
+  /** As the first tile's close button does: the second takes its place. */
+  function moveSecondToFirst(): void {
+    const canvas = useEpicCanvasStore.getState();
+    const root = canvas.canvasByTabId[TAB_ID]?.root ?? null;
+    const [pane] = collectPanes(root);
+    act(() => {
+      navigateNestedFocus(
+        makeNestedFocusRouter(fakeNavigate(), false),
+        { epicId: EPIC_ID, tabId: TAB_ID },
+        () =>
+          canvas.prepareSetActiveTileTabFocusTarget(
+            TAB_ID,
+            pane.id,
+            `inst-${SECOND_ID}`,
+          ),
+        "user",
+      );
+    });
+    act(() => {
+      useEpicCanvasStore.getState().setMobileSecondaryTile(TAB_ID, null);
+    });
+  }
+
+  const sideGivenUp = [
+    {
+      how: "another tile takes it",
+      giveUp: () => {
+        useEpicCanvasStore.getState().setMobileSecondaryTile(TAB_ID, {
+          instanceId: `inst-${THIRD_ID}`,
+          transient: false,
+        });
+      },
+    },
+    {
+      how: "it is closed",
+      giveUp: () => {
+        useEpicCanvasStore.getState().setMobileSecondaryTile(TAB_ID, null);
+      },
+    },
+  ];
+
+  function mountWaiting() {
+    snapshotLoadedState.loaded = false;
+    return mountHook(link);
+  }
+
+  function snapshotArrives(hook: {
+    readonly rerender: (props: EpicRouteFocusIntent) => void;
+  }): void {
+    snapshotLoadedState.loaded = true;
+    hook.rerender(link);
+  }
+
+  function expectNothingOpened(): void {
+    expect(activeThread()).toBeNull();
+    expect(useMobileTaskPanelStore.getState().openTabId).toBeNull();
+    expect(activeArtifactId(TAB_ID)).toBe(FRONT_ID);
+  }
+
+  function expectOpened(slot: "primary" | "secondary", front: string): void {
+    expect(activeThread()).toBe("thread-1");
+    expect(useMobileTaskPanelStore.getState()).toMatchObject({
+      openTabId: TAB_ID,
+      openedFrom: slot,
+    });
+    expect(activeArtifactId(TAB_ID)).toBe(front);
+  }
+
+  beforeEach(() => {
+    window.innerWidth = 390;
+    viewport.twoTilesFit = true;
+    persistentHistoryState.controller = null;
+    snapshotLoadedState.loaded = true;
+    chatListState.authoritative = true;
+    resetNestedFocusNavigationIntentsForTests();
+    useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+    const canvas = useEpicCanvasStore.getState();
+    canvas.openEpicTabWithId(TAB_ID, EPIC_ID, "Route focus");
+    seedActiveHeaderTab(TAB_ID);
+    canvas.openTileInTab(TAB_ID, tile(SECOND_ID));
+    canvas.openTileInTab(TAB_ID, tile(THIRD_ID));
+    canvas.openTileInTab(TAB_ID, tile(FRONT_ID));
+    showSecondTile();
+    recordsStore.set([record({ id: FRONT_ID }), record({ id: SECOND_ID })]);
+  });
+
+  afterEach(() => {
+    cleanup();
+    window.innerWidth = originalWidth;
+    viewport.twoTilesFit = false;
+    clearCommentEditorRegistryForTests();
+    useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+    useTabsStore.setState({ ...emptyTabStripLayout(), stripOrder: [] });
+    useLeftPanelStore.setState(useLeftPanelStore.getInitialState(), true);
+    useCommentThreadsStore.setState(
+      useCommentThreadsStore.getInitialState(),
+      true,
+    );
+    useMobileTaskPanelStore.setState(
+      useMobileTaskPanelStore.getInitialState(),
+      true,
+    );
+  });
+
+  it("opens the thread once in that tile's drawer, and leaves the first tile in front", () => {
+    const hook = mountHook(link);
+
+    expect(activeThread()).toBe("thread-1");
+    expect(useMobileTaskPanelStore.getState()).toMatchObject({
+      openTabId: TAB_ID,
+      openedFrom: "secondary",
+    });
+    expect(activeArtifactId(TAB_ID)).toBe(FRONT_ID);
+
+    act(() => useMobileTaskPanelStore.getState().setOpen(TAB_ID, false));
+    act(() => {
+      useEpicCanvasStore.getState().setMobileSecondaryTile(TAB_ID, null);
+    });
+    act(showSecondTile);
+    hook.rerender(link);
+
+    expect(useMobileTaskPanelStore.getState().openTabId).toBeNull();
+  });
+
+  it("opens nothing once the person has turned away from the link", () => {
+    snapshotLoadedState.loaded = false;
+    const hook = mountHook(link);
+    act(() => {
+      navigateNestedFocus(
+        makeNestedFocusRouter(fakeNavigate(), false),
+        { epicId: EPIC_ID, tabId: TAB_ID },
+        prepareOpenArtifact(FRONT_ID, `inst-${FRONT_ID}`),
+        "user",
+      );
+    });
+
+    snapshotLoadedState.loaded = true;
+    hook.rerender(link);
+
+    expect(activeThread()).toBeNull();
+    expect(useMobileTaskPanelStore.getState().openTabId).toBeNull();
+  });
+
+  it("opens nothing for a link first seen on a route that already names a tile (nested history ON)", () => {
+    persistentHistoryState.controller = {} as PersistentHistoryController;
+    const front = useEpicCanvasStore
+      .getState()
+      .prepareOpenTileInTabFocusTarget(TAB_ID, tile(FRONT_ID));
+    if (front === null) throw new Error("expected a focus target");
+
+    mountHook({
+      ...link,
+      focusPaneId: front.paneId,
+      focusTileInstanceId: front.tileInstanceId,
+    });
+
+    expect(activeThread()).toBeNull();
+    expect(useMobileTaskPanelStore.getState().openTabId).toBeNull();
+  });
+
+  it.each(sideGivenUp)(
+    "stays ended once the second side is given up while it waits, as $how, until a new tap",
+    ({ giveUp }) => {
+      const hook = mountWaiting();
+      act(giveUp);
+      act(showSecondTile);
+      snapshotArrives(hook);
+      expectNothingOpened();
+
+      hook.rerender({ ...link, focusedAt: 3000 });
+
+      expectOpened("secondary", FRONT_ID);
+    },
+  );
+
+  it.each(sideGivenUp)(
+    "brings nothing to the front once the second side is given up while it waits, as $how",
+    ({ giveUp }) => {
+      const hook = mountWaiting();
+      act(giveUp);
+
+      snapshotArrives(hook);
+
+      expectNothingOpened();
+    },
+  );
+
+  it("follows its tile to the first place while it waits", () => {
+    const hook = mountWaiting();
+    moveSecondToFirst();
+
+    snapshotArrives(hook);
+
+    expectOpened("primary", SECOND_ID);
+  });
+
+  it("ends when the person chooses another tile after its own took the first place", () => {
+    const hook = mountWaiting();
+    moveSecondToFirst();
+    choose(FRONT_ID);
+    choose(SECOND_ID);
+
+    snapshotArrives(hook);
+
+    expect(activeThread()).toBeNull();
+    expect(useMobileTaskPanelStore.getState().openTabId).toBeNull();
+  });
+
+  it("waits through a turn of the phone", () => {
+    const hook = mountWaiting();
+    viewport.twoTilesFit = false;
+    hook.rerender(link);
+    viewport.twoTilesFit = true;
+    hook.rerender(link);
+
+    snapshotArrives(hook);
+
+    expectOpened("secondary", FRONT_ID);
   });
 });

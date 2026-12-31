@@ -114,7 +114,7 @@ export function useUsageOwnerControl(
         : [],
     [onTeam, environments],
   );
-  const hostLists = useEnvironmentHostLists(teamIds, onTeam);
+  const hostLists = useEnvironmentHostLists(teamIds, onTeam, "listed");
   // The host lists' own gate: when it is shut, an unanswered list never answers.
   const authorized = useAuthStore((state) =>
     authorizesCloudCapability(state.status),

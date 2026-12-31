@@ -1,3 +1,4 @@
+import { withSentPictures } from "./sent-chat-pictures";
 import {
   use,
   useCallback,
@@ -11,7 +12,6 @@ import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messen
 import type { FetchArtifactAttachmentFound } from "@traycer/protocol/host/epic/artifact-attachment";
 
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
-import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import {
   buildScopedImageCacheKey,
   type ImageBytesFetcher,
@@ -21,13 +21,17 @@ import {
 import { ARTIFACT_OBJECT_DOWNLOADING_POLL_LANE } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { waitUnlessAborted } from "@/lib/wait-unless-aborted";
 import { persistTranscriptImageBytes } from "@/lib/attachments/transcript-image-bytes-store";
+import { ImageSourceNotReadyError } from "@/lib/attachments/can-image-still-come";
 import {
-  IMAGE_UNAVAILABLE_GRACE_MS,
   type ImageBlobUrlState,
   useImageBlobUrlState,
   useMountedArtifactImageBlobUrlState,
 } from "@/lib/attachments/use-image-blob-url";
-import { useChatImageFetcher } from "@/lib/attachments/use-chat-image-fetcher";
+import {
+  chatImageWaitsFor,
+  useChatImageFetcher,
+} from "@/lib/attachments/use-chat-image-fetcher";
+import { useChatAttachmentScope } from "@/components/chat/chat-attachment-scope-context";
 import { ArtifactImageRetryContext } from "@/lib/attachments/artifact-image-retry-context";
 import {
   useArtifactAttachmentScope,
@@ -35,11 +39,19 @@ import {
 } from "@/lib/attachments/artifact-attachment-scope-context";
 import { base64ToBytes } from "@/lib/composer/image-base64";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { readHeldEpicAttachmentBytes } from "@/lib/epic-replica-reads";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+
+/** How long an artifact image its host doesn't have still reads as loading. */
+export const IMAGE_UNAVAILABLE_GRACE_MS = 12_000;
 
 export type AttachmentBlobSrcState =
   | { readonly status: "loading"; readonly src: null }
+  | {
+      /** Nobody has it but a computer that is offline; `message` says so. */
+      readonly status: "computer-offline";
+      readonly src: null;
+      readonly message: string;
+    }
   | { readonly status: "unavailable"; readonly src: null }
   | {
       readonly status: "ready";
@@ -227,10 +239,9 @@ function bytesFromFoundAttachment(
  * The lane-arm leg: ask this artifact's host for one attachment's bytes.
  *
  * `null` for every "not obtainable here" answer - the host said `missing`, the
- * host predates the method, or there is no artifact scope / no reachable host -
- * so the caller can fall through. It THROWS for transient failures, which keeps
- * the image blob cache's retry ladder alive for bytes that are one publish
- * away.
+ * host predates the method, or there is no artifact scope - so the caller can
+ * report it unavailable. It THROWS while no host can be asked and for transient
+ * failures, which keeps the image loading.
  *
  * While the host answers `downloading`, it asks again on the downloading lane's
  * backoff inside this one call, so the wait spends none of the ladder's
@@ -247,7 +258,8 @@ async function readArtifactAttachmentFromHost(
   identity: string,
   signal: AbortSignal,
 ): Promise<ImageBytesResult | null> {
-  if (scope === null || scope.client === null) return null;
+  if (scope === null) return null;
+  if (scope.client === null) throw new ImageSourceNotReadyError();
   const buildKey = artifactHostBuildKey(scope);
   if (
     buildKey !== null &&
@@ -308,54 +320,61 @@ export function useEpicImageFetcher(): ScopedImageBytesFetcher {
   const viewerUserId = useAuthStore(
     (state) => state.contextMetadata?.userId ?? null,
   );
+  const identitySignal = artifactImageReadIdentity.signal;
+  return useMemo(
+    () => epicImageFetcher(handle, scope, viewerUserId, { identitySignal }),
+    [handle, scope, viewerUserId, identitySignal],
+  );
+}
+
+export function epicImageFetcher(
+  handle: OpenEpicStoreHandle | null,
+  scope: ArtifactAttachmentScopeValue | null,
+  viewerUserId: string | null,
+  {
+    identitySignal,
+    limitHostRead,
+  }: {
+    identitySignal: AbortSignal;
+    limitHostRead?: (read: ImageBytesFetcher) => ImageBytesFetcher;
+  },
+): ScopedImageBytesFetcher {
   const persistenceScopeKey = epicAttachmentScopeKey(handle, scope);
   // Persistence already partitions by account. The in-memory blob cache and
   // download progress must share a key that includes the viewer.
   const viewerScopeKey = JSON.stringify([persistenceScopeKey, viewerUserId]);
-  const identitySignal = artifactImageReadIdentity.signal;
-  const fetch = useCallback<ImageBytesFetcher>(
-    async (h, signal) => {
+  const fetch: ImageBytesFetcher = async (h, signal) => {
+    const fromHost = await readArtifactAttachmentFromHost(
+      scope,
+      h,
+      buildScopedImageCacheKey(viewerScopeKey, h),
+      signal,
+    );
+    if (fromHost === null) {
+      throw new Error(`Image attachment ${h} unavailable`);
+    }
+    return fromHost;
+  };
+  const persisted = persistTranscriptImageBytes({
+    scopeKey: persistenceScopeKey,
+    fetch: limitHostRead?.(fetch) ?? fetch,
+  });
+  return {
+    scopeKey: viewerScopeKey,
+    fetch: async (hash, callerSignal) => {
       if (handle === null) {
-        throw new Error("Open the task to load this attachment.");
-      }
-      const fromHost = await readArtifactAttachmentFromHost(
-        scope,
-        h,
-        buildScopedImageCacheKey(viewerScopeKey, h),
-        signal,
-      );
-      if (fromHost !== null) return fromHost;
-      const held = await readHeldEpicAttachmentBytes(handle, h);
-      if (held === null) {
-        throw new Error(`Image attachment ${h} unavailable`);
-      }
-      return { bytes: new Uint8Array(held), mediaType: null };
-    },
-    [handle, scope, viewerScopeKey],
-  );
-  return useMemo<ScopedImageBytesFetcher>(() => {
-    const persisted = persistTranscriptImageBytes({
-      scopeKey: persistenceScopeKey,
-      fetch,
-    });
-    return {
-      scopeKey: viewerScopeKey,
-      fetch: async (hash, callerSignal) => {
-        if (handle === null) {
-          throw new Error("Open the task to load this attachment.");
-        }
-        const composed = signalUntilIdentityChanges(
-          callerSignal,
-          identitySignal,
+        throw new ImageSourceNotReadyError(
+          "Open the task to load this attachment.",
         );
-        try {
-          return await persisted.fetch(hash, composed.signal);
-        } finally {
-          composed.clear();
-        }
-      },
-    };
-  }, [handle, fetch, identitySignal, persistenceScopeKey, viewerScopeKey]);
+      }
+      const composed = signalUntilIdentityChanges(callerSignal, identitySignal);
+      try {
+        return await persisted.fetch(hash, composed.signal);
+      } finally {
+        composed.clear();
+      }
+    },
+  };
 }
 
 /**
@@ -399,29 +418,13 @@ function signalUntilIdentityChanges(
   return { signal: controller.signal, clear: detach };
 }
 
-/** Checks the local attachment replica once the opened task can describe it. */
-export function useEpicAttachmentBytesPresence():
-  | ((hash: string) => boolean)
-  | null {
-  const handle = useMaybeOpenEpicHandle();
-  const snapshotLoaded = useMaybeEpicStore(
-    (state) => state.snapshotLoaded,
-    false,
-  );
-  const hasAttachmentBytes = useCallback(
-    (hash: string) =>
-      handle?.store.getState().hasAttachmentBytes(hash) === true,
-    [handle],
-  );
-  return handle !== null && snapshotLoaded ? hasAttachmentBytes : null;
-}
-
 /**
  * Resolves an ARTIFACT image attachment's `src`: persisted images (`hash`)
  * resolve through {@link useEpicImageFetcher} into a shared blob URL via the
  * content-addressed cache; draft/optimistic images use their inline `dataUrl`.
- * Persisted images become unavailable after the grace window, but the
- * underlying acquisition remains recoverable when bytes arrive later.
+ * A persisted image its host doesn't have becomes unavailable after the grace
+ * window, but the underlying acquisition remains recoverable when bytes arrive
+ * later. Without an answer it reads as loading.
  *
  * While the host says it is downloading the bytes the image reads as loading,
  * however long that takes: even if the window had already run out before the
@@ -435,6 +438,7 @@ export function useAttachmentBlobSrc(
   dataUrl: string | null,
 ): AttachmentBlobSrcState {
   const fetcher = useEpicImageFetcher();
+  const imageWaitsFor = useArtifactAttachmentScope()?.imageWaitsFor ?? null;
   const subscribeRetry = use(ArtifactImageRetryContext);
   const identity =
     hash === null ? null : buildScopedImageCacheKey(fetcher.scopeKey, hash);
@@ -456,9 +460,12 @@ export function useAttachmentBlobSrc(
   );
   const graceExpired = useGraceWindowExpired(identity, graceWindow);
   const state = attachmentBlobSrcState(hash, mediaType, dataUrl, blob);
-  if (state.status === "ready") return state;
-  if (graceWindow === null) return { status: "loading", src: null };
-  return graceExpired ? { status: "unavailable", src: null } : state;
+  if (state.status === "ready" || hash === null) return state;
+  if (state.status === "unavailable" && graceWindow !== null && graceExpired)
+    return state;
+  return imageWaitsFor === null
+    ? { status: "loading", src: null }
+    : { status: "computer-offline", src: null, message: imageWaitsFor };
 }
 
 /**
@@ -474,13 +481,16 @@ export function useChatAttachmentBlobSrc(
   mediaType: string,
   dataUrl: string | null,
 ): AttachmentBlobSrcState {
-  const fetcher = useChatImageFetcher(true);
-  const blob = useImageBlobUrlState(
-    hash,
-    mediaType,
-    fetcher,
-    IMAGE_UNAVAILABLE_GRACE_MS,
-  );
+  const source = useChatImageFetcher(true);
+  const fetcher = useMemo(() => withSentPictures(source), [source]);
+  const scope = useChatAttachmentScope();
+  const blob = useImageBlobUrlState(hash, mediaType, fetcher);
+  const message = hash === null ? null : chatImageWaitsFor(scope, blob.status);
+  if (message !== null)
+    return { status: "computer-offline", src: null, message };
+  // A message can be on screen before the computer has its picture.
+  if (hash !== null && blob.status === "unavailable" && blob.mayStillCome)
+    return { status: "loading", src: null };
   return attachmentBlobSrcState(hash, mediaType, dataUrl, blob);
 }
 

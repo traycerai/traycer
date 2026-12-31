@@ -19,8 +19,7 @@ vi.mock("@/lib/keybindings/platform", async (importOriginal) => ({
   isMac: vi.fn(() => false),
 }));
 
-// The keeper, the bridge and the stores they read keep module state: all are
-// imported fresh per test so each test starts with a keeper of its own.
+// Each test needs its own keeper. Only the bridge tests need the stores.
 type StartupKeys = typeof import("@/lib/composer/startup-keys");
 type Bridge = typeof import("@/components/layout/bridges/startup-keys-bridge");
 type CanvasStoreModule = typeof import("@/stores/epics/canvas/store");
@@ -59,10 +58,6 @@ const noteKey = (event: KeyboardEvent): void => {
 beforeEach(async () => {
   vi.resetModules();
   keys = await import("@/lib/composer/startup-keys");
-  ({ StartupKeysBridge } =
-    await import("@/components/layout/bridges/startup-keys-bridge"));
-  ({ useEpicCanvasStore } = await import("@/stores/epics/canvas/store"));
-  ({ useTabsStore } = await import("@/stores/tabs/store"));
   keys.keepStartupKeys(window);
   seen = [];
   // Registered after the keeper's own, so it sees only what the keeper lets by.
@@ -133,7 +128,7 @@ function Harness(props: {
   const { draft, tile, userId, handleRef, onChange } = props;
   const [pickerStore] = useState(() => createComposerPickerStore());
   const [startupText] = useState(() => ({
-    take: () => keys.takeStartupKeys(tile, userId),
+    take: () => keys.takeStartupKeys(tile, userId, undefined),
   }));
   return (
     <ComposerStartupTextContext value={startupText}>
@@ -208,6 +203,46 @@ function mountRestored(draft: string): Mounted {
 }
 
 describe("text typed while the window starts", () => {
+  it("keeps letters in order during the last layout before the first paint", () => {
+    bindRestoredChat();
+    typeText("one");
+    expect(keys.drainStartupKeys(CHAT, USER, "local")).toBe("one");
+    typeText("two");
+    expect(keys.drainStartupKeys(CHAT, USER, "local")).toBe("two");
+    typeText("three");
+    expect(keys.takeStartupKeys(CHAT, USER, "local")).toBe("three");
+    expect(keys.hasStartupText(CHAT)).toBe(false);
+    expect(press("z", {}).defaultPrevented).toBe(false);
+  });
+
+  it("binds a restored local draft before its first claim", () => {
+    keys.bindStartupKeysToChat({
+      ...CHAT,
+      hostId: "local",
+      localDraftOwnerUserId: USER,
+    });
+    keys.bindStartupKeysToAccount(USER);
+    typeText("prefix");
+    expect(keys.takeStartupKeys(CHAT, USER, "local")).toBeNull();
+    const remove = keys.protectStartupKeys(CHAT, {
+      hostId: "local",
+      userId: USER,
+      canSave: () => true,
+      save: () => null,
+    });
+    expect(keys.takeStartupKeys(CHAT, USER, "other")).toBeNull();
+    expect(keys.takeStartupKeys(CHAT, USER, "local")).toBe("prefix");
+    remove();
+  });
+
+  it("delivers remote typing only on the original host without a local claim", () => {
+    keys.bindStartupKeysToChat({ ...CHAT, hostId: "remote" });
+    keys.bindStartupKeysToAccount(USER);
+    typeText("prefix");
+    expect(keys.takeStartupKeys(CHAT, USER, "local")).toBeNull();
+    expect(keys.takeStartupKeys(CHAT, USER, "remote")).toBe("prefix");
+  });
+
   it("is delivered in order, and no other key listener sees a kept key", () => {
     bindRestoredChat();
     typeText("hello world");
@@ -490,7 +525,7 @@ describe("text typed while the window starts", () => {
       expect(textOf(mounted.handle().getJSON())).toBe("draft");
       expect(mounted.changes).toEqual([]);
       expect(afterDrop.defaultPrevented).toBe(false);
-      expect(keys.takeStartupKeys(CHAT, USER)).toBeNull();
+      expect(keys.takeStartupKeys(CHAT, USER, undefined)).toBeNull();
     });
 
     it("when the composer belongs to another account", () => {
@@ -504,7 +539,7 @@ describe("text typed while the window starts", () => {
       });
 
       expect(textOf(mounted.handle().getJSON())).toBe("draft");
-      expect(keys.takeStartupKeys(CHAT, USER)).toBeNull();
+      expect(keys.takeStartupKeys(CHAT, USER, undefined)).toBeNull();
     });
 
     it("leaves the text for the restored chat when another chat's composer mounts", () => {
@@ -634,6 +669,13 @@ describe("text typed while the window starts", () => {
   });
 
   describe("StartupKeysBridge with the real tab and canvas stores", () => {
+    beforeEach(async () => {
+      ({ StartupKeysBridge } =
+        await import("@/components/layout/bridges/startup-keys-bridge"));
+      ({ useEpicCanvasStore } = await import("@/stores/epics/canvas/store"));
+      ({ useTabsStore } = await import("@/stores/tabs/store"));
+    });
+
     /** The tile the window restored, as the real stores name it. */
     let restored: StartupChatTile = CHAT;
 
@@ -662,6 +704,66 @@ describe("text typed while the window starts", () => {
       keys.bindStartupKeysToChat(restored);
       keys.bindStartupKeysToAccount(USER);
     }
+
+    it("releases the startup guards after a same-pane reorder retries the draft save", () => {
+      openChat(CHAT.chatId);
+      const { viewTabId } = restored;
+      const canvas = useEpicCanvasStore.getState();
+      canvas.openTileInTab(viewTabId, {
+        type: "chat",
+        id: OTHER_CHAT.chatId,
+        instanceId: OTHER_CHAT.tileInstanceId,
+        name: "Second",
+        hostId: "host-1",
+      });
+      const order = () => {
+        const root =
+          useEpicCanvasStore.getState().canvasByTabId[viewTabId]?.root;
+        if (root?.kind !== "pane") throw new Error("Expected one pane");
+        return root;
+      };
+      const pane = order().id;
+      canvas.setActiveTileTab(viewTabId, pane, restored.tileInstanceId);
+      const reorder = () =>
+        canvas.moveTabOnTabStrip(viewTabId, {
+          sourcePaneId: pane,
+          targetPaneId: pane,
+          targetIndex: 0,
+          tabId: OTHER_CHAT.tileInstanceId,
+        });
+      const retry = vi.fn(() => true);
+      const save = vi.fn(() => retry);
+      keys.protectStartupKeys(restored, {
+        hostId: "host-1",
+        userId: USER,
+        canSave: () => true,
+        save,
+      });
+      typeText("draft");
+      reorder();
+      expect(order().tabInstanceIds[0]).toBe(restored.tileInstanceId);
+      expect(save).toHaveBeenCalledWith("draft");
+      const remove = vi.spyOn(window, "removeEventListener");
+      try {
+        reorder();
+        expect(order().tabInstanceIds[0]).toBe(OTHER_CHAT.tileInstanceId);
+        expect(save).toHaveBeenCalledTimes(1);
+        expect(retry).toHaveBeenCalledTimes(1);
+        expect(remove.mock.calls.map(([type]) => type)).toEqual(
+          expect.arrayContaining(["keydown", "keyup", "blur"]),
+        );
+      } finally {
+        remove.mockRestore();
+      }
+      const editor =
+        mountInRestored("draft").container.querySelector("[contenteditable]");
+      if (!editor) throw new Error("Missing editor");
+      const typed = vi.fn();
+      editor.addEventListener("keydown", typed);
+      const key = pressAt(editor, "x", {});
+      expect(typed).toHaveBeenCalledWith(key);
+      expect(key.defaultPrevented).toBe(false);
+    });
 
     it("keeps the text while the restored chat stays focused", () => {
       openChat(CHAT.chatId);

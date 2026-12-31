@@ -1,4 +1,9 @@
 import {
+  ComposerImageJobs,
+  type ApplyImage,
+  type ImageJob,
+} from "@/lib/composer/composer-image-jobs";
+import {
   useWritePress,
   writePressEnded,
   type WritePress,
@@ -25,7 +30,10 @@ import type { ImageAttachmentAttrs } from "@/components/chat/composer/editor/ext
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
 import { isHostStorableImageMimeType } from "@/lib/composer/host-storable-image-formats";
 import { bytesToBase64 } from "@/lib/composer/image-base64";
-import { PREPARED_IMAGE_SOURCE_CEILING } from "@/lib/composer/composer-image-preparation-session";
+import {
+  IMAGE_READ_TIMEOUT_MS,
+  PREPARED_IMAGE_SOURCE_CEILING,
+} from "@/lib/composer/composer-image-preparation-session";
 import {
   createComposerImagePreparationSession,
   prepareComposerImageBytesOrRefuse,
@@ -62,7 +70,15 @@ import {
   getBasename,
   relativizeToWorkspaceRoot,
 } from "@/lib/path/cross-platform-path";
+import {
+  DROPPED_PATH_ATTR,
+  type DroppedPath,
+} from "@traycer/protocol/common/dropped-path";
 import { MAX_FILE_ATTACHMENTS_PER_MESSAGE } from "@traycer/protocol/common/file-attachment";
+import {
+  readHostNameSnapshot,
+  readLocalHostIdSnapshot,
+} from "@/lib/host/local-host-id-snapshot";
 import {
   fileAttachmentIdentities,
   fileAttachmentIdentity,
@@ -73,6 +89,8 @@ import type { ComposerEditorIncarnation } from "@/lib/composer/composer-editor-i
 import {
   attachFileAttachment,
   refuseFileAttachment,
+  resumeFileAttachmentUpload,
+  settleKeptFileAttachment,
   showEditAttachRefusedToast,
   showFileTooLargeToast,
   showHostOutdatedForFilesToast,
@@ -82,9 +100,11 @@ import {
   showTooManyFilesToast,
   type FileAttachmentUploadClient,
   type LocalDraftFile,
-  type FileAttachmentUploadTarget,
+  type FileAttachDestination,
   type FileInsertion,
   type FileNodeSettle,
+  type FileUploadGate,
+  type ResumeFileUpload,
   type PutFileBlob,
   type PutFileBlobVariables,
 } from "@/lib/composer/file-attachment-upload";
@@ -92,6 +112,8 @@ import type { UseMutationResult } from "@tanstack/react-query";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { DraftsPutBlobResponseV12 } from "@traycer/protocol/host/drafts/schemas";
 import { usePutFileBlob } from "@/hooks/drafts/use-drafts-put-file-blob-mutation";
+import { useHostOwner } from "@/hooks/sandboxes/use-on-team-sandbox";
+import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
 import {
   appliedClearCount,
   subscribeAppliedClear,
@@ -114,7 +136,7 @@ export const IMAGE_MIME_PREFIX = "image/";
  * preparation exists to make attachable.
  */
 export const MAX_IMAGE_SOURCE_BYTES = PREPARED_IMAGE_SOURCE_CEILING;
-export const IMAGE_READ_TIMEOUT_MS = 15_000;
+export { IMAGE_READ_TIMEOUT_MS };
 /**
  * Bound on a single file/URL's `fileDrops` round trip. Without this, a
  * stalled host IPC call never settles `resolveFilePaths`'s `Promise.all`,
@@ -131,7 +153,7 @@ export const FILE_PATH_RESOLUTION_TIMEOUT_MS = 20_000;
  * dropped two guarantees that reader had: a 15-second deadline, and a rejection
  * that fires the MOMENT the signal aborts rather than whenever the underlying
  * promise gets round to settling. Without them a stalled `arrayBuffer()` or
- * `LandingImageWrite.put` leaves `pendingImageCount` positive forever - Send disabled, the
+ * `LandingImageWrite.put` leaves `isIngestingImages` true forever - Send disabled, the
  * budget reservation charged, and cancelling or unmounting unable to settle it.
  *
  * The underlying promise is NOT cancellable, so a late completion still
@@ -360,7 +382,7 @@ export type ComposerImageInsertionFactory<Attrs> =
 
 async function runImageIngest<Attrs>(
   files: ReadonlyArray<File>,
-  signal: AbortSignal,
+  { signal, apply }: { signal: AbortSignal; apply: ApplyImage },
   imageIngest: ComposerImageIngest<Attrs>,
   insertion: ComposerImageInsertion<Attrs>,
 ): Promise<void> {
@@ -372,10 +394,14 @@ async function runImageIngest<Attrs>(
     // An ended job places nothing it read: a clear may have emptied the
     // draft it was filling meanwhile.
     if (converted.length === 0 || signal.aborted) return;
-    const acceptedCount = Math.min(
-      converted.length,
-      Math.max(0, insertion.insert(converted)),
-    );
+    let acceptedCount = 0;
+    apply(() => {
+      acceptedCount = Math.min(
+        converted.length,
+        Math.max(0, insertion.insert(converted)),
+      );
+      return acceptedCount === files.length;
+    });
     await imageIngest.onSettled(converted.slice(0, acceptedCount), converted);
   } catch (error) {
     imageIngest.onRejected(error, signal.aborted);
@@ -402,6 +428,8 @@ export interface UseComposerPasteResult {
    * host. A no-op on a surface that has no file route (`fileAttach: null`).
    */
   attachFiles: (files: ReadonlyArray<File>) => void;
+  /** For the editor's file chips (`FileUploadResumeContext`). */
+  resumeFileUpload: ResumeFileUpload | null;
   /**
    * Run a caller-provided async image job under the SAME pending accounting as
    * `attachImageFiles` (so it counts toward `isIngestingImages`/submit gating)
@@ -409,7 +437,8 @@ export interface UseComposerPasteResult {
    * for its per-image hash+store+rewrite jobs, which insert nothing themselves —
    * the node is already in the document.
    */
-  runPendingImageJob: (job: (signal: AbortSignal) => Promise<void>) => void;
+  runPendingImageJob: (job: ImageJob, nodeId: string | null) => void;
+  readonly imageJobs?: ComposerImageJobs;
   isDraggingFiles: boolean;
   dragOverlayVariant: FileTransferDragOverlayVariant | null;
   isIngestingImages: boolean;
@@ -528,8 +557,16 @@ export function composerAttachmentsHoldSend(
   return isAttachmentIngestPending(paste) || draftHasUnconfirmedFile;
 }
 
+/** A path to insert: the text shown, and the file it names. */
+export interface InsertedPath {
+  readonly text: string;
+  readonly droppedPath: DroppedPath | null;
+}
+
 /** Commits resolved paths at the position captured when the paste began. */
-export type PathInsertionCommit = (paths: ReadonlyArray<string>) => boolean;
+export type PathInsertionCommit = (
+  paths: ReadonlyArray<InsertedPath>,
+) => boolean;
 
 /**
  * Non-image paste/drop ingest: resolves every non-image file (and any
@@ -565,10 +602,8 @@ export interface ComposerFilePathIngestArgs {
  * bot box, an inline message edit, an artifact); its non-image pastes keep
  * resolving to paths only.
  */
-export interface ComposerFileAttachArgs {
+export interface ComposerFileAttachArgs extends FileAttachDestination {
   readonly saveLocal?: ComposerFileRoute["saveLocal"];
-  /** The composer's own host; `null` while it has none to upload to. */
-  readonly target: FileAttachmentUploadTarget | null;
   readonly put: PutFileBlob;
   /** Settles a node wherever it now lives: the live editor, else the draft. */
   readonly settle: FileNodeSettle;
@@ -657,11 +692,24 @@ async function resolveUrlPathToPath(
   }
 }
 
-function displayPathForInsertion(
-  path: string,
+/**
+ * The paths as they are inserted: each shown relative to the chat's folder
+ * where it is inside one, and keeping its full path on this computer, which
+ * the agent is told. Without this computer's id only the text goes in.
+ */
+function pathsForInsertion(
+  paths: ReadonlyArray<string>,
   mentionRoots: ReadonlyArray<string>,
-): string {
-  return relativizeToWorkspaceRoot(mentionRoots, path) ?? path;
+): InsertedPath[] {
+  const hostId = readLocalHostIdSnapshot();
+  const hostName = hostId === null ? null : readHostNameSnapshot(hostId);
+  return paths.map((path) => {
+    const text = relativizeToWorkspaceRoot(mentionRoots, path) ?? path;
+    return {
+      text,
+      droppedPath: hostId === null ? null : { hostId, hostName, path, text },
+    };
+  });
 }
 
 function showFilePathResolutionToast(
@@ -762,15 +810,15 @@ async function resolveAndInsertFilePaths(input: {
   const failedNames = unresolved
     .filter((result) => attachUnresolved === null || result.file === null)
     .map((result) => result.name);
-  const displayPaths = resolvedPaths.map((path) =>
-    displayPathForInsertion(path, filePaths.mentionRoots),
-  );
   const reaches = input.stillReaches();
+  const paths = reaches
+    ? pathsForInsertion(resolvedPaths, filePaths.mentionRoots)
+    : [];
   // `commit` returns `false` when the editor was torn down (unmounted or
   // replaced) while this resolution was in flight - skip both the insertion
   // it already skipped internally and the toast, since there's no longer a
   // composer surface for either to land on.
-  if (!commit(reaches ? displayPaths : [])) return;
+  if (!commit(paths)) return;
   if (!reaches) {
     input.reroute();
     return;
@@ -841,10 +889,10 @@ async function resolveAndInsertNativeClipboardFilePaths(input: {
     return;
   }
   const reaches = input.stillReaches();
-  const displayPaths = resolvedPaths.map((path) =>
-    displayPathForInsertion(path, filePaths.mentionRoots),
-  );
-  if (!commit(reaches ? displayPaths : [])) return;
+  const paths = reaches
+    ? pathsForInsertion(resolvedPaths, filePaths.mentionRoots)
+    : [];
+  if (!commit(paths)) return;
   // These paths have no bytes to send to a target that moved meanwhile.
   if (!reaches) input.refuse(resolvedPaths.map(pathDisplayName));
 }
@@ -988,7 +1036,8 @@ export function useComposerPasteEvents<Attrs>(args: {
   const chatKind = useTileChatTitleKind();
   const drag = useComposerDragAffordance();
   const { endDrag } = drag;
-  const [pendingImageCount, setPendingImageCount] = useState(0);
+  const [imageJobs] = useState(() => new ComposerImageJobs());
+  const [isIngestingImages, setIngestingImages] = useState(false);
   const [pendingPathCount, setPendingPathCount] = useState(0);
   const [pendingFileCount, setPendingFileCount] = useState(0);
   const activeRef = useRef(true);
@@ -1033,17 +1082,20 @@ export function useComposerPasteEvents<Attrs>(args: {
   );
 
   const trackPendingImageJob = useCallback(
-    (job: (signal: AbortSignal) => Promise<void>) => {
+    (job: ImageJob, nodeId: string | null) => {
       const controller = new AbortController();
+      const release =
+        nodeId === null ? null : imageJobs.trackNode(nodeId, controller);
       controllersRef.current.add(controller);
-      setPendingImageCount((count) => count + 1);
-      void job(controller.signal).finally(() => {
+      setIngestingImages(true);
+      void imageJobs.run(controller.signal, job).finally(() => {
+        release?.();
         controllersRef.current.delete(controller);
         if (!activeRef.current) return;
-        setPendingImageCount((count) => Math.max(0, count - 1));
+        setIngestingImages(imageJobs.pending);
       });
     },
-    [],
+    [imageJobs],
   );
 
   const attachImageFiles = useCallback(
@@ -1055,8 +1107,10 @@ export function useComposerPasteEvents<Attrs>(args: {
           insert: insertAttrs,
           release: () => undefined,
         } satisfies ComposerImageInsertion<Attrs>);
-      trackPendingImageJob((signal) =>
-        runImageIngest(files, signal, imageIngest, insertion),
+      trackPendingImageJob(
+        (signal, apply) =>
+          runImageIngest(files, { signal, apply }, imageIngest, insertion),
+        null,
       );
     },
     [captureImageInsertion, imageIngest, insertAttrs, trackPendingImageJob],
@@ -1083,9 +1137,14 @@ export function useComposerPasteEvents<Attrs>(args: {
           },
           release: () => undefined,
         };
-        trackPendingImageJob(async (signal) => {
+        trackPendingImageJob(async (signal, apply) => {
           try {
-            await runImageIngest(files, signal, imageIngest, insertion);
+            await runImageIngest(
+              files,
+              { signal, apply },
+              imageIngest,
+              insertion,
+            );
           } finally {
             resolve(
               !inserted && (withheld || signal.aborted)
@@ -1093,7 +1152,7 @@ export function useComposerPasteEvents<Attrs>(args: {
                 : "settled",
             );
           }
-        });
+        }, null);
       }),
     [imageIngest, trackPendingImageJob],
   );
@@ -1120,7 +1179,7 @@ export function useComposerPasteEvents<Attrs>(args: {
       const admitted: File[] = [];
       let hostRefusal: "no-host" | "host-outdated" | null = null;
       for (const file of files) {
-        const refusal = refuseFileAttachment(file, route.target);
+        const refusal = refuseFileAttachment(file, route);
         if (refusal === "too-large") showFileTooLargeToast(file);
         else if (refusal !== null) hostRefusal = refusal;
         else admitted.push(file);
@@ -1128,8 +1187,7 @@ export function useComposerPasteEvents<Attrs>(args: {
       // Once per pick: every file in it was refused for the same reason.
       if (hostRefusal === "no-host") showNoHostForFilesToast();
       if (hostRefusal === "host-outdated") showHostOutdatedForFilesToast();
-      const target = route.target;
-      if (admitted.length === 0 || target === null) return;
+      if (admitted.length === 0) return;
       const uploadAdmission = route.uploadAdmission?.();
       setPendingFileCount((count) => count + 1);
       void (async () => {
@@ -1143,7 +1201,7 @@ export function useComposerPasteEvents<Attrs>(args: {
             const placed = await attachFileAttachment({
               saveLocal: route.saveLocal,
               file,
-              target,
+              destination: route,
               put: route.put,
               insert,
               settle: route.settle,
@@ -1152,6 +1210,8 @@ export function useComposerPasteEvents<Attrs>(args: {
               uploadAdmission,
             });
             if (placed === "over-cap") overCap.push(file.name);
+            // The device kept a file that no draft names.
+            if (placed !== "inserted") scheduleLandingImageReconcile();
           } catch {
             if (
               !draftMirrorWriteIsCurrent(writeSignal) ||
@@ -1183,7 +1243,7 @@ export function useComposerPasteEvents<Attrs>(args: {
   const attachFiles = useCallback(
     (files: ReadonlyArray<File>) => {
       if (fileAttach === null) return;
-      if (hostStarting) {
+      if (hostStarting && fileAttach.awaitsUpload) {
         showHostStartingForFilesToast();
         return;
       }
@@ -1452,6 +1512,29 @@ export function useComposerPasteEvents<Attrs>(args: {
     [dispatchFileTransfer, endDrag],
   );
 
+  const hostReady = useReactiveHostReadiness(
+    fileAttach?.target?.client ?? null,
+  ).canExecute;
+  const resumeFileUpload = useMemo<ResumeFileUpload | null>(() => {
+    if (fileAttach === null || fileAttach.saveLocal !== undefined) return null;
+    const { target, awaitsUpload, put, settle, uploadAdmission } = fileAttach;
+    if (!awaitsUpload)
+      return (attrs) => {
+        void settleKeptFileAttachment(attrs, settle);
+      };
+    if (target === null || !hostReady) return null;
+    return (attrs) => {
+      void resumeFileAttachmentUpload({
+        attrs,
+        target,
+        put,
+        settle,
+        press: takeWritePress(),
+        uploadAdmission: uploadAdmission?.(),
+      });
+    };
+  }, [fileAttach, hostReady, takeWritePress]);
+
   const overlayVariant = drag.overlayVariant;
   return {
     onPaste,
@@ -1462,13 +1545,15 @@ export function useComposerPasteEvents<Attrs>(args: {
     attachImageFiles,
     attachHeldTransfer,
     attachFiles,
+    resumeFileUpload,
     runPendingImageJob: trackPendingImageJob,
     isDraggingFiles: drag.isDragging,
     dragOverlayVariant:
       overlayVariant === null || filePaths.pathsReachTarget
         ? overlayVariant
         : attachedOverlayVariant(overlayVariant),
-    isIngestingImages: pendingImageCount > 0,
+    imageJobs,
+    isIngestingImages,
     isResolvingFilePaths: pendingPathCount > 0,
     isAttachingFiles: pendingFileCount > 0,
   };
@@ -1800,12 +1885,10 @@ export interface ComposerPasteEditorHandle {
 
 /**
  * Whether a surface takes file attachments, and where they go. `null` is a
- * surface with no file route; a route whose `target` is `null` has one but no
- * host to upload to yet, and refuses a pick with a toast.
+ * surface with no file route.
  */
-export interface ComposerFileRoute {
+export interface ComposerFileRoute extends FileAttachDestination {
   readonly saveLocal?: ((file: LocalDraftFile) => Promise<void>) | undefined;
-  readonly target: FileAttachmentUploadTarget | null;
   readonly put: PutFileBlob;
   /**
    * Settles a file node in this surface's PERSISTED draft. Reached when the
@@ -1817,10 +1900,17 @@ export interface ComposerFileRoute {
   readonly uploadAdmission?: (() => Promise<boolean>) | undefined;
 }
 
-/** A surface's file route to `hostId`, stable while the host and client are. */
+/**
+ * A surface's file route to `hostId`, stable while the host and client are. A
+ * team's computer gets no file of a draft, and neither does one whose owner is
+ * not known: its message brings them at Send.
+ */
 export function useComposerFileRoute(input: {
+  /** The computer that holds this surface's draft. */
   readonly hostId: string | null;
   readonly client: FileAttachmentUploadClient | null;
+  /** Whether the message is to run elsewhere, as on a sandbox that was picked. */
+  readonly runsElsewhere: boolean;
   readonly putFileBlob: UseMutationResult<
     DraftsPutBlobResponseV12,
     HostRpcError,
@@ -1828,17 +1918,33 @@ export function useComposerFileRoute(input: {
   >;
   readonly settleDraft: FileNodeSettle;
   readonly uploadAdmission?: (() => Promise<boolean>) | undefined;
+  readonly gate?: FileUploadGate | undefined;
 }): ComposerFileRoute {
-  const { hostId, client, settleDraft, uploadAdmission } = input;
+  const { hostId, client, runsElsewhere, settleDraft, uploadAdmission, gate } =
+    input;
   const put = usePutFileBlob(input.putFileBlob);
+  const personal = useHostOwner(hostId)?.kind === "user";
   return useMemo(
     () => ({
-      target: hostId === null || client === null ? null : { hostId, client },
+      target:
+        !personal || hostId === null || client === null
+          ? null
+          : { hostId, client, gate },
+      awaitsUpload: personal && !runsElsewhere,
       put,
       settleDraft,
       uploadAdmission,
     }),
-    [client, hostId, put, settleDraft, uploadAdmission],
+    [
+      client,
+      gate,
+      hostId,
+      personal,
+      put,
+      runsElsewhere,
+      settleDraft,
+      uploadAdmission,
+    ],
   );
 }
 
@@ -1894,6 +2000,7 @@ export function useComposerFileAttachArgs(
     [editorRef, settleDraft],
   );
   const target = fileRoute?.target ?? null;
+  const awaitsUpload = fileRoute?.awaitsUpload === true;
   const put = fileRoute?.put ?? null;
   const uploadAdmission = fileRoute?.uploadAdmission;
   const saveLocal = fileRoute?.saveLocal;
@@ -1901,8 +2008,24 @@ export function useComposerFileAttachArgs(
     () =>
       put === null
         ? null
-        : { target, put, settle, beginInsertion, uploadAdmission, saveLocal },
-    [beginInsertion, put, settle, target, uploadAdmission, saveLocal],
+        : {
+            target,
+            awaitsUpload,
+            put,
+            settle,
+            beginInsertion,
+            uploadAdmission,
+            saveLocal,
+          },
+    [
+      awaitsUpload,
+      beginInsertion,
+      put,
+      settle,
+      target,
+      uploadAdmission,
+      saveLocal,
+    ],
   );
 }
 
@@ -1992,21 +2115,30 @@ export function insertImageAttachmentsCommand(
   }
 }
 
-function pathSpansContent(paths: ReadonlyArray<string>): Array<{
+function pathSpansContent(
+  paths: ReadonlyArray<InsertedPath>,
+  afterCode: boolean,
+): Array<{
   readonly type: string;
   readonly text: string;
-  readonly marks?: ReadonlyArray<{ readonly type: string }>;
+  readonly marks?: ReadonlyArray<{
+    readonly type: string;
+    readonly attrs: Readonly<Record<string, DroppedPath | null>>;
+  }>;
 }> {
-  const content = paths.flatMap((path, index) => {
-    const span = { type: "text", text: path, marks: [{ type: "code" }] };
-    return index === 0 ? [span] : [{ type: "text", text: " " }, span];
+  const content = paths.flatMap(({ text, droppedPath }, index) => {
+    const attrs = { [DROPPED_PATH_ATTR]: droppedPath };
+    const span = { type: "text", text, marks: [{ type: "code", attrs }] };
+    return index === 0 && !afterCode
+      ? [span]
+      : [{ type: "text", text: " " }, span];
   });
   content.push({ type: "text", text: " " });
   return content;
 }
 
 export interface InsertPathSpansCommandInput {
-  readonly paths: ReadonlyArray<string>;
+  readonly paths: ReadonlyArray<InsertedPath>;
   readonly position: number;
 }
 
@@ -2014,6 +2146,8 @@ export interface InsertPathSpansCommandInput {
  * Inserts resolved paths in one history group at a mapped caret position.
  * Each path is its own inline-code span, separated by plain spaces, followed
  * by a plain trailing space so continued typing resumes outside the code mark.
+ * Right after other inline code a plain space goes first too: joined to that
+ * code, the path would read as part of it.
  */
 export function insertPathSpansCommand(
   editor: Editor,
@@ -2021,6 +2155,8 @@ export function insertPathSpansCommand(
 ): void {
   const { paths, position } = input;
   if (paths.length === 0) return;
+  const { nodeBefore } = editor.state.doc.resolve(position);
+  const afterCode = nodeBefore?.marks.some(({ type }) => type.name === "code");
   let chain = editor
     .chain()
     .command(({ tr }) => {
@@ -2028,7 +2164,9 @@ export function insertPathSpansCommand(
       return true;
     })
     .setTextSelection(position);
-  chain = chain.insertContent(pathSpansContent(paths)).unsetMark("code");
+  chain = chain
+    .insertContent(pathSpansContent(paths, afterCode ?? false))
+    .unsetMark("code");
   chain.run();
   editor.view.dispatch(closeHistory(editor.state.tr));
 }

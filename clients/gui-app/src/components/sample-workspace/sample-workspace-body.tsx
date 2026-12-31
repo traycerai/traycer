@@ -24,7 +24,10 @@ import {
   ChatLowerDock,
   type DockRowHotspot,
 } from "@/components/chat/chat-lower-dock";
-import { dockMemberFolded } from "@/components/chat/chat-dock-fold";
+import {
+  dockMemberFolded,
+  dockMemberMaterialised,
+} from "@/components/chat/chat-dock-fold";
 import { ChatDockCompactStripProvider } from "@/components/chat/chat-dock-compact-strip";
 import { ComposerTopJoinContext } from "@/components/home/composer/composer-top-join-context";
 import type { ChatDockSection } from "@/lib/chat/chat-dock-sections";
@@ -32,6 +35,7 @@ import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import {
   ChatDiffTargetContext,
   type ChatSnapshotDiffOpener,
+  type DiffRowTarget,
 } from "@/components/chat/chat-diff-target";
 import { buildChatActivityTimeline } from "@/components/chat/chat-activity-groups";
 import { ChatSenderOverline } from "@/components/chat/chat-message-timestamp";
@@ -74,6 +78,7 @@ import {
   SAMPLE_MINIMAP_ITEMS,
   SAMPLE_NO_PENDING_STOPS,
   SAMPLE_QUEUE,
+  SAMPLE_QUEUE_CHIP,
   SAMPLE_RESTORE,
   SAMPLE_SANDBOXES,
   SAMPLE_SELF_AGENT,
@@ -90,6 +95,12 @@ import {
 } from "./sample-workspace-scene";
 import { cn } from "@/lib/utils";
 
+const SAMPLE_DIFF_ROW: DiffRowTarget = {
+  onClick: sampleNoop,
+  onDoubleClick: sampleNoop,
+  dragData: null,
+};
+
 /**
  * The diff openers the changed-files panel asks for before it draws "Review
  * all". Real handler shapes with nothing behind them: the panel's own gate is
@@ -97,10 +108,11 @@ import { cn } from "@/lib/utils";
  * the sample would go on missing the header button L-98 is about.
  */
 const SAMPLE_DIFF_OPENER: ChatSnapshotDiffOpener = {
-  segment: () => ({ onClick: sampleNoop, onDoubleClick: sampleNoop }),
-  cumulative: () => ({ onClick: sampleNoop, onDoubleClick: sampleNoop }),
-  cumulativeBundle: () => sampleNoop,
-  hash: () => ({ onClick: sampleNoop, onDoubleClick: sampleNoop }),
+  segment: () => SAMPLE_DIFF_ROW,
+  cumulative: () => SAMPLE_DIFF_ROW,
+  cumulativeBundle: () => SAMPLE_DIFF_ROW,
+  hash: () => SAMPLE_DIFF_ROW,
+  text: () => SAMPLE_DIFF_ROW,
 };
 
 export function SampleWorkspaceBody() {
@@ -149,6 +161,11 @@ export function SampleWorkspaceBody() {
   const goalValues = useRegionValues("goal");
   const goal = useLayoutRegion({
     regionId: "goal",
+    instanceId: SAMPLE_TILE_ID,
+  });
+  const queueFolded = useRegionValues("messageQueue").size === "chip";
+  const queue = useLayoutRegion({
+    regionId: "messageQueue",
     instanceId: SAMPLE_TILE_ID,
   });
   const panelId = useId();
@@ -237,12 +254,22 @@ export function SampleWorkspaceBody() {
   const folded = new Set<ChatDockSection>(
     dockOrder.filter((section) => chipFolded[section]),
   );
-  const chips = dockOrder.flatMap((section) => {
+  const sectionChips = dockOrder.flatMap((section) => {
     const sample = SAMPLE_DOCK.find((item) => item.section === section);
     return folded.has(section) && sample
       ? [{ ...sample, hotspotRef: hotspots[section].hotspotRef }]
       : [];
   });
+  const chips = queueFolded
+    ? [{ ...SAMPLE_QUEUE_CHIP, hotspotRef: queue.ref }, ...sectionChips]
+    : sectionChips;
+  // The frame holds something: the queue's full row, or a member's.
+  const frameFilled =
+    !queueFolded ||
+    dockOrder.some(
+      (section) =>
+        dockMemberMaterialised(hotspots[section]) && !folded.has(section),
+    );
   const sidebarSide = useArrangementValue("sidebarSide");
   // The real composer draws no mic while Voice input is off; the scene still
   // draws it so the user can find it, dimmed the way the form greys its row,
@@ -291,6 +318,11 @@ export function SampleWorkspaceBody() {
                   folded={folded}
                   dockOrder={dockOrder}
                   hotspots={hotspots}
+                  queueRegion={{
+                    hotspotRef: queue.ref,
+                    editing: queue.editing,
+                    folded: queueFolded,
+                  }}
                   backgroundItems={SAMPLE_BACKGROUND_ITEMS}
                   sandboxes={SAMPLE_SANDBOXES}
                   sandboxRow={sampleSandboxRow}
@@ -337,16 +369,17 @@ export function SampleWorkspaceBody() {
                     here they are a flex child under a scrolling transcript.
 
                     Always `connected`, the answer the real tile gives
-                    whenever its frame has anything in it: the sample queue
-                    is never empty, and the queue always sits in the frame,
-                    tucked into the input with `-mb-px` (G1-G2), so the box
-                    squares its top corners under it as the real one does. */}
+                    whenever its dock draws anything: the sample queue is
+                    never empty, so its chip or its row always stands on the
+                    box, which squares its top corners for the one it has. */}
                 <div className="shrink-0">
                   <ComposerSlotShell
                     topSpacing="connected"
                     bottomSpacing="normal"
                   >
-                    <ComposerTopJoinContext value="frame">
+                    <ComposerTopJoinContext
+                      value={frameFilled ? "frame" : "tab"}
+                    >
                       {/* Its Model chip anchors the sample picker
                         (`layout-editor.css`). */}
                       <div

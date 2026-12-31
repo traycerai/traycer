@@ -1,8 +1,8 @@
 import {
-  GIT_DIFF_TILE_DND_TYPE,
-  getGitDiffTileDragId,
+  DIFF_TILE_DND_TYPE,
+  getDiffTileDragId,
   getPaneScopedDndId,
-  type EpicCanvasGitDiffTileDragData,
+  type EpicCanvasDiffTileDragData,
 } from "@/components/epic-canvas/dnd/dnd";
 import { useDragSourceDisabled } from "@/components/epic-canvas/dnd/use-drag-source-disabled";
 import { Button } from "@/components/ui/button";
@@ -44,9 +44,9 @@ export function BundleOpenButton(props: BundleOpenButtonProps): ReactNode {
       }),
     [props.hostId, props.group, props.repositoryContext, props.runningDir],
   );
-  const dragData = useMemo<EpicCanvasGitDiffTileDragData>(
+  const dragData = useMemo<EpicCanvasDiffTileDragData>(
     () => ({
-      kind: GIT_DIFF_TILE_DND_TYPE,
+      kind: DIFF_TILE_DND_TYPE,
       epicId: props.epicId,
       viewTabId: props.viewTabId,
       tile,
@@ -55,7 +55,7 @@ export function BundleOpenButton(props: BundleOpenButtonProps): ReactNode {
   );
   const dragDisabled = useDragSourceDisabled();
   const { listeners, setNodeRef: dragRef } = useDraggable({
-    id: getPaneScopedDndId(props.viewTabId, getGitDiffTileDragId(tile.id)),
+    id: getPaneScopedDndId(props.viewTabId, getDiffTileDragId(tile.id)),
     data: dragData,
     disabled: props.disabled || dragDisabled,
   });

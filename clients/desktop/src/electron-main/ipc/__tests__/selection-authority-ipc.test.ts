@@ -443,7 +443,12 @@ class FakeWindowRegistry implements IpcWindowRegistry {
   private mruWindowId: string | null = null;
 
   add(windowId: string, webContentsId: number, window: IpcManagedWindow): void {
-    this.recordsByWindowId.set(windowId, { windowId, webContentsId, window });
+    this.recordsByWindowId.set(windowId, {
+      windowId,
+      webContentsId,
+      window,
+      initialRoute: null,
+    });
     this.windowIdByWebContentsId.set(webContentsId, windowId);
     this.mruWindowId = windowId;
     this.emitChange();
@@ -664,6 +669,7 @@ beforeAll(async () => {
 }, 30_000);
 
 function buildBridge(options: {
+  readonly hostController?: IpcHostController;
   readonly signedIn?: { readonly userId: string; readonly token: string };
   readonly authTokenStore?: IpcAuthTokenStore;
   readonly host?: FakeHost;
@@ -681,7 +687,7 @@ function buildBridge(options: {
   const bridge = new mod.RunnerIpcBridge({
     ...options,
     host: options.host ?? new FakeHost(),
-    hostController: new FakeHostController(),
+    hostController: options.hostController ?? new FakeHostController(),
     authnBaseUrl: "http://localhost:5005",
     authRedirectUri: null,
     tray: null,
@@ -837,6 +843,99 @@ async function runningLocalHost(): Promise<{
   });
   return { host, directory };
 }
+
+describe("local host handoff", () => {
+  it.each([
+    { phase: "after ensure", peer: "local computer" },
+    { phase: "during restart", peer: "pool" },
+  ])(
+    "serves the $peer on disconnect $phase before the next status broadcast",
+    async ({ phase }) => {
+      const finished = phase === "after ensure";
+      const { config } = await import("../../../config");
+      const previousPool = config.poolBaseUrl;
+      type Mutation = HostControllerStatus["mutation"];
+      class Controller extends FakeHostController {
+        private mutation: Mutation = null;
+        private readonly listeners = new Set<(value: Mutation) => void>();
+        override async getStatus() {
+          return { ...buildControllerStatus(), mutation: this.mutation };
+        }
+        onMutationStatus(listener: (value: Mutation) => void) {
+          this.listeners.add(listener);
+          return () => this.listeners.delete(listener);
+        }
+        publish(value: Mutation) {
+          this.mutation = value;
+          for (const listener of this.listeners) listener(value);
+        }
+      }
+      const hostController = new Controller();
+      const { host, directory } = await runningLocalHost();
+      const { bridge, registry } = buildBridge({
+        signedIn: { userId: "user-a", token: "token-1" },
+        host,
+        hostController,
+      });
+      const window = buildWindow();
+      registry.add("window-a", 101, window);
+      try {
+        vi.stubGlobal("WebSocket", FakeNativeWebSocket);
+        config.poolBaseUrl = "https://pool.example.test";
+        bridge.install();
+        await awaitSelectionTarget(window, "local-host");
+        const local = {
+          hostId: "local-host",
+          sessionId: "local",
+          transportKind: "local-ws",
+        };
+        const { incarnationId } = await attachOk(
+          attachHandler(),
+          101,
+          invokeSyncWithSender(RunnerHostSync.selectionAttachSeq, 101),
+          [
+            local,
+            {
+              hostId: "pool",
+              sessionId: "pool",
+              transportKind: "remote-relay",
+            },
+          ],
+        );
+        const computer = { kind: "computer", hostId: local.hostId };
+        expect(bridge.selectionSnapshot()?.servingPeer).toEqual(computer);
+        hostController.publish({
+          kind: finished ? "ensure" : "respawn",
+          progress: null,
+          startedAt: "2026-01-01T00:00:00.000Z",
+        });
+        await vi.waitFor(() => {
+          expect(bridge.selectionSnapshot()?.leases).toContainEqual({
+            hostId: local.hostId,
+            status: "restarting-expected",
+            dead: null,
+          });
+        });
+        if (finished) hostController.publish(null);
+        await evidenceHandler()(sender(101), incarnationId, {
+          ...local,
+          kind: "session",
+          transition: "lost",
+          at: Date.now(),
+        });
+        expect(bridge.selectionSnapshot()?.servingPeer).toEqual(
+          finished ? computer : { kind: "pool" },
+        );
+      } finally {
+        bridge.dispose();
+        config.poolBaseUrl = previousPool;
+        FakeNativeWebSocket.instances.length = 0;
+        vi.unstubAllGlobals();
+        await rm(directory, { recursive: true, force: true });
+      }
+    },
+  );
+});
 
 describe("local auth-session restore", () => {
   it("restores a local host without cloud access and shares the verified fleet with both windows", async () => {
@@ -1592,6 +1691,9 @@ describe("an offline start", () => {
           callsBefore + 1,
         );
       });
+      expect(fetchRegisteredHostsMock.mock.calls[callsBefore]?.[2]).toBe(
+        "desktop-verify:cold-start",
+      );
 
       const rendererListPromise = invokeHandler(
         RunnerHostInvoke.listRegisteredHosts,
@@ -1665,12 +1767,19 @@ describe("an offline start", () => {
 
       // Next call must perform a fresh read without claiming adoption.
       await expect(
-        invokeHandler(RunnerHostInvoke.listRegisteredHosts)(sender(101), token),
+        invokeHandler(RunnerHostInvoke.listRegisteredHosts)(
+          sender(101),
+          token,
+          "account-refresh:focus",
+        ),
       ).resolves.toEqual({
         kind: "ok",
         response: { hosts: [firstHost, secondHost] },
       });
       expect(fetchRegisteredHostsMock.mock.calls.length).toBe(callsBefore + 2);
+      expect(fetchRegisteredHostsMock.mock.calls[callsBefore + 1]?.[2]).toBe(
+        "account-refresh:focus",
+      );
     } finally {
       bridge.dispose();
     }

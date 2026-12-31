@@ -1,4 +1,11 @@
-import { use, useCallback, useId, type ReactNode } from "react";
+import {
+  use,
+  useCallback,
+  useId,
+  type MouseEvent,
+  type ReactNode,
+} from "react";
+import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Pencil } from "lucide-react";
 import { useReducedMotion } from "motion/react";
 import * as m from "motion/react-m";
@@ -15,13 +22,19 @@ import { useInterviewOptionDetailsDisclosure } from "@/components/chat/segments/
 import { questionAllowsCustomAnswer } from "@/components/chat/segments/interview-custom-answer";
 import { ChatLoadAutofocusContext } from "@/components/chat/chat-load-focus-hold";
 import { usePaneActivationFocusIntent } from "@/components/epic-canvas/pane-activation";
+import { hasMobileQuestionEditingCard } from "@/hooks/ui/use-mobile-question-editing";
 import { isMobileApp } from "@/lib/mobile-app";
 import { focusAnswerOnFramePress } from "../answer-frame-press";
 import { cn } from "@/lib/utils";
 import type { DraftAnswer } from "./interview-draft";
 import { QUESTION_TRANSITION } from "./use-interview-card";
 
-const OTHER_LABEL = "Other";
+// The typed answer's row, and the field it becomes. A name a screen reader
+// gets leaves out the dots, which some read aloud.
+const OTHER_LABEL = "Something else…";
+const OTHER_NAME = "Something else";
+export const OTHER_PLACEHOLDER = "Type your answer…";
+export const OTHER_ANSWER_LABEL = "Type your answer";
 
 function interviewOptionKey(
   options: ReadonlyArray<InterviewQuestionOption>,
@@ -100,7 +113,15 @@ export function QuestionPage(props: QuestionPageProps) {
   const loadAutofocus = use(ChatLoadAutofocusContext);
   const focusFieldIfActive = useCallback(
     (node: HTMLInputElement | HTMLTextAreaElement | null) => {
-      if (!focusActive || disabled || node === null || isMobileApp()) return;
+      if (!focusActive || disabled || node === null) return;
+      if (
+        isMobileApp() &&
+        !hasMobileQuestionEditingCard(
+          node.closest('[data-testid="interview-card"]'),
+        )
+      ) {
+        return;
+      }
       // Decided at scheduling as well as before the focus: a key pressed in
       // between releases the hold, and must not let this load's focus land.
       if (paneActivationFocusIntent.shouldYieldAutoFocus()) return;
@@ -138,11 +159,12 @@ export function QuestionPage(props: QuestionPageProps) {
         ref={focusFieldIfActive}
         value={draft.otherText}
         onChange={(e) => onFreeTextChange(e.target.value)}
-        placeholder="Type your answer…"
+        placeholder={OTHER_PLACEHOLDER}
         className={ANSWER_TEXTAREA_CLASS}
         rows={2}
         aria-label="Interview answer"
         disabled={disabled}
+        data-question-answer-input="interview"
       />
     );
   }
@@ -214,7 +236,7 @@ export function OtherRow(props: OtherRowProps) {
   } = props;
   if (selected) {
     return (
-      <OtherAnswerFrame recommendedTag={recommendedTag}>
+      <OtherAnswerFrame recommendedTag={recommendedTag} action={null}>
         <textarea
           ref={inputRef}
           value={value}
@@ -225,12 +247,14 @@ export function OtherRow(props: OtherRowProps) {
           rows={1}
           className="field-sizing-content max-h-[3lh] min-w-0 flex-1 resize-none overflow-y-auto bg-transparent text-ui-sm text-foreground outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-60"
           disabled={disabled}
+          data-question-answer-input="interview"
         />
       </OtherAnswerFrame>
     );
   }
   return (
     <OtherPickRow
+      number={null}
       disabled={disabled}
       recommendedTag={recommendedTag}
       onSelect={onSelect}
@@ -238,12 +262,11 @@ export function OtherRow(props: OtherRowProps) {
   );
 }
 
-export const OTHER_ANSWER_LABEL = `${OTHER_LABEL} answer`;
-export const OTHER_PLACEHOLDER = "Type your answer…";
-
-/** The selected "Other" row's frame around its answer field. */
+/** The picked typed-answer row's frame around its field. */
 export function OtherAnswerFrame(props: {
   recommendedTag: ReactNode;
+  /** A control at the frame's far end; `null` for none. */
+  action: ReactNode;
   children: ReactNode;
 }) {
   return (
@@ -255,12 +278,14 @@ export function OtherAnswerFrame(props: {
       <OtherIconBadge selected />
       {props.children}
       {props.recommendedTag}
+      {props.action}
     </div>
   );
 }
 
-/** The "Other" row before it is picked. */
+/** The typed-answer row before it is picked. */
 export function OtherPickRow(props: {
+  number: number | null;
   disabled: boolean;
   recommendedTag: ReactNode;
   onSelect: () => void;
@@ -268,22 +293,27 @@ export function OtherPickRow(props: {
   const { disabled, recommendedTag, onSelect } = props;
   return (
     <OptionRow
+      number={props.number}
+      sending={false}
       label={OTHER_LABEL}
-      ariaLabel={OTHER_LABEL}
+      ariaLabel={OTHER_NAME}
       option={null}
       description={null}
       selected={false}
       pending={false}
       disabled={disabled}
       choiceKind={null}
-      badge={recommendedTag ?? <OtherIconBadge selected={false} />}
+      badge={
+        recommendedTag ??
+        (props.number === null ? <OtherIconBadge selected={false} /> : null)
+      }
       badgeDescribesRow={recommendedTag !== null}
       onToggle={onSelect}
     />
   );
 }
 
-// Circular pencil badge for the "Other" affordance - filled once it is the
+// Circular pencil badge for the typed answer - filled once it is the
 // active custom answer, mirroring the option number badges.
 function OtherIconBadge(props: { selected: boolean }) {
   return (
@@ -302,6 +332,9 @@ function OtherIconBadge(props: { selected: boolean }) {
 }
 
 interface OptionRowProps {
+  /** Only open bot requests advertise a keyboard shortcut on the shared row. */
+  number?: number | null;
+  sending?: boolean;
   label: string;
   ariaLabel: string;
   /** Its details, opened from the `?` button; `null` for none. */
@@ -315,7 +348,7 @@ interface OptionRowProps {
   badge: ReactNode;
   /** The badge's text names the row too: a screen reader reads it with the row. */
   badgeDescribesRow: boolean;
-  onToggle: () => void;
+  onToggle: (event: MouseEvent<HTMLButtonElement>) => void;
 }
 
 /** One pickable option; the request question card shares it. */
@@ -352,29 +385,16 @@ export function OptionRow(props: OptionRowProps) {
       <div
         className={cn(
           "relative flex w-full items-center gap-2 rounded-sm border border-transparent bg-foreground/3 px-2 py-1.5 transition-colors",
-          selected
-            ? "border-border bg-foreground/6 text-foreground shadow-sm"
-            : "text-muted-foreground",
-          // `hover:*` matches an ancestor whenever ANY hit-tested descendant
-          // is hovered - including through this row's own `pointer-events:
-          // none` state, since the shared details button deliberately keeps
-          // `pointer-events-auto` so its tooltip stays usable. So hovering it
-          // alone would still light up the row unless these classes are
-          // omitted outright while disabled; `pointer-events-none` here
-          // can't suppress that.
-          !disabled &&
-            !selected &&
-            "hover:border-border/70 hover:bg-foreground/5 hover:text-foreground",
-          // The overlay button below is transparent (no visible pixels of
-          // its own), so a `disabled:` class on it has nothing to dim. Apply
-          // the disabled look to this visible container instead.
-          disabled && !selected && "opacity-60",
+          typeof props.number === "number" && "@max-[12rem]:flex-wrap",
+          optionTone(selected, disabled),
         )}
       >
         <button
           type="button"
           onClick={onToggle}
           aria-pressed={selected}
+          aria-busy={props.sending}
+          aria-keyshortcuts={optionKey(props.number)}
           aria-label={ariaLabel}
           aria-describedby={
             describedBy.length === 0 ? undefined : describedBy.join(" ")
@@ -419,6 +439,7 @@ export function OptionRow(props: OptionRowProps) {
         ) : (
           badge
         )}
+        <ChoiceHint row={props} />
       </div>
       {option === null ? null : (
         <InterviewOptionDetailsRegion option={option} disclosure={disclosure} />
@@ -427,13 +448,58 @@ export function OptionRow(props: OptionRowProps) {
   );
 }
 
+// The option button is a transparent overlay. Dim the content and suppress
+// hover on a disabled row even while its details button remains interactive.
+function optionTone(selected: boolean, disabled: boolean) {
+  if (selected)
+    return "border-border bg-foreground/6 text-foreground shadow-sm";
+  if (disabled) return "text-muted-foreground opacity-60";
+  return "text-muted-foreground hover:border-border/70 hover:bg-foreground/5 hover:text-foreground";
+}
+
+function optionKey(number: number | null | undefined): string | undefined {
+  return typeof number === "number" && number <= 9 ? String(number) : undefined;
+}
+
+function ChoiceHint({ row }: { row: OptionRowProps }) {
+  if (
+    typeof row.number !== "number" ||
+    (!row.sending && optionKey(row.number) === undefined)
+  )
+    return null;
+  return (
+    <span
+      data-question-number={optionKey(row.number)}
+      className={cn(
+        "pointer-events-none relative z-10 inline-flex size-5 shrink-0 items-center justify-center",
+        !row.badgeDescribesRow && "ml-auto",
+      )}
+    >
+      {row.sending ? (
+        <AgentSpinningDots
+          className={undefined}
+          testId={undefined}
+          variant="dots2"
+        />
+      ) : (
+        <OptionNumberBadge index={row.number} always />
+      )}
+    </span>
+  );
+}
+
 // The right-side circular badge is the keyboard hint. Selection lives on the
 // left radio/checkbox glyph, so this stays a number even when the row is on.
-function OptionNumberBadge(props: { index: number }) {
+function OptionNumberBadge(props: { index: number; always?: boolean }) {
   return (
     <span
       aria-hidden
-      className="pointer-events-none relative z-10 ml-auto hidden size-5 shrink-0 items-center justify-center rounded-full border border-border/70 bg-background/60 text-[0.625rem] font-semibold tabular-nums text-muted-foreground/70 @[15rem]/interview-options:inline-flex"
+      className={cn(
+        "pointer-events-none relative z-10 ml-auto size-5 shrink-0 items-center justify-center rounded-full border border-border/70 bg-background/60 text-[0.625rem] font-semibold tabular-nums text-muted-foreground/70",
+        props.always
+          ? "inline-flex"
+          : "hidden @[15rem]/interview-options:inline-flex",
+      )}
     >
       {props.index}
     </span>

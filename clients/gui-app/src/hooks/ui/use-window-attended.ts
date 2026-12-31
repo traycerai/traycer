@@ -1,4 +1,6 @@
-import { useSyncExternalStore } from "react";
+import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body-selected-context";
+import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
+import { use, useSyncExternalStore } from "react";
 import {
   isDocumentVisible,
   subscribeDocumentVisibility,
@@ -15,6 +17,21 @@ export function useWindowAttended(): boolean {
     subscribeAttention,
     isWindowAttended,
     isWindowAttended,
+  );
+}
+
+const skipAttention = () => () => undefined;
+const unattended = () => false;
+
+/** Hidden panes stay mounted. Only the one on screen needs focus events. */
+export function useAttendedPaneWhile(asked: boolean): boolean {
+  const shown =
+    asked && use(PaneVisibilityContext) && use(TabBodySelectedContext);
+  const read = shown ? isWindowAttended : unattended;
+  return useSyncExternalStore(
+    shown ? subscribeAttention : skipAttention,
+    read,
+    read,
   );
 }
 

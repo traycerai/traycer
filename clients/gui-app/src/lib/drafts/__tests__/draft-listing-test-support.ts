@@ -25,6 +25,7 @@ import { captureDraftOwnerLifetime } from "@/lib/persist/draft-owner";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { SchemaVersion } from "@traycer/protocol/framework/index";
 import { readZustandMap } from "@/lib/persist/__tests__/per-account-task-drafts-phone.fixture";
+import { recordMapStorageKey } from "@/lib/persist/keys";
 import { phoneDraftRowKey } from "@/lib/persist/phone-draft-journal";
 import {
   useComposerDraftStore,
@@ -501,4 +502,17 @@ export function listedChatRow(
   if (row.deleteWitness === null || row.deleteWitness === undefined)
     throw new Error("The listed row carries no delete witness");
   return row;
+}
+
+/** How many draft records a spied `Storage.setItem` saved under `key`. */
+export function writesTo(
+  setItem: { readonly mock: { readonly calls: ReadonlyArray<unknown[]> } },
+  key: string,
+): number {
+  return setItem.mock.calls.filter(
+    (call) =>
+      typeof call[0] === "string" &&
+      call[0].startsWith(key + ":records:") &&
+      !call[0].startsWith(recordMapStorageKey(key, '["pending",')),
+  ).length;
 }

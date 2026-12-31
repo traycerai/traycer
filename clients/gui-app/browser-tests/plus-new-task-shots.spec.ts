@@ -1,10 +1,17 @@
 import { expect, test, type Page } from "@playwright/test";
 
-import { centreOf, fixture, nextFrames } from "./support/fixtures.ts";
+import {
+  centreOf,
+  fixture,
+  nextFrames,
+  settledLayer,
+  waitForFiniteAnimations,
+} from "./support/fixtures.ts";
 
-// Pictures of the Factory checkbox in a task row's Labels submenu, in dark and
-// light, on desktop (1280). Saved with the test's output path:
-//   labels-factory-desktop-dark.png, labels-factory-desktop-light.png.
+// Pictures of a task row's Labels submenu, in dark and light, on desktop
+// (1280). Factory is a task's type, not a label, so neither the submenu nor the
+// row's menu offers it. Saved with the test's output path:
+//   labels-desktop-dark.png, labels-desktop-light.png.
 
 const DESKTOP = { width: 1280, height: 800 } as const;
 
@@ -23,7 +30,7 @@ for (const theme of ["dark", "light"] as const) {
     test.describe("desktop 1280", () => {
       test.use({ viewport: DESKTOP });
 
-      test("task row context menu: Labels submenu shows the Factory checkbox", async ({
+      test("task row context menu: Labels opens beside its row, without Factory or Type", async ({
         page,
       }, testInfo) => {
         await page.goto(`${fixture("side-tab-strip")}?edge=left`);
@@ -37,17 +44,17 @@ for (const theme of ["dark", "light"] as const) {
         await expect(row).toBeVisible();
         const { x, y } = await centreOf(row);
         await page.mouse.click(x, y, { button: "right" });
-        await expect(page.getByRole("menu").first()).toBeVisible();
+        await settledLayer(page, page.getByRole("menu").first());
 
         await page.getByRole("menuitem", { name: "Labels" }).hover();
         await expect(page.getByRole("menu")).toHaveCount(2);
+        await expect(page.getByRole("menu").getByText("Factory")).toHaveCount(
+          0,
+        );
         await expect(
-          page
-            .getByRole("menu")
-            .last()
-            .getByRole("menuitemcheckbox", { name: /Factory/ }),
-        ).toBeVisible();
-        await nextFrames(page, 4);
+          page.getByRole("menuitem", { name: "Type", exact: true }),
+        ).toHaveCount(0);
+        await waitForFiniteAnimations(page);
 
         // On desktop the submenu opens beside its Labels row, not over it.
         const rowBox = await page
@@ -62,7 +69,7 @@ for (const theme of ["dark", "light"] as const) {
         expect(submenuBox.x).toBeLessThanOrEqual(rowRight + 8);
 
         await page.screenshot({
-          path: testInfo.outputPath(`labels-factory-desktop-${theme}.png`),
+          path: testInfo.outputPath(`labels-desktop-${theme}.png`),
         });
       });
     });

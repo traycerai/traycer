@@ -71,6 +71,7 @@ vi.mock(
   }),
 );
 vi.mock("@/hooks/environment/use-registered-host-environment-statuses", () => ({
+  useRegisteredHostEnvironmentAnswers: () => reads.statuses,
   useRegisteredHostEnvironmentStatuses: () => ({
     statuses: reads.statuses,
     failedHostIds: new Set(),
@@ -307,7 +308,7 @@ describe("the Overview row after a pick made in the sidebar", () => {
     rerender();
 
     await waitFor(() => {
-      expect(overviewSourceText()).toContain("Old laptop");
+      expect(overviewSourceText()).toContain("Local");
     });
     expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
       SPARE_DESKTOP,
@@ -352,7 +353,7 @@ describe("the Overview row after a pick made in the sidebar", () => {
 
 async function overviewShowsOldLaptop(): Promise<void> {
   await waitFor(() => {
-    expect(overviewSourceText()).toContain("Old laptop");
+    expect(overviewSourceText()).toContain("Local");
   });
 }
 

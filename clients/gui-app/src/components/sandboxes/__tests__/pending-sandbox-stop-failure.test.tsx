@@ -17,7 +17,17 @@ import {
   type FakeSandboxBinding,
 } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
-import { pendingSend } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
+import {
+  MESSAGE_CONTENT,
+  PICKED_SETTINGS,
+  pendingSend,
+} from "@/lib/sandboxes/__tests__/pending-send-fixtures";
+import { pendingSandboxSendChatId } from "@traycer-clients/shared/sandboxes/pending-sandbox-send-ids";
+import {
+  clearOpeningSends,
+  readOpeningSend,
+  recordOpeningSend,
+} from "@/stores/sandboxes/opening-send-store";
 import {
   pendingSendSurfaceKey,
   usePendingSandboxSendStore,
@@ -29,6 +39,12 @@ import {
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { PendingSandboxSendForChat } from "@/components/sandboxes/pending-sandbox-sends";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
+import {
+  clearSandboxPageRequest,
+  useSandboxPageRequestStore,
+} from "@/stores/sandboxes/sandbox-page-request-store";
+import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
+import { systemTabModalApiFixture } from "@/stores/tabs/__tests__/system-tab-modal-api-fixture";
 
 const SEND_ID = "pending-stop-credit";
 const SANDBOX_ID = "sandbox-pending-stop";
@@ -69,8 +85,8 @@ vi.mock("@/hooks/sandboxes/use-configuration-billing-url", () => ({
 }));
 vi.mock("@/lib/links/open-link", () => ({ useOpenLink: () => vi.fn() }));
 vi.mock("@/hooks/sandboxes/use-on-team-sandbox", () => ({
-  useSandboxHostConfiguration: () => null,
   useSandboxHostPayer: () => null,
+  useHostOwner: () => null,
 }));
 vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
   useEpicTileNavigation: () => ({ openTile: vi.fn() }),
@@ -214,12 +230,18 @@ beforeEach(async () => {
   await useComposerDraftStore.persist.rehydrate();
   usePendingSandboxSendStore.setState({ sends: {} });
   useStagedSandboxStore.setState({ bySurface: {} });
+  clearSandboxPageRequest();
+  clearOpeningSends();
+  setSystemTabModalApi(systemTabModalApiFixture(() => undefined));
 });
 
 afterEach(() => {
   cleanup();
   restoreLock();
   mocks.binding = null;
+  clearOpeningSends();
+  clearSandboxPageRequest();
+  setSystemTabModalApi(null);
   usePendingSandboxSendStore.setState({ sends: {} });
   useStagedSandboxStore.setState({ bySurface: {} });
   useAuthStore.getState().setSignedOut();
@@ -249,6 +271,15 @@ describe("pending chat Stop failures", () => {
     ).toBeNull();
     expect(within(alert).getByRole("button", { name: "Retry" })).toBeTruthy();
 
+    await userEvent.click(
+      within(alert).getByRole("button", { name: "Details" }),
+    );
+    expect(useSandboxPageRequestStore.getState().request).toEqual({
+      sandboxId: SANDBOX_ID,
+      created: null,
+      returnTo: null,
+    });
+
     await userEvent.click(within(alert).getByRole("button", { name: "Retry" }));
     await waitFor(() => {
       expect(binding.auth.runSandboxVerb.mock.calls).toHaveLength(2);
@@ -260,5 +291,60 @@ describe("pending chat Stop failures", () => {
     expect(
       usePendingSandboxSendStore.getState().sends[SEND_ID],
     ).toBeUndefined();
+  });
+
+  describe("the opening of the held message", () => {
+    const OPENING_CHAT_ID = pendingSandboxSendChatId(SEND_ID);
+
+    beforeEach(() => {
+      recordOpeningSend({
+        sendId: SEND_ID,
+        epicId: "epic-1",
+        instanceId: "opening-tile",
+        content: MESSAGE_CONTENT,
+        settings: PICKED_SETTINGS,
+        createdAt: 1_000,
+        typed: null,
+        selection: null,
+      });
+    });
+
+    it("does not keep a press whose Stop failed as the person's ending", async () => {
+      const binding = mocks.binding;
+      if (binding === null) throw new Error("the sandbox binding is missing");
+      binding.auth.runSandboxVerb.mockRejectedValue(new Error("offline"));
+      seedPendingMessage();
+      renderPendingMessage();
+
+      await userEvent.click(await screen.findByTestId("sandbox-setup-stop"));
+
+      expect((await screen.findByRole("alert")).textContent).toContain(
+        "Couldn't stop api-refactor",
+      );
+      expect(readOpeningSend(OPENING_CHAT_ID)?.pressed).toBeNull();
+    });
+
+    it("counts a press whose Stop succeeded as the person's ending", async () => {
+      const binding = mocks.binding;
+      if (binding === null) throw new Error("the sandbox binding is missing");
+      binding.auth.runSandboxVerb.mockResolvedValue({
+        kind: "ok",
+        settled: true,
+        state: "stopped",
+      });
+      seedPendingMessage();
+      renderPendingMessage();
+
+      await userEvent.click(await screen.findByTestId("sandbox-setup-stop"));
+
+      await waitFor(() => {
+        expect(
+          usePendingSandboxSendStore.getState().sends[SEND_ID],
+        ).toBeUndefined();
+      });
+      expect(readOpeningSend(OPENING_CHAT_ID)?.pressed).toMatchObject({
+        tabId: "tab-1",
+      });
+    });
   });
 });

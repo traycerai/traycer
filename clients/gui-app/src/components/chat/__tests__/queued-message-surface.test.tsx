@@ -8,6 +8,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useState, type ReactNode } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
   OpenChatQueuedItem,
@@ -54,6 +55,9 @@ import {
   __getOpenEpicRegistryForTests,
   EpicSessionContext,
 } from "@/lib/registries/epic-session-registry";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
+import { PersonMembersContext } from "@/hooks/identity/use-person-identity";
+import { useAuthStore } from "@/stores/auth/auth-store";
 interface TestDndEvent {
   readonly active: {
     readonly data: { readonly current: unknown };
@@ -193,6 +197,7 @@ const onSteerNowSpy = vi.fn();
 describe("<QueuedMessagePanel />", () => {
   afterEach(() => {
     cleanup();
+    useAuthStore.setState(useAuthStore.getInitialState());
     vi.clearAllMocks();
     testState.providerProps = null;
     testState.sortableData.clear();
@@ -915,6 +920,48 @@ describe("<QueuedMessagePanel />", () => {
     expect(
       within(agentRow).getByTestId("queued-message-drag-handle"),
     ).not.toBeNull();
+  });
+
+  it("names whose message a row is only where it is another person's", () => {
+    useAuthStore.setState({
+      status: "signed-in",
+      profile: { userId: "owner-1", userName: "V", email: "v@example.com" },
+      contextMetadata: { userId: "owner-1", username: "V" },
+    });
+    const resolveMember = (userId: string) =>
+      userId === "priya"
+        ? { userId, displayName: "Priya", avatarUrl: null }
+        : null;
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <PersonMembersContext value={resolveMember}>
+          <TooltipProvider delayDuration={0}>
+            <StatefulQueuePanel
+              input={{
+                queue: queueState([
+                  queuedItem("queue-mine", "My prompt", "pending"),
+                  {
+                    ...queuedItem("queue-hers", "Her prompt", "pending"),
+                    sender: { type: "user", userId: "priya" },
+                  },
+                ]),
+                readOnly: false,
+                canAct: true,
+                onReorder: null,
+              }}
+            />
+          </TooltipProvider>
+        </PersonMembersContext>
+      </QueryClientProvider>,
+    );
+
+    const [mine, hers] = screen.getAllByTestId("queued-message-row");
+    expect(
+      within(mine).queryByTestId("queued-message-person-badge"),
+    ).toBeNull();
+    expect(
+      within(hers).getByTestId("queued-message-person-badge").textContent,
+    ).toContain("Priya");
   });
 
   it("renders received A2A items even when the queue holds only A2A items", () => {
@@ -2724,7 +2771,7 @@ describe("<QueuedMessagePanel /> with a carried front row from the real store", 
     });
     const sendOne = (): string => {
       const action = handle.store.getState().sendMessage({
-        content: content("carried drag prompt"),
+        content: sendable(content("carried drag prompt")),
         sender: { type: "user", userId: "owner-carry-dnd" },
         settings: SETTINGS,
         attachments: [],

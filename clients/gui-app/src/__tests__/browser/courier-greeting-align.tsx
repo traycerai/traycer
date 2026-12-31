@@ -1,6 +1,5 @@
 import type { ReactNode } from "react";
 import { useCallback, useLayoutEffect, useState } from "react";
-import { QueryClient } from "@tanstack/react-query";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { ChatMessages } from "@/components/chat/chat-messages";
@@ -8,6 +7,7 @@ import { makeMessageAt } from "@/components/chat/__tests__/chat-message-fixtures
 import { useSubagentDrillIn } from "@/components/chat/segments/subagent-open-as-chat";
 import { CourierConversationScope } from "@/components/courier/courier-conversation-scope";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
+import { CourierTeamChatContext } from "@/components/courier/courier-thread-context";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
@@ -30,6 +30,7 @@ import { setInstanceLive } from "./chat-scroll-model-support";
 import "@/lib/theme-applier";
 import "@/index.css";
 import "@/components/layout/shell/mobile-shell-touch-targets.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * A NEW BOT'S GREETING ABOVE ITS FIRST MESSAGE, in real Chrome.
@@ -171,9 +172,7 @@ recordChatGreeting({
   at: Date.now() - 60_000,
 });
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 const runnerHost = createFixtureRunnerHost();
 const messengerFactory = createFixtureMessengerFactory({
   requestIdPrefix: "courier-greeting-align",
@@ -188,58 +187,60 @@ function Conversation(): ReactNode {
   }, []);
   const noop = useCallback(() => undefined, []);
   return (
-    <CourierSkinContext value>
-      <div
-        className="flex min-h-0 flex-1 flex-col"
-        data-chat-keyboard-scroll-scope=""
-        data-active="true"
-      >
-        <TileMinimapScope tileInstanceId={INSTANCE_ID}>
-          <CourierConversationScope
-            taskId={EPIC_ID}
-            chatId={CHAT_ID}
-            sessionHostId={HOST_ID}
-            messageInput
-            loaded
-            messages={messages}
-            transcriptWindow={null}
-          >
-            <ChatGreetingHeader
+    <CourierTeamChatContext value>
+      <CourierSkinContext value>
+        <div
+          className="flex min-h-0 flex-1 flex-col"
+          data-chat-keyboard-scroll-scope=""
+          data-active="true"
+        >
+          <TileMinimapScope tileInstanceId={INSTANCE_ID}>
+            <CourierConversationScope
               taskId={EPIC_ID}
               chatId={CHAT_ID}
-              opening="other"
+              sessionHostId={HOST_ID}
+              messageInput
+              loaded
+              messages={messages}
+              transcriptWindow={null}
             >
-              <ChatMessages
-                taskTitle={BOT_NAME}
-                taskId={CHAT_ID}
-                epicId={EPIC_ID}
-                hostId={null}
-                payerHostId={null}
-                messages={messages}
-                transcriptWindow={null}
-                onVisibleOrdinalRangeChange={noop}
-                onFindReadOrdinalChange={noop}
-                baselineEpoch={0}
-                hydrationSequence={0}
-                coldRewrittenMessageIds={new Set()}
-                backgroundItems={undefined}
-                getMessageActions={() => null}
-                nextStepActions={null}
-                instanceId={INSTANCE_ID}
-                visible
-                systemOverlayActive={false}
-                scrollRequest={null}
-                onScrollRequestSettled={null}
-                onReaderMoved={null}
-                layoutHandleRef={null}
-                composerOverlayHeight={0}
-                subagentDrillIn={subagentDrillIn}
-              />
-            </ChatGreetingHeader>
-          </CourierConversationScope>
-        </TileMinimapScope>
-      </div>
-    </CourierSkinContext>
+              <ChatGreetingHeader
+                taskId={EPIC_ID}
+                chatId={CHAT_ID}
+                opening="other"
+              >
+                <ChatMessages
+                  taskTitle={BOT_NAME}
+                  taskId={CHAT_ID}
+                  epicId={EPIC_ID}
+                  hostId={null}
+                  payerHostId={null}
+                  messages={messages}
+                  transcriptWindow={null}
+                  onVisibleOrdinalRangeChange={noop}
+                  onFindReadOrdinalChange={noop}
+                  baselineEpoch={0}
+                  hydrationSequence={0}
+                  coldRewrittenMessageIds={new Set()}
+                  backgroundItems={undefined}
+                  getMessageActions={() => null}
+                  nextStepActions={null}
+                  instanceId={INSTANCE_ID}
+                  visible
+                  systemOverlayActive={false}
+                  scrollRequest={null}
+                  onScrollRequestSettled={null}
+                  onReaderMoved={null}
+                  layoutHandleRef={null}
+                  composerOverlayHeight={0}
+                  subagentDrillIn={subagentDrillIn}
+                />
+              </ChatGreetingHeader>
+            </CourierConversationScope>
+          </TileMinimapScope>
+        </div>
+      </CourierSkinContext>
+    </CourierTeamChatContext>
   );
 }
 

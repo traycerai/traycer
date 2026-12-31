@@ -1,4 +1,5 @@
 import type { TaskPinDispatch } from "@/components/layout/tabs/tab-strip-controller";
+import { useTaskMoveFreeze } from "@/hooks/task-move/use-task-move-progress";
 import {
   useCallback,
   useEffect,
@@ -34,6 +35,7 @@ import {
 } from "@/stores/auth/auth-store";
 import type { TaskPinnedState } from "@/hooks/epic/use-epic-task-pinned-states-query";
 import { useEpicWaitingReason } from "@/hooks/epic/use-epic-activity-status";
+import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { isEditableRole } from "@/lib/epic-permissions";
 import {
   getEpicSessionHandleHostClient,
@@ -87,6 +89,7 @@ import {
 } from "@/stores/tabs/types";
 import { navigateToTabIntent } from "@/lib/tab-navigation";
 import { tabRefKey } from "@/stores/tabs/layout";
+import { useTaskMoveDialogStore } from "@/stores/task-move/task-move-dialog-store";
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
 import type { NotificationIndicatorState } from "@/stores/notifications/notification-indicator-state";
 
@@ -179,12 +182,18 @@ export interface StripTabItem {
  */
 function canEditEpicTabTitle(input: {
   readonly isEpicTab: boolean;
+  /** The assistant task keeps the name it was created with. */
+  readonly isAssistantTask: boolean;
   readonly permissionRole: PermissionRole | null;
   readonly localHome: boolean;
   readonly cloudAuthorized: boolean;
+  /** A moving task's title waits for the move to end. */
+  readonly moving: boolean;
 }): boolean {
   return (
     input.isEpicTab &&
+    !input.isAssistantTask &&
+    !input.moving &&
     isEditableRole(input.permissionRole) &&
     (input.localHome || input.cloudAuthorized)
   );
@@ -283,11 +292,15 @@ export function useStripTabItem(input: StripTabItemInput): StripTabItem {
     authorizesCloudCapability(state.status),
   );
   const titleBusy = useRegisteredTaskTitleBusy(tabEpicId);
+  const moving = useTaskMoveFreeze(tabEpicId ?? "") !== null;
+  const isAssistantTask = useIsAssistantTask(tabEpicId);
   const canEditTitle = canEditEpicTabTitle({
     isEpicTab: tab.kind === "epic",
+    isAssistantTask,
     permissionRole,
     localHome,
     cloudAuthorized,
+    moving,
   });
   const canClose = tab.kind !== "epic" || tab.canClose;
   const displayTab = useMemo(
@@ -304,6 +317,8 @@ export function useStripTabItem(input: StripTabItemInput): StripTabItem {
   const commitEpicTitle = useCallback(
     async (next: string, write: WritePress) => {
       if (tab.kind !== "epic") return;
+      // An edit opened before a move started still commits on blur or Enter.
+      if (useTaskMoveDialogStore.getState().frozenTasks.has(tab.epicId)) return;
       // Re-checked at COMMIT: an edit opened before a demotion must not land
       // on the retained credential afterwards.
       if (

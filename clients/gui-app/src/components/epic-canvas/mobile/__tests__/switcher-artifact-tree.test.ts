@@ -73,12 +73,10 @@ describe("buildSwitcherArtifactTree", () => {
   });
 
   it("promotes a record whose parent is not in the slice to depth 0", () => {
-    // The filters removed the parent, or it is a chat and this list excludes
-    // chats. Either way the child is still a match and must still be listed.
     expect(shape([record("orphan", "absent-parent")])).toEqual([["orphan", 0]]);
   });
 
-  it("promotes a whole subtree when its root is filtered out", () => {
+  it("promotes a whole subtree when its root is absent", () => {
     expect(
       shape([record("child", "absent"), record("grandchild", "child")]),
     ).toEqual([

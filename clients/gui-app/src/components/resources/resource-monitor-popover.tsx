@@ -108,6 +108,7 @@ import { formatChordForDisplay } from "@/lib/keybindings/chord";
 import { listNavigationKey } from "@/lib/keybindings/list-navigation-key";
 import { useShownChord } from "@/stores/settings/keybinding-store";
 import {
+  resourcesRegistry,
   useGlobalResourceProjection,
   type GlobalResourceEpicEntry,
   type GlobalResourceProjection,
@@ -219,6 +220,7 @@ import {
   type ResourceSortOption,
 } from "@/stores/resources/resource-monitor-store";
 import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
+import "@/components/layout/shell/mobile-shell-touch-targets.css";
 
 type NavigateFn = UseNavigateResult<string>;
 
@@ -242,10 +244,14 @@ const STICKY_SECTION_HEADER =
  * cpu/memory columns share one right edge across headers, owner rows, and
  * process rows. Icon-button sized, so hardcoding the track width is correct.
  */
-const ROW_ACTION_SLOT = "flex w-10 shrink-0 items-center justify-center";
-/** Row actions stay out of the way until the row is hovered or focused. */
-const ROW_HOVER_REVEAL =
-  "opacity-0 transition-opacity focus-visible:opacity-100 group-hover:opacity-100";
+const ROW_ACTION_SLOT =
+  "flex w-10 shrink-0 items-center justify-center pointer-coarse:w-[44px]";
+/**
+ * Row actions stay out of the way until the row is hovered or focused. A
+ * finger does neither, so on touch they always show.
+ */
+const ROW_ACTION_BUTTON =
+  "opacity-0 transition-opacity focus-visible:opacity-100 group-hover:opacity-100 pointer-coarse:min-w-[44px] pointer-coarse:opacity-100";
 
 /**
  * How this popover is opened, as a discriminated union rather than an
@@ -505,6 +511,16 @@ function armResourceRowAction(
 }
 
 /**
+ * The panel opens on the rows the closed trigger's stream already holds, so
+ * their names are brought up to date while the pointer or the keyboard is on
+ * its way to the press.
+ */
+const REFRESH_NAMES_ON_APPROACH = {
+  onPointerEnter: () => resourcesRegistry.refreshGlobalNames(),
+  onFocus: () => resourcesRegistry.refreshGlobalNames(),
+};
+
+/**
  * Header trigger for the resource monitor, scoped to the host its own picker
  * selected.
  *
@@ -619,7 +635,9 @@ function ScopedResourceMonitorPopover(props: {
           // it already says what the icon button needed a hover to say - and
           // the status bar's segment carries per-metric tooltips of its own
           // that a wrapper here would compete with.
-          <PopoverTrigger asChild>{props.trigger.triggerNode}</PopoverTrigger>
+          <PopoverTrigger asChild {...REFRESH_NAMES_ON_APPROACH}>
+            {props.trigger.triggerNode}
+          </PopoverTrigger>
         )}
 
         {open ? (
@@ -694,7 +712,7 @@ function ResourceMonitorHeaderButton(props: {
       sideOffset={6}
       align={placement?.align}
     >
-      <PopoverTrigger asChild>
+      <PopoverTrigger asChild {...REFRESH_NAMES_ON_APPROACH}>
         <Button
           type="button"
           data-testid="resource-monitor-header-button"
@@ -1068,7 +1086,7 @@ function ResourceMonitorHostUnavailableNotice(props: {
         data-testid="resource-monitor-host-connecting"
       >
         <MutedAgentSpinner />
-        Finding {scope.hostLabel}…
+        {scope.hostId === null ? "Connecting…" : `Finding ${scope.hostLabel}…`}
       </div>
     );
   }
@@ -1313,16 +1331,6 @@ function ResourceMonitorPanel(props: {
     () => buildRecordByOwner(canvas, liveAgentByOwner),
     [canvas, liveAgentByOwner],
   );
-  const titleKindByOwner = useMemo(
-    () =>
-      new Map(
-        [...liveAgentByOwner].map(([key, live]): [string, ChatTitleKind] => [
-          key,
-          live.agent.titleKind,
-        ]),
-      ),
-    [liveAgentByOwner],
-  );
   const epicTitleById = useMemo(() => buildEpicTitleById(tasks), [tasks]);
   const taskRows = useMemo(
     () =>
@@ -1331,7 +1339,7 @@ function ResourceMonitorPanel(props: {
         canvas,
         canvasIndex,
         recordByOwner,
-        titleKindByOwner,
+        liveAgentByOwner,
         epicTitleById,
         sortOption,
         memoryMetric,
@@ -1342,7 +1350,7 @@ function ResourceMonitorPanel(props: {
       epicTitleById,
       projection.entries,
       recordByOwner,
-      titleKindByOwner,
+      liveAgentByOwner,
       sortOption,
       memoryMetric,
     ],
@@ -1490,12 +1498,15 @@ function ResourceMonitorPanel(props: {
         onClickCapture={swallowDismissedSortMenuClick}
         onKeyDownCapture={handlePanelKeyDown}
       >
-        <div className="shrink-0 border-b border-border/60 px-3.5 pb-3 pt-3">
-          <div className="flex items-center justify-between gap-3">
+        <div className="shrink-0 border-b border-border/60 px-3.5 pb-3 pt-3 pointer-coarse:pt-0.5">
+          <div className="flex items-center justify-between gap-3 pointer-coarse:min-h-[44px]">
             <h4 className="min-w-0 flex-1 truncate text-ui-sm font-medium text-foreground">
               Resources
             </h4>
-            <div className="flex shrink-0 items-center gap-1">
+            <div
+              data-mobile-shell-touch-scope=""
+              className="flex shrink-0 items-center gap-1"
+            >
               {rowActions.selectionMode ? (
                 // Selection mode replaces the header controls wholesale (the
                 // sort dropdown included), mirroring the chat navigator's
@@ -1729,7 +1740,7 @@ function ResourceSearchInput(props: {
   }, [coarsePointer]);
 
   return (
-    <InputGroup className="mt-3 h-7">
+    <InputGroup className="mt-3 h-7 pointer-coarse:mt-0.5">
       <InputGroupAddon align="inline-start">
         <Search className="size-3.5" aria-hidden />
       </InputGroupAddon>
@@ -2429,6 +2440,7 @@ function ConfirmableRowAction(props: {
   const [armed, setArmed] = useState(false);
   const confirmRef = useRef<HTMLButtonElement | null>(null);
   const returnFocusRef = useRef<HTMLElement | null>(null);
+  const triggerRef = useRef<HTMLSpanElement | null>(null);
   const verb = isStopTarget(props.target) ? "stop" : "kill";
   const arm = (): void => {
     returnFocusRef.current =
@@ -2439,7 +2451,11 @@ function ConfirmableRowAction(props: {
   };
   const disarm = (): void => {
     setArmed(false);
-    window.requestAnimationFrame(() => returnFocusRef.current?.focus());
+    window.requestAnimationFrame(() => {
+      const previous = returnFocusRef.current;
+      if (previous?.isConnected) previous.focus();
+      else triggerRef.current?.querySelector("button")?.focus();
+    });
   };
   useLayoutEffect(() => {
     if (armed) confirmRef.current?.focus();
@@ -2460,13 +2476,14 @@ function ConfirmableRowAction(props: {
   if (armed) {
     // Armed confirm floats over the row's right edge as a small panel (the
     // row wrapper is `relative`), instead of squeezing beside the metrics -
-    // nothing shifts or clips while confirming.
+    // nothing shifts or clips while confirming. On touch it is as high as the
+    // row, so the buttons' larger tap areas stay within what is drawn.
     return (
       <>
         <span className={ROW_ACTION_SLOT} />
         <span
           {...{ [RESOURCE_CONFIRMATION_ATTRIBUTE]: "" }}
-          className="absolute inset-y-0 right-2 z-30 my-auto flex h-7 items-center gap-0.5 rounded-md border border-border/60 bg-popover px-1 shadow-sm"
+          className="absolute inset-y-0 right-2 z-30 my-auto flex h-7 items-center gap-0.5 rounded-md border border-border/60 bg-popover px-1 shadow-sm pointer-coarse:min-h-full"
         >
           <Button
             ref={confirmRef}
@@ -2527,7 +2544,10 @@ function ConfirmableRowAction(props: {
     );
   }
   return (
-    <span {...{ [RESOURCE_ACTION_KEY_ATTRIBUTE]: props.target.key }}>
+    <span
+      ref={triggerRef}
+      {...{ [RESOURCE_ACTION_KEY_ATTRIBUTE]: props.target.key }}
+    >
       <RowActionTrigger
         target={props.target}
         label={props.label}
@@ -2570,7 +2590,7 @@ function RowActionTrigger(props: {
         ariaLabel={`Stop ${props.label}`}
         isPending={props.isPending}
         disabled={false}
-        className={ROW_HOVER_REVEAL}
+        className={ROW_ACTION_BUTTON}
         onStop={onArm}
       />
     );
@@ -2581,7 +2601,7 @@ function RowActionTrigger(props: {
         type="button"
         variant="muted"
         size="xs"
-        className={cn("h-6 shrink-0", ROW_HOVER_REVEAL)}
+        className={cn("h-6 shrink-0", ROW_ACTION_BUTTON)}
         aria-label={`Stop ${props.label}`}
         onClick={arm}
       >
@@ -2597,7 +2617,7 @@ function RowActionTrigger(props: {
       type="button"
       variant="destructive-ghost"
       size="xs"
-      className={cn("h-6 shrink-0", ROW_HOVER_REVEAL)}
+      className={cn("h-6 shrink-0", ROW_ACTION_BUTTON)}
       aria-label={`Kill ${props.label}`}
       onClick={arm}
     >
@@ -2680,7 +2700,7 @@ function OwnerRowActionCell(props: {
     return <span className={ROW_ACTION_SLOT} />;
   }
   return (
-    <span className={ROW_ACTION_SLOT}>
+    <span data-mobile-shell-touch-scope="" className={ROW_ACTION_SLOT}>
       <ConfirmableRowAction
         target={target}
         label={props.label}
@@ -2945,7 +2965,7 @@ function OwnerTreeRow(props: {
     <div>
       <div
         className={cn(
-          "group relative flex items-center pr-3.5 transition-colors",
+          "group relative flex items-center pr-3.5 transition-colors pointer-coarse:min-h-[44px]",
           visibleExpanded ? "sticky z-10 bg-popover" : "hover:bg-foreground/5",
           selected && !visibleExpanded && "bg-foreground/5",
         )}
@@ -3494,8 +3514,8 @@ interface TaskRowBuildInput {
   readonly canvas: CanvasResourceSnapshot;
   readonly canvasIndex: CanvasResourceIndex;
   readonly recordByOwner: ReadonlyMap<string, EpicNodeRecord>;
-  /** A live chat's kind, only where its projection names the row's host. */
-  readonly titleKindByOwner: ReadonlyMap<string, ChatTitleKind>;
+  /** Use the live title only when its projection names the row's host. */
+  readonly liveAgentByOwner: ReadonlyMap<string, LiveOwnerAgent>;
   readonly epicTitleById: ReadonlyMap<string, string>;
   readonly sortOption: ResourceSortOption;
   readonly memoryMetric: ResourceMemoryMetric;
@@ -3558,7 +3578,8 @@ function buildOwnerRow(
   const location = input.canvasIndex.locationByOwner.get(key) ?? null;
   const closedTile = input.canvasIndex.closedTileByOwner.get(key) ?? null;
   const record = input.recordByOwner.get(key) ?? null;
-  const titleKind = input.titleKindByOwner.get(key) ?? "chat";
+  const agent = input.liveAgentByOwner.get(key)?.agent;
+  const titleKind = agent?.titleKind ?? "chat";
   const processRows = buildProcessRows({
     processes: snapshot.processes,
     expandedKeys: NO_EXPANDED_PROCESSES,
@@ -3573,7 +3594,7 @@ function buildOwnerRow(
       ref: ownerTileRef(location, closedTile),
       record,
       titleKind,
-      liveArtifactTitle: null,
+      liveArtifactTitle: agent?.title ?? null,
     }),
     canOpen: canOpenOwner(snapshot, location, closedTile, record),
     tabOrder:
@@ -3682,7 +3703,8 @@ function buildSyntheticAgentRow(
     const closedTile = input.canvasIndex.closedTileByOwner.get(key) ?? null;
     const record = input.recordByOwner.get(key) ?? null;
     if (location === null && closedTile === null && record === null) continue;
-    const titleKind = input.titleKindByOwner.get(key) ?? "chat";
+    const agent = input.liveAgentByOwner.get(key)?.agent;
+    const titleKind = agent?.titleKind ?? "chat";
     const snapshot: OwnerResourceSnapshotWireV15 = {
       owner: {
         kind,
@@ -3709,7 +3731,7 @@ function buildSyntheticAgentRow(
         ref: ownerTileRef(location, closedTile),
         record,
         titleKind,
-        liveArtifactTitle: null,
+        liveArtifactTitle: agent?.title ?? null,
       }),
       canOpen: canOpenOwner(snapshot, location, closedTile, record),
       tabOrder:
@@ -4794,7 +4816,7 @@ function commitOwnerFocus(args: {
   readonly tabId: string | null;
   readonly name: string | undefined;
   readonly focus: EpicRouteFocus;
-  readonly preparation: EpicPostResolvePreparation;
+  readonly preparation: ResourceTilePreparation;
   readonly navigate: NavigateFn;
   readonly navigateNested: NavigateNestedFocus;
   readonly activeEpicId: string | null;
@@ -4829,9 +4851,14 @@ function commitOwnerFocus(args: {
   );
 }
 
+type ResourceTilePreparation = Exclude<
+  EpicPostResolvePreparation,
+  { kind: "await-record" }
+>;
+
 function prepareResourceTarget(
   tabId: string,
-  preparation: EpicPostResolvePreparation,
+  preparation: ResourceTilePreparation,
 ): NestedFocusTarget | null {
   const canvas = useEpicCanvasStore.getState();
   if (preparation.kind === "open-tile") {

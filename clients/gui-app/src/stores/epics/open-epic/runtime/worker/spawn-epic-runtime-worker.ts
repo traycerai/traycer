@@ -47,6 +47,7 @@ import {
   type AttachmentId,
   type BodyCutCoverage,
   type BodyOffered,
+  type BodyPlacedRefused,
   type LaneUnaryOutcome,
   type LaneUnaryRequest,
   type WriteCommandOutcome,
@@ -59,10 +60,13 @@ import type { StreamProxyManifest } from "@traycer-clients/shared/replica-runtim
 import type { StreamMethodSupportSource } from "@traycer-clients/shared/host-transport/host-stream-client";
 import { subscribeNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { EPIC_LANE_METHODS } from "@traycer-clients/shared/epic-lanes";
+import { TASK_STATE_SELECTION_SUPPORTED } from "@traycer-clients/shared/host-transport/served-stream-majors";
 import {
   NO_TRANSFER,
   takeBytesForTransfer,
 } from "@traycer-clients/shared/replica-runtime/worker/transferable-bytes";
+import { noteChangedRows } from "../changed-rows";
+import { createProjectionTableDecoder } from "./projection-table-wire";
 import { createMainAccountingBridge } from "./main-accounting-bridge";
 import {
   enrollWorkerForErrorReports,
@@ -108,6 +112,19 @@ export interface RuntimeWorkerLike extends BridgeMessageTargetLike {
 }
 
 /**
+ * The CLOSED method set a replicated manifest names.
+ *
+ * The worker reads support for the streams it can open and for the index
+ * that must be available before it opens rowless records. The renderer owns
+ * the index subscription itself.
+ *
+ * Derived from `EPIC_LANE_METHODS` rather than restating those three, so a
+ * fourth lane added there arrives here without a second list to remember.
+ */
+const EPIC_MANIFEST_METHODS: readonly (keyof HostStreamRpcRegistry & string)[] =
+  [...EPIC_LANE_METHODS, "epic.index.subscribe"];
+
+/**
  * Where a worker's log lines and its fatal go.
  *
  * A sink rather than a direct `appLogger` import, so this module stays
@@ -132,6 +149,7 @@ export interface EpicRuntimeBodyReturnTarget {
   readonly onWorkerLost?: () => void;
   readonly onBodyCutCoverage?: (coverage: BodyCutCoverage) => void;
   readonly onBodyOffered?: (offered: BodyOffered) => void;
+  readonly onPlacedRefused?: (refused: BodyPlacedRefused) => void;
   applyDocUpdate(
     docKey: string,
     update: Uint8Array,
@@ -168,6 +186,8 @@ export interface SpawnEpicRuntimeWorkerOptions<TProjection> {
   readonly writeCommand: (
     commandId: string,
     intent: unknown,
+    attempt: number,
+    fieldValues: readonly (string | number | null)[] | null,
   ) => Promise<WriteCommandOutcome>;
   /**
    * Issues one lane unary on this session's requester, and reduces its failure
@@ -315,6 +335,32 @@ export interface EpicRuntimeWorkerHandle {
   dispose(): void;
 }
 
+/** What became of the edits this window sent for one body. */
+function reportSentBody(
+  body: EpicRuntimeBodyReturnTarget,
+  event: Extract<
+    WorkerToMainEvent,
+    {
+      readonly kind:
+        | "body/cuts-covered"
+        | "body/offered"
+        | "body/placed-refused";
+    }
+  >,
+): void {
+  switch (event.kind) {
+    case "body/cuts-covered":
+      body.onBodyCutCoverage?.(event);
+      return;
+    case "body/offered":
+      body.onBodyOffered?.(event);
+      return;
+    case "body/placed-refused":
+      body.onPlacedRefused?.(event);
+      return;
+  }
+}
+
 export function spawnEpicRuntimeWorker<TProjection>(
   options: SpawnEpicRuntimeWorkerOptions<TProjection>,
 ): EpicRuntimeWorkerHandle {
@@ -323,7 +369,12 @@ export function spawnEpicRuntimeWorker<TProjection>(
   // session's own requester - see `MainCallMap` for why they are calls.
   const mainCallHandlers: MainCallHandlers = {
     "main/write-command": (request) =>
-      options.writeCommand(request.commandId, request.intent),
+      options.writeCommand(
+        request.commandId,
+        request.intent,
+        request.attempt,
+        request.fieldValues,
+      ),
     "main/lane-unary": (request) => options.laneUnary(request),
   };
   const bridge = createMainBridgeEndpoint(
@@ -375,6 +426,7 @@ export function spawnEpicRuntimeWorker<TProjection>(
   // The one reducer for this worker's projection stream, constructed here so
   // there can be no second one.
   const projections = createRuntimeProjectionOrdering(options.projection);
+  const decodeTables = createProjectionTableDecoder(noteChangedRows);
 
   // Turns the worker's byte pushes back into calls on the real books, and
   // answers the accountant's synchronous reads from the snapshot each push
@@ -487,6 +539,22 @@ export function spawnEpicRuntimeWorker<TProjection>(
     surfaceFatal(message, null);
   });
 
+  // A table that cannot be rebuilt leaves every later patch without its base,
+  // so the runtime is as dead as one that threw.
+  const deliverProjection = (revision: number, value: unknown): void => {
+    let decoded: unknown;
+    try {
+      decoded = decodeTables(value);
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : String(cause);
+      const stack = cause instanceof Error ? (cause.stack ?? null) : null;
+      surfaceFatal(message, stack);
+      reportRuntimeWorkerFatal(message, stack);
+      return;
+    }
+    projections.deliver(revision, decoded);
+  };
+
   const unsubscribeEvents = bridge.onEvent((event: WorkerToMainEvent) => {
     // The stream-proxy family, recognised as ONE thing, and peeled here rather
     // than given five labels in the switch below: `complexity` counts case
@@ -514,7 +582,7 @@ export function spawnEpicRuntimeWorker<TProjection>(
         options.relay.log(event.entry);
         return;
       case "projection":
-        projections.deliver(event.revision, event.value);
+        deliverProjection(event.revision, event.value);
         return;
 
       case "body/doc-in":
@@ -528,10 +596,9 @@ export function spawnEpicRuntimeWorker<TProjection>(
         );
         return;
       case "body/cuts-covered":
-        options.body.onBodyCutCoverage?.(event);
-        return;
       case "body/offered":
-        options.body.onBodyOffered?.(event);
+      case "body/placed-refused":
+        reportSentBody(options.body, event);
         return;
       case "body/awareness-in":
         options.body.applyAwareness(
@@ -565,6 +632,7 @@ export function spawnEpicRuntimeWorker<TProjection>(
         epicId: options.epicId,
         hostId: options.hostId,
         windowLabel: options.windowLabel,
+        taskStateSelectionSupported: TASK_STATE_SELECTION_SUPPORTED,
       },
     },
     NO_TRANSFER,
@@ -575,11 +643,11 @@ export function spawnEpicRuntimeWorker<TProjection>(
 
   function readManifest(): StreamProxyManifest {
     return {
-      methodVersions: EPIC_LANE_METHODS.map((method) => ({
+      methodVersions: EPIC_MANIFEST_METHODS.map((method) => ({
         method,
         version: options.streams.getMethodSchemaVersion(method),
       })),
-      methodSupport: EPIC_LANE_METHODS.map((method) => ({
+      methodSupport: EPIC_MANIFEST_METHODS.map((method) => ({
         method,
         support: options.methodSupport.getMethodSupport(method),
       })),

@@ -6,8 +6,8 @@
 export const TRANSCRIPT_WINDOW_MAX_BYTES = 8 * 1024 * 1024;
 
 /**
- * Hot-doc working-set count cap. The artifact-room tier's
- * `ARTIFACT_ROOM_LEASE_POLICY.maxMaterialized` is this value — imported, not
+ * Hot-doc working-set count cap. The artifact-body tier's
+ * `ARTIFACT_BODY_LEASE_POLICY.maxMaterialized` is this value — imported, not
  * copied. At 8 the LRU evicted on ordinary scrolling; treat a lower value as
  * a regression.
  */

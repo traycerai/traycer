@@ -82,8 +82,10 @@ vi.mock("@/components/settings/panels/providers-settings-panel", () => ({
   ProvidersSettingsPanel: (): ReactNode => (
     <div data-testid="providers-panel-probe" />
   ),
-  McpServersSettingsPanel: (): ReactNode => null,
   SkillsSettingsPanel: (): ReactNode => null,
+}));
+vi.mock("@/components/settings/environment/environment-mcp-servers", () => ({
+  McpServersSettingsPanel: (): ReactNode => null,
 }));
 // The Providers probe stands in for a Personal page. The status frame has
 // its own suite (`personal/__tests__/personal-page-frame.test.tsx`).
@@ -145,6 +147,7 @@ const policy = vi.hoisted(
 );
 vi.mock("@/hooks/auto-mode/use-auto-policy-query", () => ({
   useAutoPolicyQuery: () => ({
+    isEnabled: true,
     data: policy.current,
     isError: false,
     refetch: (): Promise<{ readonly isError: boolean }> =>

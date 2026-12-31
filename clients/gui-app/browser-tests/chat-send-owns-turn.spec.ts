@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { fixture, nextFrames } from "./support/fixtures.ts";
+import { chooseQueueSize } from "./support/message-queue.ts";
 
 // A2 of the snappy-send plan: what a person sees from Enter, in each state the
 // chat can be in. The fixture (`src/__tests__/browser/chat-send-owns-turn.tsx`)
@@ -14,6 +15,12 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 // `pendingTurn` holds are Vitest cases next to the store.
 
 test.use({ viewport: { width: 900, height: 700 }, colorScheme: "light" });
+
+// These cases read the queue's rows, so it is its full row here rather than
+// the default chip, whose list starts closed.
+test.beforeEach(async ({ page }) => {
+  await chooseQueueSize(page, "full");
+});
 
 type ScenarioKind = "idle" | "background-only" | "activating" | "running";
 
@@ -37,7 +44,6 @@ interface Frame {
   readonly promptDrawn: number;
   /** The transcript copy's top, or `null` while only the dock draws it. */
   readonly promptTop: number | null;
-  readonly now: number;
   readonly working: {
     readonly verb: string;
     readonly timerSeconds: number;
@@ -111,9 +117,8 @@ async function startWatching(page: Page, prompt: string): Promise<void> {
       const indicator = document.querySelector(
         '[data-testid="assistant-run-indicator"]',
       );
-      const now = Date.now();
       if (indicator === null) {
-        return { promptDrawn, promptTop, now, working: null };
+        return { promptDrawn, promptTop, working: null };
       }
       const shimmer = indicator.querySelector<HTMLElement>(
         ".working-text-shimmer",
@@ -125,7 +130,6 @@ async function startWatching(page: Page, prompt: string): Promise<void> {
       return {
         promptDrawn,
         promptTop,
-        now,
         working: {
           verb: words.replace(/[.…]+$/, "").trim(),
           timerSeconds: parseSeconds(timer?.[1] ?? ""),
@@ -310,12 +314,29 @@ test("a worktree-creating send keeps its setup card above the prompt and the wor
   ).toBe(true);
 });
 
+async function waitForSweep(page: Page, expected: number): Promise<void> {
+  await page.waitForFunction((phase) => {
+    const shimmer = document.querySelector<HTMLElement>(
+      '[data-testid="assistant-run-indicator"] .working-text-shimmer',
+    );
+    const sweep = /(-?[\d.]+)%/.exec(shimmer?.style.backgroundPosition ?? "");
+    return (
+      sweep !== null && Math.abs((150 - Number(sweep[1])) / 200 - phase) < 0.01
+    );
+  }, expected);
+}
+
 for (const arrival of ["accept first", "turn first"] as const) {
   test(`idle: verb, timer origin, icon and geometry are unchanged when the host's turn arrives (${arrival})`, async ({
     page,
   }) => {
+    // The shimmer samples Date.now() on a timer, independently of paint.
+    // Hold it halfway through its 2200 ms sweep across both host messages.
+    const sentAt = Date.now();
+    await page.clock.setFixedTime(sentAt);
     await openScenario(page, "idle");
     const messageId = await typeAndPressEnter(page);
+    await page.clock.setFixedTime(sentAt + 1100);
     await expect
       .poll(async () => {
         const row = await page.evaluate(
@@ -328,16 +349,7 @@ for (const arrival of ["accept first", "turn first"] as const) {
         return row === null ? 0 : Number(row);
       })
       .toBeGreaterThanOrEqual(1);
-    // Land the arrival mid-sweep, so a restarted animation would visibly jump.
-    await page.waitForFunction(() => {
-      const shimmer = document.querySelector<HTMLElement>(
-        '[data-testid="assistant-run-indicator"] .working-text-shimmer',
-      );
-      const sweep = /(-?[\d.]+)%/.exec(shimmer?.style.backgroundPosition ?? "");
-      if (sweep === null) return false;
-      const phase = (150 - Number(sweep[1])) / 200;
-      return phase > 0.3 && phase < 0.6;
-    });
+    await waitForSweep(page, 0.5);
     await startWatching(page, PROMPT);
 
     if (arrival === "accept first") {
@@ -359,6 +371,7 @@ for (const arrival of ["accept first", "turn first"] as const) {
     for (const frame of frames) {
       const working = frame.working;
       if (working === null || first.working === null) continue;
+      expect(working.shimmerPhase).toBeCloseTo(0.5, 2);
       expect(working.verb).toBe(first.working.verb);
       expect(working.icon).toBe(first.working.icon);
       expect(working.timerSeconds).toBeGreaterThanOrEqual(1);
@@ -374,20 +387,34 @@ for (const arrival of ["accept first", "turn first"] as const) {
         ).toBeLessThan(0.5);
       }
     }
-    // The sweep carries on through the remount: between two frames it moves
-    // by the time elapsed, never back to a fresh start.
-    for (let index = 1; index < frames.length; index += 1) {
-      const before = frames[index - 1].working?.shimmerPhase;
-      const after = frames[index].working?.shimmerPhase;
-      if (typeof before !== "number" || typeof after !== "number") continue;
-      const elapsed = (frames[index].now - frames[index - 1].now) / 2200;
-      const moved = (((after - before) % 1) + 1) % 1;
-      const drift = Math.abs(((moved - elapsed + 1.5) % 1) - 0.5);
-      expect(drift).toBeLessThan(0.1);
-    }
+    // A frozen gradient would also stay in place through a remount.
+    await page.clock.setFixedTime(sentAt + 1650);
+    await waitForSweep(page, 0.75);
     expectNeverUndrawn(frames);
   });
 }
+
+test("a one-line prompt keeps its height when the host confirms its place in the queue", async ({
+  page,
+}) => {
+  await openScenario(page, "running");
+  const messageId = await typeAndPressEnter(page);
+  const row = page
+    .getByTestId("queued-message-row")
+    .filter({ hasText: PROMPT });
+  const mark = row.getByTestId("queued-message-in-flight-mark");
+  await expect(mark).toBeVisible();
+  const before = await row.evaluate(
+    (node) => node.getBoundingClientRect().height,
+  );
+
+  await host(page, { kind: "queueAdded", messageId });
+  await expect(mark).toHaveCount(0);
+  await expect(row).toBeVisible();
+  expect(
+    await row.evaluate((node) => node.getBoundingClientRect().height),
+  ).toBe(before);
+});
 
 for (const kind of ["activating", "running"] as const) {
   test(`${kind}: the prompt waits in the dock and the transcript has no copy of it yet, then a drain with the queue item leaving first never leaves it undrawn`, async ({

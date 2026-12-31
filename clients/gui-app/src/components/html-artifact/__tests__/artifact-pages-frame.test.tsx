@@ -22,6 +22,7 @@ import type {
   SandboxBridgeHost,
 } from "@/lib/sandbox/bridge-host";
 import { HtmlArtifactLinkContext } from "@/components/html-artifact/html-artifact-link-context";
+import { setPhoneLayoutOnly } from "@/lib/mobile-app";
 
 /**
  * The page is a sandboxed iframe on a custom scheme, which jsdom will not
@@ -79,10 +80,12 @@ function manifestOf(pages: readonly string[]): ArtifactManifest {
 }
 
 interface PagesOptions {
-  /** Every page of the artifact; the first is the entry page. */
+  /** Every page of the artifact. */
   readonly pages: readonly string[];
-  /** `null` fills the tile; a number is a row in the chat. */
-  readonly height: number | null;
+  /** `null` takes the first of `pages`. */
+  readonly entryPath: string | null;
+  /** Whether the surface is a chat preview rather than a filling tile. */
+  readonly preview: boolean;
   /** The caller's rows for the chip's "More actions" menu. */
   readonly menuItems: ReactNode;
   /** The comment tool. An artifact page on show is put into it. */
@@ -92,17 +95,23 @@ interface PagesOptions {
   /** What the frame reports as the page comments go on. */
   readonly onCommentPage: ((page: ProvenPage | null) => void) | null;
   /** What the surface around the frame provides to open a page's link; `null` provides none. */
-  readonly openArtifactLink: ((link: SandboxArtifactLink) => void) | null;
+  readonly openArtifactLink:
+    | ((link: SandboxArtifactLink, documentSignal: AbortSignal) => void)
+    | null;
+  /** The artifact whose reader finds their place again when it is shown again. */
+  readonly keepPlaceFor: string | undefined;
 }
 
 const FILLING_ONE_PAGE: PagesOptions = {
   pages: ["index.html"],
-  height: null,
+  entryPath: null,
+  preview: false,
   menuItems: undefined,
   commenting: false,
   overlay: null,
   onCommentPage: null,
   openArtifactLink: null,
+  keepPlaceFor: undefined,
 };
 
 function renderPages(overrides: Partial<PagesOptions>) {
@@ -116,7 +125,7 @@ function renderPages(overrides: Partial<PagesOptions>) {
           kind: "artifact",
           artifactId: "artifact-a1",
           treePath: "site",
-          entryPath: options.pages[0],
+          entryPath: options.entryPath ?? options.pages[0],
           manifest: manifestOf(options.pages),
           // Never called: the frame that would mount a server is the stand-in
           // above. What a refused read SERVES is the artifact server's own
@@ -125,10 +134,8 @@ function renderPages(overrides: Partial<PagesOptions>) {
           resolveOutsideReference: () => null,
         }}
         title="Report"
-        className=""
-        height={options.height}
+        {...(options.preview ? { preview: { open: null } } : {})}
         commenting={options.commenting}
-        onSize={() => undefined}
         onStatus={() => undefined}
         onBridge={null}
         onTextSelection={null}
@@ -137,6 +144,7 @@ function renderPages(overrides: Partial<PagesOptions>) {
         overlay={options.overlay}
         sourceEquivalent={undefined}
         menuItems={options.menuItems}
+        keepPlaceFor={options.keepPlaceFor}
       />
     </ArtifactExpansion>
   );
@@ -208,11 +216,7 @@ describe("a served page the host would not hand over", () => {
     expect(screen.getByText(UNREACHABLE)).toBeTruthy();
   });
 
-  /**
-   * Retry has to ask for the page the reader wanted, not send them home: the
-   * page that failed is usually the entry page, so Home is the same broken
-   * document. `visit` is what carries the ask, because `path` has not changed.
-   */
+  // Retry opens a fresh frame at the failed path, preserving Back history.
   it("asks for the same page again on Retry, and clears the overlay", async () => {
     const user = userEvent.setup();
     const { navigation, report } = renderPages({});
@@ -394,6 +398,26 @@ describe("the floating controls chip", () => {
   });
 });
 
+describe("the page's name in a phone's row", () => {
+  it("takes a title the page reports later, and goes back to the file's name on an empty one", () => {
+    vi.stubGlobal("innerWidth", 390);
+    const { report } = renderPages({
+      pages: ["index.html", "q3-findings.html"],
+    });
+    report((page) => page.onNavigate("q3-findings.html"));
+    const row = screen.getByRole("toolbar", {
+      name: "HTML artifact controls",
+    });
+    expect(within(row).getByText("Q3 findings")).toBeTruthy();
+
+    act(() => frameProps().onHtmlTitle?.("Revenue by region"));
+    expect(within(row).getByText("Revenue by region")).toBeTruthy();
+
+    act(() => frameProps().onHtmlTitle?.(""));
+    expect(within(row).getByText("Q3 findings")).toBeTruthy();
+  });
+});
+
 describe("the reader's place across a reload", () => {
   const PLACE = {
     top: 1200,
@@ -523,6 +547,30 @@ describe("the reader's place across a reload", () => {
   });
 });
 
+describe("an artifact shown again on a version with fewer pages", () => {
+  it("goes Back past the pages the version lacks, and never to the page on show", async () => {
+    const user = userEvent.setup();
+    const before = renderPages({
+      pages: ["index.html", "report.html", "extra.html"],
+      keepPlaceFor: "kept-artifact",
+    });
+    before.report((page) => page.onNavigate("report.html"));
+    before.report((page) => page.onNavigate("extra.html"));
+    before.report((page) => page.onNavigate("report.html"));
+    cleanup();
+
+    const { navigation } = renderPages({
+      pages: ["index.html", "report.html"],
+      keepPlaceFor: "kept-artifact",
+    });
+    expect(navigation().path).toBe("report.html");
+    await user.click(button("Back"));
+
+    expect(navigation().path).toBe("index.html");
+    expect(button("Back").disabled).toBe(true);
+  });
+});
+
 describe("the More actions menu", () => {
   it("keeps Actual size for a page that fills its tile, enabled only once the page is ready and off 100%", () => {
     renderPages({});
@@ -559,7 +607,7 @@ describe("the More actions menu", () => {
   });
 
   it("offers neither zoom nor a menu in the chat, where the row has a fixed height", () => {
-    renderPages({ pages: TWO_PAGES, height: 240 });
+    renderPages({ pages: TWO_PAGES, preview: true });
 
     const toolbar = screen.getByRole("toolbar", {
       name: "HTML artifact controls",
@@ -575,7 +623,7 @@ describe("the More actions menu", () => {
   it("holds only the caller's rows in the chat", () => {
     renderPages({
       pages: TWO_PAGES,
-      height: 240,
+      preview: true,
       menuItems: <DropdownMenuItem>Download</DropdownMenuItem>,
     });
 
@@ -656,7 +704,7 @@ describe("the room a filling page keeps for the controls", () => {
   it("is none in the chat, where the toolbar has its own row above the page", () => {
     layOutControlsChip();
 
-    renderPages({ pages: TWO_PAGES, height: 240 });
+    renderPages({ pages: TWO_PAGES, preview: true });
 
     expect(frameProps().pageInsetTop).toBe(0);
   });
@@ -671,6 +719,22 @@ describe("the room a filling page keeps for the controls", () => {
 
     expect(frameProps().pageInsetTop).toBe(0);
   });
+});
+
+it("keeps a cut phone page inert when its Open action is unavailable", () => {
+  setPhoneLayoutOnly(true);
+  try {
+    renderPages({ pages: TWO_PAGES, preview: true });
+    const frame = screen.getByTestId("page-frame");
+    act(() =>
+      frameProps().onSize({ width: null, height: 2_000, overflows: true }),
+    );
+
+    expect(frame.closest("[inert]")).not.toBeNull();
+    expect(document.querySelector("button[aria-hidden]")).toBeNull();
+  } finally {
+    setPhoneLayoutOnly(false);
+  }
 });
 
 const COMMENT_OVERLAY = <div data-testid="comment-overlay">Comment tools</div>;
@@ -931,7 +995,7 @@ describe("a page that is already showing when the surface is raised or lowered",
     const bridge = realBridge();
     frames.bridge = bridge;
     const setHtmlView = vi.spyOn(bridge, "setHtmlView");
-    const { report } = renderPages({ pages: TWO_PAGES, height: 240 });
+    const { report } = renderPages({ pages: TWO_PAGES, preview: true });
     report((page) => {
       page.onNavigate("report.html");
       frameProps().onStatus("ready");
@@ -978,19 +1042,22 @@ describe("a link on a page that leads out of the artifact", () => {
     pagePath: "site/index.html",
     pageUrl: "traycer-artifact://artifact-a1--m1/site/index.html",
   };
+  const DOCUMENT = new AbortController();
   function clickLink(): void {
     const onArtifactLink = frames.latest?.onArtifactLink;
     if (onArtifactLink === undefined) throw new Error("expected a link hook");
-    act(() => onArtifactLink(LINK));
+    act(() => onArtifactLink(LINK, DOCUMENT.signal));
   }
 
   it("reaches the opener the surface around the frame provides", () => {
-    const open = vi.fn<(link: SandboxArtifactLink) => void>();
+    const open =
+      vi.fn<(link: SandboxArtifactLink, documentSignal: AbortSignal) => void>();
     renderPages({ openArtifactLink: open });
 
     clickLink();
 
-    expect(open).toHaveBeenCalledExactlyOnceWith(LINK);
+    // The frame's own document signal reaches the opener with the link.
+    expect(open).toHaveBeenCalledExactlyOnceWith(LINK, DOCUMENT.signal);
     expect(frames.toast).not.toHaveBeenCalled();
   });
 

@@ -1,4 +1,6 @@
 import { useDraftSandboxStart } from "@/components/composer/use-draft-sandbox-start";
+import type { StagedSendSignInCheck } from "@/hooks/sandboxes/use-staged-send-sign-in-check";
+import type { ComposerHostNoticeState } from "@/components/home/composer/composer-host-notice";
 import { STAGED_NEW_TARGET } from "@/stores/composer/__tests__/staged-sandbox-fixtures";
 import { useSandboxShapeMemoryStore } from "@/stores/composer/sandbox-shape-memory-store";
 import {
@@ -7,12 +9,25 @@ import {
   type StagedSandboxTarget,
 } from "@/stores/composer/staged-sandbox-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { act, cleanup, render, screen, within } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const run = vi.fn<(fresh: boolean) => void>();
+const beforeSend = vi.fn<StagedSendSignInCheck["beforeSend"]>();
+const refused = vi.fn<() => void>();
+const creditGateProps = {
+  signIn: { check: () => null, beforeSend } satisfies StagedSendSignInCheck,
+  refused,
+};
 
 function signIn(userId: string): void {
   useAuthStore.setState({
@@ -34,6 +49,7 @@ function Probe(props: {
     eligible: props.eligible,
     hasDraft: text !== "",
     preparation: { run, costLine: "$0.12 an hour while awake" },
+    ...creditGateProps,
   });
   return (
     <>
@@ -47,6 +63,9 @@ function Probe(props: {
       />
       <button type="button" onClick={() => setText("restored")}>
         Restore
+      </button>
+      <button type="button" onClick={start.beforeSubmit}>
+        Submit
       </button>
       <div data-testid="line">{start.line}</div>
       <div data-testid="picker">{start.picker}</div>
@@ -85,6 +104,9 @@ const TEAM_TARGET: StagedSandboxTarget = {
 
 beforeEach(() => {
   run.mockReset();
+  beforeSend.mockReset();
+  beforeSend.mockResolvedValue(null);
+  refused.mockReset();
   useStagedSandboxStore.setState({ bySurface: {} });
   useSandboxShapeMemoryStore.setState({ autoStartByUser: {} });
   signIn("user-a");
@@ -126,9 +148,7 @@ describe("a staged New sandbox on a draft", () => {
     await userEvent.click(screen.getByRole("button", { name: "Start once" }));
     expect(run).toHaveBeenCalledTimes(1);
     expect(readStagedSandbox("draft-a")?.ownerId).toBe("draft-1");
-    expect(
-      useSandboxShapeMemoryStore.getState().autoStartByUser["user-a"],
-    ).toBeUndefined();
+    expect(useSandboxShapeMemoryStore.getState().autoStartByUser).toEqual({});
   });
 
   it("starts from the model picker before any typing", async () => {
@@ -244,11 +264,167 @@ describe("Always start when I type", () => {
     expect(screen.getByRole("button", { name: "Start once" })).toBeTruthy();
   });
 
-  it("does not start a team's configuration", async () => {
+  it("keeps the legacy personal Always choice out of team startup", async () => {
     useSandboxShapeMemoryStore.getState().setAutoStart("user-a", true);
     mount("draft-a", TEAM_TARGET, EMPTY);
     await type();
     expect(run).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Start once" })).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Always start when I type" }),
+    ).toBeTruthy();
+    const teamOfferCopy = screen.getByTestId("line").textContent;
+    expect(teamOfferCopy).toMatch(/acme/i);
+    expect(teamOfferCopy).toMatch(/credits/i);
+  });
+
+  it("checks a team start with Send's credit gate and keeps the draft on refusal", async () => {
+    beforeSend.mockResolvedValueOnce({
+      kind: "refused",
+      message: "Acme's team credits do not cover this sandbox.",
+      action: null,
+    });
+    mount("draft-a", TEAM_TARGET, EMPTY);
+    await type();
+
+    await userEvent.click(screen.getByRole("button", { name: "Start once" }));
+    await waitFor(() => expect(refused).toHaveBeenCalledTimes(1));
+
+    expect(beforeSend).toHaveBeenCalledWith(
+      expect.objectContaining({
+        target: TEAM_TARGET,
+      }),
+    );
+    expect(run).not.toHaveBeenCalled();
+    expect(screen.getByRole("textbox", { name: "Draft" })).toHaveProperty(
+      "value",
+      "h",
+    );
+  });
+
+  it("continues a team start after Send's deferred credit check", async () => {
+    const check = Promise.withResolvers<ComposerHostNoticeState | null>();
+    beforeSend.mockReturnValueOnce(check.promise);
+    mount("draft-a", TEAM_TARGET, EMPTY);
+    await type();
+
+    await userEvent.click(screen.getByRole("button", { name: "Start once" }));
+    expect(run).not.toHaveBeenCalled();
+    for (const name of [
+      "Start once",
+      "Always start when I type",
+      "Start sandbox",
+    ]) {
+      const button = screen.getByRole("button", { name });
+      expect(button).toHaveProperty("disabled", true);
+      expect(within(button).getByTestId("draft-start-check")).toBeTruthy();
+    }
+    await act(async () => {
+      check.resolve(null);
+      await check.promise;
+    });
+    await waitFor(() => expect(run).toHaveBeenCalledExactlyOnceWith(false));
+
+    expect(screen.getByRole("textbox", { name: "Draft" })).toHaveProperty(
+      "value",
+      "h",
+    );
+  });
+
+  it("does not start a replaced stage after its balance check and keeps the text", async () => {
+    const check = Promise.withResolvers<ComposerHostNoticeState | null>();
+    beforeSend.mockReturnValueOnce(check.promise);
+    mount("draft-a", TEAM_TARGET, EMPTY);
+    await type();
+
+    await userEvent.click(screen.getByRole("button", { name: "Start once" }));
+    expect(beforeSend).toHaveBeenCalledTimes(1);
+    act(() => {
+      void useStagedSandboxStore
+        .getState()
+        .pick("draft-a", STAGED_NEW_TARGET, "picked-for-use");
+    });
+    await act(async () => {
+      check.resolve(null);
+      await check.promise;
+    });
+
+    expect(run).not.toHaveBeenCalled();
+    expect(readStagedSandbox("draft-a")?.target).toEqual(STAGED_NEW_TARGET);
+    expect(screen.getByRole("textbox", { name: "Draft" })).toHaveProperty(
+      "value",
+      "h",
+    );
+  });
+
+  it("remembers Always when Send takes over during the balance check", async () => {
+    const check = Promise.withResolvers<ComposerHostNoticeState | null>();
+    beforeSend.mockReturnValueOnce(check.promise);
+    const first = mount("draft-a", TEAM_TARGET, EMPTY);
+    await type();
+
+    await userEvent.click(
+      screen.getByRole("button", { name: "Always start when I type" }),
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Submit" }));
+    expect(screen.queryAllByTestId("draft-start-check")).toHaveLength(0);
+    await act(async () => {
+      check.resolve(null);
+      await check.promise;
+    });
+
+    expect(run).not.toHaveBeenCalled();
+    first.unmount();
+    mount("draft-b", TEAM_TARGET, EMPTY);
+    await type();
+    await waitFor(() => expect(run).toHaveBeenCalledExactlyOnceWith(false));
+  });
+
+  it("remembers Always for one team and account through the composer UI", async () => {
+    const first = mount("draft-a", TEAM_TARGET, EMPTY);
+    await type();
+    const teamOfferCopy = screen.getByTestId("line").textContent;
+    expect(teamOfferCopy).toMatch(/acme/i);
+    expect(teamOfferCopy).toMatch(/credits/i);
+    await userEvent.click(
+      screen.getByRole("button", { name: "Always start when I type" }),
+    );
+    expect(run).toHaveBeenCalledTimes(1);
+    first.unmount();
+
+    run.mockReset();
+    mount("draft-b", TEAM_TARGET, EMPTY);
+    await type();
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("button", { name: "Start once" })).toBeNull();
+  });
+
+  it("does not apply a team's Always choice to another team or account", async () => {
+    const teamB: StagedSandboxTarget = {
+      ...TEAM_TARGET,
+      configuration: { kind: "team", teamId: "team-2", teamName: "beta" },
+    };
+    const first = mount("draft-a", TEAM_TARGET, EMPTY);
+    await type();
+    await userEvent.click(
+      screen.getByRole("button", { name: "Always start when I type" }),
+    );
+    expect(run).toHaveBeenCalledTimes(1);
+    first.unmount();
+
+    run.mockReset();
+    mount("draft-b", teamB, EMPTY);
+    await type();
+    expect(run).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Start once" })).toBeTruthy();
+    cleanup();
+
+    run.mockReset();
+    signIn("user-b");
+    mount("draft-c", TEAM_TARGET, EMPTY);
+    await type();
+    expect(run).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Start once" })).toBeTruthy();
   });
 
   it("never reboots a stage the person cancelled", async () => {

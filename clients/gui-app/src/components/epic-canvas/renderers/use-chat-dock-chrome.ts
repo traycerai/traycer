@@ -7,7 +7,11 @@ import type {
   HeldManagedCommandUpdate,
   ManagedCommandStatus,
 } from "@traycer/protocol/host/managed-command/unary-schemas";
-import type { DockRowHotspot } from "@/components/chat/chat-lower-dock";
+import type {
+  DockQueueRegion,
+  DockRowHotspot,
+} from "@/components/chat/chat-lower-dock";
+import { useChatQueueChip } from "@/components/chat/use-chat-queue-chip";
 import { dockMemberFolded } from "@/components/chat/chat-dock-fold";
 import type {
   ChatDockCompactChipModel,
@@ -59,6 +63,8 @@ export interface ChatDockChrome {
   readonly dockOrder: ReadonlyArray<ChatDockSection>;
   /** This tile's layout region for each dock member. */
   readonly hotspots: Readonly<Record<ChatDockSection, DockRowHotspot>>;
+  /** This tile's layout region for the Message queue, and its shape. */
+  readonly queueRegion: DockQueueRegion;
 }
 
 interface ChatDockChromeInput {
@@ -158,6 +164,7 @@ export function useChatDockChrome(input: ChatDockChromeInput): ChatDockChrome {
   const sandboxesValues = useRegionValues("sandboxes");
   const todoValues = useRegionValues("todo");
   const goalValues = useRegionValues("goal");
+  const queueFolded = useRegionValues("messageQueue").size === "chip";
   const dockOrder = useMemo(
     () => dockRegionOrder.map(chatDockSection),
     [dockRegionOrder],
@@ -189,7 +196,7 @@ export function useChatDockChrome(input: ChatDockChromeInput): ChatDockChrome {
   // mounted component's region reaches the editor, and it is inside
   // `useLayoutRegion`: it registers nothing from a surface whose
   // `PaneVisibilityContext` is false. Every epic surface publishes that from
-  // its own top-level visibility (`epic-surface.tsx`,
+  // its own top-level visibility (`surface-presentation-boundary.tsx`,
   // `hosted-chat-surface-context-bridge.tsx`), and the sample workspace is a
   // plain top-level tab that is `splitEligibility: "ineligible"`, so while a
   // session is live the sample tab is the only visible surface and a real tile
@@ -221,6 +228,15 @@ export function useChatDockChrome(input: ChatDockChromeInput): ChatDockChrome {
     regionId: "goal",
     instanceId: input.chatId,
   });
+  const queueHotspot = useLayoutRegion({
+    regionId: "messageQueue",
+    instanceId: input.chatId,
+  });
+  const queueChipModel = useChatQueueChip({
+    queue: input.queue,
+    hotspotRef: queueHotspot.ref,
+  });
+  const queueChip = queueFolded ? queueChipModel : null;
   // The chat's workers at work, in a turn or in the background: the number a
   // bot's Workers segment shows too, and the one `ActiveAgentsPanel`'s header
   // says. The chat itself is not one of its workers.
@@ -296,9 +312,8 @@ export function useChatDockChrome(input: ChatDockChromeInput): ChatDockChrome {
     ghost: filesChangedHotspot.ghost,
     hasContent: changesPresent,
   });
-  // Agents only. Replies other agents sent are queued messages, and the queue
-  // is never a pill (G1-G2, staging round 4): the dock is handed the whole
-  // queue, so counting them here too would be a second surface for one row.
+  // Agents only. Replies other agents sent are queued messages, which the
+  // Message queue's own chip or row counts.
   // Suppressed in a bot's chat, in either view, where the line's own worker
   // segments stand in its place.
   const agentsChip =
@@ -368,6 +383,7 @@ export function useChatDockChrome(input: ChatDockChromeInput): ChatDockChrome {
     sandboxes: sandboxesChip,
     todo: todoChip,
     goal: goalChip,
+    queue: queueChip !== null,
   };
   // The remembered pill only counts while its pill is actually there. Derived
   // rather than written, so a chat whose snapshot has not landed yet keeps
@@ -627,8 +643,14 @@ export function useChatDockChrome(input: ChatDockChromeInput): ChatDockChrome {
   ]);
 
   const strip = useMemo<ChatDockCompactStripValue>(
-    () => ({ chips, openSection, panelId, onToggle }),
-    [chips, openSection, panelId, onToggle],
+    () => ({
+      // The queue leads: it is what the person sent and can still change.
+      chips: queueChip === null ? chips : [queueChip, ...chips],
+      openSection,
+      panelId,
+      onToggle,
+    }),
+    [queueChip, chips, openSection, panelId, onToggle],
   );
 
   const hotspots: Readonly<Record<ChatDockSection, DockRowHotspot>> = {
@@ -676,7 +698,18 @@ export function useChatDockChrome(input: ChatDockChromeInput): ChatDockChrome {
     },
   };
 
-  return { folded, openSection, strip, dockOrder, hotspots };
+  return {
+    folded,
+    openSection,
+    strip,
+    dockOrder,
+    hotspots,
+    queueRegion: {
+      hotspotRef: queueHotspot.ref,
+      editing: queueHotspot.editing,
+      folded: queueFolded,
+    },
+  };
 }
 
 /** How many agents the chip's sentence names before it starts counting. */

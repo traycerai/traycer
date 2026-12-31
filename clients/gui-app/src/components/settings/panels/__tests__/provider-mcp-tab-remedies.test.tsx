@@ -52,7 +52,6 @@ function emptyListQueryMock(): {
 const mcpMocks = vi.hoisted(() => ({
   listResult: emptyListQueryMock(),
   projectListResult: emptyListQueryMock(),
-  mutate: vi.fn(),
   mutateAsync: vi.fn(),
   mutateIsPending: false,
   confirmationIsPending: false,
@@ -64,7 +63,6 @@ const mcpMocks = vi.hoisted(() => ({
     scope: string;
     workspaceRoot: string | null;
     enabled: boolean;
-    pollWhilePending: boolean;
   }>,
 }));
 
@@ -191,7 +189,6 @@ vi.mock("@/hooks/providers/use-providers-mcp-list-query", () => ({
     scope: string;
     workspaceRoot: string | null;
     enabled: boolean;
-    pollWhilePending: boolean;
   }) => {
     mcpMocks.listCalls.push(args);
     if (!args.enabled) {
@@ -213,7 +210,6 @@ vi.mock("@/hooks/providers/use-providers-mcp-list-query", () => ({
 
 vi.mock("@/hooks/providers/use-providers-mcp-mutate-mutation", () => ({
   useProvidersMcpMutate: () => ({
-    mutate: mcpMocks.mutate,
     mutateAsync: mcpMocks.mutateAsync,
     isPending: mcpMocks.mutateIsPending,
   }),
@@ -225,7 +221,7 @@ vi.mock("@/hooks/providers/use-providers-mcp-mutate-mutation", () => ({
 
 vi.mock("@/hooks/providers/use-providers-mcp-discover-mutation", () => ({
   useProvidersMcpDiscover: () => ({
-    mutate: mcpMocks.discoverMutate,
+    mutateAsync: mcpMocks.discoverMutate,
     isPending: false,
   }),
 }));
@@ -390,10 +386,9 @@ describe("<ProviderMcpTab /> host remedies and confirmations", () => {
     // the mock is able to represent.
     mcpMocks.listResult = emptyListQueryMock();
     mcpMocks.projectListResult = emptyListQueryMock();
-    mcpMocks.mutate.mockReset();
     mcpMocks.mutateAsync.mockReset();
     mcpMocks.mutateAsync.mockResolvedValue(undefined);
-    mcpMocks.discoverMutate.mockReset();
+    mcpMocks.discoverMutate.mockReset().mockResolvedValue(undefined);
     mcpMocks.authMutate.mockReset();
     mcpMocks.openLink.mockReset();
     mcpMocks.mutateIsPending = false;
@@ -469,7 +464,6 @@ describe("<ProviderMcpTab /> host remedies and confirmations", () => {
         name: "Cancel",
       }),
     );
-    expect(mcpMocks.mutate).not.toHaveBeenCalled();
     expect(mcpMocks.mutateAsync).not.toHaveBeenCalled();
     expect(screen.queryByRole("dialog")).toBeNull();
   });
@@ -593,7 +587,7 @@ describe("<ProviderMcpTab /> host remedies and confirmations", () => {
 
     fireEvent.click(screen.getByRole("switch", { name: "Enable http-tool" }));
     expect(screen.getByRole("dialog")).toBeDefined();
-    expect(mcpMocks.mutate).not.toHaveBeenCalled();
+    expect(mcpMocks.mutateAsync).not.toHaveBeenCalled();
     fireEvent.click(
       within(screen.getByRole("dialog")).getByRole("button", {
         name: "Enable",
@@ -646,7 +640,6 @@ describe("<ProviderMcpTab /> host remedies and confirmations", () => {
 
     fireEvent.click(screen.getByRole("switch", { name: "Enable local-tool" }));
     expect(screen.getByRole("dialog")).toBeDefined();
-    expect(mcpMocks.mutate).not.toHaveBeenCalled();
     expect(mcpMocks.mutateAsync).not.toHaveBeenCalled();
 
     fireEvent.click(
@@ -689,35 +682,24 @@ describe("<ProviderMcpTab /> host remedies and confirmations", () => {
     expect(screen.getByRole("dialog")).toBeDefined();
   });
 
-  it("clears an old row error when applying that row's remedy", () => {
+  it("clears an old row error when applying that row's remedy", async () => {
     mcpMocks.listResult.data = {
       servers: [
         connectedServer({ name: "docs", enabled: true, remedy: TRUST_REMEDY }),
       ],
       notices: [],
     };
-    mcpMocks.mutate.mockImplementation(
-      (
-        _variables: unknown,
-        callbacks: {
-          readonly onError: (error: ProviderNativeRpcError) => void;
-          readonly onSettled: () => void;
-        },
-      ) => {
-        callbacks.onError(
-          new ProviderNativeRpcError({
-            code: "external_drift",
-            detail: "Earlier failure",
-            method: "providers.nativeMutate",
-          }),
-        );
-        callbacks.onSettled();
-      },
+    mcpMocks.mutateAsync.mockRejectedValueOnce(
+      new ProviderNativeRpcError({
+        code: "external_drift",
+        detail: "Earlier failure",
+        method: "providers.nativeMutate",
+      }),
     );
     renderTab(REMEDY_CAPS, "kimi");
 
     fireEvent.click(screen.getByRole("switch", { name: "Disable docs" }));
-    expect(screen.getByText("Earlier failure")).toBeDefined();
+    expect(await screen.findByText("Earlier failure")).toBeDefined();
     fireEvent.click(
       screen.getByRole("button", { name: "Trust this folder docs" }),
     );
@@ -738,7 +720,7 @@ describe("<ProviderMcpTab /> host remedies and confirmations", () => {
 
     fireEvent.click(screen.getByRole("switch", { name: "Disable local-tool" }));
     expect(screen.queryByRole("dialog")).toBeNull();
-    expect(mcpMocks.mutate.mock.calls[0]?.[0]).toMatchObject({
+    expect(mcpMocks.mutateAsync.mock.calls[0]?.[0]).toMatchObject({
       mutation: { action: "toggleServer", name: "local-tool", enabled: false },
     });
   });
@@ -752,7 +734,7 @@ describe("<ProviderMcpTab /> host remedies and confirmations", () => {
 
     fireEvent.click(screen.getByRole("switch", { name: "Enable plain" }));
     expect(screen.queryByRole("dialog")).toBeNull();
-    expect(mcpMocks.mutate.mock.calls[0]?.[0]).toMatchObject({
+    expect(mcpMocks.mutateAsync.mock.calls[0]?.[0]).toMatchObject({
       mutation: { action: "toggleServer", name: "plain", enabled: true },
     });
   });
@@ -772,7 +754,7 @@ describe("<ProviderMcpTab /> host remedies and confirmations", () => {
     expect(
       screen.getByRole("button", { name: "Trust this folder local-tool" }),
     ).toBeDefined();
-    expect(mcpMocks.mutate).not.toHaveBeenCalled();
+    expect(mcpMocks.mutateAsync).not.toHaveBeenCalled();
   });
 
   it("closes a confirmation when the row's offer id changes", () => {

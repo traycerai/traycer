@@ -22,7 +22,14 @@ import {
   TEST_HOST_ID,
 } from "@/stores/epics/canvas/__tests__/canvas-test-fixtures";
 import type { TileOpenPlan } from "../intent";
-import { executeTileOpen } from "../execute-tile-open";
+import {
+  executeTileOpen,
+  executeTileOpenReportingPlacement,
+} from "../execute-tile-open";
+import {
+  notePersonTileOpening,
+  takePersonTileOpening,
+} from "@/lib/browser-view/tiles/person-tile-opening";
 
 vi.mock("@/lib/browser-view/pip/pip-store", () => ({
   convertBrowserTabToPip: vi.fn(),
@@ -456,5 +463,87 @@ describe("executeTileOpen", () => {
     ).toEqual(FOCUS);
     expect(spies.openInPane).toHaveBeenCalledTimes(1);
     expect(navigateNested).not.toHaveBeenCalled();
+  });
+});
+
+describe("executeTileOpen - whether a person opened the tile", () => {
+  /** A real canvas whose one pane shows `SPEC_A`. */
+  function seedPane() {
+    const store = useEpicCanvasStore.getState();
+    const tabId = store.openEpicTab(EPIC_ID, "Epic");
+    store.openTileInTab(tabId, SPEC_A);
+    const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+    if (canvas === undefined) throw new Error("Expected the tab's canvas.");
+    const pane = rootPane(canvas);
+    const shown = pane.activeTabId;
+    if (shown === null) throw new Error("expected a shown tile");
+    return { tabId, paneId: pane.id, shown };
+  }
+
+  function openArgs(
+    tabId: string,
+    paneId: string,
+    mode: "permanent" | "background",
+    provenance: "user" | "automatic",
+  ): Parameters<typeof executeTileOpen>[0] {
+    return {
+      plan: { kind: "open-in-pane", tabId, paneId, mode, index: null },
+      node: BROWSER_A,
+      source: SOURCE,
+      store: useEpicCanvasStore.getState(),
+      navigateNested,
+      epicId: EPIC_ID,
+      pipOrigin: "manual",
+      provenance,
+      adoptHtmlVersion: false,
+    };
+  }
+
+  // Forget an opening an earlier case left behind.
+  beforeEach(() => {
+    notePersonTileOpening("reset");
+    takePersonTileOpening("reset");
+  });
+
+  it.each([
+    { name: "executeTileOpen", openTile: executeTileOpen },
+    {
+      name: "executeTileOpenReportingPlacement",
+      openTile: (args: Parameters<typeof executeTileOpen>[0]) =>
+        executeTileOpenReportingPlacement(args, () => undefined),
+    },
+  ])("$name notes the instance a person opened", ({ openTile }) => {
+    const { tabId, paneId } = seedPane();
+
+    const target = openTile(openArgs(tabId, paneId, "permanent", "user"));
+
+    const opened = target?.tileInstanceId;
+    if (opened === undefined) throw new Error("expected an opened instance");
+    expect(takePersonTileOpening(opened)).toBe(true);
+  });
+
+  it("notes nothing for an automatic open", () => {
+    const { tabId, paneId } = seedPane();
+
+    const target = executeTileOpen(
+      openArgs(tabId, paneId, "permanent", "automatic"),
+    );
+
+    const opened = target?.tileInstanceId;
+    if (opened === undefined) throw new Error("expected an opened instance");
+    expect(takePersonTileOpening(opened)).toBe(false);
+  });
+
+  it("does not note the tile the person stays on for a background open", () => {
+    const { tabId, paneId, shown } = seedPane();
+
+    executeTileOpen(openArgs(tabId, paneId, "background", "user"));
+
+    const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+    if (canvas === undefined) throw new Error("Expected the tab's canvas.");
+    const pane = rootPane(canvas);
+    expect(pane.tabInstanceIds).toHaveLength(2);
+    expect(pane.activeTabId).toBe(shown);
+    expect(takePersonTileOpening(shown)).toBe(false);
   });
 });

@@ -1,8 +1,40 @@
 import * as Y from "yjs";
 
-function containsDeleteRanges(
-  covered: Y.Snapshot["ds"],
-  compared: Y.Snapshot["ds"],
+export interface ClockRange {
+  readonly clock: number;
+  readonly len: number;
+}
+
+/** The deletions of a snapshot or an update, by writer. */
+export interface DeletedRanges {
+  readonly clients: ReadonlyMap<number, readonly ClockRange[]>;
+}
+
+/** What two ascending lists of ranges have in common. */
+export function intersectRanges(
+  left: readonly ClockRange[],
+  right: readonly ClockRange[],
+): ClockRange[] {
+  const result: ClockRange[] = [];
+  let i = 0;
+  let j = 0;
+  while (i < left.length && j < right.length) {
+    const a = left[i];
+    const b = right[j];
+    const start = Math.max(a.clock, b.clock);
+    const aEnd = a.clock + a.len;
+    const bEnd = b.clock + b.len;
+    const end = Math.min(aEnd, bEnd);
+    if (end > start) result.push({ clock: start, len: end - start });
+    if (aEnd <= bEnd) i++;
+    if (bEnd <= aEnd) j++;
+  }
+  return result;
+}
+
+export function containsDeleteRanges(
+  covered: DeletedRanges,
+  compared: DeletedRanges,
 ): boolean {
   for (const [client, deletions] of compared.clients) {
     const held = covered.clients.get(client) ?? [];
@@ -134,6 +166,38 @@ export function bodyBatchContainsProof(
     }
   }
   return containsDeleteRanges(batch.deletes, proof.deletes);
+}
+
+/** Whether two proofs name a struct or a deletion in common. */
+export function bodyProofsOverlap(
+  left: BodyBatchProof,
+  right: BodyBatchProof,
+): boolean {
+  for (const [client, ranges] of left.structs) {
+    const named = right.structs.get(client) ?? [];
+    if (
+      named.some((part) =>
+        ranges.some(
+          (range) => range.clock < part.end && part.clock < range.end,
+        ),
+      )
+    )
+      return true;
+  }
+  for (const [client, deletions] of left.deletes.clients) {
+    const named = right.deletes.clients.get(client) ?? [];
+    if (
+      named.some((part) =>
+        deletions.some(
+          (range) =>
+            range.clock < part.clock + part.len &&
+            part.clock < range.clock + range.len,
+        ),
+      )
+    )
+      return true;
+  }
+  return false;
 }
 
 export function snapshotContainsBodyProof(

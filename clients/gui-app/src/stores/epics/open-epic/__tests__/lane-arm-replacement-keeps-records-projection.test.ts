@@ -29,7 +29,10 @@
  */
 import { describe, expect, it } from "vitest";
 import { epicStateSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/state-subscribe";
-import { epicStatusSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/status-subscribe";
+import {
+  epicStatusSubscribeServerFrameSchemaV11,
+  type EpicMigrationStatus,
+} from "@traycer/protocol/host/epic/status-subscribe";
 import type { EpicStatusSnapshotFrame } from "@traycer-clients/shared/host-transport/epic-status-stream-client";
 import type { EpicStateSnapshotFrame } from "@traycer-clients/shared/host-transport/epic-state-stream-client";
 import type {
@@ -95,7 +98,18 @@ interface LaneRigOptions {
 interface LaneRig {
   readonly handle: OpenedStoreForTest;
   readonly openLaneSockets: () => void;
-  readonly deliverStatusSnapshot: (authorityEpoch: string) => void;
+  readonly moveLane: (
+    lane: "status" | "state",
+    status: "open" | "reconnecting",
+  ) => void;
+  readonly deliverStateResumed: (
+    authorityEpoch: string,
+    position: number,
+  ) => void;
+  readonly deliverStatusSnapshot: (
+    authorityEpoch: string,
+    migration: EpicMigrationStatus | null,
+  ) => void;
   readonly deliverStateSnapshot: (
     authorityEpoch: string,
     basis: "cold" | "resumeTooOld" | "authorityEpochChanged",
@@ -104,7 +118,10 @@ interface LaneRig {
   ) => void;
 }
 
-function statusSnapshot(authorityEpoch: string): EpicStatusSnapshotFrame {
+function statusSnapshot(
+  authorityEpoch: string,
+  migration: EpicMigrationStatus | null,
+): EpicStatusSnapshotFrame {
   const parsed = epicStatusSubscribeServerFrameSchemaV11.parse({
     kind: "snapshot",
     hasBinaryPayload: false,
@@ -113,7 +130,7 @@ function statusSnapshot(authorityEpoch: string): EpicStatusSnapshotFrame {
     permissionRole: "editor",
     cloudSyncStatus: "connected",
     dirty: false,
-    migration: null,
+    migration,
     deletion: { state: "none" },
   });
   if (parsed.kind !== "snapshot") {
@@ -196,11 +213,14 @@ function openLaneRig(options: LaneRigOptions): LaneRig {
     stateCallbacks.onConnectionStatus("open", null, null, null);
   }
 
-  function deliverStatusSnapshot(authorityEpoch: string): void {
+  function deliverStatusSnapshot(
+    authorityEpoch: string,
+    migration: EpicMigrationStatus | null,
+  ): void {
     if (statusCallbacks === null) {
       throw new Error("the status lane factory was not invoked");
     }
-    statusCallbacks.onSnapshot(statusSnapshot(authorityEpoch), true);
+    statusCallbacks.onSnapshot(statusSnapshot(authorityEpoch, migration), true);
   }
 
   function deliverStateSnapshot(
@@ -217,9 +237,35 @@ function openLaneRig(options: LaneRigOptions): LaneRig {
     );
   }
 
+  function moveLane(
+    lane: "status" | "state",
+    status: "open" | "reconnecting",
+  ): void {
+    const callbacks = lane === "status" ? statusCallbacks : stateCallbacks;
+    if (callbacks === null) throw new Error("the lane factory was not invoked");
+    callbacks.onConnectionStatus(status, null, null, null);
+  }
+
+  function deliverStateResumed(authorityEpoch: string, position: number): void {
+    if (stateCallbacks === null) {
+      throw new Error("the state lane factory was not invoked");
+    }
+    const frame = epicStateSubscribeServerFrameSchemaV11.parse({
+      kind: "resumed",
+      hasBinaryPayload: false,
+      authorityEpoch,
+      position,
+      reconciledWithCloud: true,
+    });
+    if (frame.kind !== "resumed") throw new Error("expected a resumed frame");
+    stateCallbacks.onResumed(frame);
+  }
+
   return {
     handle,
     openLaneSockets,
+    moveLane,
+    deliverStateResumed,
     deliverStatusSnapshot,
     deliverStateSnapshot,
   };
@@ -231,11 +277,19 @@ async function settle(handle: OpenedStoreForTest): Promise<void> {
   await handle.flush();
 }
 
+function expectOpened(rig: LaneRig): void {
+  const opened = rig.handle.store.getState();
+  expect(opened.snapshotLoaded).toBe(true);
+  expect(opened.artifacts.byId[ARTIFACT_A_ID]?.title).toBe("Spec A");
+  expect(opened.migration.status).toBe("idle");
+  expect(opened.permissionRole).toBe("editor");
+}
+
 describe("a lane-arm replica replacement keeps the records projection bound to the lane head", () => {
   it("an authority-epoch replacement keeps the artifact - before the fix the store held zero artifacts", async () => {
     const rig = openLaneRig({ unaries: absentLaneUnaries() });
     rig.openLaneSockets();
-    rig.deliverStatusSnapshot("authority-epoch-1");
+    rig.deliverStatusSnapshot("authority-epoch-1", null);
     rig.deliverStateSnapshot("authority-epoch-1", "cold", 1, [
       specArtifactRecord(ARTIFACT_A_ID, "Spec A"),
     ]);
@@ -251,7 +305,7 @@ describe("a lane-arm replica replacement keeps the records projection bound to t
     // `foldAuthorityEpoch` is what actually fires `resetAllPlanes` /
     // `replaceReplica()`; the state snapshot's own replacement request
     // coalesces into the same one because both name the same transition.
-    rig.deliverStatusSnapshot("authority-epoch-2");
+    rig.deliverStatusSnapshot("authority-epoch-2", null);
     rig.deliverStateSnapshot("authority-epoch-2", "authorityEpochChanged", 1, [
       specArtifactRecord(ARTIFACT_A_ID, "Spec A"),
     ]);
@@ -275,7 +329,7 @@ describe("a lane-arm replica replacement keeps the records projection bound to t
   it("a resume-too-old lead keeps the artifact - the other replaceReplica() caller", async () => {
     const rig = openLaneRig({ unaries: absentLaneUnaries() });
     rig.openLaneSockets();
-    rig.deliverStatusSnapshot("authority-epoch-1");
+    rig.deliverStatusSnapshot("authority-epoch-1", null);
     rig.deliverStateSnapshot("authority-epoch-1", "cold", 1, [
       specArtifactRecord(ARTIFACT_A_ID, "Spec A"),
     ]);
@@ -305,7 +359,7 @@ describe("a lane-arm replica replacement keeps the records projection bound to t
   it("a replacement DISCARDS the old row set rather than merging it", async () => {
     const rig = openLaneRig({ unaries: absentLaneUnaries() });
     rig.openLaneSockets();
-    rig.deliverStatusSnapshot("authority-epoch-1");
+    rig.deliverStatusSnapshot("authority-epoch-1", null);
     rig.deliverStateSnapshot("authority-epoch-1", "cold", 1, [
       specArtifactRecord(ARTIFACT_A_ID, "Spec A"),
     ]);
@@ -319,7 +373,7 @@ describe("a lane-arm replica replacement keeps the records projection bound to t
     // of the empty-then-refill path: the old row is gone (the replica really
     // was emptied, not left stale) AND the new row is there (the projector is
     // still bound to whatever `laneSlices` holds, not stuck reading nothing).
-    rig.deliverStatusSnapshot("authority-epoch-2");
+    rig.deliverStatusSnapshot("authority-epoch-2", null);
     rig.deliverStateSnapshot("authority-epoch-2", "authorityEpochChanged", 1, [
       specArtifactRecord(ARTIFACT_B_ID, "Spec B"),
     ]);
@@ -330,6 +384,85 @@ describe("a lane-arm replica replacement keeps the records projection bound to t
     expect(replaced.artifacts.byId[ARTIFACT_B_ID]?.title).toBe("Spec B");
     expect(replaced.artifacts.allIds).not.toContain(ARTIFACT_A_ID);
     expect(replaced.artifacts.byId[ARTIFACT_A_ID]).toBeUndefined();
+
+    rig.handle.dispose();
+  });
+
+  const CONVERSIONS = [
+    { conversion: "failed", migration: { state: "failed", reason: "UNKNOWN" } },
+    {
+      conversion: "was running",
+      migration: { state: "running", progress: null },
+    },
+  ] as const;
+  const LANES = ["status", "state"] as const;
+  const ORDERS = CONVERSIONS.flatMap((converting) =>
+    LANES.flatMap((closes) =>
+      LANES.flatMap((reopens) =>
+        LANES.map((answers) => ({ ...converting, closes, reopens, answers })),
+      ),
+    ),
+  );
+  const inOrder = (first: "status" | "state") =>
+    first === "status" ? LANES : LANES.toReversed();
+
+  it.each(ORDERS)(
+    "opens the task of a restarted host whose conversion $conversion ($closes closes, $reopens reopens, $answers answers first)",
+    async ({ migration, closes, reopens, answers }) => {
+      const rig = openLaneRig({ unaries: absentLaneUnaries() });
+      rig.openLaneSockets();
+      // A task that is being converted has a status and no rows yet.
+      rig.deliverStatusSnapshot("authority-epoch-1", migration);
+      await settle(rig.handle);
+      expect(rig.handle.store.getState().migration.status).not.toBe("idle");
+
+      for (const lane of inOrder(closes)) rig.moveLane(lane, "reconnecting");
+      for (const lane of inOrder(reopens)) rig.moveLane(lane, "open");
+      // The restarted host opens the task at once. It sends the rows one time.
+      for (const lane of inOrder(answers))
+        if (lane === "status")
+          rig.deliverStatusSnapshot("authority-epoch-2", null);
+        else
+          rig.deliverStateSnapshot("authority-epoch-2", "cold", 1, [
+            specArtifactRecord(ARTIFACT_A_ID, "Spec A"),
+          ]);
+      await settle(rig.handle);
+      expectOpened(rig);
+
+      rig.handle.dispose();
+    },
+  );
+
+  it("keeps the first rows when their lane reconnects before the status arrives", async () => {
+    const rig = openLaneRig({ unaries: absentLaneUnaries() });
+    rig.openLaneSockets();
+    rig.deliverStatusSnapshot("authority-epoch-1", CONVERSIONS[0].migration);
+    await settle(rig.handle);
+
+    rig.openLaneSockets();
+    rig.deliverStateSnapshot("authority-epoch-2", "cold", 1, [
+      specArtifactRecord(ARTIFACT_A_ID, "Spec A"),
+    ]);
+    rig.moveLane("state", "reconnecting");
+    rig.moveLane("state", "open");
+    rig.deliverStatusSnapshot("authority-epoch-2", null);
+    // The host accepted the cursor of those rows and does not send them again.
+    rig.deliverStateResumed("authority-epoch-2", 1);
+    await settle(rig.handle);
+    expectOpened(rig);
+
+    rig.handle.dispose();
+  });
+
+  it("shows the failure of a restarted host that could not open the task either", async () => {
+    const rig = openLaneRig({ unaries: absentLaneUnaries() });
+    rig.openLaneSockets();
+    rig.deliverStatusSnapshot("authority-epoch-1", CONVERSIONS[1].migration);
+    rig.openLaneSockets();
+    rig.deliverStatusSnapshot("authority-epoch-2", CONVERSIONS[0].migration);
+    await settle(rig.handle);
+
+    expect(rig.handle.store.getState().migration.status).toBe("error");
 
     rig.handle.dispose();
   });

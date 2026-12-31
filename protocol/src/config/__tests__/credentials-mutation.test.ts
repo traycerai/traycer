@@ -24,6 +24,7 @@ import {
   credentialsMutationFixture,
   CREDS,
   canForceCommitFailure,
+  PRODUCTION_LOCK_WAIT_MS,
   singleUseRefreshServer,
   refreshStub,
   rotateOk,
@@ -65,9 +66,6 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   };
 });
 
-// The lock wait the desktop and CLI stores pass in production.
-const PRODUCTION_LOCK_WAIT_MS = 12_000;
-
 // The continuation retry interval the desktop and CLI stores pass in production.
 const PRODUCTION_CONTINUATION_RETRY_MS = 1_000;
 
@@ -81,14 +79,7 @@ describe("credentials mutation store", () => {
   const stores: CredentialsMutationStore[] = [];
 
   function makeStore(refresh: RefreshFn): ObservableCredentialsMutationStore {
-    return makeStoreWaiting(refresh, 500);
-  }
-
-  function makeStoreWaiting(
-    refresh: RefreshFn,
-    lockWaitMs: number,
-  ): ObservableCredentialsMutationStore {
-    return makeStoreTimed(refresh, lockWaitMs, 15);
+    return makeStoreTimed(refresh, PRODUCTION_LOCK_WAIT_MS, 15);
   }
 
   const timerSpies: { mockRestore: () => void }[] = [];
@@ -270,8 +261,9 @@ describe("credentials mutation store", () => {
 
     it("reports lock-busy without spending when a live holder keeps the lock", async () => {
       const refresh = refreshStub(rotateOk);
-      const store = makeStore(refresh.fn);
-      await seedSignedIn(store);
+      await seedSignedIn(makeStore(refresh.fn));
+      // The lock is never let go here, so a short wait only ends the case sooner.
+      const store = makeStoreTimed(refresh.fn, 500, 15);
       writeFileSync(
         lockPath,
         JSON.stringify({ pid: process.pid, acquisitionNonce: "held" }),
@@ -307,8 +299,8 @@ describe("credentials mutation store", () => {
         await spendGate;
         return rotateOk(token);
       };
-      const a = makeStoreWaiting(heldRefresh, PRODUCTION_LOCK_WAIT_MS);
-      const b = makeStoreWaiting(heldRefresh, PRODUCTION_LOCK_WAIT_MS);
+      const a = makeStore(heldRefresh);
+      const b = makeStore(heldRefresh);
       await seedSignedIn(a);
       const rotateArgs = {
         expectedUserId: CREDS.user.id,
@@ -387,7 +379,7 @@ describe("credentials mutation store", () => {
         const held = holdContinuationRetries(PRODUCTION_CONTINUATION_RETRY_MS);
         const store = makeStoreTimed(
           refreshStub(rotateOk).fn,
-          500,
+          PRODUCTION_LOCK_WAIT_MS,
           PRODUCTION_CONTINUATION_RETRY_MS,
         );
         await seedSignedIn(store);

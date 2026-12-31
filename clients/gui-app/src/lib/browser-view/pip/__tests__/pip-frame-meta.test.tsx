@@ -184,6 +184,8 @@ function PipMetaProbe(props: { readonly snapshot: PipSnapshot }) {
   return (
     <div
       data-testid="pip-meta-probe"
+      data-selection={preview.selectionId}
+      data-epoch={preview.viewportEpoch}
       data-cursor={preview.cursor?.label ?? ""}
       data-frame-size={
         preview.frameSize === null
@@ -221,6 +223,8 @@ describe("usePipOwnedFrame meta", () => {
     emitPipFrame(PIP_CURSOR_FRAME);
 
     const dataset = pipTestDataset("pip-meta-probe");
+    expect(dataset.selection).toBe("selection-a");
+    expect(dataset.epoch).toBe("5");
     expect(dataset.frameSize).toBe("900x700");
     expect(dataset.logicalViewport).toBe("390x844");
     expect(dataset.cursor).toBe("Agent");
@@ -229,7 +233,7 @@ describe("usePipOwnedFrame meta", () => {
   it("drops meta from the pending tab so it cannot paint over the displayed one", () => {
     // Mid-switch: capture has already moved to the incoming selection while
     // the outgoing one is still on screen.
-    render(
+    const view = render(
       <PipMetaProbe
         snapshot={{
           ...HIDDEN_PIP_SNAPSHOT,
@@ -240,11 +244,23 @@ describe("usePipOwnedFrame meta", () => {
     );
 
     emitPipFrame(PIP_STARTED_FRAME);
+    emitPipFrame(PIP_VIEWPORT_EPOCH_FRAME);
     emitPipFrame(PIP_CURSOR_FRAME);
 
     const dataset = pipTestDataset("pip-meta-probe");
     expect(dataset.frameSize).toBe("");
     expect(dataset.cursor).toBe("");
+    expect(dataset.selection).toBe("selection-a");
+    expect(dataset.epoch).toBeUndefined();
+    expect(dataset.logicalViewport).toBe("");
+    view.rerender(
+      <PipMetaProbe
+        snapshot={{ ...HIDDEN_PIP_SNAPSHOT, target: pipTarget("selection-b") }}
+      />,
+    );
+    expect(dataset.selection).toBe("selection-b");
+    expect(dataset.epoch).toBe("5");
+    expect(dataset.logicalViewport).toBe("390x844");
   });
 
   it("clears logical geometry when an old host omits the viewport payload", () => {

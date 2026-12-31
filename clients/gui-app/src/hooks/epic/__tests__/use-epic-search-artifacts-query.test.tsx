@@ -6,6 +6,11 @@ import { useEpicSearchArtifacts } from "@/hooks/epic/use-epic-search-artifacts-q
 interface CapturedHostQuery {
   readonly method: string;
   readonly params: {
+    readonly filters: {
+      readonly kinds: null;
+      readonly statuses: null;
+      readonly subtreePath: string | null;
+    };
     readonly fields: {
       readonly title: boolean;
       readonly path: boolean;
@@ -38,8 +43,6 @@ describe("useEpicSearchArtifacts", () => {
       client: null,
       epicId: "epic-1",
       query: "needle",
-      kinds: null,
-      statuses: null,
       subtreePath: null,
       enabled: true,
     };
@@ -51,6 +54,11 @@ describe("useEpicSearchArtifacts", () => {
       title: true,
       path: true,
       body: true,
+    });
+    expect(capturedQuery.current?.params.filters).toEqual({
+      kinds: null,
+      statuses: null,
+      subtreePath: null,
     });
   });
 });

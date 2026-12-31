@@ -179,7 +179,7 @@ describe("buildHostScopeOptions sandbox facts", () => {
     expect(option?.sandbox?.summary).toBe(stale);
   });
 
-  it("says Waiting for room in this region from the list row only while that row is the lifecycle's source", () => {
+  it("says Waiting for room from the list row only while that row is the lifecycle's source", () => {
     const waiting = sandboxSummaryFixture({
       id: "sbx_1",
       hostId: "sbx-host",
@@ -204,7 +204,7 @@ describe("buildHostScopeOptions sandbox facts", () => {
       listFailed: true,
     }).get("sbx-host");
     expect(current?.sandbox ? sandboxStateWord(current.sandbox) : null).toBe(
-      "Waiting for room in this region",
+      "Waiting for room",
     );
     expect(stale?.sandbox ? sandboxStateWord(stale.sandbox) : null).toBe(
       "Suspended",
@@ -356,7 +356,7 @@ describe("sandbox grouping predicates", () => {
     expect(hostOptionPickerGroup(personal, false)).toBe("personal");
     expect(hostOptionPickerGroup(normal, false)).toBe("sandbox");
     expect(hostOptionPickerGroup(burst, true)).toBe("agent-sandbox");
-    expect(hostOptionPickerGroup(burst, false)).toBe("hidden");
+    expect(hostOptionPickerGroup(burst, false)).toBe("agent-sandbox");
     expect(hostOptionPickerGroup(unanswered, false)).toBe("hidden");
     expect(hostOptionPickerGroup(unanswered, true)).toBe("sandbox");
   });
@@ -365,19 +365,19 @@ describe("sandbox grouping predicates", () => {
     const groups = groupHostOptions(
       [normal, burst, personal, unanswered],
       false,
-      "b",
+      "u",
     );
     expect(groups.personal.map((h) => h.hostId)).toEqual(["p"]);
-    expect(groups.sandboxes.map((h) => h.hostId)).toEqual(["n", "b"]);
-    expect(groups.agentSandboxes).toEqual([]);
+    expect(groups.sandboxes.map((h) => h.hostId)).toEqual(["n", "u"]);
+    expect(groups.agentSandboxes.map((h) => h.hostId)).toEqual(["b"]);
   });
 
-  it("flattens a picker to personal hosts first and the user's sandboxes after, never a burst one", () => {
+  it("flattens a picker to personal hosts first then the user's sandboxes, with a burst one last", () => {
     expect(
-      pickableHostOptions([normal, burst, personal, unanswered], null).map(
+      pickableHostOptions([burst, normal, personal, unanswered], null).map(
         (h) => h.hostId,
       ),
-    ).toEqual(["p", "n"]);
+    ).toEqual(["p", "n", "b"]);
   });
 });
 

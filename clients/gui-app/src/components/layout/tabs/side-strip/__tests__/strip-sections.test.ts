@@ -78,7 +78,6 @@ function promptRow(
     hostKind:
       kind === "interview" ? "interview.requested" : "approval.requested",
     appLocalKind: null,
-    globalEntry: null,
     severity: "needs_action",
     outcome: null,
     resolvedAt: null,
@@ -374,7 +373,7 @@ describe("needsYouRowOf, the kind its chat is named by", () => {
   it.each([
     ["bot", {}],
     ["thread", { chatKind: "thread" as const }],
-    ["agent", { parentId: "chat-root" }],
+    ["agent", { parentId: "chat-root", parentKind: "chat" }],
   ] as const)(
     "is %s for a prompt of an open task whose chat is one",
     (kind, overrides) => {

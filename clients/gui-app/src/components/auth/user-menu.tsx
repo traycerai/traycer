@@ -41,6 +41,11 @@ export interface UserMenuProps {
    * takes a ref; the menu toggles it open through Radix's own trigger.
    */
   readonly trigger: ReactElement | null;
+  /**
+   * What the trigger says on hover, or `null` for the person's name, which the
+   * installed mobile app leaves out: its trigger is the row that shows it.
+   */
+  readonly triggerTooltip: string | null;
 }
 
 /** The signed-in person's avatar: their picture, or their initials. */
@@ -66,10 +71,11 @@ export function UserMenu(props: UserMenuProps) {
   const [open, setOpen] = useState<boolean>(false);
   const settingsChord = useShownChord("app.settings.open");
   const manageSubscriptionUrl = usePlatformBillingUrl();
+  const nameTooltip = isMobileApp() ? null : props.userName;
   return (
     <DropdownMenu open={open} onOpenChange={setOpen}>
       <TooltipWrapper
-        label={open ? null : props.userName}
+        label={open ? null : (props.triggerTooltip ?? nameTooltip)}
         side={placement?.side ?? "top"}
         sideOffset={6}
         align={placement?.align}

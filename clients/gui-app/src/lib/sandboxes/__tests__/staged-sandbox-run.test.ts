@@ -1,3 +1,8 @@
+import {
+  harness,
+  RESTING,
+  stagedSandboxRuns,
+} from "./staged-sandbox-run-test-support";
 import { observeSandboxSetup } from "@/lib/host/return-watch";
 import { createElement, type ReactElement } from "react";
 import {
@@ -9,6 +14,7 @@ import {
 } from "@testing-library/react";
 import { QueryClientProvider, QueryObserver } from "@tanstack/react-query";
 import { createFakeRunnerHost } from "../../../../__tests__/create-fake-runner-host";
+import { setDesktopWindowOnScreen } from "@/lib/dom/document-visibility";
 import { HostRuntimeProvider, hostRpcRegistry } from "@/lib/host";
 import { createAppQueryClient } from "@/lib/query-client";
 import { hashAppQueryKey } from "@/lib/query/query-key-hash";
@@ -18,6 +24,7 @@ import {
   readTerminalRequest,
   swapTerminalRequest,
 } from "@/lib/sandboxes/pending-stage-storage";
+import { PICKED_SETTINGS } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import {
   installFakeWebLocks,
   type FakeWebLocks,
@@ -45,11 +52,9 @@ import {
   onTestFinished,
   vi,
 } from "vitest";
-import {
-  environmentStatusResponseSchemaV11,
-  type EnvironmentStatusResponseV11,
-} from "@traycer/protocol/host/environment-schemas";
+
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
+import type { TeamEnvironmentFetchResult } from "@traycer-clients/shared/host-client/sandbox-secrets";
 import type {
   SandboxCatalogueFetchResult,
   SandboxListFetchResult,
@@ -72,14 +77,12 @@ import {
 import {
   composerSurfaceKey,
   landingDraftOwnSurfaceKey,
+  newBotSurfaceKey,
+  newConversationSurfaceKey,
   tabSurfaceKey,
   useSurfaceHostSelectionStore,
 } from "@/stores/host/surface-host-selection-store";
-import {
-  emptyLandingDraftWorkspaceSnapshot,
-  useLandingDraftStore,
-  type InstallLandingDraftInput,
-} from "@/stores/home/landing-draft-store";
+import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import {
   landingDraftOpen,
   watchLandingDraftOpen,
@@ -91,7 +94,7 @@ import {
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
 import { resetTabsStoreForTest } from "@/stores/tabs/test-support/tabs-store-fixtures";
 import { withoutTabRecovery } from "@/lib/tab-recovery/history";
-import { useLandingPanelStore } from "@/stores/home/landing-panel-store";
+
 import {
   handoffOwnerLive,
   holdHandoffOwner,
@@ -105,6 +108,7 @@ import {
 } from "@/stores/composer/staged-sandbox-store";
 import { sandboxListQueryOptions } from "@/hooks/sandboxes/use-sandbox-list-query";
 import {
+  sandboxHostEntryFixture,
   sandboxOperationFixture,
   sandboxSummaryFixture,
 } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
@@ -125,6 +129,12 @@ import {
 } from "@/stores/sandboxes/pending-sandbox-send-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
+  installHostConnectionRegistrySource,
+  resetHostConnectionRegistryForTest,
+} from "@traycer-clients/shared/host-client/host-connection-registry";
+import { markSentToSandbox } from "@/stores/host/in-use-sandboxes";
+import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
+import {
   created,
   DIALABLE,
   harness as baseHarness,
@@ -136,8 +146,6 @@ import {
   type RunHarness,
   SANDBOX_ID,
   SHAPE,
-  ScriptedDirectory,
-  type Script,
   WINDOW_SURFACE_KEY,
 } from "./staged-sandbox-run-harness";
 import * as setupEvidence from "@/hooks/sandboxes/use-sandbox-setup-held";
@@ -145,6 +153,14 @@ import {
   offlineSandboxHost,
   sandboxHostEntry,
 } from "./sandbox-host-directory-fixture";
+
+let surfaceCount = 0;
+let surfaceKey = "";
+beforeEach(() => {
+  surfaceCount += 1;
+  surfaceKey = composerSurfaceKey(`test-${surfaceCount}`);
+});
+const { run, runWithRequest, stageOf } = stagedSandboxRuns(() => surfaceKey);
 
 const TEAM_NEW: StagedSandboxTarget = {
   kind: "new",
@@ -154,52 +170,8 @@ const TEAM_NEW: StagedSandboxTarget = {
   wakeString: null,
 };
 
-const RESTING: StagedSandboxTarget = {
-  kind: "existing",
-  hostId: "host-resting",
-  sandboxId: "sbx_resting",
-  name: "build-box",
-  configuration: { kind: "personal" },
-  verb: "resume",
-};
-
-let surfaceCount = 0;
-let surfaceKey = "";
-const directories: ScriptedDirectory[] = [];
-
-function harness(overrides: Partial<Script>, wakeResult: boolean) {
-  const built = baseHarness(overrides, wakeResult, 1_000_000);
-  directories.push(built.directory);
-  return built;
-}
-
-function run(fresh: boolean, deps: StagedSandboxRunDeps): Promise<void> {
-  return runWithRequest(fresh, false, deps);
-}
-
 function resumeRetained(deps: StagedSandboxRunDeps): Promise<void> {
   return runWithRequest(false, true, deps);
-}
-
-function runWithRequest(
-  fresh: boolean,
-  resume: boolean,
-  deps: StagedSandboxRunDeps,
-): Promise<void> {
-  // A run starts from a send, made by a draft whose composer is mounted,
-  // unless the case set up its own ask.
-  const stage = readStagedSandbox(surfaceKey);
-  if (stage !== null && !stage.sendTaken && !stage.openTerminal) {
-    useStagedSandboxStore.getState().report(surfaceKey, { sendTaken: true });
-    onTestFinished(holdHandoffOwner(surfaceKey, null, ownerGoneOnUnmount));
-  }
-  return runStagedSandbox(surfaceKey, fresh, { taskId: null, resume }, deps);
-}
-
-function stageOf() {
-  const stage = readStagedSandbox(surfaceKey);
-  if (stage === null) throw new Error("nothing staged");
-  return stage;
 }
 
 function retainStartedAttempt(budgetMs: number): string {
@@ -219,19 +191,6 @@ function retainStartedAttempt(budgetMs: number): string {
   onTestFinished(holdHandoffOwner(surfaceKey, null, ownerGoneOnUnmount));
   return clientRequestId;
 }
-
-beforeEach(() => {
-  surfaceCount += 1;
-  surfaceKey = composerSurfaceKey(`test-${surfaceCount}`);
-  useStagedSandboxStore.setState({ bySurface: {} });
-  useSurfaceHostSelectionStore.setState({ selections: {} });
-  useLandingPanelStore.getState().resetForTests();
-});
-
-afterEach(() => {
-  setupEvidence.useSetupAfter.setState(new Map(), true);
-  while (directories.length > 0) directories.pop()?.dispose();
-});
 
 describe("replacing a composer sandbox choice", () => {
   it("does not stop a create whose reply arrives after a different pick", async () => {
@@ -501,7 +460,7 @@ describe("replacing a composer sandbox choice", () => {
     );
     const stop = vi.spyOn(auth, "runSandboxVerb");
     const store = useStagedSandboxStore.getState();
-    store.stage(surfaceKey, PERSONAL_NEW);
+    store.stage(surfaceKey, TEAM_NEW);
     await run(false, deps);
     const previousRequestId = stageOf().clientRequestId;
     expect(stageOf()).toMatchObject({
@@ -510,22 +469,22 @@ describe("replacing a composer sandbox choice", () => {
     });
 
     const preflight = Promise.withResolvers<void>();
-    const catalogue = Promise.withResolvers<SandboxCatalogueFetchResult>();
-    const catalogueAnswer: SandboxCatalogueFetchResult = {
-      kind: "ok",
-      catalogue: { providers: [] },
+    const environment = Promise.withResolvers<TeamEnvironmentFetchResult>();
+    const environmentAnswer = {
+      kind: "ok" as const,
+      environmentId: "env-acme",
     };
-    onTestFinished(() => catalogue.resolve(catalogueAnswer));
-    vi.spyOn(auth, "getSandboxCatalogue").mockImplementationOnce(() => {
+    onTestFinished(() => environment.resolve(environmentAnswer));
+    vi.spyOn(auth, "getTeamEnvironment").mockImplementationOnce(() => {
       preflight.resolve();
-      return catalogue.promise;
+      return environment.promise;
     });
     const running = run(true, deps);
     await preflight.promise;
     expect(stageOf().clientRequestId).not.toBe(previousRequestId);
 
     const discarded = store.pick(surfaceKey, RESTING, RESTING.hostId);
-    catalogue.resolve(catalogueAnswer);
+    environment.resolve(environmentAnswer);
     await Promise.all([discarded, running]);
 
     expect(auth.requests.map((request) => request.clientRequestId)).toEqual([
@@ -1105,18 +1064,18 @@ describe("runStagedSandbox through the query cache", () => {
   });
 });
 
+function appQueryDeps(deps: StagedSandboxRunDeps): StagedSandboxRunDeps {
+  const queryClient = createAppQueryClient();
+  onTestFinished(() => queryClient.clear());
+  return { ...deps, queryClient };
+}
+
 describe("runStagedSandbox on a created sandbox the list has not shown yet", () => {
   const awake = listOf(row({ state: "awake", guestConfigured: true }));
   const missing = (): SandboxListFetchResult => ({
     kind: "ok",
     response: { sandboxes: [] },
   });
-
-  function appQueryDeps(deps: StagedSandboxRunDeps): StagedSandboxRunDeps {
-    const queryClient = createAppQueryClient();
-    onTestFinished(() => queryClient.clear());
-    return { ...deps, queryClient };
-  }
 
   function watchListFetches(
     deps: StagedSandboxRunDeps,
@@ -1425,1444 +1384,6 @@ describe("runStagedSandbox refusals", () => {
   it("carries any other refusal as its own sentence", () => {
     const failure = createFailure(refusal(409, "sandbox_busy"), "Acme");
     expect(failure.kind).toBe("refused");
-  });
-});
-
-describe("runStagedSandbox settling", () => {
-  it("hands off once the row is awake, configured and its host is dialable: the stage moves to handoff and the surface is pinned to the new host", async () => {
-    useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
-    const { directory, deps } = harness({}, true);
-
-    await run(false, deps);
-
-    expect(stageOf()).toMatchObject({
-      phase: "handoff",
-      createdSandboxId: SANDBOX_ID,
-      createdHostId: NEW_HOST_ID,
-      step: "delivering",
-      failure: null,
-    });
-    expect(useSurfaceHostSelectionStore.getState().selections[surfaceKey]).toBe(
-      NEW_HOST_ID,
-    );
-    expect(directory.refreshes).toBeGreaterThan(0);
-  });
-
-  it.each([
-    { sendTaken: false, owner: false, request: NEW_HOST_ID, phase: null },
-    { sendTaken: true, owner: true, request: null, phase: "handoff" },
-    // The sending draft's page closed while it booted: nothing resubmits it.
-    { sendTaken: true, owner: false, request: NEW_HOST_ID, phase: null },
-  ])(
-    "on a terminal ask, hands the terminal to the landing panel, sending nothing unless a send was taken ($sendTaken) by a draft still mounted ($owner)",
-    async ({ sendTaken, owner, request, phase }) => {
-      useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
-      useStagedSandboxStore
-        .getState()
-        .report(surfaceKey, { openTerminal: true, sendTaken });
-      if (owner) {
-        onTestFinished(holdHandoffOwner(surfaceKey, null, ownerGoneOnUnmount));
-      }
-      const { deps } = harness({}, true);
-
-      await run(false, deps);
-
-      expect(readStagedSandbox(surfaceKey)?.phase ?? null).toBe(phase);
-      expect(
-        useLandingPanelStore.getState().terminalRequest?.hostId ?? null,
-      ).toBe(request);
-      expect(
-        useSurfaceHostSelectionStore.getState().selections[surfaceKey],
-      ).toBe(NEW_HOST_ID);
-    },
-  );
-
-  describe("a landing draft staged under its own surface", () => {
-    const OFFER_DRAFT = {
-      sandboxSetupOrigin: {
-        hostId: "host-origin",
-        epicId: "epic-1",
-        environmentId: "env-1",
-        repository: { owner: "acme", repo: "api" },
-      },
-    };
-    const FIX_DRAFT = {
-      sandboxSetupFixFile: {
-        environmentId: "env-1",
-        versionId: "version-1",
-        buildId: "build-1",
-        nodeId: "node-1",
-      },
-    };
-
-    function installSetupDraft(
-      id: string,
-      extra: Pick<
-        InstallLandingDraftInput,
-        "sandboxSetupOrigin" | "sandboxSetupFixFile"
-      >,
-    ): void {
-      useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
-      onTestFinished(() => {
-        useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
-      });
-      const installed = useLandingDraftStore.getState().installLandingDraft({
-        id,
-        content: { type: "doc", content: [{ type: "paragraph" }] },
-        selection: null,
-        lastTouchedAt: 1,
-        settings: null,
-        workspace: emptyLandingDraftWorkspaceSnapshot(),
-        closed: false,
-        returnedSandbox: null,
-        namedHostId: null,
-        durability: "in-memory",
-        ...extra,
-      });
-      expect(installed).toBe(true);
-    }
-
-    function draftRow(id: string) {
-      const draft = useLandingDraftStore
-        .getState()
-        .drafts.find((entry) => entry.id === id);
-      if (draft === undefined) throw new Error("draft is gone");
-      return draft;
-    }
-
-    it.each([
-      { name: "an adopted offer draft", extra: OFFER_DRAFT, adopted: true },
-      { name: "an unadopted offer draft", extra: OFFER_DRAFT, adopted: false },
-      { name: "a fix draft", extra: FIX_DRAFT, adopted: false },
-    ])(
-      "pins the window to the sandbox for $name and leaves its row untouched, so it stays an ordinary draft",
-      async ({ extra, adopted }) => {
-        const id = "draft-setup";
-        installSetupDraft(id, extra);
-        if (adopted) {
-          useLandingDraftStore.setState((state) => ({
-            drafts: state.drafts.map((draft) =>
-              draft.id === id
-                ? {
-                    ...draft,
-                    adoption: { state: "adopted", hostId: "host-mirror" },
-                  }
-                : draft,
-            ),
-          }));
-        }
-        const ownKey = landingDraftOwnSurfaceKey(id);
-        useStagedSandboxStore.getState().stage(ownKey, PERSONAL_NEW);
-        useStagedSandboxStore.getState().report(ownKey, { openTerminal: true });
-        const before = structuredClone(draftRow(id));
-        const { deps } = harness({}, true);
-
-        await runStagedSandbox(
-          ownKey,
-          false,
-          { taskId: null, resume: false },
-          deps,
-        );
-
-        const { selections } = useSurfaceHostSelectionStore.getState();
-        expect(readStagedSandbox(ownKey)).toBeNull();
-        expect(selections[WINDOW_SURFACE_KEY]).toBe(NEW_HOST_ID);
-        expect(selections[ownKey]).toBeUndefined();
-        expect(useLandingPanelStore.getState().terminalRequest).toMatchObject({
-          surfaceKey: WINDOW_SURFACE_KEY,
-          hostId: NEW_HOST_ID,
-        });
-        expect(draftRow(id)).toEqual(before);
-      },
-    );
-
-    it("keeps the stage in handoff under its own key when a mounted draft took the send, with the window pinned so the draft's placement reaches the host and resubmits", async () => {
-      const ownKey = landingDraftOwnSurfaceKey("draft-sending");
-      useStagedSandboxStore.getState().stage(ownKey, PERSONAL_NEW);
-      useStagedSandboxStore.getState().report(ownKey, { sendTaken: true });
-      onTestFinished(holdHandoffOwner(ownKey, null, ownerGoneOnUnmount));
-      const { deps } = harness({}, true);
-
-      await runStagedSandbox(
-        ownKey,
-        false,
-        { taskId: null, resume: false },
-        deps,
-      );
-
-      expect(readStagedSandbox(ownKey)?.phase).toBe("handoff");
-      expect(
-        useSurfaceHostSelectionStore.getState().selections[WINDOW_SURFACE_KEY],
-      ).toBe(NEW_HOST_ID);
-    });
-  });
-
-  it("ends a boot whose send was abandoned and not claimed again, on the new host with nothing sent", async () => {
-    useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
-    // A send started it; its draft closed mid-create (`holdHandoffOwner`).
-    useStagedSandboxStore
-      .getState()
-      .report(surfaceKey, { sendTaken: false, openTerminal: false });
-    const { deps } = harness({}, true);
-    // Straight to the run: `run` would stand a send in for the abandoned one.
-    await runStagedSandbox(
-      surfaceKey,
-      false,
-      { taskId: null, resume: false },
-      deps,
-    );
-
-    expect(readStagedSandbox(surfaceKey)).toBeNull();
-    expect(useLandingPanelStore.getState().terminalRequest).toBeNull();
-    expect(useSurfaceHostSelectionStore.getState().selections[surfaceKey]).toBe(
-      NEW_HOST_ID,
-    );
-  });
-
-  it("hands a draft-started boot to the new host with nothing sent and no terminal, while its draft holds the stage", async () => {
-    useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
-    useStagedSandboxStore
-      .getState()
-      .report(surfaceKey, { draftStart: true, ownerId: "draft-1" });
-    onTestFinished(holdHandoffOwner(surfaceKey, "draft-1", ownerGoneOnUnmount));
-    const { deps } = harness({}, true);
-
-    await runStagedSandbox(
-      surfaceKey,
-      false,
-      { taskId: null, resume: false },
-      deps,
-    );
-
-    expect(stageOf()).toMatchObject({
-      phase: "handoff",
-      createdHostId: NEW_HOST_ID,
-      ownerId: "draft-1",
-      sendTaken: false,
-      openTerminal: false,
-    });
-    expect(useLandingPanelStore.getState().terminalRequest).toBeNull();
-    expect(useSurfaceHostSelectionStore.getState().selections[surfaceKey]).toBe(
-      NEW_HOST_ID,
-    );
-  });
-
-  it("keeps a draft's restarted settings budget for a reload during its recovery", async () => {
-    useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
-    useStagedSandboxStore
-      .getState()
-      .report(surfaceKey, { draftStart: true, ownerId: "draft-1" });
-    onTestFinished(holdHandoffOwner(surfaceKey, "draft-1", ownerGoneOnUnmount));
-    const { auth, deps, clock } = harness(
-      {
-        lists: [
-          listOf(row({ state: "awake", guestConfigured: false })),
-          listOf(row({ state: "awake", guestConfigured: true })),
-        ],
-      },
-      true,
-    );
-    await runStagedSandbox(
-      surfaceKey,
-      false,
-      { taskId: null, resume: false },
-      deps,
-    );
-    const saved = stageOf().createAttempt;
-    expect(stageOf().failure).toMatchObject({ kind: "settings" });
-    expect(saved?.startedAt).toBe(1_000_000);
-    if (!saved) throw new Error("the create kept no attempt");
-
-    clock.now = saved.startedAt + saved.budgetMs + 1;
-    const restartedAt = clock.now;
-    const listSandboxes = auth.listSandboxes.bind(auth);
-    let duringRecovery: typeof saved | null | undefined;
-    vi.spyOn(auth, "listSandboxes").mockImplementation(() => {
-      duringRecovery ??= stageOf().createAttempt;
-      return listSandboxes();
-    });
-    await runStagedSandbox(
-      surfaceKey,
-      false,
-      { taskId: null, resume: true },
-      deps,
-    );
-
-    expect(duringRecovery, "a reload would restore the expired budget").toEqual(
-      { budgetMs: saved.budgetMs, startedAt: restartedAt },
-    );
-    expect(stageOf().phase).toBe("handoff");
-  });
-
-  const offline = offlineSandboxHost(NEW_HOST_ID);
-
-  it.each([true, false])(
-    "uses the guest answer from after reconnect (configured: %s)",
-    async (guestConfigured) => {
-      useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
-      const { auth, deps } = harness(
-        {
-          lists: [
-            listOf(row({ state: "awake", guestConfigured: false })),
-            listOf(row({ state: "awake", guestConfigured })),
-          ],
-          entries: [DIALABLE],
-        },
-        true,
-      );
-
-      observeSandboxSetup([offline], new Set());
-      await run(false, {
-        ...deps,
-        sleep: async (ms) => {
-          expect(stageOf().failure).toBeNull();
-          observeSandboxSetup([sandboxHostEntry(NEW_HOST_ID, null)], new Set());
-          await deps.sleep(ms);
-        },
-      });
-      expect(auth.listReads).toBeGreaterThan(1);
-      if (guestConfigured) expect(stageOf().phase).toBe("handoff");
-      else expect(stageOf().failure?.kind).toBe("settings");
-    },
-  );
-
-  it("admits a fresh ready guest after reconnect on a legacy host", async () => {
-    useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
-    const { auth, deps } = harness(
-      {
-        lists: [
-          listOf(
-            row({ state: "awake", guestConfigured: true, phase: "ready" }),
-          ),
-        ],
-        entries: [DIALABLE],
-      },
-      true,
-    );
-    observeSandboxSetup([offline], new Set());
-    observeSandboxSetup([sandboxHostEntry(NEW_HOST_ID, null)], new Set());
-    await run(false, deps);
-    expect(auth.listReads).toBe(1);
-    expect(stageOf().phase).toBe("handoff");
-  });
-
-  it("does not accept a replacement host's guest answer", async () => {
-    useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
-    const { deps } = harness(
-      {
-        lists: [
-          listOf(
-            row({
-              state: "awake",
-              hostId: "another-host",
-              guestConfigured: true,
-            }),
-          ),
-        ],
-      },
-      true,
-    );
-    await run(false, {
-      ...deps,
-      sleep: () => deps.sleep(STAGED_CREATE_BUDGET_MS),
-    });
-    expect(stageOf().failure?.kind).toBe("timed-out");
-  });
-
-  it("holds a settings receipt when the host goes offline during its read", async () => {
-    useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
-    const { deps } = harness({}, true);
-    const readSettings = vi.fn(() => {
-      observeSandboxSetup([offline], new Set());
-      return Promise.resolve(LEGACY_READY_SETTINGS);
-    });
-    await run(false, {
-      ...deps,
-      readSettings,
-      sleep: () => deps.sleep(STAGED_CREATE_BUDGET_MS),
-    });
-    expect(readSettings).toHaveBeenCalledTimes(1);
-    expect(stageOf().failure?.kind).toBe("timed-out");
-  });
-
-  it("keeps polling until the host is dialable, then hands off", async () => {
-    useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
-    const { directory, deps, clock } = harness(
-      { entries: [null, null, DIALABLE] },
-      true,
-    );
-
-    await run(false, deps);
-
-    expect(clock.sleeps).toBe(2);
-    expect(directory.lookups).toBe(4);
-    expect(stageOf().phase).toBe("handoff");
-  });
-
-  it("fails with the settings code when the sandbox is awake but its settings did not apply, and does not hand off", async () => {
-    useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
-    const { deps } = harness(
-      {
-        lists: [
-          listOf(
-            row({
-              state: "awake",
-              guestConfigured: false,
-              failureCode: "SETTINGS_SYNC_FAILED",
-            }),
-          ),
-        ],
-      },
-      true,
-    );
-
-    await run(false, deps);
-
-    expect(stageOf().failure).toEqual({
-      kind: "settings",
-      code: "SETTINGS_SYNC_FAILED",
-      steps: { applied: [], notApplied: ["Sandbox setup"] },
-    });
-    expect(stageOf().phase).toBe("creating");
-    expect(useSurfaceHostSelectionStore.getState().selections).toEqual({});
-  });
-
-  describe("with the host's environment status", () => {
-    interface StatusItem {
-      readonly kind: string;
-      readonly key: string;
-      readonly os: string;
-      readonly desiredRevision: number;
-      readonly status: string;
-      readonly code: string;
-      readonly args: Readonly<Record<string, null>>;
-      readonly brokerEnforced: null;
-      readonly minimumHostVersion: null;
-      readonly appliedAs: null;
-    }
-    const item = (kind: string, key: string, status: string): StatusItem => ({
-      kind,
-      key,
-      os: "any",
-      desiredRevision: 3,
-      status,
-      code: "ok",
-      args: { exitStatus: null, stage: null, durationMs: null, kind: null },
-      brokerEnforced: null,
-      minimumHostVersion: null,
-      appliedAs: null,
-    });
-    const statusOf = (
-      receivedRevision: number | null,
-      items: readonly StatusItem[],
-    ) =>
-      environmentStatusResponseSchemaV11.parse({
-        principal: { kind: "personal" },
-        reachability: "connected",
-        bindingGeneration: 1,
-        desiredRevision: receivedRevision,
-        receivedRevision,
-        appliedRevision: receivedRevision,
-        receiptAgeMs: 0,
-        remoteAccess: "on",
-        pendingUploads: [],
-        setup: null,
-        items,
-      });
-    const settleWith = async (
-      answer: StagedSandboxRunDeps["readSettings"],
-    ): Promise<void> => {
-      useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
-      const { deps } = harness({}, true);
-      await run(false, { ...deps, readSettings: answer });
-    };
-    const pollList = async (
-      auth: RunHarness["auth"],
-      deps: StagedSandboxRunDeps,
-    ): Promise<void> => {
-      await deps.sleep(2_000);
-      await deps.queryClient.fetchQuery({
-        ...sandboxListQueryOptions(auth, deps.userId, true),
-        staleTime: 0,
-      });
-    };
-
-    it("shows the awake step for an awake row whose guest has not reported, and hands nothing off", async () => {
-      useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
-      const { deps } = harness(
-        { lists: [listOf(row({ state: "awake" }))] },
-        true,
-      );
-      const readSettings = vi.fn(() => Promise.resolve("unsupported" as const));
-
-      await run(false, {
-        ...deps,
-        readSettings,
-        sleep: () => deps.sleep(STAGED_CREATE_BUDGET_MS),
-      });
-
-      expect(stageOf().step).toBe("applying");
-      expect(stageOf().phase).not.toBe("handoff");
-      expect(readSettings).not.toHaveBeenCalled();
-    });
-
-    it.each(["Cancel", "a host change"])(
-      "does not write the awake step when %s lands during the list read",
-      async (change) => {
-        useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
-        const { auth, deps } = harness(
-          { lists: [listOf(row({ state: "awake" }))] },
-          true,
-        );
-        const held = Promise.withResolvers<SandboxListFetchResult>();
-        const listed = Promise.withResolvers<void>();
-        const read = auth.listSandboxes.bind(auth);
-        vi.spyOn(auth, "listSandboxes").mockImplementation(() => {
-          if (auth.requests.length === 0) return read();
-          listed.resolve();
-          return held.promise;
-        });
-        const running = run(false, {
-          ...deps,
-          sleep: () => deps.sleep(STAGED_CREATE_BUDGET_MS),
-        });
-        await listed.promise;
-        const store = useStagedSandboxStore.getState();
-        if (change === "Cancel") store.cancel(surfaceKey);
-        const changed =
-          change === "Cancel"
-            ? Promise.resolve()
-            : store.pick(surfaceKey, RESTING, RESTING.hostId);
-        held.resolve(listOf(row({ state: "awake" })));
-        await Promise.all([running, changed]);
-
-        expect(readStagedSandbox(surfaceKey)?.step).not.toBe("applying");
-      },
-    );
-
-    it("does not accept a matching ready row when the list read was not admitted", async () => {
-      useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
-      const { deps } = harness({}, true);
-      observeSandboxSetup([offline], new Set());
-      observeSandboxSetup([sandboxHostEntry(NEW_HOST_ID, null)], new Set());
-      const record = vi
-        .spyOn(setupEvidence, "recordSetupRead")
-        .mockImplementation(() => undefined);
-      onTestFinished(() => record.mockRestore());
-      const readSettings = vi.fn(() => Promise.resolve("unsupported" as const));
-
-      await run(false, {
-        ...deps,
-        readSettings,
-        sleep: () => deps.sleep(STAGED_CREATE_BUDGET_MS),
-      });
-
-      expect(readSettings).not.toHaveBeenCalled();
-      expect(stageOf().phase).not.toBe("handoff");
-      expect(
-        useSurfaceHostSelectionStore.getState().selections[surfaceKey],
-      ).toBeUndefined();
-    });
-
-    it("hands an admitted ready guest to a host that answers the settings read as unsupported, as main does", async () => {
-      useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
-      const { deps } = harness({}, true);
-      observeSandboxSetup([offline], new Set());
-      observeSandboxSetup([sandboxHostEntry(NEW_HOST_ID, null)], new Set());
-
-      await run(false, {
-        ...deps,
-        readSettings: () => Promise.resolve("unsupported"),
-        sleep: () => deps.sleep(STAGED_CREATE_BUDGET_MS),
-      });
-
-      expect(stageOf().phase).toBe("handoff");
-      expect(
-        useSurfaceHostSelectionStore.getState().selections[surfaceKey],
-      ).toBe(NEW_HOST_ID);
-    });
-
-    it("releases once when several fresh matching reads stay ready during the first slow settings read", async () => {
-      useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
-      const readyList = () =>
-        listOf(row({ state: "awake", guestConfigured: true, phase: "ready" }));
-      const { auth, deps, clock } = harness(
-        { lists: [readyList(), readyList(), readyList(), readyList()] },
-        true,
-      );
-      const settingsStarted = Promise.withResolvers<void>();
-      const settingsAnswer =
-        Promise.withResolvers<typeof LEGACY_READY_SETTINGS>();
-      const readSettings = vi.fn(() => {
-        settingsStarted.resolve();
-        return settingsAnswer.promise;
-      });
-      const running = run(false, { ...deps, readSettings });
-      await settingsStarted.promise;
-      const startedAt = clock.now;
-
-      await pollList(auth, deps);
-      await pollList(auth, deps);
-      await pollList(auth, deps);
-      expect(clock.now - startedAt).toBe(6_000);
-      settingsAnswer.resolve(LEGACY_READY_SETTINGS);
-      await running;
-
-      expect(stageOf().phase).toBe("handoff");
-      expect(
-        useSurfaceHostSelectionStore.getState().selections[surfaceKey],
-      ).toBe(NEW_HOST_ID);
-      expect(readSettings).toHaveBeenCalledTimes(1);
-      expect(auth.listReads).toBe(4);
-      const readsAtHandoff = auth.listReads;
-      await run(false, { ...deps, readSettings });
-      expect(auth.listReads).toBe(readsAtHandoff);
-    });
-
-    it("waits for a second settings read after readiness drops and returns during the first", async () => {
-      useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
-      const readyList = () =>
-        listOf(row({ state: "awake", guestConfigured: true, phase: "ready" }));
-      const failedList = () =>
-        listOf(row({ state: "awake", guestConfigured: false, phase: "ready" }));
-      const { auth, deps, clock } = harness(
-        { lists: [readyList(), failedList(), readyList(), readyList()] },
-        true,
-      );
-      const firstStarted = Promise.withResolvers<void>();
-      const firstAnswer = Promise.withResolvers<typeof LEGACY_READY_SETTINGS>();
-      const secondStarted = Promise.withResolvers<void>();
-      const secondAnswer =
-        Promise.withResolvers<typeof LEGACY_READY_SETTINGS>();
-      let settingsReads = 0;
-      const readSettings = vi.fn(() => {
-        settingsReads += 1;
-        if (settingsReads === 1) {
-          firstStarted.resolve();
-          return firstAnswer.promise;
-        }
-        secondStarted.resolve();
-        return secondAnswer.promise;
-      });
-      const running = run(false, { ...deps, readSettings });
-      await firstStarted.promise;
-      const startedAt = clock.now;
-
-      await pollList(auth, deps);
-      await pollList(auth, deps);
-      expect(clock.now - startedAt).toBe(4_000);
-      firstAnswer.resolve(LEGACY_READY_SETTINGS);
-      await secondStarted.promise;
-      expect(stageOf().phase).not.toBe("handoff");
-      expect(
-        useSurfaceHostSelectionStore.getState().selections[surfaceKey],
-      ).toBeUndefined();
-      expect(readSettings).toHaveBeenCalledTimes(2);
-
-      secondAnswer.resolve(LEGACY_READY_SETTINGS);
-      await running;
-
-      expect(stageOf().phase).toBe("handoff");
-      expect(
-        useSurfaceHostSelectionStore.getState().selections[surfaceKey],
-      ).toBe(NEW_HOST_ID);
-      expect(readSettings).toHaveBeenCalledTimes(2);
-    });
-
-    it.each([
-      { transition: "E1 -> E2" as const, answerKind: "ready" as const },
-      { transition: "E1 -> E2" as const, answerKind: "unsupported" as const },
-      { transition: "E1 -> E2 -> E1" as const, answerKind: "ready" as const },
-      {
-        transition: "E1 -> E2 -> E1" as const,
-        answerKind: "unsupported" as const,
-      },
-    ])(
-      "discards an in-flight $answerKind settings answer when host registration moves $transition and waits for a fresh read on the current registration",
-      async ({ transition, answerKind }) => {
-        useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
-        const entryE1 = sandboxHostEntry(NEW_HOST_ID, null);
-        const entryE2 = {
-          ...entryE1,
-          websocketUrl: "wss://relay-e2.invalid/attach",
-        };
-        let liveEntry = entryE1;
-        const { directory, deps, clock } = harness(
-          { entries: [entryE1] },
-          true,
-        );
-        vi.spyOn(directory, "findById").mockImplementation(() => liveEntry);
-        const answerValue =
-          answerKind === "ready"
-            ? LEGACY_READY_SETTINGS
-            : ("unsupported" as const);
-        const secondStarted = Promise.withResolvers<void>();
-        const secondAnswer = Promise.withResolvers<typeof answerValue>();
-        let calls = 0;
-        const readSettings = vi.fn(() => {
-          calls += 1;
-          if (calls === 1) {
-            if (transition === "E1 -> E2") {
-              liveEntry = entryE2;
-              observeSandboxSetup([entryE2], new Set());
-            } else {
-              observeSandboxSetup([entryE2], new Set());
-              observeSandboxSetup([entryE1], new Set());
-            }
-            return Promise.resolve(answerValue);
-          }
-          secondStarted.resolve();
-          return secondAnswer.promise;
-        });
-
-        const running = run(false, { ...deps, readSettings });
-        const outcome = await Promise.race([
-          secondStarted.promise.then(() => "reread-started" as const),
-          running.then(() => "run-settled-without-reread" as const),
-        ]);
-        expect(
-          outcome,
-          "handed off on replaced registration without re-reading",
-        ).toBe("reread-started");
-
-        expect(readSettings).toHaveBeenCalledTimes(2);
-        expect(clock.sleeps).toBe(0);
-        expect(stageOf().phase).not.toBe("handoff");
-        expect(
-          useSurfaceHostSelectionStore.getState().selections[surfaceKey],
-        ).toBeUndefined();
-
-        secondAnswer.resolve(answerValue);
-        await running;
-
-        expect(stageOf().phase).toBe("handoff");
-        expect(
-          useSurfaceHostSelectionStore.getState().selections[surfaceKey],
-        ).toBe(NEW_HOST_ID);
-        expect(readSettings).toHaveBeenCalledTimes(2);
-      },
-    );
-
-    it("discards a ready settings answer when the directory changes after validation", async () => {
-      useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
-      const entryE1 = sandboxHostEntry(NEW_HOST_ID, null);
-      const entryE2 = {
-        ...entryE1,
-        websocketUrl: "wss://relay-e2.invalid/attach",
-      };
-      let liveEntry = entryE1;
-      const { directory, deps } = harness({ entries: [entryE1] }, true);
-      vi.spyOn(directory, "findById").mockImplementation(() => liveEntry);
-      const firstStarted = Promise.withResolvers<void>();
-      const firstAnswer = Promise.withResolvers<typeof LEGACY_READY_SETTINGS>();
-      const secondStarted = Promise.withResolvers<void>();
-      const secondAnswer =
-        Promise.withResolvers<typeof LEGACY_READY_SETTINGS>();
-      onTestFinished(() => {
-        firstAnswer.resolve(LEGACY_READY_SETTINGS);
-        secondAnswer.resolve(LEGACY_READY_SETTINGS);
-      });
-      let calls = 0;
-      const readSettings = vi.fn(() => {
-        calls += 1;
-        if (calls === 1) {
-          firstStarted.resolve();
-          return firstAnswer.promise;
-        }
-        secondStarted.resolve();
-        return secondAnswer.promise;
-      });
-      const running = run(false, { ...deps, readSettings });
-      await firstStarted.promise;
-
-      firstAnswer.resolve(LEGACY_READY_SETTINGS);
-      queueMicrotask(() => {
-        liveEntry = entryE2;
-        observeSandboxSetup([entryE2], new Set());
-      });
-      const outcome = await Promise.race([
-        secondStarted.promise.then(() => "reread-started" as const),
-        running.then(() => "run-settled-without-reread" as const),
-      ]);
-      expect(
-        outcome,
-        "consumed a ready answer after the directory published a new registration",
-      ).toBe("reread-started");
-      expect(stageOf().phase).not.toBe("handoff");
-      expect(stageOf().failure).toBeNull();
-      expect(
-        useSurfaceHostSelectionStore.getState().selections[surfaceKey],
-      ).toBeUndefined();
-
-      secondAnswer.resolve(LEGACY_READY_SETTINGS);
-      await running;
-      expect(stageOf().phase).toBe("handoff");
-      expect(
-        useSurfaceHostSelectionStore.getState().selections[surfaceKey],
-      ).toBe(NEW_HOST_ID);
-      expect(readSettings).toHaveBeenCalledTimes(2);
-    });
-
-    it("does not fail the stage on an in-flight failed settings receipt from a replaced registration", async () => {
-      useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
-      const entryE1 = sandboxHostEntry(NEW_HOST_ID, null);
-      const entryE2 = {
-        ...entryE1,
-        websocketUrl: "wss://relay-e2.invalid/attach",
-      };
-      let liveEntry = entryE1;
-      const { directory, deps } = harness({ entries: [entryE1] }, true);
-      vi.spyOn(directory, "findById").mockImplementation(() => liveEntry);
-      let calls = 0;
-      const readSettings = vi.fn(() => {
-        calls += 1;
-        if (calls === 1) {
-          liveEntry = entryE2;
-          observeSandboxSetup([entryE2], new Set());
-          return Promise.resolve(
-            statusOf(5, [item("mcp_server", "github", "failed")]),
-          );
-        }
-        return Promise.resolve(LEGACY_READY_SETTINGS);
-      });
-
-      await run(false, { ...deps, readSettings });
-
-      expect(readSettings).toHaveBeenCalledTimes(2);
-      expect(stageOf().failure).toBeNull();
-      expect(stageOf().phase).toBe("handoff");
-    });
-
-    const invalidatingLists: ReadonlyArray<
-      readonly [string, SandboxSummary[][]]
-    > = [
-      ["removal", [[]]],
-      [
-        "replacement sandbox on the same host",
-        [
-          [
-            row({
-              id: "sbx_replacement",
-              state: "awake",
-              guestConfigured: true,
-              phase: "ready",
-            }),
-          ],
-        ],
-      ],
-      [
-        "replacement host",
-        [
-          [
-            row({
-              id: "sbx_replacement",
-              hostId: "other-host",
-              state: "awake",
-              guestConfigured: true,
-              phase: "ready",
-            }),
-          ],
-        ],
-      ],
-      [
-        "removal followed by an identical ready pair",
-        [
-          [],
-          [
-            row({
-              state: "awake",
-              guestConfigured: true,
-              phase: "ready",
-            }),
-          ],
-        ],
-      ],
-    ];
-
-    it.each(invalidatingLists)(
-      "holds the settings completion during a fresh list %s",
-      async (_label, answers) => {
-        useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
-        const ready = row({
-          state: "awake",
-          guestConfigured: true,
-          phase: "ready",
-        });
-        const { auth, deps } = harness(
-          {
-            lists: [
-              listOf(ready),
-              ...answers.map((sandboxes) => ({
-                kind: "ok" as const,
-                response: { sandboxes },
-              })),
-            ],
-          },
-          true,
-        );
-        const readSettings = vi.fn(async () => {
-          for (let index = 0; index < answers.length; index += 1) {
-            await deps.queryClient.fetchQuery({
-              ...sandboxListQueryOptions(auth, deps.userId, true),
-              staleTime: 0,
-            });
-          }
-          return LEGACY_READY_SETTINGS;
-        });
-
-        await run(false, {
-          ...deps,
-          readSettings,
-          sleep: () => deps.sleep(STAGED_CREATE_BUDGET_MS),
-        });
-
-        expect(readSettings).toHaveBeenCalledTimes(1);
-        expect(auth.listReads).toBeGreaterThan(1);
-        expect(stageOf().phase).not.toBe("handoff");
-        expect(
-          useSurfaceHostSelectionStore.getState().selections[surfaceKey],
-        ).toBeUndefined();
-      },
-    );
-
-    it.each([
-      { ask: "message", openTerminal: false },
-      { ask: "terminal", openTerminal: true },
-    ])(
-      "gives no hand-off, host pin or terminal request when the row is removed, not returned, while the settings read is out ($ask)",
-      async ({ openTerminal }) => {
-        useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
-        useStagedSandboxStore.getState().report(surfaceKey, { openTerminal });
-        const { auth, deps } = harness(
-          {
-            lists: [
-              listOf(
-                row({ state: "awake", guestConfigured: true, phase: "ready" }),
-              ),
-              { kind: "ok" as const, response: { sandboxes: [] } },
-            ],
-          },
-          true,
-        );
-        const readSettings = vi.fn(async () => {
-          await deps.queryClient.fetchQuery({
-            ...sandboxListQueryOptions(auth, deps.userId, true),
-            staleTime: 0,
-          });
-          return LEGACY_READY_SETTINGS;
-        });
-
-        await run(false, {
-          ...deps,
-          readSettings,
-          sleep: () => deps.sleep(STAGED_CREATE_BUDGET_MS),
-        });
-
-        expect(readSettings).toHaveBeenCalledTimes(1);
-        expect(stageOf().phase).not.toBe("handoff");
-        expect(
-          useSurfaceHostSelectionStore.getState().selections[surfaceKey],
-        ).toBeUndefined();
-        expect(useLandingPanelStore.getState().terminalRequest).toBeNull();
-      },
-    );
-
-    it("offline evidence waits through an unreported guest even with ready settings", async () => {
-      useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
-      const { auth, deps } = harness(
-        {
-          lists: [false, null, true].map((guestConfigured) =>
-            listOf(row({ state: "awake", guestConfigured, phase: "ready" })),
-          ),
-          entries: [DIALABLE],
-        },
-        true,
-      );
-      observeSandboxSetup([offline], new Set());
-      const readSettings = vi.fn(() => Promise.resolve(statusOf(5, [])));
-      await run(false, {
-        ...deps,
-        readSettings,
-        sleep: async (ms) => {
-          observeSandboxSetup([sandboxHostEntry(NEW_HOST_ID, null)], new Set());
-          await deps.sleep(ms);
-        },
-      });
-      expect(auth.listReads, "unreported guest released send").toBe(3);
-      expect(readSettings).toHaveBeenCalledTimes(1);
-      expect(stageOf().phase).toBe("handoff");
-    });
-
-    it("does not hand off when a fresh true guest report still has a non-ready phase", async () => {
-      useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
-      const { auth, deps } = harness(
-        {
-          lists: [
-            listOf(
-              row({ state: "awake", guestConfigured: false, phase: "ready" }),
-            ),
-            listOf(
-              row({ state: "awake", guestConfigured: true, phase: "starting" }),
-            ),
-          ],
-          entries: [DIALABLE],
-        },
-        true,
-      );
-      observeSandboxSetup([offline], new Set());
-      const readSettings = vi.fn(() => Promise.resolve(LEGACY_READY_SETTINGS));
-
-      await run(false, {
-        ...deps,
-        readSettings,
-        sleep: async (ms) => {
-          observeSandboxSetup([sandboxHostEntry(NEW_HOST_ID, null)], new Set());
-          await deps.sleep(ms);
-        },
-      });
-
-      expect(auth.listReads).toBeGreaterThan(1);
-      expect(readSettings).not.toHaveBeenCalled();
-      expect(stageOf().phase).not.toBe("handoff");
-    });
-
-    it("fails with the failed step named, never a raw item key, when an MCP server did not apply", async () => {
-      await settleWith(() =>
-        Promise.resolve(
-          statusOf(5, [
-            item("secret", "sec-1", "applied"),
-            item("mcp_server", "github", "failed"),
-          ]),
-        ),
-      );
-
-      expect(stageOf().failure).toMatchObject({
-        kind: "settings",
-        steps: { applied: ["Secrets"], notApplied: ["MCP servers"] },
-      });
-      expect(stageOf().phase).toBe("creating");
-    });
-
-    it("hands off past a key the sandbox does not use: not_used is neither a failure nor a wait", async () => {
-      await settleWith(() =>
-        Promise.resolve(
-          statusOf(5, [
-            item("env_override", "claude:ANTHROPIC_API_KEY", "not_used"),
-            item("variable", "REGION", "applied"),
-          ]),
-        ),
-      );
-
-      expect(stageOf().phase).toBe("handoff");
-      expect(stageOf().failure).toBeNull();
-    });
-
-    /** Resumes a person's own awake sandbox that stopped sharing, whose status reads Local with `setup`. */
-    const resumeLocalWith = async (
-      setup: EnvironmentStatusResponseV11["setup"],
-    ): Promise<void> => {
-      useStagedSandboxStore.getState().stage(surfaceKey, RESTING);
-      const { deps } = harness(
-        {
-          lists: [
-            listOf(
-              sandboxSummaryFixture({
-                id: "sbx_resting",
-                hostId: "host-resting",
-                state: "awake",
-                guestConfigured: true,
-                phase: "ready",
-              }),
-            ),
-          ],
-          entries: [{ ...DIALABLE, hostId: "host-resting" }],
-        },
-        true,
-      );
-      await run(false, {
-        ...deps,
-        readSettings: () =>
-          Promise.resolve({
-            ...statusOf(null, []),
-            principal: null,
-            bindingGeneration: null,
-            desiredRevision: null,
-            sandboxSettingsOperationId: null,
-            planes: { records: "stopped", broker: "stopped", room: "stopped" },
-            setup,
-          }),
-      });
-    };
-
-    it("hands off a person's own sandbox that stopped sharing, being resumed: Local has no settings to wait for", async () => {
-      await resumeLocalWith(null);
-
-      expect(stageOf()).toMatchObject({
-        phase: "handoff",
-        createdSandboxId: "sbx_resting",
-        step: "delivering",
-        failure: null,
-      });
-    });
-
-    it.each([
-      { stage: "moving_settings", state: "running" },
-      { stage: "applying", state: "running" },
-    ] as const)(
-      "holds the send at applying while a Move at $stage runs on a resumed Local sandbox",
-      async (setup) => {
-        await resumeLocalWith(setup);
-
-        expect(stageOf().phase).not.toBe("handoff");
-        expect(stageOf().failure).toEqual({
-          kind: "timed-out",
-          step: "applying",
-        });
-      },
-    );
-
-    it("waits for the current revision even when every item receipt is applied", async () => {
-      useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
-      const { deps, clock } = harness({}, true);
-      const oldReceipt = {
-        ...statusOf(5, [item("variable", "REGION", "applied")]),
-        sandboxSettingsOperationId: "settings-op",
-        desiredRevision: 6,
-        receivedRevision: 6,
-      };
-      let reads = 0;
-
-      await run(false, {
-        ...deps,
-        readSettings: () =>
-          Promise.resolve(
-            reads++ === 0
-              ? oldReceipt
-              : {
-                  ...oldReceipt,
-                  appliedRevision: 6,
-                },
-          ),
-      });
-
-      expect(clock.sleeps).toBe(1);
-      expect(stageOf().phase).toBe("handoff");
-    });
-
-    it("fails a failed applying setup immediately despite old applied item receipts", async () => {
-      useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
-      const { deps, clock } = harness({}, true);
-      const failedSetup = {
-        ...statusOf(5, [item("variable", "REGION", "applied")]),
-        sandboxSettingsOperationId: "settings-op",
-        desiredRevision: 6,
-        setup: { stage: "applying", state: "failed" },
-      };
-
-      await run(false, {
-        ...deps,
-        readSettings: () => Promise.resolve(failedSetup),
-      });
-
-      expect(clock.sleeps).toBe(0);
-      expect(stageOf().failure).toEqual({
-        kind: "settings",
-        code: "SBX-0520",
-        steps: { applied: [], notApplied: ["Sandbox setup"] },
-      });
-      expect(stageOf().phase).toBe("creating");
-    });
-
-    it.each([
-      ["a read that failed", () => Promise.resolve(null)],
-      [
-        "a status before the first revision was received",
-        () => Promise.resolve(statusOf(null, [])),
-      ],
-      [
-        "an explicit settings operation still pending",
-        () =>
-          Promise.resolve({
-            ...statusOf(5, [item("variable", "REGION", "applied")]),
-            sandboxSettingsOperationId: null,
-          }),
-      ],
-      [
-        "a status with no principal, though a received revision is cached",
-        () =>
-          Promise.resolve({
-            ...statusOf(5, [item("variable", "REGION", "applied")]),
-            principal: null,
-          }),
-      ],
-      [
-        "an item with a status this app does not know",
-        () =>
-          Promise.resolve(
-            statusOf(5, [item("variable", "REGION", "some_future_status")]),
-          ),
-      ],
-      [
-        "an item still pending",
-        () =>
-          Promise.resolve(statusOf(5, [item("variable", "REGION", "pending")])),
-      ],
-    ])("holds the send on %s, never handing off", async (_name, answer) => {
-      await settleWith(answer);
-
-      expect(stageOf().phase).not.toBe("handoff");
-      expect(stageOf().failure).toMatchObject({ kind: "timed-out" });
-    });
-  });
-
-  it("fails with the row's code when the sandbox fails after the create was accepted", async () => {
-    useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
-    const { deps } = harness(
-      {
-        lists: [
-          listOf(
-            row({ state: "failed", failureCode: "PROVIDER_CREATE_FAILED" }),
-          ),
-        ],
-      },
-      true,
-    );
-
-    await run(false, deps);
-
-    expect(stageOf().failure).toEqual({
-      kind: "failed",
-      code: "PROVIDER_CREATE_FAILED",
-      step: "booting",
-      gone: false,
-    });
-  });
-
-  it("ignores a failed read of the list and keeps waiting", async () => {
-    useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
-    const { deps, clock } = harness(
-      {
-        lists: [
-          { kind: "network-error", detail: "offline" },
-          listOf(row({ state: "awake", guestConfigured: true })),
-        ],
-      },
-      true,
-    );
-
-    await run(false, deps);
-
-    expect(clock.sleeps).toBe(1);
-    expect(stageOf().phase).toBe("handoff");
-  });
-
-  it("hands off a Windows create beyond six minutes when the catalogue is unavailable", async () => {
-    useStagedSandboxStore.getState().stage(surfaceKey, {
-      kind: "new",
-      configuration: { kind: "personal" },
-      shape: { ...SHAPE, os: "windows" },
-      name: "",
-      wakeString: null,
-    });
-    const creating = row({
-      state: "creating",
-      os: "windows",
-      provider: "gce-windows",
-    });
-    const { auth, deps, clock } = harness({}, true);
-    vi.spyOn(auth, "getSandboxCatalogue").mockResolvedValue({
-      kind: "network-error",
-      detail: "offline",
-    });
-    vi.spyOn(auth, "listSandboxes").mockImplementation(() =>
-      Promise.resolve(
-        listOf(
-          clock.now >= 1_000_000 + 12 * 60_000
-            ? {
-                ...creating,
-                state: "awake",
-                guestConfigured: true,
-                phase: "ready",
-              }
-            : creating,
-        ),
-      ),
-    );
-
-    await run(false, deps);
-
-    expect(clock.now - 1_000_000).toBeGreaterThanOrEqual(12 * 60_000);
-    expect(stageOf().phase).toBe("handoff");
-  });
-
-  it("waits beyond the legacy deadline for a fresh 480 second provider create budget", async () => {
-    useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
-    const { auth, deps, clock } = harness(
-      { lists: [listOf(row({ state: "creating" }))] },
-      true,
-    );
-    vi.spyOn(auth, "getSandboxCatalogue").mockResolvedValue({
-      kind: "ok",
-      catalogue: budgetCatalogue(480_000),
-    });
-    const sleep = deps.sleep;
-    let legacyDeadlinePhase: string | undefined;
-    let legacyDeadlineFailure: object | null | undefined;
-    await run(false, {
-      ...deps,
-      sleep: async (ms) => {
-        await sleep(ms);
-        if (clock.now - 1_000_000 === 360_000) {
-          legacyDeadlinePhase = stageOf().phase;
-          legacyDeadlineFailure = stageOf().failure;
-        }
-      },
-    });
-    expect(legacyDeadlinePhase).toBe("creating");
-    expect(legacyDeadlineFailure).toBeNull();
-    expect(clock.now - 1_000_000).toBe(480_000);
-    expect(stageOf().failure).toEqual({ kind: "timed-out", step: "booting" });
-  });
-
-  it.each([
-    ["rejects", () => Promise.reject(new Error("offline"))],
-    [
-      "answers a network error",
-      () =>
-        Promise.resolve({ kind: "network-error" as const, detail: "offline" }),
-    ],
-  ])(
-    "still sends the create and waits the 360 second floor when the fresh catalogue read %s, after reading the projected context",
-    async (_name, answer) => {
-      useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
-      const { auth, deps, clock } = harness(
-        { lists: [listOf(row({ state: "creating" }))] },
-        true,
-      );
-      const preflight = vi
-        .spyOn(auth, "getSandboxCatalogue")
-        .mockImplementation(answer);
-
-      await run(false, deps);
-
-      expect(preflight).toHaveBeenCalledTimes(1);
-      expect(preflight).toHaveBeenCalledWith({
-        environmentId: null,
-        os: SHAPE.os,
-        cpus: SHAPE.cpus,
-        memoryMb: SHAPE.memoryMb,
-        diskMb: SHAPE.diskMb,
-        region: SHAPE.region,
-      });
-      expect(auth.requests).toHaveLength(1);
-      expect(clock.now - 1_000_000).toBe(STAGED_CREATE_BUDGET_MS);
-      expect(stageOf().createAttempt).toEqual({
-        budgetMs: STAGED_CREATE_BUDGET_MS,
-        startedAt: 1_000_000,
-      });
-      expect(stageOf().failure).toEqual({ kind: "timed-out", step: "booting" });
-    },
-  );
-
-  it.each([
-    [
-      "accepts a late catalogue",
-      (release: (result: SandboxCatalogueFetchResult) => void) =>
-        release({ kind: "ok", catalogue: budgetCatalogue(600_000) }),
-      "success",
-    ],
-    [
-      "accepts a late rejection",
-      (release: (result: SandboxCatalogueFetchResult) => void) =>
-        release({ kind: "network-error", detail: "offline" }),
-      "error",
-    ],
-  ] as const)(
-    "bounds a stalled catalogue preflight at 2000 ms, then creates on the 360 second floor while the shared query still %s",
-    async (_name, settle, queryStatus) => {
-      vi.useFakeTimers();
-      const unhandled: unknown[] = [];
-      const onUnhandled = (reason: unknown) => unhandled.push(reason);
-      process.on("unhandledRejection", onUnhandled);
-      try {
-        useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
-        const { auth, deps, clock } = harness(
-          { lists: [listOf(row({ state: "creating" }))] },
-          true,
-        );
-        let release: (result: SandboxCatalogueFetchResult) => void = () =>
-          undefined;
-        const preflight = vi.spyOn(auth, "getSandboxCatalogue").mockReturnValue(
-          new Promise((resolve) => {
-            release = resolve;
-          }),
-        );
-
-        const running = run(false, deps);
-        await vi.advanceTimersByTimeAsync(1_999);
-        expect(preflight).toHaveBeenCalledTimes(1);
-        expect(auth.requests).toEqual([]);
-        await vi.advanceTimersByTimeAsync(1);
-        expect(auth.requests).toHaveLength(1);
-        await running;
-
-        expect(clock.now - 1_000_000).toBe(STAGED_CREATE_BUDGET_MS);
-        expect(stageOf().createAttempt).toEqual({
-          budgetMs: STAGED_CREATE_BUDGET_MS,
-          startedAt: 1_000_000,
-        });
-
-        // The query was not cancelled: the late answer still lands in it.
-        settle(release);
-        await vi.advanceTimersByTimeAsync(0);
-        const [query] = deps.queryClient.getQueryCache().getAll();
-        expect(query.state.status).toBe(queryStatus);
-        expect(unhandled).toEqual([]);
-      } finally {
-        process.off("unhandledRejection", onUnhandled);
-        vi.useRealTimers();
-      }
-    },
-  );
-
-  it("times out when the budget runs out with the sandbox still on its way", async () => {
-    useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
-    const { auth, deps, clock } = harness(
-      { lists: [listOf(row({ state: "creating" }))] },
-      true,
-    );
-
-    await run(false, deps);
-
-    expect(stageOf().failure).toEqual({ kind: "timed-out", step: "booting" });
-    expect(stageOf().phase).toBe("creating");
-    // The clock only moves by the loop's own sleeps: 360 s of 2 s polls.
-    expect(clock.now - 1_000_000).toBe(STAGED_CREATE_BUDGET_MS);
-    expect(auth.listReads).toBe(STAGED_CREATE_BUDGET_MS / 2_000);
-  });
-
-  it("stops reporting when the stage was cancelled during the wait", async () => {
-    useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
-    const { deps } = harness(
-      { lists: [listOf(row({ state: "creating" }))] },
-      true,
-    );
-    const sleep = deps.sleep;
-    let cancelled = false;
-    const cancelling: StagedSandboxRunDeps = {
-      ...deps,
-      sleep: (ms) => {
-        if (!cancelled) {
-          cancelled = true;
-          useStagedSandboxStore.getState().cancel(surfaceKey);
-        }
-        return sleep(ms);
-      },
-    };
-
-    await run(false, cancelling);
-
-    expect(stageOf()).toMatchObject({ phase: "staged", failure: null });
   });
 });
 
@@ -3981,21 +2502,21 @@ describe("runStagedSandbox for a pending send that holds a durable Stop", () => 
     async (change) => {
       await pendingOwnerWith(false);
       const store = useStagedSandboxStore.getState();
-      store.stage(surfaceKey, PERSONAL_NEW);
+      store.stage(surfaceKey, TEAM_NEW);
       const preflight = Promise.withResolvers<void>();
-      const catalogue = Promise.withResolvers<SandboxCatalogueFetchResult>();
-      const catalogueAnswer: SandboxCatalogueFetchResult = {
-        kind: "ok",
-        catalogue: { providers: [] },
+      const environment = Promise.withResolvers<TeamEnvironmentFetchResult>();
+      const environmentAnswer = {
+        kind: "ok" as const,
+        environmentId: "env-acme",
       };
-      onTestFinished(() => catalogue.resolve(catalogueAnswer));
+      onTestFinished(() => environment.resolve(environmentAnswer));
       const { auth, deps } = harness({}, true);
       const generation = vi
         .spyOn(auth, "getAccountGeneration")
         .mockReturnValue(1);
-      vi.spyOn(auth, "getSandboxCatalogue").mockImplementationOnce(() => {
+      vi.spyOn(auth, "getTeamEnvironment").mockImplementationOnce(() => {
         preflight.resolve();
-        return catalogue.promise;
+        return environment.promise;
       });
       const running = run(false, { ...deps, userId: "user-1" });
       await preflight.promise;
@@ -4014,7 +2535,7 @@ describe("runStagedSandbox for a pending send that holds a durable Stop", () => 
         generation.mockReturnValue(2);
       }
       store.clearAll();
-      catalogue.resolve(catalogueAnswer);
+      environment.resolve(environmentAnswer);
       await running;
 
       expect(stageOf().clientRequestId).toBe(requestId);
@@ -4321,6 +2842,26 @@ describe("settleVerdict", () => {
 });
 
 describe("retained create attempt", () => {
+  /** Puts the case on a pending send of the signed-in owner, held by this window. */
+  async function holdPendingSendSurface(sendId: string): Promise<void> {
+    surfaceKey = pendingSendSurfaceKey(sendId);
+    useAuthStore
+      .getState()
+      .setSignedIn(
+        { userId: "user-1", userName: "U", email: "u@example.com" },
+        { userId: "user-1", username: "U" },
+        [],
+      );
+    onTestFinished(() => useAuthStore.getState().setSignedOut());
+    usePendingSandboxSendStore.getState().add(pendingSend({ id: sendId }));
+    onTestFinished(() => {
+      usePendingSandboxSendStore.setState({ sends: {} });
+    });
+    const ownership = holdPendingSandboxSendOwnership(sendId);
+    onTestFinished(ownership.release);
+    await ownership.ready;
+  }
+
   it("waits for a known created row through catalogue outage under the retained bound", async () => {
     retainStartedAttempt(480_000);
     useStagedSandboxStore.getState().setTarget(surfaceKey, TEAM_NEW);
@@ -4366,23 +2907,7 @@ describe("retained create attempt", () => {
   });
 
   it("persists the post-preflight origin through the pending-stage serialized reload path", async () => {
-    const sendId = "attempt-origin";
-    surfaceKey = pendingSendSurfaceKey(sendId);
-    useAuthStore
-      .getState()
-      .setSignedIn(
-        { userId: "user-1", userName: "U", email: "u@example.com" },
-        { userId: "user-1", username: "U" },
-        [],
-      );
-    onTestFinished(() => useAuthStore.getState().setSignedOut());
-    usePendingSandboxSendStore.getState().add(pendingSend({ id: sendId }));
-    onTestFinished(() => {
-      usePendingSandboxSendStore.setState({ sends: {} });
-    });
-    const ownership = holdPendingSandboxSendOwnership(sendId);
-    onTestFinished(ownership.release);
-    await ownership.ready;
+    await holdPendingSendSurface("attempt-origin");
     retainStartedAttempt(480_000);
     const storage = createPendingStageStorage();
     const name = persistKey(STORE_KEYS.stagedSandboxSend);
@@ -4414,6 +2939,66 @@ describe("retained create attempt", () => {
       startedAt: 1_000_000,
     });
   });
+
+  it.each([
+    ["before the catalogue answered", 50_000, STAGED_CREATE_BUDGET_MS],
+    ["after the catalogue raised it", 200_000, 480_000],
+  ])(
+    "a reload %s waits out the stored bound without asking again",
+    async (_name, reloadsAfterMs, storedMs) => {
+      const sendId = `attempt-reload-${storedMs}`;
+      await holdPendingSendSurface(sendId);
+      useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
+      const catalogue = Promise.withResolvers<SandboxCatalogueFetchResult>();
+      const answer = {
+        kind: "ok" as const,
+        catalogue: budgetCatalogue(480_000),
+      };
+      onTestFinished(() => catalogue.resolve(answer));
+      const { auth, deps, clock } = harness(
+        { lists: [listOf(row({ state: "creating" }))] },
+        true,
+      );
+      const read = vi
+        .spyOn(auth, "getSandboxCatalogue")
+        .mockReturnValue(catalogue.promise);
+      const storage = createPendingStageStorage();
+      const name = persistKey(STORE_KEYS.stagedSandboxSend);
+      const atReload: string[] = [];
+      const { sleep } = deps;
+      await run(false, {
+        ...deps,
+        userId: "user-1",
+        sleep: async (ms) => {
+          await sleep(ms);
+          if (clock.now === 1_000_000 + 100_000) catalogue.resolve(answer);
+          if (clock.now !== 1_000_000 + reloadsAfterMs) return;
+          const stored = storage.getItem(name);
+          if (typeof stored === "string") atReload.push(stored);
+        },
+      });
+      expect(atReload).toHaveLength(1);
+
+      useStagedSandboxStore.setState({
+        bySurface: { [surfaceKey]: { ...stageOf(), createAttempt: null } },
+      });
+      createPendingStageStorage().setItem(name, atReload[0]);
+      await useStagedSandboxStore.persist.rehydrate();
+      const attempt = { budgetMs: storedMs, startedAt: 1_000_000 };
+      expect(stageOf()).toMatchObject({
+        phase: "creating",
+        failure: null,
+        createAttempt: attempt,
+      });
+      clock.now = 1_000_000 + reloadsAfterMs;
+      await resumeRetained({ ...deps, userId: "user-1" });
+
+      expect(clock.now - 1_000_000).toBe(storedMs);
+      expect(stageOf().createAttempt).toEqual(attempt);
+      expect(read).toHaveBeenCalledTimes(1);
+      expect(auth.requests).toHaveLength(1);
+    },
+  );
 
   it("Keep waiting resets only the driver origin while retaining the original create bound", async () => {
     retainStartedAttempt(480_000);
@@ -4733,6 +3318,68 @@ describe("a setup draft's own stage once its draft is gone", () => {
     expect(failures).toEqual([{ kind: "settings", ownerLive: false }]);
     expect(auth.verbs).toEqual([{ sandboxId: SANDBOX_ID, verb: "stop" }]);
   });
+
+  it.each([
+    [
+      "a bot another composer sent to it",
+      (): void => {
+        markSentToSandbox(NEW_HOST_ID);
+      },
+    ],
+    [
+      "a draft of a task held on it",
+      (): void => {
+        const drafts = useNewConversationModalStore.getState();
+        drafts.setContent("task-in-use", {
+          type: "doc",
+          content: [
+            { type: "paragraph", content: [{ type: "text", text: "hi" }] },
+          ],
+        });
+        drafts.setPlacedHost("task-in-use", {
+          hostId: NEW_HOST_ID,
+          chosenBy: "hold",
+        });
+      },
+    ],
+  ])(
+    "keeps the sandbox a create made when %s while it was being made, though the draft's tab closed",
+    async (_label, putInUse) => {
+      onTestFinished(() => {
+        resetHostConnectionRegistryForTest();
+        useNewConversationModalStore.getState().resetForTests();
+      });
+      installHostConnectionRegistrySource({
+        directory: {
+          findById: (hostId) =>
+            hostId === NEW_HOST_ID
+              ? sandboxHostEntryFixture(NEW_HOST_ID, "awake", false)
+              : null,
+          onDirectoryChanged: () => ({ dispose: () => undefined }),
+        },
+        leases: null,
+      });
+      const unmount = openSetupDraft(PERSONAL_NEW);
+      const { auth, deps } = harness(
+        {
+          createSandbox: () => {
+            closeDraftTab(unmount);
+            putInUse();
+            return created;
+          },
+          lists: [SETTINGS_FAILED],
+        },
+        true,
+      );
+      const removed = stageRemoved();
+
+      await runOwnStage(deps);
+      await removed;
+      await releaseStopsSettled(deps);
+
+      expect(auth.verbs).toEqual([]);
+    },
+  );
 
   it("stops the sandbox, removes the stage and refreshes what the line's Stop refreshes when the run stopped short while the draft was open and its tab closes after", async () => {
     const unmount = openSetupDraft(PERSONAL_NEW);
@@ -5086,6 +3733,7 @@ describe("a setup draft's own stage once its draft is gone", () => {
         ownerId: DRAFT_ID,
         claimsSend: true,
         chooseAnotherHostLabel: "Use This computer",
+        onChooseModel: undefined,
       });
       return createElement(
         "div",
@@ -5448,5 +4096,516 @@ describe("waking an existing sandbox for a pending send", () => {
     expect(
       usePendingSandboxSendStore.getState().sends[id]?.delivery,
     ).toBeNull();
+  });
+});
+
+describe("runStagedSandbox just after a wake", () => {
+  const offline = offlineSandboxHost(NEW_HOST_ID);
+  const unreported = () => listOf(row({ state: "awake" }));
+  const ready = () =>
+    listOf(row({ state: "awake", guestConfigured: true, phase: "ready" }));
+
+  interface Pause {
+    readonly ms: number;
+    /** How long `applying` had run when the pause began. */
+    readonly applyingFor: number | null;
+  }
+
+  /** A run to its end, with every pause it took; `stop` cancels the stage. */
+  async function pausesOfRun(
+    built: RunHarness,
+    deps: StagedSandboxRunDeps,
+    stop: (pauses: readonly Pause[]) => boolean,
+  ): Promise<Pause[]> {
+    const pauses: Pause[] = [];
+    await run(false, {
+      ...deps,
+      sleep: (ms) => {
+        const { step, stepAt } = stageOf();
+        pauses.push({
+          ms,
+          applyingFor:
+            step === "applying" && stepAt !== null
+              ? built.clock.now - stepAt
+              : null,
+        });
+        if (stop(pauses)) useStagedSandboxStore.getState().cancel(surfaceKey);
+        return deps.sleep(ms);
+      },
+    });
+    return pauses;
+  }
+
+  /** A sleep the test ends by hand, one call at a time. */
+  function heldSleeps(clock: RunHarness["clock"]) {
+    const calls: Array<{ readonly ms: number; readonly end: () => void }> = [];
+    let called = Promise.withResolvers<void>();
+    return {
+      calls,
+      sleep: (ms: number): Promise<void> => {
+        const pause = Promise.withResolvers<void>();
+        calls.push({
+          ms,
+          end: () => {
+            clock.now += ms;
+            pause.resolve();
+          },
+        });
+        called.resolve();
+        called = Promise.withResolvers<void>();
+        return pause.promise;
+      },
+      reached: async (count: number): Promise<void> => {
+        while (calls.length < count) await called.promise;
+      },
+    };
+  }
+
+  // Everything these runs wait on besides a held sleep settles in microtasks,
+  // so by the next macrotask each run has gone as far as it can.
+  const idle = (): Promise<void> =>
+    new Promise((resolve) => setTimeout(resolve, 0));
+
+  it("looks again after 250 ms when the sandbox is awake but not ready yet", async () => {
+    useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
+    const built = harness({ lists: [unreported(), ready()] }, true);
+
+    const pauses = await pausesOfRun(built, built.deps, () => false);
+
+    expect(pauses.map((pause) => pause.ms)).toEqual([250]);
+    expect(stageOf().phase).toBe("handoff");
+  });
+
+  it("goes back to 2 s pauses once `applying` is 10 s old", async () => {
+    useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
+    const built = harness({ lists: [unreported()] }, true);
+    const { auth, clock, deps } = built;
+    const read = auth.listSandboxes.bind(auth);
+    vi.spyOn(auth, "listSandboxes").mockImplementation(() => {
+      clock.now += 1_000;
+      return read();
+    });
+
+    const pauses = await pausesOfRun(
+      built,
+      deps,
+      (taken) => (taken.at(-1)?.applyingFor ?? 0) >= 16_000,
+    );
+
+    const early = pauses.filter((pause) => (pause.applyingFor ?? 0) < 10_000);
+    const late = pauses.filter((pause) => (pause.applyingFor ?? 0) >= 10_000);
+    expect(new Set(early.map((pause) => pause.ms))).toEqual(new Set([250]));
+    expect(late.length).toBeGreaterThan(1);
+    expect(new Set(late.map((pause) => pause.ms))).toEqual(new Set([2_000]));
+  });
+
+  it("stops the quick pauses after 16 rounds, keeping list and settings reads under 20 in 10 s and the directory at one refresh per 2 s", async () => {
+    useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
+    const built = harness({ lists: [ready()] }, true);
+    const { auth, clock, deps, directory } = built;
+    const listReadsAt: number[] = [];
+    const settingsReadsAt: number[] = [];
+    const refreshesAt: number[] = [];
+    const read = auth.listSandboxes.bind(auth);
+    vi.spyOn(auth, "listSandboxes").mockImplementation(() => {
+      listReadsAt.push(clock.now);
+      return read();
+    });
+    vi.spyOn(directory, "refresh").mockImplementation(() => {
+      // The create refreshes on its own, before the wait.
+      if (stageOf().step === "applying") refreshesAt.push(clock.now);
+      return Promise.resolve([]);
+    });
+    const start = clock.now;
+    const pauses = await pausesOfRun(
+      built,
+      {
+        ...deps,
+        readSettings: () => {
+          settingsReadsAt.push(clock.now);
+          return Promise.resolve(null);
+        },
+      },
+      () => clock.now - start >= 14_000,
+    );
+    const inWindow = (at: readonly number[]): number =>
+      at.filter((time) => time - start < 10_000).length;
+
+    expect(pauses.slice(0, 16).map((pause) => pause.ms)).toEqual(
+      Array.from({ length: 16 }, () => 250),
+    );
+    expect(pauses.length).toBeGreaterThan(17);
+    expect(new Set(pauses.slice(16).map((pause) => pause.ms))).toEqual(
+      new Set([2_000]),
+    );
+    expect(inWindow(listReadsAt)).toBeLessThan(20);
+    expect(inWindow(settingsReadsAt)).toBeLessThan(20);
+    expect(inWindow(refreshesAt)).toBeGreaterThan(0);
+    expect(inWindow(refreshesAt)).toBeLessThanOrEqual(10_000 / 2_000);
+  });
+
+  it.each([
+    { window: "visible", readMs: 0, reads: 107, pauses: [16, 82, 8] },
+    { window: "visible", readMs: 700, reads: 47, pauses: [11, 29, 6] },
+    { window: "hidden", readMs: 700, reads: 31, pauses: [11, 0, 19] },
+  ])(
+    "waits for settings of 60 s with $reads reads of $readMs ms in a $window window: every 500 ms until 45 s after awake, but only while it is seen",
+    async ({ window: shown, readMs, reads, pauses: expected }) => {
+      setDesktopWindowOnScreen(shown === "visible");
+      onTestFinished(() => setDesktopWindowOnScreen(true));
+      useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
+      const built = harness({ lists: [ready()] }, true);
+      const { auth, clock, deps } = built;
+      const list = auth.listSandboxes.bind(auth);
+      const listReads = vi
+        .spyOn(auth, "listSandboxes")
+        .mockImplementation(() => {
+          clock.now += readMs;
+          return list();
+        });
+      let settingsReads = 0;
+
+      const pauses = await pausesOfRun(
+        built,
+        {
+          ...deps,
+          readSettings: () => {
+            settingsReads += 1;
+            const { stepAt } = stageOf();
+            const applied = clock.now - (stepAt ?? clock.now) >= 60_000;
+            return Promise.resolve({
+              ...LEGACY_READY_SETTINGS,
+              receivedRevision: applied
+                ? LEGACY_READY_SETTINGS.receivedRevision
+                : null,
+            });
+          },
+        },
+        () => false,
+      );
+
+      const taken = (ms: number) => pauses.filter((pause) => pause.ms === ms);
+      expect(stageOf().phase).toBe("handoff");
+      expect(
+        [taken(250), taken(500), taken(2_000)].map((of) => of.length),
+      ).toEqual(expected);
+      expect(
+        taken(500).every((pause) => (pause.applyingFor ?? 0) < 45_000),
+      ).toBe(true);
+      expect(listReads).toHaveBeenCalledTimes(reads);
+      expect(settingsReads).toBe(reads);
+    },
+  );
+
+  it("shares one list read and one 250 ms pause between two held messages for a sandbox", async () => {
+    const built = harness({ lists: [unreported()] }, true);
+    const { auth, clock, deps } = built;
+    const held = heldSleeps(clock);
+    // The app's client: its key hash lets two reads of one list join.
+    const shared = appQueryDeps({ ...deps, sleep: held.sleep });
+    const keys = [surfaceKey, composerSurfaceKey(`second-${surfaceCount}`)];
+    const start = (key: string): Promise<void> => {
+      surfaceKey = key;
+      useStagedSandboxStore.getState().stage(key, PERSONAL_NEW);
+      return run(false, shared);
+    };
+    const first = start(keys[0]);
+    await held.reached(1);
+    // The second comes to its wait while the first one's pause is running.
+    const second = start(keys[1]);
+    await idle();
+    expect(keys.map((key) => readStagedSandbox(key)?.step)).toEqual([
+      "applying",
+      "applying",
+    ]);
+
+    for (let round = 0; round < 3; round += 1) {
+      const reads = auth.listReads;
+      expect(held.calls.map((call) => call.ms)).toEqual(
+        Array.from({ length: round + 1 }, () => 250),
+      );
+      held.calls[round].end();
+      await held.reached(round + 2);
+      await idle();
+      expect(auth.listReads - reads).toBe(1);
+    }
+
+    keys.forEach((key) => useStagedSandboxStore.getState().cancel(key));
+    held.calls.forEach((call) => call.end());
+    await Promise.all([first, second]);
+  });
+
+  it("keeps a run still resuming at 2 s beside an awake run's 250 ms pauses", async () => {
+    const otherHostId = "host-other";
+    let creates = 0;
+    let configured = false;
+    const built = harness(
+      {
+        createSandbox: () => {
+          creates += 1;
+          if (creates === 1) return created;
+          return {
+            kind: "ok",
+            accepted: {
+              sandboxId: "sbx_other",
+              hostId: otherHostId,
+              sandbox: row({
+                id: "sbx_other",
+                hostId: otherHostId,
+                state: "creating",
+              }),
+            },
+          };
+        },
+      },
+      true,
+    );
+    const { auth, clock, deps } = built;
+    vi.spyOn(auth, "listSandboxes").mockImplementation(() =>
+      Promise.resolve({
+        kind: "ok",
+        response: {
+          sandboxes: [
+            row(
+              configured
+                ? { state: "awake", guestConfigured: true, phase: "ready" }
+                : { state: "awake" },
+            ),
+            row({ id: "sbx_other", hostId: otherHostId, state: "resuming" }),
+          ],
+        },
+      }),
+    );
+    const held = heldSleeps(clock);
+    const shared = appQueryDeps({ ...deps, sleep: held.sleep });
+
+    const awakeKey = surfaceKey;
+    useStagedSandboxStore.getState().stage(awakeKey, PERSONAL_NEW);
+    const awake = run(false, shared);
+    await held.reached(1);
+
+    const resumingKey = composerSurfaceKey(`resuming-${surfaceCount}`);
+    surfaceKey = resumingKey;
+    useStagedSandboxStore.getState().stage(resumingKey, PERSONAL_NEW);
+    const resuming = run(false, shared);
+    await held.reached(2);
+    expect(held.calls.map((call) => call.ms)).toEqual([250, 2_000]);
+
+    // A new quick pause starts while the slow one is still held.
+    held.calls[0].end();
+    await held.reached(3);
+    expect(held.calls[2].ms).toBe(250);
+    configured = true;
+    held.calls[2].end();
+    await awake;
+    expect(readStagedSandbox(awakeKey)?.phase).toBe("handoff");
+    expect(held.calls).toHaveLength(3);
+
+    held.calls[1].end();
+    await held.reached(4);
+    expect(held.calls[3].ms).toBe(2_000);
+
+    useStagedSandboxStore.getState().cancel(resumingKey);
+    held.calls[3].end();
+    await resuming;
+  });
+
+  it("pauses 2 s every time while the sandbox is still resuming", async () => {
+    useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
+    const built = harness(
+      { lists: [listOf(row({ state: "resuming" }))] },
+      true,
+    );
+
+    const pauses = await pausesOfRun(
+      built,
+      built.deps,
+      (taken) => taken.length === 5,
+    );
+
+    expect(pauses.map((pause) => pause.ms)).toEqual(
+      Array.from({ length: 5 }, () => 2_000),
+    );
+  });
+
+  it("hands nothing off in the quick rounds on a ready row whose list read was not admitted", async () => {
+    useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
+    const built = harness({}, true);
+    observeSandboxSetup([offline], new Set());
+    observeSandboxSetup([sandboxHostEntry(NEW_HOST_ID, null)], new Set());
+    const record = vi
+      .spyOn(setupEvidence, "recordSetupRead")
+      .mockImplementation(() => undefined);
+    onTestFinished(() => record.mockRestore());
+    const readSettings = vi.fn(() => Promise.resolve("unsupported" as const));
+
+    const pauses = await pausesOfRun(
+      built,
+      { ...built.deps, readSettings },
+      (taken) => taken.length === 18,
+    );
+
+    expect(pauses.filter((pause) => pause.ms === 250)).toHaveLength(16);
+    expect(readSettings).not.toHaveBeenCalled();
+    expect(stageOf().phase).not.toBe("handoff");
+    expect(
+      useSurfaceHostSelectionStore.getState().selections[surfaceKey],
+    ).toBeUndefined();
+  });
+
+  it("reads the list no more after Cancel during a quick pause", async () => {
+    useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
+    const { auth, clock, deps } = harness({ lists: [unreported()] }, true);
+    const held = heldSleeps(clock);
+    const running = run(false, { ...deps, sleep: held.sleep });
+    await held.reached(1);
+    expect(held.calls[0].ms).toBe(250);
+    const reads = auth.listReads;
+
+    useStagedSandboxStore.getState().cancel(surfaceKey);
+    held.calls[0].end();
+    await running;
+
+    expect(auth.listReads).toBe(reads);
+    expect(held.calls).toHaveLength(1);
+  });
+});
+
+describe("handOff for a New bot dialog whose draft was moved", () => {
+  const TEXT_DOC = {
+    type: "doc" as const,
+    content: [
+      {
+        type: "paragraph" as const,
+        content: [{ type: "text" as const, text: "keep on picked host" }],
+      },
+    ],
+  };
+  const EMPTY_DOC = {
+    type: "doc" as const,
+    content: [{ type: "paragraph" as const }],
+  };
+
+  it.each([
+    {
+      holding: "text",
+      fill: (epicId: string) =>
+        useNewConversationModalStore.getState().setContent(epicId, TEXT_DOC),
+    },
+    {
+      holding: "only a model",
+      fill: (epicId: string) =>
+        useNewConversationModalStore
+          .getState()
+          .setSettings(epicId, PICKED_SETTINGS),
+    },
+  ])(
+    "keeps a draft with $holding on the computer a person picked while a New bot create ran, sets no pin, and clears the stage",
+    async ({ fill }) => {
+      const epicId = "epic-handoff-picked";
+      surfaceKey = newConversationSurfaceKey(epicId);
+      onTestFinished(() =>
+        useNewConversationModalStore.getState().resetForTests(),
+      );
+      const { deps } = harness(
+        {
+          createSandbox: () => {
+            fill(epicId);
+            useNewConversationModalStore.getState().setPlacedHost(epicId, {
+              hostId: "computer-a",
+              chosenBy: "person",
+            });
+            return created;
+          },
+        },
+        true,
+      );
+      useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
+
+      await run(false, deps);
+
+      expect(
+        useNewConversationModalStore.getState().draftPatchesByEpicId[epicId]
+          ?.placedHost,
+      ).toEqual({ hostId: "computer-a", chosenBy: "person" });
+      expect(
+        useSurfaceHostSelectionStore.getState().selections[
+          newBotSurfaceKey(epicId)
+        ],
+      ).toBeUndefined();
+      expect(readStagedSandbox(surfaceKey)).toBeNull();
+    },
+  );
+
+  it("takes the sandbox as usual when the draft is empty even though its host was picked", async () => {
+    const epicId = "epic-handoff-empty";
+    surfaceKey = newConversationSurfaceKey(epicId);
+    onTestFinished(() =>
+      useNewConversationModalStore.getState().resetForTests(),
+    );
+    const { deps } = harness(
+      {
+        createSandbox: () => {
+          const drafts = useNewConversationModalStore.getState();
+          drafts.setContent(epicId, EMPTY_DOC);
+          drafts.setPlacedHost(epicId, {
+            hostId: "computer-a",
+            chosenBy: "person",
+          });
+          return created;
+        },
+      },
+      true,
+    );
+    useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
+
+    await run(false, deps);
+
+    expect(
+      useNewConversationModalStore.getState().draftPatchesByEpicId[epicId]
+        ?.placedHost,
+    ).toBeUndefined();
+    expect(
+      useSurfaceHostSelectionStore.getState().selections[
+        newBotSurfaceKey(epicId)
+      ],
+    ).toBe(NEW_HOST_ID);
+    expect(readStagedSandbox(surfaceKey)?.phase).toBe("handoff");
+  });
+
+  it("takes the sandbox as usual when the draft's host was only held", async () => {
+    const epicId = "epic-handoff-held";
+    surfaceKey = newConversationSurfaceKey(epicId);
+    onTestFinished(() =>
+      useNewConversationModalStore.getState().resetForTests(),
+    );
+    const { deps } = harness(
+      {
+        createSandbox: () => {
+          const drafts = useNewConversationModalStore.getState();
+          drafts.setContent(epicId, TEXT_DOC);
+          drafts.setPlacedHost(epicId, {
+            hostId: "computer-a",
+            chosenBy: "hold",
+          });
+          return created;
+        },
+      },
+      true,
+    );
+    useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
+
+    await run(false, deps);
+
+    expect(
+      useNewConversationModalStore.getState().draftPatchesByEpicId[epicId]
+        ?.placedHost,
+    ).toBeUndefined();
+    expect(
+      useSurfaceHostSelectionStore.getState().selections[
+        newBotSurfaceKey(epicId)
+      ],
+    ).toBe(NEW_HOST_ID);
+    expect(readStagedSandbox(surfaceKey)?.phase).toBe("handoff");
   });
 });

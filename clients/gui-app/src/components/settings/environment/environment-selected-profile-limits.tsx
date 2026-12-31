@@ -9,7 +9,10 @@ import {
   EmbeddedProviderRateLimitForProvider,
   ProviderRateLimitForProvider,
 } from "@/components/settings/panels/provider-rate-limit-section";
-import { providerSupportsManagedProfiles } from "@/components/settings/panels/provider-settings-tabs";
+import {
+  providerSupportsManagedProfiles,
+  providerSupportsPersonalProfileSignIn,
+} from "@/components/settings/panels/provider-settings-tabs";
 import {
   isRateLimitCapableProvider,
   isRateLimitProfileFetchEligible,
@@ -210,6 +213,8 @@ export function EnvironmentNoProfileRateLimits(props: {
 
   const state = computerProviderState(guard.computer, props.providerId);
   if (state === undefined) return null;
+  // The page's "Not signed in" row says it all, as it does in the usage panel.
+  if (state.localSignIn?.needsSignIn === true) return null;
 
   const ambientEligible = resolveRateLimitFetchEligibility(state).ambient;
   const showUnscoped =
@@ -290,7 +295,7 @@ function profileRateLimitSignInAction(input: {
     return null;
   if (source.configuration === "personal") {
     return mayChangeConfiguration(source.effectiveRole) &&
-      providerSupportsManagedProfiles(providerId)
+      providerSupportsPersonalProfileSignIn(providerId)
       ? () => onSignInProfile(selectedRowKey, viewingHostId)
       : null;
   }

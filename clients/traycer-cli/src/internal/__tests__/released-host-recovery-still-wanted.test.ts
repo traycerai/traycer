@@ -1,12 +1,21 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import { NO_TRANSPORT_EVIDENCE } from "@traycer-clients/shared/host-selection/transport-evidence";
 import { TEST_CLIENT_IDENTITY } from "@traycer-clients/shared/test-fixtures/client-identity";
 import { processReleasedHosts } from "@traycer-clients/shared/host-transport/released-sign-on";
 import { hostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import type { StoredCredentials } from "@traycer/protocol/config/credentials";
+import type { CredentialsMutationStore } from "@traycer/protocol/config/credentials-mutation";
 import type { HostTokenTable } from "../../../../shared/auth/host-token-store";
 import {
   makeStubSocketFactory,
@@ -14,13 +23,17 @@ import {
 } from "../../../../shared/host-transport/__testing__/stub-stream-socket";
 import { WsStreamClient } from "../../../../shared/host-transport/ws-stream-client";
 import type { Environment } from "../../runner/environment";
-import { completeCredentialsReserve } from "./credentials-reserve-test-support";
+import {
+  completeCredentialsReserve,
+  disposeAndRemoveCredentialsDirectory,
+} from "./credentials-reserve-test-support";
 import { createCliCredentialsStore } from "../../store/credentials-store";
 import {
   callHostRpcAtResolvedEndpoint,
   PLAIN_DISPATCH,
   toAgentCliError,
 } from "../host-rpc";
+import { loadHostContract } from "../host-contract";
 import { requireCliHostSession } from "../cli-host-tokens";
 import { nextCasePerson } from "./case-person-test-support";
 
@@ -126,6 +139,8 @@ vi.mock("../../../../shared/auth/auth-validation", async (importOriginal) => {
   };
 });
 
+const createdStores = vi.hoisted(() => [] as CredentialsMutationStore[]);
+
 vi.mock("../../store/credentials-store", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("../../store/credentials-store")>();
@@ -133,6 +148,7 @@ vi.mock("../../store/credentials-store", async (importOriginal) => {
     ...actual,
     createCliCredentialsStore: () => {
       const real = actual.createCliCredentialsStore();
+      createdStores.push(real);
       return {
         ...real,
         read: async () => {
@@ -182,6 +198,11 @@ let hostCount = 0;
 let hostId = "";
 let workDir = "";
 
+// The first call loads it, and fake time would run on while it does.
+beforeAll(async () => {
+  await loadHostContract();
+});
+
 beforeEach(async () => {
   USER_ID = nextCasePerson().userId;
   harness.sockets.splice(0);
@@ -220,15 +241,15 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  const dir = workDir;
+  workDir = "";
   processReleasedHosts.forgetAll();
   vi.useRealTimers();
-  harness.state.credentialsPath = "";
-  await rm(workDir, {
-    recursive: true,
-    force: true,
-    maxRetries: 5,
-    retryDelay: 50,
-  });
+  try {
+    await disposeAndRemoveCredentialsDirectory(dir, createdStores.splice(0));
+  } finally {
+    harness.state.credentialsPath = "";
+  }
 });
 
 /** A released host's refusal of a credential it does not know: no reason named. */

@@ -89,7 +89,12 @@ const mockAuth = {
 
 // This fixture has no connected remote hosts. Keep the real directory query
 // boundary mounted while notification consumption uses the local client below.
-const directory: Pick<HostDirectoryService, "list" | "onChange"> = {
+const directory: Pick<
+  HostDirectoryService,
+  "list" | "onChange" | "getLocalHostId"
+> = {
+  getLocalHostId: () =>
+    servingState.cloudOnly ? null : mockLocalHostEntry.hostId,
   list: () => Promise.resolve([]),
   onChange: () => ({ dispose: () => undefined }),
 };
@@ -213,7 +218,6 @@ import {
   useAppLocalNotificationsStore,
 } from "@/stores/notifications/app-local-notifications-store";
 import { __resetHostNotificationsStoreForTests } from "@/stores/notifications/host-notifications-store";
-import { __resetNotificationsStoreForTests } from "@/stores/notifications/notifications-store";
 import {
   CLOUD_ENTITY_READ_RETRY_BASE_MS,
   resetCloudEntityReadDriver,
@@ -534,7 +538,6 @@ beforeEach(() => {
   stageNotificationPartitionFloors([mockLocalHostEntry.hostId]);
   useCloudNotificationsStore.getState().reset();
   __resetHostNotificationsStoreForTests();
-  __resetNotificationsStoreForTests();
   __resetAppLocalNotificationsStoreForTests();
   useAppLocalNotificationsStore.getState().activateIdentity("user-a");
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);

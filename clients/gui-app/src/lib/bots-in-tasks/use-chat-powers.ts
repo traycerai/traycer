@@ -9,10 +9,8 @@ import {
   chatCreatedHere,
   useChatCreatedHere,
 } from "@/lib/bots-in-tasks/created-here";
-import {
-  hostRunsOlderTraycer,
-  useHostRunsOlderTraycer,
-} from "@/lib/bots-in-tasks/older-computer";
+import { useHostRunsOlderTraycer } from "@/lib/bots-in-tasks/older-computer";
+import { hostRunsOlderTraycer } from "@/lib/host/older-host";
 import { useHostReportsOlderTraycer } from "@/lib/bots-in-tasks/older-computer-version";
 import { getEpicSessionHandleHostId } from "@/lib/registries/epic-session-registry";
 import {

@@ -1,7 +1,7 @@
 import { createRoot } from "react-dom/client";
 import { useState, type ReactNode } from "react";
 import { LazyMotion, domMax } from "motion/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { DndContext } from "@dnd-kit/core";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
@@ -41,6 +41,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * Bot tab state marks in the production task canvas strip, in real Chrome.
@@ -145,7 +146,7 @@ const CHATS: ReadonlyArray<ChatProjection> = [
 ];
 
 // The plain chats' tabs have no row in the task, so no mark decides them:
-// they wear the ordinary chat icon and hold no state slot.
+// they wear the ordinary chat icon and hold the same state slot.
 const PLACED_CHATS = CHATS.filter(
   (entry) => !entry.id.startsWith("plain-width-"),
 );
@@ -265,6 +266,7 @@ const fixtureChatIndicators = {
     unreadFailure: false,
     unreadDone: true,
     unreadCount: 1,
+    unreadWorthReading: true,
   },
   "worker-tab": {
     pendingFork: false,
@@ -273,6 +275,7 @@ const fixtureChatIndicators = {
     unreadFailure: false,
     unreadDone: false,
     unreadCount: 0,
+    unreadWorthReading: false,
   },
 };
 const notificationIndicators = createNotificationIndicatorsStore({
@@ -315,6 +318,7 @@ window.__setWorkerFailure = (chatId, failed) => {
     unreadFailure: failed,
     unreadDone: false,
     unreadCount: failed ? 1 : 0,
+    unreadWorthReading: false,
   };
   notificationIndicators.setState((previous) => {
     const origin = previous.byOriginHostId?.[FIXTURE_HOST_ID] ?? {
@@ -349,9 +353,7 @@ window.__activateBotTab = (tileInstanceId) => {
     .setActiveTileTab(VIEW_TAB_ID, GROUP_ID, tileInstanceId);
 };
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 
 export function FixtureTabStrip(): ReactNode {
   const [activeTabId, setActiveTabId] = useState(TILES[0].instanceId);

@@ -26,6 +26,7 @@ import {
 } from "../manifest/cli-manifest";
 import type { Environment } from "../runner/environment";
 import { CLI_ERROR_CODES, CliError, isErrnoException } from "../runner/errors";
+import { flushFile, flushRename } from "../installer/flush-tree";
 import { renameWithRetryLegacy } from "../installer/rename-retry";
 import { resolveCliVersion } from "../cli-version";
 import { isStrictlyNewerHostVersion } from "@traycer-clients/shared/host-version/compare-host-versions";
@@ -1214,7 +1215,9 @@ export async function stageWellKnownCliBinary(opts: {
       if (opts.commitWindowsManifest !== undefined) {
         publishedImage = await lstat(staging);
       }
+      await flushFile(staging);
       await renameWithRetryLegacy(staging, wellKnownPath);
+      await flushRename(dirname(wellKnownPath));
     }
   } catch (error) {
     await rm(staging, { force: true }).catch(() => undefined);

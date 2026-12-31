@@ -8,10 +8,12 @@ import { ThreadMark } from "@/components/task-bots/thread-mark";
 import {
   useOpenTaskSessionHandle,
   useResolvedTaskChatMark,
+  useTabChatMark,
   type ResolvedTaskChatMark,
 } from "@/components/task-bots/use-task-chat-mark";
 import { WorkerMark } from "@/components/task-bots/worker-mark";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 
 /**
  * Pure mark renderer for surfaces that already resolved the mark from a shared
@@ -19,6 +21,8 @@ import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
  */
 export function ResolvedTaskChatMarkIcon(props: {
   readonly mark: ResolvedTaskChatMark | null;
+  /** The chat's task where the caller knows it; `null` takes the surrounding open task's. */
+  readonly taskId: string | null;
   readonly className: string;
   readonly fallback: ReactNode;
   readonly mascotSize?: BotMascotSize;
@@ -33,6 +37,7 @@ export function ResolvedTaskChatMarkIcon(props: {
         <BotMascot
           chatId={mark.chatId}
           appearance={mark.appearance}
+          taskId={props.taskId}
           size={props.mascotSize ?? "xs"}
         />
       );
@@ -47,11 +52,13 @@ export function ResolvedTaskChatMarkIcon(props: {
  * live status icon with the thread mark at rest (`null` for the plain thread
  * mark); `worker` is the surface's own status icon with the worker mark at
  * rest, for an agent; `fallback` is the surface's ordinary icon, for a tab no
- * mark decides.
+ * mark decides. `tile` is the saved tab it is drawn for, which remembers its
+ * mark until the task has answered; the communication graph draws no tab.
  */
 export function TaskChatTabIcon(props: {
   readonly epicId?: string;
   readonly tab: TaskChatTabIdentity;
+  readonly tile?: EpicCanvasTileRef;
   readonly thread: ReactNode | null;
   readonly worker: ReactNode;
   readonly fallback: ReactNode;
@@ -62,7 +69,7 @@ export function TaskChatTabIcon(props: {
   readonly mascotSize?: BotMascotSize;
 }): ReactNode {
   const handle = useMaybeOpenEpicHandle();
-  const mark = useResolvedTaskChatMark(handle, props.tab);
+  const mark = useTabChatMark(handle, props.tab, props.tile);
   const first = useNewTaskHandoff(props.epicId ?? null);
   const unlisted = useUnlistedTaskBot(props.tab.hostId, props.epicId ?? "");
   const mascotSize = props.mascotSize ?? "xs";
@@ -72,6 +79,7 @@ export function TaskChatTabIcon(props: {
         <BotMascot
           chatId={props.tab.chatId}
           appearance={null}
+          taskId={props.epicId ?? null}
           size={mascotSize}
         />
       );
@@ -86,6 +94,7 @@ export function TaskChatTabIcon(props: {
         <BotMascot
           chatId={mark.chatId}
           appearance={mark.appearance}
+          taskId={props.epicId ?? null}
           size={mascotSize}
         />
       );
@@ -115,9 +124,12 @@ function isOpeningTaskBot(
  * mascot, a thread's mark, an agent's worker mark, the marks its tab wears
  * without the tab's live status. `fallback` is the
  * surface's own icon, for a chat the task does not place or with no task open.
+ * `tile` is the saved tab, where the surface names one, as in
+ * {@link TaskChatTabIcon}.
  */
 export function TaskChatMark(props: {
   readonly chat: TaskChatTabIdentity;
+  readonly tile?: EpicCanvasTileRef;
   readonly className: string;
   readonly fallback: ReactNode;
   /**
@@ -127,10 +139,11 @@ export function TaskChatMark(props: {
   readonly mascotSize?: BotMascotSize;
 }): ReactNode {
   const handle = useMaybeOpenEpicHandle();
-  const mark = useResolvedTaskChatMark(handle, props.chat);
+  const mark = useTabChatMark(handle, props.chat, props.tile);
   return (
     <ResolvedTaskChatMarkIcon
       mark={mark}
+      taskId={null}
       className={props.className}
       fallback={props.fallback}
       mascotSize={props.mascotSize}
@@ -155,6 +168,7 @@ export function OpenTaskChatMark(props: {
   return (
     <ResolvedTaskChatMarkIcon
       mark={mark}
+      taskId={props.epicId}
       className={props.className}
       fallback={props.fallback}
       mascotSize={props.mascotSize}

@@ -1,8 +1,33 @@
-import { describe, expect, it } from "vitest";
+import { cloudChatListQueryKey } from "@/lib/chats/cloud-chat-list-cache";
+import { cloudRowOwnedBy } from "@/lib/chats/__tests__/cloud-row-fixtures";
+import { queryClient } from "@/lib/query-client";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { poolEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
 import {
   chatOpensPublishedCopy,
+  cloudChatIdentity,
   makeChatOpenTileRef,
 } from "@/lib/chats/chat-open-tile-ref";
+
+const build = vi.hoisted(() => ({ pool: false }));
+vi.mock(
+  import("@traycer-clients/shared/host-client/host-rpc-routing"),
+  async (importOriginal) => {
+    const actual = await importOriginal();
+    return {
+      ...actual,
+      readProcessHostRpcTierPlan: () =>
+        build.pool
+          ? actual.createHostRpcTierPlan(poolEntry)
+          : actual.NO_POOL_HOST_RPC_TIER_PLAN,
+    };
+  },
+);
+
+afterEach(() => {
+  build.pool = false;
+});
 
 const BASE_INPUT = {
   taskId: "epic-1",
@@ -13,6 +38,52 @@ const BASE_INPUT = {
   ownerRefusesStore: false,
   sessionHostId: "host-session",
 } as const;
+
+it("reads the cached lists once per refresh when resolving many recipient identities", () => {
+  const taskId = "recipient-task";
+  const viewer = "recipient-viewer";
+  const key = cloudChatListQueryKey({
+    hostId: "reader",
+    viewerUserId: viewer,
+    taskId,
+  });
+  const rows = Array.from({ length: 40 }, (_, index) =>
+    cloudRowOwnedBy({
+      taskId,
+      chatId: `chat-${index}`,
+      ownerHostId: `host-${index}`,
+      ownerUserId: viewer,
+      isOwnedByViewer: true,
+    }),
+  );
+  const initialAuth = useAuthStore.getState();
+  const cacheReads = vi.spyOn(queryClient.getQueryCache(), "getAll");
+  try {
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: viewer, username: viewer },
+    });
+    for (const version of ["first", "second"]) {
+      const publicIds = rows.map((row) => `${version}-${row.identity.chatId}`);
+      queryClient.setQueryData(key, {
+        chats: rows.map((row, index) => ({
+          ...row,
+          publicId: publicIds[index],
+        })),
+      });
+      cacheReads.mockClear();
+
+      expect(rows.map((row) => cloudChatIdentity(row).publicId)).toEqual(
+        publicIds,
+      );
+      expect(cacheReads).toHaveBeenCalledTimes(1);
+    }
+  } finally {
+    cacheReads.mockRestore();
+    queryClient.removeQueries({ queryKey: key });
+    useAuthStore.setState(initialAuth, true);
+  }
+});
 
 describe("makeChatOpenTileRef", () => {
   it("binds a reachable chat to its persisted owner host", () => {
@@ -101,6 +172,32 @@ describe("makeChatOpenTileRef", () => {
 
     expect(ref).toMatchObject({ type: "chat", hostId: "host-owner" });
   });
+
+  it.each([
+    {
+      where: "in the chat tile in a build with a pool",
+      pool: true,
+      ref: { type: "chat", hostId: "host-owner", ownerUserId: "user-owner" },
+    },
+    {
+      where: "as the published copy in one without",
+      pool: false,
+      ref: { type: "published-chat", hostId: "host-session" },
+    },
+  ])(
+    "opens a chat whose host the list calls unreachable, not yet known to be away, $where",
+    ({ pool, ref }) => {
+      build.pool = pool;
+
+      expect(
+        makeChatOpenTileRef({
+          ...BASE_INPUT,
+          ownerIsUnreachable: true,
+          ownerPoolState: "holding",
+        }),
+      ).toMatchObject(ref);
+    },
+  );
 
   it("keeps the owner-bound live fallback when a published identity is incomplete", () => {
     const ref = makeChatOpenTileRef({
