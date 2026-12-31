@@ -491,6 +491,8 @@ export function quarantinePath(credentialsPath: string): string {
   return `${credentialsPath}.quarantine.json`;
 }
 
+const TOKEN_DIGEST = /^[a-f0-9]{64}$/;
+
 function digestToken(token: string): string {
   return createHash("sha256").update(token, "utf8").digest("hex");
 }
@@ -523,7 +525,7 @@ async function readQuarantineRecord(
       if (
         source === "committed" &&
         digests.some(
-          (entry) => typeof entry !== "string" || !/^[a-f0-9]{64}$/.test(entry),
+          (entry) => typeof entry !== "string" || !TOKEN_DIGEST.test(entry),
         )
       )
         return null;
@@ -562,12 +564,13 @@ async function writeQuarantinedDigests(
 async function readSpentBaseMarker(
   credentialsPath: string,
 ): Promise<SpentBaseMarker | null> {
-  const marker = await readSpendRecord(credentialsPath);
+  const marker = await readSpendRecord(credentialsPath, "ordinary");
   return marker === "malformed" ? null : marker;
 }
 
 async function readSpendRecord(
   credentialsPath: string,
+  source: LoginSource,
 ): Promise<SpentBaseMarker | null | "malformed"> {
   let raw: string;
   try {
@@ -590,6 +593,7 @@ async function readSpendRecord(
   if (
     typeof obj.spentTokenDigest !== "string" ||
     obj.spentTokenDigest.length === 0 ||
+    (source === "committed" && !TOKEN_DIGEST.test(obj.spentTokenDigest)) ||
     typeof obj.at !== "string" ||
     typeof obj.ownerPid !== "number"
   ) {
@@ -1207,6 +1211,7 @@ export function createCredentialsMutationStore(
         row !== null &&
         "digest" in row &&
         typeof row.digest === "string" &&
+        (source === "ordinary" || TOKEN_DIGEST.test(row.digest)) &&
         "revocation" in row &&
         (row.revocation === null || row.revocation === "user-epoch"),
     );
@@ -1278,7 +1283,10 @@ export function createCredentialsMutationStore(
         if (file === null || !(await committedLoginIsUsable(state, file))) {
           return { outcome: "deleted", credentials: null, rejection: null };
         }
-        const marker = await readSpendRecord(paths.credentialsPath);
+        const marker = await readSpendRecord(
+          paths.credentialsPath,
+          "committed",
+        );
         if (
           marker === "malformed" ||
           marker?.spentTokenDigest === digestToken(file.token)
@@ -1389,7 +1397,7 @@ export function createCredentialsMutationStore(
         // owner's marker, or an aged-out one is reclaimed instead.
         const marker =
           source === "committed"
-            ? await readSpendRecord(paths.credentialsPath)
+            ? await readSpendRecord(paths.credentialsPath, "committed")
             : await readSpentBaseMarker(paths.credentialsPath);
         if (marker === "malformed") {
           return {
