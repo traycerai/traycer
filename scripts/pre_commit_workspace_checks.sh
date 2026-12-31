@@ -83,10 +83,16 @@ run_format_checks() {
   fi
 }
 
-# Format the whole repository only when the formatter or its rules change,
-# or when the commit stages more files than one command line should carry.
+# A manual pre-commit run checks the whole tree, as do formatter changes
+# and commits with more files than one command line should carry.
 run_local_format() {
   local file files=()
+  # Git supplies the index to commit hooks. A manual --all-files run can
+  # have nothing staged even when tracked files need formatting.
+  if [ -z "${GIT_INDEX_FILE:-}" ]; then
+    bun run format
+    return
+  fi
   # Left out: a gitlink, which is that repository's to format, and a symlink,
   # whose target oxfmt would rewrite.
   while IFS= read -r -d '' file; do

@@ -150,7 +150,10 @@ function runHook({
   if (head === undefined) delete env.NX_HEAD;
   else env.NX_HEAD = head;
   if (byHand) delete env.PRE_COMMIT;
-  else env.PRE_COMMIT = "1";
+  else {
+    env.PRE_COMMIT = "1";
+    env.GIT_INDEX_FILE = ".git/index";
+  }
   env.WORKSPACE_CHECK_STAGED = (staged ?? [])
     .map((name) => `${name}\n`)
     .join("");
@@ -480,32 +483,46 @@ describe("format-staged", () => {
     );
   });
 
-  it("rewrites a staged root TOML file, leaving a diff for pre-commit to reject", () => {
-    const root = mkdtempSync(join(tmpdir(), "staged-format-"));
-    try {
-      fixtureGit(root, "init", "-q");
-      symlinkSync(
-        join(REPO_ROOT, "node_modules"),
-        join(root, "node_modules"),
-        "dir",
-      );
-      writeFileSync(join(root, ".gitignore"), "");
-      writeFileSync(join(root, ".prettierignore"), "");
-      const name = ".gitleaks.toml";
-      writeFileSync(join(root, name), 'title="test"\n');
-      fixtureGit(root, "add", name);
-      const result = spawnSync(join(REPO_ROOT, hook.entry), hook.args, {
-        cwd: root,
-        encoding: "utf8",
-        env: { ...process.env, CI: "", PRE_COMMIT: "1" },
-      });
-      expect(result.status, result.stderr).toBe(0);
-      expect(fixtureGit(root, "diff", "--name-only")).toBe(name);
-      expect(readFileSync(join(root, name), "utf8")).toBe('title = "test"\n');
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
+  it.each(["commit", "manual --all-files"])(
+    "rewrites unformatted TOML for pre-commit to reject (%s)",
+    (mode) => {
+      const root = mkdtempSync(join(tmpdir(), "staged-format-"));
+      try {
+        fixtureGit(root, "init", "-q");
+        symlinkSync(
+          join(REPO_ROOT, "node_modules"),
+          join(root, "node_modules"),
+          "dir",
+        );
+        writeFileSync(join(root, ".gitignore"), "");
+        writeFileSync(join(root, ".prettierignore"), "");
+        writeFileSync(
+          join(root, "package.json"),
+          JSON.stringify({ scripts: { format: "oxfmt ." } }, null, 2) + "\n",
+        );
+        const name = ".gitleaks.toml";
+        writeFileSync(join(root, name), 'title="test"\n');
+        fixtureGit(root, "add", name);
+        const env = { ...process.env, CI: "", PRE_COMMIT: "1" };
+        if (mode === "commit") {
+          env.GIT_INDEX_FILE = ".git/index";
+        } else {
+          fixtureGit(root, "commit", "-qm", "unformatted file");
+          delete env.GIT_INDEX_FILE;
+        }
+        const result = spawnSync(join(REPO_ROOT, hook.entry), hook.args, {
+          cwd: root,
+          encoding: "utf8",
+          env,
+        });
+        expect(result.status, result.stderr).toBe(0);
+        expect(fixtureGit(root, "diff", "--name-only")).toBe(name);
+        expect(readFileSync(join(root, name), "utf8")).toBe('title = "test"\n');
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
 
   it("only runs the formatter, outside the machine slot", () => {
     const { calls, slotLockFiles } = runHook({
