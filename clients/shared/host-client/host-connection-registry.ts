@@ -556,14 +556,18 @@ function sameRemoteKeyIdentity(
   a: HostDirectoryEntry,
   b: HostDirectoryEntry,
 ): boolean {
-  if (
-    isRemoteHostDirectoryEntry(a) &&
-    isRemoteHostDirectoryEntry(b) &&
-    a.registrationRevision === b.registrationRevision &&
-    a.publicKey === b.publicKey &&
-    a.pqPublicKey === b.pqPublicKey
-  ) {
-    return true;
+  if (isRemoteHostDirectoryEntry(a) && isRemoteHostDirectoryEntry(b)) {
+    if (
+      a.registrationScope?.authority.signal !==
+      b.registrationScope?.authority.signal
+    )
+      return false;
+    if (
+      a.registrationRevision === b.registrationRevision &&
+      a.publicKey === b.publicKey &&
+      a.pqPublicKey === b.pqPublicKey
+    )
+      return true;
   }
   return remoteRegistrationIdentity(a) === remoteRegistrationIdentity(b);
 }

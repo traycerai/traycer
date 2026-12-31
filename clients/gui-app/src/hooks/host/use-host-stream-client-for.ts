@@ -4,7 +4,13 @@ import {
   hostDirectoryEntryNeedsUpdate,
 } from "@traycer-clients/shared/host-client/minimum-host-version";
 import { useHostCredentialStatusStore } from "@/stores/host/host-credential-status-store";
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useRef,
+  useState,
+} from "react";
 import { v4 as uuidv4 } from "uuid";
 import {
   toStreamDialUrl,
@@ -31,16 +37,12 @@ import {
   useFrozenSandboxRebuildPark,
 } from "@/lib/host/frozen-sandbox-rebuild-park";
 import { sandboxFreezeOf } from "@/lib/host/host-messenger";
-import {
-  isRemoteHostDirectoryEntry,
-  type RemoteHostDirectoryEntry,
-} from "@traycer-clients/shared/host-client/remote-fetcher";
+import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import {
   createPoolHostTransport,
   createRemoteHostTransport,
   type RemoteHostTransport,
 } from "@traycer-clients/shared/host-transport/remote/index";
-import type { HostStatusDTO } from "@traycer/protocol/host/host-status";
 import {
   hostRpcRegistry,
   hostStreamRpcRegistry,
@@ -108,7 +110,9 @@ import { useRunnerHost } from "@/providers/use-runner-host";
 import {
   dialableHostEndpoint,
   hostTransportKey,
+  registrationForDial,
   remoteAwareOwnerIdentity,
+  remoteAwareOwnerIdentityKey,
 } from "@/lib/host/transport-key";
 import {
   DEFAULT_INITIAL_BACKOFF_MS,
@@ -141,37 +145,6 @@ function localStreamMuxDisabled(): boolean {
   } catch {
     return false;
   }
-}
-
-/**
- * Inert placeholder satisfying `RemoteHostDirectoryEntry.remoteStatus`'s shape
- * requirement where a caller only has the primitive transport identity
- * (hostId/websocketUrl/publicKey) on hand, not a live status DTO. Never read
- * by `buildHostStreamClient` - only `isRemoteHostDirectoryEntry`'s structural
- * check needs it to be present.
- */
-const PLACEHOLDER_REMOTE_STATUS: HostStatusDTO = {
-  // `unknown`, not `offline`: this value is never rendered, but if it ever
-  // leaked to a status surface it must not assert something we did not learn.
-  // We are here precisely because the caller had no status DTO to hand.
-  connectivity: "unknown",
-  viewerReachability: "unknown",
-  clientCloud: "ok",
-  updateState: "current",
-  appVersion: null,
-  lastSeenAt: null,
-};
-
-function remotePublicKeyOf(target: HostDirectoryEntry | null): string | null {
-  return target !== null && isRemoteHostDirectoryEntry(target)
-    ? target.publicKey
-    : null;
-}
-
-function remotePqPublicKeyOf(target: HostDirectoryEntry | null): string | null {
-  return target !== null && isRemoteHostDirectoryEntry(target)
-    ? target.pqPublicKey
-    : null;
 }
 
 export interface HostStreamClientBinding {
@@ -379,6 +352,12 @@ function buildSharedSessionTransport(
       return null;
     }
 
+    const registration = registrationForDial(
+      params.target,
+      params.userId,
+      params.authnBaseUrl,
+    );
+    if (registration === null) return null;
     const remoteTransport = createRemoteHostTransport<
       HostRpcRegistry,
       HostStreamRpcRegistry
@@ -390,6 +369,7 @@ function buildSharedSessionTransport(
       authnBaseUrl: params.authnBaseUrl,
       hostPublicKey: params.target.publicKey,
       hostPqPublicKey: params.target.pqPublicKey,
+      registration,
       bearer: params.bearer,
       hostTokens: params.hostTokens,
       opensReleasedWay: liveOpensReleasedWay(
@@ -958,6 +938,32 @@ export function useHostStreamClientBindingFor(
   return useHostStreamClientBindingWithDemand(observedTarget, auth, undefined);
 }
 
+function streamRegistration(target: HostDirectoryEntry | null) {
+  const remote = target && isRemoteHostDirectoryEntry(target) ? target : null;
+  const endpointPublicKey = remote
+    ? canonicalHostStaticKey(remote.publicKey)
+    : null;
+  const endpointPqPublicKey = remote?.pqPublicKey ?? null;
+  const revision = remote?.registrationRevision;
+  const access = remote?.registrationScope?.authority.signal;
+  // A first K at the same revision upgrades the next dial. An attached
+  // channel may finish its lifetime without rebuilding its subscriptions.
+  const legacyPqKey = revision === undefined ? endpointPqPublicKey : null;
+  // Legacy rows let the host end a channel another surface still holds.
+  const ownerKey =
+    access && remote.owner
+      ? `${remote.owner.kind}:${remote.owner.id}`
+      : undefined;
+  return {
+    endpointPublicKey,
+    endpointPqPublicKey,
+    revision,
+    access,
+    legacyPqKey,
+    ownerKey,
+  };
+}
+
 export function useHostStreamClientBindingWithDemand(
   target: HostDirectoryEntry | null,
   auth: StreamAuthRevalidator | null,
@@ -978,12 +984,24 @@ export function useHostStreamClientBindingWithDemand(
   const endpointWebsocketUrl = target?.websocketUrl ?? null;
   const endpointKind = target?.kind ?? null;
   const endpointVersion = target?.version ?? null;
-  const offeredPublicKey = remotePublicKeyOf(target);
-  const endpointPublicKey =
-    offeredPublicKey === null ? null : canonicalHostStaticKey(offeredPublicKey);
-  const endpointPqPublicKey = remotePqPublicKeyOf(target);
-  // Null while nothing can be dialed; otherwise the user, the host, its address
-  // and its owner.
+  const {
+    endpointPublicKey,
+    endpointPqPublicKey,
+    revision,
+    access,
+    legacyPqKey,
+    ownerKey,
+  } = streamRegistration(target);
+  const readTarget = useEffectEvent(() => {
+    if (
+      target &&
+      userId !== null &&
+      isRemoteHostDirectoryEntry(target) &&
+      registrationForDial(target, userId, authnBaseUrl) === null
+    )
+      return null;
+    return target;
+  });
   const dialKey = hostStreamTransportKeyFor(target, userId);
 
   const [binding, setBinding] = useState<HostStreamClientBinding | null>(null);
@@ -1037,7 +1055,8 @@ export function useHostStreamClientBindingWithDemand(
       dialDemand,
       dialKey,
       endpointPublicKey,
-      endpointPqPublicKey,
+      legacyPqKey,
+      access,
       globalClient,
       hostTokens,
       releaseHeldLease,
@@ -1055,13 +1074,16 @@ export function useHostStreamClientBindingWithDemand(
   // refCount would never return to zero. Only a committed effect acquires, and
   // the release effect above returns exactly what it took.
   useEffect(() => {
+    const row = readTarget();
     if (
+      row === null ||
       dialKey === null ||
       endpointHostId === null ||
       endpointWebsocketUrl === null ||
       endpointKind === null ||
       userId === null
     ) {
+      releaseHeldLease();
       setBinding(null);
       return;
     }
@@ -1078,47 +1100,9 @@ export function useHostStreamClientBindingWithDemand(
       hostId: endpointHostId,
       websocketUrl: endpointWebsocketUrl,
     };
-    // Rebuilt from the primitive dependency values (not the live `target`
-    // object identity) so a same-content directory re-emit does not rebuild
-    // the client - see the dependency array below. `remoteStatus` plays no
-    // role in transport construction (`buildHostStreamClient` only reads
-    // `hostId`/`websocketUrl`/`publicKey`); it is a placeholder purely to
-    // satisfy `isRemoteHostDirectoryEntry`'s shape check.
-    //
-    // `transportDialability` is written coarsely here for the same reason: this
-    // is a FABRICATED entry describing an endpoint this effect has already
-    // decided to dial, not a directory row carrying a verdict about a machine.
-    // The gate that decides whether to dial at all ran above this, against the
-    // real entry.
-    const memoizedTarget =
-      endpointKind === "remote" && endpointPublicKey !== null
-        ? ({
-            hostId: endpointHostId,
-            label: endpointHostId,
-            kind: "remote",
-            websocketUrl: endpointWebsocketUrl,
-            version: null,
-            transportDialability: "dialable",
-            publicKey: endpointPublicKey,
-            pqPublicKey: endpointPqPublicKey,
-            remoteStatus: PLACEHOLDER_REMOTE_STATUS,
-            // Fabricated endpoint, not a directory verdict: never in fuse grace.
-            relayFuseGrace: false,
-            owner: null,
-            sandbox: null,
-          } satisfies RemoteHostDirectoryEntry)
-        : ({
-            hostId: endpointHostId,
-            label: endpointHostId,
-            kind: endpointKind,
-            websocketUrl: endpointWebsocketUrl,
-            version: null,
-            transportDialability: "dialable",
-          } satisfies HostDirectoryEntry);
-
     // A pin can outlive the hook's lease after an address change. A retained
     // local client must acquire and dial against the directory's live row.
-    const localRow = liveLocalRow(memoizedTarget);
+    const localRow = liveLocalRow(row);
     // ONE reference on the SHARED client for this hook instance, taken here
     // and returned by `releaseHeldLease`. `buildHostStreamClient` runs only on
     // a cache miss: a second surface naming the same host adopts this exact
@@ -1136,13 +1120,16 @@ export function useHostStreamClientBindingWithDemand(
         websocketUrl: endpointWebsocketUrl,
         publicKey: endpointPublicKey ?? "",
         pqPublicKey: endpointPqPublicKey,
+        registrationRevision: revision,
+        access,
+        ownerKey,
         authnBaseUrl,
         authRecovery: auth === null ? "terminal" : "revalidate",
       },
       (demand) =>
         buildHostStreamClient({
           dialDemand: demand,
-          target: memoizedTarget,
+          target: row,
           endpoint:
             endpointKind === "local"
               ? () => {
@@ -1183,7 +1170,7 @@ export function useHostStreamClientBindingWithDemand(
     // transport rather than this hook instance: a caller that retargets is
     // dialing a different machine, and the previous one's failures are not
     // evidence about it.
-    const builtTransportKey = remoteAwareOwnerIdentity(memoizedTarget, userId);
+    const builtTransportKey = remoteAwareOwnerIdentity(row, userId);
     rebuildBackoff.markBuilt(Date.now(), builtTransportKey);
     setBinding({
       transportKey: builtTransportKey,
@@ -1204,6 +1191,9 @@ export function useHostStreamClientBindingWithDemand(
     endpointKind,
     endpointPublicKey,
     endpointPqPublicKey,
+    revision,
+    access,
+    ownerKey,
     endpointVersion,
     endpointWebsocketUrl,
     globalClient,
@@ -1323,9 +1313,11 @@ export function useHostStreamClientBindingWithDemand(
     }, [endpointKind, rebuildBackoff, setRebuildNonce]),
   );
 
-  return dialKey === null || binding?.client.isClosed() === true
-    ? null
-    : binding;
+  return dialKey !== null &&
+    binding?.transportKey === remoteAwareOwnerIdentityKey(target, userId) &&
+    !binding.client.isClosed()
+    ? binding
+    : null;
 }
 
 export function useHostStreamClientFor(

@@ -1,7 +1,10 @@
 import type { HostRequestAuthority } from "../host-transport/host-messenger";
 import type { HostDirectoryEntry } from "./host-directory";
 import { StaleHostBindingAuthorityError } from "./host-binding-authority-error";
-import { isConfirmedTransportRefusal } from "./remote-fetcher";
+import {
+  isConfirmedTransportRefusal,
+  isRemoteHostDirectoryEntry,
+} from "./remote-fetcher";
 import { hasReadyRemoteSession } from "../host-transport/remote/active-remote-sessions";
 
 /** Immutable binding portion of a request authority, shared per host id. */
@@ -14,6 +17,8 @@ export interface HostBindingAuthority {
 }
 
 interface StoredBindingAuthority extends HostBindingAuthority {
+  readonly registration: string | null;
+  readonly scope: AbortSignal | undefined;
   readonly controller: AbortController;
   readonly transport: HostTransportSnapshot;
 }
@@ -70,10 +75,29 @@ export class HostBindingAuthorityRegistry {
       throw new StaleHostBindingAuthorityError(requested.hostId);
     }
 
+    const registration = bindingRegistration(current);
+    const scope = bindingScope(current);
+    if (
+      registration !== bindingRegistration(requested) ||
+      scope !== bindingScope(requested)
+    )
+      throw new StaleHostBindingAuthorityError(requested.hostId);
     const transport = snapshot(current);
     const previous = this.bindings.get(current.hostId);
     if (previous !== undefined && sameSnapshot(previous.transport, transport)) {
-      return previous;
+      if (previous.registration === registration && previous.scope === scope)
+        return previous;
+      // Split queued work without aborting a reply from the installation
+      // that served it. A route change still ends the shared lifetime.
+      const next = {
+        ...previous,
+        token: {},
+        registration,
+        scope,
+        providerGeneration: ++this.providerGeneration,
+      };
+      this.bindings.set(current.hostId, next);
+      return next;
     }
 
     previous?.controller.abort("host-binding-replaced");
@@ -81,6 +105,8 @@ export class HostBindingAuthorityRegistry {
     const controller = new AbortController();
     const binding: StoredBindingAuthority = {
       token: {},
+      registration,
+      scope,
       endpoint: {
         hostId: transport.hostId,
         websocketUrl: transport.websocketUrl,
@@ -94,6 +120,24 @@ export class HostBindingAuthorityRegistry {
     return binding;
   }
 
+  /** A queued call may run after the directory moved, before the next capture. */
+  mayDispatch(
+    hostId: string,
+    token: object,
+    current: HostDirectoryEntry | null,
+  ): boolean {
+    const binding = this.bindings.get(hostId);
+    return (
+      binding !== undefined &&
+      binding.token === token &&
+      current !== null &&
+      current.kind === binding.transport.kind &&
+      binding.registration === bindingRegistration(current) &&
+      binding.scope === bindingScope(current) &&
+      !binding.scope?.aborted
+    );
+  }
+
   dispose(): void {
     if (this.disposed) {
       return;
@@ -104,6 +148,26 @@ export class HostBindingAuthorityRegistry {
     }
     this.bindings.clear();
   }
+}
+
+function bindingScope(entry: HostDirectoryEntry): AbortSignal | undefined {
+  return isRemoteHostDirectoryEntry(entry)
+    ? entry.registrationScope?.authority.signal
+    : undefined;
+}
+
+function bindingRegistration(entry: HostDirectoryEntry): string | null {
+  if (
+    !isRemoteHostDirectoryEntry(entry) ||
+    (!entry.registrationScope && entry.registrationRevision === undefined)
+  )
+    return null;
+  return JSON.stringify([
+    entry.registrationScope?.registry,
+    entry.registrationRevision,
+    entry.owner?.kind,
+    entry.owner?.id,
+  ]);
 }
 
 function snapshot(entry: HostDirectoryEntry): HostTransportSnapshot {

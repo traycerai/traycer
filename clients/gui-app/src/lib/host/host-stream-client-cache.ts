@@ -170,6 +170,9 @@ export interface HostStreamClientIdentity {
   /** The remote host's static key; `""` for a non-remote target. */
   readonly publicKey: string;
   readonly pqPublicKey: string | null;
+  readonly registrationRevision?: string;
+  readonly ownerKey?: string;
+  readonly access?: AbortSignal;
   /** Captured by the remote branch's attach-grant provider. */
   readonly authnBaseUrl: string;
   /** `auth === null` is a deliberate one-shot and never shares. */
@@ -191,6 +194,7 @@ export interface HostStreamClientLease {
 
 interface CacheEntry {
   readonly demand: RemoteDialDemand;
+  readonly access: AbortSignal | undefined;
   readonly hostId: string;
   readonly userId: string;
   readonly client: IHostStreamClient<HostStreamRpcRegistry>;
@@ -216,7 +220,40 @@ export function hostStreamClientCacheKey(
       : identity.publicKey,
     identity.authnBaseUrl,
     identity.authRecovery,
+    ...(identity.registrationRevision === undefined
+      ? []
+      : [identity.registrationRevision]),
+    ...(identity.ownerKey ? [identity.ownerKey] : []),
   ].join(KEY_SEPARATOR);
+}
+
+function evictIncompatibleStream(
+  key: string,
+  identity: HostStreamClientIdentity,
+): void {
+  const existing = entriesByKey.get(key);
+  if (!existing) return;
+  const suite =
+    existing.client instanceof RemoteStreamClient
+      ? existing.client.noiseSuite()
+      : null;
+  const wrongSuite =
+    identity.kind === "remote" &&
+    suite !== null &&
+    suite !==
+      admittedHostKeySuite(
+        identity.hostId,
+        identity.publicKey,
+        identity.pqPublicKey,
+      );
+  if (
+    existing.client.isClosed() ||
+    wrongSuite ||
+    existing.access !== identity.access
+  ) {
+    entriesByKey.delete(key);
+    if (wrongSuite) existing.client.close("host key suite changed");
+  }
 }
 
 /**
@@ -237,25 +274,9 @@ export function acquireHostStreamClient(
     demand: RemoteDialInterest,
   ) => IHostStreamClient<HostStreamRpcRegistry> | null,
 ): HostStreamClientLease | null {
+  if (identity.access?.aborted) return null;
   const key = hostStreamClientCacheKey(identity);
-  const existing = entriesByKey.get(key);
-  const suite =
-    existing?.client instanceof RemoteStreamClient
-      ? existing.client.noiseSuite()
-      : null;
-  const wrongSuite =
-    identity.kind === "remote" &&
-    suite !== null &&
-    suite !==
-      admittedHostKeySuite(
-        identity.hostId,
-        identity.publicKey,
-        identity.pqPublicKey,
-      );
-  if (existing !== undefined && (existing.client.isClosed() || wrongSuite)) {
-    entriesByKey.delete(key);
-    if (wrongSuite) existing.client.close("host key suite changed");
-  }
+  evictIncompatibleStream(key, identity);
   let entry = entriesByKey.get(key);
   const demand = entry?.demand ?? new RemoteDialDemand();
   const releaseDemand = demand.retain(identity.dialDemand);
@@ -277,6 +298,7 @@ export function acquireHostStreamClient(
       demand,
       client,
       refCount: 0,
+      access: identity.access,
       hostId: identity.hostId,
       userId: identity.userId,
     };
@@ -338,6 +360,7 @@ export function readyHostStreamHostIds(userId: string): readonly string[] {
   for (const entry of entriesByKey.values()) {
     if (
       entry.userId === userId &&
+      !entry.access?.aborted &&
       !entry.client.isClosed() &&
       entry.client.isReady()
     )

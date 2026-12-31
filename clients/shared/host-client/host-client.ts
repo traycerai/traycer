@@ -1303,7 +1303,20 @@ export class HostClient<
           dispatch: options.dispatchSignal,
         },
         signal: options.signal,
-        execute,
+        execute:
+          routed.kind === "remote"
+            ? (authority) => {
+                if (
+                  !this.authorityRegistry.mayDispatch(
+                    routed.hostId,
+                    captured.authorityDomain.bindingToken,
+                    this.findHostById(routed.hostId),
+                  )
+                )
+                  throw new StaleHostBindingAuthorityError(routed.hostId);
+                return execute(authority);
+              }
+            : execute,
       });
     } catch (error) {
       return Promise.reject(error);

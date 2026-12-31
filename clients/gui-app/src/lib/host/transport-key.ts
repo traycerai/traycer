@@ -1,9 +1,16 @@
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
-import { admittedHostKeyIdentity } from "@traycer-clients/shared/host-client/host-key-pin";
+import type { RemoteRegistration } from "@traycer-clients/shared/host-transport/remote/active-remote-sessions";
+import { isRegistrationCurrent } from "@traycer-clients/shared/host-client/host-registration";
+import {
+  admittedHostKeyIdentity,
+  canonicalHostStaticKey,
+} from "@traycer-clients/shared/host-client/host-key-pin";
 import { localStreamOwnerIdentity } from "@traycer-clients/shared/host-transport/local-stream-owner-identity";
 import {
   isConfirmedTransportRefusal,
   isRemoteHostDirectoryEntry,
+  type RemoteHostDirectoryEntry,
+  hostRegistryUrl,
 } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { hasReadyRemoteSession } from "@traycer-clients/shared/host-transport/remote/index";
 import type { HostTransportEndpoint } from "@traycer-clients/shared/host-transport/ws-rpc-client";
@@ -16,6 +23,26 @@ import {
 // distinct field tuples can never collide into the same key. Matches the
 // separator the app-wide `HostStreamProvider` has always used.
 const SEPARATOR = String.fromCharCode(0);
+
+/** Undefined is the legacy pin path. A numbered row never falls back to it. */
+export function registrationForDial(
+  target: RemoteHostDirectoryEntry,
+  userId: string,
+  authnBaseUrl: string,
+): RemoteRegistration | null | undefined {
+  const { registrationScope, registrationRevision, owner } = target;
+  if (!registrationScope)
+    return registrationRevision === undefined ? undefined : null;
+  const { authority, store, registry } = registrationScope;
+  if (
+    !owner ||
+    authority.userId !== userId ||
+    registry !== hostRegistryUrl(authnBaseUrl) ||
+    !isRegistrationCurrent(store, registry, authority, target)
+  )
+    return null;
+  return { store, registry, authority, owner, registrationRevision };
+}
 
 /**
  * Canonical value-identity of a host's stream transport.
@@ -89,15 +116,18 @@ export function hostTransportKeyFor(
     return null;
   if (entry.websocketUrl === null) return null;
   if (isConfirmedTransportRefusal(entry, hasReadySession)) return null;
+  const remote = isRemoteHostDirectoryEntry(entry) ? entry : null;
+  if (remote?.registrationScope?.authority.signal.aborted) return null;
   return [
     entry.hostId,
     entry.kind,
     entry.websocketUrl,
     // Kind and id only: a rename is the same owner. An owner change reopens this
     // stream; the host's close ends one another holder still holds.
-    isRemoteHostDirectoryEntry(entry) && entry.owner !== null
-      ? `${entry.owner.kind}:${entry.owner.id}`
-      : "",
+    remote?.owner ? `${remote.owner.kind}:${remote.owner.id}` : "",
+    ...(remote?.registrationRevision === undefined
+      ? []
+      : [remote.registrationRevision]),
   ].join(SEPARATOR);
 }
 
@@ -238,11 +268,20 @@ export function remoteAwareOwnerIdentity(
       "remote",
       target.hostId,
       userId,
-      admittedHostKeyIdentity(
-        target.hostId,
-        target.publicKey,
-        target.pqPublicKey,
-      ),
+      // At one admitted revision only a first K can be added. It leaves
+      // healthy streams attached. A new dial still checks the exact pair.
+      target.registrationRevision === undefined
+        ? admittedHostKeyIdentity(
+            target.hostId,
+            target.publicKey,
+            target.pqPublicKey,
+          )
+        : JSON.stringify([
+            target.registrationRevision,
+            canonicalHostStaticKey(target.publicKey),
+            target.owner?.kind,
+            target.owner?.id,
+          ]),
       target.websocketUrl ?? "",
     ].join(SEPARATOR);
   }
@@ -262,5 +301,10 @@ export function remoteAwareOwnerIdentityKey(
   if (target === null || userId === null) {
     return null;
   }
+  if (
+    isRemoteHostDirectoryEntry(target) &&
+    target.registrationScope?.authority.signal.aborted
+  )
+    return null;
   return remoteAwareOwnerIdentity(target, userId);
 }

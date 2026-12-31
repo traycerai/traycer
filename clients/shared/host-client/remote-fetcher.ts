@@ -31,7 +31,11 @@ import {
   applyHostKeyPins,
   applyHostKeyPinsDeferred,
 } from "./host-key-pin";
-import type { RegistrationRead, RegistryAuthority } from "./host-registration";
+import type {
+  RegistrationRead,
+  RegistryAuthority,
+  RegistrationStore,
+} from "./host-registration";
 import { isSandboxFrozenInEffect } from "./sandbox-control";
 import type { HostDirectoryEntry } from "./host-directory";
 import type { HostFleetRoute } from "../host-selection/selection-authority-contract";
@@ -516,6 +520,12 @@ export type RemoteHostDirectoryEntry = HostDirectoryEntry & {
   readonly publicKey: string;
   readonly pqPublicKey: string | null;
   readonly registrationRevision?: string;
+  /** Process-local authority attached by the authenticated directory, never a wire field. */
+  readonly registrationScope?: {
+    readonly authority: RegistryAuthority;
+    readonly registry: string;
+    readonly store: RegistrationStore;
+  };
   /**
    * The fuse-vs-lease RECOVERY-DIAL window (F7, narrowed by the cold review's
    * P1): `true` when the cloud says `offline` but the host was seen recently

@@ -28,6 +28,12 @@ import {
   hostRpcRegistry,
   type HostRpcRegistry,
 } from "@traycer/protocol/host/index";
+import { applyDirectoryRegistrations } from "@traycer-clients/shared/host-client/host-key-pin";
+import {
+  memoryRegistrations,
+  clearRegistrations,
+} from "@traycer-clients/shared/host-client/host-registration";
+import { hostRegistryUrl } from "@traycer-clients/shared/host-client/remote-fetcher";
 import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import {
   remoteEntry as routingRemoteEntry,
@@ -1013,6 +1019,84 @@ describe("a live stream on a transient host client", () => {
 
     surface.unmount();
     expect(ledger()).toEqual([RELEASED, RELEASED]);
+  });
+
+  it("rebinds mounted subscribers once when both keys return at a higher registration", async ({
+    onTestFinished,
+  }) => {
+    onTestFinished(clearRegistrations);
+    const userId = globalClientRef.value?.getRequestContextUserId();
+    if (!userId) throw new Error("expected the mounted user's request context");
+    const authority = {
+      userId,
+      signal: new AbortController().signal,
+      canAccess: () => true,
+    };
+    const registry = hostRegistryUrl("http://localhost:5005");
+    const registrationScope = {
+      store: memoryRegistrations,
+      registry,
+      authority,
+    };
+    const observe = async (registrationRevision: string) => {
+      const row = { ...TEAM_HOST, registrationRevision, registrationScope };
+      const observation = await applyDirectoryRegistrations(
+        registry,
+        [
+          {
+            hostId: row.hostId,
+            publicKey: row.publicKey,
+            pqPublicKey: row.pqPublicKey,
+            registrationRevision,
+            owner: teamOwner,
+            displayName: row.label,
+            platform: null,
+            kind: "personal",
+            createdAt: "2026-01-01T00:00:00Z",
+            updatePolicy: "manual",
+            status: row.remoteStatus,
+          },
+        ],
+        { authority, current: () => true, info: () => undefined },
+      );
+      expect(observation.hosts).toHaveLength(1);
+      return row;
+    };
+    const first = await observe("7");
+    const left = renderSubscriber(first, false);
+    const right = renderSubscriber(first, false);
+    const original = left.result.current;
+    expect(ledger()).toEqual([{ releases: 0, streamsClosed: [false, false] }]);
+
+    const restored = await observe("12");
+    left.rerender({ target: restored });
+    expect(left.result.current?.client).not.toBe(original?.client);
+    expect(left.result.current?.transportKey).not.toBe(original?.transportKey);
+    expect(ledger()).toEqual([
+      { releases: 0, streamsClosed: [true, false] },
+      LIVE,
+    ]);
+    right.rerender({ target: restored });
+    act(() => {
+      globalClientRef.value?.setRequestContext(
+        createRequestContextFixture({
+          origin: "renderer",
+          bearerToken: "refreshed",
+        }),
+      );
+    });
+    left.rerender({ target: await observe("12") });
+    expect(right.result.current?.client).toBe(left.result.current?.client);
+    expect(ledger()).toEqual([
+      { releases: 1, streamsClosed: [true, true] },
+      { releases: 0, streamsClosed: [false, false] },
+    ]);
+    expect(mocks.createRemoteHostTransport.mock.lastCall).toMatchObject([
+      {
+        hostId: first.hostId,
+        registration: { owner: teamOwner, registrationRevision: "12" },
+      },
+    ]);
   });
 
   it("replaces an active keyless binding with a hybrid transport when the directory learns K", () => {

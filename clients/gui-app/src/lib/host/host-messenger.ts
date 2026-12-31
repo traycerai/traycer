@@ -62,6 +62,7 @@ import { DEFAULT_DIAL_TIMEOUT_MS } from "@traycer-clients/shared/host-transport/
 import { createWhatwgStreamWebSocketFactory } from "@traycer-clients/shared/host-transport/whatwg-stream-ws-factory";
 import { createWhatwgWebSocketFactory } from "@traycer-clients/shared/host-transport/whatwg-ws-factory";
 import { transportEvidenceRelay } from "@/lib/host/transport-evidence";
+import { registrationForDial } from "@/lib/host/transport-key";
 import { dialTraceFor } from "@/lib/host/dial-trace";
 import { appServerClock } from "@/lib/clock/app-server-clock";
 import { getGuiClientIdentity } from "@/lib/host/client-identity";
@@ -226,6 +227,12 @@ export function buildRawHostMessengerForTarget<
       return null;
     }
 
+    const registration = registrationForDial(
+      params.target,
+      params.userId,
+      params.authnBaseUrl,
+    );
+    if (registration === null) return null;
     const remoteTransport = createRemoteHostTransport<
       Registry,
       HostStreamRpcRegistry
@@ -236,6 +243,7 @@ export function buildRawHostMessengerForTarget<
       authnBaseUrl: params.authnBaseUrl,
       hostPublicKey: params.target.publicKey,
       hostPqPublicKey: params.target.pqPublicKey,
+      registration,
       bearer: params.bearer,
       hostTokens: params.hostTokens,
       opensReleasedWay: () => {
@@ -637,67 +645,9 @@ class RuntimeHostMessenger<
       return this.localMessengerForRequest().request(method, params, options);
     }
 
-    const verdictRejection = this.rejectIfTerminalVerdict(
-      target.hostId,
-      remoteTransportKey(target),
-      method,
+    return this.dispatchRemote(target, authority, method, (messenger) =>
+      messenger.request(method, params, options),
     );
-    if (verdictRejection !== null) {
-      return verdictRejection;
-    }
-    if (
-      isRemoteHostDirectoryEntry(target) &&
-      !acceptHostPqKeyForDial(
-        target.hostId,
-        target.publicKey,
-        target.pqPublicKey,
-      )
-    ) {
-      return Promise.reject(
-        markRequestNotSent(
-          new HostRpcError({
-            code: "RPC_ERROR",
-            message: `Remote host '${target.hostId}' has no usable remote transport right now (malformed directory entry, or no presentable credential mid auth transition)`,
-            requestId: this.requestId(),
-            method,
-            fatalDetails: null,
-          }),
-        ),
-      );
-    }
-    const remoteMessenger = this.remoteMessengerFor(target, authority);
-    if (remoteMessenger === null) {
-      if (
-        isRemoteHostDirectoryEntry(target) &&
-        !acceptHostPqKeyForDial(
-          target.hostId,
-          target.publicKey,
-          target.pqPublicKey,
-        )
-      ) {
-        return Promise.reject(
-          markRequestNotSent(
-            new HostRpcError({
-              code: "RPC_ERROR",
-              message: `Remote host '${target.hostId}' has no usable remote transport right now (malformed directory entry, or no presentable credential mid auth transition)`,
-              requestId: this.requestId(),
-              method,
-              fatalDetails: null,
-            }),
-          ),
-        );
-      }
-      return Promise.reject(
-        new HostRpcError({
-          code: "RPC_ERROR",
-          message: `Remote host '${target.hostId}' has no usable remote transport right now (malformed directory entry, or no presentable credential mid auth transition)`,
-          requestId: this.requestId(),
-          method,
-          fatalDetails: null,
-        }),
-      );
-    }
-    return remoteMessenger.request(method, params, options);
   }
 
   requestWithResponseTimeout<Method extends keyof Registry & string>(
@@ -731,72 +681,72 @@ class RuntimeHostMessenger<
       );
     }
 
-    const verdictRejection = this.rejectIfTerminalVerdict(
-      target.hostId,
-      remoteTransportKey(target),
-      method,
+    return this.dispatchRemote(target, authority, method, (messenger) =>
+      messenger.requestWithResponseTimeout(
+        method,
+        params,
+        responseTimeoutMs,
+        options,
+      ),
     );
-    if (verdictRejection !== null) {
-      return verdictRejection;
+  }
+
+  private dispatchRemote<Result>(
+    target: HostDirectoryEntry,
+    authority: HostRequestAuthority,
+    method: string,
+    dispatch: (messenger: IHostMessenger<Registry>) => Promise<Result>,
+  ): Promise<Result> {
+    const userId = authority.bearer.identity.userId;
+    const remote = isRemoteHostDirectoryEntry(target) ? target : null;
+    const registration =
+      remote && registrationForDial(remote, userId, this.authnBaseUrl);
+    const key = remoteTransportKey(target);
+    if (!remote || registration !== null) {
+      const verdict = this.rejectIfTerminalVerdict(target.hostId, key, method);
+      if (verdict !== null) return verdict;
     }
-    if (
-      isRemoteHostDirectoryEntry(target) &&
-      !acceptHostPqKeyForDial(
-        target.hostId,
-        target.publicKey,
-        target.pqPublicKey,
-      )
-    ) {
-      return Promise.reject(
-        markRequestNotSent(
-          new HostRpcError({
-            code: "RPC_ERROR",
-            message: `Remote host '${target.hostId}' has no usable remote transport right now (malformed directory entry, or no presentable credential mid auth transition)`,
-            requestId: this.requestId(),
-            method,
-            fatalDetails: null,
-          }),
-        ),
+    const allowed = (): boolean =>
+      !remote ||
+      (registration === undefined
+        ? acceptHostPqKeyForDial(
+            remote.hostId,
+            remote.publicKey,
+            remote.pqPublicKey,
+          )
+        : registration !== null);
+    const admitted = allowed();
+    const messenger = admitted
+      ? this.remoteMessengerFor(target, authority)
+      : null;
+    // Releasing or starting a binding can run a directory or sign-out listener.
+    // A nested replacement must not take the old request.
+    const stopped =
+      this.rejectIfDisposed(method) ?? this.rejectIfAborted(authority, method);
+    if (stopped !== null) return stopped;
+    const stillAdmitted = (): boolean => {
+      if (!admitted) return false;
+      // A pin can change while a legacy transport is being built.
+      if (!registration) return messenger !== null || allowed();
+      const live = this.resolveTarget(target.hostId);
+      return (
+        live !== null &&
+        isRemoteHostDirectoryEntry(live) &&
+        remoteTransportKey(live) === key &&
+        registrationForDial(live, userId, this.authnBaseUrl)?.authority
+          .signal === registration.authority.signal
       );
-    }
-    const remoteMessenger = this.remoteMessengerFor(target, authority);
-    if (remoteMessenger === null) {
-      if (
-        isRemoteHostDirectoryEntry(target) &&
-        !acceptHostPqKeyForDial(
-          target.hostId,
-          target.publicKey,
-          target.pqPublicKey,
-        )
-      ) {
-        return Promise.reject(
-          markRequestNotSent(
-            new HostRpcError({
-              code: "RPC_ERROR",
-              message: `Remote host '${target.hostId}' has no usable remote transport right now (malformed directory entry, or no presentable credential mid auth transition)`,
-              requestId: this.requestId(),
-              method,
-              fatalDetails: null,
-            }),
-          ),
-        );
-      }
-      return Promise.reject(
-        new HostRpcError({
-          code: "RPC_ERROR",
-          message: `Remote host '${target.hostId}' has no usable remote transport right now (malformed directory entry, or no presentable credential mid auth transition)`,
-          requestId: this.requestId(),
-          method,
-          fatalDetails: null,
-        }),
-      );
-    }
-    return remoteMessenger.requestWithResponseTimeout(
+    };
+    const current = stillAdmitted();
+    if (messenger && current) return dispatch(messenger);
+    const error = new HostRpcError({
+      code: "RPC_ERROR",
+      message: `Remote host '${target.hostId}' has no usable remote transport right now (malformed directory entry, or no presentable credential mid auth transition)`,
+      requestId: this.requestId(),
       method,
-      params,
-      responseTimeoutMs,
-      options,
-    );
+      fatalDetails: null,
+    });
+    return Promise.reject(current ? error : markRequestNotSent(error));
   }
 
   /**
@@ -872,25 +822,29 @@ class RuntimeHostMessenger<
     // Publish this request's bearer before any dial so both a cache hit and a
     // freshly-built session read the lease this call was authorized under.
     this.currentBearer = authority.bearer;
+    const userId = authority.bearer.identity.userId;
+    const reusable = (binding: RemoteBinding<Registry>): boolean => {
+      if (
+        binding.key !== nextKey ||
+        binding.userId !== userId ||
+        remoteAccess(binding.target) !== remoteAccess(target) ||
+        binding.transport.session.isClosed()
+      )
+        return false;
+      const negotiated = binding.transport.session.noiseSuite();
+      return (
+        !isRemoteHostDirectoryEntry(target) ||
+        negotiated === null ||
+        negotiated ===
+          admittedHostKeySuite(
+            target.hostId,
+            target.publicKey,
+            target.pqPublicKey,
+          )
+      );
+    };
     const existing = this.remoteBindings.get(target.hostId);
-    const negotiated = existing?.transport.session.noiseSuite() ?? null;
-    const suiteMatches =
-      !isRemoteHostDirectoryEntry(target) ||
-      negotiated === null ||
-      negotiated ===
-        admittedHostKeySuite(
-          target.hostId,
-          target.publicKey,
-          target.pqPublicKey,
-        );
-    if (
-      existing !== undefined &&
-      existing.key === nextKey &&
-      suiteMatches &&
-      !existing.transport.session.isClosed()
-    ) {
-      return existing.transport.messenger;
-    }
+    if (existing && reusable(existing)) return existing.transport.messenger;
     // Absent, re-keyed, or terminally closed underneath (a session-level
     // fatal): a closed session can never carry traffic again (`start()`
     // no-ops once closed), so release this host's binding and rebuild below -
@@ -901,12 +855,6 @@ class RuntimeHostMessenger<
       // The single host slot: a different host's binding gives way.
       this.releaseHostBindings(target.hostId);
     }
-    // The remote session cache is keyed `(hostId, userId)` (S1);
-    // the authority's bearer is the authoritative identity for the
-    // request being dispatched, so take the user from it rather than a
-    // separately-read signed-in user that could disagree mid-transition.
-    const userId = authority.bearer.identity.userId;
-
     const built = buildRawHostMessengerForTarget({
       target,
       resolveTarget: this.resolveTarget,
@@ -933,9 +881,8 @@ class RuntimeHostMessenger<
     const nested = this.remoteBindings.get(target.hostId);
     if (nested !== undefined) {
       built.remoteTransport.session.close();
-      return nested.transport.messenger;
+      return reusable(nested) ? nested.transport.messenger : null;
     }
-    built.remoteTransport.session.start();
     // Every ready boundary (the clean first open included) un-strands the
     // queries that raced this session's dial and errored pre-send - this
     // binding is the only session holder for a non-active, non-tab host, so
@@ -948,9 +895,11 @@ class RuntimeHostMessenger<
     this.remoteBindings.set(target.hostId, {
       target,
       key: nextKey,
+      userId,
       transport: built.remoteTransport,
       availability,
     });
+    built.remoteTransport.session.start();
     return built.messenger;
   }
 
@@ -1274,6 +1223,7 @@ interface AvailabilitySubscription {
 }
 
 interface RemoteBinding<Registry extends VersionedRpcRegistry> {
+  readonly userId: string;
   readonly target: HostDirectoryEntry;
   readonly key: string;
   readonly transport: RemoteHostTransport<Registry, HostStreamRpcRegistry>;
@@ -1337,6 +1287,12 @@ function localDoorBearers(
   };
 }
 
+function remoteAccess(entry: HostDirectoryEntry): AbortSignal | undefined {
+  return isRemoteHostDirectoryEntry(entry)
+    ? entry.registrationScope?.authority.signal
+    : undefined;
+}
+
 function remoteTransportKey(entry: HostDirectoryEntry): string | null {
   if (isPoolHostDirectoryEntry(entry)) {
     return entry.websocketUrl === null
@@ -1363,6 +1319,7 @@ function remoteTransportKey(entry: HostDirectoryEntry): string | null {
     entry.websocketUrl,
     entry.version ?? "",
     admittedHostKeyIdentity(entry.hostId, entry.publicKey, entry.pqPublicKey),
+    entry.registrationRevision ?? "",
     entry.owner === null ? "" : `${entry.owner.kind}:${entry.owner.id}`,
   ].join(TRANSPORT_KEY_SEPARATOR);
 }
