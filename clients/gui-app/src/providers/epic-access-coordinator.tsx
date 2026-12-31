@@ -68,6 +68,7 @@ import {
   getOpenEpicRegistry,
 } from "@/lib/registries/epic-session-registry";
 import { sessionKeyOf } from "@traycer-clients/shared/replica-runtime";
+import { taskMoveFor } from "@/stores/epics/open-epic/task-move";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import { processReconnectEngine } from "@traycer-clients/shared/host-client/host-connection-reconnect-engine";
 import { getChatSessionRegistry } from "@/lib/registries/chat-session-registry";
@@ -82,7 +83,6 @@ import {
   useAuthStore,
 } from "@/stores/auth/auth-store";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
-import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
@@ -153,6 +153,21 @@ export function EpicAccessCoordinator() {
       string,
       { readonly handle: OpenEpicStoreHandle; readonly unsubscribe: () => void }
     >();
+    const moveOwnsAccess = (epicId: string) => {
+      const handle = registry.peek(epicId);
+      if (!handle) return false;
+      const task = taskMoveFor(handle);
+      const move = task.read();
+      if (!move) return false;
+      if (move.answer === "waiting" && task.ownsAccess()) return true;
+      // The old accessLost flag remains set until the host grants a role.
+      // Silence leaves Retry, not a second verdict on that old refusal.
+      return (
+        (move.answer === "refused" ||
+          (move.answer === "waiting" && move.returningFromRefusal)) &&
+        deadEpicReason(handle.store.getState())?.kind === "revoked"
+      );
+    };
     const handled = new Set<string>();
     // Set by the effect's cleanup. `evaluate` defers its verdict to a
     // microtask, so a signal that lands just before unmount can fire that
@@ -190,7 +205,12 @@ export function EpicAccessCoordinator() {
       forbiddenWatches.delete(epicId);
     };
     const armForbiddenRecovery = (epicId: string): void => {
-      if (queryClient === undefined || forbiddenWatches.has(epicId)) return;
+      if (
+        queryClient === undefined ||
+        forbiddenWatches.has(epicId) ||
+        moveOwnsAccess(epicId)
+      )
+        return;
       const cache = queryClient.getQueryCache();
       // Per query, whether it has failed since the error landed: a success
       // already in flight when access went away proves nothing.
@@ -220,7 +240,7 @@ export function EpicAccessCoordinator() {
         queueMicrotask(() => {
           if (disposed) return;
           const live = registry.peek(epicId);
-          if (live === null) return;
+          if (live === null || moveOwnsAccess(epicId)) return;
           const liveState = live.store.getState();
           if (liveState.snapshotFetchError?.code !== "FORBIDDEN") return;
           // `requestFreshSnapshot` replaces the replica; local work the person
@@ -302,7 +322,7 @@ export function EpicAccessCoordinator() {
           pendingPoolChecks.delete(epicId);
           continue;
         }
-        batch.push([epicId, entry]);
+        if (!moveOwnsAccess(epicId)) batch.push([epicId, entry]);
       }
       if (pendingPoolChecks.size === 0) stopPoolWake();
       // What the memory held of the account is gone; its device copy is not.
@@ -316,7 +336,8 @@ export function EpicAccessCoordinator() {
     ): void => {
       const currentGeneration = registry.getDisposalGeneration();
       for (const [epicId, entry] of batch) {
-        if (pendingPoolChecks.get(epicId) !== entry) continue;
+        if (pendingPoolChecks.get(epicId) !== entry || moveOwnsAccess(epicId))
+          continue;
         // No longer about what this window holds: the next flush asks anew.
         if (entry.disposalGeneration !== currentGeneration) {
           poolFlushQueued = true;
@@ -452,7 +473,12 @@ export function EpicAccessCoordinator() {
       entry: PendingPoolCheck,
       tasks: Readonly<Record<string, TaskContextResult | undefined>> | null,
     ): void => {
-      if (disposed || currentPoolChecks.get(epicId) !== entry) return;
+      if (
+        disposed ||
+        currentPoolChecks.get(epicId) !== entry ||
+        moveOwnsAccess(epicId)
+      )
+        return;
       if (registry.getDisposalGeneration() !== entry.disposalGeneration) return;
       if ((useAuthStore.getState().profile?.userId ?? null) !== entry.userId) {
         return;
@@ -628,9 +654,16 @@ export function EpicAccessCoordinator() {
         }
       }
       if (deleted) {
-        useComposerRunSettingsStore.getState().clearEpicRunSettings([epicId]);
         // Another computer can hold a task of its own with the same id.
-        const { cloudHome, hostId } = deletedSessionHome(lost.handle);
+        const { cloudHome, localHome, hostId } = deletedSessionHome(
+          lost.handle,
+        );
+        const hostScoped = localHome && !cloudHome;
+        clearDeletedEpicRunSettings({
+          accountWideIds: hostScoped ? [] : [epicId],
+          hostScopedIds: hostScoped ? [epicId] : [],
+          deletingHostId: hostId,
+        });
         notifyDraftTargetsGone({
           hostId: cloudHome ? null : hostId,
           includes: (target, computer) =>
@@ -794,6 +827,7 @@ export function EpicAccessCoordinator() {
         return (
           !disposed &&
           checks.get(epicId) === stop &&
+          !moveOwnsAccess(epicId) &&
           active?.userId === userId &&
           registry.peek(epicId) === active &&
           useAuthStore.getState().profile?.userId === userId &&
@@ -849,8 +883,11 @@ export function EpicAccessCoordinator() {
       return true;
     };
 
+    const ownDeletePending = (epicId: string) =>
+      queryClient !== undefined &&
+      readPendingDeleteEpicIds(queryClient).has(epicId);
     const evaluate = (epicId: string): void => {
-      if (handled.has(epicId)) return;
+      if (moveOwnsAccess(epicId) || handled.has(epicId)) return;
       const handle = registry.peek(epicId);
       if (handle === null) return;
       if (deadEpicReason(handle.store.getState()) === null) return;
@@ -859,7 +896,7 @@ export function EpicAccessCoordinator() {
       // the canvas store and disposes the session, which must not run
       // re-entrantly inside the emit that triggered it.
       queueMicrotask(() => {
-        if (disposed) return;
+        if (disposed || moveOwnsAccess(epicId)) return;
         // Re-derive at fire time: the tab may have been closed by the user, the
         // session released, or a TRANSIENT `unavailable` error cleared on a
         // successful reconnect between scheduling and now. Acting on the stale
@@ -880,11 +917,7 @@ export function EpicAccessCoordinator() {
         // the task, this one included, so acting here would close it twice. The
         // delete settling re-evaluates, so a deletion it did not close (its
         // answer lost) still closes here.
-        if (
-          reason.kind === "deleted" &&
-          queryClient !== undefined &&
-          readPendingDeleteEpicIds(queryClient).has(epicId)
-        ) {
+        if (reason.kind === "deleted" && ownDeletePending(epicId)) {
           handled.delete(epicId);
           return;
         }
@@ -923,7 +956,7 @@ export function EpicAccessCoordinator() {
             const timer = window.setTimeout(() => {
               createGraceTimers.delete(epicId);
               const live = registry.peek(epicId);
-              if (live === null) return;
+              if (live === null || moveOwnsAccess(epicId)) return;
               // Re-derive at fire time, exactly like the eject path above: a
               // session that recovered (or died for a DIFFERENT, first-hand
               // reason) must not be torn down and re-dialed by a stale grace.
@@ -973,6 +1006,26 @@ export function EpicAccessCoordinator() {
       checks.get(epicId)?.();
     };
 
+    const observeMove = (handle: OpenEpicStoreHandle) => {
+      const { epicId } = handle;
+      return taskMoveFor(handle).watchAccess((held) => {
+        handled.delete(epicId);
+        if (held) {
+          disarmForbiddenRecovery(epicId);
+          clearCreateGraceTimer(epicId);
+          dropPendingPoolCheck(epicId);
+          if (checks.has(epicId)) {
+            checks.get(epicId)?.();
+            getEpicSessionController().redirectTeamRefusal(handle, null);
+          }
+          return;
+        }
+        if (disposed || registry.peek(epicId) !== handle) return;
+        syncForbiddenRecovery(epicId, handle.store.getState());
+        evaluate(epicId);
+      });
+    };
+
     const reconcile = (): void => {
       const openEpicIds = collectOpenEpicIds();
       const openSet = new Set(openEpicIds);
@@ -1019,7 +1072,8 @@ export function EpicAccessCoordinator() {
           if (handle.userId !== null) endAccessQuestion(handle.userId, epicId);
         };
         noteAccess(initialState);
-        const unsubscribe = handle.store.subscribe((state, prev) => {
+        const stopMove = observeMove(handle);
+        const stopStore = handle.store.subscribe((state, prev) => {
           if (prev.permissionRole === null || prev.accessLost)
             noteAccess(state);
           // Only the four "epic is gone" signals matter; skip the per-edit
@@ -1042,7 +1096,13 @@ export function EpicAccessCoordinator() {
           syncForbiddenRecovery(epicId, state);
           evaluate(epicId);
         });
-        watchedSessions.set(epicId, { handle, unsubscribe });
+        watchedSessions.set(epicId, {
+          handle,
+          unsubscribe: () => {
+            stopStore();
+            stopMove();
+          },
+        });
         // Catch a session already dead at subscribe time (signal landed before
         // this coordinator observed the session).
         syncForbiddenRecovery(epicId, initialState);

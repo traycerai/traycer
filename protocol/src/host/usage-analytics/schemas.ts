@@ -488,6 +488,18 @@ const sandboxUsageDaySchema = lazySchema(() =>
   }),
 );
 
+const sandboxUsageRowSchemaV10 = lazySchema(() =>
+  z.object({
+    sandboxId: z.string().min(1).max(36),
+    settledAmountMc: z.number().int().nullable(),
+    awakeMinutes: nonNegativeIntSchema.nullable(),
+    suspendedMinutes: nonNegativeIntSchema.nullable(),
+    lifetimeAwakeMinutes: nonNegativeIntSchema.nullable(),
+    /** Its charge on each day of the request's timezone. Empty on a page. */
+    days: z.array(sandboxUsageDaySchema),
+  }),
+);
+
 export const hostSandboxUsageSummaryResponseSchema = lazySchema(() =>
   z.object({
     window: z.object({
@@ -507,17 +519,7 @@ export const hostSandboxUsageSummaryResponseSchema = lazySchema(() =>
       .nullable(),
     /** Null when no charged sandbox follows this page. */
     nextCursor: sandboxUsageCursorSchema.nullable(),
-    sandboxes: z.array(
-      z.object({
-        sandboxId: z.string().min(1).max(36),
-        settledAmountMc: z.number().int().nullable(),
-        awakeMinutes: nonNegativeIntSchema.nullable(),
-        suspendedMinutes: nonNegativeIntSchema.nullable(),
-        lifetimeAwakeMinutes: nonNegativeIntSchema.nullable(),
-        /** Its charge on each day of the request's timezone. Empty on a page. */
-        days: z.array(sandboxUsageDaySchema),
-      }),
-    ),
+    sandboxes: z.array(sandboxUsageRowSchemaV10),
   }),
 );
 export type HostSandboxUsageSummaryResponseV10 = z.infer<
@@ -568,8 +570,24 @@ export const hostSandboxUsageSummaryResponseSchemaV20 = lazySchema(() =>
     sortedBy: z.enum(["charge", "awake"]).nullable(),
   }),
 );
+
+/**
+ * `host.usage.sandboxSummary@2.1`: each sandbox row carries `label`, the
+ * server's display name for the sandbox (also after it is destroyed), or null
+ * when the row is gone, blank, or outside the caller's payer scope on an
+ * account read.
+ */
+export const hostSandboxUsageSummaryResponseSchemaV21 = lazySchema(() =>
+  hostSandboxUsageSummaryResponseSchemaV20.extend({
+    sandboxes: z.array(
+      sandboxUsageRowSchemaV10.extend({
+        label: z.string().min(1).max(191).nullable(),
+      }),
+    ),
+  }),
+);
 export type HostSandboxUsageSummaryResponse = z.infer<
-  typeof hostSandboxUsageSummaryResponseSchemaV20
+  typeof hostSandboxUsageSummaryResponseSchemaV21
 >;
 
 const sandboxResourcesOwnerSchema = lazySchema(() =>

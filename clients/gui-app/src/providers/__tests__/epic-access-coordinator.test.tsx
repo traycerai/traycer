@@ -1,4 +1,5 @@
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import {
   getChatSessionRegistry,
@@ -8,7 +9,15 @@ import {
   createLegacyChatSessionHarness,
   emitLegacySnapshot,
 } from "@/stores/chats/__tests__/chat-session-test-support";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+  onTestFinished,
+} from "vitest";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { useEffect, useState, type ReactNode } from "react";
 import {
@@ -635,6 +644,45 @@ describe("EpicAccessCoordinator", () => {
     useSelectionAuthorityStore.getState().reset();
     clearSessionCreatedEpics();
     vi.restoreAllMocks();
+  });
+
+  it("keeps another host's settings when the local session reports deletion before the broadcast", async () => {
+    signInTestUser();
+    const handle = registerSession("epic-1");
+    handleHostIds.set(handle, "host-local");
+    handle.store.setState({ durabilityStatus: "local" });
+    seedTabs([{ tabId: "tab-1", epicId: "epic-1", name: "Epic One" }], "tab-1");
+    const settings = useComposerRunSettingsStore.getState();
+    settings.setEpicRunSettings("epic-1", "host-local", TEST_SETTINGS, 1);
+    settings.setEpicRunSettings("epic-1", "host-sibling", TEST_SETTINGS, 1);
+    const { router } = renderCoordinatorAt("/epics/epic-1/tab-1");
+    await act(async () => router.load());
+
+    const closed = observeCoordinatorClose(router);
+    act(() => {
+      handle.store.setState({
+        epicDeleted: {
+          deletedByDisplayName: null,
+          deletedByTraycerUserId: null,
+        },
+      });
+    });
+    await closed.completed;
+    closed.dispose();
+    expect(settings.getEpicRunSettings("epic-1", "host-local")).toBeNull();
+    expect(settings.getEpicRunSettings("epic-1", "host-sibling")).toEqual(
+      TEST_SETTINGS,
+    );
+
+    dispatchScopedDeletedEpicStorageEvent({
+      hostId: "host-local",
+      epicIds: ["epic-1"],
+      hostScopedEpicIds: ["epic-1"],
+      sequence: 40,
+    });
+    expect(settings.getEpicRunSettings("epic-1", "host-sibling")).toEqual(
+      TEST_SETTINGS,
+    );
   });
 
   it("force-closes the active tab and redirects to landing when the epic is deleted", async () => {
@@ -3405,11 +3453,61 @@ describe("EpicAccessCoordinator", () => {
     }
 
     it("re-opens the session once when the epic's chat-records read succeeds after failing", async () => {
-      const { queryClient, requestFreshSnapshotSpy } = await openForbiddenEpic({
-        isDirty: false,
-        unsyncedQueueSize: 0,
+      const lanes = createLaneSessionDriver({
+        unaries: absentLaneUnaries(),
+        onLanesOpened: null,
       });
-
+      signInTestUser();
+      // The computer stays mounted while the separate pool verdict is pending.
+      const redirect = vi
+        .spyOn(getEpicSessionController(), "redirectTeamRefusal")
+        .mockReturnValue("checking");
+      onTestFinished(() => redirect.mockRestore());
+      const handle = openStoreForTestAtHost(
+        {
+          epicId: "epic-1",
+          userId: "user-1",
+          writeCommand: null,
+          factories: lanes.factories,
+        },
+        TEST_HOST_ID,
+      );
+      __getOpenEpicRegistryForTests().acquire("epic-1", () => handle);
+      seedTabs(
+        [{ tabId: "tab-1", epicId: "epic-1", name: "Epic One" }],
+        "tab-1",
+      );
+      const { queryClient } = renderCoordinatorAt("/epics/epic-1/tab-1");
+      const requestFreshSnapshotSpy = vi.spyOn(handle, "requestFreshSnapshot");
+      await act(async () => {
+        lanes.serve(laneTask({ permissionRole: "editor" }));
+        await handle.flush();
+      });
+      expect(handle.store.getState().permissionRole).toBe("editor");
+      const initial = lanes.statusCallbacks();
+      await act(async () => {
+        initial.onConnectionStatus(
+          "closed",
+          {
+            kind: "fatalError",
+            signInVerdict: null,
+            details: {
+              code: "FORBIDDEN",
+              retryable: false,
+              reason: "Task context is unavailable or not authorized",
+              incompatibleMethods: null,
+              upgradeGuidance: null,
+            },
+          },
+          null,
+          null,
+        );
+        await handle.flush();
+      });
+      expect(handle.store.getState()).toMatchObject({
+        accessLost: true,
+        snapshotFetchError: { code: "FORBIDDEN" },
+      });
       await act(async () => {
         await failChatRecordsRead(queryClient, "epic-1");
       });
@@ -3424,6 +3522,17 @@ describe("EpicAccessCoordinator", () => {
 
       expect(requestFreshSnapshotSpy).toHaveBeenCalledTimes(1);
 
+      await handle.flush();
+      expect(lanes.statusCallbacks()).not.toBe(initial);
+      await act(async () => {
+        lanes.serve(laneTask({ permissionRole: "editor" }));
+        await handle.flush();
+      });
+      expect(handle.store.getState()).toMatchObject({
+        accessLost: false,
+        permissionRole: "editor",
+        snapshotFetchError: null,
+      });
       // The watch disarmed on that first recovery: a later fail-then-succeed
       // cycle does not re-open again.
       await act(async () => {

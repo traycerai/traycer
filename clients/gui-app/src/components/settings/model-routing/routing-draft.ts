@@ -197,8 +197,7 @@ export function tierNameProblem(
   return draft.tiers.some(
     (tier) =>
       tier.key !== key &&
-      // A default tier is taken under its stored id as well as its shown name.
-      (tier.name === trimmed || tierDisplayName(tier.name) === trimmed),
+      tierDisplayName(tier.name) === tierDisplayName(trimmed),
   )
     ? "Another tier has this name"
     : null;

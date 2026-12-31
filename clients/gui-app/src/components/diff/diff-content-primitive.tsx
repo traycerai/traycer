@@ -1,6 +1,8 @@
+import type { DiffEditorOptions } from "@/components/diff/use-diff-click-to-edit";
 import {
   useEffect,
   useEffectEvent,
+  useId,
   useMemo,
   type KeyboardEvent,
   type PointerEvent,
@@ -17,11 +19,12 @@ import {
   type FileDiffContentsLoader,
   type FileDiffMetadata,
 } from "@pierre/diffs";
-import type { EditorOptions } from "@pierre/diffs/edit";
+
 import {
   useResolvedTheme,
   type ResolvedTheme,
 } from "@/providers/use-resolved-theme";
+import { contentFingerprint } from "@/lib/text-hash";
 import { buildPatchCacheKey, useDiffThemeName } from "@/lib/git/diff-rendering";
 import { DIFF_PANEL_UNSAFE_CSS } from "@/lib/git/diff-tokens-css";
 import { cn } from "@/lib/utils";
@@ -59,7 +62,7 @@ export interface DiffContentPrimitiveProps {
   readonly loadDiffFiles?: FileDiffContentsLoader;
   readonly editAdapter?: DiffClickToEditAdapter;
   readonly editSession?: {
-    readonly editorOptions: EditorOptions<undefined>;
+    readonly editorOptions: DiffEditorOptions;
     /**
      * Full baseline file contents, already fetched before this prop is ever
      * set. Hydrated into the parsed diff synchronously (see
@@ -167,13 +170,29 @@ export function DiffContentPrimitive(
 ): ReactNode {
   const { resolvedTheme } = useResolvedTheme();
   const themeName = useDiffThemeName(resolvedTheme);
-  const parsed = useMemo(() => {
-    const cacheKey = buildPatchCacheKey(
-      props.patch,
-      `${themeName}:${props.cacheScope}`,
-    );
-    return parsePatchFiles(props.patch, cacheKey);
-  }, [themeName, props.patch, props.cacheScope]);
+  const surface = useId();
+  const readKey = useMemo(
+    () => buildPatchCacheKey(props.patch, `${themeName}:${props.cacheScope}`),
+    [props.patch, themeName, props.cacheScope],
+  );
+  const privateKey = `${readKey}:${surface}`;
+  // Expansion hydrates the parsed object in place. Reparse before editing
+  // so an earlier expansion cannot supply the wrong full file.
+  const parseKey = props.editSession === undefined ? readKey : privateKey;
+  const parsed = useMemo(
+    () => parsePatchFiles(props.patch, { cacheKeyPrefix: parseKey }),
+    [props.patch, parseKey],
+  );
+  const load = props.loadDiffFiles;
+  const loadDiffFiles = useMemo<FileDiffContentsLoader | undefined>(() => {
+    if (load === undefined) return undefined;
+    return async (diff) => {
+      const files = await load(diff);
+      // Diffs derives its hydrated worker key from this field on return.
+      diff.cacheKey = hydrationKey(privateKey, files.oldFile, files.newFile);
+      return files;
+    };
+  }, [load, privateKey]);
   const parsedFileDiffs = useMemo(
     () => parsed.flatMap((patchGroup) => patchGroup.files),
     [parsed],
@@ -183,9 +202,16 @@ export function DiffContentPrimitive(
   const fileDiffs = useMemo(() => {
     if (editNewFile === undefined) return parsedFileDiffs;
     return parsedFileDiffs.map((fileDiff) =>
-      hydrateFileDiffForEdit(fileDiff, editOldFile ?? null, editNewFile),
+      hydrateFileDiffForEdit(
+        {
+          ...fileDiff,
+          cacheKey: hydrationKey(privateKey, editOldFile ?? null, editNewFile),
+        },
+        editOldFile ?? null,
+        editNewFile,
+      ),
     );
-  }, [parsedFileDiffs, editOldFile, editNewFile]);
+  }, [parsedFileDiffs, privateKey, editOldFile, editNewFile]);
   const highlightReady = useDiffsDiffHighlightReady({
     fileDiffs,
     theme: themeName,
@@ -239,6 +265,7 @@ export function DiffContentPrimitive(
       <div className="grid">
         <div className="col-start-1 row-start-1">
           {renderDiffContentBody({
+            loadDiffFiles,
             emptyFileEditSession,
             fileDiffs,
             highlightReady,
@@ -257,6 +284,16 @@ export function DiffContentPrimitive(
       </div>
     </DiffEditProvider>
   );
+}
+
+// A cached patch can outlive a worktree write. Reuse its expanded colours
+// only for the same surface, comparison and complete pair of files.
+function hydrationKey(
+  scope: string,
+  oldFile: FileContents | null,
+  newFile: FileContents,
+): string {
+  return `${scope}:${oldFile === null ? "-" : contentFingerprint(oldFile.contents)}:${contentFingerprint(newFile.contents)}`;
 }
 
 function resolvePierreOverflow(wordWrap: boolean): "wrap" | "scroll" {
@@ -284,6 +321,7 @@ function isConfirmedEmptyNewFileDiff(
 
 /** Extracted to avoid a nested ternary across the empty-file/diff/loading three-way branch. */
 function renderDiffContentBody(args: {
+  readonly loadDiffFiles: FileDiffContentsLoader | undefined;
   readonly emptyFileEditSession: NonNullable<
     DiffContentPrimitiveProps["editSession"]
   > | null;
@@ -317,6 +355,7 @@ function renderDiffContentBody(args: {
       <File
         file={emptyFileEditSession.newFile}
         edit
+        editStateKey={props.editAdapter?.editStateKey}
         editorOptions={emptyFileEditSession.editorOptions}
         options={{
           disableFileHeader: !props.fileHeaders,
@@ -342,6 +381,7 @@ function renderDiffContentBody(args: {
       // read-only instead and let the caller's own validation (see
       // `validateGitEditContents`) surface the unavailable state.
       edit={args.nonEmptyEditorReady ? !fileDiff.isPartial : false}
+      editStateKey={props.editAdapter?.editStateKey}
       editorOptions={
         !args.nonEmptyEditorReady || fileDiff.isPartial
           ? undefined
@@ -360,7 +400,7 @@ function renderDiffContentBody(args: {
         theme: args.themeName,
         themeType: args.resolvedTheme,
         unsafeCSS: diffUnsafeCSS,
-        loadDiffFiles: props.loadDiffFiles,
+        loadDiffFiles: args.loadDiffFiles,
         ...props.editAdapter?.diffOptions,
       }}
     />
@@ -398,5 +438,10 @@ function hydrateFileDiffForEdit(
   // "new" / "deleted": hydratePartialDiff has no case for these (they carry
   // their full content in the patch already) - build a full, non-partial
   // diff straight from file contents instead.
-  return parseDiffFromFile(oldFile, newFile);
+  // Keep the edit session's scope when rebuilding an untracked file.
+  // Its stable path alone can restore tokens from a discarded draft.
+  return parseDiffFromFile(oldFile, {
+    ...newFile,
+    cacheKey: `${fileDiff.cacheKey}:edit`,
+  });
 }

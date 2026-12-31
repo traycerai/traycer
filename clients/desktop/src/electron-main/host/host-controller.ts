@@ -1,4 +1,8 @@
-import { HOST_LOGIN_ITEM_APPROVAL_REQUIRED } from "@traycer-clients/shared/platform/runner-host";
+import {
+  HOST_LOGIN_ITEM_APPROVAL_REQUIRED,
+  type HostStartStatus,
+  WINDOWS_HOST_REOPEN_REQUIRED,
+} from "@traycer-clients/shared/platform/runner-host";
 import { randomUUID } from "node:crypto";
 import { app } from "electron";
 import { constants } from "node:fs";
@@ -11,11 +15,13 @@ import { log } from "../app/logger";
 import { scrubSupportText } from "@traycer/protocol/utils/text/support-scrub";
 import { prereleaseUpdatesEnabled } from "../app/update-preferences";
 import {
+  canRefreshHostLoginItem,
   hasUnappliedPendingLoginItemRevision,
   hostManagesHostLoginItem,
   readHostLaunchdJobs,
   readHostLaunchdJobTarget,
   readHostLoginItemStatus,
+  readHostStartLoginItemStatus,
   readParkedRegistrationTakeover,
   type HostLoginItemStatus,
   type ParkedRegistrationTakeover,
@@ -140,7 +146,9 @@ import {
   type DesktopHostInstallRecord,
   type HostEndpointReachabilityProbe,
 } from "./host-state";
+import { readOlderHostActivity } from "./older-host-activity";
 import { appliedLocalHostCapability } from "./local-host-capability";
+import { readPublishedHostProcessLiveness } from "./host-process-liveness";
 import { readPidMetadataState } from "./host-lifecycle";
 import { getPublishedProcessIdentityVerdict } from "./process-identity";
 import {
@@ -282,7 +290,21 @@ function restartTargetArgs(target: RestartTargetHost | null): string[] {
 // `host service start` could not start the service: on a packaged Mac whose
 // job launchd no longer has loaded, the start that is left is a register.
 const SERVICE_CONTROL_FAILED_CODE = "E_SERVICE_CONTROL_FAILED";
+const WINDOWS_HANDOFF_RETRY =
+  "Choose File → Exit, then open Traycer from the Start menu and try again.";
+function isWindowsHandoffRefusal(err: unknown): boolean {
+  return (
+    err instanceof TraycerCliError &&
+    err.code === SERVICE_CONTROL_FAILED_CODE &&
+    isPlainObject(err.details) &&
+    err.details.reason === "windows-host-ancestry"
+  );
+}
 const LOCK_BUSY_MESSAGE = "Another Traycer process is managing the host.";
+const START_REFUSED = {
+  kind: "deferred",
+  message: "The host or its background settings changed. Check again.",
+} as const;
 // Another holder started the host, or launchd is admitting it. This outcome
 // stays inside the start-first flow so it can observe and publish that host.
 const HOST_NO_LONGER_DOWN = {
@@ -1009,7 +1031,17 @@ type MacActivationCycleAttempt =
       readonly expectedRuntimeVersion: string | null;
     };
 
+interface ManualMacStart {
+  readonly kind: "manual-start";
+  readonly expectedInstallGeneration: string;
+}
+
+// Automatic starts need an empty slot. A manual Start also names the
+// installation the person saw before the registration lock was acquired.
+type MacActivationTarget = RestartTargetHost | "down" | ManualMacStart | null;
+
 type DownOnlyMacStart =
+  | ManualMacStart
   // Once the registration step returns, the bytes check overlaps readiness.
   | {
       readonly kind: "start-installed";
@@ -1167,6 +1199,7 @@ export interface HostControllerHostLifecycle {
  * host start` in a terminal before they touch anything.
  */
 export interface HostControllerSupervisorRun {
+  supervisorProvenGone(): Promise<boolean>;
   readSupervisorRun(): Promise<SupervisorRunRead>;
   readSupervisorRunProvingAbsence(): Promise<SupervisorRunRead | "in-motion">;
 }
@@ -1195,6 +1228,11 @@ export interface HostControllerOptions {
   readonly desktopLockPollIntervalMs: number;
 }
 
+type FailedRegistration =
+  | "enabled-without-job"
+  | "not-registered"
+  | "not-found"
+  | "not-supported";
 /**
  * `runLockedMacActivationCycle`'s desktop-locked closure result (fixup A7).
  * `"terminal"` short-circuits with a final outcome decided under the lock
@@ -1203,7 +1241,7 @@ export interface HostControllerOptions {
  * wait) AFTER the lock has released - those steps must never run while
  * still holding it, see the comment at the return site.
  * `"register-failed"` is the SMAppService refusal
- * (`not-found`/`not-registered`/`not-supported`) - also resolved after the
+ * or a confirmed missing job, also resolved after the
  * lock releases, because its recovery spawns the CLI, which re-acquires
  * this same lock (lock rule 3).
  */
@@ -1214,7 +1252,7 @@ type LockedMacActivationStep =
     }
   | {
       readonly phase: "register-failed";
-      readonly status: HostLoginItemStatus;
+      readonly status: FailedRegistration;
       readonly prePid: number | null;
       readonly expectedRuntimeVersion: string | null;
     }
@@ -1490,9 +1528,22 @@ export class HostController {
     updateCheckFailed: (installedVersion) =>
       this.updateCheckFailed ||
       (this.latestVersionCache !== null &&
-        isStrictlyNewerHostVersion(this.latestVersionCache, installedVersion)),
+        (isStrictlyNewerHostVersion(
+          this.latestVersionCache,
+          installedVersion,
+        ) ||
+          !compareHostVersions(this.latestVersionCache, installedVersion)
+            .comparable)),
     onChange: () => this.notifyStatusInputsChanged(),
   });
+
+  // Consent is specific to a failed takeover of this installation. Never
+  // infer a disabled label from a bootstrap exit code or an absent job.
+  private failedTakeover: {
+    readonly status: FailedRegistration;
+    readonly generation: string;
+    readonly disabled: boolean;
+  } | null = null;
 
   // The last ensure that ended `failed` (or `installed-not-converged`), for
   // `HostControllerStatus.lastEnsureFailure`: set by `convergeReady`, cleared
@@ -1500,6 +1551,9 @@ export class HostController {
   // reachable. `ensureFailureCode` carries the CLI's error code from
   // `classifyEnsureLikeError` to that record within ONE lane job - the lane
   // runs a job at a time, and `convergeReady` resets it before its body runs.
+  // A successful keep-installed ensure can confirm a live host without
+  // completing a refused manual update, even on the same release line.
+  private windowsReopenTarget: string | null = null;
   private lastEnsureFailure: HostEnsureFailure | null = null;
   private ensureFailureCode: string | null = null;
 
@@ -1802,10 +1856,7 @@ export class HostController {
         appliedLocalHostCapability() === "none",
       ).then(({ reachable, endpoint }) => {
         const version = reachable?.version ?? null;
-        if (version !== null && this.lastEnsureFailure !== null) {
-          this.lastEnsureFailure = null;
-          this.notifyStatusInputsChanged();
-        }
+        if (version !== null) this.observeRunningHostVersion(version);
         return { runningRuntimeVersion: version, hostEndpoint: endpoint };
       }),
       installedWithGenerationRead.then(({ generation }) =>
@@ -1826,6 +1877,25 @@ export class HostController {
       (updateReady || installIndeterminate) && staged !== null
         ? await this.readUpdateDeferral(staged.stageId, noteDeferralError)
         : { value: null, expiresAtMs: null };
+    // A new host can take over before the next update retry. Its normal
+    // host.status RPC owns the dialog as soon as it is compatible again.
+    let olderHostUpdate = this.olderHostUpdate.current;
+    if (
+      olderHostUpdate?.kind === "host-busy" &&
+      runningRuntimeVersion !== null
+    ) {
+      if (!isHostVersionBelow(runningRuntimeVersion, MINIMUM_HOST_VERSION)) {
+        olderHostUpdate = null;
+      } else if (hostEndpoint !== null) {
+        // This read is for display only. An update can finish while we wait.
+        const activity = await readOlderHostActivity(hostEndpoint);
+        const current = this.olderHostUpdate.current;
+        olderHostUpdate =
+          current === olderHostUpdate && activity !== null
+            ? { ...olderHostUpdate, activity }
+            : current;
+      }
+    }
     const status: HostControllerStatus = {
       localAttempt: localAttempt.value,
       download: this.downloadStatus,
@@ -1843,9 +1913,13 @@ export class HostController {
       reachable: runningRuntimeVersion !== null,
       removedByUser: removed,
       checkedAt: new Date().toISOString(),
-      lastEnsureFailure: this.lastEnsureFailure,
+      lastEnsureFailure:
+        this.lastEnsureFailure ??
+        (this.windowsReopenTarget === null
+          ? null
+          : WINDOWS_HOST_REOPEN_REQUIRED),
       updateDeferral: updateDeferral.value,
-      olderHostUpdate: this.olderHostUpdate.current,
+      olderHostUpdate,
     };
     const retryStatusFilesOnChangeCheck =
       installIndeterminate ||
@@ -1884,6 +1958,8 @@ export class HostController {
       directRepairs,
       hostEndpoint,
       expiresAtMs: earliestExpiry(
+        // Refresh all open windows together, including after a failed read.
+        olderHostUpdate?.kind === "host-busy" ? Date.now() + 5_000 : null,
         localAttempt.expiresAtMs,
         updateDeferral.expiresAtMs,
       ),
@@ -2323,6 +2399,9 @@ export class HostController {
       args: withDesktopLifecycleOrigin(args),
       env:
         args[1] === "activation-handoff" ||
+        (args[1] === "service" &&
+          args[2] === "install" &&
+          args.includes("--only-if-host-down")) ||
         (args[1] === "apply" &&
           (args.includes("--no-service") || process.platform === "darwin") &&
           args.includes("--desktop-staged-target"))
@@ -2588,7 +2667,7 @@ export class HostController {
     }
   }
 
-  // The three `HostLoginItemStatus` values that mean SMAppService has
+  // The registration results that mean SMAppService has
   // definitively failed to register the LaunchAgent (as opposed to
   // `requires-approval`, which means it IS registered and only needs the
   // user's own toggle) - the CLI's raw-LaunchAgent takeover can recover from
@@ -2599,8 +2678,9 @@ export class HostController {
   // member has to be placed in both, and that predicate's doc says how.
   private isCliTakeoverRecoverableStatus(
     status: RegisterHostLoginItemResult,
-  ): status is "not-registered" | "not-found" | "not-supported" {
+  ): status is FailedRegistration {
     return (
+      status === "enabled-without-job" ||
       status === "not-registered" ||
       status === "not-found" ||
       status === "not-supported"
@@ -2608,7 +2688,7 @@ export class HostController {
   }
 
   // Last-rung recovery for a macOS register cycle whose SMAppService calls
-  // failed (`not-found` / `not-registered` / `not-supported`) AFTER the
+  // failed or left no job AFTER the
   // cycle's own bootout already tore down the loaded agent - and, since the
   // 2026-09-06 incident, for a cycle that PARKED on a status SMAppService can
   // never resolve while no host runs (`takeOverParkedRegistrationIfDown`;
@@ -2632,7 +2712,7 @@ export class HostController {
   // re-acquires that same lock (lock rule 3: CLI-locked and desktop-locked
   // sections are sequenced, not nested).
   private async recoverRegistrationViaCliTakeover(args: {
-    readonly failedStatus: HostLoginItemStatus;
+    readonly failedStatus: FailedRegistration;
     readonly prePid: number | null;
     readonly expectedRuntimeVersion: string | null;
     readonly allowParkedRegistration?: true;
@@ -2652,7 +2732,12 @@ export class HostController {
      * The CLI rechecks the confirmed process or the required empty slot under
      * its own lock before a takeover can boot out a registration.
      */
-    readonly target: RestartTargetHost | "down" | null;
+    readonly target:
+      | MacActivationTarget
+      | {
+          readonly kind: "enable-fallback";
+          readonly expectedInstallGeneration: string;
+        };
   }): Promise<
     | { readonly recovered: true; readonly version: string | null }
     | {
@@ -2670,6 +2755,42 @@ export class HostController {
       "[host-controller] SMAppService registration failed - falling back to the CLI-owned LaunchAgent",
       { status: args.failedStatus },
     );
+    const { target } = args;
+    const confirmedStart =
+      target !== null &&
+      target !== "down" &&
+      "expectedInstallGeneration" in target;
+    const enableFallback = confirmedStart && target.kind === "enable-fallback";
+    const downOnly = target === "down" || confirmedStart;
+    const installed = await readDesktopHostInstallRecord(this.layout, null);
+    if (
+      confirmedStart &&
+      (installed === null ||
+        attestedInstallGenerationFromDisk(installed) !==
+          target.expectedInstallGeneration ||
+        (enableFallback &&
+          (this.failedTakeover?.disabled !== true ||
+            this.failedTakeover.generation !==
+              target.expectedInstallGeneration)) ||
+        (await isHostRemovedByUser()))
+    ) {
+      return { recovered: false, outcome: START_REFUSED };
+    }
+    // A failed setter can report "not-registered" even when approval is
+    // unreadable. Require fresh evidence for both labels before any takeover.
+    const current = readHostStartLoginItemStatus();
+    if (current === null) return { recovered: false, outcome: START_REFUSED };
+    if (current === "requires-approval") {
+      return {
+        recovered: false,
+        outcome: {
+          kind: "failed",
+          errorCode: HOST_LOGIN_ITEM_APPROVAL_REQUIRED.code,
+          message: HOST_LOGIN_ITEM_APPROVAL_REQUIRED.message,
+        },
+      };
+    }
+    if (enableFallback) this.failedTakeover = null;
     let raw: unknown;
     try {
       // Streaming, not the flat-45s JSON wrapper: `host service install` now
@@ -2685,9 +2806,11 @@ export class HostController {
           "install",
           "--takeover",
           ...args.adoptionArgs,
-          ...(args.target === "down"
-            ? ["--only-if-host-down"]
-            : restartTargetArgs(args.target)),
+          ...(downOnly ? ["--only-if-host-down"] : restartTargetArgs(target)),
+          ...(enableFallback ? ["--enable-disabled-fallback"] : []),
+          ...(confirmedStart
+            ? ["--expect-install-generation", target.expectedInstallGeneration]
+            : []),
           ...this.devServiceInstallExtras(),
         ],
         args.allowParkedRegistration === true
@@ -2696,7 +2819,7 @@ export class HostController {
       );
     } catch (err) {
       if (
-        args.target === "down" &&
+        downOnly &&
         err instanceof TraycerCliError &&
         err.code === HOST_RESTART_TARGET_CHANGED_CODE
       ) {
@@ -2706,6 +2829,13 @@ export class HostController {
         err,
         "retry-with-force",
       );
+      if (installed !== null && outcome.kind === "failed") {
+        this.failedTakeover = {
+          generation: attestedInstallGenerationFromDisk(installed),
+          status: args.failedStatus,
+          disabled: outcome.errorCode === "E_HOST_FALLBACK_DISABLED",
+        };
+      }
       // The SMAppService cycle may already have cleared the old registration
       // before the fallback CLI call refused. Preserve the previous callers'
       // snapshot-healing behavior while returning the central classifier's
@@ -2713,17 +2843,19 @@ export class HostController {
       await this.reloadAfterServiceCycleFailure();
       return {
         recovered: false,
-        outcome: isUpdateContention(err)
-          ? outcome
-          : this.withTakeoverDiagnostics(outcome, args.failedStatus),
+        outcome: this.withTakeoverDiagnostics(outcome, args.failedStatus),
       };
     }
+    this.failedTakeover = null;
     const result = parseServiceStartResult(raw);
     try {
       await this.completeServiceStart(
         args.prePid,
         result.runtimeWasNull ? result.installGeneration : null,
-        result.runtimeVersion ?? args.expectedRuntimeVersion,
+        result.runtimeVersion ??
+          args.expectedRuntimeVersion ??
+          installed?.runtimeVersion ??
+          null,
         args.allowParkedRegistration === true,
       );
     } catch (err) {
@@ -2738,7 +2870,8 @@ export class HostController {
         recovered: false,
         outcome: {
           kind: "failed",
-          message: `Failed to register the host login item (status=${args.failedStatus}); the fallback service was registered but the host did not come up: ${describeError(err)}`,
+          message:
+            "Traycer registered the background service but couldn't confirm the host started. Try again.",
           errorCode: null,
         },
       };
@@ -2755,41 +2888,23 @@ export class HostController {
     return { recovered: true, version };
   }
 
-  /**
-   * Append the caller-only evidence the central classifier is contractually
-   * forbidden to carry.
-   *
-   * The division of labour (T2/T3 author's ruling): the classifier owns what is
-   * derivable from the thrown subprocess error and attempt semantics — original
-   * message, code, stderr, and the busy / authority-loss / attempt-active
-   * category. It must NOT own or accept free-form caller context. The governing
-   * invariant is that *classification may normalize the failure category, but it
-   * must never replace caller-only discriminating evidence; every caller with
-   * actionable local state must append it at the presentation boundary.*
-   *
-   * Here that state is the SMAppService status this cycle actually observed and
-   * the manual escape hatch. Neither is derivable from the CLI error — the CLI
-   * never saw the SMAppService failure — and this is the card a locked-out user
-   * reads: the machine has just been left with nothing registered, and
-   * `status=not-found` plus the two recovery commands are what make the message
-   * actionable rather than merely true.
-   *
-   * The classifier's `kind` and `continuation` are preserved exactly. A
-   * workload-busy refusal stays `busy` with its retry semantics; enriching a
-   * message must not silently re-categorize an outcome.
-   */
+  // Keep the registration evidence for diagnostics. A CLI error can contain
+  // raw launchctl output and privileged command suggestions.
   private withTakeoverDiagnostics<T>(
     outcome: MutationOutcome<T>,
-    failedStatus: HostLoginItemStatus,
+    failedStatus: FailedRegistration,
   ): MutationOutcome<T> {
-    if (outcome.kind === "ok") return outcome;
+    if (outcome.kind !== "failed") return outcome;
+    log.warn("[host-controller] host fallback failed", {
+      failedStatus,
+      code: outcome.errorCode,
+    });
     return {
       ...outcome,
       message:
-        `Failed to register the host login item (status=${failedStatus}), ` +
-        `and the fallback service registration failed: ${outcome.message} ` +
-        `Run 'traycer host service uninstall' and relaunch Traycer, or run ` +
-        `'traycer host doctor' to recover.`,
+        outcome.errorCode === "E_HOST_FALLBACK_DISABLED"
+          ? "Traycer Host couldn't start because its alternative background service is disabled."
+          : "Traycer Host couldn't start. Try again.",
     };
   }
 
@@ -2798,8 +2913,13 @@ export class HostController {
   // handshake is not sufficient by itself: the renderer-facing snapshot must
   // still derive as reachable at the moment we report a live outcome.
   private async publishReachableHostSnapshot(): Promise<boolean> {
+    const observedTakeover = this.failedTakeover;
     this.hostLifecycle.ensureWatcherInstalled();
-    return (await this.hostLifecycle.reloadSnapshotFromDisk()) !== null;
+    const reachable =
+      (await this.hostLifecycle.reloadSnapshotFromDisk()) !== null;
+    if (reachable && this.failedTakeover === observedTakeover)
+      this.failedTakeover = null;
+    return reachable;
   }
 
   private async reloadAfterServiceCycleFailure(): Promise<void> {
@@ -2906,7 +3026,7 @@ export class HostController {
      * A start that found the host down before waiting for the locks. Another
      * holder may have started the host while this caller waited.
      */
-    onlyIfStillDown: boolean,
+    downOnlyStart: DownOnlyMacStart | null,
   ): Promise<LockedMacActivationStep> {
     // Re-read install/pid state after acquisition (lock rule 3) - a
     // superseding mutation may have landed while we waited.
@@ -2921,8 +3041,22 @@ export class HostController {
         },
       };
     }
-    if (onlyIfStillDown && !(await this.isInstalledHostDown())) {
-      return { phase: "terminal", outcome: HOST_NO_LONGER_DOWN };
+    const startRefusal =
+      downOnlyStart?.kind === "manual-start"
+        ? START_REFUSED
+        : HOST_NO_LONGER_DOWN;
+    const stillDown = async (): Promise<boolean> => {
+      if (downOnlyStart?.kind !== "manual-start")
+        return this.isInstalledHostDown();
+      const current = await this.getHostStartStatus();
+      return (
+        current?.state === "stopped" &&
+        current.installGeneration === downOnlyStart.expectedInstallGeneration &&
+        current.reason !== "requires-approval"
+      );
+    };
+    if (downOnlyStart !== null && !(await stillDown())) {
+      return { phase: "terminal", outcome: startRefusal };
     }
     if (target !== null && !(await this.restartTargetIsCurrent(target))) {
       return {
@@ -2985,7 +3119,7 @@ export class HostController {
               !force && (await this.hasPublishedBelowFloorHost());
             // Spawn admission can finish before the supervisor publishes
             // its record. Check again at each edge that can stop it.
-            if (onlyIfStillDown && !(await this.isInstalledHostDown())) {
+            if (downOnlyStart !== null && !(await stillDown())) {
               hostNoLongerDown = true;
               return false;
             }
@@ -3005,7 +3139,7 @@ export class HostController {
           confirmTarget,
         );
     if (registerResult === "deferred-busy" && hostNoLongerDown) {
-      return { phase: "terminal", outcome: HOST_NO_LONGER_DOWN };
+      return { phase: "terminal", outcome: startRefusal };
     }
     if (registerResult === "deferred-busy" && targetChanged) {
       // The registration found another host published before it reached a
@@ -3227,7 +3361,7 @@ export class HostController {
   private async activateAroundParkedRegistration(
     step: Extract<LockedMacActivationStep, { phase: "parked" }>,
     force: boolean,
-    target: RestartTargetHost | "down" | null,
+    target: MacActivationTarget,
   ): Promise<MutationOutcome<{ readonly activated: boolean }>> {
     if (step.prePid === null) {
       // A host that is DOWN because its login item is toggled off reads as
@@ -3267,6 +3401,17 @@ export class HostController {
           }),
         );
       }
+    }
+    // Only a takeover can check the install generation under the CLI lock.
+    // A parked manual Start cannot become a plain service start or restart.
+    if (
+      target !== null &&
+      target !== "down" &&
+      "expectedInstallGeneration" in target
+    ) {
+      return START_REFUSED;
+    }
+    if (step.prePid === null) {
       // ENABLED and down - the ordinary startup / crash window, or a park on
       // legacy evidence alone. An enabled launchd agent does not need a live
       // pid to be restarted: the CLI's stop half reports `no-host` and its
@@ -3380,7 +3525,7 @@ export class HostController {
   private async takeOverParkedRegistrationIfDown(
     prePid: number | null,
     expectedRuntimeVersion: string | null,
-    target: RestartTargetHost | "down" | null,
+    target: MacActivationTarget,
     explicitRegistration: boolean,
   ): Promise<ParkedTakeoverAttempt> {
     const takeover = await this.parkedTakeoverVerdict(prePid);
@@ -3428,7 +3573,7 @@ export class HostController {
   private mintedTakeoverContinuation(
     capability: UpdateMutationCapability,
     args: {
-      readonly failedStatus: HostLoginItemStatus;
+      readonly failedStatus: FailedRegistration;
       readonly prePid: number | null;
       readonly expectedRuntimeVersion: string | null;
       readonly target: RestartTargetHost | null;
@@ -3472,7 +3617,7 @@ export class HostController {
         ? { kind: "activated" }
         : {
             kind: "deferred",
-            message: describeTakeoverRefusal(recovery.outcome),
+            message: `Login item status=${args.failedStatus}. ${describeTakeoverRefusal(recovery.outcome)}`,
           };
     };
   }
@@ -3522,7 +3667,7 @@ export class HostController {
           postCommitContinuation,
           publishStartGrant,
           target,
-          downOnlyStart !== null,
+          downOnlyStart,
         );
         log.info("[host-controller] activation register step done", {
           phase: step.phase,
@@ -3534,7 +3679,7 @@ export class HostController {
     if (outcome.kind !== "acquired") {
       if (
         isConvergeReady &&
-        downOnlyStart?.kind !== "recover-down" &&
+        (downOnlyStart === null || downOnlyStart.kind === "start-installed") &&
         outcome.kind === "nonterminal-attempt"
       ) {
         return this.startPackagedMacOverUpdateAttempt(
@@ -3564,7 +3709,11 @@ export class HostController {
       outcome.result,
       force,
       true,
-      downOnlyStart === null ? target : "down",
+      downOnlyStart === null
+        ? target
+        : downOnlyStart.kind === "manual-start"
+          ? downOnlyStart
+          : "down",
     );
   }
 
@@ -3582,9 +3731,9 @@ export class HostController {
     stampRuntime: boolean,
     /**
      * A fallback runs after the lock is released. Carry the confirmed process
-     * or required empty slot into its CLI command.
+     * or required empty slot and any confirmed installation into the CLI.
      */
-    target: RestartTargetHost | "down" | null,
+    target: MacActivationTarget,
   ): Promise<MacActivationCycleAttempt> {
     if (step.phase === "terminal") {
       return step.outcome;
@@ -3797,7 +3946,7 @@ export class HostController {
           postCommitContinuation,
           false,
           null,
-          downOnlyStart !== null,
+          downOnlyStart,
         ),
     );
     if (outcome.kind === "nonterminal-attempt") {
@@ -4130,9 +4279,19 @@ export class HostController {
           capability,
           this.layout.rootDir,
           async () => true,
-          async () =>
-            (await probeHostBusyVerdict(this.layout)) === "idle" &&
-            !(await this.hasPublishedBelowFloorHost()),
+          async () => {
+            // Inside the registration lock, before manifest removal and
+            // each bootout. Leave a working fallback to the next explicit
+            // activation instead of tearing it down on every app launch.
+            if (!(await canRefreshHostLoginItem())) {
+              this.pendingRevisionRefreshQuarantined = true;
+              return false;
+            }
+            return (
+              (await probeHostBusyVerdict(this.layout)) === "idle" &&
+              !(await this.hasPublishedBelowFloorHost())
+            );
+          },
         );
         return {
           status,
@@ -4181,7 +4340,9 @@ export class HostController {
     }
     if (status === "deferred-busy") {
       log.debug(
-        "[host-controller] pending LaunchAgent revision deferred - host became busy while queued behind another registration cycle",
+        this.pendingRevisionRefreshQuarantined
+          ? "[host-controller] refresh skipped for this session - could not verify a running app agent without a live CLI job"
+          : "[host-controller] pending LaunchAgent revision deferred - host became busy while queued behind another registration cycle",
       );
       return null;
     }
@@ -4496,7 +4657,9 @@ export class HostController {
     request: StopHostRequest,
   ): StopHostOutcome {
     const code = err instanceof TraycerCliError ? err.code : null;
-    const message = describeError(err);
+    const message = isWindowsHandoffRefusal(err)
+      ? WINDOWS_HANDOFF_RETRY
+      : describeError(err);
     switch (code) {
       case HOST_BUSY_CODE:
         log.info("[host-controller] host stop refused", {
@@ -4626,17 +4789,33 @@ export class HostController {
         this.ensureFailureCode = null;
         const outcome = (await this.isPackagedMacOwned())
           ? await this.convergeReadyPackagedMac(force, keepInstalled)
-          : await this.convergeReadyCliOwned(force, keepInstalled);
+          : await this.convergeReadyCliOwned(force, keepInstalled, null);
         this.recordEnsureOutcome(outcome);
         return outcome;
       },
     );
   }
 
+  private observeRunningHostVersion(version: string): void {
+    const target = this.windowsReopenTarget;
+    if (target !== null && !isStrictlyNewerHostVersion(target, version)) {
+      this.windowsReopenTarget = null;
+      this.notifyStatusInputsChanged();
+    }
+    if (
+      this.lastEnsureFailure !== null &&
+      (this.lastEnsureFailure.code !== WINDOWS_HOST_REOPEN_REQUIRED.code ||
+        !isHostVersionBelow(version, MINIMUM_HOST_VERSION))
+    ) {
+      this.lastEnsureFailure = null;
+      this.notifyStatusInputsChanged();
+    }
+  }
+
   /**
    * `HostControllerStatus.lastEnsureFailure` from one ensure's outcome: an
    * `ok` clears it, a `failed` or `installed-not-converged` replaces it with
-   * that outcome's message and the CLI code `classifyEnsureLikeError` saw (or
+   * that outcome's message and the CLI code the start or ensure returned (or
    * `null` for a failure the CLI did not name), a deferral on another Windows
    * user's task or over a terminal run does the same, and every other
    * outcome - any other deferral,
@@ -4644,7 +4823,12 @@ export class HostController {
    * logging; the window keeps the original message.
    */
   private recordEnsureOutcome(outcome: MutationOutcome<ConvergeReadyOk>): void {
-    const code = this.ensureFailureCode;
+    // Packaged Mac registration can fail in a takeover child, outside
+    // classifyEnsureLikeError. Its typed outcome belongs to this ensure.
+    const code =
+      outcome.kind === "failed"
+        ? (outcome.errorCode ?? this.ensureFailureCode)
+        : this.ensureFailureCode;
     this.ensureFailureCode = null;
     if (outcome.kind === "ok") {
       this.lastEnsureFailure = null;
@@ -4783,6 +4967,7 @@ export class HostController {
   private async convergeReadyCliOwned(
     force: boolean,
     keepInstalled: boolean,
+    carriedTarget: string | null,
   ): Promise<MutationOutcome<ConvergeReadyOk>> {
     const prePid = (await readRunningHostIdentity(this.layout))?.pid ?? null;
     const bundledHostArchive = await resolveWindowsBundledHostArchive();
@@ -4801,7 +4986,9 @@ export class HostController {
       raw = await this.streamBundled<unknown>(args);
     } catch (err) {
       await this.reloadAfterServiceCycleFailure();
-      return this.classifyEnsureLikeError(err);
+      return carriedTarget === null
+        ? this.classifyEnsureLikeError(err)
+        : this.classifyApplyLikeError(err, "retry-with-force", carriedTarget);
     }
     const result = parseEnsureResult(raw);
     // Fixup B7: a non-throwing result can still carry a post-swap start
@@ -5126,8 +5313,18 @@ export class HostController {
 
   private classifyEnsureLikeError<T>(err: unknown): MutationOutcome<T> {
     // For `recordEnsureOutcome`, which runs once this ensure's job returns.
-    this.ensureFailureCode = err instanceof TraycerCliError ? err.code : null;
-    return this.classifyMutationSubprocessError(err, "retry-with-force");
+    const outcome = this.classifyApplyLikeError<T>(
+      err,
+      "retry-with-force",
+      null,
+    );
+    this.ensureFailureCode =
+      outcome.kind === "failed"
+        ? outcome.errorCode
+        : err instanceof TraycerCliError
+          ? err.code
+          : null;
+    return outcome;
   }
 
   /**
@@ -5229,7 +5426,9 @@ export class HostController {
       }
       return {
         kind: "failed",
-        message: hostUpdateFailureMessage(err.code, err.message),
+        message: isWindowsHandoffRefusal(err)
+          ? WINDOWS_HANDOFF_RETRY
+          : hostUpdateFailureMessage(err.code, err.message),
         errorCode: err.code,
       };
     }
@@ -5734,24 +5933,71 @@ export class HostController {
           await this.stageLatest();
           await this.awaitDownloadLaneIdle();
 
-          const eligibleStage = this.eligibleStage;
           const installed = await readDesktopHostInstallRecord(
             this.layout,
             null,
           );
-          const staged = await readDesktopHostStagedRecord(this.layout, null);
+          let staged = await readDesktopHostStagedRecord(this.layout, null);
+          const installedBelowFloor = await this.hasPublishedBelowFloorHost();
+          // `host download --automatic` refuses incomparable `local-*` installs
+          // (`host install --from`) so background updates never clobber a local
+          // build. When the user explicitly clicks "Update now" on a below-floor
+          // `local-*` host, stage the latest registry release by exact version.
+          if (
+            trigger === "manual" &&
+            this.eligibleStage === null &&
+            staged === null &&
+            installed !== null &&
+            installedBelowFloor &&
+            this.latestVersionCache !== null &&
+            !compareHostVersions(this.latestVersionCache, installed.version)
+              .comparable &&
+            !isHostVersionBelow(this.latestVersionCache, MINIMUM_HOST_VERSION)
+          ) {
+            const requestedVersion = this.latestVersionCache;
+            await this.runDownloadLane(requestedVersion);
+            await this.awaitDownloadLaneIdle();
+            staged = await readDesktopHostStagedRecord(this.layout, null);
+            if (
+              staged !== null &&
+              staged.stageId !== null &&
+              staged.version === requestedVersion
+            ) {
+              this.eligibleStage = {
+                version: staged.version,
+                fingerprint: encodeStageFingerprint(staged.stageId),
+              };
+            }
+          }
+          const eligibleStage = this.eligibleStage;
           const carriedVersion =
             trigger === "manual" ? await carriedHostVersion() : null;
-          if (
+          const carriedNewerThanInstalled =
             carriedVersion !== null &&
             (installed === null ||
-              isStrictlyNewerHostVersion(carriedVersion, installed.version)) &&
+              isStrictlyNewerHostVersion(carriedVersion, installed.version) ||
+              (!compareHostVersions(carriedVersion, installed.version)
+                .comparable &&
+                (installed.runtimeVersion !== null
+                  ? isStrictlyNewerHostVersion(
+                      carriedVersion,
+                      installed.runtimeVersion,
+                    )
+                  : installedBelowFloor &&
+                    !isHostVersionBelow(
+                      carriedVersion,
+                      MINIMUM_HOST_VERSION,
+                    ))));
+          if (
+            carriedVersion !== null &&
+            carriedNewerThanInstalled &&
             (eligibleStage === null ||
               isStrictlyNewerHostVersion(
                 carriedVersion,
                 eligibleStage.version,
               )) &&
-            (this.latestVersionCache === null ||
+            ((eligibleStage === null && staged === null) ||
+              this.latestVersionCache === null ||
               !isStrictlyNewerHostVersion(
                 this.latestVersionCache,
                 carriedVersion,
@@ -5773,7 +6019,11 @@ export class HostController {
                 // Explicit update: no --keep-installed or --respect-hold.
                 const outcome = (await this.isPackagedMacOwned())
                   ? await this.convergeReadyPackagedMac(force, false)
-                  : await this.convergeReadyCliOwned(force, false);
+                  : await this.convergeReadyCliOwned(
+                      force,
+                      false,
+                      carriedVersion,
+                    );
                 if (outcome.kind !== "ok") return outcome;
                 return {
                   kind: "ok",
@@ -5979,11 +6229,16 @@ export class HostController {
         outcome: this.classifyApplyLikeError<ApplyStagedOk>(
           err,
           "retry-with-force",
+          stageVersion,
         ),
       };
     }
     await this.recordSilentCliFailure("host apply", stageVersion, err);
-    return this.classifyApplyLikeError<ApplyStagedOk>(err, "retry-with-force");
+    return this.classifyApplyLikeError<ApplyStagedOk>(
+      err,
+      "retry-with-force",
+      stageVersion,
+    );
   }
 
   private async applyStagedCliOwned(
@@ -6362,7 +6617,22 @@ export class HostController {
   private classifyApplyLikeError<T>(
     err: unknown,
     continuation: BusyContinuation,
+    targetVersion: string | null,
   ): MutationOutcome<T> {
+    // Manual Update now can run either a carried ensure or staged apply
+    // without going through convergeReady's recordEnsureOutcome. Publish
+    // the same evidence for status subscribers and the guarded reopen IPC.
+    if (isWindowsHandoffRefusal(err)) {
+      this.lastEnsureFailure =
+        targetVersion === null ? WINDOWS_HOST_REOPEN_REQUIRED : null;
+      if (targetVersion !== null) this.windowsReopenTarget = targetVersion;
+      this.notifyStatusInputsChanged();
+      return {
+        kind: "failed",
+        message: WINDOWS_HOST_REOPEN_REQUIRED.message,
+        errorCode: WINDOWS_HOST_REOPEN_REQUIRED.code,
+      };
+    }
     return this.classifyMutationSubprocessError(err, continuation);
   }
 
@@ -6615,7 +6885,7 @@ export class HostController {
       ) {
         return null;
       }
-      return this.classifyApplyLikeError(err, "activate");
+      return this.classifyApplyLikeError(err, "activate", null);
     }
   }
 
@@ -6783,7 +7053,7 @@ export class HostController {
           ) {
             return { kind: "ok", value: { activated: false } };
           }
-          return this.classifyApplyLikeError(err, "activate");
+          return this.classifyApplyLikeError(err, "activate", null);
         }
       },
     );
@@ -7035,7 +7305,7 @@ export class HostController {
       );
     } catch (err) {
       await this.reloadAfterServiceCycleFailure();
-      return this.classifyApplyLikeError(err, "retry-with-force");
+      return this.classifyApplyLikeError(err, "retry-with-force", pin);
     }
     const result = parseInstallResult(raw);
     if (result.postSwapAction !== null && result.postSwapAction !== "none") {
@@ -7725,7 +7995,7 @@ export class HostController {
             // segment, as a lost authority is: the tombstone is withdrawn and
             // the record terminalized with its bytes left placed.
             target,
-            false,
+            null,
           );
           if (step.phase === "registered") return { kind: "activated" };
           if (step.phase === "parked") {
@@ -7767,26 +8037,14 @@ export class HostController {
             // runs OUTSIDE the span. Adoption waives the attempt lock only;
             // the takeover child takes the cli-lock itself, so handing back a
             // thunk is what keeps the parent from blocking its own child.
-            if (this.isCliTakeoverRecoverableStatus(step.status)) {
-              return {
-                kind: "needs-takeover",
-                recoverOutsideLock: this.mintedTakeoverContinuation(
-                  capability,
-                  {
-                    failedStatus: step.status,
-                    prePid: step.prePid,
-                    expectedRuntimeVersion: step.expectedRuntimeVersion,
-                    target,
-                  },
-                ),
-              };
-            }
-            // Carries the login-item status rather than a message. Keep the
-            // status in the text: it is the discriminating evidence a caller
-            // needs (`requires-approval` is a user action, not a retry).
             return {
-              kind: "failed",
-              message: `SMAppService registration failed (${step.status}).`,
+              kind: "needs-takeover",
+              recoverOutsideLock: this.mintedTakeoverContinuation(capability, {
+                failedStatus: step.status,
+                prePid: step.prePid,
+                expectedRuntimeVersion: step.expectedRuntimeVersion,
+                target,
+              }),
             };
           }
           // Whether the host is READY on the new bytes is deliberately not
@@ -8016,13 +8274,150 @@ export class HostController {
     }
   }
 
+  async getHostStartStatus(): Promise<HostStartStatus | null> {
+    // A slow read can finish after a newer takeover has failed.
+    const observedTakeover = this.failedTakeover;
+    if (!(await this.isPackagedMacOwned())) return null;
+    const [installed, reachable, removed] = await Promise.all([
+      readDesktopHostInstallRecord(this.layout, null),
+      readReachableHostIdentity(this.layout, this.reachabilityProbe, null),
+      isHostRemovedByUser(),
+    ]);
+    const installedVersion = installed?.version ?? null;
+    const installGeneration =
+      installed === null ? null : attestedInstallGenerationFromDisk(installed);
+    if (
+      (removed || reachable !== null) &&
+      this.failedTakeover === observedTakeover
+    )
+      this.failedTakeover = null;
+    if (reachable !== null) {
+      return {
+        state: "running",
+        installedVersion,
+        installGeneration,
+        // An update can be refused before it stops a healthy host.
+        reason:
+          !removed && readHostStartLoginItemStatus() === "requires-approval"
+            ? "requires-approval"
+            : null,
+        fallbackDisabled: false,
+        details: null,
+      };
+    }
+
+    const [jobs, supervisorGone, processState] = await Promise.all([
+      readHostLaunchdJobs(),
+      this.supervisorRun.supervisorProvenGone(),
+      readPublishedHostProcessLiveness(this.layout.pidMetadataFile),
+    ]);
+    const loginItem = readHostStartLoginItemStatus();
+    const stopped =
+      installed !== null &&
+      !removed &&
+      loginItem !== null &&
+      jobs === "neither-loaded" &&
+      supervisorGone &&
+      processState === "dead";
+    const failure =
+      this.failedTakeover?.generation === installGeneration
+        ? this.failedTakeover
+        : null;
+    const approval = loginItem === "requires-approval";
+    const reason = approval
+      ? "requires-approval"
+      : failure?.status === "enabled-without-job"
+        ? "enabled-without-job"
+        : failure !== null
+          ? "registration-failed"
+          : null;
+    return {
+      state: stopped ? "stopped" : "indeterminate",
+      reason,
+      installedVersion,
+      installGeneration,
+      fallbackDisabled: stopped && !approval && failure?.disabled === true,
+      details: removed
+        ? HOST_REMOVED_BY_USER_MESSAGE
+        : !stopped
+          ? "Traycer couldn't confirm that the host and its background services have stopped."
+          : reason === "enabled-without-job"
+            ? "macOS reports the login item is enabled, but no background service was loaded."
+            : reason === "registration-failed"
+              ? "macOS couldn't register a background service for Traycer Host."
+              : "No host process or background service is running.",
+    };
+  }
+
+  private async startStoppedHost(
+    expectedInstallGeneration: string,
+    enableFallback: boolean,
+  ): Promise<MutationOutcome<ActivateInstalledOk>> {
+    const status = await this.getHostStartStatus();
+    if (status?.reason === "requires-approval") {
+      return {
+        kind: "deferred",
+        message: HOST_LOGIN_ITEM_APPROVAL_REQUIRED.message,
+      };
+    }
+    if (
+      status?.state !== "stopped" ||
+      status.installGeneration !== expectedInstallGeneration
+    )
+      return START_REFUSED;
+    if (!enableFallback) {
+      // A confirmed Start permits one down-only cycle, with no promotion,
+      // pre-floor restart, or retry that might interrupt a late arrival.
+      const start = await this.runLockedMacActivationCycleOnce(
+        false,
+        "retry-with-force",
+        false,
+        true,
+        null,
+        { kind: "manual-start", expectedInstallGeneration },
+      );
+      return start.kind === "retryable-readiness-timeout"
+        ? this.failedAfterServiceCycle<ActivateInstalledOk>(
+            "Traycer couldn't confirm that the host started. Try again.",
+          )
+        : start;
+    }
+    const failure = this.failedTakeover;
+    if (!status.fallbackDisabled || failure === null) return START_REFUSED;
+    const attempt = await readUpdateAttemptRecordProvingAbsence(
+      this.layout.rootDir,
+    );
+    if (
+      attempt.kind !== "absent" &&
+      (attempt.kind !== "valid" || attempt.value.execution !== "terminal")
+    ) {
+      return this.activeUpdateAttemptOutcome(
+        attempt.kind === "valid" ? attempt.value : null,
+      );
+    }
+    const recovery = await this.recoverRegistrationViaCliTakeover({
+      failedStatus: failure.status,
+      target: { kind: "enable-fallback", expectedInstallGeneration },
+      adoptionArgs: [],
+      prePid: null,
+      expectedRuntimeVersion: null,
+    });
+    return recovery.recovered
+      ? { kind: "ok", value: { activated: true } }
+      : recovery.outcome;
+  }
+
   async respawn(
     intent: LocalHostMutationIntent,
     mode: HostRespawnMode,
   ): Promise<GuardedMutationOutcome<ActivateInstalledOk>> {
-    // Sampled at SUBMISSION, synchronously: a restart completed after this
-    // point satisfies this request; one completed before it does not.
+    // A later restart satisfies a queued restart. Start or repair still
+    // requires the empty slot and installation the person confirmed.
     const generationAtSubmit = this.respawnGeneration;
+    const modeKey =
+      typeof mode === "string"
+        ? mode
+        : JSON.stringify([mode.kind, mode.expectedInstallGeneration]);
     return this.enqueueHostStart<GuardedMutationOutcome<ActivateInstalledOk>>(
       "respawn",
       // Intent- and target-discriminated like the reprovision keys. Two
@@ -8033,7 +8428,7 @@ export class HostController {
       // an idle-only restart joining a forced one would end work it promised
       // to leave alone, and a forced one joining an idle-only one would be
       // refused on the host's word after the person chose to override it.
-      `respawn:${mode}:${this.reprovisionCoalesceKeySuffix(intent)}`,
+      `respawn:${modeKey}:${this.reprovisionCoalesceKeySuffix(intent)}`,
       "defer",
       async () => {
         // Guard only - NOT `admitReprovision`. A restart is not a
@@ -8055,9 +8450,9 @@ export class HostController {
         const targetArgs = restartTargetArgs(target);
         // After the guard, before any effect: identity decides whether this
         // job may act at all; the generation only decides whether there is
-        // anything left to do. A restart that completed since submission is
-        // this request fulfilled - report it, run nothing.
+        // anything left to do. A new host invalidates a down-only action.
         if (this.respawnGeneration !== generationAtSubmit) {
+          if (typeof mode !== "string") return START_REFUSED;
           return { kind: "ok", value: { activated: true } };
         }
         // Fixup B14: Remove Traycer may have persisted the removed-by-user
@@ -8066,6 +8461,16 @@ export class HostController {
         // resurrect them instead of respecting the removal.
         if (await isHostRemovedByUser()) {
           return { kind: "deferred", message: HOST_REMOVED_BY_USER_MESSAGE };
+        }
+        if (mode !== "if-idle" && mode !== "force") {
+          if (intent.kind !== "user-repair") return START_REFUSED;
+          const started = await this.startStoppedHost(
+            mode.expectedInstallGeneration,
+            mode.kind === "enable-fallback",
+          );
+          if (started.kind === "ok" && started.value.activated)
+            this.respawnGeneration++;
+          return started;
         }
         if (mode === "if-idle") {
           // No force-restart continuation: it overrides the drain on the strength of a

@@ -786,4 +786,46 @@ describe("useFallbackModelCatalogues across a provider's accounts", () => {
 
     expect(result.current.settledFor("codex")).toBe(false);
   });
+
+  it.each(["opencode", "openrouter"] as const)(
+    "keeps %s chat-line catalogue details separate from default-line merged rows",
+    (harnessId) => {
+      harnessesData.value = {
+        harnesses: [settledRow(harnessId, true, SETTLED_TRUE)],
+      };
+      modelsByHarness.value = new Map([
+        [
+          harnessId,
+          [modelOption(harnessId, "shared-model", "Chat line label")],
+        ],
+      ]);
+      merged.accountsPending = 1;
+      merged.byHarness = new Map([
+        [
+          harnessId,
+          [
+            modelOption(harnessId, "shared-model", "Default line label"),
+            modelOption(harnessId, "default-only", "Default only"),
+          ],
+        ],
+      ]);
+
+      const { result } = renderHook(
+        () => useFallbackModelCatalogues(HOST_SPINE, [harnessId], true),
+        {
+          wrapper: ({ children }) => (
+            <ChatOpencodeLineContext.Provider value={1}>
+              {children}
+            </ChatOpencodeLineContext.Provider>
+          ),
+        },
+      );
+
+      expect(result.current.labelFor(harnessId, "shared-model")).toBe(
+        "Chat line label",
+      );
+      expect(result.current.modelFor(harnessId, "default-only")).toBeNull();
+      expect(result.current.settledFor(harnessId)).toBe(true);
+    },
+  );
 });

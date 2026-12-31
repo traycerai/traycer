@@ -1,3 +1,4 @@
+import { setBlockingRead } from "./jump-hydration-fixture";
 import "../../../../__tests__/test-browser-apis";
 import {
   afterEach,
@@ -343,7 +344,7 @@ describe("the older Focused rows behind the person", () => {
     const page = askAt(stream, 0);
     expect(page.fromOrdinal).toBeGreaterThan(2);
 
-    viewsOf(harness).storeOf("focused").getState().requestTranscriptOrdinal(2);
+    viewsOf(harness).storeOf("focused").getState().holdJumpTranscriptOrdinal(2);
     expect(stream.ranges).toHaveLength(2);
     const jump = askAt(stream, 1);
     expect(jump.fromOrdinal).toBeLessThanOrEqual(2);
@@ -615,7 +616,7 @@ describe("the stream of Detailed behind the person", () => {
     const { harness, stream, focused, behind, grow } = openedBehind("running");
     grow();
     expect(behind.closed).toBe(false);
-    focused.getState().requestTranscriptOrdinal(ROWS);
+    focused.getState().holdJumpTranscriptOrdinal(ROWS);
     expect(behind.closed).toBe(true);
 
     rest(10_000);
@@ -626,7 +627,7 @@ describe("the stream of Detailed behind the person", () => {
   });
 
   const READERS = [
-    { reader: "a jump", ask: "requestTranscriptOrdinal" },
+    { reader: "a jump", ask: "jump" },
     { reader: "find", ask: "requestFindReadOrdinal" },
   ] as const;
 
@@ -645,12 +646,12 @@ describe("the stream of Detailed behind the person", () => {
         ...frame,
         range: { ...frame.range, incompleteRowIds: [frame.range.rowIds[0]] },
       });
-      focused.getState()[ask](ROWS);
+      setBlockingRead(focused.getState(), ask, ROWS);
       expect(behind.closed).toBe(true);
       rest(10_000);
       expect(harness.beside.opened).toHaveLength(1);
 
-      focused.getState()[ask](null);
+      setBlockingRead(focused.getState(), ask, null);
       rest(2_000);
       rest(0);
       expect(harness.beside.opened).toHaveLength(2);
@@ -668,10 +669,10 @@ describe("the stream of Detailed behind the person", () => {
       answerPages(stream, transcript);
       rest(0);
       const focused = viewsOf(harness).storeOf("focused");
-      focused.getState()[ask](2);
+      setBlockingRead(focused.getState(), ask, 2);
       expect(askAt(stream, -1).toOrdinal).toBe(2);
 
-      focused.getState()[ask](null);
+      setBlockingRead(focused.getState(), ask, null);
       rest(10_000);
       expect(harness.beside.opened).toHaveLength(1);
 

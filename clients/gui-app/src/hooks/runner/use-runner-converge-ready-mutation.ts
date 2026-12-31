@@ -7,6 +7,7 @@ import type {
   ConvergeReadyOk,
   MutationOutcome,
 } from "@traycer-clients/shared/platform/runner-host";
+import { useLocalUpdateRecovery } from "@/stores/host/host-start-failure";
 import { useRunnerHost } from "@/providers/use-runner-host";
 import { runnerMutationKeys, runnerQueryKeys } from "@/lib/query-keys";
 
@@ -33,6 +34,7 @@ export function useRunnerConvergeReady(): UseMutationResult<
   ConvergeReadyVariables
 > {
   const runnerHost = useRunnerHost();
+  const recover = useLocalUpdateRecovery();
   const queryClient = useQueryClient();
   const { hostManagement, traycerCli } = runnerHost;
   return useMutation<
@@ -45,7 +47,9 @@ export function useRunnerConvergeReady(): UseMutationResult<
       if (hostManagement === null) {
         throw new Error("Host provisioning is not available on this platform.");
       }
-      const outcome = await hostManagement.convergeReady(force);
+      const outcome = await recover(hostManagement, () =>
+        hostManagement.convergeReady(force),
+      );
       if (outcome.kind === "ok" || outcome.kind === "busy") {
         return outcome;
       }

@@ -42,7 +42,6 @@ describe("analytics", () => {
       disable_session_recording: true,
       disable_surveys: true,
       disable_surveys_automatic_display: true,
-      disable_product_tours: true,
       disable_web_experiments: true,
       advanced_disable_flags: true,
       advanced_disable_feature_flags: true,
@@ -297,6 +296,71 @@ describe("analytics", () => {
     ).toBeNull();
   });
 
+  it("keeps a call's length and how it went, and nothing else about it", async () => {
+    const { AnalyticsEvent, sanitizeAnalyticsProperties } =
+      await import("@/lib/analytics");
+
+    expect(
+      sanitizeAnalyticsProperties(AnalyticsEvent.CallEnded, {
+        reason: "connection",
+        // Longer than any count property may be.
+        duration_seconds: 14_400,
+        chatId: "chat-1",
+        callTitle: "CI bot",
+      }),
+    ).toEqual({ reason: "connection", duration_seconds: 14_400 });
+    for (const notALength of [null, -1, 12.5]) {
+      expect(
+        sanitizeAnalyticsProperties(AnalyticsEvent.CallEnded, {
+          reason: "ended",
+          duration_seconds: notALength,
+        }),
+      ).toBeNull();
+    }
+    // A refusal is not an end, nor an end a refusal.
+    expect(
+      sanitizeAnalyticsProperties(AnalyticsEvent.CallEnded, {
+        reason: "microphone-denied",
+        duration_seconds: 1,
+      }),
+    ).toBeNull();
+    expect(
+      sanitizeAnalyticsProperties(AnalyticsEvent.CallFailed, {
+        reason: "ended",
+      }),
+    ).toBeNull();
+  });
+
+  it("sends an event past the SDK's batch queue when asked to send it now", async () => {
+    vi.resetModules();
+    vi.stubEnv("MODE", "development");
+    vi.stubEnv("VITE_POSTHOG_KEY", "phc_test_project_key");
+    try {
+      const posthog = (await import("posthog-js")).default;
+      vi.spyOn(posthog, "init").mockImplementation(() => posthog);
+      vi.spyOn(posthog, "register").mockImplementation(() => undefined);
+      const capture = vi
+        .spyOn(posthog, "capture")
+        .mockImplementation(() => undefined);
+      const { Analytics, AnalyticsEvent } = await import("@/lib/analytics");
+
+      Analytics.getInstance().trackNow(AnalyticsEvent.CallEnded, {
+        reason: "ended",
+        duration_seconds: 12,
+      });
+
+      expect(capture).toHaveBeenCalledExactlyOnceWith(
+        "call_ended",
+        { reason: "ended", duration_seconds: 12 },
+        { send_instantly: true },
+      );
+    } finally {
+      vi.unstubAllEnvs();
+      vi.restoreAllMocks();
+      vi.resetModules();
+    }
+  });
+
   it("has a runtime schema for every declared event", async () => {
     const { analyticsEventContractIsComplete } =
       await import("@/lib/analytics");
@@ -370,6 +434,10 @@ describe("analytics", () => {
       favorite_repo: "/Users/alice/secret-repo",
     });
 
+    expect(captured.map(({ event }) => event)).toEqual([
+      "chat_message_sent",
+      "$identify",
+    ]);
     const custom = captured.find(({ event }) => event === "chat_message_sent");
     const identify = captured.find(({ event }) => event === "$identify");
     expect(typeof custom?.properties.distinct_id).toBe("string");

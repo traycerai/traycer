@@ -16,7 +16,7 @@ import {
 import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { createArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
+import { createArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-stream-session";
 import {
   ArtifactIndexDisplaySessionContext,
   ArtifactIndexSessionContext,

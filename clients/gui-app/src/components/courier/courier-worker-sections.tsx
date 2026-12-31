@@ -62,6 +62,7 @@ export function courierWorkerSections(input: {
       toggle: () => {
         toggle("working");
       },
+      beside: null,
     });
   }
   const failed = workers.failed.length;
@@ -92,6 +93,7 @@ export function courierWorkerSections(input: {
       toggle: () => {
         toggle("failed");
       },
+      beside: null,
     });
   }
   return sections;

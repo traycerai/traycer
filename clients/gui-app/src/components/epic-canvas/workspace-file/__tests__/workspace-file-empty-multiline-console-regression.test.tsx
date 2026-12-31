@@ -1,13 +1,15 @@
 import "../../../../../__tests__/test-browser-apis";
-import { useCallback, useState, type ReactNode } from "react";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import {
-  act,
-  cleanup,
-  fireEvent,
-  render,
-  waitFor,
-} from "@testing-library/react";
+  afterAll,
+  afterEach,
+  beforeAll,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
+import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { getRegisteredDiffEditor } from "@/components/diff/diff-click-to-edit";
 import {
   useDiffClickToEdit,
@@ -21,26 +23,8 @@ vi.mock("@/providers/use-resolved-theme", () => ({
   useResolvedTheme: () => ({ resolvedTheme: "dark" }),
 }));
 
-/**
- * Real, unmocked `@pierre/diffs@1.3.1` regression for RESUME9, exercised
- * through the actual `WorkspaceFileRenderer` rendering pipeline (not the
- * library directly - see `workspace-empty-file-cachekey-console-regression.test.ts`
- * for the library-level proof of the underlying defect).
- *
- * Activates an empty file, types a second line, then blurs (discarding the
- * unsaved draft back to empty, and detaching the editor - matching a
- * pointer-activation sub-test's cleanup before a keyboard-activation
- * sub-test reuses the same file identity/tile). Before the fix,
- * `WorkspaceFileRenderer` re-derived `<File file={...}>` from the live
- * `content` prop on every render while keeping a `file.cacheKey` stable for
- * the whole file's lifetime - exactly the pattern that trips the library's
- * stale line-count cache once the editor is no longer attached to correct
- * the incoming snapshot. The fix bumps a generation counter into
- * `cacheKey` on every `editing` transition instead: `Editor`'s
- * `persistState` still needs a cacheKey stable for the whole of one
- * attached session, but the key now differs the moment that session ends,
- * so a post-session render can never hit the stale cache.
- */
+// Discarding a multiline draft detaches the editor. Reopening the empty
+// file in the same tile must not reuse the draft's cached rows.
 const originalGetContextDescriptor = Object.getOwnPropertyDescriptor(
   HTMLCanvasElement.prototype,
   "getContext",
@@ -73,7 +57,11 @@ afterAll(() => {
 
 const SURFACE_ID = "empty-multiline-regression-surface";
 
-function EmptyFileEditHarness(): ReactNode {
+function EmptyFileEditHarness({
+  onRegistered,
+}: {
+  readonly onRegistered: () => void;
+}): ReactNode {
   const [draftContent, setDraftContent] = useState("");
   const [editing, setEditing] = useState(false);
   const onActivate = useCallback(
@@ -104,6 +92,9 @@ function EmptyFileEditHarness(): ReactNode {
     onSaveShortcut: () => undefined,
   });
 
+  useEffect(() => {
+    if (editAdapter.attached) onRegistered();
+  }, [editAdapter.attached, onRegistered]);
   return (
     <div>
       {/* Exercised directly instead of a real DOM blur event: jsdom does not
@@ -138,16 +129,23 @@ function EmptyFileEditHarness(): ReactNode {
   );
 }
 
+async function openEmptyEditor() {
+  const registered = Promise.withResolvers<void>();
+  const rendered = render(
+    <EmptyFileEditHarness onRegistered={registered.resolve} />,
+  );
+  fireEvent.click(rendered.getByTestId(EMPTY_ORIGIN_AFFORDANCE_TEST_ID));
+  await registered.promise;
+  const editor = getRegisteredDiffEditor(SURFACE_ID);
+  if (editor === undefined) throw new Error("editor not registered on attach");
+  return { rendered, editor };
+}
+
+afterEach(cleanup);
+
 describe("empty workspace file: real activation, multi-line insert, then blur back to empty (RESUME9 regression)", () => {
   it("preserves the native Diffs undo and redo timeline across controlled rerenders", async () => {
-    const rendered = render(<EmptyFileEditHarness />);
-
-    fireEvent.click(rendered.getByTestId(EMPTY_ORIGIN_AFFORDANCE_TEST_ID));
-    await waitFor(() => {
-      expect(getRegisteredDiffEditor(SURFACE_ID)).not.toBeUndefined();
-    });
-    const editor = getRegisteredDiffEditor(SURFACE_ID);
-    if (editor === undefined) throw new Error("editor never attached");
+    const { rendered, editor } = await openEmptyEditor();
 
     await act(async () => {
       editor.applyEdits([
@@ -205,7 +203,6 @@ describe("empty workspace file: real activation, multi-line insert, then blur ba
       );
     });
     expect(editor.getFile()?.contents).toBe("undoable draft");
-    cleanup();
   });
 
   it("typing a second line then blurring back to empty under the same file identity causes no console error and no throw", async () => {
@@ -217,16 +214,7 @@ describe("empty workspace file: real activation, multi-line insert, then blur ba
       });
 
     try {
-      const rendered = render(<EmptyFileEditHarness />);
-
-      const affordance = rendered.getByTestId(EMPTY_ORIGIN_AFFORDANCE_TEST_ID);
-      fireEvent.click(affordance);
-
-      await waitFor(() => {
-        expect(getRegisteredDiffEditor(SURFACE_ID)).not.toBeUndefined();
-      });
-      const editor = getRegisteredDiffEditor(SURFACE_ID);
-      if (editor === undefined) throw new Error("editor never attached");
+      const { rendered, editor } = await openEmptyEditor();
 
       // The first content this previously-empty file ever receives spans TWO
       // lines - the exact "0 lines -> multiple lines" jump the E2E session
@@ -266,7 +254,6 @@ describe("empty workspace file: real activation, multi-line insert, then blur ba
       ).toBeTruthy();
     } finally {
       consoleErrorSpy.mockRestore();
-      cleanup();
     }
 
     expect(consoleErrors).toEqual([]);

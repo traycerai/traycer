@@ -172,12 +172,7 @@ function openMoveCardTarget(
     openHostPage({
       hostId,
       tab: "overview",
-      providerId: null,
-      segment: null,
-      focusKey: null,
       returnTo: null,
-      hostFilter: null,
-      hostFilterLabel: null,
     });
     return;
   }

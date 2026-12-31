@@ -11,7 +11,10 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { useFileTreeStore } from "@/stores/file-tree/file-tree-store";
-import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
+import {
+  mountTestSelectionAuthority,
+  mountTestSelectionAuthorityDuringLocalReturn,
+} from "@/lib/host/test-support/selection-authority-fixture";
 import {
   HostRpcError,
   HostTransportFailureError,
@@ -380,13 +383,14 @@ const fileTreeBindingsState = vi.hoisted(() => ({
     readonly disabledReason: string | null;
   }>,
   error: null as HostRpcError | null,
+  pending: false,
   refetch: vi.fn<() => Promise<unknown>>(),
 }));
 
 function fileTreeBindingsResult() {
   return {
     data:
-      fileTreeBindingsState.error === null
+      !fileTreeBindingsState.pending && fileTreeBindingsState.error === null
         ? { rows: fileTreeBindingsState.rows }
         : undefined,
     error: fileTreeBindingsState.error,
@@ -560,6 +564,7 @@ describe("epic sidebar file-tree workspace picker persistence", () => {
       { runningDir: "/work/repo", disabledReason: null },
     ];
     fileTreeBindingsState.error = null;
+    fileTreeBindingsState.pending = false;
     fileTreeBindingsState.refetch.mockReset();
     fileTreeBindingsState.refetch.mockResolvedValue(undefined);
     // The selected workspace is STORE state, not fixture state, so without
@@ -672,7 +677,21 @@ describe("epic sidebar file-tree workspace picker persistence", () => {
     ).toBeDefined();
   });
 
-  it("offers a retry, because nothing else re-reads the bindings", () => {
+  it("keeps Files loading while the first bindings answer is pending", () => {
+    fileTreeBindingsState.pending = true;
+
+    renderPanel();
+
+    expect(screen.getByTestId("file-tree-panel-skeleton")).toBeDefined();
+
+    expect(
+      screen.getByTestId("mock-workspace-picker-with-opener"),
+    ).toBeDefined();
+    expect(screen.queryByText("No folder linked.")).toBeNull();
+  });
+
+  it("retries on the ready pinned computer while cloud still serves", () => {
+    mountTestSelectionAuthorityDuringLocalReturn("host-1");
     fileTreeBindingsState.rows = [];
     fileTreeBindingsState.error = new HostTransportFailureError({
       code: "RPC_ERROR",
@@ -689,7 +708,7 @@ describe("epic sidebar file-tree workspace picker persistence", () => {
 
     // Host-scoped queries disable retry, polling and focus/reconnect refetch,
     // so without this button the panel sits there until the tab is reloaded.
-    expect(fileTreeBindingsState.refetch).toHaveBeenCalled();
+    expect(fileTreeBindingsState.refetch).toHaveBeenCalledTimes(1);
   });
 
   it("shows the host's own reason when it ANSWERED with a refusal", () => {

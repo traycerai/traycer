@@ -1,3 +1,7 @@
+import {
+  afterPlacement,
+  watchPlacementAnswer,
+} from "@/lib/query/placement-read";
 import { useEffect, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { EnvironmentHostSummaries } from "@traycer-clients/shared/environment/configuration-hosts";
@@ -24,7 +28,9 @@ import {
   type EnvironmentPick,
 } from "@/lib/settings-environment-pages";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useOnePlanMoveStore } from "@/stores/settings/one-plan-move-store";
 import {
+  currentConfirmedMove,
   useEnvironmentPick,
   useSettingsEnvironmentPickStore,
 } from "@/stores/settings/settings-environment-pick-store";
@@ -141,16 +147,27 @@ export function EnvironmentPickUpkeep(): ReactNode {
     }
   }, [removedHostId]);
   const { hosts, listsResolved, listsFailed } = useHostOptions();
+  const editing = useSettingsHostScopeStore((state) => state.editing);
   const chosen = useSettingsHostScopeStore((state) => state.hostByEnvironment);
   const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
   const pick = useEnvironmentPick();
+  const confirmed = useSettingsEnvironmentPickStore(currentConfirmedMove);
   const pickEnvironment = environmentPickValue(pick);
   const pickHostId = chosen[pickEnvironment]?.hostId ?? null;
+  const coveredHost = useOnePlanMoveStore((state) => state.coveredBy?.hostId);
+  // The directory can confirm Personal membership after the stale Local
+  // pick has already moved. Only the same computer may follow it.
+  const local = editing?.startsWith("local:") ? chosen[editing] : undefined;
   useEffect(() => {
     if (!listsResolved || listsFailed) return;
     const listed = new Set(hosts.map((host) => host.hostId));
     const removed = Object.entries(chosen).filter(
-      ([, host]) => host !== undefined && !listed.has(host.hostId),
+      ([key, host]) =>
+        key !== editing &&
+        host !== undefined &&
+        !listed.has(host.hostId) &&
+        host.hostId !== coveredHost &&
+        !(key === pickEnvironment && host.hostId === confirmed?.hostId),
     );
     if (removed.length === 0) return;
     // These lists judge this account's choices, as they stood when rendered:
@@ -161,22 +178,42 @@ export function EnvironmentPickUpkeep(): ReactNode {
     useSettingsHostScopeStore.setState((state) => {
       const hostByEnvironment = { ...state.hostByEnvironment };
       for (const [environment, host] of removed) {
-        if (hostByEnvironment[environment]?.hostId === host?.hostId) {
+        if (
+          state.editing !== environment &&
+          useOnePlanMoveStore.getState().coveredBy?.hostId !== host?.hostId &&
+          hostByEnvironment[environment]?.hostId === host?.hostId
+        ) {
           delete hostByEnvironment[environment];
         }
       }
       return { hostByEnvironment };
     });
-  }, [hosts, listsResolved, listsFailed, chosen, userId]);
+  }, [
+    hosts,
+    listsResolved,
+    listsFailed,
+    chosen,
+    coveredHost,
+    userId,
+    editing,
+    confirmed,
+    pickEnvironment,
+  ]);
   const configuration = configurationOf(pick);
   return (
     <>
+      {pick.kind === "personal" && local !== undefined ? (
+        <FollowLocalEditor host={local} />
+      ) : null}
       {moved === null ? null : (
         <MovedPickCarry key={moved.hostId} pick={moved} />
       )}
       {configuration !== null &&
       leavesWithConfiguration(configuration) &&
-      pickHostId !== null ? (
+      editing !== pickEnvironment &&
+      pickHostId !== null &&
+      pickHostId !== coveredHost &&
+      pickHostId !== confirmed?.hostId ? (
         <LeftConfigurationUpkeep
           key={JSON.stringify([pickEnvironment, pickHostId])}
           configuration={configuration}
@@ -208,38 +245,67 @@ function LeftConfigurationUpkeep(props: {
   useEffect(() => {
     if (entryHash === null) return;
     const cache = queryClient.getQueryCache();
-    // Cancelled and sampled in one step: nothing is in flight at the sample,
-    // so a later success can only come from the read asked below.
-    void cache.get(entryHash)?.cancel({ revert: true });
-    const asked = cache.get(entryHash)?.state.dataUpdateCount ?? 0;
-    const watching = cache.subscribe((event) => {
-      if (
-        event.query.queryHash !== entryHash ||
-        event.type !== "updated" ||
-        event.action.type !== "success" ||
-        event.action.manual === true ||
-        event.query.state.dataUpdateCount <= asked
-      )
-        return;
-      const answer = cache.get<EnvironmentHostSummaries>(entryHash)?.state.data;
-      if (
-        answer === undefined ||
-        answer.hosts.some((row) => row.hostId === hostId)
-      )
-        return;
-      // This answer judges this account's choice as it stands now.
-      if ((useAuthStore.getState().contextMetadata?.userId ?? null) !== userId)
-        return;
-      useSettingsHostScopeStore.setState((state) => {
-        if (state.hostByEnvironment[environment]?.hostId !== hostId)
-          return state;
-        const hostByEnvironment = { ...state.hostByEnvironment };
-        delete hostByEnvironment[environment];
-        return { hostByEnvironment };
+    const entry = cache.get(entryHash);
+    if (!entry) return;
+    let disposed = false;
+    let stop: (() => void) | undefined;
+    void afterPlacement(entry, () => {
+      if (disposed) return;
+      stop = watchPlacementAnswer(queryClient, entry, () => {
+        const answer =
+          cache.get<EnvironmentHostSummaries>(entryHash)?.state.data;
+        if (
+          answer === undefined ||
+          answer.hosts.some((row) => row.hostId === hostId)
+        )
+          return;
+        // This answer judges this account's choice as it stands now.
+        if (
+          (useAuthStore.getState().contextMetadata?.userId ?? null) !== userId
+        )
+          return;
+        useSettingsHostScopeStore.setState((state) => {
+          if (
+            state.editing === environment ||
+            useOnePlanMoveStore.getState().coveredBy?.hostId === hostId ||
+            state.hostByEnvironment[environment]?.hostId !== hostId
+          )
+            return state;
+          const hostByEnvironment = { ...state.hostByEnvironment };
+          delete hostByEnvironment[environment];
+          return { hostByEnvironment };
+        });
       });
+      retry();
     });
-    retry();
-    return watching;
+    return () => {
+      disposed = true;
+      stop?.();
+    };
   }, [entryHash, queryClient, retry, userId, environment, hostId]);
+  return null;
+}
+
+function FollowLocalEditor({
+  host,
+}: {
+  readonly host: SettingsHostSelection;
+}): ReactNode {
+  const { membership, listed } = useHostsRunningConfigurationRead(
+    { kind: "personal" },
+    true,
+  );
+  const verified =
+    listed?.hosts.some((row) => row.hostId === host.hostId) === true &&
+    membership.hosts.some((row) => row.hostId === host.hostId);
+  useEffect(() => {
+    if (!verified) return;
+    const current = useSettingsHostScopeStore.getState();
+    if (
+      current.editing === `local:${host.hostId}` &&
+      current.pendingHostId === null
+    )
+      current.editHost(environmentPickValue(PERSONAL_PICK), host);
+  }, [host, verified]);
   return null;
 }

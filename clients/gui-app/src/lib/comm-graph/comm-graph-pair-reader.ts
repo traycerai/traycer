@@ -1,13 +1,12 @@
 /**
- * Reads the older messages of one pair for its panel, a page at a time: the
- * person's own from the cloud, and a team's from the arms, which hold all of
- * theirs in memory.
+ * Reads the older messages of one pair for its panel, a page of one feed at a
+ * time: the person's own, or a team environment's.
  */
-import { readCommunicationGraphPairPage } from "@traycer-clients/shared/host-client/communication-graph-reads";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
-import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
-import type { HostCommunicationGraphCloudFeedCursor } from "@traycer/protocol/host/epic/communication-graph";
+import type {
+  HostCommunicationGraphCloudFeedCursor,
+  HostCommunicationGraphFeedPageResponseV10,
+} from "@traycer/protocol/host/epic/communication-graph";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import {
   isCursorAfter,
@@ -20,16 +19,17 @@ import {
   compareCommGraphEvents,
   type CommGraphEvent,
 } from "@/lib/comm-graph/comm-graph-events";
-import type { CommGraphForeignEndOf } from "@/lib/comm-graph/comm-graph-model";
-import { countRowsTo } from "@/lib/comm-graph/held-feed-merge";
 import {
-  compareStretchPlaces,
-  placeOfStretchRow,
-  STRETCH_PAGE_ROWS,
-  type StretchPlace,
-  type StretchRow,
-} from "@/lib/comm-graph/held-stretch";
-import { readStretchPage } from "@/lib/comm-graph/held-stretch-page";
+  environmentFeedReads,
+  personFeedReads,
+  readFeedPageBefore,
+  withFeedTexts,
+  type CommGraphFeedReads,
+  type CommGraphPairFeedPage,
+} from "@/lib/comm-graph/comm-graph-feed-reads";
+import type { CommGraphForeignEndOf } from "@/lib/comm-graph/comm-graph-model";
+import type { StretchPlace, StretchRow } from "@/lib/comm-graph/held-stretch";
+import { stretchRowOfPage } from "@/lib/comm-graph/held-stretch-page";
 
 /** The most the cloud gives of a pair in one answer. */
 export const COMM_GRAPH_PAIR_PAGE_ROWS = 200;
@@ -54,9 +54,16 @@ export interface CommGraphPairPage {
   readonly next: StretchPlace | null;
 }
 
+/** What a page is read of: a feed, by its team environment, and up to where. */
+interface CommGraphPairPageStart {
+  /** `null` for the person's own feed. */
+  readonly feed: string | null;
+  readonly before: StretchPlace;
+}
+
 export type CommGraphPairReader = (
   pair: CommGraphPair,
-  before: StretchPlace,
+  start: CommGraphPairPageStart,
   signal: AbortSignal,
 ) => Promise<CommGraphPairPage>;
 
@@ -96,6 +103,16 @@ export function isMessageOfCommGraphPair(
   return peerEnd !== null && commGraphAgentAt(row, peerEnd) === b;
 }
 
+/** One feed as it is read, and what the graph has of it. */
+interface PairFeed {
+  readonly reads: CommGraphFeedReads;
+  /** Throws once it is not a feed that the graph draws from any more. */
+  readonly appliedThrough: () => HostCommunicationGraphCloudFeedCursor | null;
+  readonly isDeleted: (row: StretchRow) => boolean;
+  /** Whether the texts are read with a page. The panel reads the others'. */
+  readonly areTextsRead: boolean;
+}
+
 /**
  * A page is complete together with what the live feed brings after it, so it may
  * be no older than what the feed has brought by the time it is asked for. What
@@ -103,210 +120,173 @@ export function isMessageOfCommGraphPair(
  */
 export function createCommGraphPairReader(input: {
   readonly epicId: string;
-  /** `null` where the graph has no messages of the person's own. */
+  /** Reads the person's feed, `null` where the graph has none of theirs. */
   readonly client: HostClient<HostRpcRegistry> | null;
-  readonly feeds: Pick<
+  /** Reads the teams' feeds, `null` where the graph has none. */
+  readonly pool: HostClient<HostRpcRegistry> | null;
+  readonly graph: Pick<
     CommGraphCloudSubscriptionManager,
-    "appliedThrough" | "isDisposed" | "teamRows"
+    "appliedThrough" | "drawnArms" | "isDisposed"
   > & {
     readonly getPublishedGraph: () => Pick<PublishedGraph, "deletedBelow">;
   };
 }): CommGraphPairReader {
-  const { client, epicId, feeds } = input;
-  let isPairReadServed = true;
+  const { client, epicId, graph, pool } = input;
+  const withoutPairPages = new Set<string | null>();
 
-  const appliedThrough = (): HostCommunicationGraphCloudFeedCursor => {
-    const cursor = feeds.isDisposed() ? null : feeds.appliedThrough;
-    if (cursor === null) throw new Error("The graph feed changed");
-    return cursor;
+  const personFeed = (): PairFeed => {
+    if (client === null) throw new Error("Nobody reads the person's feed");
+    return {
+      reads: personFeedReads(client, epicId),
+      appliedThrough: () => {
+        const cursor = graph.isDisposed() ? null : graph.appliedThrough;
+        if (cursor === null) throw new Error("The graph feed changed");
+        return cursor;
+      },
+      isDeleted: ({ ingestVersion }) =>
+        ingestVersion < graph.getPublishedGraph().deletedBelow,
+      areTextsRead: false,
+    };
   };
 
-  const readPersonPage = async (
-    from: HostClient<HostRpcRegistry>,
-    pair: CommGraphPair,
-    before: StretchPlace,
-    signal: AbortSignal,
-  ): Promise<PersonPage> => {
-    // A pair's own pages do not say which end is in the other task.
-    if (pair.farTask === null && isPairReadServed) {
-      const page = await readPairPage({
-        client: from,
-        epicId,
-        pair,
-        before,
-        signal,
-      });
-      if (page !== null) return page;
-      isPairReadServed = false;
-    }
-    return readFeedPage({ client: from, epicId, before, signal });
+  const teamFeed = (environmentId: string): PairFeed => {
+    if (pool === null) throw new Error("Nobody reads the teams' feeds");
+    const drawn = () =>
+      graph.isDisposed()
+        ? undefined
+        : graph.drawnArms.find((arm) => arm.environmentId === environmentId);
+    const initial = drawn();
+    return {
+      reads: environmentFeedReads(pool, { epicId, environmentId }),
+      appliedThrough: () => {
+        const arm = drawn();
+        if (
+          arm === undefined ||
+          initial === undefined ||
+          arm.appliedThrough === null ||
+          arm.lifetime !== initial.lifetime ||
+          arm.readScope !== initial.readScope
+        ) {
+          throw new Error("The team's feed changed");
+        }
+        return arm.appliedThrough;
+      },
+      isDeleted: () => false,
+      areTextsRead: true,
+    };
   };
 
-  return async (pair, before, signal) => {
-    if (client === null) {
-      return teamPage(feeds.teamRows, pair, before, null);
-    }
-    let asked = appliedThrough();
-    let page = await readPersonPage(client, pair, before, signal);
+  return async (pair, { before, feed: environmentId }, signal) => {
+    const feed =
+      environmentId === null ? personFeed() : teamFeed(environmentId);
+
+    const readPage = async (): Promise<FeedPage> => {
+      // A pair's own pages do not say which end is in the other task.
+      if (pair.farTask === null && !withoutPairPages.has(environmentId)) {
+        const request = {
+          sides: { a: [pair.a], b: [pair.b] },
+          before,
+          maxRows: COMM_GRAPH_PAIR_PAGE_ROWS,
+          maxBytes: PAIR_PAGE_BYTES,
+        };
+        const page = await feed.reads.pairPage(request, signal);
+        if (page !== null) return rowsOfPairPage(page, environmentId);
+        withoutPairPages.add(environmentId);
+      }
+      const page = await readFeedPageBefore(feed.reads, before, signal);
+      return rowsOfFeedPage(page, environmentId);
+    };
+
+    let asked = feed.appliedThrough();
+    let page = await readPage();
     if (!isAsNewAs(page, asked)) {
-      asked = appliedThrough();
-      page = await readPersonPage(client, pair, before, signal);
+      asked = feed.appliedThrough();
+      page = await readPage();
       if (!isAsNewAs(page, asked)) {
         throw new Error("The pair's page predates the applied feed");
       }
     }
-    const through = appliedThrough();
-    const { deletedBelow } = feeds.getPublishedGraph();
-    const { next } = page;
+    const through = feed.appliedThrough();
     const rows = page.rows.filter(
       (row) =>
         !isCursorAfter(row, through) &&
-        row.ingestVersion >= deletedBelow &&
+        !feed.isDeleted(row) &&
         isMessageOfCommGraphPair(pair, row),
     );
-    return mergePages(
-      { rows, next },
-      teamPage(feeds.teamRows, pair, before, next),
-    );
+    // A page has the texts of all its rows or of none.
+    const lacksTexts = rows.some((row) => row.detailsMissing === true);
+    if (!feed.areTextsRead || !lacksTexts) return { rows, next: page.next };
+    const whole = await withFeedTexts(feed.reads, rows, signal);
+    feed.appliedThrough();
+    return {
+      rows: whole.map((row) => ({ ...row, detailsMissing: false })),
+      next: page.next,
+    };
   };
 }
 
-interface PersonPage extends CommGraphPairPage {
+interface FeedPage extends CommGraphPairPage {
   /** Where the feed stood when the page was read, `null` before its first row. */
   readonly readAt: HostCommunicationGraphCloudFeedCursor | null;
 }
 
 function isAsNewAs(
-  { readAt }: PersonPage,
-  applied: HostCommunicationGraphCloudFeedCursor,
+  { readAt }: FeedPage,
+  applied: HostCommunicationGraphCloudFeedCursor | null,
 ): boolean {
+  if (applied === null) return true;
   return readAt === null
     ? applied.ingestVersion === 0
     : !isCursorAfter(applied, readAt);
 }
 
-/** `null` where the cloud or the computer does not serve such a page. */
-async function readPairPage(input: {
-  readonly client: HostClient<HostRpcRegistry>;
-  readonly epicId: string;
-  readonly pair: CommGraphPairEnds;
-  readonly before: StretchPlace;
-  readonly signal: AbortSignal;
-}): Promise<PersonPage | null> {
-  const { before, client, epicId, pair, signal } = input;
-  try {
-    const answer = await readCommunicationGraphPairPage(
-      client,
-      "host.communicationGraph.readPairPage",
-      {
-        epicId,
-        sides: { a: [pair.a], b: [pair.b] },
-        before,
-        maxRows: COMM_GRAPH_PAIR_PAGE_ROWS,
-        maxBytes: PAIR_PAGE_BYTES,
-      },
-      { responseTimeoutMs: null, signal },
-    );
-    if (answer.result === "unavailable") return null;
-    return {
-      rows: answer.events.map((event) => ({
-        ...normalizeCloudEvent(event),
-        eventId: event.eventId,
-        ingestVersion: event.ingestVersion,
-        peerEnd: null,
-      })),
-      next: answer.next,
-      readAt: answer.resumeCursor,
-    };
-  } catch (error) {
-    if (error instanceof HostRpcError && isUnservedMethodCode(error.code)) {
-      return null;
-    }
-    throw error;
-  }
-}
-
-async function readFeedPage(input: {
-  readonly client: HostClient<HostRpcRegistry>;
-  readonly epicId: string;
-  readonly before: StretchPlace;
-  readonly signal: AbortSignal;
-}): Promise<PersonPage> {
-  const { before, client, epicId, signal } = input;
-  const { page, resumeCursor } = await readStretchPage(
-    client,
-    epicId,
-    {
-      purpose: "older",
-      direction: "before",
-      cursor: before,
-      includeCursor: false,
-      maxRows: STRETCH_PAGE_ROWS,
-    },
-    signal,
-  );
-  const { next, rows } = page;
-  if (next !== null && compareStretchPlaces(next, before) >= 0) {
-    throw new Error("The feed's page leads no further back");
-  }
-  return { rows, next, readAt: resumeCursor };
-}
-
-/**
- * The next older page of the arms. It goes no further back than `from`, how far
- * the person's page got: the rest comes with the pages after that one, so no
- * part of an arm is gone through twice.
- */
-function teamPage(
-  arms: ReadonlyArray<ReadonlyArray<StretchRow>>,
-  pair: CommGraphPair,
-  before: StretchPlace,
-  from: StretchPlace | null,
-): CommGraphPairPage {
-  const found = new Map<string, StretchRow>();
-  for (const arm of arms) {
-    const start = from === null ? 0 : countRowsTo(arm, from, false);
-    let taken = 0;
-    for (
-      let at = countRowsTo(arm, before, false) - 1;
-      at >= start && taken <= COMM_GRAPH_PAIR_PAGE_ROWS;
-      at -= 1
-    ) {
-      const row = arm[at];
-      if (!isMessageOfCommGraphPair(pair, row)) continue;
-      found.set(row.eventId, row);
-      taken += 1;
-    }
-  }
-  const rows = [...found.values()].sort(compareCommGraphEvents);
-  if (rows.length <= COMM_GRAPH_PAIR_PAGE_ROWS) return { rows, next: from };
-  const kept = rows.slice(-COMM_GRAPH_PAIR_PAGE_ROWS);
-  return { rows: kept, next: placeOfStretchRow(kept[0]) };
-}
-
-/** The part both pages cover, each message once. */
-function mergePages(
-  person: CommGraphPairPage,
-  team: CommGraphPairPage,
-): CommGraphPairPage {
-  // The team's page reaches as far back as the person's, or not that far.
-  const { next } = team;
-  const start = next === null ? 0 : countRowsTo(person.rows, next, false);
+function rowsOfPairPage(
+  { events, next, resumeCursor }: CommGraphPairFeedPage,
+  environmentId: string | null,
+): FeedPage {
   return {
-    rows: withCommGraphPairRows(team.rows, person.rows.slice(start)),
+    rows: events.map((event) => ({
+      ...normalizeCloudEvent(event),
+      eventId: event.eventId,
+      ingestVersion: event.ingestVersion,
+      environmentId,
+      peerEnd: null,
+    })),
     next,
+    readAt: resumeCursor,
   };
 }
 
-/** `held` with those of `added` it lacks, in their order. */
+function rowsOfFeedPage(
+  { events, next, resumeCursor }: HostCommunicationGraphFeedPageResponseV10,
+  environmentId: string | null,
+): FeedPage {
+  return {
+    rows: events.map((event) => stretchRowOfPage(event, environmentId)),
+    next,
+    readAt: resumeCursor,
+  };
+}
+
+/**
+ * `held` with those of `added` it lacks, in their order. Of a message that two
+ * feeds have, the team's counts: the person's own can be deleted.
+ */
 export function withCommGraphPairRows(
   held: ReadonlyArray<StretchRow>,
   added: ReadonlyArray<StretchRow>,
 ): ReadonlyArray<StretchRow> {
   if (added.length === 0) return held;
-  const ids = new Set(held.map((row) => row.eventId));
-  const fresh = added.filter((row) => !ids.has(row.eventId));
+  const rows = new Map(held.map((row) => [row.eventId, row]));
+  const fresh = added.filter((row) => {
+    const known = rows.get(row.eventId);
+    const isFresh =
+      known === undefined ||
+      (known.environmentId === null && row.environmentId !== null);
+    if (isFresh) rows.set(row.eventId, row);
+    return isFresh;
+  });
   return fresh.length === 0
     ? held
-    : [...held, ...fresh].sort(compareCommGraphEvents);
+    : [...rows.values()].sort(compareCommGraphEvents);
 }

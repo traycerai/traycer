@@ -6,7 +6,6 @@ import {
   isHostLifecycleRowAvailable,
   isPreventSleepRowAvailable,
   isVoiceInputRowAvailable,
-  isMobileSwipeRowAvailable,
 } from "@/lib/settings/settings-availability";
 import { defineSettingsSection } from "@/lib/settings-search/settings-definitions";
 
@@ -77,15 +76,6 @@ export const GENERAL = defineSettingsSection("general", {
       "conversation",
       "eye",
     ],
-  },
-  mobileSwipeHistory: {
-    kind: "row",
-    group: "chatComposer",
-    search: { anchor: "general-mobile-swipe" },
-    label: "Swipe for back and forward",
-    description: "When off, swipes open the task sidebar and tile selector.",
-    availableWhen: isMobileSwipeRowAvailable,
-    keywords: ["swipe", "gesture", "history", "navigation"],
   },
   voiceInput: {
     kind: "row",
@@ -260,6 +250,17 @@ export const GENERAL = defineSettingsSection("general", {
       "When off, one press deletes the bot for good and removes its triggers and channels.",
     availableWhen: alwaysAvailable,
     keywords: ["delete", "remove", "confirm", "don't ask again"],
+  },
+  closeMigrationWindowWhenDone: {
+    kind: "row",
+    group: "agents",
+    // Drawn only for a person with a migrated task.
+    search: { contributesTo: "agents" },
+    label: "Close the migration window when done",
+    description:
+      'When off, an old task stays on "What changed in this task" until you press Continue.',
+    availableWhen: alwaysAvailable,
+    keywords: ["migrate", "migrated", "migration", "old tasks", "what changed"],
   },
   beta: {
     kind: "group",

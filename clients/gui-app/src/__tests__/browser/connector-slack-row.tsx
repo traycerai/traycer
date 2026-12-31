@@ -1,3 +1,4 @@
+import { placesPage } from "@/components/task-bots/bot-channels/__tests__/bot-places-fixtures";
 import { createRoot } from "react-dom/client";
 import type { ConnectorUsageResponse } from "@traycer/protocol/environment/connector-bindings";
 import type { WaitingBot } from "@traycer/protocol/environment/connector-chat-services";
@@ -149,6 +150,21 @@ function usage(part: "github" | "others"): ConnectorUsageResponse {
               botOwnerKey: VIEWER,
               botChatId: bot.chatId,
               title: bot.title,
+              canEdit: ROLE === "editor",
+              ...(query.has("activity")
+                ? {
+                    activity: {
+                      lastAt:
+                        bot === RELEASE
+                          ? null
+                          : new Date(
+                              Date.now() -
+                                (bot === REVIEWER ? 35 : 6) * 86400000,
+                            ).toISOString(),
+                      addedAt: null,
+                    },
+                  }
+                : {}),
             })),
           }
         : install,
@@ -199,10 +215,28 @@ const runner = new ConnectorPageRunner({
   ],
   onRequest: answerEnvironment,
   answerBots: (request) => {
+    if (request.op === "places.list" && query.has("activity"))
+      return Promise.resolve({
+        kind: "ok",
+        answer: { op: "places.list", page: placesPage({ paused: null }) },
+      });
     if (request.op === "usage.list")
       return Promise.resolve({
         kind: "ok",
         answer: { op: "usage.list", usage: usage(request.part) },
+      });
+    if (request.op === "slack-app.get")
+      return Promise.resolve({
+        kind: "ok",
+        answer: {
+          op: request.op,
+          slackApp: {
+            state: "connected",
+            installKey: request.bot.botChatId,
+            name: "Slack bot",
+            openUrl: "https://slack.com",
+          },
+        },
       });
     if (request.op === "chat-services.waiting")
       return Promise.resolve({

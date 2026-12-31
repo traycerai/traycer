@@ -11,6 +11,7 @@ import { REMOTE_SESSION_LINGER_MS } from "../config";
 import type { IRemoteSession } from "../remote-session";
 import {
   acquireRemoteSession,
+  captureReadyRemoteSession,
   hasBorrowableRemoteSession,
   remoteSessionBorrowCountForTest,
   retireAllRemoteSessions,
@@ -444,6 +445,29 @@ describe("tryAcquireReadyRemoteSession", () => {
 
     owner.close();
   });
+});
+
+it("a replacement connection with the same identity cannot answer for the original one", () => {
+  const identity = freshIdentity();
+  const open = () => {
+    const session = fakeSession();
+    session.ready = true;
+    return acquireRemoteSession(identity, BORROW_TEST_POLICY, () => session);
+  };
+  const first = open();
+  const current = captureReadyRemoteSession(identity.hostId, identity.userId);
+  expect(current()).toBe(true);
+  expect(captureReadyRemoteSession(identity.hostId, "someone-else")()).toBe(
+    false,
+  );
+  first.close();
+  retireAllRemoteSessions();
+  const second = open();
+  expect(captureReadyRemoteSession(identity.hostId, identity.userId)()).toBe(
+    true,
+  );
+  expect(current()).toBe(false);
+  second.close();
 });
 
 describe("hasBorrowableRemoteSession", () => {

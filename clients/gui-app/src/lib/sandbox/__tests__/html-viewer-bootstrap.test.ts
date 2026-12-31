@@ -157,6 +157,56 @@ function viewMessage(enabled: boolean, scale: number) {
 }
 
 describe("the plain-page viewer prelude", () => {
+  it("maps negative RTL horizontal scroll positions onto the scrollbar track", () => {
+    const page = runViewerPage();
+    setViewport(page, 800, 600, true);
+    const root = page.window.document.documentElement;
+    const attach = vi.spyOn(page.window.Element.prototype, "attachShadow");
+    page.window.document.dispatchEvent(
+      new page.window.Event("DOMContentLoaded"),
+    );
+    const result = attach.mock.results[0];
+    attach.mockRestore();
+    if (result.type !== "return") throw new Error("Expected a scrollbar root");
+    const shadow = result.value;
+    root.style.direction = "rtl";
+    Object.defineProperty(root, "scrollWidth", {
+      value: 1600,
+      configurable: true,
+    });
+    Object.defineProperty(root, "scrollHeight", {
+      value: 600,
+      configurable: true,
+    });
+    const horizontal = shadow.querySelector<HTMLButtonElement>(
+      '[aria-label="Scroll page horizontally"]',
+    );
+    if (horizontal === null)
+      throw new Error("Expected the horizontal scrollbar");
+
+    const cases = [
+      { scrollLeft: 0, position: 800, offset: 394 },
+      { scrollLeft: -400, position: 400, offset: 197 },
+      { scrollLeft: -800, position: 0, offset: 0 },
+    ];
+    for (const current of cases) {
+      Object.defineProperty(root, "scrollLeft", {
+        value: current.scrollLeft,
+        configurable: true,
+      });
+      page.window.document.dispatchEvent(new page.window.Event("scroll"));
+      page.flushAnimationFrames();
+
+      expect(horizontal.getAttribute("aria-valuemax")).toBe("800");
+      expect(horizontal.getAttribute("aria-valuenow")).toBe(
+        String(current.position),
+      );
+      expect(horizontal.style.transform).toBe(
+        `translateX(${String(current.offset)}px)`,
+      );
+    }
+  });
+
   it("leaves Ctrl-wheel to the browser until the host enables zoom", () => {
     const page = runViewerPage();
 
@@ -184,6 +234,56 @@ describe("the plain-page viewer prelude", () => {
       Math.exp(0.5),
       5,
     );
+  });
+
+  it("keeps the pinch's content point under its moving center", () => {
+    const page = runViewerPage();
+    let scrollX = 200;
+    Object.defineProperties(page.window, {
+      scrollX: { get: () => scrollX },
+      scrollTo: {
+        value: ({ left }: ScrollToOptions) => {
+          scrollX = left ?? scrollX;
+        },
+      },
+      scrollBy: {
+        value: ({ left }: ScrollToOptions) => {
+          scrollX += left ?? 0;
+        },
+      },
+    });
+    page.deliver(viewMessage(true, 1), page.window);
+
+    const touch = (clientX: number) => ({ clientX, clientY: 10 });
+    const dispatchPinch = (
+      type: "touchstart" | "touchmove",
+      center: number,
+      distance: number,
+    ) => {
+      const event = new page.window.Event(type, {
+        bubbles: true,
+        cancelable: true,
+      });
+      const touches = [
+        touch(center - distance / 2),
+        touch(center + distance / 2),
+      ];
+      Object.defineProperty(event, "touches", {
+        value: { length: 2, item: (index: number) => touches[index] ?? null },
+      });
+      page.window.dispatchEvent(event);
+    };
+
+    dispatchPinch("touchstart", 100, 10);
+    dispatchPinch("touchmove", 120, 20);
+
+    expect(page.zoomReports().at(-1)).toBe(2);
+    expect(page.window.scrollX).toBe(480);
+
+    dispatchPinch("touchmove", 120, 50);
+    expect(page.zoomReports().at(-1)).toBe(4);
+    dispatchPinch("touchmove", 140, 60);
+    expect(page.window.scrollX).toBe(1060);
   });
 
   it("does not hijack an ordinary wheel scroll while zoom is enabled", () => {

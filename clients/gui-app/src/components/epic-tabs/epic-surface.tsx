@@ -20,6 +20,7 @@ import { AgentBrowserPip } from "@/components/epic-canvas/pip/agent-browser-pip"
 import { BrowserSessionsProvider } from "@/components/epic-canvas/renderers/browser-sessions-provider";
 import { SimulatorCatalogProvider } from "@/components/epic-canvas/renderers/simulator-catalog-provider";
 import { ChangeHostDialogMount } from "@/components/epic-canvas/renderers/change-host-dialog-mount";
+import { TaskChatsWindowMount } from "@/components/chat-role-change/task-chats-window";
 import { BotSettingsDialogMount } from "@/components/task-bots/bot-settings-dialog";
 import { useMessageBoxOnlyGuard } from "@/components/epic-tabs/task-create-pending";
 import { useEpicTabInTopLevelSplit } from "@/stores/tabs/tab-split-mode";
@@ -92,6 +93,10 @@ export function EpicSurface(props: EpicSurfaceProps) {
                   viewTabId={props.tabId}
                 />
                 <SurfaceBotSettingsDialog epicId={props.epicId} />
+                <TaskChatsWindowMount
+                  epicId={props.epicId}
+                  tabId={props.tabId}
+                />
                 <ChangeHostDialogMount tabId={props.tabId} />
               </EpicSurfaceRoute>
             </SimulatorCatalogProvider>

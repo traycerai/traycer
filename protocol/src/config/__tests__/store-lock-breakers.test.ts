@@ -17,10 +17,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // Breaking a dead lock, exercised with several acquirers in ONE process. The
 // store's in-process queue would serialize them, so the first rows call
-// `acquireCliConfigLock` directly. Two parks hold a breaker at the moments
-// that decide who may remove a dead lock: just after it re-read the lock, and
-// just after it moved the lock aside (only the earlier rename-aside
-// implementation ever did, leaving the slot empty until it linked it back).
+// `acquireCliConfigLock` directly. Park a breaker at its deciding re-read,
+// or just before it links its token.
 interface ParkSeam {
   readonly gate: Promise<void>;
   readonly open: () => void;
@@ -31,9 +29,7 @@ interface ParkSeam {
 const h = vi.hoisted(() => ({
   home: "",
   readPark: null as ParkSeam | null,
-  // Reads of the lock file since the read park was armed.
-  lockReads: 0,
-  renamePark: null as ParkSeam | null,
+  readsUntilPark: 0,
   linkPark: null as ParkSeam | null,
 }));
 
@@ -46,20 +42,21 @@ vi.mock("node:fs/promises", async (importActual) => {
   const actual = await importActual<typeof import("node:fs/promises")>();
   return {
     ...actual,
-    // Parks the SECOND read of the lock file after arming, once it has read.
+    // Signal only after the selected read of the lock has completed.
     readFile: async (...args: Parameters<typeof actual.readFile>) => {
       const seam = h.readPark;
-      if (seam !== null && args[0] === lockPath()) {
-        h.lockReads += 1;
-        if (h.lockReads === 2) {
+      const content = await actual.readFile(...args);
+      // A failed read must leave the gate armed. A slower read must not
+      // count against a new gate installed while it was in flight.
+      if (seam !== null && h.readPark === seam && args[0] === lockPath()) {
+        h.readsUntilPark -= 1;
+        if (h.readsUntilPark === 0) {
           h.readPark = null;
-          const content = await actual.readFile(...args);
           seam.markParked();
           await seam.gate;
-          return content;
         }
       }
-      return actual.readFile(...args);
+      return content;
     },
     // Parks the first link into a break token, before it links.
     link: async (existing: string, linkPath: string) => {
@@ -71,16 +68,6 @@ vi.mock("node:fs/promises", async (importActual) => {
       }
       await actual.link(existing, linkPath);
     },
-    // Parks the first rename whose source is the lock file, once it moved.
-    rename: async (source: string, target: string) => {
-      const seam = h.renamePark;
-      await actual.rename(source, target);
-      if (seam !== null && source === lockPath()) {
-        h.renamePark = null;
-        seam.markParked();
-        await seam.gate;
-      }
-    },
   };
 });
 
@@ -90,6 +77,7 @@ import {
 } from "../cli-config-lock";
 import { queryPidStartFingerprintAsync } from "../credentials-lock";
 import { cliConfigPath } from "../paths";
+import * as liveness from "../process-liveness";
 import { EMPTY_CLI_CONFIG, type CliConfig } from "../schema";
 import { readCliConfig, setEnvOverride } from "../store";
 
@@ -124,6 +112,13 @@ function makeSeam(): ParkSeam {
   });
   const seam: ParkSeam = { gate, open, parked, markParked };
   seams.push(seam);
+  return seam;
+}
+
+function parkLockRead(nth: 1 | 2): ParkSeam {
+  const seam = makeSeam();
+  h.readPark = seam;
+  h.readsUntilPark = nth;
   return seam;
 }
 
@@ -213,7 +208,7 @@ interface HolderHooks {
   readonly onAcquired: (() => void) | null;
   // Awaited between the temp write and the rename, so a test can keep this
   // holder mid-write; `null` for a short fixed pause.
-  readonly beforeRename: Promise<void> | null;
+  readonly beforeRename: (() => Promise<void>) | null;
 }
 
 const NO_HOOKS: HolderHooks = { onAcquired: null, beforeRename: null };
@@ -243,7 +238,7 @@ async function holder(
     };
     const tmp = `${cliConfigPath()}.${key}.tmp`;
     await writeFile(tmp, JSON.stringify(next, null, 2) + "\n");
-    await (hooks.beforeRename ?? delay(30));
+    await (hooks.beforeRename?.() ?? delay(30));
     if (await handle.stillHeld()) {
       await rename(tmp, cliConfigPath());
     } else {
@@ -259,8 +254,7 @@ async function holder(
 beforeEach(async () => {
   h.home = await mkdtemp(join(tmpdir(), "traycer-config-lock-breakers-"));
   h.readPark = null;
-  h.lockReads = 0;
-  h.renamePark = null;
+  h.readsUntilPark = 0;
   h.linkPark = null;
   setCliConfigLockTimingForTests({
     waitMs: 5000,
@@ -273,66 +267,86 @@ afterEach(async () => {
   for (const seam of seams.splice(0)) seam.open();
   for (const child of spawned.splice(0)) child.kill();
   h.readPark = null;
-  h.renamePark = null;
   h.linkPark = null;
+  vi.restoreAllMocks();
   setCliConfigLockTimingForTests(null);
   await rm(h.home, { recursive: true, force: true });
 });
 
 describe("breaking a dead settings lock", () => {
-  it("lets one breaker remove a stale record while two others wait", async () => {
-    await seed({ envOverrides: { SEED_KEY: "s" } });
-    await writeAged(
-      lockPath(),
-      await deadPid(),
-      null,
-      "dead-holder",
-      ONE_HOUR_MS,
-    );
-    const state: HolderState = { active: 0, failures: [] };
-    const readSeam = makeSeam();
-    const renameSeam = makeSeam();
-    const aAcquired = makeSeam();
-    const aMidWrite = makeSeam();
-    const cAcquired = makeSeam();
-    h.readPark = readSeam;
-    h.lockReads = 0;
+  it(
+    "lets one breaker remove a stale record while two others wait",
+    { meta: { realLockClock: true } },
+    async () => {
+      await seed({ envOverrides: { SEED_KEY: "s" } });
+      // Fix only the dead holder's liveness. An exited child's pid can be
+      // reused, and a live pid with a null fingerprint must never be broken.
+      const dead = process.pid + 1;
+      const probe = liveness.probeProcessLivenessAsync;
+      vi.spyOn(liveness, "probeProcessLivenessAsync").mockImplementation(
+        (pid) => (pid === dead ? Promise.resolve("dead") : probe(pid)),
+      );
+      await writeAged(lockPath(), dead, null, "dead-holder", ONE_HOUR_MS);
+      const state: HolderState = { active: 0, failures: [] };
 
-    // B has judged the record dead and stops at the re-read that decides
-    // whether it may remove it.
-    const b = holder("B", state, NO_HOOKS);
-    await Promise.race([readSeam.parked, b]);
-    // A wants the lock too. A breaker that cannot exclude B takes the lock
-    // here and stays mid-write; an exclusive one waits for B.
-    const a = holder("A", state, {
-      onAcquired: aAcquired.markParked,
-      beforeRename: aMidWrite.gate,
-    });
-    await Promise.race([aAcquired.parked, delay(300)]);
-    // B resumes. Moving the lock aside (the earlier implementation) would
-    // move A's live lock and leave the slot empty until B links it back.
-    h.renamePark = renameSeam;
-    readSeam.open();
-    await Promise.race([renameSeam.parked, delay(300)]);
-    // C arrives in that gap.
-    const c = holder("C", state, {
-      onAcquired: cAcquired.markParked,
-      beforeRename: null,
-    });
-    await Promise.race([cAcquired.parked, delay(300)]);
-    renameSeam.open();
-    aMidWrite.open();
-    await Promise.all([a, b, c]);
+      // Before stillHeld(), only a contender can read the lock. Keep the
+      // first two writes open until that happens. The last has no waiter.
+      let witnessedWrites = 0;
+      async function waitForContender(): Promise<void> {
+        // An overlapping holder has already failed. Let it unwind instead
+        // of replacing the read gate another holder is waiting on.
+        if (witnessedWrites === 2 || state.failures.length > 0) return;
+        const read = parkLockRead(1);
+        await read.parked;
+        witnessedWrites += 1;
+        read.open();
+      }
 
-    expect(state.failures).toEqual([]);
-    expect((await readCliConfig()).envOverrides).toEqual({
-      SEED_KEY: "s",
-      A: "A",
-      B: "B",
-      C: "C",
-    });
-    expect(existsSync(lockPath())).toBe(false);
-  });
+      // B's second read is the check under its token. While B is parked,
+      // each other contender can reach a second read only by trying again
+      // or by creating another token. Check which before allowing any unlink.
+      async function parkHolder(key: string) {
+        const seam = parkLockRead(2);
+        const done = holder(key, state, {
+          onAcquired: null,
+          beforeRename: waitForContender,
+        });
+        await Promise.race([seam.parked, done]);
+        return { open: seam.open, done };
+      }
+
+      const b = await parkHolder("B");
+      const token = breakTokenPath("dead-holder", 0);
+      const original = await readFile(token);
+      // Age alone must not let either waiter take over from a live breaker.
+      const old = new Date(Date.now() - ONE_HOUR_MS);
+      await utimes(token, old, old);
+      const a = await parkHolder("A");
+      const c = await parkHolder("C");
+      const tokens = await breakTokensLeft();
+      const current = await readFile(token);
+
+      // Release all three together. Each waiter has already read the dead
+      // record and must leave any replacement alone.
+      b.open();
+      a.open();
+      c.open();
+      await Promise.all([a.done, b.done, c.done]);
+
+      expect(tokens).toHaveLength(1);
+      expect(current).toEqual(original);
+      expect(state.failures).toEqual([]);
+      expect(witnessedWrites).toBe(2);
+      expect((await readCliConfig()).envOverrides).toEqual({
+        SEED_KEY: "s",
+        A: "A",
+        B: "B",
+        C: "C",
+      });
+      expect(existsSync(lockPath())).toBe(false);
+      expect(await breakTokensLeft()).toEqual([]);
+    },
+  );
 
   it("removes nothing when a breaker wins the token after the record was replaced", async () => {
     await seed({ envOverrides: { SEED_KEY: "s" } });
@@ -357,7 +371,7 @@ describe("breaking a dead settings lock", () => {
     // takes the lock, then stays mid-write.
     const a = holder("A", state, {
       onAcquired: aAcquired.markParked,
-      beforeRename: aMidWrite.gate,
+      beforeRename: () => aMidWrite.gate,
     });
     await aAcquired.parked;
 
@@ -509,10 +523,8 @@ describe("breaking a dead settings lock", () => {
     await writeAged(lockPath(), dead, null, "dead-holder", ONE_HOUR_MS);
     await writeDeadTokens(dead, 20);
     const state: HolderState = { active: 0, failures: [] };
-    const readSeam = makeSeam();
+    const readSeam = parkLockRead(2);
     const aAcquired = makeSeam();
-    h.readPark = readSeam;
-    h.lockReads = 0;
     let aHasLock = false;
     void aAcquired.parked.then(() => {
       aHasLock = true;

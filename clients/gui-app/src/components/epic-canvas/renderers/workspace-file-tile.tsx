@@ -20,6 +20,7 @@ import { ExternalLinkIcon, Settings2 } from "lucide-react";
 import { SvgViewToggleButton } from "@/components/epic-canvas/renderers/svg-view-toggle-button";
 import { cn } from "@/lib/utils";
 import { TraycerMarkdown } from "@/markdown";
+import { useTileFindStore } from "@/stores/tile-find/tile-find-store";
 import { useRegisterTileFindAdapter } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
 import {
   createWorkspaceFileFindAdapter,
@@ -652,10 +653,16 @@ function WorkspaceFileTileLive(props: {
     truncated,
     supportsWrite,
   });
+  // Find offsets refer to the visible document until the bar closes.
+  const sessionDiskContent = useTileFindStore((state) =>
+    editingProtected && state.uiByTileInstanceId[node.instanceId]?.isOpen
+      ? null
+      : validatedContent,
+  );
   const editSession = useFileEditSession({
     client: tabHostClient,
     identity: editIdentity,
-    diskContent: validatedContent,
+    diskContent: sessionDiskContent,
     surfaceId: editSurfaceId,
     autoAttach: editEnabled,
   });

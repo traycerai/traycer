@@ -28,6 +28,8 @@ const READ_AGAIN_AFTER_MS = [100, 300, 600];
 interface SavedRotationCode {
   readonly spentTokenDigest: string;
   readonly rotationCode: string;
+  /** Present only after an explicit needs_reauth response. */
+  readonly refused?: "user-epoch" | null;
 }
 
 interface HeldRotationCode extends SavedRotationCode {
@@ -43,7 +45,7 @@ export class RotationCodeStore {
    * that token, otherwise a new one. It is saved before this returns where
    * storage allows, and each later spend of the token tries again until it is.
    */
-  async loadOrCreate(refreshToken: string): Promise<string> {
+  async loadOrCreate(refreshToken: string): Promise<SavedRotationCode> {
     // PKCE's two primitives have the shapes needed here: 32 random bytes and a
     // SHA-256, both base64url.
     const spentTokenDigest = await deriveCodeChallenge(refreshToken);
@@ -53,10 +55,27 @@ export class RotationCodeStore {
       const stored = await writeRotationCode(this.held);
       this.held = {
         ...this.held,
-        saved: stored?.rotationCode === this.held.rotationCode,
+        saved:
+          stored?.rotationCode === this.held.rotationCode &&
+          stored.refused === this.held.refused,
       };
     }
-    return this.held.rotationCode;
+    return this.held;
+  }
+
+  /** The caller serializes this with storage changes, including sign-in. */
+  async refuse(
+    rotationCode: string,
+    revocation: "user-epoch" | null,
+  ): Promise<void> {
+    if (this.held?.rotationCode !== rotationCode) return;
+    const refused = { ...this.held, refused: revocation };
+    const saved = await writeRotationCode(refused);
+    this.held = {
+      ...refused,
+      saved:
+        saved?.rotationCode === rotationCode && saved.refused === revocation,
+    };
   }
 
   /**
@@ -120,6 +139,7 @@ async function writeRotationCode(
       value: JSON.stringify({
         spentTokenDigest: code.spentTokenDigest,
         rotationCode: code.rotationCode,
+        refused: code.refused,
       }),
     });
   } catch (error) {
@@ -159,6 +179,12 @@ function parseSavedRotationCode(raw: string): SavedRotationCode | null {
     !/^[A-Za-z0-9_-]{43}$/.test(rotationCode)
   ) {
     return null;
+  }
+  if (
+    "refused" in parsed &&
+    (parsed.refused === null || parsed.refused === "user-epoch")
+  ) {
+    return { spentTokenDigest, rotationCode, refused: parsed.refused };
   }
   return { spentTokenDigest, rotationCode };
 }

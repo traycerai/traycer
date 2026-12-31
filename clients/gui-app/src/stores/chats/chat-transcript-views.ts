@@ -1,3 +1,4 @@
+import { drainingPromptsForWindow } from "./chat-send-state";
 import type { StoreApi } from "zustand/vanilla";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import { NO_TRANSCRIPT_BASELINE } from "@/stores/chats/chat-announcements";
@@ -97,6 +98,7 @@ export interface TranscriptWindowStore {
 }
 
 export interface OwnedChatTranscriptViews {
+  readonly revoke: () => void;
   readonly views: ChatTranscriptViews;
   /**
    * Seats an accepted message in the window beside the session's before the
@@ -122,12 +124,12 @@ type TranscriptSlice = Pick<
   | "transcriptWindow"
   | "transcriptDerived"
   | "coldRewrittenMessageIds"
-  | "jumpTargetOrdinal"
+  | "heldJumpOrdinals"
   | "findReadOrdinal"
   | "heldReadOrdinals"
   | "readerHeldOrdinals"
   | "liveAssistantMessage"
-  | "requestTranscriptOrdinal"
+  | "holdJumpTranscriptOrdinal"
   | "requestFindReadOrdinal"
   | "requestPassiveFollowBodyProof"
   | "completePassiveFollowBodyProof"
@@ -136,7 +138,7 @@ type TranscriptSlice = Pick<
   | "holdReaderTranscriptOrdinal"
   | "reportVisibleTranscriptRange"
   | "askAgainForMissingRows"
-  | "watchActivityReplies"
+  | "watchCheckingPosts"
   | "readOlderFocusedRows"
   | "transcriptReadsSettled"
 >;
@@ -151,12 +153,12 @@ function transcriptSliceOf(state: ChatSessionState): TranscriptSlice {
     transcriptWindow: state.transcriptWindow,
     transcriptDerived: state.transcriptDerived,
     coldRewrittenMessageIds: state.coldRewrittenMessageIds,
-    jumpTargetOrdinal: state.jumpTargetOrdinal,
+    heldJumpOrdinals: state.heldJumpOrdinals,
     findReadOrdinal: state.findReadOrdinal,
     heldReadOrdinals: state.heldReadOrdinals,
     readerHeldOrdinals: state.readerHeldOrdinals,
     liveAssistantMessage: state.liveAssistantMessage,
-    requestTranscriptOrdinal: state.requestTranscriptOrdinal,
+    holdJumpTranscriptOrdinal: state.holdJumpTranscriptOrdinal,
     requestFindReadOrdinal: state.requestFindReadOrdinal,
     requestPassiveFollowBodyProof: state.requestPassiveFollowBodyProof,
     completePassiveFollowBodyProof: state.completePassiveFollowBodyProof,
@@ -165,7 +167,7 @@ function transcriptSliceOf(state: ChatSessionState): TranscriptSlice {
     holdReaderTranscriptOrdinal: state.holdReaderTranscriptOrdinal,
     reportVisibleTranscriptRange: state.reportVisibleTranscriptRange,
     askAgainForMissingRows: state.askAgainForMissingRows,
-    watchActivityReplies: state.watchActivityReplies,
+    watchCheckingPosts: state.watchCheckingPosts,
     readOlderFocusedRows: state.readOlderFocusedRows,
     transcriptReadsSettled: state.transcriptReadsSettled,
   };
@@ -183,12 +185,12 @@ function unopenedSliceOf(session: ChatSessionState): TranscriptSlice {
     transcriptWindow: emptyTranscriptWindow(),
     transcriptDerived: null,
     coldRewrittenMessageIds: new Set(),
-    jumpTargetOrdinal: null,
+    heldJumpOrdinals: [],
     findReadOrdinal: null,
     heldReadOrdinals: [],
     readerHeldOrdinals: [],
     liveAssistantMessage: null,
-    requestTranscriptOrdinal: nothingToRelease,
+    holdJumpTranscriptOrdinal: () => nothingToRelease,
     requestFindReadOrdinal: nothingToRelease,
     requestPassiveFollowBodyProof: nothingToRelease,
     completePassiveFollowBodyProof: nothingToRelease,
@@ -197,7 +199,7 @@ function unopenedSliceOf(session: ChatSessionState): TranscriptSlice {
     holdReaderTranscriptOrdinal: () => nothingToRelease,
     reportVisibleTranscriptRange: nothingToRelease,
     askAgainForMissingRows: nothingToRelease,
-    watchActivityReplies: () => nothingToRelease,
+    watchCheckingPosts: () => nothingToRelease,
     readOlderFocusedRows: () => "done",
     transcriptReadsSettled: false,
   };
@@ -251,9 +253,21 @@ function createTranscriptViewStore(
     const nextSession = session.getState();
     const nextWindow = readWindow();
     if (nextSession !== fromSession || nextWindow !== fromWindow) {
+      const next = sessionWithWindow(nextSession, nextWindow);
+      state =
+        nextWindow?.transcriptWindow.turns && !next.fatalClose
+          ? {
+              ...next,
+              ...drainingPromptsForWindow(
+                state,
+                next,
+                nextSession,
+                fromSession,
+              ),
+            }
+          : next;
       fromSession = nextSession;
       fromWindow = nextWindow;
-      state = sessionWithWindow(nextSession, nextWindow);
     }
     return state;
   };
@@ -633,13 +647,15 @@ export function createChatTranscriptViews(input: {
         return () => listeners.delete(listener);
       },
     },
+    revoke: () => releaseWindow()?.dispose(),
     acceptMessage: (frame) => {
       // Before its snapshot a window has nothing to seat a message beside, and
       // the snapshot carries it. The same goes for the next one of a window
       // that gave way, whose rows end too early.
       if (gaveWay !== null) return;
       if (opened?.window.store.getState().snapshotLoaded !== true) return;
-      opened.window.acceptMessage(frame);
+      if (!opened.window.store.getState().transcriptWindow.turns)
+        opened.window.acceptMessage(frame);
     },
     setVisible: (next) => {
       visible = next;

@@ -6,6 +6,7 @@ import {
   type RefObject,
 } from "react";
 import type { BeforeNowPair } from "@/components/migration-lesson/before-now-pairs";
+import type { BeforeNowState } from "@/components/migration-lesson/before-now-state";
 
 /** How the list of the wait stands on the screen. */
 export interface ListPlace {
@@ -14,8 +15,14 @@ export interface ListPlace {
   readonly list: number;
   /** Where the visible part starts, from the start of the list. */
   readonly top: number;
-  /** Each row of Before, from the start of the list and in its order. */
+  /** Each row of Before, or of a phone's side, from the start of the list and in its order. */
   readonly rows: ReadonlyMap<string, RowPlace>;
+}
+
+/** What moves the rows of the wait. */
+export interface DrawnWait {
+  readonly pairs: readonly BeforeNowPair[];
+  readonly state: BeforeNowState;
 }
 
 interface RowPlace {
@@ -31,12 +38,13 @@ export const ListPlaceContext =
   createContext<RefObject<ListPlace | null> | null>(null);
 
 /**
- * Leaves the row at the top of the visible part where it is when the `pairs` of
- * the wait change, and when the lesson takes the place of the wait: that one
- * gives `null`, and goes on alone from there. The grey shapes of no pairs have no
+ * Leaves the row at the top of the visible part where it is when the pairs of the
+ * `wait` change, and when the lesson takes the place of the wait: that one gives
+ * `null`, and goes on alone from there. A pressed chat stays where it is too, also
+ * when that opens a list of workers above it. The grey shapes of no pairs have no
  * place: the last one with names stays.
  */
-export function useListPlace(pairs: readonly BeforeNowPair[] | null): {
+export function useListPlace(wait: DrawnWait | null): {
   readonly viewRef: RefObject<HTMLDivElement | null>;
   readonly listRef: RefObject<HTMLDivElement | null>;
   readonly onScroll: () => void;
@@ -46,7 +54,13 @@ export function useListPlace(pairs: readonly BeforeNowPair[] | null): {
   const listRef = useRef<HTMLDivElement>(null);
   /** Whether the names in this list have their place. */
   const isPlaced = useRef(false);
+  const pairs = wait?.pairs ?? null;
+  const lit = wait?.state.lit ?? null;
+  const open = wait?.state.open ?? null;
+  const drawn = useRef({ pairs, lit });
   useLayoutEffect(() => {
+    const before = drawn.current;
+    drawn.current = { pairs, lit };
     const view = viewRef.current;
     const list = listRef.current;
     if (placeRef === null || view === null || list === null) return;
@@ -56,7 +70,12 @@ export function useListPlace(pairs: readonly BeforeNowPair[] | null): {
     }
     const rows = placesOfRows(list);
     const last = placeRef.current ?? START;
-    const way = wayOfTopRow(last, rows);
+    let way = 0;
+    if (before.pairs !== pairs || !isPlaced.current) {
+      way = wayOfTopRow(last, rows);
+    } else if (before.lit !== lit && lit !== null) {
+      way = wayOfRow(last, rows, lit.chatId);
+    }
     if (!isPlaced.current) view.scrollTop = last.view;
     // Untouched where nothing moved: a write ends a scroll that is under way.
     if (!isPlaced.current || way !== 0) {
@@ -68,7 +87,7 @@ export function useListPlace(pairs: readonly BeforeNowPair[] | null): {
     isPlaced.current = true;
     placeRef.current =
       pairs === null ? null : { ...scrollOf(view, list), rows };
-  }, [placeRef, pairs]);
+  }, [placeRef, pairs, lit, open]);
   return {
     viewRef,
     listRef,
@@ -97,7 +116,7 @@ function scrollOf(
   };
 }
 
-function placesOfRows(list: HTMLElement): ReadonlyMap<string, RowPlace> {
+export function placesOfRows(list: HTMLElement): ReadonlyMap<string, RowPlace> {
   const rows = new Map<string, RowPlace>();
   for (const row of list.querySelectorAll<HTMLElement>("[data-old-row]")) {
     const start = startOf(row, list);
@@ -110,7 +129,7 @@ function placesOfRows(list: HTMLElement): ReadonlyMap<string, RowPlace> {
 }
 
 /** By the layout, not by the box on the screen: the window opens with a zoom. */
-function startOf(row: HTMLElement, list: HTMLElement): number {
+export function startOf(row: HTMLElement, list: HTMLElement): number {
   let start = 0;
   let at: Element | null = row;
   while (at instanceof HTMLElement && at !== list) {
@@ -120,12 +139,24 @@ function startOf(row: HTMLElement, list: HTMLElement): number {
   return start;
 }
 
+function wayOfRow(
+  last: ListPlace,
+  rows: ReadonlyMap<string, RowPlace>,
+  chatId: string,
+): number {
+  const before = last.rows.get(chatId);
+  const now = rows.get(chatId);
+  return before === undefined || now === undefined
+    ? 0
+    : now.start - before.start;
+}
+
 /**
  * How far the start of the first row in sight has moved, or of the next one that
  * is left. Its end tells less: a row on another step has another height.
  */
-function wayOfTopRow(
-  last: ListPlace,
+export function wayOfTopRow(
+  last: Pick<ListPlace, "top" | "rows">,
   rows: ReadonlyMap<string, RowPlace>,
 ): number {
   for (const [chatId, { start, end }] of last.rows) {

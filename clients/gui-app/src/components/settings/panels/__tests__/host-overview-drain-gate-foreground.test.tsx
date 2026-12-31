@@ -230,8 +230,8 @@ function renderOverview(options: {
 }
 
 async function findGate(hostId: string): Promise<HTMLElement> {
-  // The drain gate now lives in the notices strip between the header and the
-  // tab bar, visible on every tab, so no tab selection is needed to reach it.
+  // The drain gate now lives in the notices strip under the tab bar,
+  // visible on every tab, so no tab selection is needed to reach it.
   return screen.findByTestId(`host-update-drain-gate-${hostId}`);
 }
 

@@ -10,6 +10,7 @@
  * the registry, with NO React involved. One test mounts `TestEpicSessionTab`
  * to check the same entry through the public provider surface.
  */
+import { moveComputer } from "@/components/epic-canvas/__tests__/computer-move-fixture";
 import { use, useEffect, type ReactNode } from "react";
 import {
   act,
@@ -30,6 +31,7 @@ import {
   onTestFinished,
   vi,
 } from "vitest";
+import userEvent from "@testing-library/user-event";
 import * as Y from "yjs";
 import type {
   RendererBodyCutEvent,
@@ -51,7 +53,14 @@ import {
   shownBody,
   type HostCopyShape,
 } from "@/stores/epics/open-epic/test-support/host-copy-after-stop";
-import { QueryClient } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { SnapshotErrorBanner } from "@/components/epic-canvas/snapshots/snapshot-error-banner";
+import { useEpicSnapshotFetchError } from "@/lib/epic-selectors";
+import {
+  createFakeSandboxBinding,
+  type FakeSandboxBinding,
+} from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
+import type { SandboxFetchResult } from "@traycer-clients/shared/host-client/sandbox-control";
 import { ArtifactStreamClient } from "@traycer-clients/shared/host-transport/artifact-stream-client";
 import type { EpicStatusStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-status-stream-client";
 import type {
@@ -269,6 +278,12 @@ import {
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  forgetListedSandboxStates,
+  recordListedEnd,
+  recordListedSandboxStates,
+} from "@/stores/sandboxes/listed-sandbox-states-store";
+import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { epicStatusSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/status-subscribe";
 import { epicStateSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/state-subscribe";
@@ -331,8 +346,11 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: () => null,
 }));
 
+const sandboxBinding = vi.hoisted(() =>
+  vi.fn<() => FakeSandboxBinding | null>(() => null),
+);
 vi.mock("@/lib/host", () => ({
-  useHostBinding: () => null,
+  useHostBinding: sandboxBinding,
   useAuthService: () => authServiceStub,
 }));
 
@@ -412,10 +430,10 @@ type TestWriteRequestEvidence =
 
 const successfulPoolWriteHandlers: MockHandlerMap<HostRpcRegistry> = {
   "epic.updateTitle": () => ({ updated: true }),
-  "epic.renameArtifact": () => ({ updated: true }),
-  "epic.updateArtifactStatus": () => ({ updated: true }),
-  "epic.reparentArtifact": () => ({ updated: true }),
-  "epic.deleteArtifact": () => ({ deleted: true }),
+  "epic.renameArtifact": () => ({ updated: true, committedSeq: null }),
+  "epic.updateArtifactStatus": () => ({ updated: true, committedSeq: null }),
+  "epic.reparentArtifact": () => ({ updated: true, committedSeq: null }),
+  "epic.deleteArtifact": () => ({ deleted: true, committedSeq: null }),
 };
 
 function safeRequeueTitleWriteHandlers(
@@ -1818,6 +1836,7 @@ function gateNextRuntimeWorkerPrepareReply(
 }
 
 interface DirtyComputerBodyRigOptions {
+  readonly sandboxHost?: string;
   readonly epicId: string;
   readonly tabId: string;
   readonly artifactId: string;
@@ -2234,7 +2253,10 @@ async function openDirtyComputerBodyRigWithMode(
   const registry = __getOpenEpicRegistryForTests();
   const spy = installPoolTaskTransportSpy(COMPLETE_TEST_LANE_MANIFEST);
   configureDirtyComputerSourceWorker(options, spy);
-  setTestEffectiveHost("host-a", true);
+  setTestEffectiveHost(
+    options.sandboxHost === undefined ? "host-a" : POOL_HOST_ID,
+    true,
+  );
   const sourceSessionReady = signalDriven ? spy.waitForSession(0) : undefined;
   openTestEpicTab(tabId, epicId, "Body carry race task");
   controller.attachSurface(epicId, tabId);
@@ -2269,7 +2291,7 @@ async function openDirtyComputerBodyRigWithMode(
   else await waitForWorkerOutcome(sourceInstalled, sourceWorker);
   const sourceHandle = registry.peek(epicId);
   assertTestFixture(sourceHandle, "expected the outgoing computer handle");
-  expect(sourceHandle.hostId).toBe("host-a");
+  expect(sourceHandle.hostId).toBe(options.sandboxHost ?? "host-a");
   const releaseBody = sourceHandle.store
     .getState()
     .acquireArtifactBodyLease(artifactId);
@@ -4868,6 +4890,412 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       }
     },
   );
+
+  describe("a destroyed sandbox serving the task", () => {
+    const epicId = "epic-destroyed-sandbox";
+    const tabId = "tab-destroyed-sandbox";
+    const sandboxHost = "host-sbx-1";
+
+    beforeEach(() => {
+      resetAuth("signed-in", "synthetic-user");
+      markEpicCreatedThisSession(epicId, sandboxHost);
+    });
+    afterEach(clearSessionCreatedEpics);
+
+    async function revoke(
+      status: EpicStatusStreamCallbacks,
+      handle: OpenEpicStoreHandle,
+    ) {
+      act(() => {
+        status.onConnectionStatus(
+          "closed",
+          {
+            kind: "fatalError",
+            signInVerdict: null,
+            details: {
+              code: "UNAUTHORIZED",
+              reason: "Host access was revoked",
+              incompatibleMethods: null,
+              upgradeGuidance: null,
+            },
+          },
+          null,
+          null,
+        );
+      });
+      await waitFor(() =>
+        expect(
+          handle.store.getState().snapshotFetchError?.hostAccessRevoked,
+        ).toBe(true),
+      );
+    }
+
+    function confirmEnd() {
+      act(() =>
+        recordListedEnd(
+          sandboxSummaryFixture({ hostId: sandboxHost, state: "destroyed" }),
+        ),
+      );
+    }
+
+    async function openTask(peer: string | null) {
+      const controller = getEpicSessionController();
+      const streams: LaneSessionDriver[] = [];
+      installTestLaneEpicSessions(streams);
+      setTestEffectiveHost(peer, true);
+      openTestEpicTab(tabId, epicId, "Created task");
+      const hide = controller.attachSurface(epicId, tabId);
+      const read = () => controller.readTabSnapshot(epicId, tabId);
+      await waitFor(() => expect(streams).toHaveLength(1));
+      act(() => serveTestLaneEpicTask(streams[0]));
+      await waitFor(() =>
+        expect(read().handle?.store.getState().snapshotLoaded).toBe(true),
+      );
+      const source = read().handle;
+      assertTestFixture(source, "expected the sandbox task");
+      expect(source.hostId).toBe(sandboxHost);
+      return { controller, streams, read, hide, source };
+    }
+
+    function TaskError() {
+      const error = useEpicSnapshotFetchError();
+      return (
+        error && <SnapshotErrorBanner error={error} className={undefined} />
+      );
+    }
+
+    async function pressRetry(initial: "missing" | "destroying") {
+      const { streams, read, source } = await openTask("host-a");
+      await revoke(streams[0].statusCallbacks(), source);
+      const binding = createFakeSandboxBinding();
+      if (initial === "destroying") {
+        binding.auth.getSandbox.mockResolvedValueOnce({
+          kind: "ok",
+          sandbox: sandboxSummaryFixture({
+            hostId: sandboxHost,
+            state: initial,
+          }),
+        });
+      }
+      const reset = vi.fn(source.store.getState().requestFreshSnapshot);
+      source.store.setState({ requestFreshSnapshot: reset });
+      sandboxBinding.mockReturnValue(binding);
+      const client = new QueryClient();
+      onTestFinished(() => {
+        sandboxBinding.mockReset();
+        client.clear();
+        forgetListedSandboxStates();
+      });
+      recordListedSandboxStates([
+        sandboxSummaryFixture({ hostId: sandboxHost }),
+      ]);
+      const view = render(
+        <QueryClientProvider client={client}>
+          <EpicSessionContext.Provider value={source}>
+            <TaskError />
+          </EpicSessionContext.Provider>
+        </QueryClientProvider>,
+      );
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+      const delayed = Promise.withResolvers<SandboxFetchResult>();
+      binding.auth.getSandbox.mockReturnValueOnce(delayed.promise);
+      const timers = captureTimeouts([2_000], "snapshot-error-banner");
+      onTestFinished(timers.restore);
+      await userEvent
+        .setup()
+        .click(screen.getByRole("button", { name: "Retry" }));
+      expect(binding.auth.getSandbox).toHaveBeenCalledTimes(2);
+      expect(
+        source.store.getState().snapshotFetchError?.hostAccessRevoked,
+      ).toBe(true);
+      async function unlock() {
+        const button = screen.getByRole("button", { name: "Retry" });
+        expect(button.hasAttribute("disabled")).toBe(true);
+        act(() => {
+          expect(timers.fire(2_000)).toBe(1);
+        });
+        await waitFor(() =>
+          expect(button.hasAttribute("disabled")).toBe(false),
+        );
+        expect(reset).not.toHaveBeenCalled();
+        expect(
+          source.store.getState().snapshotFetchError?.hostAccessRevoked,
+        ).toBe(true);
+      }
+      async function answer(result: SandboxFetchResult) {
+        await act(async () => {
+          delayed.resolve(result);
+          await delayed.promise;
+        });
+      }
+      async function expectHandoff() {
+        await waitFor(() => expect(streams).toHaveLength(2));
+        act(() => serveTestLaneEpicTask(streams[1]));
+        await waitFor(() =>
+          expect(read()).toMatchObject({
+            sessionHostId: "host-a",
+            presentation: { kind: "ready" },
+          }),
+        );
+        expect(read().handle?.store.getState().snapshotLoaded).toBe(true);
+        expect(streams).toHaveLength(2);
+        expect(reset).not.toHaveBeenCalled();
+      }
+      return {
+        source,
+        binding,
+        reset,
+        unlock,
+        answer,
+        expectHandoff,
+        view,
+        timers,
+      };
+    }
+
+    it("does not reset on a cancelled Retry when the banner disappears", async () => {
+      const { view, reset, answer, timers } = await pressRetry("missing");
+      expect(timers.pending(2_000)).toBe(1);
+      view.unmount();
+      expect(timers.pending(2_000)).toBe(0);
+      await answer({ kind: "network-error", detail: "cancelled" });
+      expect(reset).not.toHaveBeenCalled();
+    });
+
+    it("keeps the revocation after Retry unlocks and moves once on the late destroyed answer", async () => {
+      const { unlock, answer, expectHandoff } = await pressRetry("destroying");
+      await unlock();
+      await answer({
+        kind: "ok",
+        sandbox: sandboxSummaryFixture({ state: "destroyed" }),
+      });
+      await expectHandoff();
+    });
+
+    it("resets once only when the read fails after Retry unlocks", async () => {
+      const { unlock, answer, reset, source } = await pressRetry("missing");
+      await unlock();
+      await answer({ kind: "network-error", detail: "timed out" });
+      await waitFor(() =>
+        expect(source.store.getState().snapshotFetchError).toBeNull(),
+      );
+      expect(reset).toHaveBeenCalledOnce();
+    });
+
+    it("ignores the earlier Retry answer after a newer press", async () => {
+      const { unlock, answer, binding, reset, expectHandoff } =
+        await pressRetry("missing");
+      await unlock();
+      const next = Promise.withResolvers<SandboxFetchResult>();
+      binding.auth.getSandbox.mockReturnValueOnce(next.promise);
+      await userEvent
+        .setup()
+        .click(screen.getByRole("button", { name: "Retry" }));
+      await answer({
+        kind: "ok",
+        sandbox: sandboxSummaryFixture({ state: "awake" }),
+      });
+      expect(reset).not.toHaveBeenCalled();
+      await act(async () => {
+        next.resolve({
+          kind: "ok",
+          sandbox: sandboxSummaryFixture({ state: "destroyed" }),
+        });
+        await next.promise;
+      });
+      await expectHandoff();
+    });
+
+    it("retains the revocation if a Retry read fails while destroying", async () => {
+      const { answer, reset, source } = await pressRetry("destroying");
+      await answer({ kind: "network-error", detail: "timed out" });
+      expect(
+        screen.getByRole("button", { name: "Retry" }).hasAttribute("disabled"),
+      ).toBe(false);
+      expect(reset).not.toHaveBeenCalled();
+      expect(
+        source.store.getState().snapshotFetchError?.hostAccessRevoked,
+      ).toBe(true);
+    });
+
+    it.each(["destroyed", "destroying", "awake", "changed account"] as const)(
+      "preserves the revoked replica while Retry checks the sandbox (%s)",
+      async (state) => {
+        const { source, binding, answer, expectHandoff } =
+          await pressRetry("missing");
+        if (state === "changed account") binding.signIn.accountGeneration++;
+        await answer({
+          kind: "ok",
+          sandbox: sandboxSummaryFixture({
+            hostId: sandboxHost,
+            state: state === "changed account" ? "awake" : state,
+          }),
+        });
+        if (state === "awake") {
+          await waitFor(() =>
+            expect(source.store.getState().snapshotFetchError).toBeNull(),
+          );
+        } else if (state === "destroyed") {
+          await expectHandoff();
+        } else {
+          expect(
+            source.store.getState().snapshotFetchError?.hostAccessRevoked,
+          ).toBe(true);
+        }
+      },
+    );
+
+    it.each([
+      "shown",
+      "hidden",
+      "minimised",
+      "waiting for a computer",
+    ] as const)(
+      "restores the same tab after confirmed destruction while %s",
+      async (scenario) => {
+        const waiting = scenario === "waiting for a computer";
+        const { controller, streams, read, hide, source } = await openTask(
+          waiting ? null : "host-a",
+        );
+        if (scenario === "hidden") hide();
+        if (scenario === "minimised") {
+          onTestFinished(() => __setBrowserDocumentHiddenForTests(false));
+          act(() => __setBrowserDocumentHiddenForTests(true));
+        }
+        await revoke(streams[0].statusCallbacks(), source);
+        confirmEnd();
+        if (scenario === "minimised") {
+          expect(streams).toHaveLength(1);
+          expect(isEpicParked(epicId)).toBe(false);
+          act(() => __setBrowserDocumentHiddenForTests(false));
+        }
+        if (scenario === "hidden") {
+          expect(streams).toHaveLength(1);
+          controller.attachSurface(epicId, tabId);
+        }
+        if (waiting) {
+          expect(streams).toHaveLength(1);
+          setTestEffectiveHost("host-a", true);
+        }
+        await waitFor(() => expect(streams).toHaveLength(2));
+        expect(read().handle).toBe(source);
+        act(() => serveTestLaneEpicTask(streams[1]));
+        await waitFor(() =>
+          expect(read()).toMatchObject({
+            sessionHostId: "host-a",
+            presentation: { kind: "ready" },
+          }),
+        );
+        expect(read().handle?.store.getState()).toMatchObject({
+          snapshotLoaded: true,
+          snapshotFetchError: null,
+        });
+      },
+    );
+
+    it("keeps the sign-in failure even after the sandbox ends", async () => {
+      const { streams, source, read } = await openTask("host-a");
+      act(() =>
+        streams[0]
+          .statusCallbacks()
+          .onConnectionStatus(
+            "closed",
+            unauthorizedEpicClose(null),
+            null,
+            null,
+          ),
+      );
+      await waitFor(() =>
+        expect(source.store.getState().snapshotFetchError?.code).toBe(
+          "UNAUTHORIZED",
+        ),
+      );
+      confirmEnd();
+      pokeSelectionAuthorityNoOp();
+      expect(read().presentation.targetHostId).toBe(sandboxHost);
+      expect(streams).toHaveLength(1);
+    });
+
+    it("respects Open on original host after a replacement failed", async () => {
+      const { controller, streams, read, source } = await openTask("host-a");
+      setTestEffectiveHost("host-b", true);
+      await waitFor(() => expect(streams).toHaveLength(2));
+      act(() => refuseComputerTaskLane(streams[1].statusCallbacks()));
+      await waitFor(() =>
+        expect(read().presentation).toMatchObject({
+          kind: "failed",
+          originalHostId: sandboxHost,
+        }),
+      );
+      controller.openOnOriginalHost(epicId);
+      await waitFor(() =>
+        expect(read().presentation).toMatchObject({
+          kind: "ready",
+          targetHostId: sandboxHost,
+        }),
+      );
+      await revoke(streams[0].statusCallbacks(), source);
+      confirmEnd();
+      setTestEffectiveHost("host-a", true);
+      expect(read().presentation.targetHostId).toBe(sandboxHost);
+      expect(read().handle).toBe(source);
+      expect(streams).toHaveLength(2);
+    });
+
+    it("carries an unacknowledged paragraph to the pool exactly once", async () => {
+      const rig = await openDirtyComputerBodyRig({
+        epicId,
+        tabId,
+        artifactId: "spec-destroyed-sandbox",
+        sourceEpoch: "sandbox-epoch",
+        sourceGuid: "sandbox-guid",
+        sourceClientId: 812,
+        sourceEdit: "last edit",
+        sandboxHost,
+      });
+      const first = rig.spy.sessions.at(0);
+      assertPoolTaskLanes(first, "expected the sandbox task lanes");
+      confirmEnd();
+      await revoke(first.status, rig.sourceHandle);
+      const epoch = "pool-epoch";
+      const guid = "pool-guid";
+      const pool = await openFreshCarrySuccessorTask(rig, {
+        outgoingHandle: rig.sourceHandle,
+        previousSessionCount: 1,
+        authorityEpoch: epoch,
+        title: "Recovered task",
+      });
+      expect(pool.handle.hostId).toBe(POOL_HOST_ID);
+      assertHeldBodyAtTakeover(rig);
+      const authority = publishedBodyDoc(rig.artifactId, 812, "plain");
+      onTestFinished(() => authority.destroy());
+      act(() =>
+        deliverArtifactDocWithCoverage(pool.firstLane, epoch, {
+          docGuid: guid,
+          doc: authority,
+          seedCoverage: snapshotCoverage("sandbox-guid", authority),
+        }),
+      );
+      await expectPoolCopyBeforeAck(rig, pool, { doc: authority, guid }, [
+        "published words",
+        "last edit",
+      ]);
+      await act(async () => {
+        deliverArtifactDocAck(
+          pool.firstLane,
+          epoch,
+          guid,
+          encodeDocStateVectorBase64(authority),
+        );
+        await pool.worker.flush();
+      });
+      await waitFor(() =>
+        expect(rig.registry.hasUnsyncedEdits(epicId)).toBe(false),
+      );
+      expect(rig.registry.retainedCountForTests(epicId)).toBe(0);
+      expect(pool.firstLane.updates).toHaveLength(1);
+    });
+  });
 
   it.each(["same-generation", "same-guid-new-generation-reset"] as const)(
     "recomputes an unheld carry after a stale apply refusal (%s)",
@@ -19047,6 +19475,31 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     await waitFor(() => {
       expect(presentations.at(-1)?.kind).toBe("ready");
     });
+  });
+
+  it("retries a mounted task that never acquired a session when its own computer finishes moving", () => {
+    resetAuth("signed-in", "owner-1");
+    const epicId = "unopened-task";
+    const tabId = "unopened-tab";
+    const controller = getEpicSessionController();
+    __setEpicRuntimeWorkerFactoryForTests(() => {
+      throw new Error("Worker not ready");
+    });
+    openTestEpicTab(tabId, epicId, "");
+    const detach = controller.attachSurface(epicId, tabId);
+    try {
+      expect(
+        controller.readEntryStatusForTests(epicId)?.presentation.kind,
+      ).toBe("failed");
+      __setEpicRuntimeWorkerFactoryForTests(previousWorkerFactory);
+      moveComputer("host-b", "owner-1", "personal")();
+      const finish = moveComputer("host-a", "owner-1", "personal");
+      expect(__getOpenEpicRegistryForTests().peek(epicId)).toBeNull();
+      finish();
+      expect(__getOpenEpicRegistryForTests().peek(epicId)).not.toBeNull();
+    } finally {
+      detach();
+    }
   });
 
   it("a person's retry of a failed open redials the computer the failure names", () => {

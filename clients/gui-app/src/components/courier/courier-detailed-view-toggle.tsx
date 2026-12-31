@@ -21,7 +21,7 @@ import {
   useIsUnwrittenBot,
 } from "@/components/courier/use-courier-chat";
 import { useMotionEnabled } from "@/lib/animation/use-motion-enabled";
-import { useArrangementValue } from "@/lib/layout-overrides";
+import { useArrangementValue, useRegionValues } from "@/lib/layout-overrides";
 import { cn } from "@/lib/utils";
 import {
   setCourierDetailedView,
@@ -49,6 +49,12 @@ const FLOATING_EYE_GAP_PX = 6;
 
 /** The eye's distance from the pane's right edge. */
 const FLOATING_EYE_EDGE_PX = 4;
+
+/**
+ * The eye's lower edge from the top of the conversation, set on the pane: the
+ * actions of a tall message hold just below it (`courier-side-capsule.ts`).
+ */
+const EYE_BOTTOM = "--courier-eye-bottom";
 
 /** The chat whose view the eye floating over its conversation switches. */
 export function CourierViewEyeScope(props: {
@@ -105,10 +111,12 @@ export function CourierFloatingEye(props: {
   const findOpen = useTileFindBarOpen();
   // A move of the minimap to the other side moves its rail with no resize.
   const minimapSide = useArrangementValue("minimapSide");
+  const beside = useRegionValues("messageButtons").position === "beside";
   const [spot, setSpot] = useState<FloatingEyeSpot>({
     top: FLOATING_EYE_GAP_PX,
     right: FLOATING_EYE_EDGE_PX,
     fits: true,
+    bottomInConversation: 0,
   });
   const place = useCallback(
     (holder: HTMLDivElement | null) => {
@@ -116,14 +124,15 @@ export function CourierFloatingEye(props: {
       const pane = holder.parentElement;
       if (pane === null) return;
       const reposition = (): void => {
-        setSpot(
-          floatingEyeSpot({
-            pane,
-            eye: holder,
-            dock,
-            railOnRight: minimapSide === "right",
-          }),
-        );
+        const next = floatingEyeSpot({
+          pane,
+          eye: holder,
+          dock,
+          railOnRight: minimapSide === "right",
+        });
+        setSpot(next);
+        if (beside)
+          pane.style.setProperty(EYE_BOTTOM, `${next.bottomInConversation}px`);
       };
       reposition();
       let frame = 0;
@@ -171,9 +180,10 @@ export function CourierFloatingEye(props: {
         cancelAnimationFrame(frame);
         observer.disconnect();
         drawn.disconnect();
+        if (beside) pane.style.removeProperty(EYE_BOTTOM);
       };
     },
-    [findOpen, dock, minimapSide],
+    [findOpen, dock, minimapSide, beside],
   );
   if (scope === null || props.hidden || !shown) return null;
   return (
@@ -257,6 +267,8 @@ interface FloatingEyeSpot {
   readonly right: number;
   /** Whether it fits above the dock; it is not drawn where it does not. */
   readonly fits: boolean;
+  /** Its lower edge from the top of the conversation, px. */
+  readonly bottomInConversation: number;
 }
 
 /**
@@ -306,7 +318,12 @@ function floatingEyeSpot(input: {
   const fits =
     dock === null ||
     eyeBottom + FLOATING_EYE_GAP_PX <= dock.getBoundingClientRect().top;
-  return { top, right, fits };
+  return {
+    top,
+    right,
+    fits,
+    bottomInConversation: top + size - conversationTop,
+  };
 }
 
 /**

@@ -1,3 +1,5 @@
+import { useTileBodyVisibleWhile } from "@/components/epic-canvas/hooks/use-tile-body-visible";
+import { segmentKey } from "@/stores/chats/segment-block-ids";
 import { useSetActivityGroupOpen } from "@/stores/chats/activity-group-open-store-context";
 import { useHoldChatPaint } from "./chat-first-paint";
 import { courierExchangeOf } from "@/components/courier/courier-bot-exchanges";
@@ -63,6 +65,8 @@ import {
   TranscriptShownContext,
   type TranscriptShownListener,
 } from "@/components/chat/transcript-shown-context";
+import { useCourierActionPlacement } from "@/components/courier/use-courier-action-room";
+import { useCourierTouchLine } from "@/components/courier/use-courier-touch-line";
 import { CourierCardRunTime } from "@/components/courier/courier-bubble-stamp";
 import { CourierRowAuthor } from "@/components/courier/courier-row-author";
 import {
@@ -161,6 +165,15 @@ const CHAT_TIMELINE_LIST_FOOTER = (
   <div aria-hidden="true" className="h-3 sm:h-4" />
 );
 
+/** The last row leaves 0.5rem of the 1.25rem that extends below its bubble. */
+function CourierActionFoot(): ReactNode {
+  const placement = useCourierActionPlacement();
+  const touch = useCourierTouchLine();
+  return !touch && placement === "below" ? (
+    <div aria-hidden className="h-3" />
+  ) : null;
+}
+
 /** LegendList's own `initialScrollIndex` shape - a row index plus
  *  the exact pixel offset/anchoring edge to bootstrap-scroll to. */
 export interface ChatTimelineInitialScrollAnchor {
@@ -238,6 +251,7 @@ export interface ChatTimelineProps {
     fromIndex: number,
     toIndex: number,
     topIndex: number,
+    bottomIndex: number,
   ) => void;
   readonly taskTitle: string;
   readonly backgroundToolBlockIds: ReadonlySet<string>;
@@ -435,8 +449,6 @@ export const ChatTimeline = memo(function ChatTimeline({
     stableRows.set(mount, next);
     return next;
   }, [inputRows, mount, rowIndex]);
-  // A bot's conversation adds no footer of its own: what is docked under the
-  // transcript stands apart from its last row by itself.
   const courierSkin = useCourierSkin();
   // An old conversation opened in classic rows keeps its bottom spacing
   // until the rows themselves change. A known bot opens as before.
@@ -578,33 +590,42 @@ export const ChatTimeline = memo(function ChatTimeline({
   const setupTranscript = use(SandboxSetupTranscriptContext);
   const shownListener = use(TranscriptShownContext);
   const drawsList = rows.length > 0;
-  useLayoutEffect(() => {
-    if (drawsList) shownListener?.mounted();
-  }, [drawsList, shownListener]);
+  const rowsHeld = useRowsHeldUnseen(shownListener);
+  const waitingForRows = drawsList && rowsHeld;
+  const visible = useTileBodyVisibleWhile(waitingForRows);
   // Shown once the list holds the rows it shows at the heights they are drawn
   // at: it can become ready on a first measure its rows have since left, and
   // move them a frame later when it takes their new size.
   const loadedRef = useRef(false);
-  const shownReportedRef = useRef(false);
   const reportShownOnceMeasured = useCallback((): void => {
     const list = listRef.current;
     if (
       shownListener === null ||
       !loadedRef.current ||
-      shownReportedRef.current ||
+      !visible ||
+      shownListener.isShown() ||
       list === null ||
       !listHoldsDrawnSizes(list, rows.length)
     )
       return;
-    shownReportedRef.current = true;
     shownListener.shown();
-  }, [listRef, rows.length, shownListener]);
+  }, [listRef, rows.length, shownListener, visible]);
   const handleLoad = useCallback((): void => {
     loadedRef.current = true;
     reportShownOnceMeasured();
   }, [reportShownOnceMeasured]);
-  const rowsHeld = useRowsHeldUnseen(shownListener);
-  useHoldChatPaint(drawsList && rowsHeld);
+  useLayoutEffect(() => {
+    // An empty timeline unmounts the list. The next one needs its own load.
+    if (!drawsList) {
+      loadedRef.current = false;
+      return;
+    }
+    shownListener?.mounted();
+    // A move can finish after the list loaded. Check its current measurements
+    // when the listener attaches and when a retained tab becomes visible.
+    reportShownOnceMeasured();
+  }, [drawsList, shownListener, reportShownOnceMeasured]);
+  useHoldChatPaint(waitingForRows);
   const [lastSetupWorktreeKey, setLastSetupWorktreeKey] = useState<
     string | null
   >(null);
@@ -644,7 +665,7 @@ export const ChatTimeline = memo(function ChatTimeline({
     () => (
       <>
         <BotServiceLines />
-        {keepClassicFooter ? CHAT_TIMELINE_LIST_FOOTER : null}
+        {keepClassicFooter ? CHAT_TIMELINE_LIST_FOOTER : <CourierActionFoot />}
       </>
     ),
     [keepClassicFooter],
@@ -678,6 +699,7 @@ export const ChatTimeline = memo(function ChatTimeline({
         info.startBuffered,
         info.endBuffered + 1,
         info.start,
+        info.end,
       );
     },
     [onVisibleRowRangeChange],
@@ -1111,9 +1133,11 @@ function useRowsHeldUnseen(listener: TranscriptShownListener | null): boolean {
 /** Whether the list holds each row it draws at the height it is drawn at. */
 function listHoldsDrawnSizes(list: LegendListRef, rowCount: number): boolean {
   const state = list.getState();
+  let drawn = false;
   for (let index = 0; index < rowCount; index += 1) {
     const element: unknown = state.elementAtIndex(index);
     if (!(element instanceof HTMLElement)) continue;
+    drawn = true;
     const size = state.sizeAtIndex(index);
     if (
       size === undefined ||
@@ -1121,7 +1145,7 @@ function listHoldsDrawnSizes(list: LegendListRef, rowCount: number): boolean {
     )
       return false;
   }
-  return true;
+  return drawn;
 }
 
 /** The list's content box and item box, as Legend List lays them out. */
@@ -1241,7 +1265,11 @@ export function SeededChatTimeline(props: {
               </div>
               <div>
                 <BotServiceLines />
-                {courierSkin ? null : CHAT_TIMELINE_LIST_FOOTER}
+                {courierSkin ? (
+                  <CourierActionFoot />
+                ) : (
+                  CHAT_TIMELINE_LIST_FOOTER
+                )}
               </div>
               <div style={{ height: contentInsetEndAdjustment }} />
             </div>
@@ -1449,9 +1477,8 @@ const ChatTimelineRow = memo(function ChatTimelineRow({
 /**
  * The gaps around a row of a bot's conversation. Under every row is the
  * `gap-2` a turn has between items when it is drawn whole, a split turn's
- * inner boundary included; a bubble's actions take no room: the capsule on
- * its top edge rises into the gap above it, which its row's paint clip
- * reaches over (`index.css`). A new run stands apart by
+ * inner boundary included. The row's paint clip reaches far enough to draw
+ * the bubble's actions outside that gap (`index.css`). A new run stands apart by
  * more, above the row that follows a run's end, so a run that grows leaves
  * every row already drawn as it was. A phone's runs stand closer.
  */
@@ -1653,7 +1680,7 @@ function CourierRowContent(props: {
   return (
     <>
       {leading.map((segment) => (
-        <CourierLine key={segment.id} item={segment} />
+        <CourierLine key={segmentKey(segment)} item={segment} />
       ))}
       {received === null ? null : (
         <CourierBotExchangeLine

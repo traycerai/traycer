@@ -1,4 +1,6 @@
 /* oxlint-disable react/only-export-components -- store, hooks, and the anchor share one module */
+import { blockTargets } from "@/stores/chats/segment-block-ids";
+import type { MessageSegment } from "@/stores/composer/chat-store";
 import { announceChatTimelineReveal } from "@/components/chat/chat-timeline-follow-latch";
 import {
   createContext,
@@ -17,6 +19,7 @@ import {
   queryMountedChatBlock,
   queryMountedChatMessageRoots,
 } from "@/components/chat/chat-find-highlighter";
+import { useIsCurrentRequest } from "@/components/chat/open-requests-shown";
 import { useCourierSkin } from "@/components/courier/courier-skin-context";
 import { cn } from "@/lib/utils";
 
@@ -149,11 +152,19 @@ export function useRowNavigationHighlightGeneration(
   });
 }
 
-function useNavigationHighlightedBlockGeneration(blockId: string): number {
+function useNavigationHighlightedBlockGeneration(
+  blockId: string,
+  targets: readonly string[] | undefined,
+): number {
   const store = use(NavigationHighlightStoreContext);
   return useSyncExternalStore(store.subscribe, () => {
     const snapshot = store.getSnapshot();
-    if (snapshot === null || snapshot.blockId !== blockId) return 0;
+    if (
+      snapshot === null ||
+      (snapshot.blockId !== blockId &&
+        (snapshot.blockId === null || !targets?.includes(snapshot.blockId)))
+    )
+      return 0;
     return Math.max(1, snapshot.generation ?? 1);
   });
 }
@@ -266,13 +277,18 @@ function pixels(length: string): number {
  * off-screen inside a tall assistant turn, or not mounted until an activity
  * group opens. If the scroller or row is absent, stop and wait for
  * `onRowMount` (Find's rule). While the row is mounted, retry until the flash
- * deadline — a late `setOpen` must still be able to center the card.
+ * deadline — a late `setOpen` must still be able to center the card. Aborting
+ * `takenBack` ends the wait: the reader took back the jump that asked for it.
  */
 export function useChatNavigationBlockReveal(args: {
   readonly rowIndexByKeyRef: RefObject<ReadonlyMap<string, number>>;
   readonly getScroller: () => HTMLElement | null;
 }): {
-  readonly requestReveal: (messageId: string, blockId: string) => void;
+  readonly requestReveal: (
+    messageId: string,
+    blockId: string,
+    takenBack: AbortSignal | undefined,
+  ) => void;
   readonly clearReveal: () => void;
   readonly onRowMount: (messageId: string) => void;
 } {
@@ -280,6 +296,7 @@ export function useChatNavigationBlockReveal(args: {
   const pendingRef = useRef<{
     readonly messageId: string;
     readonly blockId: string;
+    readonly takenBack: AbortSignal | undefined;
     readonly generation: number;
     readonly expiresAt: number;
   } | null>(null);
@@ -303,7 +320,7 @@ export function useChatNavigationBlockReveal(args: {
     (generation: number): void => {
       const pending = pendingRef.current;
       if (pending === null || pending.generation !== generation) return;
-      if (Date.now() >= pending.expiresAt) {
+      if (pending.takenBack?.aborted || Date.now() >= pending.expiresAt) {
         pendingRef.current = null;
         return;
       }
@@ -342,13 +359,18 @@ export function useChatNavigationBlockReveal(args: {
   }, [attempt]);
 
   const requestReveal = useCallback(
-    (messageId: string, blockId: string): void => {
+    (
+      messageId: string,
+      blockId: string,
+      takenBack: AbortSignal | undefined,
+    ): void => {
       cancelFrame();
       generationRef.current += 1;
       const generation = generationRef.current;
       pendingRef.current = {
         messageId,
         blockId,
+        takenBack,
         generation,
         expiresAt: Date.now() + CHAT_NAVIGATION_HIGHLIGHT_DURATION_MS,
       };
@@ -398,27 +420,45 @@ export function useChatNavigationBlockReveal(args: {
  * renders (no provider) never flash.
  */
 export function ChatBlockNavigationAnchor(props: {
+  readonly segment?: MessageSegment;
   readonly blockId: string;
   readonly className?: string;
   readonly children: ReactNode;
 }): ReactElement {
   const anchorRef = useRef<HTMLDivElement | null>(null);
+  const targets =
+    props.segment?.sourceMessageId === undefined
+      ? undefined
+      : blockTargets(props.segment);
+  const localId = targets?.[1];
   const highlightGeneration = useNavigationHighlightedBlockGeneration(
     props.blockId,
+    targets,
   );
   const highlighted = highlightGeneration > 0;
   useReplayNavigationHighlight(highlightGeneration, anchorRef);
   const courierSkin = useCourierSkin();
+  // The request the person stepped to stays marked, in the flash's own ring,
+  // once the flash has gone.
+  const currentRequest = useIsCurrentRequest(props.blockId);
   return (
     <div
       ref={anchorRef}
       data-block-id={props.blockId}
+      data-block-aliases={
+        targets && targets.length > 2 ? JSON.stringify(targets) : undefined
+      }
+      data-local-block-id={localId === props.blockId ? undefined : localId}
+      data-current-request={currentRequest ? "" : undefined}
       data-navigation-highlighted={highlighted ? "true" : undefined}
       className={cn(
         // A block that draws nothing (a setup card before setup reads as on)
         // takes no gap in the turn's column.
         "min-w-0 rounded-md empty:hidden",
         props.className,
+        currentRequest && "outline-[1.5px] -outline-offset-[1.5px]",
+        currentRequest &&
+          (courierSkin ? "outline-info-foreground/80" : "outline-primary/75"),
         highlighted &&
           (courierSkin
             ? COURIER_NAVIGATION_HIGHLIGHT_CLASSNAME

@@ -44,14 +44,12 @@ import {
 } from "./chat-tile-evicted-send-pane-visibility-state";
 import { TestRouterProvider } from "@/__tests__/with-test-router";
 import { HeaderCallControl } from "@/components/layout/voice/header-call-control";
-import { captureScreenSnapshot } from "@/components/layout/shell/screen-snapshot";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { findPaneById } from "@/stores/epics/canvas/tile-tree";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
 import { installTabSyncCoordinator } from "@/lib/tab-sync/tab-sync-coordinator";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
-import { useVoiceSessionStore } from "@/stores/voice/voice-session-store";
 import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
 
 /** The control the app's chrome draws, beside whatever tile is mounted. */
@@ -281,76 +279,6 @@ function focusedChat() {
     instanceId: pane.activeTabId,
   };
 }
-
-describe("A swipe's picture of the screen, taken during a call", () => {
-  const CALLER = "Zed on the line";
-  const HEARD = "the launch is on friday";
-  const SPOKEN = "noted for friday";
-
-  /** The text of the frozen copy, which still holds the rest of the screen. */
-  function pictured(): string {
-    const snapshot = captureScreenSnapshot(document.body);
-    if (snapshot === null) throw new Error("no picture was taken");
-    expect(
-      snapshot.node.querySelector("[data-composer-editor]"),
-    ).not.toBeNull();
-    for (const testId of ["composer-call-end", "header-call-end"]) {
-      expect(
-        snapshot.node.querySelector(`[data-testid="${testId}"]`),
-      ).toBeNull();
-    }
-    return snapshot.node.textContent;
-  }
-
-  function dialAndTalk(): void {
-    act(() => {
-      voice().sessionConnecting(TARGET, CALLER);
-      useVoiceSessionStore.setState({ phase: "live" });
-      voice().setVoiceNotice({ kind: "may-change" });
-      voice().setCaptions(true);
-      voice().pushCaptionLine({ direction: "input", text: HEARD });
-      voice().pushCaptionLine({ direction: "output", text: SPOKEN });
-    });
-  }
-
-  function expectNothingOfTheCall(text: string): void {
-    for (const part of [
-      CALLER,
-      "Listening",
-      HEARD,
-      SPOKEN,
-      "may change when reconnecting",
-    ]) {
-      expect(text).not.toContain(part);
-    }
-  }
-
-  it("holds nothing of the call, with its box on screen or off it", async () => {
-    await openTile("bot");
-    await openChrome();
-    dialAndTalk();
-    for (const part of [CALLER, "Listening", HEARD, SPOKEN, "may change"]) {
-      expect(document.body.textContent).toContain(part);
-    }
-
-    expectNothingOfTheCall(pictured());
-
-    setEvictedTilePaneVisible(false);
-    expect(headerControl()).not.toBeNull();
-
-    expectNothingOfTheCall(pictured());
-  });
-
-  it("holds no End from the phone's one-row box", async () => {
-    layout.phone = true;
-    layout.keyboardUp = true;
-    await openTile("bot");
-    dialAndTalk();
-    expect(screen.getByTestId("composer-call-end")).not.toBeNull();
-
-    expectNothingOfTheCall(pictured());
-  });
-});
 
 describe("The call in the app's chrome", () => {
   it("is not drawn without a call, or while the tile's bar is on screen", async () => {

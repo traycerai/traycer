@@ -314,6 +314,8 @@ export interface ChatMessageActionsInput {
   readonly fallbackToGlobalMentionRoots: boolean;
   readonly isActive: boolean;
   readonly currentEpicId: string;
+  /** A published copy can be served by a different computer. */
+  readonly ownerHostId?: string | undefined;
   readonly node: ChatSurfaceNode;
   readonly chatTitle: string | null;
   readonly forkParent: ChatForkParent;
@@ -1285,8 +1287,12 @@ export function useChatMessageActions(
   // clear that turn's answer.
   useEffect(() => {
     const awaiting = awaitingScopeRef.current;
-    if (awaiting === null || revertScopeLoading) return;
-    if (canModifyMessages && sendWaits) return;
+    if (awaiting === null) return;
+    if (!canModifyMessages) {
+      awaitingScopeRef.current = null;
+      return;
+    }
+    if (revertScopeLoading || sendWaits) return;
     awaitingScopeRef.current = null;
     if (activeInlineEdit?.sessionId !== awaiting.sessionId) return;
     if (currentLiveInlineEdit()?.revision !== awaiting.revision) return;
@@ -1504,11 +1510,33 @@ export function useChatMessageActions(
   // A clone on another host is another bot, which the assistant task never gets.
   const assistantTask = useIsAssistantTask(currentEpicId);
   useEffect(() => {
-    if (assistantTask) return;
+    if (assistantTask || forkParent.kind !== "known") return;
     return registerChatCloneOpener(node.id, () => {
       forkAtAssistantMessage(null, CLONE_CARRYING_DRAFT);
     });
-  }, [assistantTask, forkAtAssistantMessage, node.id]);
+  }, [assistantTask, forkAtAssistantMessage, forkParent.kind, node.id]);
+
+  useEffect(() => {
+    if (assistantTask || forkParent.kind !== "known") return;
+    return registerChatCloneOpener(
+      {
+        epicId: currentEpicId,
+        chatId: node.id,
+        sourceHostId: input.ownerHostId ?? tabHostId,
+        sourceTileInstanceId: node.instanceId,
+      },
+      cloneChat,
+    );
+  }, [
+    assistantTask,
+    currentEpicId,
+    cloneChat,
+    forkParent.kind,
+    input.ownerHostId,
+    node.id,
+    node.instanceId,
+    tabHostId,
+  ]);
 
   return {
     messageActionsFor,

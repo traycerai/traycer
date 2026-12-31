@@ -2,6 +2,8 @@ import {
   type TranscriptQueueState,
   heldPromptActions,
   transcriptQueue,
+  transcriptPendingRows,
+  transcriptSendSource,
 } from "@/components/chat/transcript-queue";
 import {
   isWaitingServiceMessage,
@@ -33,6 +35,7 @@ import { oldHistoryCut } from "@/lib/chat/old-history-cut";
 import { ChatAttachmentScopeContext } from "@/components/chat/chat-attachment-scope-context";
 import { ChatTileSessionContext } from "@/components/chat/chat-tile-session-context";
 import {
+  ChatHostContext,
   ChatOwnerContext,
   ChatTranscriptProvider,
 } from "@/components/chat/chat-transcript-context";
@@ -70,6 +73,7 @@ import {
   type ChatSessionState,
 } from "@/stores/chats/chat-session-store";
 import {
+  recordProjection,
   useRenderedMessages,
   type RenderedMessagesInput,
 } from "@/stores/chats/rendered-messages";
@@ -148,14 +152,13 @@ function selectTranscript(
   s: ChatSessionState,
 ): Omit<
   RenderedMessagesInput,
-  "epicId" | "ownerId" | "ownerKind" | "viewTabId"
+  "epicId" | "ownerId" | "ownerKind" | "viewTabId" | "pendingUserMessages"
 > {
   return {
     messages: s.messages,
     events: s.events,
     rowContext: s.transcriptRowContext,
     setupCardWindows: s.transcriptDerived?.setupCardWindows ?? EMPTY_WINDOWS,
-    pendingUserMessages: s.pendingUserMessages,
     pendingTurn: s.pendingTurn ?? null,
     withdrawnMessageId: withdrawnMessageDeliveryId(s.messageDelivery),
     liveAssistantMessage: s.liveAssistantMessage,
@@ -242,8 +245,9 @@ function ActivitySession(
   const hostLetsAct = useStore(handle.store, (s) =>
     sessionLetsAct(s, servingHostId),
   );
+  const records = useStore(store, (s) => !!s.transcriptWindow.turns);
   const queueState = useStore(
-    handle.store,
+    transcriptSendSource(handle.store, store, records),
     useShallow((s) => ({
       queue: s.queue,
       drainingQueueItems: s.drainingQueueItems,
@@ -264,7 +268,6 @@ function ActivitySession(
       courier
         ? heldPromptActions(
             queue,
-            true,
             queueItemsInFlight(pendingActions),
             canCancel ? (item) => queueCancel(item.queueItemId) : null,
           )
@@ -312,44 +315,48 @@ function ActivitySession(
   return (
     <ChatTileSessionContext value={{ epicId, address, hostId }}>
       <ChatOwnerContext value={ownerUserId ?? null}>
-        <ChatTranscriptProvider value={{ chatId, hostId, payerHostId: hostId }}>
-          <TranscriptOnScreenContext value={store}>
-            <ChatAttachmentScopeContext value={attachmentScope}>
-              <ProposalEditContext value={hostLetsAct ? canEdit : false}>
-                <CourierSkinContext value={courier}>
-                  <CourierChatScopeContext value={courier ? scope : null}>
-                    <HeldSendContext value={heldSends}>
-                      <ActivityGroupOpenStoreProvider
-                        key={node.filter}
-                        store={null}
-                      >
-                        {published &&
-                        (published.complete || legacyMember === undefined) ? (
-                          <OutsideActivityView
-                            node={node}
-                            onDemand={store.getState().holdTranscriptOrdinals}
-                            onFilter={(filter) =>
-                              setFilter(viewTabId, node.instanceId, filter)
-                            }
-                            line={published}
-                          />
-                        ) : (
-                          <RestoredActivity
-                            {...props}
-                            store={store}
-                            legacyMember={legacyMember}
-                            target={selection}
-                            queueState={queueState}
-                          />
-                        )}
-                      </ActivityGroupOpenStoreProvider>
-                    </HeldSendContext>
-                  </CourierChatScopeContext>
-                </CourierSkinContext>
-              </ProposalEditContext>
-            </ChatAttachmentScopeContext>
-          </TranscriptOnScreenContext>
-        </ChatTranscriptProvider>
+        <ChatHostContext value={hostId}>
+          <ChatTranscriptProvider
+            value={{ chatId, hostId, payerHostId: hostId }}
+          >
+            <TranscriptOnScreenContext value={store}>
+              <ChatAttachmentScopeContext value={attachmentScope}>
+                <ProposalEditContext value={hostLetsAct ? canEdit : false}>
+                  <CourierSkinContext value={courier}>
+                    <CourierChatScopeContext value={courier ? scope : null}>
+                      <HeldSendContext value={heldSends}>
+                        <ActivityGroupOpenStoreProvider
+                          key={node.filter}
+                          store={null}
+                        >
+                          {published &&
+                          (published.complete || legacyMember === undefined) ? (
+                            <OutsideActivityView
+                              node={node}
+                              onDemand={store.getState().holdTranscriptOrdinals}
+                              onFilter={(filter) =>
+                                setFilter(viewTabId, node.instanceId, filter)
+                              }
+                              line={published}
+                            />
+                          ) : (
+                            <RestoredActivity
+                              {...props}
+                              store={store}
+                              legacyMember={legacyMember}
+                              target={selection}
+                              queueState={queueState}
+                            />
+                          )}
+                        </ActivityGroupOpenStoreProvider>
+                      </HeldSendContext>
+                    </CourierChatScopeContext>
+                  </CourierSkinContext>
+                </ProposalEditContext>
+              </ChatAttachmentScopeContext>
+            </TranscriptOnScreenContext>
+          </ChatTranscriptProvider>
+        </ChatHostContext>
       </ChatOwnerContext>
     </ChatTileSessionContext>
   );
@@ -388,7 +395,14 @@ function RestoredActivity({
       ),
     [profile, identify],
   );
+  const window = useStore(store, (s) =>
+    isWindowedTranscript(s) ? s.transcriptWindow : null,
+  );
   const input = useStore(store, useShallow(selectTranscript));
+  const pendingUserMessages = useStore(
+    store,
+    useShallow(transcriptPendingRows),
+  );
   const liveAssistantMessage = useFocusedLiveMessage(
     input.liveAssistantMessage,
     courier,
@@ -403,6 +417,8 @@ function RestoredActivity({
   const displayedMessages = useRenderedMessages(
     {
       ...input,
+      pendingUserMessages,
+      ...recordProjection(window, courier),
       waitingPersonSends,
       liveAssistantMessage,
       epicId,
@@ -411,9 +427,6 @@ function RestoredActivity({
       viewTabId,
     },
     display,
-  );
-  const window = useStore(store, (s) =>
-    isWindowedTranscript(s) ? s.transcriptWindow : null,
   );
   const hold = useStore(store, (s) => s.holdTranscriptOrdinals);
   const exchangePeers = useChatExchangePeers(chatId);
@@ -492,7 +505,7 @@ function RestoredActivity({
     view: outsideActivityView(worker, projectBotRows),
     rows,
     turnEvents: outsideEvents,
-    activityReplies: window?.activityReplies,
+    checkingPosts: window?.checkingPosts,
     skeleton,
     carried: window?.carriedSkeleton,
     awaitingIndex:

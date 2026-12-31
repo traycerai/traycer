@@ -1,3 +1,7 @@
+import {
+  toggleTerminalKeyBarModifier,
+  resetTerminalKeyBarLatchForTests,
+} from "@/lib/terminals/terminal-key-bar-latch";
 import { act, StrictMode, useState } from "react";
 import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
 import {
@@ -340,6 +344,7 @@ describe("<TerminalXtermHost /> terminal find", () => {
   afterEach(() => {
     cleanup();
     resetTerminalFocusRegistryForTests();
+    resetTerminalKeyBarLatchForTests();
     __disposeAllXtermHostsForTests();
     resetNegotiatedManifests();
     vi.useRealTimers();
@@ -490,8 +495,8 @@ describe("<TerminalXtermHost /> terminal find", () => {
     ).not.toThrow();
   });
 
-  it("clears the glyph atlas before refreshing when a hidden pane becomes visible", () => {
-    const hostProps = {
+  function terminalProps() {
+    return {
       sessionId: "test-session",
       hostId: "host-1",
       tileKind: "terminal",
@@ -508,7 +513,20 @@ describe("<TerminalXtermHost /> terminal find", () => {
       chrome: "padded",
       onTerminalReady: null,
     } as const;
+  }
 
+  it("applies this terminal's Ctrl latch to the next typed key only", () => {
+    const props = terminalProps();
+    render(<TerminalXtermHost {...props} />);
+    toggleTerminalKeyBarModifier(props.instanceId, "ctrl");
+    const { textarea } = xtermMocks.terminals[0];
+    fireEvent.keyDown(textarea, { key: "c" });
+    fireEvent.keyDown(textarea, { key: "c" });
+    expect(props.onUserInput.mock.calls).toEqual([["\x03"], ["c"]]);
+  });
+
+  it("clears the glyph atlas before refreshing when a hidden pane becomes visible", () => {
+    const hostProps = terminalProps();
     const rendered = render(
       <PaneVisibilityContext value={false}>
         <TerminalXtermHost {...hostProps} />

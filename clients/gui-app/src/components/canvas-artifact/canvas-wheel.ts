@@ -17,6 +17,13 @@ const MAX_ZOOM = 4;
 const MAX_PAN_PER_EVENT = 80;
 const MAX_ZOOM_DELTA_PER_EVENT = 240;
 
+/** The CSS pixels in one unit of a wheel event's deltas. */
+export function wheelUnit(mode: number, height: number): number {
+  if (mode === WheelEvent.DOM_DELTA_LINE) return 16;
+  if (mode === WheelEvent.DOM_DELTA_PAGE) return height;
+  return 1;
+}
+
 function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }

@@ -80,6 +80,10 @@ import {
 } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import { openStoreForTestAtHost } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { WHOLE_LIST_MODE } from "@/stores/epics/open-epic/test-support/whole-list-mode";
+import {
+  preloadDraftSurfaceProvider,
+  preloadLandingDraftSurface,
+} from "@/stores/tabs/kinds/draft";
 import { tabItemId } from "@/stores/tabs/layout";
 import { useTabsStore } from "@/stores/tabs/store";
 import type { TabRef } from "@/stores/tabs/types";
@@ -650,6 +654,12 @@ window.__earlyRefusal = {
   deny: () => denial.resolve(),
   arrive: () => route.resolve(),
 };
+
+// The app has the start page's code before anyone opens it (`warmRouteChunks`).
+await Promise.all([
+  preloadLandingDraftSurface(),
+  preloadDraftSurfaceProvider(),
+]);
 
 const container = document.querySelector("#root");
 if (container === null) throw new Error("early refusal fixture root missing");

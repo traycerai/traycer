@@ -28,6 +28,7 @@ import {
   DISCLOSURE_HIDDEN_OPTIONS,
   DISCLOSURE_OPTIONS,
   DOCK_DISPLAY_OPTIONS,
+  MESSAGE_QUEUE_DISPLAY_OPTIONS,
   EDGE_SIDE_OPTIONS,
   LOCATION_ROW_ID,
   HIGHLIGHT_UNREAD_OPTIONS,
@@ -328,6 +329,7 @@ function sizeOptions(
   if (region === "thinking" || region === "toolActivity") {
     return hides ? DISCLOSURE_HIDDEN_OPTIONS : DISCLOSURE_OPTIONS;
   }
+  if (region === "messageQueue") return MESSAGE_QUEUE_DISPLAY_OPTIONS;
   return hides ? DOCK_DISPLAY_OPTIONS : ACCESS_DISPLAY_OPTIONS;
 }
 

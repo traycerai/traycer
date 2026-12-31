@@ -31,6 +31,7 @@ import {
   hostBucket,
   response,
 } from "@/components/usage-analytics/__tests__/usage-summary-fixtures";
+import { lastNCalendarDays } from "@/lib/usage-analytics/day-window";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { buildUsageOwnerOptions } from "@/lib/usage-analytics/usage-owner-scope";
@@ -71,6 +72,7 @@ export function destroyedSandboxReport(amountMc: number): SandboxResponse {
         settledAmountMc: amountMc,
         awakeMinutes: 35,
         suspendedMinutes: 8,
+        label: null,
         lifetimeAwakeMinutes: 900,
         days: [],
       },
@@ -86,6 +88,35 @@ type ResourceResponse = ResponseOfMethod<
   HostRpcRegistry,
   "host.usage.sandboxResources"
 >;
+/**
+ * One sandbox's read of the account report: each of its rows carries its whole
+ * charge on the window's last day, unless the report already gives it days.
+ */
+export function sandboxDailyAnswer(
+  request: SandboxRequest,
+  report: SandboxResponse,
+): SandboxResponse {
+  const days = lastNCalendarDays(
+    request.windowDays,
+    request.timezone,
+    report.window.toAtMs - 1,
+  );
+  const lastDay = days[days.length - 1];
+  return sandboxUsageAnswer(request, {
+    window: report.window,
+    coverage: report.coverage,
+    sandboxes: report.sandboxes.map((row) => {
+      const amountMc = row.settledAmountMc;
+      if (row.days.length > 0 || amountMc === null || amountMc === 0)
+        return row;
+      return {
+        ...row,
+        days: [{ date: lastDay, settledAmountMc: amountMc }],
+      };
+    }),
+  });
+}
+
 const emptyResource = { avg: [], peak: [], sandboxes: [] };
 export const resourceAnswer: ResourceResponse = {
   coverage: "complete",
@@ -199,23 +230,28 @@ export function renderPanel(plane: "local-only" | null): RenderedPanel {
       servedBy: plane === null ? "cloud" : "local",
       hostBuckets: [hostBucket("host-a", 3), hostBucket("host-b", 1)],
     });
+  const defaultReport = accountAnswer({
+    coverage: "complete",
+    sandboxes: [
+      {
+        sandboxId: "sandbox-a",
+        settledAmountMc: 1250,
+        awakeMinutes: 35,
+        suspendedMinutes: 8,
+        label: null,
+        lifetimeAwakeMinutes: 900,
+        days: [],
+      },
+    ],
+  });
   let sandboxReply: (
     request: SandboxRequest,
-  ) => SandboxResponse | Promise<SandboxResponse> = () =>
-    fixture.initialSandboxReply ??
-    accountAnswer({
-      coverage: "complete",
-      sandboxes: [
-        {
-          sandboxId: "sandbox-a",
-          settledAmountMc: 1250,
-          awakeMinutes: 35,
-          suspendedMinutes: 8,
-          lifetimeAwakeMinutes: 900,
-          days: [],
-        },
-      ],
-    });
+  ) => SandboxResponse | Promise<SandboxResponse> = (request) => {
+    const report = fixture.initialSandboxReply ?? defaultReport;
+    return request.page === null && request.sandboxId !== null
+      ? sandboxDailyAnswer(request, report)
+      : report;
+  };
   const messenger = new MockHostMessenger<HostRpcRegistry>({
     registry: hostRpcRegistry,
     requestId: () => "request-1",
@@ -302,22 +338,20 @@ export async function renderSandboxes(): Promise<RenderedPanel> {
   return panel;
 }
 
-/** The amount under "Sandbox charges", or `null` where none is drawn. */
+/** The "Charged" figure, or `null` where none is drawn. */
 export function chargesTotal(): string | null {
-  const heading = screen.queryByRole("heading", { name: "Sandbox charges" });
-  return heading?.nextElementSibling?.textContent ?? null;
+  return screen.queryByTestId("usage-sandboxes-charged")?.textContent ?? null;
 }
 
 export async function findChargesTotal(amount: string): Promise<void> {
   await waitFor(() => expect(chargesTotal()).toBe(amount));
 }
 
+/** The whole Sandboxes report: its figures, status lines and cards. */
 export function chargesSection(): HTMLElement {
-  const section = screen
-    .getByRole("heading", { name: "Sandbox charges" })
-    .closest("section");
-  if (section === null) throw new Error("missing sandbox summary");
-  return section;
+  const report = screen.getByTestId("usage-sandboxes-figures").parentElement;
+  if (report === null) throw new Error("missing sandbox summary");
+  return report;
 }
 
 export const SELECT_PROMPT =

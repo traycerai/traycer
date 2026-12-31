@@ -1,3 +1,20 @@
+import type {
+  SnapshotFetchError,
+  OpenEpicStoreHandle,
+} from "@/stores/epics/open-epic/store";
+import type { DisplayedMove } from "@/stores/settings/move-activity";
+import {
+  useTaskComputerMove,
+  useTaskMoveStatus,
+  useTaskOutcome,
+  TaskCanvasBlocked,
+  useChatComputerMove,
+} from "@/hooks/epic/use-task-computer-move";
+import { useActiveTileRef } from "@/stores/epics/canvas/canvas-selectors";
+import {
+  useExistingChatSessionHandle,
+  useTileSessionAddress,
+} from "@/lib/registries/chat-session-registry";
 import { useFirstLanding } from "./first-landing-state";
 import { FirstLandingWait } from "./first-landing";
 import { FirstChatScope, TaskWait } from "./first-chat-wait";
@@ -32,7 +49,10 @@ import {
   useState,
 } from "react";
 import { OnActiveEpicSurface } from "@/components/epic-tabs/epic-surface-route";
-import { useEpicSurfaceActive } from "@/components/epic-tabs/epic-surface-route-context";
+import {
+  EpicSurfaceArrivingContext,
+  useEpicSurfaceActive,
+} from "@/components/epic-tabs/epic-surface-route-context";
 import { displayTaskStore } from "@/lib/perf/open-timing";
 import { TileCanvas } from "@/components/epic-canvas/canvas/tile-canvas";
 import { ChatStreamPrewarm } from "@/components/epic-canvas/chat-stream-prewarm";
@@ -69,7 +89,10 @@ import {
   hostDirectoryEntryNeedsUpdate,
 } from "@traycer-clients/shared/host-client/minimum-host-version";
 import { HostUpdateAction } from "@/components/settings/host-scope/host-update-required-action";
-import { ClientUpdateAction } from "@/components/host/client-update-required-action";
+import {
+  ClientUpdateAction,
+  ClientUpdateRequiredAction,
+} from "@/components/host/client-update-required-action";
 import {
   createEditorFocusScope,
   type EditorFocusScope,
@@ -77,7 +100,10 @@ import {
 import { EditorFocusScopeContext } from "./renderers/editor-focus-scope-context";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { hostNameFromLabel, UNNAMED_HOST_LABEL } from "@/lib/host/host-name";
-import { HOST_UPDATE_SKEW_COPY } from "@/lib/host/version-skew-copy";
+import {
+  CLIENT_UPDATE_SKEW_COPY,
+  HOST_UPDATE_SKEW_COPY,
+} from "@/lib/host/version-skew-copy";
 import { useIsDoorCoverDrawn } from "@/stores/host/drawn-door-cover-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import {
@@ -101,7 +127,9 @@ export function EpicShell(props: EpicShellProps) {
   const { epicId, tabId } = props;
   const sessionReady = useMaybeOpenEpicHandle() !== null;
   const presentation = use(EpicSessionPresentationContext);
-  const { failure, successor, readOnly } = epicShellPresentation(presentation);
+  const move = useTaskMoveStatus();
+  const { refused, retired, failure, successor, readOnly, blockAll } =
+    useMovedTaskResult(move, presentation);
   // A restart can take the entire canvas out through the session gate.
   const press = useSavedTabPress(tabId);
   const [editorFocusScope] = useState(createEditorFocusScope);
@@ -139,7 +167,11 @@ export function EpicShell(props: EpicShellProps) {
   const openingHostId = useOpeningLocalHost(sessionReady, presentation);
   const prewarms = !snapshotFailed && failure === null && !hasActiveHandoff;
   const mayWaitForSavedChat =
-    prewarms && successor === null && firstChatId === null && !holdsOpening;
+    move === null &&
+    prewarms &&
+    successor === null &&
+    firstChatId === null &&
+    !holdsOpening;
 
   return (
     <div
@@ -173,11 +205,13 @@ export function EpicShell(props: EpicShellProps) {
         {sessionReady || (openingFirstChat && failure === null) ? (
           <>
             <EpicShellSessionBody
+              refused={refused}
+              retired={retired}
               editorFocusScope={editorFocusScope}
               epicId={epicId}
               tabId={tabId}
               readOnly={readOnly}
-              blockAll={failure !== null}
+              blockAll={blockAll}
               sessionReady={sessionReady}
             />
             <EpicRepointOverlays successor={successor} failure={failure} />
@@ -210,7 +244,8 @@ function DisplayedTaskStore(props: { readonly tabId: string }): null {
   return null;
 }
 
-/** An opening task prewarms on this computer only while it is the active one. */
+/** A focused task may receive its snapshot before its route commits. Start
+ * its local chat while the address is arriving or the prewarm window closes. */
 function EpicShellPrewarm(props: {
   readonly epicId: string;
   readonly tabId: string;
@@ -220,7 +255,9 @@ function EpicShellPrewarm(props: {
 }) {
   const { sessionReady, openingHostId } = props;
   const active = useEpicSurfaceActive();
-  if (!sessionReady && !(active && openingHostId !== null)) return null;
+  const arriving = use(EpicSurfaceArrivingContext);
+  if (!sessionReady && !((active || arriving) && openingHostId !== null))
+    return null;
   return (
     <ChatStreamPrewarm
       epicId={props.epicId}
@@ -244,11 +281,99 @@ function useOpeningLocalHost(
   return openingHost?.kind === "local" ? targetHostId : null;
 }
 
-function epicShellPresentation(presentation: EpicSessionPresentation | null) {
-  const failed = presentation?.kind === "failed" ? presentation : null;
+interface MovedTask {
+  readonly handle: OpenEpicStoreHandle | null;
+  readonly userId: string | undefined;
+  readonly attempt: string;
+  readonly previous: SnapshotFetchError | null;
+  readonly previousPresentation: EpicSessionPresentation | null;
+  readonly committed: boolean;
+}
+
+function useMovedTaskResult(
+  move: DisplayedMove | null,
+  presentation: EpicSessionPresentation | null,
+) {
+  const handle = useMaybeOpenEpicHandle();
+  const userId = useAuthStore((state) => state.contextMetadata?.userId);
+  const error = useMaybeEpicStore((state) => state.snapshotFetchError, null);
+  const outcome = useTaskOutcome();
+
+  const [last, setLast] = useState<MovedTask | null>(null);
+  const current =
+    last?.handle === handle && last.userId === userId ? last : null;
+  let result = current;
+  if (!move) {
+    if (
+      !current?.committed ||
+      (outcome?.answer === "ready" &&
+        current.previousPresentation !== presentation)
+    )
+      result = null;
+  } else if (current?.attempt !== move.attemptId) {
+    result = {
+      handle,
+      userId,
+      attempt: move.attemptId,
+      previous: error,
+      previousPresentation: presentation,
+      committed: move.committed,
+    };
+  } else if (move.committed && !current.committed) {
+    result = { ...current, committed: true };
+  }
+  if (result !== last) setLast(result);
+  return epicShellPresentation(
+    presentation,
+    move,
+    result,
+    outcome?.answer === "refused",
+  );
+}
+
+// The old handoff can still say ready or carry a refusal from before the
+// move. Retry belongs to the current session and the computer that moved.
+function unansweredTask(
+  move: DisplayedMove,
+  presentation: EpicSessionPresentation | null,
+): Extract<EpicSessionPresentation, { kind: "failed" }> | null {
+  if (!move.silent || !presentation) return null;
+  return {
+    kind: "failed",
+    targetHostId: move.hostId,
+    originalHostId: null,
+    retry: presentation.retry,
+    openOnOriginalHost: presentation.openOnOriginalHost,
+  };
+}
+
+function epicShellPresentation(
+  presentation: EpicSessionPresentation | null,
+  move: DisplayedMove | null,
+  result: MovedTask | null,
+  refused: boolean,
+) {
+  const retired = result?.committed ? result.previous : null;
+  const obsolete = presentation === result?.previousPresentation;
+  if (move)
+    return {
+      refused,
+      retired,
+      failure: unansweredTask(move, presentation),
+      successor: null,
+      readOnly: true,
+      blockAll: true,
+    };
+  const failed =
+    !refused && !obsolete && presentation?.kind === "failed"
+      ? presentation
+      : null;
   const waitsForSuccessor = failed?.successorPending === true;
   return {
+    refused,
+    retired,
     failure: waitsForSuccessor ? null : failed,
+    blockAll: failed !== null && !waitsForSuccessor,
     successor: waitsForSuccessor ? failed : null,
     readOnly: failed !== null || presentation?.kind === "establishing",
   };
@@ -287,16 +412,46 @@ function EpicRepointOverlays(props: {
   );
 }
 
+function ComputerMoveLine({
+  tabId,
+  epicId,
+}: {
+  readonly tabId: string;
+  readonly epicId: string;
+}) {
+  const move = useTaskComputerMove();
+  const tile = useActiveTileRef(tabId);
+  const chat = tile?.type === "chat" ? tile : null;
+  const selected = useTileSessionAddress(chat?.instanceId ?? "");
+  const session = useExistingChatSessionHandle(
+    epicId,
+    selected ?? chat?.id ?? "",
+    chat?.hostId ?? null,
+  );
+  const chatMove = useChatComputerMove(chat?.hostId ?? null, session);
+  const shown = move ?? chatMove;
+  if (!shown || shown.silent) return null;
+  const label = shown.destinationLabel;
+  return (
+    <div role="status" className="px-3 py-1.5 text-ui-sm text-muted-foreground">
+      {label ? `Moving to ${label}…` : "Moving…"}
+    </div>
+  );
+}
+
 function EpicShellSessionBody(
   props: EpicShellProps & {
     readonly readOnly: boolean;
     readonly blockAll: boolean;
     readonly sessionReady: boolean;
     readonly editorFocusScope: EditorFocusScope;
+    readonly refused: boolean;
+    readonly retired: SnapshotFetchError | null;
   },
 ) {
   const snapshotLoaded = useEpicSnapshotLoaded();
-  const snapshotFetchError = useEpicSnapshotFetchError();
+  const error = useEpicSnapshotFetchError();
+  const snapshotFetchError = error === props.retired ? null : error;
   const snapshotContextValue = useMemo(
     () => ({ snapshotLoaded, snapshotFetchError }),
     [snapshotLoaded, snapshotFetchError],
@@ -309,6 +464,9 @@ function EpicShellSessionBody(
         top={
           props.sessionReady ? (
             <>
+              {props.refused ? null : (
+                <ComputerMoveLine epicId={props.epicId} tabId={props.tabId} />
+              )}
               <TaskMoveHiddenBar epicId={props.epicId} />
               <TaskMoveSetupStrip epicId={props.epicId} />
               <ChatMigrationRow />
@@ -328,7 +486,18 @@ function EpicShellSessionBody(
             inert={props.blockAll}
           >
             <EditorFocusScopeContext.Provider value={props.editorFocusScope}>
-              <TileCanvas epicId={props.epicId} tabId={props.tabId} />
+              {props.refused ? (
+                <div
+                  role="status"
+                  className="flex h-full items-center justify-center text-ui-sm text-muted-foreground"
+                >
+                  You no longer have access to this task.
+                </div>
+              ) : (
+                <TaskCanvasBlocked value={props.blockAll}>
+                  <TileCanvas epicId={props.epicId} tabId={props.tabId} />
+                </TaskCanvasBlocked>
+              )}
             </EditorFocusScopeContext.Provider>
           </div>
         }
@@ -464,7 +633,12 @@ function EpicRepointFailureCard(props: {
       />
     );
   }
+  const clientUpdate =
+    props.presentation.kind === "failed"
+      ? props.presentation.clientUpdate
+      : undefined;
   if (
+    clientUpdate === undefined &&
     targetHostId !== null &&
     targetEntry !== null &&
     hostDirectoryEntryNeedsUpdate(targetEntry, MINIMUM_HOST_VERSION)
@@ -478,6 +652,15 @@ function EpicRepointFailureCard(props: {
       />
     );
   }
+  let action = null;
+  if (clientUpdate !== undefined) {
+    action =
+      clientUpdate === "no-floor" ? (
+        <ClientUpdateAction />
+      ) : (
+        <ClientUpdateRequiredAction requirement={clientUpdate} />
+      );
+  }
   const hostLabel = repointTargetLabel(
     targetHostId,
     targetEntry?.label ?? null,
@@ -488,8 +671,13 @@ function EpicRepointFailureCard(props: {
       className="pointer-events-auto flex max-w-md flex-col gap-3 rounded-lg border border-border bg-card p-5 text-card-foreground shadow-sm"
     >
       <p className="text-ui-sm font-medium">
-        Couldn&apos;t load this task from {hostLabel}.
+        {clientUpdate === undefined
+          ? `Couldn't load this task from ${hostLabel}.`
+          : CLIENT_UPDATE_SKEW_COPY.title}
       </p>
+      {action === null ? null : (
+        <div className="flex flex-wrap gap-2">{action}</div>
+      )}
       <RepointActions presentation={props.presentation} />
     </div>
   );
@@ -542,6 +730,12 @@ function RepointActions(props: {
     <div className="flex flex-wrap gap-2">
       <Button
         size="sm"
+        variant={
+          props.presentation.kind === "failed" &&
+          props.presentation.clientUpdate !== undefined
+            ? "outline"
+            : "default"
+        }
         disabled={
           props.presentation.kind === "failed" &&
           props.presentation.retryAtCapacity

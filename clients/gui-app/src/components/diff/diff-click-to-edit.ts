@@ -5,11 +5,13 @@ export interface DiffEditCaret {
   readonly character: number;
 }
 
-const attachedEditors = new Map<string, Editor<undefined>>();
+export type AttachedEditor = Editor<"file"> | Editor<"file-diff">;
+
+const attachedEditors = new Map<string, AttachedEditor>();
 
 export function registerDiffEditor(
   surfaceId: string,
-  editor: Editor<undefined>,
+  editor: AttachedEditor,
 ): () => void {
   attachedEditors.set(surfaceId, editor);
   return () => {
@@ -19,10 +21,9 @@ export function registerDiffEditor(
   };
 }
 
-/** Test-only accessor for the real editor a surface's adapter registered - lets a regression test drive it the same way `focusRegisteredDiffEditor` does internally, without duplicating the registry. */
 export function getRegisteredDiffEditor(
   surfaceId: string,
-): Editor<undefined> | undefined {
+): AttachedEditor | undefined {
   return attachedEditors.get(surfaceId);
 }
 
@@ -82,11 +83,20 @@ export function resolveTokenCaretCharacter(input: {
   readonly lineCharEnd: number;
   readonly tokenElement: HTMLElement;
   readonly clientX: number;
+  readonly clientY: number;
 }): number {
   const { lineCharEnd, lineCharStart, tokenElement } = input;
   const characterCount = Math.max(0, lineCharEnd - lineCharStart);
   if (characterCount === 0) return lineCharStart;
 
+  if (tokenElement.getClientRects().length > 1) {
+    const offset = resolveLineCaretCharacter({
+      lineElement: tokenElement,
+      clientX: input.clientX,
+      clientY: input.clientY,
+    });
+    return Math.min(lineCharStart + offset, lineCharEnd);
+  }
   const bounds = tokenElement.getBoundingClientRect();
   if (bounds.width <= 0) return lineCharStart;
   const relativeX = Math.min(
@@ -107,8 +117,9 @@ export function resolveTokenCaretCharacter(input: {
 export function resolveLineCaretCharacter(input: {
   readonly lineElement: HTMLElement;
   readonly clientX: number;
+  readonly clientY?: number;
 }): number {
-  const { lineElement, clientX } = input;
+  const { lineElement, clientX, clientY } = input;
   const walker = lineElement.ownerDocument.createTreeWalker(lineElement, 4);
   const range = lineElement.ownerDocument.createRange();
   let character = 0;
@@ -118,9 +129,10 @@ export function resolveLineCaretCharacter(input: {
     const text = textNode.nodeValue ?? "";
     if (
       text.length > 0 &&
-      !isNodeEntirelyLeftOfClick(range, textNode, text, clientX)
+      (clientY !== undefined ||
+        !isNodeEntirelyLeftOfClick(range, textNode, text, clientX))
     ) {
-      const offset = resolveOffsetWithinNode(range, textNode, text, clientX);
+      const offset = resolveOffsetWithinNode(range, textNode, text, input);
       if (offset !== null) return character + offset;
     }
     character += text.length;
@@ -151,13 +163,17 @@ function resolveOffsetWithinNode(
   range: Range,
   textNode: Node,
   text: string,
-  clientX: number,
+  { clientX, clientY }: { readonly clientX: number; readonly clientY?: number },
 ): number | null {
   for (let offset = 0; offset < text.length; offset += 1) {
     range.setStart(textNode, offset);
     range.setEnd(textNode, offset + 1);
     const bounds = range.getBoundingClientRect();
     if (bounds.width > 0 || bounds.height > 0) {
+      if (clientY !== undefined) {
+        if (bounds.bottom <= clientY) continue;
+        if (bounds.top > clientY) return offset;
+      }
       const midpoint = bounds.left + bounds.width / 2;
       if (clientX <= midpoint) return offset;
     }

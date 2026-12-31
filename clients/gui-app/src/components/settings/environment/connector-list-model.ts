@@ -1,6 +1,8 @@
+import { connectorKey } from "@traycer/protocol/environment/custom-connector-requests";
 import type { ConnectorUsageResponse } from "@traycer/protocol/environment/connector-bindings";
 import {
   CONNECTOR_CATALOGUE,
+  catalogueEntryUrls,
   connectorOffered,
   connectorCatalogueProvider,
   isGithubMcpUrl,
@@ -292,7 +294,7 @@ function foldedConnectorEntry(
   }
   const sameKind = allServers.filter(
     (candidate) =>
-      sameConnectorUrl(candidate.url, entry.url) &&
+      isEntryUrl(candidate.url, entry) &&
       isOAuthCatalogueServer(candidate, entry),
   );
   return sameKind.length === 1 ? entry : null;
@@ -302,9 +304,10 @@ function foldedConnectorEntry(
 export function connectorPageListings(
   environmentId: string | null,
   services: ConnectorServicesResult,
-  listed: readonly ConfigurationConnectorServer[],
+  saved: readonly ConfigurationConnectorServer[],
   disconnecting: EnvironmentConnectorSummary | null,
 ) {
+  const listed = saved.filter((server) => !server.omittedFromComputers);
   let rows = services.data?.connectors ?? [];
   if (
     services.isSuccess &&
@@ -321,6 +324,7 @@ export function connectorPageListings(
   const { genericServers, githubServers } = githubServerRows(rows, listed);
   const listings = connectorListings({
     servers: genericServers,
+    saved,
     listed,
     rows,
     readAt: services.readAt,
@@ -391,10 +395,17 @@ function sameConnectorUrl(first: string | null, second: string): boolean {
   }
 }
 
+function isEntryUrl(
+  url: string | null,
+  entry: ConnectorCatalogueEntry,
+): boolean {
+  return catalogueEntryUrls(entry).some((own) => sameConnectorUrl(url, own));
+}
+
 export function catalogueEntry(
   url: string | null,
 ): ConnectorCatalogueEntry | undefined {
-  return CONNECTOR_CATALOGUE.find((entry) => sameConnectorUrl(url, entry.url));
+  return CONNECTOR_CATALOGUE.find((entry) => isEntryUrl(url, entry));
 }
 
 export function catalogueLabel(server: EnvironmentMcpServer): string | null {
@@ -435,12 +446,12 @@ export function availableConnectorName(
   id: string,
   names: readonly string[],
 ): string {
-  const used = new Set(names.map((name) => name.toLowerCase()));
-  if (!used.has(id)) return id;
+  const used = new Set(names.map((name) => connectorKey(name).toLowerCase()));
+  if (!used.has(connectorKey(id).toLowerCase())) return id;
   for (let number = 2; ; number += 1) {
     const suffix = `-${number}`;
     const candidate = `${id.slice(0, 64 - suffix.length)}${suffix}`;
-    if (!used.has(candidate)) return candidate;
+    if (!used.has(connectorKey(candidate).toLowerCase())) return candidate;
   }
 }
 
@@ -490,7 +501,17 @@ type ConnectorStanding =
   | "off"
   /** The two reads don't agree on it, or one of them failed. */
   | "unsure"
+  /** A bot is on its way into Jira, and nothing else of it is connected. */
+  | "bot-waits"
   | "absent";
+
+/** Bots on their way into Jira that this person can go on with. */
+export interface JiraWait {
+  /** What they wait for. */
+  readonly line: string;
+  /** The one to go on with. Null where there are several. */
+  readonly bot: JiraAppBot | null;
+}
 
 export interface ConnectorListing {
   /** Names the connector across its tile and its row. */
@@ -506,6 +527,8 @@ export interface ConnectorListing {
   readonly standing: ConnectorStanding;
   /** What Linear waits for, which its row then says. */
   readonly need: LinearNeed | null;
+  /** Set exactly while it stands as "bot-waits". */
+  readonly jiraWait: JiraWait | null;
   /** It stands as the catalogue's service, not as a server somebody added. */
   readonly managed: boolean;
   /** Nothing can connect it as the two reads stand. */
@@ -552,6 +575,43 @@ function standingWithBots(
     default:
       return standing;
   }
+}
+
+/** Whether a bot on its way into Jira would make this tile a row. */
+export function takesJiraWait({
+  standing,
+  service,
+}: ConnectorListing): boolean {
+  return standing === "absent" && jiraBotsOf(service) !== undefined;
+}
+
+/** `listing` with bots in Jira that a newer read than the services' has found. */
+export function withBotsInJira(
+  listing: ConnectorListing,
+  siteUrls: readonly string[],
+): ConnectorListing {
+  const { service } = listing;
+  if (service === undefined || !takesJiraWait(listing)) return listing;
+  const sites = [...new Set(siteUrls)];
+  return {
+    ...listing,
+    service: {
+      ...service,
+      jiraBots: { count: siteUrls.length, siteUrls: sites },
+    },
+    standing: "connected",
+    words: [...listing.words, ...sites.map(jiraSiteName)],
+  };
+}
+
+/** `listing` while `wait` holds: Atlassian stands as a row that goes on with it. */
+export function withJiraWait(
+  listing: ConnectorListing,
+  wait: JiraWait,
+): ConnectorListing {
+  return takesJiraWait(listing)
+    ? { ...listing, standing: "bot-waits", jiraWait: wait }
+    : listing;
 }
 
 function serverStanding(
@@ -679,6 +739,7 @@ const LISTED_SERVICE_IDS: ReadonlySet<string> = new Set(
 /** Every connector but GitHub, each once: the services in the list's order, then the rest. */
 export function connectorListings(input: {
   readonly servers: readonly ConfigurationConnectorServer[];
+  readonly saved: readonly ConfigurationConnectorServer[];
   /** `servers` and GitHub's own. */
   readonly listed: readonly ConfigurationConnectorServer[];
   readonly rows: readonly EnvironmentConnectorSummary[];
@@ -700,7 +761,12 @@ export function connectorListings(input: {
   const own: ConnectorListing[] = [];
   const named = new Map<string, ConnectorListing>();
   for (const server of servers) {
-    const entry = foldedConnectorEntry(server, servers, rows, environmentId);
+    const entry = foldedConnectorEntry(
+      server,
+      input.saved,
+      rows,
+      environmentId,
+    );
     if (entry !== null) {
       folded.set(entry.id, server);
       continue;
@@ -731,6 +797,7 @@ export function connectorListings(input: {
       model,
       standing,
       need,
+      jiraWait: null,
       managed,
       blocked: serviceActionUnavailable(service, server),
       words: [
@@ -753,9 +820,7 @@ export function connectorListings(input: {
       const offered =
         environmentId === null
           ? entry !== undefined &&
-            !own.some(({ server }) =>
-              sameConnectorUrl(server?.url ?? null, entry.url),
-            )
+            !own.some(({ server }) => isEntryUrl(server?.url ?? null, entry))
           : service !== undefined &&
             (entry !== undefined || service.events !== null);
       if (!offered) return [];
@@ -777,6 +842,7 @@ export function connectorListings(input: {
           model: null,
           standing,
           need,
+          jiraWait: null,
           managed: true,
           blocked:
             serviceActionUnavailable(service, unfinished) ||
@@ -968,6 +1034,8 @@ export interface ConnectorUse {
   readonly bots: readonly ConnectorUsageBot[];
   /** Those set up on Channels whatever the service, by `usageBotKey`. */
   readonly inChannels?: ReadonlySet<string>;
+  /** Those on their way into Jira that this person can go on with. */
+  readonly onTheirWay?: readonly JiraAppBot[];
   /** Bots that `bots` doesn't name. They are counted, and can't be opened. */
   readonly more: number;
 }

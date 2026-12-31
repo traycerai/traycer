@@ -1,3 +1,4 @@
+import { taskArtifactModeUsesIndex } from "@/stores/epics/open-epic/artifact-record";
 import type { BodyOwnerCoverage } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import { STATE_STREAM_VERSION_UNAVAILABLE } from "@traycer/protocol/host-transport/remote/stream-codec";
 import type {
@@ -262,6 +263,7 @@ export interface EpicReplicaRuntime {
   // ── Local writes ────────────────────────────────────────────────────────
   discardUnsyncedEdits(): void;
   requestFreshSnapshot(hostChanged: boolean): void;
+  refreshArtifactMembership(): Promise<boolean>;
   retryMigration(): void;
   /**
    * Ask the status lane's host to run the chat migration again. Pending until
@@ -540,6 +542,14 @@ export function createEpicReplicaRuntime(
   let statusRole: GrantedPermissionRole | null = null;
   let statusAuthority: string | null = null;
   let recordsAuthority: string | null = null;
+  let artifactMembershipNeedsSnapshot = false;
+  let membershipRead: PromiseWithResolvers<boolean> | null = null;
+  interface MembershipLane {
+    endReason: string | null;
+  }
+  let membershipLane: MembershipLane = { endReason: null };
+  // Only the queue head can be sending. Its lane can end before the
+  // transport tells us whether that attempt ran.
   let needsRecordsAfterSecurityReset = false;
   let taskReady = false;
   let poolOpenRecordsDenied = false;
@@ -553,6 +563,7 @@ export function createEpicReplicaRuntime(
    */
   let unservedCause: PoolTaskUnserved | null = null;
   let permissionTransition = false;
+  let rolePermissionTransition = false;
   /**
    * Bumped each time the replica is replaced, and stamped on the artifact
    * record mode published under it.
@@ -566,10 +577,8 @@ export function createEpicReplicaRuntime(
    *
    * This is what makes {@link replaceForAuthority} idempotent per event rather
    * than per call. One epoch change is legitimately reported more than once -
-   * the state and status lanes both see it, and a body lane reports a stale
-   * epoch through both its translated `doc-unavailable` and the adapter's own
-   * `requestReplacement` - and every one of those is a true statement about
-   * the SAME event.
+   * the state and status lanes both see it - and each of those is a true
+   * statement about the SAME event.
    *
    * A transition token and not a reason, and never cleared. See
    * {@link replaceForAuthority} for why a reason can neither identify one
@@ -811,7 +820,10 @@ export function createEpicReplicaRuntime(
     createCommandQueue<EpicWriteCommandIntent>({
       environment,
       idFactory: commandIdFactory,
-      accept: () => !disposed && poolReplacementWriteEvidence === null,
+      accept: ({ intent }) =>
+        !disposed &&
+        poolReplacementWriteEvidence === null &&
+        (membershipLane.endReason === null || !isGuardedArtifactDelete(intent)),
       onEnqueued: (command) => {
         const lane = laneAdmissionOf(command.intent);
         if (lane !== null) {
@@ -870,18 +882,19 @@ export function createEpicReplicaRuntime(
       },
       classifyFailure: classifyEpicWriteCommandFailure,
       send: async (command) => {
-        if (
-          transportDetached ||
-          taskFenced ||
-          control.facts.transportStatus() !== "open" ||
-          !control.facts.hasFreshRootSnapshotForOpenCycle() ||
-          (installedArm === "lanes" && !control.facts.isWritableRole()) ||
-          !canSendWithArtifactRecords()
-        ) {
+        // A queued command from an older app can still carry its original
+        // confirmation. Keep that command fenced to the lane that checked it.
+        const confirmedLane = isUnsentGuardedDelete(command)
+          ? membershipLane
+          : null;
+        if (confirmedLane !== null && confirmedLane.endReason !== null)
+          return refusedUnsent(command);
+        const hostId = writableCommandHostId();
+        if (hostId === null)
           throw new EpicWriteCommandTransportUnavailableError();
-        }
-        const hostId = writeCommandSender.currentHostId();
-        if (hostId === null) {
+        if (artifactMembershipNeedsSnapshot && isUnsentGuardedDelete(command)) {
+          if (startArtifactMembershipRead() === null)
+            return refusedUnsent(command);
           throw new EpicWriteCommandTransportUnavailableError();
         }
         if (!laneModeHolds(command) || !prepareWriteSend(command)) {
@@ -889,28 +902,55 @@ export function createEpicReplicaRuntime(
         }
         attemptedHostByCommandId.set(command.commandId, hostId);
         unsentPoolCommands.delete(command.commandId);
-        return deliverWriteCommand(command);
+        try {
+          return await deliverWriteCommand(command);
+        } catch (error: unknown) {
+          if (
+            confirmedLane !== null &&
+            confirmedLane.endReason !== null &&
+            classifyEpicWriteCommandFailure(error).kind === "queued" &&
+            !writeMayHaveRun(error)
+          )
+            return refusedUnsent(command);
+          throw error;
+        }
       },
     });
 
+  function writableCommandHostId(): string | null {
+    if (
+      transportDetached ||
+      taskFenced ||
+      control.facts.transportStatus() !== "open" ||
+      !control.facts.hasFreshRootSnapshotForOpenCycle() ||
+      (installedArm === "lanes" && !control.facts.isWritableRole()) ||
+      !canSendWithArtifactRecords()
+    )
+      return null;
+    return writeCommandSender.currentHostId();
+  }
+
   function finishDeleteSend(
     command: CommandRecord<EpicWriteCommandIntent>,
-    confirmed: boolean,
-  ): void {
+    deleted: boolean | undefined,
+  ): "refused" | "recorded" {
     if (
-      command.intent.kind !== "delete-artifact" ||
-      taskFenced ||
-      transportDetached
-    )
-      return;
-    records.overlay.finishDelete(command.commandId, confirmed);
+      command.intent.kind === "delete-artifact" &&
+      !taskFenced &&
+      !transportDetached
+    ) {
+      records.overlay.finishDelete(command.commandId, deleted === true);
+    }
+    return deleted === false && command.intent.kind === "delete-artifact"
+      ? "refused"
+      : "recorded";
   }
 
   const laneOutcomes = createLaneWriteOutcomes({
     environment,
     queue: commandQueue,
     scope: () =>
-      currentArtifactRecordMode?.pair === "state2Index1"
+      taskArtifactModeUsesIndex(currentArtifactRecordMode)
         ? {
             authorityEpoch: currentArtifactRecordMode.authorityEpoch,
             cycle: currentArtifactRecordMode.cycle,
@@ -938,7 +978,7 @@ export function createEpicReplicaRuntime(
    */
   function laneModeAdmits(authorityEpoch: string): boolean {
     return (
-      currentArtifactRecordMode?.pair === "state2Index1" &&
+      taskArtifactModeUsesIndex(currentArtifactRecordMode) &&
       currentArtifactRecordMode.authorityEpoch === authorityEpoch
     );
   }
@@ -989,13 +1029,31 @@ export function createEpicReplicaRuntime(
         : null;
     records.overlay.beginWriteSend(command.commandId, sentTitle);
     if (intent.kind === "delete-artifact") {
-      const witness = intent.confirmedWitness;
-      if (
-        witness?.taskId === epicId &&
-        witness.artifact.id === intent.artifactId
-      ) {
-        records.overlay.beginDelete(command.commandId, witness);
-      }
+      records.overlay.beginDelete(command.commandId, () => {
+        const witness = intent.confirmedWitness;
+        if (witness !== undefined) {
+          return witness?.taskId === epicId &&
+            witness.artifact.id === intent.artifactId
+            ? witness
+            : null;
+        }
+        // Only correlate a first send or an attempt known to have stayed
+        // unsent, on the same authority that granted the write.
+        if (
+          command.mayHaveRun === true ||
+          recordsAuthority === null ||
+          recordsAuthority !== statusAuthority ||
+          taskArtifactModeUsesIndex(currentArtifactRecordMode)
+        ) {
+          return null;
+        }
+        const current = records.captureDeleteSendWitness(intent);
+        // A resumed list can identify the root's incarnation, which must
+        // match the tombstone, but can't prove its current descendants.
+        return current !== null && artifactMembershipNeedsSnapshot
+          ? { ...current, descendants: [] }
+          : current;
+      });
     }
     try {
       const result = await writeCommandSender.send(
@@ -1006,7 +1064,13 @@ export function createEpicReplicaRuntime(
       );
       // Before the queue publishes the commit this returns.
       laneOutcomes.applied(command, result.lane);
-      finishDeleteSend(command, result.deleted === true);
+      if (finishDeleteSend(command, result.deleted) === "refused") {
+        return {
+          kind: "superseded",
+          observedAtMs: environment.clock.now(),
+          via: "authoritative-projection",
+        };
+      }
       const predecessor = predecessorSends.get(command.commandId);
       if (predecessor !== undefined && predecessor !== null) {
         predecessor.confirmed = true;
@@ -1039,8 +1103,17 @@ export function createEpicReplicaRuntime(
   function prepareWriteSend(
     command: CommandRecord<EpicWriteCommandIntent>,
   ): boolean {
-    const { commandId } = command;
+    const { commandId, intent } = command;
     if (!adoptedBeforeSend.has(commandId) && attemptedAdoptedId !== commandId) {
+      if (
+        installedArm === "lanes" &&
+        intent.kind === "delete-artifact" &&
+        intent.confirmedWitness !== undefined &&
+        command.mayHaveRun !== true &&
+        (intent.confirmedWitness === null ||
+          !records.validateDeleteConfirmation(intent, intent.confirmedWitness))
+      )
+        return false;
       // A lane write's proof stays until it settles: its commit passes the
       // values it was confirmed on to the writes behind it.
       if (writeAdoptionBaselines.get(commandId)?.kind !== "lane") {
@@ -1645,7 +1718,7 @@ export function createEpicReplicaRuntime(
       ...(recoveredVersion ? { snapshotFetchError: null } : {}),
     });
     if (next === null) return;
-    if (next.pair === "state2Index1") hasUsedState2Records = true;
+    if (taskArtifactModeUsesIndex(next)) hasUsedState2Records = true;
     noteTaskReady();
     // A synchronous control handler may run before the status and records
     // callbacks finish. Recheck this exact result at the drain.
@@ -1706,16 +1779,28 @@ export function createEpicReplicaRuntime(
             (frame.kind === "permissionChanged" &&
               grantedRole(frame.permissionRole) === null) ||
             frame.kind === "epicDeleted";
+          rolePermissionTransition =
+            frame.kind === "permissionChanged" &&
+            grantedRole(frame.permissionRole) !== null;
           try {
             delivery.batch(() => callbacks.onTransition(frame, durability));
           } finally {
             permissionTransition = false;
+            rolePermissionTransition = false;
           }
         },
       }),
     getCurrentUserId,
     isDisposed: () => isDisposed() || taskFenced || laneRefused,
     onArtifactRecordMode: publishArtifactRecordMode,
+    onArtifactIndexNotice: (frame) => {
+      const mode = currentArtifactRecordMode;
+      if (
+        mode?.pair === "state2Read1" &&
+        mode.authorityEpoch === frame.authorityEpoch
+      )
+        delivery.publish({ artifactIndexNotice: { cycle: mode.cycle, frame } });
+    },
     hasFreshStatusSnapshot: () =>
       control.facts.hasFreshRootSnapshotForOpenCycle(),
     taskSelectedState:
@@ -1743,11 +1828,19 @@ export function createEpicReplicaRuntime(
         records.applyLaneState(slices);
       });
     },
-    onStateLeadSnapshot: (authorityEpoch, resumed) => {
+    onStateLeadSnapshot: (authorityEpoch, resumed, wholeList) => {
       if (taskFenced) return;
       // Carried writes need the full records answer requested above.
       if (resumed && onPool && hasCarriedWritesToSend()) return;
       delivery.batch(() => {
+        if (membershipLane.endReason !== null)
+          membershipLane = { endReason: null };
+        const membershipNeedsSnapshot = resumed && wholeList;
+        if (artifactMembershipNeedsSnapshot !== membershipNeedsSnapshot) {
+          artifactMembershipNeedsSnapshot = membershipNeedsSnapshot;
+          delivery.publish({ artifactMembershipNeedsSnapshot });
+        }
+        if (!wholeList) failArtifactMembership();
         if (!resumed) records.publishLaneSnapshotLoaded();
         recordsAuthority = authorityEpoch;
         if (hasUsedState2Records && !laneArm.requiresMatchedArtifactMode())
@@ -1782,7 +1875,10 @@ export function createEpicReplicaRuntime(
             return;
           }
           // A demotion the status lane states applies before the join.
-          if (statusRole !== null) control.lowerConfirmedRole(statusRole);
+          if (statusRole !== null) {
+            control.lowerConfirmedRole(statusRole);
+            if (rolePermissionTransition) control.notePermissionChange();
+          }
           reconcileLaneRole();
           return;
         }
@@ -1857,6 +1953,11 @@ export function createEpicReplicaRuntime(
     onProbeSucceeded: () => {
       if (!onPool) installLanes();
     },
+    onArtifactMembershipLaneEnded: endArtifactMembershipLane,
+    onArtifactMembershipReadSettled: (applied) => {
+      if (applied) settleArtifactMembershipRead(true);
+      else failArtifactMembership();
+    },
     onRequiredLaneUnsupported: applyRequiredLaneUnsupported,
   });
 
@@ -1923,6 +2024,12 @@ export function createEpicReplicaRuntime(
     if (onPool) applyPoolLaneStatus(event);
     else if (laneAccessRefused(event) && !notFoundBeforeOpen(event))
       applyControlEvent({ kind: "permission-changed", role: null });
+    if (event.status === "closed")
+      endArtifactMembershipLane(
+        event.reason?.kind === "fatalError"
+          ? event.reason.details.code
+          : "closed",
+      );
   }
 
   /**
@@ -2311,8 +2418,8 @@ export function createEpicReplicaRuntime(
       return;
     }
     const heldEpoch = laneArm.appliedCursor()?.authorityEpoch;
-    // Once the status lane serves the epoch too, naming it again is a body
-    // lane's refusal: the host has left that epoch, and its rows go.
+    // Only while the status lane has yet to name that epoch: its snapshot is
+    // what fills a control plane emptied here.
     if (
       heldEpoch !== undefined &&
       heldEpoch !== statusAuthority &&
@@ -2484,6 +2591,7 @@ export function createEpicReplicaRuntime(
   ): void {
     if (disposed || taskFenced || transportDetached || laneRefused) return;
     if (onPool) {
+      endArtifactMembershipLane(reason.code);
       unservedCause = "lanes";
       if (lane === "status" && !taskReady) {
         delivery.batch(() => endPoolOpenStatus("failed"));
@@ -2512,6 +2620,78 @@ export function createEpicReplicaRuntime(
     environment.scheduler.scheduleMicrotask(() => {
       if (laneRefused && !disposed) laneArm.closeTransport();
     });
+  }
+
+  function isGuardedArtifactDelete(intent: EpicWriteCommandIntent): boolean {
+    return (
+      intent.kind === "delete-artifact" && intent.confirmedWitness !== undefined
+    );
+  }
+
+  function isUnsentGuardedDelete(
+    command: CommandRecord<EpicWriteCommandIntent>,
+  ): boolean {
+    return (
+      command.mayHaveRun !== true && isGuardedArtifactDelete(command.intent)
+    );
+  }
+
+  function endArtifactMembershipLane(reason: string): void {
+    if (membershipLane.endReason !== null) return;
+    membershipLane.endReason = reason;
+    if (!laneArm.interruptArtifactMembershipRead()) failArtifactMembership();
+  }
+
+  function settleArtifactMembershipRead(applied: boolean): void {
+    const request = membershipRead;
+    membershipRead = null;
+    request?.resolve(applied);
+  }
+
+  function failArtifactMembership(): void {
+    settleArtifactMembershipRead(false);
+    delivery.batch(() => {
+      commandQueue.resolveAll(
+        commandQueue.pending().flatMap((command) =>
+          command.delivery === "queued" && isUnsentGuardedDelete(command)
+            ? [
+                {
+                  commandId: command.commandId,
+                  resolution: { kind: "abandoned" as const },
+                },
+              ]
+            : [],
+        ),
+      );
+    });
+  }
+
+  function startArtifactMembershipRead(): Promise<boolean> | null {
+    if (membershipRead !== null) return membershipRead.promise;
+    const request = Promise.withResolvers<boolean>();
+    membershipRead = request;
+    if (!laneArm.refreshArtifactMembership()) {
+      settleArtifactMembershipRead(false);
+      return null;
+    }
+    return request.promise;
+  }
+
+  function refreshArtifactMembership(): Promise<boolean> {
+    if (
+      disposed ||
+      transportDetached ||
+      taskFenced ||
+      laneRefused ||
+      membershipLane.endReason !== null
+    )
+      return Promise.resolve(false);
+    if (
+      currentArtifactRecordMode?.pair !== "state1" &&
+      !artifactMembershipNeedsSnapshot
+    )
+      return Promise.resolve(false);
+    return startArtifactMembershipRead() ?? Promise.resolve(false);
   }
 
   /**
@@ -2576,6 +2756,7 @@ export function createEpicReplicaRuntime(
   function detachTransport(): void {
     if (disposed || transportDetached) return;
     transportDetached = true;
+    endArtifactMembershipLane("detached");
     stopRefusalProbe?.();
     tier.cancelCarryWaiters(undefined);
     rooms.cancelTakeoverSeedReads();
@@ -2617,6 +2798,7 @@ export function createEpicReplicaRuntime(
     },
 
     requestFreshSnapshot,
+    refreshArtifactMembership,
 
     retryMigration(): void {
       if (disposed || taskFenced || transportDetached) return;
@@ -3071,6 +3253,7 @@ export function createEpicReplicaRuntime(
       // above would already refuse it, "already refused" is a weaker property
       // than "the socket was gone first".
       laneArm.detach("disposed");
+      settleArtifactMembershipRead(false);
       unsubscribeLaneSupport?.();
       unsubscribeLaneSupport = null;
       unsubscribeCommandQueue();

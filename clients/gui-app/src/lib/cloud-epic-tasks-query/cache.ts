@@ -34,6 +34,7 @@ import {
   invalidateCloudEpicTasksPagesForDeletedEpics,
   markCloudEpicTasksNextDispatchKeepsPages,
   markCloudEpicTasksNextDispatchResetsPages,
+  patchCloudEpicTasksPages,
   readCloudEpicTasksFirstPageKeepingPages,
 } from "@/stores/epics/cloud-epic-tasks-pages-store";
 import {
@@ -50,10 +51,12 @@ import {
   useTaskLossRegister,
 } from "@/stores/epics/task-loss-register-store";
 import {
+  isDeletedEpicTask,
   removeDeletedEpicsFromCloudTasksResponse,
   setEpicLocalHomeInCloudTasksResponse,
   setEpicPinnedInCloudTasksResponse,
 } from "@/lib/cloud-epic-tasks-query/response-patches";
+import { applyTabTitles } from "@/lib/cloud-epic-tasks-query/tab-titles";
 import { taskListRequestByAnswer } from "@/lib/epics/host-task-reads";
 import {
   taskOwningTeamId,
@@ -117,6 +120,24 @@ export function removeDeletedEpicsFromCloudTaskCaches(
     );
     if (next === response) continue;
     queryClient.setQueryData<ListTasksResponse>(queryKey, next);
+  }
+  if (scope.hostId === null) {
+    const predicate = (query: Query) =>
+      epicListPinnedQueryKeyMatchesScope(query.queryKey, scope);
+    void queryClient.cancelQueries({ predicate }, { revert: false });
+    patchMatchingQueries(
+      queryClient,
+      predicate,
+      (response: ListPinnedTasksResponse) => {
+        const tasks = response.tasks.filter(
+          (task) => !isDeletedEpicTask(task, deletedEpicIds),
+        );
+        return tasks.length === response.tasks.length
+          ? response
+          : { ...response, tasks };
+      },
+    );
+    void queryClient.invalidateQueries({ predicate });
   }
   // Title lookups name the same tasks: the tombstone outlives every cached
   // answer, so neither one read before the delete nor one still in flight
@@ -395,6 +416,9 @@ export function updateEpicTitleInCloudTaskCaches(
     if (next === response) continue;
     queryClient.setQueryData<ListTasksResponse>(queryKey, next);
   }
+  patchCloudEpicTasksPages(scope.hostId, scope.userId, (page) =>
+    updateEpicTitleInTasksList(page, epicId, normalizedTitle),
+  );
   // `epic.listPinned` is account-wide and `staleTime: Infinity`: a rename sent
   // to the task's session host can update a task listed on the pool or another
   // serving computer, so patch every serving tier's entry for this viewer.
@@ -426,6 +450,9 @@ export function reconcileAuthoritativeEpicTitleInCloudTaskCaches(
   title: string,
 ): void {
   if (normalizeEpicTitle(title) === null) return;
+  applyTabTitles(scope.userId, (tab) =>
+    tab.epicId === epicId ? title : undefined,
+  );
   updateEpicTitleInCloudTaskCaches(queryClient, scope, epicId, title);
   void restartCurrentTasksPinReads(queryClient, scope);
 }

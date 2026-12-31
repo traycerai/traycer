@@ -107,7 +107,8 @@ export function ShareOnXController(): ReactNode {
     ) => {
       if (showing.settled) return;
       showing.settled = true;
-      if (showingRef.current === showing) showingRef.current = null;
+      if (choice !== "share" && showingRef.current === showing)
+        showingRef.current = null;
       toast.dismiss(SHARE_NUDGE_TOAST_ID);
       const store = useShareOnXNudgeStore.getState();
       const now = Date.now();
@@ -122,6 +123,8 @@ export function ShareOnXController(): ReactNode {
               return null;
             })
             .then((screenCapture) => {
+              if (showingRef.current !== showing) return;
+              showingRef.current = null;
               setDialog({
                 epicId: message.epicId,
                 hostId: message.hostId,
@@ -207,8 +210,10 @@ export function ShareOnXController(): ReactNode {
   useEffect(
     () =>
       useAuthStore.subscribe((next, previous) => {
-        if (next.contextMetadata?.userId !== previous.contextMetadata?.userId)
+        if (next.contextMetadata?.userId !== previous.contextMetadata?.userId) {
           retireShowing();
+          setDialog(null);
+        }
       }),
     [],
   );

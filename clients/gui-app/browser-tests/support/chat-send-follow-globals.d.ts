@@ -33,6 +33,7 @@ interface ChatFollowDriver {
     kind: "idle" | "background-only" | "activating" | "running",
   ) => void;
   readonly lastMessageId: () => string | null;
+  readonly wireMessageSends: () => number;
   readonly stops: () => number;
   readonly probe: () => ChatFollowReading;
   /** Parks a message as the tile parks one; nothing is sent. */
@@ -40,6 +41,8 @@ interface ChatFollowDriver {
   readonly host: {
     readonly accept: (messageId: string) => void;
     readonly acceptNow: (messageId: string) => void;
+    /** Answers the last send's action; the message is not stored yet. */
+    readonly sendAcknowledged: () => void;
     readonly incomingAgentMessage: (text: string) => string;
     readonly turnStarted: (messageId: string) => void;
     readonly queueAdded: (messageId: string) => void;
@@ -57,6 +60,7 @@ interface ChatFollowDriver {
       delivery: "next_turn" | "same_turn",
     ) => void;
     readonly shellOutputAdded: (id: string) => void;
+    readonly earlierTurnStopping: () => void;
     readonly earlierTurnEnded: () => void;
     readonly streamReply: (tokens: number, intervalMs: number) => void;
     readonly stopReply: () => void;
@@ -83,6 +87,5 @@ interface Window {
   /** `?waiting`: the queue items the steer dialog's answers sent. */
   __waitingDialog?: {
     readonly steered: string[];
-    readonly opened: string[];
   };
 }

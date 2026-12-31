@@ -45,10 +45,13 @@ import {
   INTRO,
   MAKING,
   SANDBOX_REPLY,
+  SANDBOX_REQUEST,
+  SANDBOXES_CLOSED,
   type FloorWords,
   type Words,
 } from "@/components/whats-new/whats-new-words";
 import { startNewTask } from "@/components/task-bots/new-conversation-actions";
+import { useSandboxesAreClosed } from "@/hooks/whats-new/use-sandboxes-are-closed";
 import { openingOnThisDevice } from "@/hooks/whats-new/use-whats-new-claim";
 import { isFramelessDesktop } from "@/components/layout/header/title-bar-drag";
 import { pickNeighborForClose } from "@/components/layout/tabs/use-neighbor-tab-picker";
@@ -108,6 +111,8 @@ interface TourInput {
   readonly rides: boolean;
 }
 
+type TourDestination = "app" | "new-task";
+
 /** Where the person is in the building, and the ways on from there. */
 interface Visit {
   /** The way up. The lit building is on the way to the end, not a stop. */
@@ -128,18 +133,19 @@ interface Visit {
   /** The floor in view is playing again. */
   readonly again: boolean;
   readonly playAgain: () => void;
-  /** Whether the message that wakes the sandbox's bot was sent. */
-  readonly woken: boolean;
-  readonly wake: () => void;
-  /** The way on wakes that bot first. */
-  readonly wakesNext: boolean;
+  /** Whether the message on the Sandboxes floor was sent. */
+  readonly sent: boolean;
+  readonly send: () => void;
+  /** The way on sends that message first. */
+  readonly sendsNext: boolean;
   /** The floor in view still shows version 1. */
   readonly inVersion1: boolean;
   readonly setLamp: (lamp: boolean) => void;
   readonly goTo: (step: TourStep) => void;
   readonly goOn: () => void;
   readonly goBack: () => void;
-  readonly leave: () => void;
+  readonly onBot: (bot: WhatsNewBot) => void;
+  readonly leave: (destination: TourDestination) => void;
 }
 
 function stopsOf({ setup, rides }: TourInput): readonly TourStep[] {
@@ -155,6 +161,7 @@ function useVisit(
 ): Visit {
   const { setup, rides } = input;
   const userId = useAuthStore(accountUserId);
+  const dressed = useRef(false);
   const stops = stopsOf(input);
   const [step, setStep] = useState<TourStep>(() => {
     const { progress } = useWhatsNewProgressStore.getState();
@@ -171,23 +178,23 @@ function useVisit(
   const [round, setRound] = useState(0);
   const [again, setAgain] = useState(false);
   /** Done for whoever comes back from past that floor, as its light is. */
-  const [woken, setWoken] = useState(() => lit.has(FLOOR.sandboxes));
+  const [sent, setSent] = useState(() => lit.has(FLOOR.sandboxes));
   const lamp = floor !== null && lit.has(floor);
   const inVersion1 = floor !== null && opening === "from-v1" && !lamp;
-  const wakesNext = floor === FLOOR.sandboxes && !inVersion1 && !woken;
+  const sendsNext = floor === FLOOR.sandboxes && !inVersion1 && !sent;
 
   const setLamp = (on: boolean): void => {
     if (floor === null) return;
-    if (floor === FLOOR.sandboxes) setWoken(false);
+    if (floor === FLOOR.sandboxes) setSent(false);
     const next = new Set(lit);
     if (on) next.add(floor);
     else next.delete(floor);
     setLit(next);
   };
   /** The message can be sent before the floor's light has come on by itself. */
-  const wake = (): void => {
+  const send = (): void => {
     if (!lamp) setLamp(true);
-    setWoken(true);
+    setSent(true);
   };
   const close = (): void => {
     // Whoever only set up a computer has been on the tour before.
@@ -215,8 +222,8 @@ function useVisit(
       setLamp(true);
       return;
     }
-    if (wakesNext) {
-      wake();
+    if (sendsNext) {
+      send();
       return;
     }
     if (at < stops.length - 1) {
@@ -251,9 +258,9 @@ function useVisit(
     lit,
     round,
     again,
-    woken,
-    wake,
-    wakesNext,
+    sent,
+    send,
+    sendsNext,
     playAgain: () => {
       setLamp(true);
       setAgain(true);
@@ -264,7 +271,14 @@ function useVisit(
     goTo,
     goOn,
     goBack: () => goTo(at < 0 ? "end" : stops[at - 1]),
-    leave: () => {
+    onBot: (next) => {
+      dressed.current = true;
+      changeWhatsNewBot(userId, next);
+    },
+    leave: (destination) => {
+      if (step === "end" && (dressed.current || destination === "new-task")) {
+        takeWhatsNewBot(userId);
+      }
       if (step === "intro" || isSetupStep(step)) setup?.onSkip(step);
       close();
       if (rides && step !== "end") {
@@ -322,7 +336,7 @@ function useVisitKeys(
     // A list or a menu that is open over the setup closes first.
     if (isSetupStep(step) && escapeOwnedElsewhere([rootRef.current])) return;
     event.preventDefault();
-    if (closeLift === null) leave();
+    if (closeLift === null) leave("app");
     else closeLift();
   });
   useEffect(() => {
@@ -372,6 +386,9 @@ export function WhatsNewPage(props: TourInput): ReactNode {
   const rootRef = useRef<HTMLElement | null>(null);
   const visit = useVisit(props, opening, calm);
   const [liftOpen, setLiftOpen] = useState(false);
+  // Asked once for the whole tour, not by each screen. A set-up without the
+  // tour has no floors to ask for.
+  const sandboxesClosed = useSandboxesAreClosed(props.rides);
   useTourOnScreen();
   useVisitKeys(rootRef, visit, liftOpen ? () => setLiftOpen(false) : null);
   const { step, floor } = visit;
@@ -439,6 +456,7 @@ export function WhatsNewPage(props: TourInput): ReactNode {
           bot={bot}
           own={own}
           making={making}
+          sandboxesClosed={sandboxesClosed}
           onMake={() => setMaking(true)}
         />
         <Leave visit={visit} />
@@ -449,7 +467,7 @@ export function WhatsNewPage(props: TourInput): ReactNode {
 
 /** What the building shows of a visit. */
 function sceneOf(
-  { step, lamp, round, woken }: Visit,
+  { step, lamp, round, sent }: Visit,
   setup: TourSetup | null,
   shown: Pick<TourScene, "opening" | "look" | "friends" | "making">,
 ): TourScene {
@@ -460,7 +478,7 @@ function sceneOf(
     // The agents that are on light the ground floor.
     lamp: isSetupStep(step) ? crew.length > 0 : lamp,
     round,
-    woken,
+    sent,
     crew,
     boxes: setup?.boxes ?? 0,
   };
@@ -487,8 +505,8 @@ function FloorPicture(props: {
       onLamp={opening === "from-v1" ? visit.setLamp : null}
       played={played}
       onReplay={calm ? null : visit.playAgain}
-      woken={visit.woken}
-      onWake={visit.wake}
+      sent={visit.sent}
+      onSend={visit.send}
     />
   );
 }
@@ -502,20 +520,19 @@ function Telling(props: {
   readonly bot: WhatsNewBot;
   readonly own: readonly OpenChat[];
   readonly making: boolean;
+  readonly sandboxesClosed: boolean;
   readonly onMake: () => void;
 }): ReactNode {
   const { visit, opening, bot, own, making } = props;
   const { step, leave } = visit;
   const navigate = useNavigate();
   const router = useRouter();
-  const userId = useAuthStore(accountUserId);
-  const dressed = useRef(false);
   const screen = step === "end" && making ? "making" : step;
   if (screen === "lighting" || isSetupStep(screen)) return null;
   const setsUp = visit.stops.some(isSetupStep);
   /** To the app itself, also when the tour was opened from Settings. */
-  const leaveForApp = (): void => {
-    leave();
+  const leaveForApp = (destination: TourDestination): void => {
+    leave(destination);
     closeSystemOverlay();
   };
   return (
@@ -526,6 +543,7 @@ function Telling(props: {
         opening={opening}
         inVersion1={visit.inVersion1}
         setsUp={setsUp}
+        sandboxesClosed={props.sandboxesClosed}
       >
         {step === "end" ? (
           <End
@@ -533,26 +551,20 @@ function Telling(props: {
             making={making}
             bot={bot}
             own={own}
-            onBot={(next) => {
-              dressed.current = true;
-              changeWhatsNewBot(userId, next);
-            }}
+            onBot={visit.onBot}
             onMake={props.onMake}
             onChat={(chat) => {
-              leaveForApp();
+              leaveForApp("app");
               openChat(navigate, chat);
             }}
             onLeave={() => {
-              // A bot the person made is kept for their next task.
-              if (dressed.current) takeWhatsNewBot(userId);
-              leaveForApp();
+              leaveForApp("app");
               if (isSettingsPath(router.state.location.pathname)) {
                 leaveSettingsPage(navigate);
               }
             }}
             onStart={() => {
-              takeWhatsNewBot(userId);
-              leaveForApp();
+              leaveForApp("new-task");
               startNewTask({ replace: false });
             }}
           />
@@ -576,7 +588,11 @@ function Leave(props: { readonly visit: Visit }): ReactNode {
   const goLeaves = isSetupStep(step) && at === stops.length - 1;
   if (step === "end" || goLeaves) return null;
   return (
-    <button type="button" className="whats-new-leave" onClick={leave}>
+    <button
+      type="button"
+      className="whats-new-leave"
+      onClick={() => leave("app")}
+    >
       Start working <kbd>esc</kbd>
     </button>
   );
@@ -624,7 +640,12 @@ function DragEdge(): ReactNode {
   return <div className="whats-new-drag" aria-hidden="true" />;
 }
 
-function floorWords(floor: FloorIndex, opening: WhatsNewOpening): FloorWords {
+function floorWords(
+  floor: FloorIndex,
+  opening: WhatsNewOpening,
+  sandboxesClosed: boolean,
+): FloorWords {
+  if (floor === FLOOR.sandboxes && sandboxesClosed) return SANDBOXES_CLOSED;
   const { upgraded, fresh } = FLOORS[floor];
   return opening === "new" ? fresh : upgraded;
 }
@@ -636,13 +657,14 @@ function wordsOf(
   screen: Screen,
   opening: WhatsNewOpening,
   setsUp: boolean,
+  sandboxesClosed: boolean,
 ): Words {
   if (screen === "intro") {
     return setsUp && opening === "new" ? COMING_IN : INTRO[opening];
   }
   if (screen === "end") return END;
   if (screen === "making") return MAKING;
-  return floorWords(screen, opening);
+  return floorWords(screen, opening, sandboxesClosed);
 }
 
 /** A screen's words, over the controls in `children`. */
@@ -651,15 +673,18 @@ function Copy(props: {
   readonly opening: WhatsNewOpening;
   readonly inVersion1: boolean;
   readonly setsUp: boolean;
+  readonly sandboxesClosed: boolean;
   readonly children: ReactNode;
 }): ReactNode {
   const { screen, opening } = props;
-  const headingRef = useRef<HTMLHeadingElement | null>(null);
+  const focusRef = useRef<HTMLParagraphElement | HTMLHeadingElement | null>(
+    null,
+  );
   useLayoutEffect(() => {
-    headingRef.current?.focus({ preventScroll: true });
-  }, []);
+    focusRef.current?.focus({ preventScroll: true });
+  }, [props.inVersion1]);
   const floor = typeof screen === "number" ? screen : null;
-  const words = wordsOf(screen, opening, props.setsUp);
+  const words = wordsOf(screen, opening, props.setsUp, props.sandboxesClosed);
   return (
     <section
       ref={keepNoticesAbove}
@@ -674,21 +699,26 @@ function Copy(props: {
         data-tells={props.inVersion1 ? "before" : "now"}
       >
         {floor === null || opening === "new" ? null : (
-          <p className="whats-new-before">
+          <p
+            className="whats-new-before"
+            inert={!props.inVersion1}
+            tabIndex={-1}
+            ref={props.inVersion1 ? focusRef : null}
+          >
             <b>In version 1</b> {FLOORS[floor].before}
           </p>
         )}
-        <div className="whats-new-now">
+        <div className="whats-new-now" inert={props.inVersion1}>
           {floor === null ? null : (
             <span className="whats-new-label">{FLOORS[floor].label}</span>
           )}
-          <h1 ref={headingRef} tabIndex={-1}>
+          <h1 ref={props.inVersion1 ? null : focusRef} tabIndex={-1}>
             {words.heading}
           </h1>
           <p>{words.text}</p>
           {floor === null ? null : (
             <p className="whats-new-start-here">
-              {floorWords(floor, opening).start}
+              {floorWords(floor, opening, props.sandboxesClosed).start}
             </p>
           )}
         </div>
@@ -707,19 +737,19 @@ function WayUp(props: {
   readonly setsUp: boolean;
 }): ReactNode {
   const { visit, opening, setsUp } = props;
-  const { step, floor, inVersion1, wakesNext } = visit;
+  const { step, floor, inVersion1, sendsNext } = visit;
   return (
     <div className="whats-new-way">
       <WhatsNewGo
-        label={goLabel(step, { inVersion1, wakesNext, setsUp })}
+        label={goLabel(step, { inVersion1, sendsNext, setsUp })}
         passes={false}
         onGo={visit.goOn}
       />
       {floor === null ? null : props.where}
       {floor === FLOOR.sandboxes ? (
         <p role="status" className="sr-only">
-          {visit.woken
-            ? `You asked it to test a wrong password. ${SANDBOX_REPLY}`
+          {visit.sent
+            ? `You: ${SANDBOX_REQUEST} Your bot: ${SANDBOX_REPLY}`
             : null}
         </p>
       ) : null}
@@ -745,15 +775,15 @@ function goLabel(
   step: TourStep,
   way: {
     readonly inVersion1: boolean;
-    readonly wakesNext: boolean;
+    readonly sendsNext: boolean;
     readonly setsUp: boolean;
   },
 ): string {
-  const { inVersion1, wakesNext, setsUp } = way;
+  const { inVersion1, sendsNext, setsUp } = way;
   if (inVersion1) return "Turn on the light";
-  if (wakesNext) return "Wake the bot";
+  if (sendsNext) return "Send it to the cloud";
   if (step === "intro") return setsUp ? "Come in" : "Show me around";
-  return step === FLOOR.sandboxes ? "Light it all up" : "Next floor";
+  return step === FLOOR.sandboxes ? "Finish" : "Next";
 }
 
 type Row = readonly [subject: string, now: string];
@@ -772,17 +802,44 @@ const PERMISSIONS_REMOVED: Row = [
   "Replaced by Auto",
 ];
 
-const ALSO: readonly Row[] = [
-  ["Dashboard", "What each task delivered"],
-  ["Move a task", "Hand it to a team"],
+interface Extra {
+  readonly name: string;
+  readonly what: string;
+  /** Where the person finds it in the app. */
+  readonly where: string;
+}
+
+const ALSO: readonly Extra[] = [
+  {
+    name: "Dashboard",
+    what: "See the pull requests, reviews and answers a task has delivered.",
+    where: "Task menu › Dashboard",
+  },
+  {
+    name: "Move a task",
+    what: "Give a task to your team, with its bots and history.",
+    where: "History › a task’s menu › Move to…",
+  },
 ];
 
 /** Changes to what somebody upgrading knows. */
-const ALSO_NEW: readonly Row[] = [
+const ALSO_NEW: readonly Extra[] = [
   ...ALSO,
-  ["Focused view", "Just the messages meant for you"],
-  ["Workers", "Your bots in 3D, workers behind each"],
-  ["Side tab view", "Bots listed under each task"],
+  {
+    name: "Focused view",
+    what: "Read what your bot says to you. Its steps stay one press away.",
+    where: "The eye in a chat",
+  },
+  {
+    name: "Workers",
+    what: "Bots can start helpers of their own. See who is working for whom, in 3D.",
+    where: "Task menu › Workers",
+  },
+  {
+    name: "Side tab view",
+    what: "See every open task’s bots beside your tabs, and which ones need you.",
+    where: "Settings › Appearance › Layout",
+  },
 ];
 
 function useMovedRows(): readonly Row[] {
@@ -916,7 +973,14 @@ function End(props: {
         ) : null}
         <section>
           <h2>More to try</h2>
-          <Rows rows={opening === "new" ? ALSO : ALSO_NEW} />
+          <ul className="whats-new-extras">
+            {(opening === "new" ? ALSO : ALSO_NEW).map((extra) => (
+              <li key={extra.name}>
+                <b>{extra.name}</b> <small>{extra.where}</small>
+                <p>{extra.what}</p>
+              </li>
+            ))}
+          </ul>
         </section>
       </div>
     </>

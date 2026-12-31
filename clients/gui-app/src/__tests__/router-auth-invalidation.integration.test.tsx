@@ -19,19 +19,6 @@ import {
 import { bindAuthInvalidation } from "@/router";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
-/**
- * Integration pins, against the REAL @tanstack/react-router, for the auth
- * flip that lands while the router's first load is still in flight. A second
- * load started under that one either strands the router at `status:
- * "pending"` (before anything commits) or crashes a rendered pending match
- * with a falsy throw (once one has); see `bindAuthInvalidation`.
- *
- * The router is mounted for real via `<RouterProvider />` rather than driven
- * headlessly with `router.load()`: `onResolved` and `resolvedLocation` both
- * come from the React `Transitioner` that `RouterProvider` renders, and a
- * headless load never reaches it.
- */
-
 interface Deferred {
   readonly promise: Promise<void>;
   resolve(): void;
@@ -52,13 +39,7 @@ function createDeferred(): Deferred {
   };
 }
 
-// Trivial stand-in for a route's pending UI. router-core's `offerPending`
-// (load-client.ts) bails out WITHOUT publishing provisional matches when
-// neither the route nor the router carries a pending component - regardless
-// of `defaultPendingMs`. A test that omits this never exercises the
-// provisional-match window at all: `router.state.matches` would stay empty
-// past `defaultPendingMs`, and the "matches may now be non-empty" comment
-// below would be untested.
+// Without a pending component Router never publishes provisional matches.
 function TrivialPendingComponent(): null {
   return null;
 }
@@ -83,8 +64,6 @@ function createTestRouter(
     // Fires the pending presentation almost immediately so the test does not
     // need to wait out the app's real 200ms `defaultPendingMs`.
     defaultPendingMs: 1,
-    // Required for the pending presentation to actually publish - see
-    // `TrivialPendingComponent` above.
     defaultPendingComponent: TrivialPendingComponent,
   });
 }
@@ -128,6 +107,11 @@ function resetAuthStore(): void {
   });
 }
 
+/**
+ * Auth can change after the pending screen appears but before the initial
+ * load commits. Mount the provider so React actually renders the pending
+ * matches and can catch a render failure during the handoff.
+ */
 describe("bindAuthInvalidation (real @tanstack/react-router)", () => {
   beforeEach(() => {
     resetAuthStore();
@@ -195,23 +179,22 @@ describe("bindAuthInvalidation (real @tanstack/react-router)", () => {
   it("starts no second load for an auth flip mid initial-load, so a match that finishes first never throws undefined", async () => {
     const rootLoaderGate = createDeferred();
     const indexLoaderGate = createDeferred();
+    const rootMatch = Promise.withResolvers<{ readonly status: string }>();
     const rootRoute = createRootRoute({ loader: () => rootLoaderGate.promise });
     const indexRoute = createRoute({
       getParentRoute: () => rootRoute,
       path: "/",
-      loader: () => indexLoaderGate.promise,
+      loader: ({ parentMatchPromise }) => {
+        rootMatch.resolve(parentMatchPromise);
+        return indexLoaderGate.promise;
+      },
       component: IndexContent,
     });
     const router = createRouter({
       routeTree: rootRoute.addChildren([indexRoute]),
       history: createMemoryHistory({ initialEntries: ["/"] }),
-      // Cold-load shape: the pending UI is already committed when the flip
-      // lands, yet the flip and the first gate release both fall inside a
-      // second load's own `defaultPendingMs` window, before it commits.
       defaultPendingMs: 50,
       defaultPendingComponent: TrivialPendingComponent,
-      // The default 500ms hold on a pending UI would keep the loads running
-      // past that window and hide the race.
       defaultPendingMinMs: 0,
     });
     const unsubscribe = bindAuthInvalidation(router);
@@ -252,14 +235,13 @@ describe("bindAuthInvalidation (real @tanstack/react-router)", () => {
     });
     const loadsStartedByFlip = loadsStarted - loadsStartedBeforeFlip;
 
-    // The root match finishes while the index match is still loading. Its
-    // suspended boundary retries against whatever the router left behind.
+    // The pending screen keeps the snapshot it first rendered. The child
+    // loader sees the root finish before the whole route can commit.
     act(() => {
       rootLoaderGate.resolve();
     });
-    await waitFor(() => {
-      expect(router.getMatch("__root__/")?.status).toBe("success");
-    });
+    expect((await rootMatch.promise).status).toBe("success");
+    expect(router.state.status).toBe("pending");
     act(() => {
       indexLoaderGate.resolve();
     });

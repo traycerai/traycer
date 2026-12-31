@@ -238,6 +238,43 @@ describe("task move setup dependencies", () => {
     expect(model.alreadyConfigured.map((item) => item.kind)).toEqual(["mcp"]);
   });
 
+  it.each([
+    sourceMcp("Chat", "https://mcp.slack.com/mcp", "slack"),
+    sourceMcp("Chat", "https://mcp.slack.com/mcp", null),
+    { name: "Chat", catalogueId: null, endpointHash: null, hostname: null },
+  ])(
+    "ignores an omitted destination server for $catalogueId and $endpointHash",
+    (source) => {
+      const model = pre({
+        movingBots: [botA],
+        sourceFactsByChatId: new Map([
+          ["a", { requestedSecrets: [], mcpServers: [source] }],
+        ]),
+        destinationConnectors: {
+          services: { status: "ok", services: [] },
+          servers: {
+            status: "ok",
+            servers: [
+              makeServer({
+                name: "Chat",
+                url: "https://mcp.slack.com/mcp",
+                itemKey: "chat",
+                overrides: {
+                  authType: "OAUTH",
+                  oauthConnected: true,
+                  omittedFromComputers: true,
+                },
+              }),
+            ],
+          },
+        },
+      });
+      expect(model.mcpServers.map((item) => item.name)).toEqual([
+        source.catalogueId === "slack" ? "Slack" : "Chat",
+      ]);
+    },
+  );
+
   it("uses catalogue identity before endpoint and only clears an actually configured endpoint", () => {
     const githubId = connectorCatalogueIdForProvider("github");
     if (githubId === null) throw new Error("expected GitHub catalogue id");

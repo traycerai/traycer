@@ -42,6 +42,11 @@ import { isHostSwitcherListInteraction } from "@/components/settings/host-scope/
 import { SurfaceActivityProvider } from "@/components/home/composer/surface-activity-context";
 import { useSurfaceActivity } from "@/components/home/composer/surface-activity-hooks";
 import { useFocusedPaneModalOpen } from "@/components/epic-tabs/pane-visibility-context";
+import { ChatModelContext } from "./chat-model-label";
+import {
+  ChatOpencodeLineContext,
+  ChatOpencodeLineHeldContext,
+} from "@/hooks/harnesses/chat-opencode-line-context";
 import { useComposerToolbarStore } from "@/components/home/hooks/use-composer-toolbar-store";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
@@ -121,6 +126,7 @@ import {
 } from "@/stores/home/landing-draft-store";
 import { deriveWorkspaceMode } from "@/lib/worktree/workspace-mode";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
+import { isPlainEnter } from "@/lib/keybindings/plain-enter";
 import { usePrimaryActionShortcut } from "@/hooks/use-primary-action-shortcut";
 import { useInTaskSandboxStagingSurface } from "@/components/composer/use-sandbox-staging";
 import {
@@ -141,9 +147,9 @@ import {
 } from "@/lib/sandboxes/pending-sandbox-send-transition";
 import { createEmptyNewConversationContent } from "@/stores/epics/new-conversation-modal-store";
 import type { StageConfiguration } from "@/lib/sandboxes/sandbox-stage-model";
-import { ComposerHostNotice } from "@/components/home/composer/composer-host-notice";
 import { useStagedSendSignInCheck } from "@/hooks/sandboxes/use-staged-send-sign-in-check";
-import { useProviderPackGateForClient } from "@/hooks/providers/use-provider-pack-gate";
+import { useComposerPackGate } from "@/components/home/hooks/use-composer-pack-gate";
+import { NewBotNotice } from "@/components/epic-canvas/sidebar/new-bot-pack-failure";
 import { carryComposerDraft } from "@/lib/drafts/carry-composer-draft";
 import { PrimaryActionShortcutHint } from "@/components/ui/primary-action-shortcut-hint";
 import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
@@ -238,7 +244,15 @@ export const ChatForkDialog = memo(function ChatForkDialog(
   // its split pane loses focus.
   return (
     <SurfaceActivityProvider active={presentedOpen}>
-      <ChatForkDialogBody {...props} />
+      {/* The destination owns the default engine and model label, even
+          when this dialog is rendered inside the source chat tile. */}
+      <ChatModelContext value={null}>
+        <ChatOpencodeLineHeldContext value={null}>
+          <ChatOpencodeLineContext value={null}>
+            <ChatForkDialogBody {...props} />
+          </ChatOpencodeLineContext>
+        </ChatOpencodeLineHeldContext>
+      </ChatModelContext>
     </SurfaceActivityProvider>
   );
 });
@@ -624,6 +638,7 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
     {
       hostClient: selectedHostClient,
       hostId: selectedHostId,
+      verifyOnPackChangeOnly: true,
       // A fork CREATES a chat; nothing has negotiated a `chat.subscribe` line
       // for it yet, so the harness-catalog line decides `auto` alone.
       chatLineCarriesAutoMode: null,
@@ -718,8 +733,9 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
     stagedCheck?.pending === true ? stagedCheck : null;
   // An agent still being installed on the selected host cannot start the fork.
   // A stage is another destination, checked above.
-  const packGate = useProviderPackGateForClient(
-    selectedHostClient,
+  const packGate = useComposerPackGate(
+    toolbarStore,
+    { hostId: selectedHostId, client: selectedHostClient },
     forkStage === null ? forkHarnessId : null,
     activeWorkspaceTarget !== null && forkStage === null,
   );
@@ -1398,7 +1414,7 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
               value={title}
               onChange={(event) => setTitle(event.target.value)}
               onKeyDown={(event) => {
-                if (event.key === "Enter") submit();
+                if (isPlainEnter(event)) submit();
               }}
               disabled={createChat.isPending || attachEnvironment.isPending}
               aria-label={`Fork ${chatNoun(sourceChatKind)} title`}
@@ -1442,7 +1458,11 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
             seedIntent={seedIntent}
             hostScope={workspaceHostScope}
           />
-          <ComposerHostNotice
+          <NewBotNotice
+            client={selectedHostClient}
+            hostId={selectedHostId}
+            harnessId={forkHarnessId}
+            pack={packGate.pack}
             notice={stagedCatalogueNotice ?? (forkRefused ? stagedCheck : null)}
             onDismiss={() => setForkRefused(false)}
           />
@@ -1450,7 +1470,7 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
             isCrossHost={isCrossHost}
             emptySandbox={forkStage !== null && forkStage.target.kind === "new"}
             support={selectedHostSupport}
-            agentHint={packGate.hint}
+            agentHint={packGate.pack ? null : packGate.hint}
             boundaryNotPublished={boundaryNotPublished}
             historyRefusal={historyRefusal}
             chatKind={sourceChatKind}

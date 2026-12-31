@@ -1,3 +1,5 @@
+import { ChatComputerMoving } from "@/hooks/epic/use-task-computer-move";
+import { OlderComputerNotice } from "./older-computer-notice";
 import {
   useChatCloneOffer,
   useMayMoveChat,
@@ -60,13 +62,10 @@ import {
 } from "@/lib/bots-in-tasks/chat-powers";
 import { HostUpdateAction } from "@/components/settings/host-scope/host-update-required-action";
 import { useHostAnswersNow } from "@/hooks/chats/use-chat-move-destinations";
-import { useHostReachability } from "@/hooks/agent/use-host-reachability";
-import { olderComputerNotice } from "@/lib/bots-in-tasks/older-computer";
 import {
   OlderComputerCloneAction,
   type NoticeChat,
 } from "./older-computer-clone-action";
-import { useChatTileHostLabel } from "./use-chat-tile-host-label";
 import { QueuedMessageStagesContext } from "@/components/chat/queued-message-stages";
 import { CHAT_COMPUTER_RETURN } from "./published-chat-lock-reason";
 import {
@@ -163,7 +162,11 @@ import {
   useCourierWorking,
 } from "@/components/courier/courier-skin-context";
 import { useIsCourierChat } from "@/components/courier/use-courier-chat";
-import { useCourierComposerSubmit } from "@/components/courier/courier-reply-send";
+import {
+  useCourierComposerSubmit,
+  whenTaken,
+  type ComposerSubmit,
+} from "@/components/courier/courier-reply-send";
 import { heldReplyQuoteOf } from "@/components/courier/courier-reply-quote";
 import { QueueEditReplyQuoteContext } from "@/components/courier/use-reply-quote-edit";
 import {
@@ -198,14 +201,17 @@ import { UnanswerableInterviewNotice } from "@/components/chat/segments/pending-
 import { ComposerSlotApprovalQueue } from "@/components/chat/segments/composer-slot-approval-queue";
 import { useApprovalSettingsReach } from "@/components/chat/segments/use-approval-settings-reach";
 import {
-  ChildRequestStack,
+  ChildRequestSlot,
   OpenRequestsSheetChip,
+  OpenRequestsStepper,
 } from "@/components/chat/open-requests-bar";
 import { OpenRequestsReader } from "@/components/chat/open-requests-reader";
 import {
   OpenRequestsShownContext,
+  leaveRequests,
   useOpenRequestsShown,
   useOpenRequestsShownSlot,
+  useStandingChild,
   type OpenRequestsShown,
 } from "@/components/chat/open-requests-shown";
 import type { AutoModeRuleDraftWorkspace } from "@/lib/auto-mode/auto-mode-rule-copy";
@@ -367,6 +373,11 @@ export interface ChatLowerAccessState {
   readonly awayDraft?: string | null;
   /** The serving host has a copy, not authority over the owner's workspace. */
   readonly isCopy: boolean;
+  /**
+   * Whether the notice in the message box's place offers the move. A published
+   * copy's own tile offers it in the banner above the chat instead.
+   */
+  readonly noticeOffersMove?: boolean;
   /** The owner's published copy can give way to a live message box. */
   readonly reserveComposer?: boolean;
   readonly isViewer: boolean;
@@ -682,9 +693,14 @@ const ChatLowerInteractionSurfacesBody = memo(
     const agentStop = useAgentStop(tabHostClient);
     const [stopConfirmation, setStopConfirmation] = useState<{
       readonly kind: "turn" | "children";
+      readonly agentsAtOpen: ReadonlyArray<AgentRow>;
       readonly target: ChatStopConfirmationTarget;
       readonly readTarget: () => ChatStopConfirmationTarget;
     } | null>(null);
+    const { kind: stopKind, agentsAtOpen } = stopConfirmation ?? {
+      kind: null,
+      agentsAtOpen: activeAgents,
+    };
     // The SAME signal that puts Stop beside Send (`composer-send-button`), so
     // the confirmation exists exactly where the mis-tap does and desktop is
     // untouched by construction rather than by a second rule agreeing with the
@@ -727,28 +743,32 @@ const ChatLowerInteractionSurfacesBody = memo(
       );
     };
 
+    // Read the latest helpers at the press without re-rendering the composer
+    // whenever their activity changes.
+    const activeAgentsRef = useRef(activeAgents);
+    useLayoutEffect(() => {
+      activeAgentsRef.current = activeAgents;
+    }, [activeAgents]);
+
     // Intercept the composer Stop button: when this chat has active
     // sub-agents, raise the cascade prompt instead of stopping only its turn.
     // The button ignores the return value, so `null` here is just "handled".
     const requestStopTurn = useCallback((): string | null => {
       if (turnOnStopTurn === null) return null;
-      if (activeAgents.length > 0 || phoneLayout) {
+      const agentsAtOpen = activeAgentsRef.current;
+      if (agentsAtOpen.length > 0 || phoneLayout) {
         // The lifecycle revision distinguishes separate activations even when
         // both have a null turn ID. Keep it through the child-agent handoff too.
         setStopConfirmation({
-          kind: activeAgents.length > 0 ? "children" : "turn",
+          kind: agentsAtOpen.length > 0 ? "children" : "turn",
+          agentsAtOpen,
           target: turnGetStopConfirmationTarget(),
           readTarget: turnGetStopConfirmationTarget,
         });
         return null;
       }
       return turnOnStopTurn();
-    }, [
-      activeAgents.length,
-      phoneLayout,
-      turnGetStopConfirmationTarget,
-      turnOnStopTurn,
-    ]);
+    }, [phoneLayout, turnGetStopConfirmationTarget, turnOnStopTurn]);
 
     const turnWithCascade = useMemo(
       () => ({
@@ -806,11 +826,13 @@ const ChatLowerInteractionSurfacesBody = memo(
     // Read here rather than inside the dock: the same counts decide the dock's
     // Background section and the spacing of everything below it. Scoped to the
     // tile's bound host - that is the host the tile opened the session under,
-    // and a same-id chat on another machine is a different agent.
+    // and a same-id chat on another machine is a different agent. A copy opened
+    // no session, so one held there under its id is not this chat's.
+    const sessionHostId = props.access.isCopy ? null : props.hostId;
     const runningManagedCommands = useRunningManagedCommandsForChat({
       epicId: props.epicId,
       chatId: props.chatId,
-      hostId: props.hostId,
+      hostId: sessionHostId,
     });
     const runningManagedCommandCount = runningManagedCommands.length;
     // A second read rather than a bigger first one: the sets overlap, so this is
@@ -821,7 +843,7 @@ const ChatLowerInteractionSurfacesBody = memo(
     const heldManagedCommands = useHeldManagedCommandsForChat({
       epicId: props.epicId,
       chatId: props.chatId,
-      hostId: props.hostId,
+      hostId: sessionHostId,
     });
     const heldManagedCommandCount = heldManagedCommands.length;
     // A third read of the same slice, for the one thing the running list cannot
@@ -832,7 +854,7 @@ const ChatLowerInteractionSurfacesBody = memo(
     const managedCommands = useManagedCommandsForChat(
       props.epicId,
       props.chatId,
-      props.hostId,
+      sessionHostId,
     );
     const backgroundFailureToken = useMemo(
       () => failedManagedCommandPulseToken(managedCommands),
@@ -843,7 +865,7 @@ const ChatLowerInteractionSurfacesBody = memo(
     const portForwards = usePortForwardsForChat({
       epicId: props.epicId,
       chatId: props.chatId,
-      hostId: props.hostId,
+      hostId: sessionHostId,
     });
     const portForwardCount = portForwards.length;
     const backgroundVisible = chatBackgroundSectionVisible({
@@ -947,6 +969,7 @@ const ChatLowerInteractionSurfacesBody = memo(
         chrome.hotspots.sandboxes.hasContent,
       ),
       queueItemCount: props.queue.value.items.length,
+      queueFolded: chrome.queueRegion.folded,
       goalHasContent: onScreen(
         "goal",
         props.runtime.snapshotLoaded && props.codexGoal !== null,
@@ -1046,7 +1069,7 @@ const ChatLowerInteractionSurfacesBody = memo(
               model={composerModel}
               layout={approvalLayout}
             />
-            <ChildRequestStackSlot shown={requestsShown} />
+            <ChildRequestSurface shown={requestsShown} />
             {/* Hidden, never unmounted, under a subagent's conversation (see
             `subagentView`) and on the focus layout: the dock holds state a remount would lose - which
             panel is open, where it is scrolled, the Background rows' own
@@ -1085,6 +1108,7 @@ const ChatLowerInteractionSurfacesBody = memo(
                       folded={chrome.folded}
                       dockOrder={chrome.dockOrder}
                       hotspots={chrome.hotspots}
+                      queueRegion={chrome.queueRegion}
                       backgroundItems={props.backgroundItems}
                       sandboxes={sandboxes}
                       sandboxRow={sandboxRow}
@@ -1142,11 +1166,11 @@ const ChatLowerInteractionSurfacesBody = memo(
               </ComposerTopJoinContext>
             </ComposerFocusLayoutContext>
             <StopChildrenDialog
-              open={stopConfirmation?.kind === "children"}
+              open={stopKind === "children"}
               onOpenChange={(open) => {
                 if (!open) setStopConfirmation(null);
               }}
-              agents={activeAgents}
+              agents={activeAgents.length > 0 ? activeAgents : agentsAtOpen}
               onStopAll={() => {
                 setStopConfirmation(null);
                 if (!isConfirmedTurnCurrent()) return;
@@ -1163,7 +1187,7 @@ const ChatLowerInteractionSurfacesBody = memo(
               }}
             />
             <ConfirmDestructiveDialog
-              open={stopConfirmation?.kind === "turn"}
+              open={stopKind === "turn"}
               onOpenChange={(open) => {
                 if (!open) setStopConfirmation(null);
               }}
@@ -1183,6 +1207,7 @@ const ChatLowerInteractionSurfacesBody = memo(
                   setStopConfirmation({
                     ...stopConfirmation,
                     kind: "children",
+                    agentsAtOpen: activeAgents,
                   });
                   return;
                 }
@@ -1215,6 +1240,7 @@ function drawnDockFrame(
     backgroundHasContent: false,
     sandboxesHasContent: false,
     queueItemCount: 0,
+    queueFolded: content.queueFolded,
     goalHasContent: false,
   });
 }
@@ -1681,13 +1707,20 @@ function composerStandIn(
           notice={stateLine.line}
           actions={stateLine.actions}
         />
-        {showPoolActions ? <PoolChatActions model={model} /> : null}
+        {showPoolActions ? (
+          <PoolChatActions model={model} changeHost={null} />
+        ) : null}
       </ComposerSlotShell>
     );
   }
   if (showPoolActions) {
     const explanation = poolActionsExplanation(model, layout);
-    const actions = <PoolChatActions model={model} />;
+    const actions = (
+      <PoolChatActions
+        model={model}
+        changeHost={<ChatChangeHost model={model} size="default" />}
+      />
+    );
     return (
       <>
         {explanation}
@@ -2001,28 +2034,29 @@ function ComposerSurface(props: {
 }
 
 /**
- * The child agents' open permission cards, in a slot of their own above the
- * dock's line; none on a phone, nor while the requests' list is open, where
- * their rows in that list open them.
+ * The child agent's open permission that stands above the dock's line
+ * (`useStandingChild`); none while the requests' list is open. One just answered
+ * stays for its moment, when it was the last one open too.
  */
-function ChildRequestStackSlot(props: {
+function ChildRequestSurface(props: {
   readonly shown: OpenRequestsShown | null;
 }): ReactNode {
-  const phone = useIsMobileViewport();
+  const child = useStandingChild();
   const { shown } = props;
-  if (phone || shown === null || shown.line.list !== null) return null;
-  if (!shown.entries.some((entry) => entry.child !== null)) return null;
+  if (child === null || (shown !== null && shown.line.list !== null)) {
+    return null;
+  }
   return (
     <ComposerSlotShell topSpacing="normal" bottomSpacing="none">
-      <ChildRequestStack entries={shown.entries} />
+      <ChildRequestSlot entry={child} />
     </ComposerSlotShell>
   );
 }
 
 /**
- * The dock's line where the dock is not drawn: a bot's working line, and the
- * open requests' chip at its end, which lists them in a sheet. Nothing when
- * it has neither.
+ * The dock's line where the dock is not drawn: a bot's working line, and at
+ * its end the open requests' chip, which lists them in a sheet, with their
+ * arrows. Nothing when it has neither.
  */
 function DocklessLine(props: {
   readonly courier: CourierLine | null;
@@ -2039,7 +2073,10 @@ function DocklessLine(props: {
           </div>
         )}
         {requests === null ? null : (
-          <OpenRequestsSheetChip entries={requests.entries} />
+          <span className="inline-flex items-center">
+            <OpenRequestsSheetChip entries={requests.entries} />
+            <OpenRequestsStepper entries={requests.entries} />
+          </span>
         )}
       </div>
     </ComposerSlotShell>
@@ -2423,7 +2460,7 @@ function readOnlyChatNotice(
   if (reason === "access-unconfirmed") return unconfirmedAccessNotice(chatKind);
   if (reason === "access-unavailable") return unavailableAccessNotice(chatKind);
   if (reason === "task-moving") return TASK_MOVING_MESSAGE;
-  return <OlderComputerNotice hostId={reason.hostId} />;
+  return <OlderComputerNotice hostId={reason.hostId} chatKind={chatKind} />;
 }
 
 /** A moving task's chat, naming where the task goes. */
@@ -2431,19 +2468,6 @@ function TaskMovingNotice(props: { readonly epicId: string }): ReactNode {
   const toName = useTaskMoveFreeze(props.epicId)?.toName ?? null;
   if (toName === null) return TASK_MOVING_MESSAGE;
   return `This task is moving to ${toName}. You can message its bots when it is done.`;
-}
-
-/**
- * What a chat on an older computer says, naming that computer. Named here, and
- * only while it shows, so no other chat asks after its host's name.
- */
-function OlderComputerNotice(props: { readonly hostId: string }): ReactNode {
-  const reachability = useHostReachability(props.hostId);
-  const chatKind = useTileChatTitleKind();
-  return olderComputerNotice(
-    useChatTileHostLabel(reachability, props.hostId),
-    chatKind,
-  );
 }
 
 /** Report for a chat that could not be checked. */
@@ -2512,37 +2536,74 @@ function poolActionsForChat(
   return stateLine.allowsPoolActions;
 }
 
+function offerSourceOf(model: ComposerSurfaceModel): ChatOfferSource {
+  return {
+    epicId: model.composer.currentEpicId,
+    chatId: model.composer.nodeId,
+    tabId: model.viewTabId,
+    sourceHostId: model.ownerHostId,
+    sourceOwnerUserId: model.access.ownerUserId ?? undefined,
+  };
+}
+
+/** Change host in the message box's place, for whoever may move the chat. */
+function ChatChangeHost(props: {
+  readonly model: ComposerSurfaceModel;
+  readonly size: "default" | "xs";
+}): ReactNode {
+  const chat = offerSourceOf(props.model);
+  const { sourceTitle, sourceOwnerUserId } = useChatCloneOffer(chat);
+  const moves = useMayMoveChat(chat, sourceOwnerUserId);
+  const open = useOpenChangeHost();
+  if (!moves) return null;
+  return (
+    <Button
+      type="button"
+      variant="outline"
+      size={props.size}
+      onClick={() => open({ chat, name: sourceTitle, pickedHostId: null })}
+    >
+      Change host
+    </Button>
+  );
+}
+
 function PoolChatActions(props: {
   readonly compact?: boolean;
   readonly model: ComposerSurfaceModel;
+  /** `null` where the line above it already offers the move, or nobody may. */
+  readonly changeHost: ReactNode;
 }): ReactNode {
   const { viewTabId, ownerHostId, composer } = props.model;
   const { currentEpicId, nodeId } = composer;
   return (
-    <PoolComposerActions
-      compact={props.compact === true}
-      epicId={currentEpicId}
-      surfaceKey={JSON.stringify([currentEpicId, ownerHostId, nodeId])}
-      watchPlacement={null}
-      originatingChatHostId={ownerHostId}
-      releaseNamedHost={() => {
-        releaseHeldNewBotHost(currentEpicId);
-        return true;
-      }}
-      releaseNamedHostOnConnect={null}
-      afterSandboxReady={null}
-      place={(hostId) => {
-        const tabs = useEpicCanvasStore.getState();
-        if (
-          tabs.openTabOrder.includes(viewTabId) &&
-          tabs.tabsById[viewTabId]?.epicId === currentEpicId
-        ) {
-          useSurfaceHostSelectionStore
-            .getState()
-            .setSelection(newBotSurfaceKey(currentEpicId), hostId);
-        }
-      }}
-    />
+    <div className="flex flex-wrap items-center gap-2">
+      {props.changeHost}
+      <PoolComposerActions
+        compact={props.compact === true}
+        epicId={currentEpicId}
+        surfaceKey={JSON.stringify([currentEpicId, ownerHostId, nodeId])}
+        watchPlacement={null}
+        originatingChatHostId={ownerHostId}
+        releaseNamedHost={() => {
+          releaseHeldNewBotHost(currentEpicId);
+          return true;
+        }}
+        releaseNamedHostOnConnect={null}
+        afterSandboxReady={null}
+        place={(hostId) => {
+          const tabs = useEpicCanvasStore.getState();
+          if (
+            tabs.openTabOrder.includes(viewTabId) &&
+            tabs.tabsById[viewTabId]?.epicId === currentEpicId
+          ) {
+            useSurfaceHostSelectionStore
+              .getState()
+              .setSelection(newBotSurfaceKey(currentEpicId), hostId);
+          }
+        }}
+      />
+    </div>
   );
 }
 
@@ -2580,17 +2641,26 @@ function ViewerComposerSurface(props: {
         <ReadOnlyComposerNotice
           notice={model.access.readOnlyNotice}
           actions={
-            assistantTask ||
             model.access.readOnlyNotice?.startsWith(CHAT_COMPUTER_RETURN) ===
-              true ? null : (
-              <Button
-                type="button"
-                variant="outline"
-                size="xs"
-                onClick={model.composer.onClone}
-              >
-                Clone
-              </Button>
+            true ? null : (
+              // Two buttons go under the sentence in a narrow bar, as a
+              // worker's do. One stays beside it.
+              <div className="flex shrink-0 justify-end gap-2 empty:hidden max-md:has-[button+button]:basis-full @max-[36rem]/read-only-notice:has-[button+button]:basis-full">
+                {model.access.noticeOffersMove === true &&
+                model.access.readOnlyNotice !== null ? (
+                  <ChatChangeHost model={model} size="xs" />
+                ) : null}
+                {assistantTask ? null : (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    onClick={model.composer.onClone}
+                  >
+                    Clone
+                  </Button>
+                )}
+              </div>
             )
           }
         />
@@ -2643,6 +2713,7 @@ function composerSendGate(
 type ChatLiveMoveComposerBanner =
   | {
       readonly kind: "moving";
+      readonly carriedSettings: ChatRunSettings | null;
       readonly targetLabel: string | null;
     }
   | {
@@ -2692,12 +2763,14 @@ function useChatLiveMoveComposerState(
   ) {
     return {
       kind: "moving",
+      carriedSettings: liveMove.carriedSettings,
       targetLabel: liveMove.targetLabel ?? hostLabel,
     };
   }
   if (remoteTransfer) {
     return {
       kind: "moving",
+      carriedSettings: null,
       targetLabel: hostLabel,
     };
   }
@@ -2870,16 +2943,12 @@ function AwayChatActions({
   readonly visible: boolean;
   readonly onCloningChange: (cloning: boolean) => void;
 }) {
-  const chat: ChatOfferSource = {
-    epicId: model.composer.currentEpicId,
-    chatId: model.composer.nodeId,
-    tabId: model.viewTabId,
-    sourceHostId: model.ownerHostId,
-    sourceOwnerUserId: model.access.ownerUserId ?? undefined,
-  };
+  const chat = offerSourceOf(model);
   const { offer, sourceTitle, sourceOwnerUserId } = useChatCloneOffer(chat);
   const moves = useMayMoveChat(chat, sourceOwnerUserId);
   const open = useOpenChangeHost();
+  const changeHost = (): void =>
+    open({ chat, name: sourceTitle, pickedHostId: null });
   useLayoutEffect(() => {
     onCloningChange(offer.cloning);
   }, [offer.cloning, onCloningChange]);
@@ -2888,17 +2957,28 @@ function AwayChatActions({
     // Match the host selector's seven spacing units and two borders.
     <div className="col-span-full flex min-h-[calc(1.75rem+2px)] min-w-0 items-center">
       {!offer.hasOtherComputer ? (
-        <PoolChatActions model={model} compact />
+        <PoolChatActions
+          model={model}
+          compact
+          changeHost={
+            moves ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={changeHost}
+              >
+                Change host
+              </Button>
+            ) : null
+          }
+        />
       ) : (
         <Button
           type="button"
           size="sm"
           disabled={offer.cloning}
-          onClick={
-            moves
-              ? () => open({ chat, name: sourceTitle, pickedHostId: null })
-              : offer.clone
-          }
+          onClick={moves ? changeHost : offer.clone}
         >
           {moves ? "Change host" : "Clone"}
         </Button>
@@ -2911,10 +2991,13 @@ function chatEditorState(
   model: ComposerSurfaceModel,
   chatKind: ChatTitleKind,
   liveMoveBanner: ChatLiveMoveComposerBanner | null,
-  held: boolean,
+  {
+    held,
+    computerMoving,
+  }: { readonly held: boolean; readonly computerMoving: boolean },
 ) {
   // A move banner takes the status line, never the right to send.
-  const draftOnly = (model.access.awayDraft ?? null) !== null;
+  const draftOnly = computerMoving || (model.access.awayDraft ?? null) !== null;
   const away =
     liveMoveBanner === null ? (model.access.awayDraft ?? null) : null;
   const returning =
@@ -2931,7 +3014,7 @@ function chatEditorState(
     away,
     returning: returning ? CHAT_COMPUTER_RETURN : null,
     draftOnly,
-    showActions: away !== null && !returning,
+    showActions: !computerMoving && away !== null && !returning,
     sendState,
   };
 }
@@ -2953,6 +3036,23 @@ function useComposerWorkspaceControls(
   );
 }
 
+function chatComposerSeed(
+  model: ComposerSurfaceModel,
+  liveMoveBanner: ChatLiveMoveComposerBanner | null,
+) {
+  // Only the locked box borrows the source picker. Even a blank destination
+  // snapshot supersedes it and chooses its own defaults.
+  const waitingForSettings =
+    !model.runtime.snapshotLoaded && model.runtime.opening !== true;
+  const settingsSeed =
+    model.queue.editingItem?.settings ??
+    model.composer.sessionSettingsSeed ??
+    (waitingForSettings && liveMoveBanner?.kind === "moving"
+      ? liveMoveBanner.carriedSettings
+      : null);
+  return { settingsSeed, waitingForSettings };
+}
+
 function LiveChatComposer(props: {
   readonly model: ComposerSurfaceModel;
   readonly topSpacing: ChatLowerSurfaceTopSpacing;
@@ -2972,8 +3072,12 @@ function LiveChatComposer(props: {
   const sandboxSays = useContext(ChatSandboxLineContext);
   const focusLayout = useContext(ComposerFocusLayoutContext);
   const chatKind = useTileChatTitleKind();
+  const computerMoving = useContext(ChatComputerMoving);
   const { away, returning, showActions, draftOnly, sendState } =
-    chatEditorState(model, chatKind, liveMoveBanner, props.heldForComposition);
+    chatEditorState(model, chatKind, liveMoveBanner, {
+      held: props.heldForComposition,
+      computerMoving,
+    });
   const workspaceControls = useComposerWorkspaceControls(model, showActions);
   const accessWait = model.runtime.awaitsAccess;
   const chatId = model.composer.nodeId;
@@ -2982,11 +3086,20 @@ function LiveChatComposer(props: {
     () => ({ hostId: tabHostId, chatId }),
     [chatId, tabHostId],
   );
-  const onSubmitMessage = useCourierComposerSubmit({
+  const requestsSlot = useContext(OpenRequestsShownContext);
+  const submit = useCourierComposerSubmit({
     replyKey,
     editingQueuedMessage,
     submit: model.composer.onSubmitMessage,
   });
+  // A message sent is the person going on with the chat, not its requests.
+  const onSubmitMessage = useCallback<ComposerSubmit>(
+    (input) =>
+      whenTaken(submit(input), () => {
+        if (!editingQueuedMessage) leaveRequests(requestsSlot);
+      }),
+    [editingQueuedMessage, requestsSlot, submit],
+  );
   // A queued reply's quote is held out of the message box while it is edited
   // and drawn above it; the tile's save puts it back.
   const queueEditReplyQuote = useMemo(
@@ -2997,7 +3110,7 @@ function LiveChatComposer(props: {
   );
   // Status leaves subscribe to the chat directly. Keep their slot stable
   // when the surrounding surface updates for an unrelated turn change.
-  const accessPending = model.access.accessPending;
+  const accessPending = !computerMoving && model.access.accessPending;
   const onRetryAccess = model.access.onRetryAccess;
   const isLiveMoving = sendState.isLiveMoving;
   const keptAutoLate = model.composer.keptAutoLate === true;
@@ -3046,6 +3159,7 @@ function LiveChatComposer(props: {
           ownerUserId={model.access.ownerUserId ?? undefined}
         />
         <ChatComposerDeliveryStatus
+          computerMoving={computerMoving}
           offlineComputer={away}
           returning={returning}
         />
@@ -3054,6 +3168,7 @@ function LiveChatComposer(props: {
     ),
     [
       accessPending,
+      computerMoving,
       chatId,
       focusLayout,
       away,
@@ -3067,6 +3182,10 @@ function LiveChatComposer(props: {
       onRetryAccess,
       tabHostId,
     ],
+  );
+  const { settingsSeed, waitingForSettings } = chatComposerSeed(
+    model,
+    liveMoveBanner,
   );
   const composer = (
     <ChatComposerInSlot
@@ -3086,9 +3205,8 @@ function LiveChatComposer(props: {
       fallbackToGlobalMentionRoots={model.composer.fallbackToGlobalMentionRoots}
       currentEpicId={model.composer.currentEpicId}
       viewTabId={model.viewTabId}
-      settingsSeed={
-        model.queue.editingItem?.settings ?? model.composer.sessionSettingsSeed
-      }
+      settingsSeed={settingsSeed}
+      previewSettings={waitingForSettings}
       fallbackSettingsSeed={model.composer.fallbackSettingsSeed}
       defaultsSignedOutAccount={model.composer.defaultsSignedOutAccount}
       onSubmitMessage={sendState.locked ? null : onSubmitMessage}

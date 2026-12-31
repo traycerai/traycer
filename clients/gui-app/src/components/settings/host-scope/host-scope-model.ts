@@ -23,8 +23,11 @@ import {
   MINIMUM_HOST_VERSION,
   hostVersionNeedsUpdate,
 } from "@traycer-clients/shared/host-client/minimum-host-version";
-import { hostScopeNeedsUpdate } from "./host-scope-status";
-import { dialableHostEndpointFor } from "@/lib/host/transport-key";
+import {
+  dialableHostEndpointFor,
+  dialableEndpoint,
+  hostEndpointDecision,
+} from "@/lib/host/transport-key";
 import {
   hostNameFromLabel,
   UNNAMED_HOST_LABEL,
@@ -55,6 +58,7 @@ import {
  * exists in only one list renders honestly instead of being dropped or faked.
  */
 export interface HostScopeOption {
+  readonly movingFrom?: string | null;
   readonly hostId: string;
   /** Best available human name. Never a bare id unless nothing else exists. */
   readonly name: string;
@@ -213,12 +217,13 @@ export function buildHostScopeOptions(
     const item = items.get(hostId) ?? null;
     const lease = leases.get(hostId) ?? null;
     const isLocalMachine = hostId === input.localHostId;
+    const route = hostEndpointDecision(entry, input.hasLiveSession(hostId));
     const host: HostScopeOption = {
       hostId,
       name: resolveHostName(hostId, entry, item),
       isLocalMachine,
       isActive: hostId === input.activeHostId,
-      connectable: isAdministrableRoute(entry, input.hasLiveSession(hostId)),
+      connectable: dialableEndpoint(route) !== null,
       ...localLaneFacts(isLocalMachine, input),
       registered: item !== null,
       platform: item?.platform ?? (isLocalMachine ? input.localPlatform : null),
@@ -242,7 +247,7 @@ export function buildHostScopeOptions(
         input.sandboxListFailed,
       ),
     };
-    return withComputerVersion(host, input.nowMs);
+    return withComputerVersion(host, input.nowMs, route === "update-required");
   });
   const listed = new Set(hostIds);
   const unenrolled = (input.sandboxes ?? [])
@@ -259,6 +264,7 @@ export function buildHostScopeOptions(
 function withComputerVersion(
   host: HostScopeOption,
   nowMs: number,
+  directoryNeedsUpdate: boolean,
 ): HostScopeOption {
   const { entry, item, health } = host;
   // The local controller can still be replacing the previous host.
@@ -268,7 +274,7 @@ function withComputerVersion(
   const tooOld =
     entry === null
       ? hostVersionNeedsUpdate(item?.status.appVersion, MINIMUM_HOST_VERSION)
-      : hostScopeNeedsUpdate(host);
+      : directoryNeedsUpdate;
   if (!tooOld) return host;
   const remote =
     entry !== null && isRemoteHostDirectoryEntry(entry)

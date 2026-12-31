@@ -1,0 +1,46 @@
+---
+title: "Profile sync"
+description: "Use the same provider accounts and settings on several computers and sandboxes, or keep a sign-in on one computer."
+keywords: ['profile sync', 'personal', 'move to personal', 'provider account', 'local sign-in']
+---
+
+Your Tasks follow you to any device where you sign in to Traycer. To share your coding agent accounts and settings too, have each computer run **Personal**.
+
+## Move a computer to Personal
+
+<Steps>
+  <Step title="Start the move">
+    On that computer, open **Settings › Getting started** and use **Move this computer to Personal**.
+  </Step>
+  <Step title="Review the changes">
+    Check what will move, what will be replaced and what stays on this computer. What you move reaches every computer and sandbox that runs Personal.
+  </Step>
+  <Step title="Confirm">
+    When the move finishes, select **Personal** in Settings and open **Providers** to check your accounts.
+  </Step>
+</Steps>
+
+If you don't use the app on that computer, such as a build box, start from another one. Open **Settings**, click **Manage** in the environment picker, find the computer and click **Move to Personal…**.
+
+To keep separate settings on a computer, leave it on **Local**.
+
+## Use a provider account elsewhere
+
+In **Settings**, select **Personal**, open **Providers** and choose the provider.
+
+- For Claude Code, Codex, Grok, Antigravity or Kiro, open **Profiles & Limits** (**Profiles** for Antigravity), choose **Add a profile** and sign in.
+- If it uses an API key, enter the key on its **Account** tab.
+- If it signs in from a terminal, such as OpenCode, open its model picker in a bot on that computer and sign in there.
+
+A sign-in marked **Available on this computer** works only there. **Sign in to use everywhere**, when offered, adds it to the environment. To see a computer's own account, open **Profiles & Limits**, click **Choose host** and look under **Local sign-in**.
+
+## What follows you?
+
+| Item | Where it's available |
+|---|---|
+| Profiles, connectors, skills and variables in Personal | Every computer and sandbox running Personal. For secrets, see [Environments](/sandboxes-and-cloud/environments#secrets). |
+| A team's profiles and settings | That team's computers and sandboxes. |
+| A local sign-in, and tools installed on a computer | That computer. |
+| Project folders, uncommitted changes and terminals | The computer or sandbox where you opened them. |
+
+If a bot can read your messages but can't find a file, check which computer and [workspace folder](/concepts/tasks-and-workspace-folders#workspace-folder) it uses.

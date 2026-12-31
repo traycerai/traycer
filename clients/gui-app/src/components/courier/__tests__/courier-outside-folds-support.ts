@@ -562,7 +562,6 @@ export function marksSince(
     unseen: { after, upTo: DAY_TWO },
     greetedAt: null,
     teamChat: true,
-    group: false,
     authors: null,
     viewerUserId: null,
     ownerUserId: null,

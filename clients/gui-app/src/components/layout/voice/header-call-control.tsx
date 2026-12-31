@@ -2,7 +2,6 @@ import type { ReactNode } from "react";
 import { Mic, MicOff, Phone } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
-import { SWIPE_NAV_EXCLUDE_PROPS } from "@/components/layout/shell/screen-snapshot";
 import { CallLevelDot } from "@/components/layout/voice/call-level-dot";
 import { useReturnToCall } from "@/components/layout/voice/use-return-to-call";
 import { Button } from "@/components/ui/button";
@@ -14,7 +13,10 @@ import {
   useCallOffScreen,
   useCallRunning,
 } from "@/stores/voice/call-bar-on-screen-store";
-import { useVoiceSessionStore } from "@/stores/voice/voice-session-store";
+import {
+  DEFAULT_CALLED_BOT,
+  useVoiceSessionStore,
+} from "@/stores/voice/voice-session-store";
 
 /**
  * Where the app's chrome draws the control: the desktop header, the side
@@ -83,7 +85,7 @@ function CallControl(props: { readonly place: CallPlace }): ReactNode {
     useShallow((s) => ({
       phase: s.phase,
       muted: s.muted,
-      callTitle: s.callTitle ?? "the bot",
+      callTitle: s.callTitle ?? DEFAULT_CALLED_BOT,
       driver: s.driver,
     })),
   );
@@ -104,7 +106,6 @@ function CallControl(props: { readonly place: CallPlace }): ReactNode {
       data-place={place}
       // Chrome the layout editor does not edit, dimmed while it is open.
       data-layout-passive
-      {...SWIPE_NAV_EXCLUDE_PROPS}
       // No smaller than its dot and buttons: only the words give way.
       className={cn(
         "flex items-center gap-0.5 rounded-lg bg-foreground/5 p-0.5 [-webkit-app-region:no-drag]",

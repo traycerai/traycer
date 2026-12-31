@@ -245,19 +245,18 @@ describe("<CommentComposer /> pending state", () => {
 });
 
 describe("<CommentComposer /> reply flow", () => {
-  it("accepts a second submission after a successful submit that reset the editor", async () => {
-    const handleRef = createRef<CommentComposerHandle>();
+  it("accepts a second submission after a successful submit that emptied the editor", async () => {
     const onSubmit = vi.fn<SubmitHandler>(() => {
       // What the reply card does on success: empty the composer for the next
       // reply. The latch has to be released after this, not before.
-      handleRef.current?.reset();
+      composerEditorAt(0).commands.clearContent();
       return Promise.resolve();
     });
     await renderComposer({
       onSubmit,
       isPending: false,
       initialContent: null,
-      handleRef,
+      handleRef: undefined,
       focusOnMount: false,
     });
     const editor = composerEditorAt(0);

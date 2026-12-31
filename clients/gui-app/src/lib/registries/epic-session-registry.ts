@@ -32,6 +32,7 @@ export {
 export type { EpicSessionTransportCloseTrigger } from "@/stores/epics/open-epic/session-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { taskAsDrawn } from "@/stores/epics/open-epic/chats-ahead";
+import type { ClientCompatibilityRequirement } from "@traycer/protocol/framework/index";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import type { ArtifactIndexAccount } from "@/stores/epics/open-epic/runtime/process-backed-accounting-port";
 import type { ChatsSlice } from "@/stores/epics/open-epic/types";
@@ -74,6 +75,8 @@ export type EpicSessionPresentationState =
        * Such a failure is never shown with Retry, and clears by itself.
        */
       readonly unserved?: EpicSessionUnserved;
+      /** The replacement computer's refusal, while the previous task stays mounted. */
+      readonly clientUpdate?: ClientCompatibilityRequirement | "no-floor";
     };
 
 /**
@@ -321,6 +324,22 @@ export function __getOpenEpicRegistryForTests(): OpenEpicSessionRegistry {
  */
 export function getOpenEpicRegistry(): OpenEpicSessionRegistry {
   return registry;
+}
+
+/**
+ * Whether the session may speak for the epic right now: its snapshot has
+ * loaded AND its host transport is open.
+ *
+ * The RAW renderer-host transport, not the blended `connectionStatus`: that
+ * one also reads "reconnecting" while the host's cloud link is down, which is
+ * the steady state of a local-homed epic on an offline machine, and its
+ * document is still the freshest copy there is. Residual, accepted: a
+ * reachable host whose cloud link is down is still treated as an authority,
+ * which is the same lag a mounted, connected session already has.
+ */
+export function isEpicSessionLive(handle: OpenEpicStoreHandle): boolean {
+  const state = handle.store.getState();
+  return state.snapshotLoaded && state.hostTransportStatus === "open";
 }
 
 /**

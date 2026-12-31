@@ -1,3 +1,4 @@
+import { isTaskRefusal } from "../task-access";
 import type {
   EpicArtifactSync,
   EpicConversionLoss,
@@ -77,6 +78,24 @@ function isFatalClose(
   return status === "closed" && reason !== null && reason.kind === "fatalError";
 }
 
+// Preserve the transport verdict for normal sign-in recovery. Only a task
+// waiting for a committed move interprets an admitted stream's rejection.
+function signInFailure(
+  reason: FatalStreamCloseReason,
+  admitted: boolean,
+): SnapshotFetchError {
+  const { details } = reason;
+  const failure = snapshotFetchErrorFrom(details);
+  if (
+    !admitted ||
+    reason.signInVerdict !== null ||
+    details.retryable ||
+    failure.hostAccessRevoked
+  )
+    return failure;
+  return { ...failure, rejectedAfterAdmission: true };
+}
+
 function isUnavailableFatal(details: FatalErrorDetails): boolean {
   return isUnavailableEpicCode(details.code);
 }
@@ -84,6 +103,9 @@ function isUnavailableFatal(details: FatalErrorDetails): boolean {
 // Older hosts can put internal lookup details in a sign-in refusal.
 function terminalCloseMessage(details: FatalErrorDetails): string {
   switch (details.code) {
+    case "FORBIDDEN":
+    case "EPIC_ACCESS_DENIED":
+      return "You no longer have access to this task.";
     case "UNAUTHORIZED":
       return "This computer couldn't verify your sign-in. Try again.";
     case "ROOM_UNINITIALIZED":
@@ -99,7 +121,12 @@ function snapshotFetchErrorFrom(
   return {
     code: details.code,
     message: terminalCloseMessage(details),
+    ...(details.code === "UNAUTHORIZED" &&
+    details.reason === "Host access was revoked"
+      ? { hostAccessRevoked: true as const }
+      : {}),
     upgradeGuidance: details.upgradeGuidance,
+    clientCompatibilityRequirement: details.clientCompatibilityRequirement,
     localStoreRemedy: details.localStoreRemedy,
   };
 }
@@ -248,6 +275,8 @@ export interface EpicControlReplica extends Replica<
   settleChatMigrationRetry(binding: number): void;
   /** The transport leg, published so `isClean()` can read it after a detach. */
   noteTransportDetached(): void;
+  /** Counts a lane `permission-changed` event that left a role. */
+  notePermissionChange(): void;
 }
 
 /**
@@ -398,6 +427,7 @@ export function createEpicControlReplica(
   let hasFreshRootSnapshotForOpenCycle = false;
   let hasOpenedOnce = false;
   let statusCycle = 0;
+  let permissionRevision = 0;
   let observedAtMs: number | null = null;
 
   function syncCurrentConnectionStatus(): void {
@@ -616,6 +646,12 @@ export function createEpicControlReplica(
     };
   }
 
+  function wasAdmitted(control: boolean) {
+    return (
+      (control ? controlTransportStatus : recordsTransportStatus) === "open"
+    );
+  }
+
   /**
    * `ownsControlCycle` splits this handler in two, and the split is the whole
    * point of the parameter.
@@ -637,6 +673,7 @@ export function createEpicControlReplica(
   ): void {
     const { status, reason, ownsControlCycle, carriesRecords, continuity } =
       event;
+    const admitted = wasAdmitted(ownsControlCycle);
     const previousTransportStatus = transportStatus;
     recordLegTransportStatus(status, ownsControlCycle, carriesRecords);
     const cycleDurabilityState = startSubscriptionCycle(
@@ -687,7 +724,7 @@ export function createEpicControlReplica(
         // required). Surface the error so the user isn't stranded on a silent
         // "closed"; keep the revalidate as the sign-out cascade's net
         // (single-flight, a no-op once already settled).
-        publish({ snapshotFetchError: snapshotFetchErrorFrom(details) });
+        publish({ snapshotFetchError: signInFailure(reason, admitted) });
         onAuthError?.();
         return;
       }
@@ -819,9 +856,11 @@ export function createEpicControlReplica(
     // keeps every local write path valid. Losing the role entirely is the only
     // downgrade left, and it returned above.
     currentRole = role;
+    permissionRevision += 1;
     publish({
       permissionRole: role,
       confirmedPermissionRole: role,
+      permissionRevision,
       accessLost: false,
     });
   }
@@ -856,7 +895,10 @@ export function createEpicControlReplica(
               permissionRole: event.role,
               confirmedPermissionRole: event.role,
               accessLost: false,
-              ...(snapshotFetchError?.code === "INCOMPATIBLE"
+              ...(snapshotFetchError &&
+              (snapshotFetchError.code === "INCOMPATIBLE" ||
+                isTaskRefusal(snapshotFetchError.code) ||
+                snapshotFetchError.code === "UNAUTHORIZED")
                 ? { snapshotFetchError: null }
                 : null),
             });
@@ -964,6 +1006,7 @@ export function createEpicControlReplica(
       sink.publish({
         ...INITIAL_CONTROL_PROJECTION,
         statusCycle,
+        permissionRevision,
         accessLost: held.accessLost,
         epicDeleted: held.epicDeleted,
       });
@@ -975,6 +1018,11 @@ export function createEpicControlReplica(
 
     adoptSnapshotRole,
     noteControlSnapshot,
+    notePermissionChange(): void {
+      if (isDisposed()) return;
+      permissionRevision += 1;
+      publish({ permissionRevision });
+    },
 
     noteSnapshotLanded(role: PermissionRole | null): void {
       const state = sink.read();
@@ -1094,7 +1142,9 @@ export function createEpicControlReplica(
     },
 
     markMigrationRetrying(): number {
-      publish({ migration: PREPARING_MIGRATION });
+      publish({
+        migration: { ...PREPARING_MIGRATION, retryIsUnanswered: true },
+      });
       // AFTER the publish, which advanced the counter itself. The token means
       // "nothing has touched the migration slice since this flip", so it has
       // to include the flip.
@@ -1107,8 +1157,8 @@ export function createEpicControlReplica(
       // way the status lane owns the slice now, and restoring an error over a
       // running migration would be this method inventing a failure.
       //
-      // A token rather than a value comparison, because the two states are
-      // INDISTINGUISHABLE by value: `markMigrationRetrying` publishes exactly
+      // A token rather than a value comparison, because the two states SHOW
+      // alike: but for its mark, `markMigrationRetrying` publishes exactly
       // the shape a genuine `migrationStarted` publishes, deliberately, so the
       // modal does not flicker between them.
       if (migrationEventSeq !== retryToken) return;

@@ -1,3 +1,5 @@
+import { moveComputer } from "@/components/epic-canvas/__tests__/computer-move-fixture";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import type { ReactNode } from "react";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -552,7 +554,7 @@ describe("useComposerToolbarStore selection reconciliation", () => {
     ).toBe("visible-model");
   });
 
-  it("does not wait for providers.list on a host below 10.10", async () => {
+  it("does not wait for providers.list on a host without managed lines", async () => {
     seedDefault("opencode");
     harnessesData.value = { harnesses: [{ id: "opencode", available: true }] };
     modelsData.value = {
@@ -565,7 +567,7 @@ describe("useComposerToolbarStore selection reconciliation", () => {
       ],
     };
     recordNegotiatedHostManifest(TEST_HOST_ID, {
-      "providers.list": { major: 10, minor: 9 },
+      "providers.list": { major: 10, minor: 5 },
     });
 
     const { result } = renderHook(() =>
@@ -636,6 +638,7 @@ describe("useComposerToolbarStore selection reconciliation", () => {
   });
 
   it("falls back by provider order when the default is unavailable", async () => {
+    providerListData.value = { providers: [] };
     seedDefault("opencode");
     harnessesData.value = {
       harnesses: [
@@ -2023,6 +2026,32 @@ describe("useComposerToolbarStore selection reconciliation", () => {
     // The write lands in this host's bucket, never the legacy
     // pre-host-scoping fallback.
     expect(memory.legacy.lastModelByHarness).toEqual({});
+  });
+
+  it("holds the selected model while the Start page computer restarts twice", () => {
+    seedDefault("codex");
+    const previous = useAuthStore.getState().contextMetadata;
+    useAuthStore.setState({
+      contextMetadata: { userId: "owner", username: "owner" },
+    });
+    harnessesData.value = { harnesses: [{ id: "codex", available: true }] };
+    modelsData.value = { models: [modelOption("codex", "saved-model")] };
+    const live = catalogScope();
+    const { result, rerender } = renderHook(
+      (scope: ComposerToolbarCatalogScope) =>
+        useComposerToolbarStore("landing", { kind: "none" }, null, scope),
+      { initialProps: live },
+    );
+    const model = () => result.current.getState().selectedModel?.slug;
+    expect(model()).toBe("saved-model");
+    const finish = moveComputer(TEST_HOST_ID, "owner", "team");
+    for (const client of [null, live.hostClient, null]) {
+      rerender({ ...live, hostClient: client });
+      expect(model()).toBe("saved-model");
+    }
+    finish();
+    expect(model()).toBeUndefined();
+    useAuthStore.setState({ contextMetadata: previous });
   });
 
   it("detaches harness queries and command registration when inactive", () => {

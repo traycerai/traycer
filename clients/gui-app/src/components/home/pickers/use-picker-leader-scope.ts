@@ -11,6 +11,7 @@ import {
   profileDropdownMinimumRows,
   type ProfileRowAdmission,
 } from "@/components/providers/provider-profile-model";
+import { providerPackBlocksExecution } from "@/components/providers/provider-pack-readiness";
 import { guiHarnessIdToProviderId } from "@/lib/provider-ordering";
 import {
   LEADER_SCOPE_MODEL_PICKER,
@@ -107,13 +108,13 @@ export function usePickerLeaderScope(input: PickerLeaderScopeInput): void {
             const index = digit === 0 ? 9 : digit - 1;
             if (index < 0 || index >= list.length) return false;
             const target = list[index];
-            // Mirror the rail button's disabled state: a provider with no
-            // settled availability verdict yet can't be selected by click, so
-            // the ⌘-digit shortcut must not select it either. Its digit badge is
-            // hidden in that state, so dispatching here would be a silent no-op
-            // the picker resolves away. A provider merely revalidating a known
-            // verdict stays selectable, like its rail button.
-            if (harnessAvailabilityUnsettled(target.harness)) return false;
+            // Retrying a failed pack is a click action, never a digit shortcut.
+            if (
+              harnessAvailabilityUnsettled(target.harness) ||
+              (target.preparing !== null &&
+                providerPackBlocksExecution(target.preparing))
+            )
+              return false;
             stateRef.current.onEntryChange(target.harness.id);
             return true;
           },

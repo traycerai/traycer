@@ -17,7 +17,7 @@ import { fixture, type Point, nextFrames } from "./support/fixtures.ts";
 // whether a drag / double-click / triple-click selection is still there once
 // the gesture has settled, whether a keystroke survives autosave's refetch and
 // a tile resize with the SAME editor still focused - all of that is layout and
-// input dispatch, and jsdom has neither. Five claims, each on its own page
+// input dispatch, and jsdom has neither. Each case gets its own page
 // load:
 //
 //   - end-of-file context expands, collapses and expands again;
@@ -25,7 +25,11 @@ import { fixture, type Point, nextFrames } from "./support/fixtures.ts";
 //   - click-to-edit keeps drag, double-click and whole-line selections;
 //   - keystrokes land, and focus and caret survive autosave and a resize;
 //   - keys typed the moment the editor attaches land in order, the caret
-//     after them.
+//     after them;
+//   - a failed redraw leaves the next insertion and autosave in order;
+//   - Use disk discards edited rows in tracked and new files across tiles
+//     even before Git reports a new comparison;
+//   - readers reuse highlights without picking up another editor's draft.
 //
 // The input is real: mouse gestures and key presses dispatched by Chrome, not
 // simulated events.
@@ -47,7 +51,7 @@ const STABLE_FRAMES = 10;
 test.use({ viewport: { width: 1000, height: 800 } });
 
 function diffRoot(page: Page): Locator {
-  return page.locator("diffs-container");
+  return page.locator("#tile diffs-container");
 }
 
 function lineThirty(page: Page): Locator {
@@ -78,6 +82,12 @@ async function expandTrailingContext(page: Page): Promise<void> {
     lineThirty(page),
     "the expanded trailing context",
   ).toBeAttached();
+}
+
+async function reexpandAfterUseDisk(page: Page): Promise<void> {
+  // Detaching the editor leaves the expanded rows until the patch redraws.
+  await expect(lineThirty(page)).toHaveCount(0);
+  await expandTrailingContext(page);
 }
 
 /** The editable line's click point: 120px in, or the middle of a narrower line. */
@@ -199,6 +209,7 @@ interface EditorSnapshot {
   readonly lineText: string;
   readonly editableText: string;
   readonly caretOffset: number;
+  readonly insertedEnd: number | null;
   readonly caretLeft: number;
   readonly caretVisible: boolean;
   readonly scrollTop: number;
@@ -250,11 +261,36 @@ async function snapshot(
       const lineRect = line.getBoundingClientRect();
       const caretRect = caret.getBoundingClientRect();
       const viewportRect = viewport.getBoundingClientRect();
+      // The insertion can wrap onto a second visual row in a narrow split pane.
+      // Compare the glyph's position to the first glyph to exclude font leading.
+      const walker = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
+      const range = document.createRange();
+      let firstTop: number | undefined;
+      let inserted: DOMRect | undefined;
+      for (
+        let node = walker.nextNode();
+        node !== null;
+        node = walker.nextNode()
+      ) {
+        if (!(node instanceof Text) || node.length === 0) continue;
+        range.selectNodeContents(node);
+        firstTop ??= range.getBoundingClientRect().top;
+        const index = node.data.indexOf("x");
+        if (index === -1) continue;
+        range.setStart(node, index);
+        range.setEnd(node, index + 1);
+        inserted = range.getBoundingClientRect();
+        break;
+      }
+      const wrappedOffset = inserted
+        ? inserted.top - need(firstTop, "the first glyph")
+        : 0;
       return {
         lineText: line.textContent,
         editableText:
           root.querySelector('[contenteditable="true"]')?.textContent ?? "",
-        caretOffset: caretRect.top - lineRect.top,
+        caretOffset: caretRect.top - lineRect.top - wrappedOffset,
+        insertedEnd: inserted?.right ?? null,
         caretLeft: caretRect.left,
         caretVisible:
           caretRect.top >= viewportRect.top - 1 &&
@@ -583,6 +619,14 @@ test("keystrokes land, and focus and caret survive autosave and a resize", async
       `caret is offset from its line by ${String(afterResize.caretOffset)}px after width resize`,
     )
     .toBeLessThanOrEqual(1);
+  if (afterResize.insertedEnd === null)
+    throw new Error("Missing inserted x after resize");
+  expect
+    .soft(
+      Math.abs(afterResize.caretLeft + 1 - afterResize.insertedEnd),
+      "the caret should follow the inserted x in the resized pane",
+    )
+    .toBeLessThanOrEqual(1);
   expect
     .soft(
       Math.abs(afterSecondKey.scrollTop - afterResize.scrollTop),
@@ -720,4 +764,185 @@ test("keys typed the moment the editor attaches land in order, the caret after t
     afterTyping.character,
     `the caret sits at character ${String(afterTyping.character)} (${afterTyping.distance.toFixed(1)}px off it), not after the typed "${typed}"`,
   ).toBe(attached.character + typed.length);
+});
+
+test("a redraw failure in an editable diff preserves the next insertion and autosave", async ({
+  page,
+}) => {
+  await openEditor(page);
+  const { lineText, character } = await lineCaret(page);
+  const expected =
+    lineText.slice(0, character) + "abc" + lineText.slice(character);
+  const errors: string[] = [];
+  page.on("console", (msg) => {
+    if (msg.text().includes("[diffs/editor] redraw failed"))
+      errors.push(msg.text());
+  });
+  await lineThirty(page).evaluate((line) => {
+    const replace = line.replaceChildren.bind(line);
+    line.replaceChildren = () => {
+      line.replaceChildren = replace;
+      throw new Error("test diff redraw failed");
+    };
+  });
+  await page.keyboard.type("abc");
+  await expect(testState(page)).toHaveAttribute("data-line", expected);
+  await expect(lineThirty(page)).toHaveText(expected);
+  await expect(testState(page)).toHaveAttribute("data-saved-line", expected);
+  expect(errors).toHaveLength(1);
+});
+
+for (const kind of ["expanded", "untracked"]) {
+  test(`Use disk discards a draft in an ${kind} diff before the Git comparison changes`, async ({
+    page,
+  }) => {
+    if (kind === "expanded") await openEditor(page);
+    else {
+      await page.goto(fixture("diff-edit-focus") + "?untracked");
+      await expect(lineThirty(page)).toBeAttached();
+      const point = await lineClickPoint(page);
+      await page.mouse.click(point.x, point.y);
+      await expect(diffRoot(page).locator("[data-caret]")).toBeAttached();
+    }
+    const state = testState(page);
+    await page.locator("#rewrite").dispatchEvent("click");
+    await page.keyboard.type("a");
+    await expect(state).toHaveAttribute("data-status", "conflict");
+    const disk = await state.getAttribute("data-saved");
+    if (!disk?.startsWith("agent-")) throw new Error("Missing outside edit");
+    await page.locator("#use-disk").click();
+    await expect(state).toHaveAttribute("data-status", "clean");
+    await expect(state).toHaveAttribute("data-model", disk);
+    await expect(
+      diffRoot(page).locator('[contenteditable="true"]'),
+    ).toHaveCount(0);
+    if (kind === "expanded") await reexpandAfterUseDisk(page);
+    await lineThirty(page).click({ position: { x: 120, y: 8 } });
+    await expect(diffRoot(page).locator("[data-caret]")).toBeAttached();
+    const { character } = await lineCaret(page);
+    const text = disk.split("\n")[29];
+    expect(await lineThirty(page).textContent()).toBe(text);
+    await page.keyboard.type("h");
+    const edited = text.slice(0, character) + "h" + text.slice(character);
+    const expected = disk.replace(text, edited);
+    await expect(lineThirty(page)).toHaveText(edited);
+    await expect(state).toHaveAttribute("data-model", expected);
+    await expect(state).toHaveAttribute("data-saved", expected);
+    await expect(state).toHaveAttribute("data-status", "clean");
+  });
+}
+
+test("reopening an unedited comparison sends no diff to the worker", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    window.Worker = class extends Worker {
+      constructor(...args: ConstructorParameters<typeof Worker>) {
+        super(...args);
+        this.postMessage = new Proxy(this.postMessage.bind(this), {
+          apply(send, worker: Worker, values: [message: { type: string }]) {
+            if (values[0].type === "diff") {
+              const data = document.documentElement.dataset;
+              data.diffRequests = String(Number(data.diffRequests ?? 0) + 1);
+            }
+            Reflect.apply(send, worker, values);
+          },
+        });
+      }
+    };
+  });
+  await page.goto(fixture("diff-edit-focus") + "?cache");
+  const colored = diffRoot(page)
+    .locator('[data-additions] [data-line="24"] span[style]')
+    .first();
+  await expect(colored).toBeAttached();
+  const root = await diffRoot(page).elementHandle();
+  const requests = () =>
+    page.locator("html").getAttribute("data-diff-requests");
+  const first = await requests();
+  expect(Number(first)).toBeGreaterThan(0);
+  await page.locator("#reopen").click();
+  await expect.poll(() => root.evaluate((el) => el.isConnected)).toBe(false);
+  await expect(colored).toBeAttached();
+  expect(await requests()).toBe(first);
+
+  await expandTrailingContext(page);
+  await expect(lineThirty(page).locator("span[style]").first()).toBeAttached();
+  const expanded = await requests();
+  const point = await lineClickPoint(page);
+  await page.mouse.click(point.x, point.y);
+  await expect(diffRoot(page).locator("[data-caret]")).toBeAttached();
+  expect(await requests()).toBe(expanded);
+});
+
+test("a second tile reads the comparison without the first tile's edits", async ({
+  page,
+}) => {
+  await page.goto(fixture("diff-edit-focus") + "?cache");
+  await expandTrailingContext(page);
+  const point = await lineClickPoint(page);
+  await page.mouse.click(point.x, point.y);
+  await expect(diffRoot(page).locator("[data-caret]")).toBeAttached();
+  await page.locator("#rewrite").dispatchEvent("click");
+  await page.keyboard.type("abc");
+  await expect(testState(page)).toHaveAttribute("data-status", "conflict");
+  await page.locator("#peer-open").click();
+  const peer = page.locator("#peer diffs-container");
+  await peer.locator(TRAILING_EXPANDER).first().click();
+  await expect(peer.locator(LINE_30)).toHaveText("const outside30 = 30;");
+  await expect(lineThirty(page)).toContainText("abc");
+});
+
+test("Use disk from a second tile retires the editor holding the discarded draft", async ({
+  page,
+}) => {
+  await page.goto(fixture("diff-edit-focus") + "?cache");
+  await expandTrailingContext(page);
+  const point = await lineClickPoint(page);
+  await page.mouse.click(point.x, point.y);
+  await expect(diffRoot(page).locator("[data-caret]")).toBeAttached();
+  await page.locator("#peer-open").click();
+  await page
+    .locator('#peer [data-additions] [data-content] > [data-line="24"]')
+    .click();
+  await lineThirty(page).click();
+  await page.locator("#rewrite").dispatchEvent("click");
+  await page.keyboard.type("abc");
+  const state = testState(page);
+  await expect(state).toHaveAttribute("data-status", "conflict");
+  const disk = await state.getAttribute("data-saved");
+  if (!disk?.startsWith("agent-")) throw new Error("Missing outside text");
+  await page
+    .locator("#second")
+    .getByRole("button", { name: "Conflict" })
+    .click();
+  const useDisk = page
+    .getByRole("dialog")
+    .getByRole("button", { name: "Use disk", exact: true });
+  await expect(useDisk).toBeVisible();
+  // Start a shared file read without an outside pointer press dismissing the menu.
+  const peer = page.locator("#peer diffs-container");
+  await peer.locator(TRAILING_EXPANDER).first().dispatchEvent("click");
+  await expect(peer.locator(LINE_30)).toHaveText("const outside30 = 30;");
+  await useDisk.click();
+  expect(await state.getAttribute("data-attach-count")).toBe("1");
+  await expect(state).toHaveAttribute("data-status", "clean");
+  await expect(diffRoot(page).locator('[contenteditable="true"]')).toHaveCount(
+    0,
+  );
+  await expect(state).toHaveAttribute("data-model", disk);
+  await page.locator("#rewrite").dispatchEvent("click");
+  const newest = "agent-" + disk.replace("outside30", "newer30");
+  await expect(state).toHaveAttribute("data-saved", newest);
+  await reexpandAfterUseDisk(page);
+  await expect(lineThirty(page)).toHaveText("const newer30 = 30;");
+  await lineThirty(page).click({ position: { x: 1, y: 8 } });
+  await expect(diffRoot(page).locator("[data-caret]")).toBeAttached();
+  await expect(lineThirty(page)).toHaveText("const newer30 = 30;");
+  await expect(state).toHaveAttribute("data-model", newest);
+  await page.keyboard.type("h");
+  const expected = newest.replace("const newer30", "hconst newer30");
+  await expect(lineThirty(page)).toHaveText("hconst newer30 = 30;");
+  await expect(state).toHaveAttribute("data-model", expected);
+  await expect(state).toHaveAttribute("data-saved", expected);
 });

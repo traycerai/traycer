@@ -159,6 +159,7 @@ describe("Find (item 2, item 6)", () => {
   it.each([
     { query: "Pin breakdown", area: "chat", region: "contextUsage" },
     { query: "Ring only", area: "chat", region: "contextUsage" },
+    { query: "Beside", area: "chat", region: "messageButtons" },
     { query: "Cache read", area: "chat", region: "contextUsage" },
     { query: "Remaining", area: "statusBar", region: "usageLimits" },
   ] as const)(
@@ -184,6 +185,27 @@ describe("Find (item 2, item 6)", () => {
       expect(rowExpanded(region)).toBe(true);
     },
   );
+
+  it("focuses a placement option instead of the changed row's reset button", async () => {
+    useLayoutStore
+      .getState()
+      .setArrangement({ ...DEFAULT_ARRANGEMENT, tabStripPlacement: "top" });
+    render(<Harness />);
+    fireEvent.change(filterInput(), { target: { value: "Placement" } });
+    fireEvent.keyDown(filterInput(), { key: "Enter" });
+    await act(async () => {
+      await new Promise<void>((resolve) =>
+        requestAnimationFrame(() => resolve()),
+      );
+    });
+
+    expect(
+      document.activeElement
+        ?.closest("fieldset")
+        ?.closest("[data-settings-anchor]")
+        ?.getAttribute("data-settings-anchor"),
+    ).toBe("layout-tab-strip-placement");
+  });
 
   it("draws the highlighted name, the area breadcrumb and the current-state detail", () => {
     render(<Harness />);

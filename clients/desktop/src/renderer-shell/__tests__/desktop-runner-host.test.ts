@@ -989,6 +989,7 @@ function buildFakeBridge(
       getHostControllerStatus: async () => {
         throw new Error("getHostControllerStatus not used in test");
       },
+      reopenForHostUpdate: vi.fn(async () => undefined),
       convergeReady: async () => {
         throw new Error("convergeReady not used in test");
       },
@@ -1371,6 +1372,27 @@ describe("DesktopRunnerHost sandbox setup build adapters", () => {
       "env-1",
       "build-1",
       7,
+    );
+  });
+});
+
+describe("DesktopRunnerHost list read attribution", () => {
+  it("forwards caller and reason to the preload for sandbox and registered-host lists", async () => {
+    const fake = buildFakeBridge(null);
+    const listSandboxes = vi.spyOn(fake.bridge, "listSandboxes");
+    const listRegisteredHosts = vi.spyOn(fake.bridge, "listRegisteredHosts");
+    const host = new DesktopRunnerHost({
+      bridge: fake.bridge,
+      signInUrl: "https://auth.example.invalid/sign-in",
+    });
+
+    await host.listSandboxes("bearer", "capacity-wake:timer");
+    await host.listRegisteredHosts("bearer", "desktop-window:user-action");
+
+    expect(listSandboxes).toHaveBeenCalledWith("bearer", "capacity-wake:timer");
+    expect(listRegisteredHosts).toHaveBeenCalledWith(
+      "bearer",
+      "desktop-window:user-action",
     );
   });
 });

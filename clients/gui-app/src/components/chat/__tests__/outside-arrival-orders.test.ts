@@ -612,7 +612,8 @@ function openGate(order: string, question: boolean): History {
 }
 
 // Only the external steer has been acknowledged. A local row may already
-// follow it in display order, or appear before the marker snapshot arrives.
+// follow it in display order, or appear before the marker snapshot arrives. A
+// queued send is a row of the queue panel, so it adds none here.
 it("keeps open questions and approvals when another send follows a late event", () => {
   const read = screenReader();
   function verify(
@@ -638,7 +639,9 @@ it("keeps open questions and approvals when another send follows a late event", 
         rows.map((r) => r.count || r.key),
         context,
       ).toEqual(
-        withLocal && kind !== "none" ? [...expected, "local"] : expected,
+        withLocal && kind !== "none" && kind !== "queued"
+          ? [...expected, "local"]
+          : expected,
       );
     };
     try {

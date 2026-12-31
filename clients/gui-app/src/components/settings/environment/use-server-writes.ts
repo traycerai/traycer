@@ -55,7 +55,8 @@ interface ServerWrites<
 }
 
 type Action =
-  | { readonly kind: "switch" | "reverted" | "remove" }
+  | { readonly kind: "switch" | "reverted" }
+  | { readonly kind: "remove"; readonly disconnects: boolean }
   | {
       readonly kind: "disconnect";
       readonly key: string;
@@ -104,6 +105,19 @@ function usePendingServerWrite(
 ) {
   return useStore(serverWrites, (writes) =>
     writes.find((write) => matches(write) && write.serverId === serverId),
+  );
+}
+
+export function useAnyServerWritePending(
+  servers: readonly ConfigurationConnectorServer[],
+): boolean {
+  const { matches } = useWriteScope(useConfigurationEnvironmentId());
+  return useStore(serverWrites, (writes) =>
+    writes.some(
+      (write) =>
+        matches(write) &&
+        servers.some((server) => write.serverId === server.serverId),
+    ),
   );
 }
 
@@ -228,7 +242,8 @@ function useServerWriteSlot(environmentId: string | null) {
       }
       // The service has answered. Only the server's removal can still be
       // waiting for a list read, so let the service show its new standing.
-      if (action.kind === "disconnect") replace({ kind: "remove" });
+      if (action.kind === "disconnect")
+        replace({ kind: "remove", disconnects: true });
       void joinActiveConnectorReads(
         queries,
         environmentId,
@@ -475,18 +490,25 @@ export function useServerSwitch<Server extends EnvironmentMcpServer>(
 }
 
 /** A server's removal: one write at a time, from the press to its answer. */
-export function useServerRemoval(row: ServerWrites) {
+export function useServerRemoval(
+  row: ServerWrites & { readonly onRemoveError?: () => void },
+) {
   const { remove } = useConfigurationMcpServerMutations();
   const fencedRemove = useFencedMcpServerRemove();
   const environmentId = useConfigurationEnvironmentId();
   const slot = useServerWriteSlot(environmentId);
-  const removing =
-    usePendingServerWrite(slot.matches, row.server.serverId)?.action.kind ===
-    "remove";
+  const action = usePendingServerWrite(
+    slot.matches,
+    row.server.serverId,
+  )?.action;
+  const removing = action?.kind === "remove";
   /** `disconnects` where the press was the connector's Disconnect. */
   const removeServer = (disconnects: boolean, onSettled: () => void): void => {
     if (environmentId === null) return;
-    const press = slot.take(row.server.serverId, { kind: "remove" });
+    const press = slot.take(row.server.serverId, {
+      kind: "remove",
+      disconnects,
+    });
     if (press === null) return;
     const { fence } = row;
     const failedLine = disconnects
@@ -503,6 +525,7 @@ export function useServerRemoval(row: ServerWrites) {
     )
       .then((result) => row.onIssue(typedWriteIssue(result, failedLine)))
       .catch(() => {
+        row.onRemoveError?.();
         // An unfenced removal that failed says so in a toast of its own.
         if (fence !== null) row.onIssue({ kind: "refused", line: failedLine });
       })
@@ -511,5 +534,9 @@ export function useServerRemoval(row: ServerWrites) {
         onSettled();
       });
   };
-  return { removing, removeServer };
+  return {
+    removing,
+    disconnecting: removing && action.disconnects,
+    removeServer,
+  };
 }

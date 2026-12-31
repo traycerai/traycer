@@ -301,6 +301,8 @@ export class MockRunnerHost implements IRunnerHost {
   // Browser-tab flavoured, like `fileSave` below: a tab's own clipboard takes
   // images, so image-copy affordances render by default in tests.
   readonly canCopyImages: boolean = true;
+  // A tab answers a clipboard read with a permission prompt.
+  readonly readsClipboardQuietly: boolean = false;
   readonly openedExternalLinks: string[] = [];
   readonly notificationsSent: Array<{
     readonly title: string;
@@ -916,30 +918,40 @@ export class MockRunnerHost implements IRunnerHost {
     );
   }
 
-  async getSandboxCosts(bearerToken: string): Promise<SandboxCostsFetchResult> {
+  async getSandboxCosts(
+    bearerToken: string,
+    timezone: string | null,
+  ): Promise<SandboxCostsFetchResult> {
     const stored = await this.tokenStore.get();
     if (stored === null || stored.token !== bearerToken)
       return { kind: "unauthorized" };
     const userId = stored.user.id;
-    return readSandboxCostsForAccount(this.serverBaseUrl, null, {
-      userId,
-      bearerToken,
-      isCurrent: async () => {
-        const current = await this.tokenStore.get();
-        return current?.token === bearerToken && current.user.id === userId;
+    return readSandboxCostsForAccount(
+      this.serverBaseUrl,
+      null,
+      {
+        userId,
+        bearerToken,
+        isCurrent: async () => {
+          const current = await this.tokenStore.get();
+          return current?.token === bearerToken && current.user.id === userId;
+        },
       },
-    });
+      timezone,
+    );
   }
 
   getSandboxCost(
     bearerToken: string,
     sandboxId: string,
+    timezone: string | null,
   ): Promise<SandboxCostFetchResult> {
     return fetchSandboxCostViaHttp(
       this.serverBaseUrl,
       bearerToken,
       null,
       sandboxId,
+      timezone,
     );
   }
 

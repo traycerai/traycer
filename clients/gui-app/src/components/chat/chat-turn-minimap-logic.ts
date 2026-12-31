@@ -1,4 +1,9 @@
 import {
+  isWrittenByPerson,
+  outsideCategory,
+} from "@traycer/protocol/persistence/chat-transcript/outside-activity";
+import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
+import {
   isPersonReactionEntry,
   personReactionOfRow,
 } from "@/lib/chat/person-reaction-rows";
@@ -279,6 +284,59 @@ export function resolveChatTurnMinimapCurrentIndex(
   return bestIndex;
 }
 
+/** Where the turns of the chat's rows stand in a saved picture of them. */
+export interface ChatTurnMinimapPicturePlace {
+  /** The rows the list holds, as a range of the chat's rows. Empty when the
+   *  chat's rows have none of them. */
+  readonly sliceRange: { readonly start: number; readonly end: number };
+  /** Where a chat row is in the picture, or `null` where it is not drawn. */
+  readonly pictureIndex: (rowIndex: number) => number | null;
+}
+
+/**
+ * Finds the chat's rows in a saved picture by key: the picture can lack rows
+ * and draw others in their place, so an index into one says nothing about the
+ * other. One per rail. It keeps the last pair's lookup, which every scroll
+ * event over the same picture reads.
+ */
+export function createChatTurnMinimapPicturePlacer(): (
+  rows: ReadonlyArray<TranscriptListRow>,
+  picture: ReadonlyArray<TranscriptListRow>,
+  /** The part of the picture the list holds, `[start, end)`. */
+  held: { readonly start: number; readonly end: number },
+) => ChatTurnMinimapPicturePlace {
+  let last: {
+    readonly rows: ReadonlyArray<TranscriptListRow>;
+    readonly picture: ReadonlyArray<TranscriptListRow>;
+    readonly inRows: ReadonlyMap<string, number>;
+    readonly inPicture: ReadonlyMap<string, number>;
+  } | null = null;
+  return (rows, picture, held) => {
+    if (last === null || last.rows !== rows || last.picture !== picture) {
+      last = {
+        rows,
+        picture,
+        inRows: new Map(rows.map((row, index) => [row.key, index])),
+        inPicture: new Map(picture.map((row, index) => [row.key, index])),
+      };
+    }
+    const { inRows, inPicture } = last;
+    const drawn = picture
+      .slice(held.start, held.end)
+      .flatMap((row) => inRows.get(row.key) ?? []);
+    const first = drawn.at(0);
+    const end = drawn.at(-1);
+    return {
+      sliceRange:
+        first === undefined || end === undefined
+          ? { start: 0, end: 0 }
+          : { start: first, end: end + 1 },
+      pictureIndex: (rowIndex) =>
+        inPicture.get(rows.at(rowIndex)?.key ?? "") ?? null,
+    };
+  };
+}
+
 export const CHAT_TURN_MINIMAP_PREVIEW_MAX_CHARS = 200;
 const PREVIEW_SOURCE_SCAN_LIMIT = 16_384;
 const WHITESPACE_RE = /\s/;
@@ -340,17 +398,31 @@ export interface ChatTurnMinimapItem extends MinimapListEntry {
 }
 
 /**
+ * Whether the index says an unloaded user row is a service's event. Its `end`
+ * can be a service's notice, an answer to a request or a person's message the
+ * agent never got, and an older host says nothing: those rows are known once
+ * they load.
+ */
+function isServiceEventEntry({ outside }: RowSkeletonEntry): boolean {
+  return outside?.kind === "arrival" && !isWrittenByPerson(outside.category);
+}
+
+/**
  * Whether a row is a HUMAN-sent user turn - the only kind the rail lists. A
  * person's reaction is no turn of theirs: it is a mark under a bot's message.
+ * Nor is an event a connected service sent, though its row has the user role.
  * Answerable for unhydrated rows too: the skeleton carries `role`,
  * `sentByAgent` and `preview` precisely so the minimap can list a turn whose
  * body has not arrived (see `row-skeleton.ts`).
  */
 function isHumanUserRow(row: TranscriptListRow): boolean {
   if (row.kind === "hydrated") {
+    const { role, agentSenderInfo, externalMessage } = row.model;
     return (
-      row.model.role === "user" &&
-      row.model.agentSenderInfo === null &&
+      role === "user" &&
+      agentSenderInfo === null &&
+      (externalMessage === undefined ||
+        isWrittenByPerson(outsideCategory(externalMessage))) &&
       personReactionOfRow(row.model) === null
     );
   }
@@ -359,6 +431,7 @@ function isHumanUserRow(row: TranscriptListRow): boolean {
     row.entry !== null &&
     row.entry.role === "user" &&
     row.entry.sentByAgent !== true &&
+    !isServiceEventEntry(row.entry) &&
     !isPersonReactionEntry(row.entry)
   );
 }

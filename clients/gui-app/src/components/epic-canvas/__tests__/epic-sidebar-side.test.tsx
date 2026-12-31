@@ -60,8 +60,13 @@ vi.mock("@/components/epic-canvas/sidebar/epic-sidebar-rail", () => ({
 }));
 
 vi.mock("@/lib/epic-selectors", () => ({
+  useEpicShown: () => true,
   useEpicSnapshotLoaded: () => true,
   useEpicSnapshotFetchError: () => null,
+}));
+
+vi.mock("@/components/chat-role-change/task-chats-window", () => ({
+  TaskChatsWindowMount: () => null,
 }));
 
 // EpicSurface's own dependencies, stubbed the same minimal way

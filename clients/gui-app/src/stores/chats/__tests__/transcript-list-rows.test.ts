@@ -3295,15 +3295,6 @@ describe("the carried skeleton through a void", () => {
       return unstoredRow(harness, sent.messageId, "Sent");
     }
 
-    function hostQueued(): ChatMessageModel {
-      const harness = createWaitingSendHarness();
-      harness.open(true);
-      const sent = harness.send("on its way");
-      harness.ack(sent.clientActionId, "accepted");
-      harness.queueAdd(sent.messageId, 3000);
-      return unstoredRow(harness, sent.messageId, "Sent");
-    }
-
     function unstoredRow(
       harness: WaitingSendHarness,
       messageId: string,
@@ -3318,7 +3309,6 @@ describe("the carried skeleton through a void", () => {
     const CASES: ReadonlyArray<readonly [string, () => ChatMessageModel]> = [
       ["an unacknowledged copy (Sending)", unacknowledgedCopy],
       ["an acknowledged copy (Sent)", acknowledgedCopy],
-      ["a message the host's queue holds (Sent)", hostQueued],
     ];
 
     it.each(CASES)(

@@ -1,3 +1,6 @@
+import { useMoveActivities } from "./move-activity";
+import type { EnvironmentStatusResponseV14 } from "@traycer/protocol/host/environment-schemas";
+import { useSettingsHostScopeStore } from "./settings-host-scope-store";
 import type { OnePlanMoveIntent } from "@traycer-clients/shared/environment/one-plan-move";
 import { useSettingsDefaultHostId } from "@/components/settings/settings-default-host";
 import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
@@ -11,12 +14,13 @@ import {
 import type { MoveProgressDialogTarget } from "@/stores/settings/move-progress-dialog-store";
 import {
   UNRESOLVED_PICK,
+  environmentPickValue,
   type EnvironmentPick,
-  type ConfigurationPick,
 } from "@/lib/settings-environment-pages";
 
 /** Only these facts about an unanswered move travel with the window's pick. */
 export interface SavedMove extends OnePlanMoveIntent {
+  readonly attemptId?: string;
   /** Preserves the one-plan restart view. The outcome is still unknown. */
   readonly planId?: string;
   readonly hostName: string;
@@ -30,15 +34,24 @@ export interface SavedMove extends OnePlanMoveIntent {
 export interface ConfirmedMove {
   readonly hostId: string;
   readonly act: number;
-  readonly configuration: ConfigurationPick;
+  readonly configuration: Exclude<EnvironmentPick, { kind: "unresolved" }>;
   readonly commitGeneration: number;
+  readonly joiningClaimName?: string;
 }
 
 /** The press owns navigation. A later pick can supersede it without cancelling the move. */
 export interface PendingMove {
+  /** Review labels are available only in the pressing window. */
+  readonly githubLogins?: ReadonlyMap<string, string>;
   readonly move: SavedMove;
-  /** While execute is live only a reload should start a status watch. */
+  /** Watch during execute too, but let its reply decide the commit. */
   readonly executing?: boolean;
+  readonly committed?: boolean;
+  readonly observing?: boolean;
+  readonly onResolved?: (
+    landed: boolean,
+    application: MoveProgressDialogTarget["application"],
+  ) => boolean;
   readonly userId: string;
   readonly act: number;
   /** Only in the pressing window, never persisted. */
@@ -56,8 +69,8 @@ interface InFlightMoveStart {
  * WHICH CONFIGURATION Settings ▸ Environment is showing: Personal, a team, or
  * a Local row (a computer whose settings have not moved).
  *
- * Beside `settings-host-scope-store` and independent of it: the Environment
- * dropdown picks what you edit, the Host picker what machine you look at.
+ * Choosing a different environment returns the editors to shared settings.
+ * Automatic placement leaves the host selection with `settings-host-scope-store`.
  * Kept per window, as that store is. `pick`, with the computer the window
  * shows inside its configuration, is saved per window and per account by
  * `SettingsEnvironmentPickPersistLifecycleBridge`, so it survives a reload.
@@ -89,6 +102,8 @@ interface SettingsEnvironmentPickState {
   readonly acts: number;
   readonly pendingMoves: readonly PendingMove[];
   readonly confirmedMove: ConfirmedMove | null;
+  /** Binding confirmation may finish before the destination list's first read. */
+  readonly arrival: ConfirmedMove | null;
   readonly followMove: (move: ConfirmedMove) => void;
   /** The last Confirm on each computer, independent of later navigation. */
   readonly moveActs: ReadonlyMap<string, number>;
@@ -127,6 +142,74 @@ interface SettingsEnvironmentPickState {
   ) => void;
 }
 
+/** The same press owns both the pick and the selected computer across Overview remounts. */
+export function currentConfirmedMove(
+  state: SettingsEnvironmentPickState,
+): ConfirmedMove | null {
+  const move = state.confirmedMove;
+  return move !== null &&
+    move.configuration === state.pick &&
+    move.act === state.acts &&
+    state.moveActs.get(move.hostId) === move.act
+    ? move
+    : null;
+}
+
+/** A pending Personal claim can show progress, but cannot supply a serving row. */
+export function hostWhileMembershipLoads(
+  state: SettingsEnvironmentPickState,
+): string | undefined {
+  const move = state.arrival;
+  return move &&
+    move.configuration === state.pick &&
+    move.act === state.acts &&
+    state.moveActs.get(move.hostId) === move.act &&
+    move.joiningClaimName === undefined
+    ? move.hostId
+    : undefined;
+}
+
+/**
+ * Lists and ownership labels can lag even a successful reconnect. A cloud
+ * binding proves the exact destination after its status arrives. Local has
+ * no binding of its own (it shares Personal's), so a matching status cannot
+ * release the pick to an unversioned list. Only a later move or act can.
+ */
+export function reconcileHostPlacement(
+  owner: { readonly hostId: string; readonly act: number },
+  pick: EnvironmentPick,
+  status: EnvironmentStatusResponseV14 | null,
+  bindingCurrent: (() => boolean) | undefined,
+): boolean {
+  const store = useSettingsEnvironmentPickStore;
+  const state = store.getState();
+  if (state.acts !== owner.act) return false;
+  const confirmed = currentConfirmedMove(state);
+  if (confirmed === null) return true;
+  if (
+    owner.hostId !== confirmed.hostId ||
+    status === null ||
+    status.moveDestination !== null ||
+    status.sharingGeneration === null ||
+    status.sharingGeneration < confirmed.commitGeneration
+  )
+    return false;
+  if (
+    status.sharingGeneration === confirmed.commitGeneration &&
+    (pick.kind === "local" ||
+      environmentPickValue(pick) !==
+        environmentPickValue(confirmed.configuration))
+  )
+    return false;
+  if (
+    pick.kind !== "local" &&
+    (status.principal?.kind !== pick.kind || !bindingCurrent?.())
+  )
+    return false;
+  store.setState({ confirmedMove: null });
+  return true;
+}
+
 let endsFollowsOnAccountChange = false;
 
 /**
@@ -156,6 +239,7 @@ function endFollowsOnAccountChange(): void {
         moveActs: new Map(),
         inFlightMoves: new Map(),
         confirmedMove: null,
+        arrival: null,
         pendingMoves: [],
       }));
     }
@@ -182,10 +266,11 @@ export const useSettingsEnvironmentPickStore =
     acts: 0,
     pendingMoves: [],
     confirmedMove: null,
+    arrival: null,
     followMove: (move) =>
       set((state) =>
         state.acts === move.act
-          ? { pick: move.configuration, confirmedMove: move }
+          ? { pick: move.configuration, confirmedMove: move, arrival: move }
           : state,
       ),
     moveActs: new Map(),
@@ -249,14 +334,26 @@ export const useSettingsEnvironmentPickStore =
       set((state) => ({
         pendingMoves: state.pendingMoves.filter((entry) => entry !== pending),
       })),
-    setPick: (pick) =>
+    setPick: (pick) => {
+      const previous = get();
+      const from = previous.pick ?? previous.defaultPick;
+      if (
+        environmentPickValue(from) !==
+        environmentPickValue(pick ?? previous.defaultPick)
+      )
+        useSettingsHostScopeStore.getState().editEnvironment();
       set((state) => ({
         pick: computerPick(pick),
         acts: state.acts + 1,
         confirmedMove: null,
-      })),
+      }));
+    },
     setPickUnprompted: (pick) =>
-      set({ pick: computerPick(pick), confirmedMove: null }),
+      set((state) =>
+        pick?.kind === "personal" && currentConfirmedMove(state) !== null
+          ? state
+          : { pick: computerPick(pick), confirmedMove: null },
+      ),
     startFollow: () => {
       endFollowsOnAccountChange();
       const act = get().acts + 1;
@@ -295,9 +392,20 @@ export function activePendingMoveForHost(
   if (userId === null || userId.length === 0) return null;
   return (
     state.pendingMoves.find(
-      (entry) => entry.userId === userId && entry.move.hostId === hostId,
+      (entry) =>
+        entry.userId === userId &&
+        entry.move.hostId === hostId &&
+        blocksMove(entry),
     ) ?? null
   );
+}
+
+/** After silence the old observer can still reconcile, until the next press supersedes it. */
+function blocksMove(entry: PendingMove): boolean {
+  if (entry.executing === true || entry.move.attemptId === undefined)
+    return true;
+  const activity = useMoveActivities.getState().get(entry.move.attemptId);
+  return activity !== undefined && !activity.silent;
 }
 
 /** Whether `hostId` has an active confirm or unresolved pending move for `userId`. */
@@ -316,6 +424,7 @@ export function hasActiveMoveForHost(
   return state.pendingMoves.some(
     (entry) =>
       entry.move.hostId === hostId &&
+      blocksMove(entry) &&
       (userId === null || userId.length === 0 || entry.userId === userId),
   );
 }
@@ -340,6 +449,7 @@ export function progressTargetFromPendingMove(
   return {
     hostId: move.hostId,
     hostName: move.hostName,
+    attemptId: move.attemptId,
     acceptanceId: move.acceptanceId,
     ...(move.planId === undefined ? {} : { planId: move.planId }),
     commitGeneration: move.commitGeneration,

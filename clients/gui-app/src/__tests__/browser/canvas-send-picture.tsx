@@ -407,6 +407,7 @@ function ComposerCards(): ReactNode {
       onRemove={null}
       imageFetcher={imageFetcher}
       sessionObjectUrl={sessionObjectUrl}
+      opensIn={null}
     />
   ));
 }

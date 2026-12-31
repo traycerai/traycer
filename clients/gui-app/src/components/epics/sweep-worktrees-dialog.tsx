@@ -1,4 +1,3 @@
-import type { UseMutateFunction } from "@tanstack/react-query";
 import {
   useCallback,
   useEffect,
@@ -254,6 +253,7 @@ export function SweepWorktreesDialog(props: SweepWorktreesDialogProps) {
     setSessionOutcomes,
   });
   applyInUseConsentDrop({
+    selectionKey,
     previousInUseByPath,
     rows,
     checkOverrides,
@@ -335,7 +335,7 @@ export function SweepWorktreesDialog(props: SweepWorktreesDialogProps) {
       hostId,
       epicId: epicIds?.length === 1 ? epicIds[0] : undefined,
       targets,
-      mutate: sweepMutation.mutate,
+      mutateAsync: sweepMutation.mutateAsync,
       onSweepOutcome: (result) => {
         if (!isActiveSession(selectionKey)) return;
         setCheckOverrides((current) =>
@@ -765,6 +765,7 @@ function applySelectionRetarget(input: {
 }
 
 function applyInUseConsentDrop(input: {
+  readonly selectionKey: string | null;
   readonly previousInUseByPath: ReadonlyMap<string, boolean>;
   readonly rows: ReadonlyArray<EpicSweepWorktreeRow>;
   readonly checkOverrides: ReadonlyMap<string, boolean>;
@@ -773,6 +774,7 @@ function applyInUseConsentDrop(input: {
   readonly setPreviousInUseByPath: (next: ReadonlyMap<string, boolean>) => void;
   readonly setCheckOverrides: (next: ReadonlyMap<string, boolean>) => void;
 }): void {
+  if (input.selectionKey === null) return;
   const inUseTransition = takeInUseFalseToTrueTransition({
     previousInUseByPath: input.previousInUseByPath,
     rows: input.rows,
@@ -902,16 +904,14 @@ function startSweepKickoff(input: {
   readonly hostId: string | null;
   readonly epicId: string | undefined;
   readonly targets: ReadonlyArray<EpicSweepWorktreeRow>;
-  readonly mutate: UseMutateFunction<
-    SweepWorktreesResult,
-    Error,
-    SweepWorktreesVariables
-  >;
+  readonly mutateAsync: (
+    variables: SweepWorktreesVariables,
+  ) => Promise<SweepWorktreesResult>;
   readonly onSweepOutcome: (result: SweepWorktreesResult) => void;
 }): void {
   if (input.hostId === null) return;
-  input.mutate(
-    {
+  void input
+    .mutateAsync({
       hostId: input.hostId,
       epicId: input.epicId,
       worktrees: input.targets.map((row) => ({
@@ -920,13 +920,8 @@ function startSweepKickoff(input: {
         repoIdentifier: row.entry.repoIdentifier,
         stopOwners: row.entry.inUse,
       })),
-    },
-    {
-      onSuccess: (result) => {
-        input.onSweepOutcome(result);
-      },
-    },
-  );
+    })
+    .then(input.onSweepOutcome, () => undefined);
 }
 
 function toggleSweepSelectAll(input: {

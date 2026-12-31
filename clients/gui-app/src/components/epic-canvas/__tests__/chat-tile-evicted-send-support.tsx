@@ -22,6 +22,7 @@ import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtur
 import { FakeStreamClient } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
+import type { ChatLoadRangeRequest } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
 import type { ChatSubscribeServerFrame } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
@@ -264,6 +265,8 @@ type SendFrame = Extract<ChatSubscribeClientFrame, { readonly kind: "send" }>;
 interface ChatStream {
   readonly callbacks: ChatStreamCallbacks;
   readonly sent: readonly ChatSubscribeClientFrame[];
+  sendCheckProtocolSupported?: boolean;
+  readonly ranges?: ChatLoadRangeRequest[];
 }
 
 export const streams: ChatStream[] = [];
@@ -282,16 +285,26 @@ export const snapshotMessages: SnapshotMessage[] = [];
 function installChatStreams(): void {
   __setChatStreamClientFactoryForTests((_epicId, _chatId, callbacks) => {
     const sent: ChatSubscribeClientFrame[] = [];
-    streams.push({ callbacks, sent });
+    const ranges: ChatLoadRangeRequest[] = [];
+    const stream = {
+      callbacks,
+      sent,
+      ranges,
+      sendCheckProtocolSupported: false,
+    };
+    streams.push(stream);
     return {
       sendAction: (frame) => {
         sent.push(frame);
       },
+      sendCheckProtocolSupported: () => stream.sendCheckProtocolSupported,
       sameTurnSteeringProtocolSupported: () => true,
       accessPublicationProtocolSupported: () => true,
       autoPermissionModeProtocolSupported: () => true,
       draftBlobBridgeSupported: () => true,
-      requestTranscriptRange: () => undefined,
+      requestTranscriptRange: (request) => {
+        ranges.push(request);
+      },
       requestResnapshot: () => undefined,
       heldRecordsLine: () => null,
       close: () => undefined,
@@ -355,6 +368,7 @@ export function openStreamInTurn(
     readonly managedCommands: readonly ManagedCommand[] | undefined;
     readonly ownerUserId: string;
     readonly turn: "streaming" | "settled";
+    readonly hostId?: string;
   },
 ): void {
   const { managedCommands, ownerUserId, turn } = options;
@@ -381,7 +395,7 @@ export function openStreamInTurn(
           id: CHAT_ARTIFACT.id,
           parentId: null,
           userId: ownerUserId,
-          hostId: HOST_ID,
+          hostId: options.hostId ?? HOST_ID,
           title: CHAT_ARTIFACT.name,
           createdAt: 0,
           updatedAt: 0,
@@ -602,7 +616,7 @@ export interface Mounted {
   readonly authority: SelectionAuthorityFixture;
 }
 
-function mountListedTile(input: {
+export function mountListedTile(input: {
   readonly source: ChatSourceFixture;
   readonly tabHostId: string;
   readonly evicted: boolean;

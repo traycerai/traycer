@@ -832,9 +832,9 @@ async function openWait(page: Page, extra: string) {
       "?restore&typed&holdReads&known" +
       extra,
   );
+  await page.evaluate(() => document.fonts.ready);
   await page.clock.runFor(160);
   await page.evaluate(() => window.__mountTask?.());
-  await page.evaluate(() => document.fonts.ready);
 }
 
 async function waitFrame(page: Page, text: string) {
@@ -931,6 +931,7 @@ test("the task wait keeps a single still glyph with reduced motion", async ({
   await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
   await page.clock.pauseAt(new Date("2026-01-01T00:00:01Z"));
   await page.goto(fixture("task-column") + "?hold&recovery");
+  await page.waitForFunction(() => window.__taskColumnProbe !== undefined);
   await page.evaluate(() => window.__taskColumnProbe?.startDiscovery());
   const task = page.getByText("Loading task…");
   await expect(task).toBeVisible();
@@ -1102,6 +1103,7 @@ test("a prewarmed interview keeps a line while the card replaces the message box
   await page.goto(
     fixture("chat-unlabelled-closed") + "?restore&sibling&long&interview",
   );
+  await page.evaluate(() => document.fonts.ready);
   await page.clock.runFor(160);
   await expect(page.getByText("The previous conversation")).toBeVisible();
   await page.evaluate(() => window.__restoreChat?.arrive());
@@ -1125,6 +1127,7 @@ test("a restore that receives its snapshot off screen keeps a line until the row
   await page.goto(
     fixture("chat-unlabelled-closed") + "?restore&background&long&saved",
   );
+  await page.evaluate(() => document.fonts.ready);
   await page.clock.runFor(160);
   await page.evaluate(() => window.__restoreChat?.arrive());
   await page.clock.runFor(400);

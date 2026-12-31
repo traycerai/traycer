@@ -43,6 +43,7 @@ import type {
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useHostLocalTasksStore } from "@/stores/layout/host-local-tasks-store";
+import { isEpicSessionLive } from "@/lib/registries/epic-session-registry";
 import { isRealEpicTitle } from "@/lib/display-title";
 import {
   cloudEpicTasksQueryKeyMatchesScope,
@@ -110,22 +111,6 @@ export function readEpicSessionTitle(handle: OpenEpicStoreHandle): string {
       ? state.epic.title
       : (state.snapshotMeta?.epicLight?.title ?? "");
   return title.trim();
-}
-
-/**
- * Whether the session may speak for the epic right now: its snapshot has
- * loaded AND its host transport is open.
- *
- * The RAW renderer-host transport, not the blended `connectionStatus`: that
- * one also reads "reconnecting" while the host's cloud link is down, which is
- * the steady state of a local-homed epic on an offline machine, and its
- * document is still the freshest copy there is. Residual, accepted: a
- * reachable host whose cloud link is down is still treated as an authority,
- * which is the same lag a mounted, connected session already has.
- */
-export function isEpicSessionLive(handle: OpenEpicStoreHandle): boolean {
-  const state = handle.store.getState();
-  return state.snapshotLoaded && state.hostTransportStatus === "open";
 }
 
 function normalizeGeneratedTitle(title: string): string | null {

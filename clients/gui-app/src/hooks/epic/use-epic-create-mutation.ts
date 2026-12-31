@@ -30,6 +30,7 @@ import type {
 } from "@traycer/protocol/host/epic/unary-schemas";
 import { formatRepoIdentifier } from "@traycer/protocol/host/epic/unary-schemas";
 import { cloudListTasksRequestSchema } from "@traycer/protocol/host/organization/schemas";
+import { taskActivityAt } from "@/lib/history-composition/task-activity";
 import type { HostRpcRegistry } from "@/lib/host";
 import { useHostDirectoryList } from "@/hooks/host/use-host-directory-list-query";
 import { useHostMutation } from "@/hooks/host/use-host-query";
@@ -118,6 +119,7 @@ type CreateEpicVariables = SendableEpicCreate & {
   /** Checks on an earlier create of the same task, which may already exist. */
   readonly openingRetry?: true;
   readonly repairSignal?: AbortSignal;
+  readonly restoreBindingSeed?: () => void;
   /** The action can outlive a render that changed the mutation's requester. */
   readonly issueCurrent?:
     | ((client: HostClient<HostRpcRegistry> | null) => boolean)
@@ -311,6 +313,7 @@ export function useEpicCreateForClient(
         openingIntent: _openingIntent,
         openingRetry: _openingRetry,
         repairSignal: _repairSignal,
+        restoreBindingSeed: _restoreBindingSeed,
         issueCurrent: _issueCurrent,
         ...request
       } = variables;
@@ -454,31 +457,21 @@ export function useEpicCreateForClient(
         Analytics.getInstance().track(AnalyticsEvent.TaskCreated, {
           mode: "chat",
         });
-        // ARM THE BACKSTOP BEFORE THE `ctx.hostId === null` RETURN BELOW, and
-        // per PAIR rather than per epic. A no-op unless this exact create
-        // registered a marker entry, and it reads that entry's own captured
-        // host - so a create whose `onMutate` captured no host (a pinned client
-        // whose directory row resolved between `onMutate` and the pre-flight)
-        // cannot leave a HELD entry with no timer to ever release it.
+        // A listing fetched before the create landed can leave the chip empty.
+        // Restore the picked folders before invalidation. A later cache write
+        // would mark the placeholder fresh and skip the first Git lookup.
+        variables.restoreBindingSeed?.();
         armEpicCreateSeedHoldTimer(
           variables.epic.id,
           variables.chat?.chatId ?? null,
         );
-        if (ctx.hostId === null) return;
-        // The new epic's workspace folders are seeded into the host's
-        // warm-slot create context by `epic.create`, but the just-mounted
-        // chat tile's `worktree.listBindingsForEpic` may have fetched before that
-        // seed landed (and the chat flow has no follow-up worktree RPC to
-        // refresh it). Refetch now that the epic exists so the workspace chip
-        // reflects the attached folders.
-        //
-        // Through the shared helper, which skips an epic a DEFERRED create is
-        // still holding on this host: on that path the host has no binding row
-        // to answer with until the queued drain's `git worktree add` lands, so
-        // this refetch would return `{ rows: [] }` and clobber the seed for the
-        // whole provisioning window. Every other epic's listing refetches here
-        // exactly as before.
-        invalidateBindingListingsExceptHeld(queryClient, ctx.hostId);
+        // Preflight verifies the chat's host even if its directory entry
+        // was still missing when onMutate captured the client.
+        const bindingHostId = variables.chat?.hostId ?? ctx.hostId;
+        if (bindingHostId === null) return;
+        // Deferred worktrees keep the seed until provisioning releases the
+        // hold. Until then the host would still return an empty listing.
+        invalidateBindingListingsExceptHeld(queryClient, bindingHostId);
         // Ingest the freshly-created TaskLight (returned by the cloud-side
         // create step) into the cached cloud-tasks history so the new epic
         // shows up in the history list immediately. The cloud query is
@@ -615,11 +608,13 @@ function mergeTaskIntoCloudTasksResponse(
 ): ListTasksResponse {
   const incomingProjection = taskProjection(task);
   if (incomingProjection === null) return response;
-  const existingTask = response.tasks.find(
+  const index = response.tasks.findIndex(
     (existing) => taskProjection(existing)?.id === incomingProjection.id,
   );
+  const existingTask = index < 0 ? undefined : response.tasks[index];
   const taskToMerge = taskWithPreferredEpicTitle(task, existingTask);
   const listTaskToMerge: ListTaskLight = {
+    ...existingTask,
     ...taskToMerge,
     pinned: existingTask?.pinned ?? false,
   };
@@ -628,22 +623,61 @@ function mergeTaskIntoCloudTasksResponse(
   if (!taskProjectionMatchesRequest(projection, request, userId)) {
     return response;
   }
-  const tasks = response.tasks
-    .filter((existing) => taskProjection(existing)?.id !== projection.id)
-    .concat(listTaskToMerge)
-    .sort((left, right) =>
-      compareTaskLights(
-        left,
-        right,
-        request.sort ?? "recent",
-        normalizedQuery(request),
-      ),
-    );
+  const tasks = mergeOrderedTasks(response.tasks, request, {
+    index,
+    task: listTaskToMerge,
+    projection,
+  });
   const facets =
     response.facets === undefined || existingTask !== undefined
       ? response.facets
       : mergeProjectionIntoFacets(response.facets, projection, userId);
   return { ...response, tasks, facets };
+}
+
+function mergeOrderedTasks(
+  rows: readonly ListTaskLight[],
+  request: ListCloudTasksRequest,
+  incoming: {
+    readonly index: number;
+    readonly task: ListTaskLight;
+    readonly projection: TaskProjection;
+  },
+): ListTaskLight[] {
+  const { index, task, projection } = incoming;
+  const sort = request.sort ?? "recent";
+  const query = normalizedQuery(request);
+  const tasks = [...rows];
+  const recent = sort === "recent" || (sort === "relevance" && query === null);
+  if (recent || sort === "last-viewed") {
+    // Last viewed and older Recent pages have only their server order.
+    // A create reply can also arrive after its row was already listed.
+    if (index >= 0) {
+      tasks[index] = task;
+    } else {
+      const byActivity =
+        recent && tasks.every((row) => row.recentAt !== undefined);
+      const activity = taskActivityAt(projection.updatedAt, task.recentAt);
+      const before = tasks.findIndex((row) => {
+        if (row.pinned) return false;
+        if (!byActivity) return true;
+        const other = taskProjection(row);
+        if (!other) return false;
+        const at = taskActivityAt(other.updatedAt, row.recentAt);
+        return activity > at || (activity === at && projection.id > other.id);
+      });
+      tasks.splice(
+        before < 0 ? tasks.length : before,
+        0,
+        byActivity ? { ...task, recentAt: activity } : task,
+      );
+    }
+  } else {
+    if (index >= 0) tasks.splice(index, 1);
+    tasks.push(task);
+    tasks.sort((left, right) => compareTaskLights(left, right, sort, query));
+  }
+  return tasks;
 }
 
 function taskProjectionMatchesRequest(

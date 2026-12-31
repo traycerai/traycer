@@ -1,10 +1,4 @@
-import {
-  act,
-  fireEvent,
-  render,
-  screen,
-  waitFor,
-} from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { Toaster, toast } from "sonner";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
@@ -33,6 +27,7 @@ import {
 import { RoleChangeNotices } from "../role-change-notices";
 import {
   asBot,
+  asThreadUnder,
   changedAnswer,
   makeRoleChangeRig,
   previewChange,
@@ -40,6 +35,8 @@ import {
   ROLE_CHANGE_HOST_ID,
   ROLE_CHANGE_VIEWER,
   type RoleChangeRig,
+  startClock,
+  waitFor,
 } from "./role-change-rig";
 
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
@@ -113,6 +110,19 @@ const worker = roleChangeChat("notice-worker", {
   parentKind: "chat",
 });
 const workerTask = [workerChat, secondWorker, parent, secondBot] as const;
+const above = roleChangeChat("notice-above", {
+  createdAt: 6,
+  chatKind: "thread",
+  parentChatId: secondBot.chatId,
+  parentKind: "chat",
+  threadOf: secondBot.chatId,
+});
+const lower = roleChangeChat("notice-lower", {
+  createdAt: 7,
+  chatKind: "agent",
+  parentChatId: above.chatId,
+  parentKind: "chat",
+});
 
 function asBotList(
   chat: ChatRecordSummaryV116,
@@ -125,13 +135,17 @@ function asBotList(
   ];
 }
 
-async function openNotices(chats: ReadonlyArray<ChatRecordSummaryV116>) {
-  const rig = await makeRoleChangeRig(chats);
+/** What the computer can change, as if it had said so already. */
+function nameChanges(
+  rig: RoleChangeRig,
+  changes: SupportedChanges["changes"],
+): void {
   const supported: SupportedChanges = {
     kind: "supported",
-    changes: [{ from: "agent", to: "bot" }],
+    changes,
     undo: false,
   };
+  rig.host.setSupported(rig.epicId, supported);
   rig.queryClient.setQueryData(
     [
       ...queryKeys.hostMethod<HostRpcRegistry, typeof ASK_METHOD>(
@@ -151,7 +165,11 @@ async function openNotices(chats: ReadonlyArray<ChatRecordSummaryV116>) {
       ROLE_CHANGE_HOST_ID,
     ),
   ).toEqual(supported);
-  rig.host.setSupported(rig.epicId, supported);
+}
+
+async function openNotices(chats: ReadonlyArray<ChatRecordSummaryV116>) {
+  const rig = await makeRoleChangeRig(chats);
+  nameChanges(rig, [{ from: "agent", to: "bot" }]);
   await rig.render();
   render(
     <EpicSessionContext.Provider value={null}>
@@ -364,31 +382,15 @@ describe("role change notices", () => {
 
   it("offers Try again for a worker refused as a thread and sends the same place again", async () => {
     const rig = await openNotices(workerTask);
-    const supported: SupportedChanges = {
-      kind: "supported",
-      changes: [
-        { from: "agent", to: "bot" },
-        { from: "agent", to: "thread" },
-      ],
-      undo: false,
-    };
-    rig.host.setSupported(rig.epicId, supported);
-    rig.queryClient.setQueryData(
-      [
-        ...queryKeys.hostMethod<HostRpcRegistry, typeof ASK_METHOD>(
-          ROLE_CHANGE_HOST_ID,
-          ASK_METHOD,
-          { kind: "supported", epicId: rig.epicId },
-        ),
-        ROLE_CHANGE_VIEWER,
-      ],
-      supported,
-    );
+    nameChanges(rig, [
+      { from: "agent", to: "bot" },
+      { from: "agent", to: "thread" },
+    ]);
     rig.host.respondNext(previewChange(rig.epicId, [workerChat.chatId]));
     const place = {
       kind: "thread" as const,
-      botChatId: parent.chatId,
-      parentChatId: parent.chatId,
+      botChatId: secondBot.chatId,
+      parentChatId: secondBot.chatId,
     };
     const changing = rig.startChange({
       epicId: rig.epicId,
@@ -547,7 +549,7 @@ describe("role change notices", () => {
   });
 
   it("keeps the result in the open lesson and does not show it after the lesson closes", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
+    startClock();
     const rig = await openNotices(workerTask);
     const noticesBefore = toast.getHistory().length;
     const { changing } = await startAndWaitForChange(rig, workerChat);
@@ -572,7 +574,7 @@ describe("role change notices", () => {
   });
 
   it("waits through not-known and then shows the change once the list agrees", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
+    startClock();
     const rig = await openNotices(workerTask);
     const { changing } = await startAndWaitForChange(rig, workerChat);
     await closeMigrationWindow();
@@ -593,7 +595,7 @@ describe("role change notices", () => {
   });
 
   it("waits through not-known and then shows a later refusal", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
+    startClock();
     const rig = await openNotices(workerTask);
     const { changing } = await startAndWaitForChange(rig, workerChat);
     await closeMigrationWindow();
@@ -658,7 +660,7 @@ describe("role change notices", () => {
   });
 
   it("keeps the newer notice when the older change answers last", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
+    startClock();
     const rig = await openNotices(workerTask);
     const first = await startAndWaitForChange(rig, workerChat);
     await closeMigrationWindow();
@@ -730,17 +732,17 @@ describe("role change notices", () => {
     rig.host.respondNext(previewChange(rig.epicId, [workerChat.chatId]));
     const second = startAsBot(rig, workerChat);
     await waitFor(() => expect(rig.host.changeRequests).toHaveLength(2));
+    // Before the answer, which brings a notice of its own.
+    await waitFor(() => expect(noticeIsDismissed()).toBe(true));
     rig.host.setListChats(asBotList(workerChat));
     rig.host.respondNext(
       changedAnswer([workerChat.chatId], { statuses: undefined }),
     );
     await second;
-
-    await waitFor(() => expect(noticeIsDismissed()).toBe(true));
   });
 
   it("keeps a hidden or focused notice, then dismisses it after ten free seconds", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
+    startClock();
     const rig = await openNotices(workerTask);
     const { changing } = await startAndWaitForChange(rig, workerChat);
     await closeMigrationWindow();
@@ -788,7 +790,7 @@ describe("role change notices", () => {
   });
 
   it("gives a newer notice its own ten seconds", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
+    startClock();
     const rig = await openNotices(workerTask);
     const first = await startAndWaitForChange(rig, workerChat);
     await closeMigrationWindow();
@@ -830,7 +832,7 @@ describe("role change notices", () => {
   });
 
   it("does not count the time between two ticks of a hidden page", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
+    startClock();
     const rig = await openNotices(workerTask);
     const { changing } = await startAndWaitForChange(rig, workerChat);
     await closeMigrationWindow();
@@ -866,7 +868,7 @@ describe("role change notices", () => {
   });
 
   it("does not show a pending result to a different person", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
+    startClock();
     const rig = await openNotices(workerTask);
     const noticesBefore = toast.getHistory().length;
     const { changing } = await startAndWaitForChange(rig, workerChat);
@@ -947,6 +949,56 @@ describe("role change notices", () => {
     expect(rig.host.changeRequests).toHaveLength(1);
   });
 
+  it.each([
+    {
+      what: "the worker became a thread",
+      place: { kind: "bot" } as const,
+      now: [asThreadUnder(lower, secondBot.chatId, above.chatId), above],
+    },
+    {
+      what: "the thread above it became a bot",
+      place: {
+        kind: "thread",
+        botChatId: secondBot.chatId,
+        parentChatId: above.chatId,
+      } as const,
+      now: [lower, asBot(above)],
+    },
+  ])("offers no Try again when $what meanwhile", async ({ place, now }) => {
+    const rig = await openNotices([lower, above, ...workerTask]);
+    nameChanges(rig, [
+      { from: "agent", to: "bot" },
+      { from: "agent", to: "thread" },
+      { from: "thread", to: "bot" },
+    ]);
+    rig.host.respondNext(previewChange(rig.epicId, [lower.chatId]));
+    const changing = rig.startChange({
+      epicId: rig.epicId,
+      hostId: ROLE_CHANGE_HOST_ID,
+      chats: [{ id: lower.chatId, kind: "agent" }],
+      place,
+    });
+    await waitFor(() => expect(rig.host.changeRequests).toHaveLength(1));
+    await closeMigrationWindow();
+    applyTaskList(rig, [...now, ...workerTask]);
+    rig.host.respondNext({
+      results: [
+        {
+          chatId: lower.chatId,
+          status: "refused",
+          reason: "busy",
+          connections: [],
+        },
+      ],
+      stopped: null,
+      undo: null,
+    });
+    await changing;
+
+    await expectNotice("Couldn't change notice-lower: it is busy.");
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  });
+
   it("removes Try again when the refused worker leaves the list", async () => {
     noteChatCreatedHere(workerChat.chatId);
     try {
@@ -1018,7 +1070,7 @@ describe("role change notices", () => {
   });
 
   it("does not show a result when the task closes before the change ends", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
+    startClock();
     const rig = await openNotices(workerTask);
     const noticesBeforeClose = toast.getHistory().length;
     const { changing } = await startAndWaitForChange(rig, workerChat);

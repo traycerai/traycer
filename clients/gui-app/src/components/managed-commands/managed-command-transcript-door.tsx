@@ -1,5 +1,6 @@
 import { ExternalLink } from "lucide-react";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import { ManagedCommandHostTooltip } from "@/components/managed-commands/managed-command-host-pill";
 import { ManagedCommandOpenInTabButton } from "@/components/managed-commands/managed-command-open-in-tab-button";
 
 /**
@@ -9,6 +10,9 @@ import { ManagedCommandOpenInTabButton } from "@/components/managed-commands/man
  * Disabled once the shell is gone rather than hidden: deleting a shell destroys
  * its log with it, so the tab would open onto nothing but a terminal notice -
  * the button says why instead of minting one, and the card keeps its shape.
+ *
+ * Its tooltip also names a host that is not the chat's own. A narrow card cuts
+ * that name, and this is the card's one control a keyboard can always reach.
  */
 export function ManagedCommandTranscriptDoor(props: {
   readonly commandId: string;
@@ -19,6 +23,8 @@ export function ManagedCommandTranscriptDoor(props: {
    * name the same host. `null` is the tab's host.
    */
   readonly hostId: string | null;
+  /** The host the chat runs on; see `ManagedCommandHostTooltip`. */
+  readonly chatHostId: string | null;
   /** The host no longer has this shell. */
   readonly gone: boolean;
   /** `null` outside a tile, where there is nowhere to open a tab. */
@@ -26,10 +32,18 @@ export function ManagedCommandTranscriptDoor(props: {
   readonly testId: string;
 }) {
   const { commandId, gone, onOpen } = props;
+  const tooltip = (
+    <ManagedCommandHostTooltip
+      shellHostId={props.hostId}
+      chatHostId={props.chatHostId}
+    >
+      {gone ? "This shell was deleted" : "Open in tab"}
+    </ManagedCommandHostTooltip>
+  );
   if (gone) {
     return (
       <TooltipWrapper
-        label="This shell was deleted"
+        label={tooltip}
         side="top"
         sideOffset={undefined}
         align={undefined}
@@ -56,6 +70,7 @@ export function ManagedCommandTranscriptDoor(props: {
     <ManagedCommandOpenInTabButton
       commandId={commandId}
       hostId={props.hostId}
+      tooltip={tooltip}
       testId={props.testId}
       onOpen={() => {
         onOpen(commandId);

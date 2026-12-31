@@ -10,6 +10,11 @@ declare global {
   interface Window {
     readonly __resetTile: {
       start(): void;
+      insertAfterReaders(): void;
+      holdOlderPage(): void;
+      olderPageHeld(): boolean;
+      releaseOlderPage(): void;
+      replaceVisibleQuestion(ordinal: number): void;
       startRunning(): void;
       workerPiece(append: boolean): void;
       indexPiece(): void;

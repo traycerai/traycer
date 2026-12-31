@@ -116,6 +116,21 @@ export const botConnectorQueryKeys = {
     ...scopeParts(scope),
     environmentId,
   ],
+  /**
+   * When the bots in Telegram were last active. A bot's own changes don't read
+   * it again; `turn` goes up when a bot comes that the last read didn't cover.
+   */
+  telegramActivity: (
+    scope: BotConnectorReadScope,
+    environmentId: string,
+    turn: number,
+  ): readonly unknown[] => [
+    "bot-connector-settings",
+    "telegram-activity",
+    ...scopeParts(scope),
+    environmentId,
+    turn,
+  ],
   proposal: (
     scope: BotConnectorReadScope,
     bot: ConnectorBotKey,
@@ -626,6 +641,11 @@ export const botConnectorMutationKeys = {
       "bot-connector-settings.claimTelegram",
       hashAppQueryKey(botConnectorQueryKeys.telegram(scope, bot)),
     ] as const,
+  endTelegramClaim: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
+    [
+      "bot-connector-settings.endTelegramClaim",
+      hashAppQueryKey(botConnectorQueryKeys.telegram(scope, bot)),
+    ] as const,
   writeTelegram: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
     [
       "bot-connector-settings.writeTelegram",
@@ -689,9 +709,10 @@ export const botConnectorMutationKeys = {
       "bot-connector-settings.linearApp",
       hashAppQueryKey(botConnectorQueryKeys.linearApp(scope, bot)),
     ] as const,
+  writeJiraAppPrefix: ["bot-connector-settings.jiraApp"] as const,
   writeJiraApp: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
     [
-      "bot-connector-settings.jiraApp",
+      ...botConnectorMutationKeys.writeJiraAppPrefix,
       hashAppQueryKey(botConnectorQueryKeys.jiraApp(scope, bot)),
     ] as const,
   pauseJiraTrigger: (

@@ -987,6 +987,9 @@ describe("RunnerIpcBridge", () => {
           RunnerHostInvoke.updateSandboxVersionPolicy,
           // The sandbox control plane, for traycer-server's CORS reason.
           RunnerHostInvoke.listSandboxes,
+          RunnerHostInvoke.prepareSandboxList,
+          RunnerHostInvoke.sendSandboxList,
+          RunnerHostInvoke.finishSandboxList,
           RunnerHostInvoke.listEnvironments,
           RunnerHostInvoke.saveAutoPolicy,
           RunnerHostInvoke.attachTaskEnvironment,
@@ -1129,6 +1132,7 @@ describe("RunnerIpcBridge", () => {
           // These channels are registered by `registerHostManagementIpc`
           // which the bridge invokes during `install()`.
           RunnerHostInvoke.traycerHostControllerStatusGet,
+          RunnerHostInvoke.traycerHostReopenForUpdate,
           RunnerHostInvoke.traycerHostConvergeReady,
           RunnerHostInvoke.traycerHostApplyStaged,
           RunnerHostInvoke.traycerHostActivateInstalled,
@@ -1151,6 +1155,9 @@ describe("RunnerIpcBridge", () => {
           RunnerHostInvoke.traycerFreePortAndRestart,
           RunnerHostInvoke.traycerFreePortAndRestartIfIdle,
           RunnerHostInvoke.traycerCliManifestRead,
+          RunnerHostInvoke.traycerHostStartStatus,
+          RunnerHostInvoke.traycerHostStartStopped,
+          RunnerHostInvoke.traycerHostOpenLoginItems,
           RunnerHostInvoke.traycerHostRestartIfIdle,
           // The lifecycle card's idle-gated SERVICE restart (host-lifecycle-
           // modes), registered by the same call.
@@ -2231,9 +2238,17 @@ describe("RunnerIpcBridge", () => {
       destroyAfterRestingMinutes: null,
     };
     const calls: ReadonlyArray<readonly [string, Mock, readonly unknown[]]> = [
-      [RunnerHostInvoke.listSandboxes, listSandboxesViaHttpMock, []],
-      [RunnerHostInvoke.getSandboxCosts, fetchSandboxCostsViaHttpMock, []],
-      [RunnerHostInvoke.getSandboxCost, fetchSandboxCostViaHttpMock, ["sbx_1"]],
+      [
+        RunnerHostInvoke.listSandboxes,
+        listSandboxesViaHttpMock,
+        ["sandbox-page:user-action"],
+      ],
+      [RunnerHostInvoke.getSandboxCosts, fetchSandboxCostsViaHttpMock, [null]],
+      [
+        RunnerHostInvoke.getSandboxCost,
+        fetchSandboxCostViaHttpMock,
+        ["sbx_1", null],
+      ],
       [RunnerHostInvoke.getSandbox, fetchSandboxViaHttpMock, ["sbx_1"]],
       [
         RunnerHostInvoke.getSandboxCatalogue,
@@ -2284,6 +2299,75 @@ describe("RunnerIpcBridge", () => {
         IAP_PROXY_TOKEN,
       ]);
     }
+    expect(listSandboxesViaHttpMock.mock.calls[0]?.[3]).toBe(
+      "sandbox-page:user-action",
+    );
+    bridge.dispose();
+  });
+
+  it("forwards the viewer's timezone to both cost reads, and rejects one that is neither a string nor null", async () => {
+    const mod = await import("../register-runner-ipc");
+    const bridge = new mod.RunnerIpcBridge({
+      host: new FakeHost(),
+      hostController: new FakeHostController(),
+      authnBaseUrl: "http://localhost:5005",
+      authRedirectUri: null,
+      tray: null,
+      zoomController: undefined,
+      authTokenStore: undefined,
+      window: buildWindow(),
+    });
+    bridge.install();
+    bridge.authSession.setVerified(
+      {
+        status: "signed-in",
+        token: "bearer-1",
+        profile: {
+          userId: "account-timezone",
+          userName: "test",
+          email: "test@example.invalid",
+        },
+        credentialVersion: 0,
+      },
+      bridge.authSession.beginSet(),
+    );
+    const readCosts = ipcMainState.handlers.get(
+      RunnerHostInvoke.getSandboxCosts,
+    );
+    const readCost = ipcMainState.handlers.get(RunnerHostInvoke.getSandboxCost);
+    if (readCosts === undefined || readCost === undefined) {
+      throw new Error("a cost handler is missing");
+    }
+
+    await expect(readCosts(bareEvent(), "bearer-1", 7)).resolves.toMatchObject(
+      INVOKE_FAILURE,
+    );
+    await expect(
+      readCost(bareEvent(), "bearer-1", "sbx_1", 7),
+    ).resolves.toMatchObject(INVOKE_FAILURE);
+    expect(fetchSandboxCostsViaHttpMock).not.toHaveBeenCalled();
+    expect(fetchSandboxCostViaHttpMock).not.toHaveBeenCalled();
+
+    await readCosts(bareEvent(), "bearer-1", "America/Los_Angeles");
+    await readCost(bareEvent(), "bearer-1", "sbx_1", "America/Los_Angeles");
+
+    expect(fetchSandboxCostsViaHttpMock.mock.calls).toEqual([
+      [
+        config.serverBaseUrl,
+        "bearer-1",
+        IAP_PROXY_TOKEN,
+        "America/Los_Angeles",
+      ],
+    ]);
+    expect(fetchSandboxCostViaHttpMock.mock.calls).toEqual([
+      [
+        config.serverBaseUrl,
+        "bearer-1",
+        IAP_PROXY_TOKEN,
+        "sbx_1",
+        "America/Los_Angeles",
+      ],
+    ]);
     bridge.dispose();
   });
 
@@ -6325,6 +6409,20 @@ exit 1
     ).toEqual([]);
     await replyFreshSnapshot(freshResponseHandler, readyWindow, 101, []);
     await expect(drainPromise).resolves.toEqual([]);
+
+    for (const lastWindow of [false, true]) {
+      if (lastWindow) await registry.closeById("window-unready");
+      readyWindow.sentMessages.length = 0;
+      const close = bridge.requestWindowUnsyncedSnapshots("window-ready", 300, {
+        reviewOnly: false,
+      });
+      expect(readyWindow.sentMessages.at(-1)?.payload).toEqual({
+        requestId: expect.any(String),
+        ...(lastWindow ? {} : { saveFileEdits: true }),
+      });
+      await replyFreshSnapshot(freshResponseHandler, readyWindow, 101, []);
+      await close;
+    }
     bridge.dispose();
   });
 

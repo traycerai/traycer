@@ -163,6 +163,32 @@ describe("what a playback step costs the transport bar", () => {
     });
   }
 
+  it("starts scrubbing only for the primary pointer button", () => {
+    render(
+      <CommGraphTransportBar
+        epicId={EPIC}
+        held={heldFeedOf({ events: EVENTS })}
+      />,
+    );
+    const cursor = () =>
+      useCommGraphTimelineStore.getState().stateByEpicId[EPIC]?.cursor ?? null;
+    track().setPointerCapture = vi.fn();
+
+    fireEvent.pointerDown(track(), {
+      pointerId: 1,
+      button: 2,
+      clientX: tickX(9),
+    });
+    expect(cursor()).toBeNull();
+
+    fireEvent.pointerDown(track(), {
+      pointerId: 1,
+      button: 0,
+      clientX: tickX(9),
+    });
+    expect(cursor()).toEqual(commGraphCursorForEvent(EVENTS[9]));
+  });
+
   it("walks the task's history once, however far playback goes through it", () => {
     let reads = 0;
     const events = new Proxy(
@@ -170,6 +196,7 @@ describe("what a playback step costs the transport bar", () => {
         ...row,
         eventId: String(row.id),
         ingestVersion: row.id,
+        environmentId: null,
         peerEnd: null,
       })),
       {

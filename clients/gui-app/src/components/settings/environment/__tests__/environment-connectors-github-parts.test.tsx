@@ -40,6 +40,7 @@ import {
   partHolding,
   press,
   pressTile,
+  installOnAnotherAccount,
   leaveForGithub,
   answerClaim,
 } from "./environment-connectors-github-parts-support";
@@ -159,15 +160,7 @@ describe("coming back from GitHub", () => {
   );
 
   it("opens them with the list that opens over a trip with no answer yet", async () => {
-    const page = await mount([], true);
-    await pressTile();
-    await userEvent.click(
-      await within(
-        await screen.findByRole("dialog", { name: LIST_TITLE }),
-      ).findByRole("button", { name: "Install on another account" }),
-    );
-    await waitFor(() => expect(page.runtime.opened).toHaveLength(1));
-    await settled(page.harness);
+    await installOnAnotherAccount();
     press("Add a connector");
     expect(openPart()).toBe("add");
 

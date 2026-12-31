@@ -6,7 +6,9 @@ import {
   RouterContextProvider,
 } from "@tanstack/react-router";
 import { MobileEpicTileView } from "@/components/epic-canvas/mobile/mobile-epic-tile-view";
-import { useMobileHistorySwipes } from "@/components/layout/shell/use-mobile-history-swipes";
+import { systemBack } from "./system-back";
+import { useSystemBack } from "@/components/layout/shell/use-system-back";
+import { useMobileEdgeSwipes } from "@/components/layout/shell/use-mobile-edge-swipes";
 import {
   setMobileApp,
   setMobileAppPlatform,
@@ -18,7 +20,6 @@ import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import { useTabsStore } from "@/stores/tabs/store";
 import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
 import { useMobileSwitcherStore } from "@/stores/epics/mobile-switcher-store";
-import { useSettingsStore } from "@/stores/settings/settings-store";
 import { LazyMotion, domMax } from "motion/react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -86,6 +87,8 @@ const runnerHost = new MockRunnerHost({
   traycerCli: undefined,
 });
 
+Object.assign(runnerHost, { systemBack });
+
 const epicHandle = openStoreForTest({
   epicId: EPIC_ID,
   userId: null,
@@ -120,7 +123,6 @@ setMobileApp(true);
 setMobileAppPlatform("ios");
 setPhoneLayoutOnly(true);
 useSideTabStripStore.getState().setCollapsed(true);
-useSettingsStore.setState({ mobileSwipeHistory: false });
 useTabsStore.setState({
   items: [{ kind: "tab", id: "split-item", ref }],
   activeItemId: "split-item",
@@ -159,11 +161,11 @@ const router = createRouter({
   history,
 });
 export function SwipeSplit() {
-  const transition = useMobileHistorySwipes();
+  useSystemBack();
+  useMobileEdgeSwipes();
   return (
     <div className="h-safe-dvh">
       <MobileEpicTileView epicId={EPIC_ID} tabId={TAB_ID} />
-      {transition}
     </div>
   );
 }

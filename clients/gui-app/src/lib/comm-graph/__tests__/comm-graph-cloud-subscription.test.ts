@@ -21,7 +21,6 @@ import {
   type CommGraphCloudSubscriptionOpener,
   type CommGraphCloudSubscriptionRequest,
 } from "@/lib/comm-graph/comm-graph-cloud-subscription";
-import type { EnvironmentArmGraphHistory } from "@/lib/comm-graph/compose-comm-graph-events";
 import type { StretchRead } from "@/lib/comm-graph/held-stretch";
 import type { StretchPageAnswer } from "@/lib/comm-graph/held-stretch-page";
 import {
@@ -169,7 +168,12 @@ describe("Paged cloud history", () => {
       page: {
         taskId: "epic-1",
         rows: [
-          { ...normalizeCloudEvent(wire), ...resumeCursor, peerEnd: null },
+          {
+            ...normalizeCloudEvent(wire),
+            ...resumeCursor,
+            environmentId: null,
+            peerEnd: null,
+          },
         ],
         next: { eventId: wire.eventId, capturedAt: wire.capturedAt },
         readAt: 10,
@@ -230,6 +234,7 @@ describe("the held graph's card demand", () => {
         ...normalizeCloudEvent(wire),
         eventId: wire.eventId,
         ingestVersion: wire.ingestVersion,
+        environmentId: null,
         get peerEnd(): null {
           visits += 1;
           return null;
@@ -359,6 +364,7 @@ describe("watching the rows the feeds bring", () => {
             ...normalizeCloudEvent(newest),
             eventId: newest.eventId,
             ingestVersion: newest.ingestVersion,
+            environmentId: null,
             peerEnd: null,
           },
         ],
@@ -403,74 +409,6 @@ describe("watching the rows the feeds bring", () => {
     await vi.waitFor(() => expect(requests).toHaveLength(2));
 
     expect(told).toEqual([3_001, null]);
-    manager.dispose();
-  });
-
-  it("tells of and gives what the drawn arms brought, and a new arm's once it is drawn", () => {
-    const manager = synchronousManager(
-      "epic-1",
-      recordedOpener().opener,
-      () => undefined,
-    );
-    const claim = {};
-    const armOf = (
-      key: string,
-      lifetime: object | null,
-      eventIds: ReadonlyArray<string>,
-    ): EnvironmentArmGraphHistory => ({
-      key,
-      lifetime,
-      events: eventIds.map((eventId) => cloudEvent({ eventId })),
-    });
-    const bring = (
-      historySettled: boolean,
-      ...histories: ReadonlyArray<EnvironmentArmGraphHistory>
-    ): void =>
-      manager.setCompositionSources(claim, {
-        arm: {
-          histories,
-          events: histories.flatMap(({ events }) => events),
-          historySettled,
-          pending: false,
-          failed: false,
-          arrivals: [],
-        },
-        unavailable: true,
-        authorized: true,
-      });
-    const told: Array<string | undefined> = [];
-    const stop = manager.watchRows((rows) =>
-      told.push(...(rows ?? []).map(({ eventId }) => eventId)),
-    );
-    const given = () =>
-      manager.teamRows.map((rows) => rows.map(({ eventId }) => eventId));
-    const [one, two] = [{}, {}];
-
-    bring(true, armOf("team-1", one, ["a"]));
-    expect(told).toEqual([]);
-    bring(false, armOf("team-1", one, ["a", "b"]), armOf("team-2", null, []));
-    expect(told).toEqual(["b"]);
-
-    // Its history is still coming, and the picture is without it.
-    const first = armOf("team-1", one, ["a", "b"]);
-    bring(false, first, armOf("team-2", two, ["c"]));
-    expect(told).toEqual(["b"]);
-    expect(given()).toEqual([["a", "b"]]);
-
-    bring(true, first, armOf("team-2", two, ["c", "d"]));
-    expect(told).toEqual(["b"]);
-    expect(given()).toEqual([
-      ["a", "b"],
-      ["c", "d"],
-    ]);
-
-    bring(true, first, armOf("team-2", two, ["c", "d", "e"]));
-    expect(told).toEqual(["b", "e"]);
-    bring(true, first, armOf("team-2", {}, ["c", "d", "e", "f"]));
-    stop();
-    bring(true, armOf("team-1", one, ["a", "b", "g"]));
-
-    expect(told).toEqual(["b", "e"]);
     manager.dispose();
   });
 });

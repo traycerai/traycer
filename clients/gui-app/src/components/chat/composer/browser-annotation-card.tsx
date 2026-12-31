@@ -6,6 +6,10 @@ import {
 } from "@traycer/protocol/host/agent/gui/annotation-card-text";
 import type { CanvasAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
 
+import {
+  OpenAttachedCommentButton,
+  type AttachedCommentTask,
+} from "@/components/chat/composer/open-attached-comment-button";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { type ScopedImageBytesFetcher } from "@/lib/attachments/image-blob-cache";
@@ -25,6 +29,11 @@ interface AnnotationCardProps {
   readonly onRemove: ((annotationId: string) => void) | null;
   readonly imageFetcher: ScopedImageBytesFetcher;
   readonly sessionObjectUrl: (hash: string) => string | null;
+  /**
+   * The open task in which a press on a canvas card shows what it is on, or
+   * `null` for a card that opens nothing.
+   */
+  readonly opensIn: AttachedCommentTask | null;
 }
 
 export function BrowserAnnotationCard(props: AnnotationCardProps) {
@@ -143,7 +152,7 @@ function CanvasAnnotationCard(
     readonly record: CanvasAnnotationRecord;
   },
 ) {
-  const { record } = props;
+  const { record, opensIn } = props;
   const blob = useImageBlobUrlState(
     record.imageHash,
     "image/png",
@@ -159,20 +168,15 @@ function CanvasAnnotationCard(
     thumbnail = <img src={src} alt="" className="size-full object-cover" />;
   } else if (record.imageHash !== null && blob.status === "loading") {
     thumbnail = (
-      <div className="size-full animate-pulse bg-foreground/10" aria-hidden />
+      <span className="size-full animate-pulse bg-foreground/10" aria-hidden />
     );
   }
-  return (
-    <div
-      data-testid="browser-annotation-card"
-      data-annotation-id={record.annotationId}
-      data-annotation-source="canvas"
-      className="group flex max-w-sm shrink-0 items-center gap-2 rounded-lg bg-foreground/5 p-1 pe-1.5"
-    >
-      <div className="flex size-8 shrink-0 items-center justify-center overflow-hidden rounded bg-foreground/8">
+  const body = (
+    <>
+      <span className="flex size-8 shrink-0 items-center justify-center overflow-hidden rounded bg-foreground/8">
         {thumbnail}
-      </div>
-      <div className="flex min-w-0 flex-col">
+      </span>
+      <span className="flex min-w-0 flex-col">
         <TooltipWrapper label={title} side="top" sideOffset={6} align="start">
           <span className="truncate text-ui-sm font-medium">{title}</span>
         </TooltipWrapper>
@@ -181,7 +185,29 @@ function CanvasAnnotationCard(
             {label}
           </span>
         </TooltipWrapper>
-      </div>
+      </span>
+    </>
+  );
+  const bodyClassName = "flex min-w-0 items-center gap-2 text-start";
+  return (
+    <div
+      data-testid="browser-annotation-card"
+      data-annotation-id={record.annotationId}
+      data-annotation-source="canvas"
+      className="group flex max-w-sm shrink-0 items-center gap-1 rounded-lg bg-foreground/5 p-1 pe-1.5"
+    >
+      {opensIn === null ? (
+        <div className={bodyClassName}>{body}</div>
+      ) : (
+        <OpenAttachedCommentButton
+          record={record}
+          task={opensIn}
+          name={[title, label].filter(Boolean).join(", ")}
+          className={bodyClassName}
+        >
+          {body}
+        </OpenAttachedCommentButton>
+      )}
       {props.onRemove === null ? null : (
         <Button
           type="button"

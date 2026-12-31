@@ -184,9 +184,9 @@ export function useRowSwipeTray(args: RowSwipeTrayArgs): RowSwipeTray {
 
   const onPointerDown = useCallback(
     (event: ReactPointerEvent<HTMLElement>) => {
-      if (!enabled) return;
-      if (event.pointerType !== "touch") return;
       if (!event.isPrimary) return;
+      consumedTapRef.current = false;
+      if (!enabled || event.pointerType !== "touch") return;
       // Every contact that gets this far starts a fresh gesture, so anything
       // left over from the last one is dropped here - before any decision,
       // including the edge yield below, can return early past it.
@@ -200,9 +200,6 @@ export function useRowSwipeTray(args: RowSwipeTrayArgs): RowSwipeTray {
       // exists to prevent.
       trackingRef.current = null;
       setDragOffsetPx(null);
-      // A tap inside the strip is still the row's - only a directed drag is
-      // ever yielded - so the tap flag clears here too rather than below.
-      consumedTapRef.current = false;
       if (isOpen && isLeadingEdgeSwipeReserved(event.clientX)) return;
       trackingRef.current = {
         epoch: enableEpoch,

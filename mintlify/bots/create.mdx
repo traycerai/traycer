@@ -1,0 +1,44 @@
+---
+title: "Create a bot"
+description: "Add a bot to a Task, choose where it works, and give it a name and a description."
+---
+
+<Steps>
+  <Step title="Open the Task">
+    In **Bots**, click **Add a bot** (+). A new Task starts with its first bot, so you can go straight to the message box.
+  </Step>
+  <Step title="Choose where to work">
+    Check the computer and folders in the message box, then choose a coding agent and model. Pick the computer that has your project. Switching computers doesn't copy your local files.
+  </Step>
+  <Step title="Send the first message">
+    Describe the job. For a review bot, try this.
+
+    > Review the changes in this folder against the main branch. Look for behavior changes that lack a test. Give me a short list with file names and line numbers. Leave the files unchanged.
+  </Step>
+</Steps>
+
+<Warning>
+  New conversations start in **Full access**: the bot runs commands and edits files without asking. Choose **Auto** in the message box to be asked about risky commands. To change the default, use **New conversations start in** in [Settings › Permissions](/settings/permissions).
+</Warning>
+
+## Where the bot runs
+
+- **Your computer.** Use the one with the files and tools you need. To add another, [connect it as a host](/concepts/hosts/remote-hosts).
+- **A sandbox.** Use an existing [sandbox](/sandboxes-and-cloud/sandboxes) or start a new one. Check its hourly rate and whose credits it uses. Keeping its files can cost credits after it stops.
+
+If you chose **Always start when I type**, typing a message for a new Task can start a sandbox and use credits.
+
+## Edit the profile
+
+Open the bot's **…** menu in **Bots** and choose **Edit bot**. Change what you need, then click **Save**.
+
+| Field | What to set |
+| --- | --- |
+| **Name** | A name no other bot in this Task uses, such as **Review**. |
+| **Description** | What the bot is for. The bot reads it, and other agents see it when they pick a bot. |
+| **Mascot** | A color, or **Customize** to change its look. |
+| **Privacy** | **Make private** limits the bot and its threads to you. **Share with task** lets collaborators view and clone the bot. |
+
+Write a description that holds for every conversation, such as "Check pull requests for changes in behavior and missing tests. Explain the risk and suggest a test for each finding." Put one pull request's details in a [thread](/bots/threads-and-workers).
+
+From the same window you can browse the bot's [skills](/bots/skills) and set up its [channels and triggers](/bots/triggers-and-schedules).

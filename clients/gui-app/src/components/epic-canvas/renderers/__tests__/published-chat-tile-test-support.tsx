@@ -1278,7 +1278,20 @@ export function installPublishedChatTileHooks(
               "host-request",
             );
           }
-          const response = servingBehaviour(fixture).resolve();
+          const answered = servingBehaviour(fixture).resolve();
+          const response =
+            answered.chat === null
+              ? answered
+              : {
+                  ...answered,
+                  // The cloud says it for whoever is signed in.
+                  chat: {
+                    ...answered.chat,
+                    isOwnedByViewer:
+                      answered.chat.identity.ownerUserId ===
+                      useAuthStore.getState().profile?.userId,
+                  },
+                };
           if (fixtureState.cloudResolverDeferred !== null) {
             return fixtureState.cloudResolverDeferred.promise;
           }
@@ -1961,12 +1974,12 @@ export function mountPublishedChatCanvas() {
     );
   }
 
-  /**
-   * The owner's computer, serving the task's status lane, names the owner's
-   * chat set aside: the session is bound to it and holds the chat's row there.
-   */
-  function markCanvasChatSetAside(): void {
+  // The task's status lane keeps its computer for the lifetime of its handle.
+  function bindCanvasTaskToOwner(): void {
     handleHostIds.set(session, OWNER_NODE.hostId);
+  }
+
+  function markCanvasChatSetAside(): void {
     seedOwnerRecord("u-1", OWNER_NODE.hostId);
     session.store.setState({
       chatMigration: {
@@ -2052,6 +2065,7 @@ export function mountPublishedChatCanvas() {
 
   async function startDeferredPoolCopyRead(
     instanceId: string,
+    taskStatusHost: "owner" | "pool",
   ): Promise<PendingPoolCopyRead> {
     retirePoolSessionFixtures();
     const entry = poolHostDirectoryEntry(
@@ -2067,6 +2081,7 @@ export function mountPublishedChatCanvas() {
     );
     installRealPoolChatTransport();
     const authority = createCanvasAuthority("dead");
+    if (taskStatusHost === "owner") bindCanvasTaskToOwner();
     useAppLocalNotificationsStore.getState().activateIdentity("u-1");
     const notificationIdsBefore = [
       ...useAppLocalNotificationsStore.getState().orderedIds,
@@ -2337,6 +2352,7 @@ export function mountPublishedChatCanvas() {
     createCanvasAuthority,
     markCanvasOwnerDead,
     restoreCanvasOwner,
+    bindCanvasTaskToOwner,
     markCanvasChatSetAside,
     canvasHandle,
     waitForCanvasHandle,

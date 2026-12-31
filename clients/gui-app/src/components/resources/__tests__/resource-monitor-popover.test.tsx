@@ -32,6 +32,7 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
   within,
 } from "@testing-library/react";
 import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
@@ -885,6 +886,22 @@ function installStubFactory(): { emit: () => ResourcesStreamCallbacks } {
   return { emit: () => host };
 }
 
+async function dismissResourcesFromOutside(): Promise<void> {
+  fireEvent.pointerDown(document.body, {
+    button: 0,
+    pointerType: "mouse",
+  });
+  fireEvent.mouseDown(document.body, { button: 0 });
+  fireEvent.pointerUp(document.body, {
+    button: 0,
+    pointerType: "mouse",
+  });
+  fireEvent.click(document.body);
+  await waitFor(() => {
+    expect(screen.queryByRole("dialog", { name: "Resources" })).toBeNull();
+  });
+}
+
 function renderPopover(): void {
   render(
     <TooltipProvider>
@@ -1172,18 +1189,7 @@ describe("ResourceMonitorPopover", () => {
     );
     expect(await screen.findByText("Terminal Alpha")).not.toBeNull();
 
-    fireEvent.pointerDown(document.body, {
-      button: 0,
-      pointerType: "mouse",
-    });
-    fireEvent.mouseDown(document.body, { button: 0 });
-    fireEvent.pointerUp(document.body, {
-      button: 0,
-      pointerType: "mouse",
-    });
-    fireEvent.click(document.body);
-
-    expect(screen.queryByRole("dialog", { name: "Resources" })).toBeNull();
+    await dismissResourcesFromOutside();
 
     fireEvent.click(screen.getByRole("button", { name: "Resources" }));
     expect(
@@ -1777,6 +1783,88 @@ describe("ResourceMonitorPopover", () => {
     fireEvent.keyDown(search, { key: "ArrowDown" });
     fireEvent.keyDown(ownerRow, { key: "Enter" });
     expect(navigateNestedMock).toHaveBeenCalled();
+  });
+
+  it("returns focus to Stop after Escape cancels its confirmation", async () => {
+    const stub = installStubFactory();
+    renderPopover();
+    act(() => {
+      stub.emit().onSnapshot(projection({ owners: [owner({})] }));
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Resources" }));
+
+    const stop = screen.getByRole("button", { name: "Stop Terminal Alpha" });
+    stop.focus();
+    fireEvent.click(stop);
+    const confirm = screen.getByRole("button", {
+      name: "Confirm stop Terminal Alpha",
+    });
+    fireEvent.keyDown(confirm, { key: "Escape" });
+    await act(async () => {
+      await new Promise<void>((resolve) =>
+        requestAnimationFrame(() => resolve()),
+      );
+    });
+
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Stop Terminal Alpha" }),
+    );
+    expect(stopTerminalOwnerMock.mutate).not.toHaveBeenCalled();
+  });
+
+  it("sorts by the live chat title after it changes", () => {
+    liveArtifactTitleMock.title = "Alpha";
+    const canvas = canvasMock.state.canvasByTabId["tab-1"];
+    canvas.root.tabInstanceIds.push("tile-chat");
+    canvas.tilesByInstanceId["tile-chat"] = {
+      id: "chat-1",
+      instanceId: "tile-chat",
+      name: "Alpha",
+      type: "chat",
+      hostId: "host-1",
+    };
+    const stub = installStubFactory();
+    renderPopover();
+    const owners = [
+      owner({
+        owner: {
+          kind: "chat",
+          hostId: "host-1",
+          epicId: "epic-1",
+          ownerId: "chat-1",
+        },
+        harnessId: null,
+        activeProcessName: null,
+      }),
+      owner({}),
+    ];
+    act(() => stub.emit().onSnapshot(projection({ owners })));
+    fireEvent.click(screen.getByRole("button", { name: "Resources" }));
+    fireEvent.pointerDown(
+      screen.getByRole("button", { name: "Sort resource rows" }),
+      {
+        button: 0,
+        ctrlKey: false,
+        pointerType: "mouse",
+      },
+    );
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "Name" }));
+
+    expect(
+      screen
+        .getByText("Alpha")
+        .compareDocumentPosition(screen.getByText("Terminal Alpha")) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).not.toBe(0);
+    liveArtifactTitleMock.title = "Zulu";
+    act(() => stub.emit().onUpdate(projection({ owners })));
+
+    expect(
+      screen
+        .getByText("Terminal Alpha")
+        .compareDocumentPosition(screen.getByText("Zulu")) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).not.toBe(0);
   });
 
   it("enters multi-select mode and reveals row checkboxes", () => {
@@ -4015,19 +4103,8 @@ describe("ResourceMonitorPopover", () => {
     );
     expect(screen.getByRole("menuitemradio", { name: "CPU" })).not.toBeNull();
 
-    fireEvent.pointerDown(document.body, {
-      button: 0,
-      pointerType: "mouse",
-    });
-    fireEvent.mouseDown(document.body, { button: 0 });
-    fireEvent.pointerUp(document.body, {
-      button: 0,
-      pointerType: "mouse",
-    });
-    fireEvent.click(document.body);
-
+    await dismissResourcesFromOutside();
     expect(screen.queryByRole("menuitemradio", { name: "CPU" })).toBeNull();
-    expect(screen.queryByRole("dialog", { name: "Resources" })).toBeNull();
   });
 
   it("keeps the resources panel open when selecting a sort option", async () => {

@@ -1,3 +1,4 @@
+import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import type { SandboxListFetchResult } from "@traycer-clients/shared/host-client/sandbox-control";
 import { QueryObserver } from "@tanstack/react-query";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
@@ -20,7 +21,11 @@ import {
   useStagedSandboxStore,
   type StagedSandboxTarget,
 } from "@/stores/composer/staged-sandbox-store";
-import { composerSurfaceKey } from "@/stores/host/surface-host-selection-store";
+import {
+  composerSurfaceKey,
+  tabSurfaceKey,
+} from "@/stores/host/surface-host-selection-store";
+import { refreshDirectoryPaced } from "@/lib/host/paced-directory-refresh";
 import {
   pendingSendSurfaceKey,
   usePendingSandboxSendStore,
@@ -101,7 +106,7 @@ async function offlineListing(
 
 /** A send's start on `surfaceKey`, over `listing` and a scripted control plane. */
 function start(
-  listing: OfflineListing,
+  listing: Listing,
   input: {
     readonly surfaceKey: string;
     readonly target: StagedSandboxTarget;
@@ -117,7 +122,8 @@ function start(
   useStagedSandboxStore.getState().report(surfaceKey, { sendTaken: true });
   onTestFinished(holdHandoffOwner(surfaceKey, null, ownerGoneOnUnmount));
   onTestFinished(() => useStagedSandboxStore.getState().cancel(surfaceKey));
-  void runStagedSandbox(
+  const paused = Promise.withResolvers<void>();
+  const completed = runStagedSandbox(
     surfaceKey,
     false,
     { taskId: null, resume: false },
@@ -127,10 +133,15 @@ function start(
       readSettings: input.readSettings ?? base.deps.readSettings,
       directory: listing.directory,
       now: () => Date.now(),
-      sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+      sleep: (ms) => {
+        paused.resolve();
+        return new Promise((resolve) => setTimeout(resolve, ms));
+      },
     },
   );
   return {
+    paused: paused.promise,
+    completed,
     wake: base.wake,
     queryClient: base.deps.queryClient,
     stage: () => readStagedSandbox(surfaceKey),
@@ -227,6 +238,149 @@ it("rereads the row and proves settings as soon as its host registers, before th
   expect(list).toHaveBeenCalledOnce();
   expect(readSettings).toHaveBeenCalledOnce();
   expect(run.stage()?.phase).toBe("handoff");
+});
+
+it("refreshes the directory immediately for the first ready row even inside the refresh pace", async () => {
+  const listing = await offlineListing(() => false);
+  const list = vi.fn(() =>
+    Promise.resolve(
+      listing.elapsed() < 250
+        ? listOf(
+            row({ state: "awake", guestConfigured: null, phase: "attaching" }),
+          )
+        : READY,
+    ),
+  );
+  const run = start(listing, {
+    surfaceKey: composerSurfaceKey("ready-row-refresh"),
+    target: PERSONAL_NEW,
+    userId: null,
+    list,
+  });
+
+  await vi.advanceTimersByTimeAsync(249);
+  const before = listing.reads.length;
+  expect(run.stage()?.phase).toBe("creating");
+
+  await vi.advanceTimersByTimeAsync(1);
+  expect(listing.reads.length).toBe(before + 1);
+  expect(run.stage()?.phase).toBe("creating");
+});
+
+it("asks once more when a pre-configuration directory read finishes offline", async () => {
+  const oldListing = Promise.withResolvers<RemoteHostDirectoryEntry>();
+  let reads = 0;
+  const listing = listingDirectory(() => {
+    reads += 1;
+    if (reads === 1) return offlineSandboxHost(NEW_HOST_ID);
+    if (reads === 2) return oldListing.promise;
+    return sandboxHostEntry(NEW_HOST_ID, null);
+  });
+  listing.directory.onChange(() => {
+    observeSandboxSetup(listing.directory.snapshot(), new Set());
+  });
+  await listing.directory.start();
+  observeSandboxSetup(listing.directory.snapshot(), new Set());
+  const run = start(listing, {
+    surfaceKey: composerSurfaceKey("joined-stale-directory-read"),
+    target: PERSONAL_NEW,
+    userId: null,
+    list: awake,
+  });
+  // Keep the Create-time listing out until the configured row has joined it.
+  await run.paused;
+  expect(run.stage()?.step).toBe("applying");
+  expect(listing.directory.isRefreshing()).toBe(true);
+  const joined = listing.directory.refresh();
+  const followUp = vi.spyOn(listing.directory, "refreshForEra");
+  oldListing.resolve(offlineSandboxHost(NEW_HOST_ID));
+  await joined;
+  expect(listing.directory.isRefreshing()).toBe(true);
+  await run.completed;
+  expect(listing.reads).toHaveLength(3);
+  expect(followUp).toHaveBeenCalledWith(
+    expect.anything(),
+    "registry-directory:mismatch",
+  );
+  expect(run.stage()?.phase).toBe("handoff");
+});
+
+it("keeps an offline task terminal on the main directory cadence when its row becomes ready", async () => {
+  const listing = await offlineListing(() => false);
+  refreshDirectoryPaced(listing.directory, Date.now());
+  const taskTerminal = tabSurfaceKey("new-terminal", "offline-task-terminal");
+  const list = vi.fn(() =>
+    Promise.resolve(
+      listing.elapsed() < 250
+        ? listOf(
+            row({ state: "awake", guestConfigured: null, phase: "attaching" }),
+          )
+        : READY,
+    ),
+  );
+  const run = start(listing, {
+    surfaceKey: taskTerminal,
+    target: PERSONAL_NEW,
+    userId: null,
+    list,
+  });
+
+  await vi.advanceTimersByTimeAsync(0);
+  const directoryAtAttaching = [...listing.reads];
+  expect(run.stage()).toMatchObject({
+    phase: "creating",
+    sendTaken: true,
+    openTerminal: false,
+  });
+  await vi.advanceTimersByTimeAsync(250);
+
+  expect(listing.reads).toEqual(directoryAtAttaching);
+  expect(run.stage()?.phase).toBe("creating");
+});
+
+it("does not retry a failed ready-row directory exception before the shared pace", async () => {
+  let failed = false;
+  const listing = await offlineListing((elapsed) => {
+    if (elapsed === 250 && !failed) {
+      failed = true;
+      throw new Error("directory unavailable");
+    }
+    return false;
+  });
+  refreshDirectoryPaced(listing.directory, Date.now());
+  const list = vi.fn(() =>
+    Promise.resolve(
+      listing.elapsed() < 250
+        ? listOf(
+            row({ state: "awake", guestConfigured: null, phase: "attaching" }),
+          )
+        : READY,
+    ),
+  );
+  const run = start(listing, {
+    surfaceKey: composerSurfaceKey("failed-ready-refresh"),
+    target: PERSONAL_NEW,
+    userId: null,
+    list,
+  });
+
+  await vi.advanceTimersByTimeAsync(249);
+  const beforeReady = listing.reads.length;
+  await vi.advanceTimersByTimeAsync(1);
+  expect(listing.reads.length).toBe(beforeReady + 1);
+  const failedRead = listing.reads.length;
+  await vi.advanceTimersByTimeAsync(999);
+  expect(listing.reads.length).toBe(failedRead);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(listing.reads.length).toBe(failedRead + 1);
+  const recoveredRead = listing.reads.length;
+  await vi.advanceTimersByTimeAsync(749);
+
+  expect(listing.reads.length).toBe(recoveredRead);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(listing.reads.length).toBe(recoveredRead + 1);
+  expect(failed).toBe(true);
+  expect(run.stage()?.phase).toBe("creating");
 });
 
 it("remembers registration during a slow read without racing two row requests", async () => {

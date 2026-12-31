@@ -194,7 +194,9 @@ describe("a worker's role menu", () => {
         .getState()
         .headings.get(roleChangeKey(ROLE_CHANGE_VIEWER, rig.epicId))?.done,
     ).toMatchObject({ chatId: "worker", place });
-    render(<RoleChangeHeading epicId={rig.epicId} />, { wrapper: rig.wrapper });
+    render(<RoleChangeHeading epicId={rig.epicId} otherwise={null} />, {
+      wrapper: rig.wrapper,
+    });
     await findSentence("worker is a thread of parent now");
   });
 

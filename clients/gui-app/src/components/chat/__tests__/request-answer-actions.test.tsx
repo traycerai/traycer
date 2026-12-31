@@ -212,6 +212,25 @@ describe("question answer bubble actions", () => {
       readCourierReply({ hostId: "host-a", chatId: REQUEST_IDS.chatId })?.text,
     ).toBe("Skipped");
   });
+
+  it("shows a left out question in the answer bubble", () => {
+    const fields = questionInput("Deploy", [
+      choiceField("region", {
+        label: "Region",
+      }),
+      choiceField("theme", { label: "Theme" }),
+    ]);
+    const partial = settlement({
+      outcome: "answered",
+      answers: [{ fieldId: "region", value: { optionIds: ["a"], text: null } }],
+    });
+    seatAskingBlock(session, stampOf("q1", fields, partial), null);
+    renderAnswer("q1", true);
+
+    const bubble = document.querySelector("[data-courier-bubble-box]");
+    expect(bubble?.textContent).toContain("Option A");
+    expect(bubble?.textContent).toContain("Not answered");
+  });
 });
 
 describe("answers without question actions", () => {

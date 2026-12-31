@@ -75,6 +75,7 @@ vi.mock("../../app/host-login-item", () => ({
     async () => "not-applicable",
   ),
   hasUnappliedPendingLoginItemRevision: vi.fn(async () => false),
+  readHostStartLoginItemStatus: vi.fn(() => "enabled"),
   readHostLoginItemStatus: vi.fn(() => "enabled"),
   readParkedRegistrationTakeover: vi.fn(async () => ({
     kind: "no-takeover",
@@ -120,6 +121,7 @@ import { prereleaseUpdatesEnabled } from "../../app/update-preferences";
 import {
   hasUnappliedPendingLoginItemRevision,
   hostManagesHostLoginItem,
+  readHostStartLoginItemStatus,
   readHostLoginItemStatus,
   readParkedRegistrationTakeover,
   registerHostLoginItem,
@@ -197,6 +199,7 @@ beforeEach(() => {
   });
   vi.mocked(hasUnappliedPendingLoginItemRevision).mockResolvedValue(false);
   vi.mocked(readHostLoginItemStatus).mockReturnValue("enabled");
+  vi.mocked(readHostStartLoginItemStatus).mockReturnValue("enabled");
   vi.mocked(readParkedRegistrationTakeover).mockResolvedValue({
     kind: "no-takeover",
     reason: "primary-manageable",

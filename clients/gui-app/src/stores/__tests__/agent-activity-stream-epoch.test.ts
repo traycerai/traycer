@@ -27,6 +27,7 @@ import {
   agentActivityPlaneCoversHost,
   openAgentActivityStream,
   rereadAgentActivity,
+  refreshPlacedActivity,
   useAgentActivityStore,
 } from "@/stores/agent-activity-store";
 
@@ -254,6 +255,17 @@ function hostSlice(hostId: string): {
   const host = useAgentActivityStore.getState().byHost.get(hostId);
   if (host === undefined) throw new Error(`no activity slice for ${hostId}`);
   return host;
+}
+
+function driveOpenWithNarrowFrame(session: StubSession): void {
+  session.emitStatus("open", null, null);
+  session.emitFrame({
+    kind: "state",
+    servedBy: "local",
+    byEpic: { [EPIC_ID]: { working: [AGENT_ID], turn: [AGENT_ID] } },
+    cloudSyncStatus: null,
+    hasBinaryPayload: false,
+  });
 }
 
 function driveToOpenAndConnected(session: StubSession): void {
@@ -495,17 +507,6 @@ describe("agent activity stream epoch handoff", () => {
     // `driveToOpenAndConnected` helper's `"connected"`): a fleet-wide union
     // would cover every host and this test would prove nothing about which
     // one was actually recorded.
-    function driveOpenWithNarrowFrame(session: StubSession): void {
-      session.emitStatus("open", null, null);
-      session.emitFrame({
-        kind: "state",
-        servedBy: "local",
-        byEpic: { [EPIC_ID]: { working: [AGENT_ID], turn: [AGENT_ID] } },
-        cloudSyncStatus: null,
-        hasBinaryPayload: false,
-      });
-    }
-
     const firstSession = new StubSession();
     const firstClient = new StubHostStreamClient(firstSession, "host-stream-1");
     const reconnectEngine = createStubReconnectEngine();
@@ -553,17 +554,6 @@ describe("agent activity stream epoch handoff", () => {
     // `agentActivityPlaneCoversHost` short-circuits true for ANY host once the
     // union spans the fleet, which would prove nothing about `servingHostId`
     // specifically.
-    function driveOpenWithNarrowFrame(session: StubSession): void {
-      session.emitStatus("open", null, null);
-      session.emitFrame({
-        kind: "state",
-        servedBy: "local",
-        byEpic: { [EPIC_ID]: { working: [AGENT_ID], turn: [AGENT_ID] } },
-        cloudSyncStatus: null,
-        hasBinaryPayload: false,
-      });
-    }
-
     const { reconnectEngine, fireReopen } =
       createReopenCapturingReconnectEngine();
     const session = new StubSession();
@@ -642,6 +632,44 @@ describe("agent activity stream epoch handoff", () => {
     );
   });
 
+  it("requires a new activity frame from just the moved computer", async () => {
+    const session = new StubSession();
+    const other = new StubSession();
+    const open = (hostId: string, stream: StubSession) =>
+      openAgentActivityStream({
+        hostId,
+        reconnectEngine: createStubReconnectEngine(),
+        wsStreamClient: new StubHostStreamClient(stream, hostId),
+        onAuthError: null,
+        plane: null,
+      });
+    const close = open("moving", session);
+    const closeOther = open("other", other);
+    try {
+      driveToOpenAndConnected(session);
+      driveToOpenAndConnected(other);
+      const read = refreshPlacedActivity(
+        "moving",
+        new AbortController().signal,
+      );
+      expect(session.close).toHaveBeenCalledOnce();
+      expect(other.close).not.toHaveBeenCalled();
+      expect(
+        useAgentActivityStore.getState().byHost.get("moving")
+          ?.stateFrameSeenThisEpoch,
+      ).toBe(false);
+      const settled = vi.fn();
+      void read.then(settled);
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      expect(settled).not.toHaveBeenCalled();
+      driveToOpenAndConnected(session);
+      expect(await read).toBe(true);
+    } finally {
+      close();
+      closeOther();
+    }
+  });
+
   it("rereadAgentActivity closes each open stream's client and subscribes a fresh one, and a disposed stream is left alone", () => {
     const sessionA = new StubSession();
     const clientA = new StubHostStreamClient(sessionA, "host-stream-a");
@@ -667,6 +695,9 @@ describe("agent activity stream epoch handoff", () => {
     expect(subscribeA).toHaveBeenCalledTimes(1);
     expect(subscribeB).toHaveBeenCalledTimes(1);
 
+    driveOpenWithNarrowFrame(sessionA);
+    const previous = hostSlice("host-a").byEpic;
+    expect(agentActivityPlaneCoversHost("host-a")).toBe(true);
     disposeB();
     sessionB.close.mockClear();
     rereadAgentActivity();
@@ -675,6 +706,11 @@ describe("agent activity stream epoch handoff", () => {
     expect(subscribeA).toHaveBeenCalledTimes(2);
     expect(subscribeB).toHaveBeenCalledTimes(1);
     expect(sessionB.close).not.toHaveBeenCalled();
+    sessionA.emitStatus("open", null, null);
+    expect(hostSlice("host-a").byEpic).toBe(previous);
+    expect(agentActivityPlaneCoversHost("host-a")).toBe(false);
+    driveOpenWithNarrowFrame(sessionA);
+    expect(agentActivityPlaneCoversHost("host-a")).toBe(true);
   });
 
   it("rereadAgentActivity asks each open stream's computer to redial, and not a disposed one's", () => {

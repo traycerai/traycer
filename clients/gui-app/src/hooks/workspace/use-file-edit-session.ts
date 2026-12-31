@@ -20,6 +20,7 @@ import {
   type FileEditRuntime,
   type FileEditRuntimeState,
 } from "@/lib/workspace/file-edit-runtime";
+import { getRegisteredDiffEditor } from "@/components/diff/diff-click-to-edit";
 import { fileContentRevision } from "@/lib/workspace/file-content-revision";
 import type {
   DiffEditActivationRequest,
@@ -82,7 +83,10 @@ export function useFileEditSession(props: {
       return;
     }
     const diskContent = props.diskContent;
-    let cancelled = false;
+    const observed = current.runtime.store.getState();
+    if (observed.status !== "clean" && observed.status !== "recovering") return;
+    const controller = new AbortController();
+    const { signal } = controller;
     // A runtime this effect just auto-attached can still be "recovering" -
     // `refreshCleanDisk` no-ops outside `status === "clean"`, and nothing
     // else re-checks the freshest disk content once recovery settles. Wait
@@ -93,17 +97,47 @@ export function useFileEditSession(props: {
       current.runtime.whenRecovered(),
       fileContentRevision(diskContent),
     ]).then(([, revision]) => {
-      if (!cancelled && attachmentRef.current === current) {
-        current.runtime.refreshCleanDisk({
-          content: diskContent,
-          revision,
-        });
-      }
+      const disk = { content: diskContent, revision };
+      const reconcile = (): void => {
+        if (signal.aborted || attachmentRef.current !== current) return;
+        if (
+          current.runtime.store.getState().contentRevision !==
+          observed.contentRevision
+        ) {
+          controller.abort();
+          return;
+        }
+        const refreshed = current.runtime.refreshCleanDisk(
+          disk,
+          (owner, previous) => {
+            if (!props.autoAttach || owner !== props.surfaceId) return false;
+            const editor = getRegisteredDiffEditor(owner);
+            if (!editor) return false;
+            const result = editor.refreshCleanFile(previous, diskContent);
+            if (result === "failed") {
+              controller.abort();
+              return false;
+            }
+            if (result) return true;
+            // A selection or composition still belongs to the old document. If
+            // typing wins the race, its write keeps the old revision and conflicts.
+            for (const event of [
+              "selectionchange",
+              "compositionend",
+              "pointerup",
+              "keyup",
+            ]) {
+              document.addEventListener(event, reconcile, { signal });
+            }
+            return false;
+          },
+        );
+        if (refreshed) controller.abort();
+      };
+      reconcile();
     });
-    return () => {
-      cancelled = true;
-    };
-  }, [identityKey, props.diskContent]);
+    return () => controller.abort();
+  }, [identityKey, props.diskContent, props.autoAttach, props.surfaceId]);
 
   useEffect(() => {
     return () => {
@@ -253,18 +287,22 @@ export function useFileEditSession(props: {
     };
     await runtime.resolveKeepMine(disk);
   }, []);
+  const conflictRevision =
+    state?.status === "conflict" ? state.contentRevision : null;
   const resolveUseDisk = useCallback(
     async (diskContent: string) => {
-      const runtime = attachmentRef.current?.runtime;
-      if (runtime === undefined) return;
-      const disk: FileEditDiskSnapshot = {
-        content: diskContent,
-        revision: await fileContentRevision(diskContent),
-      };
-      runtime.resolveUseDisk(disk);
-      runtime.releaseOwnership(props.surfaceId);
+      if (activeAttachment === null || conflictRevision === null) return;
+      const { runtime } = activeAttachment;
+      const revision = await fileContentRevision(diskContent);
+      // A pending read can outlive the draft the person chose to discard.
+      if (
+        attachmentRef.current !== activeAttachment ||
+        runtime.store.getState().contentRevision !== conflictRevision
+      )
+        return;
+      runtime.resolveUseDisk({ content: diskContent, revision });
     },
-    [props.surfaceId],
+    [activeAttachment, conflictRevision],
   );
   const reportConflictResolutionError = useCallback((error: string): void => {
     attachmentRef.current?.runtime.setConflictResolutionError(error);

@@ -27,6 +27,7 @@ import {
   hostNotificationOutcomeSchema,
   type HostNotificationKind,
 } from "@traycer/protocol/host/notifications/host-notifications";
+import { epicArtifactKindSchema } from "@traycer/protocol/common/registry";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import { sandboxOsSchema } from "@traycer/protocol/host/sandbox-control";
 import {
@@ -1220,7 +1221,7 @@ export type HostNotificationEnvironmentApplyFailedPayload = z.infer<
 
 /**
  * `team.role.changed`: a member's own role moved. The notification center
- * carries agent states only, and this is its one named exception — a member is
+ * carries agent states only, and this is a named exception — a member is
  * told their role changed the way a task's collaborators are told theirs did —
  * so the server writes it and readers show it. It announces itself nowhere:
  * no toast, no chime, no push. No notification hook sees it either: hooks
@@ -1415,16 +1416,12 @@ export type HostNotificationCollabRevokedPayload = z.infer<
   typeof hostNotificationCollabRevokedPayloadSchema
 >;
 
-const collabCommentArtifactTypeSchema = lazySchema(() =>
-  z.enum(["spec", "ticket", "story", "review"]),
-);
-
 export const hostNotificationCollabThreadCreatedPayloadSchema = lazySchema(() =>
   z
     .object({
       kind: z.literal("collab_thread_created"),
       epicId: idSchema,
-      artifactType: collabCommentArtifactTypeSchema,
+      artifactType: epicArtifactKindSchema,
       artifactId: idSchema,
       threadId: idSchema,
       actorName: z.string().min(1).max(200),
@@ -1440,7 +1437,7 @@ export const hostNotificationCollabCommentAddedPayloadSchema = lazySchema(() =>
     .object({
       kind: z.literal("collab_comment_added"),
       epicId: idSchema,
-      artifactType: collabCommentArtifactTypeSchema,
+      artifactType: epicArtifactKindSchema,
       artifactId: idSchema,
       threadId: idSchema,
       actorName: z.string().min(1).max(200),
@@ -1457,7 +1454,7 @@ export const hostNotificationCollabThreadResolvedPayloadSchema = lazySchema(
       .object({
         kind: z.literal("collab_thread_resolved"),
         epicId: idSchema,
-        artifactType: collabCommentArtifactTypeSchema,
+        artifactType: epicArtifactKindSchema,
         artifactId: idSchema,
         threadId: idSchema,
         actorName: z.string().min(1).max(200),
@@ -1473,7 +1470,7 @@ export const hostNotificationCollabThreadDeletedPayloadSchema = lazySchema(() =>
     .object({
       kind: z.literal("collab_thread_deleted"),
       epicId: idSchema,
-      artifactType: collabCommentArtifactTypeSchema,
+      artifactType: epicArtifactKindSchema,
       artifactId: idSchema,
       threadId: idSchema,
       actorName: z.string().min(1).max(200),
@@ -1701,6 +1698,26 @@ export type HostNotificationConnectorRequestEndedPayload = z.infer<
   typeof hostNotificationConnectorRequestEndedPayloadSchema
 >;
 
+/**
+ * `team.computer.claimed`: a member moved one of the team's computers to their
+ * own. Told to the team's other members, never to the claimant. `computerName`
+ * is null for a computer that had none.
+ */
+export const hostNotificationTeamComputerClaimedPayloadSchema = lazySchema(() =>
+  z
+    .object({
+      kind: z.literal("team_computer_claimed"),
+      environmentId: idSchema,
+      teamName: z.string(),
+      claimantName: z.string(),
+      computerName: z.string().min(1).nullable(),
+    })
+    .catchall(z.unknown()),
+);
+export type HostNotificationTeamComputerClaimedPayload = z.infer<
+  typeof hostNotificationTeamComputerClaimedPayloadSchema
+>;
+
 export const hostNotificationKnownPayloadSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     hostNotificationChatStoppedPayloadSchema,
@@ -1753,6 +1770,7 @@ export const hostNotificationKnownPayloadSchema = lazySchema(() =>
     hostNotificationBotToldPayloadSchema,
     hostNotificationConnectorApprovedPayloadSchema,
     hostNotificationConnectorRequestEndedPayloadSchema,
+    hostNotificationTeamComputerClaimedPayloadSchema,
   ]),
 );
 export type HostNotificationKnownPayload = z.infer<
@@ -1898,5 +1916,7 @@ function payloadKindMatchesNotificationKind(
       return payloadKind === "connector_approved";
     case "connector.request.ended":
       return payloadKind === "connector_request_ended";
+    case "team.computer.claimed":
+      return payloadKind === "team_computer_claimed";
   }
 }

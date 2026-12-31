@@ -208,6 +208,7 @@ export function hostOptionStatusWord(
   // class already ruled out reads as a problem with
   // THAT machine, and invites trying another one when no other one can help.
   if (surfaceState.kind === "inert") return null;
+  if (host.movingFrom !== undefined) return "Moving…";
   if (host.settingUp) return "setting up";
   // A sandbox speaks its lifecycle instead of connectivity: "suspended" is
   // why it is not answering, which "offline" would hide. Except "awake",

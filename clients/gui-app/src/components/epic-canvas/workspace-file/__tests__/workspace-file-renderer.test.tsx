@@ -648,6 +648,7 @@ function createEditAdapter(
     | undefined,
 ): DiffClickToEditAdapter {
   return {
+    editStateKey: "workspace-renderer",
     fileOptions: {
       enableTokenInteractionsOnWhitespace: true,
       onLineClick: vi.fn(),
@@ -663,7 +664,7 @@ function createEditAdapter(
       onTokenEnter: vi.fn(),
     },
     editorOptions: {
-      onChange: (file) => {
+      onChange: ({ file }) => {
         onChange(file.contents);
       },
     },

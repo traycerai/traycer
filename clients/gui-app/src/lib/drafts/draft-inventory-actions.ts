@@ -1,4 +1,5 @@
 import type { DraftDeleteSelection } from "./checked-draft-delete";
+import { collectAnnotationImageHashes } from "@/lib/browser-view/annotation/browser-annotation-record";
 import { fileHashesFromContent } from "@/lib/composer/file-attachments";
 import { holdDraftFiles } from "@/lib/composer/landing-image-store";
 import { draftPlace, type DraftPlace } from "./draft-place";
@@ -592,7 +593,10 @@ export function deleteComposerDraftRow(
   const before = readComposerDraftSnapshot(address);
   if (before.draftId !== row.draftId || !draftMirrorWriteIsCurrent(signal))
     return { deleted: false };
-  const releaseFiles = holdDraftFiles(fileHashesFromContent(before.content));
+  const releaseFiles = holdDraftFiles([
+    ...fileHashesFromContent(before.content),
+    ...collectAnnotationImageHashes(before.browserAnnotations),
+  ]);
   const removed = deleteListedComposerDraft(
     address,
     before,
@@ -676,9 +680,9 @@ function restoreComposerDraft(
   },
 ): void {
   const { hostId: ownerHostId, client, press } = owner;
-  useComposerDraftStore
-    .getState()
-    .replaceDraft(address, before.content, before.selection);
+  const store = useComposerDraftStore.getState();
+  store.replaceDraft(address, before.content, before.selection);
+  store.restoreBrowserAnnotations(address, before.browserAnnotations);
   if (ownerHostId === null) return;
   const place = draftPlace(ownerHostId, client);
   if (place === null) return;
@@ -948,6 +952,7 @@ function restoreNewChatDraft(
   const store = useNewConversationModalStore.getState();
   store.setContent(epicId, content);
   if (patch.settings !== null) store.setSettings(epicId, patch.settings);
+  store.setAccountFollowsDefault(epicId, patch.accountFollowsDefault === true);
   restoreNewChatFolders(epicId, patch);
   if (patch.selection !== null) store.setSelection(epicId, patch.selection);
   store.setReturnedSandbox(epicId, patch.returnedSandbox ?? null);

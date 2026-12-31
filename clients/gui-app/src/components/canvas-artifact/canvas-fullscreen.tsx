@@ -32,6 +32,7 @@ import { cn } from "@/lib/utils";
 import {
   adjacentFullscreenBoard,
   fullscreenBoardSequence,
+  preserveFocusOnCanvasMenuClose,
 } from "./canvas-model";
 import { OutsidePressCatcher, PhoneMoreMenu } from "./canvas-phone-controls";
 
@@ -166,7 +167,10 @@ export function CanvasFullscreen({
           <ChevronDown />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent container={container}>
+      <DropdownMenuContent
+        onCloseAutoFocus={preserveFocusOnCanvasMenuClose}
+        container={container}
+      >
         {fullscreenBoardSequence(snapshot).map((item) => (
           <DropdownMenuItem key={item} onSelect={() => onSelect(item)}>
             {snapshot.boards[item].title || item}

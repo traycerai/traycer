@@ -20,6 +20,8 @@ import type {
   ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { localRowCohort } from "@/components/settings/environment/local-row-cohort";
+import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
+import { useStableValue } from "@/hooks/ui/use-stable-value";
 import { hostClientUnavailableError } from "@/hooks/host/use-host-query";
 import { useEnvironmentStatusLifecycle } from "./use-environment-status-lifecycle";
 import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
@@ -115,18 +117,24 @@ function useStatusQueryInputs(hosts: ReadonlyArray<StatusHost>) {
       )
       .join("");
   const polling = useSyncExternalStore(subscribe, read, read);
-  return inputs.map(({ hostId, connectable, queryKey }, index) => ({
-    hostId,
-    binding,
-    enabled: connectable && binding !== null,
-    queryKey,
-    polling:
-      polling[index] === "1" ? coordinator.pollOptionsFor(METHOD, true) : {},
-  }));
+  return useMemo(
+    () =>
+      inputs.map(({ hostId, connectable, queryKey }, index) => ({
+        hostId,
+        binding,
+        enabled: connectable && binding !== null,
+        queryKey,
+        polling:
+          polling[index] === "1"
+            ? coordinator.pollOptionsFor(METHOD, true)
+            : {},
+      })),
+    [inputs, binding, polling, coordinator],
+  );
 }
 
 /**
- * Each host's status, and which hosts could not be read. Map entries are
+ * Each host's status, and which hosts' last read failed. Map entries are
  * `null` until a host answers, and for a host that cannot (`connectable`
  * false is never dialled).
  */
@@ -153,13 +161,27 @@ export function useRegisteredHostEnvironmentStatuses(
       hosts.forEach(({ hostId }, index) => {
         const result = results[index];
         statuses.set(hostId, result.data ?? null);
-        if (result.isLoadingError) failedHostIds.add(hostId);
+        // Asking again puts a read with no answer back to "pending". The host
+        // stays failed until it answers, so its row and the pick on it hold.
+        if (
+          result.isLoadingError ||
+          (result.isPending && result.errorUpdateCount > 0)
+        ) {
+          failedHostIds.add(hostId);
+        }
       });
       return { statuses, failedHostIds };
     },
     [hosts],
   );
   return useQueries({ queries, combine });
+}
+
+function answerScope(viewerId: string, hosts: readonly StatusHost[]) {
+  return {
+    viewerId,
+    rows: hosts.map(({ hostId, connectable }) => ({ hostId, connectable })),
+  };
 }
 
 /**
@@ -172,34 +194,52 @@ export function useRegisteredHostEnvironmentAnswers(
   hosts: ReadonlyArray<StatusHost>,
 ): ReadonlyMap<string, EnvironmentStatusResponseV12 | null> {
   const queryClient = useQueryClient();
-  const defaultedQueries = useStatusQueryInputs(hosts).map(
-    ({ binding, enabled, hostId, polling, queryKey }) => {
-      const observerOptions: QueryObserverOptions = {
-        queryKey,
-        queryFn: environmentStatusQueryFn(binding, hostId),
-        meta: stampHostRpcMethod(undefined, METHOD),
-        enabled,
-        staleTime: STATUS_STALE_MS,
-        refetchOnWindowFocus: false,
-        ...polling,
-      };
-      const defaulted = queryClient.defaultQueryOptions(observerOptions);
-      defaulted._optimisticResults = "optimistic";
-      return defaulted;
-    },
+  const viewerId = useCloudChatViewerId();
+  // The picker also rebuilds its rows for labels and reachability. Only these
+  // ordered fields configure the observer. Keep listening for new directory
+  // and placement evidence even while the rows stay equal.
+  const { rows } = useStableValue(
+    answerScope(viewerId, hosts),
+    (held, next) =>
+      held.viewerId === next.viewerId &&
+      held.rows.length === next.rows.length &&
+      held.rows.every(
+        ({ hostId, connectable }, index) =>
+          hostId === next.rows[index]?.hostId &&
+          connectable === next.rows[index]?.connectable,
+      ),
+  );
+  const inputs = useStatusQueryInputs(rows);
+  const defaultedQueries = useMemo(
+    () =>
+      inputs.map(({ binding, enabled, hostId, polling, queryKey }) => {
+        const observerOptions: QueryObserverOptions = {
+          queryKey,
+          queryFn: environmentStatusQueryFn(binding, hostId),
+          meta: stampHostRpcMethod(undefined, METHOD),
+          enabled,
+          staleTime: STATUS_STALE_MS,
+          refetchOnWindowFocus: false,
+          ...polling,
+        };
+        const defaulted = queryClient.defaultQueryOptions(observerOptions);
+        defaulted._optimisticResults = "optimistic";
+        return defaulted;
+      }),
+    [inputs, queryClient],
   );
   // Plain answers by host, which the query library keeps while each is equal.
   // Reading any other field would wake the reader when that field moves.
   const combine = useCallback(
     (results: ReadonlyArray<UseQueryResult>) =>
       Object.fromEntries(
-        hosts.map(({ hostId }, index) => [
+        rows.map(({ hostId }, index) => [
           hostId,
           (results[index]?.data as EnvironmentStatusResponseV12 | undefined) ??
             null,
         ]),
       ),
-    [hosts],
+    [rows],
   );
   // Subscribe to the combined answers rather than `useQueries`'s raw result
   // array, whose identity changes on error retries even when answers stay equal.
@@ -214,13 +254,13 @@ export function useRegisteredHostEnvironmentAnswers(
       observer.subscribe(notifyManager.batchCalls(onStoreChange)),
     [observer],
   );
-  const getSnapshot = () => {
+  const getSnapshot = useCallback(() => {
     const [, getCombined, track] = observer.getOptimisticResult(
       defaultedQueries,
       combine,
     );
     return getCombined(track());
-  };
+  }, [observer, defaultedQueries, combine]);
   const answers = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
   useEffect(() => {
     observer.setQueries(defaultedQueries, { combine });

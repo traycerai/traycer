@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
+import { connectorBotActivitySchema } from "@traycer/protocol/environment/connector-bindings";
 import { connectorBotKeySchema } from "@traycer/protocol/environment/connector-bot-settings";
 import { chatAppearanceSchema } from "@traycer/protocol/host/epic/chat-appearance";
 
@@ -272,6 +273,13 @@ const telegramWaitingBotSchema = lazySchema(() =>
   }),
 );
 
+const telegramTakenBotSchema = lazySchema(() =>
+  connectorBotKeySchema.extend({
+    /** For a caller that asks for it. Absent if unknown. */
+    activity: connectorBotActivitySchema.optional(),
+  }),
+);
+
 /** GET `/api/connector-bindings/telegram/bots?environmentId=`. */
 export const telegramBotsResponseSchema = lazySchema(() =>
   z.strictObject({
@@ -279,7 +287,7 @@ export const telegramBotsResponseSchema = lazySchema(() =>
     connected: z.number().int().nonnegative(),
     waiting: z.array(telegramWaitingBotSchema),
     /** The bots this person may change that have one. Waiting ones aren't here. */
-    taken: z.array(connectorBotKeySchema),
+    taken: z.array(telegramTakenBotSchema),
   }),
 );
 export const telegramBotsResponseReaderSchema = lazySchema(() =>
@@ -290,7 +298,16 @@ export const telegramBotsResponseReaderSchema = lazySchema(() =>
         .extend({ bot: connectorBotKeySchema.strip() })
         .strip(),
     ),
-    taken: z.array(connectorBotKeySchema.strip()),
+    taken: z.array(
+      telegramTakenBotSchema
+        .extend({
+          activity: connectorBotActivitySchema
+            .strip()
+            .optional()
+            .catch(undefined),
+        })
+        .strip(),
+    ),
   }),
 );
 export type TelegramBotsResponse = z.infer<typeof telegramBotsResponseSchema>;

@@ -1,4 +1,4 @@
-import { chmod, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, rename, readdir, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
@@ -212,7 +212,9 @@ describe.skipIf(process.platform === "win32")(
         expect(stopped.details?.phase).toBe("rolled-back");
         const text = stopped.text.join("\n");
         expect(text).toContain("rolled back");
-        expect(text).toContain("removed");
+        expect(text).toContain(
+          `The destination folder ${harness.destinationRoot} is no longer there.`,
+        );
         expect(text).toContain("Its record stays in ~/.traycer-bootstrap");
         expect(readActiveJournal(harness.bootstrapDir).phase).toBe(
           "rolled-back",
@@ -290,6 +292,31 @@ describe.skipIf(process.platform === "win32")(
         expect(harness.gate()).toEqual({ kind: "open", generation: null });
         expect(await factTree(harness.sourceRoot)).toEqual(sourceBefore);
         expect(await harness.readTaskState()).toBe("enabled\n");
+      });
+
+      it("keeps a pre-existing private empty destination after declining review and describes that outcome", async () => {
+        const harness = await scope.create();
+        harness.maintenance.impacts = () => [nativeHold("s2")];
+        await mkdir(harness.destinationRoot, { mode: 0o700 });
+        const io = new ScriptedIo(true, [true, false]);
+
+        const outcome = errorOf(
+          await dataMigrate(depsFor(harness, ENABLED, io), {
+            ...START,
+            to: harness.destinationRoot,
+            yes: false,
+          }),
+        );
+
+        expect(readActiveJournal(harness.bootstrapDir).phase).toBe(
+          "rolled-back",
+        );
+        expect
+          .soft(outcome.text.join("\n"))
+          .toContain(
+            `The destination folder ${harness.destinationRoot} was kept.`,
+          );
+        expect(await pathExists(harness.destinationRoot)).toBe(true);
       });
 
       it("declining the first prompt changes nothing: no journal, no destination", async () => {
@@ -892,7 +919,7 @@ describe.skipIf(process.platform === "win32")(
           LEFTOVERS,
           "  - it stayed [move-task-delete-failed]",
           FINISH,
-          `The empty destination folder ${harness.destinationRoot} it had created was removed.`,
+          `The destination folder ${harness.destinationRoot} is no longer there.`,
           "Its record stays in ~/.traycer-bootstrap.",
         ]);
         expect(outcome.text).not.toContain("Next:");
@@ -964,13 +991,49 @@ describe.skipIf(process.platform === "win32")(
         expect(text).toContain("Its record stays in ~/.traycer-bootstrap");
       }
 
-      it("says the empty destination was removed", async () => {
+      it("keeps a swapped-in destination when preparation returns the replaced root", async () => {
+        const harness = await scope.create();
+        harness.maintenance.impacts = () => [nativeHold("s2")];
+        const baseDeps = harness.makeDeps({});
+        const deps = harness.makeDeps({
+          destination: {
+            ...baseDeps.destination,
+            prepare: async (input) => {
+              const prepared = await baseDeps.destination.prepare(input);
+              await rename(
+                harness.destinationRoot,
+                `${harness.destinationRoot}-old`,
+              );
+              await mkdir(harness.destinationRoot, { mode: 0o700 });
+              return prepared;
+            },
+          },
+        });
+
+        const stopped = assertStopped(
+          await startMigration(deps, {
+            destination: harness.destinationRoot,
+            acceptedSessionImpactDigest: null,
+            reviewImpact: true,
+          }),
+        );
+        if (stopped.journal !== null)
+          await discardPlan(harness.makeDeps({}), stopped.journal);
+
+        expect(await pathExists(harness.destinationRoot)).toBe(true);
+        expect(await pathExists(`${harness.destinationRoot}-old`)).toBe(true);
+        expect(await readdir(harness.destinationRoot)).toEqual([]);
+      });
+
+      it("reports that the empty destination is no longer there", async () => {
         const harness = await scope.create();
         const journal = await planned(harness);
         const result = await discardPlan(harness.makeDeps({}), journal);
         const text = result.lines.join("\n");
         expect(result.discarded).toBe(true);
-        expect(text).toContain("was removed");
+        expect(text).toContain(
+          `The destination folder ${harness.destinationRoot} is no longer there.`,
+        );
         expectRecordLine(text);
         expect(await pathExists(harness.destinationRoot)).toBe(false);
         expect(readActiveJournal(harness.bootstrapDir).phase).toBe(
@@ -988,14 +1051,39 @@ describe.skipIf(process.platform === "win32")(
         const result = await discardPlan(harness.makeDeps({}), journal);
         const text = result.lines.join("\n");
         expect(result.discarded).toBe(true);
-        expect(text).toContain("was kept");
-        expect(text).not.toContain("was removed");
+        expect(text).toContain(
+          `The destination folder ${harness.destinationRoot} was kept.`,
+        );
+        expect(text).not.toContain("is no longer there");
         expectRecordLine(text);
         expect(await pathExists(harness.destinationRoot)).toBe(true);
         expect(readActiveJournal(harness.bootstrapDir).phase).toBe(
           "rolled-back",
         );
       });
+
+      it.each(["lost evidence", "replaced folder"])(
+        "keeps an empty destination after %s",
+        async (reason) => {
+          const harness = await scope.create();
+          const journal = await planned(harness);
+          if (reason === "lost evidence") {
+            await rm(
+              join(harness.bootstrapDir, `move-created-${journal.id}.json`),
+              { force: true },
+            );
+          } else {
+            await rename(
+              harness.destinationRoot,
+              `${harness.destinationRoot}-original`,
+            );
+            await mkdir(harness.destinationRoot, { mode: 0o700 });
+          }
+          const result = await discardPlan(harness.makeDeps({}), journal);
+          expect(result.discarded).toBe(true);
+          expect(await readdir(harness.destinationRoot)).toEqual([]);
+        },
+      );
 
       it("says it could not be checked, never removed, when the destination and its parent are gone", async () => {
         const harness = await scope.create();
@@ -1012,7 +1100,8 @@ describe.skipIf(process.platform === "win32")(
         const text = result.lines.join("\n");
         expect(result.discarded).toBe(true);
         expect(text).toContain("could not check whether");
-        expect(text).not.toContain("was removed");
+        expect(text).not.toContain("was kept");
+        expect(text).not.toContain("is no longer there");
         expectRecordLine(text);
         expect(readActiveJournal(harness.bootstrapDir).phase).toBe(
           "rolled-back",
@@ -1031,7 +1120,8 @@ describe.skipIf(process.platform === "win32")(
             const text = result.lines.join("\n");
             expect(result.discarded).toBe(true);
             expect(text).toContain("could not check whether");
-            expect(text).not.toContain("was removed");
+            expect(text).not.toContain("was kept");
+            expect(text).not.toContain("is no longer there");
             expectRecordLine(text);
           } finally {
             await chmod(parent, 0o700);

@@ -40,6 +40,7 @@ import {
   connectorNamed,
   isTile,
   offeredBy,
+  standingOf,
   waitForOffer,
 } from "./connector-list-test-support";
 import {
@@ -338,6 +339,32 @@ describe("Removing a connected service", () => {
     },
   );
 
+  it("keeps Notion disconnecting when both lists refresh before the write settles", async () => {
+    const { harness } = mountRemovableService({
+      id: "notion",
+      server: pastedTokenServer,
+      events: null,
+      answered: Promise.resolve(),
+    });
+    render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
+    await offersDisconnect("Notion");
+    await settled(harness);
+    const row = connectorNamed("Notion");
+    await press("Notion", "Disconnect for Acme");
+    // Both reads finish before React draws them. The dialog has already closed.
+    await holdingNotifications(async () => {
+      confirmDisconnect();
+      expect(standingOf(row)).toBe("Disconnecting");
+      await waitFor(() =>
+        expect(connectorHandOver).toHaveBeenCalledWith("env-a"),
+      );
+      await settled(harness);
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect(standingOf(row)).toBe("Disconnecting");
+    });
+    await waitFor(() => expect(isTile(connectorNamed("Notion"))).toBe(true));
+  });
+
   it("shows progress in Disconnect while the confirmed removal is in flight", async () => {
     const answer = Promise.withResolvers<void>();
     const { harness } = mountRemovableService({
@@ -350,6 +377,7 @@ describe("Removing a connected service", () => {
     render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
     await offersDisconnect("Square");
     // Held by reference: the open confirm hides the row from role queries.
+    const row = connectorNamed("Square");
     const more = moreOf("Square");
     await press("Square", "Disconnect for Acme");
     const confirm = within(await screen.findByRole("dialog")).getByRole(
@@ -360,10 +388,14 @@ describe("Removing a connected service", () => {
     fireEvent.click(confirm);
     await waitFor(() => expect(authnWritesSince(harness, 0)).toHaveLength(1));
 
-    await waitFor(() =>
-      expect(menuProgress(more)).toEqual({ held: true, spinner: true }),
-    );
-    answer.resolve();
+    try {
+      await waitFor(() =>
+        expect(menuProgress(more)).toEqual({ held: true, spinner: true }),
+      );
+      expect(standingOf(row)).toBe("Disconnecting");
+    } finally {
+      answer.resolve();
+    }
     await settled(harness);
   });
 

@@ -184,9 +184,13 @@ function makeBinding(
     hostClient,
     directory: {
       list,
+      refreshAfterJoinedMiss: () => undefined,
       findById: (hostId: string) =>
         entries.find((entry) => entry.hostId === hostId) ?? null,
-    },
+    } satisfies Pick<
+      HostRuntimeBinding<HostRpcRegistry>["directory"],
+      "list" | "findById" | "refreshAfterJoinedMiss"
+    >,
   }) as HostRuntimeBinding<HostRpcRegistry>;
 }
 

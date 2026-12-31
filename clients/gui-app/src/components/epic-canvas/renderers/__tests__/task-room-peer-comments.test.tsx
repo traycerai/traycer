@@ -18,6 +18,8 @@ import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { markTargetAnswer } from "@traycer/protocol/host-transport/remote/rpc-types";
 import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
@@ -76,6 +78,7 @@ import {
   textSelection,
 } from "@/components/canvas-artifact/__tests__/canvas-edit-test-support";
 import type { SandboxBridgeHost } from "@/lib/sandbox/bridge-host";
+import { SAVE_COMMENT_FAILED } from "@/lib/comments/pending-comment-text";
 import { CollabTileBody } from "../collab-tile-body";
 
 const fixture = vi.hoisted(() => ({
@@ -178,6 +181,8 @@ vi.mock("@/hooks/scroll/use-native-div-scroll-restoration", () => ({
 }));
 vi.mock("@/lib/comments/comment-editor-registry", () => ({
   registerCommentEditor: () => () => undefined,
+  awaitsOpenedThread: () => false,
+  watchReader: () => () => false,
 }));
 vi.mock(
   "@/components/epic-canvas/tile-find/tile-find-adapter-context",
@@ -557,7 +562,7 @@ function RenderFrameCommentDraft(props: {
 }) {
   const events = useContext(CanvasFrameEventsContext);
   props.onEvents?.(events);
-  return events?.renderCommentDraft?.() ?? null;
+  return events?.renderCommentDraft?.(null) ?? null;
 }
 
 function FrameRouteSurface(props: {
@@ -1225,11 +1230,20 @@ describe("a framed create settling after a session handover", () => {
       });
 
       await act(async () => {
-        originalReply.reject(new Error("host refused"));
+        const refusal = new HostRpcError({
+          code: "E_INVALID_ARGUMENT",
+          message: "host refused",
+          requestId: "refused",
+          method: "epic.createCommentThread",
+          fatalDetails: null,
+        });
+        // The computer's own answer: nothing was saved.
+        markTargetAnswer(refusal);
+        originalReply.reject(refusal);
         await Promise.resolve();
       });
       await waitFor(() => {
-        expect(screen.getByRole("alert").textContent).toBe("host refused");
+        expect(screen.getByRole("alert").textContent).toBe(SAVE_COMMENT_FAILED);
       });
       expect(
         successor.calls.filter(

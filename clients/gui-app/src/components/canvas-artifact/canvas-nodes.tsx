@@ -11,7 +11,7 @@ import {
 } from "react";
 import {
   NodeResizer,
-  useStore,
+  useViewportStore,
   type NodeProps,
   type OnResizeEnd,
 } from "@xyflow/react";
@@ -255,7 +255,7 @@ function CanvasBoardHeader({
   readonly error: CanvasPageError | null;
   readonly actions: CanvasNodeActions;
 }) {
-  const zoom = useStore((state) => state.transform[2]);
+  const zoom = useViewportStore((state) => state.transform[2]);
   const seenZoom = `${zoom} / var(--canvas-unstretch, 1)`;
   const [renaming, setRenaming] = useState(false);
   return (
@@ -514,7 +514,7 @@ export const CanvasNoteNode = memo(function CanvasNoteNode({
   const { sourceForBoard } = actions;
   const note = data.note;
   // Only an ink mark's band is sized against the zoom, so only it follows it.
-  const zoom = useStore((state) =>
+  const zoom = useViewportStore((state) =>
     note !== null && isInkNote(note) ? state.transform[2] : 1,
   );
   const imagePath = note?.type === "image" ? note.src : undefined;

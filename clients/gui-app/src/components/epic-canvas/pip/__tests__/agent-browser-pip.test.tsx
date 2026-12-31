@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
 import { AgentBrowserPip } from "@/components/epic-canvas/pip/agent-browser-pip";
 import {
@@ -83,6 +84,7 @@ describe("<AgentBrowserPip /> for a tab on another host", () => {
   afterEach(() => {
     cleanup();
     pipStore.setState({ snapshotByEpicId: {} });
+    useEpicCanvasStore.setState({ pipGeometryByEpicId: {} });
     openTile.mockReset();
   });
 
@@ -140,4 +142,48 @@ describe("<AgentBrowserPip /> for a tab on another host", () => {
       "user",
     );
   });
+
+  it.each(["header", "resize"])(
+    "restores on the first preview press after dragging the %s handle",
+    (handle) => {
+      floatRemoteTab();
+      render(<AgentBrowserPip epicId="epic-1" viewTabId="view-tab-1" />);
+
+      const header = screen.getByRole("toolbar", {
+        name: "Browser picture in picture",
+      });
+      const target =
+        handle === "header"
+          ? header
+          : screen.getByRole("button", { name: "Resize picture in picture" });
+      fireEvent.pointerDown(target, {
+        button: 0,
+        pointerId: 1,
+        clientX: 10,
+        clientY: 10,
+      });
+      fireEvent.pointerMove(target, {
+        pointerId: 1,
+        clientX: 30,
+        clientY: 10,
+      });
+      fireEvent.pointerUp(target, {
+        pointerId: 1,
+        clientX: 30,
+        clientY: 10,
+      });
+
+      expect(
+        useEpicCanvasStore.getState().pipGeometryByEpicId["epic-1"],
+      ).toBeDefined();
+      expect(openTile).not.toHaveBeenCalled();
+      const preview = screen
+        .getAllByRole("button", { name: "Restore browser tile" })
+        .find((button) => !header.contains(button));
+      if (preview === undefined) throw new Error("Missing preview button");
+      fireEvent.click(preview);
+
+      expect(openTile).toHaveBeenCalledTimes(1);
+    },
+  );
 });

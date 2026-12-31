@@ -1,7 +1,11 @@
 import { useState, type ReactNode } from "react";
 import { EXAMPLE_PAIRS } from "@/components/migration-lesson/before-now-example";
-import { NOTHING_LIT_OR_OPEN } from "@/components/migration-lesson/before-now-state";
+import {
+  NOTHING_LIT_OR_OPEN,
+  type BeforeNowSide,
+} from "@/components/migration-lesson/before-now-state";
 import { BeforeNowView } from "@/components/migration-lesson/before-now-view";
+import { WindowPlaces } from "@/components/migration-lesson/window-places";
 import { LessonBottomLine } from "@/components/migration-lesson/lesson-bottom-line";
 import {
   Dialog,
@@ -56,17 +60,23 @@ export function MigrationLessonExample(props: {
 
 function ExampleList(): ReactNode {
   const [state, setState] = useState(NOTHING_LIT_OR_OPEN);
+  const [side, setSide] = useState<BeforeNowSide>("now");
   return (
-    <BeforeNowView
-      pairs={EXAMPLE_PAIRS}
-      state={state}
-      onStateChange={setState}
-      nowSlot="An example task"
-      showsNumbers
-      archived={null}
-      notKnownLine={null}
-      nowRowEnd={null}
-    />
+    <WindowPlaces side={side} view={state}>
+      <BeforeNowView
+        shown={{ side, onSideChange: setSide }}
+        pairs={EXAMPLE_PAIRS}
+        found={null}
+        state={state}
+        onStateChange={setState}
+        nowSlot="An example task"
+        showsNumbers
+        archived={null}
+        notKnownLine={null}
+        nowRowEnd={null}
+        pull={null}
+      />
+    </WindowPlaces>
   );
 }
 
@@ -77,8 +87,8 @@ function BottomLine(props: {
   const { savedTick, onClose } = props;
   // `null` until the person changes the box. Till then it shows what is saved.
   const [changedTo, setChangedTo] = useState<boolean | null>(null);
-  const hide = changedTo ?? savedTick !== "off";
-  const save = useSaveMigrationLessonTick();
+  const hide = changedTo ?? savedTick === "on";
+  const save = useSaveMigrationLessonTick("inline");
   const done = (): void => {
     // Held as pressed: an earlier save can change what is saved meanwhile.
     setChangedTo(hide);
@@ -90,7 +100,6 @@ function BottomLine(props: {
   };
   return (
     <LessonBottomLine
-      boxLabel="Don't show for migrated tasks"
       checked={hide}
       onCheckedChange={setChangedTo}
       saving={save.isPending}

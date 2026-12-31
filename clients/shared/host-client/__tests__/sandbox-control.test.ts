@@ -1375,6 +1375,29 @@ describe("destroySandboxViaHttp", () => {
 });
 
 describe("patchSandboxViaHttp", () => {
+  it.each([
+    [204, "ok"],
+    [200, "network-error"],
+    [409, "refused"],
+  ] as const)("checks Hide acknowledgement %s", async (status, kind) => {
+    const request = {
+      hideDiskWarningForStopId: "stop-a",
+      displayName: null,
+      idleMinutes: null,
+      destroyAfterRestingMinutes: null,
+    };
+    const fetchMock = stubFetch(async () =>
+      status === 204
+        ? new Response(null, { status })
+        : jsonResponse(status, { code: "sandbox_transition_conflict" }),
+    );
+    expect(
+      (await patchSandboxViaHttp(BASE, BEARER, null, "sbx_1", request)).kind,
+    ).toBe(kind);
+    expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toEqual(
+      request,
+    );
+  });
   it("PATCHes the sandbox with the request as its body", async () => {
     const fetchMock = stubFetch(async () => jsonResponse(200, {}));
     const request = {
@@ -1563,9 +1586,40 @@ describe("fetchSandboxCostsViaHttp", () => {
     awakeBurnMillicreditsPerHour: 120,
   };
 
+  it.each([
+    {
+      timezone: "America/Los_Angeles",
+      query: "?timezone=America%2FLos_Angeles",
+    },
+    { timezone: null, query: "" },
+  ])(
+    "asks for the list's cost with timezone $timezone",
+    async ({ timezone, query }) => {
+      const fetchMock = stubFetch(async () => jsonResponse(200, COSTS));
+      await fetchSandboxCostsViaHttp(BASE, BEARER, null, timezone);
+      expect(String(fetchMock.mock.calls[0][0])).toBe(
+        `${BASE}/api/sandboxes/cost${query}`,
+      );
+    },
+  );
+
+  it.each([
+    { timezone: "Asia/Kolkata", query: "?timezone=Asia%2FKolkata" },
+    { timezone: null, query: "" },
+  ])(
+    "asks for one sandbox's cost with timezone $timezone",
+    async ({ timezone, query }) => {
+      const fetchMock = stubFetch(async () => jsonResponse(404, {}));
+      await fetchSandboxCostViaHttp(BASE, BEARER, null, "sbx_1", timezone);
+      expect(String(fetchMock.mock.calls[0][0])).toBe(
+        `${BASE}/api/sandboxes/sbx_1/cost${query}`,
+      );
+    },
+  );
+
   it("parses the user's cost view", async () => {
     const fetchMock = stubFetch(async () => jsonResponse(200, COSTS));
-    const result = await fetchSandboxCostsViaHttp(BASE, BEARER, null);
+    const result = await fetchSandboxCostsViaHttp(BASE, BEARER, null, null);
     expect(String(fetchMock.mock.calls[0][0])).toBe(
       `${BASE}/api/sandboxes/cost`,
     );
@@ -1588,7 +1642,7 @@ describe("fetchSandboxCostsViaHttp", () => {
         ],
       }),
     );
-    const result = await fetchSandboxCostsViaHttp(BASE, BEARER, null);
+    const result = await fetchSandboxCostsViaHttp(BASE, BEARER, null, null);
     if (result.kind !== "ok") throw new Error("expected ok");
     expect(
       result.costs.sandboxes.map((cost) => [
@@ -1610,7 +1664,13 @@ describe("fetchSandboxCostsViaHttp", () => {
         keptFilesMillicredits: 1_221,
       }),
     );
-    const result = await fetchSandboxCostViaHttp(BASE, BEARER, null, "sbx_1");
+    const result = await fetchSandboxCostViaHttp(
+      BASE,
+      BEARER,
+      null,
+      "sbx_1",
+      null,
+    );
     if (result.kind !== "ok") throw new Error("expected ok");
     expect(result.cost.keptFilesMillicredits).toBe(1_221);
   });
@@ -1622,7 +1682,7 @@ describe("fetchSandboxCostsViaHttp", () => {
         awakeBurnMillicreditsPerHour: "lots",
       }),
     );
-    expect(await fetchSandboxCostsViaHttp(BASE, BEARER, null)).toEqual({
+    expect(await fetchSandboxCostsViaHttp(BASE, BEARER, null, null)).toEqual({
       kind: "network-error",
       detail: "the sandbox cost did not match the contract",
     });
@@ -3982,7 +4042,12 @@ describe("the IAP proxy credential", () => {
       jsonResponse(200, { sandboxes: [] }),
     );
 
-    await listSandboxesViaHttp(BASE, BEARER, PROXY_TOKEN);
+    await listSandboxesViaHttp(
+      BASE,
+      BEARER,
+      PROXY_TOKEN,
+      "sandbox-page:user-action",
+    );
 
     const headers = fetchMock.mock.calls[0][1]?.headers as Record<
       string,
@@ -3991,6 +4056,7 @@ describe("the IAP proxy credential", () => {
     expect(headers).toEqual({
       "Proxy-Authorization": `Bearer ${PROXY_TOKEN}`,
       Authorization: `Bearer ${BEARER}`,
+      "x-traycer-list-read": "sandbox-page:user-action",
       Accept: "application/json",
     });
     expect(Object.keys(headers)[0]).toBe("Proxy-Authorization");
@@ -4027,6 +4093,7 @@ describe("the IAP proxy credential", () => {
 
     expect(fetchMock.mock.calls[0][1]?.headers).toEqual({
       Authorization: `Bearer ${BEARER}`,
+      "x-traycer-list-read": "shared-client:user-action",
       Accept: "application/json",
     });
   });

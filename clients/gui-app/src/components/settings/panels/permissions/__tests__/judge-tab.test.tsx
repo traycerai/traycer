@@ -42,7 +42,6 @@ import {
 } from "@/components/settings/panels/permissions/__tests__/judge-test-support";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
-import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
 
 // ---- host boundary --------------------------------------------------------
 
@@ -273,7 +272,6 @@ beforeEach(() => {
     provider("codex", [profile("ambient", "ambient")]),
   ];
   openSettingsMock.mockReset();
-  useProvidersFocusStore.setState({ focusHarnessId: null, focusTab: null });
   useComposerHarnessMemoryStore.getState().resetForTests();
 });
 
@@ -988,9 +986,10 @@ describe("JudgeTab", () => {
       );
     });
 
-    it("a judge pinned to an unambiguous alias of a live account shows no removed warning", () => {
+    it("names the billed account for a judge pinned to a unique alias", () => {
       judgeCatalog.providers = [
         provider("claude-code", [
+          profile("ambient", "ambient"),
           withAliases(profile("desk-row", "managed"), ["pin-x"]),
         ]),
         provider("codex", [profile("ambient", "ambient")]),
@@ -1007,6 +1006,9 @@ describe("JudgeTab", () => {
 
       expect(screen.queryByTestId("auto-judge-warning")).toBeNull();
       expect(face().textContent).toContain("Claude Sonnet · desk-row");
+      expect(screen.getByTestId("auto-judge-picked-status").textContent).toBe(
+        "Billed to your Claude Code account (desk-row)",
+      );
     });
 
     it("a last pick pinned to an unambiguous alias restores on a click and is not last-broken", async () => {
@@ -1101,9 +1103,8 @@ describe("JudgeTab", () => {
         within(warning).getByRole("button", { name: "Providers" }),
       );
 
-      expect(useProvidersFocusStore.getState().focusHarnessId).toBe("codex");
-      expect(openSettingsMock).toHaveBeenCalledTimes(1);
-      expect(openSettingsMock).toHaveBeenCalledWith({
+      expect(openSettingsMock).toHaveBeenCalledExactlyOnceWith({
+        provider: { harnessId: "codex" },
         section: "providers",
         resetToGeneral: false,
         tab: null,
@@ -1499,10 +1500,10 @@ describe("JudgeTab", () => {
         }),
       );
 
-      expect(useProvidersFocusStore.getState().focusHarnessId).toBe("claude");
-      expect(useProvidersFocusStore.getState().focusTab).toBe("permissions");
-      expect(openSettingsMock).toHaveBeenCalledTimes(1);
-      expect(openSettingsMock).toHaveBeenCalledWith(OPEN_PROVIDERS);
+      expect(openSettingsMock).toHaveBeenCalledExactlyOnceWith({
+        ...OPEN_PROVIDERS,
+        provider: { harnessId: "claude", tab: "permissions" },
+      });
     });
 
     it("opens the second provider's Permissions tab from its own link", () => {
@@ -1528,10 +1529,10 @@ describe("JudgeTab", () => {
         screen.getByRole("button", { name: "Change in Providers ▸ Codex" }),
       );
 
-      expect(useProvidersFocusStore.getState().focusHarnessId).toBe("codex");
-      expect(useProvidersFocusStore.getState().focusTab).toBe("permissions");
-      expect(openSettingsMock).toHaveBeenCalledTimes(1);
-      expect(openSettingsMock).toHaveBeenCalledWith(OPEN_PROVIDERS);
+      expect(openSettingsMock).toHaveBeenCalledExactlyOnceWith({
+        ...OPEN_PROVIDERS,
+        provider: { harnessId: "codex", tab: "permissions" },
+      });
     });
   });
 

@@ -734,7 +734,7 @@ function PickerRow(props: {
       <Button
         type="button"
         variant="ghost"
-        tabIndex={-1}
+        tabIndex={props.option === null ? undefined : -1}
         role={props.option === null ? undefined : "option"}
         id={props.option?.id}
         aria-selected={props.option?.selected}

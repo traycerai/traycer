@@ -16,7 +16,6 @@ import {
   providersListReportsAutoJudge,
 } from "@/lib/providers/provider-auto-judge";
 import { providerIdToGuiHarnessId } from "@/lib/provider-ordering";
-import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
 import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
 
 /**
@@ -115,9 +114,6 @@ function reviewerOwner(row: GuiHarnessOption): string {
 function useOpenProviderPermissions(): (row: GuiHarnessOption) => void {
   const { openSettings } = useSystemTabModalActions();
   return (row) => {
-    const focus = useProvidersFocusStore.getState();
-    focus.setFocusHarnessId(row.id);
-    focus.setFocusTab("permissions");
     openSettings({
       section: "providers",
       resetToGeneral: false,
@@ -125,6 +121,7 @@ function useOpenProviderPermissions(): (row: GuiHarnessOption) => void {
       draft: null,
       // Settings is already scoped to this machine.
       hostId: null,
+      provider: { harnessId: row.id, tab: "permissions" },
     });
   };
 }

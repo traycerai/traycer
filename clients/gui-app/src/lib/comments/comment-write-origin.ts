@@ -1,3 +1,4 @@
+import { taskArtifactModeUsesIndex } from "@/stores/epics/open-epic/artifact-record";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -71,7 +72,7 @@ export function captureCommentOrigin(
     handle,
     recordsEpoch: drawn?.authorityEpoch ?? null,
     indexEpoch: indexEpochOf(epicId),
-    paged: drawn?.pair === "state2Index1",
+    paged: taskArtifactModeUsesIndex(drawn),
     statusEpoch: status,
     // Rows drawn under an authority status has not confirmed take no write.
     lost: drawn !== null && status !== drawn.authorityEpoch,
