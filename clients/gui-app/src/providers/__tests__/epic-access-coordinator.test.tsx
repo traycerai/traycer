@@ -2898,11 +2898,8 @@ describe("EpicAccessCoordinator", () => {
     await waitFor(() =>
       expect(useEpicCanvasStore.getState().openTabOrder).toEqual([]),
     );
-    // The whole split must be gone.
     expect(flattenLayoutRefs(useTabsStore.getState())).toEqual([]);
     expect(useTabsStore.getState().items).toEqual([]);
-    // The real discriminator: ONE call carrying both ids, not two single-id
-    // calls looped over the notification's array.
     expect(handleEpicAccessLossSpy).toHaveBeenCalledTimes(1);
     expect(handleEpicAccessLossSpy).toHaveBeenCalledWith(
       ["epic-left", "epic-right"],
@@ -3178,7 +3175,6 @@ describe("EpicAccessCoordinator", () => {
         expect.stringContaining("no longer available"),
         { id: "epic-access:epic-1", cancel: null },
       );
-      // No retry beyond the schedule was scheduled - the eject ran instead.
       expect(requestFreshSnapshotSpy).toHaveBeenCalledTimes(
         CREATED_EPIC_UNAVAILABLE_RETRY_DELAYS_MS.length,
       );

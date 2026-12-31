@@ -249,7 +249,6 @@ const NO_GROUPING: ArtifactRootGrouping = Object.freeze({
   folders: [],
 });
 
-/** Group the panel's root artifacts into folders. */
 export function groupArtifactRootsByFolder(
   rootIds: readonly string[],
   rootFolderPaths: Readonly<Record<string, string>>,
@@ -411,10 +410,8 @@ export interface ArtifactTreeRowsInput {
   readonly pendingChildNames: ReadonlyMap<string, string>;
 }
 
-/** A tree node as the flattening found it, `undefined` when absent. */
 type ReadNode = (id: string) => TreeNode | undefined;
 
-/** An artifact's id, or a folder. */
 type LevelEntry = string | FolderGroup;
 
 /**
@@ -488,7 +485,6 @@ function childIdsOf(
     : undefined;
 }
 
-/** The panel's rows, top to bottom. */
 export function flattenArtifactTree(
   input: ArtifactTreeRowsInput,
 ): FlatArtifactTree {
@@ -653,7 +649,6 @@ function stillInSortOrder(
   return true;
 }
 
-/** The input the rows were last derived for, and what they were. */
 interface HeldArtifactTreeRows {
   readonly input: ArtifactTreeRowsInput;
   readonly flat: FlatArtifactTree;
@@ -773,8 +768,7 @@ function sameSettledInputs(
 }
 
 /**
- * Whether no node the rows read appeared, went, changed kind or moved in a
- * custom sort.
+ * A changed sort key is harmless if each sorted level stays in order.
  */
 function readNodesHold(
   previous: HeldArtifactTreeRows,
@@ -886,7 +880,6 @@ function sameArtifactTreeRows(
   a: readonly ArtifactTreeRow[],
   b: readonly ArtifactTreeRow[],
 ): boolean {
-  if (a === b) return true;
   if (a.length !== b.length) return false;
   for (let index = 0; index < a.length; index += 1) {
     if (!sameRow(a[index], b[index])) return false;

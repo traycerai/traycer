@@ -135,11 +135,6 @@ export interface SidebarChatSharingValue {
 const EMPTY_OWN_CLOUD_CHATS: ReadonlyMap<string, CloudChatSummaryV16> =
   new Map();
 
-/**
- * Per-chat sharing facts that are identical for every row (capability, the
- * fold of local ids onto cloud rows, whether this task has an audience).
- * Resolved once in `ChatTreePanelBody` and read by the rows.
- */
 export const SidebarChatSharingContext = createContext<SidebarChatSharingValue>(
   {
     visibilitySupport: "hidden",
@@ -363,16 +358,6 @@ interface ChatRowArchiveEntry {
   readonly disabledTooltip: string | null;
 }
 
-/**
- * A row's archive INPUTS, grouped because they are one concept and always
- * travel together: whether the host can archive at all, whether this row
- * already is, whether a toggle is in flight, and how to toggle it. Passing
- * them as four loose props made the row's prop list four booleans wider for
- * one feature.
- *
- * Distinct from {@link ChatRowArchiveDecision}, which is what the row renders
- * from once those inputs plus the resolved status kind have been folded.
- */
 interface ChatRowArchiveInputs {
   readonly supported: boolean;
   readonly isArchived: boolean;
@@ -386,32 +371,12 @@ interface ChatRowArchiveDecision {
 }
 
 /**
- * Copy for a refused archive, matched to the tier so the row explains the
- * ACTUAL reason - "working" and "has background items running" are different
- * things to wait on, and a single generic string would misdescribe one of them.
- *
- * This tooltip is the ONLY message these rows get. The entry is soft-disabled,
- * which prevents `onSelect`, so the host's own refusal - and the toast that
- * rewrites it into user-facing copy - never fire from here. Advice that is
- * wrong in this string is wrong with nothing behind it to correct it.
- *
- * So the background arm must not say "stop it". Every stop affordance routes
- * into `ChatSession.stopActiveTurn()`, which early-returns when no turn is
- * running, so an agent held only by a detached subagent, a workflow or a
- * scheduled wake cannot be stopped into an archivable state - the user would
- * press Stop, see nothing change, and be told the same thing again. It names
- * the per-item controls in the chat instead, which is the affordance that
- * actually clears them.
- *
- * The host's `archiveBlockedMessage` splits on exactly this distinction and
- * keeps its two arms disjoint under test; this is the same split one surface
- * earlier, where the user actually is.
+ * A soft-disabled entry never triggers the host refusal, so its tooltip
+ * must explain which work blocks archiving. Stop returns without an active
+ * turn. Detached work needs its own controls in the chat.
  */
 function archiveBlockedReason(
-  // Excludes the idle tier rather than trusting the caller's `running !== false`
-  // guard. Without it a future caller could pass an idle row and silently get
-  // the background-items copy, which describes a state that is not blocked at
-  // all - a wrong explanation, not a missing one.
+  // Passing an idle row would give it the background-items explanation.
   running: Exclude<IndicatorRunningKind, false>,
   chatKind: ChatTitleKind,
 ): string {
@@ -1017,19 +982,10 @@ export function useChatRowManage(args: {
       setIsRenaming(false);
       return;
     }
-    // Settle the editor on COMMIT, not on the ack — same contract as the
-    // artifact tree and as `useInlineRename`, which both tab strips rename
-    // through. The overlay below is the feedback; a failure toasts and rolls
-    // back. This also closes a real hole in the arms that follow: the
-    // no-RPC-arm `else` retired the stamp and left the input open forever,
-    // because the only `setIsRenaming(false)` lived in the success callback.
+    // Close on commit because some paths never receive an acknowledgement.
+    // The optimistic overlay supplies feedback and rolls back on failure.
     setIsRenaming(false);
     if (isProvisionalRecordRow(epicHandle.store.getState(), nodeId)) return;
-    // The optimistic overlay, in place of the `renameArtifact` doc write this
-    // used to do. That write no-opped for every registry-backed row — which
-    // post chats-off-YJS is most of this tree — so these renames had no local
-    // feedback at all. Rationale and the promise-carried retire contract live
-    // in `use-rename-canvas-tab.ts`, which this mirrors.
     const requestId = await epicHandle.store
       .getState()
       .beginRenameMutation(nodeId, trimmed);

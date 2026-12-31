@@ -4,12 +4,8 @@
  * - every composer paste/drop surface prepares with `PREPARED_IMAGE_POLICY`
  *   (source ≤ 50 MiB, longest edge ≤ 2000 px, output ≤ 3.75 MiB) so the bytes
  *   that leave the renderer are already within every provider's ceiling;
- * The prompt stash was the second call site and is gone (#1979 replaced it with
- * the composer Drafts control), taking its policy with it. What the stash left
- * behind is a BOUND rather than a policy: `landing-image-import.ts` still
- * migrates legacy stash blobs into the landing partition verbatim, so the
- * budget's per-image ceiling is still the larger of the two numbers. That
- * constant now lives with the budget, which is the module that reasons about it.
+ * - the landing budget also allows 5 MiB legacy stash blobs because migration
+ *   copies them verbatim.
  *
  * Header sniffing (PNG IHDR, JPEG SOF, WebP VP8/VP8L/VP8X, GIF LSD) answers
  * "how big is this image" without a decode, so a static image already within
@@ -50,8 +46,7 @@ export type { CanonicalImageMimeType };
  * `animationCeiling` is separate from `byteCeiling` because an animated GIF or
  * WebP cannot be re-encoded frame-faithfully — it is kept verbatim or refused,
  * so its limit is not the limit a re-encode has to hit. The universal policy
- * sets both to the output ceiling; the stash keeps animations verbatim through
- * its 5 MiB source ceiling, which is what it did before this module was shared.
+ * sets both to the output ceiling.
  */
 export interface PreparationPolicy {
   readonly sourceCeiling: number;

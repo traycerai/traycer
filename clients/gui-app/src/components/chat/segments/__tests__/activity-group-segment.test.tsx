@@ -53,10 +53,7 @@ vi.mock("@/components/diff/diff-content-primitive", () => ({
   DiffContentPrimitive: () => <div data-testid="inline-diff" />,
 }));
 
-// The transcript renders inside a chat TILE, so its file-change rows resolve
-// the snapshot store on the TAB's host (D15). The query itself is mocked just
-// below, so `null` is enough here - what matters is that the seam exists and is
-// this one, not the app-wide read it replaced.
+// Snapshot reads use the tab's host. The mocked query accepts a null client.
 vi.mock("@/hooks/host/use-tab-host-client", () => ({
   useTabHostClient: () => null,
 }));
@@ -193,8 +190,6 @@ describe("<ActivityGroupSegment /> live window", () => {
 
     const window = screen.getByTestId("activity-live-window");
     expect(window.dataset.shown).toBe("true");
-    // The row is visible WITHOUT the group being open - that is the whole
-    // point. Before this, a collapsed active group rendered nothing at all.
     expect(screen.getByText("echo hi")).toBeTruthy();
   });
 
@@ -254,10 +249,7 @@ describe("<ActivityGroupSegment /> live window", () => {
     }
   });
 
-  // A group's SOLE reasoning block renders unheaded: the group header's
-  // thinking clause IS that block's label, so a nested header repeated the
-  // same word one line lower, and kept repeating it ("Thought for 2s" over
-  // "Thought for 2s") long after the streaming ended.
+  // The group header already labels a sole reasoning block.
   it("renders a group's sole reasoning block with no visible header, so the label appears once", () => {
     renderActivityGroup(SOLE_REASONING_GROUP);
 
@@ -283,10 +275,7 @@ describe("<ActivityGroupSegment /> live window", () => {
     expect(screen.getByText("Weighing the two approaches")).toBeTruthy();
   });
 
-  // The regression that made the narrower rule necessary. Keyed on the
-  // reasoning COUNT alone, this shape was headerless too - and its group header
-  // reads "Thinking, ran 1 command", which is NOT the block's label, so the
-  // trace rendered as a titled-by-nothing paragraph sitting between tool rows.
+  // A mixed group's summary cannot label the reasoning block on its own.
   it("keeps the reasoning header when the group holds anything else", () => {
     renderActivityGroup({
       ...SOLE_REASONING_GROUP,
@@ -463,9 +452,7 @@ describe("<ActivityGroupSegment /> live window", () => {
     // when the window unmounts - the replacement has to be seeded explicitly or
     // the promote delivers an open group and nothing else.
     //
-    // Asserting on the command text does not show this: `echo hi` is in the
-    // header, which renders open or closed, so that assertion passed for a row
-    // that promoted and stayed shut. The panel label lives in the body only.
+    // The command text stays visible when closed. Only the body has the label.
     const trigger = screen.getByRole("button", { name: /echo hi/ });
     expect(trigger.getAttribute("aria-expanded")).toBe("true");
     expect(screen.getByText("Command")).toBeTruthy();
@@ -473,8 +460,7 @@ describe("<ActivityGroupSegment /> live window", () => {
 
   // Every child kind whose open state is LOCAL, not store-backed, needs the
   // same seeding - and each is its own component with its own `useState`, so
-  // covering one proves nothing about the others. Reverting the seed on
-  // file-change and approval left every suite green until these existed.
+  // test the seed for each kind independently.
   it.each([
     [
       "file change",
@@ -538,11 +524,7 @@ describe("<ActivityGroupSegment /> live window", () => {
   // happens to contain first - for a reasoning trace with a fenced code block
   // that is its "Copy code" button, so the reader is dropped on a control they
   // never asked for, inside the body rather than on the row.
-  // A revealed headerless block whose trace contains a fenced code block was
-  // where focus went wrong: it rendered no trigger of its own, so the first
-  // button inside it was the code block's Copy control. Two things fixed that -
-  // the block now KEEPS a hidden control through its own disclosure, so there is
-  // a trigger to land on, and the reveal targets that trigger explicitly.
+  // A headerless block keeps a hidden disclosure trigger for this focus.
   it("focuses the revealed row's own trigger, not a control inside its body", () => {
     renderActivityGroup({
       ...SOLE_REASONING_GROUP,
@@ -562,9 +544,7 @@ describe("<ActivityGroupSegment /> live window", () => {
 
     const focused = document.activeElement as HTMLElement;
     expect(focused.getAttribute("data-activity-row-trigger")).not.toBeNull();
-    // The promote seeded it expanded, so the control's job now is to collapse -
-    // and its name has to say so. It read "show the full reasoning" while
-    // reporting `aria-expanded="true"`, which described the opposite action.
+    // The expanded trigger must name its collapse action.
     expect(focused.getAttribute("aria-label")).toBe(
       "Thinking - collapse to the preview",
     );
@@ -587,7 +567,6 @@ describe("<ActivityGroupSegment /> live window", () => {
     // The button that was clicked no longer exists. Leaving focus where it fell
     // returns a keyboard user to the top of the transcript, having just asked
     // to be taken to one specific row.
-    expect(document.activeElement).not.toBe(document.body);
     expect(screen.getByRole("button", { name: /echo hi/ })).toBe(
       document.activeElement,
     );
@@ -794,11 +773,8 @@ describe("<ActivityGroupSegment /> live window", () => {
     expect(screen.queryByText("Weighing the two approaches")).toBeNull();
   });
 
-  // A latch that can be evicted is not a latch. Sharing `openIds`' 256-entry
-  // FIFO meant the 257th mark erased the oldest, so a long transcript would drop
-  // the header on its earliest groups and unfold their traces on the next
-  // remount - the same defect, just past a threshold nobody would hit while
-  // testing.
+  // Keep header latches outside the 256-entry openIds FIFO. Entry 257
+  // must not unfold the oldest trace on remount.
   it("keeps a header latched past the open-id cap", () => {
     const store = createActivityGroupOpenStore(null);
     const mount = (group: ActivityGroupModel) => (
@@ -828,8 +804,7 @@ describe("<ActivityGroupSegment /> live window", () => {
   });
 
   // "Showed a nested reasoning header" is not "showed children". A group with no
-  // reasoning in it never renders one, so marking it is meaningless - and while
-  // the set was capped, it was unrelated activity spending a real latch's budget.
+  // reasoning never shows a reasoning header, so leave it unmarked.
   it("does not mark a group that has no reasoning header to show", () => {
     const store = createActivityGroupOpenStore(null);
     render(
@@ -851,10 +826,7 @@ describe("<ActivityGroupSegment /> live window", () => {
 
   // The latch outlives the component for the same reason the open state does:
   // chat tiles fully remount on a tab switch, and LegendList unmounts rows that
-  // scroll away. Held in component state it died with the mount, so the header
-  // vanished and the trace unfolded on the next remount - the same discontinuity
-  // one step later. `ChatExpansionTestProviders` keeps the same store instance,
-  // which is exactly what a tab remount does.
+  // scroll away. Keep the latch in the store across remounts.
   it("keeps the preserved header across a remount of the still-open group", () => {
     // The SAME store across both mounts - which is precisely what a tab switch
     // does (the registry hands the tile back its existing store).

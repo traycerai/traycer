@@ -12,17 +12,8 @@
  * with no matching record leaves nothing to hand off: the user sees "your prompt was
  * lost", and an hour later there is nothing left to hand off.
  *
- * Follows `src/__tests__/muted-fill-on-raised-surface-lint.test.ts`'s shape:
- * a static source scan, not a runtime test, so a FUTURE producer that forgets
- * the record is caught before it ships.
- *
- * The scope-finding used to be raw brace matching over the source
- * text. Two defects with that: a template literal containing a `{` throws
- * the brace count off, and a NESTED, UNCALLED arrow function's body is plain
- * text inside the enclosing block, so a producer sitting inside one vouches
- * for a notice that never actually runs it. Both are fixed by using the real
- * TypeScript AST (`typescript`, already a repo dependency) instead of
- * counting characters: the "enclosing block" is the nearest ancestor
+ * Scan the TypeScript AST so braces in templates cannot change the
+ * scope of a notice. Its enclosing scope is the nearest ancestor
  * `Block`/`ObjectLiteralExpression` NODE, and the walk that looks for a
  * producer inside it does not descend into a nested function's own body -
  * that body runs on its own schedule, not as part of this block's effect.
@@ -134,14 +125,7 @@ function isProducerProperty(node: ts.Node): boolean {
  * a NESTED function-like body - that body runs on its own schedule (later,
  * elsewhere, or never), so its contents are not this block's effect.
  *
- * The enumerated check (function expression / arrow / declaration)
- * missed every OTHER function-like shape TypeScript's own AST recognizes -
- * a class or object-literal METHOD, a get/set accessor, a constructor. A
- * producer sitting inside an uncalled one of those still vouched for a
- * notice built beside it, in exactly the shape the enumerated list was
- * meant to rule out. `ts.isFunctionLike` is the real, exhaustive predicate
- * for "this node's body runs on its own schedule" - use it instead of
- * naming shapes one at a time.
+ * Use ts.isFunctionLike to include methods, accessors and constructors.
  */
 function scopeNamesProducer(scope: ts.Node): boolean {
   let found = false;
@@ -196,8 +180,7 @@ export function unaccountedNoticeSitesIn(
       // The pure-helper escape hatch: the notice-building call sits inside a
       // helper (e.g. `rejectionNotice`) that only RETURNS a notice, so the
       // record belongs at the helper's own call site. EVERY such call site
-      // must record - one qualifying caller used to be enough, which let a
-      // second, forgetful caller of the same helper through.
+      // must record, even if another caller already does.
       const enclosingFn = enclosingNamedFunction(call);
       if (enclosingFn?.name !== undefined) {
         const helperCalls = findCallExpressions(
@@ -257,10 +240,7 @@ describe("last-copy notice producer scan", () => {
   });
 
   it("ORPHAN CONTROL: a notice whose only nearby lastCopyPrompts mention is in a DIFFERENT block is reported", () => {
-    // The exact shape raw brace/line-window matching accepted: a sibling
-    // updater that happens to mention the map vouches for a notice it has
-    // nothing to do with. A scan that cannot fail here cannot protect a
-    // future producer.
+    // A sibling updater's record cannot account for this notice.
     const orphan = `
 function somethingElse(state: S) {
   return {
@@ -298,9 +278,7 @@ function noticeAndRecord(state: S) {
   });
 
   it("TEMPLATE-LITERAL CONTROL: a brace inside a template literal does not throw off the scope walk", () => {
-    // The defect raw brace-matching had: a `{` inside a template literal is
-    // not a real block boundary, but a character scanner cannot tell the
-    // difference. A real parser does not see one there at all.
+    // Braces in template text must not create a block.
     const withTemplateBrace = `
 function noticeAndRecord(state: S) {
   const label = \`account \${state.id}\`;
@@ -346,17 +324,9 @@ function noticeOnly(state: S) {
   });
 
   it("UNCALLED-METHOD CONTROL: a producer inside an uncalled object-literal METHOD, in the SAME return object as the notice, does not vouch for it (R9N1, DRIVE RED under the pre-fix enumerated guard AND under raw-brace)", () => {
-    // The enumerated guard (function expression / arrow / declaration) never
-    // named a METHOD shape. The existing UNCALLED-NESTED-ARROW CONTROL above
-    // does not actually exercise that guard at all: its arrow is defined in
-    // a statement BEFORE the return, and `enclosingScope` narrows to the
-    // nearest object-literal ancestor of the notice call - the return's OWN
-    // object literal, which is a sibling of that statement, not an ancestor
-    // of it. The guard only matters when the function-like construct is
-    // DEFINED inline, as a property of that SAME object literal - the shape
-    // below. `ts.isFunctionLike` is what closes this: it recognizes a method
-    // (and an accessor, and a constructor) as its own schedule, the same as
-    // an arrow or a plain function.
+    // Put the method inside the same object as the notice. A separate
+    // arrow is outside the nearest scope and cannot test the skip for
+    // nested functions.
     const uncalledMethod = `
 function noticeAndMethod(state: S) {
   return {
@@ -383,16 +353,8 @@ function noticeAndMethod(state: S) {
   });
 
   it("TEMPLATE-LITERAL ORPHAN: an unmatched brace inside a template literal must not cut a notice's scope short of its OWN accounting record (R9N1, DRIVE RED under raw-brace)", () => {
-    // A real parser sees no brace inside the template literal at all - it is
-    // string content, closed by the backtick, not a block boundary. A
-    // character counter cannot tell the difference: a lone UNMATCHED `}`
-    // inside the literal (unlike the balanced `${...}` interpolation the
-    // existing TEMPLATE-LITERAL CONTROL above uses) reads as closing the
-    // enclosing object literal right there - before the walk ever reaches
-    // `lastCopyPrompts`, which sits later in the SAME object, right beside
-    // the notice. A naive counter reports this notice as unaccounted for;
-    // a real parser correctly sees one property list with both members in
-    // it and reports nothing.
+    // Unlike balanced interpolation, an unmatched brace can fool a text
+    // scan into ending the object before it sees lastCopyPrompts.
     const unbalancedTemplateBrace = `
 function noticeThenRecord(state: S) {
   return {
@@ -414,10 +376,7 @@ function noticeThenRecord(state: S) {
   });
 
   it("EVERY-CALLER CONTROL: a pure-helper notice builder with two callers, only one of which records, is reported (DRIVE RED on every->some)", () => {
-    // Reproduces the defect: `helperCalls.some(...)` would let a
-    // SECOND, forgetful caller of the same notice-building helper through as
-    // long as some OTHER caller records. `every` is the only version that
-    // actually enforces "every call site must record".
+    // One caller's record must not excuse another caller's omission.
     const twoCallersOnlyOneRecords = `
 function rejectionNotice(send: Send) {
   return unrecoverableSendNotice(send);

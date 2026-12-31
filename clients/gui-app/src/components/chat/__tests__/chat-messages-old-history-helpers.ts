@@ -361,7 +361,6 @@ export function installOldHistoryEnvironment(): void {
  */
 let animations: AnimationDoubles | null = null;
 
-/** After each case. */
 export function cleanUpOldHistoryEnvironment(): void {
   animations?.restore();
   animations = null;

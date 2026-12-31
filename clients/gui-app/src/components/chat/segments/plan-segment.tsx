@@ -264,8 +264,7 @@ function LivePlanModal(props: PlanModalProps) {
       unavailable={resolved.unavailable}
       isFetching={planQuery.isFetching}
       truncationNotice={null}
-      // Unchanged: the local path folds its own failure into `unavailable`, and
-      // this change did not touch it.
+      // Without usable data, local query errors set `unavailable`.
       failure={null}
     />
   );
@@ -470,8 +469,6 @@ function PlanStatusBadge(props: {
   readonly planStatus: PlanSegmentModel["planStatus"];
   readonly isStreaming: boolean;
 }) {
-  // The awaiting-approval state is conveyed by the inline Implement/Reject
-  // actions, so suppress its status badge to avoid a redundant label.
   if (props.planStatus === "awaiting_approval") return null;
   const Icon = STATUS_ICONS[props.planStatus];
   return (
@@ -581,9 +578,6 @@ function planCardTone(status: PlanSegmentModel["planStatus"]): string {
 }
 
 function statusBadgeTone(status: PlanSegmentModel["planStatus"]): string {
-  if (status === "awaiting_approval") {
-    return "border-primary/35 bg-primary/10 text-primary";
-  }
   if (status === "approved") {
     return "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300";
   }

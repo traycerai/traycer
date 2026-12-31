@@ -131,8 +131,6 @@ describe("host uninstall --lifecycle-origin", () => {
     });
   });
 
-  // Test 2 (control): with no `--lifecycle-origin` flag at all, it reaches
-  // the builder with `lifecycleOrigin: "terminal"` (the default).
   it("`host uninstall --all` with no --lifecycle-origin reaches the builder as lifecycleOrigin: 'terminal'", async () => {
     const spy = vi
       .spyOn(hostUninstallModule, "buildHostUninstallCommand")

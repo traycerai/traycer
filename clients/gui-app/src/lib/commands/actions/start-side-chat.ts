@@ -126,7 +126,6 @@ export interface SideChatThread {
   readonly openCreated: (chatId: string, name: string) => void;
 }
 
-/** A side chat that was asked for. */
 export interface StartedSideChat {
   readonly cancel: CancelFn;
   /**

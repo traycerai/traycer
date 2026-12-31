@@ -250,8 +250,7 @@ describe("groupPrConversation", () => {
   });
 
   it("gives a body-less review a CARD when it submitted findings", () => {
-    // This is the whole feature: folding it into a one-line event would take
-    // its findings with it, which is the bug the threads exist to fix.
+    // Folding the review into an event would hide its findings.
     const { entries } = groupPrConversation(
       [
         review({

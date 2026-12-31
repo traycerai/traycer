@@ -1177,15 +1177,6 @@
   pointer-events: none;
 }
 
-/* Attachment previews stay on one compact, independently scrollable row. */
-[data-composer-attachment-strip] {
-  scrollbar-width: none;
-}
-
-[data-composer-attachment-strip]::-webkit-scrollbar {
-  display: none;
-}
-
 .working-text-shimmer {
   background-image: linear-gradient(
     90deg,

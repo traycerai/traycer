@@ -6,14 +6,9 @@
  * there is no second data path and nothing here mutates, reorders, or collapses
  * a row.
  *
- * THE CURSOR IS AN EVENT'S SORT KEY, NOT AN ARRAY INDEX. An index would look
- * simpler, but rows can legally land in the MIDDLE of the merged array: an
- * `event` frame carries snapshot overflow and reconnect gap-fill as well as
- * genuinely new rows (frame kind carries no activity semantics - see the
- * contract), and a second host's frames interleave by timestamp. An index would
- * silently slide onto a different row when that happens; the sort key names one
- * row for good and reuses the array's own total order
- * (`compareCommGraphEvents`).
+ * Snapshot overflow, reconnect gaps and interleaved hosts can insert rows
+ * in the middle. An event frame need not mean new activity. Use the full
+ * sort key from `compareCommGraphEvents` so the cursor stays on its row.
  *
  * `null` is LIVE: the cursor tracks the newest row as rows arrive. Live and
  * playback are the same projection - one cursor moves by itself, the other is
@@ -109,11 +104,9 @@ export function commGraphEventsAsOfCursor(
 
 /**
  * Index of the first row strictly AFTER `cursor` in an array sorted by
- * `compareCommGraphEvents` (`events.length` when no such row exists). THE one
- * upper-bound search: the as-of slice, the rows around a position and the bar's
- * cursor index all go through this - the rationale above (many rows, re-derived every playback
- * tick) applies to each of them equally, so none may fall back to a linear scan
- * or fork its own copy.
+ * `compareCommGraphEvents` (`events.length` when no such row exists).
+ * Share this upper bound across slices, neighbors and the bar's cursor
+ * index to avoid linear scans on every playback tick.
  */
 export function commGraphUpperBoundIndex(
   events: ReadonlyArray<CommGraphEvent>,
@@ -249,8 +242,7 @@ export function commGraphPulseForEvent(
     return {
       kind: "edge",
       // The canvas edge is per unordered PAIR, so the pulse addresses the pair.
-      // Direction still lives in from/to ids; it just no longer needs a
-      // directed edge to land on.
+      // The from/to ids carry direction.
       edgeId: commGraphPairId(sender, receiver),
       pulseKind: a2aPulseKind(event),
       fromAgentId: sender,

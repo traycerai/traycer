@@ -1,6 +1,4 @@
 /**
- * Docs: see ./README.md
- *
  * Canonical command-palette "new chat" flow. Creates the chat through the
  * host, then waits for the returned ChatV200 id to appear in the live Epic
  * projection before opening the canvas tab.
@@ -117,24 +115,19 @@ export interface OpenNewChatInActiveTileArgs {
    *  degrades to the settings-only retry, where no fork seed exists for the
    *  host to gap-fill from. */
   readonly title: string;
-  /** Per-chat run settings to stamp on the new chat - `null` starts the chat
-   *  with host defaults (today's behavior for every caller but the clone
-   *  flow, which carries the source chat's own settings forward). */
+  /** Null lets the host choose settings, including inheritance on a fork. */
   readonly settings: ChatRunSettings | null;
-  /** Optional fork source - `null` for an ordinary empty chat (every caller
-   *  but the clone flow). */
+  /** Null creates a chat without a fork. */
   readonly forkSource: CreateChatMutationInput["forkSource"] | null;
   readonly source: AnalyticsSource;
   /** Who asked - see `CreatedChatOpenIntent.provenance`. */
   readonly provenance: NestedFocusProvenance;
   readonly createChat: CreateChatCommand;
   readonly openWhenProjected: OpenWhenProjected;
-  /** The create call failed outright (never reached `onSuccess`).
-   *  `useEpicCreateChatForHostClient`'s own `onError` already toasts regardless of what
-   *  this callback does, so it exists for a caller that needs to REACT to
-   *  the failure, not merely report it - the clone flow is the
-   *  one caller that does: a checkpoint-unavailable refusal retries
-   *  settings-only instead of giving up. Every other caller passes a no-op. */
+  /**
+   * React to a failed create. The mutation handles generic error toasts.
+   * Cloning handles recoverable fork refusals by retrying without history.
+   */
   readonly onCreateError: (error: HostRpcError) => void;
 }
 
@@ -193,14 +186,9 @@ export function openNewChatInActiveTile(
  *
  * ## The wait is now a fallback, and it is no longer silent
  *
- * A chat created through the shared `epic.createChat` hooks is retained in the
- * open-epic store's pending-creation registry as soon as the create is
- * answered, so it is already in the projection when this runs and the open
- * happens on the first attempt - no subscription, no timer. The wait remains
- * for the cases the registry cannot cover (most concretely: the epic session
- * being rebuilt between the request and its answer, which loses the retained
- * row), and when it now runs out it SAYS SO. Burning 30s and doing nothing is
- * what made "clicked Fork, nothing happened for a minute" unreadable.
+ * Pending creations normally open immediately. Rebuilding the epic session
+ * between request and reply can lose the retained row, so wait for the
+ * projection in that case and warn on timeout.
  */
 export function openCreatedChatWhenProjected(
   intent: CreatedChatOpenIntent,
@@ -227,9 +215,7 @@ function openCreatedChatWhenProjectedInternal(
   navigateNestedFocus: NavigateNestedFocus,
   mobileTarget: MobileTileOpenTarget | null,
 ): CancelFn {
-  // Any attempted open (successful or with a vanished target) is terminal;
-  // only "chat not yet projected" keeps the wait alive - matching the
-  // pre-analytics behavior of attempting the open exactly once.
+  // Wait only while the chat is missing. An attempted open ends the wait.
   if (
     openProjectedChat(intent, navigateNestedFocus, mobileTarget) !==
     "not_projected"
@@ -275,13 +261,8 @@ function openCreatedChatWhenProjectedInternal(
 }
 
 /**
- * The agent exists - `epic.createChat` answered - but this window never saw it
- * arrive, so there is nothing to open. Said out loud rather than swallowed:
- * the user's click produced a real chat on a real host, and the only thing that
- * failed is this client's view of it, which is exactly the distinction a silent
- * expiry destroyed.
- *
- * Logged as well as toasted, and the split is deliberate: the report context
+ * The host confirmed creation, but the chat never reached this window's
+ * projection. Report that distinction in the toast and log. The report context
  * below carries no ids, because an issue report is a privacy-safe payload and
  * naming the epic, chat and host in it would leak the user's workspace into
  * something they send to us. The renderer's own log is not that payload - it is
@@ -375,8 +356,7 @@ function openProjectedChat(
     name: displayTitle(chat.title, chatTitleKindIn(state, chat.id)),
     hostId: intent.hostId,
   };
-  // `openTile` owns placement, focus, the route write AND the `chat_opened`
-  // analytics (`trackOpenedCanvasTile`), so this path no longer tracks by hand.
+  // The opener owns placement, focus, navigation and chat_opened tracking.
   const opened = openTileWithNavigation(
     {
       node,
@@ -390,9 +370,7 @@ function openProjectedChat(
     navigateNestedFocus,
     { ...MANUAL_TILE_OPEN, provenance: intent.provenance, mobileTarget },
   );
-  // A pane can disappear while host creation is in flight. The open is then
-  // abandoned exactly as it was before analytics existed - no fallback pane,
-  // no retry - and the only difference is that no `chat_opened` is emitted.
+  // If the opener returns null, stop here without retrying.
   if (opened === null) return "target_unavailable";
   return "opened";
 }

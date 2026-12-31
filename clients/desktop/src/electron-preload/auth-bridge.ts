@@ -772,10 +772,8 @@ export function buildAuthBridge(): AuthBridgeSurface {
 }
 
 /**
- * Renderer-side `ITokenStore` backed by the main-process `FileTokenStore`
- * (tech plan §3). `rotate` performs the refresh spend in main under the file
- * lock; `subscribe` receives the owned-watcher change events (source lands in
- * §4). The renderer wraps this exactly as its `ITokenStore` implementation.
+ * Main's FileTokenStore spends refreshes under its file lock and reports
+ * changes through its own watcher to renderer subscribers.
  */
 export interface AuthTokenStoreBridgeSurface {
   readonly retiresAccountsInMain?: true;

@@ -7,10 +7,7 @@ import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-// Only the RESET: the create gate reads the unary manifest, never a stream's
-// negotiated minor - the send half that did is gone with `chat.subscribe@1.12`.
-// The reset stays so a stream version recorded by a neighbouring suite cannot
-// leak into these cases.
+// Reset stream state for isolation. The create gate uses the unary manifest.
 import { resetNegotiatedStreamVersions } from "@traycer-clients/shared/host-transport/negotiated-stream-version-registry";
 import type { HostRpcRegistry } from "@/lib/host";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
@@ -29,14 +26,8 @@ import {
   type AttachmentsByHashPlan,
 } from "@/lib/composer/attachments-by-hash";
 
-/**
- * The account every confirmation in this file is recorded under. Passed
- * explicitly rather than seeded into the auth store: `confirmAttachmentsByHash`
- * takes the owner as an input precisely so this suite needs no store, and a
- * store-seeded owner would have to be written to `contextMetadata.userId` - not
- * `profile.userId` - to be read at all, which is a trap the explicit argument
- * removes.
- */
+// Pass the owner directly. The auth store reads the account ID from
+// contextMetadata.userId, so setting profile.userId would miss it.
 const OWNER = "owner-user-1";
 
 function doc(children: readonly JsonContent[]): JsonContent {
@@ -184,11 +175,7 @@ describe("confirmAttachmentsByHash", () => {
   });
 
   it("a null owner confirms nothing, so every eligible hash falls to inline even after the host acks", async () => {
-    // The positive control is the case above: the SAME client, acking the same
-    // digest, puts that hash in `byHash`. The only difference here is the
-    // owner, which is what makes this a statement about owner-keying rather
-    // than about the ack. Without the control it would pass equally well if
-    // `confirmAttachmentsByHash` had simply stopped confirming anything.
+    // Retry with an owner below to rule out a client that never confirms.
     const hostId = "host-confirm-null-owner";
     const hashA = await putAndEnd(startImageWrite(), pngBytesA());
     const client = putBlobAckingOnly(new Set([hashA]));
@@ -263,15 +250,11 @@ describe("confirmAttachmentsByHash", () => {
   });
 
   it("forwards upload progress for the digests it sends", async () => {
-    // Two eligible hashes; one already confirmed before this call (so it is
-    // excluded from `total`, per `putDraftBlobsWithProgress`'s contract), the
-    // other pending. The listener should see completed:0 first and
-    // completed:1 (== total) last.
+    // Already confirmed hashes are excluded from the progress total.
     const hostId = "host-confirm-progress";
     const confirmedHash = await putAndEnd(startImageWrite(), pngBytesA());
     const pendingHash = await putAndEnd(startImageWrite(), pngBytesB());
     const client = putBlobAckingOnly(new Set([confirmedHash, pendingHash]));
-    // Confirm one hash up front, outside the call under test.
     await putDraftBlobs(hostId, client, [confirmedHash], OWNER);
 
     const plan: AttachmentsByHashPlan = {

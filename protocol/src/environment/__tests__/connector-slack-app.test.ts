@@ -6,7 +6,6 @@ import {
 
 const installKey = "22222222-2222-4222-8222-222222222222";
 
-/** Each state that carries an address of Slack's. */
 const WITH_URL = {
   url: (url: string) => ({ state: "install", installKey, url }),
   openUrl: (openUrl: string) => ({

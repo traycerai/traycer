@@ -19,53 +19,17 @@ import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
  * subscription`, the two PR ones) key their ref-counted entry on
  * `client.instanceId | ...params`, deliberately - a rebuilt client must never
  * be served an entry whose session belongs to a previous, possibly closed one.
- * That key is correct and stays. But it means subscription sharing is decided
- * by CLIENT OBJECT IDENTITY, and every caller of `useHostStreamClientBindingFor`
- * used to mint its own object. Two surfaces pinned to the same host therefore
- * opened two `git.subscribeStatus` sessions against it, and the host ran two
- * watchers, where the app-wide path had always run one.
- *
- * The remote branch shows the shape of the waste: `createRemoteHostTransport`
- * already shares ONE `RemoteSession` per identity (`acquireRemoteSession`), but
- * wraps each acquire in a fresh `new RemoteStreamClient(session)` with a fresh
- * `instanceId` - one mux connection carrying N duplicate subscriptions. The
- * local branch is worse: N `WsStreamClient`s means N websockets.
+ * Sharing the object shares its instanceId. Separate clients can duplicate
+ * subscriptions even when they share a socket.
  *
  * ─── THE COMPOSITION WITH `pin`/`unpin` ───────────────────────────────────
  *
  * EXACTLY ONE REFCOUNT OWNS THE CLIENT'S LIFETIME, and it is this module's.
  *
- * `HostStreamClientBinding` already carried a `pin`/`unpin` pair, implemented
- * as closure state inside the owning hook's effect: it deferred that ONE hook
- * instance's unmount-time `close()` until a cross-hook-lifetime consumer (the
- * image-preview coalescing layer) let go. A module cache with its own count
- * BESIDE that pair would be two lifecycles over one object, which is how the
- * same code produces both premature disposal and a leak in different races.
- *
- * THE OBVIOUS FIX IS THE WRONG ONE, and it was proposed: leave `pin`/`unpin`
- * as the owner and make the cache a lookup that its lifecycle evicts from.
- * That cannot work, and the reason is worth keeping because it is not visible
- * from the pair's own code. `pinCount` STARTS AT ZERO and almost no caller
- * ever pins - it counts cross-hook CONSUMERS, not SHARERS. So under sharing it
- * is zero for the ordinary case, and the first surface's unmount closes the
- * object the second surface is still reading through. Keeping the pair as
- * owner produces precisely the premature disposal the one-refcount invariant
- * exists to prevent.
- *
- * So the pair is not kept beside this count - it is EXPRESSED IN it. `pin` is
- * `retain` and `unpin` is `release` on the entry this consumer acquired, and
- * the hook's own effect holds exactly one reference of the same kind, taken at
- * build and returned at cleanup. `unmountedWhilePinned` is gone: the ordering
- * it encoded falls out of the count.
- *
- *   pin, unmount, unpin  ->  2, 1, 0 -> closes AT THE UNPIN, as documented.
- *   unmount, no pin      ->  1, 0    -> closes at unmount, as before.
- *   pin, unpin, mounted  ->  2, 1    -> no close, as before.
- *
- * `HostStreamClientBinding.pin`'s contract is therefore preserved word for
- * word - "the underlying close defers until the pin count reaches zero" is now
- * a statement about this count rather than a closure's, and it holds across
- * consumers instead of within one.
+ * Each mounted hook and each pin hold one reference to the entry.
+ * Cleanup releases the hook's reference. An unpin releases a pin.
+ * Counting pins alone would close a shared client when the first
+ * unpinned surface unmounts.
  *
  * `Lease.borrowed` is NOT a second refcount and must not grow into one. It
  * counts what THIS lease borrowed, so an over-`unpin` (the asset layer's
@@ -87,18 +51,13 @@ import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
  *     this object's disposal. A prompt re-acquire still adopts a warm, already
  *     attached session and rebuilds only the cheap wrapper. A second linger
  *     over that would keep the WRAPPER warm, which costs a `new` to recreate.
- *   - Immediate close is EXACTLY what the owning hook did before this cache
- *     existed, so this change moves WHO holds the object without moving WHEN
- *     it dies. A host with one consumer behaves identically before and after;
- *     only the multi-consumer case changes, and only in the intended
- *     direction. That is a much smaller claim to have to defend than a new
- *     timer would be.
  *
- * DECLARED GAP, so nobody has to rediscover it: a HANDOFF within a single
- * commit - surface A unmounts as surface B mounts on the same host - closes
- * and re-dials, because React runs every cleanup before any effect. That is
- * also what happens today (the two never shared an object at all), so it is an
- * unfixed cost rather than a regression, and a linger is what would fix it.
+ *   - Closing on the last release preserves immediate cleanup for a single
+ *     consumer without introducing another timer.
+ *
+ * A handoff in one commit can close the wrapper before the new effect
+ * runs. A linger here could avoid rebuilding it. The remote session
+ * may already stay warm.
  * Anyone adding one must first re-derive the identity below: a lingering entry
  * has NO consumer vouching for it, which is precisely the condition
  * `RemoteSessionIdentity.authEpoch` exists for and which cannot arise here.
@@ -143,11 +102,8 @@ const TEARDOWN_REASON = "transient-host-client-teardown";
  *     would make this cache INERT: `useStreamAuthRevalidator` memoizes PER
  *     HOOK INSTANCE, so two surfaces are guaranteed two distinct revalidator
  *     objects wrapping one service - i.e. the multi-surface case this exists
- *     for is exactly the case that would never share. (Its own doc says
- *     "referentially stable for a given `AuthService`", which is true within
- *     one component and false across two.) `terminal` (`auth: null`, the
- *     side-effecting one-shot) stays unshareable in both directions, which is
- *     the distinction that actually carries risk.
+ *     for is exactly the case that would never share. A terminal one-shot
+ *     must stay separate from clients that revalidate.
  *   - THE `HostClient` THE BEARER CLOSES OVER. `useHostClient()` hands each
  *     component its own requester proxy, so this is per-CONSUMER, not per
  *     identity - keying on it would make the cache inert the same way. Sound
@@ -172,7 +128,7 @@ export interface HostStreamClientIdentity {
   readonly pqPublicKey: string | null;
   /** Captured by the remote branch's attach-grant provider. */
   readonly authnBaseUrl: string;
-  /** `auth === null` is a deliberate one-shot and never shares. */
+  /** Terminal and revalidating clients cannot share with each other. */
   readonly authRecovery: "revalidate" | "terminal";
 }
 

@@ -60,7 +60,6 @@ import {
 const SOLO_ID = "9e2b6c14-3f8a-4d75-a0e3-7c1d5b9f2a68";
 const PICKED_COLOR = "#3b82f6";
 
-/** Resolves once the write under `mutationKey` has run to its success or error. */
 function writeSettled(
   queryClient: QueryClient,
   mutationKey: MutationKey,
@@ -179,7 +178,6 @@ async function renameThroughManage(name: string): Promise<void> {
   );
 }
 
-/** Mounts the cloud-read Personal page and opens the shown provider's picker. */
 async function openPersonalPicker(
   answer: typeof REAL_SHAPE,
   providerName: string,

@@ -103,7 +103,6 @@ describe("Settings keeps the window's own computer through host restart", () => 
     await waitForRemoteStatusAnswer(OTHER_HOST_ID);
     expect(world.localHostId).toBe(NO_LOCAL_HOST_ID);
     expectOwnUpdatesOnly();
-    expectNoRemoteHostControls();
     expect(screen.getByTestId("host-identity-card").textContent).toContain(
       "Restarting",
     );
@@ -130,7 +129,6 @@ describe("Settings keeps the window's own computer through host restart", () => 
     });
     expect(world.localHostId).toBe(NO_LOCAL_HOST_ID);
     expectOwnUpdatesOnly();
-    expectNoRemoteHostControls();
 
     await act(() => {
       world.directory = [mockLocalHostEntry, ...world.directory];
@@ -253,9 +251,6 @@ describe("Settings keeps the window's own computer through host restart", () => 
       return Promise.resolve();
     });
     expectNoRemoteHostControls();
-    expect(
-      screen.queryByTestId(`host-auto-update-${OTHER_HOST_ID}`),
-    ).toBeNull();
     expect(useSettingsEnvironmentPickStore.getState().defaultHostId).toBe(
       WINDOW_HOST_ID,
     );

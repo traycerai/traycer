@@ -173,10 +173,8 @@ vi.mock("../busy-check", () => ({
   assertHostNotBusy: mocks.assertHostNotBusyMock,
 }));
 
-// Real exports (the message constant, the error builder) plus a `vi.fn`
-// for the read, defaulted to "not-disabled" in `beforeEach` below so every
-// OTHER row in this file - none of which cares about this gate - keeps
-// exercising `runStart`'s escalation exactly as before this mock existed.
+// Mock only the read. Default to `not-disabled` so unrelated cases still
+// exercise runStart escalation.
 vi.mock("../../service/registration-disabled", async (importOriginal) => {
   const actual =
     await importOriginal<
@@ -397,10 +395,7 @@ beforeEach(() => {
   stageHostInstallSourceMock.mockResolvedValue({
     stagingDir: "/tmp/staged",
     version: "1.6.0",
-    // The staged source's own provenance. This fixture carried only the two
-    // fields the suite asserted on; the real `StagedHostInstallSource` always
-    // has it, and the install branch's "replacing a different installed
-    // version" line reads it (Q7).
+    // The install branch logs source provenance when replacing a version.
     source: { kind: "registry", value: "1.6.0" },
   });
   commitHostInstallSourceMock.mockImplementation(async () => {
@@ -785,12 +780,8 @@ describe("ensureHost", () => {
     });
   });
 
-  // Every existing fixture in this file passes `lifecycleOrigin:
-  // "terminal"` (the default in `makeOpts`), so nothing here pins that the
-  // desktop's own origin actually reaches the published host-start adoption
-  // proof. `host ensure` is desktop's post-auth provisioning call, so a
-  // caller passing `lifecycleOrigin: "desktop"` is the routine case, not an
-  // edge one.
+  // Desktop provisioning calls host ensure after authentication. Exercise
+  // its origin explicitly because makeOpts defaults to terminal.
   it("threads lifecycleOrigin: desktop through to the published host-start adoption proof", async () => {
     readHostInstallRecordMock.mockResolvedValue({
       executablePath: process.execPath,
@@ -1634,9 +1625,8 @@ describe("ensureHost", () => {
     );
   });
 
-  // Ticket 1/2 regression: the exact downgrade-revert RCA shape - a viable
-  // OLDER install must not be reinstalled to the build's preferred pin just
-  // because `--keep-installed` is threaded all the way through `ensureHost`.
+  // With --keep-installed, a viable older install takes precedence over
+  // the preferred pin.
   it("regression: installed 1.2.0, pin 1.3.0-rc.4, --keep-installed - no-op, no reinstall", async () => {
     config.supportedHostVersion = "1.3.0-rc.4";
     readBundledHostDescriptorMock.mockResolvedValue({
@@ -1711,15 +1701,9 @@ describe("ensureHost", () => {
     expect(discardStagedHostInstallSourceMock).toHaveBeenCalledTimes(1);
   });
 
-  // `readProvisionState` (provision.ts ~:1682-1696) reads a
-  // `controller.status` REJECTION as "not registered" - the same shape
-  // `statusService` (windows.ts) confuses "access denied" and "timeout" with
-  // "no such task" as well. Reading a failed probe as unregistered sends
-  // `ensureHost` down the service-register branch even for a host that is
-  // fully installed and registered - `installHostServiceWithAttempt` ->
-  // `controller.install`, which on Windows is `/Create /F` over the EXISTING
-  // task: it drops the user's disabled/customised settings for a task that
-  // was never actually missing.
+  // A failed status probe can mean access denied or timeout. Treating it
+  // as a missing Windows task would run /Create /F over an existing task,
+  // discarding disabled or customized settings.
   describe("a status probe failure must not be read as 'not registered'", () => {
     function accessDeniedStatusError(): Promise<never> {
       return import("../../service/process-runner").then(
@@ -2156,9 +2140,8 @@ describe("ensureHost over a service registration that is another user's, or kept
     });
   }
 
-  // T08 ruling 13: the ensure failure carries the warning's reason, so a
-  // reader of the code alone can still tell an unconfirmed owner from another
-  // user's task, and its message is the unconfirmed copy verbatim.
+  // Keep the warning text and reason so an unconfirmed owner remains
+  // distinguishable from another user's task.
   it("the install branch over a task whose owner could not be confirmed: E_SERVICE_TASK_NOT_OWNED with details.reason unconfirmed and the unconfirmed copy", async () => {
     const UNCONFIRMED =
       "Traycer couldn't confirm that the Traycer Host task on this PC belongs to your Windows account, so it left the task alone. Try again, or run `traycer host doctor`.";

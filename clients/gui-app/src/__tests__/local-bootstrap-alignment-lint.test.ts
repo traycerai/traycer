@@ -6,33 +6,9 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 /**
- * The local-bootstrap body presents ONE alignment, and this guard is what keeps
- * the classes that broke that from coming back.
- *
- * The defect: both bodies were fragments, so their children became direct
- * children of the window host modal's own `flex flex-col gap-4` column and each
- * one carried its own alignment or none. The details toggle carried
- * `self-center`, so it was the single centred element in a left-aligned card, and
- * `Configure shell…` sat in a `justify-center` wrapper of its own.
- *
- * WHY A GREP GUARD AND NOT A TEST. Alignment is a resolved box position and jsdom
- * computes no layout, so the only jsdom-visible form of the claim is an assertion
- * about the class string - which is exactly what this is, said honestly, rather
- * than dressed up as a behavioural test.
- *
- * ⚠ WHAT THIS DOES NOT COVER, stated because "partial and known" is a different
- * claim from "we did what was cheap":
- *
- *  1. A PARENT LAYOUT CHANGE re-breaking alignment by another route - deleting
- *     the shell, or making it a row - trips no class here. That specific
- *     recurrence IS pinned, in jsdom, by the fragment mutations in
- *     `window-host-modal-host.test.tsx`; the original defect was structural
- *     rather than a class, and this guard would not have caught it. The two
- *     together are what make the gap acceptable rather than merely unaddressed.
- *  2. `self-start` + `justify-center`, which renders at the SAME left edge as the
- *     real fix because `self-start` shrink-wraps the control and leaves
- *     `justify-center` nothing to centre within. This guard is the thing that
- *     catches it.
+ * jsdom computes no layout, so scan for classes that break centring.
+ * Parent layout changes can bypass the scan. The structural tests in
+ * `window-host-modal-host.test.tsx` cover the body shell.
  */
 const SRC_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -55,18 +31,7 @@ const BODY_FAMILY: readonly string[] = [
 /**
  * The LEFT-alignment utilities that would break this surface now.
  *
- * INVERTED, deliberately, and the history matters. This guard used to ban
- * CENTRING, because the body was left-aligned to sit under a dialog's own
- * left-aligned title and description. The healthy boot card has neither any
- * more - the user ruled against the titled dialog on rendered screenshots
- * ("the centered one was better looking") - so the body is centred, and the
- * classes that now produce a ragged card are the left-aligning ones.
- *
- * The MECHANISM is unchanged on purpose: same family, same waiver marker, same
- * positive controls. What flipped is which side of the axis is the offence.
- *
- * `items-start` is deliberately absent from the list for the same reason
- * `items-center` was absent before: on a ROW it is ordinary and correct (a
+ * `items-start` is useful on rows (for example, a
  * multi-line label beside a fixed-height control), and banning it would
  * produce a waiver on nearly every line and teach the next reader that the
  * marker is noise.
@@ -89,13 +54,8 @@ const OFF_AXIS = /\bself-start\b|\bjustify-start\b|\btext-left\b/;
  * comment form used most often in JSX. The sibling `muted-fill-ok` marker had the
  * identical hole; it was closed in `a61df520`.
  *
- * ⚠⚠ Both markers were first fixed to `[A-Za-z]`, which OVERSHOT - a reason is
- * prose and may open with a digit or a slash (`/15 wash under its own border-b`
- * is a real one in this tree). Excluding the comment terminator is what was
- * actually needed; excluding everything that is not a letter also rejects
- * legitimate reasons, and the cheapest way green is to reword prose until a
- * regex likes it. Kept identical to the sibling's on purpose: two copies of one
- * mechanism are only useful as a cross-check while they agree.
+ * Match the sibling guard. Only the comment terminator is excluded,
+ * since a real reason can begin with a digit or slash.
  */
 const ALLOW_MARKER = /align-ok:\s*(?!\*\/)\S/;
 
@@ -118,13 +78,7 @@ function isCommentLine(line: string): boolean {
   );
 }
 
-interface Offence {
-  readonly location: string;
-  readonly line: string;
-}
-
-/** Every unannotated centring utility in `source`, as `label:line` strings. */
-function findOffAxis(source: string, label: string): readonly Offence[] {
+function findOffAxis(source: string, label: string): readonly string[] {
   const lines = source.split("\n");
   return lines.flatMap((line, index) => {
     if (isCommentLine(line) || !OFF_AXIS.test(line)) return [];
@@ -133,7 +87,7 @@ function findOffAxis(source: string, label: string): readonly Offence[] {
       index + 1,
     );
     if (window.some((candidate) => ALLOW_MARKER.test(candidate))) return [];
-    return [{ location: `${label}:${String(index + 1)}`, line: line.trim() }];
+    return [`${label}:${String(index + 1)}`];
   });
 }
 
@@ -147,18 +101,10 @@ describe("the local-bootstrap body's one alignment", () => {
       findOffAxis(readFamilyFile(relative), relative),
     );
 
-    expect(offences.map((offence) => offence.location)).toEqual([]);
+    expect(offences).toEqual([]);
   });
 
-  /**
-   * THE POSITIVE CONTROL, and it is not optional.
-   *
-   * A sweep that finds nothing has made two claims - one about the tree and one
-   * about itself - and only a planted violation separates them. This exact guard
-   * family has already produced one FALSE ZERO on this branch (a lint sweep
-   * reporting 0 violations across 1392 files because the rule was never live),
-   * and it was a planted violation that caught it.
-   */
+  // A planted violation distinguishes a clean tree from a broken scan.
   it.each([
     ["self-start", '  <button className="inline-flex self-start gap-1" />'],
     [
@@ -171,8 +117,6 @@ describe("the local-bootstrap body's one alignment", () => {
   });
 
   it("does NOT flag items-start, which is correct on a row", () => {
-    // The negative half of the control: a guard that flagged this would be
-    // waived onto nearly every line in the family and stop meaning anything.
     const row = '  <div className="flex items-start justify-between" />';
     expect(findOffAxis(row, "row.tsx")).toEqual([]);
   });
@@ -197,11 +141,6 @@ describe("the local-bootstrap body's one alignment", () => {
     ].join("\n");
     expect(findOffAxis(bare, "bare.tsx")).toHaveLength(1);
 
-    // ...but a reason that does not begin with a LETTER is still a reason. The
-    // first fix for the bare-marker hole was `[A-Za-z]`, which rejected this
-    // shape - and the sibling guard has a real waiver in the tree that opens
-    // with a slash. Pinned here so neither copy narrows back to the shape of
-    // whatever reasons happen to exist today.
     const punctuationLed = [
       "  {/* align-ok: /2 of the log block, still left-to-right */}",
       '  <pre className="text-left font-mono" />',

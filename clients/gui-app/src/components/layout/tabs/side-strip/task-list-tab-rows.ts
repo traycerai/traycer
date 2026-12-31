@@ -536,7 +536,6 @@ function useLocalGroupHosts(rows: ReadonlyArray<TaskListGroupInput>): void {
   useEffect(() => {
     report(listId, hostIds);
   }, [hostIds, listId, report]);
-  // A list that is gone files nothing.
   useEffect(
     () => () => {
       forget(listId);

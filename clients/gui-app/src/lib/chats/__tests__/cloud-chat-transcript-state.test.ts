@@ -36,9 +36,6 @@ async function readFixture(): Promise<CloudChatRead> {
   });
 }
 
-// The CONCRETE union, not `string`: the helper builds a real `HostRpcError`,
-// and widening its code here is what made the OSS compile gate red while the
-// per-package `tsc --noEmit` stayed quiet.
 function rpcError(code: RpcErrorCode): HostRpcError {
   return new HostRpcError({
     code,

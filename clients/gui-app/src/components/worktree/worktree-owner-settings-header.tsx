@@ -26,30 +26,18 @@ interface SettingsSegment {
 }
 
 /**
- * The run-settings header block atop the chat hover card. It self-sources
- * the owner's settings from the already-local per-Epic store (`useChatById`)
- * keyed by the `ownerId` the tooltip already carries - it takes no settings prop, so the sidebar row that renders
- * the tooltip owns none of this. Labels resolve against the OWNER's host's
- * live GUI harness catalog, with a raw-slug fallback whenever the catalog
- * lacks the entry (or the owner's host cannot be resolved at all).
+ * The hover card resolves settings by owner ID so the sidebar needs no
+ * settings prop. Use the owner's host catalog for labels and fall back to
+ * raw slugs when the host or entry is missing.
  *
  * It renders only while the hover card is open (mounted by `HoverCard`,
  * which has no `forceMount`), so nothing here can fire before open: the catalog
  * observer attaches on open and detaches on close.
  *
- * The settings themselves cost nothing - they are a store read, and profile
- * labels are pure cache reads. The catalog is NOT free,
- * though: the harnesses query carries a finite 15-min staleTime, so opening
- * the card on a stale availability query can refetch it - on the OWNER's host.
- * Models are narrower still: the catalog read is `"cached-only"` (a cold
- * all-harness `listModels` fan-out is one spawned provider server per rail
- * entry), and the ONE harness this card actually labels - the subject tuple's -
- * is warmed by a targeted `useGuiHarnessModelsWarmup`. When that slot is
- * already warm, models are `staleTime: Infinity` and an open renders from
- * cache. Otherwise the first open fetches that host's harness list and the
- * subject harness's models cold - the same self-sufficiency trade the
- * provider-list read below already makes, at the cost of one provider rather
- * than the fleet.
+ * Opening can refetch availability after its 15-minute stale time. Models
+ * use staleTime: Infinity. Keep the catalog in cached-only mode and warm
+ * just the available subject harness. A cold listModels request across all
+ * harnesses could start a provider server for each one.
  */
 export function WorktreeOwnerSettingsHeader(props: {
   readonly ownerId: string;
@@ -62,18 +50,9 @@ export function WorktreeOwnerSettingsHeader(props: {
   // with the provider-list read below, which needs the same host for the same
   // reason. A chat on another of the viewer's hosts is served by that host.
   const hostClient = useHostClientForHostId(props.hostId);
-  // The single-write pivot took the doc chat entry away and left the registry
-  // row's harness-id summary, which is not a tuple.
-  //
-  // Runs for EVERY chat, including one that already has a local tuple, because
-  // that tuple can be stale in a way nothing here can detect. `unionChatsSlice`
-  // deliberately prefers a surviving doc entry's `settings` over the record's,
-  // but since the pivot `epic.updateChatRunSettings` and `epic.updateChatProfile`
-  // write only the host's authoritative store - nothing re-writes that doc entry
-  // ever again. So a pre-pivot chat's frozen tuple survives every subsequent
-  // model, profile and permission change, and gating the read on its absence
-  // would pin the card to values that stopped being true the first time the user
-  // changed anything. The host is the authority; local is the fallback.
+  // Ask the host even if local settings exist. Registry rows can have only
+  // a harness summary, and an existing local tuple can go stale after the
+  // host updates run settings or the profile.
   const runSettingsQuery = useChatRunSettings({
     client: hostClient,
     epicId: props.epicId,
@@ -98,19 +77,9 @@ export function WorktreeOwnerSettingsHeader(props: {
   // settings never mounts the reads at all. Warm entries render from cache;
   // see the component doc above for when an open can still refetch.
   //
-  // Scoped to the OWNER's host like the provider-list read below: the tuple
-  // being labeled is what THAT host runs, so a model only that host offers
-  // must not fall back to a raw slug just because the default host's catalog
-  // lacks it. On the common path (owner on the default host) this is the same
-  // host-id-keyed cache slot the composer's targeted query fills, so nothing
-  // refetches. A `null` client (owner's host missing from the directory,
-  // signed out) disables the read and labels fall back to raw slugs - honest,
-  // rather than borrowing another host's catalog under this host's name.
-  //
-  // `"cached-only"` + a targeted warmup: this card labels exactly ONE model
-  // tuple, so the only model list it may pull on a cold host is the subject
-  // harness's own - an all-harness fan-out here would spawn every provider
-  // server on the owner's host to render one line of text.
+  // Share the composer's host-keyed model cache. A missing client disables
+  // the read so labels never borrow another host's catalog. Warm only the
+  // harness whose settings the card displays.
   const catalog = useGuiHarnessCatalogForClient(hostClient, null, {
     enabled: hasSubject,
     subscribed: hasSubject,
@@ -131,11 +100,8 @@ export function WorktreeOwnerSettingsHeader(props: {
     subscribed: hasSubject,
   });
 
-  // Subscribed for every chat, not just profile-bearing ones: a null
-  // `profileId` is the AMBIENT profile and earns its own accent dot, so a
-  // subscription gated on `profileId !== null` left ambient chats unable to
-  // re-render when the list landed in cache after mount. Cache-only: the card
-  // never fetches it.
+  // A null profileId can match the ambient profile. Subscribe even then
+  // so its dot can appear when the cache fills without fetching the list.
   const providersList = useProvidersListForClient(hostClient, {
     enabled: false,
     subscribed: true,
@@ -155,29 +121,9 @@ export function WorktreeOwnerSettingsHeader(props: {
 }
 
 /**
- * The run settings as ONE dense line: provider mark, model, reasoning, then the
- * permission mode behind its own icon. Field labels ("Provider", "Model", …)
- * are deliberately gone - each value is self-identifying, and the label column
- * was costing four stacked rows to say what one line says. The harness NAME is
- * dropped too: its brand mark already identifies it, and repeating the word
- * next to the icon was the same redundancy in miniature.
- *
- * The PROFILE is dropped from the line for the same reason, but one step
- * further: it rides the harness mark as a corner dot instead of a trailing word
- * (`OwnerSettingsHarnessMark`). As text it was the one unbounded value here -
- * a user-chosen account name - and a long one wrapped the row in two, pushing
- * the permission mode onto a second line.
- *
- * ONE LINE, always. This row does not wrap - the card grows to fit it instead
- * (see the container in `worktree-owner-metadata.tsx`, which sizes itself from
- * this row between a 24rem floor and a viewport-capped ceiling). Wrapping was
- * the previous behaviour and it read badly: the line broke between two values
- * that belong together and pushed the permission mode - the one value here with
- * a safety consequence - onto a second row.
- *
- * At the ceiling the MODEL gives way first: it carries `min-w-0 truncate`, so
- * an unbounded model name ellipsizes while reasoning and the permission mode,
- * both short and bounded, stay whole.
+ * Keep settings on one line so permission mode stays visible. A profile
+ * dot on the harness mark avoids wrapping long account names. At the
+ * width limit, the model and reasoning labels can both truncate.
  */
 function OwnerSettingsHeaderRows(props: {
   readonly view: OwnerSettingsHeaderView;
@@ -195,10 +141,7 @@ function OwnerSettingsHeaderRows(props: {
       : {
           key: "model",
           node: (
-            // The only segment allowed to shrink. Model names are the
-            // unbounded value on this line ("Claude Opus 4.7 (1M context)"),
-            // so at the card's ceiling this ellipsizes and the short, bounded
-            // segments beside it survive intact.
+            // Let long model names truncate to leave room for permissions.
             <span
               className="flex min-w-0 items-center gap-1 truncate font-medium"
               data-testid="owner-settings-model"
@@ -282,12 +225,8 @@ function OwnerSettingsHeaderRows(props: {
  * the `size-4` mark and the `compact` corner dot, so the same account reads as
  * the same mark whether you are picking it or auditing it.
  *
- * Named here rather than left as a bare icon because `AccentDot` is
- * `aria-hidden` by construction and its own contract requires callers to pair
- * it with a name. With the profile's text segment gone, this label is the only
- * place the account is announced at all - so it carries the harness and the
- * profile together, which is also the first time this row named its harness to
- * a screen reader.
+ * AccentDot is aria-hidden. Name the harness and profile together on the
+ * mark because the account has no separate text label.
  */
 function OwnerSettingsHarnessMark(props: {
   readonly view: OwnerSettingsHeaderView;
@@ -305,15 +244,8 @@ function OwnerSettingsHarnessMark(props: {
 }
 
 /**
- * Permission mode with the icon the rest of the app already uses for it -
- * `Eye` / `FilePen` / `ShieldCheck` / `ShieldOff`, resolved through
- * the shared `findPermissionOption` table rather than chosen here.
- *
- * This row previously hardcoded a closed padlock for every mode, so the least
- * restricted one - "Full access" - was the one that read as locked down.
- * Taking the icon from the same lookup as the label is what makes that
- * inversion unrepresentable rather than merely fixed, and it is why adding
- * `auto` to that table lit this surface up with nothing to change here.
+ * Resolve icon and label from the same permission option so the icon
+ * cannot suggest a different level of access.
  */
 function OwnerSettingsPermission(props: {
   readonly mode: PermissionMode;
@@ -332,9 +264,7 @@ function OwnerSettingsPermission(props: {
 }
 
 /**
- * Relative "last touched" for the owner, isolated in its own leaf because
- * `useRelativeTimestamp` re-renders on a timer - keeping it here means the tick
- * repaints this one span rather than the whole settings line.
+ * Isolate useCompactRelativeTime so timer ticks repaint just the timestamp.
  */
 function OwnerSettingsUpdatedAt(props: {
   readonly updatedAt: number;

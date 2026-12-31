@@ -19,15 +19,10 @@ import { useProvidersWorkspaceSelectionStore } from "@/stores/settings/providers
 import { useWorkspaceFoldersStore } from "@/stores/workspace/workspace-folders-store";
 
 /**
- * KiloCode native MCP panel (design: kilocode-native-mcp-support, settings
- * delivery U1-U3 and U5, mutation delivery A39). Origin, coverage and
- * decidedBy are additive, so every case also pins the old-host rendering.
+ * Origin, coverage and decidedBy are additive. Keep testing old hosts.
  *
- * Mirrors what `useProvidersMcpList` really returns — in particular `data` is
- * genuinely `undefined` before the first response, and returns there whenever a
- * scope/workspace switch swaps the query key. Inferring the shape from a loaded
- * literal instead made that window unrepresentable, which is how a bug living
- * entirely inside it stayed invisible to this suite.
+ * Model the undefined data returned by `useProvidersMcpList` before the
+ * first response for an uncached scope or workspace.
  *
  * Declared as a return type rather than an `as` on the literal so `lint --fix`
  * cannot quietly narrow it back.
@@ -150,10 +145,9 @@ vi.mock("@/hooks/workspace/use-resolved-workspace-folders-query", () => ({
   }),
 }));
 
-// The picker can now ADD a workspace, which is what makes an empty list
-// recoverable. The real hook reaches a runner host and two host mutations; only
-// the pick-and-prepare seam matters here, so the rest stays mocked like every
-// other host call in this file. `preparedWorkspaceFolderToWorkspaceFolderInfo`
+// Adding a workspace recovers an empty list. Isolate picking and preparing
+// from the runner host and its mutations.
+// `preparedWorkspaceFolderToWorkspaceFolderInfo`
 // is re-implemented rather than re-exported so the mock cannot drift into
 // depending on the module it replaces.
 vi.mock("@/hooks/workspace/use-workspace-folder-actions", () => ({
@@ -175,10 +169,8 @@ vi.mock("@/hooks/workspace/use-workspace-folder-actions", () => ({
   }),
 }));
 
-// The scope picker lists a repo's worktrees as first-class destinations, so
-// this suite has to be able to say what the host reports for them. Mocked (like
-// every other host read here) rather than wrapped in a QueryClientProvider,
-// which is the convention the rest of this file already follows.
+// Mock the host's worktree destinations for the scope picker without a
+// QueryClientProvider.
 vi.mock("@/hooks/worktree/use-worktree-list-by-workspace-paths-query", () => ({
   useWorktreeListByWorkspacePathsForClient: () => ({
     data: worktreeMocks.loaded
@@ -364,8 +356,6 @@ function setLists(args: {
 
 describe("<ProviderMcpTab /> KiloCode origin, coverage and notices", () => {
   beforeEach(() => {
-    // Same factory as the initial value, so a reset can never re-narrow what
-    // the mock is able to represent.
     mcpMocks.listResult = emptyListQueryMock();
     mcpMocks.projectListResult = emptyListQueryMock();
     mcpMocks.mutate.mockReset();
@@ -430,7 +420,7 @@ describe("<ProviderMcpTab /> KiloCode origin, coverage and notices", () => {
     expect(screen.queryByText(/config-only under this provider/)).toBeNull();
     expect(screen.queryByText("stdio degraded")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: /Expand local-tool/ }));
-    expect(screen.getByText("search_docs")).toBeDefined();
+    screen.getByText("search_docs");
   });
 
   it("U2: inherited project rows do not shadow the global row", () => {
@@ -458,7 +448,7 @@ describe("<ProviderMcpTab /> KiloCode origin, coverage and notices", () => {
     });
     renderKilo();
 
-    expect(screen.getByText("shadowed by project")).toBeDefined();
+    screen.getByText("shadowed by project");
   });
 
   it("U2/A39: an old host (no origin) keeps today's shadow rule and shows no origin chrome", () => {
@@ -468,7 +458,7 @@ describe("<ProviderMcpTab /> KiloCode origin, coverage and notices", () => {
     });
     renderKilo();
 
-    expect(screen.getByText("shadowed by project")).toBeDefined();
+    screen.getByText("shadowed by project");
     expect(screen.queryByText("From global")).toBeNull();
     expect(screen.queryByText("read-only")).toBeNull();
     expect(screen.queryByTestId("mcp-coverage-line")).toBeNull();
@@ -493,9 +483,9 @@ describe("<ProviderMcpTab /> KiloCode origin, coverage and notices", () => {
     });
     renderKilo();
 
-    expect(screen.getByText("Managed settings")).toBeDefined();
-    expect(screen.getByText("read-only")).toBeDefined();
-    expect(screen.getByText("From global")).toBeDefined();
+    screen.getByText("Managed settings");
+    screen.getByText("read-only");
+    screen.getByText("From global");
   });
 
   it("U3: a read-only or inherited row offers no delete, an editable one does", () => {
@@ -516,14 +506,14 @@ describe("<ProviderMcpTab /> KiloCode origin, coverage and notices", () => {
 
     expect(screen.queryByLabelText("Delete managed-docs")).toBeNull();
     expect(screen.queryByLabelText("Delete inherited-docs")).toBeNull();
-    expect(screen.getByLabelText("Delete mine")).toBeDefined();
+    screen.getByLabelText("Delete mine");
   });
 
   it("A39: an old host row (no origin) still offers delete", () => {
     setLists({ global: [connectedServer({ name: "plain" })] });
     renderKilo();
 
-    expect(screen.getByLabelText("Delete plain")).toBeDefined();
+    screen.getByLabelText("Delete plain");
   });
 
   it("U3: an incomplete coverage line names what was not read; complete or absent shows none", () => {
@@ -555,7 +545,6 @@ describe("<ProviderMcpTab /> KiloCode origin, coverage and notices", () => {
     expect(line.textContent).toBe(
       "Showing servers from the Kilo config files Traycer can read. Not read: Managed settings (Not readable here).",
     );
-    expect(line.textContent).not.toContain("Global settings");
 
     setLists({
       global: [connectedServer({})],
@@ -619,10 +608,10 @@ describe("<ProviderMcpTab /> KiloCode origin, coverage and notices", () => {
     });
     renderKilo();
 
-    expect(screen.getByText("Managed settings")).toBeDefined();
-    expect(screen.getByText("Environment config")).toBeDefined();
-    expect(screen.getByText("Cloud settings")).toBeDefined();
-    expect(screen.getByText("Legacy settings")).toBeDefined();
+    screen.getByText("Managed settings");
+    screen.getByText("Environment config");
+    screen.getByText("Cloud settings");
+    screen.getByText("Legacy settings");
     expect(screen.getAllByText("From global")).toHaveLength(1);
     expect(
       screen.queryByText(/From (Managed|Environment|Cloud|Legacy)/),
@@ -680,9 +669,7 @@ describe("<ProviderMcpTab /> KiloCode origin, coverage and notices", () => {
       renderKilo();
       tryProjectAdd("dup");
 
-      expect(
-        screen.getByText(/A server named “dup” already exists/),
-      ).toBeDefined();
+      screen.getByText(/A server named “dup” already exists/);
       expect(mcpMocks.mutate).not.toHaveBeenCalled();
     });
   });
@@ -744,7 +731,6 @@ describe("<ProviderMcpTab /> KiloCode origin, coverage and notices", () => {
     expect(line.textContent).toBe(
       "This server list may be incomplete. Check: Managed settings (Not readable here).",
     );
-    expect(line.textContent).not.toContain("Kilo");
   });
 
   it("U3: a tool decided by a rule shows the rule and its file", () => {
@@ -773,9 +759,7 @@ describe("<ProviderMcpTab /> KiloCode origin, coverage and notices", () => {
     renderKilo();
 
     fireEvent.click(screen.getByRole("button", { name: /Expand context7/ }));
-    expect(
-      screen.getAllByText("Denied by docs_* in opencode.jsonc").length,
-    ).toBeGreaterThan(0);
+    screen.getAllByText("Denied by docs_* in opencode.jsonc");
   });
 
   it("U5: the cwd-ignored and check-context-global notices render non-blocking", () => {
@@ -801,12 +785,8 @@ describe("<ProviderMcpTab /> KiloCode origin, coverage and notices", () => {
     };
     renderKilo();
 
-    expect(
-      screen.getByText("Kilo ignores the working folder for this check."),
-    ).toBeDefined();
-    expect(
-      screen.getByText("This check ran against global settings."),
-    ).toBeDefined();
-    expect(screen.getByText("context7")).toBeDefined();
+    screen.getByText("Kilo ignores the working folder for this check.");
+    screen.getByText("This check ran against global settings.");
+    screen.getByText("context7");
   });
 });

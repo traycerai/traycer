@@ -194,10 +194,7 @@ const testFileGlobs = [
 ];
 
 // ── The bracket forms `shadcn/no-arbitrary-values` sanctions ────────────────
-//
-// Four families, and everything outside them is a value that belongs on the
-// theme's scale - where the rule's own message already names the class that
-// carries it.
+// Use theme values outside these forms and the file-specific exceptions.
 const sanctionedArbitraryValues = [
   // 1. The value IS a custom property, or is computed from one, so the theme
   // is still where it comes from: `bg-[var(--term-ansi-red)]` is the terminal
@@ -304,17 +301,8 @@ const fixedPaletteFiles = [
 // the component owns how it LOOKS. A component is then let back out of that
 // default by a contract entry below.
 //
-// `notYetTightened` was the ratchet: one entry per family that had not been
-// tightened yet, each allowing everything, so the list read as the checklist of
-// what was left. **It is empty, and the rollout is done.** Every design-system
-// component in this app is now either on the `layout` default or has a contract
-// below that says exactly what a call site may still write and why.
-//
-// It is kept, rather than deleted, because `noRestyle` refuses an override that
-// names a family still in it - a guard that costs an empty array and keeps
-// working if a future component is ever added the same way. Adding an entry
-// here is re-opening the ratchet, and needs the same thing closing one did: a
-// ticket that takes it back out.
+// `notYetTightened` allows everything for listed families, so `noRestyle`
+// rejects overrides for them. Any entry needs a ticket for its removal.
 //
 // Patterns are regexes and the LAST matching entry wins, so a part-level entry
 // (`^DialogFooter$`) can speak after a family-level one, and `^Button$` - last
@@ -345,12 +333,7 @@ const fontSizeTokens = [
 
 // ── The inline, in-flow primitives ──────────────────────────────────────────
 //
-// Every family the earlier block used to hold, now on `layout` plus what it
-// names. A family that is NOT here came out of that block with nothing left to
-// allow - Checkbox, Switch, ButtonGroup, TreeChevron, ShortcutHint,
-// LeaderDigitBadge, LivePulse, PingRing and ProgressToastIcon are all on the
-// `layout` default, because once their variants landed no call site wrote
-// anything else.
+// Unlisted primitives inherit the layout default.
 //
 // The test for a by-name entry is the one Button's contract set: the reason has
 // to be a fact about the SITE, not about the component. A reason that
@@ -555,22 +538,10 @@ const inlinePrimitiveContracts = [
 
 // ── Dialog ──────────────────────────────────────────────────────────────────
 //
-// The family had 377 findings, and 330 of them were one composition written
-// out by hand: a header band, a body and a footer band, assembled from `p-0
-// gap-0` on the content plus borders, padding and a fill restated on each
-// band. Fifteen dialogs did it, and they disagreed - `px-5` fourteen times and
-// `px-6` twelve, `border-border/40` nine times and `/70` four, `bg-foreground/2`
-// five and `/3` five. `<DialogContent layout="banded">` is that composition
-// with one name, and `DialogHeader` / `DialogFooter` read it off the content
-// through `group-data-[layout=banded]`.
-//
-// The other defaults the numbers moved: `DialogTitle` to `font-semibold`
-// (22 sites added it) and `leading-snug` (15 - `leading-none` is too tight for
-// a title that wraps), `DialogDescription` to `leading-relaxed` (14). Sixteen
-// titles also restated `text-ui` and thirty descriptions restated `text-ui-sm`
-// / `text-muted-foreground`, which the defaults already carried; five more
-// wrote `text-base`, which is the same 1rem. A title that genuinely wanted
-// another rank - six sites, in both directions - gets `size`.
+// Use DialogContent layout="banded" for edge-to-edge header, body and
+// footer bands. Header and Footer read that layout from the group.
+// DialogTitle uses font-semibold and leading-snug for wrapping. Change its
+// rank with size. DialogDescription uses leading-relaxed.
 //
 // What each part still allows is a fact about the SITE, not about the part:
 //
@@ -657,28 +628,10 @@ const dialogContracts = [
 
 // ── DropdownMenu ────────────────────────────────────────────────────────────
 //
-// Only the parts that allow MORE than `layout` need an entry: the rule's
-// default is already `allow: ["layout"]`, so deleting `^DropdownMenu` from
-// `notYetTightened` is what enforces Content, Label, Trigger, Separator and
-// Shortcut. The entries below exist for the two things a menu part cannot own
-// and for the messages that name the real fix.
-//
-// 63 of the family's 133 findings were on **Label**, and they were one
-// section-heading treatment restated fourteen times - `uppercase` ×14,
-// `text-overline` ×11, `tracking-wide` ×11, `text-muted-foreground/70` ×6 -
-// with three sites reaching for `text-ui-xs font-medium` instead and three
-// dropping the tracking. The default carries it now (see `ui/dropdown-menu.tsx`)
-// and every one of those overrides is gone; the remaining nine labels, which
-// had no class at all, were already the same kind of heading and now look like
-// one.
-//
-// Three more defaults moved on the same evidence: a `muted` item variant for
-// the quiet row (3 sites wrote `text-muted-foreground`), `aria-disabled:` beside
-// the primitive's `data-disabled:` dimming (2 sites wrote `opacity-50` / `-60`
-// on a SOFT-disabled row, which Radix leaves undimmed because it is not really
-// disabled), and a checked tint on the radio and checkbox rows (a chosen row
-// said so with a check glyph alone, which two sites had hand-filled - one with
-// `bg-accent/70`, the fill AGENTS.md rules out inside a popover).
+// Unlisted parts inherit layout. Label owns section heading styles, and
+// items own muted and checked treatments. Radix leaves soft-disabled rows
+// enabled, so dim them with aria-disabled as well as data-disabled.
+// Avoid bg-accent/70 inside a popover.
 const dropdownMenuContracts = [
   {
     // Every tappable ROW. `gap-*` is the caller's for the same reason it is on
@@ -714,24 +667,16 @@ const dropdownMenuContracts = [
 
 // ── Popover ────────────────────────────────────────────────────────────────
 //
-// The same story as Dialog's, one surface down: 34 of the family's 83 findings
-// were `p-0` (19) and `gap-0` (15) - a popover whose CONTENT draws its own
-// edges, said by cancelling the popover's - and the four largest panels added
-// `rounded-xl overflow-hidden` on top of that. Three more sites restated
-// `p-2.5` / `gap-2.5`, which is what the default already sets. So the box is a
-// `layout` prop with three values (`padded`, `bare`, `panel`; see
-// `ui/popover.tsx`) and the contract allows none of it.
+// PopoverContent owns padding, gap and clipping through its layout prop.
+// Use bare for content with its own edges and panel for a larger clipped
+// surface. The default is padded.
 //
 // `gap-*` is deliberately NOT allowed here, unlike on `DialogHeader`:
 // `PopoverContent` IS the flex column, so `gap-0` is how "the content draws its
 // own rhythm" was being said, and allowing the category would leave 15 sites
 // writing the layout by hand beside the prop that names it.
 //
-// The two `PopoverTrigger` findings were both a BUTTON drawn by hand - a border,
-// a fill, a hover, a focus ring and a transition, on a Radix trigger that
-// renders a bare `<button>`. They are `asChild` + `<Button>` now, which is the
-// shadcn idiom and puts them under Button's contract instead of needing one
-// here.
+// Use asChild with Button for a button trigger so Button's contract applies.
 const popoverContracts = [
   {
     pattern: "^PopoverContent$",
@@ -759,17 +704,8 @@ const popoverContracts = [
 
 // ── Tabs ───────────────────────────────────────────────────────────────────
 //
-// The family already had the two styles it needed - a filled track
-// (`variant="default"`) and a strip of underlined tabs (`variant="line"`) -
-// and every `line` list in the app then drew the RULE it sits on by hand.
-// Four of them, disagreeing: `border-border/60` three times and `border-border`
-// once, `pb-1.5` twice and `pb-2` once, with `rounded-none` and `px-0` restated
-// on top of what the variant already implies. The rule is the variant's now.
-//
-// The other half was a compact strip: five triggers across three surfaces
-// wrote `text-ui-xs`, two of them with `px-2.5 py-0` beside it. That is a
-// `size` on the LIST - read by the triggers through `group-data-[size=sm]` -
-// so a tab bar cannot be half one size and half the other.
+// The line variant owns the bottom rule. Set size on the list so
+// default triggers share compact sizing via group-data-[size=sm].
 //
 // `Tabs` and `TabsContent` allow `spacing` outright, for the reason
 // `CollapsibleContent` does: they are pure containers with no box of their
@@ -820,8 +756,6 @@ const tabsContracts = [
 
 // ── Command ────────────────────────────────────────────────────────────────
 //
-// Two props carry what the family's 43 findings were writing by hand.
-//
 // `variant="embedded"` is the palette mounted inside a surface that already
 // drew a plate - a popover, a pane - so it contributes none of its own. Five
 // surfaces said that as some subset of `rounded-none bg-transparent p-0` and
@@ -834,10 +768,6 @@ const tabsContracts = [
 // two pickers cancelled the lift by hand - both with `bg-accent`, the fill
 // AGENTS.md rules out on a raised surface. 153 of the app's 155 items want the
 // lift, so it stays the default.
-//
-// About a third of the rest were restates of the item default (`px-2`,
-// `py-1.5`, `text-ui-sm`, `hover:text-foreground`,
-// `data-[selected=true]:text-foreground`) and deleted with no visual change.
 const commandContracts = [
   {
     // A pure container: `max-h`, scrolling and nothing else. The row gutter
@@ -882,10 +812,8 @@ const commandContracts = [
 // set their own rhythm inside it, which is the same argument `DialogHeader`
 // makes.
 //
-// Drawer's 35 findings were almost entirely NOT call sites: 33 of them were
-// `ui/drawer.tsx` itself, reported because the rules resolve `vaul`'s
-// `Drawer.Content` back to the name `DrawerContent`. See the `ignoreImports`
-// note in the settings block below.
+// The rules resolve vaul's Drawer.Content to our DrawerContent name.
+// See ignoreImports below for the primitive exemption.
 // One pattern string, shared with the per-file override below. An override's
 // `pattern` is matched against a contract's pattern STRING, not against the
 // component name - so an override that spelled this `"^SheetFooter$"` would
@@ -925,14 +853,9 @@ const sheetContracts = [
 
 // ── The last six families ──────────────────────────────────────────────────
 //
-// Small enough to read together, and each is one idea.
-//
-// **Sidebar** (19). `SidebarGroup`'s default moved from `p-2` to `px-2 py-1`:
-// the group holds rows that carry their own vertical padding, and all four of
-// the app's real panels wrote that out while all four of their SKELETONS kept
-// `p-2` - so a panel shifted 4px the moment it finished loading. The default
-// fixes the skeletons for free. `space-y-*` on the group's content is the
-// caller's, and `SidebarContent`'s `gap-0` was a restate.
+// **Sidebar**. Rows supply their own vertical padding. Keep SidebarGroup's
+// px-2 py-1 consistent across loaded and skeleton panels to avoid a 4px
+// shift. Callers control space-y-* inside the group.
 //
 // **Tooltip** (14). Nine of the fourteen were one `TooltipTrigger` drawn as a
 // button by hand - a box, a focus ring, a type step - now `asChild` +
@@ -954,9 +877,8 @@ const sheetContracts = [
 // use - so what is inside the card is the caller's and the card's fill,
 // border and elevation are not.
 //
-// **ContextMenu** (4). The same two changes its sibling menu took: a
-// soft-disabled row dims on `aria-disabled:` too, and a submenu holding a
-// control rather than rows is `layout="panel"`.
+// **ContextMenu**. Dim soft-disabled rows via aria-disabled. A submenu
+// holding controls instead of rows uses the panel layout.
 const tailContracts = [
   {
     pattern: "^SidebarGroupContent$|^SidebarContent$|^SidebarGroup$",
@@ -1031,8 +953,7 @@ const tailContracts = [
 
 // ── Button, the one family that IS enforced ─────────────────────────────────
 //
-// `layout` plus four named classes. Each is a treatment the component cannot
-// own, measured across all 310 call sites rather than assumed:
+// Button allows layout and site-specific treatments it cannot own.
 //
 //   - `opacity-*` / `transition-opacity` — the hover-reveal pattern (~45
 //     sites). Which ancestor's hover reveals the button, and under which
@@ -1192,11 +1113,8 @@ function noRestyle(extras) {
 
 // ── The Buttons that are allowed out of part of the contract, per FILE ─────
 //
-// One entry per file, and `allow` names exactly which categories it opens, so
-// everything else about Button stays enforced there. Deliberately NOT
-// `"shadcn/no-restyle": "off"` the way the earlier overrides were shaped:
-// turning the rule off would also stop checking that file's sizes and every
-// Button added to it later, to let one class through.
+// Widen only the named categories so the rest of the contract still
+// applies to every button added to that file.
 //
 // A file appears ONCE. Flat config is last-block-wins and each of these
 // becomes its own block, so a file listed twice would silently keep only the
@@ -1207,10 +1125,8 @@ function noRestyle(extras) {
 // test for belonging here: if the reason generalises, it should have been a
 // variant.
 //
-// `contracts` names the family being widened, because a file can need one door
-// open on two components. It has to name a TIGHTENED contract - `noRestyle`
-// throws on a pattern with no contract to widen, so a typo or a family that is
-// still permissive fails the config rather than silently doing nothing.
+// A file can widen multiple contracts. Use the exact contract pattern.
+// An unmatched pattern starts from layout. Permissive families are rejected.
 const restyleExemptions = [
   {
     // Not the theme's colours at all, and already exempt from `no-raw-colors`
@@ -1899,12 +1815,8 @@ const nativeTitleTooltipDomBan = {
 // letting `title` stay a legitimate prop name elsewhere. Add a component here
 // when it starts forwarding `title` to the DOM.
 //
-// The app's OWN wrappers are deliberately absent: rather than police a `title`
-// prop on each of them, they were renamed to take `tooltip` and now own a
-// `TooltipWrapper` internally (`StopButtonShell`, `RoleBadge`,
-// `PillToggleButton`, `ReferenceChipButton`, `IndicatorSpan`). A prop literally
-// named `tooltip` cannot be confused with the native attribute, so those need
-// no rule at all.
+// Wrappers that use a tooltip prop with TooltipWrapper and never forward
+// title to a DOM node need no title ban at their call sites.
 const nativeTitleTooltipForwardingBan = {
   selector:
     "JSXOpeningElement[name.name=/^(Button|Badge|DropdownMenuItem|DropdownMenuTrigger|DialogTrigger|PopoverTrigger|SelectTrigger|Switch|ToolbarIconButton|ToolbarPillButton|StartTruncatedText|NodeViewWrapper|WorktreePickerTrigger)$/] > JSXAttribute[name.name='title']",
@@ -1950,15 +1862,8 @@ const generalCustomSyntaxRestrictions = [
 
 // ── `no-restricted-syntax` IS COMPOSED FROM DIMENSIONS TOO. ──
 //
-// Same hazard as the import restrictions above and the same fix - finished here
-// rather than designed. `no-restricted-imports` was converted to named
-// dimensions (`importRestrictionDimensions`); this rule never followed, and
-// every override below hand-rebuilt its array. That is the RESTATEMENT idiom
-// the comment at the top of this file says had already deleted a boundary
-// twice, and it went on to do it twice more: `src/lib/tab-navigation.ts` and
-// the test-file block used to drop SIX custom-syntax families by rebuilding
-// from the type-safety array alone. The current composition retains those
-// custom dimensions and adds all seven shared type-safety rules to each block.
+// A later block replaces the full rule. Compose custom restrictions with
+// shared type-safety checks so an override cannot silently drop a family.
 //
 // A block now names what it is EXEMPT from. So a gap is a readable word in a
 // list rather than an absence nobody can see, and closing one is deleting that
@@ -2144,14 +2049,8 @@ export default tseslint.config(
       // ── React: correctness ──────────────────────────────────────────────────
       "react/no-array-index-key": "error",
       "react/jsx-no-leaked-render": "error",
-      // A prop written twice is last-wins in every toolchain here, so it is
-      // silent by construction: it does not change the render when both copies
-      // carry the same expression, and no test can see it. A scripted edit that
-      // applied its insertion twice shipped exactly that
-      // (`hostKnowsAutoMode={hostKnowsAutoMode}` on two adjacent lines in
-      // `composer-toolbar.tsx`) past oxlint, eslint AND oxfmt, all three of
-      // which exited 0. This rule is the only gate that catches the class
-      // before a type-check.
+      // Repeating a prop with the same value can leave rendering unchanged.
+      // Lint catches duplicates that render tests can miss.
       //
       // ENFORCED FROM `.oxlintrc.json`, not from here. The
       // `oxlint.buildFromOxlintConfigFile` spread at the end of this file
@@ -2404,20 +2303,9 @@ export default tseslint.config(
     // activateTabIntent, which binds the coordinated layout commit to the
     // history-entry envelope before navigating.
     //
-    // The exemption this block exists for is tabActivate and NOTHING ELSE, so
-    // the selection bans are restated. Rebuilding the value from
-    // `traycerTypeSafetyRestrictions` alone had silently dropped them here:
-    // adding the shared type-safety rules raises each block's count by seven;
-    // that alone cannot repair the historical missing `selectById` entry - so
-    // the one file allowed to name a tab-activation internal was also the one
-    // file allowed to call `selectById`, which nothing intended and no test
-    // would have noticed. That is the last-block-wins hazard this config warns
-    // about at :30, fired rather than hypothetical.
-    //
-    // Restated individually rather than by spreading
-    // `generalCustomSyntaxRestrictions`, because that array carries the
-    // tabNavigation bans this block must not have. Measured: adding these two
-    // families produces zero violations here - the file never names either.
+    // Allow raw tabActivate here while keeping the selectById and
+    // selectionAuthority bans. Rebuilding from type-safety rules alone
+    // would silently drop both.
     files: ["src/lib/tab-navigation.ts"],
     rules: {
       "no-restricted-syntax": syntaxRestrictions({
@@ -2482,12 +2370,6 @@ export default tseslint.config(
     // production, so a raw `tabActivate` call can never lint clean in a test.
     files: ["src/**/__tests__/**/*.{ts,tsx}", "**/__tests__/**/*.{ts,tsx}"],
     rules: {
-      // Each remaining exemption is here for a stated reason, and two that were
-      // here only by accident are gone. `jsxKey` and `epicTabRoute` were
-      // measured across all 1392 test files with the bans restored: ZERO
-      // violations either way, so they were never a decision - just collateral
-      // from rebuilding this array by hand.
-      //
       // `selectById` / `selectionAuthority`: DELIBERATE and load-bearing. The
       // selectors are property-name matches with no call-site distinction, so
       // `expect(mocks.selectById).not.toHaveBeenCalled()` - which PROVES the
@@ -2501,11 +2383,6 @@ export default tseslint.config(
       // SHIPPED PRODUCT SURFACES, and every occurrence in a test file is a test
       // double imitating a contract it does not own.
       //
-      // Censused, not sampled: restoring both surfaces 19 occurrences across 14
-      // files, and all 19 are mock scaffolding - 18 inside a `vi.mock` /
-      // `vi.hoisted` factory, and the 19th is the `forwardRef` import that feeds
-      // one of those factories in the same file.
-      //
       // The `forwardRef` ban is React-19 migration debt about OUR components; a
       // double standing in for `react-zoom-pan-pinch` or a Radix item, both of
       // which really do forward a ref, is matching a contract rather than
@@ -2513,21 +2390,8 @@ export default tseslint.config(
       // and a mock forwarding `title` to a DOM node so a test can observe it is
       // instrumenting a tooltip, not shipping one.
       //
-      // What makes it conclusive rather than arguable: several of those
-      // `title={props.title}` lines ARE what the assertions read. Applying the
-      // rule literally would edit away the observation the test exists to make.
-      // A lint rule that deletes the mechanism of the tests it touches is being
-      // applied outside its domain - that is the tell.
-      //
-      // Not per-line waivers, and the difference from
-      // `muted-fill-on-raised-surface-lint.test.ts` is the point: that guard
-      // takes waivers because its population is MIXED, so the waiver carries the
-      // reason for THAT line. Here the population is uniformly clean, so a
-      // waiver on all 19 would carry no information and would train readers to
-      // skip waivers that do. Per-line waivers are for mixed populations; a
-      // uniform population wants one stated exemption. A selector narrow enough
-      // to mean "inside a `vi.mock` callback" is not expressible, and one that
-      // tried would be the fails-by-passing shape this file keeps out.
+      // Some tests assert the title their mock forwards. Keep the file
+      // exemption so identical waivers don't obscure meaningful exceptions.
       //
       // `tileOpen` / `linkEgressBridge`: DELIBERATE, and the same shape as
       // `selectById` above. A canvas test stubs the store it drives
@@ -2541,11 +2405,8 @@ export default tseslint.config(
       // are shipped-surface bans with no test-double reading, and a test that
       // opens one is asserting the app has a door it is not allowed to have.
       //
-      // Residual, precisely: a component DEFINED in a test file and then
-      // imported by product code would escape both bans. That is pathological,
-      // would not survive review, and no rule in this file is the right place to
-      // catch it. Everything short of it - a mock, a fixture, a harness
-      // component - is scaffolding these two bans were never written about.
+      // A component defined in a test file would escape both bans even
+      // if product code imported it.
       "no-restricted-syntax": testSyntaxRestrictions,
     },
   },
@@ -2577,16 +2438,10 @@ export default tseslint.config(
     // MUST STAY BELOW THE `__tests__` BLOCK ABOVE. That block matches every test
     // file and supplies a from-scratch `no-restricted-syntax` value, so this
     // allowance placed anywhere earlier is silently overwritten and reads as
-    // configured while doing nothing. That is not hypothetical - this block WAS
-    // written higher up, lint stayed red on the five sites it names, and only
-    // running it found out. It restates the same `nestedFocus` / `tabNavigation`
-    // shape the test block sets so moving it down costs those files nothing -
-    // and the three test-scaffolding exemptions too (`tileOpen` /
-    // `linkEgressBridge` / `linkEgressHook`): `auth-service.test.ts` stubs
-    // `runnerHost.openExternalLink` to observe the sign-in ordering, and a
-    // from-scratch value here that dropped them re-banned exactly the
-    // test-double reading the block above lifts. Same overwrite, other
-    // direction.
+    // configured while doing nothing. Keep the test block's nestedFocus,
+    // tabNavigation, tileOpen, linkEgressBridge and linkEgressHook settings.
+    // auth-service.test.ts stubs runnerHost.openExternalLink to observe
+    // sign-in order.
     files: cloudBearerFenceGuiAllowlist,
     rules: {
       "no-restricted-syntax": syntaxRestrictions({
@@ -2738,10 +2593,8 @@ export default tseslint.config(
 
   // ── Nested-focus-opener boundary allowlist ──────────────────────────────────
   // See eslint/traycer-nested-focus-boundary-rules.mjs for the contract this
-  // enforces. Every entry below is a verified, empirical exception (grep the
-  // codebase for the two banned AST shapes before adding another) - not a
-  // restatement of the original audit brief, which over-listed several files
-  // that turned out to already be boundary-backed.
+  // enforces. Check the source for a banned access pattern before adding
+  // an exception. A boundary-backed call needs none.
   {
     // Route -> store sync direction: applies an already-resolved/committed
     // route target into the canvas (the inverse of the boundary, which goes
@@ -3110,9 +2963,7 @@ export default tseslint.config(
         "error",
         { allow: sanctionedArbitraryValues },
       ],
-      // Button's entry comes LAST inside `noRestyle`: contracts are matched
-      // from the end, so whatever is added above it can never shadow the one
-      // family that is actually enforced.
+      // Button comes last among base contracts because the last match wins.
       "shadcn/no-restyle": noRestyle([]),
     },
   },

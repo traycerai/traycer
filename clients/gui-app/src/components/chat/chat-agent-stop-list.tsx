@@ -208,10 +208,7 @@ function AgentStopRow(props: {
  * active descendants follow, indented, each individually stoppable.
  *
  * Every row carries a trailing icon-only stop occupying the same slot, so the
- * titles truncate at the same column regardless of which stops are visible. The
- * current agent's "Stop all" stays visible (so the parent row never looks
- * stop-less) while each descendant's stop reveals on hover (matching the
- * accumulated-changes per-file Undo).
+ * titles truncate at the same column regardless of which stops are visible.
  */
 export function AgentStopList(props: {
   readonly epicId: string;

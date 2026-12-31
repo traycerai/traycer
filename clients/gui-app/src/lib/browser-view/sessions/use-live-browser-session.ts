@@ -9,8 +9,7 @@ import {
  * The mention-relevant content key for one session: every tab's
  * `tabId|title|url|status` - exactly the fields the two consumers read
  * (`resolveTabTitle`/`.url` for the composer chip, `.url`/`.status` for
- * annotation staleness). Same shape as
- * `browserTabMentionEntriesContentKey` in `use-mention-items.ts`.
+ * annotation staleness).
  */
 function liveBrowserSessionContentKey(
   sessionId: string,

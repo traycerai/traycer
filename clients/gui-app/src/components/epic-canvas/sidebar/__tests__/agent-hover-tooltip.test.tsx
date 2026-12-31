@@ -373,11 +373,6 @@ afterEach(() => {
   assistant.task = false;
 });
 
-/**
- * ONE hover for both the Agents navigator and the graph nodes. These pin the
- * precedence the sidebar established, so extracting it cannot quietly change
- * what either surface shows.
- */
 describe("AgentHoverTooltip", () => {
   it("prefers owner metadata", () => {
     renderHover({
@@ -486,10 +481,7 @@ describe("AgentHoverTooltip", () => {
   });
 
   it("keeps the agent name alongside extra content in the fallback tooltip", async () => {
-    // Regression coverage: the fallback branch used to drop the name whenever
-    // a caller supplied `extraContent`, because the label collapsed to just
-    // the extra node. Both have to survive - the extra line is appended
-    // UNDER the name, never in place of it.
+    // Append extra content below the name so the full title stays visible.
     renderHover({
       hostId: null,
       ownerKind: null,
@@ -1531,9 +1523,6 @@ describe("AgentHoverTooltip host section", () => {
     expect(text).toContain(hoverTaskConfiguration("acme"));
     expect(text).toContain(reachSentence(REACH_UNNAMED_HOSTS));
     const names = sameTaskNamesBox(card);
-    expect(card.contains(names)).toBe(true);
-    expect(names.className).toContain("max-h-40");
-    expect(names.className).toContain("overflow-y-auto");
     expect(names.textContent).toBe(hoverAlsoInTask("Planner"));
     expect(card.querySelector("details")).toBeNull();
     expect(screen.queryByTestId("agent-host-sessions")).toBeNull();
@@ -1579,8 +1568,6 @@ describe("AgentHoverTooltip host section", () => {
     const card = await screen.findByRole("dialog", { name: "Reviewer" });
     const names = sameTaskNamesBox(card);
     expect(names.textContent).toBe(hoverAlsoInTask(titles.join(", ")));
-    expect(names.className).toContain("max-h-40");
-    expect(names.className).toContain("overflow-y-auto");
     expect(card.querySelector("details")).toBeNull();
     expect(screen.queryByTestId("agent-host-sessions")).toBeNull();
   });

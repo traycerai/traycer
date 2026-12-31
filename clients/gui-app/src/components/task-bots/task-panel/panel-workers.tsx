@@ -28,6 +28,7 @@ import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { useStoreWhen } from "@/hooks/use-store-when";
 import { signedInUserId, useAuthStore } from "@/stores/auth/auth-store";
+import { useTaskBotsOrdering } from "@/hooks/organization/organization-bot-orders";
 import { EMPTY_CHATS_SLICE } from "@/stores/epics/open-epic/types";
 import {
   TaskSearchCloudChatsContext,
@@ -304,6 +305,7 @@ function sameOutline(
   return (
     before.index === next.index &&
     before.showArchived === next.showArchived &&
+    before.ordering === next.ordering &&
     dirty.size === 0
   );
 }
@@ -328,6 +330,7 @@ function useBlocks(input: BlockInput, tabId: string) {
       same &&
       !dirty.has(botId) &&
       previous.showArchived === input.showArchived &&
+      previous.ordering === input.ordering &&
       byBot.get(botId) === cache?.pages.get(botId);
     blocks.set(botId, {
       ...input,
@@ -375,9 +378,10 @@ export function PanelWorkerProvider(props: {
   useLayoutEffect(() => {
     releaseWorkerExtras(tabId, path, source);
   }, [tabId, path, source]);
+  const ordering = useTaskBotsOrdering(epicId);
   const input = useMemo(
-    () => ({ index, order, held: heldPath, showArchived }),
-    [index, order, heldPath, showArchived],
+    () => ({ index, order, held: heldPath, showArchived, ordering }),
+    [index, order, heldPath, showArchived, ordering],
   );
   const outline = useBlocks(input, tabId);
   const [status] = useState(() => createStore<WorkerStatus>(() => current));

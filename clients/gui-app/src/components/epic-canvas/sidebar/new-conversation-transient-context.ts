@@ -9,14 +9,10 @@ export interface NewConversationTransientState {
 }
 
 /**
- * The composer picker store, which must outlive the modal body's unmount.
- * `DialogContent` un-presents by unmounting when the Epic pane loses focus (a
- * mounted modal would aria-hide + scroll-lock the focused partner), which would
- * otherwise reset the picker. This lives on the always-mounted
- * `NewConversationModalDialog`, so a focus round-trip restores it. (The editor
- * caret is persisted separately in the draft store alongside the prompt bytes.)
- * `null` outside the dialog (isolated body tests), where the hook falls back to
- * a component-local store.
+ * NewConversationModalHost creates a picker for each opening and provides
+ * it to the body through the portal. A handoff can keep the body mounted
+ * after the dialog closes. The draft store holds the caret separately.
+ * Without a provider, the hook uses a local store.
  */
 export const NewConversationTransientContext =
   createContext<NewConversationTransientState | null>(null);

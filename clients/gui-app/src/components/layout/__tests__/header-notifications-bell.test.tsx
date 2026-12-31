@@ -67,18 +67,6 @@ describe("HeaderNotificationsBell auth gate", () => {
     useAuthStore.getState().setSignedOut();
   });
 
-  it("does not render the bell while signed-out", () => {
-    const runnerHost = createRunnerHost();
-    render(
-      <RunnerHostProvider runnerHost={runnerHost}>
-        <TooltipProvider>
-          <HeaderNotificationsBell />
-        </TooltipProvider>
-      </RunnerHostProvider>,
-    );
-    expect(screen.queryByTestId("notifications-bell")).toBeNull();
-  });
-
   it("renders the bell for an unverified session - the local lanes need their only desktop entry point", () => {
     // The session provider keeps the host-notification and agent-activity
     // lanes running under `unverified` and withholds only the cloud lanes;

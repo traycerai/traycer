@@ -7,13 +7,9 @@
  * property the shell's safe-height tokens subtract, and gui-app's
  * open/transitioning state.
  *
- * The central claim is the one the shipped bug broke - the inset returns to 0
- * whenever the keyboard is closed, in every event order iOS delivers. A
- * programmatic dismissal (`use-drag-to-dismiss-keyboard` blurs the field, which
- * is how every dismissal in this app happens) makes iOS send the hide pair in
- * reverse, and while the reset lived in the `keyboardWillHide` handler the
- * stale-event guard there skipped it - stranding the whole `h-safe-dvh` shell
- * a keyboard's height short of the screen.
+ * Blurring a field to dismiss the keyboard can reverse the iOS hide events.
+ * The inset must return to zero in either order or the `h-safe-dvh` shell
+ * stays a keyboard height short.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PluginListenerHandle } from "@capacitor/core";

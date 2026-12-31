@@ -8,12 +8,9 @@ import { Analytics } from "@/lib/analytics";
  * The store keeps status as plain string literals so `gui-app` does not pull
  * in the AuthnV3 user type graph just for four status tokens.
  *
- * `unverified` is the state this union used to be missing, and its absence was
- * a product defect: `signed-out` was doing double duty for "we know there is no
- * session" and "we could not reach authn to find out". Those are different
- * facts with different correct renderings - the first belongs on
- * `AuthLandingPage`, the second belongs in the app, reading the epics already
- * sitting on this machine's disk.
+ * A signed-out user normally sees AuthLandingPage on the landing route.
+ * An unverified identity can still access local epics when the shell
+ * admits it.
  *
  * `unverified` means: a stored session identity IS present on this device, but
  * no successful `/api/v3/user` verdict is currently held for it. It is
@@ -44,9 +41,7 @@ import { Analytics } from "@/lib/analytics";
  * LOCAL credentials-file states, where the identity the plane was held FOR is
  * genuinely gone. No amount of server-side termination produces them.
  *
- * WHERE ACCOUNT TERMINATION ACTUALLY ARRIVES, because two earlier versions of
- * this comment got it wrong in opposite directions:
- *
+ * Server-side account termination follows these paths.
  *  - A DELETED account -> `UserNotFoundError`, a 404 ->
  *    `refresh-rejected-account` -> HOLDS, with terminal copy.
  *  - A REVOKED account ("sign out everywhere", the per-user epoch gate) ->
@@ -108,18 +103,9 @@ export function admitsLocalPlane(status: AuthStatus): boolean {
  * `unverified` by definition does not have. There is no local disk to fall
  * back to and no remote host to attach to.
  *
- * Admitting that session put it in a workspace nothing could serve, and - the
- * part that made it worse than a wrong screen - SILENTLY: the host directory's
- * cardinality reads `unknown` rather than `zero` while the registry listing
- * has never been fetched (deliberately, so a failed poll never tells a user
- * with a live Mac to go connect a host), so the no-host guidance surface does
- * not fire either, and the window narrator holds its tongue awaiting
- * discovery. An empty page with no sentence on it.
- *
- * So the relay-only shell goes back to the auth surface, which is the one
- * place that can say why and offer the only action that helps. A shell WITH a
- * local host is unaffected: its premise still holds, and that is the case
- * `unverified` was added for.
+ * An unverified session on a relay-only shell needs the auth surface.
+ * An empty directory stays unknown until a listing succeeds. Waiting
+ * for no-host guidance or the narrator could leave a blank workspace.
  *
  * The same premise fails a second way on a shell that DOES have a local host:
  * the host verifies the held bearer like any other, and refuses it once it has
@@ -157,12 +143,9 @@ export function admitsLocalPlaneOnShell(input: {
  * permits, so a fifth `AuthStatus` member has to be classified in each rather
  * than falling into one by default.
  *
- * This exists because the boundary needed a name somewhere below the UI. Most
- * cloud gating is a `status === "signed-in"` test inside a component, which is
- * fine there - the component is the surface being gated. But the attach-grant
- * mint in `createRemoteHostTransport` is a capability spend with no component
- * anywhere near it, and an inlined comparison in transport wiring reads as an
- * arbitrary state check rather than as the product rule it is.
+ * Transport code needs this rule outside the UI because minting
+ * an attach grant in createRemoteHostTransport spends a cloud
+ * capability.
  *
  * `AuthService.cloudBearer()` is the same rule applied to that class's own
  * egress; it is expressed there as `hasVerifiedSession()` (this predicate AND a
@@ -519,15 +502,9 @@ export const useAuthStore = create<AuthState>()((set) => ({
     contextMetadata: AuthContextMetadata,
     shareableTeams: ReadonlyArray<EpicShareableTeam>,
   ) => {
-    // Store chokepoint: every signed-in profile lands here, including the
-    // projected/persisted-snapshot override paths (AuthService.ingestProjected
-    // SessionSnapshot / applyExternalSession) that bypass `profileFromUser`.
-    // `AuthProfile.userName` is typed `string`, but a stale or partial snapshot
-    // can deliver it absent at runtime - the type is a serialization-boundary
-    // guarantee the wire can violate. Coerce here so it is never absent
-    // downstream; otherwise startup consumers throw on it:
-    // `readFirstName(userName)` in the bot's greeting and
-    // `computeInitials(userName).trim()` in the header avatar.
+    // Projected and persisted snapshots can bypass profileFromUser
+    // and omit userName despite its type. Normalize it before the
+    // startup greeting and header avatar read it.
     const safeProfile = {
       ...profile,
       userName: coalesceUserName(profile.userName, profile.email),
@@ -557,11 +534,8 @@ export const useAuthStore = create<AuthState>()((set) => ({
     profile: AuthProfile,
     contextMetadata: AuthContextMetadata,
   ) => {
-    // Same runtime coercion as `setSignedIn`, and for a sharper reason: this
-    // profile comes off the credentials FILE, which a stale writer can leave
-    // partial. `readFirstName(userName)` in the bot's greeting throws on an
-    // absent one, and that greeting is on the very surface this state exists
-    // to render.
+    // A stale credentials file can lack userName and break
+    // readFirstName in the local greeting.
     set({
       status: "unverified",
       signingInAttempt: null,

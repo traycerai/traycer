@@ -24,7 +24,6 @@ import { cn } from "@/lib/utils";
 
 type SandboxesWidget = DashboardWidgetOf<"sandboxes">;
 
-/** The task's charged sandboxes: one line that opens the list, or the list. */
 export function DashboardSandboxesWidget(props: {
   readonly widget: SandboxesWidget;
 }): ReactNode {
@@ -51,7 +50,6 @@ function orderNote(sandboxes: DashboardSandboxes): readonly string[] {
   return sandboxes.byChargeInstead ? ["Largest charge first."] : [];
 }
 
-/** A line with the total, for a task that was charged for a sandbox. */
 function SandboxesLine(props: {
   readonly widget: SandboxesWidget;
   readonly view: TaskSandboxView;

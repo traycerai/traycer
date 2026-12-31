@@ -2,7 +2,6 @@ import { QueryClient } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   capturePlainTerminalProjectionBarrier,
-  getPlainTerminal,
   replacePlainTerminalSnapshot,
   settlePlainTerminalSnapshot,
   upsertPlainTerminal,
@@ -338,9 +337,7 @@ describe("plain terminal presentation invalidation", () => {
 
   // The landing list is mixed, and a browser tab's `sessionId` is a host-minted
   // id from a namespace nothing proves disjoint from terminal ids - which is
-  // why `landingTabRefKey` carries a `kind` segment. A predicate keyed on
-  // host + session alone answered `true` here, so the sweep removed nothing and
-  // the deletion was still reported as discharged.
+  // why `landingTabRefKey` carries a `kind` segment.
   it("does not count a browser tab sharing a terminal's session id as a presentation ref", () => {
     const queryClient = new QueryClient();
     const queryKey = ["plain-terminal-browser-collision"] as const;
@@ -1140,18 +1137,14 @@ describe("plain terminal presentation invalidation", () => {
         TARGET_HOST_ID,
         scope,
       )) {
-        if (
-          getPlainTerminal(settled, TARGET_HOST_ID, terminalId) === undefined
-        ) {
-          commitPlainTerminalSnapshotOmission({
-            queryClient,
-            queryKey,
-            hostId: TARGET_HOST_ID,
-            scope,
-            terminalId,
-            snapshotEpoch: settled.snapshotEpoch,
-          });
-        }
+        commitPlainTerminalSnapshotOmission({
+          queryClient,
+          queryKey,
+          hostId: TARGET_HOST_ID,
+          scope,
+          terminalId,
+          snapshotEpoch: settled.snapshotEpoch,
+        });
       }
     };
 

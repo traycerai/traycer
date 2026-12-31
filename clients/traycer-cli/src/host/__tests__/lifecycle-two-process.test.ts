@@ -151,8 +151,6 @@ async function buildRig(input: {
       return () => undefined;
     },
     watchHostHome: () => null,
-    // Red - `LifecycleObserverRuntime` has no `processExists` seam yet,
-    // so this is simply ignored by production code today.
     processExists: () => "gone",
   };
   let ended = false;

@@ -173,8 +173,7 @@ const ORDINARY: ChatSandboxView = {
 
 /**
  * The one resolver every chat surface consults for a sandbox chat: exactly
- * one line, or none, and one composer mode. The role changes only what the
- * composer may do, never which line shows.
+ * one line, or none, and one composer mode.
  */
 export function resolveChatSandbox(
   state: ChatSandboxState,

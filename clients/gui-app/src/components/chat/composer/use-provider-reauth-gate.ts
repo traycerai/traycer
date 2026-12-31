@@ -76,19 +76,9 @@ export function continueOnTerminalOffered(gate: ProviderReauthGate): boolean {
 }
 
 /**
- * Connection-level auth gate for the composer's currently-selected provider,
- * scoped to the tab's host. This replaces the per-message re-auth card: auth
- * is a property of `(tabHost, provider)`, not of any one turn, so the live
- * affordance lives here (above the composer) and derives purely from current
- * provider state - no `isLatestTurn`, no per-segment resolution store, no latch.
- *
- * `signedOut` is a pure predicate: a *definitive* probe `unauthenticated`. A
- * transient `unknown` does not flip it (no flicker on the host probe's race);
- * the host poison (`markProviderUnauthenticated`, written the instant it
- * detects a credential failure) guarantees a definitive `unauthenticated` after
- * a real failure, so there is no renderer-side "last turn failed" flag to carry
- * - the `code: "auth"` stream frame drives a plain `providers.list` invalidate
- * and the refetch reads the poison.
+ * Auth belongs to the host and provider across turns. A transient
+ * `unknown` is inconclusive. An auth error can invalidate `providers.list`
+ * so the refetch picks up a sign-out recorded by the host.
  *
  * The gate intentionally does NOT auto-force-refresh on activate: a bare
  * force-refresh bypasses the host poison and re-runs the flaky standalone
@@ -96,35 +86,16 @@ export function continueOnTerminalOffered(gate: ProviderReauthGate): boolean {
  * 401s - flipping `signedOut` off and flickering the banner. The local Claude
  * banner asks for an ordinary list on return. Only the button forces a probe.
  */
-// `settled` distinguishes "the tab-scoped `providers.list` query hasn't
-// resolved yet" (a stray non-null `profileId` can't be judged against
-// nothing - stays inert) from "it HAS resolved, with no profiles for this
-// provider" (a flag-on, capable host always synthesizes at least the ambient
-// row - see `resolveProfileWireEntries`/`synthesizeAmbientProfile` on the
-// host - so a settled-empty `profiles[]` is a real "no support here" verdict,
-// not an unknown one). Once settled, `matchedProfile` naturally resolves to
-// `null` whether the provider entry itself is missing or its `profiles[]` is
-// merely empty - both cases fall through to `profile_missing` below, exactly
-// mirroring `resolveSeededProfileId`'s round-1 fix for the fork-dialog seed
-// path.
+// Wait for providers.list to settle before judging a profile ID. A missing
+// provider or an empty profile list then leaves the ID unmatched.
 //
-// `authoritative` is the banner-flash fix, and it gates ONLY the
-// `profile_missing` conclusion - NOT `profile_unauthenticated`. A fallback
-// seed (composer-run-settings-store's epic/global last-run, a landing
-// draft's frozen snapshot, a settings-store default, ...) is a PICKER
-// DEFAULT, not a chat pin - it can legitimately carry a profileId minted on
-// a different host/session that simply doesn't exist here, and accusing a
-// non-existent row of being "missing" is always a false alarm that self-
-// corrects the instant the chat's own authoritative settings hydrate
-// (exactly what painted the "This chat's Codex profile is no longer
-// available" flash on a tab switch / fresh chat).
+// `authoritative` gates only `profile_missing`. Picker defaults can carry
+// IDs from another host, so wait for the chat's pin before claiming it
+// is missing unless this machine knows the account was removed.
 //
 // A signed-out profile can still be selected in an existing chat. Its
 // banner offers sign-in while the host decides what to do with a send.
-//
-// `provider_unauthenticated` (the ambient/host-wide probe, keyed on
-// `profileId === null`, never a per-chat pin) is unaffected by
-// `authoritative` either way.
+// Ambient sign-out is independent of pin authority.
 function deriveReauthReason(input: {
   readonly enabled: boolean;
   readonly authoritative: boolean;
@@ -139,9 +110,8 @@ function deriveReauthReason(input: {
     // Ambient/terminal account: reconcile the provider-level probe with the
     // ambient profile row so a definitive logout on either source blocks send,
     // matching the model picker's degraded state (see
-    // `isProviderAmbientSignedOut`). Reading only `state.auth` here is what let
-    // a doomed turn launch in the convergence window (summary `unavailable`,
-    // ambient row already `unauthenticated`).
+    // `isProviderAmbientSignedOut`). The summary can still be `unavailable`
+    // when the ambient row already reports `unauthenticated`.
     return input.state !== null && isProviderAmbientSignedOut(input.state)
       ? "provider_unauthenticated"
       : null;

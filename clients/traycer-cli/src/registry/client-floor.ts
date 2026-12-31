@@ -5,16 +5,8 @@ import {
 import { LOCAL_CLI_VERSION } from "../cli-version";
 
 /**
- * The host manifest's client floor, ENFORCED.
- *
- * `requiredCliVersion` has been on every manifest entry since the registry
- * landed, and until now it was explicitly parse-only: read so the manifest
- * validated, acted on nowhere. That is fine while every host ships bundled
- * provider bytes and an old client merely misses a field. It stops being fine
- * the moment a host is published that an older client cannot correctly
- * EXPLAIN: the protocol handshake succeeds, the bridge projects the newer
- * state down, and the affected rows quietly disappear from a UI that has no
- * vocabulary for why. A field nobody reads is not a floor.
+ * Enforce `requiredCliVersion` because a successful handshake can still
+ * leave an older UI unable to display the host's state.
  *
  * Enforced as a REFUSAL, not as version resolution. When the selected version
  * declares a floor this CLI does not meet, the install stops with a named

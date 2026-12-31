@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 
 // Worker process for the genuine two-process attested-generation CAS race
-// test in `stamp-runtime.test.ts` (ticket-2 review round 1, Finding 5).
+// test in `stamp-runtime.test.ts`.
 // Spawned as a real, separate OS process (via `bun run`) so "a terminal
 // install lands between the command's returned attested generation and the
 // stamp call" exercises the actual terminal command, not a direct record

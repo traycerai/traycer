@@ -49,7 +49,6 @@ const DISCORD: Connector = {
   name: "Discord",
 };
 const GITHUB: Connector = { ...SLACK, catalogueId: "github", name: "GitHub" };
-/** A server somebody added, in an environment whose name isn't known. */
 const CUSTOM: Connector = {
   catalogueId: null,
   name: "wiki",

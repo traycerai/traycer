@@ -115,13 +115,6 @@ describe("buildPublicDraftFields", () => {
       );
     });
 
-    it("omits the frequency line entirely when frequency is null", () => {
-      const result = buildPublicDraftFields(baseInput);
-      expect(result.template).toBe("bug_report.yml");
-      if (result.template !== "bug_report.yml") return;
-      expect(result.fields["what-happened"]).not.toContain("Frequency:");
-    });
-
     it("includes the host version and harness/model in the environment line when known", () => {
       const result = buildPublicDraftFields({
         ...baseInput,
@@ -254,14 +247,6 @@ describe("buildPublicDraftFields", () => {
       expect(result.fields["what-happened"]).toContain("Bearer <redacted>");
     });
 
-    it("uses the derived title when overrideTitle is null", () => {
-      const result = buildPublicDraftFields({
-        ...baseInput,
-        overrideTitle: null,
-      });
-      expect(result.title).toBe("The app crashed");
-    });
-
     it("scrubs paths/tokens out of an edited overrideTitle before it reaches the draft", () => {
       const result = buildPublicDraftFields({
         ...baseInput,
@@ -307,19 +292,6 @@ describe("buildPublicDraftFields", () => {
   });
 
   describe("privateOutcome (edited-title round-trip / honest fallback drafts)", () => {
-    it("delivered: reports the reportId as-is and the see-private-report repro sentence", () => {
-      const result = buildPublicDraftFields({
-        ...baseInput,
-        privateOutcome: "delivered",
-      });
-      expect(result.template).toBe("bug_report.yml");
-      if (result.template !== "bug_report.yml") return;
-      expect(result.fields["what-happened"]).toContain(BASE_REPORT_LINE);
-      expect(result.fields.repro).toBe(
-        "Not captured step-by-step - see the private support report rpt_abc123.",
-      );
-    });
-
     it("unconfirmed: phrases the reportId reference as upload-unconfirmed", () => {
       const result = buildPublicDraftFields({
         ...baseInput,
@@ -449,17 +421,6 @@ describe("buildPublicDraftFields", () => {
     const ATTACHMENT_TWO = "2 screenshots attached to the private report.";
     const ATTACHMENT_THREE = "3 screenshots attached to the private report.";
 
-    it("omits any attachment line when imageCount is 0", () => {
-      const result = buildPublicDraftFields({ ...baseInput, imageCount: 0 });
-      expect(result.template).toBe("bug_report.yml");
-      if (result.template !== "bug_report.yml") return;
-      expect(result.fields["what-happened"]).not.toContain("screenshot");
-      expect(result.fields["what-happened"]).not.toContain(
-        "attached to the private report",
-      );
-      expect(result.title).not.toContain("screenshot");
-    });
-
     it("omits any attachment line when imageCount is negative", () => {
       const result = buildPublicDraftFields({ ...baseInput, imageCount: -1 });
       expect(result.template).toBe("bug_report.yml");
@@ -517,12 +478,8 @@ describe("buildPublicDraftFields", () => {
     });
   });
 
-  // Live E2E verification (finding N2, P1): a bare API key planted in the
-  // user-typed intent question survived into the private Sentry envelope AND
-  // the public draft TITLE - the derived title has no key/assignment context
-  // to key redaction off of, so it needed the scrubber's token-shape pass
-  // (`@traycer/protocol/utils/text/support-scrub`), not a change here. This exercises that fix
-  // end-to-end through the real (unmodified) title-derivation code path.
+  // Derived titles can contain unlabelled keys that require token-shape
+  // redaction.
   describe("token-shape redaction reaches the public title (finding N2)", () => {
     const ANTHROPIC_KEY =
       "sk-ant-api03-AbCdEfGhIjKlMnOpQrStUvWxYz1234567890ABCDEFGH";

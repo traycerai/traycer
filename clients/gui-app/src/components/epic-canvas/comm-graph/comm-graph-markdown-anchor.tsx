@@ -8,12 +8,9 @@
  * agent sent it, on whichever host, with whichever worktree binding - none of
  * which this surface has.
  *
- * The alternative was worse in both directions: with no `MarkdownLinkContext`
- * the shared anchor calls `preventDefault()` and then optional-calls a null
- * policy, so the link looks live and silently does nothing; and a policy that
- * merely declines would toast "couldn't open link" on every click, which is the
- * same dead link with noise. So the link is rendered as what it is - the path
- * text, marked as unresolvable - and the reader can still read and copy it.
+ * Show the link label as copyable text with the path in the tooltip.
+ * Without a policy the shared anchor silently swallows clicks, and a
+ * declining policy would toast on each one.
  *
  * External links are untouched: those the shared anchor CAN open (through the
  * runner host), with no surface policy needed.

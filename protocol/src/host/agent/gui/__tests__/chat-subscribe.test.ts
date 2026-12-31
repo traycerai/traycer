@@ -1894,11 +1894,8 @@ describe("chat.subscribe@1.5 sameTurnSteeringSupported rolling upgrade", () => {
 
 // ─── chat.subscribe@1.6 image generation + rendering ───────────────────────
 //
-// Live image shapes land on the head line only. Every earlier minor is pinned
-// to a pre-image freeze so additive image fields cannot leak onto a released
-// wire line (the bug this ticket closed). The head was 1.7 until the release
-// collapsed it into 1.6 - neither minor had ever been negotiated, so the freeze
-// separating them protected no peer.
+// Freeze minors before 1.6 without image fields to keep them off released wire
+// formats.
 describe("chat.subscribe@1.6 (image generation)", () => {
   const imageHashA = "a".repeat(64);
   const imageHashB = "b".repeat(64);
@@ -2331,108 +2328,11 @@ describe("chat.subscribe registry membership", () => {
   it("registers the latest windowed chat.subscribe minor", () => {
     const entry = hostStreamRpcRegistry["chat.subscribe"];
     expect(entry).toBeDefined();
-    // Registering `8` was the switch to the windowed line: a stream minor
-    // negotiates to the highest the peers share, so that line flipping to `8`
-    // was the moment `1.8`-capable peers started exchanging windowed frames.
-    // `9` is windowed too - it differs from `8` in the session-anchor union
-    // reachable through `rowContext` and in delivery placement.
-    //
-    // `10` carries the fallback surface (the `fallback-wait` background item,
-    // the two `fallback.*` client actions, the ack lease `token`, the fallback
-    // DTOs, and the fallback provider-notice kinds), and it is WINDOWED for
-    // that reason: this registry is the negotiation ceiling, so registering a
-    // full-snapshot contract above windowed `1.9` would silently un-window
-    // every peer already capable of it. `11` carries the shell host on a resume
-    // trigger and on the queued managed-command item, and is windowed for the
-    // same reason. `12` adds the draft-blob bridge capability and the typed
-    // missing-attachment rejection cause, windowed for the same reason again.
-    // That is what these assertions together protect - the ceiling, and the
-    // line shape at the ceiling.
-    //
-    // `13` does not switch anything either: it is the auto-mode line, and what
-    // it switches is the host's willingness to SERVE an `auto` chat at all.
-    //
-    // `14` is the port-forward line: windowed for the same ceiling reason, and
-    // projected away below it rather than refused.
-    //
-    // `15` is the message-delivery line: the accepted-message execution state
-    // (the `messageDeliveryRestored` acknowledgement and the
-    // `messageDeliveryChanged` push) moves onto the host's explicit record,
-    // windowed for the same ceiling reason again.
-    //
-    // `16` adds the approval-tier line: the `tier` key on the approval card's
-    // judge reason, on the snapshot's `pendingApprovals` and on the approval
-    // frames - a TOLERATED addition, not another ceiling switch, since a
-    // `<=1.15` peer's non-strict decoder simply drops the unknown key.
-    //
-    // `17` adds the sender-host line: `sentFromHostId` on `send` /
-    // `editUserMessage` and on the queued prompt item - tolerated the same
-    // way in both directions, the host filling `null` for a `<=1.16` client.
-    //
-    // `18` adds the model-routing line: `receipt` on a provider notice and
-    // `pausedReason` on the queue state - optional server-side keys a
-    // `<=1.17` peer's non-strict decoder drops.
-    //
-    // `19` adds skeleton resume: a nullable claim on open and `retainedRows`
-    // on the first resumed chunk.
-    //
-    // `20` adds the Claude-parity line: live-only host-authored surfaces the
-    // host projects away for every `<=1.19` peer.
-    // `21` is the Command Code line: no new key, only the harness ids the
-    // shapes may name (the released minors froze the row context without it).
-    // `22` is the open-harness-id line: no new key either, only the heard-from
-    // harness leaves reopened to a string; `21` stays the frozen union the
-    // head has since moved off.
-    // `23` adds the MCP App line: `mcpApp` on a tool call, projected away for
-    // every `<=1.22` peer.
-    // `24` adds the CLI-reported next-run time to cron items, projected away
-    // for every peer that can see cron but predates this key.
-    // `25` is the bot-conversation line: `conversationRequest` on a user row
-    // (tolerated: an optional key a `<=1.24` peer drops) and the
-    // `conversation-message` queue item (projected away below it, as the
-    // port-forward item is below `14`).
-    // `26` is the task check-in line: the `task-checkin` queue item on a
-    // bot's trunk (projected away below it, as the conversation-message item
-    // is below `25`). `27` is the task-overdue line: the `task-overdue` queue
-    // item on a bot's trunk (projected away below it the same way).
-    // `28` is the sign-in park line: `signInParked` on a queued prompt, an
-    // optional key every `<=1.27` peer drops.
-    // `29` is the cross-host send-state line: `agentMessageDelivery` on a
-    // tool call, projected away for every `<=1.28` peer.
-    // `30` is the html-artifacts line: operation blocks and events may name
-    // the html, canvas and file kinds (omitted for every `<=1.29` peer). `31`
-    // adds the tool-call `artifact` stamp: the manifest an inline
-    // `traycer_render_inline` artifact showed, projected away for every
-    // `<=1.30` peer. `32` grows the browser annotation record with the canvas
-    // arm, projected away for every `<=1.31` peer. `33` widens the
-    // accumulated-change `artifact` tag to all seven artifact kinds, blanked
-    // to `null` for every `<=1.32` peer. `34` adds the optional
-    // `sendWouldQueue` bit, which every `<=1.33` peer drops as unknown. `35`
-    // adds the `memory-curation` queue item, omitted for every `<=1.34` peer.
-    // `36` has `35`'s frames and marks a client with both Managed OpenCode
-    // rows. `37` adds the errored-compaction `notApplied` flag, stripped for
-    // every `<=1.36` peer. `38` adds the snapshot's `opencodeLineHeld`,
-    // stripped for every `<=1.37` peer. `39` adds the `notification-digest` queue
-    // item, omitted for every `<=1.38` peer. `40` adds the queued steer's
-    // restart confirmation and the typed reasons on its refusal, both
-    // projected away for every `<=1.39` peer. `41` carries the per-chat
-    // Ultracode request; all earlier settings tuples remain frozen. `42` adds
-    // the delivery's `worktreeIntent`, stripped for every `<=1.41` peer, and
-    // `43` the `slack` user message, degraded to a plain user row for every
-    // `<=1.42` peer. `48` adds a sandbox setup proposal stamp to a tool call,
-    // `49` the open request's `expected`, and `50` the created sandbox stamp.
-    // `51` carries open shells only, and shells on another host, stripped for
-    // every `<=1.50` peer, `52` a send's quoted person message, stripped
-    // for every `<=1.51` peer, `53` a tool call's `personReaction`, stripped
-    // for every `<=1.52` peer, `54` the requests an agent raises, stripped
-    // for every `<=1.53` peer, `55` the previous-run retirement hold,
-    // stripped for every `<=1.54` peer, `56` the host half of reactions,
-    // which is 1.55's schema under a number that says so, `57` external
-    // messages and reply status, stripped for every `<=1.56` peer, `58`
-    // connector proposals, stripped for every `<=1.57` peer, `59` a send's
-    // next steps, stripped for every `<=1.58` peer, `60` held records,
-    // stripped for every `<=1.59` peer, and `61` a host-written card's skill
-    // change, stripped for every `<=1.60` peer.
+    // Peers negotiate the highest shared minor. Keep contracts from 1.8
+    // onward windowed so a new minor cannot switch capable peers back to
+    // full snapshots. Check both the registry ceiling and the frame shape.
+    // Older decoders can ignore optional fields such as 1.16's approval
+    // tier. Project Slack messages to plain user rows below 1.43.
     expect(entry[1].latestMinor).toBe(83);
     expect(entry[1].versions[6].contract).toBe(chatSubscribeV16);
     expect(entry[1].versions[7].contract).toBe(chatSubscribeV17);
@@ -2749,14 +2649,9 @@ describe("chat.subscribe registry membership", () => {
   });
 });
 
-// `1.11` is main's shell-host line, turned into an INTERVENING FROZEN TIER by
-// this merge: it carries the shell's `hostId` on the queued managed-command
-// item (main's addition, `chatQueueStateSchemaPreAuto`) while the permission
-// mode everywhere is still pre-`auto` (`auto` re-minted a minor above it, at
-// `1.13`). That combination existed on neither side before the merge - `1.10`
-// lacks the shell host entirely, `1.12` adds main's rejected-attachment cause,
-// and `1.13` no longer holds `auto` back - so it gets its own coverage rather
-// than inheriting any neighbour's.
+// 1.11 carries the shell host on queued managed commands but still excludes
+// `auto`. 1.10 lacks the shell host, 1.12 adds a missing-attachment rejection
+// cause and 1.13 accepts `auto`.
 describe("chat.subscribe@1.11 (the shell-host tier, pre-`auto`)", () => {
   function activePermissionModeUpdateFrame(
     permissionMode: string,

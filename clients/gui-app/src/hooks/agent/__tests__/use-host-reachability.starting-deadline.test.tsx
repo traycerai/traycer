@@ -94,16 +94,8 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-/**
- * S2: `host-starting` was the one arm with no way out. These pin the
- * deadline that closes it - the fall to `unreachable` at the budget, that the
- * fall carries `basis: "starting-deadline"` (the field that gates the
- * persisted "Terminal permanently closed" notification, see
- * `terminal-tile-close-navigation.test.tsx`'s basis gate suite) - and that
- * every OTHER verdict this hook can produce keeps `basis: "directory"`, so a
- * future change cannot widen the weak-evidence label past the one arm that
- * earns it.
- */
+// A starting deadline alone cannot justify a persistent terminal closure
+// notification. Other verdicts keep their directory basis.
 describe("useHostReachability - starting-deadline basis", () => {
   it("keeps an absent computer checking past the starting budget until the first listing answers", () => {
     firstListing.value = true;
@@ -259,8 +251,7 @@ function publishLease(status: "restarting-expected" | "connecting"): void {
  * An announced restart holds the wait on every tile. While the lease says
  * `restarting-expected`, `host-starting` does not fall at the budget, and a
  * directory `offline` reads `host-starting`. The lease's own bounds end the
- * hold, and the budget starts when it stops vouching. The fall with no lease at
- * all is the first test in the suite above.
+ * hold, and the budget starts when it stops vouching.
  */
 describe("useHostReachability - an expected restart holds the wait", () => {
   afterEach(() => {

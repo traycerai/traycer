@@ -141,7 +141,6 @@ export function registerPerWindowStateIpc(bridge: RunnerIpcBridge): void {
   });
 
   const onPerWindowStateChange = (change: PerWindowStateChange): void => {
-    // Don't bounce a window's own update back to it (see suppress note above).
     if (change.origin === "update" && updates.has(change.windowId)) return;
     // A `clear` is a window-teardown wipe. Never push its empty snapshot to a
     // renderer: for a genuinely-closed window the send would no-op anyway, but a

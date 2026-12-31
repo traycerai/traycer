@@ -359,7 +359,6 @@ function WorkersDrawing(props: {
   );
 }
 
-/** One row's workers behind the list: its top face and the side that names them. */
 function RowLane(props: {
   readonly row: DepthRow;
   readonly lane: DepthLane;
@@ -537,7 +536,6 @@ function LaneWorker(props: {
   );
 }
 
-/** One row of the front face: a bot's or a thread's, as the panel draws it. */
 function FrontRow(props: {
   readonly epicId: string;
   readonly row: DepthRow;

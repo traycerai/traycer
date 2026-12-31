@@ -149,7 +149,6 @@ function SampleModelPickerBody(): ReactNode {
   );
 }
 
-/** Right-aligned to the chip, its bottom on the chip's top. */
 const SAMPLE_PICKER_INSETS: CSSProperties = {
   right: "anchor(right)",
   bottom: "anchor(top)",

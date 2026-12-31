@@ -5,10 +5,8 @@ import { LINK_DOWN_ESCALATION_MS } from "@/lib/link-down-escalation";
 /**
  * Whether the renderer↔host link has been down long enough to say so.
  *
- * Time-based rather than attempt-based on purpose: it is the same answer for a
- * local and a remote (multiplexed) session, and the alternative - publishing
- * the transport's private attempt counter - would have widened the status
- * contract of every stream client for a copy change.
+ * Elapsed time works for local and multiplexed sessions without exposing
+ * the transport's private attempt count through every stream client.
  *
  * Takes the RAW derived pill state, never the settled display state: the
  * display settle (`useSyncPillDisplayState`) renames a genuine `synced` to
@@ -26,31 +24,15 @@ export function useLinkDownTooLong(
   hasFreshCloudSyncStatus: boolean,
 ): boolean {
   const isLinkDown = state === "connecting" || state === "reconnecting";
-  // Recovery is EVIDENCE, not a state label. `connected` and `syncing` are
-  // reachable both ways: on every handshake of an ack-then-fatal loop the
-  // transport hits `open` before the resolver's retryable close lands
-  // (`connected` on a clean epic, `syncing` on one with pending local edits -
-  // no genuine cloud frame either way), but ALSO on a legacy host that never
-  // sends the `epic.subscribe@1.1` dirty snapshot, where `hostDirtyState`
-  // stays `unknown` forever and even a fully evidenced recovery derives
-  // `connected`. Classifying by label alone got both wrong in turn: resetting
-  // on the labels restarted the clock every handshake lap, and never
-  // resetting on them left one legacy-host outage running through a healthy
-  // connection, so escalation silently armed and every later brief drop said
-  // "Still reconnecting…" from its first frame. The evidence bit separates
-  // the two cases exactly: a genuine `cloudSyncStatus` frame landed this
-  // cycle, or it did not. Every other non-link-down state either requires
-  // that bit by derivation (`synced`, `hostPending`, the `offline*` family)
-  // or is the terminal `offline`, where no retry is running at all.
+  // A handshake can briefly show connected or syncing without a cloud
+  // frame. Keep timing across those retries. Legacy hosts without dirty
+  // snapshots can stay connected after recovery, so use fresh cloud
+  // evidence to reset the clock. Terminal offline ends retries too.
   const hasRecovered =
     !isLinkDown && (state === "offline" || hasFreshCloudSyncStatus);
   const [escalated, setEscalated] = useState(false);
-  // The clock runs per OUTAGE, entered on the first link-down render and left
-  // only on real recovery. Keying the timer on "not recovered" alone armed it
-  // during steady neutral `connected` too - an epic that idles there for a
-  // minute (an older host, or cloud/dirty evidence that never arrives) had
-  // `escalated` pre-set, and the FIRST frame of a genuinely new outage then
-  // said "Still reconnecting…" about a retry that had just begun.
+  // Start on the first down render. Idle connected time without evidence
+  // must never count toward a later outage.
   const [inOutage, setInOutage] = useState(false);
 
   // Render-phase transitions, like the pill's settle hook: the moment the link
@@ -73,10 +55,7 @@ export function useLinkDownTooLong(
     return () => {
       clearTimeout(timer);
     };
-    // Deliberately keyed on the outage BOOLEAN, not on `state`: `connecting`,
-    // `reconnecting` and a handshake-only `connected` are ONE outage, and
-    // re-running on those flips would restart the clock on a link that never
-    // came back (the ack-then-fatal loop reaches `open` on every handshake).
+    // Changing labels during one outage must not restart the timer.
   }, [inOutage]);
 
   return isLinkDown && escalated;

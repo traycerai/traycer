@@ -35,7 +35,6 @@ import {
 } from "@/lib/comm-graph/held-stretch";
 import type { StretchPageAnswer } from "@/lib/comm-graph/held-stretch-page";
 
-/** A position to hold the messages of. */
 export type StretchPosition =
   | { readonly kind: "live" }
   /** The task's first message, whose place is not known until it is held. */
@@ -67,7 +66,6 @@ interface StretchReaderNeeds {
   readonly isKnownChat: (chatId: string) => boolean;
 }
 
-/** A stretch, and the position it is held for. */
 interface Holding {
   readonly cards: HeldCardDemand;
   stretch: HeldStretch;

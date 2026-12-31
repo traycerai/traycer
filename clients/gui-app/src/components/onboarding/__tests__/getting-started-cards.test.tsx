@@ -125,7 +125,6 @@ describe("the Getting started task card", () => {
     expect(spies.startNewTask).toHaveBeenCalledWith({
       replace: false,
     });
-    // It does not route to a plain draft of its own.
     expect(spies.navigate).not.toHaveBeenCalled();
   });
 });

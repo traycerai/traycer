@@ -52,12 +52,10 @@ export function PinnedTodoPanel(props: {
    */
   readonly turnRunning: boolean;
   readonly scrollRegionMaxHeightClass: string;
-  /** A hairline above this panel, because a sibling drew before it in the
-   *  dock's shared frame (L-97). */
+  /** Draw a hairline when another panel precedes this one in the frame. */
   readonly separated: boolean;
 }) {
   const { todo } = props;
-  // Attached above the composer because its pill is the open one (L-142).
   const attached = useChatDockSectionAttached("todo");
   const [open, setOpen] = useState(false);
   const counts = useMemo(() => todoCounts(todo.items), [todo.items]);

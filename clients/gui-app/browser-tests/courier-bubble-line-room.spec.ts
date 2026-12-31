@@ -32,7 +32,6 @@ import {
   nextFrames,
 } from "./support/fixtures.ts";
 
-/** The drawn rows of one message by key, with their heights. */
 async function heightsOfRowsOf(
   page: Page,
   messageId: string,

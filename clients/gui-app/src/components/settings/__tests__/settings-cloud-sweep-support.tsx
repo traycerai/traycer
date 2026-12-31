@@ -58,7 +58,6 @@ import { PhoneTheme } from "./phone-theme";
 import { installPhoneViewport, restorePhoneViewport } from "./phone-viewport";
 import { setMobileApp, setPhoneLayoutOnly } from "@/lib/mobile-app";
 import {
-  SETTINGS_SECTIONS,
   visibleSettingsSections,
   type SettingsSection,
   type SettingsSectionGroupId,
@@ -66,6 +65,10 @@ import {
 } from "@/lib/settings-sections";
 import { PERSONAL_PICK } from "@/lib/settings-environment-pages";
 import { sandboxQueryKeys } from "@/lib/query-keys";
+import {
+  userSubscription,
+  userWith,
+} from "@/lib/sandboxes/__tests__/auth-user-fixture";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
@@ -191,15 +194,13 @@ function recordStudioManifest(): void {
 }
 
 export const TEAM_ENVIRONMENT_ID = "env-team";
-let teamListed = false;
-let teamHosts: "none" | "away" = "none";
+let teamHosts: "none" | "away" | null = null;
 
 /**
  * Lists a team on the account whose configuration runs on no computer
  * ("none"), or only on Laptop, which the app cannot connect to ("away").
  */
 export function listTeamEnvironment(hosts: "none" | "away"): void {
-  teamListed = true;
   teamHosts = hosts;
 }
 
@@ -260,12 +261,50 @@ export function listNoPersonalEnvironment(): void {
 /** What the host inventory answers: the two computers, or what a listed team runs on. */
 function listedHosts(): Array<typeof STUDIO_HOST | typeof LAPTOP_HOST> {
   if (hostListAnswer !== null) return hostListAnswer();
-  if (!teamListed) return [STUDIO_HOST, LAPTOP_HOST];
+  if (teamHosts === null) return [STUDIO_HOST, LAPTOP_HOST];
   return teamHosts === "none" ? [] : [LAPTOP_HOST];
 }
 
 let harness: TeamPageHarness;
 let activeWindowShell: WindowShell = "phone";
+
+const SWEEP_ACCOUNT_ID = "user-me";
+
+/**
+ * Credits checks who is signed in before it reads their balance, and
+ * `mountTeamPageOnPoolBuild` leaves that person out: the store is marked
+ * signed in with no account id, and the auth service holds no session. With
+ * nobody to check, Credits draws its failed read. This names the account and
+ * answers authn's reads about it; no computer serves them.
+ *
+ * Only Credits gets the account. Named for every page, it starts reads on
+ * Providers and Skills that this fixture does not answer.
+ */
+function signInForSection(section: SettingsSectionId): void {
+  if (section !== "credits") return;
+  const personal = userWith(
+    userSubscription({
+      totalPlanCredits: 100,
+      consumedFromPlan: 30,
+      bonusCredits: 0,
+      consumedFromBonus: 0,
+      bundleRemaining: 0,
+    }),
+    [],
+  );
+  const user = {
+    ...personal,
+    user: { ...personal.user, id: SWEEP_ACCOUNT_ID },
+  };
+  useAuthStore.setState({
+    contextMetadata: { userId: SWEEP_ACCOUNT_ID, username: SWEEP_ACCOUNT_ID },
+  });
+  harness.auth.revalidateCurrentContextAfterInvalidation = () =>
+    Promise.resolve({ kind: "valid", user });
+  harness.auth.fetchAuthenticatedUser = () => Promise.resolve(user);
+  harness.auth.listCreditOffers = () =>
+    Promise.resolve({ kind: "ok", offers: [] });
+}
 
 export function sweepHarness(): TeamPageHarness {
   return harness;
@@ -599,14 +638,14 @@ export function registerSweepHarness(shell: WindowShell): void {
     applyWindowShell(shell);
     resetRecords();
     expectedNullBoundReads = [];
-    teamListed = false;
+    teamHosts = null;
     hostListAnswer = null;
     updateInstallAnswer = null;
     personalEnvironmentListed = true;
     harness = mountTeamPageOnPoolBuild(poolSource("owner"), {
       "environment.list": () => ({
         environments: [
-          ...(teamListed
+          ...(teamHosts !== null
             ? [
                 {
                   environmentId: TEAM_ENVIRONMENT_ID,
@@ -800,20 +839,18 @@ export function describeSweep(
       groups.includes(section.group) &&
       (only === null || only.includes(section.id)),
   );
-  const groupOf = new Map(SETTINGS_SECTIONS.map((s) => [s.id, s.group]));
-  const scoped = groups.includes("personal");
 
   registerSweepHarness(shell);
 
   describe(`settings cloud sweep, ${title}: served by Traycer cloud, phone shell`, () => {
     for (const scenario of SCENARIOS) {
-      if (scenario.kind !== "window" && !scoped) continue;
       for (const section of sections) {
-        const group = groupOf.get(section.id);
-        if (scenario.kind !== "window" && group !== "personal") continue;
+        if (scenario.kind !== "window" && section.group !== "personal")
+          continue;
         it(`${section.id} with ${scenario.name} sends no computer-only method to Traycer cloud`, async () => {
           applyScenario(scenario);
           expectNullBoundReads(section.id);
+          signInForSection(section.id);
           const { SettingsPanelForSection } =
             await import("@/components/settings/settings-modal-content");
           const view = render(
@@ -914,6 +951,7 @@ export async function renderSection(
   section: SettingsSectionId,
 ): Promise<RenderResult> {
   expectNullBoundReads(section);
+  signInForSection(section);
   const { SettingsPanelForSection } =
     await import("@/components/settings/settings-modal-content");
   const view = render(

@@ -839,6 +839,7 @@ const TaskBotsSearchResults = memo(function TaskBotsSearchResults(props: {
           canFocusRow={(key) => focusable.has(key)}
           arrange={(mounted) => inGroups(mounted, places)}
           regionRef={null}
+          ordering={null}
         />
       </ExpandedContext>
       <KeyboardSpacer />
@@ -1529,10 +1530,7 @@ function ResultRowView(
   );
 }
 
-/**
- * A result's matching message under it, its best one, with the rest of its
- * matches behind a toggle the way the Agents panel's search showed them.
- */
+/** Show the best match and offer a toggle when more can be opened. */
 function ResultMessages(props: {
   readonly epicId: string;
   readonly rowKey: string;

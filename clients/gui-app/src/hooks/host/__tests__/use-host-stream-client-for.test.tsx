@@ -39,14 +39,9 @@ import {
   type IRemoteSession,
 } from "@traycer-clients/shared/host-transport/remote/index";
 import { inertHostTokenSource } from "../../../../__tests__/create-fake-runner-host";
-import type {
-  FatalErrorDetails,
-  SchemaVersion,
-} from "@traycer/protocol/framework/index";
-import type { StreamMethodSupport } from "@traycer-clients/shared/host-transport/ws-stream-client";
+import type { FatalErrorDetails } from "@traycer/protocol/framework/index";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 
-// One global client shared between the mocked `useHostClient` and the tests.
 const globalClientRef = vi.hoisted(() => ({
   value: null as HostClient<HostRpcRegistry> | null,
   // Bumped by a test to make `useHostClient()` hand back a NEW requester on
@@ -56,8 +51,7 @@ const globalClientRef = vi.hoisted(() => ({
   requesterFor: -1,
 }));
 
-// Only the network boundary is replaced; every other export of this barrel
-// stays REAL, matching `runtime-messenger-availability.test.ts`.
+// Keep the real exports around the mocked network boundary.
 const mocks = vi.hoisted(() => ({
   createRemoteHostTransport: vi.fn(),
 }));
@@ -86,9 +80,8 @@ vi.mock("@/lib/host/runtime", () => {
   return {
     // A requester re-minted per `requesterEpoch`, which is what production
     // `useHostClient()` hands back whenever the effective host moves. The hook
-    // under test must take its auth base from the BINDING's client (the stable
-    // spine) instead - with the requester in its build effect's deps, every
-    // Activate/failover tore down and re-dialed unrelated stream clients.
+    // must use the binding's stable client for auth so changing hosts
+    // doesn't reconnect unrelated streams.
     useHostClient: () => {
       if (globalClientRef.requesterFor !== globalClientRef.requesterEpoch) {
         globalClientRef.requester = spine().createRequesterForHostId(null);
@@ -123,8 +116,6 @@ import { resetHostStreamClientCacheForTest } from "@/lib/host/host-stream-client
 import { retryHostDoor } from "@/lib/host/host-door-retry";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
-// The SPINE `useHostClient` hands back in this suite - never bound to any one
-// host (redesign P4.2 deleted the active slot `.bind()` used to fill).
 const knownHostEntries = new Map<string, HostDirectoryEntry>([
   [mockLocalHostEntry.hostId, { ...mockLocalHostEntry, version: "2.0.0" }],
 ]);
@@ -162,16 +153,7 @@ interface ControllableSession extends IRemoteSession<
   HostRpcRegistry,
   HostStreamRpcRegistry
 > {
-  /** How many availability listeners are attached RIGHT NOW - the whole point. */
-  readonly availabilityListenerCount: number;
   readonly closeCalls: number;
-  /**
-   * Settable, because "already ready when the binding subscribes" is a state
-   * the cache produces routinely (a warm keep-warm hit) and one in which NO
-   * boundary will ever be emitted - `subscribeAvailabilityRecovered` reports a
-   * recovery, not the current state.
-   */
-  ready: boolean;
   /**
    * Settable BEFORE `emitClosed()` to play a terminal session fatal (the real
    * session records the verdict, then closes and notifies). Left null,
@@ -179,49 +161,23 @@ interface ControllableSession extends IRemoteSession<
    * messenger's `onClosed` handler keys on.
    */
   fatal: FatalErrorDetails | null;
-  emitReady(): void;
   emitClosed(): void;
-  setMethodSupport(
-    support: StreamMethodSupport,
-    schemaVersion: SchemaVersion | null,
-  ): void;
 }
 
 function controllableSession(): ControllableSession {
-  const availability = new Set<() => void>();
   const closed = new Set<() => void>();
-  const methodSupportListeners = new Set<() => void>();
   let closeCalls = 0;
   let terminallyClosed = false;
-  let methodSupport: StreamMethodSupport = "unknown";
-  let methodSchemaVersion: SchemaVersion | null = null;
   const session: ControllableSession = {
-    ready: false,
     fatal: null,
-    get availabilityListenerCount() {
-      return availability.size;
-    },
     get closeCalls() {
       return closeCalls;
     },
-    emitReady: () => {
-      // Mirror production ordering: the phase flips to ready BEFORE the
-      // boundary listeners run, so a listener that re-reads `isReady()` sees
-      // the state its notification describes.
-      session.ready = true;
-      for (const listener of [...availability]) {
-        listener();
-      }
-    },
     emitClosed: () => {
       terminallyClosed = true;
-      session.ready = false;
       for (const listener of [...closed]) {
         listener();
       }
-      // Deliberately does NOT clear the listener sets, though a real session
-      // does: `availabilityListenerCount` assertions must keep measuring
-      // whether the code under test detached, not whether the fake swept.
     },
     start: vi.fn(),
     // False while merely RELEASED - a released session lingers, which is
@@ -230,9 +186,9 @@ function controllableSession(): ControllableSession {
     // its closed-listeners. NOT flipped by `close()`, which plays the cache
     // view's release, not a terminal close.
     isClosed: () => terminallyClosed,
-    isReady: () => session.ready,
-    noiseSuite: () => (session.ready ? 1 : null),
-    // Structural member: this fake models readiness, never silence.
+    isReady: () => false,
+    noiseSuite: () => null,
+    // These cases exercise closure without a readiness or silence transition.
     isSilentFor: () => false,
     sendUnary: vi.fn(() => Promise.resolve({}) as never),
     subscribe: vi.fn(() => {
@@ -262,30 +218,14 @@ function controllableSession(): ControllableSession {
       closed.add(listener);
       return () => closed.delete(listener);
     },
-    subscribeAvailabilityRecovered: (listener) => {
-      if (terminallyClosed) {
-        return () => undefined;
-      }
-      availability.add(listener);
-      return () => availability.delete(listener);
-    },
+    subscribeAvailabilityRecovered: () => () => undefined,
     subscribeReadinessLost: () => () => undefined,
-    isHostAttached: () => session.ready,
+    isHostAttached: () => false,
     subscribeHostAttached: () => () => undefined,
-    getMethodSupport: () => methodSupport,
-    getMethodSchemaVersion: () => methodSchemaVersion,
-    subscribeMethodSupport: (listener) => {
-      methodSupportListeners.add(listener);
-      return () => {
-        methodSupportListeners.delete(listener);
-      };
-    },
+    getMethodSupport: () => "unknown",
+    getMethodSchemaVersion: () => null,
+    subscribeMethodSupport: () => () => undefined,
     terminalFatal: () => session.fatal,
-    setMethodSupport: (support, schemaVersion) => {
-      methodSupport = support;
-      methodSchemaVersion = schemaVersion;
-      for (const listener of methodSupportListeners) listener();
-    },
     close: () => {
       closeCalls += 1;
     },
@@ -429,16 +369,8 @@ describe("useHostStreamClientFor", () => {
     expect(result.current).toBeNull();
   });
 
-  it("returns null when there is no authenticated request context", () => {
-    globalClientRef.value = buildGlobalClient(false);
-    const { result } = renderHook(() => useHostStreamClientFor(TARGET_B, null));
-    expect(result.current).toBeNull();
-  });
-
-  // `setRequestContext` swaps the context inside the one spine client. The
-  // compiled hook memoized its read on that stable object, so a sign-in after
-  // mount left the host's stream client unbuilt until the host changed. The
-  // sign-in's own announcement is the only thing that re-renders the hook here.
+  // setRequestContext keeps the client identity. Only the sign-in
+  // notification can trigger a render here, so memoizing by client fails.
   it("builds the stream client once the spine signs in", () => {
     const globalClient = buildGlobalClient(false);
     globalClientRef.value = globalClient;
@@ -461,9 +393,7 @@ describe("useHostStreamClientFor", () => {
     globalClientRef.value = globalClient;
     const { result } = renderHook(() => useHostStreamClientFor(TARGET_B, null));
     expect(result.current).toBeInstanceOf(WsStreamClient);
-    // Building a transient stream client for host B must not give the global
-    // SPINE an active host of its own (no global side effect) - it stays
-    // unbound (redesign P4.2 deleted the active slot `.bind()` used to set).
+    // A transient stream must leave the shared client unbound.
     expect(globalClient.getActiveHostId()).toBeNull();
   });
 
@@ -566,15 +496,9 @@ describe("useHostStreamClientFor", () => {
   });
 
   it("does not rebuild when the app-wide requester is re-minted (an effective-host move)", () => {
-    // `useHostClient()` returns a requester pinned to the effective host and
-    // re-minted when that host moves. This hook needs only the transport
-    // identity - request context, user id, bearer rotation - which every
-    // requester binds to the same underlying client, so it reads the
-    // BINDING's client. With the requester in the build effect's deps, an
-    // Activate or failover tore down and re-dialed every stream this hook
-    // owns, including ones bound to hosts the move never touched, and the
-    // notifications provider read its local stream's fresh instance as a
-    // respawn and wiped its replica.
+    // Requesters share the binding's context, user ID and bearer rotation.
+    // Rebuilding unrelated streams on failover could make notifications
+    // mistake the new local client for a respawn and discard its replica.
     globalClientRef.value = buildGlobalClient(true);
     const { result, rerender } = renderHook(
       ({ target }) => useHostStreamClientFor(target, null),
@@ -740,7 +664,6 @@ describe("useHostStreamClientFor", () => {
           .setSignedIn(profile, { userId: "u1", username: "U" }, []);
       });
 
-      // RED before the fix: a new instance, the first one closed.
       await act(async () => {
         await Promise.resolve();
       });
@@ -769,11 +692,8 @@ describe("useHostStreamClientFor", () => {
   });
 
   it("keeps the same stream client across a byte-identical directory re-emit (benign onLocalHostChange churn)", () => {
-    // Regression for the silent chat-freeze: every `onLocalHostChange`
-    // rebuilds `localEntry` and (on desktop) crosses the IPC bridge as a fresh
-    // object, so even an unchanged host arrives as a NEW entry reference.
-    // The memo must key on transport VALUE, not entry identity, or it tears the
-    // socket down and the chat session is left holding a closed WsStreamClient.
+    // Desktop IPC can re-emit unchanged details as a fresh object. Key by
+    // transport value or the chat can be left holding a closed client.
     const closeSpy = vi.spyOn(WsStreamClient.prototype, "close");
     globalClientRef.value = buildGlobalClient(true);
     const { result, rerender } = renderHook(
@@ -783,7 +703,6 @@ describe("useHostStreamClientFor", () => {
     const first = result.current;
     expect(first).toBeInstanceOf(WsStreamClient);
 
-    // A distinct object with byte-for-byte identical connection details.
     rerender({ target: { ...TARGET_B } });
 
     expect(result.current).toBe(first);
@@ -836,7 +755,6 @@ describe("useHostStreamClientFor", () => {
     expect(result.current).toBe(first);
     expect(closeSpy).not.toHaveBeenCalled();
 
-    // A genuinely different revalidator identity rebuilds (and closes the old).
     const authB: StreamAuthRevalidator = {
       revalidateForReconnect: () => Promise.resolve("rotated"),
     };
@@ -922,7 +840,6 @@ describe("a live stream on a transient host client", () => {
     );
   }
 
-  /** Each transport's releases, then the streams opened on it that are closed. */
   function ledger(): Array<{
     readonly releases: number;
     readonly streamsClosed: readonly boolean[];

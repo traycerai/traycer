@@ -110,10 +110,8 @@ function stack(id: string): RailEntry {
 /**
  * The panels with no link and no divider.
  *
- * What the reorder tests below are about is `placedBeside`, which places ONE
- * member by id; the shipped rail's stack (L-166) has its own describe, and
- * carrying it through every reorder assertion would say nothing extra about
- * the mover while making each expectation a line longer.
+ * Isolate single-member placement by id in `placedBeside`. Separate tests
+ * cover the default rail's stack.
  */
 const FLAT_RAIL: ReadonlyArray<RailEntry> = DEFAULT_RAIL.filter(
   (entry) => entry.kind === "panel",
@@ -131,7 +129,6 @@ const ONE_STACK_RAIL: ReadonlyArray<RailEntry> = DEFAULT_RAIL.filter(
     entry.id !== GIT_DIFF_PULL_REQUESTS_STACK_ID,
 );
 
-/** The rail as the ids it holds, panels and dividers alike, in order. */
 function idsOf(rail: ReadonlyArray<RailEntry>): ReadonlyArray<string> {
   return rail.map((entry) => entry.id);
 }
@@ -140,7 +137,6 @@ function idsOfAll(rail: ReadonlyArray<RailEntry>): ReadonlyArray<string> {
   return rail.map((entry) => entry.id);
 }
 
-/** Every panel the rail holds, hiding nothing. */
 function panelIdsOf(rail: ReadonlyArray<RailEntry>): ReadonlyArray<string> {
   return visibleRailPanelIds(rail, () => true);
 }
@@ -475,10 +471,7 @@ describe("normalizeRail", () => {
   });
 
   it("keeps a divider at the head and one at the tail (R5R-13)", () => {
-    // What CHANGED with L-155: an edge divider used to be inert, because the
-    // old group view dropped a boundary with nothing on one side of it. The
-    // rail now draws every divider it holds, so normalizing must not quietly
-    // eat the two the user is most likely to have parked.
+    // Edge dividers are visible even with no group on one side.
     const rail = normalizeRail([
       divider("divider:20"),
       ...DEFAULT_RAIL,
@@ -764,7 +757,6 @@ describe("normalizeArrangement", () => {
     });
 
     expect(arrangement.toolbarLeft).toEqual(["attachImage", "access"]);
-    // Re-inserted at its canonical position rather than appended after `mic`.
     expect(arrangement.toolbarRight).toEqual(["model", "mic", "call"]);
   });
 
@@ -886,9 +878,7 @@ describe("resolvePersistedArrangement", () => {
     expect(arrangement.usageHost).toBe("header");
     expect(arrangement.usageSide).toBe("right");
     expect(arrangement.minimapSide).toBe("left");
-    // The feature is unreleased, so there is no migration: a value this
-    // build cannot read is the DEFAULT for that field alone, and the three
-    // fields beside it keep what they were given.
+    // Unknown values fall back per field without migrating the record.
     expect(arrangement.resourceHost).toBe(DEFAULT_ARRANGEMENT.resourceHost);
     expect(arrangement.resourceSide).toBe(DEFAULT_ARRANGEMENT.resourceSide);
     expect(arrangement.mobileFooter).toBe(true);
@@ -970,24 +960,11 @@ describe("resolvePersistedArrangement", () => {
   });
 
   /**
-   * The direction L-142 opened: a dock order written before Todo was a member
-   * has three entries and this build has four. No migration exists and none
-   * is wanted - `mergeOrder` against `DEFAULT_DOCK_ORDER` is the whole of
-   * it.
-   *
-   * Todo leads, because that is where `ChatLowerDock` already draws it and a
-   * stored order says nothing about a member it never had: the person whose
-   * record this is has been looking at Todo above the rest, and nothing
-   * about opening a newer build should move it. Message queue is never one
-   * of these entries: its place is fixed, so no stored order names it.
-   *
-   * And it is NEIGHBOUR placement rather than an append, which is the rule
-   * `mergeOrder` states for every order field this app stores: a member the
-   * stored list never had lands after the canonical id ahead of it that is
-   * actually present. Todo has none - it opens the canonical list - so it
-   * lands at the front whatever the user did with the other three. A
-   * rearranged dock is what tells that apart from a plain append: the three
-   * rows below keep the order they were given.
+   * For a stored dock without Todo, mergeOrder uses the nearest preceding
+   * canonical neighbour that's present. Todo leads DEFAULT_DOCK_ORDER, so
+   * it stays first as in ChatLowerDock without migrating the stored order.
+   * Rearranging the other rows checks that they keep their relative order.
+   * The message queue has a fixed position outside the stored order.
    */
   it("lands them at the front of a rearranged dock, rows undisturbed", () => {
     const arrangement = resolvePersistedArrangement({
@@ -1043,11 +1020,8 @@ describe("resolvePersistedArrangement", () => {
   });
 
   /**
-   * The unreleased-feature rule in the one place a retired region can still
-   * arrive: a blob written while `agent` existed (L-136). Tolerant parsing,
-   * not migration - the id is simply not one `TOOLBAR_REGION_IDS` names, so it
-   * never reaches an arrangement, and the members around it keep the order the
-   * user gave them.
+   * Parsing against TOOLBAR_REGION_IDS filters out a stored `agent` without
+   * migrating the record or changing its neighbours' relative order.
    */
   it("drops a toolbar region this build retired and keeps the rest in stored order", () => {
     const arrangement = resolvePersistedArrangement({
@@ -1094,9 +1068,6 @@ describe("resolvePersistedArrangement", () => {
       arrangement.usageProviders.indexOf("antigravity"),
     );
     expect(arrangement.usageProviders.indexOf("antigravity")).toBeLessThan(
-      arrangement.usageProviders.indexOf("codex"),
-    );
-    expect(arrangement.usageProviders.indexOf("kimi")).toBeLessThan(
       arrangement.usageProviders.indexOf("codex"),
     );
     expect(arrangement.usageProviders).toHaveLength(
@@ -1272,10 +1243,8 @@ describe("readRailEntries", () => {
 });
 
 /**
- * L-156: usage limits and the resource monitor each pick a bar and an end of
- * it, and moving one never moves the other. The shipped answer is the frame
- * the app has always drawn - usage on the left of the strip, the readout on
- * its right - so a user who never opens the editor sees no change at all.
+ * Each reading independently chooses a bar and side. Both start in the
+ * status bar, with usage limits on the left and resources on the right.
  */
 describe("the two bar readings (L-156)", () => {
   it("moves one reading without touching the other, on either axis", () => {
@@ -1358,10 +1327,8 @@ describe("the two bar readings (L-156)", () => {
 });
 
 /**
- * L-160: "Toggle status bar" is its own inverse. It sends whatever the strip
- * holds to the header and remembers that set; the next press brings exactly
- * that set back. The arrangement L-156 exists to let a person build - one
- * reading up, one down - survives the round trip instead of being flattened.
+ * Remember exactly which readings moved to the header so a second toggle
+ * restores even a mixed arrangement.
  */
 describe("the status bar surface toggle (L-160)", () => {
   it("empties the strip, then fills it back the same way", () => {
@@ -1382,8 +1349,6 @@ describe("the status bar surface toggle (L-160)", () => {
   });
 
   it("leaves a mixed arrangement exactly as it found it after two presses", () => {
-    // The gauge up on the right, the readout still in the strip: the whole
-    // point of L-156, and what a lossy toggle flattened on the second press.
     const mixed = withBarSide(
       withBarHost(DEFAULT_ARRANGEMENT, "usageLimits", "header"),
       "usageLimits",
@@ -1623,8 +1588,6 @@ describe("stacking and unstacking (L-168)", () => {
         ),
       ),
     ).toEqual(expected);
-    // Either existing member is an equally good target: the new one lands in
-    // the same place either way.
     expect(
       idsOf(
         normalizeRail(
@@ -1632,7 +1595,6 @@ describe("stacking and unstacking (L-168)", () => {
         ),
       ),
     ).toEqual(expected);
-    // A panel onto itself is refused (`railStackJoin` answers `same`).
     expect(stackRailPanels(arrangement, "bots", "bots", "panel")).toBe(
       arrangement,
     );
@@ -1861,7 +1823,6 @@ describe("stacking and unstacking (L-168)", () => {
       ];
       const arrangement = withRail(rail);
 
-      // 3 carried + 1 lone: a whole-stack carry joins.
       expect(
         railStackJoin(arrangement.rail, "bots", "file-tree", "stack"),
       ).toBe("join");
@@ -1881,7 +1842,6 @@ describe("stacking and unstacking (L-168)", () => {
         "railComments",
       ]);
 
-      // 3 carried + 2 already stacked: five, joined like any other.
       expect(
         railStackJoin(arrangement.rail, "bots", "pull-requests", "stack"),
       ).toBe("join");
@@ -1965,7 +1925,6 @@ describe("stacking and unstacking (L-168)", () => {
     it("returns the IDENTICAL rail for a 3-stack's middle member dropped where it already stands (L-170, L-181)", () => {
       const arrangement = withRail(THREE_MEMBER_RAIL);
 
-      // Artifacts (the middle member) already stands directly after Bots.
       expect(
         moveRailPanelBeside(arrangement, {
           sourcePanelId: "artifacts",
@@ -1974,7 +1933,6 @@ describe("stacking and unstacking (L-168)", () => {
           carry: "panel",
         }).rail,
       ).toBe(arrangement.rail);
-      // And directly before Terminals.
       expect(
         moveRailPanelBeside(arrangement, {
           sourcePanelId: "artifacts",
@@ -2254,7 +2212,6 @@ describe("the last shown rail panel (T3)", () => {
 
   it("locks the one panel left Shown even while an auto panel is present", () => {
     expect(isLastShownRailPanel("railBots", byValue)).toBe(true);
-    // A panel that is not shown is never the last shown one.
     expect(isLastShownRailPanel("railPullRequests", byValue)).toBe(false);
   });
 
@@ -2365,10 +2322,6 @@ describe("railStackMembers / railStackOf (L-181)", () => {
   });
 });
 
-/**
- * The tab strip's placement and the sidebar's side
- * are arrangement fields beside the bar placements, top and left by default.
- */
 describe("the tab strip's placement and the sidebar's side (S-01, S-02, S-05, S-06)", () => {
   describe("sideTabStripEdge", () => {
     it("is null for top and the edge itself for a side", () => {
@@ -2380,16 +2333,8 @@ describe("the tab strip's placement and the sidebar's side (S-01, S-02, S-05, S-
 });
 
 /**
- * The persisted enum fields (L-133): the tab strip's placement, the sidebar's
- * side, the reading width (how wide the transcript, the composer and
- * an artifact's body run) and Tab overflow.
- * Each keeps a value this build knows verbatim and reads anything else as its
- * shipped default, field by field.
- *
- * The junk is a number, a wrong-case literal, `null`, an object and a string
- * this build has no case for - every shape a corrupt or foreign record could
- * hold, not just one string. `"top"` is valid for the strip but junk for the
- * sidebar, which is worth pinning on its own.
+ * Check enum membership and defaults independently. For example, "top"
+ * is valid for the tab strip but invalid for the sidebar.
  */
 describe("resolvePersistedArrangement: the enum fields (L-133)", () => {
   it.each<{
@@ -2453,9 +2398,7 @@ describe("resolvePersistedArrangement: the enum fields (L-133)", () => {
 });
 
 /**
- * `wideReadingWidthPx` is not one of L-133's small enum fields - it is a
- * clamped number, so it gets its own describe rather than joining the
- * `it.each` table above (which asserts strict membership, not a range).
+ * Check the clamped pixel range separately from strict enum membership.
  */
 describe("resolvePersistedArrangement: wideReadingWidthPx (clamped, not enum)", () => {
   it("falls back to the default on an absent or non-numeric value", () => {

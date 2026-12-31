@@ -68,7 +68,6 @@ function press(name: string): void {
   fireEvent.click(screen.getByRole("button", { name }));
 }
 
-/** The labels over the two selects, as they read now. */
 function labels(): ReadonlyArray<string | null> {
   return screen
     .getAllByText(/^(Light|Dark) theme/)

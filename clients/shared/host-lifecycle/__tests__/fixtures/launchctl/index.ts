@@ -6,12 +6,8 @@ import { fileURLToPath } from "node:url";
  * **Captured `launchctl print` bytes.** Not hand-written.
  *
  * Every file here was produced by running `launchctl print gui/<uid>/<label>`
- * on a real macOS machine and redirecting the output verbatim. That is the
- * point: three of this changeset's findings were *fixture-level vacuity* —
- * sound assertions over inputs launchd cannot emit. Notably
- * `extractProgramArgumentsFromPrint` was tested against
- * `['arguments = {', '\t"a"', '\t"b"', '}']` and returned `null` for every
- * real job, because launchd emits arguments **bare, one per line**.
+ * on macOS and saving stdout verbatim. launchd emits bare arguments,
+ * one per line, which `extractProgramArgumentsFromPrint` must parse.
  *
  * Rule for adding one: capture it, do not type it. If a shape cannot be
  * produced on a real machine, it is not evidence about the parser.

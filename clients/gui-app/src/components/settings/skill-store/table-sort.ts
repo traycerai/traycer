@@ -1,4 +1,3 @@
-/** A column's own order, or that order turned round. */
 export interface TableSort<Column extends string> {
   readonly column: Column;
   readonly reversed: boolean;

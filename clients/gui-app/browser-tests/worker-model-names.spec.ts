@@ -37,14 +37,6 @@ async function open(page: Page, options: ViewOptions): Promise<void> {
   await nextFrames(page, 4);
 }
 
-async function save(
-  page: Page,
-  name: string,
-  outputPath: (name: string) => string,
-): Promise<void> {
-  await page.screenshot({ path: outputPath(name) });
-}
-
 function stateCellX(page: Page): Promise<number[]> {
   return page.locator(ROWS).evaluateAll((rows) =>
     rows.map((row) => {
@@ -292,7 +284,7 @@ for (const size of [
         nomodel: false,
         otherHost: false,
       });
-      await save(page, size.picture, testInfo.outputPath.bind(testInfo));
+      await page.screenshot({ path: testInfo.outputPath(size.picture) });
       await open(page, {
         ...size,
         models: true,
@@ -305,11 +297,9 @@ for (const size of [
         ).toHaveText(`${label} · ${HOST_NAME}`);
       }
       expect(await stateCellX(page)).toEqual(withoutModels);
-      await save(
-        page,
-        `other-host-${size.picture}`,
-        testInfo.outputPath.bind(testInfo),
-      );
+      await page.screenshot({
+        path: testInfo.outputPath(`other-host-${size.picture}`),
+      });
     });
   });
 }

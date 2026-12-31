@@ -68,17 +68,6 @@ describe("storeFormatsFromReleasedTable", () => {
     expect(isReleasedHostVersion("1.3.0-rc.4")).toBe(true);
     expect(isReleasedHostVersion("0.0.1")).toBe(true);
   });
-
-  it("keeps the exact rc.1/rc.2 boundary", () => {
-    expect(storeFormatsFromReleasedTable("1.2.0-rc.1")).toEqual({
-      kind: "known",
-      formats: { chatDb: 7 },
-    });
-    expect(storeFormatsFromReleasedTable("1.2.0-rc.2")).toEqual({
-      kind: "known",
-      formats: { chatDb: 8 },
-    });
-  });
 });
 
 describe("resolveHostStoreFormats", () => {

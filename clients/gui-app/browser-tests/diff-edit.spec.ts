@@ -729,13 +729,9 @@ async function lineCaret(page: Page): Promise<LineCaret> {
   }, LINE_30);
 }
 
-// A user who clicks a line and types at once is typing into an editor that
-// attached a frame or two earlier. `openEditor` hands over on the first frame
-// the editor is focused with its caret painted, and the keys follow straight
-// away. The editor used to receive a highlighter without the file's grammar
-// and load it only in its tokenizer's 500ms-debounced warm-up; each key typed
-// before then was written into the document but threw before the caret
-// advanced or the line repainted, so "ab" was stored as "ba".
+// Type as soon as focus and the painted caret appear, without waiting
+// for grammar warm-up. If a missing grammar interrupts the edit before
+// the caret advances, the next key can turn "ab" into "ba".
 test("keys typed the moment the editor attaches land in order, the caret after them", async ({
   page,
 }) => {

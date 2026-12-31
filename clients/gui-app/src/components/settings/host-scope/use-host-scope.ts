@@ -127,13 +127,9 @@ export interface HostScope {
  * WHERE a surface keeps its pick, handed in rather than imported, so the host
  * model below is not welded to one store.
  *
- * Settings owns the original (`settings-host-scope-store`, deliberately not
- * persisted); the header's usage popover owns a second, persisted one. They
- * are separate SELECTIONS on purpose — someone watching one machine's rate
- * limits has not thereby asked to administer it — but they must not become
- * separate host MODELS, because two answers to "what is this host called and
- * can I reach it" is exactly the drift `HostScopeOption` was introduced to
- * end. Everything below this line is therefore shared verbatim.
+ * Settings keeps a transient pick separate from the persisted watch pick.
+ * Monitoring usage must not select a host for administration. Both use the
+ * same naming and reachability rules.
  */
 export interface HostScopeSelection {
   /** `null` means "follow the active host" — not "no host". */
@@ -165,16 +161,6 @@ export interface SettingsHostScope extends HostScope {
   readonly accountListsAnswered: boolean;
 }
 
-/**
- * The picked environment's host selection, shared by the rail and host panels.
- *
- * While it waits on a computer it can name (a pending entry's, or the
- * window's own while no environment is chosen and its default is unresolved)
- * that the app cannot read, the scope is that computer's account row
- * (`hostRowDemotion`), listed once with the environment's members, rather
- * than a wait that cannot end. The wait itself, and every pick, pin and
- * entry rule, are unchanged.
- */
 function normalizeOwnComputerHosts(
   hosts: readonly HostScopeOption[],
   ownHostId: string | null,
@@ -238,6 +224,12 @@ function useSettingsHostOptions(): {
   return { options, servingHostId, environmentHostId, isOwnComputer };
 }
 
+/**
+ * Share the environment selection across the rail and host panels. If a
+ * computer awaiting placement cannot be read, `hostRowDemotion` lets the
+ * scope show its account row once alongside the environment members without
+ * opening a client or silently changing the pick.
+ */
 export function useHostScope(): SettingsHostScope {
   const { options, servingHostId, environmentHostId } =
     useSettingsHostOptions();
@@ -900,13 +892,8 @@ export function useAccountHostScope(): HostScope {
 }
 
 /**
- * The host model itself, over whichever selection the caller owns. Splitting
- * this out from `useHostScope` was the whole change: the rules that make a
- * scope safe — `resolveScopedHost`'s refusal to silently retarget a vanished
- * pick, `transientClientEntry`'s `connectable` gate, `deriveHostScopeStatus` —
- * are properties of reading somebody else's host, not properties of Settings.
- * A second surface that re-derived them would eventually re-derive one of them
- * wrongly.
+ * Share the rules for vanished picks, dialable clients and status across
+ * surfaces regardless of where each stores its selection.
  */
 export function useHostScopeFor(selection: HostScopeSelection): HostScope {
   return useOfferedHostScope(selection, useSettingsHostOptions().options);
@@ -989,10 +976,8 @@ function useHostScopeWithOptions(
   const scopedHostId =
     selection.scopedHostId ?? (pageHostDefault ? pageHostId : null);
 
-  // Still loading is not the same as gone, and a list that FAILED cannot prove
-  // a host was removed. Both rules — and the reason the `vanished` verdict is
-  // never allowed to resolve silently to the active host — live in
-  // `resolveScopedHost`, where a test can reach them.
+  // Pending and failed lists cannot prove removal. Never silently redirect
+  // a vanished pick to the active host.
   const resolved = useMemo(
     () =>
       resolveScopedHost({
@@ -1023,10 +1008,8 @@ function useHostScopeWithOptions(
     host !== null &&
     host.hostId === activeHostId;
 
-  // Gated on `connectable`, not on the entry's mere existence: an unavailable
-  // entry can still carry a stale URL, so keying on the entry built a
-  // live-looking client for a host the status machine was about to call `unreachable`.
-  // The rule itself lives in `transientClientEntry`, where a test can reach it.
+  // `transientClientEntry` checks connectability because an unavailable
+  // entry can still carry a stale URL.
   // No client is built for an away computer, so nothing here dials it.
   const listedOffline = useListedAway(host);
   const awaitsFirstListing = useAwaitsFirstListing();

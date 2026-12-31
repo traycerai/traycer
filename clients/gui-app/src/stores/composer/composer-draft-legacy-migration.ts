@@ -20,7 +20,6 @@ import {
   dropRetiredWindowCanvasAnnotations,
 } from "./composer-canvas-persistence";
 
-/** What the read found: no retired record, a completed move, or a refusal. */
 export type RetiredComposerAdoption = "none" | "moved" | "failed";
 
 /**
@@ -32,7 +31,7 @@ export type RetiredComposerAdoption = "none" | "moved" | "failed";
  *   field as it was. The field itself is dropped: the key holds the task.
  * - A row that names no task cannot be placed and is deleted. The mirror never
  *   published such a row and the drafts list never showed it, so this device
- *   held its only copy (Tanveer's ruling, 30 Nov 2026).
+ *   held its only copy.
  * - A row already saved at the same task and chat stays, and the retired row
  *   for it is dropped. Every other retired row moves, so drafts an older build
  *   wrote after a downgrade survive the next upgrade.
@@ -114,12 +113,10 @@ function parseSavedComposerRecord(
 }
 
 /**
- * The saved record with every placeable retired row added where no row is
- * saved at its task and chat (`record`, `null` when that adds nothing), and
- * the address of each retired row whose draft is now there, by chat id: moved
- * now, or found already moved by an earlier read that stopped before removing
- * the retired record. A dropped row has no address. A saved record that does
- * not parse could not hydrate, so the retired rows replace it.
+ * Return a null record if the retired data is unreadable or the saved
+ * record needs no changes. Replace missing or unreadable saved records
+ * even when no draft or pending delete is added. For retries, moved
+ * includes matching drafts already placed but excludes dropped rows.
  */
 function withRetiredComposerDrafts(
   savedRaw: string | null,
@@ -227,21 +224,11 @@ function placeRetiredRow(
   return sameDraft ? { address, written: false } : null;
 }
 
-/** A stored row's draft id: a non-empty string, else none. */
 function storedDraftId(row: Record<string, unknown>): string | null {
   const { draftId } = row;
   return typeof draftId === "string" && draftId.length > 0 ? draftId : null;
 }
 
-/**
- * The composer store's storage: `local`, with the moves off the retired
- * records in front of every read, so a rehydrate meets the same rule as the
- * first launch.
- *
- * With no retired drafts left, retired canvas annotations this window still
- * holds have no draft to follow and are deleted
- * (`dropRetiredWindowCanvasAnnotations`).
- */
 const COMPOSER_PHONE_MAP_FIELDS = [
   // Persist the retry receipt before detaching its draft. If storage
   // refuses the receipt, the original row still owns the submitted ID.
@@ -249,6 +236,11 @@ const COMPOSER_PHONE_MAP_FIELDS = [
   "drafts",
 ] as const;
 
+/**
+ * Before reads, including rehydration, defer migration of existing retired
+ * drafts until allowed. If none remain, this window's retired annotations
+ * have no draft to follow and can be removed.
+ */
 export function composerDraftStorage(local: Storage): PhoneDraftStorage {
   return phoneDraftStorage(
     local,

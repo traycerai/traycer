@@ -20,7 +20,6 @@ function renderPagination(
   );
 }
 
-/** The list's foot with its page held, as a list holds it. */
 function HeldPagination(props: { readonly firstPage: number }): ReactNode {
   const [page, setPage] = useState(props.firstPage);
   return (
@@ -43,7 +42,6 @@ function button(name: string): HTMLButtonElement {
   return screen.getByRole<HTMLButtonElement>("button", { name });
 }
 
-/** The numbers and gaps offered, in order. */
 function slots(): string[] {
   const numbers = button("Page 1").parentElement;
   if (numbers === null) throw new Error("no page numbers");

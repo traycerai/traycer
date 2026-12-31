@@ -51,7 +51,6 @@ export async function realDraftImagesMain(
     clock: systemDesktopStateClock,
   });
   await store.load();
-  // As desktop startup registers it.
   service.registerLegacyFamily("images", imagesLegacyApplier(store));
   const none = { dispose: () => undefined };
   const main: RealDraftImagesMain = {

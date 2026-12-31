@@ -104,8 +104,7 @@ interface BrowserDebugSessionOptions {
   /**
    * Whether a click on a file input should open NO OS picker right now. True
    * while nobody can see the tab: the picker is window-modal over the app and
-   * only a person can close it, so one an agent's click raised on a hidden tab
-   * sat there until someone noticed (traycerai/traycer#2420). False while the
+   * only a person can close it. False while the
    * tab is on screen, where the person at the tile still gets the picker.
    */
   readonly interceptFileChooser: () => boolean;

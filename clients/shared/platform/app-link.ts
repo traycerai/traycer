@@ -13,7 +13,6 @@ import {
 /** A link that a window opens as it opens a pressed notification. */
 export type WindowLink = TaskLink | ChatLink | AddToBotLink;
 
-/** A place in this app that one of its own addresses names. */
 export type AppLink = WindowLink | ConnectorAppLink;
 
 /** `scheme` is the one this app registered; null while it has none. */

@@ -77,9 +77,7 @@ function writePidJson(layer0: unknown, layer0Slot: unknown): void {
         startedAt: "2026-07-27T00:00:00.000Z",
         processStartTimeMs: 1_700_000_000_000,
         layer0,
-        // `JSON.stringify` omits an `undefined` value, so the default call
-        // writes a record with no such key at all - which is exactly what
-        // every host that predates ticket 38, and every non-pool host, writes.
+        // JSON omits undefined, matching older and non-pool hosts.
         layer0Slot,
       },
       null,
@@ -227,16 +225,8 @@ describe("runDoctor Layer 0 guarantee reporting", () => {
     ).toBeDefined();
   });
 
-  /**
-   * chat-sync-v2 ticket 38. A dev identity-pool host takes TWO Layer 0 locks -
-   * slot home and identity home - and until ticket 38 only the identity one
-   * reached pid.json. Not by picking the wrong record of two: the slot outcome
-   * was DISCARDED before any record existed, because `main-bootstrap` only
-   * announces it on the arm where that lock PREVENTS startup, and that arm
-   * returns. So this exact combination - identity `acquired`, slot `degraded` -
-   * published a clean `acquired` and doctor answered "guaranteed" to the one
-   * question the record exists for.
-   */
+  // A dev pool host takes separate slot and identity locks. Acquiring the
+  // identity lock alone cannot establish that both homes are protected.
   it("reports a degraded SLOT home even when the identity home was acquired", async () => {
     stageQuietEnvironment();
     writePidJson(

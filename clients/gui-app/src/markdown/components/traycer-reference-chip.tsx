@@ -26,9 +26,8 @@ interface TraycerReferenceChipProps {
 }
 
 /**
- * Shared inline chip for the legacy `<traycer-*>` reference components. Mirrors
- * the visual treatment of the prior `TraycerFileReference` chip: a small inline
- * button with an icon and the model-authored label.
+ * Inline chip for legacy `<traycer-*>` references. The button shows the
+ * icon and label supplied by its caller.
  *
  * When `onOpen` is `null` the reference is not openable (missing id, or an
  * unresolved same-epic node) and the chip degrades to the plain label text - no
@@ -43,7 +42,6 @@ interface TraycerReferenceChipProps {
  * to the canvas for references that can never be dragged.
  */
 export function TraycerReferenceChip(props: TraycerReferenceChipProps) {
-  // Inert reference: plain label text, no button, no canvas/DnD coupling.
   if (props.onOpen === null) {
     return <span>{props.children}</span>;
   }
@@ -65,12 +63,6 @@ export function TraycerReferenceChip(props: TraycerReferenceChipProps) {
   );
 }
 
-/**
- * Drag eligibility narrower than click: only a resolved same-epic `spec` /
- * `ticket` node is a canvas drag source. Computed from props alone (no hooks),
- * so the parent can decide whether to mount the drag-capable child without
- * itself subscribing to the canvas store.
- */
 function isChatArtifactDragCandidate(
   props: TraycerReferenceChipProps,
 ): boolean {

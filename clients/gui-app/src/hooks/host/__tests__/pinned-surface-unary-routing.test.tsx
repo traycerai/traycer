@@ -13,25 +13,9 @@ import {
   type HostRpcRegistry,
 } from "@traycer/protocol/host/index";
 
-/**
- * A host-pinned surface's UNARY reads must reach the host the surface names.
- *
- * A surface that resolves a pin hands `hostId` down to its leaf hooks. Several
- * of those hooks used the id to KEY their cache slot and to fill the `hostId`
- * request PARAM, while taking the client itself from `useHostClient()` - and
- * the param does not route: `HostClient.request()` sends through its own bound
- * messenger. So the app-wide host was asked about the pinned host's repo and
- * filesystem, and the answer was cached under the pinned host's key.
- *
- * `useGitListChangedFilesWithSubmodules` beside them already resolved its client
- * from its `hostId`, which is why this is a correction rather than a new rule.
- *
- * The ambient host is A and every pin below is B, so the two sources always
- * disagree and a build that reads the wrong one fails on the VALUE. The
- * assertion is the messenger ENDPOINT the request actually reached - not which
- * client object came back, and not the `hostId` param, which is precisely the
- * field that looked right the whole time it was wrong.
- */
+// Requests follow the client's bound messenger. A host ID in the params or
+// cache key cannot route them. Check the endpoint with ambient host A and
+// pin B so using the ambient client fails even with the correct params.
 const HOST_B: HostDirectoryEntry = {
   ...mockLocalHostEntry,
   hostId: "host-b",
@@ -55,11 +39,8 @@ function getSpine(): HostClient<HostRpcRegistry> {
 }
 
 vi.mock("@/lib/host/runtime", () => ({
-  // The SPINE - what an explicit host id is resolved AGAINST.
   useHostRuntimeClient: getSpine,
   useHostBinding: () => ({ hostClient: getSpine(), hostId: null }),
-  // The AMBIENT client, pinned to host A. Any hook still reading this instead
-  // of its own `hostId` lands on A, which is the whole point of the fixture.
   useHostClient: () =>
     stableTestHostRequester(getSpine(), mockLocalHostEntry.hostId),
 }));
@@ -154,12 +135,8 @@ describe("a pinned surface's unary reads reach the pinned host", () => {
   });
 
   it("follows the app-wide host when the surface names none - the control", async () => {
-    // `null` is "this surface has no pin", which must keep meaning "follow the
-    // app" rather than "address nothing". Without this the case above would
-    // also pass for a build that had simply hardwired the requester to the id
-    // in its params, never resolving anything.
-    // `useGitCapabilitiesQuery` stays disabled for a null host, so the control
-    // asks the resolver it delegates to and sends the request itself.
+    // A null pin follows the app. The capabilities hook disables that query,
+    // so exercise its resolver directly to rule out hardwired routing.
     const { result } = renderHook(() => useHostClientForHostId(null), {
       wrapper,
     });

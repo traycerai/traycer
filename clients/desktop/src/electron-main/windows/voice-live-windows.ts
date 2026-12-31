@@ -4,8 +4,8 @@ import type { VoiceSessionIndicator } from "../../ipc-contracts/host-types";
  * The windows whose renderer holds a live voice session, by registry id, as
  * each renderer reports it (`IRunnerHost.setVoiceSessionLive`). The
  * microphone and the vendor session live in that renderer, so the close
- * intercept hides such a window instead of destroying it (Tanveer,
- * 2026-10-29: window close keeps the session; lock, sleep and quit end it).
+ * intercept hides the window to keep the session alive. Lock, sleep and
+ * quit end the session.
  * One per process, shared by the IPC handlers that write it, the close
  * intercept that reads it, and the voice item that shows a live window's
  * session while it is away.

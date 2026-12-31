@@ -1,8 +1,4 @@
-/**
- * F6: `createChatDurableCache` must be a true LRU -
- * a `get()` has to refresh recency, not just `set()`, or a frequently
- * *reopened* but rarely *re-saved* chat still ages out on schedule.
- */
+// Reopening a chat must refresh its recency even if it is rarely saved.
 import { describe, expect, it } from "vitest";
 import { createChatDurableCache } from "@/stores/chats/chat-durable-cache";
 
@@ -15,10 +11,7 @@ describe("createChatDurableCache LRU (ticket 15 review F6)", () => {
     const cache = createChatDurableCache<string>(2);
     cache.set(id("a"), "value-a");
     cache.set(id("b"), "value-b");
-    // Touch A via get() - this must count as recent use.
     expect(cache.get(id("a"))).toBe("value-a");
-    // Adding a third entry over the cap must evict the LEAST recently used -
-    // B (never read after being set), not A (just read).
     cache.set(id("c"), "value-c");
     expect(cache.get(id("a"))).toBe("value-a");
     expect(cache.get(id("b"))).toBeUndefined();

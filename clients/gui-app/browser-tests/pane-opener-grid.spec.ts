@@ -7,31 +7,8 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 /**
  * The pane opener's categorized grid, laid out and driven by real Chrome.
  *
- * Keyboard and focus contract held by this file (the jsdom twin is
- * `pane-opener.test.tsx`):
- * - An active pane focuses its search input on a fine pointer.
- * - Back: Enter and Escape on the focused Back button return to the root, never
- *   reach the list's selected row, and hand focus to the search input.
- * - Clicking a category keeps the search input focused on a fine pointer, so
- *   typing filters at once.
- * - Root arrows: Right/Left walk reading order and wrap; Up/Down stay in the
- *   column across headings and wrap, skipping a missing cell.
- * - One column (narrower than 20⅓rem): Up/Down move linearly.
- * - `aria-activedescendant` names the DOM id of the selected option, on the
- *   root, in ranked results and after clearing a search.
- * - A split that mounts late and inactive never takes focus from the pane being
- *   typed in.
- * - A selected cell stays scrolled into view when a resize changes the column
- *   count.
- * - The global palette is untouched.
- * - The first filter on Bots and Threads (a paste into an empty search,
- *   including an archived match) selects the first visible enabled
- *   match, names it as the active descendant, and Enter opens it.
- * - Legacy combined queries ("agents release", "agent changelog") reach the
- *   moved Bots and Threads rows.
- * - A chat row on another computer keeps its title readable in a 280px pane,
- *   whatever the computer's name, and its full name stays in the accessible
- *   name.
+ * See `pane-opener-grid.test.tsx` for jsdom coverage. Below 20⅓rem inner
+ * width, keyboard navigation follows the single column.
  *
  * Set PANE_OPENER_SHOTS_DIR to also write review screenshots of the root,
  * Bots and Threads in both themes at 900, 320 and 390 wide, and of

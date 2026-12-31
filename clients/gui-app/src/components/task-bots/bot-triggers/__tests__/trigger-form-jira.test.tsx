@@ -1,7 +1,5 @@
 /**
- * Jira's trigger form and rows: people and statuses are chosen by name, and no
- * account id is ever on screen. Over a fake connector client
- * (`bot-triggers-test-support.tsx`).
+ * Keep Jira account ids off screen. Use names for people and statuses.
  */
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";

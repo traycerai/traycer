@@ -372,10 +372,8 @@ describe("W1: the CLI itself is the task action (direct-action, launcher-less)",
     expect(call.command).not.toBe("taskkill");
 
     // The registered task redefined, not replaced: its own XML with only the
-    // `<Exec>` swapped for the launcher action. This row used to expect a
-    // fresh `buildScheduledTaskXml` - the earlier defect, a refresh that dropped
-    // whatever the registered task carried (`<Enabled>`, battery and other
-    // user settings); the describe below pins those carrying over.
+    // `<Exec>` swapped for the launcher action. Preserve user settings
+    // such as battery policy and `<Enabled>`.
     const newExecBlock = buildScheduledTaskXml(
       { windowsBootRunLevel: null, label, cli: resolvedCli },
       TEST_TASK_USER_ID,
@@ -764,9 +762,7 @@ async function snapshotFilesRecursively(
  * - so the REAL `resolveServiceCliInvocation` (deps left at their default via
  * `setWindowsDefinitionDepsForTests(null)`) has something to resolve - plus a
  * launcher file already current for the SLOT invocation staging would
- * produce. On the fix, planning predicts that same slot path without ever
- * calling `stageWellKnownCliBinary`; on head, staging runs during planning
- * and writes the slot for real.
+ * produce. Planning must predict the slot path without staging it.
  */
 async function setupF15Fixture(
   label: ServiceLabel,

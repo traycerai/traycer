@@ -190,13 +190,7 @@ function StandardProviderNoticeSegment(props: ProviderNoticeSegmentProps) {
               </div>
             ))}
           </dl>
-          {/*
-           * No action in here, for a fallback notice either (clutter cuts,
-           * 2026-09-27): the "Model routing" settings button that sat below
-           * the details was a text-styled action on a historical row. The
-           * row describes something that already happened; the gear on the
-           * live routing cards is the way to settings.
-           */}
+          {/* This row is historical. Keep routing settings on live cards. */}
         </div>
       ) : null}
     </div>

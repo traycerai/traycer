@@ -147,8 +147,7 @@ describe("useBrowserSessionsPlane", () => {
     const { result } = renderHook(() => useBrowserSessionsPlane());
 
     expect(result.current).toHaveLength(1);
-    // The whole point: the browser list lists browsers without opening a single
-    // `browser.sessions` stream of its own.
+    // Listing browsers must not open a separate `browser.sessions` stream.
     expect(registryMock.acquire).not.toHaveBeenCalled();
   });
 

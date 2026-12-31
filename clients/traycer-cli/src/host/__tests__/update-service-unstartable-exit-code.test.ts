@@ -128,7 +128,7 @@ describe("exit status 79 belongs to the unstartable-service update deferral alon
   });
 
   it("no other module names the reserved constant, except the runner's own once-per-state deferred-vs-failed classification", () => {
-    // R3 §F: `runner/runner.ts` reads the constant to log a deferral
+    // `runner/runner.ts` reads the constant to log a deferral
     // ("CLI command deferred", INFO, no stack) instead of an ordinary
     // failure - it never RETURNS 79 itself, only recognises the code the
     // refusal already returned.

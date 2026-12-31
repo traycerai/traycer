@@ -184,8 +184,8 @@ describe("header strip drag model", () => {
     });
 
     it("moves at most one boundary per sample even on a fast sweep", () => {
-      // A frame that spans three tabs must still land three single-boundary
-      // swaps rather than one jump, so every displaced tab animates.
+      // Cross at most one boundary per sample so each displaced tab can
+      // animate even during a fast sweep.
       const geometry = geometryFor([191, 191, 191, 191], 0, null);
       const indices = sweep(geometry, range(ORIGIN, ORIGIN + 800, 3)).map(
         (state) => state.targetIndex,

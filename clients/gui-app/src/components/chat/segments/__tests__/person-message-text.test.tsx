@@ -257,8 +257,6 @@ describe("a message to the person, in the card variant", () => {
       "I finished the change; see the diff.",
     ]);
     expect(screen.queryByText("Message to you")).toBeNull();
-    // The card's words for a screen reader stay, unseen (below); no button
-    // by that name, nor any button at all.
     expect(screen.queryByRole("button", { name: /Sent message/ })).toBeNull();
     expect(screen.queryByRole("button")).toBeNull();
     expect(screen.queryByRole("button", { name: "Copy message" })).toBeNull();

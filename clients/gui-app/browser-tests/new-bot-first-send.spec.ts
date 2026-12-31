@@ -491,7 +491,7 @@ test("the first picture stays visible while the computer only has the message", 
   await answerCreate(page);
   await page.evaluate("window.__newBotProbe.deliverPictureSnapshot()");
   await page.waitForFunction("window.__newBotProbe.openingRetired()");
-  const thumb = page.locator("[data-user-message-image-thumb]");
+  const thumb = page.locator("[data-attachment-image-tile]");
   await expect(thumb).toHaveCount(1);
   await nextFrames(page, 6);
   const picture = thumb.locator("img");

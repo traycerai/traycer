@@ -95,9 +95,6 @@ function frame(object) {
   header.writeUInt32BE(payload.length, 4);
   return Buffer.concat([header, payload]);
 }
-function write(buffer, then) {
-  process.stdout.write(buffer, then);
-}
 function responseFor(request) {
   return {
     version: 1,
@@ -122,11 +119,11 @@ function act(requestFrame) {
       const out = BEHAVIOR.progress
         ? Buffer.concat([frame(progress), frame({ kind: "response", response: responseFor(request) })])
         : frame({ kind: "response", response: responseFor(request) });
-      write(out, () => process.exit(BEHAVIOR.exitCode));
+      process.stdout.write(out, () => process.exit(BEHAVIOR.exitCode));
       return;
     }
     case "fatal":
-      write(frame({ kind: "fatal", code: "bad-request", message: "refused" }), () => process.exit(0));
+      process.stdout.write(frame({ kind: "fatal", code: "bad-request", message: "refused" }), () => process.exit(0));
       return;
     case "silent-exit":
       process.exit(BEHAVIOR.exitCode);
@@ -136,19 +133,19 @@ function act(requestFrame) {
       return;
     case "chatty":
       setInterval(() => {
-        write(frame({ kind: "progress", progress: { operation: request.operation, completedStores: 0, totalStores: 1 } }));
+        process.stdout.write(frame({ kind: "progress", progress: { operation: request.operation, completedStores: 0, totalStores: 1 } }));
       }, 40);
       return;
     case "garbage":
-      write(Buffer.from("NOPE-this-is-not-a-frame"), () => process.exit(0));
+      process.stdout.write(Buffer.from("NOPE-this-is-not-a-frame"), () => process.exit(0));
       return;
     case "truncated": {
       const full = frame({ kind: "response", response: responseFor(request) });
-      write(full.subarray(0, 20), () => process.exit(0));
+      process.stdout.write(full.subarray(0, 20), () => process.exit(0));
       return;
     }
     case "unexpected-frame":
-      write(frame(requestFrame), () => process.exit(0));
+      process.stdout.write(frame(requestFrame), () => process.exit(0));
       return;
   }
 }

@@ -51,12 +51,9 @@ import { FakeCookieJar } from "./cookie-jar-fixture";
  *
  * The loop crosses a repo boundary, so this file and its host-side twin
  * (`observed-carry-over.cross-plane.test.ts` in `traycer-host`) meet at
- * `observed-carry-over-fixture.ts` in `@traycer/protocol`. Every observation
- * here comes out of that fixture already parsed by the real server-frame union
- * and is then put through the real IPC payload schema, so both narrowing layers
- * a frame crosses on this machine run before the applier sees it - and the
- * ECHO this file measures is pinned back against the shared fixture, which is
- * what the host suite consumes to prove the loop terminates.
+ * `observed-carry-over-fixture.ts` in `@traycer/protocol`. The fixture
+ * parses observations through the server-frame union and defines the echo
+ * the host suite uses to verify that the loop terminates.
  *
  * Ticket 03's applier suite and ticket 04's ledger suite own the unit-level
  * semantics - counts, partial application, trace sampling, digest projection,

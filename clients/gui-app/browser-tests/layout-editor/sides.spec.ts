@@ -39,7 +39,7 @@ import { waitForStableBox } from "../support/layout-editor/waits.ts";
 // One load per simulated window chrome (`wco` is read once at mount: none,
 // mac, win and mac-fullscreen), each opened at the left placement with the
 // placement, the collapsed flag and the inspector's dock then switched LIVE
-// through the fixture's probe. That is four loads where the driver made ten.
+// through the fixture’s probe.
 //
 //   A11. Every strip part is the hit target at its own centre: the top
 //        block's buttons, a task row's tab, a split pair's member, a hovered
@@ -60,8 +60,6 @@ import { waitForStableBox } from "../support/layout-editor/waits.ts";
 //        chip its tint.
 //   L-163. The session row (the Customizing tab) is a SOLID
 //        `--warning-foreground` object with `--background` text.
-//   Row kit. The group is ONE tinted block holding its header and every
-//        member, the split pair's rows included.
 //   With the inspector docked left, the traffic-light reserve moves to
 //        its header and the strip's title row drops to the 12px gutter.
 //   6.1. A right strip sits left of a right-docked inspector, never under it.
@@ -673,14 +671,9 @@ function tileIsActive(monogram: string): string {
 }
 
 /**
- * How much lighter or darker the active tile's fill has to be than the ground
- * beside it, as a WCAG contrast ratio, to read as a fill at all.
- *
- * Measured on the tile's straight edge, the joined fill is 1.21:1 over the
- * light ground and 1.17:1 over the dark one; 1.10 leaves the design clear of
- * the floor by about 6%, and is the lowest ratio at which two flat greys are
- * told apart on a screen. (The driver's 1.05 floor "passed" a 1.07:1 that was
- * the anti-aliased corner arc, not the fill: see `assertTileFill`.)
+ * Require enough contrast to reject the 1.07:1 corner rim while allowing
+ * the joined fill measured on the straight edge (1.21:1 on light ground,
+ * 1.17:1 on dark).
  */
 const ACTIVE_FILL_FLOOR = 1.1;
 
@@ -694,10 +687,9 @@ const ACTIVE_FILL_FLOOR = 1.1;
  * tile's own fill beside the chip.
  *
  * The point is on the tile's left edge at mid height, 3px in: straight fill,
- * clear of the chip (which starts 7px in) and of the corners. The driver read
- * the diagonal 3px in from the corner, which lies OUTSIDE the tile's 12px
- * rounded corner: it measured the anti-aliased rim, half a fill, so its 1.05
- * floor passed a "measured 1.07:1" that was not the design's contrast.
+ * clear of the chip (which starts 7px in) and of the corners. At 3px
+ * diagonally from a corner, the 12px radius puts the sample on the
+ * anti-aliased rim.
  *
  * What the tile paints is what the cascade resolved for it, not a class read
  * off the source: an active tile that is joined to its sheet paints the

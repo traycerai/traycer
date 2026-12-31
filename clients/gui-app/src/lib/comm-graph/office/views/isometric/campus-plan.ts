@@ -1,37 +1,11 @@
-/**
- * CAMPUS: low buildings on grass, one room per TEAM, seen from the corner.
- *
- * A room is a team of the partition: one cabin per lead-and-members
- * team, the host's HQ in a cabin of its own, and one bullpen per district for
- * everybody the partition calls a solo. It is not a lineage subtree, and that
- * distinction is the whole view. The recording's 309-agent epic is one root
- * with thirty teams under it, so "a room per subtree" built ONE 55 x 55 room
- * holding all 309 desks: geometry the numbers liked and a picture that
- * showed the user no team at all.
- *
- * Sizing still belongs to the room rather than to the Floor's packer. A team's
- * members go on a FLAT near-square grid of slots, and the rooms themselves
- * shelf-pack into a near-square district, because the Floor's hierarchical
- * packing turns that same epic into a 100 x 362 tile corridor and a corridor
- * projected isometrically is a diagonal nothing can frame.
- *
- * A team of nine or more splits into a second cabin exactly as the oblique
- * views split one, so no room is a corridor either. The solos do NOT split:
- * chopping a district's leaves into nines would invent thirty bullpens nobody
- * belongs to, which is the same failure as one room holding everybody, seen
- * from the other end.
- *
- * Campus re-packs, like the Floor: a fifth child arriving moves the chairs
- * around it and the scene walks whoever moved. `stable: false` says so, and
- * that is the whole of its growth rule - there is no packing to carry, and
- * `previous` is never read. What Campus does put in `frozen` is the painter's
- * index and nothing else, which is a fact about the layout in hand rather
- * than anything carried forward from the last one.
- *
- * Rooms have back walls on their top-left and top-right edges and nothing at
- * the front, so the room is open to the viewer and the desks inside it are
- * visible. The plate hangs on the back wall.
- */
+// Campus groups the partition's teams into cabins of up to nine, with a
+// separate HQ and one unsplit bullpen for solos and unclassified agents.
+// Near-square desk grids and shelves avoid long isometric corridors.
+// Back walls carry plates and open fronts keep desks visible.
+//
+// Repack seats but retain district dimensions and peak resident counts
+// from previous or draft shells. The painter index and room assignments
+// in frozen describe the newly packed layout.
 import type { OfficeHostPopulation } from "@/lib/comm-graph/office/office-population";
 import type { OfficeGroupId } from "@/lib/comm-graph/office/office-room-plates";
 import {
@@ -128,19 +102,9 @@ const ROOM_SPLIT = 9;
 
 // ---- The civic quarter ------------------------------------------------- //
 //
-// Four rooms, and only two of them are new furniture. The HELP DESK is the
-// reception the courtyard already has, and Campus's WAITING ROOM is the
-// courtyard's bench row - the campus's public room is its courtyard, so the
-// bench somebody strolls to is the bench somebody waits on. That leaves a SICK
-// BAY of beds and a RECORDS HUT to build.
-//
-// The sick bay is the one block that is NOT shelf-packed. Its kerb has to be a
-// lane tile one step from its door, and the lane is the district's left ring
-// column, so its door has to be in its own left wall AT the first content
-// column - which a packer that puts blocks where they fit cannot promise. So it
-// is laid as a band under the packed shelves at that column, which is the same
-// shape as Mission control's medbay band under the last tier, and for the same
-// reason: a room whose position is part of a promise is positioned, not packed.
+// The courtyard supplies reception and the waiting benches. Place the sick
+// bay in a separate band below the shelves so its left door is one step
+// from the kerb on the district's left lane.
 
 /** A wall row, the row of beds, and the walk in front of them. */
 const SICKBAY_ROWS = 3;
@@ -159,14 +123,8 @@ function sickbayCols(beds: number): number {
   return WALL_COLS + beds * BED_WIDTH_TILES;
 }
 
-/**
- * The blocks a district packs, courtyard FIRST.
- *
- * First is load-bearing twice over: the district's door hangs on the ring beside
- * the courtyard, and the help desk's kerb is that door - so the courtyard has to
- * land at the first content column, which is what being first in the shelf gives
- * it. The sick bay is absent on purpose; see the note above.
- */
+// Pack the courtyard first to put the district entrance and help desk kerb
+// on the ring beside the first content column. The sick bay sits below.
 function amenityBlocksFor(chairs: number): ReadonlyArray<IsoBlockSpec> {
   return [
     {
@@ -179,12 +137,8 @@ function amenityBlocksFor(chairs: number): ReadonlyArray<IsoBlockSpec> {
   ];
 }
 
-/**
- * What Campus puts in `frozen`: the painter's index, and whom each room is for.
- *
- * A `kind` because `frozen` is `unknown` by contract and every reader of it
- * has to prove what it is holding before it reads one.
- */
+// Narrow the opaque frozen value by kind before reading the painter index,
+// room assignments or district shells.
 interface CampusFrozen {
   readonly kind: "campus";
   readonly index: IsoPlanIndex;
@@ -204,15 +158,8 @@ interface CampusDistrictShell {
 
 /** A room, planned before it is placed. */
 interface CampusRoomPlan extends IsoBlockSpec {
-  /**
-   * The room's identity, and the `roomId` every desk in it carries.
-   *
-   * SYNTHETIC on purpose. A team is named by its lead, so a room keyed
-   * on the lead's bare agent id is a room that changes identity the day the
-   * lead is archived and the second member takes over - and a room whose
-   * second cabin would have no id at all. `<teamId>/room/<n>`, `<hq>/hq` and
-   * `<host>/bullpen` name the ROOM; whoever leads it is on the plate.
-   */
+  // Use a synthetic room id for desk references. The team id alone cannot
+  // distinguish split cabins, and a bullpen has no lead to name it.
   readonly roomId: string;
   /**
    * The lead this room is named FOR, or `null` in a bullpen, which has none.
@@ -252,14 +199,8 @@ function roomPlanFor(
   };
 }
 
-/**
- * One district's rooms, read off the partition rather than off the lineage.
- *
- * The partition is the ONE answer six geometries agree on, so a campus that
- * derived its own families from `parentId` would draw a different office from
- * the boards beside it. Order is the partition's: HQ, then the teams as it
- * lists them, then the bullpen.
- */
+// Use the partition's HQ, teams and bullpen order so Campus agrees with
+// the boards even when teams differ from the parentId hierarchy.
 function roomPlansFor(
   host: OfficeHostPopulation,
   present: ReadonlyArray<OfficeAgentInput>,
@@ -323,21 +264,11 @@ interface CampusDistrictPlan {
   /** The contract's own numbers for this host, from the one exported formula. */
   readonly beds: number;
   readonly chairs: number;
-  /**
-   * Content-relative row where the sick bay's band starts - below every packed
-   * shelf. Carried rather than recomputed so `measure` and `plan` cannot drift:
-   * a measure that guessed would pick a view the plan then contradicts.
-   */
+  /** Content-relative row below all shelves, shared by measure and plan. */
   readonly sickbayRow: number;
 }
 
-/**
- * How big one district comes to, without building it.
- *
- * `measure` runs exactly this and stops, which is the contract: Auto compares
- * views by geometry, and a measure that guessed would pick a view the plan then
- * contradicts.
- */
+// Auto must measure the same district geometry the planner will build.
 function districtPlanFor(
   host: OfficeHostPopulation,
   agents: ReadonlyArray<OfficeAgentInput>,
@@ -492,11 +423,7 @@ function buildRoom(args: RoomBuildArgs): RoomBuild {
     blocked.push({ col: bounds.col, row });
   }
 
-  // The district's own id, NOT its index: a host arriving ahead of this one in
-  // the partition's order renumbers every index after it, and a seat named by
-  // one is a seat that changes name because somebody else showed up. Campus
-  // re-packs, so it has no seat book to invalidate - but the name is free to
-  // get right, and City had the same defect.
+  // Host ids survive insertions that renumber the district indices.
   const seatGroup = [hostId ?? ISO_SEAT_ID_NONE, plan.roomId].join("/");
   const desks: OfficeDesk[] = [];
   for (const [index, agent] of plan.occupants.entries()) {
@@ -551,10 +478,7 @@ function buildRoom(args: RoomBuildArgs): RoomBuild {
         action: plantTile,
         floorIndex,
         facing: "up",
-        // This one stands INSIDE a room, so it is that room's own - the same
-        // rule the Floor's cabin plants get, said as data rather than read
-        // back off the kind. `roomId` is the room's synthetic id, which is
-        // what a seat's own `roomId` carries.
+        // Restrict the plant to desks sharing the room's synthetic id.
         audience: { kind: "room", roomId: plan.roomId },
         seatId: null,
       }),
@@ -593,13 +517,7 @@ function buildRoom(args: RoomBuildArgs): RoomBuild {
 
 // ---- The civic quarter, built ------------------------------------------ //
 
-/**
- * A bed or a bench, with CAMPUS'S OWN box.
- *
- * The shared `civicSeat` builds everything a civic seat is except its hit box,
- * which is a fact about how this view stacks sprites and not about seats. This
- * is the one line Campus keeps.
- */
+// Hit boxes depend on the view's sprite stacking even for shared civic seats.
 function campusCivicSeat(args: {
   readonly seatId: string;
   readonly civicRoomId: string;
@@ -671,14 +589,8 @@ interface CampusCivic {
   readonly road: OfficeRoad;
 }
 
-/**
- * The district's four rooms, in the campus's own words.
- *
- * `Sick bay` is a cabin of beds, `Records` a hut with a door, `Benches` the
- * courtyard's bench row, and `Front desk` the counter that was already there -
- * the help desk is the reception rather than a second counter
- * beside it.
- */
+// Reuse courtyard reception and benches. Place the front desk sign at the
+// gate because three plates cannot share the courtyard rows.
 function buildCampusCivic(args: CampusCivicArgs): CampusCivic {
   const { hostId, floorIndex, origin, courtyard } = args;
   const road = districtLane(args.bounds);
@@ -735,22 +647,15 @@ function buildCampusCivic(args: CampusCivicArgs): CampusCivic {
   props.push({ sprite: { name: "records-door" }, tile: recordsDoor });
 
   // ---- Benches: the courtyard's bench row IS the waiting room ---------- //
-  //
-  // A SEAT IS THE TILE IN FRONT OF THE BENCH, not the bench's own. That is the
-  // bench sprite's own contract - "two tiles wide; seats are the tiles in front" -
-  // and the bench tile itself is blocked furniture nobody stands on. So the tile a
-  // waiting agent sits on is exactly the tile a stroll stands on to use the same
-  // bench, and the two are one place two systems can put somebody. That is what
-  // `OfficeErrandSpot.seatId` is for, and why the courtyard is handed these ids.
+  // The bench itself is blocked. Waiting and strolling share the seat
+  // in front of it, so both systems must use the same seat id.
   const benchesId = civicRoomIdOf(hostId, "waiting-room");
   const benchRow = courtyard.rect.row + 2;
   const seatRow = benchRow + 1;
   const benchCol = courtyard.rect.col + 1;
   for (let index = 0; index < args.chairs; index += 1) {
     const tile: OfficeTilePos = { col: benchCol + index, row: seatRow };
-    // NO PROP OF ITS OWN. The bench is already there - `isoFixtureProps` stands
-    // one up per garden fixture tile - and drawing a second seat on it would be
-    // paying twice for the one thing the reuse is for.
+    // isoFixtureProps already draws the bench.
     seats.push(
       campusCivicSeat({
         seatId: `${benchesId}/${index}`,
@@ -768,11 +673,8 @@ function buildCampusCivic(args: CampusCivicArgs): CampusCivic {
   // ---- Front desk: the reception, re-read as a civic room --------- //
   const deskId = civicRoomIdOf(hostId, "help-desk");
   const counter = courtyard.receptionTile;
-  // THE DOOR IS ONE STEP OFF THE ENTRANCE, not the entrance itself. The
-  // district's own entrance stands ON the lane, and no civic door may be a road
-  // tile, so the door is the lobby tile inside it and the entrance is the kerb -
-  // the Towers precedent, where the archive's door moved off the lane for the
-  // same reason.
+  // Civic doors cannot occupy a lane. Use the entrance as kerb and the
+  // adjacent lobby tile as the door.
   const deskDoor = courtyard.lobbyTile;
   const deskKerb: OfficeTilePos = { col: args.bounds.col, row: deskDoor.row };
 
@@ -782,26 +684,16 @@ function buildCampusCivic(args: CampusCivicArgs): CampusCivic {
       kind: "infirmary",
       bounds: ward,
       doorTile: wardDoor,
-      // THE WALL'S CORNER, not the first bed. One column left of where it read
-      // more naturally, and the reason is screen space: the district's host sign
-      // hangs at the bottom-left corner, and `col + row` - which is what an
-      // isometric view separates plates by - differs by a CONSTANT 2 between the
-      // two, at every population. A plate over the first bed therefore collides
-      // with the host sign in every epic whose ward is the minimum two beds
-      // wide; the wide wards above ~176 agents escape only because the plate's
-      // own width carries its centre clear, which is a coincidence and not a
-      // rule. At the corner the difference is 3, which clears the 14px backing
-      // at 0.7 zoom with the row to spare.
+      // The corner keeps col + row at least three apart from the host sign,
+      // clearing the 14px backing at 0.7 zoom even for minimum-width wards.
+      // Over the first bed the gap can shrink to two.
       signTile: { col: ward.col, row: ward.row },
       name: "Sick bay",
       seatIds: seats
         .filter((seat) => seat.civicRoomId === wardId)
         .map((seat) => seat.seatId),
       floorIndex,
-      // WALLED: the ward is a building. Its top row is its back wall at every
-      // population - 17 of 17 blocked at 309 - and the aisle down its first
-      // column is the way in, which is why the walls it gets are filtered by
-      // walkability rather than taken from the bounds.
+      // Filter walls by walkability to preserve the first-column aisle.
       enclosure: "walled",
       kerbTile: { col: args.bounds.col, row: wardDoor.row },
     },
@@ -824,12 +716,8 @@ function buildCampusCivic(args: CampusCivicArgs): CampusCivic {
         .filter((seat) => seat.civicRoomId === benchesId)
         .map((seat) => seat.seatId),
       floorIndex,
-      // OPEN: a row of benches on the courtyard lawn. Every tile of these
-      // bounds is walkable - 0 of 16 blocked at 309 - and there is no structure
-      // here to draw. Not the same claim as the desk's below: this one is open
-      // AND unblocked, which is why blockedness looked like an answer.
+      // Bench seats occupy walkable lawn in front of the blocked furniture.
       enclosure: "open",
-      // Nobody is collected from a bench.
       kerbTile: null,
     },
     {
@@ -841,14 +729,10 @@ function buildCampusCivic(args: CampusCivicArgs): CampusCivic {
       // `buildCampusCivic`: three plates cannot share the courtyard's rows.
       signTile: deskKerb,
       name: "Front desk",
-      // Standing at a counter is not sitting down, so it carries no seats.
       seatIds: [],
       floorIndex,
-      // OPEN, AND THIS IS THE ONE THE PAINTER GOT WRONG. These bounds ARE the
-      // existing reception counter: two tiles of solid furniture, blocked
-      // exactly as a wall is blocked, in the middle of an open gate. Reading
-      // blockedness alone put two wall pieces along the counter's top and one
-      // down its side, round a desk you are meant to walk up to.
+      // The blocked tiles are counter furniture. Inferring enclosure from
+      // blockedness would wall off the desk.
       enclosure: "open",
       kerbTile: deskKerb,
     },
@@ -863,14 +747,9 @@ function buildCampusCivic(args: CampusCivicArgs): CampusCivic {
       name: "Records",
       seatIds: [],
       floorIndex,
-      // WALLED: the records hut is a building, four by three, with its door on
-      // its last row. Top row 4 of 4 blocked; its first column is blocked for
-      // the rows BETWEEN the corners and open at the last one, which is the
-      // hut's own corner tile and not its door - `recordsDoor` sits WALL_COLS
-      // in from that column, on the same row. The opening in the first column
-      // is what keeps the wall from running into the way out.
+      // Leave the last tile of the first column open for the exit. The door
+      // sits WALL_COLS farther in on that same row.
       enclosure: "walled",
-      // Nothing drives to the archive.
       kerbTile: null,
     },
   ];
@@ -924,11 +803,7 @@ function buildDistrict(
   ) {
     throw new Error("campus district lost its amenities");
   }
-  // THE BENCH ROW IS THE WAITING ROOM, so the courtyard is as long as the
-  // contract's chair count and each bench tile answers with the lounge seat laid
-  // on it. The seat ids are the room's, computed the same way twice rather than
-  // threaded back out of the build - a bench and its seat have to agree, and the
-  // shared formula is what makes them.
+  // Match the waiting room's id formula so errands share its lounge seats.
   const benchesId = civicRoomIdOf(plan.hostId, "waiting-room");
   const courtyard = buildIsoCourtyard({
     col: courtyardAt.col,
@@ -1015,13 +890,7 @@ function buildDistrict(
   return { build, desks, seats: civic.seats };
 }
 
-/**
- * The campus, whole.
- *
- * `occupancy` is deliberately not consulted: this plan re-packs, so there is no
- * seat to honour - a seat id here is `<host>/<room>/<n>`, which the same agent
- * in the same room keeps across a re-pack anyway, exactly as the Floor's does.
- */
+// Repack regardless of occupancy. Seat ids identify host, room and slot.
 export function planCampus(input: OfficePlanInput): OfficeLayout {
   const world = planWorld(input);
   const grid: IsoGrid = isoBlankGrid(world.cols, world.rows);
@@ -1058,13 +927,8 @@ export function planCampus(input: OfficePlanInput): OfficeLayout {
     floors.push(isoFloorOf({ build: built.build, floorIndex, grid }));
   }
   for (const [floorIndex, floor] of floors.entries()) {
-    // THE COURTYARD IS NOT LETTERED TWICE. Campus's waiting room IS this
-    // courtyard's bench row, and the civic plate already names the place and
-    // carries the live count - so the amenity's own "Courtyard" label is a
-    // second name for one place, and it is the one that gives way. The same economy
-    // applies to labels as to counters. City keeps its park's label,
-    // because there the waiting room is the shelter at the kerb and the park is
-    // only a park.
+    // The civic plate names the courtyard benches and carries their live
+    // count. Suppress the second label for the same place.
     const annexed = builds[floorIndex].build.courtyard.areaSign.signTile;
     for (const sign of floor.areaSigns) {
       if (
@@ -1180,12 +1044,7 @@ export function measureCampus(input: OfficePlanInput): OfficeSize {
 export const CAMPUS_VIEW: OfficeView = {
   id: "campus",
   label: "Campus",
-  // WHAT A READER SEES, like the other five. This used to describe the PACKER
-  // - "shelf-packed into a near-square so the projected diamond fills the
-  // viewport" - which is the reason the cabins are laid out the way they are
-  // and not a thing anybody can look at. The picker shows this line precisely
-  // because the label alone tells a first-time reader nothing, so a sentence
-  // only the planner's author can parse spends that slot on nobody.
+  // Describe the visible layout for someone choosing a view.
   description:
     "A cabin per team, low on grass and seen from the corner; the desks inside are drawn, and a team too big for one cabin takes a second.",
   plan: planCampus,

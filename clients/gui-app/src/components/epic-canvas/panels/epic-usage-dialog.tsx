@@ -92,15 +92,7 @@ const COARSE_POINTER_TRIGGER =
   "pointer-coarse:before:absolute pointer-coarse:before:inset-x-0 pointer-coarse:before:-inset-y-2.5";
 
 /**
- * The scoped epic panel replaces the ambient cost badge with:
- * headline (`UsageCostFigure`), harness split, curated stat tiles, a
- * per-day trend chart, and a by-chat/agent breakdown, with window options
- * 7/30/90 - variant B of the usage-dialog redesign (48rem mini-dashboard
- * in a fixed frame; states swap inside it, never resize it). Cost is
- * on-demand by construction - the query is only `enabled` while the dialog
- * is open, so there is nothing ambient left to silently revert (the badge's
- * failure mode). `poll: false` matches every other actively-viewed usage
- * surface (Settings' `UsageSummaryPanel`).
+ * Read usage on demand only while open. Disable polling as in Settings.
  */
 export function EpicUsageDialog(props: EpicUsageDialogProps): ReactNode {
   const { epicId, client, open, onOpenChange, chatTitles } = props;
@@ -228,10 +220,8 @@ export function EpicUsageDialog(props: EpicUsageDialogProps): ReactNode {
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         ref={contentRef}
-        // Fixed `h` - not `max-h` - is the no-jump fix: every state renders
-        // into the same frame. `sm:max-w-3xl` overrides the primitive's
-        // `sm:max-w-sm` cap (load-bearing, same reason the earlier shape
-        // carried `sm:max-w-lg`).
+        // Fix the height so state changes cannot resize the frame.
+        // Override the primitive's sm:max-w-sm width cap.
         className={cn(
           "flex h-[min(88dvh,46rem)] w-[min(92vw,48rem)] min-w-0 flex-col overflow-hidden sm:max-w-3xl",
           PHONE_SHEET_CLASSES,
@@ -440,10 +430,7 @@ function EpicUsageDialogBody(props: {
     );
   }
   if (query.data === undefined) return <UsageDialogUnavailable />;
-  // The empty routing owns "nothing in this window" entirely: the loaded
-  // layout below can assume facts exist, which is also why the group-by
-  // toggle no longer needs a factCount guard of its own - a control with
-  // nothing to regroup is unreachable from the loaded branch.
+  // Route empty windows here so the group toggle always has facts to group.
   if (query.data.summary.totals.factCount === 0) {
     return (
       <EpicUsageEmptyState
@@ -528,13 +515,8 @@ function EpicUsageLoadedBody(props: {
   const { chartGroupBy } = props;
   const { summary, coverage, servedBy } = props.data;
   const days = daysForSummaryWindow(summary);
-  // Two scales, the Settings dashboard's shape: the harness split beside
-  // the headline always stacks by harness, so it keeps a harness-keyed
-  // scale regardless of what the chart shows, and the chart shares it only
-  // while it groups by harness. A single `chartGroupBy`-keyed scale was
-  // the earlier shape here, and it grayed every split row the moment the
-  // chart regrouped by model - `colorVar` falls back to the "Other" token
-  // for keys outside its space.
+  // The split always groups by harness. Sharing a model scale could
+  // give unmatched harnesses the fallback “Other” color.
   const scale = buildUsageSeriesScaleForBuckets(summary.buckets, "harness");
   const chartScale =
     chartGroupBy === "harness"
@@ -667,14 +649,8 @@ function EpicUsageLoadedBody(props: {
  * the axis must end on. A fixed window ends at local midnight tomorrow, so
  * `- 1` lands on "today so far".
  *
- * Anchoring on a client `Date.now()` sampled at mount was the earlier
- * shape, and this dialog is mounted for as long as its `EpicShell` lives
- * while staying closed - so opening it after a local midnight built columns
- * ending on the previous day and dropped the newest buckets the query had
- * just returned.
- *
- * Only called from the loaded branch, where the empty routing has already
- * guaranteed facts exist.
+ * The dialog can stay mounted across local midnight. Using the mount
+ * date would drop the newest buckets when the dialog reopens.
  */
 function daysForSummaryWindow(
   summary: UsageSummaryResponse["summary"],

@@ -2,15 +2,9 @@
  * `buildUnrecordedPromptHandoff` through the REAL landing draft store
  * and the REAL landing image partition (fake-indexeddb), not a mocked write.
  *
- * A mocked destination cannot see the defect this round fixed: the old handoff
- * handed its destination real `blobHashes` alongside an EMPTY image map, and
- * the write threw for any hash it could not find - so the fire-and-forget
- * `.catch` swallowed the rejection and NOTHING was ever written, the text
- * included. Only an install that actually runs against the store observes it.
- *
- * The destination is now a closed start-page draft, so what these
- * assert is a row in `useLandingDraftStore` whose content carries the words,
- * the qualification, and - when the bytes were resolvable - a LANDING hash.
+ * A mock can miss a write rejected for missing image bytes. The caller's
+ * fire-and-forget catch can then hide the loss of even the text. Check the
+ * closed draft for the words, qualification and any resolved landing hash.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -205,7 +199,6 @@ describe("unrecorded prompt handoff - landing install round trip (R5F1)", () => 
     // a row naming a digest the partition does not hold renders unavailable.
     const imageNode = findImageAttrs(draft.content);
     const landingHash = imageNode?.hash;
-    expect(typeof landingHash).toBe("string");
     expect(landingHash).not.toBe(hash);
     if (typeof landingHash !== "string") throw new Error("expected a hash");
     expect(await getImageBytes(landingHash)).toEqual(bytes);
@@ -228,7 +221,6 @@ describe("unrecorded prompt handoff - landing install round trip (R5F1)", () => 
     });
 
     const rendered = contentText(installed(draftId).content);
-    // The image node was dropped entirely - nothing left to render.
     expect(rendered).not.toContain("imageAttachment");
     expect(rendered).toContain(text);
     expect(rendered).toContain("not saved with it");
@@ -295,12 +287,9 @@ describe("unrecorded prompt handoff - landing install round trip (R5F1)", () => 
   });
 
   it("an INLINE image survives the persistence seam as a hashed node with bytes resident (DRIVE RED)", async () => {
-    // The defect this covers: an inline node was installed unchanged and
-    // counted as no loss, but BOTH landing persistence seams - the
-    // localStorage `partialize` and the desktop per-window projection - route
-    // through `stripBase64ImageNodes`, and a closed handoff draft has no
-    // mounted editor to finish the rewrite they are waiting for. The picture
-    // was there until the next reload and then silently gone.
+    // Both localStorage and the desktop projection use `stripBase64ImageNodes`.
+    // A closed draft has no mounted editor to rewrite inline images before
+    // persistence, so the handoff must hash them or reload loses them.
     const bytes = pngBytesOfSize(64);
     const text = "a pasted screenshot that must outlive a reload";
     const readHashImage: HandoffImageResolver = () => Promise.resolve(null);
@@ -325,7 +314,6 @@ describe("unrecorded prompt handoff - landing install round trip (R5F1)", () => 
     expect(rendered).toContain(text);
     expect(rendered).toContain("imageAttachment");
     expect(rendered).not.toContain('b64content":"');
-    // Nothing was lost, so the draft must not claim otherwise.
     expect(rendered).not.toContain("not saved with it");
 
     const attrs = findImageAttrs(persisted);
@@ -417,7 +405,6 @@ describe("unrecorded prompt handoff - landing install round trip (R5F1)", () => 
     ]);
     expect(probe).not.toBeNull();
     probe?.release();
-    // And exactly one draft: the late import must not install a second row.
     expect(useLandingDraftStore.getState().drafts).toHaveLength(1);
   });
 

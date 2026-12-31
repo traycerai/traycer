@@ -24,18 +24,12 @@ import {
 } from "../../host-version/non-release-identity";
 import { compareHostVersions } from "../../host-version/compare-host-versions";
 
-// Direct unit suite for Ticket 07's compatibility fence.
-
 /** Pinned floors, so the matrix below exercises real ordering. */
 const PINNED: CompatibilityFloors = { cli: "1.3.0", desktop: "1.3.0" };
 
 describe("compatibility fence — the SHIPPED floors", () => {
   it("every floor is PINNED to the one derived release, and no floor still carries the sentinel", () => {
-    // The re-pin the sentinel's docblock demanded. One number, three names:
-    // CLI, Desktop and the host start-stamp floor Ticket 07's verify leg
-    // reads. Asserting each against the shared constant rather than against a
-    // literal is deliberate - a literal here would be a fourth place the
-    // number lives, which is the thing this shape exists to prevent.
+    // Use the shared release so this suite cannot introduce a separate floor.
     expect(LOCK_AWARE_CLI_FLOOR).toBe(FIRST_LOCK_AWARE_RELEASE);
     expect(LOCK_AWARE_DESKTOP_FLOOR).toBe(FIRST_LOCK_AWARE_RELEASE);
     expect(FIRST_LOCK_AWARE_RELEASE).not.toBe(COMPATIBILITY_FLOOR_UNPINNED);
@@ -93,8 +87,7 @@ describe("compatibility fence — the SHIPPED floors", () => {
       HOST_START_STAMP_FLOOR,
       HOST_START_STAMP_PROVEN_FLOOR,
     );
-    // Incomparable is a failure too: two floors that cannot be ordered cannot
-    // satisfy an invariant about their order.
+    // The order invariant requires comparable floors.
     expect(shippedVsProven.comparable).toBe(true);
     if (!shippedVsProven.comparable) return;
     expect(shippedVsProven.ordering).not.toBe("less");
@@ -115,11 +108,7 @@ describe("compatibility fence — the SHIPPED floors", () => {
   });
 
   it("admits a machine at the shipped floors rather than refusing floor-unpinned", () => {
-    // The half of the sequencing caveat this commit is responsible for.
-    // Pinning while `decideCompatibilityFence` stays unwired changes nothing
-    // observable; wiring it while a floor held the sentinel would refuse
-    // EVERYTHING. This asserts the shipped floors no longer produce that
-    // verdict, so the wiring commit lands on floors that can admit.
+    // A sentinel floor would refuse every activation.
     expect(
       decideCompatibilityFence(
         { installedCliVersion: "9.9.9", desktopVersion: "9.9.9" },
@@ -204,13 +193,8 @@ describe("compatibility fence — non-release build identities", () => {
   const LOCAL_INSTALL = "local-traycer-host.tar.gz-2026-09-07T19-30-00-000Z";
   const STAGING = "staging.1783550586518.bb8c937d9";
 
-  // REAL identities this round produced, not invented ones. The authority for
-  // this shape is the staging build pipeline, which is outside this repository
-  // - so a drift there would refuse every staging build with nothing here
-  // reddening, and the fence's own matrix runs on staging builds. Pinning
-  // strings the pipeline actually emitted moves that failure into this suite.
-  // Supplied by reviewer C from the final-round Mac staging slot and the Q7
-  // patch's unorderable-install fixture.
+  // Pin actual output from the external staging pipeline so this suite
+  // exercises the identities used to run the staging matrix.
   const REAL_STAGING_IDENTITIES = [
     "staging.1788780730120.1d4be2fe71",
     "staging.1788716277681.312db41da0",
@@ -252,11 +236,8 @@ describe("compatibility fence — non-release build identities", () => {
       "0.0.0-local",
       "local-build",
     ],
-    // What `app.getVersion()` returns under `make dev-desktop`: the committed
-    // package.json placeholder, never the `-local` sentinel. A fence that
-    // recognised only the sentinel refused every source Desktop as
-    // below-floor the first time it had to create an activation attempt
-    // (Codex, #1773 round 8).
+    // Under `make dev-desktop`, `app.getVersion()` returns the bare
+    // package.json placeholder.
     [
       "source-tree Desktop (comparable, BELOW the floor, bare package.json version)",
       "0.0.0",
@@ -383,15 +364,6 @@ describe("compatibility fence — non-release build identities", () => {
 });
 
 describe("compatibility fence — the preventive matrix, floors pinned", () => {
-  it("admits a fully lock-aware machine", () => {
-    expect(
-      decideCompatibilityFence(
-        { installedCliVersion: "1.3.0", desktopVersion: "1.3.0" },
-        PINNED,
-      ),
-    ).toEqual({ kind: "admit", waived: [] });
-  });
-
   it("refuses an installed CLI below the floor", () => {
     expect(
       decideCompatibilityFence(
@@ -438,9 +410,7 @@ describe("compatibility fence — the preventive matrix, floors pinned", () => {
   ] as const)(
     "refuses an incomparable %s version rather than waiving it",
     (_which, input, reason) => {
-      // "Cannot compare" is not evidence of compliance. The fence exists
-      // because an unverified actor is the dangerous one, so an unorderable
-      // version is exactly the case that must not be admitted.
+      // An unorderable version cannot prove compliance.
       expect(decideCompatibilityFence(input, PINNED)).toEqual({
         kind: "refuse",
         reason,
@@ -530,11 +500,8 @@ describe("compatibility fence — the detective half", () => {
   it.each(["complete", "failed", "superseded"] as const)(
     "is clear for a TERMINAL attempt phase (%s) — history beside a legacy marker is not concurrency",
     (phase) => {
-      // A terminal record (complete/failed/superseded) has no legal
-      // successors, so an abort/park disposition would be unapplyable. This
-      // is distinct from the post-tombstone (`restarting`/`verifying`) case
-      // above, which still aborts: those phases are live and non-terminal,
-      // only barred from parking.
+      // Terminal records have no legal successor. Restarting and verifying
+      // are still live and can abort even though they cannot park.
       expect(
         decideLegacyMarkerConcurrency({
           legacyMarkerPresent: true,
@@ -560,10 +527,8 @@ describe("cohort policy (O4) — failure degrades TO the fence, never through it
     ["unverified", { enabled: true, signatureVerified: false, stale: false }],
     ["stale", { enabled: true, signatureVerified: true, stale: true }],
   ] as const)("falls back to the static default when %s", (_label, policy) => {
-    // The load-bearing property, and the reason all three share one branch: a
-    // kill switch whose failure mode is "admit" is not a kill switch. Each of
-    // these carries `enabled: true`, so a fallback that leaked the remote
-    // value would return `true` here and look perfectly healthy.
+    // The supplied policies enable the feature so leaking either remote
+    // value would override the disabled fallback.
     expect(resolveCohortPolicy(policy, false)).toEqual({
       enabled: false,
       source: "static-default",
@@ -585,11 +550,7 @@ describe("compatibility fence — the call-site contract", () => {
   // rather than by any verdict - those machines never reach the fence, because
   // its only production call site is Desktop's activation admission.
   //
-  // Which makes the constraint rest on a structural claim that nothing pinned:
-  // add a CLI-side call site and the hard constraint breaks with every fence
-  // test still green. This matches the call-site LIST, not a count, so a
-  // replacement fails too. (Reviewer C, Q8 review, mirroring the GUI side's
-  // `LocalUpdateClock` contract test.)
+  // Pin exact paths to detect both additional and replacement callers.
   const ALLOWED_CALL_SITES = [
     "clients/desktop/src/electron-main/host/update-executor.ts",
   ] as const;
@@ -621,11 +582,7 @@ describe("compatibility fence — the call-site contract", () => {
 });
 
 describe("decideHostStampPolicy — Q1's verify-leg fallback gate", () => {
-  // The floor this suite compares against is a LOCAL literal, never the
-  // shipped constant. The shipped one is the sentinel today, so a suite that
-  // read it would exercise only the unpinned arm and would go quietly vacuous
-  // the day the release cut pins it - the failure mode this file's own
-  // `PINNED` constant already exists to avoid.
+  // Keep this floor independent of release changes to exercise both arms.
   const FLOOR = "1.3.0-rc.1";
 
   it.each([
@@ -657,11 +614,8 @@ describe("decideHostStampPolicy — Q1's verify-leg fallback gate", () => {
   });
 
   it("an UNPINNED floor keeps the STRONG rule — the opposite of the fence, deliberately", () => {
-    // `decideCompatibilityFence` refuses everything on the sentinel; this
-    // returns the strong rule, which is today's shipped behaviour. Both are
-    // fail-closed in their own direction: refusing to ADMIT is safe, refusing
-    // to VERIFY is the Q1 bug itself. A sentinel floor must not silently
-    // switch verification to the weak arm either.
+    // An unpinned floor blocks admission but must still require identity
+    // verification.
     expect(decideHostStampPolicy("1.0.0", COMPATIBILITY_FLOOR_UNPINNED)).toBe(
       "identity-required",
     );

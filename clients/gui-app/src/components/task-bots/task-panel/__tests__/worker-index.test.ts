@@ -88,7 +88,7 @@ describe("indexWorkers", () => {
       null,
     );
 
-    expect(workerChildren(first, "bot", false)?.ids).toEqual([
+    expect(workerChildren(first, "bot", false, null)?.ids).toEqual([
       "both",
       "fail",
       "ask",
@@ -108,7 +108,7 @@ describe("indexWorkers", () => {
       },
       first,
     );
-    expect(workerChildren(later, "bot", false)?.ids).toEqual([
+    expect(workerChildren(later, "bot", false, null)?.ids).toEqual([
       "both",
       "new",
       "ask",
@@ -138,7 +138,7 @@ describe("indexWorkers", () => {
       null,
     );
 
-    expect(workerChildren(order, "bot", false)?.ids).toEqual([
+    expect(workerChildren(order, "bot", false, null)?.ids).toEqual([
       "ancestor",
       "newer-sibling",
     ]);
@@ -170,7 +170,7 @@ describe("indexWorkers", () => {
       null,
     );
 
-    expect(workerChildren(order, "bot", false)?.ids).toEqual([
+    expect(workerChildren(order, "bot", false, null)?.ids).toEqual([
       "ancestor",
       "newer-sibling",
     ]);
@@ -206,7 +206,7 @@ describe("indexWorkers", () => {
       },
       null,
     );
-    const workingChildren = workerChildren(working, "bot", false);
+    const workingChildren = workerChildren(working, "bot", false, null);
     expect(workingChildren?.total).toBe(51);
     expect(workingChildren?.ids.indexOf("archived-B")).toBe(50);
 
@@ -222,9 +222,11 @@ describe("indexWorkers", () => {
       },
       working,
     );
-    const failedChildren = workerChildren(failed, "bot", false);
+    const failedChildren = workerChildren(failed, "bot", false, null);
     expect(failedChildren?.ids[0]).toBe("archived-B");
-    expect(workerChildren(failed, "bot", true)?.ids[0]).toBe("archived-B");
+    expect(workerChildren(failed, "bot", true, null)?.ids[0]).toBe(
+      "archived-B",
+    );
 
     const cleared = orderWorkers(
       index,
@@ -238,7 +240,7 @@ describe("indexWorkers", () => {
       },
       failed,
     );
-    const clearedChildren = workerChildren(cleared, "bot", false);
+    const clearedChildren = workerChildren(cleared, "bot", false, null);
     expect(clearedChildren?.ids.indexOf("archived-B")).toBe(50);
   });
 
@@ -262,7 +264,10 @@ describe("indexWorkers", () => {
       },
       null,
     );
-    expect(workerChildren(firstOrder, "bot", false)?.ids).toEqual(["a", "b"]);
+    expect(workerChildren(firstOrder, "bot", false, null)?.ids).toEqual([
+      "a",
+      "b",
+    ]);
     const renamed = original.map((row) =>
       row.id === "c" ? { ...row, title: "A different title" } : row,
     );
@@ -282,11 +287,11 @@ describe("indexWorkers", () => {
       firstOrder,
     );
 
-    expect(workerChildren(renamedOrder, "bot", false)?.ids).toBe(
-      workerChildren(firstOrder, "bot", false)?.ids,
+    expect(workerChildren(renamedOrder, "bot", false, null)?.ids).toBe(
+      workerChildren(firstOrder, "bot", false, null)?.ids,
     );
-    expect(workerChildren(renamedOrder, "other-bot", false)?.ids).toBe(
-      workerChildren(firstOrder, "other-bot", false)?.ids,
+    expect(workerChildren(renamedOrder, "other-bot", false, null)?.ids).toBe(
+      workerChildren(firstOrder, "other-bot", false, null)?.ids,
     );
     expect(renamedOrder.states).toEqual(firstOrder.states);
 
@@ -302,10 +307,10 @@ describe("indexWorkers", () => {
       },
       renamedOrder,
     );
-    expect(workerChildren(nextOrder, "bot", false)?.ids).toBe(
-      workerChildren(renamedOrder, "bot", false)?.ids,
+    expect(workerChildren(nextOrder, "bot", false, null)?.ids).toBe(
+      workerChildren(renamedOrder, "bot", false, null)?.ids,
     );
-    expect(workerChildren(nextOrder, "other-bot", false)?.ids).toEqual([
+    expect(workerChildren(nextOrder, "other-bot", false, null)?.ids).toEqual([
       "c",
       "d",
     ]);
@@ -379,7 +384,7 @@ describe("indexWorkers", () => {
       },
       null,
     );
-    expect(workerChildren(askingAndFailed, "bot", false)?.ids).toEqual([
+    expect(workerChildren(askingAndFailed, "bot", false, null)?.ids).toEqual([
       "parent",
       "newer",
     ]);
@@ -408,7 +413,7 @@ describe("indexWorkers", () => {
       },
       askingAndFailed,
     );
-    expect(workerChildren(cleared, "bot", false)?.ids).toEqual([
+    expect(workerChildren(cleared, "bot", false, null)?.ids).toEqual([
       "newer",
       "parent",
     ]);

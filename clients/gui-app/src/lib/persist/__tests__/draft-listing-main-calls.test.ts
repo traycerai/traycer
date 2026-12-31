@@ -20,7 +20,6 @@ async function questionsFor(
   const clearRead = vi.spyOn(bridge, "currentClearRevision");
   await connect(renderer, rows, noBlobs).subscribed;
   expect(landedIds(renderer)).toEqual(ids(rows));
-  // Both kinds of question were counted.
   expect(clearRead).toHaveBeenCalled();
   const checks = call.mock.calls.filter(
     ([request]) =>

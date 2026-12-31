@@ -201,7 +201,6 @@ export function usePullToRefresh(args: PullToRefreshArgs): PullToRefresh {
       setRawPullPx(travelPx);
     };
 
-    // The one path that may commit, and only from a release the user made.
     const handleTouchEnd = (): void => {
       if (tracking === null) return;
       const released = rawPullPxRef.current;

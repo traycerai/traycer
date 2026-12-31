@@ -31,11 +31,7 @@ import {
  * intent, epic canvas, landing terminals, reading positions, GitHub mention
  * filters), and host ids in particular are account-scoped, so an inherited pin
  * names a host the new fleet does not contain.
- *
- * Renaming rather than adding an overload deliberately: an optional
- * "identity key" beside an `email` field is the shape that produced the split
- * in the first place, where two of eleven bridges passed a userId into a
- * parameter called `email` and the rest passed an address.
+ * Use userId consistently across bridges to avoid mixing IDs and emails.
  */
 export type AuthIdentityTransition =
   | {

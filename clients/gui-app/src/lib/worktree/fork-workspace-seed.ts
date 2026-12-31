@@ -18,7 +18,7 @@ export function buildForkWorkspaceSeed(input: {
   readonly binding: WorktreeBinding | null;
   readonly stagedIntent: WorktreeIntent | null;
   // Stamp only when this producer actually read the binding from that host.
-  // Null stays unresolved for local-only rows (B6). Never infer "this host".
+  // Null stays unresolved for local-only rows. Never infer "this host".
   readonly hostId: string | null;
 }): ForkWorkspaceSeed {
   const intent = visibleWorktreeIntent(input.binding, input.stagedIntent);

@@ -1,19 +1,7 @@
 /**
- * Tests for the client `RequestContextProvider` boundary contract.
- *
- * Pins the invariants documented in spec aca3ac84 §1.10 / §3.4 / §4
- * BEFORE GUI auth-store/runtime consumers are migrated:
- *
- *   1. Boundary mint helper preserves full `AuthenticatedUser` identity.
- *   2. Same-user refresh rotates the current context's credential lease
- *      and keeps the same context alive (no new emission, no userId
- *      change, abort signal stays unfired).
- *   3. Cross-user transition aborts/releases the previous context and
- *      emits the new (non-null) context.
- *   4. Sign-out aborts/releases the current context and emits null.
- *   5. Provider contract surface does NOT include raw-token APIs
- *      (`getToken()`, `onTokenChange(...)`); enforced via a static
- *      type-level assertion plus a runtime prototype scan.
+ * Preserve the full identity without exposing raw tokens. Refreshing the
+ * same user rotates the lease in place. Switching users or signing out
+ * releases and aborts the old context before emitting the new one or null.
  */
 import { describe, expect, it } from "vitest";
 import {
@@ -488,9 +476,7 @@ describe("DefaultRequestContextProvider - session verified announcement", () => 
 
     provider.announceSessionVerified();
 
-    // Read the live generation AFTER the signed-in commit, per the brief -
-    // `setSignedIn` already bumped it before this call, so the era the
-    // listener received must match what the provider reports right now.
+    // setSignedIn advances the generation before the announcement.
     expect(eras).toEqual([
       {
         identity: "user-verified",
@@ -553,12 +539,6 @@ describe("DefaultRequestContextProvider - session verified announcement", () => 
     expect(callCount).toBe(0);
   });
 
-  // `announceSessionVerified()` calls `this.assertNotDisposed()` as its very
-  // first line (see the production source), so calling it after `dispose()`
-  // THROWS rather than silently doing nothing - the same contract every
-  // other imperative transition (`setSignedIn` / `rotateCurrentBearer` /
-  // `signOut`) already has. This test pins that observed behavior rather
-  // than assuming a no-op.
   it("throws when called after dispose(), matching every other imperative transition", () => {
     const provider = createProvider();
     const user = createAuthenticatedUserFixture({});
@@ -599,11 +579,8 @@ describe("DefaultRequestContextProvider - session verified announcement", () => 
 
     provider.dispose();
 
-    // `announceSessionVerified()` itself throws post-dispose (pinned above),
-    // so the only way to observe subscriber clearing directly is that a
-    // fresh `onSessionVerified` registration after dispose is a no-op
-    // disposer over an empty set - mirroring `onChange`'s post-dispose
-    // contract exercised elsewhere in this file.
+    // Announcements throw after disposal, so check that a new subscription
+    // returns a no-op disposer, as onChange does.
     let calledAfterDisposeRegistration = false;
     const dispose = provider.onSessionVerified(() => {
       calledAfterDisposeRegistration = true;

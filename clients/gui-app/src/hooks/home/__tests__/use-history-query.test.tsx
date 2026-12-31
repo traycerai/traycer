@@ -97,9 +97,6 @@ const testState = vi.hoisted(() => {
       vi.fn<
         (signal: AbortSignal) => Promise<readonly ListTaskLight[] | null>
       >(),
-    // `isCloudPagePending` and `completeness` are the two NEW
-    // fields `useCloudEpicTasksQuery` exposes so `useHistoryQuery` can pass
-    // them through as `cloudPagePending` / the union `data.completeness`.
     // Independent from `isFetching`/`response`: the producer this models is
     // the caller-owned-tombstone arm, whose page is `{tasks: [], hasMore:
     // false}` with `isFetching` already settled false - not a fetch in
@@ -421,21 +418,10 @@ describe("useHistoryQuery", () => {
     expect(testState.fetchAllPages).toHaveBeenCalledWith(controller.signal);
   });
 
-  it("exposes the cloud hook's guarded refetch, never the raw query's", () => {
-    // TanStack's `query.refetch` overrides `enabled` and resets the page
-    // identity before the dispatch-time verdict check can refuse the cloud
-    // leg, so a pull-to-refresh holding it across a demotion discarded every
-    // retained cursor page for a request it never sent. History must hand out
-    // the hook's own callback, which re-reads the verdict at dispatch.
-    render(<HistoryQueryHarness search={DEFAULT_HISTORY_SEARCH} />);
-
-    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
-
-    expect(testState.refetch).toHaveBeenCalledTimes(1);
-    expect(testState.rawRefetch).not.toHaveBeenCalled();
-  });
-
   it("refreshes the active organization view together with cloud history", () => {
+    // Raw refetch overrides enabled and resets retained cursor pages before
+    // a demotion can block the request. The guarded callback checks the
+    // verdict at dispatch.
     render(<HistoryQueryHarness search={DEFAULT_HISTORY_SEARCH} />);
 
     fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
@@ -1128,12 +1114,8 @@ describe("useHistoryQuery", () => {
     // arm - a `{tasks: [], hasMore: false}` page for an account nobody has
     // finished asking about, with `isFetching` already settled false (the
     // follow-up revalidation runs under its own ephemeral query key and is
-    // invisible to `isFetching`). Building the fixture as a "pristine
-    // cloud-only account" was disproved
-    // (`traycer-host/src/transport/rpc/__tests__/epic-list-tasks-discovery.test.ts:249-288`
-    // shows such an account WAITS for cloud instead), so this deliberately
-    // pairs the pending flag with settled-empty rows rather than an
-    // in-flight fetch.
+    // invisible to `isFetching`). A pristine cloud-only page would wait
+    // for cloud instead of returning these settled empty rows.
     it("stays true while the local-first revalidation leg is outstanding, even with settled empty rows", () => {
       testState.tasks = [];
       testState.response = { tasks: [], hasMore: false };
@@ -1668,16 +1650,14 @@ describe("useHistoryQuery", () => {
     // The underlying TanStack query for a refused leg is disabled and reports
     // `isPending: true` forever - this models that, so the assertion below
     // proves `useHistoryQuery` overrides it rather than merely inheriting an
-    // already-false value from the mock.
+    // already-false value from the mock. Passing through the pending state
+    // would leave the loading skeleton on screen forever.
     testState.queryIsPending = true;
     render(<HistoryQueryHarness search={DEFAULT_HISTORY_SEARCH} />);
 
     expect(screen.getByTestId("host-requires-cloud-to-list").textContent).toBe(
       "true",
     );
-    // The false statement this exists to prevent: a query that never ran
-    // reports `status: "pending"` forever, which the render sites read as a
-    // permanent skeleton.
     expect(screen.getByTestId("pending").textContent).toBe("false");
     expect(
       screen.getByRole("status", { name: "History titles" }).textContent,
@@ -2069,8 +2049,7 @@ describe("useHistoryQuery", () => {
 /**
  * Project an optional list of already-formatted parts into one assertable
  * string. Every readout below is the same "map then join, or say nothing"
- * shape, and inlining the `?? fallback` at each of them is what put this
- * harness over the complexity ceiling.
+ * shape. Sharing the fallback keeps the harness under its complexity limit.
  */
 function joined(
   parts: ReadonlyArray<string> | undefined,

@@ -86,11 +86,8 @@ export interface NavDrawerRelease {
  * resting position the gesture started at - so the same share of the panel
  * opens a closed drawer and closes an open one.
  *
- * The distance arm is derived here rather than passed in, which is what keeps
- * it inside the travel the panel actually has. A caller that computed the
- * threshold from anything else - a viewport, a breakpoint, a constant - could
- * hand in a distance the drag can never reach, and the failure would look like
- * a drawer that simply ignores slow drags rather than like a bad number.
+ * Derive the threshold from panel travel so a slow drag can reach it
+ * regardless of viewport width.
  *
  * Cancellation is answered before either arm, and it beats both. A gesture the
  * system took away expressed no intent, however far it had travelled or however

@@ -115,16 +115,10 @@ export const CONFIGURATION_READS = [
  * host (`TeamViewingHostBinding`) would otherwise keep the old answer, and
  * send its revision with the next write.
  *
- * The reader's own role moves with them. It comes from `environment.list`, so
- * that read is marked stale here too: without it a page kept the form its old
- * role was given long after its items had been read again, while every page
- * whose content changes shape for the new role appeared to switch at once.
- *
- * The cost is an account-wide read, refetched once per active
- * `environment.list` key — one on a pooled build, one per host scope
- * otherwise — on focus, stale-write recovery, and configuration writes.
- * Revision recovery uses the same matcher in its combined invalidation so
- * overlapping pool reads are refreshed only once.
+ * Refresh `environment.list` too so the form reflects the reader's current
+ * role. This costs an account-wide read per active list key.
+ * Revision recovery combines invalidations with the same matcher to avoid
+ * refreshing overlapping reads twice.
  */
 export function invalidateConfigurationReads(
   queryClient: QueryClient,

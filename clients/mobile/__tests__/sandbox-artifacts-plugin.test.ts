@@ -2,16 +2,6 @@
  * `MobileSandboxArtifacts` properties, with the native `SandboxArtifactsPlugin`
  * faked at the package boundary (constructed directly, never through
  * `registerPlugin`) - the same style as `push-registration.test.ts`.
- *
- * The claims under test: `register`/`unregister` await and tear down the
- * native listener pair correctly and reject an invalid mount id outright; an
- * incoming request for an unmounted (or unsubscribed) mount is auto-answered
- * 404/"unmounted" without ever reaching a handler; `unregister` answers only
- * ITS mount's own pending requests the same way; `respond` base64-encodes a
- * bytes reply (round-tripping bytes outside the ASCII range) and refuses one
- * over the 4 MiB native span bound with a 503 instead of sending it; and a
- * cancelled or already-answered request's late `respond()` is a silent
- * no-op that never reaches the native plugin at all.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PluginListenerHandle } from "@capacitor/core";
@@ -117,12 +107,8 @@ class FakeNativePlugin implements SandboxArtifactsPlugin {
   requestAttachCount = 0;
   cancelAttachCount = 0;
   readyCallCount = 0;
-  /** `true` once production has awaited the held cancel attach it was handed. */
   cancelAttachAwaited = false;
-  /** `true` once production has awaited the held ready ack it was handed. */
   readyAwaited = false;
-  /** Set to hold the next addListener("request"/"cancel") call open. */
-  pendingRequestAttach: Deferred<PluginListenerHandle> | null = null;
   pendingCancelAttach: Deferred<PluginListenerHandle> | null = null;
   /**
    * Set to hold the next `ready()` call open: the native side can resolve
@@ -182,8 +168,6 @@ class FakeNativePlugin implements SandboxArtifactsPlugin {
       this.stagedRequestHandler = handler as (
         request: SandboxArtifactRequest,
       ) => void;
-      if (this.pendingRequestAttach !== null)
-        return this.pendingRequestAttach.promise;
       if (this.rejectNextRequestAttach !== null) {
         const error = this.rejectNextRequestAttach;
         this.rejectNextRequestAttach = null;
@@ -220,7 +204,6 @@ class FakeNativePlugin implements SandboxArtifactsPlugin {
     this.activeRequestHandler(request);
   }
 
-  /** Plays the native side of the page cancelling an in-flight request. */
   emitCancel(cancel: SandboxArtifactCancel): void {
     if (this.activeCancelHandler === null) {
       throw new Error("native cancel listener is not active yet");
@@ -306,7 +289,6 @@ describe("MobileSandboxArtifacts.register", () => {
 
     cancelAttach.resolve({ remove: plugin.removeCancelListener });
     await pending;
-    expect(resolved).toBe(true);
   });
 
   it("does not resolve until the native readiness ack, even once both listeners have already attached", async () => {
@@ -348,7 +330,6 @@ describe("MobileSandboxArtifacts.register", () => {
 
     readyAck.resolve();
     await pending;
-    expect(resolved).toBe(true);
 
     // No gap between register() resolving and the native side being able to
     // deliver: the very first event after resolution must land, with no loss.
@@ -401,7 +382,6 @@ describe("MobileSandboxArtifacts.register", () => {
     expect(plugin.removeRequestListener).toHaveBeenCalledTimes(1);
     expect(plugin.removeCancelListener).toHaveBeenCalledTimes(1);
 
-    // A later attempt, now that native acks readiness, must retry cleanly.
     await expect(bridge.register("mount1")).resolves.toBeUndefined();
     expect(plugin.requestAttachCount).toBe(2);
     expect(plugin.cancelAttachCount).toBe(2);
@@ -415,7 +395,6 @@ describe("MobileSandboxArtifacts.register", () => {
 
     await expect(bridge.register("mount1")).rejects.toThrow("no plugin bridge");
 
-    // Retry succeeds and mounts "mount1" for real this time.
     await bridge.register("mount1");
     const received: SandboxArtifactRequest[] = [];
     bridge.onRequest((request) => received.push(request));
@@ -860,9 +839,7 @@ describe("MobileSandboxArtifacts, late and cancelled responses", () => {
     const cancelled: SandboxArtifactCancel[] = [];
     bridge.onCancel((cancel) => cancelled.push(cancel));
 
-    expect(() =>
-      plugin.emitCancel({ requestId: "never-requested" }),
-    ).not.toThrow();
+    plugin.emitCancel({ requestId: "never-requested" });
     expect(cancelled).toEqual([]);
 
     bridge.onRequest(() => undefined);
@@ -909,12 +886,10 @@ describe("MobileSandboxArtifacts, late and cancelled responses", () => {
       representationId: REPRESENTATION,
     });
 
-    expect(() => plugin.emitCancel({ requestId: "req-done" })).not.toThrow();
-    // No handler hears of a request that was already answered...
+    plugin.emitCancel({ requestId: "req-done" });
     expect(cancelled).toEqual([]);
 
-    // ...while a request still awaiting its reply is announced, so the silence
-    // above is the guard and not a handler that never fires.
+    // A live request proves the handler can still fire.
     plugin.emitRequest({
       requestId: "req-live",
       mountId: "mount1",

@@ -69,11 +69,7 @@ import {
 const hostRequestMock = vi.hoisted(() => vi.fn());
 
 /**
- * `createRequesterForHostId` is not optional decoration: production resolves
- * the app-wide host through the spine's id-pinned requester (redesign P4.2),
- * so a stub without it takes the subject down at first render rather than
- * failing an assertion. One host per fixture means the requester IS the
- * client, which is what makes the self-return honest here.
+ * With one host, the client can serve as its own id-pinned requester.
  */
 interface StubHostClient {
   readonly request: typeof hostRequestMock;
@@ -1999,10 +1995,6 @@ describe("NotificationsPopover feed controls (T05)", () => {
     });
 
     it("keeps stale Load-older rows out of the feed DOM after a live upsert crosses the request", async () => {
-      // Complement to the analytics-only same-epoch race above: assert the
-      // rendered feed never shows the discarded page's rows, the Load older
-      // control recovers to a usable idle state, and a subsequent real load
-      // still uses the unchanged cursor.
       bindHostClient();
       const cursor = chronologicalCursor(90, "task-unread");
       applyHostSnapshot({
@@ -2155,7 +2147,6 @@ describe("NotificationsPopover feed controls (T05)", () => {
   });
 
   describe("keyboard traversal", () => {
-    /** The feed id of the row that currently holds focus, if any. */
     function focusedRowId(): string | undefined {
       const active = document.activeElement;
       if (!(active instanceof HTMLElement)) return undefined;
@@ -2359,7 +2350,6 @@ describe("NotificationsPopover feed controls (T05)", () => {
         resetSettingsOpenIntentForTests();
       });
 
-      /** A line between two notifications, which the feed draws in that order. */
       async function renderLineBetweenTwoNotifications(): Promise<{
         readonly shell: HTMLElement;
         readonly row: HTMLElement;
@@ -2967,7 +2957,6 @@ describe("NotificationsPopover feed controls (T05)", () => {
   });
 });
 
-/** `waitingSkillRequest` for `skillId`, asked at `at`. */
 function waitingRequestOf(skillId: string, at: number): SkillReviewRequest {
   const request = waitingSkillRequest(skillId, skillId);
   const change = { ...request.change, at };
@@ -3009,7 +2998,6 @@ function lookOf(
   };
 }
 
-/** The section whose label is `label`. */
 function sectionLabelled(label: HTMLElement): HTMLElement {
   const section = label.closest("section");
   if (section === null) throw new Error("The label has no section");

@@ -98,16 +98,8 @@ export function PrDetailTabStrip(props: PrDetailTabPickerProps): ReactNode {
 /**
  * The desktop arm: a segmented control inside the reading column.
  *
- * Deliberately NOT GitHub's underlined tab row spanning a full-width rule -
- * that rule is the single strongest "this is a GitHub page" signal in the
- * layout, and it also fights the card language every surface below it uses.
- * A contained pill group sits inside the same column as everything else and
- * reads as one control rather than page chrome.
- *
- * The group spans the column and its tabs share the space evenly. Hugging its
- * own content left it ending short of every card below it, so the strip read
- * as a stray element floating above the page rather than as its header - and
- * the ragged gap after the last tab had no meaning to carry.
+ * Share the column evenly so the control aligns with the cards below and
+ * reads as their header without a page-wide rule.
  *
  * That equal share is also exactly why the phone gets a menu instead. Five
  * tabs splitting a phone-width column leave each one under 70px, and the count

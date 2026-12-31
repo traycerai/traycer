@@ -52,11 +52,8 @@ import { MAX_SQLITE_SNAPSHOT_BYTES } from "../sqlite-snapshot";
  * `import-logins.ts` runs for real; only the keystore reads and the durable
  * jar are injected.
  *
- * `import()` only ever honours a domain that the LAST successful `scan()` of
- * that sourceId listed under `sites` (`LoginImportService`'s private
- * `scanned` map): every happy-path test below scans before it imports, and a
- * dedicated section covers the no-scan / stale-scan / filtered-to-nothing
- * outcomes that guard depends on.
+ * Successful imports name a retained scan for the same source. Only
+ * listed domains qualify, and excluded domains require explicit opt-in.
  */
 
 vi.mock("../../../../app/logger", () => ({
@@ -3449,11 +3446,7 @@ describe("import - the saved-logins pref is re-checked inside the barrier, befor
   // does. Flipping it false only once the barrier is entered - never before,
   // so the outer pre-barrier check and `confirmImport` both still see it on -
   // means a source that cannot be read is never even opened: the pref wins
-  // before any read is attempted. Under the pre-fix code (the source read
-  // outside the barrier, before it was ever called) this same corrupted
-  // source would fail the read first, answering "unreadable" with
-  // `serializeJarWrite` never called at all - not "saved-logins-off" with it
-  // called exactly once.
+  // before any read is attempted.
   it("reads the source inside the barrier, after the confirmation", async () => {
     const homeDir = await makeTempDir("login-import-barrier-pref-order-");
     const cookiesPath = await createDarwinChromeSource(
@@ -3552,10 +3545,7 @@ describe("import - a source that cannot be read answers blocked from inside the 
     });
 
     expect(result).toEqual({ status: "blocked", reason: "unreadable" });
-    // The barrier was entered even though the read inside it failed. Under
-    // the pre-fix code (read outside the barrier) this would never be
-    // called at all - the failed read would have answered "unreadable"
-    // before `serializeJarWrite` was ever reached.
+    // The failed read must still have entered the barrier.
     expect(serializeJarWriteCalls).toBe(1);
   });
 });

@@ -56,10 +56,8 @@ vi.mock("@/hooks/host/use-addressable-host-id", () => ({
   useAddressableHostId: () => activeHostIdRef.value,
 }));
 
-// The notification centre reads its host from `useNotificationResolveHost` (the local
-// host that owns the streams), not from the app-wide active host. Projected
-// from this suite's existing host ref so the scenario it was already
-// describing is unchanged.
+// The notification centre follows the host serving its streams, which can
+// differ from the active host. This fixture uses the same ref for both.
 vi.mock("@/hooks/notifications/use-notification-host", () => ({
   // This suite is about geometry, and never binds a host client - the
   // mutations behind the feed controls are not what it asserts.
@@ -774,8 +772,6 @@ describe("useNotificationCenterGeometry integration", () => {
     expect(shell.style.width).toBe(locked.width);
     expect(shell.style.height).toBe(locked.height);
 
-    // Nested filter menu open/close (only remaining nested DropdownMenu;
-    // overflow was replaced by a direct settings gear).
     fireEvent.pointerDown(screen.getByTestId("notifications-filter-trigger"), {
       button: 0,
     });

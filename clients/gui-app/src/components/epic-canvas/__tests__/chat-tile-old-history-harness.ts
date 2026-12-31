@@ -28,10 +28,6 @@ import {
   renderChatTile,
 } from "./chat-tile-queue-edit-harness";
 
-// What the chat tile's old-history tests share: the chat's record with what its
-// host says of its old conversation, a snapshot with file edits to revert, and
-// the steps that open the tile and edit one of the person's messages.
-
 const MANIFEST: TurnCheckpointManifest = {
   schemaVersion: 1,
   checkpointId: "checkpoint-1",

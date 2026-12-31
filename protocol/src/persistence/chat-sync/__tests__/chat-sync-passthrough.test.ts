@@ -121,10 +121,8 @@ const assistantMessage: JsonObject = {
   usage: null,
   reasoningEffort: null,
   serviceTier: null,
-  // Present because canonical form is the schema-NORMALIZED encoding, not a
-  // byte echo: a `.default(...)` field materializes on the way through, so the
-  // canonical fixture carries it exactly as `minReaderVersion` and the run
-  // settings do. What the round-trip guarantees is idempotence, not omission.
+  // Include the writer's explicit defaults. Preserved raw fields round-trip
+  // without materializing omitted defaults.
   envCredentialVar: null,
   imageResolutions: [],
 };
@@ -234,9 +232,7 @@ describe("chat-shard passthrough", () => {
   });
 
   it("re-emits an unknown block type through decode -> encode byte-identically", () => {
-    // The ticket's passthrough-survival case, stated on BYTES rather than on a
-    // structural comparison: this is what keeps the cohort's content address
-    // stable for a reader that never understood half of it.
+    // Changing the bytes would change the cohort's content address.
     expect(serializeChatShard(parse(persistedMessageShard))).toBe(
       canonicalJsonStringify(persistedMessageShard),
     );

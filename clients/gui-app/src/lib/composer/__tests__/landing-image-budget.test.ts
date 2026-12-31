@@ -129,10 +129,7 @@ describe("reserveLandingImageBudget", () => {
   registerExtraImageRootSource({ hashes: () => extraRoots });
 
   it("charges an extra root's MEASURED bytes against the cap (DRIVE RED)", async () => {
-    // Extra roots are hash-only by construction - an annotation crop, a
-    // composer or new-chat row, a stash entry - so nothing about them declares
-    // a size, and they were counted as zero while the sweep dutifully protected
-    // their bytes. The roots and the usage sum have to be the same set.
+    // This source lists hashes. Charge the same roots the sweep protects.
     installFreshIndexedDb();
     await awaitLandingImageSizes();
     const bytes = new Uint8Array(512).fill(7);
@@ -550,9 +547,6 @@ describe("reserveLandingImageBudget", () => {
       reserveLandingImageBudget("d1", [{ hash: h, bytes }]),
       "second",
     );
-    // Still charged after re-reserve: near-cap sibling of remaining room fails
-    // only if first was not released - here second holds bytes alone so a
-    // different near-cap hash of budget - bytes + 1 must fail if charged.
     const leftover = LANDING_IMAGE_BUDGET_BYTES - bytes;
     expect(
       reserveLandingImageBudget("d2", [
@@ -657,9 +651,7 @@ describe("reserveLandingImageBudget", () => {
     // live (0.6) + paste (0.6) > 1.0 → reject.
     expect(pasteLike).toBeNull();
 
-    // Two concurrent hash-null reservations with identical byte counts never
-    // share a ledger slot: each half of remaining headroom succeeds once,
-    // twice over-caps.
+    // Charge anonymous slots separately. Two fit, a third exceeds the cap.
     const remaining = LANDING_IMAGE_BUDGET_BYTES - liveBytes;
     const halfRemaining = Math.floor(remaining / 2);
     const firstAnon = requireDefined(
@@ -920,45 +912,16 @@ describe("landing-image-budget module isolation", () => {
       ]),
     ).toBeNull();
 
-    // Sanity: re-importing the store is still possible after isolation; this
-    // does not assert registration timing (covered in import-cycle suite).
     budget.resetLandingImageBudgetReservationsForTesting();
   });
 });
 
-/**
- * An unmeasured resident root is charged the per-image ceiling, measured
- * at the last free byte rather than asserted as a refusal - a wrong constant
- * fails as surely as a missing one.
- *
- * The ceiling is `LANDING_IMAGE_MAX_BYTES_PER_IMAGE` and this reads it from the
- * budget module ON PURPOSE. An earlier version of this case hard-named
- * `PREPARED_IMAGE_MAX_BYTES`, on the premise that preparation resizes rather
- * than refusing so the largest thing that can BE in the partition is the paste
- * ceiling. That premise is false: `landing-image-import.ts` writes a stash
- * blob straight through with no ceiling of its own, and the stash keeps an
- * animated GIF/WebP VERBATIM up to `LEGACY_STASH_IMAGE_MAX_BYTES` because it
- * cannot re-encode one frame-faithfully. Naming one writer's ceiling in the
- * pin is what let the merge substitute it in the module without a red.
- *
- * What this asserts is the RELATIONSHIP - charged exactly the ceiling, not
- * more and not less - which is the part that must hold whatever the number is.
- * The number itself is pinned where it is derived, by
- * `landing-image-budget-ceiling-covers-every-writer.test.ts`.
- */
+// Check the exact charge relative to the configured ceiling. Its value is
+// pinned by landing-image-budget-ceiling-covers-every-writer.test.ts.
 describe("image byte budget: an unmeasured root on a cold start", () => {
-  // The suite's own idiom, and for the reason its comment above gives:
-  // `registerExtraImageRootSource` has no withdrawal, so ONE source is
-  // installed and each case drives it by filling and emptying the array.
-  //
-  // The first version of these two cases registered a fresh source per case
-  // AND read the module through `await import(...)`. Both halves were wrong
-  // and they hid each other. The dynamic import lands on a different module
-  // instance than the statically-imported `registerExtraImageRootSource`
-  // (the isolation case above calls `vi.resetModules()`), so the root was
-  // registered on one instance and the reservation asked of another - nothing
-  // was charged, and the case passed for no reason. The un-withdrawable
-  // registrations then leaked into every later case in the file.
+  // Register once and empty the array because sources cannot be removed.
+  // Use static imports for registration and reservation. After resetModules
+  // a dynamic import can address a different instance and miss the root.
   const coldStartRoots: string[] = [];
   registerExtraImageRootSource({ hashes: () => coldStartRoots });
 

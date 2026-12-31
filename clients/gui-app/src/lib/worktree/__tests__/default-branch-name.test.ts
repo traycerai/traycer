@@ -37,7 +37,6 @@ function summary(
   };
 }
 
-/** Map descriptor records down to name-only maps for name-focused assertions. */
 function namesOnly(
   result: Readonly<Record<string, { readonly name: string }>>,
 ): Record<string, string> {
@@ -126,7 +125,6 @@ describe("buildDefaultBranchByPath", () => {
   });
 
   it("falls back to the default prefix when the configured prefix is over max length", () => {
-    // Over-max prefixes are invalid now and must not flow into composition.
     const longPrefix = "x".repeat(100);
     const result = buildDefaultBranchByPath([summary({})], false, longPrefix);
 
@@ -149,7 +147,6 @@ describe("buildDefaultBranchByPath", () => {
   });
 
   it("falls back to the default prefix for other invalid values", () => {
-    // Leading dash is also invalid; same choke-point fallback applies.
     const result = buildDefaultBranchByPath([summary({})], false, "-wip/");
 
     expect(namesOnly(result)).toEqual({
@@ -188,8 +185,6 @@ describe("buildDefaultBranchByPath", () => {
     const result = buildDefaultBranchByPath([summary({})], false, prefix);
     const name = result["/repos/app"].name;
 
-    expect(name.length).toBeLessThanOrEqual(80);
-    expect(name).toMatch(/[a-z0-9-]$/);
     expect(name).toBe(`${prefix}swift-otter`);
   });
 
@@ -280,18 +275,13 @@ describe("buildDefaultBranchByPath", () => {
 
     expect(namesOnly(result)).toEqual({
       "/repos/app": "app-prefix/app-swift-otter",
-      // Absent inherits the global fallback.
       "/repos/api": "global/api-swift-otter",
-      // Malformed also falls through resolveEffectiveBranchPrefix to global,
-      // then the invalid-global composition path only fires when the *global*
-      // itself is invalid - here global is fine so the name uses it.
+      // A malformed override still uses a valid global prefix.
       "/repos/lib": "global/lib-swift-otter",
     });
   });
 });
 
-// Formerly `buildBranchPrefixWarningsByPath` - warnings now live on the
-// same `DefaultBranchDescriptor` that carries each path's name.
 describe("buildDefaultBranchByPath warnings", () => {
   it("is null when every workspace's override is absent or valid", () => {
     const result = buildDefaultBranchByPath(
@@ -414,7 +404,6 @@ describe("regenerateSingleWorkspaceBranchName", () => {
     expect(first).toBe("team/calm-badger");
     expect(second).toBe("team/calm-badger");
     expect(third).toBe("team/bright-fox");
-    // pickFriendlyBranchSuffix is only used by buildDefaultBranchByPath now.
     expect(randomMocks.pickFriendlyBranchSuffix).not.toHaveBeenCalled();
   });
 

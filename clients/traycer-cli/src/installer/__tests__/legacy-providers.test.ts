@@ -153,17 +153,15 @@ describe("preserveLegacyProviders", () => {
       ),
     ).toBe(true);
 
-    // ripgrep is bundled by the new install itself - never carried.
+    // The new install already bundles ripgrep.
     expect(existsSync(join(newResources, "legacy-providers", "ripgrep"))).toBe(
       false,
     );
 
-    // Root-level metadata dies with the old install; only per-pack dirs move.
     expect(
       existsSync(join(newResources, "legacy-providers", "PROVIDERS.json")),
     ).toBe(false);
 
-    // The move is a rename, not a copy - the old pack dir is gone afterward.
     expect(existsSync(join(oldResources, "providers", "codex"))).toBe(false);
 
     if (originalIno !== null) {
@@ -213,8 +211,6 @@ describe("preserveLegacyProviders", () => {
     const oldResources = wrappedResources(oldInstall);
     const newResources = wrappedResources(newInstall);
 
-    // Both trees carry a "codex" pack; `providers` is the outgoing install's
-    // own bundle and must be the one that survives the merge.
     writePack(oldResources, "providers", "codex", "newer");
     writePack(oldResources, "legacy-providers", "codex", "older");
     // The new install needs SOME resources dir for `resolveResourcesDir` to
@@ -245,8 +241,7 @@ describe("preserveLegacyProviders", () => {
       preserveLegacyProviders(oldInstall, newInstall, logger, allowMutation),
     ).resolves.toBeUndefined();
 
-    // A genuinely absent source (ENOENT) is `isExpectedAbsence` territory -
-    // silent, not warned. This already pins that: zero warn calls.
+    // ENOENT is expected when the old install lacks resources.
     expect(warnings).toEqual([]);
     expect(existsSync(join(newResources, "legacy-providers"))).toBe(false);
   });
@@ -304,14 +299,11 @@ describe("preserveLegacyProviders", () => {
     );
     expect(warnings[0]?.fields.pack).toBe("codex");
 
-    // codex's move failed - its source dir is untouched, and the collided
-    // destination slot is still the plain file it was.
     expect(
       existsSync(join(oldResources, "providers", "codex", PLATFORM_ARCH)),
     ).toBe(true);
     expect(existsSync(join(dest, "codex", PLATFORM_ARCH))).toBe(false);
 
-    // opencode has no collision and moves fine despite codex's failure.
     expect(
       existsSync(
         join(newResources, "legacy-providers", "opencode", PLATFORM_ARCH),
@@ -329,8 +321,7 @@ describe("preserveLegacyProviders", () => {
 
       const oldProvidersDir = join(oldResources, "providers");
       mkdirSync(oldProvidersDir, { recursive: true });
-      // Seed the OTHER source ("legacy-providers") so this proves it is
-      // still processed despite "providers" being unreadable.
+      // Use the second source to catch an early exit on the first failure.
       writePack(oldResources, "legacy-providers", "opencode", "0.9.0");
       writePack(newResources, "providers", "ripgrep", "14.0.0");
 
@@ -356,8 +347,6 @@ describe("preserveLegacyProviders", () => {
         );
         expect(warnings[0]?.fields.source).toBe(oldProvidersDir);
 
-        // The other source is still processed despite the first one's
-        // enumeration failure - one bad source must not abort the loop.
         expect(
           existsSync(
             join(newResources, "legacy-providers", "opencode", PLATFORM_ARCH),
@@ -376,8 +365,7 @@ describe("preserveLegacyProviders", () => {
     async () => {
       const oldInstall = join(sandboxRoot, "old-install-locked");
       const newInstall = join(sandboxRoot, "new-install");
-      // A real nested layout first, so this models an install that GENUINELY
-      // has packs - not an empty stub - before locking the dir down.
+      // Lock an install that already contains a provider pack.
       writePack(wrappedResources(oldInstall), "providers", "codex", "1.2.3");
       const newResources = wrappedResources(newInstall);
       writePack(newResources, "providers", "ripgrep", "14.0.0");
@@ -416,7 +404,6 @@ describe("preserveLegacyProviders", () => {
         );
         expect(statWarning).toBeDefined();
 
-        // Nothing from the unreachable old install was carried.
         expect(existsSync(join(newResources, "legacy-providers"))).toBe(false);
       } finally {
         // Restore permissions so afterEach's rmSync(sandboxRoot) can

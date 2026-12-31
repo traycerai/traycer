@@ -194,9 +194,7 @@ beforeEach(() => {
     status: "signed-in",
     // The store guarantees non-null `contextMetadata` in every signed-in
     // state, and the owner id in it is what scopes a cloud source: a record
-    // minted under one account is not spendable under another. A bare
-    // `{ status: "signed-in" }` is a state production cannot produce, and it
-    // made every source here look like another account's.
+    // minted under one account is not spendable under another.
     contextMetadata: { userId: OWNER, username: OWNER },
   });
 });

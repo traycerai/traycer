@@ -36,13 +36,8 @@ const mocks = vi.hoisted<MockState>(() => ({
   lastSample: null,
 }));
 
-// The substitution that used to live in the cluster component (reading the
-// hook's cluster, then swapping in invented numbers) now lives INSIDE
-// `useStatusBarRateLimitSegments` itself: the cluster component only
-// forwards `sample` to it and trusts back whatever cluster it returns. So this
-// mock stands in for an ALREADY-SUBSTITUTED cluster - the readings substitution
-// itself is covered by the hook's own tests - and records the `sample` flag
-// the component wired through, to prove that plumbing still holds.
+// The hook's own tests cover sample substitution.
+// Mock its result to check that the cluster forwards the sample flag.
 vi.mock(
   "@/hooks/rate-limits/use-status-bar-rate-limit-segments",
   async (importOriginal) => {
@@ -163,7 +158,6 @@ describe("StatusBarRateLimitCluster in the sample scene", () => {
     };
     renderCluster(true);
 
-    // The readings themselves are the sample scene's own.
     expect(mocks.lastSample).toBe(true);
     expect(
       trigger().getAttribute("aria-label")?.startsWith("Sample readings · "),

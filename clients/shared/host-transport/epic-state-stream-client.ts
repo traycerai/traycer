@@ -279,9 +279,8 @@ export class EpicStateStreamClient {
       return;
     }
     if (version?.major !== 1) return;
-    // `@1.8` first: it accepts a cancelled status and preserves markdown body
-    // metadata and whole comment anchors. Trying an older schema first can
-    // reject new values or silently strip metadata.
+    // Only legacy parsing tries the newest schema first. Older schemas
+    // can reject cancelled status or strip markdown metadata and anchors.
     const parsed =
       this.requiredVersion === undefined
         ? parseLegacyStateFrame(envelope)

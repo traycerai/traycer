@@ -135,14 +135,10 @@ export const FRAME_TIMEOUT_MS = 15_000;
 export const PLACED_AGENT_RESPONSE_TIMEOUT_MS = 10 * 60_000;
 
 /**
- * One-shot unary RPC to the host's `/rpc` WebSocket endpoint.
- *
- * The protocol (open → openAck → request → response, manifest negotiation,
- * frame parsing, timeouts) is the shared `WsRpcClient` that the Desktop renderer
- * also uses - the CLI no longer hand-rolls it. The host receives only this CLI's host-only token
- * for it (`cli-host-tokens.ts`), read from disk; the stored sign-in (`resolveHostAuth`) is spent at
- * authn alone. A host refusal the shared auth-aware wrapper reads by its reason: a credential
- * reason gets one fresh token and one more send, never a third.
+ * Use WsRpcClient for unary /rpc negotiation, framing and timeouts. The
+ * host-token path keeps the stored sign-in at authn. For eligible credential
+ * refusals, the auth wrapper can retry once after rotation. Released hosts
+ * have separate sign-in handling.
  */
 export async function callHostRpc<
   Method extends keyof HostRpcRegistry & string,
@@ -448,11 +444,8 @@ export function callAgentHostRpc<Method extends keyof HostRpcRegistry & string>(
 }
 
 /**
- * Like {@link callHostRpcWithDispatch}, on a sign-in and endpoint the caller
- * already resolved. For a command that preflights both before it records
- * anything (`task create` writes its key record between the two), so nothing
- * is re-read after that point: a host restarted in between fails this call
- * instead of receiving it.
+ * Use the preflight sign-in and endpoint. Task creation records its key after
+ * preflight, so a restart must not redirect the send to a newly resolved host.
  */
 export async function callHostRpcAtResolvedEndpoint<
   Method extends keyof HostRpcRegistry & string,
@@ -476,11 +469,7 @@ export async function callHostRpcAtResolvedEndpoint<
 }
 
 /**
- * Like {@link callHostRpc} but targets an explicitly-resolved endpoint instead
- * of re-reading pid metadata. Doctor uses this so its TCP probe and its RPC
- * probe provably hit the *same* host URL - a fresh `resolveEndpoint()` could
- * otherwise race a host restart between the two probes and report on a URL it
- * never actually probed.
+ * Pin Doctor's TCP and RPC probes to the same URL across host restarts.
  */
 export async function callHostRpcAtEndpoint<
   Method extends keyof HostRpcRegistry & string,
@@ -674,15 +663,10 @@ export async function callHostRpcAtExplicitEndpoint<
 }
 
 /**
- * Errors from a request path known not to have written its request frame:
- * an open frame at most. Only errors go in. The mark is
- * positive evidence on the marked exits alone. An error that left elsewhere,
- * such as a session that could not be acquired before the call's observer
- * existed, is not necessarily marked. An unmarked error is an unknown
- * predicate result, not an outcome of the caller's: `hostRpcWroteNoRequest`
- * returning false says nothing either way about whether a request was
- * written. A caller may attest no dispatch by another route, as task create's
- * own classifier does for a `HostRequestAbortedError` that never dispatched.
+ * Marked errors prove no request frame was written. Unmarked errors say
+ * nothing about dispatch because session acquisition may fail before
+ * observation starts. Task creation can independently identify an undispatched
+ * HostRequestAbortedError.
  */
 const wroteNoRequest = new WeakSet<object>();
 
@@ -863,16 +847,10 @@ async function requestAtEndpoint<Method extends keyof HostRpcRegistry & string>(
     if (evidence.hostId === endpoint.hostId) ended.refusal ??= evidence;
   });
   try {
-    // With no usable token held, the call waits for the mint first, within
-    // its own response budget: a held token past its end is refused by a
-    // host that can reach authn. A refusal that mint met and the gate says
-    // ends the command ends it here, before any request is written. A call
-    // that would spend its budget waiting goes with what is held, as it
-    // always did; a best-effort call made while the person waits to leave
-    // (`failFast`) goes at once, the mint running beside it.
-    // One race covers the mint and the gate's verdict on it; the clock is
-    // read first after it, and past the budget the call goes with what is
-    // held.
+    // A reachable authn lets a host reject expired tokens. Give token
+    // preparation and the gate one response budget. A timely refusal
+    // can stop dispatch here. On timeout proceed with the usual bearer
+    // lookup. failFast skips the wait.
     const minted = localMaintenance()
       ? null
       : session.tokens.mintBeforeWork(endpoint.hostId);
@@ -946,13 +924,9 @@ async function requestAtEndpoint<Method extends keyof HostRpcRegistry & string>(
       if (!frames.written() && err instanceof HostCapabilityMissingError) {
         throw markWroteNoRequest(err);
       }
-      // A request frame of this call was written: the host may have carried
-      // it out. The call's error leaves as the client's own object, with only
-      // the gate's sign-in judgement added to it; the gate's refusal ends a
-      // call only when nothing was written.
-      // The one judgement for this exit, and the exit in the same turn as it.
-      // With no refusal reported, the gate's verdict on the stored sign-in
-      // rides on the refusal thrown now, to its synchronous mapping.
+      // A written request might have executed, so keep its original error even
+      // on a gate refusal. Also keep the error if no refusal arrived. Attach
+      // any sign-in rejection for synchronous RPC reporting in the same turn.
       if (ended.refusal === null || frames.written()) {
         const refusal = hostRpcErrorForReporting(err);
         if (refusal instanceof HostRpcError) {
@@ -997,11 +971,9 @@ interface LocalHostDoor {
     WsRpcClientOptions<HostRpcRegistry>["previousAccountAuth"]
   >;
   readonly releasedSignOn: ReleasedSignOn;
-  /** `CliHostTokens.hostBearerFor` of the host. */
   readonly hostBearerFor: (
     waitForMint: boolean,
   ) => Promise<OpenFrameBearerSource | null>;
-  /** `CliHostTokens.runningMint` of the host. */
   readonly runningMint: () => Promise<OpenFrameBearerSource | null> | null;
   /** The host admitted a call; the release is called when that connection leaves. */
   readonly admitted: () => DoorAdmissionRelease;
@@ -1046,7 +1018,6 @@ function recordingSocketFactory(
  */
 const olderDoorRefusals = new WeakSet<object>();
 
-/** Whether `error` is an older managed door's refusal of the method asked. */
 export function isOlderManagedDoorRefusal(error: unknown): boolean {
   return (
     typeof error === "object" && error !== null && olderDoorRefusals.has(error)
@@ -1059,7 +1030,6 @@ export function isOlderManagedDoorRefusal(error: unknown): boolean {
  */
 const managedDoorRefusals = new WeakSet<object>();
 
-/** Whether `error` is the managed door's refusal of the method asked. */
 export function isManagedDoorRefusal(error: unknown): boolean {
   return (
     typeof error === "object" &&
@@ -1076,7 +1046,6 @@ export function isManagedDoorRefusal(error: unknown): boolean {
  */
 const hostStoppingRefusals = new WeakSet<object>();
 
-/** Whether `error` is a managed call refused by a host restarting or stopping. */
 export function isManagedHostStoppingRefusal(error: unknown): boolean {
   return (
     typeof error === "object" &&
@@ -1229,8 +1198,6 @@ function managedCallFailure(
   }
   if (refusal instanceof HostRpcError && refusal.code === "UNAUTHORIZED")
     return managedUnavailable(false);
-  // The managed door's own refusal of a method this machine's command line
-  // may not call here.
   if (
     refusal instanceof HostRpcError &&
     refusal.code === "MANAGED_NOT_AVAILABLE"
@@ -1431,22 +1398,15 @@ async function requestWithHostToken<
 }
 
 /**
- * Reads the `/rpc` WebSocket endpoint from the host pid metadata file. The
- * pid file advertises the unary endpoint URL verbatim. Exported so streaming
- * commands (`worktree delete`) that dial the shared `WsStreamClient` resolve
- * the endpoint through the same liveness-checked path as the unary calls -
- * an absent/dead pid surfaces as a clean `HOST_NOT_RUNNING` CliError, and the
- * stream client maps the `/rpc` URL to `/stream` itself.
+ * Resolve unary and streaming endpoints through the same liveness check.
+ * Missing or dead hosts report HOST_NOT_RUNNING. WsStreamClient maps the
+ * published /rpc URL to /stream.
  */
 export async function resolveEndpoint(): Promise<HostTransportEndpoint> {
   const logger = createCliLogger(config.environment);
   const metadata = await readHostPidMetadata(config.environment);
-  // Identity check, not just presence: a stopped/crashed host can leave a
-  // stale pid.json behind, and the pid it names can since have been handed to
-  // an unrelated process (the same reason `host status` reads
-  // `publishedHostProcessGone`). Catching that record here is what lets
-  // `mapHostRpcError` treat a transport `RPC_ERROR` as a genuine host error
-  // rather than overloading it to mean "not running".
+  // A stale pid can belong to another process. Detect that here and report
+  // HOST_NOT_RUNNING without relying on a later RPC_ERROR.
   if (metadata === null) {
     logger.warn("Host RPC endpoint resolution failed; metadata missing", {
       environment: config.environment,
@@ -1507,14 +1467,8 @@ function hostNotRunningCliError(): CliError {
 }
 
 /**
- * Wraps a `callHostRpc` promise so a `HostRpcError` (the only error the
- * shared transport throws on a wire/host failure) becomes a `CliError` with
- * a stable code and no leaked stack. This is the single boundary the agent
- * commands route their RPC calls through, so every caller maps failures the
- * same way and the runner never blankets them as `E_UNEXPECTED`.
- *
- * Codes already raised as `CliError` inside `callHostRpc` itself (not signed
- * in, host-not-running) pass through untouched.
+ * Map host transport errors to stable CLI codes without exposing a stack in
+ * NDJSON. Preserve existing CliErrors such as HOST_NOT_RUNNING.
  */
 export async function toAgentCliError<T>(call: Promise<T>): Promise<T> {
   return call.catch((err: unknown) => {
@@ -1522,27 +1476,15 @@ export async function toAgentCliError<T>(call: Promise<T>): Promise<T> {
   });
 }
 
-// Prefix of the message the shared transport throws when the client is the
-// newer side and its request cannot be projected onto the host's older minor
-// request schema (`prepareRequestPayload` in `ws-rpc-client.ts`). This is a
-// client-side failure raised during request preparation, before anything is
-// sent to the host.
+// Both transports raise this during preparation when the host's older schema
+// cannot represent a newer request value.
 const REQUEST_PROJECTION_FAILURE_PREFIX =
   "Failed to project request params onto";
 
 /**
- * True when `err` is the transport's client-side request-projection failure -
- * i.e. this CLI negotiated a newer canonical version for the method than the
- * host speaks, and the request carries a value the host's older minor request
- * schema cannot represent (e.g. a newer enum value that isn't strippable like an
- * additive field). Both transports raise this as `DOWNGRADE_UNSUPPORTED`
- * locally during request preparation (`ws-rpc-client.ts` and the remote
- * `rpc-codec.ts`), so the attempt that failed never reached the host. A
- * refusal that ended a retry episode is matched too: its final attempt failed
- * preparation, while an earlier attempt's outcome stays unknown.
- *
- * Matched narrowly (the specific code + preparation message) so other
- * downgrade refusals, genuine host errors and auth failures are not.
+ * Match both code and prefix to exclude unrelated downgrade, host and auth
+ * refusals. Only the final attempt is known to have failed before dispatch.
+ * Earlier attempts may have reached the host.
  */
 export function isRequestVersionProjectionError(err: unknown): boolean {
   const refusal = finalRefusalOf(err);
@@ -1554,12 +1496,8 @@ export function isRequestVersionProjectionError(err: unknown): boolean {
 }
 
 /**
- * Validate user-supplied request input against its protocol schema, turning a
- * schema failure into a clean `E_INVALID_ARGUMENT` instead of an uncaught
- * `ZodError` (which the runner would blanket as `E_UNEXPECTED` with the raw
- * stack trace leaked into the NDJSON envelope). Used by the agent commands for
- * the request they build from flags (e.g. `--harness`), so a bad value reports
- * the allowed options rather than dumping a Zod parse tree.
+ * Report invalid flags as E_INVALID_ARGUMENT with field paths and messages. An
+ * uncaught ZodError would expose the parse stack in NDJSON.
  */
 export function parseUserInput<T>(schema: ZodType<T>, value: unknown): T {
   const parsed = schema.safeParse(value);
@@ -1664,55 +1602,6 @@ export function releasedSignInRefusalCliError(reason: string): CliError {
   });
 }
 
-/**
- * Maps a host wire error code to a stable CLI error code:
- *   - a released host's refusal of this person's sign-in → `AUTH_REJECTED`
- *     with the host's own sentence, unless the sign-in itself was rejected.
- *   - a refusal by the host's door, after the call's one fresh token → the
- *     door's own line (`hostDoorRefusalCliError`), decided by its reason
- *     ahead of every code below: sign-in advice only for a machine signed out
- *     in fact, the older-host line for a reasonless refusal of the token, and
- *     otherwise the generic arm at the end.
- *   - authorization failure → `FORBIDDEN`: the host signals "no access" with a
- *     `FORBIDDEN` wire code - a cloud 403 is mapped to `FORBIDDEN` in the host's
- *     `cloudErrorFromResponse`, and a viewer/no-role caller hits
- *     `EpicAccessForbiddenError`. `isAccessDenied` is a best-effort fallback for
- *     an access denial that still arrives bucketed as `RPC_ERROR`. We do NOT pass
- *     the host's raw text through here: it can embed an internal user UUID and
- *     the internal term "task" (epic), neither actionable for a CLI user.
- *   - `UNAUTHORIZED` that is not the door's → `AUTH_REJECTED`, with the
- *     host's own line.
- *   - `WORKTREE_MISSING` / `WORKSPACE_BINDING_REQUIRED` / `E_HOST_STORAGE_FULL`
- *     → the CLI code of the same name: the person's own folder, workspace
- *     choice or disk stops the request, and the host's message names the fix.
- *   - `PROVIDER_DISABLED` → `PROVIDER_DISABLED`: the person turned that
- *     provider off in Settings → Providers; the host's message names it and the
- *     setting, and is passed through unchanged.
- *   - `E_INVALID_ARGUMENT` / `MESSAGE_TOO_LARGE`, and an `RPC_ERROR` carrying one
- *     of the host's four profile-selection messages → `INVALID_ARGUMENT`: the
- *     caller's own input.
- *   - `E_HOST_UNSUPPORTED` → `HOST_UNSUPPORTED`: per-feature unsupported on
- *     this host, actionable by updating the host.
- *   - `INCOMPATIBLE` / `DOWNGRADE_UNSUPPORTED` → `HOST_INCOMPATIBLE`: host/CLI
- *     protocol skew, actionable via `host restart` / updating the CLI.
- *   - a failure `mayHaveReachedHost` answers true for →
- *     `HOST_REQUEST_OUTCOME_UNKNOWN`: the request frame may have gone out and
- *     no answer was read, so the host may have carried the call out and
- *     re-running the command can repeat it. A keyed request dropped after it
- *     was sent is one: a re-run mints a new key, so the host deduplicates
- *     nothing.
- *   - every other `HostTransportFailureError` → `HOST_UNREACHABLE`: the host
- *     never ran the request, so a retry is safe.
- *   - the exact `RPC_ERROR` shutdown refusal → `HOST_BUSY`: the host is
- *     stopping and refused this request; its message is preserved.
- *   - everything else, including `RPC_ERROR` → `UNEXPECTED`: `RPC_ERROR` is the
- *     host's catch-all for any resolver error (e.g. "agent not found"), so it
- *     must NOT be reported as "host not running" - the host answered. A
- *     genuinely unreachable/dead host is already caught upstream in
- *     `resolveEndpoint` (absent/dead pid → `HOST_NOT_RUNNING`). `details: null`
- *     keeps the raw stack out of the NDJSON envelope; the host's own message
- *     is preserved so the user still sees what went wrong.
- */
 /** `host.factory.metrics.publish` refusals, by the host's typed code. */
 const FACTORY_METRIC_REFUSALS: ReadonlyMap<string, CliErrorCode> = new Map([
   ["E_FACTORY_METRIC_NOT_FOUND", CLI_ERROR_CODES.FACTORY_METRIC_NOT_FOUND],
@@ -1759,27 +1648,20 @@ function mapHostRpcError(err: HostRpcError): CliError {
       ? null
       : localTeamAdmissionCliError(err.fatalDetails);
   if (admissionError !== null) return admissionError;
-  // Ahead of the unreachable arm and the code arms below, and it must never
-  // share a code with them: the transport could not prove this request was
-  // pre-dispatch, whatever class or code the failure has, so the host may have
-  // run the call and answered into a connection that was already gone. Reported
-  // as "unreachable" it reads as "nothing happened", and a caller that re-runs
-  // on that reading repeats whatever the first send did - an
-  // `agent.sendMessage` whose message was delivered exited
-  // `E_HOST_UNREACHABLE`, and the callers that retried on it delivered the same
-  // message twice.
+  // Door reasons take priority over generic codes. A credential refusal needs
+  // a rejected sign-in verdict for sign-in advice. A missing door reason can
+  // indicate an older host.
+  // Check possible dispatch before transport class or remaining wire codes.
+  // Reporting an unknown outcome as unreachable invites duplicate sends. Even a
+  // keyed rerun can mint a different key.
   if (mayHaveReachedHost(err))
     return requestOutcomeUnknownCliError(err.message);
   const hostVersion = refusalHostVersions.get(err);
   const floorError = hostFloorRefusal(err.code, hostVersion);
   if (floorError !== null) return floorError;
-  // Then by class rather than by code: the transport raises its own
-  // failures as `RPC_ERROR` too, so the code cannot tell "the host answered
-  // with an error" from "nothing answered". The class can. A connection that
-  // errored, closed early or timed out is a state of the machine the command
-  // has already reported to the user, not a defect in the CLI, which is what
-  // `UNEXPECTED` tells the error reporter. The message is the transport's own
-  // and carries no host text.
+  // Both transport and resolver failures can carry RPC_ERROR. Use the class to
+  // identify unanswered requests and report the transport's own message without
+  // treating connection failures as CLI defects.
   if (err instanceof HostTransportFailureError) {
     return cliError({
       code: CLI_ERROR_CODES.HOST_UNREACHABLE,
@@ -1873,10 +1755,7 @@ function mapHostRpcError(err: HostRpcError): CliError {
       exitCode: 1,
     });
   }
-  // A person's message refused by the chat it was sent to: an agent's chat,
-  // one its host is still updating, could not check, has a kind conflict on, or
-  // could not load access facts for, or whose task is moving. The host's
-  // sentence says which; it is the person's answer, not a CLI defect.
+  // The host explains why this chat cannot accept the person's message.
   if (
     err.code === "AGENT_CHAT_READ_ONLY" ||
     err.code === "CHAT_BEING_UPDATED" ||
@@ -1900,11 +1779,7 @@ function mapHostRpcError(err: HostRpcError): CliError {
       exitCode: 1,
     });
   }
-  // The host answers these three with a typed code for a state of the
-  // person's own machine or workspace, and the message already names the
-  // remedy (restore or re-bind the folder, choose a workspace, free disk
-  // space on the host). Left to the fall-through below they became
-  // `UNEXPECTED` and were captured as CLI defects.
+  // Preserve the host's remedy for folder, workspace and disk failures.
   if (err.code === "WORKTREE_MISSING") {
     return cliError({
       code: CLI_ERROR_CODES.WORKTREE_MISSING,
@@ -1929,10 +1804,7 @@ function mapHostRpcError(err: HostRpcError): CliError {
       exitCode: 1,
     });
   }
-  // A provider the person disabled in Settings → Providers is their own
-  // setting, not a CLI defect. The host's message ("<Provider> is disabled.
-  // Enable it in Settings → Providers.") already names the remedy and is kept
-  // as the fall-through printed it.
+  // The host names the provider and the setting that enables it.
   if (err.code === "PROVIDER_DISABLED") {
     return cliError({
       code: CLI_ERROR_CODES.PROVIDER_DISABLED,
@@ -1956,13 +1828,9 @@ function mapHostRpcError(err: HostRpcError): CliError {
       exitCode: 1,
     });
   }
-  // A request that names a managed profile the host cannot use is the
-  // person's own selection and expected. The host words it as the account's
-  // state, with no id, and names it by code (`PROFILE_*`) for this client;
-  // older hosts send `RPC_ERROR` or `E_INVALID_ARGUMENT` with a fixed message,
-  // recognized by message. An account a person removed is refused under
-  // `removed-by-person` with a sentence that names its id, so it prints the
-  // missing-profile sentence instead.
+  // Older hosts use fixed profile messages under RPC_ERROR or
+  // E_INVALID_ARGUMENT. Replace removed-by-person text with the missing-profile
+  // message to hide the account ID.
   if (isRemovedProfileRefusal(err.code, err.message)) {
     return cliError({
       code: CLI_ERROR_CODES.INVALID_ARGUMENT,
@@ -2026,22 +1894,10 @@ function mapHostRpcError(err: HostRpcError): CliError {
     });
   }
   if (err.code === "INCOMPATIBLE" || err.code === "DOWNGRADE_UNSUPPORTED") {
-    // Append the recovery hint derived from the rejecting frame's
-    // `upgradeGuidance` so the user is told which side is stale and how to
-    // recover, instead of the bare protocol-skew message. The vector-aware
-    // form (with the exact per-install-vector command) lives in `traycer
-    // host doctor`; this boundary has no install vector in scope.
-    //
-    // Route through `effectiveUpgradeGuidance` so `DOWNGRADE_UNSUPPORTED`
-    // (client-newer, `fatalDetails: null`) maps to "update the host" - the
-    // SAME verdict `traycer host doctor` derives - instead of falling through
-    // null guidance to an ineffective "restart" hint.
-    //
-    // An EPOCH rejection wins over both: the host named the generation it
-    // needs and the build that provides it, which is strictly more than the
-    // two guidance booleans can express. `exitCode: 1` and no retry are
-    // unchanged and are the point - the same binary against the same host
-    // reaches the same verdict, so a reconnect is a loop.
+    // After the host version floor check, prefer the epoch's required build.
+    // Otherwise use Doctor's guidance, including a host update for
+    // DOWNGRADE_UNSUPPORTED without details. This mapper lacks the install
+    // vector. Reconnecting the same binaries cannot resolve version skew.
     const epochHint = clientCompatibilityRecoveryHint(
       err.fatalDetails?.clientCompatibilityRequirement ?? null,
     );
@@ -2087,12 +1943,9 @@ function isHostShuttingDown(err: HostRpcError): boolean {
   );
 }
 
-// Best-effort fallback: an `RPC_ERROR` whose message still indicates an access
-// denial ("...does not have access to..." / "...does not have ... permission...").
-// The primary path is the host's `FORBIDDEN` wire code (cloud 403 and
-// viewer/no-role both map there); this only catches an access denial that some
-// other code path bucketed as a generic `RPC_ERROR`, routing it to `FORBIDDEN`
-// rather than `UNEXPECTED`.
+// Cloud 403 and viewer denials use FORBIDDEN. Catch access denials under
+// RPC_ERROR too. Replace the raw text in both cases because the host's
+// message can include internal user IDs.
 function isAccessDenied(err: HostRpcError): boolean {
   return (
     err.code === "RPC_ERROR" &&
@@ -2107,23 +1960,10 @@ function retryPolicyLabel(
 }
 
 /**
- * The attestation window a call gets is a function of what it could do with an
- * attestation.
- *
- * A retrying call gets the production window: the CLI's 15s response deadline
- * is half the host's 30s post-`openAck` deadline - and a stalled host fires that
- * timer later still - so without the window every stalled host would surface an
- * ambiguous, non-retryable timeout long before it could attest that it never
- * dispatched the request, and the retry wrapper would never get its one safe
- * reason to redial a non-idempotent method.
- *
- * A `maxRetries: 0` policy has no such reason to wait. Its retry wrapper goes
- * straight to the final attempt and propagates even a valid
- * `RetryableTransportError` without redialing, so holding the socket open for an
- * attestation would only delay a failure that is already decided - exactly what
- * `callHostRpcFastFail`'s latency-bound IDE-hook callers must not pay. Keyed off
- * `maxRetries` rather than policy identity so any future no-retry policy
- * inherits the same wiring.
+ * The default 15 s response timeout can precede the host's 30 s post-openAck
+ * timeout, especially on a stalled host. Allow time for proof of no dispatch so
+ * even a non-idempotent call may retry safely. Skip the wait when maxRetries
+ * is zero because fast-fail IDE hooks cannot use the proof to redial.
  */
 function attestationWindowForPolicy(policy: TransportRetryPolicy): number {
   return policy.maxRetries === 0 ? 0 : HOST_POST_OPEN_ATTESTATION_WINDOW_MS;

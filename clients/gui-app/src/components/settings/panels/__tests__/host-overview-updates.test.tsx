@@ -721,7 +721,7 @@ describe("Overview updates — CLI floor remedy", () => {
     // a lower same-line RC offerable. This mounted negative instead catches a
     // fabricated Update now that ignores both remedy and asset eligibility.
     expect(screen.queryByRole("button", { name: "Update now" })).toBeNull();
-    expect(screen.getByRole("button", { name: "Copy command" })).toBeTruthy();
+    screen.getByRole("button", { name: "Copy command" });
   });
 
   it("retains the remedy when the stored CLI is new, with the older-copy sentence", async () => {
@@ -795,7 +795,7 @@ describe("Overview updates — CLI floor remedy", () => {
     // CLI-tools fix is not held to the in-flight rule at all — it shows
     // whenever `summary.remedy !== null`, debt or no debt — so Copy command
     // stays beside the debt sentence.
-    expect(screen.getByRole("button", { name: "Copy command" })).toBeTruthy();
+    screen.getByRole("button", { name: "Copy command" });
   });
 
   it("turns an unreadable CLI manifest into installation help", async () => {
@@ -823,9 +823,7 @@ describe("Overview updates — CLI floor remedy", () => {
     await screen.findByText(
       "Traycer couldn't determine how its command-line tools were installed on host-a.",
     );
-    expect(
-      screen.getByRole("button", { name: "Show installation help" }),
-    ).toBeTruthy();
+    screen.getByRole("button", { name: "Show installation help" });
   });
 
   it("does not offer a CLI repair for a malformed required version reason", async () => {
@@ -941,9 +939,7 @@ describe("Overview updates — CLI floor remedy", () => {
     await screen.findByText(
       "v1.3.0 is available, but host-a can't install it.",
     );
-    // Removing the authored floor-reason predicate would offer remedy copy for
-    // this withdrawn-with-hash counterexample; this negative pin must turn RED
-    // under that concrete structural-ablation.
+    // A retained hash alone cannot establish a CLI floor.
     expect(screen.queryByRole("button", { name: "Copy command" })).toBeNull();
 
     cleanup();
@@ -984,8 +980,7 @@ describe("Overview updates — CLI floor remedy", () => {
     await screen.findByText(
       "v1.3.0 is available, but host-a can't install it.",
     );
-    // Removing !entry.yanked from the summary target would expose the floor
-    // remedy for this release; these negative no-repair pins must turn RED.
+    // Yanked entries cannot supply a floor remedy.
     expect(screen.queryByRole("button", { name: "Copy command" })).toBeNull();
     expect(
       screen.queryByRole("button", { name: "Show installation help" }),
@@ -1065,6 +1060,7 @@ describe("Overview updates — CLI floor remedy", () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(30_000);
     });
+    // The recheck must restore the action within 30 seconds.
     // checks=3: the recheck (armed only while the floor is on screen) finds
     // the asset available again. The floored fix leaves, the staged Force
     // update… becomes offerable once more, and the failed line clears — the
@@ -1072,14 +1068,9 @@ describe("Overview updates — CLI floor remedy", () => {
     // Update now nor a bare answer sentence with no fix ever appears.
     await screen.findByTestId("host-overview-operation-force-update");
     const checksAfterRecovery = checks;
-    // Removing the Overview's floor recheck (`useHostOverviewUpdates`), or
-    // raising `CLI_FLOOR_RECHECK_MS` above 30s, would leave this refusal
-    // visible and fail the assertion above.
     expect(checksAfterRecovery).toBeGreaterThan(1);
     expect(screen.queryByRole("button", { name: "Update now" })).toBeNull();
-    // Removing describeUpdateFailure's live-descriptor condition and returning
-    // stored refusal text whenever refusal exists would keep both stale
-    // surfaces visible after repair; these negative recovery pins must RED.
+    // A repaired descriptor must supersede the stored refusal.
     await waitFor(() => {
       expect(screen.queryByRole("button", { name: "Copy command" })).toBeNull();
       expect(screen.queryByTestId("host-overview-update-failure")).toBeNull();
@@ -1344,10 +1335,7 @@ describe("Overview updates — CLI floor remedy", () => {
         rendered.result.current.summary.attemptFailureDescription,
       ).toContain(scenario.expected);
       // Missing required field/reason version must take the unknown branch,
-      // never interpolate a fabricated null or undefined requirement. Removing
-      // floor.requiredCliVersion's null guard would instead produce a rejected
-      // `null` requirement; this negative text pin must turn RED under that
-      // concrete ablation.
+      // never interpolate a fabricated null or undefined requirement.
       expect(
         rendered.result.current.summary.attemptFailureDescription,
       ).not.toContain("null");
@@ -1590,7 +1578,7 @@ describe("Overview updates — CLI floor remedy", () => {
     // Skipping floor acceptance after the unusable preferred stable would
     // remove this selected RC remedy; with no installable fallback, it would
     // not expose Update now. This visible npm-floor pin must turn RED.
-    expect(screen.getByRole("button", { name: "Copy command" })).toBeTruthy();
+    screen.getByRole("button", { name: "Copy command" });
     expect(screen.queryByRole("button", { name: "Update now" })).toBeNull();
   });
 });

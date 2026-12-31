@@ -337,18 +337,8 @@ export function installCacheStorage(): {
 }
 
 export function createDeferredResponse(): DeferredResponse {
-  const state: { resolve: (response: Response) => void } = {
-    resolve: () => undefined,
-  };
-  const promise = new Promise<Response>((resolve) => {
-    state.resolve = resolve;
-  });
-  return {
-    promise,
-    resolve: (response) => {
-      state.resolve(response);
-    },
-  };
+  const { promise, resolve } = Promise.withResolvers<Response>();
+  return { promise, resolve };
 }
 
 /**

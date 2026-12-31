@@ -130,7 +130,6 @@ describe("adversarial: detectShells never throws under hostile filesystems", () 
 
     const detected = await detectShells();
     expect(detected.map((s) => s.path)).toContain("/usr/bin/bash");
-    // The default appears exactly once despite /usr/bin repeating in PATH.
     expect(detected.filter((s) => s.path === "/bin/zsh")).toHaveLength(1);
   });
 
@@ -161,11 +160,8 @@ describe("adversarial: listShells dedupe against hostile config entries", () => 
     process.env.SHELL = "/bin/zsh";
     process.env.PATH = "/usr/bin";
     world.files.set("/bin/zsh", true);
-    // Two identical remembered entries for the same non-detected path. The
-    // store's own writes can never produce this (upsert dedupes), but a
-    // hand-edited config.json can - the schema accepts it. The contract for
-    // listShells says the merged list is deduped; here it is not deduped
-    // against itself, so the picker would show two identical removable rows.
+    // Upserts dedupe, but the schema accepts hand-edited duplicates.
+    // The merged picker must still offer a single removable row.
     writeConfig([
       { path: "/opt/custom/mysh", args: null },
       { path: "/opt/custom/mysh", args: null },
@@ -173,8 +169,6 @@ describe("adversarial: listShells dedupe against hostile config entries", () => 
 
     const list = await listShells();
     const rows = list.filter((s) => s.path === "/opt/custom/mysh");
-    // Contract expectation would be exactly one row. The implementation returns
-    // two because entryRows are not deduped among themselves.
     expect(rows).toHaveLength(1);
   });
 

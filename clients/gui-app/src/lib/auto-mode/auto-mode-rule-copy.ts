@@ -163,16 +163,13 @@ export const GENERIC_TOOL_NAMES: ReadonlySet<string> = new Set([
   "command",
   "cmd",
   "exec",
-  "execute",
   "run",
   "run_command",
   "tool",
   "apply_patch",
   "file_change",
   "permissions",
-  "edit",
   "write",
-  "read",
   "task",
 ]);
 

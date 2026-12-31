@@ -11,10 +11,6 @@ import { markRegistrationCommitted } from "../cli-invocation-record";
 // `runWithLeaseAtServiceSpawnEdge`, the call launches nothing after all:
 // cancel the published lease instead of waiting for a spawn. Outside any
 // scope, a no-op.
-//
-// RED-FIRST against the pre-R3 snapshot: `withdrawServiceSpawnEdge` does not
-// exist there, so importing it is `undefined` and calling it throws
-// "withdrawServiceSpawnEdge is not a function".
 
 function makeLease(): ServiceSpawnEdgeLease & {
   readonly waitForSpawnMock: Mock<() => Promise<void>>;
@@ -63,10 +59,7 @@ describe("withdrawServiceSpawnEdge", () => {
     expect(() => withdrawServiceSpawnEdge()).not.toThrow();
   });
 
-  // R5 §48: a `start` that withdrew and THEN threw a registration-committed
-  // error still has no child coming - the withdraw already said so. The
-  // catch block's `didServiceRegistrationCommit` branch does not consult the
-  // withdrawal flag, so it waits for a spawn anyway.
+  // Withdrawal means no child is coming even if registration committed.
   it("48: a withdraw followed by a registration-committed throw does NOT enter waitForSpawn, and cancels once", async () => {
     const lease = makeLease();
     const publish = vi.fn(async () => lease);

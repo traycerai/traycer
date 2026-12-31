@@ -39,7 +39,7 @@ function member(overrides: Partial<MembersListMember>): MembersListMember {
   };
 }
 
-/** NEW-154-2: the row, the preview and the toast call one person one name. */
+/** The row, the preview and the toast call one person one name. */
 describe("one name everywhere", () => {
   it("names the row by name with the email on its sub-line", () => {
     const row = member({});
@@ -83,7 +83,7 @@ describe("one name everywhere", () => {
   });
 });
 
-/** NEW-154-26: the roles notice says whether anyone's access actually changed. */
+/** The roles notice says whether anyone's access actually changed. */
 describe("legacyRoleNotice", () => {
   it("says every member already could edit when nobody gained editing", () => {
     expect(legacyRoleNotice("Acme", [])).toBe(
@@ -155,7 +155,7 @@ describe("role changes that need a confirm", () => {
   });
 });
 
-/** NEW-154-24: one standing line for a read-only configuration, on every page. */
+/** One standing line for a read-only configuration, on every page. */
 describe("seeButNotChangeLine", () => {
   it("says what the reader can and cannot do", () => {
     expect(seeButNotChangeLine("Acme")).toBe(

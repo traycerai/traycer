@@ -98,12 +98,6 @@ export type ComposerImagePreparation =
  * the source bytes whenever they are already under the OUTPUT ceiling — the
  * only limit that is hard downstream — and refuses only when they are not.
  * Nothing that fits is ever dropped, and nothing over the ceiling is ever sent.
- *
- * That fallback is also the ONLY producer of `byHashEligible: false`, which is
- * what makes the flag decidable here and nowhere else: the preparer's success
- * path sniffed the payload and re-encoded (or passed through) one of the four
- * canonical raster formats, while the fallback carries bytes nothing has
- * classified under a MIME string the caller merely declared.
  */
 export async function prepareComposerImageBytesOrRefuse(
   session: ImagePreparationSession,
@@ -124,10 +118,6 @@ export async function prepareComposerImageBytesOrRefuse(
         fileName: prepared.fileName,
         mimeType: prepared.mimeType,
         byteLength: prepared.byteLength,
-        // `PreparedImage.mimeType` is a `CanonicalImageMimeType`, so every
-        // success here is one of the four formats the host models - the
-        // eligibility list and the preparer's output alphabet are the same set,
-        // by type, not by a literal repeated on both sides.
         byHashEligible: true,
       },
     };

@@ -7,6 +7,7 @@ import {
   DEFAULT_SIDEBAR_WIDTH_PX,
   MAX_SIDEBAR_WIDTH_PX,
   MIN_SIDEBAR_WIDTH_PX,
+  botsOrderingOf,
   isChatFilterActive,
   isLeftPanelSwitchedOff,
   matchesChatOwnershipFilter,
@@ -145,6 +146,7 @@ function resetStore(): void {
     acknowledgedRootCreatePendingByEpicPanel: {},
     chatFilterByEpicId: {},
     chatArchiveVisibilityByEpicId: {},
+    botsOrderingByEpicId: {},
   });
 }
 
@@ -253,14 +255,14 @@ describe("useLeftPanelStore", () => {
         activePanelIdByTabId: {},
         mainCollapsedByTabId: {},
         sidebarWidthPx: DEFAULT_SIDEBAR_WIDTH_PX,
-        // A stack's split and its per-section collapse persist here (L-166);
-        // both are empty until the user drags a handle or presses a chevron.
+        // These maps stay empty until the first collapse or resize.
         panelSectionCollapsedByPanelId: {},
         panelSectionWeightsByPanelId: {},
         chatFilterByEpicId: {},
         chatArchiveVisibilityByEpicId: {},
         chatSortByEpicId: {},
         artifactSortByEpicId: {},
+        botsOrderingByEpicId: {},
       },
       version: 4,
     });
@@ -309,10 +311,8 @@ describe("useLeftPanelStore", () => {
     );
   });
 
-  // Bug #1: a horizontal rail reports its own unclamped content width
-  // (`sidebar-rail-width-store.ts`) as it mounts, so the one global width
-  // every tab shares can never land narrower than whichever mounted tab
-  // currently needs the most room - the icons used to clip past that point.
+  // The widest mounted rail raises the shared width floor to avoid
+  // clipping icons, up to the sidebar's maximum width.
   it("widens the floor to match the widest mounted rail's reported width", () => {
     useSidebarRailWidthStore.getState().setRailNaturalWidthPx("tab-a", 260);
 
@@ -493,17 +493,12 @@ describe("useLeftPanelStore", () => {
   });
 
   it("keeps an open Comments panel when another window writes", async () => {
-    // The Comments panel is a transient reveal that `partialize` deliberately
-    // never persists, so a remote blob CANNOT carry it. Before the merge guard,
-    // another window resizing its sidebar replaced the live map with one that
-    // by construction had no Comments entry, and the user's open panel became
-    // Chats for a reason they could not see.
+    // Comments is transient. A remote write must preserve it even though
+    // partialize excludes it.
     useLeftPanelStore.getState().setActivePanelId("tab-a", "comments");
     // The map is in the blob, exactly as the other window wrote it: that window
     // had no Comments panel open, so `partialize` gave it an entry-less map.
-    // Omitting the key entirely would let the OLD shallow merge pass too - the
-    // local map would survive for want of anything to replace it - so the
-    // regression would go unwatched.
+    // Omitting the key would let a shallow merge pass by accident.
     window.localStorage.setItem(
       PERSIST_KEY,
       JSON.stringify({
@@ -600,6 +595,49 @@ describe("useLeftPanelStore", () => {
     expect(readPersistedLeftPanelState().state).not.toHaveProperty(
       "artifactFilterByEpicId",
     );
+  });
+
+  it("reads a stored Bots ordering it cannot read as Custom", async () => {
+    window.localStorage.setItem(
+      PERSIST_KEY,
+      JSON.stringify({
+        state: {
+          botsOrderingByEpicId: {
+            "epic-field": { field: "priority", direction: "asc" },
+            "epic-direction": { field: "name", direction: "sideways" },
+            "epic-shape": "name",
+            "epic-kept": { field: "name", direction: "asc" },
+          },
+        },
+        version: 4,
+      }),
+    );
+
+    await useLeftPanelStore.persist.rehydrate();
+
+    const state = useLeftPanelStore.getState();
+    expect(
+      ["epic-field", "epic-direction", "epic-shape", "epic-kept"].map(
+        (epicId) => botsOrderingOf(state, epicId),
+      ),
+    ).toEqual([null, null, null, { field: "name", direction: "asc" }]);
+  });
+
+  // The retired Threads list's sort says nothing about how bots are ordered.
+  it("leaves the Bots list in Custom for a task with an old chat sort", async () => {
+    window.localStorage.setItem(
+      PERSIST_KEY,
+      JSON.stringify({
+        state: {
+          chatSortByEpicId: { "epic-a": { field: "name", direction: "asc" } },
+        },
+        version: 4,
+      }),
+    );
+
+    await useLeftPanelStore.persist.rehydrate();
+
+    expect(botsOrderingOf(useLeftPanelStore.getState(), "epic-a")).toBeNull();
   });
 
   it("matches viewer ownership for Mine and Others", () => {
@@ -841,14 +879,8 @@ describe("useLeftPanelStore", () => {
   });
 
   it("takes the pick OUT of the delta when a panel goes back on its own rule", () => {
-    // `null` is how the menu says "this matches the panel's own rule again".
-    // It is the absence of a pick, not a pick of Automatic, so it REMOVES the
-    // answer rather than recording one (L-133, L-150(3)).
-    //
-    // What that buys is the day a preset sets a rail region to `shown` or
-    // `hidden`: a recorded `auto` would be a real pick pinning the panel
-    // against that preset, and "Reset panel visibility" would write nine of
-    // them for a user who had overridden one.
+    // Null removes a pick. Recording Automatic instead would override a
+    // preset that explicitly shows or hides the panel.
     setRailVisibilityOverride("pull-requests", true);
     setRailVisibilityOverride("terminals", false);
     setRailVisibilityOverride("pull-requests", null);

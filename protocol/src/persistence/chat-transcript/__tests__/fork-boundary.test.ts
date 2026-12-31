@@ -45,11 +45,8 @@ const NO_EVENTS: readonly ChatEvent[] = [];
 /*
  * These build FULL blocks rather than relying on the schema's defaults to fill
  * the gaps. The fixtures are typed `ContentBlock` - the schema's OUTPUT type -
- * so every field a parsed block carries has to be here. That is not pedantry:
- * the first version of these helpers was typed `ReturnType<typeof textBlock>`,
- * which infers the shape from whatever the literal happens to contain, so an
- * incomplete fixture type-checked against itself and asserted nothing about
- * agreeing with a real block. Naming the concrete type is what surfaced it.
+ * so every field a parsed block carries has to be here. Inferring the
+ * type from the fixture itself would hide missing fields.
  */
 function textBlock(blockId: string, timestamp: number): ContentBlock {
   return {

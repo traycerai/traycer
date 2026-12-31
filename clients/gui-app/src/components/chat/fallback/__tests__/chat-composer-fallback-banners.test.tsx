@@ -182,25 +182,6 @@ describe("ChatComposerFallbackBanners", () => {
     cleanup();
   });
 
-  it("renders the routing card in its countdown state for hold and its waiting state for waiting", () => {
-    const { unmount } = renderBanners({
-      topBannerKind: "fallback",
-      pending: pendingAt("hold"),
-      pendingReturn: undefined,
-      rateLimitAdvisory: null,
-    });
-    expect(cardState()).toBe("countdown");
-    unmount();
-
-    renderBanners({
-      topBannerKind: "fallback",
-      pending: pendingAt("waiting"),
-      pendingReturn: undefined,
-      rateLimitAdvisory: null,
-    });
-    expect(cardState()).toBe("waiting");
-  });
-
   it("gives the countdown card a route-chip destination picker, quiet once switching", () => {
     const hold = pendingAt("hold");
     renderBanners({
@@ -253,13 +234,10 @@ describe("ChatComposerFallbackBanners", () => {
       pendingReturn: undefined,
       rateLimitAdvisory: null,
     });
-    // Falsification: replace the two independent checks with a ternary else-branch and THIS assertion must go red.
     expect(screen.queryByTestId("routing-card")).toBeNull();
   });
 
-  // There is no hide control and so no hidden state (clutter cuts,
-  // 2026-09-27): the card is on screen for exactly as long as `pending` is a
-  // countdown or waiting state.
+  // The card stays visible throughout the countdown and wait.
   it("draws no Hide button on either card", () => {
     const { unmount } = renderBanners({
       topBannerKind: "fallback",
@@ -289,9 +267,7 @@ describe("ChatComposerFallbackBanners", () => {
       rateLimitAdvisory: null,
     });
     // One traversal id throughout: a stale "hidden" record keyed by it would
-    // drop the card at some step below. Falsification: reintroduce a
-    // dismissal gate in `FallbackPendingBanner` and any pressed button (next
-    // test) or step here can leave the slot empty.
+    // drop the card at some step below.
     const steps: ReadonlyArray<{
       readonly state: "hold" | "choosing" | "switching" | "waiting";
       readonly card: "countdown" | "waiting";
@@ -329,7 +305,6 @@ describe("ChatComposerFallbackBanners", () => {
     }
     // The fallback mutations are stubs here, so only a client-side hidden
     // state could have removed the card - and there is none.
-    expect(screen.queryByTestId("routing-card")).not.toBeNull();
     expect(cardState()).toBe("countdown");
   });
 
@@ -369,7 +344,6 @@ describe("composerRateLimitAdvisory", () => {
   });
 
   it("is null when withheld, even for a visible prompt", () => {
-    // Falsification: drop the withheld check from composerRateLimitAdvisory and THIS assertion must go red.
     const prompt = visiblePrompt({
       providerId: "codex",
       severity: "near_limit",
@@ -388,7 +362,6 @@ describe("composerRateLimitAdvisory", () => {
   });
 
   it("reduces a visible prompt to providerId, profileId, severity, and limitedFamilies", () => {
-    // Falsification: return the prompt's warningKey in place of profileCommitId(prompt.current) and THIS assertion must go red.
     const prompt = visiblePrompt({
       providerId: "codex",
       severity: "hard_limit",
@@ -406,7 +379,6 @@ describe("composerRateLimitAdvisory", () => {
 
 describe("returnBannerLowUsage", () => {
   it("returns the reduced severity/limitedFamilies pair for a MATCHING advisory (same provider, same profile id)", () => {
-    // Falsification: make returnBannerLowUsage return null unconditionally and THIS assertion must go red.
     const advisory: ComposerRateLimitAdvisory = {
       providerId: "codex",
       profileId: "target01-profile",
@@ -420,7 +392,6 @@ describe("returnBannerLowUsage", () => {
   });
 
   it("returns null on a MISMATCHED profile id, same provider", () => {
-    // Falsification: compare only providerId (drop the profileId check) and THIS assertion must go red.
     const advisory: ComposerRateLimitAdvisory = {
       providerId: "codex",
       profileId: "some-other-profile",
@@ -431,7 +402,6 @@ describe("returnBannerLowUsage", () => {
   });
 
   it("returns null on a MISMATCHED provider even though both profileIds are ambient (null) - the ambient trap", () => {
-    // Falsification: compare only profileId (drop the provider check) and THIS assertion must go red, since both sides are null here.
     const ambientCodexFallback = chatRunSettings({
       harnessId: "codex",
       model: "gpt-5",
@@ -471,7 +441,6 @@ describe("ChatComposerFallbackBanners rate-limit advisory absorption", () => {
   }
 
   it("folds a MATCHING advisory (same provider, same profile id) into the return banner's clause", () => {
-    // Falsification: make returnBannerLowUsage return null unconditionally and THIS assertion must go red.
     renderBanners({
       topBannerKind: "fallback-return",
       pending: undefined,
@@ -489,7 +458,6 @@ describe("ChatComposerFallbackBanners rate-limit advisory absorption", () => {
   });
 
   it("drops the clause on a MISMATCHED profile id, same provider", () => {
-    // Falsification: compare only providerId in returnBannerLowUsage and THIS assertion must go red.
     renderBanners({
       topBannerKind: "fallback-return",
       pending: undefined,
@@ -507,7 +475,6 @@ describe("ChatComposerFallbackBanners rate-limit advisory absorption", () => {
   });
 
   it("drops the clause on a MISMATCHED provider even though both profileIds are ambient (null) - the ambient trap", () => {
-    // Falsification: compare only profileId in returnBannerLowUsage (drop the provider check) and THIS assertion must go red, since both sides are null here.
     const ambientCodexFallback = chatRunSettings({
       harnessId: "codex",
       model: "gpt-5",

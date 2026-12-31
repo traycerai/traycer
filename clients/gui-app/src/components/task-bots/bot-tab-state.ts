@@ -118,14 +118,9 @@ export interface ThreadTabState {
 export type ThreadTabStates = ReadonlyMap<string, ThreadTabState>;
 
 /**
- * The rolled-up states of a task's threads, from the summaries its Bots panel
- * rows read, so a thread's desktop canvas tab reflects child workers just as
- * its side-panel row does. `activity` and `workerFailedHostIds` are read from
- * child workers alone so the thread's own awareness cannot override its
- * session's running state, its own terminal failure is not promoted to
- * non-terminal, and cross-host worker failures stay scoped to the worker's
- * host; threads with idle workers, no prompt, and no worker failure are
- * omitted.
+ * Use child activity and failures from the Bots panel's summaries so
+ * the thread's own status stays separate. Omit a thread when its workers
+ * are idle and there is no prompt or worker failure.
  */
 export function threadTabStates(
   bots: ReadonlyArray<TaskBotSummary>,

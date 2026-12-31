@@ -120,16 +120,10 @@ function DesktopRemedyCheck(props: {
   readonly checkOnMount: boolean;
 }): ReactNode {
   const { bridge, label, checkOnMount } = props;
-  // The mount check is the SAME guarded one the client-update dialog runs,
-  // for the same reason (see `useUpdateCheckOnBlockingMount`): the rendered
-  // snapshot this remedy was derived from is the store's placeholder on the
-  // first commit - `idle`, never checked - whatever main actually holds, so
-  // deciding from it fired a check on every mount; and a MANUAL check
-  // publishes "Checking…" then "up to date" into the app-wide snapshot every
-  // other surface reads, popping toasts from a settings pane. The guarded
-  // hook reads the bridge's authoritative snapshot, asks only an updater
-  // that has never been asked, once per mount, with automatic intent. The
-  // button below is the user's own manual check.
+  // The first render can show an idle placeholder. Read the bridge snapshot
+  // at most once per mount. Check automatically only when idle with no
+  // recorded check and no install in progress. Reserve manual intent for
+  // the button because it triggers app-wide toasts.
   useUpdateCheckOnBlockingMount(checkOnMount ? bridge : null);
   if (label === null) return null;
   return (

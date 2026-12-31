@@ -25,8 +25,6 @@ type UpdateChatRunSettingsMutateAsync = (
 const chains = new Map<string, Promise<ChatRunSettings | null>>();
 const pending = new Map<string, UpdateChatRunSettingsRequestV13>();
 
-/** Test-only: number of chats with a chain currently tracked (idle chats are
- *  removed once their chain settles - see the module comment above). */
 export function __chainCountForTests(): number {
   return chains.size;
 }

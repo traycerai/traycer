@@ -24,7 +24,6 @@ export function SidebarReparentRowDropWrapper(props: {
   readonly panelId: RootCreatePanelId;
   readonly children: ReactNode;
   readonly contextMenu: ReactNode | null;
-  /** `SidebarRowMenuHost`'s. */
   readonly pressOpensMenu: boolean;
 }) {
   const { epicId, viewTabId, nodeId, panelId } = props;

@@ -9,8 +9,8 @@ import type {
   PrSourceStatus,
 } from "@traycer/protocol/host/pr-schemas";
 import {
-  appendBlocksToNewConversationDraft,
-  appendQuoteToDraft,
+  attachPrQuoteToChatDraft,
+  attachPrQuoteToNewConversationDraft,
 } from "@/components/chat/quote/append-quote-to-draft";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
@@ -67,16 +67,9 @@ const PR_DETAIL_REFRESH_TIMEOUT_MS = 10_000;
  * The shell is a TWO-COLUMN ROW, not a centred column with the card parked
  * beside it.
  *
- * Three geometries were tried before this one, and each failed the same way -
- * by insisting the reading column stay centred in something:
- *
- * 1. Card overlaying a symmetric gutter. Needed BOTH gutters wide enough, so
- *    the threshold sat near real window widths and the card never appeared.
- * 2. Same, with the card shrunk to 224px to drag the threshold down. Appeared,
- *    but too narrow to read - branch names broke mid-word.
- * 3. Card in a reserved right band, column centred in what was left. The card
- *    was full width again, but centring in the remainder pushed the column
- *    RIGHT, opening a ~195px hole between the prose and the card.
+ * Symmetric gutters need too much width, and shrinking the card to fit
+ * breaks branch names mid-word. Centering the column in the remaining
+ * space leaves too large a gap before the card.
  *
  * A flex row has none of those failure modes: the column takes the space that
  * is actually there, the gap is a gap and not a leftover, and the card is a
@@ -149,9 +142,7 @@ export function PrDetailBody(props: {
         />
       );
     }
-    // Invariant 6: this spinner had no end. The tile's reachability gate
-    // catches a host the directory dropped; a host that stays listed while its
-    // detail stream never delivers landed exactly here, forever.
+    // A host can stay listed yet never deliver a detail frame.
     return (
       <BoundedTileLoad
         hostId={detailTabHostId}
@@ -216,17 +207,8 @@ export function PrDetailBody(props: {
 }
 
 /**
- * The loaded view: a document (header, tabs, content) inside a centred reading
- * column, with the context card overlaying the gutter that column already
- * leaves empty.
- *
- * The card OVERLAYS rather than reserves. A reserved band would pad the pane
- * and shift the column, so the card's presence and absence would produce two
- * different layouts; overlaying dead space means the column renders identically
- * either way and toggling the card costs no reflow. It also cannot cover a
- * row's Send to button, because the column ends before the gutter starts.
- *
- * Inside that gutter the card is `sticky`, not pinned to the top: on a PR with
+ * The card has its own column so it cannot cover a row's Send to button.
+ * It stays sticky as the document scrolls. On a PR with
  * a long description the reader is several screens down by the time they want
  * to know what is blocking it, and a card that scrolled away would be visible
  * exactly when it is least needed.
@@ -305,15 +287,15 @@ function PrDetailLoaded(props: {
    */
   const sendQueueItem = (item: PrAttentionItem, chatId: string): void => {
     recipients.storeTarget(chatId);
-    appendQuoteToDraft({ epicId: props.epicId, chatId }, queueItemQuote(item));
+    attachPrQuoteToChatDraft(
+      { epicId: props.epicId, chatId },
+      queueItemQuote(item),
+    );
     revealChat(chatId);
   };
 
   const sendQueueItemToNewBot = (item: PrAttentionItem): void => {
-    appendBlocksToNewConversationDraft(props.epicId, [
-      queueItemQuote(item),
-      { type: "paragraph" },
-    ]);
+    attachPrQuoteToNewConversationDraft(props.epicId, queueItemQuote(item));
     openNewConversationModal({
       epicId: props.epicId,
       tabId: props.viewTabId,
@@ -332,7 +314,7 @@ function PrDetailLoaded(props: {
     return {
       recipientTitle: target.title,
       quote: (fact) =>
-        appendQuoteToDraft(
+        attachPrQuoteToChatDraft(
           { epicId: props.epicId, chatId: target.chatId },
           buildQuote(fact),
         ),
@@ -493,11 +475,8 @@ function resolvePrDetailBannerState(
  * as its stalest section. Files, commits and review threads are independently
  * timestamped protocol sections, so a cached/mixed frame with differing
  * section freshness is reported honestly rather than trusting one heavy
- * timestamp everywhere.
- *
- * Every section carrying an `observedAt` belongs here. Omitting one lets the
- * header claim the view is fresher than its stalest visible content actually
- * is, which is the exact dishonesty this hint exists to prevent.
+ * timestamp everywhere. Include every new section with an `observedAt`
+ * so a stale section cannot escape the header's freshness check.
  */
 function oldestObservedAt(data: PrDetailSubscriptionData): number | null {
   return [

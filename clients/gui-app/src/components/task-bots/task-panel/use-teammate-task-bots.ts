@@ -73,7 +73,6 @@ export function useTeammateThreadsOfOwnBots(epicId: string): ThreadsOfOwnBots {
 
 const NO_KEYS: ReadonlySet<string> = new Set();
 
-/** What the keys of a chat's record are made of. */
 function sameRecordKeys(left: ChatProjection, right: ChatProjection): boolean {
   return left.userId === right.userId && left.hostId === right.hostId;
 }
@@ -128,10 +127,7 @@ function makeRecordedChatKeysReader(
   };
 }
 
-/**
- * The same set until a chat is added or removed: a new title makes no new one.
- * With no task it follows no chats.
- */
+/** Title edits preserve the set. With no task, follow no chats. */
 function useRecordedChatKeys(taskId: string): ReadonlySet<string> {
   const select = useMemo(() => makeRecordedChatKeysReader(taskId), [taskId]);
   return useMaybeEpicStoreWhen(select, NO_KEYS, taskId.length > 0);

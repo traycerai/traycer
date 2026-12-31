@@ -4,11 +4,8 @@ import { createHostReconnectEngine } from "@traycer-clients/shared/host-client/h
 import { useCloudCapabilityRestored } from "@/hooks/host/use-cloud-capability-restored";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
-/**
- * This suite mounts hooks, and gui-app has no automatic RTL cleanup - an
- * un-unmounted hook keeps its store subscription and answers the NEXT test's
- * writes. `cleanup()` is what makes each case independent.
- */
+// This suite has no automatic RTL cleanup. Unmount hooks so they cannot
+// respond to the next test's store writes.
 afterEach(() => {
   cleanup();
   useAuthStore.setState({ status: "signed-out" });
@@ -29,13 +26,8 @@ describe("useCloudCapabilityRestored", () => {
     expect(onRestored).toHaveBeenCalledTimes(1);
   });
 
-  /**
-   * The property the pacer's backoff depends on. `clearStreak` releases a
-   * streak wholesale, so a trigger that fires on every store write while the
-   * session merely STAYS authorized would clear on each rebuild attempt and
-   * disable pacing entirely - restoring the hot rebuild loop with a wake in
-   * front of it. Only the transition may fire.
-   */
+  // Clear backoff only on transition to authorized. Resetting on every
+  // store write while authorized would defeat rebuild pacing.
   it("stays silent on writes that leave the capability already authorized", () => {
     const onRestored = vi.fn();
     act(() => {
@@ -62,14 +54,11 @@ describe("useCloudCapabilityRestored", () => {
     });
     renderHook(() => useCloudCapabilityRestored(onRestored));
 
-    // true -> false: the demotion is what CAUSES the streak, not what releases
-    // it.
+    // Demotion closes remote sessions and can start a backoff streak.
+    // Even unverified sessions with local access lack cloud authorization.
     act(() => {
       useAuthStore.setState({ status: "unverified" });
     });
-    // false -> false: `unverified` and `signing-in` both admit the local plane
-    // but authorize no cloud capability, so moving between them restores
-    // nothing.
     act(() => {
       useAuthStore.setState({ status: "signed-out" });
     });
@@ -117,13 +106,8 @@ describe("useCloudCapabilityRestored", () => {
     expect(onRestored).not.toHaveBeenCalled();
   });
 
-  /**
-   * End-to-end coverage, with the REAL pacer rather than a spy: a demotion
-   * walks the streak to its ceiling on one endpoint, and the promotion back
-   * has to make the very next rebuild immediate. Asserting the delay - not
-   * that a callback ran - is what makes this about the dark window a person
-   * actually sees.
-   */
+  // Check the real pacer's next delay after clearing a ceiling streak.
+  // A callback alone wouldn't prove the next rebuild can run immediately.
   it("releases a real pacer's ceiling backoff so the rebuild after verification is instant", () => {
     const pacer = createHostReconnectEngine().createRebuildPacer();
     let rebuilds = 0;
@@ -137,8 +121,7 @@ describe("useCloudCapabilityRestored", () => {
     });
     renderHook(() => useCloudCapabilityRestored(onRestored));
 
-    // The demotion force-closes the held session; every rebuild under the
-    // withdrawn capability dies on the same endpoint.
+    // Repeated failures on one endpoint drive its delay to the ceiling.
     act(() => {
       useAuthStore.setState({ status: "unverified" });
     });
@@ -151,8 +134,7 @@ describe("useCloudCapabilityRestored", () => {
       expect(pacer.nextRebuildDelayMs(t)).toBe(expected);
     }
 
-    // Verification returns. The transport key never moved and no client ever
-    // lived long enough, so without the wake this pacer still answers 30_000.
+    // Neither a new endpoint nor a long-lived client reset the delay.
     act(() => {
       useAuthStore.setState({ status: "signed-in" });
     });

@@ -40,11 +40,8 @@ import {
  *
  * Each entry describes the on-disk shape of a logical record type:
  *
- * - `epic` - the local on-disk epic document at V200. Legacy pre-V200
- *   shapes live as hand-rolled TS interfaces + migrations inside the host
- *   (the external Traycer Host); protocol keeps
- *   the current record authority aligned to the live V200 / 2.0.0 line
- *   instead of rebasing it to 1.0.
+ * - `epic` - this registry defines the current on-disk epic document. The
+ *   host owns the interfaces and migrations for legacy pre-V200 shapes.
  * - `room-metadata` - Tiptap Cloud Yjs room metadata stored at
  *   `doc.getMap("meta")`. Lives independently of the epic record because
  *   clients read it before interpreting the rest of the room.
@@ -61,8 +58,7 @@ import {
  *
  * Cloud-catalog / task-ref / workspace-association caches are owned by
  * the cloud data client (internal, not in this repo) and are NOT versioned
- * here. Phases were folded into epics in Traycer 3.0, so there is no
- * `phase-light` record here either.
+ * here.
  *
  * Compatibility rules and the frozen epic-schema review workflow live in
  * `COMPATIBILITY.md` beside this registry.

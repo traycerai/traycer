@@ -1468,9 +1468,6 @@ export interface DesktopStateRemovalRegistration {
   readonly service: DesktopStateService;
   readonly admissions: DesktopStateAdmissions;
   readonly bus: AuthBus | null;
-  readonly captureInvoke?: (
-    invoke: (channel: string, ...args: unknown[]) => Promise<unknown>,
-  ) => void;
   onAccountRetired(retirement: DesktopAccountRetirement): void;
 }
 
@@ -1489,10 +1486,6 @@ export function registerDesktopStateRemovalIpcFor(
   args: DesktopStateRemovalRegistration,
 ): () => void {
   const disposeFns: Array<() => void> = [];
-  const invokeHandlers = new Map<
-    string,
-    (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown
-  >();
   const registry = {
     getRecordByWebContentsId: () => null,
     getRecordById: () => null,
@@ -1506,9 +1499,7 @@ export function registerDesktopStateRemovalIpcFor(
     authSession: args.session,
     windowRegistry: registry,
     disposeFns,
-    handleInvoke: (channel, handler) => {
-      invokeHandlers.set(channel, handler);
-    },
+    handleInvoke: () => undefined,
     handleSync: () => undefined,
     fanOut: (channel, payload) => {
       if (channel === RunnerHostEvent.authAccountRetired) {
@@ -1524,15 +1515,6 @@ export function registerDesktopStateRemovalIpcFor(
     safeSendToWindow: () => false,
   };
   registerDesktopStateIpc(bridge, args.service, args.admissions, null);
-  args.captureInvoke?.((channel, ...payload) =>
-    Promise.resolve().then(() => {
-      const handler = invokeHandlers.get(channel);
-      if (handler === undefined) {
-        throw new Error(`desktop-state handler missing for ${channel}`);
-      }
-      return handler({ sender: { id: 1 } } as IpcMainInvokeEvent, ...payload);
-    }),
-  );
   return () => {
     while (disposeFns.length > 0) {
       const disposeFn = disposeFns.pop();
@@ -1732,14 +1714,6 @@ export function registerMainAuthIpc(
       throw new Error("invalid local auth restore result");
     },
   };
-}
-
-export function mainInvokeEvent(): DeviceFlowInvokeEvent {
-  const sender = Object.assign(new EventEmitter(), {
-    id: 101,
-    isDestroyed: () => false,
-  });
-  return { sender };
 }
 
 export function authPresentation(

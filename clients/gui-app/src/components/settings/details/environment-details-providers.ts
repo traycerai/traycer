@@ -73,18 +73,10 @@ function hostStatus(
     reason: notAppliedReason(host, itemKind),
     at: host.at,
     lastReportedAt: host.lastReportedAt,
-    recovery:
-      host.state === "not_used"
-        ? null
-        : recoveryForHost(host.state, host.reason, host.hostId, itemKind),
+    recovery: recoveryForHost(host.state, host.reason, host.hostId, itemKind),
   };
 }
 
-/**
- * The drawer's `Now`: `<n> not applied on <host>` while a host reports an
- * item it couldn't apply, `Applying on <host>…` while one has an item on its
- * way, else `Applied on <n> hosts`.
- */
 export function detailsNowSummary(hosts: readonly DetailsHostStatus[]): string {
   const usedHosts = hosts.filter((host) => host.state !== "not_used");
   const failed = usedHosts.find(
@@ -123,8 +115,8 @@ function detailsHistory(history: HistoryResponse): DetailsHistory {
 
 /**
  * A member's `Now`, which is about a person and names no host: `Removing`
- * while their removal is pending (Q3 retired the per-host wait on a member
- * receipt), else the role they hold, since when, and who changed it.
+ * while removal is pending, otherwise their role, since when and who
+ * changed it, when known.
  *
  * The role comes from the subject, not from the read: a member's change entry
  * is `put` / `delete` with the role inside the item's value, and

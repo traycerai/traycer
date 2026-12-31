@@ -50,12 +50,8 @@ import {
 /**
  * Whether every read the billing answer depends on has settled.
  *
- * Extracted for the complexity ceiling, like its neighbour below, but the
- * grouping is real: these are exactly the reads whose PENDING state must
- * publish `null` rather than a guess, and keeping them in one predicate (with
- * the catalog half in {@link nativeJudgeQuestionDecided}) is what stops a later
- * edit from adding a read to the hook and forgetting one of the places
- * readiness is decided.
+ * Keep required reads together so a pending input yields null. See
+ * {@link nativeJudgeQuestionDecided} for the catalog checks.
  *
  * `isProviderNative` is an OR rather than a requirement: a provider running its
  * own classifier needs no judge record, which is what lets a host without
@@ -108,7 +104,7 @@ function nativeJudgeQuestionDecided(input: {
 /**
  * The ROWS the judge harness currently lists, or `undefined` while the catalog
  * has not answered - the value {@link judgeModelUnavailable} reads as "cannot
- * say". Extracted for the complexity ceiling, same reason as its neighbours.
+ * say".
  *
  * Rows, not slugs. A slug list cannot answer whether the catalog covers the
  * stored slug: a row also matches through its `metadata.resolvedModel`, and
@@ -127,8 +123,7 @@ function offeredJudgeModels(
  * Both halves in one helper because they share one gate. A harness this build
  * cannot name has no catalog to consult, so there is nothing to find missing
  * AND nothing to wait for - and splitting them invites a caller that waits on a
- * query it also decided not to run. Extracted for the complexity ceiling, the
- * same reason as its neighbours.
+ * query it also decided not to run.
  */
 function storedJudgeModelState(
   applicable: boolean,
@@ -154,13 +149,8 @@ function storedJudgeModelState(
  * SOMETHING - and the two facts have to travel together, which is why this
  * returns a pair rather than a nullable id.
  *
- * It used to be a bare `GuiHarnessId` falling back to `"traycer"`, with a note
- * claiming the query was "gated off" for an unrecognized id. It was not: the
- * gate read `judgeHarnessId !== null`, which is TRUE for an unrecognized id, so
- * the fallback stopped being an unused placeholder and became the harness whose
- * catalog the stored slug was compared against - reporting almost any such
- * judge as gone. `applicable` is the gate that note assumed existed; the
- * `harnessId` beside it is only ever a cache key for a query that is off.
+ * For an unknown id, "traycer" supplies a cache key for a disabled query.
+ * Check `applicable` to avoid comparing the slug with the wrong catalog.
  */
 function judgeModelsQueryTarget(judgeHarnessId: string | null): {
   readonly harnessId: GuiHarnessId;
@@ -218,8 +208,7 @@ function runHarnessCanJudge(
 
 /**
  * {@link autoJudgeTarget} for this composer's run, from the `autoJudge.get`
- * record (`undefined` while it has not answered). Extracted for the complexity
- * ceiling, like its neighbours.
+ * record (`undefined` while it has not answered).
  */
 function runJudgeTarget(
   record: AutoJudgeGetResponse | undefined,
@@ -322,10 +311,6 @@ function judgeModelsProfileId(input: {
 /**
  * The composer's half of the profile-availability read.
  *
- * Extracted rather than inlined because `useAutoJudgeBilling` is at gui-app's
- * complexity ceiling (16) and this is the branch that pushed it over - the same
- * reason `offeredJudgeProfileIds` lives beside the picker rather than in it.
- *
  * A null judge harness short-circuits: with no stored judge there is no profile
  * to have lost, and `offeredJudgeProfileIds` would have no row to look up.
  */
@@ -351,16 +336,9 @@ function storedJudgeProfileUnavailable(
  * placement and resolves to the binding's host, which is exactly what
  * `useHostClientForHostId(null)` hands back a client for.
  *
- * **The host name is read off the CLIENT, never from an app-wide hook.** This
- * used to fall back to `useAddressableHostId()` for the `null` case, which is
- * banned inside a tab (root AGENTS.md: tabs bind a `hostId` for life) and was
- * subscribing every chat composer to the mutable app-wide selection - a
- * value it then discarded, since every caller passes a resolved id. It was
- * also the two-sources shape `useAddressableHostId`'s own doc warns about: the
- * capability gate's fallback named one host while the query ran on another's
- * client. `useReactiveHostReadiness` answers "which host is THIS client
- * addressing", so the following case keeps working - same value, same moment -
- * without anything here naming the selection.
+ * Resolve the following host from this client so the capability check and
+ * query address the same host. Tabs bind a host for life and must never
+ * subscribe to the mutable app-wide selection.
  *
  * `autoJudge.get` is an OPTIONAL capability, so the read is gated on the
  * host advertising it. A host that predates auto mode - and the window before
@@ -393,11 +371,8 @@ export function useAutoJudgeBilling(
   runProfileId: string | null,
 ): AutoJudgeBilling | null {
   const client = useHostClientForHostId(hostId);
-  // Only the FALLBACK moved, and deliberately so: a named target still gates on
-  // the id it was handed, exactly as before, so nothing waits on a directory
-  // row it did not wait on yesterday. What changed is where the following
-  // case's name comes from - the client this hook already resolved, rather
-  // than the app-wide selection.
+  // Check support for the named host directly. When following, use the resolved
+  // client's host so the checks match the reads.
   const followingHostId = useReactiveHostReadiness(client).hostId;
   const resolvedHostId = hostId ?? followingHostId;
   const supported = useHostSupportsMethod(resolvedHostId, "autoJudge.get");
@@ -449,15 +424,10 @@ export function useAutoJudgeBilling(
   // rows land. A user choosing Auto in that window chose on copy that was
   // wrong.
   //
-  // SUCCESS ONLY - an earlier round counted `isError` as settled, on the
-  // reasoning that "a host that cannot answer is what the `false` default is
-  // for". That conflated two different things. The `false` default is for a
-  // host that ANSWERS without the data (one predating `providers.list@9.1`,
-  // whose successful response simply omits `autoJudge`); a transport failure is
-  // an UNKNOWN, and turning it into `false` publishes "Uses your Traycer
-  // credits" for a run the host may well review natively at no cost. The
-  // disclosure is additive, so saying nothing is always available and is the
-  // honest answer to a read that failed.
+  // Before providers.list 9.1 a successful read cannot report autoJudge.
+  // If the harness has a native classifier, that leaves the cost unknown.
+  // A failed read also leaves it unknown. Hide the disclosure to avoid
+  // quoting credits for a run the provider may review for free.
   const providersSettled = providersQuery.isSuccess;
   // The harness catalog is the second half of the native-judge question: the
   // persisted `autoJudge: "provider"` is a preference, and `nativeAutoJudge` is
@@ -546,11 +516,8 @@ export function useAutoJudgeBilling(
   // direction as the profile read beside it, and the one that keeps the
   // disclosure steady on a cold load.
   //
-  // Gated on the harness PARSING, not merely on a judge existing. A stored id
-  // outside this build's union used to fall through to a `"traycer"` stand-in
-  // and compare the stored slug against TRAYCER's catalog, which reports almost
-  // any such judge as gone. A harness this build cannot name has no catalog to
-  // check, which is a "cannot say", not a verdict - and its label is the slug.
+  // An unknown harness has no catalog to check. Skip the availability
+  // check and use the slug when no catalog label is available.
   const judgeModelsTarget = judgeModelsQueryTarget(
     target.kind === "judge" ? target.harnessId : null,
   );

@@ -116,8 +116,6 @@ function userWith(id: string, email: string, name: string): AuthenticatedUser {
 
 const signedInUser = userWith("u1", "ada@traycer.ai", "Ada");
 
-// `intervalSeconds: 0` → the poll loop's pre-poll sleep is immediate, so a single
-// mocked `authorized` poll resolves the flow without any real wait.
 const authorizedDevice: DeviceAuthorizationResult = {
   kind: "started",
   deviceCode: "device-code",

@@ -702,55 +702,31 @@ test.describe("message actions at the right", () => {
       await scroller.evaluate((element) => {
         element.scrollTop = 0;
       });
+      // Held by its row's id: half a second after a scroll, the list puts the
+      // drawn rows in another order.
+      const group = message(
+        page,
+        "row:assistant:message-uneven-assistant-0-turn",
+      );
+      const bubble = group.locator("[data-courier-bubble-box]");
+      const line = group.getByTestId("courier-bubble-line");
       await expect
         .poll(() =>
-          page
-            .locator("[data-courier-bubble-box]")
-            .evaluateAll((bubbles) =>
-              Math.max(
-                ...bubbles.map(
-                  (bubble) => bubble.getBoundingClientRect().height,
-                ),
-              ),
-            ),
+          bubble.evaluate((element) => element.getBoundingClientRect().height),
         )
         .toBeGreaterThan(300);
-      const tall = page
-        .locator("[data-courier-bubble-box]")
-        .evaluateAll((bubbles) => {
-          if (bubbles.length === 0)
-            throw new Error("the fixture has no messages");
-          const candidate = bubbles
-            .map((bubble, index) => ({
-              index,
-              height: bubble.getBoundingClientRect().height,
-            }))
-            .sort((left, right) => right.height - left.height)[0];
-          if (candidate.height <= window.innerHeight) {
-            throw new Error("the fixture has no message taller than the view");
-          }
-          return candidate.index;
-        });
-      const bubble = page.locator("[data-courier-bubble-box]").nth(await tall);
-      const group = bubble.locator(
-        "xpath=ancestor::*[contains(@class, 'group/courier-bubble')][1]",
-      );
-      const line = group.getByTestId("courier-bubble-line");
       await bubble.scrollIntoViewIfNeeded();
       await bubble.hover();
-      await scroller.evaluate(
-        (scroll, bubbleIndex) => {
-          const message = document.querySelectorAll<HTMLElement>(
-            "[data-courier-bubble-box]",
-          )[bubbleIndex];
-
-          const frame = scroll.getBoundingClientRect();
-          const box = message.getBoundingClientRect();
-          scroll.scrollTop +=
-            box.top - frame.top + (box.height - scroll.clientHeight) / 2;
-        },
-        await tall,
-      );
+      await bubble.evaluate((element) => {
+        const scroll = element.closest<HTMLElement>(
+          "[data-testid='chat-messages-scroll']",
+        );
+        if (scroll === null) throw new Error("message list is missing");
+        const frame = scroll.getBoundingClientRect();
+        const box = element.getBoundingClientRect();
+        scroll.scrollTop +=
+          box.top - frame.top + (box.height - scroll.clientHeight) / 2;
+      });
       await expect(line).toBeVisible();
       const eye = page.getByRole("button", { name: "Detailed view" });
       const arrow = page.locator("[data-chat-scroll-pill]");

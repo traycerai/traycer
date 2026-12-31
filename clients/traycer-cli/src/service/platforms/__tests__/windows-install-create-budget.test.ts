@@ -40,10 +40,6 @@ await vi.hoisted(async () => {
 // A budget failure must cancel the lease and never touch the task (0
 // /Create, /Run, /Delete); an in-budget pass launches exactly as it does
 // today.
-//
-// RED-FIRST against the pre-R4 worktree: there is no budget at all yet, so
-// the "slow confirm-read" case creates and runs instead of refusing, and the
-// imported budget constant/message are `undefined`.
 
 const TEST_HOME = mkdtempSync(
   join(tmpdir(), "traycer-windows-install-budget-"),

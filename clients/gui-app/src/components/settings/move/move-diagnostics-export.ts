@@ -5,7 +5,6 @@ import type {
 import { moveItemCounts } from "@/components/settings/panels/host-overview-settings-card-model";
 import { moveStoppedReason } from "@/lib/environment/move-in-progress";
 
-/** The settings Details export's own name, `traycer-settings-diagnostics.json`, for the move. */
 export const MOVE_DIAGNOSTICS_FILE_NAME = "traycer-move-diagnostics.json";
 
 interface MoveDiagnosticsAttempt {

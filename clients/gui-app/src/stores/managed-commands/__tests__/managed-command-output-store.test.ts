@@ -207,12 +207,8 @@ describe("managed-command output store", () => {
   });
 
   it("does not append while the reader is scrolled back, then resnapshots when follow resumes", () => {
-    // Superseded design: a scrolled-back reader used to keep accumulating
-    // every live frame in the backing array, unbounded by scroll duration or
-    // output rate. It now detaches instead - live output is discarded and
-    // only counted, so the held history the reader is looking at never grows
-    // behind their back; resuming follow re-bases from a fresh tail rather
-    // than replaying everything that was withheld.
+    // Discard live frames while detached so held history stays bounded.
+    // Resume from a fresh tail without replaying missed output.
     const h = harness();
     openAtTail(h);
     h.handle.store.getState().setFollowing(false);
@@ -416,8 +412,6 @@ describe("managed-command output store", () => {
     expect(h.handle.store.getState().detached).toBe(true);
     expect(h.handle.store.getState().newOutputAvailable).toBe(true);
 
-    // Further frames while still detached are discarded the same way; the
-    // reader's held history is never disturbed by output it cannot see yet.
     h.emit().onOutput({
       lines: [line("missed-2")],
       start: position("seg-2", 90),
@@ -482,7 +476,6 @@ describe("managed-command output store", () => {
     // prepend-anchor correction as if the new tail had been scrolled to.
     expect(resynced.lines[0].seq).toBeGreaterThan(lastSeqBeforeResync ?? -1);
 
-    // Following resumed, so ordinary live output appends again.
     h.emit().onOutput({
       lines: [line("live-after-resync")],
       start: position("seg-3", 40),

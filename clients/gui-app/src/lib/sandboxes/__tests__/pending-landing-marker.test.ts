@@ -56,14 +56,10 @@ describe("pendingLandingIntroAdmitted", () => {
 });
 
 describe("pendingLandingMarkerMatch", () => {
-  function pendingWith(intro: unknown): Readonly<Record<string, unknown>> {
-    return { intro };
-  }
-
   it("matches the marker an older build stored in a pending send with the one kept beside its text", () => {
     expect(
       pendingLandingMarkerMatch(
-        pendingWith(OLD_SHAPE_MARKER),
+        { intro: OLD_SHAPE_MARKER },
         null,
         { content: CONTENT, intro: OLD_SHAPE_MARKER },
         ACCOUNT,
@@ -74,7 +70,7 @@ describe("pendingLandingMarkerMatch", () => {
   it("does not match a marker that differs from the pending send's", () => {
     expect(
       pendingLandingMarkerMatch(
-        pendingWith(OLD_SHAPE_MARKER),
+        { intro: OLD_SHAPE_MARKER },
         null,
         { content: CONTENT, intro: MARKER },
         ACCOUNT,

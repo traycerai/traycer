@@ -19,23 +19,13 @@ import {
 import { legacyMutationVerifier } from "../installer/aside-dirs";
 
 // Owner-tokened temp dirs under the host staging root
-// (`~/.traycer/host[/<env>]/install-staging/`) - Host Update Layer
-// Redesign Tech Plan, "Stage lifecycle" step 5. `host download`'s
-// download+extract phase runs outside the `cli-lock` (no busy check, no
-// lock during network transfer), so its in-progress temp has to survive
-// every OTHER command's reconcile pass that runs concurrently. Each temp
-// is stamped with its creator's pid + process-start-time; reconcile
-// spares a verified-live owner regardless of age and only falls back to
-// the historical 24h-mtime rule when the owner's identity can't be
-// established at all.
+// must survive concurrent reconciliation because download and extraction
+// run outside the CLI lock. Spare verified live owners regardless of age.
 
 const OWNER_TOKEN_FILENAME = ".owner.json";
 
-// Fallback ceiling for temps whose owner identity is unreadable or
-// unverifiable (the token file is missing/corrupt, or the identity probe
-// itself failed) - the pre-hardening sweep rule, kept as the safety net
-// for exactly the cases where "identity outranks age" has no identity to
-// outrank age with.
+// For missing or unverifiable owner tokens, sweep only when the directory
+// mtime shows an age of at least 24 hours.
 const UNVERIFIABLE_TEMP_AGE_FALLBACK_MS = 24 * 60 * 60 * 1000;
 
 export interface OwnedTempDir {
@@ -90,9 +80,7 @@ async function readOwnerToken(
   return {
     pid: obj.pid,
     startedAtMs: typeof obj.startedAtMs === "number" ? obj.startedAtMs : null,
-    // Absent on a token written before the field existed, which
-    // `verifyProcessIdentity` reports as "indeterminate" - so an old owned
-    // temp dir is left alone rather than swept out from under a live owner.
+    // Legacy tokens lack a stamp. An indeterminate verdict falls back to age.
     startIdentity: isProcessStartIdentity(obj.startIdentity)
       ? obj.startIdentity
       : null,

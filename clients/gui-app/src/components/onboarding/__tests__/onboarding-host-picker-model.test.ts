@@ -10,7 +10,6 @@ import {
 } from "@/components/settings/host-scope/host-scope-fixture";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 
-const PERSONAL = hostScopeOptionFixture({ hostId: "laptop", name: "Laptop" });
 const SANDBOX = hostScopeOptionFixture({
   hostId: "sbx-1",
   name: "Build box",
@@ -25,45 +24,22 @@ const SANDBOX = hostScopeOptionFixture({
     teamOwned: false,
   },
 });
-function picker(input: {
-  readonly host: typeof PERSONAL | null;
-  readonly hasExplicitPick: boolean;
-  readonly streamOnPickedHost: boolean;
-}): OnboardingHostPicker {
+function picker(streamOnPickedHost: boolean): OnboardingHostPicker {
   return {
-    scope: hostScopeFixture({
-      host: input.host,
-      hosts: input.host === null ? [] : [input.host],
-    }),
+    scope: hostScopeFixture({ host: SANDBOX }),
     recentIds: [],
     onSelectHost: () => false,
-    hasExplicitPick: input.hasExplicitPick,
-    streamOnPickedHost: input.streamOnPickedHost,
+    hasExplicitPick: true,
+    streamOnPickedHost,
   };
 }
 
 describe("onboardingHostReadiness on a sandbox scope", () => {
   it("opens the tour on an awake sandbox", () => {
-    expect(
-      onboardingHostIsUsable(
-        picker({
-          host: SANDBOX,
-          hasExplicitPick: true,
-          streamOnPickedHost: true,
-        }),
-      ),
-    ).toBe(true);
+    expect(onboardingHostIsUsable(picker(true))).toBe(true);
   });
 
   it("waits for the picked sandbox's stream", () => {
-    expect(
-      onboardingHostReadiness(
-        picker({
-          host: SANDBOX,
-          hasExplicitPick: true,
-          streamOnPickedHost: false,
-        }),
-      ),
-    ).toBe("connecting");
+    expect(onboardingHostReadiness(picker(false))).toBe("connecting");
   });
 });

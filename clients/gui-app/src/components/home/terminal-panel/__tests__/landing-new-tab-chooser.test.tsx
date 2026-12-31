@@ -251,11 +251,8 @@ describe("<LandingNewTabChooser />", () => {
     ).toBe("This device has 8 browser tabs open");
   });
 
-  // The defect this pins: placement was written as "park focus on open" but
-  // depended on the two card gates, which settle DURING the interaction. A
-  // device publishing its inventory seconds after the panel opens flipped
-  // `browserEnabled`, the effect re-ran, and focus jumped back to Terminal -
-  // so the next Enter opened the other kind.
+  // If inventory arrives mid-interaction, moving focus back to Terminal
+  // would make the next Enter open the wrong kind of tab.
   it("keeps focus on Browser when its gate comes alive under the user's hands", () => {
     const onPick = vi.fn();
     const connecting: ChooserArgs = {

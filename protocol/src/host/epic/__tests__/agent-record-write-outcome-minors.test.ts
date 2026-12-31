@@ -214,7 +214,7 @@ describe("agent-record write outcome minors", () => {
     ).toEqual({ updated: true, outcome: "applied" });
   });
 
-  // Added during build (#1628 F7): the A2A archive tool dials this method on
+  // The A2A archive tool dials this method on
   // the agent's host, and only that host knows whether it applied the archive
   // or, not running the agent, wrote it to the cloud row.
   it("registers agent.archive@1.1 above the frozen 1.0 line, still optional", () => {

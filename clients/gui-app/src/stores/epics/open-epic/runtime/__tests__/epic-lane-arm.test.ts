@@ -18,21 +18,9 @@
  * a hand-rolled object would let a field drift out of the contract with
  * nothing here noticing.
  *
- * Pins:
- *
- *  1. `probe()` opens the STATUS lane only - zero state clients.
- *  2. `attach()` after `probe()` ADOPTS the probe's stream - status stays at
- *     exactly 1, and a state client is newly opened.
- *  3. `attach()` with no prior probe opens both lanes.
- *  4. `probe()` is idempotent - three calls, one status client.
- *  5. The probe reports `"succeeded"` on the first control frame, and only
- *     once per arm lifetime.
- *  6. The probe reports `"unsupported"` on a method-incompatible close, and
- *     does NOT report anything on a different fatal close (`UNAUTHORIZED`) -
- *     a different failure that must not install the legacy arm.
- *  7. Lifecycle is guarded per lane: `closeTransport()` after a probe-only
- *     attach never constructs or touches a state client, and `detach()`
- *     after a probe-only attach closes the status client.
+ * Report probe success once per arm lifetime on the first control frame. A
+ * method-incompatible close signals unsupported. An authorization failure must
+ * never trigger legacy fallback.
  */
 import { describe, expect, it } from "vitest";
 import type {
@@ -337,9 +325,7 @@ interface ArmRig {
 
 /**
  * Builds a real `createEpicLaneArm`, wired to counting factories and no-op
- * sinks for everything the pins below do not assert on. `readDocSeed` answers
- * `null` and no pin ever calls `bodies.ensureAttached`, so the artifact
- * factory is never invoked - it exists only to prove that, by staying at 0.
+ * sinks for unrelated events. `readDocSeed` returns `null`.
  */
 function buildArmRig(): ArmRig {
   const status = createCountingStatusFactory();

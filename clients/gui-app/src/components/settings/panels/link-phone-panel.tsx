@@ -598,10 +598,7 @@ export function LinkPhonePanel() {
    *
    * The server is idempotent per DIRECTION: repeating a decision is 200, and
    * the opposite decision is 409 `already_decided` (authn's respond route).
-   * So `already-decided` never means "your answer was applied" - it means the
-   * other answer won, and which one it was is the inverse of what was just
-   * clicked. Approving a claim the CLI already rejected must not report a
-   * phone signed in.
+   * On conflict report the other decision and retire the spent code.
    */
   const [decidedElsewhere, setDecidedElsewhere] = useState<
     "approved" | "rejected" | null
@@ -619,9 +616,7 @@ export function LinkPhonePanel() {
    * `restartCode()` evicts the MINT query, not the status cache, so a claim
    * the user just rejected stays in cached status data until the next poll -
    * up to the poll interval of a fully interactive Approve/Reject card for a
-   * decision already made. A second Approve on it comes back
-   * `already-decided`, which this panel reads as approval and would show a
-   * "signed in" state for a phone the user rejected.
+   * decision already made.
    */
   const [decidedCode, setDecidedCode] = useState<string | null>(null);
   const claim =
@@ -697,9 +692,6 @@ export function LinkPhonePanel() {
             return;
           }
           if (outcome === "already-decided") {
-            // The opposite decision reached the server first. Report what
-            // actually happened to the phone - the inverse of this click -
-            // and retire the code; it is spent either way.
             setDecidedElsewhere(approve ? "rejected" : "approved");
             setDecidedCode(decidedOn);
             restartCode();
@@ -803,10 +795,7 @@ function LinkPhonePanelBody(props: {
   if (props.approvedDone) {
     return <ApprovedCard onRestart={props.onRestart} />;
   }
-  // Ahead of the claim card and of `approvedDone`: this outcome means the
-  // decision on screen was NOT the one that took effect, so continuing to
-  // offer it - or reporting success for it - would be describing something
-  // that did not happen.
+  // Show the winning decision before a cached claim can offer another vote.
   if (props.decidedElsewhere !== null) {
     return (
       <DecidedElsewhereCard

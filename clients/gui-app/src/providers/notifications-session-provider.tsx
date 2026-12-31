@@ -544,14 +544,9 @@ function NotificationsSessionBody(
   /** The host whose lane `activityDisposerRef` holds - the slice a verdict loss clears. */
   const activityStreamHostIdRef = useRef<string | null>(null);
   /**
-   * Whether the lane `activityDisposerRef` holds was admitted by
-   * `activityServesLocalOnly` - i.e. opened with `plane: "local-only"`, PINNED
-   * at `agent.activity.subscribe@1.2`.
-   *
-   * A property of the SUBSCRIPTION, not of the method, exactly as
-   * `tearDownCloudLanes` says of cloud membership: a verdict holder's lane
-   * leaves the plane to the host and pins nothing, so it survives a capability
-   * reading this one cannot.
+   * Only the local-only subscription requires a minimum of 1.2 on
+   * agent.activity.subscribe major 1. With cloud authorization the host
+   * chooses the plane, so losing that minor need not close the stream.
    */
   const activityLanePinnedLocalOnlyRef = useRef(false);
   const hostDisposerRef = useRef<(() => void) | null>(null);
@@ -560,15 +555,11 @@ function NotificationsSessionBody(
   // stayed up. Distinguishes that half-open state from a normal one, which the
   // "is any lane open" reopen gate cannot tell apart on its own.
   const cloudLanesClosedByVerdictLossRef = useRef(false);
-  // The stream client all notification streams were opened against. Stream
-  // ownership follows the client instance: when the provider context serves a
-  // different client (the app-wide liveness rebuild, or any same-identity
-  // replacement), the old client's sessions are already dead, so the streams
-  // must be torn down and reopened against the new client.
+  // Replacing the client invalidates its streams even for the same user
+  // and host. Reopen them on the replacement.
   const openedStreamClientRef =
     useRef<IHostStreamClient<HostStreamRpcRegistry> | null>(null);
-  // The client the cloud lane was opened on, on the same ownership rule: the
-  // server pool's in a build with one, so it can be replaced on its own.
+  // A server pool can replace the cloud feed client independently.
   const openedCloudFeedClientRef =
     useRef<IHostStreamClient<HostStreamRpcRegistry> | null>(null);
   const previousStreamClientRef =
@@ -700,23 +691,12 @@ function NotificationsSessionBody(
           presenceEntity,
           Date.now(),
         );
-      // BOTH calls in mixed mode, and no early return between them. The host
-      // feed is the exact local durable-home partition while the cloud fan-out
-      // covers its complement, so each addresses rows the other cannot: an
-      // early return after the cloud call left every local-homed row unread.
-      //
-      // The host-binding guard still applies to the local half. The v1 entity
-      // RPC consumes ONE host's SQLite - the SERVING host's - so a tile bound
-      // to another host must not acknowledge the same entity there.
-      //
-      // And the verdict gate applies to it too: the entity RPC has no `home`
-      // selector, so it marks the host's WHOLE origin store - the cloud-home
-      // replicas the host retains included - and a focus change from an
-      // `unverified` session (still admitted to the host lane, feed mode
-      // still `cloud`) would set markers the origin later reconciles upstream
-      // as writes the withheld verdict never authorized. Same dispatch-time
-      // read as every other whole-origin host write
-      // (`hostOriginWriteAuthorized` in `merged-notifications.ts`).
+      // Consider both acknowledgements in mixed mode. Cloud fan-out covers the
+      // complement of the local partition, so withholding the host call must
+      // not skip fan-out. The entity RPC marks the whole serving origin,
+      // including cloud replicas whose markers can propagate upstream. Check
+      // the host binding and cloud authority at dispatch even if an unverified
+      // session can read the host feed.
       if (
         hasServingHostClient &&
         servingHostId !== null &&
@@ -788,11 +768,9 @@ function NotificationsSessionBody(
       dismissResolvedRequestNotificationToasts(
         resolvedRequestTargetFromHostFeedFrame(frame, hostId),
       );
-      // `partitionSnapshot` is a `snapshot` for every purpose here: `@1.3`
-      // defines it by extending the frozen `@1.2` snapshot, so it carries the
-      // same `attention` / `recent` pages and only narrows WHICH rows they
-      // hold. Omitting it would drop completion receipts for the whole local
-      // partition on every mixed-mode session.
+      // The 1.3 partition snapshot retains both 1.2 pages. The host sends
+      // empty pages while the cloud feed serves. Invalidate indicators
+      // for either snapshot and record completions from any entries.
       if (frame.kind === "snapshot" || frame.kind === "partitionSnapshot") {
         invalidateNotificationIndicators(
           queryClient,
@@ -949,14 +927,10 @@ function NotificationsSessionBody(
       activityDisposerRef.current = null;
       disposer();
     }
-    // The stream's own disposer keeps `byEpic` on purpose: a same-host client
-    // swap or a reopenable close is a RECONNECT, and the replacement epoch's
-    // first frame reconciles the snapshot. This close is not one. The lane
-    // stays shut until the verdict returns and nothing refreshes the slice
-    // meanwhile, so an agent the last frame reported as working would spin -
-    // and keep answering "running" to the command palette - for as long as the
-    // session stays unverified. The slice goes with the lane; the regain edge
-    // reopens it and the new epoch's frame repopulates it.
+    // Reconnects retain byEpic for reconciliation on the next epoch's first
+    // frame. After losing authorization there may be no next frame until
+    // access returns. Clear stale running indicators in the UI and palette
+    // until a new activity snapshot repopulates this host's slice.
     const activityHostId = activityStreamHostIdRef.current;
     activityStreamHostIdRef.current = null;
     activityLanePinnedLocalOnlyRef.current = false;
@@ -966,14 +940,9 @@ function NotificationsSessionBody(
   }, [tearDown]);
 
   /**
-   * Same recovery contract as `EpicSessionProvider`: an `UNAUTHORIZED`
-   * terminal close means the host could not accept the current context
-   * bearer, so re-validate against AuthnV3 and let the cascade either rotate
-   * the credentials (transient) or tear the session down via sign-out.
-   *
-   * Hoisted to the component so the activity lane's two openers hand the
-   * stream the SAME handler; it was previously local to the session opener,
-   * which is the only place that needed it.
+   * Only a server pool stream presents the sign-in. On UNAUTHORIZED,
+   * signInRecoveryForStream lets that stream ask AuthnV3 to revalidate
+   * so credentials can rotate or the session can sign out.
    */
   const onStreamAuthError = useCallback((): void => {
     void authService.revalidateCurrentContext();
@@ -1005,15 +974,9 @@ function NotificationsSessionBody(
       const streamHostId = servingHostId;
       if (lease === null || servingStreamClient === null) return;
       if (streamHostId === null) return;
-      // The lease and the serving host are read from two places that move on
-      // different edges. The verdict-loss caller runs at the TOP of the main
-      // effect, before that effect's host-switch teardown releases the lease -
-      // so on a pass where the serving host changed AND the verdict was lost,
-      // the lease still belongs to the departed host. Opening on it would
-      // drive the new host's stream with the old host's reconnect engine and
-      // retire the wrong host's epoch health on close. Refusing here is safe:
-      // the teardown below the caller runs on this same pass and the session
-      // opener reopens the lane against a lease acquired for the new host.
+      // Verdict loss runs before host-switch teardown. A simultaneous switch
+      // can leave the old lease here. Defer to the session opener below so
+      // reconnects and epoch health belong to the new host.
       if (lease.hostId !== streamHostId) return;
       const dispose = openComputerActivity(lease);
       if (dispose === null) return;
@@ -1025,43 +988,14 @@ function NotificationsSessionBody(
   );
 
   /**
-   * THE wake edge for a pinned activity lane whose capability went away and
-   * came back, including recovery on the same client and principal.
+   * A replacement host process can lose @1.2 after render. A pinned local
+   * subscription then gets INCOMPATIBLE, which cannot heal on a timer.
+   * Clear its handle on capability loss so the idempotent opener can run
+   * when the manifest restores admission, even on the same client and user.
    *
-   * A local-only lane is pinned at `agent.activity.subscribe@1.2`. The
-   * capability that admits it is read at RENDER, from this connection's
-   * negotiated manifest, and the host PROCESS behind a stable host id can be
-   * replaced between that read and the frame. When it is replaced by a build
-   * without the minor, the pinned session is refused `INCOMPATIBLE` - and it
-   * is correctly never retried on a timer (`isReopenableHostStreamClose`
-   * excludes it, because a version skew does not heal on a clock).
-   *
-   * What it DOES heal on is the capability coming back, and nothing acted on
-   * that: the lane's disposer stayed non-null, `openActivityLane`'s idempotence
-   * guard refused every later reopen, and agent activity was gone for the life
-   * of the session even after the host was serving `@1.2` again.
-   *
-   * So the intent is retained rather than the handle: when the admission this
-   * lane was opened under is no longer true, close THIS lane and clear its
-   * handle, which puts the ordinary opener back in charge - it fires from the
-   * main effect the moment `activityServesLocalOnly` flips back, because that
-   * value is one of `openActivityLane`'s own dependencies.
-   *
-   * Three things it deliberately does NOT do:
-   *  - it does not touch the host or cloud lanes. This is one method's version
-   *    verdict, not a session event, and tearing the sibling feed down would
-   *    make a recoverable skew look like a disconnect.
-   *  - it does not reset the activity slice. Unlike the verdict-loss close in
-   *    `tearDownCloudLanes`, this lane is expected back, and its next epoch's
-   *    first frame reconciles `byEpic` the way a reconnect's does. Blanking it
-   *    here would spin every running agent for the length of the skew.
-   *  - it does not schedule anything. There is no timer here by design; the
-   *    manifest read is the signal.
-   *
-   * Scoped to the lane actually held: a verdict holder's lane pins no minor and
-   * is not this one (`activityLanePinnedLocalOnlyRef`), and a lane belonging to
-   * a host this render no longer serves is the host-switch teardown's business,
-   * not this edge's.
+   * Leave unpinned lanes, sibling feeds and host-switch cleanup alone.
+   * Unlike an authorization loss, this is a reconnect. Keep byEpic to avoid
+   * disrupting running indicators until the next epoch reconciles them.
    */
   useEffect(() => {
     if (activityDisposerRef.current === null) return;
@@ -1112,12 +1046,8 @@ function NotificationsSessionBody(
     (departedHostId: string): void => {
       activeEntityRef.current = null;
       useHostNotificationsStore.getState().reset();
-      // Scoped to the slice that actually departed. The map holds a slice per
-      // host, so the old whole-map reset erased still-open REMOTE streams'
-      // activity whenever any slice happened to be local-served (and kept the
-      // departed slice when it was not). Those remote streams do not resend
-      // their state merely because this store was cleared, so running agents
-      // vanished - or a dead host's agents lingered - until the next frame.
+      // Clear just the departed host. Other live streams will not resend
+      // their activity merely because we cleared the store.
       useAgentActivityStore.getState().resetHost(departedHostId);
       retainCloudRelayRows();
       clearNotificationIndicatorCaches(queryClient);
@@ -1137,42 +1067,14 @@ function NotificationsSessionBody(
   }, [queryClient]);
 
   /**
-   * Reconcile the open lanes with the CLOUD VERDICT.
+   * Sign-out changes identity and triggers teardown. Demotion to unverified
+   * preserves identity and local access, so explicitly close cloud lanes
+   * even on a local transport. Latch the loss to discard relay rows and
+   * the read driver once. Continue opening local lanes on cold starts too.
    *
-   * Two different ways to lose the verdict, and only one of them was handled.
-   * A genuine sign-out fires `useAuthIdentityTransition`'s `signedOut`, so
-   * `onAuthTransition` has already torn everything down. A DEMOTION to
-   * `unverified` fires nothing at all: the identity is continuous (same
-   * account, same `userId`, still admitted to the local plane), which is right
-   * for the account-scoped stores and wrong for the lanes. The cloud verdict is
-   * withdrawn, so the cloud-authorized lanes are spending a capability this
-   * session no longer holds. Nothing else closes them - `signedOut` never
-   * fires, and remote-session retirement cannot reach a stream running on the
-   * LOCAL serving host's transport.
-   *
-   * Losing the verdict is an EDGE, not a state, and this is deliberately no
-   * longer a STOP. Stopping the caller read as "there is nothing left to do",
-   * which is only true of a session that had already opened its lanes. A cold
-   * start admitted straight to `unverified` has opened none, so the stop left
-   * the LOCAL lane - host notifications - shut for the entire unverified
-   * period, withholding exactly the local-plane truth this state exists to
-   * preserve. The caller runs on and `openForCurrentUser` withholds the cloud
-   * lanes instead, so the withholding happens where lanes are opened rather
-   * than before any of them can open.
-   *
-   * Latching the loss on the ref keeps the teardown on the transition:
-   * `resetCloudRelaySession` discards a relay session's rows and its read
-   * driver, and re-running that on every later pass of a state that never
-   * opened one is work with no edge behind it.
-   *
-   * Regaining the verdict needs its own handling because the reopen gate asks
-   * only whether ANY lane is open, and the local lanes never closed - so it
-   * would leave the cloud lanes shut forever. A full teardown rather than a
-   * partial reopen: `openForCurrentUser` opens a lane SET rather than
-   * reconciling lane by lane, so reopening over live local lanes would
-   * double-subscribe them. The local lanes blip for one pass on the regain edge
-   * only, and the replica is kept - the re-landed snapshot merges into the same
-   * doc.
+   * On regain, surviving local lanes would block the no-open-streams gate.
+   * Close the full set before reopening to avoid duplicate subscriptions.
+   * The replica survives the brief local interruption for snapshot merging.
    */
   const settleCloudVerdictEdge = useCallback(
     (isAuthorized: boolean): void => {
@@ -1181,20 +1083,9 @@ function NotificationsSessionBody(
         cloudLanesClosedByVerdictLossRef.current = true;
         tearDownCloudLanes();
         resetCloudRelaySession();
-        // The lane set to CLOSE is unchanged: the open activity stream was
-        // opened by a verdict holder with the plane left to the host, so it is
-        // a cloud lane and it goes. What is new is that something may take its
-        // place - on a connection that negotiated the `local-only` selector,
-        // the same lane reopens reading this machine's own tracker.
-        //
-        // Reopened HERE and not by the effect's `anyStreamOpen` gate, which
-        // this transition cannot reach: the host notification lane
-        // deliberately survives a verdict loss, so "no lane is open" is false
-        // and the gate calls nothing. Routed through the one activity opener
-        // so this does not become a second place that decides the plane, and
-        // deliberately touching NOTHING else - the local lane must come
-        // through a demotion with no close and no re-subscription, which is
-        // the invariant this provider's tests pin most explicitly.
+        // The surviving host feed blocks the normal reopen gate. Replace
+        // only the host-selected activity stream with a local-only one if
+        // negotiated, keeping the host notification subscription intact.
         openActivityLane(false);
         return;
       }
@@ -1215,9 +1106,8 @@ function NotificationsSessionBody(
     markAgentActivityReconnecting();
   }, []);
 
-  // StrictMode mounts, cleans up, then re-mounts effects. Returning Zustand's
-  // unsubscribe means exactly one live app-local listener survives that cycle;
-  // it always reads the current ref and callback rather than a stale snapshot.
+  // Unsubscribe on cleanup so StrictMode remounts leave one listener
+  // reading the current entity and callback.
   useEffect(() => {
     return useAppLocalNotificationsStore.subscribe((state, previous) => {
       const activeEntity = activeEntityRef.current;
@@ -1246,15 +1136,8 @@ function NotificationsSessionBody(
 
   // TRIGGER 1 (cloud) - presence change.
   //
-  // Local mode learns "the user is looking at X" from host presence frames,
-  // and neither local stream is opened in cloud mode. But those frames are
-  // built from state this renderer already owns: the canvas store and
-  // document focus.
-  // `readFocusedHostNotificationPresence` is literally
-  // the function the outgoing frame is composed from, and
-  // `subscribeHostNotificationPresence` already watches exactly the inputs
-  // that can change it. Reading it directly is the same signal one hop
-  // earlier - no stream reopened to be told what this window already knows.
+  // Canvas state and focus supply the same signal as outgoing host
+  // presence frames, without needing another stream.
   useEffect(() => {
     if (notificationFeedMode !== "cloud") return;
     const evaluate = (): void => {
@@ -1278,13 +1161,9 @@ function NotificationsSessionBody(
 
   // TRIGGER 2 (cloud) - a row arriving for the entity already in view.
   //
-  // The local counterpart is the terminal-severity branch of `onFeedFrame`.
-  // Cloud rows arrive only as whole snapshots, so the equivalent is to
-  // re-evaluate consumption whenever the row set changes. The severity filter
-  // and the convergence guard both live in the fan-out itself, which writes
-  // nothing when it has no targets - so this cannot drive a mark -> snapshot
-  // -> mark loop, and a server that never takes the marker still gets at most
-  // one request per entry per session.
+  // Cloud snapshots can add rows for the focused entity without a focus
+  // change. The fan-out filters severity and skips accepted markers to
+  // avoid a feedback loop. Failed requests retry with backoff.
   useEffect(() => {
     if (notificationFeedMode !== "cloud") return;
     return useCloudNotificationsStore.subscribe((state, previous) => {
@@ -1452,34 +1331,19 @@ function NotificationsSessionBody(
         cloudFeedRecoveryHostId(cloudFeedPeerHostId, streamHostId),
         onStreamAuthError,
       );
-      // ONE reconnect policy for this host, handed to every stream opened
-      // below (redesign P4.1). This is the single
-      // wiring point for all of them, which is exactly why the acquisition
-      // belongs here: each store constructing its own scheduler was the
-      // scattered ownership the consolidation removes. Each store still opens
-      // its OWN lane off it, so their backoffs stay independent.
+      // Share one host reconnect lease while keeping each stream's backoff
+      // independent.
       const hostConnection =
         hostConnectionRef.current ?? acquireHostConnection(streamHostId);
       hostConnectionRef.current = hostConnection;
       const reconnect = hostConnection.reconnect;
       openedStreamClientRef.current = servingStreamClient;
-      // ONE stream, on the SERVING transport, in every mode - never a fan-out
-      // over the hosts of open epics. `agent.activity.subscribe` is the only
-      // renderer-facing activity stream and the host picks the view behind it;
-      // when that view is the cloud union it already carries other hosts'
-      // agents, and `servedBy` on each frame is what the renderer consumes.
-      // Opening a transport per host would be the renderer rebuilding the
-      // cross-host union the subsystem reserves to the host.
-      //
-      // `streamHostId` here is a CONNECTION label, not attribution: the store
-      // buckets a stream's whole payload under it, and `selectEpicAgentActivity`
-      // reads `byHost.values()` and merges per EPIC, never reporting an agent
-      // as belonging to the bucket's host.
-      //
-      // Both admissions and the plane they imply live in `openActivityLane`,
-      // which the cloud-verdict loss edge also calls. Reached here with the
-      // host connection lease already stored on `hostConnectionRef`, which is
-      // what that opener reads for its reconnect policy.
+      // Store the lease before opening activity so both admission paths
+      // use its reconnect policy. The serving host supplies the activity
+      // view (including any cloud union) and labels frames with servedBy.
+      // Do not fan out per epic host. streamHostId buckets the connection,
+      // while selectEpicAgentActivity merges by epic across host buckets
+      // without attributing agents to the connection host.
       openActivityLane(cloudAuthorized);
       if (
         settledFeedMode === "cloud" &&
@@ -1546,31 +1410,12 @@ function NotificationsSessionBody(
       onFeedFrame,
       onPresenceChanged,
       onHostStreamOpened,
-      // Read at the activity-lane open below (hoisted to `onAuthError`), so it
-      // belongs here. It is a `useCallback` memoized on `authService` alone,
-      // so its identity moves exactly when the auth service does and never on
-      // its own; nothing else in this callback reads the service directly.
+      // Refresh stream recovery handlers when the auth service changes.
       onStreamAuthError,
-      // CALLED at the activity-lane open above, so it belongs here. Omitting
-      // it did not merely risk staleness in the abstract: this callback then
-      // captures whichever `openActivityLane` existed when the OTHER deps last
-      // changed, and a retained-principal transition (`signing-in` back to
-      // `signed-in` for the same account) changes none of them - so the host
-      // feed reopens while the captured lane opener still holds the
-      // `signing-in` reading and agent activity never comes back.
-      //
-      // `activityServesLocalOnly` is deliberately NOT listed beside it, and
-      // that is the same argument rather than an exception to it. This body
-      // never reads the value - it is one INPUT to the opener, and
-      // `openActivityLane` already carries it in its own dependency array, so
-      // a flip re-creates the opener and re-creates this callback through it.
-      // Listing the raw input as well refreshes nothing the function does not
-      // already refresh, which is exactly the pattern the paragraph above
-      // warns about, one level down.
-      //
-      // Nor is the raw value what re-opens a pinned lane when the capability
-      // returns: that is the effect keyed on `activityServesLocalOnly` beside
-      // `openActivityLane`, which owns the wake and is untouched here.
+      // Use the current opener even when sign-in retains the same user.
+      // Its dependencies carry activity admission changes, including late
+      // local-only support, so the raw capability need not be listed here.
+      // The capability effect clears stale pinned handles separately.
       openActivityLane,
     ],
   );
@@ -1620,43 +1465,25 @@ function NotificationsSessionBody(
     },
     [tearDown, resetIdentityReplica],
   );
-  // Canonical `contextMetadata.userId`, not `profile.email` - two distinct
-  // accounts can share an email, and an email-keyed comparison would then
-  // misclassify a genuine user switch as an idle re-render, leaving the
-  // outgoing user's collaboration/host rows visible to the incoming one.
+  // Emails can be shared. Compare contextMetadata.userId so an account
+  // switch cannot expose the departing user's rows to the next user.
   useAuthIdentityTransition(status, userId, onAuthTransition);
 
-  // Open / reopen the stream on signed-in + serving-host-client transitions.
-  // `servingStreamClient` flips to `null` when there is no serving host at
-  // all (a relay-only shell before a host is bound) or the serving host's
-  // channel drops - we teardown so the next reconnect lands on a fresh
-  // client. It becomes a NEW object when the serving host respawns at a fresh
-  // endpoint under the SAME `hostId` (`useHostStreamClientBindingFor` rebuilds the
-  // transport on an endpoint move) - that reference change, not a `hostId`
-  // comparison, is what drives teardown/reopen here, so a respawn is followed
-  // even though the host identity never changed. On a shell WITH a local
-  // host, switching the app-wide active host leaves `servingStreamClient`
-  // untouched, so this effect intentionally does not re-run for that
-  // transition; on a relay-only shell the bound host IS the serving host, so
-  // there it re-runs and rebinds. A disconnect preserves host rows and
-  // cursors - only the summary degrades to unknown until a replacement
-  // snapshot lands; a genuine serving-host identity change is what resets the
-  // host replica.
+  // Follow the serving client instance. An endpoint move can replace it
+  // without changing host ID. With a local host the active host can change
+  // independently, while a relay-only shell follows the bound host.
+  // A disconnect or missing binding can leave no client. Preserve host rows
+  // and cursors on disconnect while the summary is unknown. A serving-host
+  // identity change requires resetting that host replica.
   useEffect(() => {
     const isSignedIn = authorizesCloudCapability(status);
     const priorStreamClient = previousStreamClientRef.current;
     previousStreamClientRef.current = servingStreamClient;
 
     settleCloudVerdictEdge(isSignedIn);
-    // The two predicates answer different questions and BOTH are needed here.
-    // Reconciling the cloud lanes above is about a lost CAPABILITY; stopping
-    // here is about lost ADMISSION. Collapsing them into the single
-    // `authorizesCloudCapability` test this used to run is what shut the local
-    // lane on an unverified session - but dropping the stop altogether is the
-    // opposite mistake, and would open this machine's notification lane for
-    // `signed-out` and `signing-in` too, which hold no
-    // plane at all. `signedOut` has already torn them down via
-    // `onAuthTransition`; this keeps them from being reopened underneath it.
+    // Cloud authorization and local admission differ. An unverified user
+    // can still use local lanes, but signing-in and signed-out sessions
+    // must never reopen them.
     if (!admitsLocalPlane(status)) {
       // `signing-in` can retain the prior identity while a replacement
       // account is being verified. Its local lanes must not keep streaming
@@ -1675,27 +1502,15 @@ function NotificationsSessionBody(
     // The shell holds the published mode during a reconnect. Only a change
     // to that mode invalidates the rows and cursors for this projection.
     if (previousFeedModeRef.current !== notificationFeedMode) {
-      // A CHANGE of projection, not the first read of one. The ref starts
-      // `null` so the initial pass always lands here, but there is no prior
-      // question for those rows to have been answered under - and a replica
-      // retained across a remount (an offline client whose capability is still
-      // pending) is exactly what must survive.
+      // Preserve the host replica on the first mode read while capability
+      // is pending. The cloud relay resets separately.
       const projectionChanged = previousFeedModeRef.current !== null;
       previousFeedModeRef.current = notificationFeedMode;
       tearDown();
-      // The cloud relay is session-owned and must restart across a capability
-      // change. The local feed is re-subscribed in both modes, so the STREAM
-      // survives the transition - but its accumulated rows and cursors do not.
-      //
-      // What changes across this boundary is what those rows MEAN. Local mode
-      // asks the host for its whole origin; mixed mode asks for the exact
-      // `home: local` partition. The retained replica was filled under the old
-      // question and is read under the new one, so a local->mixed flip
-      // reinterprets whole-origin rows as the local partition and the arriving
-      // cloud snapshot double-counts every cloud-homed replica among them
-      // until a fresh partition snapshot lands - indefinitely, if that stream
-      // is slow or offline. Dropping the replica makes the window a brief
-      // empty rather than a confidently wrong merge.
+      // Restart the relay and host feed on a mode change. Whole-origin
+      // rows and cursors cannot stand in for the mixed-mode local partition.
+      // Otherwise cloud replicas count twice until a partition snapshot
+      // arrives, possibly indefinitely offline.
       if (projectionChanged) resetHostProjection();
       // A cloud-to-local capability change must never leave cloud rows on
       // screen. Renderer-local failure rows survive either direction because
@@ -1704,13 +1519,9 @@ function NotificationsSessionBody(
       openForCurrentUser(notificationFeedMode, isSignedIn);
       return;
     }
-    // A replaced stream client under the SAME host + user (the app-wide
-    // liveness rebuild after the client was closed underneath the provider)
-    // closes the old client's sessions, so both notification streams must
-    // rebind to the new client. The identity did not change, so every replica
-    // is kept until the re-landed snapshots replace it.
-    // Evaluated twice on purpose, not hoisted: the second read must see the
-    // effect of the `tearDown()` immediately below it.
+    // Rebind dead sessions on client replacement, keeping replicas for
+    // the next snapshots. Read the open flags again after teardown so
+    // the replacement can open on this pass.
     const openStreams = [
       activityDisposerRef,
       hostDisposerRef,
@@ -1731,16 +1542,9 @@ function NotificationsSessionBody(
       openForCurrentUser(notificationFeedMode, isSignedIn);
       return;
     }
-    // The activity-plane admission settles on the stream client's FIRST
-    // handshake, later than every other input to this effect. A session that
-    // starts unverified has its host lane open by then, so the gate above is
-    // false and the session opener is never reached again - the local
-    // activity lane would stay shut for the life of that session, on exactly
-    // the cohort the selector exists for.
-    //
-    // The lane's own opener is idempotent and admission-checked, so this is a
-    // no-op on every pass but the one where the admission arrives, and on a
-    // verdict holder (whose lane is already open) it does nothing at all.
+    // The first handshake can admit local activity after an unverified
+    // session opened its host feed. That feed blocks the session opener,
+    // so retry the idempotent, admission-checked activity opener directly.
     openActivityLane(isSignedIn);
   }, [
     servingHostId,
@@ -1758,22 +1562,15 @@ function NotificationsSessionBody(
     markHostReplicaDisconnected,
     openForCurrentUser,
     notificationFeedMode,
-    // The second omission of the same shape, and the sharper one: this effect
-    // calls the lane opener precisely BECAUSE the activity admission settles
-    // later than every other input here (see the note above the call). Leaving
-    // it out of the deps meant the pass that was supposed to notice the
-    // admission arriving could run a closure captured before it did - the
-    // effect existing for a late signal while holding an early reading of it.
+    // Re-run with fresh admission when the handshake settles.
     openActivityLane,
   ]);
 
   useEffect(() => {
     return () => {
       tearDown();
-      // `tearDown` only closes streams. The view-consumption driver keeps its
-      // own re-arming retry timer, and unmount is the one teardown edge that
-      // reaches none of the `resetCloudRelaySession` call sites - so without
-      // this, a failing server's retry chain outlives the provider.
+      // Stream teardown leaves the read driver's retry timer alive.
+      // Unmount bypasses relay reset, so cancel the timer here.
       resetCloudEntityReadDriver();
     };
   }, [tearDown]);

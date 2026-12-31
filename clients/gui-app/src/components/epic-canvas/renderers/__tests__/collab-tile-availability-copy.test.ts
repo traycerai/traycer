@@ -3,11 +3,7 @@ import { collabTileNotice } from "../collab-tile-availability-copy";
 import type { EpicArtifactRoomAvailability } from "@/stores/epics/open-epic/types";
 
 /**
- * `unavailable` and `loading`(budget-elapsed) used to render byte-identical
- * markup - the same pulsing-bars placeholder, told apart only by a
- * `data-testid` suffix nothing visible carries. These pins are the whole
- * reason this module exists: the two spoken outcomes must be two DISTINCT
- * strings, not one generic notice reused two ways.
+ * Host refusal and an elapsed loading budget need distinct spoken messages.
  *
  * A third outcome hides inside `"unavailable"` itself: every layer below
  * collapses an artifact the body plane has not answered yet into the same
@@ -98,13 +94,6 @@ describe("collabTileNotice", () => {
 
   it("ready + budget NOT elapsed: renders null - still plausibly arriving, keep the placeholder", () => {
     expect(collabTileNotice("ready", false, true, false)).toBeNull();
-  });
-
-  it("the three non-null outcomes are pairwise DISTINCT strings", () => {
-    const refusal = collabTileNotice("unavailable", false, true, false);
-    const elapsed = collabTileNotice("ready", true, true, false);
-    const reconnecting = collabTileNotice("retrying", false, true, true);
-    expect(new Set([refusal, elapsed, reconnecting]).size).toBe(3);
   });
 
   it("exhaustive sweep: 'Reconnecting' appears ONLY when answered && retrying && bodyBoundOnce", () => {

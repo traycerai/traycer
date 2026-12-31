@@ -130,7 +130,7 @@ interface DialDisposition {
   readonly refusalStreak: unknown;
 }
 
-/** What the engine did with each dial report for one host, in arrival order. */
+/** Keep this host's dial reports in arrival order. */
 function dispositionsFor(
   log: RecordingAuthorityLog,
   hostId: string,
