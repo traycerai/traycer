@@ -29,6 +29,7 @@ const campaignCredits: AuthenticatedUserCampaignCredit[] = [
   },
   {
     campaignId: "campaign-2",
+    offerId: "campaign-1",
     name: "Launch bonus",
     description: "Thanks for trying it",
     grantCredits: 100,
@@ -137,7 +138,7 @@ describe("authenticated-user-response campaign credits and balances", () => {
       expect(parsed).toMatchObject({ user: base().user, creditLeft });
     });
 
-    it("keeps a valid campaignCredits list", () => {
+    it("keeps campaign credits with and without an offerId", () => {
       const parsed = record.schema.parse({ ...base(), campaignCredits });
       expect(parsed.campaignCredits).toEqual(campaignCredits);
     });

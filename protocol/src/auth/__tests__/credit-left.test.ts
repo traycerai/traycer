@@ -6,6 +6,7 @@ import {
   teamCreditLeftWarnings,
   creditLeftChangedAt,
   teamCreditLeftChangedAt,
+  countsOffer,
   disagreesWithOffers,
   nextChangeRead,
   readBalanceUntil,
@@ -254,35 +255,63 @@ it("retries an unchanged date once on a later tick and starts over for a new dat
   ).toMatchObject({ changedAt: later, retried: false });
 });
 
-it("checks both active and revoked offers against an available balance until they end", () => {
-  const offer = { id: "c1", claim: "active" as const, endsAt: trial.endsAt };
+const campaignCredit = {
+  campaignId: "c2",
+  name: "Trial",
+  description: null,
+  grantCredits: 2,
+  remainingCredits: 2,
+  endsAt: trial.endsAt,
+};
+const activeOffer = {
+  id: "c1",
+  claim: "active" as const,
+  endsAt: trial.endsAt,
+};
+
+it("counts a split offer by its main id when only a part remains", () => {
   const balance = {
     creditLeft,
-    campaignCredits: [
-      {
-        campaignId: "c2",
-        name: "Trial",
-        description: null,
-        grantCredits: 2,
-        remainingCredits: 2,
-        endsAt: trial.endsAt,
-      },
-    ],
+    campaignCredits: [{ ...campaignCredit, offerId: activeOffer.id }],
   };
-  const revoked = { ...offer, id: "c2", claim: "revoked" as const };
-  expect(disagreesWithOffers(balance, [offer], now)).toBe(true);
-  expect(disagreesWithOffers(balance, [{ ...offer, id: "c2" }], now)).toBe(
-    false,
-  );
+  expect(countsOffer(balance, activeOffer.id)).toBe(true);
+  expect(countsOffer(balance, campaignCredit.campaignId)).toBe(false);
+  expect(disagreesWithOffers(balance, [activeOffer], now)).toBe(false);
+});
+
+it("disagrees with an active card when all its credits are gone", () => {
+  const balance = {
+    creditLeft: { total: anything.left, lines: [anything] },
+    campaignCredits: [],
+  };
+  expect(disagreesWithOffers(balance, [activeOffer], now)).toBe(true);
+});
+
+it("checks active and revoked offers by campaign id when offerId is absent", () => {
+  const balance = { creditLeft, campaignCredits: [campaignCredit] };
+  expect(countsOffer(balance, campaignCredit.campaignId)).toBe(true);
+  const revoked = {
+    ...activeOffer,
+    id: campaignCredit.campaignId,
+    claim: "revoked" as const,
+  };
+  expect(disagreesWithOffers(balance, [activeOffer], now)).toBe(true);
+  expect(
+    disagreesWithOffers(
+      balance,
+      [{ ...activeOffer, id: campaignCredit.campaignId }],
+      now,
+    ),
+  ).toBe(false);
   expect(disagreesWithOffers(balance, [revoked], now)).toBe(true);
-  expect(disagreesWithOffers(balance, [{ ...revoked, id: "c1" }], now)).toBe(
-    false,
-  );
-  expect(disagreesWithOffers(balance, [offer, revoked], end)).toBe(false);
+  expect(
+    disagreesWithOffers(balance, [{ ...revoked, id: activeOffer.id }], now),
+  ).toBe(false);
+  expect(disagreesWithOffers(balance, [activeOffer, revoked], end)).toBe(false);
   expect(
     disagreesWithOffers(
       { campaignCredits: balance.campaignCredits },
-      [offer, revoked],
+      [activeOffer, revoked],
       now,
     ),
   ).toBe(false);

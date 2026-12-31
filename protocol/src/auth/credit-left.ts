@@ -300,6 +300,11 @@ export interface BalanceWithOffers {
   readonly campaignCredits?: readonly AuthenticatedUserCampaignCredit[];
 }
 
+/** The listed offer a claimed credit came from. */
+export function offerIdOf(credit: AuthenticatedUserCampaignCredit): string {
+  return credit.offerId ?? credit.campaignId;
+}
+
 /** Whether what is left of this offer is in the balance. */
 export function countsOffer(
   balance: BalanceWithOffers | undefined,
@@ -308,7 +313,7 @@ export function countsOffer(
   return (
     balance?.creditLeft !== undefined &&
     (balance.campaignCredits ?? []).some(
-      (credit) => credit.campaignId === offerId,
+      (credit) => offerIdOf(credit) === offerId,
     )
   );
 }

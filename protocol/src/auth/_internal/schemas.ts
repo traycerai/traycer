@@ -303,6 +303,12 @@ export const authenticatedUserSchemaPreApple = lazySchema(() =>
 const campaignCreditSchema = lazySchema(() =>
   z.object({
     campaignId: z.string(),
+    /**
+     * The offer it was claimed with, when that is not its own campaign: one
+     * claim can give several credits, each its own campaign's. Absent otherwise,
+     * and from a server that does not say.
+     */
+    offerId: z.string().optional(),
     name: z.string(),
     description: z.string().nullable(),
     grantCredits: z.number().nonnegative(),

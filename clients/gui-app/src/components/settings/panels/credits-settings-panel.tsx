@@ -12,7 +12,7 @@ import type {
   AuthenticatedUser,
   AuthenticatedUserCampaignCredit,
 } from "@traycer/protocol/auth";
-import { countsOffer } from "@traycer/protocol/auth/credit-left";
+import { offerIdOf } from "@traycer/protocol/auth/credit-left";
 import type { CreditOffer } from "@traycer/protocol/auth/credit-offers";
 import type { AccountContext } from "@traycer/protocol/common/schemas";
 import { formatDistanceStrict } from "date-fns";
@@ -94,13 +94,13 @@ function offerRows(
       .map((offer) => offer.id),
   );
   const claimed = (user.campaignCredits ?? NO_OFFERS).filter(
-    (offer) => !revokedIds.has(offer.campaignId),
+    (offer) => !revokedIds.has(offerIdOf(offer)),
   );
-  const claimedIds = new Set(claimed.map((offer) => offer.campaignId));
+  const claimedIds = new Set(claimed.map(offerIdOf));
   const rows: OfferRow[] = claimed.map((offer) => ({
     kind: "claimed",
     offer,
-    amountShownAbove: countsOffer(user, offer.campaignId),
+    amountShownAbove: user.creditLeft !== undefined,
   }));
   for (const offer of listed) {
     if (claimedIds.has(offer.id)) continue;

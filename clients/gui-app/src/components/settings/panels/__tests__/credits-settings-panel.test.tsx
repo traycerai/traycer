@@ -683,10 +683,21 @@ describe("CreditsSettingsPanel claiming offers", () => {
     expect(screen.queryByText("Ended offer")).toBeNull();
   });
 
-  function balanceWith(offers: CreditOffer[]): AuthenticatedUser {
+  function balanceWith(
+    offers: (CreditOffer & Pick<AuthenticatedUserCampaignCredit, "offerId">)[],
+  ): AuthenticatedUser {
     const credits = offers.map(
-      ({ id, name, description, grantCredits, remainingCredits, endsAt }) => ({
+      ({
+        id,
+        offerId,
+        name,
+        description,
+        grantCredits,
+        remainingCredits,
+        endsAt,
+      }) => ({
         campaignId: id,
+        ...(offerId === undefined ? {} : { offerId }),
         name,
         description,
         grantCredits,
@@ -744,6 +755,73 @@ describe("CreditsSettingsPanel claiming offers", () => {
     );
     return renderPanel();
   }
+
+  function splitOffer() {
+    const main = claimed(listed({}));
+    const part = claimed(
+      listed({ id: "c2", name: "Launch bonus", grantCredits: 6 }),
+    );
+    return { main, part };
+  }
+
+  it.each([
+    { mainHeld: false, total: "$76.00", amounts: ["$6.00"] },
+    { mainHeld: true, total: "$101.00", amounts: ["$25.00", "$6.00"] },
+  ])(
+    "shows each credit of a split offer once (main credit held: $mainHeld)",
+    ({ mainHeld, total, amounts }) => {
+      const { main, part } = splitOffer();
+      const linked = { ...part, offerId: main.id };
+      const credits = mainHeld ? [main, linked] : [linked];
+      mocks.data = balanceWith(credits);
+      renderWithList([main]);
+
+      expect(screen.queryByText("Updating…")).toBeNull();
+      expect(
+        within(screen.getByTestId("credit-left")).getByText(total),
+      ).toBeTruthy();
+      expect(screen.getAllByTestId("credits-offer-row")).toHaveLength(
+        credits.length,
+      );
+      for (const credit of credits) {
+        expect(within(rowNamed(credit.name)).getByText("Claimed")).toBeTruthy();
+      }
+      const shown = document.body.textContent.match(/\$\d+\.\d{2}/g) ?? [];
+      for (const amount of amounts) {
+        expect(shown.filter((value) => value === amount)).toHaveLength(1);
+      }
+    },
+  );
+
+  it("hides the remaining part when the listed offer is revoked", () => {
+    const { main, part } = splitOffer();
+    mocks.data = balanceWith([{ ...part, offerId: main.id }]);
+    renderWithList([{ ...main, claim: "revoked", remainingCredits: 0 }]);
+    expect(screen.queryByTestId("credits-offer-row")).toBeNull();
+    expect(screen.getByText("Updating…")).toBeTruthy();
+  });
+
+  it("matches an unsplit credit by its own campaign id", () => {
+    const launch = claimed(listed({}));
+    mocks.data = balanceWith([launch]);
+    renderWithList([launch]);
+    expect(screen.getByText("$95.00")).toBeTruthy();
+    expect(
+      within(screen.getByTestId("credits-offer-row")).getByText("Claimed"),
+    ).toBeTruthy();
+  });
+
+  it("keeps a separate listed claim when an older record lacks the part's offerId", () => {
+    const { main, part } = splitOffer();
+    mocks.data = balanceWith([part]);
+    renderWithList([main]);
+    expect(screen.getByText("Updating…")).toBeTruthy();
+    expect(within(rowNamed(part.name)).getByText("Claimed")).toBeTruthy();
+    expect(
+      within(rowNamed(main.name)).getByTestId("credits-offer-remaining")
+        .textContent,
+    ).toBe("$25.00");
+  });
 
   it.each(["slow", "failed", "stalled"])(
     "hides a revoked claim during a %s user read",
